@@ -1172,7 +1172,11 @@ class PostgresConnectorQuotaLedger:
             return
         try:
             reg = conn.execute(
-                "SELECT to_regclass('agent.privacy_jobs') AS pj, to_regclass('agent.privacy_erasure_tombstones') AS pt"
+                "SELECT "
+                "(to_regclass('agent.privacy_jobs') IS NOT NULL "
+                " AND has_table_privilege(current_user, 'agent.privacy_jobs', 'SELECT')) AS pj, "
+                "(to_regclass('agent.privacy_erasure_tombstones') IS NOT NULL "
+                " AND has_table_privilege(current_user, 'agent.privacy_erasure_tombstones', 'SELECT')) AS pt"
             ).fetchone()
         except Exception:
             return
@@ -1220,12 +1224,18 @@ class PostgresConnectorQuotaLedger:
         except ValueError:
             return
         try:
-            rrow = conn.execute(
-                "SELECT max_cost_micro_usd FROM agent.runs WHERE tenant_id = %s AND id = %s::uuid",
-                (tenant_id, root_run_id),
+            can_read_runs = conn.execute(
+                "SELECT (to_regclass('agent.runs') IS NOT NULL "
+                " AND has_table_privilege(current_user, 'agent.runs', 'SELECT')) AS ok"
             ).fetchone()
         except Exception:
             return
+        if not can_read_runs or not _row_val(can_read_runs, "ok", 0):
+            return
+        rrow = conn.execute(
+            "SELECT max_cost_micro_usd FROM agent.runs WHERE tenant_id = %s AND id = %s::uuid",
+            (tenant_id, root_run_id),
+        ).fetchone()
         if rrow is None:
             return
         cap_raw = _row_val(rrow, "max_cost_micro_usd", 0)

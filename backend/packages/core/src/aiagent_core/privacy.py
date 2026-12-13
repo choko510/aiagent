@@ -4755,7 +4755,8 @@ class PrivacyService:
 
         # Preserve minimal non-PII quota consumption totals via unified PostgresConnectorQuotaLedger authority (R17-04)
         if (
-            subject_type == "user"
+            (only_stores is None or "pg_connector_credentials" in only_stores)
+            and subject_type == "user"
             and _can_query_table(conn, "agent.connector_quota_reservations", "DELETE")
             and _can_query_table(conn, "agent.connector_quota_erasure_ledger", "INSERT")
         ):
