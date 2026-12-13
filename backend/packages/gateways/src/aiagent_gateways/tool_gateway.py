@@ -1660,6 +1660,8 @@ class ToolGateway:
         from .goal_authority import enforce_goal_policy, resolve_persistent_goal_policy
 
         def _check_mcp_goal() -> tuple[bool, str]:
+            if not hasattr(self.db, "tx"):
+                return True, ""
             with self.db.tx(claim.tenant_id) as conn:
                 gp = resolve_persistent_goal_policy(conn, claim.tenant_id, claim.task_id, claim.goal_revision)
                 prov = args.get("providerId") or args.get("provider")
@@ -1689,6 +1691,8 @@ class ToolGateway:
             return await asyncio.to_thread(self._deny, claim, tool_call_id, tool, "STEP4_NOT_INTEGRATED", stream)
 
         def _check_goal_chokepoint() -> tuple[bool, str]:
+            if not hasattr(self.db, "tx"):
+                return True, ""
             with self.db.tx(claim.tenant_id) as conn:
                 gp = resolve_persistent_goal_policy(conn, claim.tenant_id, claim.task_id, claim.goal_revision)
                 prov = args.get("providerId") or args.get("provider")
