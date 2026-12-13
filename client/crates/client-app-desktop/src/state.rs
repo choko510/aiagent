@@ -3793,7 +3793,7 @@ Connection: close
 
         // 3. EditGoal with stale revision 1 -> 409 RevisionConflict -> automatic RefreshGoals refetch -> rev 2!
         // Switch active_tab to Schedules first to also prove C-P2 #8 tracks conflicted tab (Goals) not active_tab!
-        app.autonomy_panel.active_tab = AutonomyTab::Schedules;
+        app.autonomy_panel.active_tab = client_view_model::autonomy::AutonomyTab::Schedules;
         let conflict_out = app.execute_autonomy_intent_sync(
             &client,
             AutonomyActionIntent::EditGoal {
