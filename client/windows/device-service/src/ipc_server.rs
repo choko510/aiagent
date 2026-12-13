@@ -2217,8 +2217,8 @@ mod tests {
             "expected Accepted for UiOnly after estop reconnect, got {:?}",
             resp.result
         );
-        assert!(server.is_shutdown_requested());
         session2.close().unwrap();
         handle2.join().unwrap().unwrap();
+        assert!(server.is_shutdown_requested());
     }
 }

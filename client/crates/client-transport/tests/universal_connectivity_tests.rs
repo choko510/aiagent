@@ -369,8 +369,9 @@ fn probe_connectivity_reports_tls_false_on_tcp_refused_timeout_and_http_errors()
 
     let https_closed = ProductOrigin::parse(&format!("https://127.0.0.1:{closed_port}")).unwrap();
     let mut closed_cfg = ProductClientConfig::new(https_closed, AuthCredentials::None);
-    closed_cfg.connect_timeout = Duration::from_secs(2);
-    closed_cfg.overall_timeout = Duration::from_secs(2);
+    // Windows TCP/IP retries SYN to a closed loopback port for ~2s before returning WSAECONNREFUSED.
+    closed_cfg.connect_timeout = Duration::from_secs(10);
+    closed_cfg.overall_timeout = Duration::from_secs(10);
     let closed_client = ProductClient::new(closed_cfg).unwrap();
     let closed_report = closed_client.probe_connectivity_detailed();
     assert!(!closed_report.diagnostics.discovery_ok);
