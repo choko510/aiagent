@@ -204,15 +204,16 @@ class ConnectorToolExecutor:
         intent: dict[str, Any] | None = None,
     ) -> Destination | None:
         del tool, bound_form, intent
-        allowed, reason = connector_availability_decision(profile=config.profile())
+        provider_id = str(args.get("providerId") or "")
+        operation_id = str(args.get("operationId") or "")
+        op_args = dict(args.get("arguments") or {})
+        eff_pid = None if provider_id == _X_V2_PROVIDER_ID else (provider_id or None)
+        allowed, reason = connector_availability_decision(profile=config.profile(), provider_id=eff_pid)
         if not allowed:
             raise ExecutorFailed(reason)
         if claim is None:
             raise ExecutorFailed("CLAIM_REQUIRED")
         scope = self._scope_for_claim(claim)
-        provider_id = str(args.get("providerId") or "")
-        operation_id = str(args.get("operationId") or "")
-        op_args = dict(args.get("arguments") or {})
 
         if provider_id == _X_V2_PROVIDER_ID:
             if self.x_tool_dispatcher is None:
@@ -379,7 +380,9 @@ class ConnectorToolExecutor:
         return obs.to_wire()
 
     async def execute(self, effect_key: str, args: dict[str, Any], permit: str | None) -> dict[str, Any]:
-        allowed, reason = connector_availability_decision(profile=config.profile())
+        provider_id = str(args["providerId"])
+        eff_pid = None if provider_id == _X_V2_PROVIDER_ID else (provider_id or None)
+        allowed, reason = connector_availability_decision(profile=config.profile(), provider_id=eff_pid)
         if not allowed:
             raise ExecutorFailed(reason)
         ctx = self.context.get(effect_key)
@@ -396,7 +399,6 @@ class ConnectorToolExecutor:
             restore_incarnation=int(ctx["restore_incarnation"]),
         )
         scope = self._scope_for_claim(claim)
-        provider_id = str(args["providerId"])
         operation_id = str(args["operationId"])
         op_args = dict(args.get("arguments") or {})
         max_pages_ovr = args.get("maxPages")

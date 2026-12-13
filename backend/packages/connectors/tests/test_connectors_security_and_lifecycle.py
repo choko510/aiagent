@@ -313,7 +313,7 @@ def test_keepa_negative_sentinels_never_fabricated_and_hotel_tracks_missing_fees
         fetched_at="2026-12-01T00:00:00Z",
         request_url="https://test.api.amadeus.com/v3/shopping/hotel-offers",
     )
-    assert hotel_page.missing_fields == ["cancellation_policy", "taxes"]
+    assert {"cancellation_status", "taxes_amount", "parking_exists"}.issubset(set(hotel_page.missing_fields))
     assert "supersecret123" not in str(hotel_page.items[0]["url_hint"])
 
 

@@ -1,0 +1,119 @@
+{
+  "campaign": "CAMP-F",
+  "base_main_sha": "f7918f5f21ed9430e8892f77b889916c1a81e276",
+  "verified_date_jst": "2026-12-13",
+  "providers": [
+    {
+      "provider_id": "amazon_keepa",
+      "display_name": "Keepa API (Amazon.co.jp / Global)",
+      "official_doc_urls": [
+        "https://keepa.com/api-docs/",
+        "https://keepa.com/api-docs/product-search.html"
+      ],
+      "verified_date_jst": "2026-12-13",
+      "api_version": "Keepa API v1",
+      "base_url": "https://api.keepa.com",
+      "auth_method": "api_key_query_param (?key= injected at egress transport only)",
+      "jp_domain_id": 5,
+      "currency_scale": "JPY integer (minor=1 JPY); sentinel -1/-2 preserved as missing, never coerced to 0",
+      "operations": [
+        "get_product",
+        "search_products",
+        "query_products",
+        "get_token_status"
+      ],
+      "raw_response_retention": "bounded_encrypted",
+      "quota_model": "token_bucket (pre-reservation ceiling + post-response tokensConsumed/tokensLeft/refillIn/refillRate settlement)",
+      "read_only_enforced": true,
+      "external_gate": "Owner Keepa paid API key + production allowlist (AIAGENT_CONNECTORS_PRODUCTION_PROVIDERS)"
+    },
+    {
+      "provider_id": "amazon_creators",
+      "display_name": "Amazon Creators API (PA-API 5.0 Replacement)",
+      "official_doc_urls": [
+        "https://affiliate.amazon.co.jp/creatorsapi/docs/en-us/concepts",
+        "https://amzlogic.com/guides/amazon-associates-api-guide/",
+        "https://dev.to/th3nate/amazon-pa-api-v5-is-shutting-down-april-30-2026-here-is-what-changes-at-the-auth-layer-22ek"
+      ],
+      "verified_date_jst": "2026-12-13",
+      "api_version": "Creators API catalog/v1 (PA-API 5.0 deprecated 2026-04-30, retired 2026-05-15 with HTTP 403 AccessDeniedException)",
+      "base_url": "https://creatorsapi.amazon/catalog/v1/",
+      "auth_method": "oauth2_client_credentials (1h Bearer token) + x-marketplace: www.amazon.co.jp",
+      "operations": [
+        "search_items",
+        "get_items",
+        "get_variations",
+        "get_browse_nodes"
+      ],
+      "raw_response_retention": "digest_only",
+      "compliance_notes": "Unlimited raw response caching and image rehosting prohibited by Amazon Associates/Creators API Terms. Enforced fail-closed via ComplianceSpec.raw_response_retention='digest_only'.",
+      "read_only_enforced": true,
+      "external_gate": "Enrolled Amazon Associates JP account + 10 qualifying sales/30d + Creators API OAuth client credentials"
+    },
+    {
+      "provider_id": "buyback_jp",
+      "display_name": "Dedicated Buyback Price Provider (Japan)",
+      "official_doc_urls": [
+        "docs/05-connectors/buyback-price-providers.md"
+      ],
+      "verified_date_jst": "2026-12-13",
+      "api_version": "jp_electronics_json_feed_v1 / jp_mobile_catalog_html_v1",
+      "base_url": "Per-merchant allowlisted HTTPS origin (fail-closed if tos_approved=False or robots_allowed=False)",
+      "auth_method": "none / optional merchant api_key",
+      "jp_normalization": "JAN (8/13), model_number, capacity, color, carrier/SIM lock, region_edition (JP/US/HK), sealed_status, condition_grade, quote_type (up_to_advertised vs firm_quote vs conditional_quote)",
+      "raw_response_retention": "bounded_encrypted",
+      "read_only_enforced": true,
+      "external_gate": "Per-merchant ToS/robots.txt approval and live merchant feed/endpoint registration"
+    },
+    {
+      "provider_id": "hotel_research",
+      "display_name": "Amadeus Hotel API (Enterprise Only)",
+      "official_doc_urls": [
+        "https://developers.amadeus.com/",
+        "https://www.tripgic.com/playbook/amadeus-api-shutdown-migration/"
+      ],
+      "verified_date_jst": "2026-12-13",
+      "api_version": "Amadeus Hotel List v1 + Hotel Search v3 (Self-Service Portal permanently decommissioned 2026-07-17; Enterprise Portal only)",
+      "base_url": "https://api.amadeus.com",
+      "auth_method": "oauth2_client_credentials (/v1/security/oauth2/token)",
+      "operations": [
+        "list_hotels_by_city",
+        "list_hotels_by_geocode",
+        "search_hotel_offers"
+      ],
+      "jp_normalization": "parking_exists/parking_cost/cancellation_status/taxes preserved as 'unknown' when absent; total_price_complete=False if taxes/fees missing",
+      "raw_response_retention": "bounded_encrypted",
+      "read_only_enforced": true,
+      "external_gate": "Amadeus Enterprise API contract & client_credentials (Self-Service Portal shut down 2026-07-17)"
+    },
+    {
+      "provider_id": "rakuten_travel_jp",
+      "display_name": "Rakuten Travel JP (Secondary Hotel Provider)",
+      "official_doc_urls": [
+        "https://webservice.rakuten.co.jp/documentation/vacant-hotel-search"
+      ],
+      "verified_date_jst": "2026-12-13",
+      "api_version": "VacantHotelSearch/20170426",
+      "base_url": "https://app.rakuten.co.jp/services/api/Travel/VacantHotelSearch/20170426",
+      "auth_method": "api_key_query_param (?applicationId= injected at egress transport, redacted from logs/evidence)",
+      "operations": [
+        "search_vacant_hotels"
+      ],
+      "raw_response_retention": "bounded_encrypted",
+      "read_only_enforced": true,
+      "external_gate": "Rakuten Web Service Application ID entitlement"
+    },
+    {
+      "provider_id": "x_v2",
+      "display_name": "X Connector 2.0 (Isolated #172)",
+      "official_doc_urls": [
+        "PR #172 (merged)"
+      ],
+      "verified_date_jst": "2026-12-13",
+      "api_version": "X Connector 2.0",
+      "isolation_invariant": "NEVER reimplemented; generic AIAGENT_CONNECTORS_PRODUCTION_PROVIDERS gate NEVER unlocks x_v2 write operations (x_v2_independent_gate_required).",
+      "read_only_enforced": false,
+      "external_gate": "Independent X Connector 2.0 gate (#172)"
+    }
+  ]
+}

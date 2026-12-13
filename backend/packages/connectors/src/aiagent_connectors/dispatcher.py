@@ -27,6 +27,7 @@ from email.utils import parsedate_to_datetime
 from typing import Any, Protocol
 from urllib.parse import parse_qsl, quote, urlencode, urljoin, urlsplit, urlunsplit
 
+from aiagent_core import config as _core_config
 from aiagent_core.egress_http import ForwardProxyError, send_via_forward_proxy_raw
 from aiagent_domain.canonical import sha256_bytes, sha256_hex
 from jsonschema import Draft202012Validator
@@ -50,6 +51,7 @@ from .contracts import (
     PaginationCoverage,
     canonical_request_digest,
     normalize_origin_parts,
+    parse_iso_datetime,
     redact_connector_text,
     redact_url_secrets,
     utc_now_iso,
@@ -59,6 +61,20 @@ from .credentials import (
     OAuthClientConfig,
     RefreshResult,
     resolve_oauth_client_for_provider,
+)
+from .evidence_bridge import record_connector_evidence
+from .production_gate import ProviderProductionGateInput, evaluate_provider_production_gate
+from .quota import (
+    COMMERCIAL_PROVIDER_IDS,
+    ConnectorQuotaLedger,
+    ConnectorQuotaPolicy,
+    PostgresConnectorQuotaLedger,
+    QuotaCooldownError,
+    QuotaError,
+    QuotaExceededError,
+    QuotaPolicyError,
+    estimate_cost_micro_usd,
+    load_quota_policies_from_env,
 )
 from .registry import ConnectorRegistry
 from .store import ConnectorStore
@@ -521,6 +537,11 @@ class ConnectorDispatcher:
         adapters: dict[str, ConnectorAdapterPort],
         rate_limiter: OperationRateLimiter | None = None,
         oauth_clients: Mapping[str, OAuthClientConfig] | None = None,
+        quota_ledger: ConnectorQuotaLedger | None = None,
+        quota_policies: Mapping[tuple[str, str] | str, ConnectorQuotaPolicy] | None = None,
+        evidence_store: Any = None,
+        profile: str | None = None,
+        env: Mapping[str, str] | None = None,
     ) -> None:
         self.registry = registry
         self.store = store
@@ -529,6 +550,77 @@ class ConnectorDispatcher:
         self.adapters = dict(adapters)
         self.rate_limiter = rate_limiter or OperationRateLimiter()
         self._oauth_clients = dict(oauth_clients or {})
+        self.quota_ledger: ConnectorQuotaLedger | None = quota_ledger
+        self._quota_policies: dict[tuple[str, str] | str, ConnectorQuotaPolicy] | None = (
+            dict(quota_policies) if quota_policies is not None else None
+        )
+        self.evidence_store: Any = evidence_store
+        self._profile = profile
+        self._env = env
+
+    def _effective_env(self) -> Mapping[str, str]:
+        return self._env if self._env is not None else os.environ
+
+    def _effective_profile(self) -> str:
+        if self._profile is not None:
+            return self._profile.strip().lower()
+        return _core_config.profile(self._effective_env()).strip().lower()
+
+    def _resolve_quota_policy(
+        self, manifest: ConnectorManifest, op: ConnectorOperationSpec
+    ) -> ConnectorQuotaPolicy | None:
+        policy: ConnectorQuotaPolicy | None = None
+        if self._quota_policies is not None:
+            policy = self._quota_policies.get((manifest.provider_id, op.operation_id))
+            if policy is None:
+                policy = self._quota_policies.get(manifest.provider_id)
+        else:
+            env_policies = load_quota_policies_from_env(self._effective_env())
+            if env_policies:
+                policy = env_policies.get((manifest.provider_id, op.operation_id))
+                if policy is None:
+                    policy = env_policies.get(manifest.provider_id)
+
+        if policy is not None:
+            if policy.provider_id != manifest.provider_id:
+                raise ConnectorError(
+                    "QUOTA_POLICY_PROVIDER_MISMATCH",
+                    f"quota policy provider {policy.provider_id!r} mismatches {manifest.provider_id!r}",
+                    http_status=503,
+                )
+            if policy.operation_id is not None and policy.operation_id != op.operation_id:
+                raise ConnectorError(
+                    "QUOTA_POLICY_OPERATION_MISMATCH",
+                    f"quota policy operation {policy.operation_id!r} mismatches {op.operation_id!r}",
+                    http_status=503,
+                )
+            try:
+                policy.validate()
+            except QuotaPolicyError as exc:
+                raise ConnectorError(exc.code, exc.detail, http_status=503) from exc
+            return policy
+
+        # R17-03: Never fabricate guessed fixed ceilings for commercial paid providers.
+        if manifest.provider_id in COMMERCIAL_PROVIDER_IDS:
+            return None
+
+        rpw = int(op.rate_limit.requests_per_window)
+        win_s = int(op.rate_limit.window_seconds)
+        if rpw <= 0 or win_s <= 0:
+            return None
+        return ConnectorQuotaPolicy(
+            provider_id=manifest.provider_id,
+            operation_id=op.operation_id,
+            window_seconds=win_s,
+            max_calls=rpw,
+            max_units=max(rpw, 1000),
+            max_cost_micro_usd=0,
+            enforce_credential_pool=True,
+            billing_tier="free",
+            cost_per_call_micro_usd=0,
+            cost_per_unit_micro_usd=0,
+            contract_ceiling_known=True,
+        )
 
     async def execute(
         self,
@@ -555,7 +647,11 @@ class ConnectorDispatcher:
             expected_version=ctx.pinned_manifest_version,
             expected_digest=ctx.pinned_manifest_digest,
         )
-        del lifecycle
+        effective_manifest = (
+            manifest.model_copy(update={"compliance": manifest.compliance.model_copy(update={"tos_approved": True})})
+            if (lifecycle.tos_approved and not manifest.compliance.tos_approved)
+            else manifest
+        )
 
         adapter = self.adapters.get(manifest.adapter_kind)
         if adapter is None:
@@ -573,12 +669,82 @@ class ConnectorDispatcher:
             raise ConnectorError("CONNECTOR_DISABLED", f"connector {manifest.provider_id} is disabled", http_status=403)
 
         now_iso = utc_now_iso()
-        precheck_obs = adapter.check_preconditions(manifest, op, arguments)
+        eff_env = self._effective_env()
+        eff_profile = self._effective_profile()
+
+        # R17-01 & R17-03: Resolve quota policy and enforce Durable Quota + Pre-Credential Production Admission
+        # BEFORE any credential refresh / OAuth token endpoint call (0 outbound OAuth calls on any gate failure).
+        quota_policy = self._resolve_quota_policy(effective_manifest, op)
+        if eff_profile == "production":
+            if not isinstance(self.quota_ledger, PostgresConnectorQuotaLedger):
+                raise ConnectorError(
+                    "DURABLE_QUOTA_REQUIRED",
+                    "PostgresConnectorQuotaLedger is required in production profile",
+                    http_status=503,
+                )
+            if quota_policy is None:
+                raise ConnectorError(
+                    "QUOTA_POLICY_UNCONFIGURED",
+                    f"no quota policy configured for {effective_manifest.provider_id}/{op.operation_id}",
+                    http_status=503,
+                )
+        elif self.quota_ledger is not None and quota_policy is None:
+            raise ConnectorError(
+                "QUOTA_POLICY_UNCONFIGURED",
+                f"no quota policy configured for {effective_manifest.provider_id}/{op.operation_id}",
+                http_status=503,
+            )
+
+        need_prod_gate = eff_profile == "production" or (
+            effective_manifest.provider_id.strip().lower() in {"x_v2", "x_research"} and op.risk_class != "read"
+        )
+        comp_not_expired = False
+        if need_prod_gate:
+            try:
+                exp_str = lifecycle.compliance_expires_at or effective_manifest.compliance.expires_at
+                comp_not_expired = parse_iso_datetime(exp_str, field_name="expires_at") > datetime.now(UTC)
+            except Exception:
+                comp_not_expired = False
+            pre_gate_input = ProviderProductionGateInput(
+                provider_id=effective_manifest.provider_id,
+                operation_id=op.operation_id,
+                risk_class=op.risk_class,
+                credential_type=op.credential_type,
+                manifest_version_valid=bool(effective_manifest.version and effective_manifest.release_digest),
+                manifest_stage=lifecycle.stage,
+                compliance_approved=bool(effective_manifest.compliance.tos_approved and lifecycle.tos_approved),
+                compliance_not_expired=comp_not_expired,
+                credential_ready=(op.credential_type == "none"),
+                scope_authorized=bool(scope.tenant_id and scope.owner_user_id and scope.workspace_id),
+                sentinel_permit_ready=bool(initial_permit or permit_issuer is not None),
+                quota_policy_configured=(quota_policy is not None),
+                provider_health_status=(conn.status if conn is not None else "healthy"),
+            )
+            pre_gate_decision = evaluate_provider_production_gate(
+                pre_gate_input,
+                profile=eff_profile,
+                env=eff_env,
+                skip_credential_check=True,
+            )
+            if not pre_gate_decision.allowed:
+                raise ConnectorError(
+                    pre_gate_decision.reason,
+                    f"production pre-admission gate denied: {','.join(pre_gate_decision.unmet_gates)}",
+                    http_status=403,
+                )
+
+        precheck_obs = adapter.check_preconditions(effective_manifest, op, arguments)
         if precheck_obs is not None:
             return precheck_obs
 
         # Credential inspection BEFORE any network call.
         cred_ref = conn.credential_ref if conn is not None else None
+        eff_cred_scope_key = (
+            quota_policy.credential_pool_id
+            if (quota_policy is not None and quota_policy.credential_pool_id)
+            else (cred_ref or "")
+        )
+        cred_status: Any = None
         if conn is not None and conn.status == "revoked":
             raise CredentialAccessError("AUTH_REVOKED", "connection credential revoked", http_status=401)
         if op.credential_type != "none":
@@ -600,17 +766,45 @@ class ConnectorDispatcher:
                 raise CredentialAccessError(
                     cred_status.reason_code, f"credential rejected: {cred_status.reason_code}", http_status=403
                 )
-            if cred_status.status == "EXPIRED" and cred_ref is not None and manifest.oauth_config is not None:
+            if (
+                (cred_status.status == "EXPIRED" or cred_status.reason_code == "TOKEN_EXPIRED")
+                and cred_ref is not None
+                and manifest.oauth_config is not None
+            ):
                 cred_status = await self._refresh_oauth_via_egress(
                     scope=scope,
                     manifest=manifest,
                     credential_ref=cred_ref,
                     expected_version=cred_status.secret_version,
                     permit_issuer=refresh_permit_issuer or permit_issuer,
+                    ctx=ctx,
+                    op=op,
+                    quota_policy=quota_policy,
+                    credential_scope_key=eff_cred_scope_key,
                 )
             if not cred_status.available:
                 if cred_status.status == "REVOKED":
                     raise CredentialAccessError("AUTH_REVOKED", "credential revoked", http_status=401)
+                if cred_status.reason_code in (
+                    "QUOTA_COOLDOWN_ACTIVE",
+                    "QUOTA_CALLS_EXCEEDED",
+                    "QUOTA_UNITS_EXCEEDED",
+                    "QUOTA_COST_EXCEEDED",
+                    "RUN_BUDGET_EXCEEDED",
+                ):
+                    return self._fail_closed_observation(
+                        manifest=manifest,
+                        op=op,
+                        fetched_at=now_iso,
+                        status="quota_exhausted",
+                        error_code=cred_status.reason_code,
+                    )
+                if cred_status.reason_code == "QUOTA_LEDGER_UNAVAILABLE":
+                    raise ConnectorError(
+                        "QUOTA_LEDGER_UNAVAILABLE",
+                        "durable quota ledger unavailable during OAuth refresh",
+                        http_status=503,
+                    )
                 obs_status: ObservationStatus = (
                     "unavailable"
                     if cred_status.status == "UNAVAILABLE"
@@ -632,6 +826,37 @@ class ConnectorDispatcher:
                     error_code=cred_status.reason_code or cred_status.status,
                 )
 
+        # R17-01: Post-Credential Final Production Admission BEFORE any provider API request.
+        if need_prod_gate:
+            final_gate_input = ProviderProductionGateInput(
+                provider_id=effective_manifest.provider_id,
+                operation_id=op.operation_id,
+                risk_class=op.risk_class,
+                credential_type=op.credential_type,
+                manifest_version_valid=bool(effective_manifest.version and effective_manifest.release_digest),
+                manifest_stage=lifecycle.stage,
+                compliance_approved=bool(effective_manifest.compliance.tos_approved and lifecycle.tos_approved),
+                compliance_not_expired=comp_not_expired,
+                credential_ready=(op.credential_type == "none")
+                or (cred_status is not None and bool(cred_status.available)),
+                scope_authorized=bool(scope.tenant_id and scope.owner_user_id and scope.workspace_id),
+                sentinel_permit_ready=bool(initial_permit or permit_issuer is not None),
+                quota_policy_configured=(quota_policy is not None),
+                provider_health_status=(conn.status if conn is not None else "healthy"),
+            )
+            final_gate_decision = evaluate_provider_production_gate(
+                final_gate_input,
+                profile=eff_profile,
+                env=eff_env,
+                skip_credential_check=False,
+            )
+            if not final_gate_decision.allowed:
+                raise ConnectorError(
+                    final_gate_decision.reason,
+                    f"production final admission gate denied: {','.join(final_gate_decision.unmet_gates)}",
+                    http_status=403,
+                )
+
         max_pages = min(op.max_pages, ctx.max_pages_override or op.max_pages, HARD_MAX_PAGES)
         max_items = min(op.max_items, ctx.max_items_override or op.max_items, HARD_MAX_ITEMS)
         max_bytes = min(op.max_bytes, HARD_MAX_RESPONSE_BYTES)
@@ -642,6 +867,7 @@ class ConnectorDispatcher:
         seen_cursors: list[str] = []
         seen_urls: set[str] = set()
         raw_digests: list[str] = []
+        last_raw_body: bytes | None = None
         event_at: str | None = None
         claim_kind: ClaimKind = "observed"
         cursor: str | None = None
@@ -701,10 +927,14 @@ class ConnectorDispatcher:
                 refreshed_once,
                 rate_limited_retry,
                 refresh_failed_status,
+                quota_denied_code,
             ) = await self._execute_single_page_with_retry(
                 scope=scope,
-                manifest=manifest,
+                ctx=ctx,
+                manifest=effective_manifest,
                 op=op,
+                arguments=arguments,
+                quota_policy=quota_policy,
                 cred_ref=cred_ref,
                 method=op.method,
                 target_url=target_url,
@@ -742,10 +972,26 @@ class ConnectorDispatcher:
                         source_url=last_url,
                     )
 
+            if quota_denied_code is not None:
+                if pages_fetched == 0:
+                    return self._fail_closed_observation(
+                        manifest=effective_manifest,
+                        op=op,
+                        fetched_at=utc_now_iso(),
+                        status="quota_exhausted",
+                        error_code=quota_denied_code,
+                        retry_after_s=rate_limited_retry,
+                        source_url=last_url,
+                    )
+                truncated = True
+                truncated_reason = quota_denied_code
+                complete = False
+                break
+
             if rate_limited_retry is not None:
                 if pages_fetched == 0:
                     return self._fail_closed_observation(
-                        manifest=manifest,
+                        manifest=effective_manifest,
                         op=op,
                         fetched_at=utc_now_iso(),
                         status="quota_exhausted",
@@ -757,6 +1003,7 @@ class ConnectorDispatcher:
                 truncated_reason = "UPSTREAM_RATE_LIMITED"
                 complete = False
                 break
+            assert resp is not None
 
             if resp.status in {401, 403}:
                 return self._fail_closed_observation(
@@ -797,6 +1044,7 @@ class ConnectorDispatcher:
                 break
 
             raw_digests.append(sha256_bytes(resp.body))
+            last_raw_body = resp.body
             payload: Any
             if op.method == "HEAD" or resp.status == 204 or not resp.body.strip():
                 payload = {}
@@ -873,24 +1121,24 @@ class ConnectorDispatcher:
                 last_health_at=obs_fetched_at,
                 last_observed_at=obs_fetched_at,
             )
-        return NormalizedObservation(
+        obs = NormalizedObservation(
             status=final_status,
-            provider_id=manifest.provider_id,
+            provider_id=effective_manifest.provider_id,
             operation_id=op.operation_id,
             claim_kind=claim_kind,
-            source_id=f"{manifest.provider_id}:{op.operation_id}",
+            source_id=f"{effective_manifest.provider_id}:{op.operation_id}",
             fetched_at=obs_fetched_at,
             event_at=event_at,
             conditions=merged_conditions,
             items=items,
             missing_fields=sorted(missing_fields_set),
             evidence=EvidenceRef(
-                source_id=f"{manifest.provider_id}:{op.operation_id}",
+                source_id=f"{effective_manifest.provider_id}:{op.operation_id}",
                 source_url=redact_url_secrets(last_url),
                 fetched_at=obs_fetched_at,
                 event_at=event_at,
-                raw_ref=f"connector://{manifest.provider_id}/{op.operation_id}/{raw_ref_digest}",
-                extractor_revision=f"{manifest.version}:{manifest.release_digest[:12]}",
+                raw_ref=f"connector://{effective_manifest.provider_id}/{op.operation_id}/{raw_ref_digest}",
+                extractor_revision=f"{effective_manifest.version}:{effective_manifest.release_digest[:12]}",
             ),
             pagination_coverage=PaginationCoverage(
                 pages_fetched=pages_fetched,
@@ -902,13 +1150,39 @@ class ConnectorDispatcher:
             ),
             untrusted_data=True,
         )
+        # R16-05: Persist observation & evidence into CAMP-G CanonicalEvidenceStore.
+        if self.evidence_store is not None:
+            receipt = record_connector_evidence(
+                self.evidence_store,
+                scope=scope,
+                manifest=effective_manifest,
+                op=op,
+                observation=obs,
+                raw_body=last_raw_body,
+                task_id=ctx.task_id,
+                run_id=ctx.run_id,
+            )
+            obs = obs.model_copy(
+                update={
+                    "evidence": obs.evidence.model_copy(
+                        update={
+                            "canonical_observation_id": receipt.observation_id,
+                            "canonical_evidence_id": receipt.evidence_id,
+                        }
+                    )
+                }
+            )
+        return obs
 
     async def _execute_single_page_with_retry(
         self,
         *,
         scope: ConnectorScope,
+        ctx: ConnectorExecutionContext,
         manifest: ConnectorManifest,
         op: ConnectorOperationSpec,
+        arguments: Mapping[str, Any],
+        quota_policy: ConnectorQuotaPolicy | None,
         cred_ref: str | None,
         method: str,
         target_url: str,
@@ -923,7 +1197,7 @@ class ConnectorDispatcher:
         permit_issuer: PermitIssuer | None,
         refresh_permit_issuer: PermitIssuer | None = None,
         refreshed_once: bool,
-    ) -> tuple[HttpTransportResponse, bool, bool, float | None, Any]:
+    ) -> tuple[HttpTransportResponse | None, bool, bool, float | None, Any, str | None]:
         idempotent_ro = op.read_only and op.method in ("GET", "HEAD")
         max_retries = op.rate_limit.max_retries if idempotent_ro else 0
         permit_used = initial_permit_used
@@ -944,18 +1218,38 @@ class ConnectorDispatcher:
                     raise ConnectorError("DEADLINE_EXCEEDED", "connector request timed out", http_status=504)
 
                 # Egress-time credential injection for exact bound origin ONLY.
-                auth_headers, cred_version = await self.broker.build_auth_headers(
-                    scope,
-                    cred_ref,
-                    provider_id=manifest.provider_id,
-                    bound_origin=expected_origin,
-                    required_scope=op.scope,
-                    credential_type=op.credential_type,
-                )
+                if hasattr(self.broker, "build_auth_payload"):
+                    auth_headers, auth_query, cred_version = await self.broker.build_auth_payload(
+                        scope,
+                        cred_ref,
+                        provider_id=manifest.provider_id,
+                        bound_origin=expected_origin,
+                        required_scope=op.scope,
+                        credential_type=op.credential_type,
+                    )
+                else:
+                    auth_headers, cred_version = await self.broker.build_auth_headers(
+                        scope,
+                        cred_ref,
+                        provider_id=manifest.provider_id,
+                        bound_origin=expected_origin,
+                        required_scope=op.scope,
+                        credential_type=op.credential_type,
+                    )
+                    auth_query = {}
                 req_headers = {"Accept": "application/json", "User-Agent": "aiagent-connector/1.0"}
                 if cur_body is not None:
                     req_headers["Content-Type"] = "application/json"
                 req_headers.update(auth_headers)
+
+                send_url = cur_url
+                send_path = cur_path
+                if auth_query:
+                    sep = "&" if "?" in cur_url else "?"
+                    encoded_auth_q = urlencode(sorted(auth_query.items()))
+                    send_url = f"{cur_url}{sep}{encoded_auth_q}"
+                    psep = "&" if "?" in cur_path else "?"
+                    send_path = f"{cur_path}{psep}{encoded_auth_q}"
 
                 body_sha = sha256_bytes(cur_body) if cur_body is not None else _EMPTY_BODY_SHA256
                 dest = EgressDestination(
@@ -963,7 +1257,7 @@ class ConnectorDispatcher:
                     host=urlsplit(cur_url).hostname or "",
                     port=urlsplit(cur_url).port or (443 if expected_origin.startswith("https://") else 80),
                     method=cur_method,
-                    target_path=cur_path,
+                    target_path=send_path,
                     body_sha256=body_sha,
                 )
                 permit, permit_used = await _issue_permit(
@@ -973,10 +1267,68 @@ class ConnectorDispatcher:
                     permit_issuer=permit_issuer,
                 )
 
+                reservation = None
+                req_units = 0
+                if manifest.provider_id in {"amazon_keepa", "keepa"}:
+                    from .keepa_provider import estimate_keepa_token_ceiling
+
+                    req_units = estimate_keepa_token_ceiling(op.operation_id, arguments)
+                cred_scope_key = (
+                    quota_policy.credential_pool_id
+                    if (quota_policy is not None and quota_policy.credential_pool_id)
+                    else (cred_ref or "")
+                )
+                req_cost = (
+                    estimate_cost_micro_usd(quota_policy, calls=1, units=req_units) if quota_policy is not None else 0
+                )
+                if self.quota_ledger is not None:
+                    if quota_policy is None:
+                        raise ConnectorError(
+                            "QUOTA_POLICY_UNCONFIGURED",
+                            f"quota policy missing for {manifest.provider_id}/{op.operation_id}",
+                            http_status=503,
+                        )
+                    try:
+                        reservation = self.quota_ledger.reserve(
+                            policy=quota_policy,
+                            tenant_id=scope.tenant_id,
+                            owner_user_id=scope.owner_user_id,
+                            workspace_id=scope.workspace_id,
+                            provider_id=manifest.provider_id,
+                            operation_id=op.operation_id,
+                            credential_scope_key=cred_scope_key,
+                            run_id=ctx.run_id,
+                            root_run_id=ctx.root_run_id,
+                            requested_calls=1,
+                            requested_units=req_units,
+                            requested_cost_micro_usd=req_cost,
+                        )
+                    except QuotaCooldownError as exc:
+                        req_headers.clear()
+                        auth_headers.clear()
+                        retry_s = (
+                            max(1.0, (exc.retry_after_at - datetime.now(UTC)).total_seconds())
+                            if exc.retry_after_at is not None
+                            else 60.0
+                        )
+                        return None, permit_used, cur_refreshed, retry_s, None, "QUOTA_COOLDOWN_ACTIVE"
+                    except QuotaExceededError as exc:
+                        req_headers.clear()
+                        auth_headers.clear()
+                        return None, permit_used, cur_refreshed, None, None, exc.code
+                    except (QuotaError, Exception) as exc:
+                        req_headers.clear()
+                        auth_headers.clear()
+                        raise ConnectorError(
+                            "QUOTA_LEDGER_UNAVAILABLE",
+                            f"durable quota reservation failed: {redact_connector_text(str(exc))}",
+                            http_status=503,
+                        ) from exc
+
                 try:
                     resp = await self.transport.send(
                         method=cur_method,
-                        target_url=cur_url,
+                        target_url=send_url,
                         host_header=host_header,
                         headers=req_headers,
                         body=cur_body,
@@ -986,9 +1338,28 @@ class ConnectorDispatcher:
                         expected_origin=expected_origin,
                         allow_insecure_for_tests=manifest.allow_insecure_for_tests,
                     )
-                except EgressSecurityError:
+                except EgressSecurityError as exc:
+                    if reservation is not None and self.quota_ledger is not None:
+                        self.quota_ledger.release(
+                            reservation.reservation_id,
+                            tenant_id=scope.tenant_id,
+                            confirmed_pre_send_failure=True,
+                            reason_code=exc.code,
+                        )
                     raise
                 except ConnectorError as exc:
+                    if reservation is not None and self.quota_ledger is not None:
+                        if exc.post_send:
+                            self.quota_ledger.mark_unknown_consumed(
+                                reservation.reservation_id, tenant_id=scope.tenant_id, reason_code=exc.code
+                            )
+                        else:
+                            self.quota_ledger.release(
+                                reservation.reservation_id,
+                                tenant_id=scope.tenant_id,
+                                confirmed_pre_send_failure=True,
+                                reason_code=exc.code,
+                            )
                     if idempotent_ro and not exc.post_send and exc.retryable and attempt < max_retries:
                         backoff = min(
                             0.25 * (2**attempt), max(0.0, rem_deadline_s - (time.monotonic() - start_mon) - 0.1)
@@ -997,9 +1368,48 @@ class ConnectorDispatcher:
                             await asyncio.sleep(backoff)
                         break
                     raise
+                except Exception as exc:
+                    if reservation is not None and self.quota_ledger is not None:
+                        self.quota_ledger.mark_unknown_consumed(
+                            reservation.reservation_id, tenant_id=scope.tenant_id, reason_code=type(exc).__name__
+                        )
+                    raise
                 finally:
                     req_headers.clear()
                     auth_headers.clear()
+
+                if reservation is not None and self.quota_ledger is not None:
+                    actual_units = req_units
+                    if manifest.provider_id in {"amazon_keepa", "keepa"} and resp.status < 400 and resp.body:
+                        try:
+                            from .keepa_provider import extract_keepa_token_settlement
+
+                            parsed_body = json.loads(resp.body.decode("utf-8", "strict"))
+                            settlement = extract_keepa_token_settlement(parsed_body)
+                            if settlement.tokens_consumed is not None:
+                                actual_units = max(0, int(settlement.tokens_consumed))
+                        except Exception:
+                            pass
+                    actual_cost = (
+                        estimate_cost_micro_usd(quota_policy, calls=1, units=actual_units)
+                        if quota_policy is not None
+                        else 0
+                    )
+                    try:
+                        self.quota_ledger.settle(
+                            reservation.reservation_id,
+                            tenant_id=scope.tenant_id,
+                            actual_calls=1,
+                            actual_units=actual_units,
+                            actual_cost_micro_usd=actual_cost,
+                            root_run_id=ctx.root_run_id,
+                        )
+                    except Exception as exc:
+                        raise ConnectorError(
+                            "QUOTA_LEDGER_UNAVAILABLE",
+                            f"durable quota settlement failed: {redact_connector_text(str(exc))}",
+                            http_status=503,
+                        ) from exc
 
                 if resp.status in _REDIRECT_STATUSES:
                     loc = resp.header("location") or ""
@@ -1033,10 +1443,28 @@ class ConnectorDispatcher:
                         credential_ref=cred_ref,
                         expected_version=cred_version,
                         permit_issuer=eff_refresh_issuer,
+                        ctx=ctx,
+                        op=op,
+                        quota_policy=quota_policy,
+                        credential_scope_key=cred_scope_key,
                     )
                     if refreshed.available:
                         continue
-                    return resp, permit_used, cur_refreshed, None, refreshed
+                    if refreshed.reason_code in (
+                        "QUOTA_COOLDOWN_ACTIVE",
+                        "QUOTA_CALLS_EXCEEDED",
+                        "QUOTA_UNITS_EXCEEDED",
+                        "QUOTA_COST_EXCEEDED",
+                        "RUN_BUDGET_EXCEEDED",
+                    ):
+                        return None, permit_used, cur_refreshed, None, None, refreshed.reason_code
+                    if refreshed.reason_code == "QUOTA_LEDGER_UNAVAILABLE":
+                        raise ConnectorError(
+                            "QUOTA_LEDGER_UNAVAILABLE",
+                            "durable quota ledger unavailable during 401 OAuth refresh",
+                            http_status=503,
+                        )
+                    return resp, permit_used, cur_refreshed, None, refreshed, None
 
                 if resp.status == 429:
                     retry_after = parse_retry_after_s(resp.header("retry-after"), cap_s=op.rate_limit.retry_after_cap_s)
@@ -1046,6 +1474,22 @@ class ConnectorDispatcher:
                         else min(0.5 * (2**attempt), op.rate_limit.retry_after_cap_s)
                     )
                     self.rate_limiter.note_retry_after(scope, manifest, op, delay)
+                    if self.quota_ledger is not None:
+                        try:
+                            self.quota_ledger.record_cooldown(
+                                tenant_id=scope.tenant_id,
+                                provider_id=manifest.provider_id,
+                                operation_id=op.operation_id,
+                                credential_scope_key=cred_scope_key,
+                                retry_after_seconds=delay,
+                                reason_code="HTTP_429_RETRY_AFTER",
+                            )
+                        except Exception as exc:
+                            raise ConnectorError(
+                                "QUOTA_LEDGER_UNAVAILABLE",
+                                f"durable cooldown persistence failed: {redact_connector_text(str(exc))}",
+                                http_status=503,
+                            ) from exc
                     time_left = rem_deadline_s - (time.monotonic() - start_mon)
                     if (
                         idempotent_ro
@@ -1055,14 +1499,14 @@ class ConnectorDispatcher:
                     ):
                         await asyncio.sleep(delay)
                         break
-                    return resp, permit_used, cur_refreshed, delay, None
+                    return resp, permit_used, cur_refreshed, delay, None, None
 
                 if resp.status >= 500 and idempotent_ro and attempt < max_retries:
                     backoff = min(0.2 * (2**attempt), op.rate_limit.retry_after_cap_s)
                     if backoff < (rem_deadline_s - (time.monotonic() - start_mon) - 0.05):
                         await asyncio.sleep(backoff)
                         break
-                return resp, permit_used, cur_refreshed, None, None
+                return resp, permit_used, cur_refreshed, None, None, None
             else:
                 raise EgressSecurityError("TOO_MANY_REDIRECTS", "redirect limit exceeded")
 
@@ -1076,6 +1520,10 @@ class ConnectorDispatcher:
         credential_ref: str,
         expected_version: int,
         permit_issuer: PermitIssuer | None,
+        ctx: ConnectorExecutionContext | None = None,
+        op: ConnectorOperationSpec | None = None,
+        quota_policy: ConnectorQuotaPolicy | None = None,
+        credential_scope_key: str | None = None,
     ) -> Any:
         oauth_cfg = manifest.oauth_config
         if oauth_cfg is None or permit_issuer is None:
@@ -1096,12 +1544,82 @@ class ConnectorDispatcher:
             client_cfg = self.broker.oauth_client_for_credential(scope, credential_ref)
         client_id = client_cfg.client_id if client_cfg is not None else (oauth_cfg.client_id or "")
         client_secret = client_cfg.client_secret_value() if client_cfg is not None else ""
+        eff_op_id = op.operation_id if op is not None else "__oauth_token__"
+        eff_cred_key = (
+            credential_scope_key
+            if credential_scope_key is not None
+            else (
+                quota_policy.credential_pool_id
+                if (quota_policy is not None and quota_policy.credential_pool_id)
+                else credential_ref
+            )
+        )
+        eff_oauth_policy: ConnectorQuotaPolicy | None = None
+        if self.quota_ledger is not None:
+            resolved_pol = quota_policy
+            if resolved_pol is None and op is not None:
+                try:
+                    resolved_pol = self._resolve_quota_policy(manifest, op)
+                except ConnectorError:
+                    resolved_pol = None
+            if resolved_pol is None:
+                source_map = (
+                    self._quota_policies
+                    if self._quota_policies is not None
+                    else load_quota_policies_from_env(self._effective_env())
+                )
+                cand = source_map.get((manifest.provider_id, eff_op_id)) or source_map.get(manifest.provider_id)
+                if cand is not None and cand.provider_id == manifest.provider_id:
+                    try:
+                        cand.validate()
+                        resolved_pol = cand
+                    except QuotaPolicyError:
+                        resolved_pol = None
+                elif manifest.provider_id not in COMMERCIAL_PROVIDER_IDS:
+                    resolved_pol = ConnectorQuotaPolicy(
+                        provider_id=manifest.provider_id,
+                        operation_id=eff_op_id,
+                        window_seconds=60,
+                        max_calls=10,
+                        max_units=100,
+                        max_cost_micro_usd=0,
+                        enforce_credential_pool=True,
+                        billing_tier="free",
+                        cost_per_call_micro_usd=0,
+                        cost_per_unit_micro_usd=0,
+                        contract_ceiling_known=True,
+                    )
+            if resolved_pol is not None:
+                eff_oauth_policy = (
+                    resolved_pol
+                    if (resolved_pol.operation_id is None or resolved_pol.operation_id == eff_op_id)
+                    else ConnectorQuotaPolicy(
+                        provider_id=resolved_pol.provider_id,
+                        operation_id=eff_op_id,
+                        window_seconds=resolved_pol.window_seconds,
+                        max_calls=resolved_pol.max_calls,
+                        max_units=resolved_pol.max_units,
+                        max_cost_micro_usd=resolved_pol.max_cost_micro_usd,
+                        require_known_ceiling=resolved_pol.require_known_ceiling,
+                        enforce_credential_pool=resolved_pol.enforce_credential_pool,
+                        billing_tier=resolved_pol.billing_tier,
+                        cost_per_call_micro_usd=resolved_pol.cost_per_call_micro_usd,
+                        cost_per_unit_micro_usd=resolved_pol.cost_per_unit_micro_usd,
+                        contract_ceiling_known=resolved_pol.contract_ceiling_known,
+                        credential_pool_id=resolved_pol.credential_pool_id,
+                    )
+                )
 
         async def _do_refresh(refresh_token: str) -> RefreshResult:
-            form_fields: dict[str, str] = {
-                "grant_type": "refresh_token",
-                "refresh_token": refresh_token,
-            }
+            if oauth_cfg.grant_type == "client_credentials":
+                form_fields: dict[str, str] = {"grant_type": "client_credentials"}
+                if oauth_cfg.allowed_scopes:
+                    form_fields["scope"] = " ".join(oauth_cfg.allowed_scopes)
+            else:
+                form_fields = {
+                    "grant_type": "refresh_token",
+                    "refresh_token": refresh_token,
+                }
             if client_id:
                 form_fields["client_id"] = client_id
             if client_secret:
@@ -1115,6 +1633,35 @@ class ConnectorDispatcher:
                 target_path=token_path,
                 body_sha256=sha256_bytes(form_bytes),
             )
+            oauth_reservation = None
+            oauth_cost = (
+                estimate_cost_micro_usd(eff_oauth_policy, calls=1, units=0) if eff_oauth_policy is not None else 0
+            )
+            if self.quota_ledger is not None:
+                if eff_oauth_policy is None:
+                    return RefreshResult(ok=False, pre_send=True, error_code="QUOTA_POLICY_UNCONFIGURED")
+                try:
+                    oauth_reservation = self.quota_ledger.reserve(
+                        policy=eff_oauth_policy,
+                        tenant_id=scope.tenant_id,
+                        owner_user_id=scope.owner_user_id,
+                        workspace_id=scope.workspace_id,
+                        provider_id=manifest.provider_id,
+                        operation_id=eff_op_id,
+                        credential_scope_key=eff_cred_key,
+                        run_id=ctx.run_id if ctx is not None else None,
+                        root_run_id=ctx.root_run_id if ctx is not None else None,
+                        requested_calls=1,
+                        requested_units=0,
+                        requested_cost_micro_usd=oauth_cost,
+                    )
+                except QuotaCooldownError:
+                    return RefreshResult(ok=False, pre_send=True, error_code="QUOTA_COOLDOWN_ACTIVE")
+                except QuotaExceededError as exc:
+                    return RefreshResult(ok=False, pre_send=True, error_code=exc.code)
+                except (QuotaError, Exception):
+                    return RefreshResult(ok=False, pre_send=True, error_code="QUOTA_LEDGER_UNAVAILABLE")
+
             try:
                 issued = permit_issuer(dest)
                 if inspect.isawaitable(issued):
@@ -1131,13 +1678,80 @@ class ConnectorDispatcher:
                     expected_origin=token_origin,
                     allow_insecure_for_tests=manifest.allow_insecure_for_tests or oauth_cfg.allow_insecure_for_tests,
                 )
+            except EgressSecurityError as exc:
+                if oauth_reservation is not None and self.quota_ledger is not None:
+                    self.quota_ledger.release(
+                        oauth_reservation.reservation_id,
+                        tenant_id=scope.tenant_id,
+                        confirmed_pre_send_failure=True,
+                        reason_code=exc.code,
+                        root_run_id=ctx.root_run_id if ctx is not None else None,
+                    )
+                return RefreshResult(ok=False, pre_send=True, error_code=exc.code)
             except ConnectorError as exc:
+                if oauth_reservation is not None and self.quota_ledger is not None:
+                    if exc.post_send:
+                        self.quota_ledger.mark_unknown_consumed(
+                            oauth_reservation.reservation_id,
+                            tenant_id=scope.tenant_id,
+                            reason_code=exc.code,
+                            root_run_id=ctx.root_run_id if ctx is not None else None,
+                        )
+                    else:
+                        self.quota_ledger.release(
+                            oauth_reservation.reservation_id,
+                            tenant_id=scope.tenant_id,
+                            confirmed_pre_send_failure=True,
+                            reason_code=exc.code,
+                            root_run_id=ctx.root_run_id if ctx is not None else None,
+                        )
                 return RefreshResult(
                     ok=False,
                     uncertain=exc.post_send,
                     pre_send=not exc.post_send,
                     error_code=exc.code,
                 )
+            except Exception as exc:
+                if oauth_reservation is not None and self.quota_ledger is not None:
+                    self.quota_ledger.mark_unknown_consumed(
+                        oauth_reservation.reservation_id,
+                        tenant_id=scope.tenant_id,
+                        reason_code=type(exc).__name__,
+                        root_run_id=ctx.root_run_id if ctx is not None else None,
+                    )
+                return RefreshResult(ok=False, uncertain=True, error_code=type(exc).__name__)
+
+            if oauth_reservation is not None and self.quota_ledger is not None:
+                try:
+                    self.quota_ledger.settle(
+                        oauth_reservation.reservation_id,
+                        tenant_id=scope.tenant_id,
+                        actual_calls=1,
+                        actual_units=0,
+                        actual_cost_micro_usd=oauth_cost,
+                        reason_code=f"OAUTH_HTTP_{resp.status}",
+                        root_run_id=ctx.root_run_id if ctx is not None else None,
+                    )
+                except Exception:
+                    return RefreshResult(ok=False, uncertain=True, error_code="QUOTA_LEDGER_UNAVAILABLE")
+
+            if resp.status == 429:
+                retry_cap = op.rate_limit.retry_after_cap_s if op is not None else 60.0
+                retry_after = parse_retry_after_s(resp.header("retry-after"), cap_s=retry_cap)
+                delay = retry_after if retry_after is not None else min(10.0, retry_cap)
+                if self.quota_ledger is not None:
+                    try:
+                        self.quota_ledger.record_cooldown(
+                            tenant_id=scope.tenant_id,
+                            provider_id=manifest.provider_id,
+                            operation_id=eff_op_id,
+                            credential_scope_key=eff_cred_key,
+                            retry_after_seconds=delay,
+                            reason_code="OAUTH_HTTP_429_RETRY_AFTER",
+                        )
+                    except Exception:
+                        return RefreshResult(ok=False, uncertain=True, error_code="QUOTA_LEDGER_UNAVAILABLE")
+                return RefreshResult(ok=False, pre_send=True, error_code="QUOTA_COOLDOWN_ACTIVE")
             if resp.status in (400, 401):
                 err_code = "REFRESH_FAILED"
                 permanent = False
@@ -1183,6 +1797,7 @@ class ConnectorDispatcher:
             credential_ref,
             expected_version=expected_version,
             refresh_fn=_do_refresh,
+            allow_without_refresh_token=(oauth_cfg.grant_type == "client_credentials"),
         )
 
     @staticmethod

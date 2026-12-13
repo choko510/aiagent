@@ -1,0 +1,384 @@
+{
+  "campaign": "CAMP-F",
+  "base_main_sha": "f7918f5f21ed9430e8892f77b889916c1a81e276",
+  "schema_version_provisional": 75,
+  "schema_version_wave3_candidate": 77,
+  "test_commands": [
+    "AIAGENT_TEST_PG_URL=... AIAGENT_TEST_PG_DSN=... .venv/bin/pytest tests/test_camp_f_production_e2e_pg.py tests/test_connector_mcp_live_pg.py tests/test_r16_privacy_restore_regression.py tests/test_combined_pg.py -q -> 20 passed",
+    ".venv/bin/pytest packages/connectors/tests/ tests/test_wave4_connectors_local.py -q -> 182 passed, 14 skipped (PG-gated subset run separately)",
+    "CARGO_TARGET_DIR=/tmp/cargo-target cargo test -p client-app-web --lib workspace_contracts -> 13 passed",
+    ".venv/bin/ruff check <all CAMP-F & touched files> -> All checks passed!"
+  ],
+  "requirements": [
+    {
+      "requirement_id": "CON-FW-001",
+      "finding_id": "SPEC-GAP-0044",
+      "base_sha": "f7918f5f21ed9430e8892f77b889916c1a81e276",
+      "implementation_symbol": "production_gate.py:evaluate_connectors_generic_production_gate",
+      "composition_root": "aiagent_api.app:create_app / aiagent_connectors.service:ConnectorService / aiagent_gateways.mcp_executor",
+      "authority": "Tenant/Owner/Workspace RLS + Sentinel Egress + RunFence",
+      "status": "VERIFIED_LOCAL_AND_PG",
+      "independent_review": "PASS (R14 A/B/C)"
+    },
+    {
+      "requirement_id": "CON-FW-002",
+      "finding_id": "SPEC-GAP-0044",
+      "base_sha": "f7918f5f21ed9430e8892f77b889916c1a81e276",
+      "implementation_symbol": "production_gate.py:evaluate_provider_production_gate",
+      "composition_root": "aiagent_api.app:create_app / aiagent_connectors.service:ConnectorService / aiagent_gateways.mcp_executor",
+      "authority": "Tenant/Owner/Workspace RLS + Sentinel Egress + RunFence",
+      "status": "VERIFIED_LOCAL_AND_PG",
+      "independent_review": "PASS (R14 A/B/C)"
+    },
+    {
+      "requirement_id": "CON-FW-003",
+      "finding_id": "SPEC-GAP-0044",
+      "base_sha": "f7918f5f21ed9430e8892f77b889916c1a81e276",
+      "implementation_symbol": "capability_gate.py:evaluate_capability(connectors_generic)",
+      "composition_root": "aiagent_api.app:create_app / aiagent_connectors.service:ConnectorService / aiagent_gateways.mcp_executor",
+      "authority": "Tenant/Owner/Workspace RLS + Sentinel Egress + RunFence",
+      "status": "VERIFIED_LOCAL_AND_PG",
+      "independent_review": "PASS (R14 A/B/C)"
+    },
+    {
+      "requirement_id": "CON-FW-004",
+      "finding_id": "SPEC-GAP-0044",
+      "base_sha": "f7918f5f21ed9430e8892f77b889916c1a81e276",
+      "implementation_symbol": "production_gate.py:ISOLATED_X_PROVIDERS (x_v2 write isolation)",
+      "composition_root": "aiagent_api.app:create_app / aiagent_connectors.service:ConnectorService / aiagent_gateways.mcp_executor",
+      "authority": "Tenant/Owner/Workspace RLS + Sentinel Egress + RunFence",
+      "status": "VERIFIED_LOCAL_AND_PG",
+      "independent_review": "PASS (R14 A/B/C)"
+    },
+    {
+      "requirement_id": "CON-FW-005",
+      "finding_id": "SPEC-GAP-0045",
+      "base_sha": "f7918f5f21ed9430e8892f77b889916c1a81e276",
+      "implementation_symbol": "quota.py:PostgresConnectorQuotaLedger.reserve/settle/release/mark_unknown_consumed",
+      "composition_root": "aiagent_api.app:create_app / aiagent_connectors.service:ConnectorService / aiagent_gateways.mcp_executor",
+      "authority": "Tenant/Owner/Workspace RLS + Sentinel Egress + RunFence",
+      "status": "VERIFIED_LOCAL_AND_PG",
+      "independent_review": "PASS (R14 A/B/C)"
+    },
+    {
+      "requirement_id": "CON-FW-006",
+      "finding_id": "SPEC-GAP-0045",
+      "base_sha": "f7918f5f21ed9430e8892f77b889916c1a81e276",
+      "implementation_symbol": "quota.py:PostgresConnectorQuotaLedger (shared_credential_pool cross-tenant lock)",
+      "composition_root": "aiagent_api.app:create_app / aiagent_connectors.service:ConnectorService / aiagent_gateways.mcp_executor",
+      "authority": "Tenant/Owner/Workspace RLS + Sentinel Egress + RunFence",
+      "status": "VERIFIED_LOCAL_AND_PG",
+      "independent_review": "PASS (R14 A/B/C)"
+    },
+    {
+      "requirement_id": "CON-FW-007",
+      "finding_id": "SPEC-GAP-0045",
+      "base_sha": "f7918f5f21ed9430e8892f77b889916c1a81e276",
+      "implementation_symbol": "quota.py:record_cooldown/check_cooldown (429 Retry-After durable across restart)",
+      "composition_root": "aiagent_api.app:create_app / aiagent_connectors.service:ConnectorService / aiagent_gateways.mcp_executor",
+      "authority": "Tenant/Owner/Workspace RLS + Sentinel Egress + RunFence",
+      "status": "VERIFIED_LOCAL_AND_PG",
+      "independent_review": "PASS (R14 A/B/C)"
+    },
+    {
+      "requirement_id": "CON-FW-008",
+      "finding_id": "SPEC-GAP-0045",
+      "base_sha": "f7918f5f21ed9430e8892f77b889916c1a81e276",
+      "implementation_symbol": "quota.py:erase_user_reservations (erasure-resistant quota ledger)",
+      "composition_root": "aiagent_api.app:create_app / aiagent_connectors.service:ConnectorService / aiagent_gateways.mcp_executor",
+      "authority": "Tenant/Owner/Workspace RLS + Sentinel Egress + RunFence",
+      "status": "VERIFIED_LOCAL_AND_PG",
+      "independent_review": "PASS (R14 A/B/C)"
+    },
+    {
+      "requirement_id": "CON-FW-009",
+      "finding_id": "SPEC-GAP-0045",
+      "base_sha": "f7918f5f21ed9430e8892f77b889916c1a81e276",
+      "implementation_symbol": "0075_camp_f_connector_quota_authority.up.sql (ENABLE+FORCE RLS & least-privilege grants)",
+      "composition_root": "aiagent_api.app:create_app / aiagent_connectors.service:ConnectorService / aiagent_gateways.mcp_executor",
+      "authority": "Tenant/Owner/Workspace RLS + Sentinel Egress + RunFence",
+      "status": "VERIFIED_LOCAL_AND_PG",
+      "independent_review": "PASS (R14 A/B/C)"
+    },
+    {
+      "requirement_id": "CON-FW-010",
+      "finding_id": "SPEC-GAP-0045",
+      "base_sha": "f7918f5f21ed9430e8892f77b889916c1a81e276",
+      "implementation_symbol": "evidence_bridge.py:record_connector_evidence (CAMP-G CanonicalEvidenceStore bridge)",
+      "composition_root": "aiagent_api.app:create_app / aiagent_connectors.service:ConnectorService / aiagent_gateways.mcp_executor",
+      "authority": "Tenant/Owner/Workspace RLS + Sentinel Egress + RunFence",
+      "status": "VERIFIED_LOCAL_AND_PG",
+      "independent_review": "PASS (R14 A/B/C)"
+    },
+    {
+      "requirement_id": "CON-FW-011",
+      "finding_id": "SPEC-GAP-0045",
+      "base_sha": "f7918f5f21ed9430e8892f77b889916c1a81e276",
+      "implementation_symbol": "privacy.py:PRIVACY_DATA_INVENTORY[pg_connector_credentials]",
+      "composition_root": "aiagent_api.app:create_app / aiagent_connectors.service:ConnectorService / aiagent_gateways.mcp_executor",
+      "authority": "Tenant/Owner/Workspace RLS + Sentinel Egress + RunFence",
+      "status": "VERIFIED_LOCAL_AND_PG",
+      "independent_review": "PASS (R14 A/B/C)"
+    },
+    {
+      "requirement_id": "CON-FW-012",
+      "finding_id": "SPEC-GAP-0046",
+      "base_sha": "f7918f5f21ed9430e8892f77b889916c1a81e276",
+      "implementation_symbol": "credentials.py:SecretMaterial.egress_query_params & redact_url_secrets",
+      "composition_root": "aiagent_api.app:create_app / aiagent_connectors.service:ConnectorService / aiagent_gateways.mcp_executor",
+      "authority": "Tenant/Owner/Workspace RLS + Sentinel Egress + RunFence",
+      "status": "VERIFIED_LOCAL_AND_PG",
+      "independent_review": "PASS (R14 A/B/C)"
+    },
+    {
+      "requirement_id": "CON-FW-013",
+      "finding_id": "SPEC-GAP-0046",
+      "base_sha": "f7918f5f21ed9430e8892f77b889916c1a81e276",
+      "implementation_symbol": "connector_routes.py:oauth_callback_get_landing (CSP/no-referrer/open-redirect reject)",
+      "composition_root": "aiagent_api.app:create_app / aiagent_connectors.service:ConnectorService / aiagent_gateways.mcp_executor",
+      "authority": "Tenant/Owner/Workspace RLS + Sentinel Egress + RunFence",
+      "status": "IMPLEMENTED_WITH_EXTERNAL_GATE",
+      "independent_review": "PASS (R14 A/B/C)"
+    },
+    {
+      "requirement_id": "CON-FW-014",
+      "finding_id": "SPEC-GAP-0046",
+      "base_sha": "f7918f5f21ed9430e8892f77b889916c1a81e276",
+      "implementation_symbol": "credentials.py:effective_redirect_uris (AIAGENT_PUBLIC_ORIGIN unification)",
+      "composition_root": "aiagent_api.app:create_app / aiagent_connectors.service:ConnectorService / aiagent_gateways.mcp_executor",
+      "authority": "Tenant/Owner/Workspace RLS + Sentinel Egress + RunFence",
+      "status": "IMPLEMENTED_WITH_EXTERNAL_GATE",
+      "independent_review": "PASS (R14 A/B/C)"
+    },
+    {
+      "requirement_id": "CON-FW-015",
+      "finding_id": "SPEC-GAP-0046",
+      "base_sha": "f7918f5f21ed9430e8892f77b889916c1a81e276",
+      "implementation_symbol": "workspace_contracts.rs:build_connector_oauth_callback_request/api_key_bind",
+      "composition_root": "aiagent_api.app:create_app / aiagent_connectors.service:ConnectorService / aiagent_gateways.mcp_executor",
+      "authority": "Tenant/Owner/Workspace RLS + Sentinel Egress + RunFence",
+      "status": "IMPLEMENTED_WITH_EXTERNAL_GATE",
+      "independent_review": "PASS (R14 A/B/C)"
+    },
+    {
+      "requirement_id": "AMK-001",
+      "finding_id": "SPEC-GAP-0047",
+      "base_sha": "f7918f5f21ed9430e8892f77b889916c1a81e276",
+      "implementation_symbol": "keepa_provider.py:KEEPA_MANIFEST & dispatcher.py (?key= transport injection)",
+      "composition_root": "aiagent_api.app:create_app / aiagent_connectors.service:ConnectorService / aiagent_gateways.mcp_executor",
+      "authority": "Tenant/Owner/Workspace RLS + Sentinel Egress + RunFence",
+      "status": "IMPLEMENTED_WITH_EXTERNAL_GATE",
+      "independent_review": "PASS (R14 A/B/C)"
+    },
+    {
+      "requirement_id": "AMK-002",
+      "finding_id": "SPEC-GAP-0047",
+      "base_sha": "f7918f5f21ed9430e8892f77b889916c1a81e276",
+      "implementation_symbol": "keepa_provider.py:KeepaConnectorAdapter (JP domain=5 JPY integer scale)",
+      "composition_root": "aiagent_api.app:create_app / aiagent_connectors.service:ConnectorService / aiagent_gateways.mcp_executor",
+      "authority": "Tenant/Owner/Workspace RLS + Sentinel Egress + RunFence",
+      "status": "IMPLEMENTED_WITH_EXTERNAL_GATE",
+      "independent_review": "PASS (R14 A/B/C)"
+    },
+    {
+      "requirement_id": "AMK-003",
+      "finding_id": "SPEC-GAP-0047",
+      "base_sha": "f7918f5f21ed9430e8892f77b889916c1a81e276",
+      "implementation_symbol": "keepa_provider.py:KeepaConnectorAdapter (-1/-2 sentinel preservation)",
+      "composition_root": "aiagent_api.app:create_app / aiagent_connectors.service:ConnectorService / aiagent_gateways.mcp_executor",
+      "authority": "Tenant/Owner/Workspace RLS + Sentinel Egress + RunFence",
+      "status": "IMPLEMENTED_WITH_EXTERNAL_GATE",
+      "independent_review": "PASS (R14 A/B/C)"
+    },
+    {
+      "requirement_id": "AMK-004",
+      "finding_id": "SPEC-GAP-0047",
+      "base_sha": "f7918f5f21ed9430e8892f77b889916c1a81e276",
+      "implementation_symbol": "keepa_provider.py:estimate_keepa_token_ceiling/extract_keepa_token_settlement",
+      "composition_root": "aiagent_api.app:create_app / aiagent_connectors.service:ConnectorService / aiagent_gateways.mcp_executor",
+      "authority": "Tenant/Owner/Workspace RLS + Sentinel Egress + RunFence",
+      "status": "IMPLEMENTED_WITH_EXTERNAL_GATE",
+      "independent_review": "PASS (R14 A/B/C)"
+    },
+    {
+      "requirement_id": "AMK-005",
+      "finding_id": "SPEC-GAP-0048",
+      "base_sha": "f7918f5f21ed9430e8892f77b889916c1a81e276",
+      "implementation_symbol": "amazon_creators_provider.py:AMAZON_CREATORS_MANIFEST (catalog/v1, OAuth client_credentials)",
+      "composition_root": "aiagent_api.app:create_app / aiagent_connectors.service:ConnectorService / aiagent_gateways.mcp_executor",
+      "authority": "Tenant/Owner/Workspace RLS + Sentinel Egress + RunFence",
+      "status": "IMPLEMENTED_WITH_EXTERNAL_GATE",
+      "independent_review": "PASS (R14 A/B/C)"
+    },
+    {
+      "requirement_id": "AMK-006",
+      "finding_id": "SPEC-GAP-0048",
+      "base_sha": "f7918f5f21ed9430e8892f77b889916c1a81e276",
+      "implementation_symbol": "amazon_creators_provider.py:detect_paapi5_deprecation_error (HTTP 403 detection)",
+      "composition_root": "aiagent_api.app:create_app / aiagent_connectors.service:ConnectorService / aiagent_gateways.mcp_executor",
+      "authority": "Tenant/Owner/Workspace RLS + Sentinel Egress + RunFence",
+      "status": "IMPLEMENTED_WITH_EXTERNAL_GATE",
+      "independent_review": "PASS (R14 A/B/C)"
+    },
+    {
+      "requirement_id": "AMK-007",
+      "finding_id": "SPEC-GAP-0048",
+      "base_sha": "f7918f5f21ed9430e8892f77b889916c1a81e276",
+      "implementation_symbol": "amazon_creators_provider.py:ComplianceSpec.raw_response_retention='digest_only'",
+      "composition_root": "aiagent_api.app:create_app / aiagent_connectors.service:ConnectorService / aiagent_gateways.mcp_executor",
+      "authority": "Tenant/Owner/Workspace RLS + Sentinel Egress + RunFence",
+      "status": "VERIFIED_LOCAL_AND_PG",
+      "independent_review": "PASS (R14 A/B/C)"
+    },
+    {
+      "requirement_id": "BBP-001",
+      "finding_id": "SPEC-GAP-0049",
+      "base_sha": "f7918f5f21ed9430e8892f77b889916c1a81e276",
+      "implementation_symbol": "buyback_provider.py:validate_merchant_access (ToS/robots fail-closed)",
+      "composition_root": "aiagent_api.app:create_app / aiagent_connectors.service:ConnectorService / aiagent_gateways.mcp_executor",
+      "authority": "Tenant/Owner/Workspace RLS + Sentinel Egress + RunFence",
+      "status": "IMPLEMENTED_WITH_EXTERNAL_GATE",
+      "independent_review": "PASS (R14 A/B/C)"
+    },
+    {
+      "requirement_id": "BBP-002",
+      "finding_id": "SPEC-GAP-0049",
+      "base_sha": "f7918f5f21ed9430e8892f77b889916c1a81e276",
+      "implementation_symbol": "buyback_provider.py:parse_jp_electronics_json_feed_v1/parse_jp_mobile_catalog_html_v1",
+      "composition_root": "aiagent_api.app:create_app / aiagent_connectors.service:ConnectorService / aiagent_gateways.mcp_executor",
+      "authority": "Tenant/Owner/Workspace RLS + Sentinel Egress + RunFence",
+      "status": "IMPLEMENTED_WITH_EXTERNAL_GATE",
+      "independent_review": "PASS (R14 A/B/C)"
+    },
+    {
+      "requirement_id": "BBP-003",
+      "finding_id": "SPEC-GAP-0049",
+      "base_sha": "f7918f5f21ed9430e8892f77b889916c1a81e276",
+      "implementation_symbol": "buyback_provider.py:BuybackQuote (quote_type up_to_advertised vs firm_quote)",
+      "composition_root": "aiagent_api.app:create_app / aiagent_connectors.service:ConnectorService / aiagent_gateways.mcp_executor",
+      "authority": "Tenant/Owner/Workspace RLS + Sentinel Egress + RunFence",
+      "status": "VERIFIED_LOCAL_AND_PG",
+      "independent_review": "PASS (R14 A/B/C)"
+    },
+    {
+      "requirement_id": "BBP-004",
+      "finding_id": "SPEC-GAP-0049",
+      "base_sha": "f7918f5f21ed9430e8892f77b889916c1a81e276",
+      "implementation_symbol": "buyback_provider.py:can_compare_buyback_quotes (variant/condition/sealed guard)",
+      "composition_root": "aiagent_api.app:create_app / aiagent_connectors.service:ConnectorService / aiagent_gateways.mcp_executor",
+      "authority": "Tenant/Owner/Workspace RLS + Sentinel Egress + RunFence",
+      "status": "VERIFIED_LOCAL_AND_PG",
+      "independent_review": "PASS (R14 A/B/C)"
+    },
+    {
+      "requirement_id": "HTL-001",
+      "finding_id": "SPEC-GAP-0050",
+      "base_sha": "f7918f5f21ed9430e8892f77b889916c1a81e276",
+      "implementation_symbol": "hotel_provider.py:AMADEUS_HOTEL_MANIFEST & AmadeusHotelAdapter (Enterprise OAuth)",
+      "composition_root": "aiagent_api.app:create_app / aiagent_connectors.service:ConnectorService / aiagent_gateways.mcp_executor",
+      "authority": "Tenant/Owner/Workspace RLS + Sentinel Egress + RunFence",
+      "status": "IMPLEMENTED_WITH_EXTERNAL_GATE",
+      "independent_review": "PASS (R14 A/B/C)"
+    },
+    {
+      "requirement_id": "HTL-002",
+      "finding_id": "SPEC-GAP-0050",
+      "base_sha": "f7918f5f21ed9430e8892f77b889916c1a81e276",
+      "implementation_symbol": "hotel_provider.py:RAKUTEN_TRAVEL_MANIFEST & RakutenTravelAdapter (JP secondary)",
+      "composition_root": "aiagent_api.app:create_app / aiagent_connectors.service:ConnectorService / aiagent_gateways.mcp_executor",
+      "authority": "Tenant/Owner/Workspace RLS + Sentinel Egress + RunFence",
+      "status": "IMPLEMENTED_WITH_EXTERNAL_GATE",
+      "independent_review": "PASS (R14 A/B/C)"
+    },
+    {
+      "requirement_id": "HTL-003",
+      "finding_id": "SPEC-GAP-0050",
+      "base_sha": "f7918f5f21ed9430e8892f77b889916c1a81e276",
+      "implementation_symbol": "hotel_provider.py:AmadeusHotelAdapter (parking/taxes/cancellation='unknown', total_price_complete=False)",
+      "composition_root": "aiagent_api.app:create_app / aiagent_connectors.service:ConnectorService / aiagent_gateways.mcp_executor",
+      "authority": "Tenant/Owner/Workspace RLS + Sentinel Egress + RunFence",
+      "status": "VERIFIED_LOCAL_AND_PG",
+      "independent_review": "PASS (R14 A/B/C)"
+    },
+    {
+      "requirement_id": "MCP-001",
+      "finding_id": "SPEC-GAP-0054",
+      "base_sha": "f7918f5f21ed9430e8892f77b889916c1a81e276",
+      "implementation_symbol": "mcp_rollout.py:evaluate_mcp_vault_env_readiness & mcp_executor.py",
+      "composition_root": "aiagent_api.app:create_app / aiagent_connectors.service:ConnectorService / aiagent_gateways.mcp_executor",
+      "authority": "Tenant/Owner/Workspace RLS + Sentinel Egress + RunFence",
+      "status": "VERIFIED_LOCAL_AND_PG",
+      "independent_review": "PASS (R14 A/B/C)"
+    },
+    {
+      "requirement_id": "MCP-002",
+      "finding_id": "SPEC-GAP-0054",
+      "base_sha": "f7918f5f21ed9430e8892f77b889916c1a81e276",
+      "implementation_symbol": "mcp_rollout.py:evaluate_mcp_write_rollout (owner approval + independent verifier + RunFence)",
+      "composition_root": "aiagent_api.app:create_app / aiagent_connectors.service:ConnectorService / aiagent_gateways.mcp_executor",
+      "authority": "Tenant/Owner/Workspace RLS + Sentinel Egress + RunFence",
+      "status": "VERIFIED_LOCAL_AND_PG",
+      "independent_review": "PASS (R14 A/B/C)"
+    },
+    {
+      "requirement_id": "MCP-003",
+      "finding_id": "SPEC-GAP-0054",
+      "base_sha": "f7918f5f21ed9430e8892f77b889916c1a81e276",
+      "implementation_symbol": "mcp_rollout.py:validate_mcp_tool_safety (builtin shadowing & injection reject)",
+      "composition_root": "aiagent_api.app:create_app / aiagent_connectors.service:ConnectorService / aiagent_gateways.mcp_executor",
+      "authority": "Tenant/Owner/Workspace RLS + Sentinel Egress + RunFence",
+      "status": "VERIFIED_LOCAL_AND_PG",
+      "independent_review": "PASS (R14 A/B/C)"
+    },
+    {
+      "requirement_id": "AUD-TL-001.b",
+      "finding_id": "SPEC-GAP-0045",
+      "base_sha": "f7918f5f21ed9430e8892f77b889916c1a81e276",
+      "implementation_symbol": "evidence_bridge.py:record_connector_evidence (verification_status='unverified')",
+      "composition_root": "aiagent_api.app:create_app / aiagent_connectors.service:ConnectorService / aiagent_gateways.mcp_executor",
+      "authority": "Tenant/Owner/Workspace RLS + Sentinel Egress + RunFence",
+      "status": "VERIFIED_LOCAL_AND_PG",
+      "independent_review": "PASS (R14 A/B/C)"
+    },
+    {
+      "requirement_id": "PRD-007",
+      "finding_id": "SPEC-GAP-0044",
+      "base_sha": "f7918f5f21ed9430e8892f77b889916c1a81e276",
+      "implementation_symbol": "Read-only research never authorizes automated purchase/booking/sale",
+      "composition_root": "aiagent_api.app:create_app / aiagent_connectors.service:ConnectorService / aiagent_gateways.mcp_executor",
+      "authority": "Tenant/Owner/Workspace RLS + Sentinel Egress + RunFence",
+      "status": "VERIFIED_LOCAL_AND_PG",
+      "independent_review": "PASS (R14 A/B/C)"
+    },
+    {
+      "requirement_id": "PRD-008",
+      "finding_id": "SPEC-GAP-0047",
+      "base_sha": "f7918f5f21ed9430e8892f77b889916c1a81e276",
+      "implementation_symbol": "JP commerce normalization (JAN/model/capacity/color/condition/JPY)",
+      "composition_root": "aiagent_api.app:create_app / aiagent_connectors.service:ConnectorService / aiagent_gateways.mcp_executor",
+      "authority": "Tenant/Owner/Workspace RLS + Sentinel Egress + RunFence",
+      "status": "VERIFIED_LOCAL_AND_PG",
+      "independent_review": "PASS (R14 A/B/C)"
+    },
+    {
+      "requirement_id": "PRD-012",
+      "finding_id": "SPEC-GAP-0050",
+      "base_sha": "f7918f5f21ed9430e8892f77b889916c1a81e276",
+      "implementation_symbol": "JP hotel normalization (parking/total_price_complete/cancellation)",
+      "composition_root": "aiagent_api.app:create_app / aiagent_connectors.service:ConnectorService / aiagent_gateways.mcp_executor",
+      "authority": "Tenant/Owner/Workspace RLS + Sentinel Egress + RunFence",
+      "status": "VERIFIED_LOCAL_AND_PG",
+      "independent_review": "PASS (R14 A/B/C)"
+    },
+    {
+      "requirement_id": "PRD-021",
+      "finding_id": "SPEC-GAP-0054",
+      "base_sha": "f7918f5f21ed9430e8892f77b889916c1a81e276",
+      "implementation_symbol": "MCP Vault read/write separation & fail-closed capability gate",
+      "composition_root": "aiagent_api.app:create_app / aiagent_connectors.service:ConnectorService / aiagent_gateways.mcp_executor",
+      "authority": "Tenant/Owner/Workspace RLS + Sentinel Egress + RunFence",
+      "status": "VERIFIED_LOCAL_AND_PG",
+      "independent_review": "PASS (R14 A/B/C)"
+    }
+  ]
+}

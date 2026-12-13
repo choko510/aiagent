@@ -1,0 +1,19 @@
+{
+  "campaign": "CAMP-F",
+  "phase": "R5-R6 / R13",
+  "official_api_verified_date": "2026-12-13",
+  "official_docs": [
+    "https://keepa.com/api-docs/",
+    "https://keepa.com/api-docs/product-search.html"
+  ],
+  "verified_tests": [
+    "packages/connectors/tests/test_camp_f_r5_r6_r7_keepa_creators.py (PASSED)",
+    "tests/test_camp_f_production_e2e_pg.py::test_r13_03_keepa_query_secret_redaction_and_real_http_fixture (PASSED)"
+  ],
+  "key_invariants_verified": [
+    "?key= injected strictly inside egress transport; zero secret leakage in NormalizedObservation, source_url, logs, or CanonicalEvidenceStore",
+    "Amazon.co.jp domain=5 normalized as JPY integer minor units (19800 JPY == 19800)",
+    "Keepa CSV sentinel values -1 and -2 preserved as missing/None, never coerced to 0",
+    "Pre-reservation token ceiling (estimate_keepa_token_ceiling) and post-response settlement (tokensConsumed/tokensLeft/refillIn/refillRate)"
+  ]
+}

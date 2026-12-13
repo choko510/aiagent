@@ -49,11 +49,18 @@ def test_production_capability_gate_never_blanket_unlocks_disabled_features() ->
         for fid, c in CAPABILITY_CONTRACTS.items()
         if c.category in ("intentional_safety_gate", "unimplemented_or_pending_campaign")
     ]
-    # CAMP-G promoted artifact_generation and CAMP-D promoted browser_live_observe & web_extraction
-    # to gated_by_contract (still fail-closed in production without attested isolated workers),
-    # leaving 10 pending/intentional_safety_gate capabilities.
-    assert len(pending_or_safety) == 10
-    for graduated in ("artifact_generation", "browser_live_observe", "web_extraction"):
+    # CAMP-G promoted artifact_generation, CAMP-D promoted browser_live_observe & web_extraction,
+    # and CAMP-F promoted connectors & mcp to gated_by_contract (all still fail-closed in production
+    # without attested isolated workers / per-provider allowlists / owner approvals),
+    # leaving 8 pending/intentional_safety_gate capabilities.
+    assert len(pending_or_safety) == 8
+    for graduated in (
+        "artifact_generation",
+        "browser_live_observe",
+        "web_extraction",
+        "connectors_generic",
+        "mcp_vault",
+    ):
         assert CAPABILITY_CONTRACTS[graduated].category == "gated_by_contract"
         assert evaluate_capability(graduated, profile="production", env={}).allowed is False
     for fid in pending_or_safety:

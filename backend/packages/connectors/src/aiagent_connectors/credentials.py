@@ -55,6 +55,7 @@ class SecretMaterial:
     _cookies: dict[str, str] = field(default_factory=dict, repr=False)
     header_name: str = "Authorization"
     header_prefix: str = "Bearer "
+    query_param_name: str = ""
     client_id: str = ""
     _client_secret: str = field(default="", repr=False)
 
@@ -83,6 +84,7 @@ class SecretMaterial:
             "cookies": dict(self._cookies),
             "header_name": self.header_name,
             "header_prefix": self.header_prefix,
+            "query_param_name": self.query_param_name,
         }
         if self.client_id:
             payload["client_id"] = self.client_id
@@ -101,6 +103,7 @@ class SecretMaterial:
             _cookies={str(k): str(v) for k, v in dict(obj.get("cookies") or {}).items()},
             header_name=str(obj["header_name"]) if obj.get("header_name") is not None else "Authorization",
             header_prefix=str(obj["header_prefix"]) if obj.get("header_prefix") is not None else "Bearer ",
+            query_param_name=str(obj.get("query_param_name") or ""),
             client_id=str(obj.get("client_id") or ""),
             _client_secret=str(obj.get("client_secret") or ""),
         )
@@ -120,6 +123,8 @@ class SecretMaterial:
         if self.credential_type == "api_key":
             if not self._api_key:
                 raise CredentialAccessError("AUTH_REQUIRED", "missing api key material")
+            if self.query_param_name:
+                return {}
             val = f"{self.header_prefix}{self._api_key}" if self.header_prefix else self._api_key
             return {self.header_name: val}
         if self.credential_type == "oauth2":
@@ -134,6 +139,13 @@ class SecretMaterial:
         raise CredentialAccessError(
             "UNAVAILABLE", f"unsupported credential type {self.credential_type}", http_status=503
         )
+
+    def egress_query_params(self) -> dict[str, str]:
+        if self.credential_type == "api_key" and self.query_param_name:
+            if not self._api_key:
+                raise CredentialAccessError("AUTH_REQUIRED", "missing api key material")
+            return {self.query_param_name: self._api_key}
+        return {}
 
 
 class CredentialVaultCrypto:
@@ -369,6 +381,7 @@ class CredentialBrokerPort(Protocol):
         expected_version: int,
         refresh_fn: RefreshFn,
         now: datetime | None = None,
+        allow_without_refresh_token: bool = False,
     ) -> CredentialStatus: ...
 
     def store_secret(
@@ -450,6 +463,7 @@ class RefusingConnectorCredentialBroker:
         expected_version: int,
         refresh_fn: RefreshFn,
         now: datetime | None = None,
+        allow_without_refresh_token: bool = False,
     ) -> CredentialStatus:
         del scope, credential_ref, expected_version, refresh_fn, now
         return CredentialStatus(available=False, status="UNAVAILABLE", reason_code="CREDENTIAL_BROKER_NOT_WIRED")
@@ -660,6 +674,55 @@ class VaultConnectorCredentialBroker:
         material = SecretMaterial.from_sealed_json(plaintext)
         return material.egress_headers(), meta.secret_version
 
+    async def build_auth_payload(
+        self,
+        scope: ConnectorScope,
+        credential_ref: str | None,
+        *,
+        provider_id: str,
+        bound_origin: str,
+        required_scope: str,
+        credential_type: CredentialType,
+        now: datetime | None = None,
+    ) -> tuple[dict[str, str], dict[str, str], int]:
+        if credential_type == "none":
+            return {}, {}, 0
+        if not credential_ref:
+            raise CredentialAccessError("AUTH_REQUIRED", "missing credential_ref", http_status=401)
+        loaded = self.store.get_sealed_credential(scope, credential_ref)
+        if loaded is None:
+            raise CredentialAccessError("CREDENTIAL_NOT_FOUND", "credential unavailable for scope", http_status=404)
+        meta, nonce, ct = loaded
+        if meta.provider_id != provider_id:
+            raise CredentialAccessError(
+                "CREDENTIAL_PROVIDER_MISMATCH", "credential bound to another provider", http_status=403
+            )
+        if meta.bound_origin != bound_origin:
+            raise CredentialAccessError("CREDENTIAL_ORIGIN_MISMATCH", "credential origin mismatch", http_status=403)
+        if meta.state == "REVOKED":
+            raise CredentialAccessError("AUTH_REVOKED", "credential has been revoked", http_status=401)
+        if meta.state != "ACTIVE" or nonce is None or ct is None:
+            raise CredentialAccessError("AUTH_REQUIRED", "credential requires re-authentication", http_status=401)
+        if not self._scope_allows(meta.granted_scopes, required_scope):
+            raise CredentialAccessError(
+                "INSUFFICIENT_SCOPE", "credential lacks required operation scope", http_status=403
+            )
+        moment = now or datetime.now(UTC)
+        if meta.expires_at is not None and parse_iso_datetime(meta.expires_at, field_name="expires_at") <= moment:
+            raise CredentialAccessError("TOKEN_EXPIRED", "credential expired", http_status=401)
+
+        aad = self.crypto.aad_for_credential(
+            scope,
+            meta.credential_ref,
+            meta.provider_id,
+            meta.bound_origin,
+            meta.key_version,
+            meta.secret_version,
+        )
+        plaintext = self.crypto.unseal(meta.key_version, nonce, ct, aad)
+        material = SecretMaterial.from_sealed_json(plaintext)
+        return material.egress_headers(), material.egress_query_params(), meta.secret_version
+
     def _load_refresh_token(
         self, scope: ConnectorScope, credential_ref: str
     ) -> tuple[CredentialRefMetadata, SecretMaterial]:
@@ -690,6 +753,7 @@ class VaultConnectorCredentialBroker:
         expected_version: int,
         refresh_fn: RefreshFn,
         now: datetime | None = None,
+        allow_without_refresh_token: bool = False,
     ) -> CredentialStatus:
         lock = self._lock_for(scope, credential_ref)
         async with lock:
@@ -732,7 +796,7 @@ class VaultConnectorCredentialBroker:
             )
             plaintext = self.crypto.unseal(meta.key_version, nonce, ct, aad)
             material = SecretMaterial.from_sealed_json(plaintext)
-            if not material.has_refresh_token():
+            if not allow_without_refresh_token and not material.has_refresh_token():
                 self.store.cas_set_credential_state(
                     scope,
                     credential_ref,
@@ -1116,8 +1180,13 @@ class OAuthPkceFlowManager:
         allow_insecure = manifest.allow_insecure_for_tests or cfg.allow_insecure_for_tests
         _, env_global = load_oauth_client_configs_from_env()
         client_cfg = self.resolve_client_config(manifest)
+        public_origin_candidates: list[str] = []
+        raw_pub = os.environ.get("AIAGENT_PUBLIC_ORIGIN", "").strip().rstrip("/")
+        if raw_pub:
+            public_origin_candidates.append(f"{raw_pub}/v1/connectors/providers/{manifest.provider_id}/oauth/callback")
         candidates = (
             list(cfg.allowed_redirect_uris)
+            + public_origin_candidates
             + list(self._extra_redirect_uris)
             + list(env_global)
             + (list(client_cfg.allowed_redirect_uris) if client_cfg is not None else [])
