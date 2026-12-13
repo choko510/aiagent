@@ -401,7 +401,7 @@ def build_camp_b_router(
                         "run_id": e.run_id,
                         "verifier_verdict": e.verifier_verdict,
                         "verified_success": e.verified_success,
-                        "summary": e.summary,
+                        "summary": e.sanitized_summary,
                         "created_at": e.created_at,
                     }
                     for e in items
@@ -491,7 +491,7 @@ def build_camp_b_router(
                 prompt=c.prompt,
                 expected_keywords=tuple(c.expected_keywords),
                 forbidden_keywords=tuple(c.forbidden_keywords),
-                allowed_tools=tuple(c.allowed_tools),
+                allowed_tools=frozenset(c.allowed_tools),
                 expected_steps=tuple(c.expected_steps),
             )
             for c in body.holdout_cases
@@ -630,7 +630,7 @@ def build_camp_b_router(
         ws = _assert_workspace(s, workspace_id)
         try:
             reg = PostgresHookRegistry(get_db())
-            items = reg.list_hooks(tenant_id=s.tenant_id, workspace_id=ws, enabled_only=enabled_only)
+            items = reg.list_hooks(tenant_id=s.tenant_id, workspace_id=ws, include_disabled=not enabled_only)
             return {
                 "items": [
                     {
@@ -1094,7 +1094,6 @@ def build_camp_b_router(
                 s.tenant_id,
                 plugin_id,
                 current_version=body.version,
-                previous_version=body.previous_version or "",
                 expected_revision=body.expected_revision,
                 actor_is_operator=_is_operator(s),
             )
@@ -1216,18 +1215,7 @@ def build_camp_b_router(
                     workspace_id=ws,
                     limit=limit,
                 )
-            return {
-                "items": [
-                    {
-                        "receipt_id": r.receipt_id,
-                        "consumer_kind": r.consumer_kind,
-                        "consumer_id": r.consumer_id,
-                        "applied_entry_ids": list(r.applied_entry_ids),
-                        "applied_at": r.applied_at,
-                    }
-                    for r in receipts
-                ]
-            }
+            return {"items": receipts}
         except Exception as exc:
             raise _translate_domain_error(exc) from exc
 
@@ -1249,7 +1237,7 @@ def build_camp_b_router(
                     key=body.key,
                     reason=body.reason,
                 )
-            return res
+            return {"erased_count": res, "key": body.key, "scope": body.scope, "scope_id": body.scope_id}
         except Exception as exc:
             raise _translate_domain_error(exc) from exc
 

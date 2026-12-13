@@ -945,6 +945,40 @@ class PostgresManagedExtractApprovalStore:
             return None
         return self._row_to_record(dict(row))
 
+    def list_approvals(
+        self,
+        *,
+        tenant_id: str,
+        owner_user_id: str,
+        workspace_id: str | None = None,
+        status: str | None = None,
+        limit: int = 100,
+    ) -> list[ManagedExtractApprovalRecord]:
+        clauses = ["tenant_id = %s::uuid", "owner_user_id = %s::uuid"]
+        params: list[Any] = [tenant_id, owner_user_id]
+        if workspace_id is not None:
+            clauses.append("workspace_id = %s::uuid")
+            params.append(workspace_id)
+        if status is not None:
+            clauses.append("status = %s")
+            params.append(status)
+        params.append(int(limit))
+        where_sql = " AND ".join(clauses)
+        rows = self._conn.execute(
+            f"""
+            SELECT tenant_id::text AS tenant_id, approval_id::text AS approval_id,
+                   owner_user_id::text AS owner_user_id, workspace_id::text AS workspace_id,
+                   source_task_id, proposed_entries_json, conflicts_json,
+                   external_egress_consent, status, reviewed_by, reviewed_at, created_at
+              FROM agent.managed_memory_extract_approvals
+             WHERE {where_sql}
+             ORDER BY created_at DESC
+             LIMIT %s
+            """,
+            tuple(params),
+        ).fetchall()
+        return [self._row_to_record(dict(r)) for r in rows]
+
     def review_approval(
         self,
         *,

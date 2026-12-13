@@ -722,7 +722,10 @@ class MemoryExtractionWorker:
         stages proposed entries into ``PostgresManagedExtractApprovalStore`` for
         human review rather than auto-committing.
         """
+        from aiagent_memory.feedback_learning import FeedbackScope
         from aiagent_memory.managed_mem0 import (
+            ManagedMem0Extractor,
+            MemoryPolicyMode,
             PostgresManagedExtractApprovalStore,
             extract_procedural_memories,
         )
@@ -734,17 +737,24 @@ class MemoryExtractionWorker:
             owner_user_id=owner_user_id,
             workspace_id=workspace_id,
         )
+        trace_text = json.dumps(list(verified_trace), ensure_ascii=False, sort_keys=True)
+        extractor = ManagedMem0Extractor(mode=MemoryPolicyMode.APPROVAL_REQUIRED)
         candidates = extract_procedural_memories(
+            extractor=extractor,
+            task_trace_text=trace_text,
+            model_gateway_complete=model_gateway_complete,
             tenant_id=tenant_id,
             owner_user_id=owner_user_id,
             workspace_id=workspace_id,
-            source_task_id=source_task_id,
-            verified_trace=list(verified_trace),
-            model_gateway_complete=model_gateway_complete,
+            scope=FeedbackScope.WORKSPACE,
+            scope_id=workspace_id,
+            source_ref=source_task_id,
+            source_revision=1,
+            server_verified_consent=external_egress_consent,
+            server_verified_trusted_source=True,
             existing_entries=existing_entries,
-            consent_granted=external_egress_consent,
         )
-        target_db = self._feedback_db or self._db
+        target_db = self.feedback_db or self.db
         with target_db.tx(tenant_id) as conn:
             approval_store = PostgresManagedExtractApprovalStore(conn)
             return approval_store.submit_for_approval(
@@ -753,6 +763,7 @@ class MemoryExtractionWorker:
                 workspace_id=workspace_id,
                 source_task_id=source_task_id,
                 candidates=candidates,
+                existing_entries=existing_entries,
                 external_egress_consent=external_egress_consent,
             )
 

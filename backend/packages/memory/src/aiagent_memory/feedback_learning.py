@@ -553,6 +553,47 @@ class PostgresFeedbackLearningStore:
         )
         return int(getattr(cur, "rowcount", 0) or 0)
 
+    def list_application_receipts(
+        self,
+        *,
+        tenant_id: str,
+        owner_user_id: str,
+        workspace_id: str | None = None,
+        limit: int = 50,
+    ) -> list[dict[str, Any]]:
+        clauses = ["tenant_id = %s::uuid", "owner_user_id = %s::uuid"]
+        params: list[Any] = [tenant_id, owner_user_id]
+        if workspace_id is not None:
+            clauses.append("workspace_id = %s::uuid")
+            params.append(workspace_id)
+        params.append(int(limit))
+        where_sql = " AND ".join(clauses)
+        rows = self._conn.execute(
+            f"""
+            SELECT receipt_id::text AS receipt_id,
+                   entry_id::text AS entry_id,
+                   entry_key,
+                   entry_version,
+                   scope,
+                   scope_id,
+                   consumer_task_id,
+                   consumer_kind,
+                   applied_at
+              FROM agent.feedback_application_receipts
+             WHERE {where_sql}
+             ORDER BY applied_at DESC
+             LIMIT %s
+            """,
+            tuple(params),
+        ).fetchall()
+        out: list[dict[str, Any]] = []
+        for r in rows:
+            d = dict(r)
+            if d.get("applied_at") is not None and not isinstance(d["applied_at"], str):
+                d["applied_at"] = d["applied_at"].isoformat()
+            out.append(d)
+        return out
+
     def erase_feedback(
         self,
         *,

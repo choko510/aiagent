@@ -260,14 +260,14 @@ def sign_digest_ed25519(content_digest: str, private_key: Any) -> str:
     if not _HAS_ED25519:  # pragma: no cover
         raise RuntimeError("cryptography Ed25519 is unavailable")
     sig = private_key.sign(content_digest.encode("utf-8"))
-    return sig.hex()
+    return str(sig.hex())
 
 
 def export_ed25519_public_bytes(private_key: Any) -> bytes:
     """Export raw 32-byte Ed25519 public key from a private key."""
     if not _HAS_ED25519:  # pragma: no cover
         raise RuntimeError("cryptography Ed25519 is unavailable")
-    return private_key.public_key().public_bytes(Encoding.Raw, PublicFormat.Raw)
+    return bytes(private_key.public_key().public_bytes(Encoding.Raw, PublicFormat.Raw))
 
 
 def _walk_for_secrets(obj: Any, *, path: str = "manifest") -> list[SecurityFinding]:
@@ -903,6 +903,36 @@ class PostgresPluginStore:
             )
             row = cur.fetchone()
             return _row_to_plugin_record(_row_to_dict(row, cur)) if row is not None else None
+
+    def list_packages(
+        self,
+        tenant_id: str,
+        *,
+        workspace_id: str | None = None,
+        limit: int = 100,
+    ) -> list[PluginRecord]:
+        with self._tx(tenant_id) as conn:
+            if workspace_id is not None:
+                cur = conn.execute(
+                    """
+                    SELECT * FROM agent.plugin_packages
+                    WHERE tenant_id = %s AND workspace_id = %s
+                    ORDER BY updated_at DESC
+                    LIMIT %s
+                    """,
+                    (tenant_id, workspace_id, int(limit)),
+                )
+            else:
+                cur = conn.execute(
+                    """
+                    SELECT * FROM agent.plugin_packages
+                    WHERE tenant_id = %s
+                    ORDER BY updated_at DESC
+                    LIMIT %s
+                    """,
+                    (tenant_id, int(limit)),
+                )
+            return [_row_to_plugin_record(_row_to_dict(r, cur)) for r in cur.fetchall()]
 
     def get_enabled_package(self, tenant_id: str, plugin_id: str) -> PluginRecord | None:
         with self._tx(tenant_id) as conn:

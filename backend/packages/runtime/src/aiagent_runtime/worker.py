@@ -687,7 +687,7 @@ class RuntimeWorker:
         try:
             from aiagent_skills.self_improvement import PostgresSelfImprovementStore
 
-            with self.db.conn(tenant=claim.tenant_id) as conn:
+            with self.db.tx(claim.tenant_id) as conn:
                 t_row = conn.execute(
                     "SELECT workspace_id::text FROM agent.tasks WHERE tenant_id = %s::uuid AND id = %s::uuid",
                     (claim.tenant_id, claim.task_id),

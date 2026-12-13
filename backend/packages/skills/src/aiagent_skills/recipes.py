@@ -477,6 +477,36 @@ class PostgresRecipeStore:
             row = cur.fetchone()
             return _row_to_recipe_record(_row_to_dict(row, cur)) if row is not None else None
 
+    def list_recipes(
+        self,
+        tenant_id: str,
+        *,
+        workspace_id: str | None = None,
+        limit: int = 100,
+    ) -> list[RecipeRecord]:
+        with self._tx(tenant_id) as conn:
+            if workspace_id is not None:
+                cur = conn.execute(
+                    """
+                    SELECT * FROM agent.agent_recipes
+                    WHERE tenant_id = %s AND workspace_id = %s
+                    ORDER BY updated_at DESC
+                    LIMIT %s
+                    """,
+                    (tenant_id, workspace_id, int(limit)),
+                )
+            else:
+                cur = conn.execute(
+                    """
+                    SELECT * FROM agent.agent_recipes
+                    WHERE tenant_id = %s
+                    ORDER BY updated_at DESC
+                    LIMIT %s
+                    """,
+                    (tenant_id, int(limit)),
+                )
+            return [_row_to_recipe_record(_row_to_dict(r, cur)) for r in cur.fetchall()]
+
     def approve_recipe(
         self,
         tenant_id: str,
