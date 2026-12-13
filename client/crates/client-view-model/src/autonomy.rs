@@ -4,19 +4,14 @@
 use serde::{Deserialize, Serialize};
 
 /// Goal recurrence mode. `OneShot` is the safe default; infinite execution is never enabled by default.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum GoalKindVm {
+    #[default]
     OneShot,
     Periodic,
     UntilAchieved,
     UntilStopped,
-}
-
-impl Default for GoalKindVm {
-    fn default() -> Self {
-        Self::OneShot
-    }
 }
 
 /// Persistent Goal creation & status control view-model (R1/R2/R3/R11).
