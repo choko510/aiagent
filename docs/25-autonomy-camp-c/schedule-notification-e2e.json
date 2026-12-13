@@ -1,0 +1,15 @@
+{
+  "testFiles": [
+    "backend/tests/test_camp_c_goals_and_schedules_pg.py",
+    "backend/tests/test_camp_c_endless_and_notifications_pg.py",
+    "backend/tests/test_camp_c_e2e_and_privacy_pg.py"
+  ],
+  "scenarios": [
+    "POST/GET/PATCH /v1/schedules + pause/resume/disable + If-Match CAS + Idempotency-Key + min 60s cron + DST",
+    "IANA TZ quiet hours (Asia/Tokyo, America/New_York DST spring-forward/fall-back)",
+    "Compatible digest grouping by (tenant, owner, workspace, binding, destination, locale, trust_level, purpose)",
+    "Durable idempotent flush_due_digests_to_outbox into agent.notification_intents (owner/workspace-scoped on HTTP API)",
+    "REQUIRED_ALERT / ACTION_APPROVAL never suppressed during quiet hours",
+    "Watch/Change alerts routed through unified route_notification_tx with watch TZ & binding quiet hours"
+  ]
+}

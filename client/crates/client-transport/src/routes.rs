@@ -278,6 +278,12 @@ pub const ROUTE_INTELLIGENCE_STATUS: &str = "/v1/intelligence/status";
 pub const ROUTE_RESOURCES: &str = "/v1/resources";
 pub const ROUTE_TASKS: &str = "/v1/tasks";
 pub const ROUTE_CAMPAIGNS: &str = "/v1/campaigns";
+pub const ROUTE_GOALS: &str = "/v1/goals";
+pub const ROUTE_SCHEDULES: &str = "/v1/schedules";
+pub const ROUTE_INTELLIGENCE_RADAR_AUTONOMOUS: &str = "/v1/intelligence/radar/autonomous";
+pub const ROUTE_INTELLIGENCE_RADAR_FRONTIERS: &str = "/v1/intelligence/radar/frontiers";
+pub const ROUTE_NOTIFICATIONS_EVALUATE: &str = "/v1/notifications/evaluate";
+pub const ROUTE_NOTIFICATIONS_DIGEST_FLUSH: &str = "/v1/notifications/digest/flush";
 pub const ROUTE_MEMORY_CONSENTS: &str = "/v1/memory/consents";
 pub const ROUTE_MEMORY_SEMANTIC_STATUS: &str = "/v1/memory/semantic/status";
 pub const ROUTE_MEMORY_SEMANTIC_REINDEX: &str = "/v1/memory/semantic/reindex";
@@ -326,6 +332,30 @@ pub fn route_task_context_policy(task_id: &str) -> String {
 #[must_use]
 pub fn route_campaign_action(campaign_id: &str, action: &str) -> String {
     format!("/v1/campaigns/{campaign_id}/{action}")
+}
+
+pub fn route_goal(goal_id: &str) -> Result<String, &'static str> {
+    Ok(format!("{ROUTE_GOALS}/{}", validate_segment(goal_id)?))
+}
+
+pub fn route_goal_action(goal_id: &str, action: &str) -> Result<String, &'static str> {
+    Ok(format!(
+        "{ROUTE_GOALS}/{}/{}",
+        validate_segment(goal_id)?,
+        validate_segment(action)?
+    ))
+}
+
+pub fn route_schedule(schedule_id: &str) -> Result<String, &'static str> {
+    Ok(format!("{ROUTE_SCHEDULES}/{}", validate_segment(schedule_id)?))
+}
+
+pub fn route_schedule_action(schedule_id: &str, action: &str) -> Result<String, &'static str> {
+    Ok(format!(
+        "{ROUTE_SCHEDULES}/{}/{}",
+        validate_segment(schedule_id)?,
+        validate_segment(action)?
+    ))
 }
 
 #[must_use]

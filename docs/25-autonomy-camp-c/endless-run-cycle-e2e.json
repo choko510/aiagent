@@ -1,0 +1,15 @@
+{
+  "testFiles": [
+    "backend/tests/test_camp_c_endless_and_notifications_pg.py",
+    "backend/tests/test_camp_c_e2e_and_privacy_pg.py"
+  ],
+  "result": "11 passed (7 + 4)",
+  "scenarios": [
+    "Cycle 1 -> Cycle 2 -> Cycle 3 -> StopPolicy TARGET_REACHED with cost ledger accounting",
+    "Least-privilege role split: aiagent_runtime settles (auto_dispatch=False) -> aiagent_relay dispatches Cycle 2 via dispatch_pending_campaigns",
+    "Verifier-gated success: verified_success=False never increments campaign successes",
+    "UNKNOWN_EFFECT transitions to WAITING_RECONCILIATION with 0 blind retry",
+    "QUOTA_WAIT (429 + retry_after_utc) -> 0 busy-loop dispatches -> relay reconcile_quota_wait_campaigns resume",
+    "Orphaned task crash recovery (reconcile_orphaned_campaign_tasks) -> 0 duplicate cycles"
+  ]
+}

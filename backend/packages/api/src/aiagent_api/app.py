@@ -773,9 +773,11 @@ def create_app(
     from .completion_routes import build_completion_router
     from .device_routes import build_device_router
     from .idempotency_receipt_routes import build_idempotency_receipt_router
+    from .schedule_routes import register_schedule_routes
 
     app.include_router(build_device_router(get_db, scope))
     app.include_router(build_completion_router(get_db, scope))
+    register_schedule_routes(app, get_db=get_db, scope_dep=scope)
     app.include_router(build_idempotency_receipt_router(get_db, scope))
     app.include_router(build_asr_router(scope, container=asr_container))
 

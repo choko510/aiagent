@@ -1,8 +1,33 @@
-"""Goal-driven Autonomous Opportunity Radar with bounded exploration, dedup, feedback weighting, and Watch approval (BE-18, BE-19, BE-20)."""
+"""Goal-driven Autonomous Opportunity Radar with bounded exploration, dedup, feedback weighting,
+durable PostgreSQL frontier persistence, and multi-cycle iterative discovery (BE-18..BE-20, CAMP-C R5/R6).
+"""
 
 from __future__ import annotations
 
+import threading
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta
+from typing import Any, Literal, Protocol
+
+from aiagent_core.db import Database
+from aiagent_domain import sha256_hex, uuid7
+from psycopg.types.json import Jsonb
+from pydantic import BaseModel, ConfigDict, Field, field_validator
+
+from .contracts import EntityKind, IntelligenceError, Principal, SourceRecord, ensure_utc
+from .opportunity_radar import (
+    DiscoveryOutcome,
+    DiscoveryStatus,
+    RadarCandidateEntry,
+    RadarProviderAdapter,
+    SlotStrategy,
+    execute_discovery_plan,
+)
+from .opportunity_radar import DiscoveryPlan as RadarDiscoveryPlan
+from .opportunity_radar import DiscoverySlot as RadarDiscoverySlot
+
+NextDiscoveryAction = Literal["CONTINUE", "BACKOFF", "IDLE", "STOP"]
 
 
 @dataclass(frozen=True)
@@ -23,20 +48,1122 @@ class DiscoveryPlan:
 
 @dataclass
 class EventOrderingGuard:
-    """Rejects duplicate and out-of-order external events per stream."""
+    """Thread-safe, tenant/owner/workspace-scoped duplicate & out-of-order event guard."""
 
-    _last_seq_by_stream: dict[str, int] = field(default_factory=dict)
-    _seen_ids: set[str] = field(default_factory=set)
+    _last_seq_by_stream: dict[tuple[tuple[str, str, str] | None, str], int] = field(default_factory=dict)
+    _seen_ids: set[tuple[tuple[str, str, str] | None, str]] = field(default_factory=set)
+    _lock: threading.Lock = field(default_factory=threading.Lock, repr=False, compare=False)
 
-    def accept(self, *, stream_id: str, event_id: str, sequence: int) -> bool:
-        if event_id in self._seen_ids:
-            return False
-        last = self._last_seq_by_stream.get(stream_id, -1)
-        if sequence <= last:
-            return False
-        self._seen_ids.add(event_id)
-        self._last_seq_by_stream[stream_id] = sequence
-        return True
+    def accept(
+        self,
+        *,
+        stream_id: str,
+        event_id: str,
+        sequence: int,
+        scope_key: tuple[str, str, str] | None = None,
+    ) -> bool:
+        with self._lock:
+            seen_key = (scope_key, event_id)
+            stream_key = (scope_key, stream_id)
+            if seen_key in self._seen_ids:
+                return False
+            last = self._last_seq_by_stream.get(stream_key, -1)
+            if sequence <= last:
+                return False
+            self._seen_ids.add(seen_key)
+            self._last_seq_by_stream[stream_key] = sequence
+            return True
+
+
+class ConnectorDiscoveryProviderPort(Protocol):
+    """Typed read-only protocol for CAMP-F Keepa/Buyback/Hotel providers invoked via Tool Registry.
+
+    CAMP-C never duplicates merchant API clients; connectors implement this read-only contract.
+    """
+
+    @property
+    def provider_id(self) -> str: ...
+
+    def discover_candidates(
+        self,
+        *,
+        slot: RadarDiscoverySlot,
+        principal: Principal,
+        max_items: int,
+    ) -> Sequence[SourceRecord]: ...
+
+
+class AuthorizedEventWakeEnvelope(BaseModel):
+    """Typed event-wake schema & dedup key contract for CAMP-H X/Gmail/webhook event wakes."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    schema_version: Literal["1.0"] = "1.0"
+    event_id: str = Field(min_length=1, max_length=128)
+    stream_id: str = Field(min_length=1, max_length=128)
+    provider: Literal["x", "gmail", "connector", "webhook", "schedule"]
+    tenant_id: str = Field(min_length=1, max_length=128)
+    owner_user_id: str = Field(min_length=1, max_length=128)
+    workspace_id: str = Field(min_length=1, max_length=128)
+    goal_id: str = Field(min_length=1, max_length=128)
+    sequence: int = Field(ge=0)
+    occurred_at: datetime
+    payload_digest: str = Field(min_length=1, max_length=128)
+    hints: dict[str, Any] = Field(default_factory=dict)
+
+    @field_validator("occurred_at", mode="before")
+    @classmethod
+    def _val_occurred_at(cls, v: Any) -> datetime | None:
+        return ensure_utc(v, field_name="occurred_at")
+
+    def dedup_key(self) -> str:
+        return sha256_hex(
+            f"{self.tenant_id}|{self.provider}|{self.stream_id}|{self.event_id}|{self.sequence}"
+        )
+
+
+@dataclass(frozen=True)
+class FeedbackExclusionSnapshot:
+    """Active user exclusions resolved from `agent.feedback_learning_entries`."""
+
+    excluded_sources: frozenset[str] = frozenset()
+    excluded_categories: frozenset[str] = frozenset()
+    excluded_tags: frozenset[str] = frozenset()
+    excluded_candidate_keys: frozenset[str] = frozenset()
+    feedback_version: int | None = None
+
+
+class FeedbackPort(Protocol):
+    """Typed read-only port for resolving active user feedback exclusions."""
+
+    def get_exclusions(
+        self,
+        principal: Principal,
+        *,
+        goal_id: str | None = None,
+    ) -> FeedbackExclusionSnapshot: ...
+
+
+def _collect_string_values(raw: Any) -> list[str]:
+    if isinstance(raw, str) and raw.strip():
+        return [raw.strip().lower()]
+    if isinstance(raw, Sequence) and not isinstance(raw, (str, bytes, bytearray)):
+        return [str(v).strip().lower() for v in raw if isinstance(v, str) and v.strip()]
+    return []
+
+
+class PostgresFeedbackPort:
+    """Reads latest active `intent='exclusion'` entries from `agent.feedback_learning_entries`."""
+
+    def __init__(self, db: Database) -> None:
+        self.db = db
+
+    def get_exclusions(
+        self,
+        principal: Principal,
+        *,
+        goal_id: str | None = None,
+    ) -> FeedbackExclusionSnapshot:
+        with self.db.tx(tenant=principal.tenant_id) as c:
+            rows = c.execute(
+                "SELECT scope, scope_id, entry_key, version, intent, value_json, active"
+                " FROM ("
+                "   SELECT DISTINCT ON (scope, scope_id, entry_key)"
+                "     scope, scope_id, entry_key, version, intent, value_json, active"
+                "   FROM agent.feedback_learning_entries"
+                "   WHERE tenant_id=%s AND owner_user_id=%s AND workspace_id=%s"
+                "   ORDER BY scope, scope_id, entry_key, version DESC"
+                " ) latest"
+                " WHERE active = true AND intent = 'exclusion'",
+                (principal.tenant_id, principal.owner_user_id, principal.workspace_id),
+            ).fetchall()
+
+        sources: set[str] = set()
+        categories: set[str] = set()
+        tags: set[str] = set()
+        candidate_keys: set[str] = set()
+        max_version: int | None = None
+
+        for row in rows:
+            scope = str(row["scope"])
+            scope_id = str(row["scope_id"])
+            if scope in {"watch", "project", "task"} and goal_id is not None and scope_id != goal_id:
+                continue
+            ver = int(row["version"])
+            max_version = ver if max_version is None else max(max_version, ver)
+
+            key = str(row["entry_key"]).strip().lower()
+            val = row["value_json"]
+            if isinstance(val, Mapping):
+                sources.update(_collect_string_values(val.get("source")))
+                sources.update(_collect_string_values(val.get("excludedSources")))
+                sources.update(_collect_string_values(val.get("excluded_sources")))
+                categories.update(_collect_string_values(val.get("category")))
+                categories.update(_collect_string_values(val.get("excludedCategories")))
+                categories.update(_collect_string_values(val.get("excluded_categories")))
+                tags.update(_collect_string_values(val.get("tag")))
+                tags.update(_collect_string_values(val.get("tags")))
+                tags.update(_collect_string_values(val.get("excludedTags")))
+                tags.update(_collect_string_values(val.get("excluded_tags")))
+                candidate_keys.update(_collect_string_values(val.get("candidateKey")))
+                candidate_keys.update(_collect_string_values(val.get("candidateKeys")))
+            else:
+                items = _collect_string_values(val)
+                if "source" in key or "provider" in key:
+                    sources.update(items)
+                elif "category" in key or "cat" in key:
+                    categories.update(items)
+                elif "candidate" in key:
+                    candidate_keys.update(items)
+                else:
+                    tags.update(items)
+                    categories.update(items)
+
+        return FeedbackExclusionSnapshot(
+            excluded_sources=frozenset(sources),
+            excluded_categories=frozenset(categories),
+            excluded_tags=frozenset(tags),
+            excluded_candidate_keys=frozenset(candidate_keys),
+            feedback_version=max_version,
+        )
+
+
+@dataclass(frozen=True)
+class DiscoveryFrontierRecord:
+    """Durable row representation for `agent.discovery_frontiers`."""
+
+    frontier_id: str
+    tenant_id: str
+    owner_user_id: str
+    workspace_id: str
+    goal_id: str | None
+    goal_revision: int
+    plan_id: str
+    cycle_number: int
+    query_revision: int
+    strategy_version: str
+    status: DiscoveryStatus
+    slots_json: list[dict[str, Any]]
+    explored_slots_json: list[str]
+    unexplored_slots_json: list[dict[str, str]]
+    candidates_json: list[dict[str, Any]]
+    excluded_reasons_json: list[dict[str, Any]]
+    bias_warnings_json: list[str]
+    coverage_ratio: float
+    population_known: bool
+    actual_cost_micro_usd: int
+    feedback_version: int | None
+    next_plan_json: dict[str, Any]
+    created_at: datetime
+    updated_at: datetime
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "frontierId": self.frontier_id,
+            "tenantId": self.tenant_id,
+            "ownerUserId": self.owner_user_id,
+            "workspaceId": self.workspace_id,
+            "goalId": self.goal_id,
+            "goalRevision": self.goal_revision,
+            "planId": self.plan_id,
+            "cycleNumber": self.cycle_number,
+            "queryRevision": self.query_revision,
+            "strategyVersion": self.strategy_version,
+            "status": self.status,
+            "slots": self.slots_json,
+            "exploredSlots": self.explored_slots_json,
+            "unexploredSlots": self.unexplored_slots_json,
+            "candidates": self.candidates_json,
+            "excludedReasons": self.excluded_reasons_json,
+            "biasWarnings": self.bias_warnings_json,
+            "coverageRatio": self.coverage_ratio,
+            "populationKnown": self.population_known,
+            "actualCostMicroUsd": self.actual_cost_micro_usd,
+            "feedbackVersion": self.feedback_version,
+            "nextPlan": self.next_plan_json,
+            "createdAt": self.created_at.isoformat(),
+            "updatedAt": self.updated_at.isoformat(),
+        }
+
+
+class DiscoveryFrontierStore(Protocol):
+    def save_frontier(self, principal: Principal, frontier: DiscoveryFrontierRecord) -> DiscoveryFrontierRecord: ...
+
+    def list_frontiers_for_goal(
+        self,
+        principal: Principal,
+        goal_id: str,
+        *,
+        limit: int = 50,
+    ) -> list[DiscoveryFrontierRecord]: ...
+
+    def get_latest_frontier(
+        self,
+        principal: Principal,
+        *,
+        goal_id: str | None = None,
+        plan_id: str | None = None,
+    ) -> DiscoveryFrontierRecord | None: ...
+
+    def get_seen_candidate_keys(
+        self,
+        principal: Principal,
+        *,
+        goal_id: str | None = None,
+        plan_id: str | None = None,
+    ) -> frozenset[str]: ...
+
+
+class InMemoryDiscoveryFrontierStore:
+    """Thread-safe in-memory frontier store for non-PG unit tests."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._rows: dict[tuple[str, str, str, str, int], DiscoveryFrontierRecord] = {}
+
+    def save_frontier(self, principal: Principal, frontier: DiscoveryFrontierRecord) -> DiscoveryFrontierRecord:
+        if (frontier.tenant_id, frontier.owner_user_id, frontier.workspace_id) != principal.scope_key():
+            raise IntelligenceError("CROSS_OWNER_DENIED", "frontier scope mismatch", http_status=404)
+        with self._lock:
+            self._rows[(*principal.scope_key(), frontier.plan_id, frontier.cycle_number)] = frontier
+        return frontier
+
+    def list_frontiers_for_goal(
+        self,
+        principal: Principal,
+        goal_id: str,
+        *,
+        limit: int = 50,
+    ) -> list[DiscoveryFrontierRecord]:
+        scope = principal.scope_key()
+        with self._lock:
+            matched = [r for k, r in self._rows.items() if k[:3] == scope and r.goal_id == goal_id]
+        matched.sort(key=lambda r: (r.cycle_number, r.created_at), reverse=True)
+        return matched[:limit]
+
+    def get_latest_frontier(
+        self,
+        principal: Principal,
+        *,
+        goal_id: str | None = None,
+        plan_id: str | None = None,
+    ) -> DiscoveryFrontierRecord | None:
+        scope = principal.scope_key()
+        with self._lock:
+            matched = [
+                r
+                for k, r in self._rows.items()
+                if k[:3] == scope
+                and (goal_id is None or r.goal_id == goal_id)
+                and (plan_id is None or r.plan_id == plan_id)
+            ]
+        if not matched:
+            return None
+        matched.sort(key=lambda r: (r.cycle_number, r.created_at), reverse=True)
+        return matched[0]
+
+    def get_seen_candidate_keys(
+        self,
+        principal: Principal,
+        *,
+        goal_id: str | None = None,
+        plan_id: str | None = None,
+    ) -> frozenset[str]:
+        scope = principal.scope_key()
+        seen: set[str] = set()
+        with self._lock:
+            for k, r in self._rows.items():
+                if k[:3] != scope:
+                    continue
+                if goal_id is not None and r.goal_id != goal_id:
+                    continue
+                if plan_id is not None and r.plan_id != plan_id:
+                    continue
+                for cand in r.candidates_json:
+                    ck = cand.get("candidateKey")
+                    rk = cand.get("recordKey")
+                    if isinstance(ck, str) and ck:
+                        seen.add(ck)
+                    if isinstance(rk, str) and rk:
+                        seen.add(rk)
+        return frozenset(seen)
+
+
+class PostgresDiscoveryFrontierStore:
+    """PostgreSQL RLS-enforced durable store backed by `agent.discovery_frontiers` (migration 0075)."""
+
+    def __init__(self, db: Database) -> None:
+        self.db = db
+
+    @staticmethod
+    def _row_to_record(row: Mapping[str, Any]) -> DiscoveryFrontierRecord:
+        return DiscoveryFrontierRecord(
+            frontier_id=str(row["id"]),
+            tenant_id=str(row["tenant_id"]),
+            owner_user_id=str(row["owner_user_id"]),
+            workspace_id=str(row["workspace_id"]),
+            goal_id=str(row["goal_id"]) if row.get("goal_id") is not None else None,
+            goal_revision=int(row["goal_revision"]),
+            plan_id=str(row["plan_id"]),
+            cycle_number=int(row["cycle_number"]),
+            query_revision=int(row["query_revision"]),
+            strategy_version=str(row["strategy_version"]),
+            status=row["status"],
+            slots_json=list(row["slots_json"] or []),
+            explored_slots_json=list(row["explored_slots_json"] or []),
+            unexplored_slots_json=list(row["unexplored_slots_json"] or []),
+            candidates_json=list(row["candidates_json"] or []),
+            excluded_reasons_json=list(row["excluded_reasons_json"] or []),
+            bias_warnings_json=list(row["bias_warnings_json"] or []),
+            coverage_ratio=float(row["coverage_ratio"]),
+            population_known=bool(row["population_known"]),
+            actual_cost_micro_usd=int(row["actual_cost_micro_usd"]),
+            feedback_version=int(row["feedback_version"]) if row.get("feedback_version") is not None else None,
+            next_plan_json=dict(row["next_plan_json"] or {}),
+            created_at=row["created_at"],
+            updated_at=row["updated_at"],
+        )
+
+    def save_frontier(self, principal: Principal, frontier: DiscoveryFrontierRecord) -> DiscoveryFrontierRecord:
+        if (frontier.tenant_id, frontier.owner_user_id, frontier.workspace_id) != principal.scope_key():
+            raise IntelligenceError("CROSS_OWNER_DENIED", "frontier scope mismatch", http_status=404)
+        with self.db.tx(tenant=principal.tenant_id) as c:
+            row = c.execute(
+                "INSERT INTO agent.discovery_frontiers"
+                " (tenant_id, id, owner_user_id, workspace_id, goal_id, goal_revision, plan_id,"
+                "  cycle_number, query_revision, strategy_version, status,"
+                "  slots_json, explored_slots_json, unexplored_slots_json, candidates_json,"
+                "  excluded_reasons_json, bias_warnings_json, coverage_ratio, population_known,"
+                "  actual_cost_micro_usd, feedback_version, next_plan_json)"
+                " VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)"
+                " ON CONFLICT (tenant_id, plan_id, cycle_number) DO UPDATE SET"
+                "   goal_revision = EXCLUDED.goal_revision,"
+                "   query_revision = EXCLUDED.query_revision,"
+                "   strategy_version = EXCLUDED.strategy_version,"
+                "   status = EXCLUDED.status,"
+                "   slots_json = EXCLUDED.slots_json,"
+                "   explored_slots_json = EXCLUDED.explored_slots_json,"
+                "   unexplored_slots_json = EXCLUDED.unexplored_slots_json,"
+                "   candidates_json = EXCLUDED.candidates_json,"
+                "   excluded_reasons_json = EXCLUDED.excluded_reasons_json,"
+                "   bias_warnings_json = EXCLUDED.bias_warnings_json,"
+                "   coverage_ratio = EXCLUDED.coverage_ratio,"
+                "   population_known = EXCLUDED.population_known,"
+                "   actual_cost_micro_usd = EXCLUDED.actual_cost_micro_usd,"
+                "   feedback_version = EXCLUDED.feedback_version,"
+                "   next_plan_json = EXCLUDED.next_plan_json,"
+                "   updated_at = now()"
+                " WHERE agent.discovery_frontiers.owner_user_id = EXCLUDED.owner_user_id"
+                "   AND agent.discovery_frontiers.workspace_id = EXCLUDED.workspace_id"
+                " RETURNING *",
+                (
+                    principal.tenant_id,
+                    frontier.frontier_id,
+                    principal.owner_user_id,
+                    principal.workspace_id,
+                    frontier.goal_id,
+                    frontier.goal_revision,
+                    frontier.plan_id,
+                    frontier.cycle_number,
+                    frontier.query_revision,
+                    frontier.strategy_version,
+                    frontier.status,
+                    Jsonb(frontier.slots_json),
+                    Jsonb(frontier.explored_slots_json),
+                    Jsonb(frontier.unexplored_slots_json),
+                    Jsonb(frontier.candidates_json),
+                    Jsonb(frontier.excluded_reasons_json),
+                    Jsonb(frontier.bias_warnings_json),
+                    frontier.coverage_ratio,
+                    frontier.population_known,
+                    frontier.actual_cost_micro_usd,
+                    frontier.feedback_version,
+                    Jsonb(frontier.next_plan_json),
+                ),
+            ).fetchone()
+        if row is None:
+            raise IntelligenceError("CROSS_OWNER_DENIED", "frontier upsert denied by owner scope", http_status=404)
+        return self._row_to_record(row)
+
+    def list_frontiers_for_goal(
+        self,
+        principal: Principal,
+        goal_id: str,
+        *,
+        limit: int = 50,
+    ) -> list[DiscoveryFrontierRecord]:
+        with self.db.tx(tenant=principal.tenant_id) as c:
+            rows = c.execute(
+                "SELECT * FROM agent.discovery_frontiers"
+                " WHERE tenant_id=%s AND owner_user_id=%s AND workspace_id=%s AND goal_id=%s"
+                " ORDER BY cycle_number DESC, created_at DESC LIMIT %s",
+                (principal.tenant_id, principal.owner_user_id, principal.workspace_id, goal_id, limit),
+            ).fetchall()
+        return [self._row_to_record(r) for r in rows]
+
+    def get_latest_frontier(
+        self,
+        principal: Principal,
+        *,
+        goal_id: str | None = None,
+        plan_id: str | None = None,
+    ) -> DiscoveryFrontierRecord | None:
+        clauses = ["tenant_id=%s", "owner_user_id=%s", "workspace_id=%s"]
+        params: list[Any] = [principal.tenant_id, principal.owner_user_id, principal.workspace_id]
+        if goal_id is not None:
+            clauses.append("goal_id=%s")
+            params.append(goal_id)
+        if plan_id is not None:
+            clauses.append("plan_id=%s")
+            params.append(plan_id)
+        sql = (
+            "SELECT * FROM agent.discovery_frontiers"
+            f" WHERE {' AND '.join(clauses)}"
+            " ORDER BY cycle_number DESC, created_at DESC LIMIT 1"
+        )
+        with self.db.tx(tenant=principal.tenant_id) as c:
+            row = c.execute(sql, tuple(params)).fetchone()
+        return self._row_to_record(row) if row is not None else None
+
+    def get_seen_candidate_keys(
+        self,
+        principal: Principal,
+        *,
+        goal_id: str | None = None,
+        plan_id: str | None = None,
+    ) -> frozenset[str]:
+        clauses = ["tenant_id=%s", "owner_user_id=%s", "workspace_id=%s"]
+        params: list[Any] = [principal.tenant_id, principal.owner_user_id, principal.workspace_id]
+        if goal_id is not None:
+            clauses.append("goal_id=%s")
+            params.append(goal_id)
+        if plan_id is not None:
+            clauses.append("plan_id=%s")
+            params.append(plan_id)
+        sql = f"SELECT candidates_json FROM agent.discovery_frontiers WHERE {' AND '.join(clauses)}"
+        with self.db.tx(tenant=principal.tenant_id) as c:
+            rows = c.execute(sql, tuple(params)).fetchall()
+        seen: set[str] = set()
+        for row in rows:
+            for cand in row["candidates_json"] or []:
+                if isinstance(cand, Mapping):
+                    ck = cand.get("candidateKey")
+                    rk = cand.get("recordKey")
+                    if isinstance(ck, str) and ck:
+                        seen.add(ck)
+                    if isinstance(rk, str) and rk:
+                        seen.add(rk)
+        return frozenset(seen)
+
+
+@dataclass(frozen=True)
+class AutonomousDiscoveryCycleResult:
+    """Result of executing one autonomous discovery cycle."""
+
+    frontier: DiscoveryFrontierRecord
+    plan: RadarDiscoveryPlan | None
+    outcome: DiscoveryOutcome | None
+    new_candidates: tuple[RadarCandidateEntry, ...]
+    next_action: NextDiscoveryAction
+    feedback_exclusions: FeedbackExclusionSnapshot
+    searches_executed: int
+    skipped_reason: str | None = None
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "frontier": self.frontier.to_dict(),
+            "outcome": self.outcome.to_dict() if self.outcome is not None else None,
+            "newCandidates": [c.to_dict() for c in self.new_candidates],
+            "nextAction": self.next_action,
+            "searchesExecuted": self.searches_executed,
+            "skippedReason": self.skipped_reason,
+            "autoPurchaseExecuted": False,
+            "autoNotifyExecuted": False,
+            "autoWatchRegistered": False,
+        }
+
+
+class AutonomousDiscoveryLoop:
+    """Multi-cycle autonomous discovery engine backed by durable PG frontiers and user feedback exclusions.
+
+    - Cycle 1 builds an initial DiscoveryPlan with >=1 exploration slot (RAD-003), executes via the
+      authorized adapter, persists frontier/coverage/unexplored/cost, and reformulates queries for Cycle 2.
+    - Cycle 2+ loads prior frontier + active feedback exclusions, executes reformulated queries to
+      discover previously unknown candidates, and persists the updated frontier.
+    - Zero-new-evidence cycles transition to BACKOFF/STOP so no infinite search loop can occur.
+    """
+
+    def __init__(
+        self,
+        *,
+        frontier_store: DiscoveryFrontierStore,
+        adapter: RadarProviderAdapter,
+        feedback_port: FeedbackPort | None = None,
+        planner: AutonomousDiscoveryPlanner | None = None,
+        event_ordering: EventOrderingGuard | None = None,
+        strategy_version: str = "radar.v2",
+        default_backoff_seconds: int = 3600,
+    ) -> None:
+        self.frontier_store = frontier_store
+        self.adapter = adapter
+        self.feedback_port = feedback_port
+        self.planner = planner or AutonomousDiscoveryPlanner()
+        self.event_ordering = event_ordering or EventOrderingGuard()
+        self.strategy_version = strategy_version
+        self.default_backoff_seconds = max(60, int(default_backoff_seconds))
+
+    def _collect_executed_queries(
+        self,
+        principal: Principal,
+        *,
+        goal_id: str | None,
+        plan_id: str,
+        prior: DiscoveryFrontierRecord | None,
+    ) -> set[str]:
+        executed: set[str] = set()
+        frontiers: list[DiscoveryFrontierRecord] = []
+        if goal_id is not None:
+            frontiers = self.frontier_store.list_frontiers_for_goal(principal, goal_id, limit=50)
+        elif prior is not None:
+            frontiers = [prior]
+        for fr in frontiers:
+            explored_keys = set(fr.explored_slots_json)
+            for s in fr.slots_json:
+                if not isinstance(s, Mapping):
+                    continue
+                q = str(s.get("query") or "").strip().lower()
+                skey = str(s.get("slotKey") or "")
+                if q and (not skey or skey in explored_keys):
+                    executed.add(q)
+        return executed
+
+    @staticmethod
+    def _slot_from_dict(raw: Mapping[str, Any], *, default_region: str, default_kind: EntityKind) -> RadarDiscoverySlot:
+        raw_strategy = str(raw.get("strategy") or "search_expansion")
+        valid_strategies: dict[str, SlotStrategy] = {
+            "category": "category",
+            "deal_feed": "deal_feed",
+            "search_expansion": "search_expansion",
+            "changed_collection": "changed_collection",
+        }
+        strategy: SlotStrategy = valid_strategies.get(raw_strategy, "search_expansion")
+        return RadarDiscoverySlot(
+            provider_id=str(raw["provider_id"]),
+            strategy=strategy,
+            query=str(raw["query"]),
+            region=str(raw.get("region") or default_region),
+            category=str(raw.get("category") or "general"),
+            entity_kind=raw.get("entity_kind", default_kind),
+            is_exploration=bool(raw.get("is_exploration", True)),
+            admission=raw.get("admission", "ALLOWED"),
+            page_cursor=str(raw["page_cursor"]) if raw.get("page_cursor") is not None else None,
+        )
+
+    @staticmethod
+    def _slot_to_dict(slot: RadarDiscoverySlot, *, tenant_id: str, plan_id: str, strategy_version: str) -> dict[str, Any]:
+        return {
+            "slotKey": slot.slot_key(tenant_id, plan_id, strategy_version),
+            "provider_id": slot.provider_id,
+            "strategy": slot.strategy,
+            "query": slot.query,
+            "region": slot.region,
+            "category": slot.category,
+            "entity_kind": slot.entity_kind,
+            "is_exploration": slot.is_exploration,
+            "admission": slot.admission,
+            "page_cursor": slot.page_cursor,
+        }
+
+    def _build_initial_slots(
+        self,
+        *,
+        seed_queries: Sequence[str],
+        providers: Sequence[str],
+        regions: tuple[str, ...],
+        categories: tuple[str, ...],
+        entity_kind: EntityKind,
+        exclusions: FeedbackExclusionSnapshot,
+        initial_slots: Sequence[RadarDiscoverySlot] = (),
+    ) -> list[RadarDiscoverySlot]:
+        excluded_sources = exclusions.excluded_sources
+        excluded_cats = exclusions.excluded_categories | exclusions.excluded_tags
+        slots: list[RadarDiscoverySlot] = []
+
+        if initial_slots:
+            for s in initial_slots:
+                if s.provider_id.lower() in excluded_sources:
+                    continue
+                if s.category.lower() in excluded_cats:
+                    continue
+                slots.append(s)
+        else:
+            primary_region = regions[0] if regions else "JP"
+            valid_providers = [p for p in providers if p.strip() and p.strip().lower() not in excluded_sources]
+            valid_cats = [c for c in categories if c.strip() and c.strip().lower() not in excluded_cats] or ["general"]
+            for idx, q in enumerate(seed_queries):
+                q_clean = q.strip()
+                if not q_clean:
+                    continue
+                for p in valid_providers:
+                    cat = valid_cats[idx % len(valid_cats)]
+                    slots.append(
+                        RadarDiscoverySlot(
+                            provider_id=p,
+                            strategy="search_expansion" if idx > 0 else "category",
+                            query=q_clean,
+                            region=primary_region,
+                            category=cat,
+                            entity_kind=entity_kind,
+                            is_exploration=(idx == 0 or idx % 2 == 1),
+                            admission="ALLOWED",
+                        )
+                    )
+
+        # RAD-003: Guarantee at least 1 explicit exploration slot when slots are non-empty.
+        if slots and not any(s.is_exploration for s in slots):
+            slots[0] = slots[0].model_copy(update={"is_exploration": True})
+        return slots
+
+    def _build_reformulated_next_slots(
+        self,
+        *,
+        current_slots: Sequence[RadarDiscoverySlot],
+        outcome: DiscoveryOutcome,
+        executed_queries: set[str],
+        expansion_queries: Sequence[str],
+        providers: Sequence[str],
+        regions: tuple[str, ...],
+        categories: tuple[str, ...],
+        entity_kind: EntityKind,
+        exclusions: FeedbackExclusionSnapshot,
+        tenant_id: str,
+        plan_id: str,
+    ) -> list[dict[str, Any]]:
+        excluded_sources = exclusions.excluded_sources
+        excluded_cats = exclusions.excluded_categories | exclusions.excluded_tags
+        next_slots: list[dict[str, Any]] = []
+        planned_queries: set[str] = set()
+
+        # 1. Re-queue retryable unexplored slots (e.g. MAX_REQUESTS_REACHED / MAX_EXPLORATION_SLOTS_REACHED),
+        #    never re-queuing permanently excluded or denied providers/categories.
+        retryable_reasons = {"MAX_REQUESTS_REACHED", "MAX_EXPLORATION_SLOTS_REACHED", "MAX_CANDIDATES_REACHED"}
+        slot_by_key = {
+            s.slot_key(tenant_id, plan_id, self.strategy_version): s for s in current_slots
+        }
+        for u in outcome.unexplored_slots:
+            if u.get("reason") not in retryable_reasons:
+                continue
+            orig = slot_by_key.get(u.get("slotKey", ""))
+            if orig is None:
+                continue
+            if orig.provider_id.lower() in excluded_sources or orig.category.lower() in excluded_cats:
+                continue
+            q_low = orig.query.strip().lower()
+            if q_low in executed_queries or q_low in planned_queries:
+                continue
+            planned_queries.add(q_low)
+            next_slots.append(
+                {
+                    "provider_id": orig.provider_id,
+                    "strategy": "search_expansion",
+                    "query": orig.query,
+                    "region": orig.region,
+                    "category": orig.category,
+                    "entity_kind": orig.entity_kind,
+                    "is_exploration": True,
+                    "admission": "ALLOWED",
+                    "page_cursor": orig.page_cursor,
+                }
+            )
+
+        # 2. Reformulate from explicit expansion queries not yet executed and not excluded.
+        primary_region = regions[0] if regions else "JP"
+        valid_providers = [p for p in providers if p.strip() and p.strip().lower() not in excluded_sources]
+        valid_cats = [c for c in categories if c.strip() and c.strip().lower() not in excluded_cats] or ["general"]
+        for idx, eq in enumerate(expansion_queries):
+            q_clean = eq.strip()
+            q_low = q_clean.lower()
+            if not q_clean or q_low in executed_queries or q_low in planned_queries:
+                continue
+            if any(tag in q_low for tag in excluded_cats):
+                continue
+            for p in valid_providers:
+                cat = valid_cats[idx % len(valid_cats)]
+                planned_queries.add(q_low)
+                next_slots.append(
+                    {
+                        "provider_id": p,
+                        "strategy": "search_expansion",
+                        "query": q_clean,
+                        "region": primary_region,
+                        "category": cat,
+                        "entity_kind": entity_kind,
+                        "is_exploration": True,
+                        "admission": "ALLOWED",
+                        "page_cursor": None,
+                    }
+                )
+                break  # one slot per expansion query per cycle to keep bounded
+
+        return next_slots
+
+    def run_cycle(
+        self,
+        *,
+        principal: Principal,
+        goal_id: str | None,
+        plan_id: str,
+        goal_revision: int = 1,
+        seed_queries: Sequence[str] = (),
+        initial_slots: Sequence[RadarDiscoverySlot] = (),
+        providers: Sequence[str] = (),
+        regions: tuple[str, ...] = ("JP",),
+        target_classes: tuple[EntityKind, ...] = ("product",),
+        categories: tuple[str, ...] = ("general",),
+        expansion_queries: Sequence[str] = (),
+        reference_records: Sequence[SourceRecord] = (),
+        max_requests: int = 20,
+        max_candidates: int = 100,
+        max_exploration_slots: int = 10,
+        target_currency: str = "JPY",
+        min_profit_minor: int | None = None,
+        deadline_at: datetime | None = None,
+        population_known: bool = False,
+        max_quote_age_seconds: int = 86_400,
+        wake_envelope: AuthorizedEventWakeEnvelope | None = None,
+        excluded_sources: Sequence[str] = (),
+        excluded_categories: Sequence[str] = (),
+        now: datetime | None = None,
+    ) -> AutonomousDiscoveryCycleResult:
+        """Run one bounded autonomous discovery cycle with durable PG frontier & feedback exclusions."""
+        eval_now = ensure_utc(now, field_name="now") or datetime.now(UTC)
+        eff_deadline = ensure_utc(deadline_at, field_name="deadline_at") or (eval_now + timedelta(minutes=15))
+
+        if wake_envelope is not None:
+            if (
+                wake_envelope.tenant_id,
+                wake_envelope.owner_user_id,
+                wake_envelope.workspace_id,
+            ) != principal.scope_key():
+                raise IntelligenceError("CROSS_OWNER_DENIED", "wake envelope principal mismatch", http_status=404)
+            if goal_id is not None and wake_envelope.goal_id != goal_id:
+                raise IntelligenceError("GOAL_MISMATCH", "wake envelope goal_id mismatch", http_status=400)
+            if not self.event_ordering.accept(
+                stream_id=wake_envelope.stream_id,
+                event_id=wake_envelope.dedup_key(),
+                sequence=wake_envelope.sequence,
+                scope_key=principal.scope_key(),
+            ):
+                prior_dup = self.frontier_store.get_latest_frontier(principal, goal_id=goal_id, plan_id=plan_id)
+                exclusions = (
+                    self.feedback_port.get_exclusions(principal, goal_id=goal_id)
+                    if self.feedback_port is not None
+                    else FeedbackExclusionSnapshot()
+                )
+                fallback_frontier = prior_dup or DiscoveryFrontierRecord(
+                    frontier_id=str(uuid7()),
+                    tenant_id=principal.tenant_id,
+                    owner_user_id=principal.owner_user_id,
+                    workspace_id=principal.workspace_id,
+                    goal_id=goal_id,
+                    goal_revision=goal_revision,
+                    plan_id=plan_id,
+                    cycle_number=0,
+                    query_revision=0,
+                    strategy_version="camp-c-v1",
+                    status="COMPLETED_EMPTY",
+                    slots_json=[],
+                    explored_slots_json=[],
+                    unexplored_slots_json=[],
+                    candidates_json=[],
+                    excluded_reasons_json=[],
+                    bias_warnings_json=[],
+                    coverage_ratio=0.0,
+                    population_known=population_known,
+                    actual_cost_micro_usd=0,
+                    feedback_version=exclusions.feedback_version,
+                    next_plan_json={"nextAction": "IDLE", "reason": "DUPLICATE_OR_OUT_OF_ORDER_WAKE"},
+                    created_at=eval_now,
+                    updated_at=eval_now,
+                )
+                return AutonomousDiscoveryCycleResult(
+                    frontier=fallback_frontier,
+                    plan=None,
+                    outcome=None,
+                    new_candidates=(),
+                    next_action="IDLE",
+                    feedback_exclusions=exclusions,
+                    searches_executed=0,
+                    skipped_reason="DUPLICATE_OR_OUT_OF_ORDER_WAKE",
+                )
+
+        prior = self.frontier_store.get_latest_frontier(principal, goal_id=goal_id, plan_id=plan_id)
+        seen_keys = self.frontier_store.get_seen_candidate_keys(principal, goal_id=goal_id, plan_id=plan_id)
+        base_exclusions = (
+            self.feedback_port.get_exclusions(principal, goal_id=goal_id)
+            if self.feedback_port is not None
+            else FeedbackExclusionSnapshot()
+        )
+        from dataclasses import replace as _dc_replace
+
+        exclusions = _dc_replace(
+            base_exclusions,
+            excluded_sources=frozenset(
+                base_exclusions.excluded_sources | {s.strip().lower() for s in excluded_sources if s.strip()}
+            ),
+            excluded_categories=frozenset(
+                base_exclusions.excluded_categories | {c.strip().lower() for c in excluded_categories if c.strip()}
+            ),
+        )
+
+        # If prior frontier already entered BACKOFF/STOP/IDLE and goal_revision hasn't advanced
+        # and no fresh wake arrived, short-circuit with 0 wasted searches!
+        if prior is not None:
+            prior_next_action = str(prior.next_plan_json.get("nextAction") or "")
+            if (
+                prior_next_action in {"BACKOFF", "STOP", "IDLE"}
+                and prior.goal_revision == goal_revision
+                and wake_envelope is None
+            ):
+                return AutonomousDiscoveryCycleResult(
+                    frontier=prior,
+                    plan=None,
+                    outcome=None,
+                    new_candidates=(),
+                    next_action=prior_next_action,  # type: ignore[arg-type]
+                    feedback_exclusions=exclusions,
+                    searches_executed=0,
+                    skipped_reason=f"PRIOR_FRONTIER_{prior_next_action}",
+                )
+
+        cycle_number = (prior.cycle_number + 1) if prior is not None else 1
+        query_revision = (prior.query_revision + 1) if prior is not None else 1
+        default_kind: EntityKind = target_classes[0] if target_classes else "product"
+        default_region = regions[0] if regions else "JP"
+
+        executed_queries = self._collect_executed_queries(
+            principal, goal_id=goal_id, plan_id=plan_id, prior=prior
+        )
+
+        # Build slots for this cycle: Cycle 1 uses seed/initial slots; Cycle 2+ uses prior next_plan_json.
+        slots: list[RadarDiscoverySlot] = []
+        if prior is not None and isinstance(prior.next_plan_json.get("slots"), list) and prior.next_plan_json["slots"]:
+            excluded_sources_set = exclusions.excluded_sources
+            excluded_cats = exclusions.excluded_categories | exclusions.excluded_tags
+            for raw_slot in prior.next_plan_json["slots"]:
+                if not isinstance(raw_slot, Mapping):
+                    continue
+                s = self._slot_from_dict(raw_slot, default_region=default_region, default_kind=default_kind)
+                if s.provider_id.lower() in excluded_sources_set or s.category.lower() in excluded_cats:
+                    continue
+                if any(tag in s.query.lower() for tag in excluded_cats):
+                    continue
+                slots.append(s)
+        else:
+            slots = self._build_initial_slots(
+                seed_queries=seed_queries,
+                providers=providers,
+                regions=regions,
+                categories=categories,
+                entity_kind=default_kind,
+                exclusions=exclusions,
+                initial_slots=initial_slots,
+            )
+
+        # If all candidate slots were filtered out (e.g. by feedback exclusions or exhaustion), enter STOP with 0 searches.
+        if not slots:
+            stop_next_plan: dict[str, Any] = {
+                "nextAction": "STOP",
+                "reason": "NO_ELIGIBLE_SLOTS_AFTER_EXCLUSIONS",
+                "backoffSeconds": self.default_backoff_seconds,
+                "slots": [],
+            }
+            empty_frontier = self.frontier_store.save_frontier(
+                principal,
+                DiscoveryFrontierRecord(
+                    frontier_id=str(uuid7()),
+                    tenant_id=principal.tenant_id,
+                    owner_user_id=principal.owner_user_id,
+                    workspace_id=principal.workspace_id,
+                    goal_id=goal_id,
+                    goal_revision=goal_revision,
+                    plan_id=plan_id,
+                    cycle_number=cycle_number,
+                    query_revision=query_revision,
+                    strategy_version=self.strategy_version,
+                    status="COMPLETED_EMPTY",
+                    slots_json=[],
+                    explored_slots_json=[],
+                    unexplored_slots_json=[],
+                    candidates_json=[],
+                    excluded_reasons_json=[{"reason": "ALL_SLOTS_FILTERED_BY_EXCLUSIONS"}],
+                    bias_warnings_json=["NO_ELIGIBLE_SLOTS_AFTER_EXCLUSIONS"],
+                    coverage_ratio=0.0,
+                    population_known=population_known,
+                    actual_cost_micro_usd=0,
+                    feedback_version=exclusions.feedback_version,
+                    next_plan_json=stop_next_plan,
+                    created_at=eval_now,
+                    updated_at=eval_now,
+                ),
+            )
+            return AutonomousDiscoveryCycleResult(
+                frontier=empty_frontier,
+                plan=None,
+                outcome=None,
+                new_candidates=(),
+                next_action="STOP",
+                feedback_exclusions=exclusions,
+                searches_executed=0,
+                skipped_reason="NO_ELIGIBLE_SLOTS_AFTER_EXCLUSIONS",
+            )
+
+        radar_plan = RadarDiscoveryPlan(
+            plan_id=plan_id,
+            tenant_id=principal.tenant_id,
+            owner_user_id=principal.owner_user_id,
+            workspace_id=principal.workspace_id,
+            goal_revision=goal_revision,
+            target_classes=target_classes,
+            regions=regions,
+            excluded_sources=tuple(sorted(exclusions.excluded_sources)),
+            excluded_categories=tuple(sorted(exclusions.excluded_categories | exclusions.excluded_tags)),
+            slots=tuple(slots),
+            max_requests=max_requests,
+            max_candidates=max_candidates,
+            max_exploration_slots=max_exploration_slots,
+            target_currency=target_currency,
+            min_profit_minor=min_profit_minor,
+            deadline_at=eff_deadline,
+            strategy_version=self.strategy_version,
+        )
+
+        outcome = execute_discovery_plan(
+            radar_plan,
+            principal=principal,
+            adapter=self.adapter,
+            reference_records=reference_records,
+            population_known=population_known,
+            max_quote_age_seconds=max_quote_age_seconds,
+            now=eval_now,
+        )
+
+        # Update executed queries with slots explored in this cycle.
+        explored_set = set(outcome.explored_slots)
+        for s in slots:
+            skey = s.slot_key(principal.tenant_id, plan_id, self.strategy_version)
+            if skey in explored_set:
+                executed_queries.add(s.query.strip().lower())
+
+        # Collect candidates & identify genuinely new candidates (not in prior seen_keys or feedback-excluded).
+        all_candidates = (*outcome.verified_opportunities, *outcome.needs_review)
+        new_candidates: list[RadarCandidateEntry] = []
+        candidates_json: list[dict[str, Any]] = []
+        for cand in all_candidates:
+            is_excluded_by_key = cand.candidate_key.lower() in exclusions.excluded_candidate_keys
+            is_new = (
+                not is_excluded_by_key
+                and cand.candidate_key not in seen_keys
+                and cand.record_key not in seen_keys
+            )
+            if is_new:
+                new_candidates.append(cand)
+            d = cand.to_dict()
+            d["isNew"] = is_new
+            candidates_json.append(d)
+
+        excluded_reasons_json: list[dict[str, Any]] = [
+            {
+                "candidateKey": c.candidate_key,
+                "sourceId": c.source_id,
+                "reason": c.exclusion_reason or "EXCLUDED",
+            }
+            for c in outcome.excluded_candidates
+        ]
+
+        next_slots = self._build_reformulated_next_slots(
+            current_slots=slots,
+            outcome=outcome,
+            executed_queries=executed_queries,
+            expansion_queries=expansion_queries,
+            providers=providers or tuple(dict.fromkeys(s.provider_id for s in slots)),
+            regions=regions,
+            categories=categories,
+            entity_kind=default_kind,
+            exclusions=exclusions,
+            tenant_id=principal.tenant_id,
+            plan_id=plan_id,
+        )
+
+        # Decide next action: zero new evidence transitions to BACKOFF / STOP (no infinite loop!).
+        if not new_candidates:
+            next_action: NextDiscoveryAction = "STOP" if not next_slots else "BACKOFF"
+            next_plan_json: dict[str, Any] = {
+                "nextAction": next_action,
+                "reason": "ZERO_NEW_EVIDENCE",
+                "backoffSeconds": self.default_backoff_seconds,
+                "backoffUntil": (eval_now + timedelta(seconds=self.default_backoff_seconds)).isoformat(),
+                "slots": [],
+            }
+        elif next_slots:
+            next_action = "CONTINUE"
+            next_plan_json = {
+                "nextAction": "CONTINUE",
+                "reason": "COVERAGE_GAP_AND_EXPANSION_REFORMULATION",
+                "slots": next_slots,
+            }
+        else:
+            next_action = "BACKOFF"
+            next_plan_json = {
+                "nextAction": "BACKOFF",
+                "reason": "NO_REMAINING_UNEXPLORED_SLOTS",
+                "backoffSeconds": self.default_backoff_seconds,
+                "backoffUntil": (eval_now + timedelta(seconds=self.default_backoff_seconds)).isoformat(),
+                "slots": [],
+            }
+
+        saved_frontier = self.frontier_store.save_frontier(
+            principal,
+            DiscoveryFrontierRecord(
+                frontier_id=str(uuid7()),
+                tenant_id=principal.tenant_id,
+                owner_user_id=principal.owner_user_id,
+                workspace_id=principal.workspace_id,
+                goal_id=goal_id,
+                goal_revision=goal_revision,
+                plan_id=plan_id,
+                cycle_number=cycle_number,
+                query_revision=query_revision,
+                strategy_version=self.strategy_version,
+                status=outcome.status,
+                slots_json=[
+                    self._slot_to_dict(s, tenant_id=principal.tenant_id, plan_id=plan_id, strategy_version=self.strategy_version)
+                    for s in slots
+                ],
+                explored_slots_json=list(outcome.explored_slots),
+                unexplored_slots_json=list(outcome.unexplored_slots),
+                candidates_json=candidates_json,
+                excluded_reasons_json=excluded_reasons_json,
+                bias_warnings_json=list(outcome.bias_warnings),
+                coverage_ratio=outcome.coverage_ratio,
+                population_known=outcome.population_known,
+                actual_cost_micro_usd=outcome.actual_cost_micro_usd,
+                feedback_version=exclusions.feedback_version,
+                next_plan_json=next_plan_json,
+                created_at=eval_now,
+                updated_at=eval_now,
+            ),
+        )
+
+        return AutonomousDiscoveryCycleResult(
+            frontier=saved_frontier,
+            plan=radar_plan,
+            outcome=outcome,
+            new_candidates=tuple(new_candidates),
+            next_action=next_action,
+            feedback_exclusions=exclusions,
+            searches_executed=len(outcome.explored_slots),
+        )
 
 
 class AutonomousDiscoveryPlanner:
@@ -80,6 +1207,23 @@ class AutonomousDiscoveryPlanner:
             selected_sources=tuple(selected),
             excluded_sources=tuple(excluded),
             reused_evidence_ids=tuple(reused),
+        )
+
+    def create_loop(
+        self,
+        *,
+        frontier_store: DiscoveryFrontierStore,
+        adapter: RadarProviderAdapter,
+        feedback_port: FeedbackPort | None = None,
+        event_ordering: EventOrderingGuard | None = None,
+    ) -> AutonomousDiscoveryLoop:
+        """Instantiate an AutonomousDiscoveryLoop wired to this planner."""
+        return AutonomousDiscoveryLoop(
+            frontier_store=frontier_store,
+            adapter=adapter,
+            feedback_port=feedback_port,
+            planner=self,
+            event_ordering=event_ordering,
         )
 
     @staticmethod

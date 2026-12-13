@@ -759,7 +759,8 @@ class RuntimeWorker:
                         SELECT id::text, owner_user_id::text, state, goal_kind, target_cycles, completed_cycles,
                                lease_token, reserved_micro_usd, spent_micro_usd, budget_micro_usd,
                                active_task_id, active_reservation_id::text, active_reservation_micro_usd,
-                               active_goal_revision, revision, eval_interval_seconds, cron_expr, achievement_criteria_json
+                               active_goal_revision, revision, eval_interval_seconds, cron_expr, achievement_criteria_json,
+                               consecutive_failures, max_consecutive_failures, max_cycles, timezone_id, daily_spent_micro_usd, daily_spent_date
                           FROM agent.persistent_goals
                          WHERE tenant_id = %s::uuid AND id = %s::uuid
                          {lock_clause}
@@ -772,7 +773,8 @@ class RuntimeWorker:
                         SELECT id::text, owner_user_id::text, state, goal_kind, target_cycles, completed_cycles,
                                lease_token, reserved_micro_usd, spent_micro_usd, budget_micro_usd,
                                active_task_id, active_reservation_id::text, active_reservation_micro_usd,
-                               active_goal_revision, revision, eval_interval_seconds, cron_expr, achievement_criteria_json
+                               active_goal_revision, revision, eval_interval_seconds, cron_expr, achievement_criteria_json,
+                               consecutive_failures, max_consecutive_failures, max_cycles, timezone_id, daily_spent_micro_usd, daily_spent_date
                           FROM agent.persistent_goals
                          WHERE tenant_id = %s::uuid AND active_task_id = %s
                          {lock_clause}
@@ -887,10 +889,22 @@ class RuntimeWorker:
                         achieved = True
                 new_spent = int(g["spent_micro_usd"]) + max(0, actual_spend)
                 new_reserved = max(0, int(g["reserved_micro_usd"]) - rel_res)
+                max_cycles_cap = int(g["max_cycles"]) if g.get("max_cycles") is not None else None
+                if ok_cycle and max_cycles_cap is not None and next_cycles >= max_cycles_cap:
+                    achieved = True
+                failed_cycle = db_terminal_status in ("FAILED", "ERROR", "EXPIRED") and not was_cancelled and not stale_rev
+                prev_fail_count = int(g.get("consecutive_failures") or 0)
+                max_fail_limit = max(1, int(g.get("max_consecutive_failures") or 3))
+                next_fail_count = (prev_fail_count + 1) if failed_cycle else (0 if ok_cycle else prev_fail_count)
+                next_pause_reason: str | None = None
+                next_backoff_dt: datetime | None = None
                 if was_cancelled:
                     next_state = "cancelled"
                 elif achieved:
                     next_state = "completed"
+                elif failed_cycle and next_fail_count >= max_fail_limit:
+                    next_state = "paused"
+                    next_pause_reason = "consecutive_failures_exceeded"
                 elif new_spent + new_reserved >= int(g["budget_micro_usd"]):
                     next_state = "sleeping_budget"
                 else:
@@ -900,6 +914,7 @@ class RuntimeWorker:
                     if achieved
                     else (min(1.0, next_cycles / float(target_cycles)) if (target_cycles and ok_cycle) else 0.0)
                 )
+                import json as _json
                 from datetime import timedelta as _td
 
                 from aiagent_core.scheduler import next_after as _next_after
@@ -909,12 +924,35 @@ class RuntimeWorker:
                     if g["eval_interval_seconds"] is not None
                     else (300 if kind == "periodic" else 60)
                 )
+                from zoneinfo import ZoneInfo
+
                 now_utc = datetime.now(UTC)
+                goal_tz_name = str(g.get("timezone_id") or "UTC")
+                try:
+                    goal_tz = ZoneInfo(goal_tz_name)
+                except Exception:
+                    goal_tz_name = "UTC"
+                    goal_tz = ZoneInfo("UTC")
+                today_local = now_utc.astimezone(goal_tz).date()
+                prev_daily = int(g.get("daily_spent_micro_usd") or 0)
+                if g.get("daily_spent_date") != today_local:
+                    prev_daily = 0
+                new_daily_spent = prev_daily + max(0, actual_spend)
                 next_eval_dt = (
-                    _next_after(str(g["cron_expr"]), "UTC", now_utc)
+                    _next_after(str(g["cron_expr"]), goal_tz_name, now_utc)
                     if g.get("cron_expr")
                     else (now_utc + _td(seconds=interval_s))
                 )
+                if failed_cycle and next_fail_count < max_fail_limit:
+                    next_backoff_dt = now_utc + _td(seconds=min(3600, 60 * (2 ** max(0, next_fail_count - 1))))
+                cycle_outcome_payload = {
+                    "taskId": task_id,
+                    "runId": run_id,
+                    "status": db_terminal_status,
+                    "spentMicroUsd": max(0, actual_spend),
+                    "completedCycles": next_cycles,
+                    "settledAt": now_utc.isoformat(),
+                }
                 c.execute(
                     """
                     UPDATE agent.persistent_goals
@@ -925,8 +963,14 @@ class RuntimeWorker:
                            lease_expires_at = NULL,
                            reserved_micro_usd = %s,
                            spent_micro_usd = %s,
+                           daily_spent_micro_usd = %s,
+                           daily_spent_date = %s,
                            progress = CASE WHEN %s THEN progress ELSE GREATEST(progress, %s) END,
                            completed_cycles = %s,
+                           consecutive_failures = %s,
+                           pause_reason = COALESCE(%s, pause_reason),
+                           backoff_until = %s,
+                           last_cycle_outcome_json = %s::jsonb,
                            state = %s,
                            next_eval_at = %s,
                            updated_at = now()
@@ -935,9 +979,15 @@ class RuntimeWorker:
                     (
                         new_reserved,
                         new_spent,
+                        new_daily_spent,
+                        today_local,
                         was_cancelled or stale_rev,
                         next_progress,
                         next_cycles,
+                        next_fail_count,
+                        next_pause_reason,
+                        next_backoff_dt,
+                        _json.dumps(cycle_outcome_payload),
                         next_state,
                         next_eval_dt,
                         tenant_id,
@@ -973,6 +1023,41 @@ class RuntimeWorker:
             run_id=claim.run_id,
             skip_locked=False,
         )
+
+    def _settle_bound_campaign_task(
+        self,
+        claim: control.Claim,
+        terminal_status: str,
+        *,
+        verified_success: bool = False,
+        effect_state: str = "VERIFIED",
+        error_code: str | None = None,
+        quota_retry_after_utc: str | None = None,
+    ) -> None:
+        """Settles Endless Run Campaign child tasks & dispatches next cycle (CAMP-C R7/R8)."""
+        if not hasattr(self.db, "tx"):
+            return
+        try:
+            from aiagent_automation.pg_store import PostgresCampaignLifecycleCoordinator
+
+            PostgresCampaignLifecycleCoordinator(self.db).settle_bound_task(
+                claim.tenant_id,
+                claim.task_id,
+                terminal_status=terminal_status,
+                verified_success=verified_success,
+                effect_state=effect_state,
+                quota_retry_after_utc=quota_retry_after_utc,
+                error_code=error_code,
+                auto_dispatch=False,
+            )
+        except Exception as exc:
+            log(
+                logger,
+                logging.WARNING,
+                "bound campaign task settlement error",
+                task_id=claim.task_id,
+                exc=type(exc).__name__,
+            )
 
     def reconcile_pending_goal_settlements(self) -> int:
         """Reconciles durable pending & SIGKILL-orphaned terminal goal settlements without fake_claim (R6-B B-01)."""
@@ -1019,6 +1104,17 @@ class RuntimeWorker:
             )
             if outcome == "SETTLED":
                 reconciled += 1
+        try:
+            from aiagent_automation.pg_store import PostgresCampaignLifecycleCoordinator
+
+            reconciled += PostgresCampaignLifecycleCoordinator(self.db).reconcile_orphaned_campaign_tasks(batch=50, auto_dispatch=False)
+        except Exception as exc:
+            log(
+                logger,
+                logging.WARNING,
+                "reconcile orphaned campaign tasks failed",
+                exc=type(exc).__name__,
+            )
         return reconciled
 
     def _load_run_budget_and_goal(self, claim: control.Claim) -> tuple[int | None, int, GoalSpec | None]:
@@ -1347,6 +1443,7 @@ class RuntimeWorker:
                         claim, "FAILED", result_summary=o.text, error_message=verify_err
                     )
                     self._settle_bound_persistent_goal(claim, "FAILED")
+                    self._settle_bound_campaign_task(claim, "FAILED", verified_success=False, error_code=verify_err or "VERIFICATION_FAILED")
                     return res
                 if target_status == "PARTIAL":
                     res = control.finish_segment(
@@ -1356,10 +1453,12 @@ class RuntimeWorker:
                         claim, "PARTIAL", result_summary=o.text, error_message=verify_err
                     )
                     self._settle_bound_persistent_goal(claim, "PARTIAL")
+                    self._settle_bound_campaign_task(claim, "PARTIAL", verified_success=False, error_code=verify_err or "VERIFICATION_PARTIAL")
                     return res
                 res = control.finish_segment(self.db, claim, "SUCCEEDED", result_text=o.text)
                 self._settle_child_delegation_if_any(claim, "SUCCEEDED", result_summary=o.text)
                 self._settle_bound_persistent_goal(claim, "SUCCEEDED")
+                self._settle_bound_campaign_task(claim, "SUCCEEDED", verified_success=True)
                 return res
             if o.status == "WAITING_SUBAGENT":
                 control.release(self.db, claim)
@@ -1417,11 +1516,14 @@ class RuntimeWorker:
             if o.status == "WAITING_INPUT":
                 return control.finish_segment(self.db, claim, "WAITING_INPUT")
             if o.status == "UNKNOWN_EFFECT":
-                return control.finish_segment(self.db, claim, "WAITING_RECONCILIATION", error_code="UNKNOWN_EFFECT")
+                res = control.finish_segment(self.db, claim, "WAITING_RECONCILIATION", error_code="UNKNOWN_EFFECT")
+                self._settle_bound_campaign_task(claim, "WAITING_RECONCILIATION", verified_success=False, effect_state="UNKNOWN", error_code="UNKNOWN_EFFECT")
+                return res
             if o.status == "CANCELLED":
                 res = control.finish_segment(self.db, claim, "CANCELLED")
                 self._settle_child_delegation_if_any(claim, "CANCELLED", error_message=o.detail or "CANCELLED")
                 self._settle_bound_persistent_goal(claim, "CANCELLED")
+                self._settle_bound_campaign_task(claim, "CANCELLED", verified_success=False, error_code="CANCELLED")
                 return res
             if o.status == "PAUSED":
                 return control.finish_segment(self.db, claim, "PAUSED")
@@ -1437,11 +1539,13 @@ class RuntimeWorker:
                     claim, "PARTIAL", result_summary=o.text, error_message=o.detail or "PARTIAL"
                 )
                 self._settle_bound_persistent_goal(claim, "PARTIAL")
+                self._settle_bound_campaign_task(claim, "PARTIAL", verified_success=False, error_code=err_code)
                 return res
             if o.status == "BUDGET":
                 res = control.finish_segment(self.db, claim, "BUDGET_EXHAUSTED", error_code="BUDGET_EXHAUSTED")
                 self._settle_child_delegation_if_any(claim, "BUDGET_EXHAUSTED", error_message="BUDGET_EXHAUSTED")
                 self._settle_bound_persistent_goal(claim, "BUDGET_EXHAUSTED")
+                self._settle_bound_campaign_task(claim, "BUDGET_EXHAUSTED", verified_success=False, error_code="BUDGET_EXHAUSTED")
                 return res
             if o.status == "STALEGOAL":
                 control.release(self.db, claim)
@@ -1452,6 +1556,7 @@ class RuntimeWorker:
                 res = control.finish_segment(self.db, claim, "FAILED", error_code=(o.detail or "ERROR")[:60])
                 self._settle_child_delegation_if_any(claim, "FAILED", error_message=(o.detail or "ERROR")[:60])
                 self._settle_bound_persistent_goal(claim, "FAILED")
+                self._settle_bound_campaign_task(claim, "FAILED", verified_success=False, error_code=(o.detail or "ERROR")[:60])
                 return res
             control.release(self.db, claim)
             return "RETRY"  # ERROR / REBUILD exhausted: queue retry with backoff

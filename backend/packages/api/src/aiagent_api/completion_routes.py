@@ -58,17 +58,40 @@ class GoalCreateIn(BaseModel):
     budget_micro_usd: int = Field(default=1_000_000, ge=0, le=100_000_000_000)
     priority: int = Field(default=50, ge=0, le=100)
     deadline_iso: str | None = None
-    goal_kind: str = "until_stopped"
+    goal_kind: str = "one_shot"
     target_cycles: int | None = None
     eval_interval_seconds: int | None = Field(default=None, ge=10, le=86400 * 30)
     cron_expr: str | None = Field(default=None, min_length=9, max_length=128)
     achievement_criteria: list[dict[str, Any]] = Field(default_factory=list, max_length=32)
+    timezone_id: str = Field(default="UTC", min_length=1, max_length=64)
+    daily_budget_micro_usd: int | None = Field(default=None, ge=0, le=100_000_000_000)
+    cycle_budget_micro_usd: int | None = Field(default=None, ge=0, le=100_000_000_000)
+    max_cycles: int | None = Field(default=None, ge=1, le=10000)
+    allowed_tools: list[str] = Field(default_factory=list, max_length=64)
+    allowed_providers: list[str] = Field(default_factory=list, max_length=64)
+    notification_policy: dict[str, Any] = Field(default_factory=dict)
+    approval_boundary: dict[str, Any] | None = None
+    stop_conditions: dict[str, Any] = Field(default_factory=dict)
+    max_consecutive_failures: int = Field(default=3, ge=1, le=20)
 
 
 class GoalReviseIn(BaseModel):
     expected_revision: int = Field(ge=1)
     objective: str | None = Field(default=None, min_length=1, max_length=4000)
     budget_micro_usd: int | None = Field(default=None, ge=0, le=100_000_000_000)
+    constraints: list[str] | None = Field(default=None, max_length=32)
+    timezone_id: str | None = Field(default=None, min_length=1, max_length=64)
+    daily_budget_micro_usd: int | None = Field(default=None, ge=0, le=100_000_000_000)
+    cycle_budget_micro_usd: int | None = Field(default=None, ge=0, le=100_000_000_000)
+    max_cycles: int | None = Field(default=None, ge=1, le=10000)
+    max_consecutive_failures: int | None = Field(default=None, ge=1, le=20)
+
+
+class GoalSteerIn(BaseModel):
+    expected_revision: int = Field(ge=1)
+    objective: str | None = Field(default=None, min_length=1, max_length=4000)
+    constraints: list[str] | None = Field(default=None, max_length=32)
+    steer_note: str = Field(default="", max_length=1000)
 
 
 class NotificationEvalIn(BaseModel):
@@ -80,9 +103,15 @@ class NotificationEvalIn(BaseModel):
     body: str = Field(min_length=1, max_length=4000)
     user_required: bool = False
     now_epoch: float = 0.0
-    local_hour: int = Field(default=12, ge=0, le=23)
+    local_hour: int | None = Field(default=None, ge=0, le=23)
     learned_suppress_score: float = Field(default=0.0, ge=0.0, le=1.0)
     binding_id: str | None = None
+    timezone_id: str | None = Field(default=None, min_length=1, max_length=64)
+    quiet_start_hour: int = Field(default=23, ge=0, le=23)
+    quiet_end_hour: int = Field(default=7, ge=0, le=23)
+    locale: str = Field(default="en", min_length=1, max_length=32)
+    trust_level: str = Field(default="standard", min_length=1, max_length=32)
+    purpose: str = Field(default="general", min_length=1, max_length=64)
 
 
 class TelegramChallengeOut(BaseModel):
@@ -248,21 +277,46 @@ def build_completion_router(
     @router.post("/v1/goals")
     async def create_goal(body: GoalCreateIn, sc: S) -> dict[str, Any]:
         with get_db().tx(tenant=sc.tenant_id) as conn:
-            return PostgresPersistentGoalStore(conn).create_goal(
+            try:
+                return PostgresPersistentGoalStore(conn).create_goal(
+                    tenant_id=str(sc.tenant_id),
+                    owner_user_id=str(sc.user_id),
+                    workspace_id=str(sc.workspace_id),
+                    objective=body.objective,
+                    constraints=body.constraints,
+                    budget_micro_usd=body.budget_micro_usd,
+                    priority=body.priority,
+                    deadline_iso=body.deadline_iso,
+                    goal_kind=body.goal_kind,
+                    target_cycles=body.target_cycles,
+                    eval_interval_seconds=body.eval_interval_seconds,
+                    cron_expr=body.cron_expr,
+                    achievement_criteria=body.achievement_criteria,
+                    timezone_id=body.timezone_id,
+                    daily_budget_micro_usd=body.daily_budget_micro_usd,
+                    cycle_budget_micro_usd=body.cycle_budget_micro_usd,
+                    max_cycles=body.max_cycles,
+                    allowed_tools=body.allowed_tools,
+                    allowed_providers=body.allowed_providers,
+                    notification_policy=body.notification_policy,
+                    approval_boundary=body.approval_boundary,
+                    stop_conditions=body.stop_conditions,
+                    max_consecutive_failures=body.max_consecutive_failures,
+                )
+            except ValueError as exc:
+                raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    @router.get("/v1/goals")
+    async def list_goals(sc: S, state: str | None = None, limit: int = 50) -> dict[str, Any]:
+        with get_db().tx(tenant=sc.tenant_id) as conn:
+            items = PostgresPersistentGoalStore(conn).list_goals(
                 tenant_id=str(sc.tenant_id),
                 owner_user_id=str(sc.user_id),
                 workspace_id=str(sc.workspace_id),
-                objective=body.objective,
-                constraints=body.constraints,
-                budget_micro_usd=body.budget_micro_usd,
-                priority=body.priority,
-                deadline_iso=body.deadline_iso,
-                goal_kind=body.goal_kind,
-                target_cycles=body.target_cycles,
-                eval_interval_seconds=body.eval_interval_seconds,
-                cron_expr=body.cron_expr,
-                achievement_criteria=body.achievement_criteria,
+                state=state,
+                limit=max(1, min(limit, 200)),
             )
+        return {"goals": items}
 
     @router.get("/v1/goals/{goal_id}")
     async def get_goal(goal_id: str, sc: S) -> dict[str, Any]:
@@ -280,14 +334,55 @@ def build_completion_router(
     @router.patch("/v1/goals/{goal_id}")
     async def revise_goal(goal_id: str, body: GoalReviseIn, sc: S) -> dict[str, Any]:
         with get_db().tx(tenant=sc.tenant_id) as conn:
-            updated = PostgresPersistentGoalStore(conn).revise_goal(
+            try:
+                updated = PostgresPersistentGoalStore(conn).revise_goal(
+                    tenant_id=str(sc.tenant_id),
+                    owner_user_id=str(sc.user_id),
+                    workspace_id=str(sc.workspace_id),
+                    goal_id=goal_id,
+                    expected_revision=body.expected_revision,
+                    objective=body.objective,
+                    budget_micro_usd=body.budget_micro_usd,
+                    constraints=body.constraints,
+                    timezone_id=body.timezone_id,
+                    daily_budget_micro_usd=body.daily_budget_micro_usd,
+                    cycle_budget_micro_usd=body.cycle_budget_micro_usd,
+                    max_cycles=body.max_cycles,
+                    max_consecutive_failures=body.max_consecutive_failures,
+                )
+            except ValueError as exc:
+                raise HTTPException(status_code=422, detail=str(exc)) from exc
+        if updated is None:
+            raise HTTPException(status_code=409, detail="goal not found, terminal, or revision mismatch")
+        return updated
+
+    @router.post("/v1/goals/{goal_id}/steer")
+    async def steer_goal(goal_id: str, body: GoalSteerIn, sc: S) -> dict[str, Any]:
+        with get_db().tx(tenant=sc.tenant_id) as conn:
+            store = PostgresPersistentGoalStore(conn)
+            steered_constraints = list(body.constraints) if body.constraints is not None else None
+            if body.steer_note:
+                if steered_constraints is None:
+                    existing = store.get_goal(
+                        tenant_id=str(sc.tenant_id),
+                        owner_user_id=str(sc.user_id),
+                        workspace_id=str(sc.workspace_id),
+                        goal_id=goal_id,
+                    )
+                    existing_constraints = (
+                        list(existing.get("constraints_json") or []) if existing is not None else []
+                    )
+                    steered_constraints = [*existing_constraints, f"steer:{body.steer_note}"]
+                else:
+                    steered_constraints = [*steered_constraints, f"steer:{body.steer_note}"]
+            updated = store.steer_goal(
                 tenant_id=str(sc.tenant_id),
                 owner_user_id=str(sc.user_id),
                 workspace_id=str(sc.workspace_id),
                 goal_id=goal_id,
                 expected_revision=body.expected_revision,
                 objective=body.objective,
-                budget_micro_usd=body.budget_micro_usd,
+                constraints=steered_constraints,
             )
         if updated is None:
             raise HTTPException(status_code=409, detail="goal not found, terminal, or revision mismatch")
@@ -341,6 +436,22 @@ def build_completion_router(
 
     @router.post("/v1/notifications/evaluate")
     async def evaluate_notification(body: NotificationEvalIn, sc: S) -> dict[str, Any]:
+        from datetime import UTC, datetime
+
+        from aiagent_event_ingestion.notification_intelligence import NotificationIntelligenceEngine
+
+        if body.timezone_id:
+            from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+            try:
+                ZoneInfo(body.timezone_id)
+            except (ZoneInfoNotFoundError, KeyError, ValueError):
+                raise HTTPException(status_code=422, detail=f"INVALID_TIMEZONE: {body.timezone_id}") from None
+        now_utc = datetime.fromtimestamp(body.now_epoch, tz=UTC) if body.now_epoch > 0 else datetime.now(UTC)
+        engine = NotificationIntelligenceEngine(
+            quiet_start_hour=body.quiet_start_hour,
+            quiet_end_hour=body.quiet_end_hour,
+        )
         cand = NotificationCandidate(
             notification_id=body.notification_id,
             tenant_id=str(sc.tenant_id),
@@ -352,30 +463,40 @@ def build_completion_router(
             created_epoch=body.now_epoch,
             user_required=body.user_required,
             learned_suppress_score=body.learned_suppress_score,
+            timezone_id=body.timezone_id,
+            locale=body.locale,
+            trust_level=body.trust_level,
+            purpose=body.purpose,
         )
         enqueued_intent_id: str | None = None
         with get_db().tx(tenant=sc.tenant_id) as conn:
-            dec = PostgresNotificationDigestStore(conn).enqueue(
+            dec = PostgresNotificationDigestStore(conn, engine=engine).enqueue(
                 candidate=cand,
                 owner_user_id=str(sc.user_id),
-                now_epoch=body.now_epoch,
-                local_hour=body.local_hour,
+                now_epoch=body.now_epoch or now_utc.timestamp(),
+                local_hour=body.local_hour if body.local_hour is not None else 12,
+                workspace_id=str(sc.workspace_id),
+                binding_id=body.binding_id,
+                now_utc=now_utc if body.timezone_id else None,
             )
             if dec.action == DeliveryAction.DELIVER_NOW and body.binding_id:
-                res = notifications.enqueue_notification_tx(
-                    conn,
-                    tenant_id=str(sc.tenant_id),
-                    user_id=str(sc.user_id),
-                    workspace_id=str(sc.workspace_id),
-                    binding_id=body.binding_id,
-                    semantic_event_key=body.dedup_key,
-                    source_kind="system",
-                    source_ref=body.notification_id,
-                    title=body.title,
-                    summary_text=body.body,
-                    priority="critical" if body.user_required else "standard",
-                )
-                enqueued_intent_id = str(res["notificationId"])
+                try:
+                    res = notifications.enqueue_notification_tx(
+                        conn,
+                        tenant_id=str(sc.tenant_id),
+                        user_id=str(sc.user_id),
+                        workspace_id=str(sc.workspace_id),
+                        binding_id=body.binding_id,
+                        semantic_event_key=body.dedup_key,
+                        source_kind="system",
+                        source_ref=body.notification_id,
+                        title=body.title,
+                        summary_text=body.body,
+                        priority="critical" if body.user_required else "standard",
+                    )
+                except notifications.NotificationError as exc:
+                    raise HTTPException(status_code=exc.http_status, detail=exc.code) from None
+                enqueued_intent_id = str(res.get("id") or res.get("notificationId") or "")
         return {
             "action": dec.action.value,
             "priority": dec.priority,
@@ -383,6 +504,17 @@ def build_completion_router(
             "enqueuedNotificationId": enqueued_intent_id,
             "delivered": False,  # Delivery is confirmed only by NotificationDeliveryWorker receipt
         }
+
+    @router.post("/v1/notifications/digest/flush")
+    async def flush_notification_digests(sc: S) -> dict[str, Any]:
+        with get_db().tx(tenant=sc.tenant_id) as conn:
+            flushed = PostgresNotificationDigestStore.flush_due_digests_to_outbox(
+                conn,
+                batch=50,
+                owner_user_id=str(sc.user_id),
+                workspace_id=str(sc.workspace_id),
+            )
+        return {"flushed": flushed, "count": len(flushed)}
 
     @router.post("/v1/channels/telegram/pairing/challenge", response_model=TelegramChallengeOut)
     async def telegram_pairing_challenge(sc: S) -> TelegramChallengeOut:

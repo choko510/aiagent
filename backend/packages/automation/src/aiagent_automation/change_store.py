@@ -900,23 +900,64 @@ class PostgresChangeStore:
             if target_bindings:
                 title, summary, urls = format_change_notification(watch_id, decision, snapshot=snapshot)
                 for bid in target_bindings:
-                    emitted.append(
-                        notifications.enqueue_notification_tx(
+                    try:
+                        from aiagent_event_ingestion.notification_intelligence import (
+                            NotificationIntent,
+                            route_notification_tx,
+                        )
+
+                        bind_tz = str(w.get("timezone_id") or "UTC")
+                        bind_qs = 23
+                        bind_qe = 7
+                        brow = c.execute(
+                            "SELECT quiet_start_hour, quiet_end_hour FROM agent.notification_bindings"
+                            " WHERE tenant_id = %s::uuid AND id = %s::uuid",
+                            (tenant_id, bid),
+                        ).fetchone()
+                        if brow is not None:
+                            if brow["quiet_start_hour"] is not None:
+                                bind_qs = int(brow["quiet_start_hour"])
+                            if brow["quiet_end_hour"] is not None:
+                                bind_qe = int(brow["quiet_end_hour"])
+                        routed = route_notification_tx(
                             c,
                             tenant_id=tenant_id,
-                            user_id=owner_user_id,
+                            owner_user_id=owner_user_id,
                             workspace_id=workspace_id,
                             binding_id=bid,
-                            semantic_event_key=decision.semantic_event_key,
+                            destination_id=bid,
+                            dedup_key=decision.semantic_event_key,
+                            intent=NotificationIntent.OPPORTUNITY,
+                            title=title,
+                            body=summary,
+                            timezone_id=bind_tz,
+                            quiet_start_hour=bind_qs,
+                            quiet_end_hour=bind_qe,
                             source_kind="watch",
                             source_ref=watch_id,
-                            title=title,
-                            summary_text=summary,
-                            evidence_urls=urls,
-                            observed_at=snapshot.observed_at,
+                            evidence_urls=list(urls),
+                            observed_at=snapshot.observed_at if snapshot is not None else now,
                             now_utc=now,
                         )
-                    )
+                        emitted.append(routed)
+                    except ImportError:
+                        emitted.append(
+                            notifications.enqueue_notification_tx(
+                                c,
+                                tenant_id=tenant_id,
+                                user_id=owner_user_id,
+                                workspace_id=workspace_id,
+                                binding_id=bid,
+                                semantic_event_key=decision.semantic_event_key,
+                                source_kind="watch",
+                                source_ref=watch_id,
+                                title=title,
+                                summary_text=summary,
+                                evidence_urls=urls,
+                                observed_at=snapshot.observed_at,
+                                now_utc=now,
+                            )
+                        )
 
         active_baseline = decision.next_baseline if decision.next_baseline is not None else baseline
         return {

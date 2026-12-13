@@ -125,6 +125,32 @@ def _build_optional_runners(
     return watch_runner, event_supervisor
 
 
+
+def _tick_camp_c_housekeeping(db: Database) -> tuple[int, int, int]:
+    """Bounded periodic CAMP-C housekeeping: QUOTA_WAIT resume, orphaned campaign settlement, digest flush."""
+    resumed_campaigns = 0
+    reconciled_campaigns = 0
+    flushed_digests = 0
+    try:
+        from aiagent_automation.pg_store import PostgresCampaignLifecycleCoordinator
+
+        coord = PostgresCampaignLifecycleCoordinator(db)
+        resumed_campaigns = coord.reconcile_quota_wait_campaigns(batch=25)
+        resumed_campaigns += coord.dispatch_pending_campaigns(batch=25)
+        reconciled_campaigns = coord.reconcile_orphaned_campaign_tasks(batch=25)
+    except Exception as exc:
+        log(logger, logging.WARNING, "camp_c_campaign_reconcile_failed", exc=type(exc).__name__)
+    try:
+        from aiagent_event_ingestion.notification_intelligence import PostgresNotificationDigestStore
+
+        with db.tx() as conn:
+            flushed = PostgresNotificationDigestStore.flush_due_digests_to_outbox(conn, batch=50)
+            flushed_digests = len(flushed)
+    except Exception as exc:
+        log(logger, logging.WARNING, "camp_c_digest_flush_failed", exc=type(exc).__name__)
+    return resumed_campaigns, reconciled_campaigns, flushed_digests
+
+
 async def main_async() -> None:
     setup("relay")
     config.require_isolation("relay")
@@ -176,12 +202,23 @@ async def main_async() -> None:
                 fired = await asyncio.to_thread(sched.tick)
                 sent = await asyncio.to_thread(relay.run_once)
                 dead = await asyncio.to_thread(queue.dead_letter_exhausted, "run")
+                camp_resumed, camp_reconciled, digest_flushed = await asyncio.to_thread(_tick_camp_c_housekeeping, db)
                 watch_report = await asyncio.to_thread(watch_runner.tick_once) if watch_runner is not None else None
                 event_report = (
                     await asyncio.to_thread(event_supervisor.run_poll_cycle) if event_supervisor is not None else None
                 )
-                if fired or sent or dead:
-                    log(logger, logging.INFO, "relay tick", fired=len(fired), dispatched=sent, dead_lettered=dead)
+                if fired or sent or dead or camp_resumed or camp_reconciled or digest_flushed:
+                    log(
+                        logger,
+                        logging.INFO,
+                        "relay tick",
+                        fired=len(fired),
+                        dispatched=sent,
+                        dead_lettered=dead,
+                        campaigns_resumed=camp_resumed,
+                        campaigns_reconciled=camp_reconciled,
+                        digests_flushed=digest_flushed,
+                    )
                 if watch_report is not None and (
                     watch_report.slots_claimed or watch_report.observations_evaluated or watch_report.errors
                 ):

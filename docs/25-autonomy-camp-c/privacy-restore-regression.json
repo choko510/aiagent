@@ -1,0 +1,21 @@
+{
+  "testFiles": [
+    "backend/tests/test_camp_c_e2e_and_privacy_pg.py",
+    "backend/tests/test_r16_privacy_restore_regression.py",
+    "backend/tests/test_combined_pg.py",
+    "backend/tests/test_db_migrations.py"
+  ],
+  "migrationVersion": 75,
+  "tablesAdded": [
+    "agent.discovery_frontiers",
+    "agent.campaign_task_bindings"
+  ],
+  "controlsVerified": [
+    "REVOKE ALL FROM PUBLIC + least-privilege service role GRANTs",
+    "ENABLE + FORCE ROW LEVEL SECURITY on all new tables",
+    "Cross-tenant isolation verified under non-superuser aiagent_api role",
+    "Registered in PRIVACY_DATA_INVENTORY (pg_persistent_goals & pg_event_subscriptions_and_watches)",
+    "Subject-scoped DSAR JSONL.gz export includes both agent.discovery_frontiers and agent.campaign_task_bindings",
+    "Migration 0075 up -> down -> up roundtrip verified on live PG15; migrations 0001..0074 untouched"
+  ]
+}

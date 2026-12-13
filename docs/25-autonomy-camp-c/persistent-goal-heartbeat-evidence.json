@@ -1,0 +1,21 @@
+{
+  "testFiles": [
+    "backend/tests/test_camp_c_goals_and_schedules_pg.py",
+    "backend/tests/test_r4_real_mem0_and_goal_closure_pg.py"
+  ],
+  "result": "10 passed (6 + 4)",
+  "idleHeartbeatProof": {
+    "unchangedTicks": 100,
+    "goalEvaluations": 1000,
+    "idleLlmCalls": 0,
+    "idleTasksDispatched": 0,
+    "heartbeatP95Ms": 10.18
+  },
+  "scenarios": [
+    "100 unchanged heartbeat ticks -> 0 LLM calls, 0 tasks, idle_tick_count == 100",
+    "Concurrent scheduler contention -> 0 duplicate dispatches",
+    "CAS steer/revise revision conflict (409) & lease_token invalidation",
+    "Consecutive failure exponential backoff & auto-pause requiring explicit Owner resume",
+    "FeedbackPort reflection into next-action planner context with receipt"
+  ]
+}

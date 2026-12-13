@@ -1,0 +1,22 @@
+{
+  "testFile": "backend/tests/test_camp_c_radar_discovery_pg.py",
+  "command": "AIAGENT_TEST_PG_URL=postgresql://postgres@127.0.0.1:5439/aiagent_test backend/.venv/bin/pytest -q backend/tests/test_camp_c_radar_discovery_pg.py",
+  "result": "3 passed",
+  "scenarios": [
+    {
+      "id": "RAD-E2E-1",
+      "name": "Multi-cycle real HTTP Search/Fetch discovery (Cycle 1 -> Feedback Exclusion -> Cycle 2 -> Cycle 3 BACKOFF/IDLE 0 searches)",
+      "status": "PASS"
+    },
+    {
+      "id": "RAD-E2E-2",
+      "name": "Disallowed provider/domain fail-closed (0 external calls), budget/request cap EXHAUSTED, prompt-injection stripping, cross-tenant FORCE RLS",
+      "status": "PASS"
+    },
+    {
+      "id": "RAD-E2E-3",
+      "name": "CAMP-F ConnectorDiscoveryProviderPort & CAMP-H AuthorizedEventWakeEnvelope dedup/out-of-order guard",
+      "status": "PASS"
+    }
+  ]
+}

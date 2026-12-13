@@ -1,0 +1,154 @@
+{
+  "campaign": "CAMP-C",
+  "branch": "integration/autonomous-discovery-persistent-goals-closure",
+  "baseMainSha": "f7918f5f21ed9430e8892f77b889916c1a81e276",
+  "auditBaselineSha": "8dacdc11a69049af098524333dccd3bba6a4b715",
+  "provisionalMigration": "0075_camp_c_autonomy_closure (Wave-3 final candidate: 0076)",
+  "overallVerdict": "CAMP_C_CODE_ACCEPTED_PENDING_WAVE3_INTEGRATION",
+  "findings": [
+    {
+      "findingId": "SPEC-GAP-0055",
+      "severity": "P1",
+      "title": "Opportunity Radar real discovery loop, Search/Fetch adapter, Coverage & Next Plan",
+      "status": "VERIFIED_LOCAL_AND_PG",
+      "requirements": [
+        "RAD-001",
+        "RAD-002",
+        "RAD-003",
+        "RAD-004",
+        "RAD-011",
+        "RAD-014",
+        "RAD-015",
+        "PRD-012"
+      ],
+      "implementation": [
+        "backend/packages/intelligence/src/aiagent_intelligence/opportunity_radar.py (LiveToolGatewayRadarAdapter, sanitize_untrusted_web_text, coverage/freshness/contradiction warnings)",
+        "backend/packages/intelligence/src/aiagent_intelligence/autonomous_radar.py (PostgresDiscoveryFrontierStore, AutonomousDiscoveryLoop, ConnectorDiscoveryProviderPort, AuthorizedEventWakeEnvelope, EventOrderingGuard)",
+        "backend/packages/intelligence/src/aiagent_intelligence/service.py (IntelligenceService.run_autonomous_discovery)",
+        "backend/packages/api/src/aiagent_api/intelligence_routes.py (POST /v1/intelligence/radar/autonomous, GET /v1/intelligence/radar/frontiers)"
+      ],
+      "tests": [
+        "backend/tests/test_camp_c_radar_discovery_pg.py (3/3 PG15 + real ThreadingHTTPServer PASS)"
+      ],
+      "independentReview": "Reviewer-A-Radar-Evidence: 2 P0 + 2 P1 raised -> ALL REMEDIATED & VERIFIED",
+      "internalDependencies": [
+        "CAMP-F concrete Keepa/Buyback/Hotel connectors via ConnectorDiscoveryProviderPort",
+        "CAMP-H external pollers via AuthorizedEventWakeEnvelope"
+      ],
+      "externalGates": [
+        "Live Search/Merchant API credentials and production egress allowlist"
+      ]
+    },
+    {
+      "findingId": "SPEC-GAP-0056",
+      "severity": "P1",
+      "title": "Persistent Goal LLM-free heartbeat, next-action planning, feedback reflection, failure auto-pause",
+      "status": "VERIFIED_LOCAL_AND_PG",
+      "requirements": [
+        "GOL-001",
+        "GOL-003",
+        "GOL-007",
+        "GOL-010",
+        "GOL-011",
+        "PRD-001"
+      ],
+      "implementation": [
+        "backend/packages/automation/src/aiagent_automation/persistent_goal.py (compute_state_fingerprint, evaluate_due_goals_tx, PostgresFeedbackPort, build_next_action_context, steer_goal, revise_goal, settle_task_idempotent)",
+        "backend/packages/core/src/aiagent_core/scheduler.py (_tick_persistent_goals)",
+        "backend/packages/runtime/src/aiagent_runtime/worker.py (_settle_persistent_goal_verified with IANA TZ cron & daily_spent_micro_usd)",
+        "backend/packages/api/src/aiagent_api/completion_routes.py (GET/POST /v1/goals, /steer, /pause, /resume, /cancel)"
+      ],
+      "tests": [
+        "backend/tests/test_camp_c_goals_and_schedules_pg.py (6/6 PG15 PASS including 100 unchanged ticks -> 0 LLM calls)",
+        "backend/tests/test_r4_real_mem0_and_goal_closure_pg.py (4/4 PG15 PASS)",
+        "backend/tests/test_camp_c_e2e_and_privacy_pg.py (4/4 PG15 PASS)"
+      ],
+      "independentReview": "Reviewer-B-Goal-Endless-Schedule: 3 P1 raised -> ALL REMEDIATED & VERIFIED",
+      "internalDependencies": [
+        "CAMP-B Feedback Port live merge (verified via typed PostgresFeedbackPort contract)"
+      ],
+      "externalGates": []
+    },
+    {
+      "findingId": "SPEC-GAP-0060",
+      "severity": "P1",
+      "title": "Endless Run Cycle 2+ progression, effect reconciliation, QUOTA_WAIT",
+      "status": "VERIFIED_LOCAL_AND_PG",
+      "requirements": [
+        "AUD-AUT-001",
+        "AUD-AUT-002",
+        "AUD-AUT-003",
+        "AUD-AUT-004",
+        "PRD-005",
+        "PRD-036"
+      ],
+      "implementation": [
+        "backend/migrations/0075_camp_c_autonomy_closure.up.sql (agent.campaign_task_bindings + RLS + least-privilege GRANTs)",
+        "backend/packages/automation/src/aiagent_automation/pg_store.py (PostgresQueueDispatch atomic binding, PostgresCampaignLifecycleCoordinator.settle_bound_task, dispatch_pending_campaigns, reconcile_quota_wait_campaigns, reconcile_orphaned_campaign_tasks)",
+        "backend/packages/runtime/src/aiagent_runtime/worker.py (_settle_bound_campaign_task with auto_dispatch=False least-privilege split)",
+        "backend/packages/core/src/aiagent_core/relay_main.py (_tick_camp_c_housekeeping)"
+      ],
+      "tests": [
+        "backend/tests/test_camp_c_endless_and_notifications_pg.py (7/7 PG15 PASS)",
+        "backend/tests/test_camp_c_e2e_and_privacy_pg.py (Cycle 1 runtime settle -> Relay Cycle 2 dispatch -> UNKNOWN_EFFECT WAITING_RECONCILIATION PASS)"
+      ],
+      "independentReview": "Reviewer-B-Goal-Endless-Schedule: 2 P1 raised -> ALL REMEDIATED & VERIFIED",
+      "internalDependencies": [],
+      "externalGates": []
+    },
+    {
+      "findingId": "SPEC-GAP-0062",
+      "severity": "P2",
+      "title": "Recurring Schedule HTTP API and user controls",
+      "status": "VERIFIED_LOCAL_AND_PG",
+      "requirements": [
+        "SCH-001",
+        "SCH-002",
+        "SCH-008",
+        "PRD-009"
+      ],
+      "implementation": [
+        "backend/packages/api/src/aiagent_api/schedule_routes.py (/v1/schedules CRUD, pause/resume/disable, If-Match CAS, Idempotency-Key, min 60s cron, IANA TZ/DST)",
+        "backend/packages/api/src/aiagent_api/app.py (register_schedule_routes)",
+        "client/crates/client-transport/src/routes.rs & client/crates/client-view-model/src/autonomy.rs"
+      ],
+      "tests": [
+        "backend/tests/test_camp_c_goals_and_schedules_pg.py (Schedule API + concurrency + DST + CAS PASS)"
+      ],
+      "independentReview": "Reviewer-B-Goal-Endless-Schedule: PASS (0 P0/P1)",
+      "internalDependencies": [],
+      "externalGates": []
+    },
+    {
+      "findingId": "SPEC-GAP-0063",
+      "severity": "P2",
+      "title": "Notification Intelligence durable digest flush and unified notification routing",
+      "status": "VERIFIED_LOCAL_AND_PG",
+      "requirements": [
+        "NIR-001",
+        "NIR-004",
+        "NIR-008",
+        "NIR-009",
+        "NIR-012",
+        "PRD-010"
+      ],
+      "implementation": [
+        "backend/packages/event_ingestion/src/aiagent_event_ingestion/notification_intelligence.py (is_in_quiet_hours_tz, compute_quiet_window_exit_utc, flush_due_digests_to_outbox, route_notification_tx)",
+        "backend/packages/automation/src/aiagent_automation/change_store.py (Watch/Change unified route_notification_tx with TZ/quiet hours/evidence_urls)",
+        "backend/packages/core/src/aiagent_core/relay_main.py (_tick_camp_c_housekeeping digest flush)",
+        "backend/packages/api/src/aiagent_api/completion_routes.py (POST /v1/notifications/evaluate, POST /v1/notifications/digest/flush scoped to user/workspace)"
+      ],
+      "tests": [
+        "backend/tests/test_camp_c_endless_and_notifications_pg.py (TZ/DST, compatible grouping, idempotent outbox flush, hard invariants PASS)",
+        "backend/tests/test_camp_c_e2e_and_privacy_pg.py (API quiet-hours defer_digest + flush + Watch unified routing PASS)"
+      ],
+      "independentReview": "Reviewer-C-Notification-Privacy-Client: 1 P0 + 4 P1 raised -> ALL REMEDIATED & VERIFIED",
+      "internalDependencies": [
+        "CAMP-H external delivery adapters (Telegram/Email/Webhook live credentials)"
+      ],
+      "externalGates": [
+        "Production notification delivery provider credentials"
+      ]
+    }
+  ]
+}

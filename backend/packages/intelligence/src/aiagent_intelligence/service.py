@@ -9,12 +9,24 @@ from typing import Any, Literal
 
 from aiagent_domain import uuid7
 
-from .autonomous_radar import AutonomousDiscoveryPlanner, EventOrderingGuard
+from .autonomous_radar import (
+    AuthorizedEventWakeEnvelope,
+    AutonomousDiscoveryCycleResult,
+    AutonomousDiscoveryPlanner,
+    DiscoveryFrontierStore,
+    EventOrderingGuard,
+    FeedbackPort,
+    InMemoryDiscoveryFrontierStore,
+    PostgresDiscoveryFrontierStore,
+    PostgresFeedbackPort,
+)
 from .contracts import (
+    EntityKind,
     EntityMapping,
     FxRateEvidence,
     IntelligenceError,
     Principal,
+    ResolutionDecision,
     SourceRecord,
     input_digest_of,
 )
@@ -23,12 +35,14 @@ from .entity_resolution import ResolutionPolicy, resolve_batch
 from .opportunity_radar import (
     DiscoveryOutcome,
     DiscoveryPlan,
+    DiscoverySlot,
+    LiveToolGatewayRadarAdapter,
     RadarProviderAdapter,
     SearchFetchRadarAdapter,
     execute_discovery_plan,
 )
 from .reliability import ReliabilityTracker, SourceAttemptReceipt, SourceKey
-from .store import InMemoryIntelligenceStore, IntelligenceStore
+from .store import InMemoryIntelligenceStore, IntelligenceStore, PostgresIntelligenceStore
 from .trend_fusion import TrendMetric, evaluate_trend, points_from_source_records
 
 
@@ -49,12 +63,26 @@ class IntelligenceService:
         store: IntelligenceStore | None = None,
         *,
         min_independent_clusters: int = 30,
+        frontier_store: DiscoveryFrontierStore | None = None,
+        feedback_port: FeedbackPort | None = None,
     ) -> None:
         self.store: IntelligenceStore = store or InMemoryIntelligenceStore()
         self.min_independent_clusters = min_independent_clusters
 
         self.discovery_planner = AutonomousDiscoveryPlanner()
         self.event_ordering = EventOrderingGuard()
+        if frontier_store is not None:
+            self.frontier_store: DiscoveryFrontierStore = frontier_store
+        elif isinstance(self.store, PostgresIntelligenceStore):
+            self.frontier_store = PostgresDiscoveryFrontierStore(self.store.db)
+        else:
+            self.frontier_store = InMemoryDiscoveryFrontierStore()
+        if feedback_port is not None:
+            self.feedback_port: FeedbackPort | None = feedback_port
+        elif isinstance(self.store, PostgresIntelligenceStore):
+            self.feedback_port = PostgresFeedbackPort(self.store.db)
+        else:
+            self.feedback_port = None
 
     def _build_tracker(self, principal: Principal) -> ReliabilityTracker:
         tracker = ReliabilityTracker(min_independent_clusters=self.min_independent_clusters)
@@ -175,7 +203,7 @@ class IntelligenceService:
                     cmp.decision != active_existing.decision or cmp.veto_codes != active_existing.veto_codes
                 )
                 if counter_evidence or auto_changed:
-                    new_decision = "REVIEW" if (is_manual and counter_evidence) else cmp.decision
+                    new_decision: ResolutionDecision = "REVIEW" if (is_manual and counter_evidence) else cmp.decision
                     rechecked = EntityMapping(
                         mapping_id=str(uuid7()),
                         tenant_id=principal.tenant_id,
@@ -842,3 +870,84 @@ class IntelligenceService:
         if row is None:
             raise IntelligenceError("RADAR_PLAN_NOT_FOUND", "radar plan not found", http_status=404)
         return row
+
+    def run_autonomous_discovery(
+        self,
+        principal: Principal,
+        *,
+        plan_id: str,
+        goal_id: str | None = None,
+        goal_revision: int = 1,
+        adapter: RadarProviderAdapter | None = None,
+        seed_queries: Sequence[str] = (),
+        initial_slots: Sequence[DiscoverySlot] = (),
+        providers: Sequence[str] = (),
+        regions: tuple[str, ...] = ("JP",),
+        target_classes: tuple[EntityKind, ...] = ("product",),
+        categories: tuple[str, ...] = ("general",),
+        expansion_queries: Sequence[str] = (),
+        reference_records: Sequence[SourceRecord] = (),
+        max_requests: int = 20,
+        max_candidates: int = 100,
+        max_exploration_slots: int = 10,
+        target_currency: str = "JPY",
+        min_profit_minor: int | None = None,
+        deadline_at: datetime | None = None,
+        population_known: bool = False,
+        max_quote_age_seconds: int = 86_400,
+        wake_envelope: AuthorizedEventWakeEnvelope | None = None,
+        excluded_sources: Sequence[str] = (),
+        excluded_categories: Sequence[str] = (),
+        frontier_store: DiscoveryFrontierStore | None = None,
+        feedback_port: FeedbackPort | None = None,
+        now: datetime | None = None,
+    ) -> dict[str, Any]:
+        """Run one autonomous multi-cycle discovery iteration backed by durable frontiers & authorized gateway."""
+        eff_adapter = adapter or LiveToolGatewayRadarAdapter()
+        eff_frontier_store = frontier_store or self.frontier_store
+        eff_feedback_port = feedback_port if feedback_port is not None else self.feedback_port
+        loop = self.discovery_planner.create_loop(
+            frontier_store=eff_frontier_store,
+            adapter=eff_adapter,
+            feedback_port=eff_feedback_port,
+            event_ordering=self.event_ordering,
+        )
+        cycle_result: AutonomousDiscoveryCycleResult = loop.run_cycle(
+            principal=principal,
+            goal_id=goal_id,
+            plan_id=plan_id,
+            goal_revision=goal_revision,
+            seed_queries=seed_queries,
+            initial_slots=initial_slots,
+            providers=providers,
+            regions=regions,
+            target_classes=target_classes,
+            categories=categories,
+            expansion_queries=expansion_queries,
+            reference_records=reference_records,
+            max_requests=max_requests,
+            max_candidates=max_candidates,
+            max_exploration_slots=max_exploration_slots,
+            target_currency=target_currency,
+            min_profit_minor=min_profit_minor,
+            deadline_at=deadline_at,
+            population_known=population_known,
+            max_quote_age_seconds=max_quote_age_seconds,
+            wake_envelope=wake_envelope,
+            excluded_sources=excluded_sources,
+            excluded_categories=excluded_categories,
+            now=now,
+        )
+        radar_record: dict[str, Any] | None = None
+        if cycle_result.plan is not None and cycle_result.outcome is not None:
+            radar_record = self.store.save_radar_outcome(
+                principal,
+                plan_id=cycle_result.plan.plan_id,
+                goal_revision=cycle_result.plan.goal_revision,
+                status=cycle_result.outcome.status,
+                plan_payload=cycle_result.plan.model_dump(mode="json"),
+                outcome_payload=cycle_result.outcome.to_dict(),
+            )
+        result_dict = cycle_result.to_dict()
+        result_dict["radarRecord"] = radar_record
+        return result_dict

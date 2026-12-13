@@ -1,10 +1,19 @@
-"""Notification Intelligence with deterministic priority, quiet hours, digest, dedup, and zero required-notification loss (BE-21)."""
+"""Notification Intelligence with deterministic priority, IANA TZ quiet hours, compatible digest flush, dedup, and zero required-notification loss (BE-21 / R10)."""
 
 from __future__ import annotations
 
+import hashlib
+import uuid
+from collections import defaultdict
 from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
 from enum import StrEnum
 from typing import Any
+from zoneinfo import ZoneInfo
+
+from aiagent_core import control, events, notifications
+from aiagent_domain import sha256_hex, uuid7
+from psycopg.types.json import Jsonb
 
 
 class NotificationIntent(StrEnum):
@@ -34,6 +43,13 @@ class NotificationCandidate:
     expires_epoch: float | None = None
     user_required: bool = False
     learned_suppress_score: float = 0.0
+    timezone_id: str | None = None
+    locale: str = "en"
+    trust_level: str = "standard"
+    purpose: str = "general"
+    policy_version: int = 1
+    workspace_id: str | None = None
+    binding_id: str | None = None
 
 
 @dataclass(frozen=True)
@@ -43,6 +59,7 @@ class NotificationDecision:
     action: DeliveryAction
     priority: int
     suppression_reason: str | None = None
+    flush_after_utc: datetime | None = None
 
 
 _BASE_PRIORITY: dict[NotificationIntent, int] = {
@@ -54,10 +71,198 @@ _BASE_PRIORITY: dict[NotificationIntent, int] = {
 }
 
 
+def _ensure_utc(dt: datetime) -> datetime:
+    if dt.tzinfo is None:
+        return dt.replace(tzinfo=UTC)
+    return dt.astimezone(UTC)
+
+
+def _validate_quiet_hours(quiet_start_hour: int, quiet_end_hour: int) -> None:
+    if not (0 <= quiet_start_hour <= 23 and 0 <= quiet_end_hour <= 23):
+        raise ValueError("quiet_start_hour and quiet_end_hour must be in 0..23")
+
+
+def is_in_quiet_hours_tz(now_utc: datetime, tz_name: str, quiet_start_hour: int, quiet_end_hour: int) -> bool:
+    """Return True if now_utc falls inside the [quiet_start_hour, quiet_end_hour) window in tz_name (NIR-004)."""
+    _validate_quiet_hours(quiet_start_hour, quiet_end_hour)
+    if quiet_start_hour == quiet_end_hour:
+        return False
+    tz = ZoneInfo(tz_name)
+    local_now = _ensure_utc(now_utc).astimezone(tz)
+    hr = local_now.hour
+    if quiet_start_hour > quiet_end_hour:
+        return hr >= quiet_start_hour or hr < quiet_end_hour
+    return quiet_start_hour <= hr < quiet_end_hour
+
+
+def compute_quiet_window_exit_utc(now_utc: datetime, tz_name: str, quiet_start_hour: int, quiet_end_hour: int) -> datetime:
+    """Compute the UTC instant when the active quiet window exits in tz_name (handles midnight wrap, DST, leap days)."""
+    utc_now = _ensure_utc(now_utc)
+    if not is_in_quiet_hours_tz(utc_now, tz_name, quiet_start_hour, quiet_end_hour):
+        return utc_now
+    tz = ZoneInfo(tz_name)
+    local_now = utc_now.astimezone(tz)
+    target_date = local_now.date()
+    if quiet_start_hour > quiet_end_hour and local_now.hour >= quiet_start_hour:
+        target_date = target_date + timedelta(days=1)
+    end_local = datetime(
+        target_date.year,
+        target_date.month,
+        target_date.day,
+        quiet_end_hour,
+        0,
+        0,
+        tzinfo=tz,
+        fold=0,
+    )
+    exit_utc = end_local.astimezone(UTC)
+    if exit_utc <= utc_now:
+        exit_utc = end_local.replace(fold=1).astimezone(UTC)
+    return exit_utc
+
+
+
+def _enqueue_notification_safe_tx(
+    conn: Any,
+    *,
+    tenant_id: str,
+    user_id: str,
+    workspace_id: str,
+    binding_id: str,
+    semantic_event_key: str,
+    source_kind: str,
+    source_ref: str,
+    title: str,
+    summary_text: str,
+    priority: str,
+    delivery_purpose: str,
+    now_utc: datetime,
+) -> dict[str, Any]:
+    """Call enqueue_notification_tx, or use SECURITY DEFINER functions when role has SELECT-only on bindings."""
+    priv = conn.execute(
+        "SELECT has_table_privilege(current_user, 'agent.notification_bindings', 'SELECT') AS can_sel,"
+        " has_table_privilege(current_user, 'agent.notification_bindings', 'UPDATE') AS can_upd,"
+        " has_table_privilege(current_user, 'agent.notification_intents', 'INSERT') AS can_ins"
+    ).fetchone()
+    # PostgreSQL SELECT ... FOR SHARE requires UPDATE privilege; when a service role (e.g. aiagent_relay)
+    # has SELECT on notification_bindings without UPDATE, use the SECURITY DEFINER helpers from Migration 0045.
+    needs_definer = bool(priv is not None and priv["can_sel"] and priv["can_ins"] and not priv["can_upd"])
+    if not needs_definer:
+        return notifications.enqueue_notification_tx(
+            conn,
+            tenant_id=tenant_id,
+            user_id=user_id,
+            workspace_id=workspace_id,
+            binding_id=binding_id,
+            semantic_event_key=semantic_event_key,
+            source_kind=source_kind,
+            source_ref=source_ref,
+            title=title,
+            summary_text=summary_text,
+            priority=priority,
+            delivery_purpose=delivery_purpose,
+            now_utc=now_utc,
+        )
+
+    conn.execute("SELECT set_config('aiagent.tenant_id', %s, true)", (tenant_id,))
+    b = conn.execute(
+        "SELECT * FROM agent.verify_notification_binding_for_enqueue(%s,%s,%s,%s)",
+        (tenant_id, binding_id, user_id, workspace_id),
+    ).fetchone()
+    if b is None:
+        raise notifications.NotificationError("BINDING_NOT_FOUND", http_status=404)
+    if not b["consent_granted"] or b["opted_out_at"] is not None or b["revoked_at"] is not None:
+        raise notifications.NotificationError("NOTIFICATION_CONSENT_REQUIRED", http_status=403)
+
+    inc_row = conn.execute("SELECT restore_incarnation FROM agent.schema_control").fetchone()
+    assert inc_row is not None
+    incarnation = int(inc_row["restore_incarnation"])
+
+    quiet_until = (
+        None
+        if priority == "critical"
+        else notifications.compute_quiet_until(
+            now_utc,
+            timezone_id=str(b["timezone_id"]),
+            quiet_start_hour=b["quiet_start_hour"],
+            quiet_end_hour=b["quiet_end_hour"],
+        )
+    )
+    init_status = "DEFERRED_QUIET_HOURS" if quiet_until is not None else "QUEUED"
+    not_before = quiet_until or now_utc
+    intent_id = uuid7()
+    row = conn.execute(
+        "SELECT * FROM agent.insert_notification_intent_tx("
+        "%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
+        (
+            tenant_id,
+            intent_id,
+            user_id,
+            workspace_id,
+            binding_id,
+            int(b["binding_version"]),
+            int(b["consent_version"]),
+            semantic_event_key.strip(),
+            delivery_purpose,
+            source_kind,
+            source_ref[:200],
+            Jsonb([]),
+            now_utc,
+            priority,
+            title.strip()[:200],
+            summary_text.strip()[:4000],
+            init_status,
+            not_before,
+            not_before,
+            incarnation,
+        ),
+    ).fetchone()
+    assert row is not None
+    if str(row["id"]) != intent_id:
+        return {"id": str(row["id"]), "status": str(row["status"]), "deduplicated": True}
+
+    outbox_payload = {
+        "schemaVersion": "1.0",
+        "intentId": intent_id,
+        "bindingId": binding_id,
+        "sourceKind": source_kind,
+        "sourceRef": source_ref[:200],
+        "status": init_status,
+    }
+    ev_id = events.append_event(
+        conn,
+        tenant_id=tenant_id,
+        aggregate_type="notification",
+        aggregate_id=intent_id,
+        kind="notification.queued",
+        payload={"intentId": intent_id, "bindingId": binding_id, "status": init_status, "priority": priority},
+        actor={"type": "user", "id": user_id},
+        owner_user_id=user_id,
+        correlation_id=intent_id,
+    )
+    conn.execute(
+        "INSERT INTO agent.outbox_messages(tenant_id, id, topic, dedupe_key, event_id, safe_payload_json,"
+        " payload_sha256, restore_incarnation, next_attempt_at)"
+        " VALUES (%s,%s,'notification',%s,%s,%s,%s,%s,%s) ON CONFLICT DO NOTHING",
+        (
+            tenant_id,
+            uuid7(),
+            f"notify:{intent_id}",
+            ev_id,
+            Jsonb(outbox_payload),
+            sha256_hex(outbox_payload),
+            incarnation,
+            not_before,
+        ),
+    )
+    return {"id": str(row["id"]), "status": str(row["status"]), "deduplicated": False}
+
+
 class NotificationIntelligenceEngine:
     """Routes notifications per destination while strictly preserving user-required alerts."""
 
     def __init__(self, *, quiet_start_hour: int = 23, quiet_end_hour: int = 7, suppress_threshold: float = 0.8) -> None:
+        _validate_quiet_hours(quiet_start_hour, quiet_end_hour)
         self._quiet_start = quiet_start_hour
         self._quiet_end = quiet_end_hour
         self._suppress_threshold = suppress_threshold
@@ -65,16 +270,44 @@ class NotificationIntelligenceEngine:
         self._digest_queues: dict[str, list[NotificationCandidate]] = {}
         self.audit_log: list[NotificationDecision] = []
 
+    @property
+    def quiet_start_hour(self) -> int:
+        return self._quiet_start
+
+    @property
+    def quiet_end_hour(self) -> int:
+        return self._quiet_end
+
     def _in_quiet_hours(self, local_hour: int) -> bool:
+        if self._quiet_start == self._quiet_end:
+            return False
         if self._quiet_start > self._quiet_end:
             return local_hour >= self._quiet_start or local_hour < self._quiet_end
         return self._quiet_start <= local_hour < self._quiet_end
 
-    def evaluate(self, candidate: NotificationCandidate, *, now_epoch: float, local_hour: int) -> NotificationDecision:
+    def evaluate(
+        self,
+        candidate: NotificationCandidate,
+        *,
+        now_epoch: float | None = None,
+        local_hour: int | None = None,
+        now_utc: datetime | None = None,
+        timezone_id: str | None = None,
+    ) -> NotificationDecision:
         prio = _BASE_PRIORITY[candidate.intent]
         dest_scope = f"{candidate.tenant_id}|{candidate.destination_id}"
 
-        # Hard invariant: user-designated required notifications are NEVER suppressed by learning or quiet hours
+        if now_utc is not None:
+            effective_now_utc = _ensure_utc(now_utc)
+            effective_now_epoch = now_epoch if now_epoch is not None else effective_now_utc.timestamp()
+        elif now_epoch is not None:
+            effective_now_epoch = now_epoch
+            effective_now_utc = datetime.fromtimestamp(now_epoch, tz=UTC)
+        else:
+            effective_now_utc = datetime.now(UTC)
+            effective_now_epoch = effective_now_utc.timestamp()
+
+        # Hard invariant: user-designated required alerts are NEVER suppressed or deferred by learning or quiet hours.
         if candidate.user_required or candidate.intent == NotificationIntent.REQUIRED_ALERT:
             dec = NotificationDecision(
                 notification_id=candidate.notification_id,
@@ -82,11 +315,12 @@ class NotificationIntelligenceEngine:
                 action=DeliveryAction.DELIVER_NOW,
                 priority=max(prio, 100),
                 suppression_reason=None,
+                flush_after_utc=None,
             )
             self.audit_log.append(dec)
             return dec
 
-        if candidate.expires_epoch is not None and now_epoch >= candidate.expires_epoch:
+        if candidate.expires_epoch is not None and effective_now_epoch >= candidate.expires_epoch:
             dec = NotificationDecision(
                 notification_id=candidate.notification_id,
                 destination_id=candidate.destination_id,
@@ -110,10 +344,20 @@ class NotificationIntelligenceEngine:
             return dec
         seen.add(candidate.dedup_key)
 
-        if (
-            candidate.learned_suppress_score >= self._suppress_threshold
-            and candidate.intent != NotificationIntent.ACTION_APPROVAL
-        ):
+        # Hard invariant: ACTION_APPROVAL is NEVER suppressed or deferred by learned suppression or quiet hours.
+        if candidate.intent == NotificationIntent.ACTION_APPROVAL:
+            dec = NotificationDecision(
+                notification_id=candidate.notification_id,
+                destination_id=candidate.destination_id,
+                action=DeliveryAction.DELIVER_NOW,
+                priority=prio,
+                suppression_reason=None,
+                flush_after_utc=None,
+            )
+            self.audit_log.append(dec)
+            return dec
+
+        if candidate.learned_suppress_score >= self._suppress_threshold:
             dec = NotificationDecision(
                 notification_id=candidate.notification_id,
                 destination_id=candidate.destination_id,
@@ -124,7 +368,24 @@ class NotificationIntelligenceEngine:
             self.audit_log.append(dec)
             return dec
 
-        if self._in_quiet_hours(local_hour) and candidate.intent != NotificationIntent.ACTION_APPROVAL:
+        effective_tz = timezone_id or candidate.timezone_id
+        if effective_tz is not None:
+            in_quiet = is_in_quiet_hours_tz(effective_now_utc, effective_tz, self._quiet_start, self._quiet_end)
+            flush_after = (
+                compute_quiet_window_exit_utc(effective_now_utc, effective_tz, self._quiet_start, self._quiet_end)
+                if in_quiet
+                else None
+            )
+        else:
+            hr = local_hour if local_hour is not None else effective_now_utc.hour
+            in_quiet = self._in_quiet_hours(hr)
+            flush_after = (
+                compute_quiet_window_exit_utc(effective_now_utc, "UTC", self._quiet_start, self._quiet_end)
+                if in_quiet
+                else None
+            )
+
+        if in_quiet:
             self._digest_queues.setdefault(dest_scope, []).append(candidate)
             dec = NotificationDecision(
                 notification_id=candidate.notification_id,
@@ -132,6 +393,7 @@ class NotificationIntelligenceEngine:
                 action=DeliveryAction.DEFER_DIGEST,
                 priority=prio,
                 suppression_reason="quiet_hours_digest",
+                flush_after_utc=flush_after,
             )
             self.audit_log.append(dec)
             return dec
@@ -141,6 +403,7 @@ class NotificationIntelligenceEngine:
             destination_id=candidate.destination_id,
             action=DeliveryAction.DELIVER_NOW,
             priority=prio,
+            flush_after_utc=None,
         )
         self.audit_log.append(dec)
         return dec
@@ -150,7 +413,7 @@ class NotificationIntelligenceEngine:
 
 
 class PostgresNotificationDigestStore:
-    """PostgreSQL-backed durable notification intelligence & digest queue (Migration 0053, R1-C)."""
+    """PostgreSQL-backed durable notification intelligence & digest queue (Migration 0053 / 0075, R10)."""
 
     def __init__(self, conn: Any, *, engine: NotificationIntelligenceEngine | None = None) -> None:
         self._conn = conn
@@ -161,21 +424,45 @@ class PostgresNotificationDigestStore:
         *,
         candidate: NotificationCandidate,
         owner_user_id: str,
-        now_epoch: float,
-        local_hour: int,
+        now_epoch: float | None = None,
+        local_hour: int | None = None,
+        now_utc: datetime | None = None,
+        timezone_id: str | None = None,
+        workspace_id: str | None = None,
+        binding_id: str | None = None,
+        locale: str | None = None,
+        trust_level: str | None = None,
+        purpose: str | None = None,
+        policy_version: int | None = None,
     ) -> NotificationDecision:
-        import uuid
+        eff_tz = timezone_id or candidate.timezone_id or "UTC"
+        eff_ws = workspace_id if workspace_id is not None else candidate.workspace_id
+        eff_binding = binding_id if binding_id is not None else candidate.binding_id
+        eff_locale = locale if locale is not None else candidate.locale
+        eff_trust = trust_level if trust_level is not None else candidate.trust_level
+        eff_purpose = purpose if purpose is not None else candidate.purpose
+        eff_policy_ver = policy_version if policy_version is not None else candidate.policy_version
 
-        dec = self._engine.evaluate(candidate, now_epoch=now_epoch, local_hour=local_hour)
+        dec = self._engine.evaluate(
+            candidate,
+            now_epoch=now_epoch,
+            local_hour=local_hour,
+            now_utc=now_utc,
+            timezone_id=timezone_id or candidate.timezone_id,
+        )
         nid = str(uuid.uuid4())
         ins = self._conn.execute(
             """
             INSERT INTO agent.notification_digest_queue (
-              tenant_id, id, owner_user_id, destination_id, dedup_key, intent,
-              title, body, user_required, action, priority, suppression_reason
+              tenant_id, id, owner_user_id, workspace_id, binding_id, destination_id, dedup_key, intent,
+              title, body, user_required, action, priority, suppression_reason,
+              timezone_id, quiet_start_hour, quiet_end_hour, locale, trust_level, purpose,
+              flush_after_at, policy_version
             ) VALUES (
-              %s::uuid, %s::uuid, %s::uuid, %s, %s, %s,
-              %s, %s, %s, %s, %s, %s
+              %s::uuid, %s::uuid, %s::uuid, %s::uuid, %s::uuid, %s, %s, %s,
+              %s, %s, %s, %s, %s, %s,
+              %s, %s, %s, %s, %s, %s,
+              %s, %s
             )
             ON CONFLICT (tenant_id, destination_id, dedup_key) DO NOTHING
             RETURNING id::text
@@ -184,6 +471,8 @@ class PostgresNotificationDigestStore:
                 candidate.tenant_id,
                 nid,
                 owner_user_id,
+                eff_ws,
+                eff_binding,
                 candidate.destination_id,
                 candidate.dedup_key,
                 candidate.intent.value,
@@ -193,6 +482,14 @@ class PostgresNotificationDigestStore:
                 dec.action.value,
                 dec.priority,
                 dec.suppression_reason,
+                eff_tz,
+                self._engine.quiet_start_hour,
+                self._engine.quiet_end_hour,
+                eff_locale,
+                eff_trust,
+                eff_purpose,
+                dec.flush_after_utc,
+                eff_policy_ver,
             ),
         ).fetchone()
         if ins is None and not candidate.user_required:
@@ -219,3 +516,361 @@ class PostgresNotificationDigestStore:
             (tenant_id, destination_id),
         ).fetchall()
         return [dict(r) for r in rows]
+
+    @staticmethod
+    def flush_due_digests_to_outbox(
+        conn: Any,
+        *,
+        now_utc: datetime | None = None,
+        batch: int = 50,
+        owner_user_id: str | None = None,
+        workspace_id: str | None = None,
+    ) -> list[dict[str, Any]]:
+        """Claim due defer_digest rows, group strictly compatible items (NIR-008), and enqueue into notification outbox."""
+        effective_now = _ensure_utc(now_utc) if now_utc is not None else datetime.now(UTC)
+        bounded = max(1, min(batch, 500))
+        extra_clauses: list[str] = []
+        params: list[Any] = [effective_now]
+        if owner_user_id is not None:
+            extra_clauses.append("AND owner_user_id = %s::uuid")
+            params.append(owner_user_id)
+        if workspace_id is not None:
+            extra_clauses.append("AND workspace_id = %s::uuid")
+            params.append(workspace_id)
+        params.append(bounded)
+        extra_sql = " ".join(extra_clauses)
+        claimed = conn.execute(
+            f"""
+            SELECT id::text, tenant_id::text, owner_user_id::text,
+                   workspace_id::text, binding_id::text, destination_id,
+                   dedup_key, intent, title, body, priority,
+                   locale, trust_level, purpose, timezone_id, flush_after_at
+              FROM agent.notification_digest_queue
+             WHERE action = 'defer_digest'
+               AND flushed_at IS NULL
+               AND (flush_after_at IS NULL OR flush_after_at <= %s)
+               {extra_sql}
+             ORDER BY created_at ASC, id ASC
+             LIMIT %s
+             FOR UPDATE SKIP LOCKED
+            """,
+            tuple(params),
+        ).fetchall()
+
+        if not claimed:
+            return []
+
+        groups: dict[tuple[str, str, str | None, str | None, str, str, str, str], list[dict[str, Any]]] = defaultdict(
+            list
+        )
+        for r in claimed:
+            row = dict(r)
+            key = (
+                str(row["tenant_id"]),
+                str(row["owner_user_id"]),
+                str(row["workspace_id"]) if row["workspace_id"] is not None else None,
+                str(row["binding_id"]) if row["binding_id"] is not None else None,
+                str(row["destination_id"]),
+                str(row["locale"]),
+                str(row["trust_level"]),
+                str(row["purpose"]),
+            )
+            groups[key].append(row)
+
+        results: list[dict[str, Any]] = []
+        for group_key, items in groups.items():
+            tenant_id, owner_user_id, workspace_id, binding_id, destination_id, locale, trust_level, purpose = group_key
+            item_ids = sorted(str(it["id"]) for it in items)
+            digest_hash = hashlib.sha256("|".join(item_ids).encode("utf-8")).hexdigest()[:32]
+            semantic_event_key = f"digest:{purpose}:{locale}:{digest_hash}"
+
+            if not binding_id or not workspace_id:
+                conn.execute(
+                    """
+                    UPDATE agent.notification_digest_queue
+                       SET flushed_at = now(),
+                           suppression_reason = 'unapproved_destination'
+                     WHERE tenant_id = %s::uuid
+                       AND id = ANY(%s::uuid[])
+                    """,
+                    (tenant_id, item_ids),
+                )
+                results.append(
+                    {
+                        "status": "rejected",
+                        "reason": "UNAPPROVED_DESTINATION",
+                        "tenantId": tenant_id,
+                        "ownerUserId": owner_user_id,
+                        "destinationId": destination_id,
+                        "itemCount": len(items),
+                        "itemIds": item_ids,
+                    }
+                )
+                continue
+
+            if not control.scope_active(conn, tenant_id, owner_user_id, workspace_id):
+                conn.execute(
+                    """
+                    UPDATE agent.notification_digest_queue
+                       SET flushed_at = now(),
+                           suppression_reason = 'scope_revoked'
+                     WHERE tenant_id = %s::uuid
+                       AND id = ANY(%s::uuid[])
+                    """,
+                    (tenant_id, item_ids),
+                )
+                results.append(
+                    {
+                        "status": "rejected",
+                        "reason": "SCOPE_REVOKED",
+                        "tenantId": tenant_id,
+                        "ownerUserId": owner_user_id,
+                        "workspaceId": workspace_id,
+                        "bindingId": binding_id,
+                        "destinationId": destination_id,
+                        "itemCount": len(items),
+                        "itemIds": item_ids,
+                    }
+                )
+                continue
+
+            if len(items) == 1:
+                digest_title = str(items[0]["title"])[:200]
+                digest_summary = str(items[0]["body"])[:4000]
+            else:
+                digest_title = f"Digest ({len(items)} updates): {items[0]['title']}"[:200]
+                digest_summary = "\n".join(f"- {it['title']}: {it['body']}" for it in items)[:4000]
+
+            try:
+                with conn.transaction():
+                    enqueued = _enqueue_notification_safe_tx(
+                        conn,
+                        tenant_id=tenant_id,
+                        user_id=owner_user_id,
+                        workspace_id=workspace_id,
+                        binding_id=binding_id,
+                        semantic_event_key=semantic_event_key,
+                        source_kind="system",
+                        source_ref=f"digest:{digest_hash}",
+                        title=digest_title,
+                        summary_text=digest_summary,
+                        priority="standard",
+                        delivery_purpose="digest",
+                        now_utc=effective_now,
+                    )
+            except notifications.NotificationError as exc:
+                conn.execute(
+                    """
+                    UPDATE agent.notification_digest_queue
+                       SET flushed_at = now(),
+                           suppression_reason = %s
+                     WHERE tenant_id = %s::uuid
+                       AND id = ANY(%s::uuid[])
+                    """,
+                    (exc.code, tenant_id, item_ids),
+                )
+                results.append(
+                    {
+                        "status": "rejected",
+                        "reason": exc.code,
+                        "tenantId": tenant_id,
+                        "ownerUserId": owner_user_id,
+                        "workspaceId": workspace_id,
+                        "bindingId": binding_id,
+                        "destinationId": destination_id,
+                        "itemCount": len(items),
+                        "itemIds": item_ids,
+                    }
+                )
+                continue
+
+            notif_id = str(enqueued["id"])
+            conn.execute(
+                """
+                UPDATE agent.notification_digest_queue
+                   SET flushed_at = now(),
+                       flushed_notification_id = %s::uuid
+                 WHERE tenant_id = %s::uuid
+                   AND id = ANY(%s::uuid[])
+                """,
+                (notif_id, tenant_id, item_ids),
+            )
+            results.append(
+                {
+                    "status": "enqueued",
+                    "notificationId": notif_id,
+                    "deduplicated": bool(enqueued.get("deduplicated", False)),
+                    "semanticEventKey": semantic_event_key,
+                    "tenantId": tenant_id,
+                    "ownerUserId": owner_user_id,
+                    "workspaceId": workspace_id,
+                    "bindingId": binding_id,
+                    "destinationId": destination_id,
+                    "locale": locale,
+                    "trustLevel": trust_level,
+                    "purpose": purpose,
+                    "itemCount": len(items),
+                    "itemIds": item_ids,
+                }
+            )
+        return results
+
+
+def route_notification_tx(
+    conn: Any,
+    *,
+    tenant_id: str,
+    owner_user_id: str,
+    workspace_id: str,
+    binding_id: str | None,
+    destination_id: str,
+    dedup_key: str,
+    intent: NotificationIntent | str,
+    title: str,
+    body: str,
+    timezone_id: str = "UTC",
+    quiet_start_hour: int = 23,
+    quiet_end_hour: int = 7,
+    user_required: bool = False,
+    learned_suppress_score: float = 0.0,
+    locale: str = "en",
+    trust_level: str = "standard",
+    purpose: str = "general",
+    source_kind: str = "system",
+    source_ref: str = "",
+    evidence_urls: list[str] | None = None,
+    observed_at: datetime | None = None,
+    now_utc: datetime | None = None,
+) -> dict[str, Any]:
+    """Unified notification routing entry point: Intelligence -> Digest Store -> Transactional Notification Outbox."""
+    intent_enum = intent if isinstance(intent, NotificationIntent) else NotificationIntent(str(intent))
+    effective_now = _ensure_utc(now_utc) if now_utc is not None else datetime.now(UTC)
+    notification_id = str(uuid.uuid4())
+
+    engine = NotificationIntelligenceEngine(
+        quiet_start_hour=quiet_start_hour,
+        quiet_end_hour=quiet_end_hour,
+    )
+    cand = NotificationCandidate(
+        notification_id=notification_id,
+        tenant_id=tenant_id,
+        destination_id=destination_id,
+        dedup_key=dedup_key,
+        intent=intent_enum,
+        title=title,
+        body=body,
+        created_epoch=effective_now.timestamp(),
+        user_required=user_required,
+        learned_suppress_score=learned_suppress_score,
+        timezone_id=timezone_id,
+        locale=locale,
+        trust_level=trust_level,
+        purpose=purpose,
+        workspace_id=workspace_id,
+        binding_id=binding_id,
+    )
+    dec = PostgresNotificationDigestStore(conn, engine=engine).enqueue(
+        candidate=cand,
+        owner_user_id=owner_user_id,
+        now_utc=effective_now,
+        timezone_id=timezone_id,
+        workspace_id=workspace_id,
+        binding_id=binding_id,
+        locale=locale,
+        trust_level=trust_level,
+        purpose=purpose,
+    )
+
+    if dec.action == DeliveryAction.DEFER_DIGEST:
+        return {
+            "action": dec.action.value,
+            "deliveryStatus": "DEFERRED_DIGEST",
+            "priority": dec.priority,
+            "suppressionReason": dec.suppression_reason,
+            "flushAfterUtc": dec.flush_after_utc.isoformat() if dec.flush_after_utc else None,
+            "enqueuedNotificationId": None,
+            "delivered": False,
+        }
+
+    if dec.action == DeliveryAction.SUPPRESS:
+        return {
+            "action": dec.action.value,
+            "deliveryStatus": "SUPPRESSED",
+            "priority": dec.priority,
+            "suppressionReason": dec.suppression_reason,
+            "flushAfterUtc": None,
+            "enqueuedNotificationId": None,
+            "delivered": False,
+        }
+
+    # DELIVER_NOW: strictly enforce active scope & approved external binding before enqueueing.
+    if not binding_id:
+        return {
+            "action": dec.action.value,
+            "deliveryStatus": "REJECTED",
+            "errorCode": "UNAPPROVED_DESTINATION",
+            "priority": dec.priority,
+            "suppressionReason": "unapproved_destination",
+            "flushAfterUtc": None,
+            "enqueuedNotificationId": None,
+            "delivered": False,
+        }
+
+    if not control.scope_active(conn, tenant_id, owner_user_id, workspace_id):
+        return {
+            "action": dec.action.value,
+            "deliveryStatus": "REJECTED",
+            "errorCode": "SCOPE_REVOKED",
+            "priority": dec.priority,
+            "suppressionReason": "scope_revoked",
+            "flushAfterUtc": None,
+            "enqueuedNotificationId": None,
+            "delivered": False,
+        }
+
+    is_critical = user_required or intent_enum in (
+        NotificationIntent.REQUIRED_ALERT,
+        NotificationIntent.ACTION_APPROVAL,
+    )
+    outbox_priority = "critical" if is_critical else ("low" if intent_enum == NotificationIntent.LOW_PRIORITY else "standard")
+    eff_source_kind = source_kind if source_kind in ("watch", "task", "campaign", "system") else "system"
+
+    try:
+        with conn.transaction():
+            res = _enqueue_notification_safe_tx(
+                conn,
+                tenant_id=tenant_id,
+                user_id=owner_user_id,
+                workspace_id=workspace_id,
+                binding_id=binding_id,
+                semantic_event_key=dedup_key,
+                source_kind=eff_source_kind,
+                source_ref=source_ref or notification_id,
+                title=title,
+                summary_text=body,
+                priority=outbox_priority,
+                delivery_purpose=purpose or "alert",
+                now_utc=effective_now,
+            )
+    except notifications.NotificationError as exc:
+        return {
+            "action": dec.action.value,
+            "deliveryStatus": "REJECTED",
+            "errorCode": exc.code,
+            "priority": dec.priority,
+            "suppressionReason": exc.code,
+            "flushAfterUtc": None,
+            "enqueuedNotificationId": None,
+            "delivered": False,
+        }
+
+    return {
+        "action": dec.action.value,
+        "deliveryStatus": str(res["status"]),
+        "priority": dec.priority,
+        "suppressionReason": dec.suppression_reason,
+        "flushAfterUtc": None,
+        "enqueuedNotificationId": str(res["id"]),
+        "deduplicated": bool(res.get("deduplicated", False)),
+        "delivered": False,
+    }

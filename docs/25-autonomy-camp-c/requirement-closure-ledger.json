@@ -1,0 +1,270 @@
+{
+  "campaign": "CAMP-C",
+  "baseMainSha": "f7918f5f21ed9430e8892f77b889916c1a81e276",
+  "auditBaselineSha": "8dacdc11a69049af098524333dccd3bba6a4b715",
+  "summary": {
+    "totalPrimaryRequirements": 30,
+    "VERIFIED_LOCAL_AND_PG": 29,
+    "INTERNAL_DEPENDENCY_PENDING": 1,
+    "OPEN_GAP": 0
+  },
+  "requirements": [
+    {
+      "requirementId": "RAD-001",
+      "findingId": "SPEC-GAP-0055",
+      "verdict": "VERIFIED_LOCAL_AND_PG",
+      "implementation": "opportunity_radar.py, autonomous_radar.py, intelligence_routes.py",
+      "verification": "test_camp_c_radar_discovery_pg.py",
+      "baseMainSha": "f7918f5f21ed9430e8892f77b889916c1a81e276"
+    },
+    {
+      "requirementId": "RAD-002",
+      "findingId": "SPEC-GAP-0055",
+      "verdict": "VERIFIED_LOCAL_AND_PG",
+      "implementation": "opportunity_radar.py, autonomous_radar.py (PostgresDiscoveryFrontierStore)",
+      "verification": "test_camp_c_radar_discovery_pg.py",
+      "baseMainSha": "f7918f5f21ed9430e8892f77b889916c1a81e276"
+    },
+    {
+      "requirementId": "RAD-003",
+      "findingId": "SPEC-GAP-0055",
+      "verdict": "VERIFIED_LOCAL_AND_PG",
+      "implementation": "autonomous_radar.py (next_plan_json, BACKOFF/STOP/IDLE)",
+      "verification": "test_camp_c_radar_discovery_pg.py",
+      "baseMainSha": "f7918f5f21ed9430e8892f77b889916c1a81e276"
+    },
+    {
+      "requirementId": "RAD-004",
+      "findingId": "SPEC-GAP-0055",
+      "verdict": "VERIFIED_LOCAL_AND_PG",
+      "implementation": "opportunity_radar.py (LiveToolGatewayRadarAdapter), intelligence_routes.py (server allowlist intersection + fail-closed 503)",
+      "verification": "test_camp_c_radar_discovery_pg.py",
+      "baseMainSha": "f7918f5f21ed9430e8892f77b889916c1a81e276"
+    },
+    {
+      "requirementId": "RAD-011",
+      "findingId": "SPEC-GAP-0055",
+      "verdict": "VERIFIED_LOCAL_AND_PG",
+      "implementation": "opportunity_radar.py (budget & max_requests caps)",
+      "verification": "test_camp_c_radar_discovery_pg.py",
+      "baseMainSha": "f7918f5f21ed9430e8892f77b889916c1a81e276"
+    },
+    {
+      "requirementId": "RAD-014",
+      "findingId": "SPEC-GAP-0055",
+      "verdict": "VERIFIED_LOCAL_AND_PG",
+      "implementation": "opportunity_radar.py (PROVIDER_NOT_ALLOWED / DOMAIN_NOT_ALLOWED)",
+      "verification": "test_camp_c_radar_discovery_pg.py",
+      "baseMainSha": "f7918f5f21ed9430e8892f77b889916c1a81e276"
+    },
+    {
+      "requirementId": "RAD-015",
+      "findingId": "SPEC-GAP-0055",
+      "verdict": "VERIFIED_LOCAL_AND_PG",
+      "implementation": "opportunity_radar.py (coverage/freshness/contradiction/bias warnings)",
+      "verification": "test_camp_c_radar_discovery_pg.py",
+      "baseMainSha": "f7918f5f21ed9430e8892f77b889916c1a81e276"
+    },
+    {
+      "requirementId": "PRD-012",
+      "findingId": "SPEC-GAP-0055",
+      "verdict": "VERIFIED_LOCAL_AND_PG",
+      "implementation": "opportunity_radar.py, autonomous_radar.py",
+      "verification": "test_camp_c_radar_discovery_pg.py",
+      "baseMainSha": "f7918f5f21ed9430e8892f77b889916c1a81e276"
+    },
+    {
+      "requirementId": "GOL-001",
+      "findingId": "SPEC-GAP-0056",
+      "verdict": "VERIFIED_LOCAL_AND_PG",
+      "implementation": "0075 migration, persistent_goal.py, completion_routes.py",
+      "verification": "test_camp_c_goals_and_schedules_pg.py, test_camp_c_e2e_and_privacy_pg.py",
+      "baseMainSha": "f7918f5f21ed9430e8892f77b889916c1a81e276"
+    },
+    {
+      "requirementId": "GOL-003",
+      "findingId": "SPEC-GAP-0056",
+      "verdict": "VERIFIED_LOCAL_AND_PG",
+      "implementation": "persistent_goal.py (compute_state_fingerprint, evaluate_due_goals_tx), scheduler.py",
+      "verification": "test_camp_c_goals_and_schedules_pg.py (100 unchanged ticks = 0 LLM)",
+      "baseMainSha": "f7918f5f21ed9430e8892f77b889916c1a81e276"
+    },
+    {
+      "requirementId": "GOL-007",
+      "findingId": "SPEC-GAP-0056",
+      "verdict": "INTERNAL_DEPENDENCY_PENDING",
+      "implementation": "persistent_goal.py (FeedbackPort, PostgresFeedbackPort, build_next_action_context)",
+      "verification": "test_camp_c_goals_and_schedules_pg.py (typed contract verified; awaiting CAMP-B merge)",
+      "baseMainSha": "f7918f5f21ed9430e8892f77b889916c1a81e276"
+    },
+    {
+      "requirementId": "GOL-010",
+      "findingId": "SPEC-GAP-0056",
+      "verdict": "VERIFIED_LOCAL_AND_PG",
+      "implementation": "persistent_goal.py (revise_goal, steer_goal CAS + lease invalidation), completion_routes.py",
+      "verification": "test_camp_c_goals_and_schedules_pg.py, test_camp_c_e2e_and_privacy_pg.py",
+      "baseMainSha": "f7918f5f21ed9430e8892f77b889916c1a81e276"
+    },
+    {
+      "requirementId": "GOL-011",
+      "findingId": "SPEC-GAP-0056",
+      "verdict": "VERIFIED_LOCAL_AND_PG",
+      "implementation": "persistent_goal.py (settle_task_idempotent backoff/auto-pause), worker.py",
+      "verification": "test_camp_c_goals_and_schedules_pg.py",
+      "baseMainSha": "f7918f5f21ed9430e8892f77b889916c1a81e276"
+    },
+    {
+      "requirementId": "PRD-001",
+      "findingId": "SPEC-GAP-0056",
+      "verdict": "VERIFIED_LOCAL_AND_PG",
+      "implementation": "persistent_goal.py, scheduler.py, worker.py",
+      "verification": "test_camp_c_goals_and_schedules_pg.py, test_r4_real_mem0_and_goal_closure_pg.py",
+      "baseMainSha": "f7918f5f21ed9430e8892f77b889916c1a81e276"
+    },
+    {
+      "requirementId": "AUD-AUT-001",
+      "findingId": "SPEC-GAP-0060",
+      "verdict": "VERIFIED_LOCAL_AND_PG",
+      "implementation": "0075 migration (RLS/GRANTs), worker.py (auto_dispatch=False least-privilege), relay_main.py",
+      "verification": "test_camp_c_e2e_and_privacy_pg.py",
+      "baseMainSha": "f7918f5f21ed9430e8892f77b889916c1a81e276"
+    },
+    {
+      "requirementId": "AUD-AUT-002",
+      "findingId": "SPEC-GAP-0060",
+      "verdict": "VERIFIED_LOCAL_AND_PG",
+      "implementation": "pg_store.py (verified_success gate & cost_usage_records)",
+      "verification": "test_camp_c_endless_and_notifications_pg.py",
+      "baseMainSha": "f7918f5f21ed9430e8892f77b889916c1a81e276"
+    },
+    {
+      "requirementId": "AUD-AUT-003",
+      "findingId": "SPEC-GAP-0060",
+      "verdict": "VERIFIED_LOCAL_AND_PG",
+      "implementation": "worker.py, pg_store.py (UNKNOWN_EFFECT -> WAITING_RECONCILIATION)",
+      "verification": "test_camp_c_endless_and_notifications_pg.py, test_camp_c_e2e_and_privacy_pg.py",
+      "baseMainSha": "f7918f5f21ed9430e8892f77b889916c1a81e276"
+    },
+    {
+      "requirementId": "AUD-AUT-004",
+      "findingId": "SPEC-GAP-0060",
+      "verdict": "VERIFIED_LOCAL_AND_PG",
+      "implementation": "pg_store.py (QUOTA_WAIT pause & reconcile_quota_wait_campaigns), relay_main.py",
+      "verification": "test_camp_c_endless_and_notifications_pg.py",
+      "baseMainSha": "f7918f5f21ed9430e8892f77b889916c1a81e276"
+    },
+    {
+      "requirementId": "PRD-005",
+      "findingId": "SPEC-GAP-0060",
+      "verdict": "VERIFIED_LOCAL_AND_PG",
+      "implementation": "pg_store.py (dispatch_pending_campaigns), worker.py, relay_main.py",
+      "verification": "test_camp_c_endless_and_notifications_pg.py, test_camp_c_e2e_and_privacy_pg.py",
+      "baseMainSha": "f7918f5f21ed9430e8892f77b889916c1a81e276"
+    },
+    {
+      "requirementId": "PRD-036",
+      "findingId": "SPEC-GAP-0060",
+      "verdict": "VERIFIED_LOCAL_AND_PG",
+      "implementation": "0075 migration, persistent_goal.py, worker.py (daily_spent_micro_usd + TZ cron)",
+      "verification": "test_camp_c_goals_and_schedules_pg.py, test_camp_c_e2e_and_privacy_pg.py",
+      "baseMainSha": "f7918f5f21ed9430e8892f77b889916c1a81e276"
+    },
+    {
+      "requirementId": "SCH-001",
+      "findingId": "SPEC-GAP-0062",
+      "verdict": "VERIFIED_LOCAL_AND_PG",
+      "implementation": "schedule_routes.py (/v1/schedules CRUD/pause/resume/disable)",
+      "verification": "test_camp_c_goals_and_schedules_pg.py",
+      "baseMainSha": "f7918f5f21ed9430e8892f77b889916c1a81e276"
+    },
+    {
+      "requirementId": "SCH-002",
+      "findingId": "SPEC-GAP-0062",
+      "verdict": "VERIFIED_LOCAL_AND_PG",
+      "implementation": "schedule_routes.py (If-Match CAS, Idempotency-Key, min 60s cron)",
+      "verification": "test_camp_c_goals_and_schedules_pg.py",
+      "baseMainSha": "f7918f5f21ed9430e8892f77b889916c1a81e276"
+    },
+    {
+      "requirementId": "SCH-008",
+      "findingId": "SPEC-GAP-0062",
+      "verdict": "VERIFIED_LOCAL_AND_PG",
+      "implementation": "schedule_routes.py, scheduler.py (IANA TZ & DST)",
+      "verification": "test_camp_c_goals_and_schedules_pg.py",
+      "baseMainSha": "f7918f5f21ed9430e8892f77b889916c1a81e276"
+    },
+    {
+      "requirementId": "PRD-009",
+      "findingId": "SPEC-GAP-0062",
+      "verdict": "VERIFIED_LOCAL_AND_PG",
+      "implementation": "schedule_routes.py, client-transport/routes.rs, client-view-model/autonomy.rs",
+      "verification": "test_camp_c_goals_and_schedules_pg.py, cargo test",
+      "baseMainSha": "f7918f5f21ed9430e8892f77b889916c1a81e276"
+    },
+    {
+      "requirementId": "NIR-001",
+      "findingId": "SPEC-GAP-0063",
+      "verdict": "VERIFIED_LOCAL_AND_PG",
+      "implementation": "notification_intelligence.py (REQUIRED_ALERT / ACTION_APPROVAL invariants)",
+      "verification": "test_camp_c_endless_and_notifications_pg.py",
+      "baseMainSha": "f7918f5f21ed9430e8892f77b889916c1a81e276"
+    },
+    {
+      "requirementId": "NIR-004",
+      "findingId": "SPEC-GAP-0063",
+      "verdict": "VERIFIED_LOCAL_AND_PG",
+      "implementation": "notification_intelligence.py (is_in_quiet_hours_tz, compute_quiet_window_exit_utc), change_store.py",
+      "verification": "test_camp_c_endless_and_notifications_pg.py, test_camp_c_e2e_and_privacy_pg.py",
+      "baseMainSha": "f7918f5f21ed9430e8892f77b889916c1a81e276"
+    },
+    {
+      "requirementId": "NIR-008",
+      "findingId": "SPEC-GAP-0063",
+      "verdict": "VERIFIED_LOCAL_AND_PG",
+      "implementation": "notification_intelligence.py (compatible digest grouping key)",
+      "verification": "test_camp_c_endless_and_notifications_pg.py",
+      "baseMainSha": "f7918f5f21ed9430e8892f77b889916c1a81e276"
+    },
+    {
+      "requirementId": "NIR-009",
+      "findingId": "SPEC-GAP-0063",
+      "verdict": "VERIFIED_LOCAL_AND_PG",
+      "implementation": "notification_intelligence.py (flush_due_digests_to_outbox), relay_main.py, completion_routes.py",
+      "verification": "test_camp_c_endless_and_notifications_pg.py, test_camp_c_e2e_and_privacy_pg.py",
+      "baseMainSha": "f7918f5f21ed9430e8892f77b889916c1a81e276"
+    },
+    {
+      "requirementId": "NIR-012",
+      "findingId": "SPEC-GAP-0063",
+      "verdict": "VERIFIED_LOCAL_AND_PG",
+      "implementation": "change_store.py (route_notification_tx unified path)",
+      "verification": "test_camp_c_e2e_and_privacy_pg.py",
+      "baseMainSha": "f7918f5f21ed9430e8892f77b889916c1a81e276"
+    },
+    {
+      "requirementId": "PRD-010",
+      "findingId": "SPEC-GAP-0063",
+      "verdict": "VERIFIED_LOCAL_AND_PG",
+      "implementation": "notification_intelligence.py, completion_routes.py, client-view-model/autonomy.rs",
+      "verification": "test_camp_c_endless_and_notifications_pg.py, test_camp_c_e2e_and_privacy_pg.py",
+      "baseMainSha": "f7918f5f21ed9430e8892f77b889916c1a81e276"
+    }
+  ],
+  "transferredOutOfCampC": [
+    {
+      "domain": "OBS (8), WAT (13), CHG (10), EDA (4), AUD-EVT (3)",
+      "targetCampaign": "CAMP-H",
+      "reason": "External event pollers (Telegram/Gmail/X) and watch ingestion owned by CAMP-H; CAMP-C provides AuthorizedEventWakeEnvelope and unified notification route."
+    },
+    {
+      "domain": "Merchant connectors (Keepa/Buyback/Hotel)",
+      "targetCampaign": "CAMP-F",
+      "reason": "External merchant API clients owned by CAMP-F; CAMP-C provides ConnectorDiscoveryProviderPort."
+    },
+    {
+      "domain": "Feedback learning write/extraction pipeline",
+      "targetCampaign": "CAMP-B",
+      "reason": "Feedback persistence owned by CAMP-B; CAMP-C consumes typed PostgresFeedbackPort."
+    }
+  ]
+}

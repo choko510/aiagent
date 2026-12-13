@@ -1,10 +1,20 @@
-"""Persistent Goal model and deterministic zero-LLM idle Heartbeat loop (BE-16, BE-17, BE-22)."""
+"""Persistent Goal model and deterministic zero-LLM idle Heartbeat loop (BE-16, BE-17, BE-22, CAMP-C R1-R3)."""
 
 from __future__ import annotations
 
+import hashlib
+import json
+import uuid
 from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta
 from enum import StrEnum
-from typing import Any
+from typing import Any, NamedTuple, Protocol
+from zoneinfo import ZoneInfo
+
+DEFAULT_APPROVAL_BOUNDARY: dict[str, Any] = {
+    "readOnly": True,
+    "requireApprovalFor": ["purchase", "external_send", "watch_mutation"],
+}
 
 
 class GoalState(StrEnum):
@@ -23,6 +33,219 @@ class HeartbeatAction(StrEnum):
     SLEEP_BUDGET_EXHAUSTED = "sleep_budget_exhausted"
     SKIP_STOPPED = "skip_stopped"
     MARK_COMPLETED = "mark_completed"
+
+
+class FeedbackResolution(NamedTuple):
+    preferences: dict[str, Any]
+    exclusions: list[str]
+    feedback_version: int
+
+
+class FeedbackPort(Protocol):
+    """Typed port for reading active scoped preferences/exclusions for persistent goal planning."""
+
+    def resolve(
+        self,
+        *,
+        tenant_id: str,
+        owner_user_id: str,
+        workspace_id: str,
+        goal_id: str,
+    ) -> FeedbackResolution: ...
+
+
+class PostgresFeedbackPort:
+    """Reads active scoped preferences and exclusions from agent.feedback_learning_entries."""
+
+    def __init__(self, conn: Any) -> None:
+        self._conn = conn
+
+    def resolve(
+        self,
+        *,
+        tenant_id: str,
+        owner_user_id: str,
+        workspace_id: str,
+        goal_id: str,
+    ) -> FeedbackResolution:
+        # Scope precedence (lowest -> highest): user < workspace < project/watch/task(goal_id)
+        scope_chain: list[tuple[str, str]] = [
+            ("user", owner_user_id),
+            ("workspace", workspace_id),
+            ("project", goal_id),
+            ("watch", goal_id),
+            ("task", goal_id),
+        ]
+        resolved: dict[str, dict[str, Any]] = {}
+        for scope_name, scope_id in scope_chain:
+            rows = self._conn.execute(
+                """
+                SELECT DISTINCT ON (entry_key)
+                  entry_key, version, intent, value_json, active
+                  FROM agent.feedback_learning_entries
+                 WHERE tenant_id = %s::uuid
+                   AND owner_user_id = %s::uuid
+                   AND workspace_id = %s::uuid
+                   AND scope = %s
+                   AND scope_id = %s
+                 ORDER BY entry_key, version DESC
+                """,
+                (tenant_id, owner_user_id, workspace_id, scope_name, scope_id),
+            ).fetchall()
+            for r in rows:
+                key = str(r["entry_key"])
+                if not bool(r["active"]):
+                    resolved.pop(key, None)
+                    continue
+                resolved[key] = {
+                    "key": key,
+                    "version": int(r["version"]),
+                    "intent": str(r["intent"]),
+                    "value": r["value_json"],
+                    "scope": scope_name,
+                }
+
+        preferences: dict[str, Any] = {}
+        exclusion_set: set[str] = set()
+        feedback_version = 0
+        for key in sorted(resolved):
+            item = resolved[key]
+            feedback_version += int(item["version"])
+            intent = item["intent"]
+            val = item["value"]
+            if intent == "exclusion":
+                if isinstance(val, list):
+                    for elem in val:
+                        s = str(elem).strip()
+                        if s:
+                            exclusion_set.add(s)
+                elif isinstance(val, str):
+                    s = val.strip()
+                    if s:
+                        exclusion_set.add(s)
+                elif val is not None:
+                    exclusion_set.add(f"{key}:{json.dumps(val, sort_keys=True)}")
+            else:
+                preferences[key] = val
+
+        return FeedbackResolution(
+            preferences=preferences,
+            exclusions=sorted(exclusion_set),
+            feedback_version=feedback_version,
+        )
+
+
+def _validate_timezone(timezone_id: str) -> ZoneInfo:
+    tz_clean = timezone_id.strip()
+    if not tz_clean or len(tz_clean) > 64:
+        raise ValueError(f"invalid timezone_id: {timezone_id!r}")
+    return ZoneInfo(tz_clean)
+
+
+def _validate_cron(cron_expr: str, timezone_id: str) -> None:
+    from apscheduler.triggers.cron import CronTrigger  # type: ignore[import-untyped]
+
+    CronTrigger.from_crontab(cron_expr, timezone=_validate_timezone(timezone_id))
+
+
+def compute_state_fingerprint(
+    *,
+    revision: int,
+    constraints: list[str] | tuple[str, ...],
+    pending_wake_event_key: str | None = None,
+    prior_cycle_outcome: dict[str, Any] | None = None,
+    feedback_version: int = 0,
+    periodic_slot_iso: str | None = None,
+) -> str:
+    """Deterministic SHA-256 fingerprint over goal state, wake event, outcome, feedback, and periodic slot."""
+    outcome_raw = json.dumps(prior_cycle_outcome or {}, sort_keys=True, separators=(",", ":"), default=str)
+    outcome_hash = hashlib.sha256(outcome_raw.encode("utf-8")).hexdigest()
+    payload = {
+        "revision": int(revision),
+        "constraints": [str(c) for c in constraints],
+        "pending_wake_event_key": pending_wake_event_key or "",
+        "prior_cycle_outcome_hash": outcome_hash,
+        "feedback_version": int(feedback_version),
+        "periodic_slot_iso": periodic_slot_iso or "",
+    }
+    raw = json.dumps(payload, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
+
+def _filter_preferences_by_constraints(
+    constraints: list[str],
+    preferences: dict[str, Any],
+) -> tuple[dict[str, Any], list[str]]:
+    """Current goal constraints always take precedence over learned preferences."""
+    lowered_constraints = [c.lower() for c in constraints]
+    effective: dict[str, Any] = {}
+    overridden: list[str] = []
+    for key in sorted(preferences):
+        kl = key.lower()
+        conflict = any(
+            f"{kl}=" in c or f"{kl}:" in c or f"override {kl}" in c or f"ignore {kl}" in c
+            for c in lowered_constraints
+        )
+        if conflict:
+            overridden.append(key)
+        else:
+            effective[key] = preferences[key]
+    return effective, overridden
+
+
+def build_next_action_context(
+    *,
+    objective: str,
+    constraints: list[str],
+    prior_cycle_outcome: dict[str, Any],
+    remaining_budget_micro_usd: int,
+    daily_remaining_micro_usd: int | None,
+    cycle_budget_micro_usd: int | None,
+    completed_cycles: int,
+    max_cycles: int | None,
+    feedback: FeedbackResolution,
+    approval_boundary: dict[str, Any],
+    wake_reason: str | None = None,
+) -> tuple[str, dict[str, Any]]:
+    """Builds a structured next-action prompt and feedback receipt for CAMP-A's Planner."""
+    effective_prefs, overridden_keys = _filter_preferences_by_constraints(constraints, feedback.preferences)
+    coverage_gaps = prior_cycle_outcome.get("coverage_gaps") or prior_cycle_outcome.get("unexplored_slots") or []
+
+    receipt: dict[str, Any] = {
+        "feedbackVersion": feedback.feedback_version,
+        "appliedPreferences": effective_prefs,
+        "overriddenByGoalConstraints": overridden_keys,
+        "exclusions": list(feedback.exclusions),
+        "constraintsPrecedence": True,
+    }
+
+    lines = [objective]
+    if constraints:
+        lines.append("Authoritative Goal Constraints (override learned preferences): " + "; ".join(constraints))
+    lines.append(
+        f"Budget & Cycle State: remaining_total_micro_usd={remaining_budget_micro_usd}"
+        + (f", remaining_daily_micro_usd={daily_remaining_micro_usd}" if daily_remaining_micro_usd is not None else "")
+        + (f", cycle_cap_micro_usd={cycle_budget_micro_usd}" if cycle_budget_micro_usd is not None else "")
+        + f", completed_cycles={completed_cycles}"
+        + (f"/{max_cycles}" if max_cycles is not None else "")
+    )
+    if wake_reason:
+        lines.append(f"Wake Reason: {wake_reason}")
+    if prior_cycle_outcome:
+        lines.append("Prior Cycle Outcome: " + json.dumps(prior_cycle_outcome, sort_keys=True, default=str))
+    if coverage_gaps:
+        lines.append("Coverage Gaps: " + json.dumps(coverage_gaps, sort_keys=True, default=str))
+    if feedback.exclusions:
+        lines.append("Exclusions (do not revisit/recommend): " + ", ".join(feedback.exclusions))
+    if effective_prefs:
+        lines.append(
+            f"Learned Preferences (feedback_version={feedback.feedback_version}, subordinate to goal constraints): "
+            + json.dumps(effective_prefs, sort_keys=True, default=str)
+        )
+    if overridden_keys:
+        lines.append("Preferences Overridden by Goal Constraints: " + ", ".join(overridden_keys))
+    lines.append("Approval Boundary: " + json.dumps(approval_boundary, sort_keys=True))
+    return "\n".join(lines), receipt
 
 
 @dataclass
@@ -228,9 +451,48 @@ class DeterministicHeartbeatLoop:
             goal.state = GoalState.COMPLETED
 
 
+_GOAL_RETURNING_COLS = """
+    id::text, tenant_id::text, owner_user_id::text, workspace_id::text,
+    objective, constraints_json, budget_micro_usd, reserved_micro_usd, spent_micro_usd,
+    progress, revision, state, goal_kind, target_cycles, eval_interval_seconds, cron_expr,
+    active_task_id, active_reservation_id::text, active_reservation_micro_usd,
+    last_state_fingerprint, lease_owner, lease_token, completed_cycles,
+    deadline_at, next_eval_at,
+    timezone_id, daily_budget_micro_usd, cycle_budget_micro_usd, max_cycles,
+    allowed_tools_json, allowed_providers_json, notification_policy_json,
+    approval_boundary_json, stop_conditions_json,
+    consecutive_failures, max_consecutive_failures, pause_reason, last_wake_reason,
+    last_cycle_outcome_json, feedback_receipt_json, last_heartbeat_at,
+    idle_tick_count, backoff_until, daily_spent_micro_usd, daily_spent_date
+"""
+
+
+def _compute_next_eval(
+    *,
+    now: datetime,
+    cron_expr: str | None,
+    timezone_id: str,
+    interval_s: int,
+) -> datetime:
+    if cron_expr:
+        from apscheduler.triggers.cron import CronTrigger  # type: ignore[import-untyped]
+
+        trig = CronTrigger.from_crontab(cron_expr, timezone=_validate_timezone(timezone_id))
+        nxt: datetime | None = trig.get_next_fire_time(None, now + timedelta(microseconds=1))
+        if nxt is not None:
+            return nxt
+    return now + timedelta(seconds=interval_s)
+
+
+def _db_now(conn: Any) -> datetime:
+    row = conn.execute("SELECT now() AS n").fetchone()
+    val = row["n"]
+    return val if isinstance(val, datetime) else datetime.now(UTC)
+
+
 class PostgresPersistentGoalStore:
     """PostgreSQL-backed Persistent Goal store enforcing owner/workspace isolation, lease expiry, CAS revision,
-    canonical Task creation (commands.create_task_tx), and idempotent settlements (R2-03, R2-04, R2-C)."""
+    canonical Task creation (commands.create_task_tx), typed FeedbackPort, and idempotent settlements."""
 
     def __init__(self, conn: Any) -> None:
         self._conn = conn
@@ -251,25 +513,52 @@ class PostgresPersistentGoalStore:
         eval_interval_seconds: int | None = None,
         cron_expr: str | None = None,
         achievement_criteria: list[dict[str, Any]] | None = None,
+        timezone_id: str = "UTC",
+        daily_budget_micro_usd: int | None = None,
+        cycle_budget_micro_usd: int | None = None,
+        max_cycles: int | None = None,
+        allowed_tools: list[str] | None = None,
+        allowed_providers: list[str] | None = None,
+        notification_policy: dict[str, Any] | None = None,
+        approval_boundary: dict[str, Any] | None = None,
+        stop_conditions: dict[str, Any] | None = None,
+        max_consecutive_failures: int = 3,
     ) -> dict[str, Any]:
-        import json
-        import uuid
+        from aiagent_core.control import scope_active
 
+        if not scope_active(self._conn, tenant_id, owner_user_id, workspace_id):
+            raise ValueError("SCOPE_REVOKED")
+        _validate_timezone(timezone_id)
+        if cron_expr is not None:
+            _validate_cron(cron_expr, timezone_id)
+        if daily_budget_micro_usd is not None and daily_budget_micro_usd < 0:
+            raise ValueError("daily_budget_micro_usd must be >= 0")
+        if cycle_budget_micro_usd is not None and cycle_budget_micro_usd < 0:
+            raise ValueError("cycle_budget_micro_usd must be >= 0")
+        if max_cycles is not None and max_cycles < 1:
+            raise ValueError("max_cycles must be >= 1")
+        if max_consecutive_failures < 1:
+            raise ValueError("max_consecutive_failures must be >= 1")
+
+        boundary = dict(DEFAULT_APPROVAL_BOUNDARY) if approval_boundary is None else dict(approval_boundary)
         goal_id = str(uuid.uuid4())
         row = self._conn.execute(
-            """
+            f"""
             INSERT INTO agent.persistent_goals (
               tenant_id, id, owner_user_id, workspace_id, objective, constraints_json,
               budget_micro_usd, priority, deadline_at, goal_kind, target_cycles,
-              eval_interval_seconds, cron_expr, achievement_criteria_json
+              eval_interval_seconds, cron_expr, achievement_criteria_json,
+              timezone_id, daily_budget_micro_usd, cycle_budget_micro_usd, max_cycles,
+              allowed_tools_json, allowed_providers_json, notification_policy_json,
+              approval_boundary_json, stop_conditions_json, max_consecutive_failures
             ) VALUES (
               %s::uuid, %s::uuid, %s::uuid, %s::uuid, %s, %s::jsonb,
-              %s, %s, %s::timestamptz, %s, %s, %s, %s, %s::jsonb
+              %s, %s, %s::timestamptz, %s, %s, %s, %s, %s::jsonb,
+              %s, %s, %s, %s,
+              %s::jsonb, %s::jsonb, %s::jsonb,
+              %s::jsonb, %s::jsonb, %s
             )
-            RETURNING id::text, tenant_id::text, owner_user_id::text, workspace_id::text,
-                      objective, budget_micro_usd, reserved_micro_usd, spent_micro_usd,
-                      progress, revision, state, goal_kind, target_cycles,
-                      eval_interval_seconds, cron_expr, lease_token, completed_cycles
+            RETURNING {_GOAL_RETURNING_COLS}
             """,
             (
                 tenant_id,
@@ -286,18 +575,24 @@ class PostgresPersistentGoalStore:
                 eval_interval_seconds,
                 cron_expr,
                 json.dumps(achievement_criteria or []),
+                timezone_id.strip(),
+                daily_budget_micro_usd,
+                cycle_budget_micro_usd,
+                max_cycles,
+                json.dumps(allowed_tools or []),
+                json.dumps(allowed_providers or []),
+                json.dumps(notification_policy or {}),
+                json.dumps(boundary),
+                json.dumps(stop_conditions or {}),
+                max_consecutive_failures,
             ),
         ).fetchone()
         return dict(row)
 
     def get_goal(self, *, tenant_id: str, owner_user_id: str, workspace_id: str, goal_id: str) -> dict[str, Any] | None:
         row = self._conn.execute(
-            """
-            SELECT id::text, tenant_id::text, owner_user_id::text, workspace_id::text,
-                   objective, constraints_json, budget_micro_usd, reserved_micro_usd, spent_micro_usd,
-                   progress, revision, state, goal_kind, target_cycles, eval_interval_seconds,
-                   active_task_id, active_reservation_id::text, active_reservation_micro_usd,
-                   last_state_fingerprint, lease_owner, lease_token, completed_cycles, deadline_at, next_eval_at
+            f"""
+            SELECT {_GOAL_RETURNING_COLS}
               FROM agent.persistent_goals
              WHERE tenant_id = %s::uuid AND owner_user_id = %s::uuid
                AND workspace_id = %s::uuid AND id = %s::uuid
@@ -305,6 +600,42 @@ class PostgresPersistentGoalStore:
             (tenant_id, owner_user_id, workspace_id, goal_id),
         ).fetchone()
         return dict(row) if row is not None else None
+
+    def list_goals(
+        self,
+        *,
+        tenant_id: str,
+        owner_user_id: str,
+        workspace_id: str,
+        state: str | None = None,
+        limit: int = 50,
+        offset: int = 0,
+    ) -> list[dict[str, Any]]:
+        if state is not None:
+            rows = self._conn.execute(
+                f"""
+                SELECT {_GOAL_RETURNING_COLS}
+                  FROM agent.persistent_goals
+                 WHERE tenant_id = %s::uuid AND owner_user_id = %s::uuid
+                   AND workspace_id = %s::uuid AND state = %s
+                 ORDER BY priority DESC, created_at DESC
+                 LIMIT %s OFFSET %s
+                """,
+                (tenant_id, owner_user_id, workspace_id, state, max(1, min(limit, 200)), max(0, offset)),
+            ).fetchall()
+        else:
+            rows = self._conn.execute(
+                f"""
+                SELECT {_GOAL_RETURNING_COLS}
+                  FROM agent.persistent_goals
+                 WHERE tenant_id = %s::uuid AND owner_user_id = %s::uuid
+                   AND workspace_id = %s::uuid
+                 ORDER BY priority DESC, created_at DESC
+                 LIMIT %s OFFSET %s
+                """,
+                (tenant_id, owner_user_id, workspace_id, max(1, min(limit, 200)), max(0, offset)),
+            ).fetchall()
+        return [dict(r) for r in rows]
 
     def revise_goal(
         self,
@@ -316,42 +647,210 @@ class PostgresPersistentGoalStore:
         expected_revision: int,
         objective: str | None = None,
         budget_micro_usd: int | None = None,
+        constraints: list[str] | None = None,
+        timezone_id: str | None = None,
+        daily_budget_micro_usd: int | None = None,
+        cycle_budget_micro_usd: int | None = None,
+        max_cycles: int | None = None,
+        allowed_tools: list[str] | None = None,
+        allowed_providers: list[str] | None = None,
+        notification_policy: dict[str, Any] | None = None,
+        approval_boundary: dict[str, Any] | None = None,
+        stop_conditions: dict[str, Any] | None = None,
+        max_consecutive_failures: int | None = None,
+        priority: int | None = None,
+        eval_interval_seconds: int | None = None,
+        cron_expr: str | None = None,
     ) -> dict[str, Any] | None:
+        from aiagent_core.control import scope_active
+
+        if not scope_active(self._conn, tenant_id, owner_user_id, workspace_id):
+            return None
+        if timezone_id is not None:
+            _validate_timezone(timezone_id)
+        if cron_expr is not None:
+            _validate_cron(cron_expr, timezone_id or "UTC")
+
         row = self._conn.execute(
-            """
+            f"""
             UPDATE agent.persistent_goals
                SET objective = COALESCE(%s, objective),
                    budget_micro_usd = COALESCE(%s, budget_micro_usd),
+                   constraints_json = COALESCE(%s::jsonb, constraints_json),
+                   timezone_id = COALESCE(%s, timezone_id),
+                   daily_budget_micro_usd = COALESCE(%s, daily_budget_micro_usd),
+                   cycle_budget_micro_usd = COALESCE(%s, cycle_budget_micro_usd),
+                   max_cycles = COALESCE(%s, max_cycles),
+                   allowed_tools_json = COALESCE(%s::jsonb, allowed_tools_json),
+                   allowed_providers_json = COALESCE(%s::jsonb, allowed_providers_json),
+                   notification_policy_json = COALESCE(%s::jsonb, notification_policy_json),
+                   approval_boundary_json = COALESCE(%s::jsonb, approval_boundary_json),
+                   stop_conditions_json = COALESCE(%s::jsonb, stop_conditions_json),
+                   max_consecutive_failures = COALESCE(%s, max_consecutive_failures),
+                   priority = COALESCE(%s, priority),
+                   eval_interval_seconds = COALESCE(%s, eval_interval_seconds),
+                   cron_expr = COALESCE(%s, cron_expr),
                    revision = revision + 1,
+                   lease_owner = NULL,
+                   lease_token = lease_token + 1,
+                   lease_expires_at = NULL,
                    updated_at = now()
              WHERE tenant_id = %s::uuid AND owner_user_id = %s::uuid
                AND workspace_id = %s::uuid AND id = %s::uuid
                AND revision = %s
                AND state NOT IN ('cancelled', 'completed')
-            RETURNING id::text, objective, budget_micro_usd, revision, state
+            RETURNING {_GOAL_RETURNING_COLS}
             """,
-            (objective, budget_micro_usd, tenant_id, owner_user_id, workspace_id, goal_id, expected_revision),
+            (
+                objective,
+                budget_micro_usd,
+                json.dumps(constraints) if constraints is not None else None,
+                timezone_id.strip() if timezone_id is not None else None,
+                daily_budget_micro_usd,
+                cycle_budget_micro_usd,
+                max_cycles,
+                json.dumps(allowed_tools) if allowed_tools is not None else None,
+                json.dumps(allowed_providers) if allowed_providers is not None else None,
+                json.dumps(notification_policy) if notification_policy is not None else None,
+                json.dumps(approval_boundary) if approval_boundary is not None else None,
+                json.dumps(stop_conditions) if stop_conditions is not None else None,
+                max_consecutive_failures,
+                priority,
+                eval_interval_seconds,
+                cron_expr,
+                tenant_id,
+                owner_user_id,
+                workspace_id,
+                goal_id,
+                expected_revision,
+            ),
         ).fetchone()
         return dict(row) if row is not None else None
 
-    def pause_goal(self, *, tenant_id: str, owner_user_id: str, workspace_id: str, goal_id: str) -> bool:
+    def steer_goal(
+        self,
+        *,
+        tenant_id: str,
+        owner_user_id: str,
+        workspace_id: str,
+        goal_id: str,
+        expected_revision: int,
+        objective: str | None = None,
+        constraints: list[str] | None = None,
+        budget_micro_usd: int | None = None,
+        daily_budget_micro_usd: int | None = None,
+        cycle_budget_micro_usd: int | None = None,
+        max_cycles: int | None = None,
+        allowed_tools: list[str] | None = None,
+        allowed_providers: list[str] | None = None,
+        notification_policy: dict[str, Any] | None = None,
+        approval_boundary: dict[str, Any] | None = None,
+        stop_conditions: dict[str, Any] | None = None,
+        timezone_id: str | None = None,
+    ) -> dict[str, Any] | None:
+        """CAS steer: bumps revision and lease_token, clears stale lease/next_eval_at, records wake_reason='user_steer'."""
+        from aiagent_core.control import scope_active
+
+        if not scope_active(self._conn, tenant_id, owner_user_id, workspace_id):
+            return None
+        if timezone_id is not None:
+            _validate_timezone(timezone_id)
+
+        row = self._conn.execute(
+            f"""
+            UPDATE agent.persistent_goals
+               SET objective = COALESCE(%s, objective),
+                   constraints_json = COALESCE(%s::jsonb, constraints_json),
+                   budget_micro_usd = COALESCE(%s, budget_micro_usd),
+                   daily_budget_micro_usd = COALESCE(%s, daily_budget_micro_usd),
+                   cycle_budget_micro_usd = COALESCE(%s, cycle_budget_micro_usd),
+                   max_cycles = COALESCE(%s, max_cycles),
+                   allowed_tools_json = COALESCE(%s::jsonb, allowed_tools_json),
+                   allowed_providers_json = COALESCE(%s::jsonb, allowed_providers_json),
+                   notification_policy_json = COALESCE(%s::jsonb, notification_policy_json),
+                   approval_boundary_json = COALESCE(%s::jsonb, approval_boundary_json),
+                   stop_conditions_json = COALESCE(%s::jsonb, stop_conditions_json),
+                   timezone_id = COALESCE(%s, timezone_id),
+                   revision = revision + 1,
+                   lease_owner = NULL,
+                   lease_token = lease_token + 1,
+                   lease_expires_at = NULL,
+                   next_eval_at = now(),
+                   backoff_until = NULL,
+                   last_wake_reason = 'user_steer',
+                   updated_at = now()
+             WHERE tenant_id = %s::uuid AND owner_user_id = %s::uuid
+               AND workspace_id = %s::uuid AND id = %s::uuid
+               AND revision = %s
+               AND state NOT IN ('cancelled', 'completed')
+            RETURNING {_GOAL_RETURNING_COLS}
+            """,
+            (
+                objective,
+                json.dumps(constraints) if constraints is not None else None,
+                budget_micro_usd,
+                daily_budget_micro_usd,
+                cycle_budget_micro_usd,
+                max_cycles,
+                json.dumps(allowed_tools) if allowed_tools is not None else None,
+                json.dumps(allowed_providers) if allowed_providers is not None else None,
+                json.dumps(notification_policy) if notification_policy is not None else None,
+                json.dumps(approval_boundary) if approval_boundary is not None else None,
+                json.dumps(stop_conditions) if stop_conditions is not None else None,
+                timezone_id.strip() if timezone_id is not None else None,
+                tenant_id,
+                owner_user_id,
+                workspace_id,
+                goal_id,
+                expected_revision,
+            ),
+        ).fetchone()
+        return dict(row) if row is not None else None
+
+    def pause_goal(
+        self,
+        *,
+        tenant_id: str,
+        owner_user_id: str,
+        workspace_id: str,
+        goal_id: str,
+        pause_reason: str = "user_paused",
+    ) -> bool:
+        from aiagent_core.control import scope_active
+
+        if not scope_active(self._conn, tenant_id, owner_user_id, workspace_id):
+            return False
         row = self._conn.execute(
             """
             UPDATE agent.persistent_goals
-               SET state = 'paused', updated_at = now()
+               SET state = 'paused',
+                   pause_reason = %s,
+                   lease_expires_at = NULL,
+                   updated_at = now()
              WHERE tenant_id = %s::uuid AND owner_user_id = %s::uuid
                AND workspace_id = %s::uuid AND id = %s::uuid AND state = 'active'
             RETURNING id
             """,
-            (tenant_id, owner_user_id, workspace_id, goal_id),
+            (pause_reason, tenant_id, owner_user_id, workspace_id, goal_id),
         ).fetchone()
         return row is not None
 
     def resume_goal(self, *, tenant_id: str, owner_user_id: str, workspace_id: str, goal_id: str) -> bool:
+        from aiagent_core.control import scope_active
+
+        if not scope_active(self._conn, tenant_id, owner_user_id, workspace_id):
+            return False
         row = self._conn.execute(
             """
             UPDATE agent.persistent_goals
-               SET state = 'active', next_eval_at = now(), updated_at = now()
+               SET state = 'active',
+                   consecutive_failures = 0,
+                   pause_reason = NULL,
+                   backoff_until = NULL,
+                   revision = revision + 1,
+                   last_wake_reason = 'user_resume',
+                   next_eval_at = now(),
+                   updated_at = now()
              WHERE tenant_id = %s::uuid AND owner_user_id = %s::uuid
                AND workspace_id = %s::uuid AND id = %s::uuid AND state IN ('paused', 'sleeping_budget')
             RETURNING id
@@ -404,26 +903,37 @@ class PostgresPersistentGoalStore:
         goal_id: str,
         worker_id: str,
         lease_token: int,
-        state_fingerprint: str,
+        state_fingerprint: str | None = None,
         logical_event_key: str | None = None,
         reserve_micro_usd: int = 0,
         next_eval_interval_s: int = 60,
+        wake_reason: str | None = None,
+        feedback_port: FeedbackPort | None = None,
+        now: datetime | None = None,
     ) -> HeartbeatDecision:
-        """Transactional fenced dispatch: verifies unexpired lease, scope_active, budget, and mints a REAL canonical Task via commands.create_task_tx."""
+        """Transactional fenced dispatch: verifies unexpired lease, scope_active, backoff, failures, budgets,
+        FeedbackPort, deterministic fingerprint, and mints a canonical Task via commands.create_task_tx."""
         from aiagent_core.commands import create_task_tx
+        from aiagent_core.control import scope_active
 
+        eval_now = now or _db_now(self._conn)
         row = self._conn.execute(
             """
-            SELECT owner_user_id::text, workspace_id::text, objective, state, active_task_id,
-                   last_state_fingerprint, budget_micro_usd, reserved_micro_usd, spent_micro_usd,
-                   progress, lease_owner, lease_token,
+            SELECT owner_user_id::text, workspace_id::text, objective, constraints_json, state,
+                   active_task_id, last_state_fingerprint, budget_micro_usd, reserved_micro_usd,
+                   spent_micro_usd, progress, revision, completed_cycles, target_cycles, max_cycles,
+                   goal_kind, eval_interval_seconds, cron_expr, timezone_id,
+                   daily_budget_micro_usd, cycle_budget_micro_usd, daily_spent_micro_usd, daily_spent_date,
+                   approval_boundary_json, consecutive_failures, max_consecutive_failures,
+                   last_cycle_outcome_json, last_heartbeat_at, backoff_until, next_eval_at,
+                   deadline_at, lease_owner, lease_token,
                    (lease_expires_at IS NULL OR lease_expires_at <= now()) AS lease_expired,
-                   (deadline_at IS NOT NULL AND deadline_at <= now()) AS past_deadline
+                   (deadline_at IS NOT NULL AND deadline_at <= %s) AS past_deadline
               FROM agent.persistent_goals
              WHERE tenant_id = %s::uuid AND id = %s::uuid
              FOR UPDATE
             """,
-            (tenant_id, goal_id),
+            (eval_now, tenant_id, goal_id),
         ).fetchone()
         if row is None:
             return HeartbeatDecision(goal_id, HeartbeatAction.SKIP_STOPPED, llm_calls=0, reason="goal not found")
@@ -432,41 +942,185 @@ class PostgresPersistentGoalStore:
         if bool(row["lease_expired"]):
             return HeartbeatDecision(goal_id, HeartbeatAction.NOOP_IDLE, llm_calls=0, reason="lease expired")
 
+        uid = str(row["owner_user_id"])
+        wid = str(row["workspace_id"])
+        if not scope_active(self._conn, tenant_id, uid, wid):
+            self._conn.execute(
+                """
+                UPDATE agent.persistent_goals
+                   SET state = 'cancelled', pause_reason = 'scope_revoked',
+                       lease_expires_at = NULL, last_heartbeat_at = %s, updated_at = now()
+                 WHERE tenant_id = %s::uuid AND id = %s::uuid
+                """,
+                (eval_now, tenant_id, goal_id),
+            )
+            return HeartbeatDecision(goal_id, HeartbeatAction.SKIP_STOPPED, llm_calls=0, reason="scope_revoked")
+
         state = str(row["state"])
         if state in ("paused", "cancelled", "completed"):
             return HeartbeatDecision(goal_id, HeartbeatAction.SKIP_STOPPED, llm_calls=0, reason=f"goal is {state}")
+
+        if int(row["consecutive_failures"]) >= int(row["max_consecutive_failures"]):
+            self._conn.execute(
+                """
+                UPDATE agent.persistent_goals
+                   SET state = 'paused', pause_reason = 'consecutive_failures_exceeded',
+                       lease_expires_at = NULL, last_heartbeat_at = %s, updated_at = now()
+                 WHERE tenant_id = %s::uuid AND id = %s::uuid
+                """,
+                (eval_now, tenant_id, goal_id),
+            )
+            return HeartbeatDecision(
+                goal_id, HeartbeatAction.SKIP_STOPPED, llm_calls=0, reason="consecutive_failures_exceeded"
+            )
+
         if bool(row["past_deadline"]):
             self._conn.execute(
-                "UPDATE agent.persistent_goals SET state = 'cancelled', updated_at = now() WHERE tenant_id = %s::uuid AND id = %s::uuid",
-                (tenant_id, goal_id),
+                """
+                UPDATE agent.persistent_goals
+                   SET state = 'cancelled', pause_reason = 'deadline_reached',
+                       lease_expires_at = NULL, last_heartbeat_at = %s, updated_at = now()
+                 WHERE tenant_id = %s::uuid AND id = %s::uuid
+                """,
+                (eval_now, tenant_id, goal_id),
             )
             return HeartbeatDecision(goal_id, HeartbeatAction.SKIP_STOPPED, llm_calls=0, reason="deadline expired")
-        if float(row["progress"]) >= 1.0:
-            self._conn.execute(
-                "UPDATE agent.persistent_goals SET state = 'completed', updated_at = now() WHERE tenant_id = %s::uuid AND id = %s::uuid",
-                (tenant_id, goal_id),
-            )
-            return HeartbeatDecision(goal_id, HeartbeatAction.MARK_COMPLETED, llm_calls=0, reason="goal achieved")
-        if int(row["spent_micro_usd"]) + int(row["reserved_micro_usd"]) + reserve_micro_usd > int(
-            row["budget_micro_usd"]
+
+        completed_cycles = int(row["completed_cycles"])
+        max_cycles = row["max_cycles"]
+        target_cycles = row["target_cycles"]
+        if (
+            float(row["progress"]) >= 1.0
+            or (max_cycles is not None and completed_cycles >= int(max_cycles))
+            or (target_cycles is not None and completed_cycles >= int(target_cycles))
         ):
             self._conn.execute(
-                "UPDATE agent.persistent_goals SET state = 'sleeping_budget', updated_at = now() WHERE tenant_id = %s::uuid AND id = %s::uuid",
-                (tenant_id, goal_id),
+                """
+                UPDATE agent.persistent_goals
+                   SET state = 'completed', lease_expires_at = NULL,
+                       last_heartbeat_at = %s, updated_at = now()
+                 WHERE tenant_id = %s::uuid AND id = %s::uuid
+                """,
+                (eval_now, tenant_id, goal_id),
+            )
+            return HeartbeatDecision(goal_id, HeartbeatAction.MARK_COMPLETED, llm_calls=0, reason="goal achieved")
+
+        interval_s = (
+            int(row["eval_interval_seconds"]) if row["eval_interval_seconds"] is not None else next_eval_interval_s
+        )
+        tz_id = str(row["timezone_id"] or "UTC")
+        tz = _validate_timezone(tz_id)
+        today_local = eval_now.astimezone(tz).date()
+        daily_spent = int(row["daily_spent_micro_usd"] or 0)
+        if row["daily_spent_date"] != today_local:
+            daily_spent = 0
+
+        backoff_until = row["backoff_until"]
+        if backoff_until is not None and backoff_until > eval_now:
+            self._conn.execute(
+                """
+                UPDATE agent.persistent_goals
+                   SET idle_tick_count = idle_tick_count + 1,
+                       last_heartbeat_at = %s,
+                       next_eval_at = GREATEST(backoff_until, %s + make_interval(secs => %s)),
+                       daily_spent_micro_usd = %s,
+                       daily_spent_date = %s,
+                       updated_at = now()
+                 WHERE tenant_id = %s::uuid AND id = %s::uuid
+                """,
+                (eval_now, eval_now, interval_s, daily_spent, today_local, tenant_id, goal_id),
+            )
+            return HeartbeatDecision(goal_id, HeartbeatAction.NOOP_IDLE, llm_calls=0, reason="backoff active")
+
+        total_remaining = int(row["budget_micro_usd"]) - int(row["spent_micro_usd"]) - int(row["reserved_micro_usd"])
+        if total_remaining <= 0 or total_remaining < reserve_micro_usd:
+            self._conn.execute(
+                """
+                UPDATE agent.persistent_goals
+                   SET state = 'sleeping_budget', pause_reason = 'budget_exhausted',
+                       last_heartbeat_at = %s, updated_at = now()
+                 WHERE tenant_id = %s::uuid AND id = %s::uuid
+                """,
+                (eval_now, tenant_id, goal_id),
             )
             return HeartbeatDecision(
                 goal_id, HeartbeatAction.SLEEP_BUDGET_EXHAUSTED, llm_calls=0, reason="budget exhausted"
             )
+
+        daily_budget = row["daily_budget_micro_usd"]
+        daily_remaining: int | None = None
+        if daily_budget is not None:
+            daily_remaining = int(daily_budget) - daily_spent
+            if daily_remaining <= 0 or daily_remaining < reserve_micro_usd:
+                next_eval = _compute_next_eval(
+                    now=eval_now, cron_expr=row["cron_expr"], timezone_id=tz_id, interval_s=interval_s
+                )
+                self._conn.execute(
+                    """
+                    UPDATE agent.persistent_goals
+                       SET idle_tick_count = idle_tick_count + 1,
+                           last_heartbeat_at = %s,
+                           next_eval_at = %s,
+                           daily_spent_micro_usd = %s,
+                           daily_spent_date = %s,
+                           updated_at = now()
+                     WHERE tenant_id = %s::uuid AND id = %s::uuid
+                    """,
+                    (eval_now, next_eval, daily_spent, today_local, tenant_id, goal_id),
+                )
+                return HeartbeatDecision(
+                    goal_id, HeartbeatAction.SLEEP_BUDGET_EXHAUSTED, llm_calls=0, reason="daily budget exhausted"
+                )
+
         if row["active_task_id"] is not None:
             return HeartbeatDecision(
                 goal_id, HeartbeatAction.SKIP_ACTIVE_TASK, llm_calls=0, reason="task already active"
             )
 
+        constraints_list = [str(x) for x in row["constraints_json"]] if isinstance(row["constraints_json"], list) else []
+        prior_outcome = row["last_cycle_outcome_json"] if isinstance(row["last_cycle_outcome_json"], dict) else {}
+        port = feedback_port or PostgresFeedbackPort(self._conn)
+        fb = port.resolve(tenant_id=tenant_id, owner_user_id=uid, workspace_id=wid, goal_id=goal_id)
+
+        periodic_slot_iso: str | None = None
+        if (
+            str(row["goal_kind"]) == "periodic"
+            and row["next_eval_at"] is not None
+            and row["next_eval_at"] <= eval_now
+            and (row["last_heartbeat_at"] is None or row["next_eval_at"] > row["last_heartbeat_at"])
+        ):
+            periodic_slot_iso = row["next_eval_at"].astimezone(tz).isoformat()
+
+        effective_fp = (
+            state_fingerprint
+            if state_fingerprint
+            else compute_state_fingerprint(
+                revision=int(row["revision"]),
+                constraints=constraints_list,
+                pending_wake_event_key=logical_event_key,
+                prior_cycle_outcome=prior_outcome,
+                feedback_version=fb.feedback_version,
+                periodic_slot_iso=periodic_slot_iso,
+            )
+        )
+
         prev_fp = str(row["last_state_fingerprint"] or "")
-        if logical_event_key is None and prev_fp == state_fingerprint and prev_fp != "":
+        if logical_event_key is None and prev_fp == effective_fp and prev_fp != "":
+            next_eval = _compute_next_eval(
+                now=eval_now, cron_expr=row["cron_expr"], timezone_id=tz_id, interval_s=interval_s
+            )
             self._conn.execute(
-                "UPDATE agent.persistent_goals SET next_eval_at = now() + make_interval(secs => %s), updated_at = now() WHERE tenant_id = %s::uuid AND id = %s::uuid",
-                (next_eval_interval_s, tenant_id, goal_id),
+                """
+                UPDATE agent.persistent_goals
+                   SET idle_tick_count = idle_tick_count + 1,
+                       last_heartbeat_at = %s,
+                       next_eval_at = %s,
+                       daily_spent_micro_usd = %s,
+                       daily_spent_date = %s,
+                       updated_at = now()
+                 WHERE tenant_id = %s::uuid AND id = %s::uuid
+                """,
+                (eval_now, next_eval, daily_spent, today_local, tenant_id, goal_id),
             )
             return HeartbeatDecision(
                 goal_id, HeartbeatAction.NOOP_IDLE, llm_calls=0, reason="idle heartbeat (no change)"
@@ -482,15 +1136,51 @@ class PostgresPersistentGoalStore:
                     goal_id, HeartbeatAction.SKIP_DUPLICATE_EVENT, llm_calls=0, reason="duplicate logical event"
                 )
 
-        # Create a REAL canonical Task + Run + outbox(run.start) in the SAME PostgreSQL transaction!
+        cycle_budget = row["cycle_budget_micro_usd"]
+        effective_cap = total_remaining
+        if daily_remaining is not None:
+            effective_cap = min(effective_cap, daily_remaining)
+        if cycle_budget is not None:
+            effective_cap = min(effective_cap, int(cycle_budget))
+        if effective_cap <= 0:
+            return HeartbeatDecision(
+                goal_id, HeartbeatAction.SLEEP_BUDGET_EXHAUSTED, llm_calls=0, reason="cycle budget exhausted"
+            )
+
+        approval_boundary = (
+            row["approval_boundary_json"]
+            if isinstance(row["approval_boundary_json"], dict) and row["approval_boundary_json"]
+            else dict(DEFAULT_APPROVAL_BOUNDARY)
+        )
+        resolved_wake_reason = wake_reason or (
+            f"event:{logical_event_key}"
+            if logical_event_key
+            else ("periodic_slot" if periodic_slot_iso else "state_change")
+        )
+        goal_prompt, feedback_receipt = build_next_action_context(
+            objective=str(row["objective"]),
+            constraints=constraints_list,
+            prior_cycle_outcome=prior_outcome,
+            remaining_budget_micro_usd=total_remaining,
+            daily_remaining_micro_usd=daily_remaining,
+            cycle_budget_micro_usd=int(cycle_budget) if cycle_budget is not None else None,
+            completed_cycles=completed_cycles,
+            max_cycles=int(max_cycles) if max_cycles is not None else None,
+            feedback=fb,
+            approval_boundary=approval_boundary,
+            wake_reason=resolved_wake_reason,
+        )
+
         created = create_task_tx(
             self._conn,
             tenant_id=tenant_id,
-            owner_user_id=str(row["owner_user_id"]),
-            workspace_id=str(row["workspace_id"]),
-            goal=str(row["objective"]),
+            owner_user_id=uid,
+            workspace_id=wid,
+            goal=goal_prompt,
             actor={"type": "service", "id": worker_id},
-            trigger_key=logical_event_key or f"goal:{goal_id}:fp:{state_fingerprint}",
+            trigger_key=logical_event_key or f"goal:{goal_id}:fp:{effective_fp}:r{int(row['revision'])}",
+            max_cost_micro_usd=effective_cap,
+            deadline_at=row["deadline_at"],
         )
         task_id = created["taskId"]
 
@@ -504,21 +1194,35 @@ class PostgresPersistentGoalStore:
                 (tenant_id, goal_id, logical_event_key, task_id),
             )
 
+        next_eval = _compute_next_eval(
+            now=eval_now, cron_expr=row["cron_expr"], timezone_id=tz_id, interval_s=interval_s
+        )
         self._conn.execute(
             """
             UPDATE agent.persistent_goals
                SET active_task_id = %s,
+                   active_goal_revision = revision,
                    last_state_fingerprint = %s,
                    reserved_micro_usd = reserved_micro_usd + %s,
-                   next_eval_at = now() + make_interval(secs => %s),
+                   next_eval_at = %s,
+                   last_heartbeat_at = %s,
+                   last_wake_reason = %s,
+                   feedback_receipt_json = %s::jsonb,
+                   daily_spent_micro_usd = %s,
+                   daily_spent_date = %s,
                    updated_at = now()
              WHERE tenant_id = %s::uuid AND id = %s::uuid AND lease_token = %s
             """,
             (
                 task_id,
-                state_fingerprint,
+                effective_fp,
                 max(0, reserve_micro_usd),
-                next_eval_interval_s,
+                next_eval,
+                eval_now,
+                resolved_wake_reason,
+                json.dumps(feedback_receipt),
+                daily_spent,
+                today_local,
                 tenant_id,
                 goal_id,
                 lease_token,
@@ -539,11 +1243,16 @@ class PostgresPersistentGoalStore:
         released_reservation_micro_usd: int,
         actual_spend_micro_usd: int,
         progress_delta: float,
+        terminal_status: str = "SUCCEEDED",
+        cycle_outcome: dict[str, Any] | None = None,
     ) -> tuple[bool, str]:
-        """Idempotently settles a bound Task's spend & progress; never revives a cancelled goal (R2-04)."""
+        """Idempotently settles a bound Task's spend, outcome, failures/backoff, & progress; never revives cancelled goals."""
         row = self._conn.execute(
             """
-            SELECT state, active_task_id, lease_token
+            SELECT state, active_task_id, lease_token, progress, completed_cycles,
+                   max_cycles, target_cycles, consecutive_failures, max_consecutive_failures,
+                   pause_reason, timezone_id, daily_spent_micro_usd, daily_spent_date,
+                   last_cycle_outcome_json
               FROM agent.persistent_goals
              WHERE tenant_id = %s::uuid AND id = %s::uuid
              FOR UPDATE
@@ -552,6 +1261,20 @@ class PostgresPersistentGoalStore:
         ).fetchone()
         if row is None:
             return False, "goal not found"
+
+        # Check if already settled idempotently for this exact (settlement_key, task_id)
+        existing = self._conn.execute(
+            """
+            SELECT task_id FROM agent.persistent_goal_settlements
+             WHERE tenant_id = %s::uuid AND goal_id = %s::uuid AND settlement_key = %s
+            """,
+            (tenant_id, goal_id, settlement_key),
+        ).fetchone()
+        if existing is not None:
+            if str(existing["task_id"]) == task_id:
+                return True, "already_settled_idempotent"
+            return False, f"settlement_key already used for task {existing['task_id']!r}"
+
         if str(row["active_task_id"] or "") != task_id:
             return False, f"task_id mismatch: expected {row['active_task_id']!r}, got {task_id!r}"
 
@@ -577,7 +1300,95 @@ class PostgresPersistentGoalStore:
         if ins is None:
             return True, "already_settled_idempotent"
 
+        now_ts = _db_now(self._conn)
+        tz = _validate_timezone(str(row["timezone_id"] or "UTC"))
+        today_local = now_ts.astimezone(tz).date()
+        prev_daily_spent = int(row["daily_spent_micro_usd"] or 0)
+        if row["daily_spent_date"] != today_local:
+            prev_daily_spent = 0
+        spend_inc = max(0, actual_spend_micro_usd)
+        new_daily_spent = prev_daily_spent + spend_inc
+
         was_cancelled = str(row["state"]) == "cancelled"
+        is_failure = terminal_status.upper() in ("FAILED", "ERROR", "TIMED_OUT")
+        new_outcome_json = (
+            json.dumps(cycle_outcome)
+            if cycle_outcome is not None
+            else (
+                json.dumps(
+                    {
+                        "taskId": task_id,
+                        "status": terminal_status,
+                        "progressDelta": max(0.0, progress_delta),
+                        "spentMicroUsd": spend_inc,
+                    }
+                )
+                if not was_cancelled
+                else json.dumps(row["last_cycle_outcome_json"] or {})
+            )
+        )
+
+        if is_failure:
+            new_failures = int(row["consecutive_failures"]) + 1
+            max_failures = int(row["max_consecutive_failures"])
+            backoff_seconds = min(3600, 30 * (2 ** (new_failures - 1)))
+            auto_paused = (not was_cancelled) and (new_failures >= max_failures)
+            new_state = "cancelled" if was_cancelled else ("paused" if auto_paused else str(row["state"]))
+            new_pause_reason = "consecutive_failures_exceeded" if auto_paused else row["pause_reason"]
+            self._conn.execute(
+                """
+                UPDATE agent.persistent_goals
+                   SET active_task_id = NULL,
+                       active_reservation_id = NULL,
+                       active_reservation_micro_usd = 0,
+                       active_goal_revision = NULL,
+                       lease_expires_at = NULL,
+                       reserved_micro_usd = GREATEST(0, reserved_micro_usd - GREATEST(active_reservation_micro_usd, %s)),
+                       spent_micro_usd = spent_micro_usd + %s,
+                       daily_spent_micro_usd = %s,
+                       daily_spent_date = %s,
+                       consecutive_failures = %s,
+                       backoff_until = %s + make_interval(secs => %s),
+                       state = %s,
+                       pause_reason = %s,
+                       last_cycle_outcome_json = %s::jsonb,
+                       updated_at = now()
+                 WHERE tenant_id = %s::uuid AND id = %s::uuid
+                """,
+                (
+                    max(0, released_reservation_micro_usd),
+                    spend_inc,
+                    new_daily_spent,
+                    today_local,
+                    new_failures,
+                    now_ts,
+                    backoff_seconds,
+                    new_state,
+                    new_pause_reason,
+                    new_outcome_json,
+                    tenant_id,
+                    goal_id,
+                ),
+            )
+            return True, "settled_failed_paused" if auto_paused else "settled_failed"
+
+        new_progress = (
+            float(row["progress"]) if was_cancelled else min(1.0, float(row["progress"]) + max(0.0, progress_delta))
+        )
+        new_completed = int(row["completed_cycles"]) + (0 if was_cancelled else 1)
+        max_cycles = row["max_cycles"]
+        target_cycles = row["target_cycles"]
+        hit_cycle_limit = (not was_cancelled) and (
+            (max_cycles is not None and new_completed >= int(max_cycles))
+            or (target_cycles is not None and new_completed >= int(target_cycles))
+        )
+        if was_cancelled:
+            new_state = "cancelled"
+        elif new_progress >= 1.0 or hit_cycle_limit:
+            new_state = "completed"
+        else:
+            new_state = str(row["state"])
+
         self._conn.execute(
             """
             UPDATE agent.persistent_goals
@@ -588,26 +1399,426 @@ class PostgresPersistentGoalStore:
                    lease_expires_at = NULL,
                    reserved_micro_usd = GREATEST(0, reserved_micro_usd - GREATEST(active_reservation_micro_usd, %s)),
                    spent_micro_usd = spent_micro_usd + %s,
-                   progress = CASE WHEN %s THEN progress ELSE LEAST(1.0, progress + %s) END,
-                   completed_cycles = completed_cycles + CASE WHEN %s THEN 0 ELSE 1 END,
-                   state = CASE
-                     WHEN %s THEN 'cancelled'
-                     WHEN progress + %s >= 1.0 THEN 'completed'
-                     ELSE state
-                   END,
+                   daily_spent_micro_usd = %s,
+                   daily_spent_date = %s,
+                   progress = %s,
+                   completed_cycles = %s,
+                   consecutive_failures = 0,
+                   backoff_until = NULL,
+                   state = %s,
+                   last_cycle_outcome_json = %s::jsonb,
                    updated_at = now()
              WHERE tenant_id = %s::uuid AND id = %s::uuid
             """,
             (
                 max(0, released_reservation_micro_usd),
-                max(0, actual_spend_micro_usd),
-                was_cancelled,
-                max(0.0, progress_delta),
-                was_cancelled,
-                was_cancelled,
-                max(0.0, progress_delta),
+                spend_inc,
+                new_daily_spent,
+                today_local,
+                new_progress,
+                new_completed,
+                new_state,
+                new_outcome_json,
                 tenant_id,
                 goal_id,
             ),
         )
         return True, "settled"
+
+
+def evaluate_due_goals_tx(
+    conn: Any,
+    *,
+    worker_id: str,
+    now: datetime,
+    batch: int = 50,
+    feedback_port: FeedbackPort | None = None,
+) -> list[dict[str, Any]]:
+    """Deterministic LLM-free batch evaluator for Scheduler._tick_persistent_goals.
+
+    Claims due active goals under FOR UPDATE SKIP LOCKED, enforces scope_active, backoff, failure auto-pause,
+    deadlines, cycle/daily/total budgets, and SHA-256 state_fingerprint idle short-circuiting before minting
+    any canonical Task via commands.create_task_tx.
+    """
+    from aiagent_core.commands import create_task_tx
+    from aiagent_core.control import scope_active
+    from aiagent_domain import uuid7
+
+    goals = conn.execute(
+        """
+        SELECT id, tenant_id, owner_user_id, workspace_id, objective,
+               constraints_json, budget_micro_usd, reserved_micro_usd, spent_micro_usd,
+               progress, revision, deadline_at, completed_cycles, lease_token,
+               goal_kind, target_cycles, eval_interval_seconds, cron_expr,
+               last_state_fingerprint, timezone_id, daily_budget_micro_usd,
+               cycle_budget_micro_usd, max_cycles, approval_boundary_json,
+               consecutive_failures, max_consecutive_failures, last_cycle_outcome_json,
+               last_heartbeat_at, backoff_until, daily_spent_micro_usd, daily_spent_date,
+               next_eval_at, last_wake_reason
+          FROM agent.persistent_goals
+         WHERE state = 'active'
+           AND active_task_id IS NULL
+           AND next_eval_at <= %s
+           AND (lease_expires_at IS NULL OR lease_expires_at <= %s)
+         ORDER BY priority DESC, next_eval_at ASC
+         LIMIT %s
+         FOR UPDATE SKIP LOCKED
+        """,
+        (now, now, batch),
+    ).fetchall()
+
+    port = feedback_port or PostgresFeedbackPort(conn)
+    results: list[dict[str, Any]] = []
+
+    for g in goals:
+        tid, gid = str(g["tenant_id"]), str(g["id"])
+        uid, wid = str(g["owner_user_id"]), str(g["workspace_id"])
+        interval_s = (
+            int(g["eval_interval_seconds"])
+            if g["eval_interval_seconds"] is not None
+            else (300 if str(g["goal_kind"]) == "periodic" else 60)
+        )
+        tz_id = str(g["timezone_id"] or "UTC")
+        tz = _validate_timezone(tz_id)
+        today_local = now.astimezone(tz).date()
+        daily_spent = int(g["daily_spent_micro_usd"] or 0)
+        if g["daily_spent_date"] != today_local:
+            daily_spent = 0
+
+        if not scope_active(conn, tid, uid, wid):
+            conn.execute(
+                """
+                UPDATE agent.persistent_goals
+                   SET state = 'cancelled', pause_reason = 'scope_revoked',
+                       lease_expires_at = NULL, last_heartbeat_at = %s, updated_at = now()
+                 WHERE tenant_id = %s AND id = %s
+                """,
+                (now, g["tenant_id"], g["id"]),
+            )
+            results.append(
+                {
+                    "goal_id": gid,
+                    "tenant_id": tid,
+                    "action": HeartbeatAction.SKIP_STOPPED.value,
+                    "task_id": None,
+                    "llm_calls": 0,
+                    "reason": "scope_revoked",
+                }
+            )
+            continue
+
+        if g["backoff_until"] is not None and g["backoff_until"] > now:
+            conn.execute(
+                """
+                UPDATE agent.persistent_goals
+                   SET idle_tick_count = idle_tick_count + 1,
+                       last_heartbeat_at = %s,
+                       next_eval_at = GREATEST(backoff_until, %s + make_interval(secs => %s)),
+                       daily_spent_micro_usd = %s,
+                       daily_spent_date = %s,
+                       updated_at = now()
+                 WHERE tenant_id = %s AND id = %s
+                """,
+                (now, now, interval_s, daily_spent, today_local, g["tenant_id"], g["id"]),
+            )
+            results.append(
+                {
+                    "goal_id": gid,
+                    "tenant_id": tid,
+                    "action": HeartbeatAction.NOOP_IDLE.value,
+                    "task_id": None,
+                    "llm_calls": 0,
+                    "reason": "backoff active",
+                }
+            )
+            continue
+
+        if int(g["consecutive_failures"]) >= int(g["max_consecutive_failures"]):
+            conn.execute(
+                """
+                UPDATE agent.persistent_goals
+                   SET state = 'paused', pause_reason = 'consecutive_failures_exceeded',
+                       lease_expires_at = NULL, last_heartbeat_at = %s, updated_at = now()
+                 WHERE tenant_id = %s AND id = %s
+                """,
+                (now, g["tenant_id"], g["id"]),
+            )
+            results.append(
+                {
+                    "goal_id": gid,
+                    "tenant_id": tid,
+                    "action": HeartbeatAction.SKIP_STOPPED.value,
+                    "task_id": None,
+                    "llm_calls": 0,
+                    "reason": "consecutive_failures_exceeded",
+                }
+            )
+            continue
+
+        if g["deadline_at"] is not None and g["deadline_at"] <= now:
+            conn.execute(
+                """
+                UPDATE agent.persistent_goals
+                   SET state = 'cancelled', pause_reason = 'deadline_reached',
+                       lease_expires_at = NULL, last_heartbeat_at = %s, updated_at = now()
+                 WHERE tenant_id = %s AND id = %s
+                """,
+                (now, g["tenant_id"], g["id"]),
+            )
+            results.append(
+                {
+                    "goal_id": gid,
+                    "tenant_id": tid,
+                    "action": HeartbeatAction.SKIP_STOPPED.value,
+                    "task_id": None,
+                    "llm_calls": 0,
+                    "reason": "deadline expired",
+                }
+            )
+            continue
+
+        completed_cycles = int(g["completed_cycles"])
+        max_cycles = g["max_cycles"]
+        target_cycles = g["target_cycles"]
+        if (
+            float(g["progress"]) >= 1.0
+            or (max_cycles is not None and completed_cycles >= int(max_cycles))
+            or (target_cycles is not None and completed_cycles >= int(target_cycles))
+        ):
+            conn.execute(
+                """
+                UPDATE agent.persistent_goals
+                   SET state = 'completed', lease_expires_at = NULL,
+                       last_heartbeat_at = %s, updated_at = now()
+                 WHERE tenant_id = %s AND id = %s
+                """,
+                (now, g["tenant_id"], g["id"]),
+            )
+            results.append(
+                {
+                    "goal_id": gid,
+                    "tenant_id": tid,
+                    "action": HeartbeatAction.MARK_COMPLETED.value,
+                    "task_id": None,
+                    "llm_calls": 0,
+                    "reason": "goal achieved",
+                }
+            )
+            continue
+
+        total_remaining = int(g["budget_micro_usd"]) - int(g["spent_micro_usd"]) - int(g["reserved_micro_usd"])
+        if total_remaining <= 0:
+            conn.execute(
+                """
+                UPDATE agent.persistent_goals
+                   SET state = 'sleeping_budget', pause_reason = 'budget_exhausted',
+                       lease_expires_at = NULL, last_heartbeat_at = %s, updated_at = now()
+                 WHERE tenant_id = %s AND id = %s
+                """,
+                (now, g["tenant_id"], g["id"]),
+            )
+            results.append(
+                {
+                    "goal_id": gid,
+                    "tenant_id": tid,
+                    "action": HeartbeatAction.SLEEP_BUDGET_EXHAUSTED.value,
+                    "task_id": None,
+                    "llm_calls": 0,
+                    "reason": "budget exhausted",
+                }
+            )
+            continue
+
+        daily_budget = g["daily_budget_micro_usd"]
+        daily_remaining: int | None = None
+        if daily_budget is not None:
+            daily_remaining = int(daily_budget) - daily_spent
+            if daily_remaining <= 0:
+                next_eval = _compute_next_eval(
+                    now=now, cron_expr=g["cron_expr"], timezone_id=tz_id, interval_s=interval_s
+                )
+                conn.execute(
+                    """
+                    UPDATE agent.persistent_goals
+                       SET idle_tick_count = idle_tick_count + 1,
+                           last_heartbeat_at = %s,
+                           next_eval_at = %s,
+                           daily_spent_micro_usd = %s,
+                           daily_spent_date = %s,
+                           updated_at = now()
+                     WHERE tenant_id = %s AND id = %s
+                    """,
+                    (now, next_eval, daily_spent, today_local, g["tenant_id"], g["id"]),
+                )
+                results.append(
+                    {
+                        "goal_id": gid,
+                        "tenant_id": tid,
+                        "action": HeartbeatAction.SLEEP_BUDGET_EXHAUSTED.value,
+                        "task_id": None,
+                        "llm_calls": 0,
+                        "reason": "daily budget exhausted",
+                    }
+                )
+                continue
+
+        constraints_list = [str(x) for x in g["constraints_json"]] if isinstance(g["constraints_json"], list) else []
+        prior_outcome = g["last_cycle_outcome_json"] if isinstance(g["last_cycle_outcome_json"], dict) else {}
+        fb = port.resolve(tenant_id=tid, owner_user_id=uid, workspace_id=wid, goal_id=gid)
+
+        periodic_slot_iso: str | None = None
+        if (
+            str(g["goal_kind"]) == "periodic"
+            and g["next_eval_at"] is not None
+            and g["next_eval_at"] <= now
+            and (g["last_heartbeat_at"] is None or g["next_eval_at"] > g["last_heartbeat_at"])
+        ):
+            periodic_slot_iso = g["next_eval_at"].astimezone(tz).isoformat()
+
+        fp = compute_state_fingerprint(
+            revision=int(g["revision"]),
+            constraints=constraints_list,
+            pending_wake_event_key=None,
+            prior_cycle_outcome=prior_outcome,
+            feedback_version=fb.feedback_version,
+            periodic_slot_iso=periodic_slot_iso,
+        )
+
+        prev_fp = str(g["last_state_fingerprint"] or "")
+        next_eval = _compute_next_eval(now=now, cron_expr=g["cron_expr"], timezone_id=tz_id, interval_s=interval_s)
+        if prev_fp != "" and fp == prev_fp:
+            conn.execute(
+                """
+                UPDATE agent.persistent_goals
+                   SET idle_tick_count = idle_tick_count + 1,
+                       last_heartbeat_at = %s,
+                       next_eval_at = %s,
+                       daily_spent_micro_usd = %s,
+                       daily_spent_date = %s,
+                       updated_at = now()
+                 WHERE tenant_id = %s AND id = %s
+                """,
+                (now, next_eval, daily_spent, today_local, g["tenant_id"], g["id"]),
+            )
+            results.append(
+                {
+                    "goal_id": gid,
+                    "tenant_id": tid,
+                    "action": HeartbeatAction.NOOP_IDLE.value,
+                    "task_id": None,
+                    "llm_calls": 0,
+                    "reason": "idle heartbeat (no change)",
+                    "state_fingerprint": fp,
+                }
+            )
+            continue
+
+        cycle_budget = g["cycle_budget_micro_usd"]
+        effective_cap = total_remaining
+        if daily_remaining is not None:
+            effective_cap = min(effective_cap, daily_remaining)
+        if cycle_budget is not None:
+            effective_cap = min(effective_cap, int(cycle_budget))
+        if effective_cap <= 0:
+            results.append(
+                {
+                    "goal_id": gid,
+                    "tenant_id": tid,
+                    "action": HeartbeatAction.SLEEP_BUDGET_EXHAUSTED.value,
+                    "task_id": None,
+                    "llm_calls": 0,
+                    "reason": "cycle budget exhausted",
+                }
+            )
+            continue
+
+        approval_boundary = (
+            g["approval_boundary_json"]
+            if isinstance(g["approval_boundary_json"], dict) and g["approval_boundary_json"]
+            else dict(DEFAULT_APPROVAL_BOUNDARY)
+        )
+        wake_reason = (
+            "periodic_slot"
+            if periodic_slot_iso
+            else (str(g["last_wake_reason"]) if g["last_wake_reason"] else "state_change")
+        )
+        goal_prompt, feedback_receipt = build_next_action_context(
+            objective=str(g["objective"]),
+            constraints=constraints_list,
+            prior_cycle_outcome=prior_outcome,
+            remaining_budget_micro_usd=total_remaining,
+            daily_remaining_micro_usd=daily_remaining,
+            cycle_budget_micro_usd=int(cycle_budget) if cycle_budget is not None else None,
+            completed_cycles=completed_cycles,
+            max_cycles=int(max_cycles) if max_cycles is not None else None,
+            feedback=fb,
+            approval_boundary=approval_boundary,
+            wake_reason=wake_reason,
+        )
+
+        reservation_id = uuid7()
+        dispatch_seq = int(g["lease_token"]) + 1
+        out = create_task_tx(
+            conn,
+            tenant_id=tid,
+            owner_user_id=uid,
+            workspace_id=wid,
+            goal=goal_prompt,
+            actor={"type": "service", "id": worker_id},
+            trigger_key=f"goal:{gid}:dispatch:{dispatch_seq}:r{int(g['revision'])}",
+            max_cost_micro_usd=effective_cap,
+            deadline_at=g["deadline_at"],
+        )
+        conn.execute(
+            """
+            UPDATE agent.persistent_goals
+               SET active_task_id = %s,
+                   active_reservation_id = %s::uuid,
+                   active_reservation_micro_usd = %s,
+                   active_goal_revision = revision,
+                   reserved_micro_usd = reserved_micro_usd + %s,
+                   last_state_fingerprint = %s,
+                   lease_owner = %s,
+                   lease_token = lease_token + 1,
+                   lease_expires_at = %s + interval '60 seconds',
+                   next_eval_at = %s,
+                   last_heartbeat_at = %s,
+                   last_wake_reason = %s,
+                   feedback_receipt_json = %s::jsonb,
+                   daily_spent_micro_usd = %s,
+                   daily_spent_date = %s,
+                   updated_at = now()
+             WHERE tenant_id = %s AND id = %s
+            """,
+            (
+                out["taskId"],
+                reservation_id,
+                effective_cap,
+                effective_cap,
+                fp,
+                worker_id,
+                now,
+                next_eval,
+                now,
+                wake_reason,
+                json.dumps(feedback_receipt),
+                daily_spent,
+                today_local,
+                g["tenant_id"],
+                g["id"],
+            ),
+        )
+        results.append(
+            {
+                "goal_id": gid,
+                "tenant_id": tid,
+                "action": HeartbeatAction.DISPATCH_TASK.value,
+                "task_id": out["taskId"],
+                "llm_calls": 0,
+                "reason": "canonical task dispatched",
+                "state_fingerprint": fp,
+                "wake_reason": wake_reason,
+            }
+        )
+
+    return results
