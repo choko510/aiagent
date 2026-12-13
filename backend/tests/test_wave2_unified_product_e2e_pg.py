@@ -170,7 +170,7 @@ def test_w2_02_migration_v71_to_v74_upgrade_down_up_and_force_rls(monkeypatch: p
             database.close()
 
         # 2. Upgrade v71 -> v74
-        upgraded = migrate.up(dsn)
+        upgraded = migrate.up(dsn, target=74)
         assert upgraded == [72, 73, 74]
 
         with psycopg.connect(dsn) as conn:
@@ -204,9 +204,9 @@ def test_w2_02_migration_v71_to_v74_upgrade_down_up_and_force_rls(monkeypatch: p
         reverted = migrate.down(dsn, to=71)
         assert reverted == [74, 73, 72]
 
-        reapplied = migrate.up(dsn)
+        reapplied = migrate.up(dsn, target=74)
         assert reapplied == [72, 73, 74]
-        assert migrate.up(dsn) == []
+        assert migrate.up(dsn, target=74) == []
 
         # Pre-upgrade v71 data still intact after down/up roundtrip
         with psycopg.connect(dsn) as conn:

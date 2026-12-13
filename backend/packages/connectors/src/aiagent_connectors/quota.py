@@ -1161,7 +1161,13 @@ class PostgresConnectorQuotaLedger:
         ts = _utc_now(now)
         window_start = _window_start_for(ts, policy.window_seconds)
         reservation_id = str(uuid.uuid4())
-        clean_run_id = _normalize_optional_str(run_id) or None
+        raw_run_id = _normalize_optional_str(run_id) or None
+        clean_run_id: str | None = None
+        if raw_run_id is not None:
+            try:
+                clean_run_id = str(uuid.UUID(raw_run_id))
+            except ValueError:
+                clean_run_id = None
 
         with self._tx(tenant) as conn:
             self._acquire_locks(
