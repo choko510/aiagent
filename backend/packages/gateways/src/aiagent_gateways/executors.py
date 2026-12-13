@@ -12,7 +12,7 @@ import os
 from collections.abc import Mapping
 from dataclasses import dataclass
 from hashlib import sha256
-from typing import Any, Protocol
+from typing import Any, Protocol, cast
 from urllib.parse import urlsplit
 
 import httpx
@@ -461,7 +461,7 @@ class CampDBrowserToolExecutor:
 
     def destination(self) -> Destination | None:
         if self._browser is not None:
-            return self._browser.destination()
+            return cast(Destination | None, self._browser.destination())
         return None
 
     def destination_for_tool(
@@ -480,8 +480,8 @@ class CampDBrowserToolExecutor:
         mapped, norm = self._normalize_tool_and_args(tool, args)
         dest_fn = getattr(self._browser, "destination_for_tool", None)
         if callable(dest_fn):
-            return dest_fn(mapped, norm, bound_form=bound_form)
-        return self._browser.destination()
+            return cast(Destination | None, dest_fn(mapped, norm, bound_form=bound_form))
+        return cast(Destination | None, self._browser.destination())
 
     def bind_request(self, tool: str, args: dict[str, Any], *, claim: Any) -> dict[str, Any] | None:
         if tool in ("browser_takeover_request", "browser_takeover_resume") or self._browser is None:
@@ -489,7 +489,7 @@ class CampDBrowserToolExecutor:
         mapped, norm = self._normalize_tool_and_args(tool, args)
         bind_fn = getattr(self._browser, "bind_request", None)
         if callable(bind_fn):
-            return bind_fn(mapped, norm, claim=claim)
+            return cast(dict[str, Any] | None, bind_fn(mapped, norm, claim=claim))
         return None
 
     async def execute(self, effect_key: str, args: dict[str, Any], permit: str | None) -> dict[str, Any]:
@@ -556,13 +556,13 @@ class CampDBrowserToolExecutor:
         forwarded_ctx["tool"] = mapped
         self._browser.context[effect_key] = forwarded_ctx
         try:
-            return await self._browser.execute(effect_key, norm_args, permit)
+            return cast(dict[str, Any], await self._browser.execute(effect_key, norm_args, permit))
         finally:
             self._browser.context.pop(effect_key, None)
 
     async def query(self, effect_key: str, permit: str | None = None) -> dict[str, Any] | None:
         if self._browser is not None:
-            return await self._browser.query(effect_key, permit)
+            return cast(dict[str, Any] | None, await self._browser.query(effect_key, permit))
         return None
 
 
@@ -676,14 +676,14 @@ class CampGArtifactRevisionExecutor:
             artgen = self._get_artgen()
             artgen.context[effect_key] = ctx
             try:
-                return await artgen.execute(effect_key, args, permit)
+                return cast(dict[str, Any], await artgen.execute(effect_key, args, permit))
             finally:
                 artgen.context.pop(effect_key, None)
         return await asyncio.to_thread(self._revise_sync, effect_key, ctx, args)
 
     async def query(self, effect_key: str, permit: str | None = None) -> dict[str, Any] | None:
         if self._artgen is not None:
-            return await self._artgen.query(effect_key, permit)
+            return cast(dict[str, Any] | None, await self._artgen.query(effect_key, permit))
         return None
 
 
@@ -855,7 +855,7 @@ class CampASandboxPipelineExecutor:
 
         async def _gw_submit(step_tool: str, step_args: dict[str, Any], idem_key: str) -> dict[str, Any]:
             tag = sha256_hex(f"{pipeline_id}:{idem_key}")[:24]
-            return await gw.submit(claim, f"{parent_tc_id}__pipe__{tag}", step_tool, step_args)
+            return cast(dict[str, Any], await gw.submit(claim, f"{parent_tc_id}__pipe__{tag}", step_tool, step_args))
 
         try:
             res = await execute_tool_gateway_pipeline(
@@ -945,7 +945,8 @@ def persist_web_extraction_to_canonical_evidence(
     if not source_artifact_id:
         return [], []
 
-    wex_art = payload.get("extractionArtifact") if isinstance(payload.get("extractionArtifact"), Mapping) else {}
+    raw_wex_art = payload.get("extractionArtifact")
+    wex_art: Mapping[str, Any] = raw_wex_art if isinstance(raw_wex_art, Mapping) else {}
     raw_digest = (
         str(
             payload.get("sourceDigest")
@@ -1122,7 +1123,7 @@ class PersistingWebExtractionExecutor:
         return self._inner.artifact_sink
 
     def record_fetch_response(self, ctx: dict[str, Any], response: Any) -> str | None:
-        return self._inner.record_fetch_response(ctx, response)
+        return cast(str | None, self._inner.record_fetch_response(ctx, response))
 
     def record_browser_snapshot(
         self,
@@ -1132,10 +1133,12 @@ class PersistingWebExtractionExecutor:
         base_url: str | None = None,
         html_bytes: bytes | None = None,
     ) -> str | None:
-        return self._inner.record_browser_snapshot(ctx, snapshot, base_url=base_url, html_bytes=html_bytes)
+        return cast(
+            str | None, self._inner.record_browser_snapshot(ctx, snapshot, base_url=base_url, html_bytes=html_bytes)
+        )
 
     def destination(self) -> Destination | None:
-        return self._inner.destination()
+        return cast(Destination | None, self._inner.destination())
 
     async def execute(self, effect_key: str, args: dict[str, Any], permit: str | None) -> dict[str, Any]:
         import asyncio
@@ -1154,10 +1157,10 @@ class PersistingWebExtractionExecutor:
                 payload["canonicalObservationIds"] = obs_ids
             if ev_ids:
                 payload["canonicalEvidenceIds"] = ev_ids
-        return payload
+        return cast(dict[str, Any], payload)
 
     async def query(self, effect_key: str, permit: str | None = None) -> dict[str, Any] | None:
-        return await self._inner.query(effect_key, permit)
+        return cast(dict[str, Any] | None, await self._inner.query(effect_key, permit))
 
 
 def build_multimodal_executor_from_env(db: Any) -> Executor | None:

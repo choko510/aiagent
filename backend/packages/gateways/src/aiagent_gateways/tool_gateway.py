@@ -1034,7 +1034,7 @@ class ToolGateway:
         if spec.executor == "camp_d_browser" and "browser_fixture" in self.executors:
             from .executors import CampDBrowserToolExecutor
 
-            adapter = CampDBrowserToolExecutor(self.db, browser_executor=self.executors["browser_fixture"])
+            adapter: Executor = CampDBrowserToolExecutor(self.db, browser_executor=self.executors["browser_fixture"])
             self.executors["camp_d_browser"] = adapter
             return adapter
         if spec.executor == "camp_g_artifact" and "artifact_gen" in self.executors:

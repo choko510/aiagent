@@ -1050,7 +1050,7 @@ def _format_source_locator(raw_locator: Any) -> str:
         if not raw_locator:
             return ""
         if len(raw_locator) == 1 and isinstance(raw_locator.get("locator"), str):
-            return raw_locator["locator"].strip()
+            return str(raw_locator["locator"]).strip()
         url_val = str(raw_locator.get("url") or "").strip()
         if url_val:
             frag = str(raw_locator.get("selector") or raw_locator.get("fragment") or "").strip()
@@ -1399,8 +1399,10 @@ class PostgresEvidenceAdmissionPort:
                 ):
                     continue
 
-                obs_meta = rec.get("observation") if isinstance(rec.get("observation"), Mapping) else {}
-                prov = rec.get("provenance") if isinstance(rec.get("provenance"), Mapping) else {}
+                raw_obs = rec.get("observation")
+                obs_meta: Mapping[str, Any] = raw_obs if isinstance(raw_obs, Mapping) else {}
+                raw_prov = rec.get("provenance")
+                prov: Mapping[str, Any] = raw_prov if isinstance(raw_prov, Mapping) else {}
                 has_gr_key = "goal_revision" in prov or "goalRevision" in prov
                 raw_gr = prov["goal_revision"] if "goal_revision" in prov else prov.get("goalRevision")
                 ev_goal_rev: int | None

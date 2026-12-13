@@ -12,7 +12,7 @@ from datetime import UTC, datetime
 from decimal import Decimal
 from hashlib import sha256
 from html.parser import HTMLParser
-from typing import TYPE_CHECKING, Any, Final, Literal, Protocol
+from typing import TYPE_CHECKING, Any, Final, Literal, Protocol, cast
 from urllib.parse import urlsplit, urlunsplit
 
 from aiagent_domain import uuid7
@@ -1317,7 +1317,12 @@ def persist_web_extraction_to_canonical_evidence(
             (dict(f["locator"]) for f in fields_payload if isinstance(f.get("locator"), Mapping)),
             None,
         )
-        provenance_kind = str(result.get("provenanceKind") or result.get("provenance_kind") or "USER_PROVIDED")
+        raw_pk = str(result.get("provenanceKind") or result.get("provenance_kind") or "USER_PROVIDED")
+        provenance_kind = (
+            cast(Literal["SERVER_FETCH", "SERVER_BROWSER", "USER_PROVIDED"], raw_pk)
+            if raw_pk in ("SERVER_FETCH", "SERVER_BROWSER", "USER_PROVIDED")
+            else "USER_PROVIDED"
+        )
     else:
         raise WebExtractionError("INVALID_REQUEST", f"unsupported web extraction result type: {type(result).__name__}")
 
