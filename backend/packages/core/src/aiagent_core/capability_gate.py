@@ -884,12 +884,17 @@ CAPABILITY_CONTRACTS: dict[str, ActivationContract] = {
     ),
     "connectors_generic": ActivationContract(
         feature_id="connectors_generic",
-        category="unimplemented_or_pending_campaign",
+        category="gated_by_contract",
         disabled_reason="CONNECTORS_PRODUCTION_DISABLED",
-        required_gates=("camp_f_connector_hardening",),
+        required_gates=(
+            "connectors_enabled",
+            "production_provider_allowlist_configured",
+            "vault_keyring_ready",
+            "sentinel_egress_configured",
+        ),
         owner_campaign="CAMP-F",
-        description="Generic connectors remain production-disabled until CAMP-F (SPEC-GAP-0044; X Connector 2.0 is separate).",
-        runtime_delegation="aiagent_connectors.service.connector_availability_decision",
+        description="Per-provider production capability gate for Commerce & Travel Connectors (CAMP-F / SPEC-GAP-0044; X Connector 2.0 stays separate).",
+        runtime_delegation="aiagent_connectors.production_gate.evaluate_connectors_generic_production_gate",
     ),
     "event_ingestion": ActivationContract(
         feature_id="event_ingestion",
@@ -920,12 +925,18 @@ CAPABILITY_CONTRACTS: dict[str, ActivationContract] = {
     ),
     "mcp_vault": ActivationContract(
         feature_id="mcp_vault",
-        category="unimplemented_or_pending_campaign",
+        category="gated_by_contract",
         disabled_reason="MCP_VAULT_PRODUCTION_DISABLED",
-        required_gates=("camp_f_mcp_vault_closure",),
+        required_gates=(
+            "mcp_enabled",
+            "mcp_adapter_enabled",
+            "mcp_vault_production_enabled",
+            "vault_keyring_ready",
+            "sentinel_egress_configured",
+        ),
         owner_campaign="CAMP-F",
-        description="MCP Vault remains production-disabled until CAMP-F (SPEC-GAP-0054).",
-        runtime_delegation="aiagent_gateways.mcp_executor.mcp_vault_availability_decision + aiagent_api.mcp_registry",
+        description="Authenticated read-only MCP Vault & separate approval-gated write rollout (CAMP-F / SPEC-GAP-0054).",
+        runtime_delegation="aiagent_gateways.mcp_rollout.evaluate_mcp_vault_production_gate",
     ),
     "watch_auto_dispatch": ActivationContract(
         feature_id="watch_auto_dispatch",
@@ -952,6 +963,36 @@ CAPABILITY_CONTRACTS: dict[str, ActivationContract] = {
     ),
 }
 
+def _evaluate_connectors_generic_live(
+    profile: str,
+    env: Mapping[str, str],
+    gates_satisfied: Mapping[str, bool] | None,
+) -> tuple[bool, str, tuple[str, ...]]:
+    del gates_satisfied
+    try:
+        from aiagent_connectors.production_gate import evaluate_connectors_generic_production_gate
+
+        dec = evaluate_connectors_generic_production_gate(profile=profile, env=env)
+        return dec.allowed, dec.reason, dec.unmet_gates
+    except Exception:
+        return False, "CONNECTORS_PRODUCTION_DISABLED", ("connectors_production_gate_unavailable",)
+
+
+def _evaluate_mcp_vault_live(
+    profile: str,
+    env: Mapping[str, str],
+    gates_satisfied: Mapping[str, bool] | None,
+) -> tuple[bool, str, tuple[str, ...]]:
+    del gates_satisfied
+    try:
+        from aiagent_gateways.mcp_rollout import evaluate_mcp_vault_env_readiness
+
+        dec = evaluate_mcp_vault_env_readiness(profile=profile, env=env)
+        return dec.allowed, dec.reason, dec.unmet_gates
+    except Exception:
+        return False, "MCP_VAULT_PRODUCTION_DISABLED", ("mcp_vault_rollout_gate_unavailable",)
+
+
 _LIVE_EVALUATORS: dict[
     str,
     Callable[[str, Mapping[str, str], Mapping[str, bool] | None], tuple[bool, str, tuple[str, ...]]],
@@ -965,6 +1006,8 @@ _LIVE_EVALUATORS: dict[
     "artifact_generation": _evaluate_artifact_generation_live,
     "browser_live_observe": _evaluate_browser_live_observe_live,
     "web_extraction": _evaluate_web_extraction_live,
+    "connectors_generic": _evaluate_connectors_generic_live,
+    "mcp_vault": _evaluate_mcp_vault_live,
 }
 
 

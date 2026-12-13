@@ -1,0 +1,1617 @@
+"""Atomic Connector Quota, Cost Ledger, Cooldown & DSAR Anti-Bypass (CAMP-F / R1).
+
+Provides multi-dimensional, fail-closed quota enforcement for external connectors:
+- Scope dimensions: ``tenant_id``, ``owner_user_id``, ``workspace_id``, ``provider_id``,
+  ``operation_id``, and ``credential_scope_key`` (shared API key pool enforcement across
+  tenants/workspaces so tenant RLS alone cannot bypass global pool limits).
+- Distinct accounting for ``call_count``, ``provider_units`` (e.g. Keepa tokens), and
+  ``cost_micro_usd``.
+- Atomic pre-reservation (``RESERVED``) -> ``SETTLED`` | ``UNKNOWN_CONSUMED`` | ``RELEASED``
+  (release permitted ONLY for confirmed pre-send failures).
+- Persistent HTTP 429 ``Retry-After`` cooldowns surviving worker restarts.
+- Optional ``run_budget`` advisory lock coordination matching ``PostgresSearchBudgetReserver``
+  lock ordering (``pg_advisory_xact_lock(hashtext('run_budget:' || tenant_id || ':' || root_run_id))``).
+- Minimal non-PII ``connector_quota_erasure_ledger`` retention across DSAR/erasure to prevent
+  quota bypass via user deletion.
+"""
+
+from __future__ import annotations
+
+import math
+import threading
+import uuid
+from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta
+from typing import Any, Literal, Protocol, runtime_checkable
+
+from .contracts import ConnectorError
+
+QuotaReservationState = Literal["RESERVED", "SETTLED", "UNKNOWN_CONSUMED", "RELEASED"]
+VALID_RESERVATION_STATES: frozenset[str] = frozenset({"RESERVED", "SETTLED", "UNKNOWN_CONSUMED", "RELEASED"})
+
+
+class QuotaError(ConnectorError):
+    """Base fail-closed error for connector quota enforcement."""
+
+    def __init__(
+        self,
+        code: str,
+        detail: str = "",
+        *,
+        http_status: int = 429,
+        retryable: bool = False,
+    ) -> None:
+        super().__init__(code, detail, http_status=http_status, retryable=retryable)
+
+
+class QuotaPolicyError(QuotaError):
+    """Raised when a quota policy or request has unknown, negative, or unbounded ceilings."""
+
+    def __init__(self, code: str = "QUOTA_CEILING_UNKNOWN", detail: str = "") -> None:
+        super().__init__(code, detail, http_status=403, retryable=False)
+
+
+class QuotaExceededError(QuotaError):
+    """Raised when a reservation would exceed calls, provider units, or cost ceiling."""
+
+    def __init__(self, code: str = "QUOTA_EXCEEDED", detail: str = "") -> None:
+        super().__init__(code, detail, http_status=429, retryable=True)
+
+
+class QuotaCooldownError(QuotaError):
+    """Raised when a persistent 429 Retry-After cooldown is active for the target scope."""
+
+    def __init__(
+        self,
+        detail: str = "",
+        *,
+        retry_after_at: datetime | None = None,
+    ) -> None:
+        super().__init__("QUOTA_COOLDOWN_ACTIVE", detail, http_status=429, retryable=True)
+        self.retry_after_at = retry_after_at
+
+
+class QuotaStateError(QuotaError):
+    """Raised on invalid reservation state transitions or unconfirmed release attempts."""
+
+    def __init__(self, code: str = "QUOTA_INVALID_STATE_TRANSITION", detail: str = "") -> None:
+        super().__init__(code, detail, http_status=409, retryable=False)
+
+
+def _utc_now(now: datetime | None = None) -> datetime:
+    if now is None:
+        return datetime.now(UTC)
+    if now.tzinfo is None:
+        return now.replace(tzinfo=UTC)
+    return now.astimezone(UTC)
+
+
+def _window_start_for(now: datetime, window_seconds: int) -> datetime:
+    if not isinstance(window_seconds, int) or isinstance(window_seconds, bool) or window_seconds <= 0:
+        raise QuotaPolicyError("QUOTA_INVALID_WINDOW", "window_seconds must be a positive integer")
+    epoch_s = int(now.timestamp())
+    aligned = epoch_s - (epoch_s % window_seconds)
+    return datetime.fromtimestamp(aligned, tz=UTC)
+
+
+def _validate_non_negative_int(value: Any, *, field_name: str, allow_none: bool = False) -> int | None:
+    if value is None:
+        if allow_none:
+            return None
+        raise QuotaPolicyError("QUOTA_CEILING_UNKNOWN", f"{field_name} must be a known non-negative integer")
+    if isinstance(value, bool):
+        raise QuotaPolicyError("QUOTA_INVALID_VALUE", f"{field_name} must be an integer, not bool")
+    if isinstance(value, float):
+        if math.isnan(value) or math.isinf(value):
+            raise QuotaPolicyError("QUOTA_CEILING_UNBOUNDED", f"{field_name} must be finite")
+        raise QuotaPolicyError("QUOTA_INVALID_VALUE", f"{field_name} must be an integer")
+    if not isinstance(value, int):
+        raise QuotaPolicyError("QUOTA_INVALID_VALUE", f"{field_name} must be an integer")
+    if value < 0:
+        raise QuotaPolicyError("QUOTA_NEGATIVE_VALUE", f"{field_name} must be >= 0")
+    return value
+
+
+def _normalize_required_str(value: str, *, field_name: str) -> str:
+    if not isinstance(value, str) or not value.strip():
+        raise QuotaPolicyError("QUOTA_INVALID_SCOPE", f"{field_name} must be a non-empty string")
+    return value.strip()
+
+
+def _normalize_optional_str(value: str | None) -> str:
+    if value is None:
+        return ""
+    return str(value).strip()
+
+
+def _cooldown_key(
+    *,
+    tenant_id: str,
+    provider_id: str,
+    operation_id: str | None,
+    credential_scope_key: str,
+) -> str:
+    op = _normalize_optional_str(operation_id) or "*"
+    cred = _normalize_optional_str(credential_scope_key)
+    if cred:
+        return f"cred:{cred}|prov:{provider_id}|op:{op}"
+    return f"tenant:{tenant_id}|prov:{provider_id}|op:{op}"
+
+
+def _row_val(row: Any, key: str, idx: int = 0) -> Any:
+    if row is None:
+        return None
+    if isinstance(row, dict):
+        return row.get(key)
+    return row[idx]
+
+
+@dataclass(frozen=True)
+class ConnectorQuotaPolicy:
+    """Quota and monetary ceiling policy for a connector provider/operation window."""
+
+    provider_id: str
+    window_seconds: int = 60
+    operation_id: str | None = None
+    max_calls: int | None = None
+    max_units: int | None = None
+    max_cost_micro_usd: int | None = None
+    require_known_ceiling: bool = True
+    enforce_credential_pool: bool = True
+
+    def validate(self) -> None:
+        """Fail closed if window or ceilings are invalid, negative, or unknown when required."""
+        _normalize_required_str(self.provider_id, field_name="provider_id")
+        if (
+            not isinstance(self.window_seconds, int)
+            or isinstance(self.window_seconds, bool)
+            or self.window_seconds <= 0
+        ):
+            raise QuotaPolicyError("QUOTA_INVALID_WINDOW", "window_seconds must be a positive integer")
+        allow_none = not self.require_known_ceiling
+        _validate_non_negative_int(self.max_calls, field_name="max_calls", allow_none=allow_none)
+        _validate_non_negative_int(self.max_units, field_name="max_units", allow_none=allow_none)
+        _validate_non_negative_int(self.max_cost_micro_usd, field_name="max_cost_micro_usd", allow_none=allow_none)
+
+
+@dataclass(frozen=True)
+class QuotaReservation:
+    """Immutable snapshot of a connector quota reservation record."""
+
+    reservation_id: str
+    tenant_id: str
+    owner_user_id: str
+    workspace_id: str
+    provider_id: str
+    operation_id: str
+    credential_scope_key: str
+    run_id: str | None
+    window_start: datetime
+    window_seconds: int
+    reserved_calls: int
+    reserved_units: int
+    reserved_cost_micro_usd: int
+    state: QuotaReservationState = "RESERVED"
+    settled_calls: int | None = None
+    settled_units: int | None = None
+    settled_cost_micro_usd: int | None = None
+    reason_code: str = ""
+    created_at: datetime = field(default_factory=lambda: datetime.now(UTC))
+    updated_at: datetime = field(default_factory=lambda: datetime.now(UTC))
+    settled_at: datetime | None = None
+
+
+@dataclass(frozen=True)
+class QuotaSettlement:
+    """Outcome of settling, marking unknown-consumed, or releasing a reservation."""
+
+    reservation_id: str
+    state: QuotaReservationState
+    settled_calls: int
+    settled_units: int
+    settled_cost_micro_usd: int
+    reason_code: str = ""
+    settled_at: datetime = field(default_factory=lambda: datetime.now(UTC))
+
+
+@dataclass(frozen=True)
+class QuotaStatus:
+    """Current quota window utilization, remaining headroom, and active cooldown."""
+
+    tenant_id: str
+    provider_id: str
+    operation_id: str | None
+    credential_scope_key: str
+    window_start: datetime
+    window_seconds: int
+    used_calls: int
+    used_units: int
+    used_cost_micro_usd: int
+    max_calls: int | None
+    max_units: int | None
+    max_cost_micro_usd: int | None
+    cooldown_until: datetime | None = None
+
+    @property
+    def remaining_calls(self) -> int | None:
+        return None if self.max_calls is None else max(0, self.max_calls - self.used_calls)
+
+    @property
+    def remaining_units(self) -> int | None:
+        return None if self.max_units is None else max(0, self.max_units - self.used_units)
+
+    @property
+    def remaining_cost_micro_usd(self) -> int | None:
+        return None if self.max_cost_micro_usd is None else max(0, self.max_cost_micro_usd - self.used_cost_micro_usd)
+
+
+@dataclass(frozen=True)
+class ErasureLedgerEntry:
+    """Minimal non-PII consumption summary retained across DSAR erasure."""
+
+    erasure_summary_id: str
+    tenant_id: str
+    provider_id: str
+    credential_scope_key: str
+    window_start: datetime
+    window_seconds: int
+    consumed_calls: int
+    consumed_units: int
+    consumed_cost_micro_usd: int
+    created_at: datetime = field(default_factory=lambda: datetime.now(UTC))
+
+
+@runtime_checkable
+class ConnectorQuotaLedger(Protocol):
+    """Protocol for atomic connector quota reservation, settlement, cooldown, and erasure accounting."""
+
+    def reserve(
+        self,
+        *,
+        policy: ConnectorQuotaPolicy,
+        tenant_id: str,
+        owner_user_id: str,
+        workspace_id: str,
+        provider_id: str,
+        operation_id: str,
+        credential_scope_key: str = "",
+        run_id: str | None = None,
+        root_run_id: str | None = None,
+        requested_calls: int = 1,
+        requested_units: int = 0,
+        requested_cost_micro_usd: int = 0,
+        now: datetime | None = None,
+    ) -> QuotaReservation: ...
+
+    def settle(
+        self,
+        reservation_id: str,
+        *,
+        tenant_id: str,
+        actual_calls: int | None = None,
+        actual_units: int | None = None,
+        actual_cost_micro_usd: int | None = None,
+        reason_code: str = "OK",
+        root_run_id: str | None = None,
+        now: datetime | None = None,
+    ) -> QuotaSettlement: ...
+
+    def mark_unknown_consumed(
+        self,
+        reservation_id: str,
+        *,
+        tenant_id: str,
+        reason_code: str = "POST_SEND_AMBIGUOUS",
+        root_run_id: str | None = None,
+        now: datetime | None = None,
+    ) -> QuotaSettlement: ...
+
+    def release(
+        self,
+        reservation_id: str,
+        *,
+        tenant_id: str,
+        confirmed_pre_send_failure: bool,
+        reason_code: str = "PRE_SEND_FAILURE",
+        root_run_id: str | None = None,
+        now: datetime | None = None,
+    ) -> QuotaSettlement: ...
+
+    def record_cooldown(
+        self,
+        *,
+        tenant_id: str,
+        provider_id: str,
+        retry_after_seconds: float | int | None = None,
+        retry_after_at: datetime | None = None,
+        operation_id: str | None = None,
+        credential_scope_key: str = "",
+        reason_code: str = "HTTP_429_RETRY_AFTER",
+        now: datetime | None = None,
+    ) -> datetime: ...
+
+    def check_cooldown(
+        self,
+        *,
+        tenant_id: str,
+        provider_id: str,
+        operation_id: str | None = None,
+        credential_scope_key: str = "",
+        now: datetime | None = None,
+    ) -> datetime | None: ...
+
+    def status(
+        self,
+        *,
+        policy: ConnectorQuotaPolicy,
+        tenant_id: str,
+        provider_id: str,
+        operation_id: str | None = None,
+        credential_scope_key: str = "",
+        now: datetime | None = None,
+    ) -> QuotaStatus: ...
+
+    def erase_user_reservations(
+        self,
+        *,
+        tenant_id: str,
+        owner_user_id: str,
+        now: datetime | None = None,
+    ) -> list[ErasureLedgerEntry]: ...
+
+
+def _effective_consumption(res: QuotaReservation) -> tuple[int, int, int]:
+    """Compute effective consumed (calls, units, cost_micro_usd) for a reservation."""
+    if res.state == "RELEASED":
+        return 0, 0, 0
+    if res.state == "SETTLED":
+        return (
+            res.settled_calls if res.settled_calls is not None else res.reserved_calls,
+            res.settled_units if res.settled_units is not None else res.reserved_units,
+            res.settled_cost_micro_usd if res.settled_cost_micro_usd is not None else res.reserved_cost_micro_usd,
+        )
+    # Both RESERVED and UNKNOWN_CONSUMED count full reserved amounts (fail-closed)
+    return res.reserved_calls, res.reserved_units, res.reserved_cost_micro_usd
+
+
+class InMemoryConnectorQuotaLedger:
+    """Thread-safe in-memory connector quota ledger for unit tests and local/dev profiles."""
+
+    def __init__(self) -> None:
+        self._lock = threading.RLock()
+        self._reservations: dict[str, QuotaReservation] = {}
+        self._cooldowns: dict[str, datetime] = {}
+        self._erasure_entries: list[ErasureLedgerEntry] = []
+
+    def _matches_bucket(
+        self,
+        *,
+        policy: ConnectorQuotaPolicy,
+        tenant_id: str,
+        provider_id: str,
+        operation_id: str | None,
+        credential_scope_key: str,
+        window_start: datetime,
+        window_seconds: int,
+        row_tenant_id: str,
+        row_provider_id: str,
+        row_operation_id: str | None,
+        row_cred_key: str,
+        row_window_start: datetime,
+        row_window_seconds: int,
+    ) -> bool:
+        if row_provider_id != provider_id:
+            return False
+        if row_window_start != window_start or row_window_seconds != window_seconds:
+            return False
+        if policy.operation_id is not None and row_operation_id is not None and row_operation_id != policy.operation_id:
+            return False
+        cred = _normalize_optional_str(credential_scope_key)
+        if cred and policy.enforce_credential_pool:
+            # Shared credential pool spans across all tenants/workspaces sharing credential_scope_key
+            return row_cred_key == cred
+        return row_tenant_id == tenant_id
+
+    def _sum_usage_locked(
+        self,
+        *,
+        policy: ConnectorQuotaPolicy,
+        tenant_id: str,
+        provider_id: str,
+        operation_id: str | None,
+        credential_scope_key: str,
+        window_start: datetime,
+    ) -> tuple[int, int, int]:
+        calls = 0
+        units = 0
+        cost = 0
+        for res in self._reservations.values():
+            if self._matches_bucket(
+                policy=policy,
+                tenant_id=tenant_id,
+                provider_id=provider_id,
+                operation_id=operation_id,
+                credential_scope_key=credential_scope_key,
+                window_start=window_start,
+                window_seconds=policy.window_seconds,
+                row_tenant_id=res.tenant_id,
+                row_provider_id=res.provider_id,
+                row_operation_id=res.operation_id,
+                row_cred_key=res.credential_scope_key,
+                row_window_start=res.window_start,
+                row_window_seconds=res.window_seconds,
+            ):
+                c, u, m = _effective_consumption(res)
+                calls += c
+                units += u
+                cost += m
+
+        for entry in self._erasure_entries:
+            if self._matches_bucket(
+                policy=policy,
+                tenant_id=tenant_id,
+                provider_id=provider_id,
+                operation_id=operation_id,
+                credential_scope_key=credential_scope_key,
+                window_start=window_start,
+                window_seconds=policy.window_seconds,
+                row_tenant_id=entry.tenant_id,
+                row_provider_id=entry.provider_id,
+                row_operation_id=None,
+                row_cred_key=entry.credential_scope_key,
+                row_window_start=entry.window_start,
+                row_window_seconds=entry.window_seconds,
+            ):
+                calls += entry.consumed_calls
+                units += entry.consumed_units
+                cost += entry.consumed_cost_micro_usd
+        return calls, units, cost
+
+    def _check_cooldown_locked(
+        self,
+        *,
+        tenant_id: str,
+        provider_id: str,
+        operation_id: str | None,
+        credential_scope_key: str,
+        now: datetime,
+    ) -> datetime | None:
+        candidate_keys = [
+            _cooldown_key(
+                tenant_id=tenant_id,
+                provider_id=provider_id,
+                operation_id=operation_id,
+                credential_scope_key="",
+            ),
+            _cooldown_key(
+                tenant_id=tenant_id,
+                provider_id=provider_id,
+                operation_id=None,
+                credential_scope_key="",
+            ),
+        ]
+        cred = _normalize_optional_str(credential_scope_key)
+        if cred:
+            candidate_keys.extend(
+                [
+                    _cooldown_key(
+                        tenant_id=tenant_id,
+                        provider_id=provider_id,
+                        operation_id=operation_id,
+                        credential_scope_key=cred,
+                    ),
+                    _cooldown_key(
+                        tenant_id=tenant_id,
+                        provider_id=provider_id,
+                        operation_id=None,
+                        credential_scope_key=cred,
+                    ),
+                ]
+            )
+        latest: datetime | None = None
+        for key in candidate_keys:
+            until = self._cooldowns.get(key)
+            if until is not None and until > now and (latest is None or until > latest):
+                latest = until
+        return latest
+
+    def reserve(
+        self,
+        *,
+        policy: ConnectorQuotaPolicy,
+        tenant_id: str,
+        owner_user_id: str,
+        workspace_id: str,
+        provider_id: str,
+        operation_id: str,
+        credential_scope_key: str = "",
+        run_id: str | None = None,
+        root_run_id: str | None = None,
+        requested_calls: int = 1,
+        requested_units: int = 0,
+        requested_cost_micro_usd: int = 0,
+        now: datetime | None = None,
+    ) -> QuotaReservation:
+        del root_run_id  # advisory lock coordination applies to Postgres
+        policy.validate()
+        tenant = _normalize_required_str(tenant_id, field_name="tenant_id")
+        owner = _normalize_required_str(owner_user_id, field_name="owner_user_id")
+        workspace = _normalize_required_str(workspace_id, field_name="workspace_id")
+        provider = _normalize_required_str(provider_id, field_name="provider_id")
+        operation = _normalize_required_str(operation_id, field_name="operation_id")
+        cred = _normalize_optional_str(credential_scope_key)
+        if policy.provider_id != provider:
+            raise QuotaPolicyError("QUOTA_POLICY_PROVIDER_MISMATCH", "policy.provider_id mismatches provider_id")
+
+        req_calls = _validate_non_negative_int(requested_calls, field_name="requested_calls") or 0
+        req_units = _validate_non_negative_int(requested_units, field_name="requested_units") or 0
+        req_cost = _validate_non_negative_int(requested_cost_micro_usd, field_name="requested_cost_micro_usd") or 0
+
+        ts = _utc_now(now)
+        window_start = _window_start_for(ts, policy.window_seconds)
+
+        with self._lock:
+            active_cooldown = self._check_cooldown_locked(
+                tenant_id=tenant,
+                provider_id=provider,
+                operation_id=operation,
+                credential_scope_key=cred,
+                now=ts,
+            )
+            if active_cooldown is not None:
+                raise QuotaCooldownError(
+                    f"cooldown active until {active_cooldown.isoformat()}",
+                    retry_after_at=active_cooldown,
+                )
+
+            used_calls, used_units, used_cost = self._sum_usage_locked(
+                policy=policy,
+                tenant_id=tenant,
+                provider_id=provider,
+                operation_id=operation,
+                credential_scope_key=cred,
+                window_start=window_start,
+            )
+
+            if policy.max_calls is not None and used_calls + req_calls > policy.max_calls:
+                raise QuotaExceededError(
+                    "QUOTA_CALLS_EXCEEDED",
+                    f"calls {used_calls + req_calls} exceeds ceiling {policy.max_calls}",
+                )
+            if policy.max_units is not None and used_units + req_units > policy.max_units:
+                raise QuotaExceededError(
+                    "QUOTA_UNITS_EXCEEDED",
+                    f"units {used_units + req_units} exceeds ceiling {policy.max_units}",
+                )
+            if policy.max_cost_micro_usd is not None and used_cost + req_cost > policy.max_cost_micro_usd:
+                raise QuotaExceededError(
+                    "QUOTA_COST_EXCEEDED",
+                    f"cost_micro_usd {used_cost + req_cost} exceeds ceiling {policy.max_cost_micro_usd}",
+                )
+
+            reservation = QuotaReservation(
+                reservation_id=str(uuid.uuid4()),
+                tenant_id=tenant,
+                owner_user_id=owner,
+                workspace_id=workspace,
+                provider_id=provider,
+                operation_id=operation,
+                credential_scope_key=cred,
+                run_id=_normalize_optional_str(run_id) or None,
+                window_start=window_start,
+                window_seconds=policy.window_seconds,
+                reserved_calls=req_calls,
+                reserved_units=req_units,
+                reserved_cost_micro_usd=req_cost,
+                state="RESERVED",
+                created_at=ts,
+                updated_at=ts,
+            )
+            self._reservations[reservation.reservation_id] = reservation
+            return reservation
+
+    def settle(
+        self,
+        reservation_id: str,
+        *,
+        tenant_id: str,
+        actual_calls: int | None = None,
+        actual_units: int | None = None,
+        actual_cost_micro_usd: int | None = None,
+        reason_code: str = "OK",
+        root_run_id: str | None = None,
+        now: datetime | None = None,
+    ) -> QuotaSettlement:
+        del root_run_id
+        tenant = _normalize_required_str(tenant_id, field_name="tenant_id")
+        ts = _utc_now(now)
+        with self._lock:
+            existing = self._reservations.get(reservation_id)
+            if existing is None or existing.tenant_id != tenant:
+                raise QuotaStateError("QUOTA_RESERVATION_NOT_FOUND", f"reservation {reservation_id} not found")
+            if existing.state != "RESERVED":
+                raise QuotaStateError(
+                    "QUOTA_INVALID_STATE_TRANSITION",
+                    f"cannot settle reservation in state {existing.state}",
+                )
+            calls = (
+                existing.reserved_calls
+                if actual_calls is None
+                else (_validate_non_negative_int(actual_calls, field_name="actual_calls") or 0)
+            )
+            units = (
+                existing.reserved_units
+                if actual_units is None
+                else (_validate_non_negative_int(actual_units, field_name="actual_units") or 0)
+            )
+            cost = (
+                existing.reserved_cost_micro_usd
+                if actual_cost_micro_usd is None
+                else (_validate_non_negative_int(actual_cost_micro_usd, field_name="actual_cost_micro_usd") or 0)
+            )
+            updated = QuotaReservation(
+                reservation_id=existing.reservation_id,
+                tenant_id=existing.tenant_id,
+                owner_user_id=existing.owner_user_id,
+                workspace_id=existing.workspace_id,
+                provider_id=existing.provider_id,
+                operation_id=existing.operation_id,
+                credential_scope_key=existing.credential_scope_key,
+                run_id=existing.run_id,
+                window_start=existing.window_start,
+                window_seconds=existing.window_seconds,
+                reserved_calls=existing.reserved_calls,
+                reserved_units=existing.reserved_units,
+                reserved_cost_micro_usd=existing.reserved_cost_micro_usd,
+                state="SETTLED",
+                settled_calls=calls,
+                settled_units=units,
+                settled_cost_micro_usd=cost,
+                reason_code=reason_code,
+                created_at=existing.created_at,
+                updated_at=ts,
+                settled_at=ts,
+            )
+            self._reservations[reservation_id] = updated
+            return QuotaSettlement(
+                reservation_id=reservation_id,
+                state="SETTLED",
+                settled_calls=calls,
+                settled_units=units,
+                settled_cost_micro_usd=cost,
+                reason_code=reason_code,
+                settled_at=ts,
+            )
+
+    def mark_unknown_consumed(
+        self,
+        reservation_id: str,
+        *,
+        tenant_id: str,
+        reason_code: str = "POST_SEND_AMBIGUOUS",
+        root_run_id: str | None = None,
+        now: datetime | None = None,
+    ) -> QuotaSettlement:
+        del root_run_id
+        tenant = _normalize_required_str(tenant_id, field_name="tenant_id")
+        ts = _utc_now(now)
+        with self._lock:
+            existing = self._reservations.get(reservation_id)
+            if existing is None or existing.tenant_id != tenant:
+                raise QuotaStateError("QUOTA_RESERVATION_NOT_FOUND", f"reservation {reservation_id} not found")
+            if existing.state != "RESERVED":
+                raise QuotaStateError(
+                    "QUOTA_INVALID_STATE_TRANSITION",
+                    f"cannot mark unknown_consumed from state {existing.state}",
+                )
+            updated = QuotaReservation(
+                reservation_id=existing.reservation_id,
+                tenant_id=existing.tenant_id,
+                owner_user_id=existing.owner_user_id,
+                workspace_id=existing.workspace_id,
+                provider_id=existing.provider_id,
+                operation_id=existing.operation_id,
+                credential_scope_key=existing.credential_scope_key,
+                run_id=existing.run_id,
+                window_start=existing.window_start,
+                window_seconds=existing.window_seconds,
+                reserved_calls=existing.reserved_calls,
+                reserved_units=existing.reserved_units,
+                reserved_cost_micro_usd=existing.reserved_cost_micro_usd,
+                state="UNKNOWN_CONSUMED",
+                settled_calls=existing.reserved_calls,
+                settled_units=existing.reserved_units,
+                settled_cost_micro_usd=existing.reserved_cost_micro_usd,
+                reason_code=reason_code,
+                created_at=existing.created_at,
+                updated_at=ts,
+                settled_at=ts,
+            )
+            self._reservations[reservation_id] = updated
+            return QuotaSettlement(
+                reservation_id=reservation_id,
+                state="UNKNOWN_CONSUMED",
+                settled_calls=existing.reserved_calls,
+                settled_units=existing.reserved_units,
+                settled_cost_micro_usd=existing.reserved_cost_micro_usd,
+                reason_code=reason_code,
+                settled_at=ts,
+            )
+
+    def release(
+        self,
+        reservation_id: str,
+        *,
+        tenant_id: str,
+        confirmed_pre_send_failure: bool,
+        reason_code: str = "PRE_SEND_FAILURE",
+        root_run_id: str | None = None,
+        now: datetime | None = None,
+    ) -> QuotaSettlement:
+        del root_run_id
+        if confirmed_pre_send_failure is not True:
+            raise QuotaStateError(
+                "RELEASE_REQUIRES_CONFIRMED_PRE_SEND_FAILURE",
+                "release is permitted only for confirmed pre-send failures; use mark_unknown_consumed otherwise",
+            )
+        tenant = _normalize_required_str(tenant_id, field_name="tenant_id")
+        ts = _utc_now(now)
+        with self._lock:
+            existing = self._reservations.get(reservation_id)
+            if existing is None or existing.tenant_id != tenant:
+                raise QuotaStateError("QUOTA_RESERVATION_NOT_FOUND", f"reservation {reservation_id} not found")
+            if existing.state != "RESERVED":
+                raise QuotaStateError(
+                    "QUOTA_INVALID_STATE_TRANSITION",
+                    f"cannot release reservation in state {existing.state}",
+                )
+            updated = QuotaReservation(
+                reservation_id=existing.reservation_id,
+                tenant_id=existing.tenant_id,
+                owner_user_id=existing.owner_user_id,
+                workspace_id=existing.workspace_id,
+                provider_id=existing.provider_id,
+                operation_id=existing.operation_id,
+                credential_scope_key=existing.credential_scope_key,
+                run_id=existing.run_id,
+                window_start=existing.window_start,
+                window_seconds=existing.window_seconds,
+                reserved_calls=existing.reserved_calls,
+                reserved_units=existing.reserved_units,
+                reserved_cost_micro_usd=existing.reserved_cost_micro_usd,
+                state="RELEASED",
+                settled_calls=0,
+                settled_units=0,
+                settled_cost_micro_usd=0,
+                reason_code=reason_code,
+                created_at=existing.created_at,
+                updated_at=ts,
+                settled_at=ts,
+            )
+            self._reservations[reservation_id] = updated
+            return QuotaSettlement(
+                reservation_id=reservation_id,
+                state="RELEASED",
+                settled_calls=0,
+                settled_units=0,
+                settled_cost_micro_usd=0,
+                reason_code=reason_code,
+                settled_at=ts,
+            )
+
+    def record_cooldown(
+        self,
+        *,
+        tenant_id: str,
+        provider_id: str,
+        retry_after_seconds: float | int | None = None,
+        retry_after_at: datetime | None = None,
+        operation_id: str | None = None,
+        credential_scope_key: str = "",
+        reason_code: str = "HTTP_429_RETRY_AFTER",
+        now: datetime | None = None,
+    ) -> datetime:
+        del reason_code
+        tenant = _normalize_required_str(tenant_id, field_name="tenant_id")
+        provider = _normalize_required_str(provider_id, field_name="provider_id")
+        ts = _utc_now(now)
+        if retry_after_at is not None:
+            target = _utc_now(retry_after_at)
+        elif retry_after_seconds is not None:
+            if isinstance(retry_after_seconds, bool) or retry_after_seconds <= 0:
+                raise QuotaPolicyError("QUOTA_INVALID_RETRY_AFTER", "retry_after_seconds must be > 0")
+            target = ts + timedelta(seconds=float(retry_after_seconds))
+        else:
+            raise QuotaPolicyError("QUOTA_INVALID_RETRY_AFTER", "retry_after_seconds or retry_after_at is required")
+
+        key = _cooldown_key(
+            tenant_id=tenant,
+            provider_id=provider,
+            operation_id=operation_id,
+            credential_scope_key=credential_scope_key,
+        )
+        with self._lock:
+            existing = self._cooldowns.get(key)
+            if existing is None or target > existing:
+                self._cooldowns[key] = target
+                return target
+            return existing
+
+    def check_cooldown(
+        self,
+        *,
+        tenant_id: str,
+        provider_id: str,
+        operation_id: str | None = None,
+        credential_scope_key: str = "",
+        now: datetime | None = None,
+    ) -> datetime | None:
+        tenant = _normalize_required_str(tenant_id, field_name="tenant_id")
+        provider = _normalize_required_str(provider_id, field_name="provider_id")
+        ts = _utc_now(now)
+        with self._lock:
+            return self._check_cooldown_locked(
+                tenant_id=tenant,
+                provider_id=provider,
+                operation_id=operation_id,
+                credential_scope_key=credential_scope_key,
+                now=ts,
+            )
+
+    def status(
+        self,
+        *,
+        policy: ConnectorQuotaPolicy,
+        tenant_id: str,
+        provider_id: str,
+        operation_id: str | None = None,
+        credential_scope_key: str = "",
+        now: datetime | None = None,
+    ) -> QuotaStatus:
+        policy.validate()
+        tenant = _normalize_required_str(tenant_id, field_name="tenant_id")
+        provider = _normalize_required_str(provider_id, field_name="provider_id")
+        cred = _normalize_optional_str(credential_scope_key)
+        ts = _utc_now(now)
+        window_start = _window_start_for(ts, policy.window_seconds)
+        with self._lock:
+            used_calls, used_units, used_cost = self._sum_usage_locked(
+                policy=policy,
+                tenant_id=tenant,
+                provider_id=provider,
+                operation_id=operation_id,
+                credential_scope_key=cred,
+                window_start=window_start,
+            )
+            cooldown_until = self._check_cooldown_locked(
+                tenant_id=tenant,
+                provider_id=provider,
+                operation_id=operation_id,
+                credential_scope_key=cred,
+                now=ts,
+            )
+            return QuotaStatus(
+                tenant_id=tenant,
+                provider_id=provider,
+                operation_id=operation_id,
+                credential_scope_key=cred,
+                window_start=window_start,
+                window_seconds=policy.window_seconds,
+                used_calls=used_calls,
+                used_units=used_units,
+                used_cost_micro_usd=used_cost,
+                max_calls=policy.max_calls,
+                max_units=policy.max_units,
+                max_cost_micro_usd=policy.max_cost_micro_usd,
+                cooldown_until=cooldown_until,
+            )
+
+    def erase_user_reservations(
+        self,
+        *,
+        tenant_id: str,
+        owner_user_id: str,
+        now: datetime | None = None,
+    ) -> list[ErasureLedgerEntry]:
+        """Replace PII-bearing user reservation rows with non-PII erasure ledger totals."""
+        tenant = _normalize_required_str(tenant_id, field_name="tenant_id")
+        owner = _normalize_required_str(owner_user_id, field_name="owner_user_id")
+        ts = _utc_now(now)
+        with self._lock:
+            grouped: dict[tuple[str, str, datetime, int], list[int]] = {}
+            to_delete: list[str] = []
+            for res_id, res in self._reservations.items():
+                if res.tenant_id == tenant and res.owner_user_id == owner:
+                    to_delete.append(res_id)
+                    c, u, m = _effective_consumption(res)
+                    if c == 0 and u == 0 and m == 0:
+                        continue
+                    bucket = (res.provider_id, res.credential_scope_key, res.window_start, res.window_seconds)
+                    totals = grouped.setdefault(bucket, [0, 0, 0])
+                    totals[0] += c
+                    totals[1] += u
+                    totals[2] += m
+            for res_id in to_delete:
+                self._reservations.pop(res_id, None)
+            created: list[ErasureLedgerEntry] = []
+            for (prov, cred, win_start, win_sec), (c, u, m) in grouped.items():
+                entry = ErasureLedgerEntry(
+                    erasure_summary_id=str(uuid.uuid4()),
+                    tenant_id=tenant,
+                    provider_id=prov,
+                    credential_scope_key=cred,
+                    window_start=win_start,
+                    window_seconds=win_sec,
+                    consumed_calls=c,
+                    consumed_units=u,
+                    consumed_cost_micro_usd=m,
+                    created_at=ts,
+                )
+                self._erasure_entries.append(entry)
+                created.append(entry)
+            return created
+
+
+class PostgresConnectorQuotaLedger:
+    """PostgreSQL-backed atomic connector quota ledger (migration 0075).
+
+    Tables:
+    - ``agent.connector_quota_reservations``
+    - ``agent.connector_quota_cooldowns``
+    - ``agent.connector_quota_erasure_ledger``
+
+    Lock ordering (matches ``PostgresSearchBudgetReserver``):
+    1. When ``root_run_id`` is provided, acquire
+       ``pg_advisory_xact_lock(hashtext('run_budget:' || tenant_id || ':' || root_run_id))`` first.
+    2. Then acquire the connector quota pool advisory lock ``pg_advisory_xact_lock(hashtext(pool_lock_key))``.
+    """
+
+    def __init__(self, db: Any) -> None:
+        self._db = db
+
+    def _tx(self, tenant_id: str) -> Any:
+        if hasattr(self._db, "tx"):
+            return self._db.tx(tenant_id)
+        if hasattr(self._db, "conn"):
+            return self._db.conn()
+        raise QuotaError("QUOTA_DB_UNAVAILABLE", "database handle does not expose tx() or conn()", http_status=503)
+
+    @staticmethod
+    def _acquire_locks(
+        conn: Any,
+        *,
+        tenant_id: str,
+        provider_id: str,
+        operation_id: str | None,
+        credential_scope_key: str,
+        window_start: datetime,
+        root_run_id: str | None,
+    ) -> None:
+        if root_run_id:
+            # Unified lock ordering matching PostgresSearchBudgetReserver
+            conn.execute(
+                "SELECT pg_advisory_xact_lock(hashtext('run_budget:' || %s || ':' || %s))",
+                (tenant_id, root_run_id),
+            )
+        cred = _normalize_optional_str(credential_scope_key)
+        scope_part = f"cred:{cred}" if cred else f"tenant:{tenant_id}"
+        op_part = _normalize_optional_str(operation_id) or "*"
+        pool_key = f"connector_quota:{scope_part}:{provider_id}:{op_part}:{int(window_start.timestamp())}"
+        conn.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", (pool_key,))
+
+    @staticmethod
+    def _query_active_cooldown(
+        conn: Any,
+        *,
+        tenant_id: str,
+        provider_id: str,
+        operation_id: str | None,
+        credential_scope_key: str,
+        now: datetime,
+    ) -> datetime | None:
+        keys = [
+            _cooldown_key(
+                tenant_id=tenant_id,
+                provider_id=provider_id,
+                operation_id=operation_id,
+                credential_scope_key="",
+            ),
+            _cooldown_key(
+                tenant_id=tenant_id,
+                provider_id=provider_id,
+                operation_id=None,
+                credential_scope_key="",
+            ),
+        ]
+        cred = _normalize_optional_str(credential_scope_key)
+        if cred:
+            keys.extend(
+                [
+                    _cooldown_key(
+                        tenant_id=tenant_id,
+                        provider_id=provider_id,
+                        operation_id=operation_id,
+                        credential_scope_key=cred,
+                    ),
+                    _cooldown_key(
+                        tenant_id=tenant_id,
+                        provider_id=provider_id,
+                        operation_id=None,
+                        credential_scope_key=cred,
+                    ),
+                ]
+            )
+        row = conn.execute(
+            "SELECT MAX(retry_after_at) AS retry_after_at "
+            "FROM agent.connector_quota_cooldowns "
+            "WHERE cooldown_key = ANY(%s) AND retry_after_at > %s",
+            (keys, now),
+        ).fetchone()
+        until = _row_val(row, "retry_after_at", 0)
+        if until is None:
+            return None
+        return _utc_now(until)
+
+    @staticmethod
+    def _query_window_usage(
+        conn: Any,
+        *,
+        policy: ConnectorQuotaPolicy,
+        tenant_id: str,
+        provider_id: str,
+        credential_scope_key: str,
+        window_start: datetime,
+    ) -> tuple[int, int, int]:
+        cred = _normalize_optional_str(credential_scope_key)
+        use_global_pool = bool(cred and policy.enforce_credential_pool)
+
+        if use_global_pool:
+            res_where = (
+                "provider_id = %s AND credential_scope_key = %s "
+                "AND window_start = %s AND window_seconds = %s"
+            )
+            res_params: list[Any] = [provider_id, cred, window_start, policy.window_seconds]
+            era_where = (
+                "provider_id = %s AND credential_scope_key = %s "
+                "AND window_start = %s AND window_seconds = %s"
+            )
+            era_params: list[Any] = [provider_id, cred, window_start, policy.window_seconds]
+        else:
+            res_where = (
+                "tenant_id = %s AND provider_id = %s "
+                "AND window_start = %s AND window_seconds = %s"
+            )
+            res_params = [tenant_id, provider_id, window_start, policy.window_seconds]
+            era_where = (
+                "tenant_id = %s AND provider_id = %s "
+                "AND window_start = %s AND window_seconds = %s"
+            )
+            era_params = [tenant_id, provider_id, window_start, policy.window_seconds]
+
+        if policy.operation_id is not None:
+            res_where += " AND operation_id = %s"
+            res_params.append(policy.operation_id)
+
+        res_row = conn.execute(
+            "SELECT "
+            "COALESCE(SUM(CASE "
+            "  WHEN state = 'RELEASED' THEN 0 "
+            "  WHEN state = 'SETTLED' THEN COALESCE(settled_calls, reserved_calls) "
+            "  ELSE reserved_calls END), 0)::bigint AS used_calls, "
+            "COALESCE(SUM(CASE "
+            "  WHEN state = 'RELEASED' THEN 0 "
+            "  WHEN state = 'SETTLED' THEN COALESCE(settled_units, reserved_units) "
+            "  ELSE reserved_units END), 0)::bigint AS used_units, "
+            "COALESCE(SUM(CASE "
+            "  WHEN state = 'RELEASED' THEN 0 "
+            "  WHEN state = 'SETTLED' THEN COALESCE(settled_cost_micro_usd, reserved_cost_micro_usd) "
+            "  ELSE reserved_cost_micro_usd END), 0)::bigint AS used_cost "
+            f"FROM agent.connector_quota_reservations WHERE {res_where}",
+            tuple(res_params),
+        ).fetchone()
+
+        era_row = conn.execute(
+            "SELECT "
+            "COALESCE(SUM(consumed_calls), 0)::bigint AS used_calls, "
+            "COALESCE(SUM(consumed_units), 0)::bigint AS used_units, "
+            "COALESCE(SUM(consumed_cost_micro_usd), 0)::bigint AS used_cost "
+            f"FROM agent.connector_quota_erasure_ledger WHERE {era_where}",
+            tuple(era_params),
+        ).fetchone()
+
+        used_calls = int(_row_val(res_row, "used_calls", 0) or 0) + int(_row_val(era_row, "used_calls", 0) or 0)
+        used_units = int(_row_val(res_row, "used_units", 1) or 0) + int(_row_val(era_row, "used_units", 1) or 0)
+        used_cost = int(_row_val(res_row, "used_cost", 2) or 0) + int(_row_val(era_row, "used_cost", 2) or 0)
+        return used_calls, used_units, used_cost
+
+    def reserve(
+        self,
+        *,
+        policy: ConnectorQuotaPolicy,
+        tenant_id: str,
+        owner_user_id: str,
+        workspace_id: str,
+        provider_id: str,
+        operation_id: str,
+        credential_scope_key: str = "",
+        run_id: str | None = None,
+        root_run_id: str | None = None,
+        requested_calls: int = 1,
+        requested_units: int = 0,
+        requested_cost_micro_usd: int = 0,
+        now: datetime | None = None,
+    ) -> QuotaReservation:
+        policy.validate()
+        tenant = _normalize_required_str(tenant_id, field_name="tenant_id")
+        owner = _normalize_required_str(owner_user_id, field_name="owner_user_id")
+        workspace = _normalize_required_str(workspace_id, field_name="workspace_id")
+        provider = _normalize_required_str(provider_id, field_name="provider_id")
+        operation = _normalize_required_str(operation_id, field_name="operation_id")
+        cred = _normalize_optional_str(credential_scope_key)
+        if policy.provider_id != provider:
+            raise QuotaPolicyError("QUOTA_POLICY_PROVIDER_MISMATCH", "policy.provider_id mismatches provider_id")
+
+        req_calls = _validate_non_negative_int(requested_calls, field_name="requested_calls") or 0
+        req_units = _validate_non_negative_int(requested_units, field_name="requested_units") or 0
+        req_cost = _validate_non_negative_int(requested_cost_micro_usd, field_name="requested_cost_micro_usd") or 0
+
+        ts = _utc_now(now)
+        window_start = _window_start_for(ts, policy.window_seconds)
+        reservation_id = str(uuid.uuid4())
+        clean_run_id = _normalize_optional_str(run_id) or None
+
+        with self._tx(tenant) as conn:
+            self._acquire_locks(
+                conn,
+                tenant_id=tenant,
+                provider_id=provider,
+                operation_id=policy.operation_id,
+                credential_scope_key=cred,
+                window_start=window_start,
+                root_run_id=_normalize_optional_str(root_run_id) or None,
+            )
+
+            active_cooldown = self._query_active_cooldown(
+                conn,
+                tenant_id=tenant,
+                provider_id=provider,
+                operation_id=operation,
+                credential_scope_key=cred,
+                now=ts,
+            )
+            if active_cooldown is not None:
+                raise QuotaCooldownError(
+                    f"cooldown active until {active_cooldown.isoformat()}",
+                    retry_after_at=active_cooldown,
+                )
+
+            used_calls, used_units, used_cost = self._query_window_usage(
+                conn,
+                policy=policy,
+                tenant_id=tenant,
+                provider_id=provider,
+                credential_scope_key=cred,
+                window_start=window_start,
+            )
+
+            if policy.max_calls is not None and used_calls + req_calls > policy.max_calls:
+                raise QuotaExceededError(
+                    "QUOTA_CALLS_EXCEEDED",
+                    f"calls {used_calls + req_calls} exceeds ceiling {policy.max_calls}",
+                )
+            if policy.max_units is not None and used_units + req_units > policy.max_units:
+                raise QuotaExceededError(
+                    "QUOTA_UNITS_EXCEEDED",
+                    f"units {used_units + req_units} exceeds ceiling {policy.max_units}",
+                )
+            if policy.max_cost_micro_usd is not None and used_cost + req_cost > policy.max_cost_micro_usd:
+                raise QuotaExceededError(
+                    "QUOTA_COST_EXCEEDED",
+                    f"cost_micro_usd {used_cost + req_cost} exceeds ceiling {policy.max_cost_micro_usd}",
+                )
+
+            conn.execute(
+                "INSERT INTO agent.connector_quota_reservations ("
+                "reservation_id, tenant_id, owner_user_id, workspace_id, provider_id, operation_id, "
+                "credential_scope_key, run_id, window_start, window_seconds, "
+                "reserved_calls, reserved_units, reserved_cost_micro_usd, "
+                "settled_calls, settled_units, settled_cost_micro_usd, "
+                "state, reason_code, created_at, updated_at, settled_at"
+                ") VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, NULL, NULL, NULL, 'RESERVED', NULL, %s, %s, NULL)",
+                (
+                    reservation_id,
+                    tenant,
+                    owner,
+                    workspace,
+                    provider,
+                    operation,
+                    cred,
+                    clean_run_id,
+                    window_start,
+                    policy.window_seconds,
+                    req_calls,
+                    req_units,
+                    req_cost,
+                    ts,
+                    ts,
+                ),
+            )
+
+        return QuotaReservation(
+            reservation_id=reservation_id,
+            tenant_id=tenant,
+            owner_user_id=owner,
+            workspace_id=workspace,
+            provider_id=provider,
+            operation_id=operation,
+            credential_scope_key=cred,
+            run_id=clean_run_id,
+            window_start=window_start,
+            window_seconds=policy.window_seconds,
+            reserved_calls=req_calls,
+            reserved_units=req_units,
+            reserved_cost_micro_usd=req_cost,
+            state="RESERVED",
+            created_at=ts,
+            updated_at=ts,
+        )
+
+    def _transition(
+        self,
+        reservation_id: str,
+        *,
+        tenant_id: str,
+        target_state: QuotaReservationState,
+        actual_calls: int | None,
+        actual_units: int | None,
+        actual_cost_micro_usd: int | None,
+        reason_code: str,
+        root_run_id: str | None,
+        now: datetime | None,
+    ) -> QuotaSettlement:
+        tenant = _normalize_required_str(tenant_id, field_name="tenant_id")
+        ts = _utc_now(now)
+        with self._tx(tenant) as conn:
+            if root_run_id:
+                conn.execute(
+                    "SELECT pg_advisory_xact_lock(hashtext('run_budget:' || %s || ':' || %s))",
+                    (tenant, root_run_id),
+                )
+            row = conn.execute(
+                "SELECT state, reserved_calls, reserved_units, reserved_cost_micro_usd "
+                "FROM agent.connector_quota_reservations "
+                "WHERE reservation_id = %s AND tenant_id = %s FOR UPDATE",
+                (reservation_id, tenant),
+            ).fetchone()
+            if row is None:
+                raise QuotaStateError("QUOTA_RESERVATION_NOT_FOUND", f"reservation {reservation_id} not found")
+            current_state = str(_row_val(row, "state", 0) or "")
+            if current_state != "RESERVED":
+                raise QuotaStateError(
+                    "QUOTA_INVALID_STATE_TRANSITION",
+                    f"cannot transition reservation from {current_state} to {target_state}",
+                )
+            res_calls = int(_row_val(row, "reserved_calls", 1) or 0)
+            res_units = int(_row_val(row, "reserved_units", 2) or 0)
+            res_cost = int(_row_val(row, "reserved_cost_micro_usd", 3) or 0)
+
+            if target_state == "RELEASED":
+                s_calls, s_units, s_cost = 0, 0, 0
+            elif target_state == "UNKNOWN_CONSUMED":
+                s_calls, s_units, s_cost = res_calls, res_units, res_cost
+            else:
+                s_calls = (
+                    res_calls
+                    if actual_calls is None
+                    else (_validate_non_negative_int(actual_calls, field_name="actual_calls") or 0)
+                )
+                s_units = (
+                    res_units
+                    if actual_units is None
+                    else (_validate_non_negative_int(actual_units, field_name="actual_units") or 0)
+                )
+                s_cost = (
+                    res_cost
+                    if actual_cost_micro_usd is None
+                    else (_validate_non_negative_int(actual_cost_micro_usd, field_name="actual_cost_micro_usd") or 0)
+                )
+
+            conn.execute(
+                "UPDATE agent.connector_quota_reservations "
+                "SET state = %s, settled_calls = %s, settled_units = %s, settled_cost_micro_usd = %s, "
+                "reason_code = %s, updated_at = %s, settled_at = %s "
+                "WHERE reservation_id = %s AND tenant_id = %s AND state = 'RESERVED'",
+                (target_state, s_calls, s_units, s_cost, reason_code, ts, ts, reservation_id, tenant),
+            )
+            return QuotaSettlement(
+                reservation_id=reservation_id,
+                state=target_state,
+                settled_calls=s_calls,
+                settled_units=s_units,
+                settled_cost_micro_usd=s_cost,
+                reason_code=reason_code,
+                settled_at=ts,
+            )
+
+    def settle(
+        self,
+        reservation_id: str,
+        *,
+        tenant_id: str,
+        actual_calls: int | None = None,
+        actual_units: int | None = None,
+        actual_cost_micro_usd: int | None = None,
+        reason_code: str = "OK",
+        root_run_id: str | None = None,
+        now: datetime | None = None,
+    ) -> QuotaSettlement:
+        return self._transition(
+            reservation_id,
+            tenant_id=tenant_id,
+            target_state="SETTLED",
+            actual_calls=actual_calls,
+            actual_units=actual_units,
+            actual_cost_micro_usd=actual_cost_micro_usd,
+            reason_code=reason_code,
+            root_run_id=root_run_id,
+            now=now,
+        )
+
+    def mark_unknown_consumed(
+        self,
+        reservation_id: str,
+        *,
+        tenant_id: str,
+        reason_code: str = "POST_SEND_AMBIGUOUS",
+        root_run_id: str | None = None,
+        now: datetime | None = None,
+    ) -> QuotaSettlement:
+        return self._transition(
+            reservation_id,
+            tenant_id=tenant_id,
+            target_state="UNKNOWN_CONSUMED",
+            actual_calls=None,
+            actual_units=None,
+            actual_cost_micro_usd=None,
+            reason_code=reason_code,
+            root_run_id=root_run_id,
+            now=now,
+        )
+
+    def release(
+        self,
+        reservation_id: str,
+        *,
+        tenant_id: str,
+        confirmed_pre_send_failure: bool,
+        reason_code: str = "PRE_SEND_FAILURE",
+        root_run_id: str | None = None,
+        now: datetime | None = None,
+    ) -> QuotaSettlement:
+        if confirmed_pre_send_failure is not True:
+            raise QuotaStateError(
+                "RELEASE_REQUIRES_CONFIRMED_PRE_SEND_FAILURE",
+                "release is permitted only for confirmed pre-send failures; use mark_unknown_consumed otherwise",
+            )
+        return self._transition(
+            reservation_id,
+            tenant_id=tenant_id,
+            target_state="RELEASED",
+            actual_calls=0,
+            actual_units=0,
+            actual_cost_micro_usd=0,
+            reason_code=reason_code,
+            root_run_id=root_run_id,
+            now=now,
+        )
+
+    def record_cooldown(
+        self,
+        *,
+        tenant_id: str,
+        provider_id: str,
+        retry_after_seconds: float | int | None = None,
+        retry_after_at: datetime | None = None,
+        operation_id: str | None = None,
+        credential_scope_key: str = "",
+        reason_code: str = "HTTP_429_RETRY_AFTER",
+        now: datetime | None = None,
+    ) -> datetime:
+        tenant = _normalize_required_str(tenant_id, field_name="tenant_id")
+        provider = _normalize_required_str(provider_id, field_name="provider_id")
+        cred = _normalize_optional_str(credential_scope_key)
+        op = _normalize_optional_str(operation_id) or "*"
+        ts = _utc_now(now)
+        if retry_after_at is not None:
+            target = _utc_now(retry_after_at)
+        elif retry_after_seconds is not None:
+            if isinstance(retry_after_seconds, bool) or retry_after_seconds <= 0:
+                raise QuotaPolicyError("QUOTA_INVALID_RETRY_AFTER", "retry_after_seconds must be > 0")
+            target = ts + timedelta(seconds=float(retry_after_seconds))
+        else:
+            raise QuotaPolicyError("QUOTA_INVALID_RETRY_AFTER", "retry_after_seconds or retry_after_at is required")
+
+        key = _cooldown_key(
+            tenant_id=tenant,
+            provider_id=provider,
+            operation_id=operation_id,
+            credential_scope_key=cred,
+        )
+        with self._tx(tenant) as conn:
+            row = conn.execute(
+                "INSERT INTO agent.connector_quota_cooldowns ("
+                "cooldown_key, tenant_id, provider_id, operation_id, credential_scope_key, "
+                "retry_after_at, reason_code, updated_at"
+                ") VALUES (%s, %s, %s, %s, %s, %s, %s, %s) "
+                "ON CONFLICT (cooldown_key) DO UPDATE SET "
+                "retry_after_at = GREATEST(agent.connector_quota_cooldowns.retry_after_at, EXCLUDED.retry_after_at), "
+                "reason_code = EXCLUDED.reason_code, "
+                "updated_at = EXCLUDED.updated_at "
+                "RETURNING retry_after_at",
+                (key, tenant, provider, op, cred, target, reason_code, ts),
+            ).fetchone()
+            returned = _row_val(row, "retry_after_at", 0)
+            return _utc_now(returned) if returned is not None else target
+
+    def check_cooldown(
+        self,
+        *,
+        tenant_id: str,
+        provider_id: str,
+        operation_id: str | None = None,
+        credential_scope_key: str = "",
+        now: datetime | None = None,
+    ) -> datetime | None:
+        tenant = _normalize_required_str(tenant_id, field_name="tenant_id")
+        provider = _normalize_required_str(provider_id, field_name="provider_id")
+        ts = _utc_now(now)
+        with self._tx(tenant) as conn:
+            return self._query_active_cooldown(
+                conn,
+                tenant_id=tenant,
+                provider_id=provider,
+                operation_id=operation_id,
+                credential_scope_key=credential_scope_key,
+                now=ts,
+            )
+
+    def status(
+        self,
+        *,
+        policy: ConnectorQuotaPolicy,
+        tenant_id: str,
+        provider_id: str,
+        operation_id: str | None = None,
+        credential_scope_key: str = "",
+        now: datetime | None = None,
+    ) -> QuotaStatus:
+        policy.validate()
+        tenant = _normalize_required_str(tenant_id, field_name="tenant_id")
+        provider = _normalize_required_str(provider_id, field_name="provider_id")
+        cred = _normalize_optional_str(credential_scope_key)
+        ts = _utc_now(now)
+        window_start = _window_start_for(ts, policy.window_seconds)
+        with self._tx(tenant) as conn:
+            used_calls, used_units, used_cost = self._query_window_usage(
+                conn,
+                policy=policy,
+                tenant_id=tenant,
+                provider_id=provider,
+                credential_scope_key=cred,
+                window_start=window_start,
+            )
+            cooldown_until = self._query_active_cooldown(
+                conn,
+                tenant_id=tenant,
+                provider_id=provider,
+                operation_id=operation_id,
+                credential_scope_key=cred,
+                now=ts,
+            )
+            return QuotaStatus(
+                tenant_id=tenant,
+                provider_id=provider,
+                operation_id=operation_id,
+                credential_scope_key=cred,
+                window_start=window_start,
+                window_seconds=policy.window_seconds,
+                used_calls=used_calls,
+                used_units=used_units,
+                used_cost_micro_usd=used_cost,
+                max_calls=policy.max_calls,
+                max_units=policy.max_units,
+                max_cost_micro_usd=policy.max_cost_micro_usd,
+                cooldown_until=cooldown_until,
+            )
+
+    def erase_user_reservations(
+        self,
+        *,
+        tenant_id: str,
+        owner_user_id: str,
+        now: datetime | None = None,
+    ) -> list[ErasureLedgerEntry]:
+        """Persist minimal non-PII consumption totals into connector_quota_erasure_ledger before deleting PII rows."""
+        tenant = _normalize_required_str(tenant_id, field_name="tenant_id")
+        owner = _normalize_required_str(owner_user_id, field_name="owner_user_id")
+        ts = _utc_now(now)
+        created: list[ErasureLedgerEntry] = []
+        with self._tx(tenant) as conn:
+            rows = conn.execute(
+                "SELECT provider_id, credential_scope_key, window_start, window_seconds, "
+                "COALESCE(SUM(CASE "
+                "  WHEN state = 'RELEASED' THEN 0 "
+                "  WHEN state = 'SETTLED' THEN COALESCE(settled_calls, reserved_calls) "
+                "  ELSE reserved_calls END), 0)::bigint AS consumed_calls, "
+                "COALESCE(SUM(CASE "
+                "  WHEN state = 'RELEASED' THEN 0 "
+                "  WHEN state = 'SETTLED' THEN COALESCE(settled_units, reserved_units) "
+                "  ELSE reserved_units END), 0)::bigint AS consumed_units, "
+                "COALESCE(SUM(CASE "
+                "  WHEN state = 'RELEASED' THEN 0 "
+                "  WHEN state = 'SETTLED' THEN COALESCE(settled_cost_micro_usd, reserved_cost_micro_usd) "
+                "  ELSE reserved_cost_micro_usd END), 0)::bigint AS consumed_cost_micro_usd "
+                "FROM agent.connector_quota_reservations "
+                "WHERE tenant_id = %s AND owner_user_id = %s "
+                "GROUP BY provider_id, credential_scope_key, window_start, window_seconds",
+                (tenant, owner),
+            ).fetchall()
+
+            for row in rows:
+                c = int(_row_val(row, "consumed_calls", 4) or 0)
+                u = int(_row_val(row, "consumed_units", 5) or 0)
+                m = int(_row_val(row, "consumed_cost_micro_usd", 6) or 0)
+                if c == 0 and u == 0 and m == 0:
+                    continue
+                summary_id = str(uuid.uuid4())
+                prov = str(_row_val(row, "provider_id", 0))
+                cred = str(_row_val(row, "credential_scope_key", 1) or "")
+                win_start = _utc_now(_row_val(row, "window_start", 2))
+                win_sec = int(_row_val(row, "window_seconds", 3))
+                conn.execute(
+                    "INSERT INTO agent.connector_quota_erasure_ledger ("
+                    "erasure_summary_id, tenant_id, provider_id, credential_scope_key, "
+                    "window_start, window_seconds, consumed_calls, consumed_units, "
+                    "consumed_cost_micro_usd, created_at"
+                    ") VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
+                    (summary_id, tenant, prov, cred, win_start, win_sec, c, u, m, ts),
+                )
+                created.append(
+                    ErasureLedgerEntry(
+                        erasure_summary_id=summary_id,
+                        tenant_id=tenant,
+                        provider_id=prov,
+                        credential_scope_key=cred,
+                        window_start=win_start,
+                        window_seconds=win_sec,
+                        consumed_calls=c,
+                        consumed_units=u,
+                        consumed_cost_micro_usd=m,
+                        created_at=ts,
+                    )
+                )
+
+            conn.execute(
+                "DELETE FROM agent.connector_quota_reservations WHERE tenant_id = %s AND owner_user_id = %s",
+                (tenant, owner),
+            )
+        return created
+
+
+__all__ = [
+    "VALID_RESERVATION_STATES",
+    "ConnectorQuotaLedger",
+    "ConnectorQuotaPolicy",
+    "ErasureLedgerEntry",
+    "InMemoryConnectorQuotaLedger",
+    "PostgresConnectorQuotaLedger",
+    "QuotaCooldownError",
+    "QuotaError",
+    "QuotaExceededError",
+    "QuotaPolicyError",
+    "QuotaReservation",
+    "QuotaReservationState",
+    "QuotaSettlement",
+    "QuotaStateError",
+    "QuotaStatus",
+]

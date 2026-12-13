@@ -17,7 +17,7 @@ import contextvars
 import json
 import os
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from typing import Any, cast
 
@@ -691,16 +691,25 @@ class VaultMcpCredentialBroker:
         return await asyncio.to_thread(self._resolve_sync, provider)
 
 
-def mcp_vault_availability_decision(*, profile: str | None = None) -> tuple[bool, str]:
-    """Wave 3 Vault MCP credential resolution is default-off and hard-off in production."""
+def mcp_vault_availability_decision(
+    *, profile: str | None = None, env: Mapping[str, str] | None = None
+) -> tuple[bool, str]:
+    """Fail-closed MCP Vault production ActivationContract decision (SPEC-GAP-0054)."""
     from aiagent_core import config
 
+    from .mcp_rollout import evaluate_mcp_vault_env_readiness
+
     eff_profile = (profile if profile is not None else config.profile()).strip().lower()
+    eff_env = os.environ if env is None else env
     if eff_profile == "production":
-        return False, "MCP_VAULT_PRODUCTION_DISABLED"
-    return (
-        mcp_vault_crypto_from_env() is not None
-    ), "OK" if mcp_vault_crypto_from_env() is not None else "MCP_VAULT_KEY_MISSING"
+        dec = evaluate_mcp_vault_env_readiness(
+            profile=eff_profile,
+            env=eff_env,
+            vault_keyring_configured=mcp_vault_crypto_from_env() is not None,
+        )
+        return dec.allowed, dec.reason
+    crypto_ok = mcp_vault_crypto_from_env() is not None
+    return crypto_ok, "OK" if crypto_ok else "MCP_VAULT_KEY_MISSING"
 
 
 def mcp_from_env(
@@ -728,7 +737,11 @@ def mcp_from_env(
     if not adapter_enabled():
         raise config.ConfigError("AIAGENT_MCP_ENABLED=1 requires MCP_ADAPTER_ENABLED=1")
     eff_profile = config.profile()
-    if eff_profile == "production" and allow_write_tools:
+    if (
+        eff_profile == "production"
+        and allow_write_tools
+        and (os.environ.get("AIAGENT_MCP_WRITE_PRODUCTION_ENABLED", "").strip() != "1" or write_effect_verifier is None)
+    ):
         raise config.ConfigError("mcp_write_tools_forbidden_in_production")
     if db is None:
         raise config.ConfigError("AIAGENT_MCP_ENABLED=1 requires Postgres database connection")
@@ -778,7 +791,9 @@ def mcp_from_env(
             if cfg.allow_loopback_for_tests:
                 raise config.ConfigError("mcp_loopback_forbidden_in_production")
             if cfg.auth_mode != "none":
-                raise config.ConfigError("mcp_vault_credentials_forbidden_in_production")
+                vault_ok, vault_reason = mcp_vault_availability_decision(profile=eff_profile)
+                if not vault_ok:
+                    raise config.ConfigError(f"mcp_vault_credentials_forbidden_in_production:{vault_reason}")
         providers[cfg.provider_id] = cfg
 
     limits = AdapterLimits()

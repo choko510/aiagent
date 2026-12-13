@@ -25,7 +25,7 @@ HOST_LABEL_RE = re.compile(
 )
 NUMERIC_LABEL_RE = re.compile(r"\A(0x[0-9a-f]*|0[0-7]+|[0-9]+)\Z")
 SECRET_QUERY_KEY_RE = re.compile(
-    r"(?i)^(key|apikey|api_key|token|access_token|refresh_token|secret|password|auth|sig|signature|code|session)$"
+    r"(?i)^(key|apikey|api_key|applicationid|application_id|token|access_token|refresh_token|secret|password|auth|sig|signature|code|session)$"
 )
 
 ALLOWED_SCHEMA_URIS = frozenset(
@@ -114,7 +114,7 @@ def redact_connector_text(text: str) -> str:
     """Scrub known secret tokens, cookies, auth headers, and query credentials."""
     cleaned = redact_core_secrets(text)
     cleaned = re.sub(
-        r"(?i)([?&](?:key|apikey|api_key|token|access_token|refresh_token|secret|password|auth|code|session)=)[^&\s]+",
+        r"(?i)([?&](?:key|apikey|api_key|applicationid|application_id|token|access_token|refresh_token|secret|password|auth|code|session)=)[^&\s]+",
         r"\1***",
         cleaned,
     )
@@ -284,11 +284,12 @@ class RateLimitSpec(_StrictModel):
 
 
 class OAuthProviderConfig(_StrictModel):
-    authorization_url: str
+    authorization_url: str | None = None
     token_url: str
-    allowed_redirect_uris: tuple[str, ...]
+    allowed_redirect_uris: tuple[str, ...] = ()
     allowed_scopes: tuple[str, ...]
-    pkce_required: Literal[True] = True
+    grant_type: Literal["authorization_code_pkce", "client_credentials"] = "authorization_code_pkce"
+    pkce_required: bool = True
     allow_insecure_for_tests: bool = False
     client_id: str | None = Field(default=None, max_length=256)
 
@@ -296,7 +297,18 @@ class OAuthProviderConfig(_StrictModel):
     def _validate_oauth(self) -> OAuthProviderConfig:
         if self.allow_insecure_for_tests and config.profile() == "production":
             raise ValueError("allow_insecure_for_tests forbidden in production")
-        for url_val in (self.authorization_url, self.token_url):
+        urls_to_check = [self.token_url]
+        if self.grant_type == "authorization_code_pkce":
+            if not self.authorization_url:
+                raise ValueError("authorization_url is required for authorization_code_pkce")
+            if not self.pkce_required:
+                raise ValueError("pkce_required must be True for authorization_code_pkce")
+            urls_to_check.append(self.authorization_url)
+            if not self.allowed_redirect_uris:
+                raise ValueError("allowed_redirect_uris must not be empty for authorization_code_pkce")
+        elif self.authorization_url:
+            urls_to_check.append(self.authorization_url)
+        for url_val in urls_to_check:
             u = urlsplit(url_val)
             normalize_origin_parts(
                 f"{u.scheme}://{u.netloc}",
@@ -304,8 +316,6 @@ class OAuthProviderConfig(_StrictModel):
             )
             if not u.path.startswith("/"):
                 raise ValueError("OAuth URL must contain a path")
-        if not self.allowed_redirect_uris:
-            raise ValueError("allowed_redirect_uris must not be empty")
         for redir in self.allowed_redirect_uris:
             ru = urlsplit(redir)
             if ru.fragment or ru.username or ru.password:
@@ -325,6 +335,7 @@ class ComplianceSpec(_StrictModel):
     tos_approved: bool = True
     reviewed_at: str
     expires_at: str
+    raw_response_retention: Literal["bounded_encrypted", "digest_only"] = "bounded_encrypted"
 
     @model_validator(mode="after")
     def _validate_dates(self) -> ComplianceSpec:

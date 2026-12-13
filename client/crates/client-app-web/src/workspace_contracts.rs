@@ -2700,9 +2700,74 @@ pub fn build_device_consent_request(
 }
 
 /// Builds `POST /v1/connectors/providers/{id}/oauth/start` payload (`redirectUri`).
+/// Rejects fragments or userinfo to prevent open-redirect or credential-in-URI abuse (SPEC-GAP-0046).
 pub fn build_connector_oauth_start_request(redirect_uri: &str) -> Result<Value, ContractError> {
     let uri = require_non_empty("connector_oauth_start", "redirectUri", redirect_uri)?;
+    if uri.contains('#') || uri.contains('@') {
+        return Err(ContractError::InvalidContractValue {
+            operation: "connector_oauth_start",
+            field: "redirectUri",
+            reason: "redirectUri must not contain fragments or userinfo".to_owned(),
+        });
+    }
     Ok(json!({ "redirectUri": uri }))
+}
+
+/// Builds `POST /v1/connectors/providers/{id}/oauth/callback` payload (`code`, `state`, `redirectUri`).
+pub fn build_connector_oauth_callback_request(
+    code: &str,
+    state: &str,
+    redirect_uri: &str,
+) -> Result<Value, ContractError> {
+    let code_v = require_non_empty("connector_oauth_callback", "code", code)?;
+    let state_v = require_non_empty("connector_oauth_callback", "state", state)?;
+    let uri_v = require_non_empty("connector_oauth_callback", "redirectUri", redirect_uri)?;
+    if uri_v.contains('#') || uri_v.contains('@') {
+        return Err(ContractError::InvalidContractValue {
+            operation: "connector_oauth_callback",
+            field: "redirectUri",
+            reason: "redirectUri must not contain fragments or userinfo".to_owned(),
+        });
+    }
+    Ok(json!({
+        "code": code_v,
+        "state": state_v,
+        "redirectUri": uri_v,
+    }))
+}
+
+/// Builds `POST /v1/connectors/providers/{id}/credentials` payload for API-key connectors
+/// (including query-param auth such as Keepa `?key=` or Rakuten `?applicationId=`).
+/// Secrets are never persisted in client state or re-displayed after submission.
+pub fn build_connector_api_key_bind_request(
+    api_key: &str,
+    granted_scopes: &[&str],
+    query_param_name: Option<&str>,
+) -> Result<Value, ContractError> {
+    let key = require_non_empty("connector_credentials_bind", "apiKey", api_key)?;
+    if granted_scopes.is_empty() {
+        return Err(ContractError::InvalidContractValue {
+            operation: "connector_credentials_bind",
+            field: "grantedScopes",
+            reason: "at least one granted scope is required".to_owned(),
+        });
+    }
+    let mut obj = json!({
+        "credentialType": "api_key",
+        "apiKey": key,
+        "grantedScopes": granted_scopes,
+    });
+    if let Some(q) = query_param_name.map(str::trim).filter(|s| !s.is_empty()) {
+        if !q.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+            return Err(ContractError::InvalidContractValue {
+                operation: "connector_credentials_bind",
+                field: "queryParamName",
+                reason: "queryParamName must be alphanumeric/underscore".to_owned(),
+            });
+        }
+        obj["queryParamName"] = json!(q);
+    }
+    Ok(obj)
 }
 
 /// Validates that `provider_id` is one of the 3 canonical X Connector v2 providers.
@@ -3435,6 +3500,37 @@ mod tests {
         );
         assert_eq!(added, vec!["fetch_page".to_owned()]);
         assert_eq!(removed, vec!["legacy_list".to_owned()]);
+    }
+
+    #[test]
+    fn camp_f_connector_oauth_and_credential_builders_enforce_contracts() {
+        let start = build_connector_oauth_start_request(
+            "https://app.example.test/v1/connectors/providers/github_readonly/oauth/callback",
+        )
+        .expect("valid redirectUri");
+        assert_eq!(
+            start["redirectUri"],
+            "https://app.example.test/v1/connectors/providers/github_readonly/oauth/callback"
+        );
+        assert!(build_connector_oauth_start_request("https://evil.test/#frag").is_err());
+
+        let cb = build_connector_oauth_callback_request(
+            "auth-code-123",
+            "nonce.hmac",
+            "https://app.example.test/v1/connectors/providers/github_readonly/oauth/callback",
+        )
+        .expect("valid callback");
+        assert_eq!(cb["code"], "auth-code-123");
+        assert_eq!(cb["state"], "nonce.hmac");
+        assert!(build_connector_oauth_callback_request("", "s", "https://a.test/cb").is_err());
+
+        let keepa_bind =
+            build_connector_api_key_bind_request("keepa-secret-key", &["keepa.read"], Some("key"))
+                .expect("valid Keepa key bind");
+        assert_eq!(keepa_bind["credentialType"], "api_key");
+        assert_eq!(keepa_bind["queryParamName"], "key");
+        assert!(build_connector_api_key_bind_request("k", &[], None).is_err());
+        assert!(build_connector_api_key_bind_request("k", &["s"], Some("bad;param")).is_err());
     }
 
     #[test]

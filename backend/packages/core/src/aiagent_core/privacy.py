@@ -533,6 +533,9 @@ PRIVACY_DATA_INVENTORY: tuple[PrivacyStoreDescriptor, ...] = (
             "agent.connector_oauth_states",
             "agent.connector_manifests",
             "agent.connector_control_nonces",
+            "agent.connector_quota_reservations",
+            "agent.connector_quota_cooldowns",
+            "agent.connector_quota_erasure_ledger",
         ),
         secret_redaction_rule="metadata_only_never_export_secrets_or_nonces",  # noqa: S106
         description="Connector connection and X-connector credential reference metadata (secrets never exported; revoked out-of-band).",

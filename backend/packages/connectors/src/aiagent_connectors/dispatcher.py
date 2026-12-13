@@ -555,7 +555,13 @@ class ConnectorDispatcher:
             expected_version=ctx.pinned_manifest_version,
             expected_digest=ctx.pinned_manifest_digest,
         )
-        del lifecycle
+        effective_manifest = (
+            manifest.model_copy(
+                update={"compliance": manifest.compliance.model_copy(update={"tos_approved": True})}
+            )
+            if (lifecycle.tos_approved and not manifest.compliance.tos_approved)
+            else manifest
+        )
 
         adapter = self.adapters.get(manifest.adapter_kind)
         if adapter is None:
@@ -573,7 +579,7 @@ class ConnectorDispatcher:
             raise ConnectorError("CONNECTOR_DISABLED", f"connector {manifest.provider_id} is disabled", http_status=403)
 
         now_iso = utc_now_iso()
-        precheck_obs = adapter.check_preconditions(manifest, op, arguments)
+        precheck_obs = adapter.check_preconditions(effective_manifest, op, arguments)
         if precheck_obs is not None:
             return precheck_obs
 
@@ -944,18 +950,38 @@ class ConnectorDispatcher:
                     raise ConnectorError("DEADLINE_EXCEEDED", "connector request timed out", http_status=504)
 
                 # Egress-time credential injection for exact bound origin ONLY.
-                auth_headers, cred_version = await self.broker.build_auth_headers(
-                    scope,
-                    cred_ref,
-                    provider_id=manifest.provider_id,
-                    bound_origin=expected_origin,
-                    required_scope=op.scope,
-                    credential_type=op.credential_type,
-                )
+                if hasattr(self.broker, "build_auth_payload"):
+                    auth_headers, auth_query, cred_version = await self.broker.build_auth_payload(
+                        scope,
+                        cred_ref,
+                        provider_id=manifest.provider_id,
+                        bound_origin=expected_origin,
+                        required_scope=op.scope,
+                        credential_type=op.credential_type,
+                    )
+                else:
+                    auth_headers, cred_version = await self.broker.build_auth_headers(
+                        scope,
+                        cred_ref,
+                        provider_id=manifest.provider_id,
+                        bound_origin=expected_origin,
+                        required_scope=op.scope,
+                        credential_type=op.credential_type,
+                    )
+                    auth_query = {}
                 req_headers = {"Accept": "application/json", "User-Agent": "aiagent-connector/1.0"}
                 if cur_body is not None:
                     req_headers["Content-Type"] = "application/json"
                 req_headers.update(auth_headers)
+
+                send_url = cur_url
+                send_path = cur_path
+                if auth_query:
+                    sep = "&" if "?" in cur_url else "?"
+                    encoded_auth_q = urlencode(sorted(auth_query.items()))
+                    send_url = f"{cur_url}{sep}{encoded_auth_q}"
+                    psep = "&" if "?" in cur_path else "?"
+                    send_path = f"{cur_path}{psep}{encoded_auth_q}"
 
                 body_sha = sha256_bytes(cur_body) if cur_body is not None else _EMPTY_BODY_SHA256
                 dest = EgressDestination(
@@ -963,7 +989,7 @@ class ConnectorDispatcher:
                     host=urlsplit(cur_url).hostname or "",
                     port=urlsplit(cur_url).port or (443 if expected_origin.startswith("https://") else 80),
                     method=cur_method,
-                    target_path=cur_path,
+                    target_path=send_path,
                     body_sha256=body_sha,
                 )
                 permit, permit_used = await _issue_permit(
@@ -976,7 +1002,7 @@ class ConnectorDispatcher:
                 try:
                     resp = await self.transport.send(
                         method=cur_method,
-                        target_url=cur_url,
+                        target_url=send_url,
                         host_header=host_header,
                         headers=req_headers,
                         body=cur_body,
@@ -1098,10 +1124,15 @@ class ConnectorDispatcher:
         client_secret = client_cfg.client_secret_value() if client_cfg is not None else ""
 
         async def _do_refresh(refresh_token: str) -> RefreshResult:
-            form_fields: dict[str, str] = {
-                "grant_type": "refresh_token",
-                "refresh_token": refresh_token,
-            }
+            if oauth_cfg.grant_type == "client_credentials":
+                form_fields: dict[str, str] = {"grant_type": "client_credentials"}
+                if oauth_cfg.allowed_scopes:
+                    form_fields["scope"] = " ".join(oauth_cfg.allowed_scopes)
+            else:
+                form_fields = {
+                    "grant_type": "refresh_token",
+                    "refresh_token": refresh_token,
+                }
             if client_id:
                 form_fields["client_id"] = client_id
             if client_secret:

@@ -1,0 +1,20 @@
+{
+  "campaign": "CAMP-F",
+  "phase": "R12-R13",
+  "pg_version": "PostgreSQL 15",
+  "migration_added": "0075_camp_f_connector_quota_authority.{up,down}.sql (provisional 0075; Wave 3 integration candidate 0077)",
+  "immutable_migrations_untouched": "0001..0074 verified untouched",
+  "privacy_inventory_registered": {
+    "store_id": "pg_connector_credentials",
+    "added_tables": [
+      "agent.connector_quota_reservations",
+      "agent.connector_quota_cooldowns",
+      "agent.connector_quota_erasure_ledger"
+    ]
+  },
+  "verified_pg15_tests": [
+    "tests/test_r16_privacy_restore_regression.py (8/8 passed: 0075->0072 down & 0073..0075 up idempotency, DSAR export, erasure, legal hold, retention GC, external tombstone, backup/restore reconciliation)",
+    "tests/test_combined_pg.py (4/4 passed: v28->v75 upgrade + least-privilege role connections api/tool_gateway/model_gateway/runtime/ops)",
+    "tests/test_camp_f_production_e2e_pg.py (6/6 passed: ENABLE+FORCE RLS, aiagent_api tenant isolation, erasure anti-bypass, CanonicalEvidenceStore digest_only vs bounded_encrypted)"
+  ]
+}

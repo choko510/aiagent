@@ -1,0 +1,15 @@
+{
+  "campaign": "CAMP-F",
+  "phase": "R11 / R13",
+  "verified_tests": [
+    "packages/connectors/tests/test_camp_f_r1_r2_r11_authority.py (PASSED)",
+    "tests/test_camp_f_production_e2e_pg.py::test_r13_06_07_08_09_10_creators_buyback_hotel_mcp_and_canonical_evidence (PASSED)",
+    "tests/test_connector_mcp_live_pg.py (2 passed on PG15)"
+  ],
+  "key_invariants_verified": [
+    "Default production fails closed with MCP_VAULT_PRODUCTION_DISABLED",
+    "Read-only Vault readiness separated from write rollout (AIAGENT_MCP_WRITE_PRODUCTION_ENABLED=1 + independent write_effect_verifier)",
+    "Missing owner_approval_id, verifier, idempotency_key, RunFence epoch/revision, or UNKNOWN reconciliation fails closed",
+    "Builtin tool shadowing (e.g. web_search) and credential-injection schema parameters rejected by validate_mcp_tool_safety"
+  ]
+}

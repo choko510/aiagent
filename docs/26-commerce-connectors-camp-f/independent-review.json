@@ -1,0 +1,82 @@
+{
+  "campaign": "CAMP-F",
+  "phase": "R14",
+  "base_main_sha": "f7918f5f21ed9430e8892f77b889916c1a81e276",
+  "reviewers": [
+    {
+      "reviewer": "Reviewer-A (Framework, Auth, OAuth, MCP Vault)",
+      "scope": [
+        "SPEC-GAP-0044",
+        "SPEC-GAP-0046",
+        "SPEC-GAP-0054"
+      ],
+      "p0_found": 0,
+      "p1_found": 0,
+      "p2_notes": [
+        "Production OAuth browser flow against real external IdPs (GitHub/Google) requires live redirect URI registration (tracked as EXTERNAL_GATE).",
+        "Pre-existing main test failure in test_x_v2_r17_trust_boundary_and_state.py:1316 (from Wave 2 0074 browser_sessions GRANT) confirmed unrelated to CAMP-F and left untouched per Wave 3 baseline rules."
+      ],
+      "verdict": "PASS"
+    },
+    {
+      "reviewer": "Reviewer-B (Keepa, Amazon Creators, Buyback JP, Hotel Research)",
+      "scope": [
+        "SPEC-GAP-0047",
+        "SPEC-GAP-0048",
+        "SPEC-GAP-0049",
+        "SPEC-GAP-0050"
+      ],
+      "p0_found": 0,
+      "p1_found": 1,
+      "p1_remediations": [
+        {
+          "id": "R14-B-P1-01",
+          "location": "backend/packages/connectors/src/aiagent_connectors/amazon_creators_provider.py:924",
+          "issue": "AMAZON_CREATORS_MANIFEST.compliance.raw_response_retention defaulted to 'bounded_encrypted' instead of 'digest_only', violating Amazon Creators API Terms against raw response caching.",
+          "fix": "Set raw_response_retention='digest_only' on AMAZON_CREATORS_MANIFEST and verified raw_retained=False on real PG15 CanonicalEvidenceStore.",
+          "status": "FIXED_AND_VERIFIED"
+        }
+      ],
+      "p2_notes": [
+        "Amadeus Self-Service Portal was permanently decommissioned on 2026-07-17; ADR candidate logged for Owner to decide between Amadeus Enterprise contract vs Rakuten Travel JP as primary JP hotel source."
+      ],
+      "verdict": "PASS"
+    },
+    {
+      "reviewer": "Reviewer-C (Quota Ledger, Egress, Privacy, Evidence, Resource, Tests)",
+      "scope": [
+        "SPEC-GAP-0045",
+        "R12",
+        "R13"
+      ],
+      "p0_found": 0,
+      "p1_found": 2,
+      "p1_remediations": [
+        {
+          "id": "R14-C-P1-01",
+          "location": "backend/packages/connectors/src/aiagent_connectors/quota.py:1220",
+          "issue": "PostgresConnectorQuotaLedger.reserve() inserted empty string '' for reason_code, violating CHECK (reason_code IS NULL OR btrim(reason_code) <> '') in migration 0075.",
+          "fix": "Changed initial RESERVED insert reason_code from '' to NULL; verified on real PG15 with concurrent multi-worker pool test.",
+          "status": "FIXED_AND_VERIFIED"
+        },
+        {
+          "id": "R14-C-P1-02",
+          "location": "backend/packages/connectors/src/aiagent_connectors/evidence_bridge.py:124",
+          "issue": "record_connector_evidence() used misaligned field/method names (source_kind/save_observation/save_evidence) against CAMP-G CanonicalEvidenceStore.",
+          "fix": "Aligned to source_artifact_kind='connector_item', observation_type='structured_metric', record_observation/record_evidence; verified on real PG15.",
+          "status": "FIXED_AND_VERIFIED"
+        }
+      ],
+      "p2_notes": [
+        "Provisional migration number 0075 must be renumbered to 0077 (or next sequential number) during Wave 3 final integration after CAMP-B (0075) and CAMP-C (0076)."
+      ],
+      "verdict": "PASS"
+    }
+  ],
+  "summary": {
+    "total_p0": 0,
+    "total_p1_found": 3,
+    "total_p1_fixed_and_verified": 3,
+    "open_p0_p1": 0
+  }
+}

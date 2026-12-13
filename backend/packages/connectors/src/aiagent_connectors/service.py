@@ -48,14 +48,25 @@ from .registry import ConnectorRegistry
 from .store import ConnectorStore, InMemoryConnectorStore
 
 
-def connector_availability_decision(profile: str | None = None) -> tuple[bool, str]:
-    """Fail-closed gate: default-off and production hard-off while foundation/OAuth remain unverified."""
-    raw = os.environ.get("AIAGENT_CONNECTORS_ENABLED", "").strip().lower()
+def connector_availability_decision(
+    profile: str | None = None,
+    *,
+    provider_id: str | None = None,
+    env: Mapping[str, str] | None = None,
+) -> tuple[bool, str]:
+    """Fail-closed per-provider ActivationContract gate (SPEC-GAP-0044)."""
+    from .production_gate import evaluate_connectors_generic_production_gate
+
+    eff_env = os.environ if env is None else env
+    raw = str(eff_env.get("AIAGENT_CONNECTORS_ENABLED", "")).strip().lower()
     if raw not in {"1", "true", "yes", "on"}:
         return False, "CONNECTORS_DISABLED"
     prof = (profile if profile is not None else config.profile()).strip().lower()
     if prof == "production":
-        return False, "CONNECTORS_PRODUCTION_DISABLED"
+        dec = evaluate_connectors_generic_production_gate(
+            profile=prof, env=eff_env, provider_id=provider_id
+        )
+        return dec.allowed, dec.reason
     return True, "OK"
 
 
