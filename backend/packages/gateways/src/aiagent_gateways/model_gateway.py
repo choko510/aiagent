@@ -1238,10 +1238,7 @@ class ModelGateway:
                 tool_registry = get_tool_registry()
                 surface = (
                     set(PROFILE_TOOLS.get(task["profile_code"], ()))
-                    | {
-                        m.tool_key
-                        for m in tool_registry.discover(profile=task["profile_code"], include_revoked=False)
-                    }
+                    | {m.tool_key for m in tool_registry.discover(profile=task["profile_code"], include_revoked=False)}
                     | INTERNAL_TOOLS
                 )
                 surface -= {k for k in surface if tool_registry.is_revoked(k)}

@@ -1432,9 +1432,7 @@ class RuntimeWorker:
                 return "RETRY" if state == "SCOPE_RESTORED" else state
             if o.status == "PARTIAL":
                 err_code = (o.detail or "PARTIAL")[:60]
-                res = control.finish_segment(
-                    self.db, claim, "PARTIAL", result_text=o.text, error_code=err_code
-                )
+                res = control.finish_segment(self.db, claim, "PARTIAL", result_text=o.text, error_code=err_code)
                 self._settle_child_delegation_if_any(
                     claim, "PARTIAL", result_summary=o.text, error_message=o.detail or "PARTIAL"
                 )

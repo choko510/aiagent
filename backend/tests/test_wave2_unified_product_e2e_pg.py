@@ -708,7 +708,6 @@ def test_w2_09_scenario_d_and_f_fault_recovery_and_conversational_fast_path_pg()
         _drop_temp_db(admin_url, db_name)
 
 
-
 def test_w2_11_evidence_security_and_partial_erasure_regressions_pg() -> None:
     """W2-11 P1-1/P1-2/P1-3/P1-7/P1-8: expiry, encryption fail-closed, goal_revision, contradiction redaction, partial erasure."""
     from datetime import datetime, timedelta
