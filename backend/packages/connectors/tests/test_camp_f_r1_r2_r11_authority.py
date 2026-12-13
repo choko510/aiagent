@@ -73,6 +73,22 @@ class _FakeQuotaPgDb:
         if "pg_advisory_xact_lock" in norm:
             return _FakeCursorResult([])
 
+        if norm.startswith(
+            "SELECT DISTINCT provider_id, credential_scope_key, window_start, window_seconds FROM agent.connector_quota_reservations"
+        ):
+            tenant, owner = params
+            seen: dict[tuple[str, str, datetime, int], dict[str, Any]] = {}
+            for rec in self.reservations.values():
+                if rec["tenant_id"] == tenant and rec["owner_user_id"] == owner:
+                    key = (rec["provider_id"], rec["credential_scope_key"], rec["window_start"], rec["window_seconds"])
+                    seen[key] = {
+                        "provider_id": rec["provider_id"],
+                        "credential_scope_key": rec["credential_scope_key"],
+                        "window_start": rec["window_start"],
+                        "window_seconds": rec["window_seconds"],
+                    }
+            return _FakeCursorResult(list(seen.values()))
+
         if norm.startswith("SELECT reservation_id FROM agent.connector_quota_reservations"):
             return _FakeCursorResult([])
 

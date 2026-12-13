@@ -1,6 +1,6 @@
 {
   "campaign": "CAMP-F",
-  "phase": "R16-08",
+  "phase": "R17-06",
   "base_main_sha": "f7918f5f21ed9430e8892f77b889916c1a81e276",
   "reviewers": [
     {
@@ -81,7 +81,12 @@
     "r16_p0_open": 0,
     "r16_p1_found": 3,
     "r16_p1_fixed_and_verified": 3,
-    "r16_p2_open": 0
+    "r16_p2_open": 0,
+    "r17_p0_open": 0,
+    "r17_p1_found": 3,
+    "r17_p1_fixed_and_verified": 3,
+    "r17_p1_open": 0,
+    "r17_p2_open": 0
   },
   "r16_reviewed_head": "6f8308d71182ba3c7cdd0d02cfca2d2038482535",
   "r16_verdict": "CAMP_F_R16_CODE_ACCEPTED_WITH_EXTERNAL_GATES",
@@ -144,6 +149,72 @@
         "Real Chromium (Playwright) browser E2E verified popup flow, history.replaceState URL stripping, zero HTML secret echo, cross-origin postMessage rejection, state replay/mismatch/unauthenticated POST rejection."
       ],
       "verdict": "PASS"
+    }
+  },
+  "r17_reviewed_head": "7707802c6012ddf989ad538828f25cefdd0a503b",
+  "r17_verdict": "CAMP_F_R17_CODE_ACCEPTED_WITH_EXTERNAL_GATES",
+  "r17_re_audit": {
+    "remediated_findings": [
+      "F16-01 (OAuth pre-credential vs post-credential admission, 0 OAuth calls on denial)",
+      "F16-02 (OAuth refresh & client_credentials wired to PG15 Quota/Cooldown/Budget)",
+      "F16-03 (PostgresMcpWriteContractResolver wired in mcp_from_env & ToolGateway.submit_mcp)",
+      "F16-04 (In-memory MCP write replay set removed; persistent agent.side_effect_records idempotency)",
+      "F16-05 (Commercial vs free quota/cost precision, unknown ceiling fail-closed, CAMP-A Root Run Budget)",
+      "F16-06 (Unified atomic PrivacyService + PostgresConnectorQuotaLedger erasure, deterministic locks, conservation)",
+      "F16-07 (Real compiled client-app-web Rust/WASM bundle OAuth E2E in Chromium)",
+      "F16-08 (Helper vs Product E2E distinction, CAMP-C Radar contract, core-2g benchmark, final closure ledger)"
+    ],
+    "real_product_bugs_caught_and_fixed_in_r17": [
+      {
+        "id": "R17-P1-01",
+        "location": "client/crates/client-app-web/src/workspace/console.rs",
+        "issue": "Connectors subtab parser only checked snake_case keys, silently filtering out all camelCase provider entries returned by live GET /v1/connectors/providers.",
+        "fix": "Accepted canonical camelCase keys (providerId, displayName, adapterKind, connection.status, lifecycleState, authMode) with snake_case fallback; verified in real Chromium Rust/WASM E2E.",
+        "status": "FIXED_AND_VERIFIED"
+      },
+      {
+        "id": "R17-P1-02",
+        "location": "backend/packages/api/src/aiagent_api/connector_routes.py",
+        "issue": "POST /v1/connectors/providers/{id}/oauth/start rejected omitted requestedScopes sent by client-app-web.",
+        "fix": "Defaulted omitted requestedScopes to manifest.oauth_config.allowed_scopes while keeping explicit empty/excessive scopes fail-closed; verified in real Chromium Rust/WASM E2E.",
+        "status": "FIXED_AND_VERIFIED"
+      },
+      {
+        "id": "R17-P1-03",
+        "location": "backend/packages/connectors/src/aiagent_connectors/dispatcher.py",
+        "issue": "Expired-token refresh check tested only cred_status.status == 'EXPIRED', missing TOKEN_EXPIRED reason_code on inspect_status.",
+        "fix": "Triggered OAuth refresh on cred_status.status == 'EXPIRED' or cred_status.reason_code == 'TOKEN_EXPIRED' after pre-credential production gate passes; verified in test_r17_01.",
+        "status": "FIXED_AND_VERIFIED"
+      }
+    ],
+    "lenses": {
+      "lens_a_oauth_mcp_authority": {
+        "scope": [
+          "R17-01",
+          "R17-02"
+        ],
+        "p0_open": 0,
+        "p1_open": 0,
+        "verdict": "PASS"
+      },
+      "lens_b_commercial_quota_budget_erasure": {
+        "scope": [
+          "R17-03",
+          "R17-04"
+        ],
+        "p0_open": 0,
+        "p1_open": 0,
+        "verdict": "PASS"
+      },
+      "lens_c_rust_wasm_ui_ci_closure": {
+        "scope": [
+          "R17-05",
+          "R17-06"
+        ],
+        "p0_open": 0,
+        "p1_open": 0,
+        "verdict": "PASS"
+      }
     }
   }
 }

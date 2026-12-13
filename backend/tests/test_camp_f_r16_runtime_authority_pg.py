@@ -441,12 +441,25 @@ async def test_r16_03_durable_quota_runtime_wiring_pg15(monkeypatch: pytest.Monk
         assert len(call_log) == 0
 
         # 2. Real PostgresConnectorQuotaLedger auto-wired in ConnectorService: Keepa token reserve & settle=3
+        keepa_policy = ConnectorQuotaPolicy(
+            provider_id="amazon_keepa",
+            operation_id="get_product",
+            window_seconds=60,
+            max_calls=100,
+            max_units=1000,
+            max_cost_micro_usd=500_000,
+            billing_tier="commercial",
+            cost_per_call_micro_usd=0,
+            cost_per_unit_micro_usd=100,
+            contract_ceiling_known=True,
+        )
         svc = ConnectorService(
             store=PostgresConnectorStore(db),
             crypto=crypto,
             transport=_LocalHttpTransport(),
             static_manifests=(local_keepa,),
             adapters={"amazon_keepa": KeepaConnectorAdapter(), "keepa_api_v1": KeepaConnectorAdapter()},
+            quota_policies={("amazon_keepa", "get_product"): keepa_policy},
             allow_insecure_for_tests=True,
             profile="production",
             env=prod_env,
@@ -480,6 +493,7 @@ async def test_r16_03_durable_quota_runtime_wiring_pg15(monkeypatch: pytest.Monk
             transport=_LocalHttpTransport(fail_pre_send=True),
             static_manifests=(local_keepa,),
             adapters={"amazon_keepa": KeepaConnectorAdapter(), "keepa_api_v1": KeepaConnectorAdapter()},
+            quota_policies={("amazon_keepa", "get_product"): keepa_policy},
             allow_insecure_for_tests=True,
             profile="production",
             env=prod_env,
@@ -506,6 +520,7 @@ async def test_r16_03_durable_quota_runtime_wiring_pg15(monkeypatch: pytest.Monk
             transport=_LocalHttpTransport(fail_post_send=True),
             static_manifests=(local_keepa,),
             adapters={"amazon_keepa": KeepaConnectorAdapter(), "keepa_api_v1": KeepaConnectorAdapter()},
+            quota_policies={("amazon_keepa", "get_product"): keepa_policy},
             allow_insecure_for_tests=True,
             profile="production",
             env=prod_env,
@@ -546,6 +561,7 @@ async def test_r16_03_durable_quota_runtime_wiring_pg15(monkeypatch: pytest.Monk
             transport=_LocalHttpTransport(),
             static_manifests=(local_keepa,),
             adapters={"amazon_keepa": KeepaConnectorAdapter(), "keepa_api_v1": KeepaConnectorAdapter()},
+            quota_policies={("amazon_keepa", "get_product"): keepa_policy},
             allow_insecure_for_tests=True,
             profile="production",
             env=prod_env,
@@ -861,12 +877,25 @@ async def test_r16_05_canonical_evidence_integration_and_secret_redaction_pg15()
         local_amz = _make_local_manifest(AMAZON_CREATORS_MANIFEST, origin)
         assert local_amz.compliance.raw_response_retention == "digest_only"
 
+        amz_policy = ConnectorQuotaPolicy(
+            provider_id="amazon_creators",
+            operation_id="search_items",
+            window_seconds=60,
+            max_calls=100,
+            max_units=100,
+            max_cost_micro_usd=100_000,
+            billing_tier="commercial",
+            cost_per_call_micro_usd=500,
+            cost_per_unit_micro_usd=0,
+            contract_ceiling_known=True,
+        )
         svc = ConnectorService(
             store=PostgresConnectorStore(db),
             crypto=crypto,
             transport=_LocalHttpTransport(),
             static_manifests=(local_amz,),
             adapters=dict(BUILTIN_ADAPTERS),
+            quota_policies={("amazon_creators", "search_items"): amz_policy},
             allow_insecure_for_tests=True,
             profile="test",
         )
@@ -989,6 +1018,16 @@ async def test_r16_06_mcp_write_runtime_authority_and_revocation_races() -> None
 
             return _SessCtx()
 
+    db = Database(PG_DSN)
+    scope_mcp = _seed_tenant_workspace(db)
+    task_id_mcp = str(uuid7())
+    run_id_mcp = str(uuid7())
+    intent_id_1 = str(uuid7())
+    intent_id_2 = str(uuid7())
+    intent_id_3 = str(uuid7())
+    intent_id_4 = str(uuid7())
+    idem_key_unique = f"idem-write-{uuid7()}"
+
     limits = AdapterLimits()
     schema = {
         "type": "object",
@@ -999,8 +1038,8 @@ async def test_r16_06_mcp_write_runtime_authority_and_revocation_races() -> None
     compiled = compile_schema(schema, limits, where="input")
     provider = ProviderConfig(
         provider_id="mcp_orders",
-        tenant_id="t1",
-        owner_user_id="u1",
+        tenant_id=scope_mcp.tenant_id,
+        owner_user_id=scope_mcp.owner_user_id,
         display_name="Orders MCP",
         endpoint="http://127.0.0.1:9999/mcp",
         transport="streamable_http",
@@ -1012,8 +1051,8 @@ async def test_r16_06_mcp_write_runtime_authority_and_revocation_races() -> None
         allow_loopback_for_tests=True,
     )
     entry = ToolEntry(
-        tenant_id="t1",
-        owner_user_id="u1",
+        tenant_id=scope_mcp.tenant_id,
+        owner_user_id=scope_mcp.owner_user_id,
         provider_id="mcp_orders",
         tool_id="mcp_orders:create_draft:v1",
         source_name="create_draft",
@@ -1031,8 +1070,8 @@ async def test_r16_06_mcp_write_runtime_authority_and_revocation_races() -> None
     )
     now_s = time.time()
     snap = RegistrySnapshot(
-        tenant_id="t1",
-        owner_user_id="u1",
+        tenant_id=scope_mcp.tenant_id,
+        owner_user_id=scope_mcp.owner_user_id,
         provider_id="mcp_orders",
         generation=1,
         policy_revision=1,
@@ -1059,7 +1098,7 @@ async def test_r16_06_mcp_write_runtime_authority_and_revocation_races() -> None
         del e
         return bool(isinstance(r.structured, dict) and r.structured.get("committed") is True)
 
-    live_state = {"approved": True, "fence_valid": True, "idem_key": "idem-write-001"}
+    live_state = {"approved": True, "fence_valid": True, "idem_key": idem_key_unique}
 
     def _resolver(e: ToolEntry, ctx: Any) -> McpWriteRolloutContract:
         del e, ctx
@@ -1077,6 +1116,32 @@ async def test_r16_06_mcp_write_runtime_authority_and_revocation_races() -> None
             unknown_state_reconciliation_configured=True,
         )
 
+    args = {"id": "ord-1"}
+    arg_dig = mcp_digest(args)
+    with db.tx(tenant=scope_mcp.tenant_id) as c:
+        c.execute(
+            "INSERT INTO agent.tasks (id, tenant_id, workspace_id, owner_user_id, goal_revision, status_code) "
+            "VALUES (%s, %s, %s, %s, 1, 'RUNNING')",
+            (task_id_mcp, scope_mcp.tenant_id, scope_mcp.workspace_id, scope_mcp.owner_user_id),
+        )
+        c.execute(
+            "INSERT INTO agent.task_goal_revisions (tenant_id, task_id, revision, goal_text, goal_sha256, created_by_user_id) "
+            "VALUES (%s, %s, 1, 'mcp write', %s, %s)",
+            (scope_mcp.tenant_id, task_id_mcp, "0" * 64, scope_mcp.owner_user_id),
+        )
+        c.execute(
+            "INSERT INTO agent.runs (id, task_id, tenant_id, attempt_no, input_goal_revision, status_code, lease_epoch) "
+            "VALUES (%s, %s, %s, 1, 1, 'RUNNING', 1)",
+            (run_id_mcp, task_id_mcp, scope_mcp.tenant_id),
+        )
+        for iid in (intent_id_1, intent_id_2, intent_id_3, intent_id_4):
+            c.execute(
+                "INSERT INTO agent.tool_intents (id, tenant_id, task_id, run_id, tool_key, invocation_key, "
+                "request_sha256, safe_arguments_json, risk_class, goal_revision, status_code) "
+                "VALUES (%s, %s, %s, %s, 'orders_create_draft', %s, %s, '{}'::jsonb, 'write_reversible', 1, 'SENDING')",
+                (iid, scope_mcp.tenant_id, task_id_mcp, run_id_mcp, f"inv-{iid}", arg_dig),
+            )
+
     executor = McpToolExecutor(
         store=store,
         sessions=_FakeSessionMgr(),  # type: ignore[arg-type]
@@ -1086,68 +1151,82 @@ async def test_r16_06_mcp_write_runtime_authority_and_revocation_races() -> None
         allow_write_tools=True,
         write_effect_verifier=_verifier,
         write_contract_resolver=_resolver,
+        db=db,
         profile="production",
         env=prod_env,
     )
 
-    args = {"id": "ord-1"}
-    arg_dig = mcp_digest(args)
+    try:
+        # 1. Revoked approval fails at prepare() with 0 sends
+        live_state["approved"] = False
+        with pytest.raises(ExecutorFailed) as exc_unappr:
+            await executor.prepare(
+                effect_key="ek-1",
+                snapshot=snap,
+                entry=entry,
+                run_id=run_id_mcp,
+                intent_id=intent_id_1,
+                arguments_digest=arg_dig,
+            )
+        assert "MCP_WRITE_ROLLOUT_GATE_UNMET" in str(exc_unappr.value)
+        assert send_count["calls"] == 0
 
-    # 1. Revoked approval fails at prepare() with 0 sends
-    live_state["approved"] = False
-    with pytest.raises(ExecutorFailed) as exc_unappr:
+        # 2. Approved at prepare(), then lease lost BEFORE send -> blocked in execute()/before_effect_send with 0 sends!
+        live_state["approved"] = True
         await executor.prepare(
-            effect_key="ek-1",
+            effect_key="ek-2",
             snapshot=snap,
             entry=entry,
-            run_id="run-1",
-            intent_id="int-1",
+            run_id=run_id_mcp,
+            intent_id=intent_id_2,
             arguments_digest=arg_dig,
         )
-    assert "MCP_WRITE_ROLLOUT_GATE_UNMET" in str(exc_unappr.value)
-    assert send_count["calls"] == 0
+        live_state["fence_valid"] = False
+        with pytest.raises(ExecutorFailed) as exc_fence:
+            await executor.execute("ek-2", args, permit="permit-mcp-1")
+        assert "run_fence_lease_epoch_goal_revision" in str(exc_fence.value)
+        assert send_count["calls"] == 0
 
-    # 2. Approved at prepare(), then lease lost BEFORE send -> blocked in execute()/before_effect_send with 0 sends!
-    live_state["approved"] = True
-    await executor.prepare(
-        effect_key="ek-2",
-        snapshot=snap,
-        entry=entry,
-        run_id="run-1",
-        intent_id="int-2",
-        arguments_digest=arg_dig,
-    )
-    live_state["fence_valid"] = False
-    with pytest.raises(ExecutorFailed) as exc_fence:
-        await executor.execute("ek-2", args, permit="permit-mcp-1")
-    assert "run_fence_lease_epoch_goal_revision" in str(exc_fence.value)
-    assert send_count["calls"] == 0
-
-    # 3. Valid write succeeds once, then replay with same idempotency_key is blocked with 0 extra sends!
-    live_state["fence_valid"] = True
-    await executor.prepare(
-        effect_key="ek-3",
-        snapshot=snap,
-        entry=entry,
-        run_id="run-1",
-        intent_id="int-3",
-        arguments_digest=arg_dig,
-    )
-    res = await executor.execute("ek-3", args, permit="permit-mcp-2")
-    assert res["mcp"]["status"] == "OK"
-    assert send_count["calls"] == 1
-
-    with pytest.raises(ExecutorFailed) as exc_replay:
+        # 3. Valid write succeeds once (with SENDING -> SUCCEEDED side_effect_records), then replay is blocked!
+        live_state["fence_valid"] = True
         await executor.prepare(
-            effect_key="ek-4",
+            effect_key="ek-3",
             snapshot=snap,
             entry=entry,
-            run_id="run-1",
-            intent_id="int-4",
+            run_id=run_id_mcp,
+            intent_id=intent_id_3,
             arguments_digest=arg_dig,
         )
-    assert "mcp_write_idempotency_replay" in str(exc_replay.value)
-    assert send_count["calls"] == 1
+        ser_id = str(uuid7())
+        with db.tx(tenant=scope_mcp.tenant_id) as c:
+            c.execute(
+                "INSERT INTO agent.side_effect_records "
+                "(id, tenant_id, tool_intent_id, effect_key, request_sha256, outcome_code, attempt_fence) "
+                "VALUES (%s, %s, %s, %s, %s, 'SENDING', 1)",
+                (ser_id, scope_mcp.tenant_id, intent_id_3, idem_key_unique, arg_dig),
+            )
+        res = await executor.execute("ek-3", args, permit="permit-mcp-2")
+        assert res["mcp"]["status"] == "OK"
+        assert send_count["calls"] == 1
+        with db.tx(tenant=scope_mcp.tenant_id) as c:
+            c.execute(
+                "UPDATE agent.side_effect_records SET outcome_code = 'CONFIRMED' WHERE tenant_id = %s AND id = %s",
+                (scope_mcp.tenant_id, ser_id),
+            )
+
+        with pytest.raises(ExecutorFailed) as exc_replay:
+            await executor.prepare(
+                effect_key="ek-4",
+                snapshot=snap,
+                entry=entry,
+                run_id=run_id_mcp,
+                intent_id=intent_id_4,
+                arguments_digest=arg_dig,
+            )
+        assert "mcp_write_idempotency_replay" in str(exc_replay.value)
+        assert send_count["calls"] == 1
+    finally:
+        db.close()
 
 
 # =============================================================================

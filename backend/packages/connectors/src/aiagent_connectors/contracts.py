@@ -550,6 +550,7 @@ class ConnectorExecutionContext(_StrictModel):
     workspace_id: str
     task_id: str
     run_id: str
+    root_run_id: str | None = None
     intent_id: str
     attempt_id: str
     lease_epoch: int = Field(ge=1)

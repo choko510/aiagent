@@ -334,12 +334,21 @@ def register_connector_routes(
             raise HTTPException(503, detail={"error": "AUTH_UNAVAILABLE", "reason": "PERMIT_ISSUER_UNWIRED"})
         conn_scope = _scope_from_api(s)
         body = await _read_json_obj(request)
+        raw_scopes = body.get("requestedScopes")
+        if raw_scopes is None:
+            try:
+                manifest = svc._find_manifest(conn_scope, provider_id)
+                eff_scopes = list(manifest.oauth_config.allowed_scopes) if manifest.oauth_config else []
+            except ConnectorError:
+                eff_scopes = []
+        else:
+            eff_scopes = [str(x) for x in raw_scopes if isinstance(x, str)] if isinstance(raw_scopes, list) else []
         try:
             res = svc.start_oauth(
                 conn_scope,
                 provider_id=provider_id,
                 redirect_uri=str(body.get("redirectUri") or ""),
-                requested_scopes=[str(x) for x in (body.get("requestedScopes") or []) if isinstance(x, str)],
+                requested_scopes=eff_scopes,
             )
         except ConnectorError as exc:
             _raise_connector_http(exc)

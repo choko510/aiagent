@@ -1,6 +1,6 @@
 {
   "campaign": "CAMP-F",
-  "phase": "R12-R13",
+  "phase": "R12-R13 / R16 / R17",
   "pg_version": "PostgreSQL 15",
   "migration_added": "0075_camp_f_connector_quota_authority.{up,down}.sql (provisional 0075; Wave 3 integration candidate 0077)",
   "immutable_migrations_untouched": "0001..0074 verified untouched",
@@ -21,6 +21,18 @@
     "migration_0075_updated": "Added operation_id to agent.connector_quota_erasure_ledger and idx_connector_quota_erasure_pool",
     "privacy_service_integration": "backend/packages/core/src/aiagent_core/privacy.py exports connector_quota_reservations in DSAR and writes per-operation summaries to connector_quota_erasure_ledger on execute_erasure",
     "pg15_service_role_rls_verified": "aiagent_api cross-tenant isolation = 0 rows, TRUNCATE denied with InsufficientPrivilege",
+    "status": "PASS"
+  },
+  "r17_04_atomic_privacy_erasure": {
+    "type": "PRODUCT_E2E_PG15_CONCURRENCY",
+    "test": "tests/test_camp_f_r17_authority_e2e_pg.py::test_r17_04_atomic_privacy_erasure_concurrency_pg15",
+    "unified_authority": "PrivacyService.confirm_erasure() delegates quota erasure to PostgresConnectorQuotaLedger.erase_user_reservations_in_tx() inside the same PG15 transaction",
+    "verified_invariants": [
+      "Deterministic advisory lock hierarchy aligns Credential Pool, Tenant Pool, Provider-wide, and Operation-specific buckets across reserve/settle/unknown/erasure",
+      "New reservations by a user undergoing or after erasure are rejected fail-closed (USER_ERASURE_ACTIVE)",
+      "Exact consumption total conservation (calls, units, cost_micro_usd) proven across concurrent reserve/settle/unknown vs erasure on real PG15 (5/5 consecutive runs)",
+      "Legal Hold blocks erasure until released; Restore & multi-tenant shared credential pool isolation preserved"
+    ],
     "status": "PASS"
   }
 }

@@ -4753,50 +4753,18 @@ class PrivacyService:
                     (tenant_id, erased_artifact_ids),
                 )
 
-        # Preserve minimal non-PII quota consumption totals before deleting connector_quota_reservations rows
+        # Preserve minimal non-PII quota consumption totals via unified PostgresConnectorQuotaLedger authority (R17-04)
         if (
             subject_type == "user"
             and _can_query_table(conn, "agent.connector_quota_reservations", "DELETE")
             and _can_query_table(conn, "agent.connector_quota_erasure_ledger", "INSERT")
         ):
-            conn.execute(
-                """
-                INSERT INTO agent.connector_quota_erasure_ledger (
-                    erasure_summary_id, tenant_id, provider_id, operation_id,
-                    credential_scope_key, window_start, window_seconds,
-                    consumed_calls, consumed_units, consumed_cost_micro_usd, created_at
-                )
-                SELECT
-                    'era_' || md5(random()::text || clock_timestamp()::text || provider_id || operation_id),
-                    tenant_id,
-                    provider_id,
-                    operation_id,
-                    credential_scope_key,
-                    window_start,
-                    window_seconds,
-                    COALESCE(SUM(CASE
-                        WHEN state = 'RELEASED' THEN 0
-                        WHEN state = 'SETTLED' THEN COALESCE(settled_calls, reserved_calls)
-                        ELSE reserved_calls END), 0)::integer,
-                    COALESCE(SUM(CASE
-                        WHEN state = 'RELEASED' THEN 0
-                        WHEN state = 'SETTLED' THEN COALESCE(settled_units, reserved_units)
-                        ELSE reserved_units END), 0)::integer,
-                    COALESCE(SUM(CASE
-                        WHEN state = 'RELEASED' THEN 0
-                        WHEN state = 'SETTLED' THEN COALESCE(settled_cost_micro_usd, reserved_cost_micro_usd)
-                        ELSE reserved_cost_micro_usd END), 0)::bigint,
-                    now()
-                FROM agent.connector_quota_reservations
-                WHERE tenant_id = %s AND owner_user_id = %s
-                GROUP BY tenant_id, provider_id, operation_id, credential_scope_key, window_start, window_seconds
-                HAVING COALESCE(SUM(CASE WHEN state = 'RELEASED' THEN 0 ELSE 1 END), 0) > 0
-                """,
-                (tenant_id, subject_id),
-            )
-            conn.execute(
-                "DELETE FROM agent.connector_quota_reservations WHERE tenant_id = %s AND owner_user_id = %s",
-                (tenant_id, subject_id),
+            from aiagent_connectors.quota import PostgresConnectorQuotaLedger
+
+            PostgresConnectorQuotaLedger.erase_user_reservations_in_tx(
+                conn,
+                tenant_id=tenant_id,
+                owner_user_id=subject_id,
             )
 
         revoked_memories: list[tuple[str, str, str, int]] = []

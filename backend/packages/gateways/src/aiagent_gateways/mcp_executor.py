@@ -72,16 +72,62 @@ class McpToolExecutor:
     write_effect_verifier: WriteEffectVerifier | None = None
     provider_resolver: Callable[[str, str, str | None], ProviderConfig | None] | None = None
     write_contract_resolver: Callable[[ToolEntry, McpCallContext], Any] | None = None
+    db: Any = None
     profile: str | None = None
     env: Mapping[str, str] | None = None
     context: dict[str, McpCallContext] = field(default_factory=dict)
-    _executed_write_idempotency_keys: set[str] = field(default_factory=set)
 
     def _effective_profile(self) -> str:
         if self.profile is not None:
             return self.profile.strip().lower()
         eff_env = self.env if self.env is not None else os.environ
         return str(eff_env.get("AIAGENT_PROFILE", "test")).strip().lower()
+
+    def _effective_db(self) -> Any:
+        if self.db is not None:
+            return self.db
+        return getattr(self.authority, "db", None)
+
+    def _check_persistent_write_idempotency(
+        self,
+        db: Any,
+        *,
+        entry: ToolEntry,
+        ctx: McpCallContext | None,
+        idempotency_key: str,
+        stage: str,
+    ) -> None:
+        """Enforce cross-worker, restart-safe write idempotency via agent.side_effect_records (R17-02)."""
+        if db is None:
+            raise McpError(ErrorCode.POLICY_DENIED, "mcp_write_durable_effect_authority_required")
+        cur_intent_id = ctx.intent_id if ctx is not None else ""
+        effect_keys = [idempotency_key]
+        if ctx is not None and ctx.effect_key and ctx.effect_key != idempotency_key:
+            effect_keys.append(ctx.effect_key)
+        with db.tx(tenant=entry.tenant_id) as c:
+            rows = c.execute(
+                "SELECT id, tool_intent_id, outcome_code, attempt_fence "
+                "FROM agent.side_effect_records "
+                "WHERE tenant_id = %s AND effect_key = ANY(%s::text[]) "
+                "ORDER BY attempt_fence ASC FOR UPDATE",
+                (entry.tenant_id, effect_keys),
+            ).fetchall()
+            if not rows:
+                if stage == "before_effect_send":
+                    raise McpError(ErrorCode.POLICY_DENIED, "mcp_write_effect_record_missing")
+                return
+            for row in rows:
+                outcome = str(row["outcome_code"] or "").upper()
+                row_intent = str(row["tool_intent_id"] or "")
+                fence = int(row["attempt_fence"] or 0)
+                if outcome in ("UNKNOWN", "UNCERTAIN", "FAILED_UNCERTAIN"):
+                    raise McpError(ErrorCode.POLICY_DENIED, "mcp_write_unknown_effect_replay_denied")
+                if outcome in ("CONFIRMED", "RECONCILED_SENT", "SUCCEEDED", "COMPLETED", "RECONCILED_EXECUTED"):
+                    raise McpError(ErrorCode.POLICY_DENIED, "mcp_write_idempotency_replay")
+                if cur_intent_id and row_intent != cur_intent_id:
+                    raise McpError(ErrorCode.POLICY_DENIED, "mcp_write_idempotency_replay")
+                if outcome == "SENDING" and fence > 1:
+                    raise McpError(ErrorCode.POLICY_DENIED, "mcp_write_idempotency_replay")
 
     def _evaluate_write_authority(
         self,
@@ -93,17 +139,31 @@ class McpToolExecutor:
         check_replay: bool = False,
         record_idempotency: bool = False,
     ) -> Any | None:
+        del record_idempotency  # Replay protection is persisted exclusively in agent.side_effect_records
         if entry.risk_class == "read":
             return None
-        eff_contract = write_contract
+        eff_db = self._effective_db()
+        eff_profile = self._effective_profile()
+        eff_contract = None
         if self.write_contract_resolver is not None and ctx is not None:
             eff_contract = self.write_contract_resolver(entry, ctx)
-        elif eff_contract is None and ctx is not None:
-            eff_contract = ctx.write_contract
+        elif eff_db is not None and ctx is not None:
+            resolver = PostgresMcpWriteContractResolver(
+                eff_db,
+                write_effect_verifier=self.write_effect_verifier,
+                env=self.env,
+            )
+            eff_contract = resolver(entry, ctx)
+        elif eff_profile != "production":
+            eff_contract = (
+                write_contract if write_contract is not None else (ctx.write_contract if ctx is not None else None)
+            )
 
-        eff_profile = self._effective_profile()
         must_enforce = (
-            eff_profile == "production" or eff_contract is not None or self.write_contract_resolver is not None
+            eff_profile == "production"
+            or eff_db is not None
+            or eff_contract is not None
+            or self.write_contract_resolver is not None
         )
         if not must_enforce:
             return None
@@ -129,10 +189,16 @@ class McpToolExecutor:
             )
 
         idem_key = str(eff_contract.idempotency_key or "").strip()
-        if check_replay and idem_key and idem_key in self._executed_write_idempotency_keys:
-            raise McpError(ErrorCode.POLICY_DENIED, "mcp_write_idempotency_replay")
-        if record_idempotency and idem_key:
-            self._executed_write_idempotency_keys.add(idem_key)
+        if check_replay:
+            if not idem_key:
+                raise McpError(ErrorCode.POLICY_DENIED, "mcp_write_idempotency_key_missing")
+            self._check_persistent_write_idempotency(
+                eff_db,
+                entry=entry,
+                ctx=ctx,
+                idempotency_key=idem_key,
+                stage=stage,
+            )
         return eff_contract
 
     def destination(self) -> Destination | None:
@@ -537,6 +603,178 @@ class PostgresMcpDynamicResolver:
             return None
 
 
+class PostgresMcpWriteContractResolver:
+    """Authoritative DB-backed MCP write contract resolver (R17-02).
+
+    Reads Owner Approval (`agent.approval_records`), Tool Intent (`agent.tool_intents`),
+    RunFence (`agent.runs`, `agent.tasks`, `agent.schema_control`), and Provider Allowlist
+    (`agent.mcp_registered_providers`) strictly from PostgreSQL — never trusting client claims.
+    """
+
+    def __init__(
+        self,
+        db: Any,
+        *,
+        write_effect_verifier: WriteEffectVerifier | None = None,
+        env: Mapping[str, str] | None = None,
+    ) -> None:
+        self.db = db
+        self.write_effect_verifier = write_effect_verifier
+        self.env = env
+
+    def __call__(self, entry: ToolEntry, ctx: McpCallContext) -> Any:
+        from .mcp_rollout import McpWriteRolloutContract, _parse_write_allowlist_from_env
+
+        eff_env = os.environ if self.env is None else self.env
+        env_allowlist = _parse_write_allowlist_from_env(eff_env)
+
+        if self.db is None or not ctx.intent_id or not ctx.run_id:
+            return McpWriteRolloutContract(
+                provider_id=entry.provider_id,
+                tool_name=entry.source_name,
+                allowed_write_tools=env_allowlist,
+                owner_approval_id="",
+                owner_approved=False,
+                write_effect_verifier=self.write_effect_verifier,
+                idempotency_key="",
+                approval_scope="",
+                lease_epoch=None,
+                goal_revision=None,
+                run_fence_valid=False,
+                unknown_state_reconciliation_configured=False,
+            )
+
+        with self.db.tx(tenant=entry.tenant_id) as c:
+            intent = c.execute(
+                "SELECT id, task_id, run_id, tool_key, request_sha256, goal_revision, status_code "
+                "FROM agent.tool_intents WHERE tenant_id=%s AND id=%s",
+                (entry.tenant_id, ctx.intent_id),
+            ).fetchone()
+            if intent is None or str(intent["run_id"]) != ctx.run_id:
+                return McpWriteRolloutContract(
+                    provider_id=entry.provider_id,
+                    tool_name=entry.source_name,
+                    allowed_write_tools=env_allowlist,
+                    owner_approval_id="",
+                    owner_approved=False,
+                    write_effect_verifier=self.write_effect_verifier,
+                    idempotency_key="",
+                    approval_scope="",
+                    lease_epoch=None,
+                    goal_revision=None,
+                    run_fence_valid=False,
+                    unknown_state_reconciliation_configured=True,
+                )
+
+            run_row = c.execute(
+                "SELECT r.status_code, r.lease_epoch, r.cancel_requested, r.pause_requested, "
+                "r.restore_incarnation, coalesce(r.lease_expires_at > clock_timestamp(), false) AS lease_valid, "
+                "t.goal_revision, t.owner_user_id, t.workspace_id, "
+                "s.restore_incarnation AS cur_inc, "
+                "agent.scope_active(r.tenant_id, t.owner_user_id, t.workspace_id) AS scope_ok "
+                "FROM agent.runs r JOIN agent.tasks t ON t.tenant_id=r.tenant_id AND t.id=r.task_id "
+                "CROSS JOIN agent.schema_control s "
+                "WHERE r.tenant_id=%s AND r.id=%s",
+                (entry.tenant_id, ctx.run_id),
+            ).fetchone()
+
+            apr_row = c.execute(
+                "SELECT id, decision_code, request_sha256, goal_revision, owner_user_id, "
+                "(expires_at IS NOT NULL AND expires_at <= now()) AS expired "
+                "FROM agent.approval_records WHERE tenant_id=%s AND tool_intent_id=%s",
+                (entry.tenant_id, ctx.intent_id),
+            ).fetchone()
+
+            c.execute("SELECT set_config('aiagent.owner_user_id', %s, true)", (entry.owner_user_id,))
+            reg_row = c.execute(
+                "SELECT effective_state, desired_state, approval_status, revoked_at, allowed_tools "
+                "FROM agent.mcp_registered_providers "
+                "WHERE tenant_id=%s AND owner_user_id=%s AND provider_id=%s",
+                (entry.tenant_id, entry.owner_user_id, entry.provider_id),
+            ).fetchone()
+
+        lease_epoch: int | None = None
+        goal_revision: int | None = None
+        run_fence_valid = False
+        workspace_id = ""
+        if run_row is not None:
+            lease_epoch = int(run_row["lease_epoch"])
+            goal_revision = int(run_row["goal_revision"])
+            workspace_id = str(run_row["workspace_id"] or "")
+            terminal_states = {
+                "COMPLETED",
+                "SUCCEEDED",
+                "FAILED",
+                "CANCELLED",
+                "CANCELLING",
+                "EXPIRED",
+                "BUDGET_EXHAUSTED",
+                "PAUSED",
+            }
+            adm = ctx.admission
+            adm_lease_ok = adm is None or int(getattr(adm, "lease_epoch", -1)) == lease_epoch
+            adm_goal_ok = adm is None or int(getattr(adm, "goal_revision", -1)) == goal_revision
+            run_fence_valid = (
+                str(run_row["status_code"]) not in terminal_states
+                and not bool(run_row["cancel_requested"])
+                and not bool(run_row["pause_requested"])
+                and bool(run_row["lease_valid"])
+                and bool(run_row["scope_ok"])
+                and int(run_row["restore_incarnation"]) == int(run_row["cur_inc"])
+                and str(run_row["owner_user_id"]) == entry.owner_user_id
+                and int(intent["goal_revision"]) == goal_revision
+                and adm_lease_ok
+                and adm_goal_ok
+            )
+
+        owner_approval_id = ""
+        owner_approved = False
+        if apr_row is not None and run_row is not None:
+            owner_approval_id = str(apr_row["id"] or "")
+            owner_approved = (
+                str(apr_row["decision_code"] or "") == "APPROVED"
+                and not bool(apr_row["expired"])
+                and str(apr_row["owner_user_id"]) == entry.owner_user_id
+                and str(apr_row["request_sha256"]) == str(intent["request_sha256"])
+                and int(apr_row["goal_revision"]) == int(run_row["goal_revision"])
+            )
+
+        effective_allowlist = env_allowlist
+        if reg_row is not None:
+            reg_active = (
+                str(reg_row["effective_state"] or "") == "enabled"
+                and str(reg_row["desired_state"] or "") == "enabled"
+                and str(reg_row["approval_status"] or "") == "approved"
+                and reg_row["revoked_at"] is None
+            )
+            reg_tools = {str(t).strip() for t in (reg_row["allowed_tools"] or ()) if str(t).strip()}
+            if not reg_active or entry.source_name not in reg_tools:
+                effective_allowlist = frozenset()
+
+        idem_key = ctx.effect_key or f"{entry.tenant_id}:{intent['id']}"
+        approval_scope = (
+            f"tenant:{entry.tenant_id}:owner:{entry.owner_user_id}:workspace:{workspace_id}:"
+            f"provider:{entry.provider_id}:tool:{entry.source_name}:arg_digest:{ctx.arguments_digest}"
+            if (owner_approved and workspace_id and ctx.arguments_digest)
+            else ""
+        )
+
+        return McpWriteRolloutContract(
+            provider_id=entry.provider_id,
+            tool_name=entry.source_name,
+            allowed_write_tools=effective_allowlist,
+            owner_approval_id=owner_approval_id,
+            owner_approved=owner_approved,
+            write_effect_verifier=self.write_effect_verifier,
+            idempotency_key=idem_key,
+            approval_scope=approval_scope,
+            lease_epoch=lease_epoch,
+            goal_revision=goal_revision,
+            run_fence_valid=run_fence_valid,
+            unknown_state_reconciliation_configured=True,
+        )
+
+
 _CALL_UNCERTAIN_CODES = frozenset({ErrorCode.RESULT_TRUNCATED, ErrorCode.OUTPUT_SCHEMA_MISMATCH})
 
 
@@ -911,6 +1149,10 @@ def mcp_from_env(
         VaultMcpCredentialBroker(db, vault_crypto) if vault_crypto is not None else RefusingCredentialBroker()
     )
     sessions = SessionManager(transport, broker, limits)
+    write_contract_resolver = PostgresMcpWriteContractResolver(
+        db,
+        write_effect_verifier=write_effect_verifier,
+    )
     return McpToolExecutor(
         store=SnapshotStore(limits),
         sessions=sessions,
@@ -921,4 +1163,7 @@ def mcp_from_env(
         allow_write_tools=allow_write_tools,
         write_effect_verifier=write_effect_verifier,
         provider_resolver=dynamic_resolver.resolve,
+        write_contract_resolver=write_contract_resolver,
+        db=db,
+        profile=eff_profile,
     )

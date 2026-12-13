@@ -166,6 +166,7 @@ def evaluate_provider_production_gate(
     *,
     profile: str | None = None,
     env: Mapping[str, str] | None = None,
+    skip_credential_check: bool = False,
 ) -> ProviderProductionGateDecision:
     """Fail-closed per-provider & per-operation production admission check."""
     eff_env = _effective_env(env)
@@ -209,7 +210,7 @@ def evaluate_provider_production_gate(
     if not gate_input.compliance_not_expired:
         unmet.append("compliance_not_expired")
 
-    if gate_input.credential_type != "none" and not gate_input.credential_ready:
+    if not skip_credential_check and gate_input.credential_type != "none" and not gate_input.credential_ready:
         unmet.append("credential_ready")
 
     if not gate_input.scope_authorized:

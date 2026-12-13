@@ -106,5 +106,28 @@
       "summary": "Replaced permanent MCP_VAULT_PRODUCTION_DISABLED hard-off with ActivationContract separating read-only Vault readiness from write rollout (requires AIAGENT_MCP_WRITE_PRODUCTION_ENABLED=1, explicit owner approval, independent write_effect_verifier, idempotency key, RunFence epoch/revision, and UNKNOWN reconciliation), plus builtin-tool shadowing and prompt/credential injection rejection.",
       "external_gate": "Production MCP Vault keyring + external MCP server endpoints & operator approval."
     }
-  ]
+  ],
+  "r17_reviewed_head": "7707802c6012ddf989ad538828f25cefdd0a503b",
+  "r17_verdict": "CAMP_F_R17_CODE_ACCEPTED_WITH_EXTERNAL_GATES",
+  "r17_closure_summary": {
+    "internal_code_and_runtime_gaps_open": 0,
+    "f16_findings_closed": [
+      "F16-01",
+      "F16-02",
+      "F16-03",
+      "F16-04",
+      "F16-05",
+      "F16-06",
+      "F16-07",
+      "F16-08"
+    ],
+    "external_gates_remaining": [
+      "SPEC-GAP-0044: Operator AIAGENT_CONNECTORS_PRODUCTION_PROVIDERS allowlist & Vault keys",
+      "SPEC-GAP-0046: Production external IdP redirect URI registration & OAuth client secrets",
+      "SPEC-GAP-0047: Live Keepa paid API key & commercial quota policy",
+      "SPEC-GAP-0048: Amazon Associates JP enrollment & Creators API OAuth credentials",
+      "SPEC-GAP-0049: Live JP merchant ToS/robots.txt approvals & feed endpoints",
+      "SPEC-GAP-0050: Amadeus Enterprise contract and/or Rakuten Travel JP Application ID"
+    ]
+  }
 }

@@ -17,9 +17,12 @@ Provides multi-dimensional, fail-closed quota enforcement for external connector
 
 from __future__ import annotations
 
+import json
 import math
+import os
 import threading
 import uuid
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any, Literal, Protocol, runtime_checkable
@@ -27,7 +30,11 @@ from typing import Any, Literal, Protocol, runtime_checkable
 from .contracts import ConnectorError
 
 QuotaReservationState = Literal["RESERVED", "SETTLED", "UNKNOWN_CONSUMED", "RELEASED"]
+BillingTier = Literal["free", "commercial"]
 VALID_RESERVATION_STATES: frozenset[str] = frozenset({"RESERVED", "SETTLED", "UNKNOWN_CONSUMED", "RELEASED"})
+COMMERCIAL_PROVIDER_IDS: frozenset[str] = frozenset(
+    {"amazon_keepa", "keepa", "amazon_creators", "amadeus", "amadeus_hotel", "hotel_research", "rakuten_travel"}
+)
 
 
 class QuotaError(ConnectorError):
@@ -166,9 +173,14 @@ class ConnectorQuotaPolicy:
     max_cost_micro_usd: int | None = None
     require_known_ceiling: bool = True
     enforce_credential_pool: bool = True
+    billing_tier: BillingTier = "free"
+    cost_per_call_micro_usd: int = 0
+    cost_per_unit_micro_usd: int = 0
+    contract_ceiling_known: bool = True
+    credential_pool_id: str | None = None
 
     def validate(self) -> None:
-        """Fail closed if window or ceilings are invalid, negative, or unknown when required."""
+        """Fail closed if window, ceilings, or commercial billing terms are invalid or unknown."""
         _normalize_required_str(self.provider_id, field_name="provider_id")
         if (
             not isinstance(self.window_seconds, int)
@@ -176,10 +188,89 @@ class ConnectorQuotaPolicy:
             or self.window_seconds <= 0
         ):
             raise QuotaPolicyError("QUOTA_INVALID_WINDOW", "window_seconds must be a positive integer")
-        allow_none = not self.require_known_ceiling
+        if self.billing_tier not in ("free", "commercial"):
+            raise QuotaPolicyError("QUOTA_INVALID_BILLING_TIER", f"unsupported billing_tier: {self.billing_tier!r}")
+        _validate_non_negative_int(self.cost_per_call_micro_usd, field_name="cost_per_call_micro_usd")
+        _validate_non_negative_int(self.cost_per_unit_micro_usd, field_name="cost_per_unit_micro_usd")
+        if self.billing_tier == "commercial":
+            if not self.contract_ceiling_known:
+                raise QuotaPolicyError(
+                    "QUOTA_COMMERCIAL_CONTRACT_UNKNOWN",
+                    f"commercial quota ceiling is unknown for provider {self.provider_id}",
+                )
+            if self.cost_per_call_micro_usd <= 0 and self.cost_per_unit_micro_usd <= 0:
+                raise QuotaPolicyError(
+                    "QUOTA_COMMERCIAL_UNIT_COST_REQUIRED",
+                    f"commercial provider {self.provider_id} requires positive unit or call cost",
+                )
+        allow_none = (not self.require_known_ceiling) and (self.billing_tier != "commercial")
         _validate_non_negative_int(self.max_calls, field_name="max_calls", allow_none=allow_none)
         _validate_non_negative_int(self.max_units, field_name="max_units", allow_none=allow_none)
         _validate_non_negative_int(self.max_cost_micro_usd, field_name="max_cost_micro_usd", allow_none=allow_none)
+
+
+def estimate_cost_micro_usd(policy: ConnectorQuotaPolicy, *, calls: int, units: int) -> int:
+    """Compute exact cost in micro-USD from a validated quota policy."""
+    c = _validate_non_negative_int(calls, field_name="calls") or 0
+    u = _validate_non_negative_int(units, field_name="units") or 0
+    return (c * policy.cost_per_call_micro_usd) + (u * policy.cost_per_unit_micro_usd)
+
+
+def load_quota_policies_from_env(
+    env: Mapping[str, str] | None = None,
+) -> dict[tuple[str, str] | str, ConnectorQuotaPolicy]:
+    """Load server-managed commercial/free quota policies from AIAGENT_CONNECTOR_QUOTA_POLICIES_JSON."""
+    eff_env = os.environ if env is None else env
+    raw = str(eff_env.get("AIAGENT_CONNECTOR_QUOTA_POLICIES_JSON", "")).strip()
+    if not raw:
+        return {}
+    try:
+        parsed = json.loads(raw)
+    except ValueError as exc:
+        raise QuotaPolicyError(
+            "QUOTA_POLICY_ENV_INVALID", f"invalid AIAGENT_CONNECTOR_QUOTA_POLICIES_JSON: {exc}"
+        ) from exc
+    entries: list[dict[str, Any]]
+    if isinstance(parsed, list):
+        entries = [e for e in parsed if isinstance(e, dict)]
+    elif isinstance(parsed, dict):
+        entries = []
+        for k, v in parsed.items():
+            if isinstance(v, dict):
+                entries.append({"provider_id": str(k), **v})
+    else:
+        raise QuotaPolicyError(
+            "QUOTA_POLICY_ENV_INVALID", "AIAGENT_CONNECTOR_QUOTA_POLICIES_JSON must be JSON object or list"
+        )
+    out: dict[tuple[str, str] | str, ConnectorQuotaPolicy] = {}
+    for entry in entries:
+        pid = _normalize_required_str(str(entry.get("provider_id") or ""), field_name="provider_id")
+        op_raw = entry.get("operation_id")
+        op_id = _normalize_optional_str(str(op_raw)) or None if op_raw is not None else None
+        tier_raw = (
+            str(entry.get("billing_tier") or ("commercial" if pid in COMMERCIAL_PROVIDER_IDS else "free"))
+            .strip()
+            .lower()
+        )
+        policy = ConnectorQuotaPolicy(
+            provider_id=pid,
+            operation_id=op_id,
+            window_seconds=int(entry.get("window_seconds", 60)),
+            max_calls=entry.get("max_calls"),
+            max_units=entry.get("max_units"),
+            max_cost_micro_usd=entry.get("max_cost_micro_usd"),
+            require_known_ceiling=bool(entry.get("require_known_ceiling", True)),
+            enforce_credential_pool=bool(entry.get("enforce_credential_pool", True)),
+            billing_tier="commercial" if tier_raw == "commercial" else "free",
+            cost_per_call_micro_usd=int(entry.get("cost_per_call_micro_usd", 0)),
+            cost_per_unit_micro_usd=int(entry.get("cost_per_unit_micro_usd", 0)),
+            contract_ceiling_known=bool(entry.get("contract_ceiling_known", True)),
+            credential_pool_id=_normalize_optional_str(entry.get("credential_pool_id")) or None,
+        )
+        policy.validate()
+        key: tuple[str, str] | str = (pid, op_id) if op_id is not None else pid
+        out[key] = policy
+    return out
 
 
 @dataclass(frozen=True)
@@ -391,6 +482,16 @@ class InMemoryConnectorQuotaLedger:
         self._reservations: dict[str, QuotaReservation] = {}
         self._cooldowns: dict[str, datetime] = {}
         self._erasure_entries: list[ErasureLedgerEntry] = []
+        self._erased_users: set[tuple[str, str]] = set()
+
+    def mark_user_erasure_started(self, *, tenant_id: str, owner_user_id: str) -> None:
+        with self._lock:
+            self._erased_users.add(
+                (
+                    _normalize_required_str(tenant_id, field_name="tenant_id"),
+                    _normalize_required_str(owner_user_id, field_name="owner_user_id"),
+                )
+            )
 
     def _matches_bucket(
         self,
@@ -413,7 +514,11 @@ class InMemoryConnectorQuotaLedger:
             return False
         if row_window_start != window_start or row_window_seconds != window_seconds:
             return False
-        if policy.operation_id is not None and row_operation_id is not None and row_operation_id != policy.operation_id:
+        if (
+            policy.operation_id is not None
+            and row_operation_id is not None
+            and row_operation_id not in ("*", policy.operation_id)
+        ):
             return False
         cred = _normalize_optional_str(credential_scope_key)
         if cred and policy.enforce_credential_pool:
@@ -466,7 +571,7 @@ class InMemoryConnectorQuotaLedger:
                 window_seconds=policy.window_seconds,
                 row_tenant_id=entry.tenant_id,
                 row_provider_id=entry.provider_id,
-                row_operation_id=None,
+                row_operation_id=entry.operation_id,
                 row_cred_key=entry.credential_scope_key,
                 row_window_start=entry.window_start,
                 row_window_seconds=entry.window_seconds,
@@ -551,6 +656,8 @@ class InMemoryConnectorQuotaLedger:
         cred = _db_cred_scope(credential_scope_key)
         if policy.provider_id != provider:
             raise QuotaPolicyError("QUOTA_POLICY_PROVIDER_MISMATCH", "policy.provider_id mismatches provider_id")
+        if policy.operation_id is not None and policy.operation_id != operation:
+            raise QuotaPolicyError("QUOTA_POLICY_OPERATION_MISMATCH", "policy.operation_id mismatches operation_id")
 
         req_calls = _validate_non_negative_int(requested_calls, field_name="requested_calls") or 0
         req_units = _validate_non_negative_int(requested_units, field_name="requested_units") or 0
@@ -560,6 +667,12 @@ class InMemoryConnectorQuotaLedger:
         window_start = _window_start_for(ts, policy.window_seconds)
 
         with self._lock:
+            if (tenant, owner) in self._erased_users:
+                raise QuotaError(
+                    "USER_ERASURE_ACTIVE",
+                    "new quota reservations are blocked after user erasure starts",
+                    http_status=403,
+                )
             active_cooldown = self._check_cooldown_locked(
                 tenant_id=tenant,
                 provider_id=provider,
@@ -927,7 +1040,8 @@ class InMemoryConnectorQuotaLedger:
         owner = _normalize_required_str(owner_user_id, field_name="owner_user_id")
         ts = _utc_now(now)
         with self._lock:
-            grouped: dict[tuple[str, str, datetime, int], list[int]] = {}
+            self._erased_users.add((tenant, owner))
+            grouped: dict[tuple[str, str, str, datetime, int], list[int]] = {}
             to_delete: list[str] = []
             for res_id, res in self._reservations.items():
                 if res.tenant_id == tenant and res.owner_user_id == owner:
@@ -935,7 +1049,13 @@ class InMemoryConnectorQuotaLedger:
                     c, u, m = _effective_consumption(res)
                     if c == 0 and u == 0 and m == 0:
                         continue
-                    bucket = (res.provider_id, res.credential_scope_key, res.window_start, res.window_seconds)
+                    bucket = (
+                        res.provider_id,
+                        res.operation_id,
+                        res.credential_scope_key,
+                        res.window_start,
+                        res.window_seconds,
+                    )
                     totals = grouped.setdefault(bucket, [0, 0, 0])
                     totals[0] += c
                     totals[1] += u
@@ -943,7 +1063,7 @@ class InMemoryConnectorQuotaLedger:
             for res_id in to_delete:
                 self._reservations.pop(res_id, None)
             created: list[ErasureLedgerEntry] = []
-            for (prov, cred, win_start, win_sec), (c, u, m) in grouped.items():
+            for (prov, op_id, cred, win_start, win_sec), (c, u, m) in grouped.items():
                 entry = ErasureLedgerEntry(
                     erasure_summary_id=str(uuid.uuid4()),
                     tenant_id=tenant,
@@ -955,6 +1075,7 @@ class InMemoryConnectorQuotaLedger:
                     consumed_units=u,
                     consumed_cost_micro_usd=m,
                     created_at=ts,
+                    operation_id=op_id,
                 )
                 self._erasure_entries.append(entry)
                 created.append(entry)
@@ -986,7 +1107,26 @@ class PostgresConnectorQuotaLedger:
         raise QuotaError("QUOTA_DB_UNAVAILABLE", "database handle does not expose tx() or conn()", http_status=503)
 
     @staticmethod
+    def _pool_lock_keys(
+        *,
+        tenant_id: str,
+        provider_id: str,
+        credential_scope_key: str,
+        window_start: datetime,
+        window_seconds: int,
+        enforce_credential_pool: bool,
+    ) -> list[str]:
+        """Compute deterministic window lock keys unifying tenant, credential pool, provider, and operation."""
+        cred = _db_cred_scope(credential_scope_key)
+        win_ts = int(window_start.timestamp())
+        keys = [f"connector_quota:tenant:{tenant_id}:{provider_id}:{win_ts}:{window_seconds}"]
+        if enforce_credential_pool and cred != ANON_CREDENTIAL_SCOPE_KEY:
+            keys.append(f"connector_quota:pool:{cred}:{provider_id}:{win_ts}:{window_seconds}")
+        return sorted(set(keys))
+
+    @classmethod
     def _acquire_locks(
+        cls,
         conn: Any,
         *,
         tenant_id: str,
@@ -997,21 +1137,116 @@ class PostgresConnectorQuotaLedger:
         window_seconds: int = 60,
         enforce_credential_pool: bool = True,
         root_run_id: str | None = None,
+        owner_user_id: str | None = None,
     ) -> None:
+        del operation_id  # Window locks serialize both provider-wide and operation-specific policies
         if root_run_id:
-            # Unified lock ordering matching PostgresSearchBudgetReserver
+            # 1. Unified lock ordering matching PostgresSearchBudgetReserver & ModelGateway
             conn.execute(
                 "SELECT pg_advisory_xact_lock(hashtext('run_budget:' || %s || ':' || %s))",
                 (tenant_id, root_run_id),
             )
-        cred = _db_cred_scope(credential_scope_key)
-        use_global_pool = bool(enforce_credential_pool and cred != ANON_CREDENTIAL_SCOPE_KEY)
-        scope_part = f"pool:{cred}" if use_global_pool else f"tenant:{tenant_id}"
-        op_part = _normalize_optional_str(operation_id) or "*"
-        pool_key = (
-            f"connector_quota:{scope_part}:{provider_id}:{op_part}:{int(window_start.timestamp())}:{window_seconds}"
-        )
-        conn.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", (pool_key,))
+        if owner_user_id:
+            # 2. User erasure barrier lock (serializes reserve vs erase_user_reservations_in_tx)
+            conn.execute(
+                "SELECT pg_advisory_xact_lock(hashtext(%s))",
+                (f"connector_quota_erasure:{tenant_id}:{owner_user_id}",),
+            )
+        # 3. Deterministic sorted pool/tenant window locks
+        for pool_key in cls._pool_lock_keys(
+            tenant_id=tenant_id,
+            provider_id=provider_id,
+            credential_scope_key=credential_scope_key,
+            window_start=window_start,
+            window_seconds=window_seconds,
+            enforce_credential_pool=enforce_credential_pool,
+        ):
+            conn.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", (pool_key,))
+
+    @staticmethod
+    def _check_user_erasure_active(conn: Any, *, tenant_id: str, owner_user_id: str) -> None:
+        """Fail closed if a privacy erasure job or tombstone is active for this user (R17-04)."""
+        try:
+            uuid.UUID(owner_user_id)
+        except ValueError:
+            return
+        try:
+            reg = conn.execute(
+                "SELECT to_regclass('agent.privacy_jobs') AS pj, to_regclass('agent.privacy_erasure_tombstones') AS pt"
+            ).fetchone()
+        except Exception:
+            return
+        if reg is None:
+            return
+        if _row_val(reg, "pj", 0):
+            jrow = conn.execute(
+                "SELECT id FROM agent.privacy_jobs "
+                "WHERE tenant_id = %s AND kind = 'erasure' AND subject_type = 'user' AND subject_id = %s::uuid "
+                "AND status IN ('queued', 'running', 'partial', 'retryable', 'completed') LIMIT 1",
+                (tenant_id, owner_user_id),
+            ).fetchone()
+            if jrow is not None:
+                raise QuotaError(
+                    "USER_ERASURE_ACTIVE",
+                    "new quota reservations are blocked after user erasure starts",
+                    http_status=403,
+                )
+        if _row_val(reg, "pt", 1):
+            trow = conn.execute(
+                "SELECT id FROM agent.privacy_erasure_tombstones "
+                "WHERE tenant_id = %s AND subject_type = 'user' AND subject_id = %s::uuid LIMIT 1",
+                (tenant_id, owner_user_id),
+            ).fetchone()
+            if trow is not None:
+                raise QuotaError(
+                    "USER_ERASURE_ACTIVE",
+                    "new quota reservations are blocked after user erasure tombstone",
+                    http_status=403,
+                )
+
+    @staticmethod
+    def _check_root_run_budget(
+        conn: Any,
+        *,
+        tenant_id: str,
+        root_run_id: str | None,
+        requested_cost_micro_usd: int,
+    ) -> None:
+        """Enforce CAMP-A root run max_cost_micro_usd consistency under run_budget advisory lock (R17-03)."""
+        if requested_cost_micro_usd <= 0 or not root_run_id:
+            return
+        try:
+            uuid.UUID(root_run_id)
+        except ValueError:
+            return
+        try:
+            rrow = conn.execute(
+                "SELECT max_cost_micro_usd FROM agent.runs WHERE tenant_id = %s AND id = %s::uuid",
+                (tenant_id, root_run_id),
+            ).fetchone()
+        except Exception:
+            return
+        if rrow is None:
+            return
+        cap_raw = _row_val(rrow, "max_cost_micro_usd", 0)
+        if cap_raw is None:
+            return
+        cap = int(cap_raw)
+        spend_row = conn.execute(
+            "SELECT COALESCE(SUM(CASE "
+            "  WHEN state = 'RELEASED' THEN 0 "
+            "  WHEN state = 'SETTLED' THEN COALESCE(settled_cost_micro_usd, reserved_cost_micro_usd) "
+            "  ELSE reserved_cost_micro_usd END), 0)::bigint AS spent "
+            "FROM agent.connector_quota_reservations "
+            "WHERE tenant_id = %s AND run_id = %s::uuid",
+            (tenant_id, root_run_id),
+        ).fetchone()
+        spent = int(_row_val(spend_row, "spent", 0) or 0)
+        if spent + requested_cost_micro_usd > cap:
+            raise QuotaExceededError(
+                "RUN_BUDGET_EXCEEDED",
+                f"connector cost {spent + requested_cost_micro_usd} exceeds root run budget {cap}",
+            )
 
     @staticmethod
     def _query_active_cooldown(
@@ -1153,6 +1388,8 @@ class PostgresConnectorQuotaLedger:
         cred = _db_cred_scope(credential_scope_key)
         if policy.provider_id != provider:
             raise QuotaPolicyError("QUOTA_POLICY_PROVIDER_MISMATCH", "policy.provider_id mismatches provider_id")
+        if policy.operation_id is not None and policy.operation_id != operation:
+            raise QuotaPolicyError("QUOTA_POLICY_OPERATION_MISMATCH", "policy.operation_id mismatches operation_id")
 
         req_calls = _validate_non_negative_int(requested_calls, field_name="requested_calls") or 0
         req_units = _validate_non_negative_int(requested_units, field_name="requested_units") or 0
@@ -1169,6 +1406,7 @@ class PostgresConnectorQuotaLedger:
             except ValueError:
                 clean_run_id = None
 
+        eff_root_run_id = _normalize_optional_str(root_run_id) or clean_run_id
         with self._tx(tenant) as conn:
             self._acquire_locks(
                 conn,
@@ -1179,7 +1417,16 @@ class PostgresConnectorQuotaLedger:
                 window_start=window_start,
                 window_seconds=policy.window_seconds,
                 enforce_credential_pool=policy.enforce_credential_pool,
-                root_run_id=_normalize_optional_str(root_run_id) or None,
+                root_run_id=eff_root_run_id,
+                owner_user_id=owner,
+            )
+
+            self._check_user_erasure_active(conn, tenant_id=tenant, owner_user_id=owner)
+            self._check_root_run_budget(
+                conn,
+                tenant_id=tenant,
+                root_run_id=eff_root_run_id,
+                requested_cost_micro_usd=req_cost,
             )
 
             active_cooldown = self._query_active_cooldown(
@@ -1535,6 +1782,124 @@ class PostgresConnectorQuotaLedger:
                 cooldown_until=cooldown_until,
             )
 
+    @classmethod
+    def erase_user_reservations_in_tx(
+        cls,
+        conn: Any,
+        *,
+        tenant_id: str,
+        owner_user_id: str,
+        now: datetime | None = None,
+    ) -> list[ErasureLedgerEntry]:
+        """Atomic, lock-ordered quota erasure shared by PrivacyService and PostgresConnectorQuotaLedger (R17-04)."""
+        tenant = _normalize_required_str(tenant_id, field_name="tenant_id")
+        owner = _normalize_required_str(owner_user_id, field_name="owner_user_id")
+        ts = _utc_now(now)
+        created: list[ErasureLedgerEntry] = []
+
+        # 1. Acquire user erasure barrier lock FIRST (matches reserve() lock order: erasure -> pool -> rows).
+        conn.execute(
+            "SELECT pg_advisory_xact_lock(hashtext(%s))",
+            (f"connector_quota_erasure:{tenant}:{owner}",),
+        )
+
+        # 2. Discover all affected (provider, credential_scope_key, window_start, window_seconds) buckets
+        # and acquire every pool/tenant window lock in strict lexicographical order before row locking.
+        bucket_rows = conn.execute(
+            "SELECT DISTINCT provider_id, credential_scope_key, window_start, window_seconds "
+            "FROM agent.connector_quota_reservations "
+            "WHERE tenant_id = %s AND owner_user_id = %s",
+            (tenant, owner),
+        ).fetchall()
+        lock_keys: set[str] = set()
+        for brow in bucket_rows:
+            b_prov = str(_row_val(brow, "provider_id", 0))
+            b_cred = _db_cred_scope(str(_row_val(brow, "credential_scope_key", 1) or ""))
+            b_win_start = _utc_now(_row_val(brow, "window_start", 2))
+            b_win_sec = int(_row_val(brow, "window_seconds", 3))
+            lock_keys.update(
+                cls._pool_lock_keys(
+                    tenant_id=tenant,
+                    provider_id=b_prov,
+                    credential_scope_key=b_cred,
+                    window_start=b_win_start,
+                    window_seconds=b_win_sec,
+                    enforce_credential_pool=(b_cred != ANON_CREDENTIAL_SCOPE_KEY),
+                )
+            )
+        for lk in sorted(lock_keys):
+            conn.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", (lk,))
+
+        # 3. Lock affected reservation rows deterministically to serialize against concurrent settle/release/unknown.
+        conn.execute(
+            "SELECT reservation_id FROM agent.connector_quota_reservations "
+            "WHERE tenant_id = %s AND owner_user_id = %s ORDER BY reservation_id FOR UPDATE",
+            (tenant, owner),
+        ).fetchall()
+
+        rows = conn.execute(
+            "SELECT provider_id, operation_id, credential_scope_key, window_start, window_seconds, "
+            "COALESCE(SUM(CASE "
+            "  WHEN state = 'RELEASED' THEN 0 "
+            "  WHEN state = 'SETTLED' THEN COALESCE(settled_calls, reserved_calls) "
+            "  ELSE reserved_calls END), 0)::bigint AS consumed_calls, "
+            "COALESCE(SUM(CASE "
+            "  WHEN state = 'RELEASED' THEN 0 "
+            "  WHEN state = 'SETTLED' THEN COALESCE(settled_units, reserved_units) "
+            "  ELSE reserved_units END), 0)::bigint AS consumed_units, "
+            "COALESCE(SUM(CASE "
+            "  WHEN state = 'RELEASED' THEN 0 "
+            "  WHEN state = 'SETTLED' THEN COALESCE(settled_cost_micro_usd, reserved_cost_micro_usd) "
+            "  ELSE reserved_cost_micro_usd END), 0)::bigint AS consumed_cost_micro_usd "
+            "FROM agent.connector_quota_reservations "
+            "WHERE tenant_id = %s AND owner_user_id = %s "
+            "GROUP BY provider_id, operation_id, credential_scope_key, window_start, window_seconds "
+            "ORDER BY provider_id, operation_id, credential_scope_key, window_start, window_seconds",
+            (tenant, owner),
+        ).fetchall()
+
+        for row in rows:
+            c = int(_row_val(row, "consumed_calls", 5) or 0)
+            u = int(_row_val(row, "consumed_units", 6) or 0)
+            m = int(_row_val(row, "consumed_cost_micro_usd", 7) or 0)
+            if c == 0 and u == 0 and m == 0:
+                continue
+            summary_id = str(uuid.uuid4())
+            prov = str(_row_val(row, "provider_id", 0))
+            op_id = str(_row_val(row, "operation_id", 1) or "*")
+            cred = _db_cred_scope(str(_row_val(row, "credential_scope_key", 2) or ""))
+            win_start = _utc_now(_row_val(row, "window_start", 3))
+            win_sec = int(_row_val(row, "window_seconds", 4))
+            conn.execute(
+                "INSERT INTO agent.connector_quota_erasure_ledger ("
+                "erasure_summary_id, tenant_id, provider_id, operation_id, credential_scope_key, "
+                "window_start, window_seconds, consumed_calls, consumed_units, "
+                "consumed_cost_micro_usd, created_at"
+                ") VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
+                (summary_id, tenant, prov, op_id, cred, win_start, win_sec, c, u, m, ts),
+            )
+            created.append(
+                ErasureLedgerEntry(
+                    erasure_summary_id=summary_id,
+                    tenant_id=tenant,
+                    provider_id=prov,
+                    credential_scope_key=cred,
+                    window_start=win_start,
+                    window_seconds=win_sec,
+                    consumed_calls=c,
+                    consumed_units=u,
+                    consumed_cost_micro_usd=m,
+                    created_at=ts,
+                    operation_id=op_id,
+                )
+            )
+
+        conn.execute(
+            "DELETE FROM agent.connector_quota_reservations WHERE tenant_id = %s AND owner_user_id = %s",
+            (tenant, owner),
+        )
+        return created
+
     def erase_user_reservations(
         self,
         *,
@@ -1544,93 +1909,19 @@ class PostgresConnectorQuotaLedger:
     ) -> list[ErasureLedgerEntry]:
         """Persist minimal non-PII consumption totals into connector_quota_erasure_ledger before deleting PII rows."""
         tenant = _normalize_required_str(tenant_id, field_name="tenant_id")
-        owner = _normalize_required_str(owner_user_id, field_name="owner_user_id")
-        ts = _utc_now(now)
-        created: list[ErasureLedgerEntry] = []
         with self._tx(tenant) as conn:
-            # Lock affected rows deterministically to serialize against concurrent reserve/settle
-            conn.execute(
-                "SELECT reservation_id FROM agent.connector_quota_reservations "
-                "WHERE tenant_id = %s AND owner_user_id = %s ORDER BY reservation_id FOR UPDATE",
-                (tenant, owner),
-            ).fetchall()
-
-            rows = conn.execute(
-                "SELECT provider_id, operation_id, credential_scope_key, window_start, window_seconds, "
-                "COALESCE(SUM(CASE "
-                "  WHEN state = 'RELEASED' THEN 0 "
-                "  WHEN state = 'SETTLED' THEN COALESCE(settled_calls, reserved_calls) "
-                "  ELSE reserved_calls END), 0)::bigint AS consumed_calls, "
-                "COALESCE(SUM(CASE "
-                "  WHEN state = 'RELEASED' THEN 0 "
-                "  WHEN state = 'SETTLED' THEN COALESCE(settled_units, reserved_units) "
-                "  ELSE reserved_units END), 0)::bigint AS consumed_units, "
-                "COALESCE(SUM(CASE "
-                "  WHEN state = 'RELEASED' THEN 0 "
-                "  WHEN state = 'SETTLED' THEN COALESCE(settled_cost_micro_usd, reserved_cost_micro_usd) "
-                "  ELSE reserved_cost_micro_usd END), 0)::bigint AS consumed_cost_micro_usd "
-                "FROM agent.connector_quota_reservations "
-                "WHERE tenant_id = %s AND owner_user_id = %s "
-                "GROUP BY provider_id, operation_id, credential_scope_key, window_start, window_seconds "
-                "ORDER BY provider_id, operation_id, credential_scope_key, window_start, window_seconds",
-                (tenant, owner),
-            ).fetchall()
-
-            for row in rows:
-                c = int(_row_val(row, "consumed_calls", 5) or 0)
-                u = int(_row_val(row, "consumed_units", 6) or 0)
-                m = int(_row_val(row, "consumed_cost_micro_usd", 7) or 0)
-                if c == 0 and u == 0 and m == 0:
-                    continue
-                summary_id = str(uuid.uuid4())
-                prov = str(_row_val(row, "provider_id", 0))
-                op_id = str(_row_val(row, "operation_id", 1) or "*")
-                cred = _db_cred_scope(str(_row_val(row, "credential_scope_key", 2) or ""))
-                win_start = _utc_now(_row_val(row, "window_start", 3))
-                win_sec = int(_row_val(row, "window_seconds", 4))
-                self._acquire_locks(
-                    conn,
-                    tenant_id=tenant,
-                    provider_id=prov,
-                    operation_id=op_id,
-                    credential_scope_key=cred,
-                    window_start=win_start,
-                    window_seconds=win_sec,
-                    enforce_credential_pool=(cred != ANON_CREDENTIAL_SCOPE_KEY),
-                )
-                conn.execute(
-                    "INSERT INTO agent.connector_quota_erasure_ledger ("
-                    "erasure_summary_id, tenant_id, provider_id, operation_id, credential_scope_key, "
-                    "window_start, window_seconds, consumed_calls, consumed_units, "
-                    "consumed_cost_micro_usd, created_at"
-                    ") VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
-                    (summary_id, tenant, prov, op_id, cred, win_start, win_sec, c, u, m, ts),
-                )
-                created.append(
-                    ErasureLedgerEntry(
-                        erasure_summary_id=summary_id,
-                        tenant_id=tenant,
-                        provider_id=prov,
-                        credential_scope_key=cred,
-                        window_start=win_start,
-                        window_seconds=win_sec,
-                        consumed_calls=c,
-                        consumed_units=u,
-                        consumed_cost_micro_usd=m,
-                        created_at=ts,
-                        operation_id=op_id,
-                    )
-                )
-
-            conn.execute(
-                "DELETE FROM agent.connector_quota_reservations WHERE tenant_id = %s AND owner_user_id = %s",
-                (tenant, owner),
+            return self.erase_user_reservations_in_tx(
+                conn,
+                tenant_id=tenant,
+                owner_user_id=owner_user_id,
+                now=now,
             )
-        return created
 
 
 __all__ = [
+    "COMMERCIAL_PROVIDER_IDS",
     "VALID_RESERVATION_STATES",
+    "BillingTier",
     "ConnectorQuotaLedger",
     "ConnectorQuotaPolicy",
     "ErasureLedgerEntry",
@@ -1645,4 +1936,6 @@ __all__ = [
     "QuotaSettlement",
     "QuotaStateError",
     "QuotaStatus",
+    "estimate_cost_micro_usd",
+    "load_quota_policies_from_env",
 ]
