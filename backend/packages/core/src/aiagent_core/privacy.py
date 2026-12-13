@@ -661,7 +661,7 @@ PRIVACY_DATA_INVENTORY: tuple[PrivacyStoreDescriptor, ...] = (
         retention_supported=False,
         legal_hold_supported=True,
         restore_reappearance_prevention=True,
-        implemented_tables=("agent.privacy_erasure_tombstones",),
+        implemented_tables=("agent.privacy_erasure_tombstones", "agent.feedback_tombstones"),
         secret_redaction_rule="tombstone_receipt_digest_only",  # noqa: S106
         description="Durable PostgreSQL erasure tombstone ledger preventing erased subject data from reappearing after backup/restore.",
     ),
@@ -724,6 +724,38 @@ PRIVACY_DATA_INVENTORY: tuple[PrivacyStoreDescriptor, ...] = (
         description="CAMP-A Migration 0072 runtime state tables (goal specs, plans, verifications, delegations, pipelines, control receipts).",
     ),
     PrivacyStoreDescriptor(
+        store_id="pg_camp_b_self_improvement_state",
+        storage_kind="postgres",
+        location="agent.task_experiences",
+        category="self_improvement_state",
+        retention_class="operational_learning",
+        exportable=True,
+        erasable=True,
+        export_mode="stream_jsonl",
+        erasure_mode="delete",
+        retention_supported=False,
+        legal_hold_supported=True,
+        restore_reappearance_prevention=True,
+        implemented_tables=(
+            "agent.learning_opt_in_policies",
+            "agent.task_experiences",
+            "agent.skill_candidates",
+            "agent.skill_candidate_evaluations",
+            "agent.managed_memory_extract_approvals",
+            "agent.feedback_application_receipts",
+            "agent.runtime_hook_registrations",
+            "agent.runtime_hook_audit_receipts",
+            "agent.agent_recipes",
+            "agent.agent_recipe_runs",
+            "agent.plugin_packages",
+            "agent.plugin_publisher_keys",
+            "agent.run_learning_pins",
+            "agent.procedural_memory_extraction_executions",
+        ),
+        secret_redaction_rule="scrub_keys_and_tokens",  # noqa: S106
+        description="CAMP-B Migration 0075 self-improvement, hooks, recipes, plugins, feedback audit, and managed memory approval tables.",
+    ),
+    PrivacyStoreDescriptor(
         store_id="pg_privacy_jobs",
         storage_kind="postgres",
         location="agent.privacy_jobs",
@@ -772,6 +804,7 @@ DSAR_EXPORT_STORE_KEYS: dict[str, str] = {
     "pg_audit_records": "audit_records",
     "pg_privacy_jobs": "privacy_jobs",
     "pg_camp_a_runtime_state": "camp_a_runtime_state",
+    "pg_camp_b_self_improvement_state": "camp_b_self_improvement_state",
 }
 
 ERASABLE_STORE_IDS: frozenset[str] = frozenset(
@@ -784,6 +817,7 @@ ERASABLE_STORE_IDS: frozenset[str] = frozenset(
         "pg_memory_records",
         "pg_memory_semantic_vectors",
         "pg_camp_a_runtime_state",
+        "pg_camp_b_self_improvement_state",
         "blob_store_artifacts",
     }
 )
@@ -796,6 +830,7 @@ DB_ERASABLE_STORE_IDS: tuple[str, ...] = (
     "pg_memory_records",
     "pg_memory_semantic_vectors",
     "pg_camp_a_runtime_state",
+    "pg_camp_b_self_improvement_state",
 )
 RETAINED_WITH_JUSTIFICATION_STORE_IDS: tuple[str, ...] = tuple(
     entry.store_id for entry in PRIVACY_DATA_INVENTORY if entry.erasure_mode == "retain_with_justification"
@@ -2444,6 +2479,37 @@ class PrivacyService:
                     batch_size=batch_size,
                 ):
                     yield "camp_a_runtime_state", [{"record_kind": kind, **_scrub_secrets(dict(r))} for r in page]
+        # 3c. CAMP-B Migration 0075 self-improvement, hooks, recipes, plugins, feedback audit
+        camp_b_export_specs: tuple[tuple[str, str, str], ...] = (
+            ("agent.learning_opt_in_policies", "learning_opt_in_policy", "updated_at"),
+            ("agent.task_experiences", "task_experience", "created_at"),
+            ("agent.skill_candidates", "skill_candidate", "created_at"),
+            ("agent.skill_candidate_evaluations", "skill_candidate_evaluation", "created_at"),
+            ("agent.managed_memory_extract_approvals", "managed_memory_extract_approval", "created_at"),
+            ("agent.feedback_application_receipts", "feedback_application_receipt", "applied_at"),
+            ("agent.runtime_hook_registrations", "runtime_hook_registration", "created_at"),
+            ("agent.runtime_hook_audit_receipts", "runtime_hook_audit_receipt", "created_at"),
+            ("agent.agent_recipes", "agent_recipe", "created_at"),
+            ("agent.agent_recipe_runs", "agent_recipe_run", "created_at"),
+            ("agent.plugin_packages", "plugin_package", "created_at"),
+            ("agent.plugin_publisher_keys", "plugin_publisher_key", "created_at"),
+            ("agent.run_learning_pins", "run_learning_pin", "created_at"),
+            ("agent.procedural_memory_extraction_executions", "procedural_memory_extraction_execution", "created_at"),
+        )
+        cb_pred, cb_args = self._subject_predicate(subject_type, subject_id)
+        for cb_tbl, cb_kind, cb_ts in camp_b_export_specs:
+            if not _can_query_table(conn, cb_tbl, "SELECT"):
+                continue
+            for page in _iter_paged(
+                conn,
+                f"SELECT * FROM {cb_tbl} WHERE tenant_id = %s{cb_pred} ORDER BY {cb_ts} ASC",
+                (tenant_id, *cb_args),
+                batch_size=batch_size,
+            ):
+                yield (
+                    "camp_b_self_improvement_state",
+                    [{"record_kind": cb_kind, **_scrub_secrets(dict(r))} for r in page],
+                )
 
         # 4. UI Messages & UI Notes (RLS requires aiagent.owner_user_id)
         owner_ids = self._resolve_owner_user_ids(conn, tenant_id, subject_type, subject_id)
@@ -2800,6 +2866,18 @@ class PrivacyService:
                 tomb_params = (tenant_id, subject_type, subject_id)
             for page in _iter_paged(conn, tomb_sql, tomb_params, batch_size=batch_size):
                 yield "privacy_erasure_tombstones", [_scrub_secrets(dict(r)) for r in page]
+        if _can_query_table(conn, "agent.feedback_tombstones", "SELECT"):
+            fb_tomb_pred, fb_tomb_args = self._subject_predicate(subject_type, subject_id)
+            for page in _iter_paged(
+                conn,
+                f"SELECT * FROM agent.feedback_tombstones WHERE tenant_id = %s{fb_tomb_pred} ORDER BY erased_at ASC",
+                (tenant_id, *fb_tomb_args),
+                batch_size=batch_size,
+            ):
+                yield (
+                    "privacy_erasure_tombstones",
+                    [{"record_kind": "feedback_tombstone", **_scrub_secrets(dict(r))} for r in page],
+                )
 
         # 11. Persistent goals (pg_persistent_goals)
         if _can_query_table(conn, "agent.persistent_goals", "SELECT"):
@@ -3710,6 +3788,7 @@ class PrivacyService:
                 "memory_records": 0,
                 "memory_semantic_vectors": 0,
                 "pg_camp_a_runtime_state": 0,
+                "pg_camp_b_self_improvement_state": 0,
             }
             storage_keys: list[str] = []
 
@@ -3894,6 +3973,31 @@ class PrivacyService:
                             (tid, preview_task_ids),
                         ).fetchone()
                     counts["pg_camp_a_runtime_state"] += int(c_row["cnt"]) if c_row else 0
+
+            cb_pred, cb_args = self._subject_predicate(stype, sid)
+            for cb_tbl in (
+                "agent.learning_opt_in_policies",
+                "agent.task_experiences",
+                "agent.skill_candidates",
+                "agent.skill_candidate_evaluations",
+                "agent.managed_memory_extract_approvals",
+                "agent.feedback_application_receipts",
+                "agent.runtime_hook_registrations",
+                "agent.runtime_hook_audit_receipts",
+                "agent.agent_recipes",
+                "agent.agent_recipe_runs",
+                "agent.plugin_packages",
+                "agent.plugin_publisher_keys",
+                "agent.run_learning_pins",
+                "agent.procedural_memory_extraction_executions",
+            ):
+                if not _can_query_table(conn, cb_tbl, "SELECT"):
+                    continue
+                c_row = conn.execute(
+                    f"SELECT count(*) AS cnt FROM {cb_tbl} WHERE tenant_id = %s{cb_pred}",
+                    (tid, *cb_args),
+                ).fetchone()
+                counts["pg_camp_b_self_improvement_state"] += int(c_row["cnt"]) if c_row else 0
 
             blob_files = _discover_subject_blobs(blob_root, tid, stype, sid, storage_keys)
             blob_count = len(blob_files)
@@ -4290,6 +4394,38 @@ class PrivacyService:
                     (tenant_id, subject_task_ids, *camp_a_scope_args),
                 ).fetchone()
             residual["pg_camp_a_runtime_state"] += int(r_cnt["cnt"]) if r_cnt else 0
+        residual["pg_camp_b_self_improvement_state"] = 0
+        cb_pred, cb_args = self._subject_predicate(subject_type, subject_id)
+        eff_cutoff = _ensure_utc(cutoff_at) if cutoff_at is not None else None
+        for cb_tbl, cb_ts in (
+            ("agent.learning_opt_in_policies", "updated_at"),
+            ("agent.task_experiences", "created_at"),
+            ("agent.skill_candidates", "created_at"),
+            ("agent.skill_candidate_evaluations", "created_at"),
+            ("agent.managed_memory_extract_approvals", "created_at"),
+            ("agent.feedback_application_receipts", "applied_at"),
+            ("agent.runtime_hook_registrations", "created_at"),
+            ("agent.runtime_hook_audit_receipts", "created_at"),
+            ("agent.agent_recipes", "created_at"),
+            ("agent.agent_recipe_runs", "created_at"),
+            ("agent.plugin_packages", "created_at"),
+            ("agent.plugin_publisher_keys", "created_at"),
+            ("agent.run_learning_pins", "created_at"),
+            ("agent.procedural_memory_extraction_executions", "created_at"),
+        ):
+            if not _can_query_table(conn, cb_tbl, "SELECT"):
+                continue
+            if eff_cutoff is not None:
+                r_cnt = conn.execute(
+                    f"SELECT count(*) AS cnt FROM {cb_tbl} WHERE tenant_id = %s{cb_pred} AND {cb_ts} <= %s",
+                    (tenant_id, *cb_args, eff_cutoff),
+                ).fetchone()
+            else:
+                r_cnt = conn.execute(
+                    f"SELECT count(*) AS cnt FROM {cb_tbl} WHERE tenant_id = %s{cb_pred}",
+                    (tenant_id, *cb_args),
+                ).fetchone()
+            residual["pg_camp_b_self_improvement_state"] += int(r_cnt["cnt"]) if r_cnt else 0
         return residual
 
     def _collect_subject_storage_keys(
@@ -5106,6 +5242,53 @@ class PrivacyService:
                 camp_a_rem += int(rem_row["cnt"]) if rem_row else 0
             conn.execute("SELECT set_config('aiagent.privacy_erasure', '0', true)")
             _upsert_db_step("pg_camp_a_runtime_state", camp_a_del, camp_a_rem, deleted_ids=camp_a_ids)
+
+        if "pg_camp_b_self_improvement_state" in targets:
+            camp_b_del = 0
+            camp_b_rem = 0
+            cb_pred, cb_args = self._subject_predicate(subject_type, subject_id)
+            eff_cutoff = _ensure_utc(cutoff_at) if cutoff_at is not None else None
+            conn.execute("SELECT set_config('aiagent.privacy_erasure', '1', true)")
+            for cb_tbl, cb_ts in (
+                ("agent.skill_candidate_evaluations", "created_at"),
+                ("agent.skill_candidates", "created_at"),
+                ("agent.task_experiences", "created_at"),
+                ("agent.learning_opt_in_policies", "updated_at"),
+                ("agent.managed_memory_extract_approvals", "created_at"),
+                ("agent.feedback_application_receipts", "applied_at"),
+                ("agent.runtime_hook_audit_receipts", "created_at"),
+                ("agent.runtime_hook_registrations", "created_at"),
+                ("agent.agent_recipe_runs", "created_at"),
+                ("agent.agent_recipes", "created_at"),
+                ("agent.plugin_packages", "created_at"),
+                ("agent.plugin_publisher_keys", "created_at"),
+                ("agent.run_learning_pins", "created_at"),
+                ("agent.procedural_memory_extraction_executions", "created_at"),
+            ):
+                if not _can_query_table(conn, cb_tbl, "DELETE"):
+                    continue
+                if eff_cutoff is not None:
+                    cur = conn.execute(
+                        f"DELETE FROM {cb_tbl} WHERE tenant_id = %s{cb_pred} AND {cb_ts} <= %s",
+                        (tenant_id, *cb_args, eff_cutoff),
+                    )
+                    rem_row = conn.execute(
+                        f"SELECT count(*) AS cnt FROM {cb_tbl} WHERE tenant_id = %s{cb_pred} AND {cb_ts} <= %s",
+                        (tenant_id, *cb_args, eff_cutoff),
+                    ).fetchone()
+                else:
+                    cur = conn.execute(
+                        f"DELETE FROM {cb_tbl} WHERE tenant_id = %s{cb_pred}",
+                        (tenant_id, *cb_args),
+                    )
+                    rem_row = conn.execute(
+                        f"SELECT count(*) AS cnt FROM {cb_tbl} WHERE tenant_id = %s{cb_pred}",
+                        (tenant_id, *cb_args),
+                    ).fetchone()
+                camp_b_del += max(0, int(cur.rowcount or 0))
+                camp_b_rem += int(rem_row["cnt"]) if rem_row else 0
+            conn.execute("SELECT set_config('aiagent.privacy_erasure', '0', true)")
+            _upsert_db_step("pg_camp_b_self_improvement_state", camp_b_del, camp_b_rem)
 
         return deleted_by_store, remaining_by_store, storage_keys
 

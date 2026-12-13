@@ -442,6 +442,18 @@ pub const ROUTE_NOTIFICATIONS_SEND: &str = "/v1/notifications/send";
 pub const ROUTE_CHANGE_SNAPSHOTS: &str = "/v1/changes/snapshots";
 pub const ROUTE_EVENT_DELIVERIES: &str = "/v1/events/deliveries";
 pub const ROUTE_MEMORY_ITEMS: &str = "/v1/memory/items";
+// ── CAMP-B: Self-Improving Skills, Hooks, Recipes, Plugins & Memory Approvals (R12) ──
+pub const ROUTE_LEARNING_POLICY: &str = "/v1/learning/policy";
+pub const ROUTE_LEARNING_EXPERIENCES: &str = "/v1/learning/experiences";
+pub const ROUTE_LEARNING_CANDIDATES: &str = "/v1/learning/candidates";
+pub const ROUTE_EXTENSIONS_HOOKS: &str = "/v1/extensions/hooks";
+pub const ROUTE_EXTENSIONS_RECIPES: &str = "/v1/extensions/recipes";
+pub const ROUTE_EXTENSIONS_PLUGINS: &str = "/v1/extensions/plugins";
+pub const ROUTE_MEMORY_MANAGED_APPROVALS: &str = "/v1/memory/managed/approvals";
+pub const ROUTE_FEEDBACK_RECEIPTS: &str = "/v1/feedback-learning/receipts";
+pub const ROUTE_FEEDBACK_ERASE: &str = "/v1/feedback-learning/erase";
+pub const ROUTE_BROWSER_LEARNED_ACTIONS: &str = "/v1/browser/learned-actions";
+
 
 pub fn route_marketplace_item_detail(item_id: &str) -> Result<String, &'static str> {
     Ok(format!(

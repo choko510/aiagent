@@ -57,7 +57,7 @@ def test_combined_upgrade_from_v28_to_v52_and_role_grants(pg: PgEnv) -> None:
     try:
         os.environ["AIAGENT_ALLOW_DOWN"] = "1"
         latest = migrate.APP_SCHEMA_VERSION
-        assert latest == 74
+        assert latest == 75
         assert migrate.down(env.owner, 28) == list(range(latest, 28, -1))
         upgraded = migrate.up(env.owner)
         assert upgraded == list(range(29, latest + 1))
@@ -115,6 +115,7 @@ def test_combined_upgrade_from_v28_to_v52_and_role_grants(pg: PgEnv) -> None:
                 (72, "camp_a_agent_runtime_closure"),
                 (73, "camp_g_canonical_evidence"),
                 (74, "camp_d_durable_takeover_authority"),
+                (75, "camp_b_self_improvement_hooks_recipes_plugins"),
             ]
         # Verify least-privilege role connections succeed against the migrated schema.
         for role in ("api", "tool_gateway", "model_gateway", "runtime", "ops"):

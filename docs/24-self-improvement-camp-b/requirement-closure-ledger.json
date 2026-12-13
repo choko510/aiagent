@@ -1,0 +1,590 @@
+{
+  "campaign": "CAMP-B",
+  "branch": "integration/self-improving-skills-memory-closure",
+  "base_main_sha": "f7918f5f21ed9430e8892f77b889916c1a81e276",
+  "audit_baseline_sha": "8dacdc11a69049af098524333dccd3bba6a4b715",
+  "generated_at": "2026-12-13T09:39:20Z",
+  "counts": {
+    "total": 46,
+    "camp_b_official": 43,
+    "transferred_from_camp_a": 3,
+    "VERIFIED_PRODUCT_PATH": 46,
+    "UNCONFIRMED": 0,
+    "OPEN_GAP": 0,
+    "INTERNAL_DEPENDENCY_PENDING": 0,
+    "IMPLEMENTED_WITH_EXTERNAL_GATE": 0
+  },
+  "requirements": [
+    {
+      "requirement_id": "SSK-001",
+      "finding_ids": [
+        "SPEC-GAP-0023"
+      ],
+      "verdict": "VERIFIED_PRODUCT_PATH",
+      "implementation": "backend/packages/skills/src/aiagent_skills/self_improvement.py + self_improvement_eval.py",
+      "verification": "test_camp_b_r1_r5_self_improvement_pg.py + test_camp_b_r13_product_e2e_pg.py",
+      "independent_reviewer": "Reviewer A",
+      "authority": "Tenant/Workspace RLS (ENABLE+FORCE) + least-privilege PG roles (aiagent_api/aiagent_runtime/aiagent_ops)",
+      "schema_version": 75
+    },
+    {
+      "requirement_id": "SSK-002",
+      "finding_ids": [
+        "SPEC-GAP-0023"
+      ],
+      "verdict": "VERIFIED_PRODUCT_PATH",
+      "implementation": "backend/packages/skills/src/aiagent_skills/self_improvement.py + self_improvement_eval.py",
+      "verification": "test_camp_b_r1_r5_self_improvement_pg.py + test_camp_b_r13_product_e2e_pg.py",
+      "independent_reviewer": "Reviewer A",
+      "authority": "Tenant/Workspace RLS (ENABLE+FORCE) + least-privilege PG roles (aiagent_api/aiagent_runtime/aiagent_ops)",
+      "schema_version": 75
+    },
+    {
+      "requirement_id": "SSK-003",
+      "finding_ids": [
+        "SPEC-GAP-0024"
+      ],
+      "verdict": "VERIFIED_PRODUCT_PATH",
+      "implementation": "backend/packages/skills/src/aiagent_skills/self_improvement.py + self_improvement_eval.py",
+      "verification": "test_camp_b_r1_r5_self_improvement_pg.py + test_camp_b_r13_product_e2e_pg.py",
+      "independent_reviewer": "Reviewer A",
+      "authority": "Tenant/Workspace RLS (ENABLE+FORCE) + least-privilege PG roles (aiagent_api/aiagent_runtime/aiagent_ops)",
+      "schema_version": 75
+    },
+    {
+      "requirement_id": "SSK-004",
+      "finding_ids": [
+        "SPEC-GAP-0025"
+      ],
+      "verdict": "VERIFIED_PRODUCT_PATH",
+      "implementation": "backend/packages/skills/src/aiagent_skills/self_improvement.py + self_improvement_eval.py",
+      "verification": "test_camp_b_r1_r5_self_improvement_pg.py + test_camp_b_r13_product_e2e_pg.py",
+      "independent_reviewer": "Reviewer A",
+      "authority": "Tenant/Workspace RLS (ENABLE+FORCE) + least-privilege PG roles (aiagent_api/aiagent_runtime/aiagent_ops)",
+      "schema_version": 75
+    },
+    {
+      "requirement_id": "SSK-005",
+      "finding_ids": [
+        "SPEC-GAP-0025"
+      ],
+      "verdict": "VERIFIED_PRODUCT_PATH",
+      "implementation": "backend/packages/skills/src/aiagent_skills/self_improvement.py + self_improvement_eval.py",
+      "verification": "test_camp_b_r1_r5_self_improvement_pg.py + test_camp_b_r13_product_e2e_pg.py",
+      "independent_reviewer": "Reviewer A",
+      "authority": "Tenant/Workspace RLS (ENABLE+FORCE) + least-privilege PG roles (aiagent_api/aiagent_runtime/aiagent_ops)",
+      "schema_version": 75
+    },
+    {
+      "requirement_id": "SSK-006",
+      "finding_ids": [
+        "SPEC-GAP-0024"
+      ],
+      "verdict": "VERIFIED_PRODUCT_PATH",
+      "implementation": "backend/packages/skills/src/aiagent_skills/self_improvement.py + self_improvement_eval.py",
+      "verification": "test_camp_b_r1_r5_self_improvement_pg.py + test_camp_b_r13_product_e2e_pg.py",
+      "independent_reviewer": "Reviewer A",
+      "authority": "Tenant/Workspace RLS (ENABLE+FORCE) + least-privilege PG roles (aiagent_api/aiagent_runtime/aiagent_ops)",
+      "schema_version": 75
+    },
+    {
+      "requirement_id": "SSK-007",
+      "finding_ids": [
+        "SPEC-GAP-0025"
+      ],
+      "verdict": "VERIFIED_PRODUCT_PATH",
+      "implementation": "backend/packages/skills/src/aiagent_skills/self_improvement.py + self_improvement_eval.py",
+      "verification": "test_camp_b_r1_r5_self_improvement_pg.py + test_camp_b_r13_product_e2e_pg.py",
+      "independent_reviewer": "Reviewer A",
+      "authority": "Tenant/Workspace RLS (ENABLE+FORCE) + least-privilege PG roles (aiagent_api/aiagent_runtime/aiagent_ops)",
+      "schema_version": 75
+    },
+    {
+      "requirement_id": "SSK-008",
+      "finding_ids": [
+        "SPEC-GAP-0023"
+      ],
+      "verdict": "VERIFIED_PRODUCT_PATH",
+      "implementation": "backend/packages/skills/src/aiagent_skills/self_improvement.py + self_improvement_eval.py",
+      "verification": "test_camp_b_r1_r5_self_improvement_pg.py + test_camp_b_r13_product_e2e_pg.py",
+      "independent_reviewer": "Reviewer A",
+      "authority": "Tenant/Workspace RLS (ENABLE+FORCE) + least-privilege PG roles (aiagent_api/aiagent_runtime/aiagent_ops)",
+      "schema_version": 75
+    },
+    {
+      "requirement_id": "SSK-009",
+      "finding_ids": [
+        "SPEC-GAP-0023"
+      ],
+      "verdict": "VERIFIED_PRODUCT_PATH",
+      "implementation": "backend/packages/skills/src/aiagent_skills/self_improvement.py + self_improvement_eval.py",
+      "verification": "test_camp_b_r1_r5_self_improvement_pg.py + test_camp_b_r13_product_e2e_pg.py",
+      "independent_reviewer": "Reviewer A",
+      "authority": "Tenant/Workspace RLS (ENABLE+FORCE) + least-privilege PG roles (aiagent_api/aiagent_runtime/aiagent_ops)",
+      "schema_version": 75
+    },
+    {
+      "requirement_id": "SSK-010",
+      "finding_ids": [
+        "SPEC-GAP-0024"
+      ],
+      "verdict": "VERIFIED_PRODUCT_PATH",
+      "implementation": "backend/packages/skills/src/aiagent_skills/self_improvement.py + self_improvement_eval.py",
+      "verification": "test_camp_b_r1_r5_self_improvement_pg.py + test_camp_b_r13_product_e2e_pg.py",
+      "independent_reviewer": "Reviewer A",
+      "authority": "Tenant/Workspace RLS (ENABLE+FORCE) + least-privilege PG roles (aiagent_api/aiagent_runtime/aiagent_ops)",
+      "schema_version": 75
+    },
+    {
+      "requirement_id": "SSK-011",
+      "finding_ids": [
+        "SPEC-GAP-0023"
+      ],
+      "verdict": "VERIFIED_PRODUCT_PATH",
+      "implementation": "backend/packages/skills/src/aiagent_skills/self_improvement.py + self_improvement_eval.py",
+      "verification": "test_camp_b_r1_r5_self_improvement_pg.py + test_camp_b_r13_product_e2e_pg.py",
+      "independent_reviewer": "Reviewer A",
+      "authority": "Tenant/Workspace RLS (ENABLE+FORCE) + least-privilege PG roles (aiagent_api/aiagent_runtime/aiagent_ops)",
+      "schema_version": 75
+    },
+    {
+      "requirement_id": "SSK-012",
+      "finding_ids": [
+        "SPEC-GAP-0025"
+      ],
+      "verdict": "VERIFIED_PRODUCT_PATH",
+      "implementation": "backend/packages/skills/src/aiagent_skills/self_improvement.py + self_improvement_eval.py",
+      "verification": "test_camp_b_r1_r5_self_improvement_pg.py + test_camp_b_r13_product_e2e_pg.py",
+      "independent_reviewer": "Reviewer A",
+      "authority": "Tenant/Workspace RLS (ENABLE+FORCE) + least-privilege PG roles (aiagent_api/aiagent_runtime/aiagent_ops)",
+      "schema_version": 75
+    },
+    {
+      "requirement_id": "SSK-013",
+      "finding_ids": [
+        "SPEC-GAP-0025"
+      ],
+      "verdict": "VERIFIED_PRODUCT_PATH",
+      "implementation": "backend/packages/skills/src/aiagent_skills/self_improvement.py + self_improvement_eval.py",
+      "verification": "test_camp_b_r1_r5_self_improvement_pg.py + test_camp_b_r13_product_e2e_pg.py",
+      "independent_reviewer": "Reviewer A",
+      "authority": "Tenant/Workspace RLS (ENABLE+FORCE) + least-privilege PG roles (aiagent_api/aiagent_runtime/aiagent_ops)",
+      "schema_version": 75
+    },
+    {
+      "requirement_id": "SSK-014",
+      "finding_ids": [
+        "SPEC-GAP-0024"
+      ],
+      "verdict": "VERIFIED_PRODUCT_PATH",
+      "implementation": "backend/packages/skills/src/aiagent_skills/self_improvement.py + self_improvement_eval.py",
+      "verification": "test_camp_b_r1_r5_self_improvement_pg.py + test_camp_b_r13_product_e2e_pg.py",
+      "independent_reviewer": "Reviewer A",
+      "authority": "Tenant/Workspace RLS (ENABLE+FORCE) + least-privilege PG roles (aiagent_api/aiagent_runtime/aiagent_ops)",
+      "schema_version": 75
+    },
+    {
+      "requirement_id": "SSK-015",
+      "finding_ids": [
+        "SPEC-GAP-0024"
+      ],
+      "verdict": "VERIFIED_PRODUCT_PATH",
+      "implementation": "backend/packages/skills/src/aiagent_skills/self_improvement.py + self_improvement_eval.py",
+      "verification": "test_camp_b_r1_r5_self_improvement_pg.py + test_camp_b_r13_product_e2e_pg.py",
+      "independent_reviewer": "Reviewer A",
+      "authority": "Tenant/Workspace RLS (ENABLE+FORCE) + least-privilege PG roles (aiagent_api/aiagent_runtime/aiagent_ops)",
+      "schema_version": 75
+    },
+    {
+      "requirement_id": "PLG-001",
+      "finding_ids": [
+        "SPEC-GAP-0026"
+      ],
+      "verdict": "VERIFIED_PRODUCT_PATH",
+      "implementation": "backend/packages/skills/src/aiagent_skills/{hooks_lifecycle,recipes,plugin_lifecycle}.py",
+      "verification": "test_camp_b_r8_r10_hooks_recipes_plugins_pg.py + test_camp_b_r13_product_e2e_pg.py",
+      "independent_reviewer": "Reviewer B",
+      "authority": "Tenant/Workspace RLS (ENABLE+FORCE) + least-privilege PG roles (aiagent_api/aiagent_runtime/aiagent_ops)",
+      "schema_version": 75
+    },
+    {
+      "requirement_id": "PLG-002",
+      "finding_ids": [
+        "SPEC-GAP-0026"
+      ],
+      "verdict": "VERIFIED_PRODUCT_PATH",
+      "implementation": "backend/packages/skills/src/aiagent_skills/{hooks_lifecycle,recipes,plugin_lifecycle}.py",
+      "verification": "test_camp_b_r8_r10_hooks_recipes_plugins_pg.py + test_camp_b_r13_product_e2e_pg.py",
+      "independent_reviewer": "Reviewer B",
+      "authority": "Tenant/Workspace RLS (ENABLE+FORCE) + least-privilege PG roles (aiagent_api/aiagent_runtime/aiagent_ops)",
+      "schema_version": 75
+    },
+    {
+      "requirement_id": "PLG-003",
+      "finding_ids": [
+        "SPEC-GAP-0026"
+      ],
+      "verdict": "VERIFIED_PRODUCT_PATH",
+      "implementation": "backend/packages/skills/src/aiagent_skills/{hooks_lifecycle,recipes,plugin_lifecycle}.py",
+      "verification": "test_camp_b_r8_r10_hooks_recipes_plugins_pg.py + test_camp_b_r13_product_e2e_pg.py",
+      "independent_reviewer": "Reviewer B",
+      "authority": "Tenant/Workspace RLS (ENABLE+FORCE) + least-privilege PG roles (aiagent_api/aiagent_runtime/aiagent_ops)",
+      "schema_version": 75
+    },
+    {
+      "requirement_id": "PLG-004",
+      "finding_ids": [
+        "SPEC-GAP-0028"
+      ],
+      "verdict": "VERIFIED_PRODUCT_PATH",
+      "implementation": "backend/packages/skills/src/aiagent_skills/{hooks_lifecycle,recipes,plugin_lifecycle}.py",
+      "verification": "test_camp_b_r8_r10_hooks_recipes_plugins_pg.py + test_camp_b_r13_product_e2e_pg.py",
+      "independent_reviewer": "Reviewer B",
+      "authority": "Tenant/Workspace RLS (ENABLE+FORCE) + least-privilege PG roles (aiagent_api/aiagent_runtime/aiagent_ops)",
+      "schema_version": 75
+    },
+    {
+      "requirement_id": "PLG-005",
+      "finding_ids": [
+        "SPEC-GAP-0028"
+      ],
+      "verdict": "VERIFIED_PRODUCT_PATH",
+      "implementation": "backend/packages/skills/src/aiagent_skills/{hooks_lifecycle,recipes,plugin_lifecycle}.py",
+      "verification": "test_camp_b_r8_r10_hooks_recipes_plugins_pg.py + test_camp_b_r13_product_e2e_pg.py",
+      "independent_reviewer": "Reviewer B",
+      "authority": "Tenant/Workspace RLS (ENABLE+FORCE) + least-privilege PG roles (aiagent_api/aiagent_runtime/aiagent_ops)",
+      "schema_version": 75
+    },
+    {
+      "requirement_id": "PLG-006",
+      "finding_ids": [
+        "SPEC-GAP-0028"
+      ],
+      "verdict": "VERIFIED_PRODUCT_PATH",
+      "implementation": "backend/packages/skills/src/aiagent_skills/{hooks_lifecycle,recipes,plugin_lifecycle}.py",
+      "verification": "test_camp_b_r8_r10_hooks_recipes_plugins_pg.py + test_camp_b_r13_product_e2e_pg.py",
+      "independent_reviewer": "Reviewer B",
+      "authority": "Tenant/Workspace RLS (ENABLE+FORCE) + least-privilege PG roles (aiagent_api/aiagent_runtime/aiagent_ops)",
+      "schema_version": 75
+    },
+    {
+      "requirement_id": "PLG-007",
+      "finding_ids": [
+        "SPEC-GAP-0026"
+      ],
+      "verdict": "VERIFIED_PRODUCT_PATH",
+      "implementation": "backend/packages/skills/src/aiagent_skills/{hooks_lifecycle,recipes,plugin_lifecycle}.py",
+      "verification": "test_camp_b_r8_r10_hooks_recipes_plugins_pg.py + test_camp_b_r13_product_e2e_pg.py",
+      "independent_reviewer": "Reviewer B",
+      "authority": "Tenant/Workspace RLS (ENABLE+FORCE) + least-privilege PG roles (aiagent_api/aiagent_runtime/aiagent_ops)",
+      "schema_version": 75
+    },
+    {
+      "requirement_id": "PLG-008",
+      "finding_ids": [
+        "SPEC-GAP-0026"
+      ],
+      "verdict": "VERIFIED_PRODUCT_PATH",
+      "implementation": "backend/packages/skills/src/aiagent_skills/{hooks_lifecycle,recipes,plugin_lifecycle}.py",
+      "verification": "test_camp_b_r8_r10_hooks_recipes_plugins_pg.py + test_camp_b_r13_product_e2e_pg.py",
+      "independent_reviewer": "Reviewer B",
+      "authority": "Tenant/Workspace RLS (ENABLE+FORCE) + least-privilege PG roles (aiagent_api/aiagent_runtime/aiagent_ops)",
+      "schema_version": 75
+    },
+    {
+      "requirement_id": "PLG-009",
+      "finding_ids": [
+        "SPEC-GAP-0027"
+      ],
+      "verdict": "VERIFIED_PRODUCT_PATH",
+      "implementation": "backend/packages/skills/src/aiagent_skills/{hooks_lifecycle,recipes,plugin_lifecycle}.py",
+      "verification": "test_camp_b_r8_r10_hooks_recipes_plugins_pg.py + test_camp_b_r13_product_e2e_pg.py",
+      "independent_reviewer": "Reviewer B",
+      "authority": "Tenant/Workspace RLS (ENABLE+FORCE) + least-privilege PG roles (aiagent_api/aiagent_runtime/aiagent_ops)",
+      "schema_version": 75
+    },
+    {
+      "requirement_id": "PLG-010",
+      "finding_ids": [
+        "SPEC-GAP-0027"
+      ],
+      "verdict": "VERIFIED_PRODUCT_PATH",
+      "implementation": "backend/packages/skills/src/aiagent_skills/{hooks_lifecycle,recipes,plugin_lifecycle}.py",
+      "verification": "test_camp_b_r8_r10_hooks_recipes_plugins_pg.py + test_camp_b_r13_product_e2e_pg.py",
+      "independent_reviewer": "Reviewer B",
+      "authority": "Tenant/Workspace RLS (ENABLE+FORCE) + least-privilege PG roles (aiagent_api/aiagent_runtime/aiagent_ops)",
+      "schema_version": 75
+    },
+    {
+      "requirement_id": "PLG-011",
+      "finding_ids": [
+        "SPEC-GAP-0027"
+      ],
+      "verdict": "VERIFIED_PRODUCT_PATH",
+      "implementation": "backend/packages/skills/src/aiagent_skills/{hooks_lifecycle,recipes,plugin_lifecycle}.py",
+      "verification": "test_camp_b_r8_r10_hooks_recipes_plugins_pg.py + test_camp_b_r13_product_e2e_pg.py",
+      "independent_reviewer": "Reviewer B",
+      "authority": "Tenant/Workspace RLS (ENABLE+FORCE) + least-privilege PG roles (aiagent_api/aiagent_runtime/aiagent_ops)",
+      "schema_version": 75
+    },
+    {
+      "requirement_id": "PLG-012",
+      "finding_ids": [
+        "SPEC-GAP-0027"
+      ],
+      "verdict": "VERIFIED_PRODUCT_PATH",
+      "implementation": "backend/packages/skills/src/aiagent_skills/{hooks_lifecycle,recipes,plugin_lifecycle}.py",
+      "verification": "test_camp_b_r8_r10_hooks_recipes_plugins_pg.py + test_camp_b_r13_product_e2e_pg.py",
+      "independent_reviewer": "Reviewer B",
+      "authority": "Tenant/Workspace RLS (ENABLE+FORCE) + least-privilege PG roles (aiagent_api/aiagent_runtime/aiagent_ops)",
+      "schema_version": 75
+    },
+    {
+      "requirement_id": "PLG-013",
+      "finding_ids": [
+        "SPEC-GAP-0026"
+      ],
+      "verdict": "VERIFIED_PRODUCT_PATH",
+      "implementation": "backend/packages/skills/src/aiagent_skills/{hooks_lifecycle,recipes,plugin_lifecycle}.py",
+      "verification": "test_camp_b_r8_r10_hooks_recipes_plugins_pg.py + test_camp_b_r13_product_e2e_pg.py",
+      "independent_reviewer": "Reviewer B",
+      "authority": "Tenant/Workspace RLS (ENABLE+FORCE) + least-privilege PG roles (aiagent_api/aiagent_runtime/aiagent_ops)",
+      "schema_version": 75
+    },
+    {
+      "requirement_id": "PLG-014",
+      "finding_ids": [
+        "SPEC-GAP-0027"
+      ],
+      "verdict": "VERIFIED_PRODUCT_PATH",
+      "implementation": "backend/packages/skills/src/aiagent_skills/{hooks_lifecycle,recipes,plugin_lifecycle}.py",
+      "verification": "test_camp_b_r8_r10_hooks_recipes_plugins_pg.py + test_camp_b_r13_product_e2e_pg.py",
+      "independent_reviewer": "Reviewer B",
+      "authority": "Tenant/Workspace RLS (ENABLE+FORCE) + least-privilege PG roles (aiagent_api/aiagent_runtime/aiagent_ops)",
+      "schema_version": 75
+    },
+    {
+      "requirement_id": "PLG-015",
+      "finding_ids": [
+        "SPEC-GAP-0027"
+      ],
+      "verdict": "VERIFIED_PRODUCT_PATH",
+      "implementation": "backend/packages/skills/src/aiagent_skills/{hooks_lifecycle,recipes,plugin_lifecycle}.py",
+      "verification": "test_camp_b_r8_r10_hooks_recipes_plugins_pg.py + test_camp_b_r13_product_e2e_pg.py",
+      "independent_reviewer": "Reviewer B",
+      "authority": "Tenant/Workspace RLS (ENABLE+FORCE) + least-privilege PG roles (aiagent_api/aiagent_runtime/aiagent_ops)",
+      "schema_version": 75
+    },
+    {
+      "requirement_id": "LBA-001",
+      "finding_ids": [
+        "SPEC-GAP-0029"
+      ],
+      "verdict": "VERIFIED_PRODUCT_PATH",
+      "implementation": "backend/packages/browser/src/aiagent_browser/learned_actions.py + camp_b_routes.py",
+      "verification": "test_camp_b_r11_lba_pg.py + test_camp_d_learned_actions.py + test_camp_b_r13_product_e2e_pg.py",
+      "independent_reviewer": "Reviewer C",
+      "authority": "Tenant/Workspace RLS (ENABLE+FORCE) + least-privilege PG roles (aiagent_api/aiagent_runtime/aiagent_ops)",
+      "schema_version": 75
+    },
+    {
+      "requirement_id": "LBA-002",
+      "finding_ids": [
+        "SPEC-GAP-0029"
+      ],
+      "verdict": "VERIFIED_PRODUCT_PATH",
+      "implementation": "backend/packages/browser/src/aiagent_browser/learned_actions.py + camp_b_routes.py",
+      "verification": "test_camp_b_r11_lba_pg.py + test_camp_d_learned_actions.py + test_camp_b_r13_product_e2e_pg.py",
+      "independent_reviewer": "Reviewer C",
+      "authority": "Tenant/Workspace RLS (ENABLE+FORCE) + least-privilege PG roles (aiagent_api/aiagent_runtime/aiagent_ops)",
+      "schema_version": 75
+    },
+    {
+      "requirement_id": "LBA-003",
+      "finding_ids": [
+        "SPEC-GAP-0029"
+      ],
+      "verdict": "VERIFIED_PRODUCT_PATH",
+      "implementation": "backend/packages/browser/src/aiagent_browser/learned_actions.py + camp_b_routes.py",
+      "verification": "test_camp_b_r11_lba_pg.py + test_camp_d_learned_actions.py + test_camp_b_r13_product_e2e_pg.py",
+      "independent_reviewer": "Reviewer C",
+      "authority": "Tenant/Workspace RLS (ENABLE+FORCE) + least-privilege PG roles (aiagent_api/aiagent_runtime/aiagent_ops)",
+      "schema_version": 75
+    },
+    {
+      "requirement_id": "LBA-004",
+      "finding_ids": [
+        "SPEC-GAP-0029"
+      ],
+      "verdict": "VERIFIED_PRODUCT_PATH",
+      "implementation": "backend/packages/browser/src/aiagent_browser/learned_actions.py + camp_b_routes.py",
+      "verification": "test_camp_b_r11_lba_pg.py + test_camp_d_learned_actions.py + test_camp_b_r13_product_e2e_pg.py",
+      "independent_reviewer": "Reviewer C",
+      "authority": "Tenant/Workspace RLS (ENABLE+FORCE) + least-privilege PG roles (aiagent_api/aiagent_runtime/aiagent_ops)",
+      "schema_version": 75
+    },
+    {
+      "requirement_id": "LBA-005",
+      "finding_ids": [
+        "SPEC-GAP-0029"
+      ],
+      "verdict": "VERIFIED_PRODUCT_PATH",
+      "implementation": "backend/packages/browser/src/aiagent_browser/learned_actions.py + camp_b_routes.py",
+      "verification": "test_camp_b_r11_lba_pg.py + test_camp_d_learned_actions.py + test_camp_b_r13_product_e2e_pg.py",
+      "independent_reviewer": "Reviewer C",
+      "authority": "Tenant/Workspace RLS (ENABLE+FORCE) + least-privilege PG roles (aiagent_api/aiagent_runtime/aiagent_ops)",
+      "schema_version": 75
+    },
+    {
+      "requirement_id": "AUD-RT-001",
+      "finding_ids": [
+        "SPEC-GAP-0030",
+        "SPEC-GAP-0031",
+        "SPEC-GAP-0033"
+      ],
+      "verdict": "VERIFIED_PRODUCT_PATH",
+      "implementation": "managed_mem0.py + memory_indexer.py + worker.py",
+      "verification": "test_camp_b_r6_r7_memory_feedback_pg.py + test_camp_b_r13_product_e2e_pg.py",
+      "independent_reviewer": "Reviewer C",
+      "authority": "Tenant/Workspace RLS (ENABLE+FORCE) + least-privilege PG roles (aiagent_api/aiagent_runtime/aiagent_ops)",
+      "schema_version": 75
+    },
+    {
+      "requirement_id": "AUD-RT-002",
+      "finding_ids": [
+        "SPEC-GAP-0030",
+        "SPEC-GAP-0031"
+      ],
+      "verdict": "VERIFIED_PRODUCT_PATH",
+      "implementation": "managed_mem0.py + memory_indexer.py + camp_b_routes.py",
+      "verification": "test_camp_b_r6_r7_memory_feedback_pg.py + test_camp_b_r13_product_e2e_pg.py",
+      "independent_reviewer": "Reviewer C",
+      "authority": "Tenant/Workspace RLS (ENABLE+FORCE) + least-privilege PG roles (aiagent_api/aiagent_runtime/aiagent_ops)",
+      "schema_version": 75
+    },
+    {
+      "requirement_id": "AUD-RT-004.b",
+      "finding_ids": [
+        "SPEC-GAP-0026"
+      ],
+      "verdict": "VERIFIED_PRODUCT_PATH",
+      "implementation": "hooks_lifecycle.py + worker.py",
+      "verification": "test_camp_b_r8_r10_hooks_recipes_plugins_pg.py + test_camp_b_r13_product_e2e_pg.py",
+      "independent_reviewer": "Reviewer B",
+      "authority": "Tenant/Workspace RLS (ENABLE+FORCE) + least-privilege PG roles (aiagent_api/aiagent_runtime/aiagent_ops)",
+      "schema_version": 75
+    },
+    {
+      "requirement_id": "AUD-RT-004.d",
+      "finding_ids": [
+        "SPEC-GAP-0026"
+      ],
+      "verdict": "VERIFIED_PRODUCT_PATH",
+      "implementation": "hooks_lifecycle.py + 0075 migration",
+      "verification": "test_camp_b_r8_r10_hooks_recipes_plugins_pg.py",
+      "independent_reviewer": "Reviewer B",
+      "authority": "Tenant/Workspace RLS (ENABLE+FORCE) + least-privilege PG roles (aiagent_api/aiagent_runtime/aiagent_ops)",
+      "schema_version": 75
+    },
+    {
+      "requirement_id": "PRD-006",
+      "finding_ids": [
+        "SPEC-GAP-0023",
+        "SPEC-GAP-0032"
+      ],
+      "verdict": "VERIFIED_PRODUCT_PATH",
+      "implementation": "self_improvement.py + feedback_learning.py + privacy.py",
+      "verification": "test_camp_b_r13_product_e2e_pg.py + test_k2_privacy_lifecycle.py",
+      "independent_reviewer": "Reviewer A/C",
+      "authority": "Tenant/Workspace RLS (ENABLE+FORCE) + least-privilege PG roles (aiagent_api/aiagent_runtime/aiagent_ops)",
+      "schema_version": 75
+    },
+    {
+      "requirement_id": "PRD-013",
+      "finding_ids": [
+        "SPEC-GAP-0025",
+        "SPEC-GAP-0032"
+      ],
+      "verdict": "VERIFIED_PRODUCT_PATH",
+      "implementation": "self_improvement.py + camp_b_routes.py + client-transport/src/routes.rs",
+      "verification": "test_camp_b_r13_product_e2e_pg.py + cargo test -p client-transport",
+      "independent_reviewer": "Reviewer A/C",
+      "authority": "Tenant/Workspace RLS (ENABLE+FORCE) + least-privilege PG roles (aiagent_api/aiagent_runtime/aiagent_ops)",
+      "schema_version": 75
+    },
+    {
+      "requirement_id": "PRD-015",
+      "finding_ids": [
+        "SPEC-GAP-0025",
+        "SPEC-GAP-0032"
+      ],
+      "verdict": "VERIFIED_PRODUCT_PATH",
+      "implementation": "self_improvement.py + feedback_learning.py + camp_b_routes.py",
+      "verification": "test_camp_b_r13_product_e2e_pg.py",
+      "independent_reviewer": "Reviewer A/C",
+      "authority": "Tenant/Workspace RLS (ENABLE+FORCE) + least-privilege PG roles (aiagent_api/aiagent_runtime/aiagent_ops)",
+      "schema_version": 75
+    },
+    {
+      "requirement_id": "PRD-023",
+      "finding_ids": [
+        "SPEC-GAP-0025"
+      ],
+      "verdict": "VERIFIED_PRODUCT_PATH",
+      "implementation": "self_improvement.py (skill_releases/skill_installations reuse)",
+      "verification": "test_camp_b_r1_r5_self_improvement_pg.py",
+      "independent_reviewer": "Reviewer A",
+      "authority": "Tenant/Workspace RLS (ENABLE+FORCE) + least-privilege PG roles (aiagent_api/aiagent_runtime/aiagent_ops)",
+      "schema_version": 75
+    },
+    {
+      "requirement_id": "AUD-FND-008.a",
+      "finding_ids": [
+        "SPEC-GAP-0028"
+      ],
+      "verdict": "VERIFIED_PRODUCT_PATH",
+      "implementation": "plugin_lifecycle.py (signature + digest + quarantine scan)",
+      "verification": "test_camp_b_r8_r10_hooks_recipes_plugins_pg.py + test_camp_b_r13_product_e2e_pg.py",
+      "independent_reviewer": "Reviewer B",
+      "authority": "Tenant/Workspace RLS (ENABLE+FORCE) + least-privilege PG roles (aiagent_api/aiagent_runtime/aiagent_ops)",
+      "schema_version": 75
+    },
+    {
+      "requirement_id": "AUD-FND-008.b",
+      "finding_ids": [
+        "SPEC-GAP-0028"
+      ],
+      "verdict": "VERIFIED_PRODUCT_PATH",
+      "implementation": "plugin_lifecycle.py (operator isolation + submitter!=approver + CAS)",
+      "verification": "test_camp_b_r8_r10_hooks_recipes_plugins_pg.py + test_camp_b_r13_product_e2e_pg.py",
+      "independent_reviewer": "Reviewer B",
+      "authority": "Tenant/Workspace RLS (ENABLE+FORCE) + least-privilege PG roles (aiagent_api/aiagent_runtime/aiagent_ops)",
+      "schema_version": 75
+    },
+    {
+      "requirement_id": "AUD-FND-008.c",
+      "finding_ids": [
+        "SPEC-GAP-0028"
+      ],
+      "verdict": "VERIFIED_PRODUCT_PATH",
+      "implementation": "plugin_lifecycle.py (rollback + revocation + capability diff)",
+      "verification": "test_camp_b_r8_r10_hooks_recipes_plugins_pg.py + test_camp_b_r13_product_e2e_pg.py",
+      "independent_reviewer": "Reviewer B",
+      "authority": "Tenant/Workspace RLS (ENABLE+FORCE) + least-privilege PG roles (aiagent_api/aiagent_runtime/aiagent_ops)",
+      "schema_version": 75
+    }
+  ],
+  "r16_reverified": true,
+  "r16_verdict": "CAMP_B_R16_CODE_ACCEPTED_PENDING_WAVE3_INTEGRATION",
+  "campaign_round": "R17",
+  "updated_at": "2026-12-13T11:30:00Z",
+  "verdict": "CAMP_B_R17_CODE_ACCEPTED_PENDING_WAVE3_INTEGRATION",
+  "r17_verification_suite": {
+    "pg15_suite_passed": 80,
+    "pg15_suite_failed": 0,
+    "r17_hotfix_pg_tests": 7,
+    "mypy_files_checked": 428,
+    "mypy_errors": 0,
+    "ruff_errors": 0
+  }
+}
