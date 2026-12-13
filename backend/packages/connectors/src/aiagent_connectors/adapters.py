@@ -16,6 +16,16 @@ import re
 from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
+from .amazon_creators_provider import (
+    AMAZON_CREATORS_ADAPTER_KIND,
+    AMAZON_CREATORS_MANIFEST,
+    AmazonCreatorsAdapter,
+)
+from .buyback_provider import (
+    BUYBACK_ADAPTER_KIND,
+    BUYBACK_JP_MANIFEST,
+    BuybackJpAdapter,
+)
 from .contracts import (
     ComplianceSpec,
     ConnectorError,
@@ -28,6 +38,19 @@ from .contracts import (
     redact_url_secrets,
 )
 from .dispatcher import ConnectorAdapterPort, ExtractedPage
+from .hotel_provider import (
+    AMADEUS_ADAPTER_KIND,
+    AMADEUS_HOTEL_MANIFEST,
+    RAKUTEN_ADAPTER_KIND,
+    RAKUTEN_TRAVEL_MANIFEST,
+    AmadeusHotelAdapter,
+    RakutenTravelAdapter,
+)
+from .keepa_provider import (
+    KEEPA_ADAPTER_KIND,
+    KEEPA_MANIFEST,
+    KeepaConnectorAdapter,
+)
 
 _LINK_NEXT_RE = re.compile(r'<([^>\s]+)[^>]*>;\s*rel="([^"]+)"', re.IGNORECASE)
 _GITHUB_PAGE_RE = re.compile(r"[?&]page=(\d+)")
@@ -864,7 +887,10 @@ def build_builtin_manifests() -> tuple[ConnectorManifest, ...]:
         oauth_config=OAuthProviderConfig(
             authorization_url="https://github.com/login/oauth/authorize",
             token_url="https://github.com/login/oauth/access_token",  # noqa: S106
-            allowed_redirect_uris=("https://localhost/v1/connectors/oauth/callback",),
+            allowed_redirect_uris=(
+                "https://localhost/v1/connectors/providers/github_readonly/oauth/callback",
+                "https://localhost/v1/connectors/oauth/callback",
+            ),
             allowed_scopes=("repo:status", "read:user"),
         ),
         compliance=ComplianceSpec(
@@ -938,7 +964,10 @@ def build_builtin_manifests() -> tuple[ConnectorManifest, ...]:
         oauth_config=OAuthProviderConfig(
             authorization_url="https://accounts.google.com/o/oauth2/v2/auth",
             token_url="https://oauth2.googleapis.com/token",  # noqa: S106
-            allowed_redirect_uris=("https://localhost/v1/connectors/oauth/callback",),
+            allowed_redirect_uris=(
+                "https://localhost/v1/connectors/providers/google_drive/oauth/callback",
+                "https://localhost/v1/connectors/oauth/callback",
+            ),
             allowed_scopes=("https://www.googleapis.com/auth/drive.readonly",),
         ),
         compliance=ComplianceSpec(
@@ -1031,52 +1060,15 @@ def build_builtin_manifests() -> tuple[ConnectorManifest, ...]:
         oauth_config=OAuthProviderConfig(
             authorization_url="https://accounts.google.com/o/oauth2/v2/auth",
             token_url="https://oauth2.googleapis.com/token",  # noqa: S106
-            allowed_redirect_uris=("https://localhost/v1/connectors/oauth/callback",),
+            allowed_redirect_uris=(
+                "https://localhost/v1/connectors/providers/google_gmail/oauth/callback",
+                "https://localhost/v1/connectors/oauth/callback",
+            ),
             allowed_scopes=("https://www.googleapis.com/auth/gmail.readonly",),
         ),
         compliance=ComplianceSpec(
             basis="official_api",
             evidence_ref="google-gmail-v1-readonly-2026",
-            tos_approved=True,
-            reviewed_at="2026-01-01T00:00:00Z",
-            expires_at="2028-01-01T00:00:00Z",
-        ),
-    )
-
-    amazon_keepa = ConnectorManifest(
-        provider_id="amazon_keepa",
-        version="1.0.0",
-        display_name="Amazon Product/History via Keepa API",
-        adapter_kind="amazon_keepa",
-        origin="https://api.keepa.com",
-        operations=(
-            ConnectorOperationSpec(
-                operation_id="get_product",
-                method="GET",
-                path_pattern="/product",
-                input_schema={
-                    "type": "object",
-                    "additionalProperties": False,
-                    "properties": {
-                        "domain": {"type": "integer", "minimum": 1, "maximum": 12},
-                        "asin": {"type": "string", "minLength": 10, "maxLength": 10},
-                        "stats": {"type": "integer", "enum": [30, 90, 180]},
-                    },
-                    "required": ["domain", "asin"],
-                },
-                output_schema={"type": "object"},
-                scope="keepa:product:read",
-                risk_class="read",
-                read_only=True,
-                enabled_by_default=True,
-                credential_type="api_key",
-                max_pages=1,
-                max_items=10,
-            ),
-        ),
-        compliance=ComplianceSpec(
-            basis="licensed_feed",
-            evidence_ref="keepa-official-api-docs-2026",
             tos_approved=True,
             reviewed_at="2026-01-01T00:00:00Z",
             expires_at="2028-01-01T00:00:00Z",
@@ -1129,67 +1121,27 @@ def build_builtin_manifests() -> tuple[ConnectorManifest, ...]:
         ),
     )
 
-    hotel_research = ConnectorManifest(
-        provider_id="hotel_research",
-        version="1.0.0",
-        display_name="Hotel Search via Amadeus v3 (Read-only)",
-        adapter_kind="hotel_research",
-        origin="https://test.api.amadeus.com",
-        operations=(
-            ConnectorOperationSpec(
-                operation_id="search_hotel_offers",
-                method="GET",
-                path_pattern="/v3/shopping/hotel-offers",
-                input_schema={
-                    "type": "object",
-                    "additionalProperties": False,
-                    "properties": {
-                        "hotelIds": {"type": "string", "minLength": 3, "maxLength": 256},
-                        "checkInDate": {"type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}$"},
-                        "checkOutDate": {"type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}$"},
-                        "adults": {"type": "integer", "minimum": 1, "maximum": 9},
-                        "roomQuantity": {"type": "integer", "minimum": 1, "maximum": 9},
-                        "currency": {"type": "string", "minLength": 3, "maxLength": 3},
-                    },
-                    "required": ["hotelIds", "checkInDate", "checkOutDate", "adults"],
-                },
-                output_schema={"type": "object"},
-                scope="amadeus:hotel:read",
-                risk_class="read",
-                read_only=True,
-                enabled_by_default=True,
-                credential_type="oauth2",
-                max_pages=1,
-                max_items=50,
-            ),
-        ),
-        oauth_config=OAuthProviderConfig(
-            authorization_url="https://test.api.amadeus.com/v1/security/oauth2/authorize",
-            token_url="https://test.api.amadeus.com/v1/security/oauth2/token",  # noqa: S106
-            allowed_redirect_uris=("https://localhost/v1/connectors/oauth/callback",),
-            allowed_scopes=("amadeus:hotel:read",),
-        ),
-        compliance=ComplianceSpec(
-            basis="official_api",
-            evidence_ref="amadeus-v3-hotel-search-readonly-2026",
-            tos_approved=True,
-            reviewed_at="2026-01-01T00:00:00Z",
-            expires_at="2028-01-01T00:00:00Z",
-        ),
-    )
-
     return (
         github_public,
         github_readonly,
         google_drive,
         google_gmail,
-        amazon_keepa,
+        KEEPA_MANIFEST,
+        AMAZON_CREATORS_MANIFEST,
+        BUYBACK_JP_MANIFEST,
         x_research,
-        hotel_research,
+        AMADEUS_HOTEL_MANIFEST,
+        RAKUTEN_TRAVEL_MANIFEST,
     )
 
 
 BUILTIN_STATIC_MANIFESTS: tuple[ConnectorManifest, ...] = build_builtin_manifests()
+
+_keepa_adapter = KeepaConnectorAdapter()
+_creators_adapter = AmazonCreatorsAdapter()
+_buyback_adapter = BuybackJpAdapter()
+_amadeus_adapter = AmadeusHotelAdapter()
+_rakuten_adapter = RakutenTravelAdapter()
 
 BUILTIN_ADAPTERS: dict[str, ConnectorAdapterPort] = {
     "https_json": GenericHttpsJsonAdapter(),
@@ -1197,7 +1149,15 @@ BUILTIN_ADAPTERS: dict[str, ConnectorAdapterPort] = {
     "github_readonly": GitHubReadonlyAdapter(),
     "google_drive": GoogleDriveReadonlyAdapter(),
     "google_gmail": GoogleGmailReadonlyAdapter(),
-    "amazon_keepa": AmazonKeepaReadonlyAdapter(),
+    "amazon_keepa": _keepa_adapter,
+    KEEPA_ADAPTER_KIND: _keepa_adapter,
+    "amazon_creators": _creators_adapter,
+    AMAZON_CREATORS_ADAPTER_KIND: _creators_adapter,
+    "buyback_jp": _buyback_adapter,
+    BUYBACK_ADAPTER_KIND: _buyback_adapter,
     "x_research": XResearchReadonlyAdapter(),
-    "hotel_research": HotelResearchReadonlyAdapter(),
+    "hotel_research": _amadeus_adapter,
+    AMADEUS_ADAPTER_KIND: _amadeus_adapter,
+    "rakuten_travel_jp": _rakuten_adapter,
+    RAKUTEN_ADAPTER_KIND: _rakuten_adapter,
 }

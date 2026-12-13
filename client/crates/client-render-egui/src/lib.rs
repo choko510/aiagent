@@ -1,3 +1,4 @@
+pub mod autonomy_panel;
 pub mod binding;
 pub mod catalog;
 pub mod privacy_settings;
@@ -5,6 +6,7 @@ pub mod theme_bridge;
 pub mod trusted_shell;
 pub mod v2_renderer;
 
+pub use autonomy_panel::{AutonomyPanel, AutonomyPanelDraft, AutonomyPanelEvents};
 pub use binding::{resolve_binding, value_to_display_string};
 pub use catalog::{RenderOutput, SurfaceRenderState, SurfaceRenderer};
 pub use theme_bridge::{apply_theme_to_egui, to_color32};

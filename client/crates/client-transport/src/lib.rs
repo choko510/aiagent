@@ -1,6 +1,7 @@
 pub use client_ui_model;
 
 pub mod auth;
+pub mod autonomy;
 pub mod customization_v2;
 pub mod dto;
 pub mod error;
@@ -138,4 +139,16 @@ pub use routes::{
     ROUTE_PRIVACY_RETENTION_POLICIES, route_privacy_dsar_cancel, route_privacy_dsar_download,
     route_privacy_erasure_confirm, route_privacy_erasure_retry, route_privacy_job,
     route_privacy_legal_hold_release,
+};
+
+pub use autonomy::{
+    CampaignControlRequestDto, CampaignControlResponseDto, CampaignDetailResponseDto,
+    CampaignSummaryDto, CampaignsListResponseDto, CreateCampaignRequestDto, CreateGoalRequestDto,
+    CreateScheduleRequestDto, GoalCancelResponseDto, GoalDto, GoalPauseResponseDto,
+    GoalResumeResponseDto, GoalsListResponseDto, ReviseGoalRequestDto, ScheduleDto,
+    SchedulesListResponseDto, SteerGoalRequestDto, UpdateScheduleRequestDto,
+};
+pub use routes::{
+    ROUTE_CAMPAIGNS, ROUTE_GOALS, ROUTE_SCHEDULES, route_campaign, route_campaign_action,
+    route_goal, route_goal_action, route_schedule, route_schedule_action,
 };

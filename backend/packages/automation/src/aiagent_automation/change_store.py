@@ -703,7 +703,7 @@ class PostgresChangeStore:
         binding_ids: Sequence[str] = (),
         all_consented_bindings: bool = False,
     ) -> dict[str, Any]:
-        from aiagent_core import control, notifications
+        from aiagent_core import control
         from psycopg.types.json import Jsonb
 
         if not rebaseline and snapshot.provenance != "SERVER_OBSERVATION":
@@ -878,12 +878,12 @@ class PostgresChangeStore:
 
         emitted: list[dict[str, Any]] = []
         if decision.should_notify and decision.semantic_event_key and not rebaseline:
+            priv_row = c.execute(
+                "SELECT has_table_privilege(current_user, 'agent.notification_bindings', 'SELECT') AS direct_priv"
+            ).fetchone()
+            direct_priv = bool(priv_row["direct_priv"]) if priv_row is not None else False
             target_bindings = list(binding_ids)
             if not target_bindings and all_consented_bindings:
-                priv_row = c.execute(
-                    "SELECT has_table_privilege(current_user, 'agent.notification_bindings', 'SELECT') AS direct_priv"
-                ).fetchone()
-                direct_priv = bool(priv_row["direct_priv"]) if priv_row is not None else True
                 if direct_priv:
                     brows = c.execute(
                         "SELECT id FROM agent.notification_bindings"
@@ -898,25 +898,57 @@ class PostgresChangeStore:
                     ).fetchall()
                 target_bindings = [str(b["id"]) for b in brows]
             if target_bindings:
+                from aiagent_event_ingestion.notification_intelligence import (
+                    NotificationIntent,
+                    route_notification_tx,
+                )
+
                 title, summary, urls = format_change_notification(watch_id, decision, snapshot=snapshot)
                 for bid in target_bindings:
-                    emitted.append(
-                        notifications.enqueue_notification_tx(
-                            c,
-                            tenant_id=tenant_id,
-                            user_id=owner_user_id,
-                            workspace_id=workspace_id,
-                            binding_id=bid,
-                            semantic_event_key=decision.semantic_event_key,
-                            source_kind="watch",
-                            source_ref=watch_id,
-                            title=title,
-                            summary_text=summary,
-                            evidence_urls=urls,
-                            observed_at=snapshot.observed_at,
-                            now_utc=now,
-                        )
+                    bind_tz = str(w.get("timezone_id") or "UTC")
+                    bind_qs = 23
+                    bind_qe = 7
+                    if direct_priv:
+                        brow = c.execute(
+                            "SELECT timezone_id, quiet_start_hour, quiet_end_hour FROM agent.notification_bindings"
+                            " WHERE tenant_id = %s::uuid AND id = %s::uuid",
+                            (tenant_id, bid),
+                        ).fetchone()
+                    else:
+                        c.execute("SELECT set_config('aiagent.tenant_id', %s, true)", (tenant_id,))
+                        brow = c.execute(
+                            "SELECT timezone_id, quiet_start_hour, quiet_end_hour"
+                            " FROM agent.verify_notification_binding_for_enqueue(%s,%s,%s,%s)",
+                            (tenant_id, bid, owner_user_id, workspace_id),
+                        ).fetchone()
+                    if brow is not None:
+                        if brow.get("timezone_id"):
+                            bind_tz = str(brow["timezone_id"])
+                        if brow["quiet_start_hour"] is not None:
+                            bind_qs = int(brow["quiet_start_hour"])
+                        if brow["quiet_end_hour"] is not None:
+                            bind_qe = int(brow["quiet_end_hour"])
+                    routed = route_notification_tx(
+                        c,
+                        tenant_id=tenant_id,
+                        owner_user_id=owner_user_id,
+                        workspace_id=workspace_id,
+                        binding_id=bid,
+                        destination_id=bid,
+                        dedup_key=decision.semantic_event_key,
+                        intent=NotificationIntent.OPPORTUNITY,
+                        title=title,
+                        body=summary,
+                        timezone_id=bind_tz,
+                        quiet_start_hour=bind_qs,
+                        quiet_end_hour=bind_qe,
+                        source_kind="watch",
+                        source_ref=watch_id,
+                        evidence_urls=list(urls),
+                        observed_at=snapshot.observed_at if snapshot is not None else now,
+                        now_utc=now,
                     )
+                    emitted.append(routed)
 
         active_baseline = decision.next_baseline if decision.next_baseline is not None else baseline
         return {

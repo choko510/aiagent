@@ -150,6 +150,7 @@ class RunCtx:
     allowed_tools: frozenset[str] | None = None
     refresh_live_state: Callable[[], dict[str, Any]] | None = None
     db: Any = None
+    learning_context: dict[str, Any] | None = None
 
 
 def run_ctx(config: RunnableConfig | None = None) -> RunCtx:

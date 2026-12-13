@@ -1980,34 +1980,64 @@ pub fn apply_console_subtab_payload(ws: &mut ProductWorkspaceState, sub: Console
                 .take(100)
                 .filter_map(|v| {
                     let id = v
-                        .get("provider_id")
+                        .get("providerId")
+                        .or_else(|| v.get("provider_id"))
                         .or_else(|| v.get("id"))
                         .and_then(|x| x.as_str())?
+                        .to_owned();
+                    let conn_status = v
+                        .get("connection")
+                        .and_then(|c| c.get("status"))
+                        .and_then(|x| x.as_str());
+                    let lifecycle_state = v
+                        .get("lifecycleState")
+                        .or_else(|| v.get("lifecycle_state"))
+                        .and_then(|x| x.as_str());
+                    let status = conn_status
+                        .or_else(|| v.get("status").and_then(|x| x.as_str()))
+                        .or(lifecycle_state)
+                        .unwrap_or("staged")
+                        .to_owned();
+                    let enabled = v
+                        .get("enabled")
+                        .and_then(|x| x.as_bool())
+                        .unwrap_or_else(|| {
+                            lifecycle_state == Some("published") || status == "active"
+                        });
+                    let auth_mode = v
+                        .get("auth_mode")
+                        .or_else(|| v.get("authMode"))
+                        .and_then(|x| x.as_str())
+                        .unwrap_or_else(|| {
+                            if v.get("allowedRedirectUris").is_some()
+                                || v.get("oauthConfig").is_some()
+                                || v.get("oauth_config").is_some()
+                            {
+                                "oauth2"
+                            } else {
+                                "api_key"
+                            }
+                        })
                         .to_owned();
                     Some(ConnectorItem {
                         id: id.clone(),
                         name: v
-                            .get("name")
+                            .get("displayName")
+                            .or_else(|| v.get("display_name"))
+                            .or_else(|| v.get("name"))
                             .and_then(|x| x.as_str())
                             .unwrap_or(&id)
                             .to_owned(),
                         connector_type: v
-                            .get("connector_type")
+                            .get("adapterKind")
+                            .or_else(|| v.get("connector_type"))
                             .or_else(|| v.get("kind"))
                             .and_then(|x| x.as_str())
                             .unwrap_or("http")
                             .to_owned(),
-                        status: v
-                            .get("status")
-                            .and_then(|x| x.as_str())
-                            .unwrap_or("staged")
-                            .to_owned(),
-                        enabled: v.get("enabled").and_then(|x| x.as_bool()).unwrap_or(false),
-                        auth_mode: v
-                            .get("auth_mode")
-                            .and_then(|x| x.as_str())
-                            .unwrap_or("api_key")
-                            .to_owned(),
+                        status,
+                        enabled,
+                        auth_mode,
                     })
                 })
                 .collect();

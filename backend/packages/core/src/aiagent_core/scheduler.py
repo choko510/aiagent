@@ -216,103 +216,20 @@ class Scheduler:
         return fired
 
     def _tick_persistent_goals(self, c: Any, now: datetime, fired: list[Fired]) -> None:
-        """Automatically claims due agent.persistent_goals and mints canonical Tasks via create_task_tx (R2-C)."""
-        goals = c.execute(
-            """
-            SELECT id, tenant_id, owner_user_id, workspace_id, objective,
-                   constraints_json, budget_micro_usd, reserved_micro_usd, spent_micro_usd,
-                   progress, revision, deadline_at, completed_cycles, lease_token,
-                   goal_kind, eval_interval_seconds, cron_expr
-              FROM agent.persistent_goals
-             WHERE state = 'active'
-               AND active_task_id IS NULL
-               AND next_eval_at <= now()
-               AND (lease_expires_at IS NULL OR lease_expires_at <= now())
-             ORDER BY priority DESC, next_eval_at ASC
-             LIMIT %s
-             FOR UPDATE SKIP LOCKED
-            """,
-            (self.batch,),
-        ).fetchall()
-        for g in goals:
-            tid, gid = str(g["tenant_id"]), str(g["id"])
-            uid, wid = str(g["owner_user_id"]), str(g["workspace_id"])
-            if not scope_active(c, tid, uid, wid):
-                c.execute(
-                    "UPDATE agent.persistent_goals SET state='cancelled', lease_expires_at=NULL, updated_at=now() WHERE tenant_id=%s AND id=%s",
-                    (g["tenant_id"], g["id"]),
-                )
-                continue
-            if g["deadline_at"] is not None and g["deadline_at"] <= now:
-                c.execute(
-                    "UPDATE agent.persistent_goals SET state='cancelled', lease_expires_at=NULL, updated_at=now() WHERE tenant_id=%s AND id=%s",
-                    (g["tenant_id"], g["id"]),
-                )
-                continue
-            if float(g["progress"]) >= 1.0:
-                c.execute(
-                    "UPDATE agent.persistent_goals SET state='completed', lease_expires_at=NULL, updated_at=now() WHERE tenant_id=%s AND id=%s",
-                    (g["tenant_id"], g["id"]),
-                )
-                continue
-            remaining_micro_usd = int(g["budget_micro_usd"]) - int(g["spent_micro_usd"]) - int(g["reserved_micro_usd"])
-            if remaining_micro_usd <= 0:
-                c.execute(
-                    "UPDATE agent.persistent_goals SET state='sleeping_budget', lease_expires_at=NULL, updated_at=now() WHERE tenant_id=%s AND id=%s",
-                    (g["tenant_id"], g["id"]),
-                )
-                continue
-            reservation_id = uuid7()
-            interval_s = (
-                int(g["eval_interval_seconds"])
-                if g["eval_interval_seconds"] is not None
-                else (300 if g["goal_kind"] == "periodic" else 60)
-            )
-            constraints_list = g["constraints_json"] if isinstance(g["constraints_json"], list) else []
-            goal_prompt = str(g["objective"])
-            if constraints_list:
-                goal_prompt = f"{goal_prompt}\nConstraints: " + "; ".join(str(x) for x in constraints_list)
-            dispatch_seq = int(g["lease_token"]) + 1
-            next_eval = (
-                next_after(str(g["cron_expr"]), "UTC", now) if g["cron_expr"] else (now + timedelta(seconds=interval_s))
-            )
-            out = create_task_tx(
-                c,
-                tenant_id=tid,
-                owner_user_id=uid,
-                workspace_id=wid,
-                goal=goal_prompt,
-                actor={"type": "service", "id": "scheduler"},
-                trigger_key=f"goal:{gid}:dispatch:{dispatch_seq}:r{int(g['revision'])}",
-                max_cost_micro_usd=remaining_micro_usd,
-                deadline_at=g["deadline_at"],
-            )
-            c.execute(
-                """
-                UPDATE agent.persistent_goals
-                   SET active_task_id = %s,
-                       active_reservation_id = %s::uuid,
-                       active_reservation_micro_usd = %s,
-                       active_goal_revision = revision,
-                       reserved_micro_usd = reserved_micro_usd + %s,
-                       lease_owner = 'scheduler',
-                       lease_token = lease_token + 1,
-                       lease_expires_at = now() + interval '60 seconds',
-                       next_eval_at = %s,
-                       updated_at = now()
-                 WHERE tenant_id = %s AND id = %s
-                """,
-                (
-                    out["taskId"],
-                    reservation_id,
-                    remaining_micro_usd,
-                    remaining_micro_usd,
-                    next_eval,
-                    g["tenant_id"],
-                    g["id"],
-                ),
-            )
-            fired.append(Fired(gid, now, out["taskId"]))
+        """Routes due agent.persistent_goals through the deterministic LLM-free heartbeat (CAMP-C R2/R3)."""
+        from aiagent_automation.persistent_goal import evaluate_due_goals_tx
+
+        dispatched = evaluate_due_goals_tx(
+            c,
+            worker_id="scheduler",
+            now=now,
+            batch=self.batch,
+        )
+        for item in dispatched:
+            task_id = item.get("task_id") or item.get("taskId")
+            goal_id = item.get("goal_id") or item.get("goalId")
+            if task_id and goal_id:
+                fired.append(Fired(str(goal_id), now, str(task_id)))
 
     def disable(self, tenant_id: str, schedule_id: str) -> bool:
         with self.db.tx(tenant=tenant_id) as c:

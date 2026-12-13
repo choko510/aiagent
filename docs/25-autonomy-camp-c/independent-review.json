@@ -1,0 +1,57 @@
+{
+  "updatedAt": "2026-12-13T09:54:02Z",
+  "round": "R16-09",
+  "reviewers": [
+    {
+      "id": "Reviewer-A",
+      "scope": "Radar, Evidence, Gateway, Provider Authority (C-01, C-07, C-12)",
+      "initialFindings": {
+        "P0": 1,
+        "P1": 3,
+        "P2": 2
+      },
+      "remediated": {
+        "P0": 1,
+        "P1": 3,
+        "P2": 2
+      },
+      "unresolvedP0P1": 0,
+      "finalVerdict": "PASS"
+    },
+    {
+      "id": "Reviewer-B",
+      "scope": "Persistent Goal Authority, Endless Run Budget, Durable Effect Reconciliation, RunFence (C-02, C-03, C-04, C-05, C-06, C-10)",
+      "initialFindings": {
+        "P0": 3,
+        "P1": 5,
+        "P2": 2
+      },
+      "remediated": {
+        "P0": 3,
+        "P1": 5,
+        "P2": 2
+      },
+      "unresolvedP0P1": 0,
+      "finalVerdict": "PASS"
+    },
+    {
+      "id": "Reviewer-C",
+      "scope": "Schedule, Notification Authority, Feedback Integration, Privacy, Rust Product UI (C-08, C-09, C-11)",
+      "initialFindings": {
+        "P0": 2,
+        "P1": 3,
+        "P2": 3
+      },
+      "remediated": {
+        "P0": 2,
+        "P1": 3,
+        "P2": 3
+      },
+      "unresolvedP0P1": 0,
+      "finalVerdict": "PASS"
+    }
+  ],
+  "totalUnresolvedP0": 0,
+  "totalUnresolvedP1": 0,
+  "overallVerdict": "PASS"
+}

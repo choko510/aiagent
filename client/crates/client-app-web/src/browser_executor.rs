@@ -9249,6 +9249,157 @@ pub mod wasm_net {
         });
     }
 
+    static OAUTH_CALLBACK_LISTENER_INSTALLED: std::sync::atomic::AtomicBool =
+        std::sync::atomic::AtomicBool::new(false);
+
+    thread_local! {
+        static PENDING_CONNECTOR_OAUTH_FLOW: std::cell::RefCell<Option<(u64, String, String)>> =
+            const { std::cell::RefCell::new(None) };
+    }
+
+    fn record_pending_connector_oauth_flow(session_epoch: u64, provider_id: String, state: String) {
+        PENDING_CONNECTOR_OAUTH_FLOW.with(|slot| {
+            *slot.borrow_mut() = Some((session_epoch, provider_id, state));
+        });
+    }
+
+    fn install_connector_oauth_callback_listener(
+        expected_origin: String,
+        csrf_hint: Option<String>,
+        with_ctrl: ControllerAccessor,
+        patch_ui: fn(),
+    ) {
+        if OAUTH_CALLBACK_LISTENER_INSTALLED
+            .compare_exchange(
+                false,
+                true,
+                std::sync::atomic::Ordering::SeqCst,
+                std::sync::atomic::Ordering::SeqCst,
+            )
+            .is_err()
+        {
+            return;
+        }
+        let Some(win) = web_sys::window() else {
+            return;
+        };
+        let on_msg =
+            Closure::<dyn FnMut(web_sys::MessageEvent)>::new(move |ev: web_sys::MessageEvent| {
+                let ev_origin = ev.origin();
+                if ev_origin != expected_origin {
+                    return;
+                }
+                let Ok(raw_json) = js_sys::JSON::stringify(&ev.data()) else {
+                    return;
+                };
+                let Some(raw_str) = raw_json.as_string() else {
+                    return;
+                };
+                let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw_str) else {
+                    return;
+                };
+                let msg_type = val.get("type").and_then(|v| v.as_str()).unwrap_or("");
+                let Some(payload) = val.get("payload") else {
+                    return;
+                };
+                let provider_id = payload
+                    .get("providerId")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("");
+                let code = payload.get("code").and_then(|v| v.as_str()).unwrap_or("");
+                let state = payload.get("state").and_then(|v| v.as_str()).unwrap_or("");
+                let redirect_uri = payload
+                    .get("redirectUri")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("");
+                let Ok((pid, cb_body)) =
+                    crate::workspace_contracts::validate_oauth_callback_post_message(
+                        &ev_origin,
+                        &expected_origin,
+                        msg_type,
+                        provider_id,
+                        code,
+                        state,
+                        redirect_uri,
+                    )
+                else {
+                    return;
+                };
+                let mut current_epoch = 0u64;
+                with_ctrl(&mut |c| {
+                    current_epoch = c.state.session.scope.session_epoch;
+                });
+                let matched = PENDING_CONNECTOR_OAUTH_FLOW.with(|slot| {
+                    let mut guard = slot.borrow_mut();
+                    match guard.as_ref() {
+                        Some((start_epoch, exp_pid, exp_state)) => {
+                            if *start_epoch != current_epoch {
+                                *guard = None;
+                                Err("OAuth callback rejected: active session changed.")
+                            } else if exp_pid != &pid || exp_state != state {
+                                Err("OAuth callback rejected: state or provider mismatch.")
+                            } else {
+                                *guard = None;
+                                Ok(())
+                            }
+                        }
+                        None => Err(
+                            "OAuth callback rejected: no active OAuth flow or callback replayed.",
+                        ),
+                    }
+                });
+                if let Err(reason) = matched {
+                    with_ctrl(&mut |c| {
+                        c.state.workspace.feedback_banner = Some(reason.to_owned());
+                    });
+                    patch_ui();
+                    return;
+                }
+                let req_origin = expected_origin.clone();
+                let req_csrf = csrf_hint.clone();
+                wasm_bindgen_futures::spawn_local(async move {
+                    let mut active_csrf = req_csrf;
+                    let mut epoch_now = current_epoch;
+                    with_ctrl(&mut |c| {
+                        epoch_now = c.state.session.scope.session_epoch;
+                        if let Some(ref tok) = c.state.session.csrf_token {
+                            active_csrf = Some(tok.expose().to_owned());
+                        }
+                    });
+                    if epoch_now != current_epoch {
+                        return;
+                    }
+                    let path = format!(
+                        "{}/{pid}/oauth/callback",
+                        client_transport::routes::ROUTE_CONNECTORS
+                    );
+                    if let Ok(req) = build_workspace_api_request(
+                        &req_origin,
+                        HttpMethod::Post,
+                        &path,
+                        active_csrf.as_deref(),
+                        None,
+                        Some(cb_body.to_string()),
+                    ) && let Ok((status, _)) = execute_api_json::<serde_json::Value>(&req).await
+                    {
+                        with_ctrl(&mut |c| {
+                            if c.state.session.scope.session_epoch == current_epoch {
+                                c.state.workspace.feedback_banner =
+                                    Some(if (200..300).contains(&status) {
+                                        format!("OAuth connection completed for {pid}.")
+                                    } else {
+                                        format!("OAuth callback failed for {pid} (HTTP {status}).")
+                                    });
+                            }
+                        });
+                        spawn_refresh_console_subtab(with_ctrl, patch_ui);
+                    }
+                });
+            });
+        let _ = win.add_event_listener_with_callback("message", on_msg.as_ref().unchecked_ref());
+        on_msg.forget();
+    }
+
     pub fn spawn_refresh_console_subtab(with_ctrl: ControllerAccessor, patch_ui: fn()) {
         spawn_local(async move {
             let Ok(origin) = app_origin() else {
@@ -11618,7 +11769,7 @@ pub mod wasm_net {
                                     HttpMethod::Post,
                                     format!("{}/{target_id}/{suffix}", client_transport::routes::ROUTE_CONNECTORS),
                                     Some(body),
-                                    "refresh_console",
+                                    if is_oauth { "connector_oauth_started" } else { "refresh_console" },
                                 ))
                                 .map_err(|e| e.to_owned())
                         })
@@ -12329,6 +12480,19 @@ pub mod wasm_net {
                                 c.state.workspace.x_active_handoff = None;
                                 should_refresh_console = true;
                             }
+                            "connector_oauth_started" => {
+                                if let Ok(started) =
+                                    crate::workspace_contracts::parse_connector_oauth_start_response(
+                                        &raw, &target_id,
+                                    )
+                                {
+                                    c.state.workspace.feedback_banner = Some(format!(
+                                        "OAuth authorization window opened for {}.",
+                                        started.provider_id
+                                    ));
+                                }
+                                should_refresh_console = true;
+                            }
                             "refresh_console" => should_refresh_console = true,
                             "refresh_dev_cycle" => {
                                 c.state.workspace.dev_demo_decision = Some("APPROVED".to_owned());
@@ -12395,6 +12559,44 @@ pub mod wasm_net {
                             with_ctrl,
                             patch_ui,
                         );
+                    }
+                    if post_kind == "connector_oauth_started"
+                        && let Ok(started) =
+                            crate::workspace_contracts::parse_connector_oauth_start_response(
+                                &raw, &target_id,
+                            )
+                    {
+                        record_pending_connector_oauth_flow(
+                            epoch,
+                            started.provider_id.clone(),
+                            started.state.clone(),
+                        );
+                        install_connector_oauth_callback_listener(
+                            origin.clone(),
+                            csrf.clone(),
+                            with_ctrl,
+                            patch_ui,
+                        );
+                        let popup_opened = web_sys::window()
+                            .and_then(|win| {
+                                win.open_with_url_and_target_and_features(
+                                    &started.authorization_url,
+                                    "aiagent_connector_oauth",
+                                    "width=560,height=680",
+                                )
+                                .ok()
+                                .flatten()
+                            })
+                            .is_some();
+                        if !popup_opened {
+                            with_ctrl(&mut |c| {
+                                c.state.workspace.feedback_banner = Some(format!(
+                                    "OAuth popup blocked for {}. Allow popups and retry.",
+                                    started.provider_id
+                                ));
+                            });
+                            patch_ui();
+                        }
                     }
                     if should_refresh_mkt {
                         spawn_refresh_marketplace(with_ctrl, patch_ui);

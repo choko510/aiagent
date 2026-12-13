@@ -2425,6 +2425,32 @@ class ModelGateway:
         allowed.update({k: INTERNAL_TOOL_SPECS[k] for k in req.tools if k in INTERNAL_TOOL_SPECS})
         if extra_specs and req.stream == "main":
             allowed.update({k: extra_specs[k] for k in req.tools if k in extra_specs})
+        # W3-C-02: Enforce Persistent Goal tool & provider restrictions in ModelGateway
+        goal_policy = None
+        claim_obj = getattr(req, "claim", None)
+        req_tid = getattr(claim_obj, "tenant_id", None) or getattr(req, "tenant_id", None)
+        req_task_id = getattr(claim_obj, "task_id", None) or getattr(req, "task_id", None)
+        req_goal_rev = getattr(claim_obj, "goal_revision", None)
+        if req_goal_rev is None:
+            req_goal_rev = getattr(req, "goal_revision", None)
+        if (
+            getattr(self, "db", None) is not None
+            and isinstance(req_tid, str)
+            and req_tid
+            and isinstance(req_task_id, str)
+            and req_task_id
+        ):
+            from .goal_authority import enforce_goal_policy, resolve_persistent_goal_policy
+
+            def _load_mg_goal_policy() -> Any:
+                with self.db.tx(req_tid) as conn:
+                    return resolve_persistent_goal_policy(conn, req_tid, req_task_id, req_goal_rev)
+
+            goal_policy = await asyncio.to_thread(_load_mg_goal_policy)
+            ok_state, state_reason = enforce_goal_policy(goal_policy)
+            if not ok_state:
+                raise RpcError(state_reason)
+            allowed = {k: v for k, v in allowed.items() if enforce_goal_policy(goal_policy, tool_name=k)[0]}
         tool_schemas = [allowed[k].provider_schema() for k in req.tools if k in allowed]
         msg_chars = _estimate_request_chars(req)
         if req.stream == "verify":
@@ -2434,6 +2460,19 @@ class ModelGateway:
             ordered = [admitted]
         else:
             candidates = [r for r in self.routes[req.model] if self._route_rejection(req, r, msg_chars) is None]
+            if goal_policy is not None and goal_policy.allowed_providers is not None:
+                from .goal_authority import enforce_goal_policy
+
+                filtered_candidates = [
+                    r
+                    for r in candidates
+                    if enforce_goal_policy(goal_policy, provider_id=getattr(r, "provider", None), check_provider=True)[
+                        0
+                    ]
+                ]
+                if not filtered_candidates:
+                    raise RpcError("GOAL_PROVIDER_NOT_ALLOWED")
+                candidates = filtered_candidates
             ordered = select_ordered_routes(candidates, self._breaker)
         attempts = 0
         last: ProviderError | None = None

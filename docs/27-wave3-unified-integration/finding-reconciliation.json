@@ -1,0 +1,156 @@
+{
+  "auditSourcePr": 174,
+  "auditCommit": "8dacdc11a69049af098524333dccd3bba6a4b715",
+  "totalWave3Findings": 24,
+  "countsByCampaign": {
+    "CAMP-B": 11,
+    "CAMP-C": 5,
+    "CAMP-F": 8
+  },
+  "findings": [
+    {
+      "findingId": "F-0023",
+      "campaign": "CAMP-B",
+      "status": "INTEGRATED_E2E_VERIFIED",
+      "migration": "0075"
+    },
+    {
+      "findingId": "F-0024",
+      "campaign": "CAMP-B",
+      "status": "INTEGRATED_E2E_VERIFIED",
+      "migration": "0075"
+    },
+    {
+      "findingId": "F-0025",
+      "campaign": "CAMP-B",
+      "status": "INTEGRATED_E2E_VERIFIED",
+      "migration": "0075"
+    },
+    {
+      "findingId": "F-0026",
+      "campaign": "CAMP-B",
+      "status": "INTEGRATED_E2E_VERIFIED",
+      "migration": "0075"
+    },
+    {
+      "findingId": "F-0027",
+      "campaign": "CAMP-B",
+      "status": "INTEGRATED_E2E_VERIFIED",
+      "migration": "0075"
+    },
+    {
+      "findingId": "F-0028",
+      "campaign": "CAMP-B",
+      "status": "INTEGRATED_E2E_VERIFIED",
+      "migration": "0075"
+    },
+    {
+      "findingId": "F-0029",
+      "campaign": "CAMP-B",
+      "status": "INTEGRATED_E2E_VERIFIED",
+      "migration": "0075"
+    },
+    {
+      "findingId": "F-0030",
+      "campaign": "CAMP-B",
+      "status": "INTEGRATED_E2E_VERIFIED",
+      "migration": "0075"
+    },
+    {
+      "findingId": "F-0031",
+      "campaign": "CAMP-B",
+      "status": "INTEGRATED_E2E_VERIFIED",
+      "migration": "0075"
+    },
+    {
+      "findingId": "F-0032",
+      "campaign": "CAMP-B",
+      "status": "INTEGRATED_E2E_VERIFIED",
+      "migration": "0075"
+    },
+    {
+      "findingId": "F-0033",
+      "campaign": "CAMP-B",
+      "status": "INTEGRATED_E2E_VERIFIED",
+      "migration": "0075"
+    },
+    {
+      "findingId": "F-0055",
+      "campaign": "CAMP-C",
+      "status": "INTEGRATED_E2E_VERIFIED",
+      "migration": "0076"
+    },
+    {
+      "findingId": "F-0056",
+      "campaign": "CAMP-C",
+      "status": "INTEGRATED_E2E_VERIFIED",
+      "migration": "0076"
+    },
+    {
+      "findingId": "F-0060",
+      "campaign": "CAMP-C",
+      "status": "INTEGRATED_E2E_VERIFIED",
+      "migration": "0076"
+    },
+    {
+      "findingId": "F-0062",
+      "campaign": "CAMP-C",
+      "status": "INTEGRATED_E2E_VERIFIED",
+      "migration": "0076"
+    },
+    {
+      "findingId": "F-0063",
+      "campaign": "CAMP-C",
+      "status": "INTEGRATED_E2E_VERIFIED",
+      "migration": "0076"
+    },
+    {
+      "findingId": "F-0044",
+      "campaign": "CAMP-F",
+      "status": "INTEGRATED_E2E_VERIFIED",
+      "migration": "0077"
+    },
+    {
+      "findingId": "F-0045",
+      "campaign": "CAMP-F",
+      "status": "INTEGRATED_E2E_VERIFIED",
+      "migration": "0077"
+    },
+    {
+      "findingId": "F-0046",
+      "campaign": "CAMP-F",
+      "status": "INTEGRATED_E2E_VERIFIED",
+      "migration": "0077"
+    },
+    {
+      "findingId": "F-0047",
+      "campaign": "CAMP-F",
+      "status": "INTEGRATED_E2E_VERIFIED",
+      "migration": "0077"
+    },
+    {
+      "findingId": "F-0048",
+      "campaign": "CAMP-F",
+      "status": "INTEGRATED_E2E_VERIFIED",
+      "migration": "0077"
+    },
+    {
+      "findingId": "F-0049",
+      "campaign": "CAMP-F",
+      "status": "INTEGRATED_E2E_VERIFIED",
+      "migration": "0077"
+    },
+    {
+      "findingId": "F-0050",
+      "campaign": "CAMP-F",
+      "status": "INTEGRATED_E2E_VERIFIED",
+      "migration": "0077"
+    },
+    {
+      "findingId": "F-0054",
+      "campaign": "CAMP-F",
+      "status": "INTEGRATED_E2E_VERIFIED",
+      "migration": "0077"
+    }
+  ]
+}

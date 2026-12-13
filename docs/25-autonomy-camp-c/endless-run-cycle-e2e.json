@@ -1,0 +1,16 @@
+{
+  "updatedAt": "2026-12-13T09:54:02Z",
+  "suite": "backend/tests/test_camp_c_endless_and_notifications_pg.py + packages/automation/tests/test_campaign.py + test_camp_c_e2e_and_privacy_pg.py",
+  "postgresVersion": "15",
+  "testsPassed": 35,
+  "testsFailed": 0,
+  "verifiedInvariants": [
+    "Cycle 1 -> 2 -> 3 progression with proactive DB reservation and real agent.tool_intents tools_used accounting",
+    "Cumulative spend preserved across QUOTA_WAIT, retry, failure, cancel, and UNKNOWN_EFFECT",
+    "WAITING_RECONCILIATION -> reconcile_waiting_campaigns_tx wired in relay_main.py",
+    "UNKNOWN_EFFECT keeps settled_at IS NULL and effect_reconciled=false; confirmed reconciliation calls finalize_reconciled_cycle",
+    "Multi-intent guard prevents premature confirmation while any tool_intent on task_id is unresolved",
+    "Stale lease_epoch workers abort without poisoning valid settlements",
+    "Campaign re-dispatch updates campaign_task_bindings on QUOTA_WAIT/STALE_FENCED/FENCED_PAUSED/EFFECT_RECONCILED_NOT_SENT or bumped control_version"
+  ]
+}

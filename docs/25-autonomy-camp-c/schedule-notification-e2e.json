@@ -1,0 +1,15 @@
+{
+  "updatedAt": "2026-12-13T09:54:02Z",
+  "suite": "backend/tests/test_camp_c_endless_and_notifications_pg.py + tests/test_watch_event_live_pg.py + tests/test_phase6_integration.py",
+  "postgresVersion": "15",
+  "testsPassed": 30,
+  "testsFailed": 0,
+  "verifiedInvariants": [
+    "Watch, Change, manual /v1/notifications, /v1/notifications/evaluate, Goal, and Campaign all route through route_notification_tx",
+    "Binding/scope/consent validated BEFORE inserting into notification_digest_queue with savepoint rollback on DELIVER_NOW rejection",
+    "REQUIRED_ALERT and ACTION_APPROVAL never suppressed or deferred by quiet hours",
+    "flush_due_digests_to_outbox re-verifies latest consent/binding/policy_version/TZ/quiet hours and groups strictly across 10 keys",
+    "Transient DB errors stay deferred_retry; permanent consent/binding revocations rejected cleanly",
+    "BE-P1-3 aiagent_relay SECURITY DEFINER isolation preserved (0 direct SELECT on notification_bindings/intents/attempts)"
+  ]
+}

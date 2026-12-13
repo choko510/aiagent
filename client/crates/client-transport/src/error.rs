@@ -116,6 +116,14 @@ pub enum TransportError {
         capacity: usize,
     },
     SecretStoreError(String),
+    /// Returned on HTTP 409 Conflict for optimistic-concurrency revisions (goals, schedules, campaigns)
+    /// so controllers/UI can trigger an automatic refetch of the latest server state.
+    RevisionConflict {
+        resource: String,
+        resource_id: String,
+        expected_revision: Option<u64>,
+        message: String,
+    },
     ObserveFrameError(String),
 }
 
@@ -136,6 +144,10 @@ impl TransportError {
 
     pub fn is_outcome_unknown(&self) -> bool {
         matches!(self, Self::OutcomeUnknown { .. })
+    }
+
+    pub fn is_revision_conflict(&self) -> bool {
+        matches!(self, Self::RevisionConflict { .. })
     }
 }
 
@@ -220,6 +232,18 @@ impl fmt::Debug for TransportError {
                 .debug_tuple("SecretStoreError")
                 .field(&redact_secret_text(msg))
                 .finish(),
+            Self::RevisionConflict {
+                resource,
+                resource_id,
+                expected_revision,
+                message,
+            } => f
+                .debug_struct("RevisionConflict")
+                .field("resource", resource)
+                .field("resource_id", resource_id)
+                .field("expected_revision", expected_revision)
+                .field("message", &redact_secret_text(message))
+                .finish(),
             Self::ObserveFrameError(msg) => f
                 .debug_tuple("ObserveFrameError")
                 .field(&redact_secret_text(msg))
@@ -296,6 +320,23 @@ impl fmt::Display for TransportError {
             Self::SecretStoreError(msg) => {
                 write!(f, "secret store error: {}", redact_secret_text(msg))
             }
+            Self::RevisionConflict {
+                resource,
+                resource_id,
+                expected_revision,
+                message,
+            } => match expected_revision {
+                Some(rev) => write!(
+                    f,
+                    "revision conflict on {resource} {resource_id} (expected {rev}): {}",
+                    redact_secret_text(message)
+                ),
+                None => write!(
+                    f,
+                    "revision conflict on {resource} {resource_id}: {}",
+                    redact_secret_text(message)
+                ),
+            },
             Self::ObserveFrameError(msg) => {
                 write!(f, "observe frame error: {}", redact_secret_text(msg))
             }

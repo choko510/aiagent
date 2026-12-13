@@ -1,6 +1,7 @@
 //! Pure-Rust, renderer-agnostic ViewModel & projection layer shared across
 //! Windows (`egui`), Web (Rust/WASM DOM), Android, and iOS targets.
 
+pub mod autonomy;
 pub mod host_projection;
 pub mod html_surface;
 pub mod markdown;

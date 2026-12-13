@@ -800,15 +800,23 @@ def finish_segment(
             (claim.tenant_id, claim.task_id),
         ).fetchone()
         run = c.execute(
-            "SELECT status_code, lease_epoch, lease_owner_ref,"
-            " coalesce(lease_expires_at > clock_timestamp(), false) AS lease_valid, cancel_requested, pause_requested FROM agent.runs"
-            " WHERE tenant_id=%s AND id=%s AND task_id=%s FOR UPDATE",
+            "SELECT r.status_code, r.lease_epoch, r.lease_owner_ref,"
+            " coalesce(r.lease_expires_at > clock_timestamp(), false) AS lease_valid,"
+            " r.cancel_requested, r.pause_requested,"
+            " r.restore_incarnation AS run_restore_incarnation,"
+            " s.restore_incarnation AS current_restore_incarnation"
+            " FROM agent.runs r CROSS JOIN agent.schema_control s"
+            " WHERE r.tenant_id=%s AND r.id=%s AND r.task_id=%s FOR UPDATE OF r",
             (claim.tenant_id, claim.run_id, claim.task_id),
         ).fetchone()
         if task is None or run is None:
             raise TenantMismatch(claim.run_id)
         if run["status_code"] in TERMINAL:
             raise (Cancelled if run["status_code"] == "CANCELLED" else RunTerminal)(run["status_code"])
+        if int(run["run_restore_incarnation"]) != int(run["current_restore_incarnation"]) or int(
+            run["run_restore_incarnation"]
+        ) != int(claim.restore_incarnation):
+            raise RestoreFenced(claim.run_id)
         if (
             run["lease_epoch"] != claim.lease_epoch
             or run["lease_owner_ref"] != claim.worker_ref
@@ -933,4 +941,35 @@ def finish_segment(
                     inc_val,
                 ),
             )
+            # R17-06 (B16-07): When workspace DB opt-in enables procedural extraction, enqueue procedural job too (0 LLM when disabled).
+            try:
+                with c.transaction():
+                    pol_row = c.execute(
+                        "SELECT capture_enabled, managed_mem0_extraction_enabled "
+                        "FROM agent.learning_opt_in_policies "
+                        "WHERE tenant_id = %s::uuid AND owner_user_id = %s::uuid AND workspace_id = %s::uuid",
+                        (claim.tenant_id, str(task["owner_user_id"]), str(task["workspace_id"])),
+                    ).fetchone()
+                    if (
+                        pol_row is not None
+                        and bool(pol_row["capture_enabled"])
+                        and bool(pol_row["managed_mem0_extraction_enabled"])
+                    ):
+                        proc_body = {**ext_body, "extractionKind": "procedural"}
+                        c.execute(
+                            "INSERT INTO agent.outbox_messages(tenant_id, id, topic, dedupe_key, event_id, safe_payload_json,"
+                            " payload_sha256, restore_incarnation) VALUES (%s,%s,'memory_extract',%s,%s,%s,%s,%s)"
+                            " ON CONFLICT DO NOTHING",
+                            (
+                                claim.tenant_id,
+                                uuid7(),
+                                f"mem_extract_proc:{claim.task_id}:{claim.run_id}",
+                                result_event_id,
+                                _Jsonb(proc_body),
+                                _sha256_hex(proc_body),
+                                inc_val,
+                            ),
+                        )
+            except Exception:
+                pass
         return target

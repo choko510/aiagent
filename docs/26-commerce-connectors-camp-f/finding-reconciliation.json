@@ -1,0 +1,133 @@
+{
+  "campaign": "CAMP-F",
+  "audit_baseline_sha": "8dacdc11a69049af098524333dccd3bba6a4b715",
+  "base_main_sha": "f7918f5f21ed9430e8892f77b889916c1a81e276",
+  "findings": [
+    {
+      "id": "SPEC-GAP-0044",
+      "title": "Connectorの本番Capability Gate",
+      "pre_status": "OPEN_GAP",
+      "post_status": "VERIFIED_LOCAL_AND_PG",
+      "implementation": [
+        "backend/packages/connectors/src/aiagent_connectors/production_gate.py",
+        "backend/packages/connectors/src/aiagent_connectors/service.py",
+        "backend/packages/core/src/aiagent_core/capability_gate.py"
+      ],
+      "summary": "Replaced permanent CONNECTORS_PRODUCTION_DISABLED hard-off with per-provider/per-operation ActivationContract (manifest published, compliance approved & unexpired, credential ready, scope authorized, Sentinel egress & permit, Vault keyring, OAuth state key, quota policy, provider health). Strictly isolates X Connector 2.0 writes.",
+      "external_gate": "Production operator allowlist (AIAGENT_CONNECTORS_PRODUCTION_PROVIDERS) & live vault keys."
+    },
+    {
+      "id": "SPEC-GAP-0045",
+      "title": "永続Quota/429/Cost Unit、Raw Response Evidence",
+      "pre_status": "OPEN_GAP",
+      "post_status": "VERIFIED_LOCAL_AND_PG",
+      "implementation": [
+        "backend/migrations/0075_camp_f_connector_quota_authority.up.sql",
+        "backend/migrations/0075_camp_f_connector_quota_authority.down.sql",
+        "backend/packages/connectors/src/aiagent_connectors/quota.py",
+        "backend/packages/connectors/src/aiagent_connectors/evidence_bridge.py",
+        "backend/packages/core/src/aiagent_core/privacy.py"
+      ],
+      "summary": "Implemented PostgreSQL durable quota ledger (calls, units/tokens, cost_micro_usd) with atomic pre-reservation, SETTLED/UNKNOWN_CONSUMED/RELEASED transitions, cross-tenant shared API key pool locks, persistent 429 Retry-After cooldowns, erasure-resistant consumption summaries, ENABLE+FORCE RLS, and CAMP-G CanonicalEvidenceStore bridge honoring digest_only vs bounded_encrypted.",
+      "external_gate": null
+    },
+    {
+      "id": "SPEC-GAP-0046",
+      "title": "OAuth redirect URI / GET callback / Rust UI",
+      "pre_status": "OPEN_GAP",
+      "post_status": "IMPLEMENTED_WITH_EXTERNAL_GATE",
+      "implementation": [
+        "backend/packages/api/src/aiagent_api/connector_routes.py",
+        "backend/packages/connectors/src/aiagent_connectors/credentials.py",
+        "backend/packages/connectors/src/aiagent_connectors/adapters.py",
+        "client/crates/client-app-web/src/workspace_contracts.rs"
+      ],
+      "summary": "Unified redirect_uri via AIAGENT_PUBLIC_ORIGIN, added hardened GET /v1/connectors/providers/{provider_id}/oauth/callback browser landing (CSP frame-ancestors 'none', Referrer-Policy: no-referrer, Cache-Control: no-store, history.replaceState scrubbing, open-redirect fail-closed 400), and added Rust client OAuth callback & API key bind contract builders.",
+      "external_gate": "External IdP production redirect URI registration & OAuth client secrets."
+    },
+    {
+      "id": "SPEC-GAP-0047",
+      "title": "Keepa認証、検索・価格履歴・Token予約",
+      "pre_status": "OPEN_GAP",
+      "post_status": "IMPLEMENTED_WITH_EXTERNAL_GATE",
+      "implementation": [
+        "backend/packages/connectors/src/aiagent_connectors/keepa_provider.py",
+        "backend/packages/connectors/src/aiagent_connectors/dispatcher.py",
+        "backend/packages/connectors/src/aiagent_connectors/credentials.py"
+      ],
+      "summary": "Implemented Keepa ?key= egress-only query injection with strict secret redaction, JP domain=5 JPY integer normalization, -1/-2 missing-value sentinel preservation, and pre-reservation token ceiling + post-response token settlement.",
+      "external_gate": "Owner Keepa API key & live Keepa subscription."
+    },
+    {
+      "id": "SPEC-GAP-0048",
+      "title": "Amazon Creators API",
+      "pre_status": "OPEN_GAP",
+      "post_status": "IMPLEMENTED_WITH_EXTERNAL_GATE",
+      "implementation": [
+        "backend/packages/connectors/src/aiagent_connectors/amazon_creators_provider.py",
+        "backend/packages/connectors/src/aiagent_connectors/dispatcher.py"
+      ],
+      "summary": "Implemented Amazon Creators API catalog/v1 (replacing retired PA-API 5.0), OAuth 2.0 client_credentials + x-marketplace header, OffersV2 normalization, PA-API 5.0 HTTP 403 deprecation detection, and strict ComplianceSpec.raw_response_retention='digest_only' enforcement.",
+      "external_gate": "Amazon Associates JP enrollment (10 qualifying sales/30d) + Creators API OAuth credentials."
+    },
+    {
+      "id": "SPEC-GAP-0049",
+      "title": "Dedicated Buyback Price Provider",
+      "pre_status": "OPEN_GAP",
+      "post_status": "IMPLEMENTED_WITH_EXTERNAL_GATE",
+      "implementation": [
+        "backend/packages/connectors/src/aiagent_connectors/buyback_provider.py"
+      ],
+      "summary": "Implemented fail-closed merchant ToS/robots.txt policy validation, JP electronics JSON & mobile HTML catalog parsers preserving JAN/model/capacity/color/region/sealed/condition, strict quote_type (up_to_advertised vs firm_quote) separation, and variant-mismatch comparison guard.",
+      "external_gate": "Live merchant ToS/robots.txt approvals and commercial feed endpoints."
+    },
+    {
+      "id": "SPEC-GAP-0050",
+      "title": "Hotel Research、Amadeus認証・検索・正規化",
+      "pre_status": "OPEN_GAP",
+      "post_status": "IMPLEMENTED_WITH_EXTERNAL_GATE",
+      "implementation": [
+        "backend/packages/connectors/src/aiagent_connectors/hotel_provider.py",
+        "backend/packages/connectors/src/aiagent_connectors/dispatcher.py"
+      ],
+      "summary": "Implemented Amadeus Enterprise OAuth 2.0 client_credentials + Hotel List/Offers v3 normalization and Rakuten Travel JP secondary adapter. Strictly preserves unknown parking/taxes/cancellation as 'unknown' and sets total_price_complete=False when mandatory fee/tax fields are absent.",
+      "external_gate": "Amadeus Enterprise API contract (Self-Service Portal permanently decommissioned 2026-07-17) and/or Rakuten Travel JP Application ID."
+    },
+    {
+      "id": "SPEC-GAP-0054",
+      "title": "MCP Vault認証・承認付きWrite rollout",
+      "pre_status": "OPEN_GAP",
+      "post_status": "VERIFIED_LOCAL_AND_PG",
+      "implementation": [
+        "backend/packages/gateways/src/aiagent_gateways/mcp_rollout.py",
+        "backend/packages/gateways/src/aiagent_gateways/mcp_executor.py",
+        "backend/packages/core/src/aiagent_core/capability_gate.py"
+      ],
+      "summary": "Replaced permanent MCP_VAULT_PRODUCTION_DISABLED hard-off with ActivationContract separating read-only Vault readiness from write rollout (requires AIAGENT_MCP_WRITE_PRODUCTION_ENABLED=1, explicit owner approval, independent write_effect_verifier, idempotency key, RunFence epoch/revision, and UNKNOWN reconciliation), plus builtin-tool shadowing and prompt/credential injection rejection.",
+      "external_gate": "Production MCP Vault keyring + external MCP server endpoints & operator approval."
+    }
+  ],
+  "r17_reviewed_head": "7707802c6012ddf989ad538828f25cefdd0a503b",
+  "r17_verdict": "CAMP_F_R17_CODE_ACCEPTED_WITH_EXTERNAL_GATES",
+  "r17_closure_summary": {
+    "internal_code_and_runtime_gaps_open": 0,
+    "f16_findings_closed": [
+      "F16-01",
+      "F16-02",
+      "F16-03",
+      "F16-04",
+      "F16-05",
+      "F16-06",
+      "F16-07",
+      "F16-08"
+    ],
+    "external_gates_remaining": [
+      "SPEC-GAP-0044: Operator AIAGENT_CONNECTORS_PRODUCTION_PROVIDERS allowlist & Vault keys",
+      "SPEC-GAP-0046: Production external IdP redirect URI registration & OAuth client secrets",
+      "SPEC-GAP-0047: Live Keepa paid API key & commercial quota policy",
+      "SPEC-GAP-0048: Amazon Associates JP enrollment & Creators API OAuth credentials",
+      "SPEC-GAP-0049: Live JP merchant ToS/robots.txt approvals & feed endpoints",
+      "SPEC-GAP-0050: Amadeus Enterprise contract and/or Rakuten Travel JP Application ID"
+    ]
+  }
+}

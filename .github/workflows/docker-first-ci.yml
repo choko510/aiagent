@@ -201,10 +201,10 @@ jobs:
             docker run --rm --network none --entrypoint python "aiagent/${svc}:ci" -c "$check_cmd"
           }
           verify_entrypoint api      "import os, aiagent_api.app; assert not os.path.isdir('/opt/pw-browsers')"
-          verify_entrypoint runtime  "import aiagent_runtime.worker, importlib.util; assert importlib.util.find_spec('playwright') is None"
+          verify_entrypoint runtime  "import shutil, aiagent_runtime.worker, aiagent_skills.self_improvement, aiagent_automation.campaign, importlib.util; assert importlib.util.find_spec('playwright') is None and shutil.which('tesseract') is None"
           verify_entrypoint gateways "import os, aiagent_gateways.servers, playwright.async_api; assert os.path.isdir('/opt/pw-browsers')"
           verify_entrypoint sentinel "import aiagent_sentinel.main, importlib.util; assert importlib.util.find_spec('playwright') is None"
-          verify_entrypoint migrate  "import aiagent_core.migrate, aiagent_core.relay_main, aiagent_core.tcpforward, importlib.util; assert importlib.util.find_spec('playwright') is None"
+          verify_entrypoint migrate  "import shutil, aiagent_core.migrate, aiagent_core.relay_main, aiagent_core.tcpforward, aiagent_memory.feedback_learning, aiagent_connectors.quota, importlib.util; assert importlib.util.find_spec('playwright') is None and shutil.which('tesseract') is None"
           verify_entrypoint all      "import os, aiagent_api.app, aiagent_runtime.worker, aiagent_gateways.servers, aiagent_sentinel.main, playwright.async_api; assert os.path.isdir('/opt/pw-browsers')"
           verify_entrypoint cell     "import os, aiagent_sandbox.supervisor, aiagent_sandbox.browser_debug_worker, playwright.async_api, importlib.util; assert importlib.util.find_spec('psycopg') is None and os.path.isdir('/opt/pw-browsers')"
           verify_entrypoint device-gateway "import os, importlib.resources, importlib.util, json, device_gateway.server, device_gateway.wss, nacl, websockets, psycopg, jsonschema; assert os.getuid() == 10001; assert importlib.util.find_spec('playwright') is None; files = importlib.resources.files('device_gateway.schemas'); assert json.loads((files / 'device-connection-v1.schema.json').read_text(encoding='utf-8')) and json.loads((files / 'device-pairing-v3.schema.json').read_text(encoding='utf-8'))"

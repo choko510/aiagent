@@ -9,6 +9,7 @@ Security invariants:
 """
 
 import hashlib
+import html as _html
 import json
 import threading
 import time
@@ -37,6 +38,7 @@ from aiagent_core.commands import Scope
 from aiagent_core.db import Database
 from aiagent_domain import uuid7
 from fastapi import Depends, FastAPI, HTTPException, Request
+from fastapi.responses import HTMLResponse
 
 _MAX_BODY_BYTES = 262_144
 
@@ -115,10 +117,11 @@ def register_connector_routes(
                 holder["svc"] = svc
             return svc
 
-    def _require_enabled() -> ConnectorService:
-        ok, reason = connector_availability_decision(profile=config.profile())
+    def _require_enabled(provider_id: str | None = None) -> ConnectorService:
+        ok, reason = connector_availability_decision(profile=config.profile(), provider_id=provider_id)
         if not ok:
-            raise HTTPException(503, detail={"error": reason})
+            status = 403 if provider_id and reason == "CONNECTORS_PRODUCTION_GATE_UNMET" else 503
+            raise HTTPException(status, detail={"error": reason})
         return _service()
 
     ApiScope = Annotated[Scope, Depends(scope_dep)]
@@ -277,11 +280,15 @@ def register_connector_routes(
             raw_key = str(body.get("apiKey") or "")
             if not raw_key:
                 raise HTTPException(422, detail={"error": "API_KEY_REQUIRED"})
+            q_param = str(body.get("queryParamName") or "").strip()
+            if q_param and not q_param.replace("_", "").isalnum():
+                raise HTTPException(422, detail={"error": "INVALID_QUERY_PARAM_NAME"})
             material = SecretMaterial(
                 credential_type="api_key",
                 _api_key=raw_key,
                 header_name=str(body.get("headerName") or "Authorization"),
                 header_prefix=str(body.get("headerPrefix") if body.get("headerPrefix") is not None else "Bearer "),
+                query_param_name=q_param,
             )
         elif cred_type == "session_ref":
             raw_cookies = body.get("cookies")
@@ -290,6 +297,20 @@ def register_connector_routes(
             material = SecretMaterial(
                 credential_type="session_ref",
                 _cookies={str(k): str(v) for k, v in raw_cookies.items()},
+            )
+        elif cred_type == "oauth2_client_credentials":
+            client_id = str(body.get("clientId") or "").strip()
+            client_secret = str(body.get("clientSecret") or "").strip()
+            access_token = str(body.get("accessToken") or "").strip()
+            if not client_id or not client_secret:
+                raise HTTPException(422, detail={"error": "CLIENT_CREDENTIALS_REQUIRED"})
+            material = SecretMaterial(
+                credential_type="oauth2",
+                _access_token=access_token,
+                client_id=client_id,
+                _client_secret=client_secret,
+                header_name="Authorization",
+                header_prefix="Bearer ",
             )
         else:
             raise HTTPException(422, detail={"error": "UNSUPPORTED_CREDENTIAL_TYPE"})
@@ -308,25 +329,117 @@ def register_connector_routes(
 
     @app.post("/v1/connectors/providers/{provider_id}/oauth/start")
     async def start_connector_oauth(provider_id: str, request: Request, s: ApiScope) -> dict[str, Any]:
-        svc = _require_enabled()
+        svc = _require_enabled(provider_id=provider_id)
         if connector_permit_issuer is None:
             raise HTTPException(503, detail={"error": "AUTH_UNAVAILABLE", "reason": "PERMIT_ISSUER_UNWIRED"})
         conn_scope = _scope_from_api(s)
         body = await _read_json_obj(request)
+        raw_scopes = body.get("requestedScopes")
+        if raw_scopes is None:
+            try:
+                manifest = svc._find_manifest(conn_scope, provider_id)
+                eff_scopes = list(manifest.oauth_config.allowed_scopes) if manifest.oauth_config else []
+            except ConnectorError:
+                eff_scopes = []
+        else:
+            eff_scopes = [str(x) for x in raw_scopes if isinstance(x, str)] if isinstance(raw_scopes, list) else []
         try:
             res = svc.start_oauth(
                 conn_scope,
                 provider_id=provider_id,
                 redirect_uri=str(body.get("redirectUri") or ""),
-                requested_scopes=[str(x) for x in (body.get("requestedScopes") or []) if isinstance(x, str)],
+                requested_scopes=eff_scopes,
             )
         except ConnectorError as exc:
             _raise_connector_http(exc)
         return res
 
+    @app.get("/v1/connectors/providers/{provider_id}/oauth/callback", response_class=HTMLResponse)
+    async def oauth_callback_landing(provider_id: str, request: Request) -> HTMLResponse:
+        """Browser GET landing handler for OAuth2 PKCE redirects (SPEC-GAP-0046).
+
+        Never executes unauthenticated token exchange on GET, never logs code/state,
+        rejects open-redirect parameters, strips code/state from browser history immediately,
+        and hands off to the authenticated POST /oauth/callback endpoint or same-origin opener.
+        """
+        _require_enabled()
+        if not provider_id or len(provider_id) > 64 or not all(ch.isalnum() or ch in "-_" for ch in provider_id):
+            raise HTTPException(400, detail={"error": "INVALID_PROVIDER_ID"})
+        # Reject open-redirect attempts via next/return_to/redirect parameters
+        for forbidden_param in ("next", "return_to", "returnTo", "redirect", "redirect_to", "url"):
+            if forbidden_param in request.query_params:
+                raise HTTPException(400, detail={"error": "OPEN_REDIRECT_FORBIDDEN"})
+        safe_pid = _html.escape(provider_id, quote=True)
+        has_error = bool(request.query_params.get("error", "").strip())
+        has_code = bool(request.query_params.get("code", "").strip())
+        has_state = bool(request.query_params.get("state", "").strip())
+        status_label = "error" if has_error else ("ready" if (has_code and has_state) else "invalid")
+        page = f"""<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="referrer" content="no-referrer">
+<title>OAuth Callback</title>
+</head>
+<body data-oauth-provider="{safe_pid}" data-oauth-status="{status_label}">
+<p id="status">Completing authorization...</p>
+<script>
+(function() {{
+  const params = new URLSearchParams(window.location.search);
+  const payload = {{
+    providerId: {json.dumps(provider_id)},
+    code: params.get("code") || "",
+    state: params.get("state") || "",
+    error: params.get("error") || "",
+    redirectUri: window.location.origin + window.location.pathname
+  }};
+  try {{
+    window.history.replaceState({{}}, document.title, window.location.pathname);
+  }} catch (_e) {{}}
+  const el = document.getElementById("status");
+  if (window.opener && window.opener !== window) {{
+    window.opener.postMessage({{ type: "aiagent:oauth_callback", payload }}, window.location.origin);
+    if (el) el.textContent = "Authorization handoff sent. You may close this window.";
+    return;
+  }}
+  if (payload.error || !payload.code || !payload.state) {{
+    if (el) el.textContent = payload.error ? "Authorization denied." : "Invalid callback parameters.";
+    return;
+  }}
+  fetch(window.location.pathname, {{
+    method: "POST",
+    credentials: "same-origin",
+    headers: {{ "Content-Type": "application/json", "X-Requested-With": "XMLHttpRequest" }},
+    body: JSON.stringify({{
+      code: payload.code,
+      state: payload.state,
+      redirectUri: payload.redirectUri
+    }})
+  }}).then(function(r) {{
+    if (el) el.textContent = r.ok ? "Authorization completed." : "Authorization failed (" + r.status + ").";
+  }}).catch(function() {{
+    if (el) el.textContent = "Authorization handoff failed.";
+  }});
+}})();
+</script>
+</body>
+</html>"""
+        return HTMLResponse(
+            content=page,
+            status_code=200 if status_label != "invalid" else 400,
+            headers={
+                "Cache-Control": "no-store, max-age=0",
+                "Pragma": "no-cache",
+                "Referrer-Policy": "no-referrer",
+                "X-Content-Type-Options": "nosniff",
+                "X-Frame-Options": "DENY",
+                "Content-Security-Policy": "default-src 'none'; script-src 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'",
+            },
+        )
+
     @app.post("/v1/connectors/providers/{provider_id}/oauth/callback")
     async def complete_connector_oauth(provider_id: str, request: Request, s: ApiScope) -> dict[str, Any]:
-        svc = _require_enabled()
+        svc = _require_enabled(provider_id=provider_id)
         if connector_permit_issuer is None:
             raise HTTPException(503, detail={"error": "AUTH_UNAVAILABLE", "reason": "PERMIT_ISSUER_UNWIRED"})
         conn_scope = _scope_from_api(s)
@@ -359,7 +472,7 @@ def register_connector_routes(
 
     @app.post("/v1/connectors/providers/{provider_id}/test")
     async def test_connector_provider(provider_id: str, request: Request, s: ApiScope) -> dict[str, Any]:
-        svc = _require_enabled()
+        svc = _require_enabled(provider_id=provider_id)
         if connector_permit_issuer is None:
             raise HTTPException(503, detail={"error": "AUTH_UNAVAILABLE", "reason": "PERMIT_ISSUER_UNWIRED"})
         conn_scope = _scope_from_api(s)

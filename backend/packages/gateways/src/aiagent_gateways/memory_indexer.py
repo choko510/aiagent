@@ -8,7 +8,7 @@ import concurrent.futures
 import json
 import logging
 import os
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from datetime import UTC, datetime, timedelta
 from hashlib import sha256
 from typing import Any, Literal
@@ -524,8 +524,10 @@ class MemoryExtractionWorker:
         key_ring: KeyRing | None = None,
         poll_interval_s: float = 1.0,
         retention_hours: int = 24,
+        feedback_db: Database | None = None,
     ) -> None:
         self.db = db
+        self.feedback_db = feedback_db
         self.worker_id = worker_id
         self.complete_fn = complete_fn
         self.ingest_put_fn = ingest_put_fn
@@ -632,6 +634,22 @@ class MemoryExtractionWorker:
         on_dispatch(None)
         return self.complete_fn(system_prompt, conversation_text)
 
+    def _record_proc_exec_state(
+        self,
+        *,
+        tenant_id: str,
+        task_id: str,
+        run_id: str,
+        source_revision: int,
+        action: str,
+        attempt_id: str | None = None,
+    ) -> None:
+        with self.db.tx() as c:
+            c.execute(
+                "SELECT agent.procedural_memory_extract_record_state(%s::uuid, %s::uuid, %s::uuid, %s, %s, %s::uuid)",
+                (tenant_id, task_id, run_id, source_revision, action, attempt_id),
+            )
+
     def _record_exec_state(
         self,
         *,
@@ -672,6 +690,108 @@ class MemoryExtractionWorker:
         with self.db.tx() as c:
             row = c.execute("SELECT agent.memory_extract_purge_expired_facts(%s) AS n", (limit,)).fetchone()
             return int(row["n"]) if row is not None else 0
+
+    def _load_active_feedback_entries(
+        self,
+        *,
+        tenant_id: str,
+        owner_user_id: str,
+        workspace_id: str,
+    ) -> dict[str, Any]:
+        """Load active, non-expired, non-revoked, non-tombstoned FeedbackEntry rows from PG for conflict detection (CAMP-B R6)."""
+        from aiagent_memory.feedback_learning import FeedbackScope, PostgresFeedbackLearningStore
+
+        target_db = self.feedback_db if self.feedback_db is not None else self.db
+        try:
+            with target_db.conn() as c:
+                store = PostgresFeedbackLearningStore(c)
+                return store.resolve_deterministic(
+                    tenant_id=tenant_id,
+                    owner_user_id=owner_user_id,
+                    workspace_id=workspace_id,
+                    scopes={
+                        FeedbackScope.USER: owner_user_id,
+                        FeedbackScope.WORKSPACE: workspace_id,
+                    },
+                )
+        except Exception as exc:
+            if exc.__class__.__name__ == "InsufficientPrivilege":
+                _LOG.warning("feedback_learning_entries_select_denied_for_role: %s", exc)
+                return {}
+            raise
+
+    def extract_and_stage_procedural_memories(
+        self,
+        *,
+        tenant_id: str,
+        owner_user_id: str,
+        workspace_id: str,
+        source_task_id: str,
+        verified_trace: Sequence[dict[str, Any]],
+        external_egress_consent: bool,
+        model_gateway_complete: Callable[[str, str], str],
+        source_revision: int = 1,
+        policy_mode: str = "APPROVAL_REQUIRED",
+        pre_stage_check: Callable[[], bool] | None = None,
+    ) -> Any:
+        """CAMP-B R6/REV-C-04: Gated production caller for procedural memory extraction.
+
+        Invokes ``extract_procedural_memories`` (which executes the pinned
+        ``PROCEDURAL_MEMORY_SYSTEM_PROMPT`` through ``model_gateway_complete``) and
+        stages proposed entries into ``PostgresManagedExtractApprovalStore`` for
+        human review rather than auto-committing.
+        """
+        from aiagent_memory.feedback_learning import FeedbackScope
+        from aiagent_memory.managed_mem0 import (
+            ManagedMem0Extractor,
+            MemoryPolicyMode,
+            PostgresManagedExtractApprovalStore,
+            extract_procedural_memories,
+        )
+
+        if not external_egress_consent:
+            raise PermissionError("external_egress_consent is required for procedural memory extraction")
+        existing_entries = self._load_active_feedback_entries(
+            tenant_id=tenant_id,
+            owner_user_id=owner_user_id,
+            workspace_id=workspace_id,
+        )
+        trace_text = json.dumps(list(verified_trace), ensure_ascii=False, sort_keys=True)
+        resolved_mode = (
+            MemoryPolicyMode(policy_mode)
+            if policy_mode in {m.value for m in MemoryPolicyMode}
+            else MemoryPolicyMode.APPROVAL_REQUIRED
+        )
+        extractor = ManagedMem0Extractor(mode=resolved_mode)
+        candidates = extract_procedural_memories(
+            extractor=extractor,
+            task_trace_text=trace_text,
+            model_gateway_complete=model_gateway_complete,
+            tenant_id=tenant_id,
+            owner_user_id=owner_user_id,
+            workspace_id=workspace_id,
+            scope=FeedbackScope.WORKSPACE,
+            scope_id=workspace_id,
+            source_ref=source_task_id,
+            source_revision=max(1, int(source_revision)),
+            server_verified_consent=external_egress_consent,
+            server_verified_trusted_source=True,
+            existing_entries=existing_entries,
+        )
+        if pre_stage_check is not None and not pre_stage_check():
+            return None
+        target_db = self.feedback_db or self.db
+        with target_db.tx(tenant_id) as conn:
+            approval_store = PostgresManagedExtractApprovalStore(conn)
+            return approval_store.submit_for_approval(
+                tenant_id=tenant_id,
+                owner_user_id=owner_user_id,
+                workspace_id=workspace_id,
+                source_task_id=source_task_id,
+                candidates=candidates,
+                existing_entries=existing_entries,
+                external_egress_consent=external_egress_consent,
+            )
 
     def run_once(self) -> int:
         from aiagent_core.queue import QueuePort
@@ -744,20 +864,32 @@ class MemoryExtractionWorker:
                 q.ack(job, "SKIP_EMPTY_CONVERSATION")
                 return 0
 
+            extraction_kind_pre = str(payload.get("extractionKind") or "declarative").strip().lower()
             autosave_ok, _ = config.semantic_autosave_availability_decision(profile=config.profile())
-            if not autosave_ok:
+            if not autosave_ok and extraction_kind_pre != "procedural":
                 q.ack(job, "SKIP_AUTOSAVE_DISABLED")
                 return 0
             src_rev = max(1, int(src["goal_revision"]))
 
-            # Acquire durable execution state BEFORE any LLM call
+            extraction_kind = str(payload.get("extractionKind") or "semantic").strip().lower()
+            requested_mode_raw = str(payload.get("memoryPolicyMode") or "").strip().upper()
+
+            # Acquire durable execution state BEFORE any LLM call (isolated table for procedural vs semantic: C-P1-1)
             with self.db.tx() as c:
-                acq = c.execute(
-                    "SELECT decision, facts_key_id, facts_nonce, facts_ciphertext, restore_incarnation"
-                    " FROM agent.memory_extract_acquire_execution("
-                    "%s::uuid, %s::uuid, %s::uuid, %s::uuid, %s::uuid, %s, %s, %s, %s)",
-                    (tenant_id, owner_id, ws_id, task_id, run_id, src_rev, expected_inc, self.worker_id, 120),
-                ).fetchone()
+                if extraction_kind == "procedural":
+                    acq = c.execute(
+                        "SELECT decision, restore_incarnation"
+                        " FROM agent.procedural_memory_extract_acquire_execution("
+                        "%s::uuid, %s::uuid, %s::uuid, %s::uuid, %s::uuid, %s, %s, %s, %s)",
+                        (tenant_id, owner_id, ws_id, task_id, run_id, src_rev, expected_inc, self.worker_id, 120),
+                    ).fetchone()
+                else:
+                    acq = c.execute(
+                        "SELECT decision, facts_key_id, facts_nonce, facts_ciphertext, restore_incarnation"
+                        " FROM agent.memory_extract_acquire_execution("
+                        "%s::uuid, %s::uuid, %s::uuid, %s::uuid, %s::uuid, %s, %s, %s, %s)",
+                        (tenant_id, owner_id, ws_id, task_id, run_id, src_rev, expected_inc, self.worker_id, 120),
+                    ).fetchone()
             if acq is None:
                 q.nack(job, "ACQUIRE_FAILED", retryable=True)
                 return 0
@@ -778,7 +910,191 @@ class MemoryExtractionWorker:
                 q.nack(job, "BUSY_IN_FLIGHT", retryable=True)
                 return 0
 
-            ext = ManagedMem0Extractor(mode=MemoryPolicyMode.CONSENTED_AUTOSAVE)
+            # R17-06 (B16-07): Determine authoritative memory policy from DB, never trusting payload to weaken APPROVAL_REQUIRED.
+            if extraction_kind == "procedural":
+                db_authoritative_mode = MemoryPolicyMode.APPROVAL_REQUIRED
+                if requested_mode_raw and requested_mode_raw != MemoryPolicyMode.APPROVAL_REQUIRED.value:
+                    # Reject any payload attempt to downgrade APPROVAL_REQUIRED (0 LLM calls)
+                    self._record_proc_exec_state(
+                        tenant_id=tenant_id,
+                        task_id=task_id,
+                        run_id=run_id,
+                        source_revision=src_rev,
+                        action="RELEASE",
+                    )
+                    q.ack(job, "POLICY_DOWNGRADE_REJECTED")
+                    return 0
+                policy_mode = db_authoritative_mode
+            else:
+                # Semantic extraction: allow tightening to APPROVAL_REQUIRED, never weakening past DB default
+                policy_mode = (
+                    MemoryPolicyMode.APPROVAL_REQUIRED
+                    if requested_mode_raw == MemoryPolicyMode.APPROVAL_REQUIRED.value
+                    else MemoryPolicyMode.CONSENTED_AUTOSAVE
+                )
+
+            # R16-07 / R17-06 (B-07 / B16-07): Normal MemoryExtractionWorker path for procedural memory extraction
+            if extraction_kind == "procedural":
+
+                def _check_live_procedural_authority() -> bool:
+                    try:
+                        from aiagent_skills.self_improvement import PostgresSelfImprovementStore
+
+                        pol = PostgresSelfImprovementStore(self.feedback_db or self.db).get_opt_in_policy(
+                            tenant_id=tenant_id,
+                            owner_user_id=owner_id,
+                            workspace_id=ws_id,
+                        )
+                        if not (pol.managed_mem0_extraction_enabled and pol.capture_enabled):
+                            return False
+                    except Exception:
+                        return False
+                    with self.db.conn() as c:
+                        recheck_p = c.execute(
+                            "SELECT goal_revision, consent_ok, restore_incarnation"
+                            " FROM agent.memory_extract_fetch_run_context(%s::uuid, %s::uuid, %s::uuid, %s::uuid)",
+                            (tenant_id, owner_id, task_id, run_id),
+                        ).fetchone()
+                    return bool(
+                        recheck_p is not None
+                        and bool(recheck_p["consent_ok"])
+                        and max(1, int(recheck_p["goal_revision"])) == src_rev
+                        and int(recheck_p["restore_incarnation"]) == cur_inc
+                    )
+
+                # Verify live DB opt-in + consent immediately BEFORE any LLM call
+                if not _check_live_procedural_authority():
+                    self._record_proc_exec_state(
+                        tenant_id=tenant_id,
+                        task_id=task_id,
+                        run_id=run_id,
+                        source_revision=src_rev,
+                        action="RELEASE",
+                    )
+                    q.ack(job, "SKIP_PROCEDURAL_OPT_IN_DISABLED")
+                    return 0
+
+                proc_dispatched = False
+
+                def _mark_proc_dispatched(att_id: str | None) -> None:
+                    nonlocal proc_dispatched
+                    proc_dispatched = True
+                    self._record_proc_exec_state(
+                        tenant_id=tenant_id,
+                        task_id=task_id,
+                        run_id=run_id,
+                        source_revision=src_rev,
+                        action="DISPATCHED",
+                        attempt_id=att_id,
+                    )
+
+                def _complete_proc(sys_p: str, usr_p: str) -> str:
+                    # Re-check immediately before invoking LLM to close race window
+                    if not _check_live_procedural_authority():
+                        raise PermissionError("procedural_opt_in_or_consent_revoked_before_llm")
+                    return self._invoke_complete(
+                        sys_p,
+                        usr_p,
+                        tenant_id=tenant_id,
+                        owner_id=owner_id,
+                        workspace_id=ws_id,
+                        task_id=task_id,
+                        run_id=run_id,
+                        source_revision=src_rev,
+                        on_dispatch=_mark_proc_dispatched,
+                    )
+
+                def _recheck_before_stage() -> bool:
+                    # Re-verify BOTH live DB opt-in policy AND consent/goal_revision/restore_incarnation before staging
+                    return _check_live_procedural_authority()
+
+                verified_trace_items = [e for e in tx_items if isinstance(e, dict)]
+                if result_text:
+                    verified_trace_items.append({"kind": "verified_result", "content": result_text})
+                try:
+                    staged = self.extract_and_stage_procedural_memories(
+                        tenant_id=tenant_id,
+                        owner_user_id=owner_id,
+                        workspace_id=ws_id,
+                        source_task_id=task_id,
+                        verified_trace=verified_trace_items,
+                        external_egress_consent=True,
+                        model_gateway_complete=_complete_proc,
+                        source_revision=src_rev,
+                        policy_mode=policy_mode.value,
+                        pre_stage_check=_recheck_before_stage,
+                    )
+                except BackgroundExtractionUnknownError as unk:
+                    self._record_proc_exec_state(
+                        tenant_id=tenant_id,
+                        task_id=task_id,
+                        run_id=run_id,
+                        source_revision=src_rev,
+                        action="UNKNOWN",
+                        attempt_id=unk.attempt_id,
+                    )
+                    q.ack(job, "PARK_UNKNOWN")
+                    return 0
+                except PermissionError:
+                    if proc_dispatched:
+                        self._record_proc_exec_state(
+                            tenant_id=tenant_id,
+                            task_id=task_id,
+                            run_id=run_id,
+                            source_revision=src_rev,
+                            action="UNKNOWN",
+                        )
+                        q.ack(job, "PARK_UNKNOWN")
+                    else:
+                        self._record_proc_exec_state(
+                            tenant_id=tenant_id,
+                            task_id=task_id,
+                            run_id=run_id,
+                            source_revision=src_rev,
+                            action="RELEASE",
+                        )
+                        q.ack(job, "SKIP_PROCEDURAL_OPT_IN_DISABLED")
+                    return 0
+                except Exception:
+                    if proc_dispatched:
+                        self._record_proc_exec_state(
+                            tenant_id=tenant_id,
+                            task_id=task_id,
+                            run_id=run_id,
+                            source_revision=src_rev,
+                            action="UNKNOWN",
+                        )
+                        q.ack(job, "PARK_UNKNOWN")
+                        return 0
+                    self._record_proc_exec_state(
+                        tenant_id=tenant_id,
+                        task_id=task_id,
+                        run_id=run_id,
+                        source_revision=src_rev,
+                        action="RELEASE",
+                    )
+                    raise
+                if staged is None:
+                    self._record_proc_exec_state(
+                        tenant_id=tenant_id,
+                        task_id=task_id,
+                        run_id=run_id,
+                        source_revision=src_rev,
+                        action="COMPLETED" if proc_dispatched else "RELEASE",
+                    )
+                    q.ack(job, "STALE_OR_CONSENT_REVOKED_AFTER_PROCEDURAL_EXTRACT")
+                    return 0
+                self._record_proc_exec_state(
+                    tenant_id=tenant_id,
+                    task_id=task_id,
+                    run_id=run_id,
+                    source_revision=src_rev,
+                    action="COMPLETED",
+                )
+                q.ack(job, f"PROCEDURAL_STAGED:{staged.approval_id}")
+                return 1
+
+            ext = ManagedMem0Extractor(mode=policy_mode)
             sanitized_facts: list[dict[str, Any]]
             if decision == "REUSE_EXTRACTED":
                 sanitized_facts = self._decrypt_facts(
@@ -851,6 +1167,11 @@ class MemoryExtractionWorker:
                     raise
                 normalized = normalize_mem0_raw_output(raw_output)
                 # Filter secrets & rejected/NOOP candidates BEFORE encrypting and persisting!
+                existing_entries = self._load_active_feedback_entries(
+                    tenant_id=tenant_id,
+                    owner_user_id=owner_id,
+                    workspace_id=ws_id,
+                )
                 filtered_cands = (
                     ext.extract_candidates(
                         tenant_id=tenant_id,
@@ -863,7 +1184,7 @@ class MemoryExtractionWorker:
                         consent_granted=True,
                         trusted_source=True,
                         raw_facts=normalized,
-                        existing_entries={},
+                        existing_entries=existing_entries,
                     )
                     if normalized
                     else []
@@ -933,6 +1254,15 @@ class MemoryExtractionWorker:
                 q.ack(job, "STALE_OR_REVOKED_BEFORE_COMMIT")
                 return 0
 
+            commit_existing_entries = (
+                self._load_active_feedback_entries(
+                    tenant_id=tenant_id,
+                    owner_user_id=owner_id,
+                    workspace_id=ws_id,
+                )
+                if sanitized_facts
+                else {}
+            )
             cands = (
                 ext.extract_candidates(
                     tenant_id=tenant_id,
@@ -945,11 +1275,35 @@ class MemoryExtractionWorker:
                     consent_granted=True,
                     trusted_source=True,
                     raw_facts=sanitized_facts,
-                    existing_entries={},
+                    existing_entries=commit_existing_entries,
                 )
                 if sanitized_facts
                 else []
             )
+            # R16-07 (B-08): In APPROVAL_REQUIRED mode, forbid canonical memory commit before human approval
+            if policy_mode == MemoryPolicyMode.APPROVAL_REQUIRED:
+                from aiagent_memory.managed_mem0 import PostgresManagedExtractApprovalStore
+
+                target_db = self.feedback_db or self.db
+                with target_db.tx(tenant_id) as approval_conn:
+                    staged_sem = PostgresManagedExtractApprovalStore(approval_conn).submit_for_approval(
+                        tenant_id=tenant_id,
+                        owner_user_id=owner_id,
+                        workspace_id=ws_id,
+                        source_task_id=task_id,
+                        candidates=cands,
+                        existing_entries=commit_existing_entries,
+                        external_egress_consent=True,
+                    )
+                self._record_exec_state(
+                    tenant_id=tenant_id,
+                    task_id=task_id,
+                    run_id=run_id,
+                    source_revision=src_rev,
+                    action="COMPLETED",
+                )
+                q.ack(job, f"STAGED_FOR_APPROVAL:{staged_sem.approval_id}")
+                return 1
             saved_count = 0
             if cands and self.ingest_put_fn is not None:
                 _, model_version, _ = config.configured_embedding_provider_and_model()

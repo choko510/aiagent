@@ -6,7 +6,7 @@
   "hardeningScope": "R16-01..R16-05",
   "sourceSymbol": "aiagent_core.privacy.PRIVACY_DATA_INVENTORY",
   "generatedAtUtc": "2026-12-12T16:34:46Z",
-  "totalStores": 25,
+  "totalStores": 26,
   "countsByStorageKind": {
     "audit_log": 1,
     "blob_store": 1,
@@ -682,7 +682,8 @@
       "legal_hold_supported": true,
       "restore_reappearance_prevention": true,
       "implemented_tables": [
-        "agent.privacy_erasure_tombstones"
+        "agent.privacy_erasure_tombstones",
+        "agent.feedback_tombstones"
       ],
       "secret_redaction_rule": "tombstone_receipt_digest_only",
       "description": "Durable PostgreSQL erasure tombstone ledger preventing erased subject data from reappearing after backup/restore.",
@@ -692,7 +693,8 @@
       "legalHoldSupported": true,
       "restoreReappearancePrevention": true,
       "implementedTables": [
-        "agent.privacy_erasure_tombstones"
+        "agent.privacy_erasure_tombstones",
+        "agent.feedback_tombstones"
       ]
     },
     {
@@ -780,6 +782,58 @@
         "agent.subagent_delegations",
         "agent.sandbox_pipeline_runs",
         "agent.control_command_receipts"
+      ]
+    },
+    {
+      "store_id": "pg_camp_b_self_improvement_state",
+      "storage_kind": "postgres",
+      "location": "agent.task_experiences",
+      "category": "self_improvement_state",
+      "retention_class": "operational_learning",
+      "exportable": true,
+      "erasable": true,
+      "export_mode": "stream_jsonl",
+      "erasure_mode": "delete",
+      "retention_supported": false,
+      "legal_hold_supported": true,
+      "restore_reappearance_prevention": true,
+      "implemented_tables": [
+        "agent.learning_opt_in_policies",
+        "agent.task_experiences",
+        "agent.skill_candidates",
+        "agent.skill_candidate_evaluations",
+        "agent.managed_memory_extract_approvals",
+        "agent.feedback_application_receipts",
+        "agent.runtime_hook_registrations",
+        "agent.runtime_hook_audit_receipts",
+        "agent.agent_recipes",
+        "agent.agent_recipe_runs",
+        "agent.plugin_packages",
+        "agent.plugin_publisher_keys",
+        "agent.run_learning_pins",
+        "agent.procedural_memory_extraction_executions"
+      ],
+      "secret_redaction_rule": "scrub_keys_and_tokens",
+      "description": "CAMP-B Migration 0075 self-improvement, hooks, recipes, plugins, feedback audit, and managed memory approval tables.",
+      "exportMode": "stream_jsonl",
+      "erasureMode": "delete",
+      "retentionSupported": false,
+      "legalHoldSupported": true,
+      "restoreReappearancePrevention": true,
+      "implementedTables": [
+        "agent.learning_opt_in_policies",
+        "agent.task_experiences",
+        "agent.skill_candidates",
+        "agent.skill_candidate_evaluations",
+        "agent.managed_memory_extract_approvals",
+        "agent.feedback_application_receipts",
+        "agent.runtime_hook_registrations",
+        "agent.runtime_hook_audit_receipts",
+        "agent.agent_recipes",
+        "agent.agent_recipe_runs",
+        "agent.plugin_packages",
+        "agent.plugin_publisher_keys",
+        "agent.run_learning_pins"
       ]
     },
     {

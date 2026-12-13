@@ -278,6 +278,12 @@ pub const ROUTE_INTELLIGENCE_STATUS: &str = "/v1/intelligence/status";
 pub const ROUTE_RESOURCES: &str = "/v1/resources";
 pub const ROUTE_TASKS: &str = "/v1/tasks";
 pub const ROUTE_CAMPAIGNS: &str = "/v1/campaigns";
+pub const ROUTE_GOALS: &str = "/v1/goals";
+pub const ROUTE_SCHEDULES: &str = "/v1/schedules";
+pub const ROUTE_INTELLIGENCE_RADAR_AUTONOMOUS: &str = "/v1/intelligence/radar/autonomous";
+pub const ROUTE_INTELLIGENCE_RADAR_FRONTIERS: &str = "/v1/intelligence/radar/frontiers";
+pub const ROUTE_NOTIFICATIONS_EVALUATE: &str = "/v1/notifications/evaluate";
+pub const ROUTE_NOTIFICATIONS_DIGEST_FLUSH: &str = "/v1/notifications/digest/flush";
 pub const ROUTE_MEMORY_CONSENTS: &str = "/v1/memory/consents";
 pub const ROUTE_MEMORY_SEMANTIC_STATUS: &str = "/v1/memory/semantic/status";
 pub const ROUTE_MEMORY_SEMANTIC_REINDEX: &str = "/v1/memory/semantic/reindex";
@@ -324,8 +330,40 @@ pub fn route_task_context_policy(task_id: &str) -> String {
 }
 
 #[must_use]
+pub fn route_campaign(campaign_id: &str) -> String {
+    format!("{ROUTE_CAMPAIGNS}/{campaign_id}")
+}
+
+#[must_use]
 pub fn route_campaign_action(campaign_id: &str, action: &str) -> String {
     format!("/v1/campaigns/{campaign_id}/{action}")
+}
+
+pub fn route_goal(goal_id: &str) -> Result<String, &'static str> {
+    Ok(format!("{ROUTE_GOALS}/{}", validate_segment(goal_id)?))
+}
+
+pub fn route_goal_action(goal_id: &str, action: &str) -> Result<String, &'static str> {
+    Ok(format!(
+        "{ROUTE_GOALS}/{}/{}",
+        validate_segment(goal_id)?,
+        validate_segment(action)?
+    ))
+}
+
+pub fn route_schedule(schedule_id: &str) -> Result<String, &'static str> {
+    Ok(format!(
+        "{ROUTE_SCHEDULES}/{}",
+        validate_segment(schedule_id)?
+    ))
+}
+
+pub fn route_schedule_action(schedule_id: &str, action: &str) -> Result<String, &'static str> {
+    Ok(format!(
+        "{ROUTE_SCHEDULES}/{}/{}",
+        validate_segment(schedule_id)?,
+        validate_segment(action)?
+    ))
 }
 
 #[must_use]
@@ -442,6 +480,17 @@ pub const ROUTE_NOTIFICATIONS_SEND: &str = "/v1/notifications/send";
 pub const ROUTE_CHANGE_SNAPSHOTS: &str = "/v1/changes/snapshots";
 pub const ROUTE_EVENT_DELIVERIES: &str = "/v1/events/deliveries";
 pub const ROUTE_MEMORY_ITEMS: &str = "/v1/memory/items";
+// ── CAMP-B: Self-Improving Skills, Hooks, Recipes, Plugins & Memory Approvals (R12) ──
+pub const ROUTE_LEARNING_POLICY: &str = "/v1/learning/policy";
+pub const ROUTE_LEARNING_EXPERIENCES: &str = "/v1/learning/experiences";
+pub const ROUTE_LEARNING_CANDIDATES: &str = "/v1/learning/candidates";
+pub const ROUTE_EXTENSIONS_HOOKS: &str = "/v1/extensions/hooks";
+pub const ROUTE_EXTENSIONS_RECIPES: &str = "/v1/extensions/recipes";
+pub const ROUTE_EXTENSIONS_PLUGINS: &str = "/v1/extensions/plugins";
+pub const ROUTE_MEMORY_MANAGED_APPROVALS: &str = "/v1/memory/managed/approvals";
+pub const ROUTE_FEEDBACK_RECEIPTS: &str = "/v1/feedback-learning/receipts";
+pub const ROUTE_FEEDBACK_ERASE: &str = "/v1/feedback-learning/erase";
+pub const ROUTE_BROWSER_LEARNED_ACTIONS: &str = "/v1/browser/learned-actions";
 
 pub fn route_marketplace_item_detail(item_id: &str) -> Result<String, &'static str> {
     Ok(format!(

@@ -204,15 +204,16 @@ class ConnectorToolExecutor:
         intent: dict[str, Any] | None = None,
     ) -> Destination | None:
         del tool, bound_form, intent
-        allowed, reason = connector_availability_decision(profile=config.profile())
+        provider_id = str(args.get("providerId") or "")
+        operation_id = str(args.get("operationId") or "")
+        op_args = dict(args.get("arguments") or {})
+        eff_pid = None if provider_id == _X_V2_PROVIDER_ID else (provider_id or None)
+        allowed, reason = connector_availability_decision(profile=config.profile(), provider_id=eff_pid)
         if not allowed:
             raise ExecutorFailed(reason)
         if claim is None:
             raise ExecutorFailed("CLAIM_REQUIRED")
         scope = self._scope_for_claim(claim)
-        provider_id = str(args.get("providerId") or "")
-        operation_id = str(args.get("operationId") or "")
-        op_args = dict(args.get("arguments") or {})
 
         if provider_id == _X_V2_PROVIDER_ID:
             if self.x_tool_dispatcher is None:
@@ -379,7 +380,9 @@ class ConnectorToolExecutor:
         return obs.to_wire()
 
     async def execute(self, effect_key: str, args: dict[str, Any], permit: str | None) -> dict[str, Any]:
-        allowed, reason = connector_availability_decision(profile=config.profile())
+        provider_id = str(args["providerId"])
+        eff_pid = None if provider_id == _X_V2_PROVIDER_ID else (provider_id or None)
+        allowed, reason = connector_availability_decision(profile=config.profile(), provider_id=eff_pid)
         if not allowed:
             raise ExecutorFailed(reason)
         ctx = self.context.get(effect_key)
@@ -396,11 +399,38 @@ class ConnectorToolExecutor:
             restore_incarnation=int(ctx["restore_incarnation"]),
         )
         scope = self._scope_for_claim(claim)
-        provider_id = str(args["providerId"])
         operation_id = str(args["operationId"])
         op_args = dict(args.get("arguments") or {})
         max_pages_ovr = args.get("maxPages")
         max_items_ovr = args.get("maxItems")
+
+        # W3-F-01 & W3-C-02: Resolve DB-authoritative root_run_id, unified root-run budget,
+        # and Persistent Goal tool/provider restrictions (fail-closed when unresolved or unknown provider).
+        from .goal_authority import (
+            RootRunUnresolvedError,
+            enforce_goal_policy,
+            resolve_persistent_goal_policy,
+            resolve_root_run_and_budget,
+        )
+
+        if self.db is None:
+            raise ExecutorFailed("ROOT_RUN_UNRESOLVED")
+        with self.db.tx(tenant=claim.tenant_id) as c:
+            try:
+                root_run_id, root_budget_cap, root_spent = resolve_root_run_and_budget(c, claim.tenant_id, claim.run_id)
+            except RootRunUnresolvedError as exc:
+                raise ExecutorFailed(exc.code) from exc
+            if root_budget_cap is not None and root_spent >= root_budget_cap:
+                raise ExecutorFailed("ROOT_RUN_BUDGET_EXHAUSTED")
+            goal_policy = resolve_persistent_goal_policy(c, claim.tenant_id, claim.task_id, claim.goal_revision)
+            ok_goal, goal_reason = enforce_goal_policy(
+                goal_policy,
+                tool_name="connector_invoke_readonly",
+                provider_id=provider_id,
+                check_provider=True,
+            )
+            if not ok_goal:
+                raise ExecutorFailed(goal_reason)
 
         if provider_id == _X_V2_PROVIDER_ID:
             return await self._execute_x_v2(
@@ -418,6 +448,7 @@ class ConnectorToolExecutor:
             workspace_id=scope.workspace_id,
             task_id=claim.task_id,
             run_id=claim.run_id,
+            root_run_id=root_run_id,
             intent_id=str(ctx["intent_id"]),
             attempt_id=str(ctx["attempt_id"]),
             lease_epoch=claim.lease_epoch,
