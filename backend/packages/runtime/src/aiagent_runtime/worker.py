@@ -506,9 +506,12 @@ class RuntimeWorker:
                 # R16-03 & R16-04: Load authoritative task workspace & build per-run isolated MiddlewareChain
                 task_meta = await asyncio.to_thread(self._load_task_scope_metadata, claim)
                 task_ws_id: str | None = task_meta.get("workspace_id")
-                run_chain = self._build_run_middleware_chain(
+                base_run_chain = self._build_run_middleware_chain(
                     tenant_id=claim.tenant_id,
                     workspace_id=task_ws_id,
+                )
+                run_chain = MiddlewareChain(
+                    [*list(getattr(base_run_chain, "_middlewares", ())), _PersistentGoalAuthorityMiddleware(self, claim, goal_spec)]
                 )
 
                 # R16-03 (B-03/B-10): Resolve active approved skill & typed feedback on normal runtime path
@@ -599,11 +602,7 @@ class RuntimeWorker:
                 if has_varkw or "execution_plan" in sig.parameters:
                     run_kwargs["execution_plan"] = exec_plan
                 if has_varkw or "middleware_chain" in sig.parameters:
-                    base_mws = list(getattr(run_chain, "_middlewares", ()))
-                    seg_mw_chain = MiddlewareChain(
-                        [*base_mws, _PersistentGoalAuthorityMiddleware(self, claim, goal_spec)]
-                    )
-                    run_kwargs["middleware_chain"] = seg_mw_chain
+                    run_kwargs["middleware_chain"] = run_chain
                 if has_varkw or "learning_context" in sig.parameters:
                     run_kwargs["learning_context"] = learning_ctx
                 if has_varkw or "loop_guard" in sig.parameters:
@@ -719,24 +718,32 @@ class RuntimeWorker:
         try:
             with self.db.tx(claim.tenant_id) as conn:
                 row = conn.execute(
-                    "SELECT workspace_id::text AS workspace_id, goal_spec_json FROM agent.tasks "
+                    "SELECT workspace_id::text AS workspace_id FROM agent.tasks "
                     "WHERE tenant_id = %s::uuid AND id = %s::uuid",
                     (claim.tenant_id, claim.task_id),
                 ).fetchone()
-            if row is None:
-                return {}
-            gs = row.get("goal_spec_json") if isinstance(row, dict) else None
-            if isinstance(gs, str):
+                if row is None:
+                    return {}
+                ws_id = str(row["workspace_id"]) if row.get("workspace_id") else None
+                project_id: str | None = None
+                watch_id: str | None = None
                 try:
-                    gs = json.loads(gs)
+                    with conn.transaction():
+                        pg_row = conn.execute(
+                            "SELECT id::text AS goal_id FROM agent.persistent_goals "
+                            "WHERE tenant_id = %s::uuid AND active_task_id = %s "
+                            "LIMIT 1",
+                            (claim.tenant_id, claim.task_id),
+                        ).fetchone()
+                        if pg_row and pg_row.get("goal_id"):
+                            project_id = str(pg_row["goal_id"])
                 except Exception:
-                    gs = {}
-            gs_dict = gs if isinstance(gs, dict) else {}
-            return {
-                "workspace_id": str(row["workspace_id"]) if row.get("workspace_id") else None,
-                "project_id": gs_dict.get("project_id"),
-                "watch_id": gs_dict.get("watch_id"),
-            }
+                    pass
+                return {
+                    "workspace_id": ws_id,
+                    "project_id": project_id,
+                    "watch_id": watch_id,
+                }
         except Exception:
             return {}
 
@@ -1449,16 +1456,19 @@ class RuntimeWorker:
                 row = conn.execute(
                     "SELECT t.workspace_id::text AS workspace_id, t.goal_revision, "
                     "       r.status_code, r.lease_epoch, r.cancel_requested, "
+                    "       r.restore_incarnation AS run_restore_incarnation, "
+                    "       s.restore_incarnation AS current_restore_incarnation, "
                     "       r.created_at, r.updated_at "
                     "FROM agent.runs r "
                     "JOIN agent.tasks t ON t.tenant_id = r.tenant_id AND t.id = r.task_id "
+                    "CROSS JOIN agent.schema_control s "
                     "WHERE r.tenant_id = %s::uuid AND r.id = %s::uuid "
                     "FOR SHARE OF r",
                     (claim.tenant_id, claim.run_id),
                 ).fetchone()
                 if row is None:
                     return None
-                # Fence check against DB canonical state
+                # Unified CAMP-A RunFence check against DB canonical state (W3-I02 / W3-B-02)
                 if bool(row["cancel_requested"]):
                     return None
                 run_status = str(row["status_code"])
@@ -1468,9 +1478,14 @@ class RuntimeWorker:
                     return None
                 if int(row["lease_epoch"]) != claim.lease_epoch:
                     return None
+                if (
+                    int(row["run_restore_incarnation"]) != int(row["current_restore_incarnation"])
+                    or int(row["run_restore_incarnation"]) != int(claim.restore_incarnation)
+                ):
+                    return None
                 ws_id = str(row["workspace_id"])
 
-                # Atomic opt-in check inside the SAME transaction
+                # Atomic opt-in check locked FOR SHARE inside the SAME transaction (W3-B-02)
                 pol_row = conn.execute(
                     "SELECT capture_enabled FROM agent.learning_opt_in_policies "
                     "WHERE tenant_id = %s::uuid AND owner_user_id = %s::uuid AND workspace_id = %s::uuid",
@@ -2266,9 +2281,11 @@ class RuntimeWorker:
                 run_row = c.execute(
                     """
                     SELECT r.status_code, r.tokens_used, r.lease_epoch,
+                           t.goal_revision AS task_goal_revision,
                            r.restore_incarnation AS run_restore_incarnation,
                            s.restore_incarnation AS current_restore_incarnation
                       FROM agent.runs r
+                      JOIN agent.tasks t ON t.tenant_id = r.tenant_id AND t.id = r.task_id
                      CROSS JOIN agent.schema_control s
                      WHERE r.tenant_id = %s::uuid AND r.id = %s::uuid AND r.task_id = %s::uuid
                     """,
@@ -2308,6 +2325,9 @@ class RuntimeWorker:
                         db_tools = max(0, int(t_cnt["cnt"] or 0))
 
                 if int(run_row["lease_epoch"]) != int(claim.lease_epoch):
+                    return
+                claim_goal_rev = getattr(claim, "goal_revision", None)
+                if claim_goal_rev is not None and int(run_row["task_goal_revision"]) != int(claim_goal_rev):
                     return
                 stale_fence = int(run_row["run_restore_incarnation"]) != int(
                     run_row["current_restore_incarnation"]
@@ -2747,9 +2767,9 @@ class RuntimeWorker:
                     self._settle_child_delegation_if_any(
                         claim, "FAILED", result_summary=o.text, error_message=verify_err
                     )
-                    self._settle_bound_persistent_goal(claim, "FAILED")
+                    self._settle_bound_persistent_goal(claim, res)
                     self._settle_bound_campaign_task(
-                        claim, "FAILED", verified_success=False, error_code=verify_err or "VERIFICATION_FAILED"
+                        claim, res, verified_success=False, error_code=verify_err or "VERIFICATION_FAILED"
                     )
                     self._capture_verified_experience_post_task(
                         claim,
@@ -2766,9 +2786,9 @@ class RuntimeWorker:
                     self._settle_child_delegation_if_any(
                         claim, "PARTIAL", result_summary=o.text, error_message=verify_err
                     )
-                    self._settle_bound_persistent_goal(claim, "PARTIAL")
+                    self._settle_bound_persistent_goal(claim, res)
                     self._settle_bound_campaign_task(
-                        claim, "PARTIAL", verified_success=False, error_code=verify_err or "VERIFICATION_PARTIAL"
+                        claim, res, verified_success=False, error_code=verify_err or "VERIFICATION_PARTIAL"
                     )
                     self._capture_verified_experience_post_task(
                         claim,
@@ -2780,8 +2800,8 @@ class RuntimeWorker:
                     return res
                 res = control.finish_segment(self.db, claim, "SUCCEEDED", result_text=o.text)
                 self._settle_child_delegation_if_any(claim, "SUCCEEDED", result_summary=o.text)
-                self._settle_bound_persistent_goal(claim, "SUCCEEDED")
-                self._settle_bound_campaign_task(claim, "SUCCEEDED", verified_success=True)
+                self._settle_bound_persistent_goal(claim, res)
+                self._settle_bound_campaign_task(claim, res, verified_success=(res == "SUCCEEDED"))
                 self._capture_verified_experience_post_task(
                     claim,
                     verifier_verdict="VERIFIED_SUCCESS",

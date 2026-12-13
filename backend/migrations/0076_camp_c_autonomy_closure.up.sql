@@ -184,3 +184,40 @@ $$;
 REVOKE ALL ON FUNCTION agent.check_memory_consent_active(text, text, text) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION agent.check_memory_consent_active(text, text, text)
   TO aiagent_api, aiagent_runtime, aiagent_relay, aiagent_ops;
+
+-- 7. Wave-3 B->C cross-campaign FeedbackPort grant: aiagent_relay access to agent.feedback_tombstones
+DO $$
+BEGIN
+  IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'aiagent_relay') THEN
+    GRANT SELECT, INSERT, UPDATE, DELETE ON agent.feedback_tombstones TO aiagent_relay;
+    GRANT SELECT, INSERT ON agent.feedback_application_receipts TO aiagent_relay;
+    DROP POLICY IF EXISTS feedback_application_receipts_relay_rw ON agent.feedback_application_receipts;
+    CREATE POLICY feedback_application_receipts_relay_rw ON agent.feedback_application_receipts
+      TO aiagent_relay
+      USING (true)
+      WITH CHECK (true);
+    DROP POLICY IF EXISTS feedback_tombstones_relay_rw ON agent.feedback_tombstones;
+    CREATE POLICY feedback_tombstones_relay_rw ON agent.feedback_tombstones
+      TO aiagent_relay
+      USING (true)
+      WITH CHECK (true);
+  END IF;
+END $$;
+
+-- 8. Wave-3 W3-C-02: Allow tool_gateway & model_gateway to read agent.persistent_goals for execution authority enforcement
+DO $$
+BEGIN
+  IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'aiagent_tool_gateway') THEN
+    GRANT SELECT ON agent.persistent_goals TO aiagent_tool_gateway;
+  END IF;
+  IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'aiagent_model_gateway') THEN
+    GRANT SELECT ON agent.persistent_goals TO aiagent_model_gateway;
+  END IF;
+  IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'aiagent_tool_gateway')
+     AND EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'aiagent_model_gateway') THEN
+    DROP POLICY IF EXISTS persistent_goals_gateway_read ON agent.persistent_goals;
+    CREATE POLICY persistent_goals_gateway_read ON agent.persistent_goals
+      FOR SELECT TO aiagent_tool_gateway, aiagent_model_gateway
+      USING (true);
+  END IF;
+END $$;

@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import asdict, dataclass, field
-from datetime import UTC, datetime
+from datetime import UTC, datetime, tzinfo
 from enum import StrEnum
 from typing import Any, Protocol, TypeVar
 
@@ -61,6 +61,7 @@ class StopPolicy:
     target_count: int | None = None
     max_concurrent_cycles: int = 1
     daily_cost_limit_micro_usd: int | None = None
+    timezone_id: str = "UTC"
 
     def __post_init__(self) -> None:
         if any(
@@ -212,6 +213,7 @@ class Campaign:
                 if raw_policy.get("daily_cost_limit_micro_usd") is not None
                 else None
             ),
+            timezone_id=_as_str(raw_policy.get("timezone_id", "UTC"), "timezone_id"),
         )
         raw_wi = _as_list(raw_plan.get("work_item_goals", []), "work_item_goals")
         wi_pairs: list[tuple[str, str]] = []
@@ -450,7 +452,15 @@ class CampaignController:
         return bool(allowed)
 
     def _rollover_daily_budget(self, c: Campaign) -> None:
-        bucket = self.clock.now().astimezone(UTC).strftime("%Y-%m-%d")
+        from zoneinfo import ZoneInfo
+
+        tz: tzinfo
+        tz_name = str(getattr(c, "timezone_id", None) or getattr(c.plan.policy, "timezone_id", None) or "UTC").strip() or "UTC"
+        try:
+            tz = ZoneInfo(tz_name)
+        except Exception:
+            tz = UTC
+        bucket = self.clock.now().astimezone(tz).strftime("%Y-%m-%d")
         if c.daily_bucket_utc != bucket:
             c.daily_bucket_utc = bucket
             c.daily_spent_cost = 0

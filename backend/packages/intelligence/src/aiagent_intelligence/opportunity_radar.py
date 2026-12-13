@@ -384,6 +384,14 @@ def build_safe_http_fetch_fn(
 
     def _fetch(url: str, provider_id: str) -> Mapping[str, Any]:
         del provider_id
+        import os as _os
+
+        if _os.environ.get("AIAGENT_PROFILE", "").strip().lower() == "production":
+            raise IntelligenceError(
+                "DIRECT_URLLIB_FORBIDDEN_IN_PRODUCTION",
+                "direct urllib fetch is forbidden in production; use Web Fetch Gateway + Sentinel Egress Authority (W3-C-01)",
+                http_status=403,
+            )
         validated = validate_radar_url(
             url,
             allowed_domains=norm_domains,
@@ -421,6 +429,55 @@ def build_safe_http_fetch_fn(
             "title": title_m.group(1).strip() if title_m else None,
             "costMicroUsd": default_cost_micro_usd,
         }
+
+    return _fetch
+
+
+
+
+def build_gateway_radar_fetch_fn(
+    *,
+    gateway_fetch: Callable[[str, str, str], Mapping[str, Any]],
+    permit_issuer: Callable[[str], str],
+    allowed_domains: frozenset[str],
+    allow_local_fixture: bool = False,
+    default_cost_micro_usd: int = 500,
+) -> FetchGatewayFn:
+    """Canonical Radar fetch routed through Web Fetch Gateway + Sentinel Egress Authority (W3-C-01).
+
+    Validates domain allowlist & DNS rebinding before issuing a single-use Sentinel egress permit,
+    and re-validates finalUrl after redirect resolution. Never falls back to direct urllib.
+    """
+    norm_domains = frozenset(d.strip().lower().rstrip(".") for d in allowed_domains if d.strip())
+
+    def _fetch(url: str, provider_id: str) -> Mapping[str, Any]:
+        validated = validate_radar_url(
+            url,
+            allowed_domains=norm_domains,
+            allow_local_fixture=allow_local_fixture,
+            resolve_dns=not allow_local_fixture,
+        )
+        permit = permit_issuer(validated)
+        if not permit or not str(permit).strip():
+            raise IntelligenceError(
+                "EGRESS_PERMIT_REQUIRED",
+                "Sentinel egress permit is required for Radar web fetch",
+                http_status=403,
+            )
+        raw_res = gateway_fetch(validated, provider_id, str(permit))
+        final_url = str(raw_res.get("finalUrl") or raw_res.get("url") or validated)
+        validate_radar_url(
+            final_url,
+            allowed_domains=norm_domains,
+            allow_local_fixture=allow_local_fixture,
+            resolve_dns=not allow_local_fixture,
+        )
+        out = dict(raw_res)
+        out.setdefault("finalUrl", final_url)
+        out.setdefault("costMicroUsd", default_cost_micro_usd)
+        out.setdefault("observedAt", datetime.now(UTC).isoformat())
+        out["egressAuthority"] = "web_fetch_gateway_sentinel"
+        return out
 
     return _fetch
 

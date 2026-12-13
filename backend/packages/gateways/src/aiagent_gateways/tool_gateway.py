@@ -18,6 +18,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import contextvars
+import hashlib
 import inspect
 import json
 import logging
@@ -1230,19 +1231,18 @@ class ToolGateway:
             verify_plugin_execution_authority,
         )
 
+        from .goal_authority import (
+            RootRunUnresolvedError,
+            enforce_goal_policy,
+            resolve_persistent_goal_policy,
+            resolve_root_run_and_budget,
+        )
+
         reg_manifest = get_tool_registry().resolve(tool, include_revoked=False)
-        if reg_manifest is None:
-            return await asyncio.to_thread(
-                self._deny, claim, tool_call_id, tool, "TOOL_UNREGISTERED_OR_REVOKED", stream
-            )
         binder = getattr(self, "_plugin_binder", None) or DEFAULT_PLUGIN_RUNTIME_BINDER
         meta = binder.get_tool_meta(tool)
-        if meta is None:
-            return await asyncio.to_thread(self._deny, claim, tool_call_id, tool, "PLUGIN_NOT_BOUND", stream)
-
         req_sha = sha256_hex({"tool": tool, "args": args})
-        needs_approval = bool(reg_manifest.approval_required or reg_manifest.risk_class == "external_irreversible")
-        req_cap = str(meta.get("required_capability") or "") or None
+        resolved_meta: dict[str, Any] = dict(meta) if meta is not None else {}
 
         def _check_live_authority() -> tuple[str, str]:
             with self.db.tx(claim.tenant_id) as conn:
@@ -1258,58 +1258,141 @@ class ToolGateway:
                 if trow is None:
                     return "DENIED", "RUN_OR_TASK_NOT_FOUND"
                 ws_id = str(trow["workspace_id"])
-                if str(meta["tenant_id"]) != claim.tenant_id or str(meta["workspace_id"]) != ws_id:
+
+                # W3-B-01: Hydrate plugin metadata from PostgreSQL when Gateway runs in a separate process or after restart
+                if not resolved_meta:
+                    parts = tool.split(".")
+                    if len(parts) >= 2:
+                        cand_pid = parts[3] if len(parts) >= 5 else parts[1]
+                        prow = conn.execute(
+                            "SELECT plugin_id, version, content_digest, manifest_json, declared_capabilities_json, status "
+                            "FROM agent.plugin_packages "
+                            "WHERE tenant_id = %s::uuid AND workspace_id = %s::uuid AND plugin_id = %s AND status = 'enabled' "
+                            "ORDER BY updated_at DESC LIMIT 1",
+                            (claim.tenant_id, ws_id, cand_pid),
+                        ).fetchone()
+                        if prow is not None:
+                            mjson = prow["manifest_json"] or {}
+                            caps = (
+                                prow.get("declared_capabilities_json")
+                                or mjson.get("declared_capabilities")
+                                or mjson.get("capabilities")
+                                or []
+                            )
+                            resolved_meta.update(
+                                {
+                                    "tenant_id": claim.tenant_id,
+                                    "workspace_id": ws_id,
+                                    "plugin_id": str(prow["plugin_id"]),
+                                    "version": str(prow["version"]),
+                                    "content_digest": str(prow["content_digest"]),
+                                    "required_capability": str(caps[0]) if isinstance(caps, list) and caps else "",
+                                    "risk_class": str(mjson.get("risk_class") or "write_reversible"),
+                                    "approval_required": bool(mjson.get("approval_required", False)),
+                                }
+                            )
+                if not resolved_meta:
+                    return "DENIED", "TOOL_UNREGISTERED_OR_REVOKED" if reg_manifest is None else "PLUGIN_NOT_BOUND"
+                if reg_manifest is None and not resolved_meta.get("plugin_id"):
+                    return "DENIED", "TOOL_UNREGISTERED_OR_REVOKED"
+                if str(resolved_meta["tenant_id"]) != claim.tenant_id or str(resolved_meta["workspace_id"]) != ws_id:
                     return "DENIED", "PLUGIN_SCOPE_MISMATCH"
-                if needs_approval:
-                    intent_row = conn.execute(
-                        "SELECT i.id, i.status_code, i.request_sha256, a.decision_code, a.goal_revision AS app_rev, a.expires_at "
-                        "FROM agent.tool_intents i "
-                        "LEFT JOIN agent.approval_records a "
-                        "  ON a.tenant_id = i.tenant_id AND a.tool_intent_id = i.id "
-                        "WHERE i.tenant_id = %s::uuid AND i.run_id = %s::uuid AND i.invocation_key = %s "
-                        "FOR UPDATE OF i",
-                        (claim.tenant_id, claim.run_id, tool_call_id),
-                    ).fetchone()
-                    approved = False
-                    if intent_row is not None:
-                        if str(intent_row["request_sha256"]) != req_sha:
-                            return "DENIED", "INTENT_CONFLICT"
-                        if str(intent_row["status_code"]) in ("DONE", "CONFIRMED") or (
+
+                # W3-C-02: Enforce Persistent Goal tool & active-state authority on Plugin tools
+                goal_policy = resolve_persistent_goal_policy(conn, claim.tenant_id, claim.task_id, claim.goal_revision)
+                ok_goal, goal_reason = enforce_goal_policy(goal_policy, tool_name=tool)
+                if not ok_goal:
+                    return "DENIED", goal_reason
+
+                # W3-B-01: Enforce unified Root Run Budget authority (fail-closed)
+                try:
+                    _root_id, budget_cap, spent = resolve_root_run_and_budget(conn, claim.tenant_id, claim.run_id)
+                except RootRunUnresolvedError as exc:
+                    return "DENIED", exc.code
+                if budget_cap is not None and spent >= budget_cap:
+                    return "DENIED", "BUDGET_EXHAUSTED"
+
+                raw_risk_cls = str(
+                    (reg_manifest.risk_class if reg_manifest is not None else None)
+                    or resolved_meta.get("risk_class")
+                    or "external_irreversible"
+                ).lower()
+                risk_cls = (
+                    raw_risk_cls
+                    if raw_risk_cls in ("read", "write_reversible", "external_irreversible")
+                    else "external_irreversible"
+                )
+                intent_tool_key = f"plugin.{hashlib.sha256(tool.encode('utf-8')).hexdigest()[:32]}"
+                needs_approval = bool(
+                    (reg_manifest is not None and (reg_manifest.approval_required or reg_manifest.risk_class == "external_irreversible"))
+                    or resolved_meta.get("approval_required")
+                    or goal_policy.require_all_approvals
+                    or tool in goal_policy.approval_required_tools
+                )
+
+                # W3-B-01: Durable Effect Ledger / Intent admission & idempotency guard
+                intent_row = conn.execute(
+                    "SELECT i.id, i.status_code, i.request_sha256, a.decision_code, a.goal_revision AS app_rev, a.expires_at "
+                    "FROM agent.tool_intents i "
+                    "LEFT JOIN agent.approval_records a "
+                    "  ON a.tenant_id = i.tenant_id AND a.tool_intent_id = i.id "
+                    "WHERE i.tenant_id = %s::uuid AND i.run_id = %s::uuid AND i.invocation_key = %s "
+                    "FOR UPDATE OF i",
+                    (claim.tenant_id, claim.run_id, tool_call_id),
+                ).fetchone()
+                if intent_row is not None:
+                    if str(intent_row["request_sha256"]) != req_sha:
+                        return "DENIED", "INTENT_CONFLICT"
+                    ist = str(intent_row["status_code"] or "")
+                    if ist in ("UNKNOWN", "UNCERTAIN", "SENDING"):
+                        return "DENIED", "PLUGIN_UNKNOWN_EFFECT_REPLAY_DENIED"
+                    if needs_approval:
+                        approved = ist in ("DONE", "CONFIRMED") or (
                             str(intent_row["decision_code"] or "") == "APPROVED"
                             and int(intent_row["app_rev"] or 0) == claim.goal_revision
                             and (intent_row["expires_at"] is None or intent_row["expires_at"] > datetime.now(UTC))
-                        ):
-                            approved = True
-                    else:
-                        conn.execute(
-                            "INSERT INTO agent.tool_intents ("
-                            "  tenant_id, id, task_id, run_id, goal_revision, invocation_key, "
-                            "  tool_key, risk_class, status_code, request_sha256, safe_arguments_json, submissions"
-                            ") VALUES ("
-                            "  %s::uuid, gen_random_uuid(), %s::uuid, %s::uuid, %s, %s, "
-                            "  %s, %s, 'PENDING_APPROVAL', %s, %s::jsonb, 1"
-                            ") ON CONFLICT DO NOTHING",
-                            (
-                                claim.tenant_id,
-                                claim.task_id,
-                                claim.run_id,
-                                claim.goal_revision,
-                                tool_call_id,
-                                tool,
-                                str(reg_manifest.risk_class or "external_irreversible"),
-                                req_sha,
-                                json.dumps(args, default=str),
-                            ),
                         )
-                    if not approved:
+                        if not approved:
+                            return "PENDING_APPROVAL", "PLUGIN_APPROVAL_REQUIRED"
+                    conn.execute(
+                        "UPDATE agent.tool_intents SET status_code = 'SENDING', submissions = submissions + 1 "
+                        "WHERE tenant_id = %s::uuid AND id = %s::uuid",
+                        (claim.tenant_id, intent_row["id"]),
+                    )
+                else:
+                    init_status = "PENDING_APPROVAL" if needs_approval else "SENDING"
+                    conn.execute(
+                        "INSERT INTO agent.tool_intents ("
+                        "  tenant_id, id, task_id, run_id, goal_revision, invocation_key, "
+                        "  tool_key, risk_class, status_code, request_sha256, safe_arguments_json, submissions"
+                        ") VALUES ("
+                        "  %s::uuid, gen_random_uuid(), %s::uuid, %s::uuid, %s, %s, "
+                        "  %s, %s, %s, %s, %s::jsonb, 1"
+                        ") ON CONFLICT DO NOTHING",
+                        (
+                            claim.tenant_id,
+                            claim.task_id,
+                            claim.run_id,
+                            claim.goal_revision,
+                            tool_call_id,
+                            intent_tool_key,
+                            risk_cls,
+                            init_status,
+                            req_sha,
+                            json.dumps({"plugin_tool": tool, "args": args}, default=str),
+                        ),
+                    )
+                    if needs_approval:
                         return "PENDING_APPROVAL", "PLUGIN_APPROVAL_REQUIRED"
+
+            req_cap = str(resolved_meta.get("required_capability") or "") or None
             ok, reason, _rec = verify_plugin_execution_authority(
                 self.db,
                 tenant_id=claim.tenant_id,
                 workspace_id=ws_id,
-                plugin_id=str(meta["plugin_id"]),
-                expected_version=str(meta["version"]),
-                expected_digest=str(meta["content_digest"]),
+                plugin_id=str(resolved_meta["plugin_id"]),
+                expected_version=str(resolved_meta["version"]),
+                expected_digest=str(resolved_meta["content_digest"]),
                 required_capability=req_cap,
             )
             if not ok:
@@ -1324,19 +1407,52 @@ class ToolGateway:
 
         ex_fn = binder.get_tool_executor(tool)
         if ex_fn is None:
+            raw_ex = self.executors.get(tool)
+            if raw_ex is not None:
+                if callable(raw_ex):
+                    ex_fn = raw_ex
+                elif hasattr(raw_ex, "invoke"):
+                    def _invoke_exec(a: dict[str, Any], _e: Any = raw_ex, _t: str = tool) -> Any:
+                        return _e.invoke(_t, a)
+
+                    ex_fn = _invoke_exec
+                elif hasattr(raw_ex, "execute"):
+                    def _exec_fn(a: dict[str, Any], _e: Any = raw_ex, _tc: str = tool_call_id) -> Any:
+                        return _e.execute(_tc, a, None)
+
+                    ex_fn = _exec_fn
+        if ex_fn is None:
             return await asyncio.to_thread(
                 self._deny, claim, tool_call_id, tool, f"PLUGIN_EXECUTOR_UNAVAILABLE:{tool}", stream
             )
+
+        def _finalize_plugin_intent(final_status: str) -> None:
+            with self.db.tx(claim.tenant_id) as conn:
+                conn.execute(
+                    "UPDATE agent.tool_intents SET status_code = %s "
+                    "WHERE tenant_id = %s::uuid AND run_id = %s::uuid AND invocation_key = %s",
+                    (final_status, claim.tenant_id, claim.run_id, tool_call_id),
+                )
+
         try:
             res = ex_fn(dict(args))
             if inspect.isawaitable(res):
                 res = await res
             payload = res if isinstance(res, dict) else {"result": res}
+        except ExecutorUnknown as exc:
+            await asyncio.to_thread(_finalize_plugin_intent, "UNKNOWN")
+            unk_out = outcome("UNKNOWN", {"error": f"PLUGIN_EFFECT_UNKNOWN:{exc}"})
+            await asyncio.to_thread(self._record_head, claim, tool_call_id, tool, unk_out, stream)
+            return unk_out
         except Exception as exc:
+            await asyncio.to_thread(_finalize_plugin_intent, "FAILED")
             fail_out = outcome("FAILED", {"error": f"PLUGIN_EXECUTION_FAILED:{type(exc).__name__}:{exc}"})
             await asyncio.to_thread(self._record_head, claim, tool_call_id, tool, fail_out, stream)
             return fail_out
-        done_out = outcome("DONE", {"plugin_id": meta["plugin_id"], "version": meta["version"], **payload})
+        await asyncio.to_thread(_finalize_plugin_intent, "DONE")
+        done_out = outcome(
+            "DONE", {"plugin_id": resolved_meta["plugin_id"], "version": resolved_meta["version"], **payload}
+        )
         await asyncio.to_thread(self._record_head, claim, tool_call_id, tool, done_out, stream)
         return done_out
 
@@ -1540,6 +1656,23 @@ class ToolGateway:
         spec = ALL_REGISTERED_TOOLS.get(tool)
         if spec is None:
             return self._deny(claim, tool_call_id, tool, "unknown tool", stream)
+        from .goal_authority import enforce_goal_policy, resolve_persistent_goal_policy
+
+        def _check_goal_for_tool() -> tuple[bool, str]:
+            with self.db.tx(claim.tenant_id) as conn:
+                gp = resolve_persistent_goal_policy(conn, claim.tenant_id, claim.task_id, claim.goal_revision)
+                is_provider_tool = tool in ("connector_call", "web_search") or tool.startswith("mcp.")
+                prov = args.get("providerId") or args.get("provider")
+                return enforce_goal_policy(
+                    gp,
+                    tool_name=tool,
+                    provider_id=str(prov) if prov is not None else None,
+                    check_provider=is_provider_tool,
+                )
+
+        ok_goal_std, goal_reason_std = await asyncio.to_thread(_check_goal_for_tool)
+        if not ok_goal_std:
+            return await asyncio.to_thread(self._deny, claim, tool_call_id, tool, goal_reason_std, stream)
         if not Draft202012Validator(spec.parameters).is_valid(args):
             return await asyncio.to_thread(self._deny, claim, tool_call_id, tool, "schema", stream)
         if tool == "sandbox_exec":

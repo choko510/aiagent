@@ -321,16 +321,21 @@ class PostgresFeedbackLearningStore:
                 return
 
             if scope == FeedbackScope.PROJECT:
-                row = db_conn.execute(
-                    """
-                    SELECT 1 FROM agent.dev_projects
-                     WHERE tenant_id = %s::uuid AND id = %s
-                       AND owner_user_id = %s::uuid AND workspace_id = %s::uuid
-                    """,
-                    (tenant_id, scope_id, owner_user_id, workspace_id),
+                priv_dp = db_conn.execute(
+                    "SELECT to_regclass('agent.dev_projects') IS NOT NULL "
+                    "AND has_table_privilege(current_user, 'agent.dev_projects', 'SELECT') AS ok"
                 ).fetchone()
-                if row is not None:
-                    return
+                if priv_dp and priv_dp["ok"]:
+                    row = db_conn.execute(
+                        """
+                        SELECT 1 FROM agent.dev_projects
+                         WHERE tenant_id = %s::uuid AND id = %s
+                           AND owner_user_id = %s::uuid AND workspace_id = %s::uuid
+                        """,
+                        (tenant_id, scope_id, owner_user_id, workspace_id),
+                    ).fetchone()
+                    if row is not None:
+                        return
                 if _is_uuid(scope_id):
                     goal_row = db_conn.execute(
                         """
@@ -345,16 +350,21 @@ class PostgresFeedbackLearningStore:
                 raise PermissionError("project scope not found or not owned by caller")
 
             # FeedbackScope.WATCH
-            row = db_conn.execute(
-                """
-                SELECT 1 FROM agent.automation_watches
-                 WHERE tenant_id = %s::uuid AND watch_id = %s
-                   AND owner_user_id = %s::uuid AND workspace_id = %s::uuid
-                """,
-                (tenant_id, scope_id, owner_user_id, workspace_id),
+            priv_aw = db_conn.execute(
+                "SELECT to_regclass('agent.automation_watches') IS NOT NULL "
+                "AND has_table_privilege(current_user, 'agent.automation_watches', 'SELECT') AS ok"
             ).fetchone()
-            if row is not None:
-                return
+            if priv_aw and priv_aw["ok"]:
+                row = db_conn.execute(
+                    """
+                    SELECT 1 FROM agent.automation_watches
+                     WHERE tenant_id = %s::uuid AND watch_id = %s
+                       AND owner_user_id = %s::uuid AND workspace_id = %s::uuid
+                    """,
+                    (tenant_id, scope_id, owner_user_id, workspace_id),
+                ).fetchone()
+                if row is not None:
+                    return
             if _is_uuid(scope_id):
                 goal_row = db_conn.execute(
                     """

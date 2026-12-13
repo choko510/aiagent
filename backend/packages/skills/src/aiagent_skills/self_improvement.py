@@ -650,6 +650,10 @@ class PostgresSelfImprovementStore:
         retention_days: int = 90,
     ) -> LearningOptInPolicy:
         with self.db.tx(tenant_id) as conn:
+            conn.execute(
+                "SELECT pg_advisory_xact_lock(hashtext(%s))",
+                (f"camp_b_optin:{tenant_id}:{owner_user_id}:{workspace_id}",),
+            )
             row = conn.execute(
                 """INSERT INTO agent.learning_opt_in_policies
                    (tenant_id, owner_user_id, workspace_id, capture_enabled, candidate_generation_enabled,
@@ -711,30 +715,6 @@ class PostgresSelfImprovementStore:
         consent_scope: str = "workspace",
         conn: Any | None = None,
     ) -> VerifiedExperienceRecord:
-        if conn is not None:
-            pol_row = conn.execute(
-                "SELECT * FROM agent.learning_opt_in_policies "
-                "WHERE tenant_id = %s AND owner_user_id = %s AND workspace_id = %s",
-                (tenant_id, owner_user_id, workspace_id),
-            ).fetchone()
-            policy = (
-                self._policy_from_row(pol_row)
-                if pol_row is not None
-                else LearningOptInPolicy(
-                    tenant_id=tenant_id,
-                    owner_user_id=owner_user_id,
-                    workspace_id=workspace_id,
-                )
-            )
-        else:
-            policy = self.get_opt_in_policy(
-                tenant_id=tenant_id,
-                owner_user_id=owner_user_id,
-                workspace_id=workspace_id,
-            )
-        if not policy.capture_enabled:
-            raise SkillGovernanceError("experience capture is disabled by opt-in policy")
-
         if run_cancelled:
             raise SkillGovernanceError("cancelled run cannot be captured as learning experience (SSK-011)")
         if current_goal_revision is not None and goal_revision < current_goal_revision:
@@ -764,13 +744,79 @@ class PostgresSelfImprovementStore:
         sanitized_evidence = _sanitize_json_value(list(evidence_refs))
         sanitized_failure = sanitize_experience_text(failure_reason) if failure_reason is not None else None
         sanitized_feedback = _sanitize_json_value(user_feedback or {})
-        retention_expires_at = datetime.now(UTC) + timedelta(days=policy.retention_days)
         experience_id = uuid7()
 
         from contextlib import nullcontext
 
         tx_cm = nullcontext(conn) if conn is not None else self.db.tx(tenant_id)
+        def _is_valid_uuid(val: str) -> bool:
+            try:
+                import uuid as _uuid_mod
+                _uuid_mod.UUID(str(val))
+                return True
+            except Exception:
+                return False
+
         with tx_cm as active_conn:
+            # W3-B-02: Serialize experience capture against concurrent opt-in revocation / revision / verification updates
+            active_conn.execute(
+                "SELECT pg_advisory_xact_lock(hashtext(%s))",
+                (f"camp_b_optin:{tenant_id}:{owner_user_id}:{workspace_id}",),
+            )
+            pol_row = active_conn.execute(
+                "SELECT * FROM agent.learning_opt_in_policies "
+                "WHERE tenant_id = %s AND owner_user_id = %s AND workspace_id = %s",
+                (tenant_id, owner_user_id, workspace_id),
+            ).fetchone()
+            policy = (
+                self._policy_from_row(pol_row)
+                if pol_row is not None
+                else LearningOptInPolicy(
+                    tenant_id=tenant_id,
+                    owner_user_id=owner_user_id,
+                    workspace_id=workspace_id,
+                )
+            )
+            if not policy.capture_enabled:
+                raise SkillGovernanceError("experience capture is disabled by opt-in policy")
+
+            # Check authoritative task/run fence and verifier receipt inside the same tx when real UUIDs are provided
+            if _is_valid_uuid(run_id) and _is_valid_uuid(task_id):
+                run_task_row = active_conn.execute(
+                    "SELECT t.goal_revision, r.lease_epoch, r.cancel_requested, r.status_code "
+                    "FROM agent.runs r "
+                    "JOIN agent.tasks t ON t.tenant_id = r.tenant_id AND t.id = r.task_id "
+                    "WHERE r.tenant_id = %s::uuid AND r.id = %s::uuid AND r.task_id = %s::uuid "
+                    "FOR SHARE OF r",
+                    (tenant_id, run_id, task_id),
+                ).fetchone()
+                if run_task_row is not None:
+                    if bool(run_task_row["cancel_requested"]) or str(run_task_row["status_code"]) == "CANCELLED":
+                        raise SkillGovernanceError("cancelled run cannot be captured as learning experience (SSK-011)")
+                    if int(run_task_row["goal_revision"]) != int(goal_revision):
+                        raise SkillGovernanceError(
+                            f"stale goal_revision {goal_revision} != db {run_task_row['goal_revision']} (W3-B-02)"
+                        )
+                    if int(run_task_row["lease_epoch"]) != int(lease_epoch):
+                        raise SkillGovernanceError(
+                            f"stale lease_epoch {lease_epoch} != db {run_task_row['lease_epoch']} (W3-B-02)"
+                        )
+                    v_row = active_conn.execute(
+                        "SELECT verdict FROM agent.run_verifications "
+                        "WHERE tenant_id = %s::uuid AND run_id = %s::uuid "
+                        "ORDER BY verification_seq DESC LIMIT 1",
+                        (tenant_id, run_id),
+                    ).fetchone()
+                    if (
+                        v_row is not None
+                        and verdict == "VERIFIED_SUCCESS"
+                        and str(v_row["verdict"]).upper() not in ("VERIFIED", "VERIFIED_SUCCESS", "PASSED")
+                    ):
+                        raise SkillGovernanceError(
+                            f"verifier receipt mismatch: db verdict={v_row['verdict']} vs requested {verdict} (W3-B-02)"
+                        )
+
+            retention_expires_at = datetime.now(UTC) + timedelta(days=policy.retention_days)
             row = active_conn.execute(
                 """INSERT INTO agent.task_experiences
                    (tenant_id, experience_id, owner_user_id, workspace_id, task_id, run_id,

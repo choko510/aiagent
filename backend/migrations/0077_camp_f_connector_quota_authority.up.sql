@@ -130,3 +130,14 @@ GRANT SELECT, INSERT, UPDATE, DELETE ON agent.connector_quota_cooldowns TO aiage
 GRANT SELECT ON agent.connector_quota_erasure_ledger TO aiagent_api;
 GRANT SELECT, INSERT, UPDATE, DELETE ON agent.connector_quota_erasure_ledger TO aiagent_tool_gateway, aiagent_ops;
 GRANT SELECT ON agent.connector_quota_reservations, agent.connector_quota_cooldowns TO aiagent_sentinel;
+
+-- Wave-3 W3-F-01 / W3-B-01: Grant root-run spend summary execution to tool & model gateways
+DO $$
+BEGIN
+  IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'aiagent_tool_gateway') THEN
+    GRANT EXECUTE ON FUNCTION agent.run_cost_settlement_summary(uuid, uuid) TO aiagent_tool_gateway;
+  END IF;
+  IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'aiagent_model_gateway') THEN
+    GRANT EXECUTE ON FUNCTION agent.run_cost_settlement_summary(uuid, uuid) TO aiagent_model_gateway;
+  END IF;
+END $$;

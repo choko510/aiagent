@@ -406,6 +406,19 @@ BEGIN
                 tbl
             );
             EXECUTE format(
+                'GRANT DELETE ON agent.%I TO aiagent_api',
+                tbl
+            );
+            EXECUTE format(
+                'DROP POLICY IF EXISTS %I ON agent.%I',
+                tbl || '_api_privacy_erasure_only', tbl
+            );
+            EXECUTE format(
+                'CREATE POLICY %I ON agent.%I AS RESTRICTIVE FOR DELETE TO aiagent_api '
+                'USING (current_setting(''aiagent.privacy_erasure'', true) = ''1'')',
+                tbl || '_api_privacy_erasure_only', tbl
+            );
+            EXECUTE format(
                 'GRANT SELECT, INSERT, UPDATE, DELETE ON agent.%I TO aiagent_ops',
                 tbl
             );

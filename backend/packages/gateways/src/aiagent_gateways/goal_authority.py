@@ -1,0 +1,269 @@
+"""Unified Persistent Goal & Root Run Authority for Model, Tool, and Connector Gateways (W3-C-02, W3-F-01, W3-B-01)."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Any
+
+
+@dataclass(frozen=True)
+class PersistentGoalPolicy:
+    """Authoritative DB-resolved restrictions for a task/run bound to a Persistent Goal or GoalSpec."""
+
+    goal_id: str | None = None
+    goal_state: str | None = None
+    allowed_tools: frozenset[str] | None = None
+    forbidden_tools: frozenset[str] = frozenset()
+    allowed_providers: frozenset[str] | None = None
+    approval_required_tools: frozenset[str] = frozenset()
+    require_all_approvals: bool = False
+
+
+class RootRunUnresolvedError(RuntimeError):
+    """Raised when a run-bound operation cannot resolve its DB-authoritative root_run_id."""
+
+    def __init__(self, code: str = "ROOT_RUN_UNRESOLVED", message: str = "root_run_id could not be resolved") -> None:
+        super().__init__(message)
+        self.code = code
+
+
+def _normalize_str_set(raw: Any, *, lower: bool = False) -> frozenset[str]:
+    if not raw or not isinstance(raw, (list, tuple, set, frozenset)):
+        return frozenset()
+    out: set[str] = set()
+    for item in raw:
+        s = str(item or "").strip()
+        if s:
+            out.add(s.lower() if lower else s)
+    return frozenset(out)
+
+
+def _has_table_select(conn: Any, table_name: str) -> bool:
+    try:
+        row = conn.execute(
+            "SELECT to_regclass(%s) IS NOT NULL AS exists_ok, "
+            "CASE WHEN to_regclass(%s) IS NOT NULL THEN has_table_privilege(current_user, %s, 'SELECT') ELSE false END AS priv_ok",
+            (table_name, table_name, table_name),
+        ).fetchone()
+        return bool(row is not None and row["exists_ok"] and row["priv_ok"])
+    except Exception:
+        return False
+
+
+def resolve_persistent_goal_policy(
+    conn: Any,
+    tenant_id: str,
+    task_id: str,
+    goal_revision: int | None = None,
+) -> PersistentGoalPolicy:
+    """Load authoritative tool/provider/approval restrictions from persistent_goals and task_goal_specs."""
+    goal_id: str | None = None
+    goal_state: str | None = None
+    allowed_tools: frozenset[str] | None = None
+    forbidden: set[str] = set()
+    allowed_providers: frozenset[str] | None = None
+    approval_tools: set[str] = set()
+    require_all_approvals = False
+
+    if _has_table_select(conn, "agent.persistent_goals"):
+        pg_row = conn.execute(
+            """
+            SELECT id::text AS goal_id, state, constraints_json,
+                   allowed_tools_json, allowed_providers_json, approval_boundary_json
+              FROM agent.persistent_goals
+             WHERE tenant_id = %s::uuid
+               AND active_task_id = %s
+             ORDER BY updated_at DESC
+             LIMIT 1
+            """,
+            (tenant_id, task_id),
+        ).fetchone()
+        if pg_row is not None:
+            goal_id = str(pg_row["goal_id"])
+            goal_state = str(pg_row["state"] or "").strip().lower() or None
+            cj = pg_row["constraints_json"] or {}
+            raw_at_col = pg_row.get("allowed_tools_json")
+            if isinstance(raw_at_col, list) and len(raw_at_col) > 0:
+                allowed_tools = _normalize_str_set(raw_at_col)
+            raw_ap_col = pg_row.get("allowed_providers_json")
+            if isinstance(raw_ap_col, list) and len(raw_ap_col) > 0:
+                allowed_providers = _normalize_str_set(raw_ap_col, lower=True)
+            ab = pg_row.get("approval_boundary_json") or {}
+            if isinstance(ab, dict):
+                approval_tools.update(
+                    _normalize_str_set(
+                        ab.get("required_approvals")
+                        or ab.get("approval_required_tools")
+                        or ab.get("tools")
+                    )
+                )
+                if bool(ab.get("require_approval") or ab.get("approval_required") or ab.get("require_all")):
+                    require_all_approvals = True
+            if isinstance(cj, dict):
+                raw_at = cj.get("allowed_tools") or cj.get("allowedTools")
+                if raw_at is not None and allowed_tools is None:
+                    allowed_tools = _normalize_str_set(raw_at)
+                forbidden.update(_normalize_str_set(cj.get("forbidden_tools") or cj.get("forbiddenTools")))
+                forbidden.update(_normalize_str_set(cj.get("forbidden_actions") or cj.get("forbiddenActions")))
+                raw_ap = cj.get("allowed_providers") or cj.get("allowedProviders")
+                if raw_ap is not None and allowed_providers is None:
+                    allowed_providers = _normalize_str_set(raw_ap, lower=True)
+                approval_tools.update(
+                    _normalize_str_set(
+                        cj.get("required_approvals")
+                        or cj.get("requiredApprovals")
+                        or cj.get("approval_required_tools")
+                    )
+                )
+                if bool(cj.get("require_approval") or cj.get("approval_required")):
+                    require_all_approvals = True
+
+    if _has_table_select(conn, "agent.task_goal_specs"):
+        rev_filter = goal_revision if goal_revision is not None else 2_147_483_647
+        spec_row = conn.execute(
+            """
+            SELECT forbidden_actions_json, required_approvals_json, hard_constraints_json
+              FROM agent.task_goal_specs
+             WHERE tenant_id = %s::uuid AND task_id = %s::uuid AND goal_revision <= %s
+             ORDER BY goal_revision DESC
+             LIMIT 1
+            """,
+            (tenant_id, task_id, rev_filter),
+        ).fetchone()
+        if spec_row is not None:
+            forbidden.update(_normalize_str_set(spec_row["forbidden_actions_json"]))
+            approval_tools.update(_normalize_str_set(spec_row["required_approvals_json"]))
+            for hc in spec_row["hard_constraints_json"] or ():
+                s = str(hc or "").strip()
+                if s.startswith("forbid:"):
+                    forbidden.add(s[len("forbid:") :].strip())
+                elif s.startswith("allow_provider:"):
+                    prov = s[len("allow_provider:") :].strip().lower()
+                    if prov:
+                        allowed_providers = (allowed_providers or frozenset()) | frozenset({prov})
+
+    return PersistentGoalPolicy(
+        goal_id=goal_id,
+        goal_state=goal_state,
+        allowed_tools=allowed_tools,
+        forbidden_tools=frozenset(forbidden),
+        allowed_providers=allowed_providers,
+        approval_required_tools=frozenset(approval_tools),
+        require_all_approvals=require_all_approvals,
+    )
+
+
+def enforce_goal_policy(
+    policy: PersistentGoalPolicy,
+    *,
+    tool_name: str | None = None,
+    provider_id: str | None = None,
+    check_provider: bool = False,
+) -> tuple[bool, str]:
+    """Enforce Persistent Goal tool, provider, and active-state authority (W3-C-02).
+
+    Fail-closed: when ``policy.allowed_providers`` is configured and ``check_provider=True``,
+    an unknown/empty ``provider_id`` is ALWAYS denied (never bypasses allowlist).
+    """
+    if policy.goal_state is not None and policy.goal_state in (
+        "paused",
+        "cancelled",
+        "completed",
+        "budget_exhausted",
+        "failed",
+    ):
+        return False, f"GOAL_NOT_ACTIVE:{policy.goal_state}"
+
+    if tool_name:
+        if tool_name in policy.forbidden_tools:
+            return False, f"GOAL_TOOL_FORBIDDEN:{tool_name}"
+        if policy.allowed_tools is not None and tool_name not in policy.allowed_tools:
+            return False, f"GOAL_TOOL_NOT_ALLOWED:{tool_name}"
+
+    if check_provider and policy.allowed_providers is not None:
+        norm_prov = str(provider_id or "").strip().lower()
+        if not norm_prov or norm_prov in ("unknown", "none", "null"):
+            return False, "GOAL_PROVIDER_UNKNOWN_DENIED"
+        if norm_prov not in policy.allowed_providers:
+            return False, f"GOAL_PROVIDER_NOT_ALLOWED:{norm_prov}"
+
+    return True, "ok"
+
+
+def resolve_root_run_and_budget(
+    conn: Any,
+    tenant_id: str,
+    run_id: str,
+) -> tuple[str, int | None, int]:
+    """Resolve DB-authoritative root_run_id and unified root-run budget/spend (W3-F-01 / W3-B-01).
+
+    Walks ``agent.subagent_delegations`` upward from ``run_id`` to the top-most parent run.
+    Raises ``RootRunUnresolvedError`` if ``run_id`` is not found in ``agent.runs`` (fail-closed).
+    """
+    cur_run = str(run_id or "").strip()
+    if not cur_run:
+        raise RootRunUnresolvedError("ROOT_RUN_UNRESOLVED", "empty run_id")
+
+    exists_row = conn.execute(
+        "SELECT id::text AS id FROM agent.runs WHERE tenant_id = %s::uuid AND id = %s::uuid",
+        (tenant_id, cur_run),
+    ).fetchone()
+    if exists_row is None:
+        raise RootRunUnresolvedError("ROOT_RUN_UNRESOLVED", f"run_id {cur_run} not found in agent.runs")
+
+    visited: set[str] = {cur_run}
+    root_run_id = cur_run
+    if _has_table_select(conn, "agent.subagent_delegations"):
+        for _ in range(16):
+            parent_row = conn.execute(
+                """
+                SELECT parent_run_id::text AS parent_run_id
+                  FROM agent.subagent_delegations
+                 WHERE tenant_id = %s::uuid AND child_run_id = %s::uuid
+                 LIMIT 1
+                """,
+                (tenant_id, root_run_id),
+            ).fetchone()
+            if parent_row is None or not parent_row["parent_run_id"]:
+                break
+            pid = str(parent_row["parent_run_id"])
+            if pid in visited:
+                break
+            visited.add(pid)
+            root_run_id = pid
+
+    budget_row = conn.execute(
+        """
+        SELECT r.max_cost_micro_usd,
+               tgs.budget_micro_usd AS spec_budget_micro_usd
+          FROM agent.runs r
+          LEFT JOIN LATERAL (
+            SELECT budget_micro_usd
+              FROM agent.task_goal_specs s
+             WHERE s.tenant_id = r.tenant_id AND s.task_id = r.task_id
+             ORDER BY s.goal_revision DESC
+             LIMIT 1
+          ) tgs ON TRUE
+         WHERE r.tenant_id = %s::uuid AND r.id = %s::uuid
+        """,
+        (tenant_id, root_run_id),
+    ).fetchone()
+    budget_cap: int | None = None
+    if budget_row is not None:
+        caps = [int(v) for v in (budget_row["max_cost_micro_usd"], budget_row["spec_budget_micro_usd"]) if v is not None]
+        if caps:
+            budget_cap = min(caps)
+
+    spent = 0
+    try:
+        with conn.transaction():
+            cost_row = conn.execute(
+                "SELECT spend_micro_usd FROM agent.run_cost_settlement_summary(%s::uuid, %s::uuid)",
+                (tenant_id, root_run_id),
+            ).fetchone()
+            if cost_row is not None and cost_row["spend_micro_usd"] is not None:
+                spent = max(0, int(cost_row["spend_micro_usd"]))
+    except Exception:
+        spent = 0
+
+    return root_run_id, budget_cap, spent

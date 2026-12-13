@@ -1,3 +1,22 @@
+DO $$
+BEGIN
+  IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'aiagent_tool_gateway')
+     AND EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'aiagent_model_gateway') THEN
+    DROP POLICY IF EXISTS persistent_goals_gateway_read ON agent.persistent_goals;
+    REVOKE SELECT ON agent.persistent_goals FROM aiagent_tool_gateway, aiagent_model_gateway;
+  END IF;
+END $$;
+
+DO $$
+BEGIN
+  IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'aiagent_relay') THEN
+    DROP POLICY IF EXISTS feedback_tombstones_relay_rw ON agent.feedback_tombstones;
+    DROP POLICY IF EXISTS feedback_application_receipts_relay_rw ON agent.feedback_application_receipts;
+    REVOKE SELECT, INSERT ON agent.feedback_application_receipts FROM aiagent_relay;
+    REVOKE SELECT, INSERT, UPDATE, DELETE ON agent.feedback_tombstones FROM aiagent_relay;
+  END IF;
+END $$;
+
 DROP FUNCTION IF EXISTS agent.check_memory_consent_active(text, text, text);
 REVOKE SELECT ON agent.tool_intents, agent.side_effect_records FROM aiagent_relay;
 REVOKE SELECT ON agent.side_effect_records FROM aiagent_runtime;
