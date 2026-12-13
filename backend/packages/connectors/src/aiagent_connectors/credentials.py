@@ -381,6 +381,7 @@ class CredentialBrokerPort(Protocol):
         expected_version: int,
         refresh_fn: RefreshFn,
         now: datetime | None = None,
+        allow_without_refresh_token: bool = False,
     ) -> CredentialStatus: ...
 
     def store_secret(
@@ -462,6 +463,7 @@ class RefusingConnectorCredentialBroker:
         expected_version: int,
         refresh_fn: RefreshFn,
         now: datetime | None = None,
+        allow_without_refresh_token: bool = False,
     ) -> CredentialStatus:
         del scope, credential_ref, expected_version, refresh_fn, now
         return CredentialStatus(available=False, status="UNAVAILABLE", reason_code="CREDENTIAL_BROKER_NOT_WIRED")
@@ -751,6 +753,7 @@ class VaultConnectorCredentialBroker:
         expected_version: int,
         refresh_fn: RefreshFn,
         now: datetime | None = None,
+        allow_without_refresh_token: bool = False,
     ) -> CredentialStatus:
         lock = self._lock_for(scope, credential_ref)
         async with lock:
@@ -793,7 +796,7 @@ class VaultConnectorCredentialBroker:
             )
             plaintext = self.crypto.unseal(meta.key_version, nonce, ct, aad)
             material = SecretMaterial.from_sealed_json(plaintext)
-            if not material.has_refresh_token():
+            if not allow_without_refresh_token and not material.has_refresh_token():
                 self.store.cas_set_credential_state(
                     scope,
                     credential_ref,

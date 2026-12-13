@@ -2713,6 +2713,93 @@ pub fn build_connector_oauth_start_request(redirect_uri: &str) -> Result<Value, 
     Ok(json!({ "redirectUri": uri }))
 }
 
+/// Parsed response from `POST /v1/connectors/providers/{id}/oauth/start` (R16-07 / SPEC-GAP-0046).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConnectorOAuthStartResponse {
+    pub authorization_url: String,
+    pub state: String,
+    pub provider_id: String,
+}
+
+/// Parses `POST /v1/connectors/providers/{id}/oauth/start` response and validates scheme safety.
+pub fn parse_connector_oauth_start_response(
+    raw: &str,
+    fallback_provider_id: &str,
+) -> Result<ConnectorOAuthStartResponse, ContractError> {
+    let val: Value = serde_json::from_str(raw).map_err(|e| ContractError::InvalidContractValue {
+        operation: "connector_oauth_start_response",
+        field: "body",
+        reason: e.to_string(),
+    })?;
+    let auth_url = val
+        .get("authorizationUrl")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .unwrap_or("");
+    if !(auth_url.starts_with("https://") || auth_url.starts_with("http://")) {
+        return Err(ContractError::InvalidContractValue {
+            operation: "connector_oauth_start_response",
+            field: "authorizationUrl",
+            reason: "authorizationUrl must be an http(s) URL".to_owned(),
+        });
+    }
+    let state = val
+        .get("state")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .unwrap_or("")
+        .to_owned();
+    let provider_id = val
+        .get("providerId")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(fallback_provider_id)
+        .to_owned();
+    Ok(ConnectorOAuthStartResponse {
+        authorization_url: auth_url.to_owned(),
+        state,
+        provider_id,
+    })
+}
+
+/// Validates a browser `postMessage` OAuth callback event strictly against same-origin policy (R16-07).
+/// Rejects cross-origin messages, unexpected message types, or malformed provider IDs.
+pub fn validate_oauth_callback_post_message(
+    event_origin: &str,
+    expected_origin: &str,
+    msg_type: &str,
+    provider_id: &str,
+    code: &str,
+    state: &str,
+    redirect_uri: &str,
+) -> Result<(String, Value), ContractError> {
+    if event_origin.trim().is_empty() || event_origin.trim() != expected_origin.trim() {
+        return Err(ContractError::InvalidContractValue {
+            operation: "connector_oauth_callback_message",
+            field: "origin",
+            reason: "cross-origin postMessage rejected".to_owned(),
+        });
+    }
+    if msg_type.trim() != "aiagent:oauth_callback" {
+        return Err(ContractError::InvalidContractValue {
+            operation: "connector_oauth_callback_message",
+            field: "type",
+            reason: "unexpected postMessage type".to_owned(),
+        });
+    }
+    let pid = require_non_empty("connector_oauth_callback_message", "providerId", provider_id)?;
+    if pid.len() > 64 || !pid.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
+        return Err(ContractError::InvalidContractValue {
+            operation: "connector_oauth_callback_message",
+            field: "providerId",
+            reason: "invalid providerId".to_owned(),
+        });
+    }
+    let payload = build_connector_oauth_callback_request(code, state, redirect_uri)?;
+    Ok((pid.to_owned(), payload))
+}
+
 /// Builds `POST /v1/connectors/providers/{id}/oauth/callback` payload (`code`, `state`, `redirectUri`).
 pub fn build_connector_oauth_callback_request(
     code: &str,
@@ -3531,6 +3618,43 @@ mod tests {
         assert_eq!(keepa_bind["queryParamName"], "key");
         assert!(build_connector_api_key_bind_request("k", &[], None).is_err());
         assert!(build_connector_api_key_bind_request("k", &["s"], Some("bad;param")).is_err());
+
+        // R16-07: OAuth start response parsing & strict same-origin postMessage validation
+        let parsed = parse_connector_oauth_start_response(
+            r#"{"authorizationUrl":"https://idp.example.test/authorize?state=s1","state":"s1","providerId":"github_readonly"}"#,
+            "fallback",
+        )
+        .expect("valid start response");
+        assert_eq!(parsed.provider_id, "github_readonly");
+        assert!(parsed.authorization_url.starts_with("https://idp.example.test/authorize"));
+        assert!(parse_connector_oauth_start_response(
+            r#"{"authorizationUrl":"javascript:alert(1)","state":"s1"}"#,
+            "github_readonly",
+        )
+        .is_err());
+
+        let (pid, body) = validate_oauth_callback_post_message(
+            "https://app.example.test",
+            "https://app.example.test",
+            "aiagent:oauth_callback",
+            "github_readonly",
+            "code-xyz",
+            "state-xyz",
+            "https://app.example.test/v1/connectors/providers/github_readonly/oauth/callback",
+        )
+        .expect("same-origin callback accepted");
+        assert_eq!(pid, "github_readonly");
+        assert_eq!(body["code"], "code-xyz");
+        assert!(validate_oauth_callback_post_message(
+            "https://evil.example.test",
+            "https://app.example.test",
+            "aiagent:oauth_callback",
+            "github_readonly",
+            "code-xyz",
+            "state-xyz",
+            "https://app.example.test/v1/connectors/providers/github_readonly/oauth/callback",
+        )
+        .is_err());
     }
 
     #[test]

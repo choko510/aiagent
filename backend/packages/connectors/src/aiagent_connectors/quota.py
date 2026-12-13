@@ -118,10 +118,18 @@ def _normalize_required_str(value: str, *, field_name: str) -> str:
     return value.strip()
 
 
+ANON_CREDENTIAL_SCOPE_KEY = "__anonymous__"
+
+
 def _normalize_optional_str(value: str | None) -> str:
     if value is None:
         return ""
     return str(value).strip()
+
+
+def _db_cred_scope(value: str | None) -> str:
+    norm = _normalize_optional_str(value)
+    return norm if norm else ANON_CREDENTIAL_SCOPE_KEY
 
 
 def _cooldown_key(
@@ -259,6 +267,7 @@ class ErasureLedgerEntry:
     consumed_units: int
     consumed_cost_micro_usd: int
     created_at: datetime = field(default_factory=lambda: datetime.now(UTC))
+    operation_id: str = "*"
 
 
 @runtime_checkable
@@ -539,7 +548,7 @@ class InMemoryConnectorQuotaLedger:
         workspace = _normalize_required_str(workspace_id, field_name="workspace_id")
         provider = _normalize_required_str(provider_id, field_name="provider_id")
         operation = _normalize_required_str(operation_id, field_name="operation_id")
-        cred = _normalize_optional_str(credential_scope_key)
+        cred = _db_cred_scope(credential_scope_key)
         if policy.provider_id != provider:
             raise QuotaPolicyError("QUOTA_POLICY_PROVIDER_MISMATCH", "policy.provider_id mismatches provider_id")
 
@@ -985,7 +994,9 @@ class PostgresConnectorQuotaLedger:
         operation_id: str | None,
         credential_scope_key: str,
         window_start: datetime,
-        root_run_id: str | None,
+        window_seconds: int = 60,
+        enforce_credential_pool: bool = True,
+        root_run_id: str | None = None,
     ) -> None:
         if root_run_id:
             # Unified lock ordering matching PostgresSearchBudgetReserver
@@ -993,10 +1004,13 @@ class PostgresConnectorQuotaLedger:
                 "SELECT pg_advisory_xact_lock(hashtext('run_budget:' || %s || ':' || %s))",
                 (tenant_id, root_run_id),
             )
-        cred = _normalize_optional_str(credential_scope_key)
-        scope_part = f"cred:{cred}" if cred else f"tenant:{tenant_id}"
+        cred = _db_cred_scope(credential_scope_key)
+        use_global_pool = bool(enforce_credential_pool and cred != ANON_CREDENTIAL_SCOPE_KEY)
+        scope_part = f"pool:{cred}" if use_global_pool else f"tenant:{tenant_id}"
         op_part = _normalize_optional_str(operation_id) or "*"
-        pool_key = f"connector_quota:{scope_part}:{provider_id}:{op_part}:{int(window_start.timestamp())}"
+        pool_key = (
+            f"connector_quota:{scope_part}:{provider_id}:{op_part}:{int(window_start.timestamp())}:{window_seconds}"
+        )
         conn.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", (pool_key,))
 
     @staticmethod
@@ -1023,24 +1037,23 @@ class PostgresConnectorQuotaLedger:
                 credential_scope_key="",
             ),
         ]
-        cred = _normalize_optional_str(credential_scope_key)
-        if cred:
-            keys.extend(
-                [
-                    _cooldown_key(
-                        tenant_id=tenant_id,
-                        provider_id=provider_id,
-                        operation_id=operation_id,
-                        credential_scope_key=cred,
-                    ),
-                    _cooldown_key(
-                        tenant_id=tenant_id,
-                        provider_id=provider_id,
-                        operation_id=None,
-                        credential_scope_key=cred,
-                    ),
-                ]
-            )
+        cred = _db_cred_scope(credential_scope_key)
+        keys.extend(
+            [
+                _cooldown_key(
+                    tenant_id=tenant_id,
+                    provider_id=provider_id,
+                    operation_id=operation_id,
+                    credential_scope_key=cred,
+                ),
+                _cooldown_key(
+                    tenant_id=tenant_id,
+                    provider_id=provider_id,
+                    operation_id=None,
+                    credential_scope_key=cred,
+                ),
+            ]
+        )
         row = conn.execute(
             "SELECT MAX(retry_after_at) AS retry_after_at "
             "FROM agent.connector_quota_cooldowns "
@@ -1062,35 +1075,25 @@ class PostgresConnectorQuotaLedger:
         credential_scope_key: str,
         window_start: datetime,
     ) -> tuple[int, int, int]:
-        cred = _normalize_optional_str(credential_scope_key)
-        use_global_pool = bool(cred and policy.enforce_credential_pool)
+        cred = _db_cred_scope(credential_scope_key)
+        use_global_pool = bool(policy.enforce_credential_pool and cred != ANON_CREDENTIAL_SCOPE_KEY)
 
         if use_global_pool:
-            res_where = (
-                "provider_id = %s AND credential_scope_key = %s "
-                "AND window_start = %s AND window_seconds = %s"
-            )
+            res_where = "provider_id = %s AND credential_scope_key = %s AND window_start = %s AND window_seconds = %s"
             res_params: list[Any] = [provider_id, cred, window_start, policy.window_seconds]
-            era_where = (
-                "provider_id = %s AND credential_scope_key = %s "
-                "AND window_start = %s AND window_seconds = %s"
-            )
+            era_where = "provider_id = %s AND credential_scope_key = %s AND window_start = %s AND window_seconds = %s"
             era_params: list[Any] = [provider_id, cred, window_start, policy.window_seconds]
         else:
-            res_where = (
-                "tenant_id = %s AND provider_id = %s "
-                "AND window_start = %s AND window_seconds = %s"
-            )
+            res_where = "tenant_id = %s AND provider_id = %s AND window_start = %s AND window_seconds = %s"
             res_params = [tenant_id, provider_id, window_start, policy.window_seconds]
-            era_where = (
-                "tenant_id = %s AND provider_id = %s "
-                "AND window_start = %s AND window_seconds = %s"
-            )
+            era_where = "tenant_id = %s AND provider_id = %s AND window_start = %s AND window_seconds = %s"
             era_params = [tenant_id, provider_id, window_start, policy.window_seconds]
 
         if policy.operation_id is not None:
             res_where += " AND operation_id = %s"
             res_params.append(policy.operation_id)
+            era_where += " AND (operation_id = %s OR operation_id = '*')"
+            era_params.append(policy.operation_id)
 
         res_row = conn.execute(
             "SELECT "
@@ -1147,7 +1150,7 @@ class PostgresConnectorQuotaLedger:
         workspace = _normalize_required_str(workspace_id, field_name="workspace_id")
         provider = _normalize_required_str(provider_id, field_name="provider_id")
         operation = _normalize_required_str(operation_id, field_name="operation_id")
-        cred = _normalize_optional_str(credential_scope_key)
+        cred = _db_cred_scope(credential_scope_key)
         if policy.provider_id != provider:
             raise QuotaPolicyError("QUOTA_POLICY_PROVIDER_MISMATCH", "policy.provider_id mismatches provider_id")
 
@@ -1168,6 +1171,8 @@ class PostgresConnectorQuotaLedger:
                 operation_id=policy.operation_id,
                 credential_scope_key=cred,
                 window_start=window_start,
+                window_seconds=policy.window_seconds,
+                enforce_credential_pool=policy.enforce_credential_pool,
                 root_run_id=_normalize_optional_str(root_run_id) or None,
             )
 
@@ -1419,7 +1424,7 @@ class PostgresConnectorQuotaLedger:
     ) -> datetime:
         tenant = _normalize_required_str(tenant_id, field_name="tenant_id")
         provider = _normalize_required_str(provider_id, field_name="provider_id")
-        cred = _normalize_optional_str(credential_scope_key)
+        cred = _db_cred_scope(credential_scope_key)
         op = _normalize_optional_str(operation_id) or "*"
         ts = _utc_now(now)
         if retry_after_at is not None:
@@ -1537,8 +1542,15 @@ class PostgresConnectorQuotaLedger:
         ts = _utc_now(now)
         created: list[ErasureLedgerEntry] = []
         with self._tx(tenant) as conn:
+            # Lock affected rows deterministically to serialize against concurrent reserve/settle
+            conn.execute(
+                "SELECT reservation_id FROM agent.connector_quota_reservations "
+                "WHERE tenant_id = %s AND owner_user_id = %s ORDER BY reservation_id FOR UPDATE",
+                (tenant, owner),
+            ).fetchall()
+
             rows = conn.execute(
-                "SELECT provider_id, credential_scope_key, window_start, window_seconds, "
+                "SELECT provider_id, operation_id, credential_scope_key, window_start, window_seconds, "
                 "COALESCE(SUM(CASE "
                 "  WHEN state = 'RELEASED' THEN 0 "
                 "  WHEN state = 'SETTLED' THEN COALESCE(settled_calls, reserved_calls) "
@@ -1553,28 +1565,40 @@ class PostgresConnectorQuotaLedger:
                 "  ELSE reserved_cost_micro_usd END), 0)::bigint AS consumed_cost_micro_usd "
                 "FROM agent.connector_quota_reservations "
                 "WHERE tenant_id = %s AND owner_user_id = %s "
-                "GROUP BY provider_id, credential_scope_key, window_start, window_seconds",
+                "GROUP BY provider_id, operation_id, credential_scope_key, window_start, window_seconds "
+                "ORDER BY provider_id, operation_id, credential_scope_key, window_start, window_seconds",
                 (tenant, owner),
             ).fetchall()
 
             for row in rows:
-                c = int(_row_val(row, "consumed_calls", 4) or 0)
-                u = int(_row_val(row, "consumed_units", 5) or 0)
-                m = int(_row_val(row, "consumed_cost_micro_usd", 6) or 0)
+                c = int(_row_val(row, "consumed_calls", 5) or 0)
+                u = int(_row_val(row, "consumed_units", 6) or 0)
+                m = int(_row_val(row, "consumed_cost_micro_usd", 7) or 0)
                 if c == 0 and u == 0 and m == 0:
                     continue
                 summary_id = str(uuid.uuid4())
                 prov = str(_row_val(row, "provider_id", 0))
-                cred = str(_row_val(row, "credential_scope_key", 1) or "")
-                win_start = _utc_now(_row_val(row, "window_start", 2))
-                win_sec = int(_row_val(row, "window_seconds", 3))
+                op_id = str(_row_val(row, "operation_id", 1) or "*")
+                cred = _db_cred_scope(str(_row_val(row, "credential_scope_key", 2) or ""))
+                win_start = _utc_now(_row_val(row, "window_start", 3))
+                win_sec = int(_row_val(row, "window_seconds", 4))
+                self._acquire_locks(
+                    conn,
+                    tenant_id=tenant,
+                    provider_id=prov,
+                    operation_id=op_id,
+                    credential_scope_key=cred,
+                    window_start=win_start,
+                    window_seconds=win_sec,
+                    enforce_credential_pool=(cred != ANON_CREDENTIAL_SCOPE_KEY),
+                )
                 conn.execute(
                     "INSERT INTO agent.connector_quota_erasure_ledger ("
-                    "erasure_summary_id, tenant_id, provider_id, credential_scope_key, "
+                    "erasure_summary_id, tenant_id, provider_id, operation_id, credential_scope_key, "
                     "window_start, window_seconds, consumed_calls, consumed_units, "
                     "consumed_cost_micro_usd, created_at"
-                    ") VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
-                    (summary_id, tenant, prov, cred, win_start, win_sec, c, u, m, ts),
+                    ") VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
+                    (summary_id, tenant, prov, op_id, cred, win_start, win_sec, c, u, m, ts),
                 )
                 created.append(
                     ErasureLedgerEntry(
@@ -1588,6 +1612,7 @@ class PostgresConnectorQuotaLedger:
                         consumed_units=u,
                         consumed_cost_micro_usd=m,
                         created_at=ts,
+                        operation_id=op_id,
                     )
                 )
 

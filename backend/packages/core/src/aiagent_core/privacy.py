@@ -2922,6 +2922,27 @@ class PrivacyService:
                     [_scrub_secrets({"record_kind": "connector_credential_ref", **dict(r)}) for r in page],
                 )
 
+        if _can_query_table(conn, "agent.connector_quota_reservations", "SELECT"):
+            for page in _iter_paged(
+                conn,
+                f"""
+                SELECT tenant_id, reservation_id, owner_user_id, workspace_id,
+                       provider_id, operation_id, window_start, window_seconds,
+                       reserved_calls, reserved_units, reserved_cost_micro_usd,
+                       settled_calls, settled_units, settled_cost_micro_usd,
+                       state, reason_code, created_at, settled_at
+                FROM agent.connector_quota_reservations
+                WHERE tenant_id = %s{art_pred}
+                ORDER BY created_at ASC, reservation_id ASC
+                """,
+                (tenant_id, *art_extra),
+                batch_size=batch_size,
+            ):
+                yield (
+                    "connector_credentials",
+                    [_scrub_secrets({"record_kind": "connector_quota_reservation", **dict(r)}) for r in page],
+                )
+
         # 15. Browser sessions & learned actions (pg_browser_sessions; encrypted storage state excluded)
         if _can_query_table(conn, "agent.browser_sessions", "SELECT"):
             if subject_type == "user":
@@ -4731,6 +4752,52 @@ class PrivacyService:
                     "DELETE FROM agent.vision_consents WHERE tenant_id = %s AND artifact_id = ANY(%s::text[])",
                     (tenant_id, erased_artifact_ids),
                 )
+
+        # Preserve minimal non-PII quota consumption totals before deleting connector_quota_reservations rows
+        if (
+            subject_type == "user"
+            and _can_query_table(conn, "agent.connector_quota_reservations", "DELETE")
+            and _can_query_table(conn, "agent.connector_quota_erasure_ledger", "INSERT")
+        ):
+            conn.execute(
+                """
+                INSERT INTO agent.connector_quota_erasure_ledger (
+                    erasure_summary_id, tenant_id, provider_id, operation_id,
+                    credential_scope_key, window_start, window_seconds,
+                    consumed_calls, consumed_units, consumed_cost_micro_usd, created_at
+                )
+                SELECT
+                    'era_' || md5(random()::text || clock_timestamp()::text || provider_id || operation_id),
+                    tenant_id,
+                    provider_id,
+                    operation_id,
+                    credential_scope_key,
+                    window_start,
+                    window_seconds,
+                    COALESCE(SUM(CASE
+                        WHEN state = 'RELEASED' THEN 0
+                        WHEN state = 'SETTLED' THEN COALESCE(settled_calls, reserved_calls)
+                        ELSE reserved_calls END), 0)::integer,
+                    COALESCE(SUM(CASE
+                        WHEN state = 'RELEASED' THEN 0
+                        WHEN state = 'SETTLED' THEN COALESCE(settled_units, reserved_units)
+                        ELSE reserved_units END), 0)::integer,
+                    COALESCE(SUM(CASE
+                        WHEN state = 'RELEASED' THEN 0
+                        WHEN state = 'SETTLED' THEN COALESCE(settled_cost_micro_usd, reserved_cost_micro_usd)
+                        ELSE reserved_cost_micro_usd END), 0)::bigint,
+                    now()
+                FROM agent.connector_quota_reservations
+                WHERE tenant_id = %s AND owner_user_id = %s
+                GROUP BY tenant_id, provider_id, operation_id, credential_scope_key, window_start, window_seconds
+                HAVING COALESCE(SUM(CASE WHEN state = 'RELEASED' THEN 0 ELSE 1 END), 0) > 0
+                """,
+                (tenant_id, subject_id),
+            )
+            conn.execute(
+                "DELETE FROM agent.connector_quota_reservations WHERE tenant_id = %s AND owner_user_id = %s",
+                (tenant_id, subject_id),
+            )
 
         revoked_memories: list[tuple[str, str, str, int]] = []
         task_rows: list[Row] = []

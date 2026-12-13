@@ -1,6 +1,6 @@
 {
   "campaign": "CAMP-F",
-  "phase": "R14",
+  "phase": "R16-08",
   "base_main_sha": "f7918f5f21ed9430e8892f77b889916c1a81e276",
   "reviewers": [
     {
@@ -77,6 +77,73 @@
     "total_p0": 0,
     "total_p1_found": 3,
     "total_p1_fixed_and_verified": 3,
-    "open_p0_p1": 0
+    "open_p0_p1": 0,
+    "r16_p0_open": 0,
+    "r16_p1_found": 3,
+    "r16_p1_fixed_and_verified": 3,
+    "r16_p2_open": 0
+  },
+  "r16_reviewed_head": "6f8308d71182ba3c7cdd0d02cfca2d2038482535",
+  "r16_verdict": "CAMP_F_R16_CODE_ACCEPTED_WITH_EXTERNAL_GATES",
+  "r16_counterexample_audit": {
+    "lens_a_production_authority_credential_mcp": {
+      "scope": [
+        "R16-02",
+        "R16-06",
+        "R16-07-client-credentials"
+      ],
+      "findings_fixed_and_verified": [
+        {
+          "id": "R16-A-P1-01",
+          "location": "backend/packages/connectors/src/aiagent_connectors/dispatcher.py",
+          "issue": "ConnectorDispatcher.execute() ran adapter.check_preconditions() before production provider allowlist evaluation, allowing unallowlisted providers to return precondition observations instead of failing closed with 403 CONNECTOR_PRODUCTION_GATE_UNMET.",
+          "fix": "Enforced connector_availability_decision() in production before adapter.check_preconditions() and OAuth refresh, plus full evaluate_provider_production_gate() after credential inspection; verified 0 outbound HTTP calls in test_r16_02.",
+          "status": "FIXED_AND_VERIFIED"
+        },
+        {
+          "id": "R16-A-P1-02",
+          "location": "backend/packages/gateways/src/aiagent_gateways/mcp_executor.py",
+          "issue": "McpToolExecutor._before_effect_send() recorded idempotency_key during before_open, causing before_effect_send in the same execute() call to self-reject with mcp_write_idempotency_replay.",
+          "fix": "Passed record_idempotency=False on before_open and record_idempotency=True exclusively at the before_effect_send wire boundary; verified revoke/lease-loss/replay in test_r16_06.",
+          "status": "FIXED_AND_VERIFIED"
+        },
+        {
+          "id": "R16-A-P1-03",
+          "location": "backend/packages/connectors/src/aiagent_connectors/credentials.py",
+          "issue": "VaultConnectorCredentialBroker.single_flight_refresh() rejected OAuth2 client_credentials grants (which have no refresh_token) with NO_REFRESH_TOKEN.",
+          "fix": "Added allow_without_refresh_token=(oauth_cfg.grant_type == 'client_credentials') while preserving Vault client_id/client_secret across token rotation; verified in test_r16_07.",
+          "status": "FIXED_AND_VERIFIED"
+        }
+      ],
+      "verdict": "PASS"
+    },
+    "lens_b_pg_quota_concurrency_privacy": {
+      "scope": [
+        "R16-03",
+        "R16-04"
+      ],
+      "verified_invariants": [
+        "PostgresConnectorQuotaLedger auto-wired in ConnectorService; InMemoryConnectorQuotaLedger forbidden in production (503 DURABLE_QUOTA_REQUIRED).",
+        "Advisory lock buckets unified with window aggregation predicates for both enforce_credential_pool=True and False (exact 3/8 winners under 8-thread contention on real PG15).",
+        "Credential-less reservations and cooldowns normalized to __anonymous__ satisfying SQL CHECK constraints.",
+        "Per-operation_id precision preserved in agent.connector_quota_erasure_ledger (0075) and wired into PrivacyService DSAR export, Legal Hold, and Erasure.",
+        "Production service role aiagent_api RLS isolation and least-privilege TRUNCATE denial verified on real PG15."
+      ],
+      "verdict": "PASS"
+    },
+    "lens_c_composition_ui_evidence_ci": {
+      "scope": [
+        "R16-01",
+        "R16-05",
+        "R16-07"
+      ],
+      "verified_invariants": [
+        "ruff check . (0 errors) and ruff format --check . ../deploy/kvm (825 files formatted).",
+        "ConnectorDispatcher.execute() persists observations/evidence to CAMP-G CanonicalEvidenceStore with verification_status='unverified', Amazon Creators digest_only enforced, and zero credential leaks.",
+        "Rust client-app-web OAuth start -> popup -> same-origin MessageEvent -> authenticated POST callback -> console refresh verified (cargo clippy wasm32 0 warnings, cargo test 94 passed).",
+        "Real Chromium (Playwright) browser E2E verified popup flow, history.replaceState URL stripping, zero HTML secret echo, cross-origin postMessage rejection, state replay/mismatch/unauthenticated POST rejection."
+      ],
+      "verdict": "PASS"
+    }
   }
 }

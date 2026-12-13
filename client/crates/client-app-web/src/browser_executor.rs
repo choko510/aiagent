@@ -9249,7 +9249,100 @@ pub mod wasm_net {
         });
     }
 
-    pub fn spawn_refresh_console_subtab(with_ctrl: ControllerAccessor, patch_ui: fn()) {
+    static OAUTH_CALLBACK_LISTENER_INSTALLED: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+fn install_connector_oauth_callback_listener(
+    expected_origin: String,
+    csrf_hint: Option<String>,
+    with_ctrl: ControllerAccessor,
+    patch_ui: fn(),
+) {
+    if OAUTH_CALLBACK_LISTENER_INSTALLED
+        .compare_exchange(
+            false,
+            true,
+            std::sync::atomic::Ordering::SeqCst,
+            std::sync::atomic::Ordering::SeqCst,
+        )
+        .is_err()
+    {
+        return;
+    }
+    let Some(win) = web_sys::window() else {
+        return;
+    };
+    let on_msg = Closure::<dyn FnMut(web_sys::MessageEvent)>::new(move |ev: web_sys::MessageEvent| {
+        let ev_origin = ev.origin();
+        if ev_origin != expected_origin {
+            return;
+        }
+        let Ok(raw_json) = js_sys::JSON::stringify(&ev.data()) else {
+            return;
+        };
+        let Some(raw_str) = raw_json.as_string() else {
+            return;
+        };
+        let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw_str) else {
+            return;
+        };
+        let msg_type = val.get("type").and_then(|v| v.as_str()).unwrap_or("");
+        let Some(payload) = val.get("payload") else {
+            return;
+        };
+        let provider_id = payload.get("providerId").and_then(|v| v.as_str()).unwrap_or("");
+        let code = payload.get("code").and_then(|v| v.as_str()).unwrap_or("");
+        let state = payload.get("state").and_then(|v| v.as_str()).unwrap_or("");
+        let redirect_uri = payload.get("redirectUri").and_then(|v| v.as_str()).unwrap_or("");
+        let Ok((pid, cb_body)) = crate::workspace_contracts::validate_oauth_callback_post_message(
+            &ev_origin,
+            &expected_origin,
+            msg_type,
+            provider_id,
+            code,
+            state,
+            redirect_uri,
+        ) else {
+            return;
+        };
+        let req_origin = expected_origin.clone();
+        let req_csrf = csrf_hint.clone();
+        wasm_bindgen_futures::spawn_local(async move {
+            let mut active_csrf = req_csrf;
+            with_ctrl(&mut |c| {
+                if let Some(ref tok) = c.state.session.csrf_token {
+                    active_csrf = Some(tok.expose().to_owned());
+                }
+            });
+            let path = format!(
+                "{}/{pid}/oauth/callback",
+                client_transport::routes::ROUTE_CONNECTORS
+            );
+            if let Ok(req) = build_workspace_api_request(
+                &req_origin,
+                HttpMethod::Post,
+                &path,
+                active_csrf.as_deref(),
+                None,
+                Some(cb_body.to_string()),
+            ) && let Ok((status, _)) = execute_api_json::<serde_json::Value>(&req).await
+            {
+                with_ctrl(&mut |c| {
+                    c.state.workspace.feedback_banner = Some(if (200..300).contains(&status) {
+                        format!("OAuth connection completed for {pid}.")
+                    } else {
+                        format!("OAuth callback failed for {pid} (HTTP {status}).")
+                    });
+                });
+                spawn_refresh_console_subtab(with_ctrl, patch_ui);
+            }
+        });
+    });
+    let _ = win.add_event_listener_with_callback("message", on_msg.as_ref().unchecked_ref());
+    on_msg.forget();
+}
+
+pub fn spawn_refresh_console_subtab(with_ctrl: ControllerAccessor, patch_ui: fn()) {
         spawn_local(async move {
             let Ok(origin) = app_origin() else {
                 return;
@@ -11618,7 +11711,7 @@ pub mod wasm_net {
                                     HttpMethod::Post,
                                     format!("{}/{target_id}/{suffix}", client_transport::routes::ROUTE_CONNECTORS),
                                     Some(body),
-                                    "refresh_console",
+                                    if is_oauth { "connector_oauth_started" } else { "refresh_console" },
                                 ))
                                 .map_err(|e| e.to_owned())
                         })
@@ -12329,6 +12422,19 @@ pub mod wasm_net {
                                 c.state.workspace.x_active_handoff = None;
                                 should_refresh_console = true;
                             }
+                            "connector_oauth_started" => {
+                                if let Ok(started) =
+                                    crate::workspace_contracts::parse_connector_oauth_start_response(
+                                        &raw, &target_id,
+                                    )
+                                {
+                                    c.state.workspace.feedback_banner = Some(format!(
+                                        "OAuth authorization window opened for {}.",
+                                        started.provider_id
+                                    ));
+                                }
+                                should_refresh_console = true;
+                            }
                             "refresh_console" => should_refresh_console = true,
                             "refresh_dev_cycle" => {
                                 c.state.workspace.dev_demo_decision = Some("APPROVED".to_owned());
@@ -12395,6 +12501,26 @@ pub mod wasm_net {
                             with_ctrl,
                             patch_ui,
                         );
+                    }
+                    if post_kind == "connector_oauth_started"
+                        && let Ok(started) =
+                            crate::workspace_contracts::parse_connector_oauth_start_response(
+                                &raw, &target_id,
+                            )
+                    {
+                        install_connector_oauth_callback_listener(
+                            origin.clone(),
+                            csrf.clone(),
+                            with_ctrl,
+                            patch_ui,
+                        );
+                        if let Some(win) = web_sys::window() {
+                            let _ = win.open_with_url_and_target_and_features(
+                                &started.authorization_url,
+                                "aiagent_connector_oauth",
+                                "width=560,height=680",
+                            );
+                        }
                     }
                     if should_refresh_mkt {
                         spawn_refresh_marketplace(with_ctrl, patch_ui);

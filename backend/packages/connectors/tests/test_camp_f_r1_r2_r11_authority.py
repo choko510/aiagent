@@ -73,19 +73,28 @@ class _FakeQuotaPgDb:
         if "pg_advisory_xact_lock" in norm:
             return _FakeCursorResult([])
 
+        if norm.startswith("SELECT reservation_id FROM agent.connector_quota_reservations"):
+            return _FakeCursorResult([])
+
         if norm.startswith("SELECT MAX(retry_after_at) AS retry_after_at FROM agent.connector_quota_cooldowns"):
             keys, now = params
             latest: datetime | None = None
             for k in keys:
                 rec = self.cooldowns.get(k)
-                if rec is not None and rec["retry_after_at"] > now and (latest is None or rec["retry_after_at"] > latest):
+                if (
+                    rec is not None
+                    and rec["retry_after_at"] > now
+                    and (latest is None or rec["retry_after_at"] > latest)
+                ):
                     latest = rec["retry_after_at"]
             return _FakeCursorResult([{"retry_after_at": latest}])
 
         if norm.startswith("INSERT INTO agent.connector_quota_cooldowns"):
             key, tenant, prov, op, cred, target, reason, ts = params
             existing = self.cooldowns.get(key)
-            final_target = target if existing is None or target > existing["retry_after_at"] else existing["retry_after_at"]
+            final_target = (
+                target if existing is None or target > existing["retry_after_at"] else existing["retry_after_at"]
+            )
             self.cooldowns[key] = {
                 "cooldown_key": key,
                 "tenant_id": tenant,
@@ -139,18 +148,17 @@ class _FakeQuotaPgDb:
                     used_calls += rec["reserved_calls"]
                     used_units += rec["reserved_units"]
                     used_cost += rec["reserved_cost_micro_usd"]
-            return _FakeCursorResult(
-                [{"used_calls": used_calls, "used_units": used_units, "used_cost": used_cost}]
-            )
+            return _FakeCursorResult([{"used_calls": used_calls, "used_units": used_units, "used_cost": used_cost}])
 
         if "FROM agent.connector_quota_erasure_ledger WHERE" in norm:
             use_global = "credential_scope_key = %s" in norm
+            has_op = "AND operation_id = %s" in norm
             used_calls = 0
             used_units = 0
             used_cost = 0
             for rec in self.erasure_ledger:
                 if use_global:
-                    prov, cred, win_start, win_sec = params
+                    prov, cred, win_start, win_sec = params[:4]
                     if (
                         rec["provider_id"] != prov
                         or rec["credential_scope_key"] != cred
@@ -159,7 +167,7 @@ class _FakeQuotaPgDb:
                     ):
                         continue
                 else:
-                    tenant, prov, win_start, win_sec = params
+                    tenant, prov, win_start, win_sec = params[:4]
                     if (
                         rec["tenant_id"] != tenant
                         or rec["provider_id"] != prov
@@ -167,12 +175,12 @@ class _FakeQuotaPgDb:
                         or rec["window_seconds"] != win_sec
                     ):
                         continue
+                if has_op and rec.get("operation_id") != params[4]:
+                    continue
                 used_calls += rec["consumed_calls"]
                 used_units += rec["consumed_units"]
                 used_cost += rec["consumed_cost_micro_usd"]
-            return _FakeCursorResult(
-                [{"used_calls": used_calls, "used_units": used_units, "used_cost": used_cost}]
-            )
+            return _FakeCursorResult([{"used_calls": used_calls, "used_units": used_units, "used_cost": used_cost}])
 
         if norm.startswith("INSERT INTO agent.connector_quota_reservations"):
             (
@@ -217,7 +225,9 @@ class _FakeQuotaPgDb:
             }
             return _FakeCursorResult([])
 
-        if norm.startswith("SELECT state, reserved_calls, reserved_units, reserved_cost_micro_usd FROM agent.connector_quota_reservations"):
+        if norm.startswith(
+            "SELECT state, reserved_calls, reserved_units, reserved_cost_micro_usd FROM agent.connector_quota_reservations"
+        ):
             reservation_id, tenant = params
             rec = self.reservations.get(reservation_id)
             if rec is None or rec["tenant_id"] != tenant:
@@ -237,9 +247,9 @@ class _FakeQuotaPgDb:
                 rec["settled_at"] = settled_at
             return _FakeCursorResult([])
 
-        if norm.startswith("SELECT provider_id, credential_scope_key, window_start, window_seconds"):
+        if norm.startswith("SELECT provider_id, operation_id, credential_scope_key, window_start, window_seconds"):
             tenant, owner = params
-            grouped: dict[tuple[str, str, datetime, int], list[int]] = {}
+            grouped: dict[tuple[str, str, str, datetime, int], list[int]] = {}
             for rec in self.reservations.values():
                 if rec["tenant_id"] != tenant or rec["owner_user_id"] != owner:
                     continue
@@ -255,7 +265,13 @@ class _FakeQuotaPgDb:
                     )
                 else:
                     c, u, m = rec["reserved_calls"], rec["reserved_units"], rec["reserved_cost_micro_usd"]
-                key = (rec["provider_id"], rec["credential_scope_key"], rec["window_start"], rec["window_seconds"])
+                key = (
+                    rec["provider_id"],
+                    rec["operation_id"],
+                    rec["credential_scope_key"],
+                    rec["window_start"],
+                    rec["window_seconds"],
+                )
                 totals = grouped.setdefault(key, [0, 0, 0])
                 totals[0] += c
                 totals[1] += u
@@ -263,6 +279,7 @@ class _FakeQuotaPgDb:
             rows = [
                 {
                     "provider_id": p,
+                    "operation_id": op,
                     "credential_scope_key": cred,
                     "window_start": ws,
                     "window_seconds": wsec,
@@ -270,17 +287,18 @@ class _FakeQuotaPgDb:
                     "consumed_units": t[1],
                     "consumed_cost_micro_usd": t[2],
                 }
-                for (p, cred, ws, wsec), t in grouped.items()
+                for (p, op, cred, ws, wsec), t in grouped.items()
             ]
             return _FakeCursorResult(rows)
 
         if norm.startswith("INSERT INTO agent.connector_quota_erasure_ledger"):
-            summary_id, tenant, prov, cred, win_start, win_sec, c, u, m, ts = params
+            summary_id, tenant, prov, op, cred, win_start, win_sec, c, u, m, ts = params
             self.erasure_ledger.append(
                 {
                     "erasure_summary_id": summary_id,
                     "tenant_id": tenant,
                     "provider_id": prov,
+                    "operation_id": op,
                     "credential_scope_key": cred,
                     "window_start": win_start,
                     "window_seconds": win_sec,
@@ -473,10 +491,18 @@ def test_quota_unknown_consumed_retains_consumption_and_release_requires_confirm
 def test_quota_fail_closed_on_unknown_or_negative_or_unbounded_ceilings() -> None:
     ledger = InMemoryConnectorQuotaLedger()
     bad_policies = [
-        ConnectorQuotaPolicy(provider_id="keepa", max_calls=10, max_units=None, max_cost_micro_usd=1000, require_known_ceiling=True),
-        ConnectorQuotaPolicy(provider_id="keepa", max_calls=10, max_units=10, max_cost_micro_usd=None, require_known_ceiling=True),
-        ConnectorQuotaPolicy(provider_id="keepa", max_calls=10, max_units=-1, max_cost_micro_usd=1000, require_known_ceiling=True),
-        ConnectorQuotaPolicy(provider_id="keepa", max_calls=10, max_units=10, max_cost_micro_usd=-5, require_known_ceiling=False),
+        ConnectorQuotaPolicy(
+            provider_id="keepa", max_calls=10, max_units=None, max_cost_micro_usd=1000, require_known_ceiling=True
+        ),
+        ConnectorQuotaPolicy(
+            provider_id="keepa", max_calls=10, max_units=10, max_cost_micro_usd=None, require_known_ceiling=True
+        ),
+        ConnectorQuotaPolicy(
+            provider_id="keepa", max_calls=10, max_units=-1, max_cost_micro_usd=1000, require_known_ceiling=True
+        ),
+        ConnectorQuotaPolicy(
+            provider_id="keepa", max_calls=10, max_units=10, max_cost_micro_usd=-5, require_known_ceiling=False
+        ),
         ConnectorQuotaPolicy(provider_id="keepa", max_calls=10, max_units=float("inf"), max_cost_micro_usd=1000),  # type: ignore[arg-type]
     ]
     for pol in bad_policies:
@@ -614,7 +640,9 @@ def test_quota_erasure_ledger_prevents_dsar_quota_bypass() -> None:
         requested_cost_micro_usd=9_000,
         now=BASE_NOW,
     )
-    ledger.settle(res.reservation_id, tenant_id="t1", actual_calls=2, actual_units=9, actual_cost_micro_usd=9_000, now=BASE_NOW)
+    ledger.settle(
+        res.reservation_id, tenant_id="t1", actual_calls=2, actual_units=9, actual_cost_micro_usd=9_000, now=BASE_NOW
+    )
 
     # Erase user reservations -> non-PII summary retained in erasure ledger
     summaries = ledger.erase_user_reservations(tenant_id="t1", owner_user_id="erased-user", now=BASE_NOW)

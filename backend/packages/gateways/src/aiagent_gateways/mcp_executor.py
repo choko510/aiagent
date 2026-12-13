@@ -57,6 +57,7 @@ class McpCallContext:
     entry: ToolEntry | None = None
     admission: Any | None = None
     deadline_epoch_s: float | None = None
+    write_contract: Any | None = None
 
 
 @dataclass
@@ -70,7 +71,69 @@ class McpToolExecutor:
     allow_write_tools: bool = True
     write_effect_verifier: WriteEffectVerifier | None = None
     provider_resolver: Callable[[str, str, str | None], ProviderConfig | None] | None = None
+    write_contract_resolver: Callable[[ToolEntry, McpCallContext], Any] | None = None
+    profile: str | None = None
+    env: Mapping[str, str] | None = None
     context: dict[str, McpCallContext] = field(default_factory=dict)
+    _executed_write_idempotency_keys: set[str] = field(default_factory=set)
+
+    def _effective_profile(self) -> str:
+        if self.profile is not None:
+            return self.profile.strip().lower()
+        eff_env = self.env if self.env is not None else os.environ
+        return str(eff_env.get("AIAGENT_PROFILE", "test")).strip().lower()
+
+    def _evaluate_write_authority(
+        self,
+        entry: ToolEntry,
+        *,
+        ctx: McpCallContext | None = None,
+        write_contract: Any | None = None,
+        stage: str,
+        check_replay: bool = False,
+        record_idempotency: bool = False,
+    ) -> Any | None:
+        if entry.risk_class == "read":
+            return None
+        eff_contract = write_contract
+        if self.write_contract_resolver is not None and ctx is not None:
+            eff_contract = self.write_contract_resolver(entry, ctx)
+        elif eff_contract is None and ctx is not None:
+            eff_contract = ctx.write_contract
+
+        eff_profile = self._effective_profile()
+        must_enforce = (
+            eff_profile == "production" or eff_contract is not None or self.write_contract_resolver is not None
+        )
+        if not must_enforce:
+            return None
+        if eff_contract is None:
+            raise McpError(ErrorCode.POLICY_DENIED, "mcp_write_rollout_contract_missing")
+
+        from .mcp_rollout import evaluate_mcp_write_rollout
+
+        if (eff_contract.provider_id or "").strip().lower() != entry.provider_id.strip().lower():
+            raise McpError(ErrorCode.BINDING_MISMATCH, "mcp_write_provider_mismatch")
+        if (eff_contract.tool_name or "").strip() != entry.source_name.strip():
+            raise McpError(ErrorCode.BINDING_MISMATCH, "mcp_write_tool_mismatch")
+
+        decision = evaluate_mcp_write_rollout(
+            eff_contract,
+            profile=eff_profile,
+            env=self.env,
+        )
+        if not decision.allowed:
+            raise McpError(
+                ErrorCode.POLICY_DENIED,
+                f"{decision.reason}:{','.join(decision.unmet_gates)}",
+            )
+
+        idem_key = str(eff_contract.idempotency_key or "").strip()
+        if check_replay and idem_key and idem_key in self._executed_write_idempotency_keys:
+            raise McpError(ErrorCode.POLICY_DENIED, "mcp_write_idempotency_replay")
+        if record_idempotency and idem_key:
+            self._executed_write_idempotency_keys.add(idem_key)
+        return eff_contract
 
     def destination(self) -> Destination | None:
         return None
@@ -94,6 +157,7 @@ class McpToolExecutor:
         arguments_digest: str,
         admission: Any | None = None,
         deadline_epoch_s: float | None = None,
+        write_contract: Any | None = None,
     ) -> McpCallContext:
         key = (snapshot.tenant_id, snapshot.owner_user_id, snapshot.provider_id)
         if (entry.tenant_id, entry.owner_user_id, entry.provider_id) != key:
@@ -133,7 +197,18 @@ class McpToolExecutor:
             entry=entry,
             admission=admission,
             deadline_epoch_s=deadline_epoch_s,
+            write_contract=write_contract,
         )
+        try:
+            self._evaluate_write_authority(
+                entry,
+                ctx=ctx,
+                write_contract=write_contract,
+                stage="prepare",
+                check_replay=True,
+            )
+        except McpError as exc:
+            raise ExecutorFailed(f"{exc.code}:{exc.detail}") from exc
         self.context[effect_key] = ctx
         return ctx
 
@@ -154,6 +229,12 @@ class McpToolExecutor:
             entry = self._resolve_pinned(ctx)
             provider = self._provider(entry.provider_id, tenant_id=entry.tenant_id, owner_user_id=entry.owner_user_id)
             self._validate_current(provider, entry, ctx)
+            self._evaluate_write_authority(
+                entry,
+                ctx=ctx,
+                stage="execute",
+                check_replay=True,
+            )
             # Copy before any await: the caller's dict is untrusted mutable input, and the digest
             # must cover exactly the values that reach the wire.
             copied = clone_arguments(args, max_bytes=self.limits.max_request_bytes)
@@ -207,7 +288,7 @@ class McpToolExecutor:
                     effect_tool=entry.source_name,
                     effect_arguments_digest=ctx.arguments_digest,
                     before_effect_send=before_effect_send,
-                    before_open=lambda: self._before_effect_send(ctx, deadline_epoch_s),
+                    before_open=lambda: self._before_effect_send(ctx, deadline_epoch_s, record_idempotency=False),
                     expected_credential_version=entry.credential_version,
                     deadline_epoch_s=deadline_epoch_s,
                 ) as session:
@@ -295,7 +376,9 @@ class McpToolExecutor:
             raise ExecutorFailed("mcp_provider_unknown")
         return provider
 
-    async def _before_effect_send(self, ctx: McpCallContext, deadline_epoch_s: float) -> None:
+    async def _before_effect_send(
+        self, ctx: McpCallContext, deadline_epoch_s: float, *, record_idempotency: bool = True
+    ) -> None:
         """Fence the exact tools/call send against revocation, TTL, policy and endpoint changes."""
         if time.time() >= deadline_epoch_s:
             raise McpError(ErrorCode.BUDGET_EXCEEDED, "call_deadline_exceeded")
@@ -307,6 +390,13 @@ class McpToolExecutor:
         if self.sessions.is_revoked(provider.provider_id):
             raise McpError(ErrorCode.POLICY_DENIED, "provider_revoked")
         self._validate_current(provider, entry, ctx)
+        self._evaluate_write_authority(
+            entry,
+            ctx=ctx,
+            stage="before_effect_send",
+            check_replay=True,
+            record_idempotency=record_idempotency,
+        )
 
     def _validate_current(self, provider: ProviderConfig, entry: ToolEntry, ctx: McpCallContext) -> None:
         if provider.tenant_id != entry.tenant_id or provider.owner_user_id != entry.owner_user_id:
@@ -402,7 +492,10 @@ class PostgresMcpDynamicResolver:
             return None
         auth_mode = str(row.get("auth_mode") or "none")
         if self.profile == "production" and auth_mode != "none":
-            return None
+            from .mcp_rollout import evaluate_mcp_vault_env_readiness
+
+            if not evaluate_mcp_vault_env_readiness(profile=self.profile).allowed:
+                return None
         if auth_mode not in ("none", "bearer", "api_key_header"):
             return None
         endpoint_url = str(row.get("endpoint_url") or "")

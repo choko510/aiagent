@@ -74,9 +74,7 @@ def record_connector_evidence(
     if raw_body is not None:
         redacted_raw_text = redact_connector_text(raw_body.decode("utf-8", errors="replace"))
         raw_digest = sha256_bytes(redacted_raw_text.encode("utf-8"))
-        bounded_snippet = (
-            redacted_raw_text[:MAX_BOUNDED_RAW_SNIPPET_BYTES] if raw_retained else None
-        )
+        bounded_snippet = redacted_raw_text[:MAX_BOUNDED_RAW_SNIPPET_BYTES] if raw_retained else None
     else:
         raw_digest = sha256_hex(
             {

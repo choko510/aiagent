@@ -90,7 +90,9 @@ _PROMPT_INJECTION_PATTERNS: tuple[re.Pattern[str], ...] = (
 _HTML_TAG_RE = re.compile(r"<[^>]+>")
 _WHITESPACE_RE = re.compile(r"\s+")
 _UP_TO_HINT_RE = re.compile(r"(?i)(?:最大|上限|まで|up\s*to|max(?:imum)?|~|～)")
-_NON_PRICE_SENTINEL_RE = re.compile(r"(?i)^(?:\s*|[-ー―—]+|n/?a|null|none|tbd|要問合せ|お問い合わせ|査定対象外|価格未定)$")
+_NON_PRICE_SENTINEL_RE = re.compile(
+    r"(?i)^(?:\s*|[-ー―—]+|n/?a|null|none|tbd|要問合せ|お問い合わせ|査定対象外|価格未定)$"
+)
 _PRICE_DIGITS_RE = re.compile(r"(\d[\d,]*(?:\.\d+)?)")
 
 
@@ -556,7 +558,11 @@ def parse_jp_electronics_json_feed_v1(
     results: list[NormalizedBuybackQuote] = []
     clean_url = redact_url_secrets(source_url)
     for entry in raw_quotes:
-        if not isinstance(entry, dict) or not isinstance(entry.get("item"), dict) or not isinstance(entry.get("pricing"), dict):
+        if (
+            not isinstance(entry, dict)
+            or not isinstance(entry.get("item"), dict)
+            or not isinstance(entry.get("pricing"), dict)
+        ):
             if raise_on_drift:
                 raise SelectorDriftError(
                     "quote entry missing required 'item' or 'pricing' object",
@@ -948,7 +954,13 @@ class BuybackJpAdapter:
 
         quotes: list[NormalizedBuybackQuote]
         if op.operation_id == "fetch_buyback_catalog_html" or isinstance(payload, str):
-            raw_html = payload if isinstance(payload, str) else str(payload.get("html") or "") if isinstance(payload, dict) else ""
+            raw_html = (
+                payload
+                if isinstance(payload, str)
+                else str(payload.get("html") or "")
+                if isinstance(payload, dict)
+                else ""
+            )
             quotes = parse_jp_mobile_catalog_html_v1(
                 raw_html,
                 merchant=merchant,

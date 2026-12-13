@@ -963,6 +963,7 @@ CAPABILITY_CONTRACTS: dict[str, ActivationContract] = {
     ),
 }
 
+
 def _evaluate_connectors_generic_live(
     profile: str,
     env: Mapping[str, str],

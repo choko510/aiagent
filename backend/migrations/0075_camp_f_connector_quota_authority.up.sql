@@ -59,6 +59,7 @@ CREATE TABLE IF NOT EXISTS agent.connector_quota_erasure_ledger (
     erasure_summary_id text PRIMARY KEY CHECK (length(erasure_summary_id) BETWEEN 8 AND 128),
     tenant_id uuid NOT NULL REFERENCES agent.tenants(id) ON DELETE CASCADE,
     provider_id text NOT NULL CHECK (provider_id ~ '^[a-z][a-z0-9]*(?:[-_][a-z0-9]+)*$'),
+    operation_id text NOT NULL DEFAULT '*' CHECK (length(operation_id) BETWEEN 1 AND 80),
     credential_scope_key text NOT NULL CHECK (length(credential_scope_key) BETWEEN 1 AND 256),
     window_start timestamptz NOT NULL,
     window_seconds integer NOT NULL CHECK (window_seconds BETWEEN 1 AND 86400),
@@ -69,7 +70,7 @@ CREATE TABLE IF NOT EXISTS agent.connector_quota_erasure_ledger (
 );
 
 CREATE INDEX IF NOT EXISTS idx_connector_quota_erasure_pool
-    ON agent.connector_quota_erasure_ledger (credential_scope_key, provider_id, window_start DESC);
+    ON agent.connector_quota_erasure_ledger (credential_scope_key, provider_id, operation_id, window_start DESC);
 
 ALTER TABLE agent.connector_quota_reservations ENABLE ROW LEVEL SECURITY;
 ALTER TABLE agent.connector_quota_reservations FORCE ROW LEVEL SECURITY;

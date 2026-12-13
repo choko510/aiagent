@@ -207,7 +207,9 @@ class _LoopbackTcpTransport:
                 resp_body = await asyncio.wait_for(reader.readexactly(cl), timeout=timeout_s)
             else:
                 resp_body = await asyncio.wait_for(reader.read(max_response_bytes + 1), timeout=timeout_s)
-            return HttpTransportResponse(status=status, headers=tuple(resp_headers), body=resp_body[:max_response_bytes])
+            return HttpTransportResponse(
+                status=status, headers=tuple(resp_headers), body=resp_body[:max_response_bytes]
+            )
         finally:
             writer.close()
 
@@ -368,17 +370,23 @@ async def test_keepa_e2e_jp_product_sentinels_key_redaction_and_all_endpoints() 
                         "stats": {
                             "current": [
                                 41800,  # 0: amazon (JPY integer yen)
-                                -1,     # 1: new (out of stock sentinel -> None, NEVER 0)
+                                -1,  # 1: new (out of stock sentinel -> None, NEVER 0)
                                 32500,  # 2: used
-                                120,    # 3: sales_rank
-                                -1, -1, -1,
+                                120,  # 3: sales_rank
+                                -1,
+                                -1,
+                                -1,
                                 42500,  # 7: new_fbm
                                 -1,
-                                -2,     # 9: warehouse (unknown sentinel -> None, NEVER 0)
+                                -2,  # 9: warehouse (unknown sentinel -> None, NEVER 0)
                                 41900,  # 10: new_fba
-                                -1, -1, -1, -1, -1,
-                                45,     # 16: rating
-                                1420,   # 17: review_count
+                                -1,
+                                -1,
+                                -1,
+                                -1,
+                                -1,
+                                45,  # 16: rating
+                                1420,  # 17: review_count
                                 41800,  # 18: buybox
                             ],
                             "buyBoxShipping": 0,
@@ -388,19 +396,25 @@ async def test_keepa_e2e_jp_product_sentinels_key_redaction_and_all_endpoints() 
                             "outOfStockPercentage90": 4,
                         },
                         "csv": [
-                            [kmin_1, 44000, kmin_2, 41800],         # 0: amazon
-                            [kmin_1, -1, kmin_2, -2],               # 1: new (sentinels only)
-                            [kmin_1, 32500],                        # 2: used
-                            [kmin_1, 150, kmin_2, 120],             # 3: sales_rank
-                            None, None, None,
-                            [kmin_1, 42500, 500],                   # 7: new_fbm (3-tuple)
+                            [kmin_1, 44000, kmin_2, 41800],  # 0: amazon
+                            [kmin_1, -1, kmin_2, -2],  # 1: new (sentinels only)
+                            [kmin_1, 32500],  # 2: used
+                            [kmin_1, 150, kmin_2, 120],  # 3: sales_rank
                             None,
-                            [kmin_1, -2],                           # 9: warehouse sentinel
-                            [kmin_1, 41900],                        # 10: new_fba
-                            None, None, None, None, None,
-                            [kmin_2, 45],                           # 16: rating -> 4.5
-                            [kmin_2, 1420],                         # 17: review_count
-                            [kmin_1, 44000, 0, kmin_2, 41800, 0],   # 18: buybox (3-tuple)
+                            None,
+                            None,
+                            [kmin_1, 42500, 500],  # 7: new_fbm (3-tuple)
+                            None,
+                            [kmin_1, -2],  # 9: warehouse sentinel
+                            [kmin_1, 41900],  # 10: new_fba
+                            None,
+                            None,
+                            None,
+                            None,
+                            None,
+                            [kmin_2, 45],  # 16: rating -> 4.5
+                            [kmin_2, 1420],  # 17: review_count
+                            [kmin_1, 44000, 0, kmin_2, 41800, 0],  # 18: buybox (3-tuple)
                         ],
                         "offers": [
                             {
@@ -488,7 +502,15 @@ async def test_keepa_e2e_jp_product_sentinels_key_redaction_and_all_endpoints() 
         )
 
         # 1. GET /product (JP domain=5, JPY integer yen)
-        prod_args = {"domain": 5, "asin": "B09XS7JWHH", "stats": 90, "history": 1, "offers": 20, "buybox": 1, "rating": 1}
+        prod_args = {
+            "domain": 5,
+            "asin": "B09XS7JWHH",
+            "stats": 90,
+            "history": 1,
+            "offers": 20,
+            "buybox": 1,
+            "rating": 1,
+        }
         obs = await svc.invoke_readonly(
             SCOPE,
             _ctx(KEEPA_PROVIDER_ID, "get_product", prod_args),
@@ -605,10 +627,14 @@ def test_keepa_malformed_csv_unknown_product_and_timestamp_skew() -> None:
                     "asin": "B000000001",
                     "title": "Corrupt CSV Item",
                     "csv": [
-                        [8_387_280, 1000, 8_388_000],       # 0: amazon odd length -> malformed
-                        [-50, 2000, 99_999_999, 3000],      # 1: new timestamp skew -> skipped
-                        None, None, None, None, None,
-                        [8_387_280, 1000],                  # 7: new_fbm stride 3 violated -> malformed
+                        [8_387_280, 1000, 8_388_000],  # 0: amazon odd length -> malformed
+                        [-50, 2000, 99_999_999, 3000],  # 1: new timestamp skew -> skipped
+                        None,
+                        None,
+                        None,
+                        None,
+                        None,
+                        [8_387_280, 1000],  # 7: new_fbm stride 3 violated -> malformed
                     ],
                     "stats": {"current": [-1, -2]},
                 },
@@ -668,7 +694,9 @@ async def test_keepa_429_refill_in_handling() -> None:
         svc.bind_credential(
             SCOPE,
             provider_id=KEEPA_PROVIDER_ID,
-            material=SecretMaterial(credential_type="api_key", _api_key="key_429_test", header_name="X-Api-Key", header_prefix=""),
+            material=SecretMaterial(
+                credential_type="api_key", _api_key="key_429_test", header_name="X-Api-Key", header_prefix=""
+            ),
             granted_scopes=("keepa:product:read",),
         )
         args = {"domain": 5, "asin": "B09XS7JWHH"}
@@ -816,7 +844,11 @@ async def test_amazon_creators_e2e_search_get_offers_v2_and_paapi5_403() -> None
                                         "isBuyBoxWinner": True,
                                         "price": {
                                             "money": {"amount": 41800, "currency": "JPY", "displayAmount": "¥41,800"},
-                                            "savingBasis": {"amount": 59400, "currency": "JPY", "displayAmount": "¥59,400"},
+                                            "savingBasis": {
+                                                "amount": 59400,
+                                                "currency": "JPY",
+                                                "displayAmount": "¥59,400",
+                                            },
                                         },
                                         "availability": {"type": "IN_STOCK", "message": "In Stock"},
                                         "merchantInfo": {"id": "AN1VRQENFRJN5", "name": "Amazon.co.jp"},
@@ -857,7 +889,9 @@ async def test_amazon_creators_e2e_search_get_offers_v2_and_paapi5_403() -> None
                                 "listings": [
                                     {
                                         "isBuyBoxWinner": True,
-                                        "price": {"money": {"amount": 41800, "currency": "JPY", "displayAmount": "¥41,800"}},
+                                        "price": {
+                                            "money": {"amount": 41800, "currency": "JPY", "displayAmount": "¥41,800"}
+                                        },
                                         "availability": {"type": "IN_STOCK", "message": "In Stock"},
                                         "merchantInfo": {"id": "AN1VRQENFRJN5", "name": "Amazon.co.jp"},
                                         "condition": {"value": "New"},

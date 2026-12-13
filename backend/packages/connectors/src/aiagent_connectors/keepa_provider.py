@@ -228,7 +228,9 @@ class KeepaQueryAuthTransport:
 def validate_keepa_domain(domain: Any) -> KeepaDomainSpec:
     """Validate Keepa marketplace domain integer and return its domain specification."""
     if isinstance(domain, bool) or not isinstance(domain, int):
-        raise ConnectorError("KEEPA_UNSUPPORTED_DOMAIN", "domain must be a supported integer domain ID", http_status=422)
+        raise ConnectorError(
+            "KEEPA_UNSUPPORTED_DOMAIN", "domain must be a supported integer domain ID", http_status=422
+        )
     spec = KEEPA_DOMAIN_SPECS.get(domain)
     if spec is None:
         raise ConnectorError(
@@ -319,7 +321,9 @@ def _split_identifier_batch(raw: Any, *, field_name: str) -> list[str]:
             raise ConnectorError("KEEPA_INVALID_INPUT", f"{field_name} list items must be strings", http_status=422)
         parts = list(raw)
     else:
-        raise ConnectorError("KEEPA_INVALID_INPUT", f"{field_name} must be a string or list of strings", http_status=422)
+        raise ConnectorError(
+            "KEEPA_INVALID_INPUT", f"{field_name} must be a string or list of strings", http_status=422
+        )
     if not parts or any(not p for p in parts):
         raise ConnectorError("KEEPA_INVALID_INPUT", f"{field_name} contains empty identifier", http_status=422)
     if len(parts) > KEEPA_MAX_BATCH_SIZE:
@@ -355,14 +359,20 @@ def estimate_keepa_token_ceiling(operation_id: str, arguments: Mapping[str, Any]
                 "get_product requires exactly one of 'asin' or 'code'",
                 http_status=422,
             )
-        items = _split_identifier_batch(arguments["asin"] if has_asin else arguments["code"], field_name="asin" if has_asin else "code")
+        items = _split_identifier_batch(
+            arguments["asin"] if has_asin else arguments["code"], field_name="asin" if has_asin else "code"
+        )
         count = len(items)
         base_per_item = 1
 
         offers_raw = arguments.get("offers")
         offers_cost = 0
         if offers_raw is not None:
-            if isinstance(offers_raw, bool) or not isinstance(offers_raw, int) or not (KEEPA_MIN_OFFERS <= offers_raw <= KEEPA_MAX_OFFERS):
+            if (
+                isinstance(offers_raw, bool)
+                or not isinstance(offers_raw, int)
+                or not (KEEPA_MIN_OFFERS <= offers_raw <= KEEPA_MAX_OFFERS)
+            ):
                 raise ConnectorError(
                     "KEEPA_INVALID_INPUT",
                     f"offers must be an integer between {KEEPA_MIN_OFFERS} and {KEEPA_MAX_OFFERS}",
@@ -383,10 +393,14 @@ def estimate_keepa_token_ceiling(operation_id: str, arguments: Mapping[str, Any]
     if operation_id == "find_products":
         selection = arguments.get("selection")
         if not isinstance(selection, Mapping) or not selection:
-            raise ConnectorError("KEEPA_INVALID_INPUT", "find_products requires non-empty selection object", http_status=422)
+            raise ConnectorError(
+                "KEEPA_INVALID_INPUT", "find_products requires non-empty selection object", http_status=422
+            )
         per_page_raw = selection.get("perPage", 50)
         if isinstance(per_page_raw, bool) or not isinstance(per_page_raw, int) or not (1 <= per_page_raw <= 10_000):
-            raise ConnectorError("KEEPA_INVALID_INPUT", "selection.perPage must be an integer in [1, 10000]", http_status=422)
+            raise ConnectorError(
+                "KEEPA_INVALID_INPUT", "selection.perPage must be an integer in [1, 10000]", http_status=422
+            )
         return 10 + math.ceil(per_page_raw / 100)
 
     raise ConnectorError("KEEPA_UNKNOWN_OPERATION", f"unknown Keepa operation: {operation_id!r}", http_status=422)
@@ -617,7 +631,9 @@ def _normalize_keepa_offers(raw_offers: Any, spec: KeepaDomainSpec) -> list[dict
     return out
 
 
-def _extract_pricing_details(prod: Mapping[str, Any], stats: Mapping[str, Any], spec: KeepaDomainSpec) -> dict[str, Any]:
+def _extract_pricing_details(
+    prod: Mapping[str, Any], stats: Mapping[str, Any], spec: KeepaDomainSpec
+) -> dict[str, Any]:
     """Extract tax-included, shipping, coupon, and points ONLY when explicitly present; else 'unknown'."""
     # Shipping: check explicit buyBoxShipping
     shipping_val: Any = "unknown"
@@ -629,7 +645,12 @@ def _extract_pricing_details(prod: Mapping[str, Any], stats: Mapping[str, Any], 
     # Coupon: Keepa `coupon` is [oneTimeAbsoluteOrNegPercent, subscribeAndSave] when present
     coupon_val: Any = "unknown"
     raw_coupon = prod.get("coupon")
-    if isinstance(raw_coupon, list) and len(raw_coupon) >= 1 and isinstance(raw_coupon[0], int) and not isinstance(raw_coupon[0], bool):
+    if (
+        isinstance(raw_coupon, list)
+        and len(raw_coupon) >= 1
+        and isinstance(raw_coupon[0], int)
+        and not isinstance(raw_coupon[0], bool)
+    ):
         c0 = raw_coupon[0]
         if c0 < 0:
             coupon_val = {"type": "percent", "value": abs(c0)}
@@ -667,7 +688,9 @@ def _normalize_single_product(
     quality_issues: list[str] = []
 
     raw_domain = prod.get("domainId", fallback_domain_id)
-    spec = KEEPA_DOMAIN_SPECS.get(raw_domain) if isinstance(raw_domain, int) and not isinstance(raw_domain, bool) else None
+    spec = (
+        KEEPA_DOMAIN_SPECS.get(raw_domain) if isinstance(raw_domain, int) and not isinstance(raw_domain, bool) else None
+    )
     if spec is None:
         quality_issues.append(f"unknown_domain:{raw_domain!r}")
         spec = KeepaDomainSpec(0, "unknown", "UNKNOWN", 1, "und")
@@ -742,8 +765,12 @@ def _normalize_single_product(
         missing.append("product_data")
         quality_issues.append("unknown_product_record")
 
-    ean_list = [str(x) for x in prod.get("eanList", []) if isinstance(x, str)] if isinstance(prod.get("eanList"), list) else []
-    upc_list = [str(x) for x in prod.get("upcList", []) if isinstance(x, str)] if isinstance(prod.get("upcList"), list) else []
+    ean_list = (
+        [str(x) for x in prod.get("eanList", []) if isinstance(x, str)] if isinstance(prod.get("eanList"), list) else []
+    )
+    upc_list = (
+        [str(x) for x in prod.get("upcList", []) if isinstance(x, str)] if isinstance(prod.get("upcList"), list) else []
+    )
 
     offers = _normalize_keepa_offers(prod.get("offers"), spec)
     pricing_details = _extract_pricing_details(prod, stats, spec)
@@ -837,7 +864,9 @@ class KeepaConnectorAdapter:
         if op.operation_id == "search_products":
             term = arguments.get("term")
             if not isinstance(term, str) or not term.strip():
-                raise ConnectorError("KEEPA_INVALID_INPUT", "search_products requires a non-empty term", http_status=422)
+                raise ConnectorError(
+                    "KEEPA_INVALID_INPUT", "search_products requires a non-empty term", http_status=422
+                )
             estimate_keepa_token_ceiling(op.operation_id, arguments)
             return None
 
@@ -852,7 +881,9 @@ class KeepaConnectorAdapter:
             estimate_keepa_token_ceiling(op.operation_id, arguments)
             return None
 
-        raise ConnectorError("KEEPA_UNKNOWN_OPERATION", f"unsupported Keepa operation: {op.operation_id!r}", http_status=422)
+        raise ConnectorError(
+            "KEEPA_UNKNOWN_OPERATION", f"unsupported Keepa operation: {op.operation_id!r}", http_status=422
+        )
 
     def extract_page(
         self,
@@ -1083,7 +1114,9 @@ def build_keepa_manifest(
                 read_only=True,
                 enabled_by_default=True,
                 credential_type="api_key",
-                rate_limit=RateLimitSpec(requests_per_window=20, window_seconds=60, max_concurrency=2, max_retries=1, retry_after_cap_s=60.0),
+                rate_limit=RateLimitSpec(
+                    requests_per_window=20, window_seconds=60, max_concurrency=2, max_retries=1, retry_after_cap_s=60.0
+                ),
                 max_bytes=2_097_152,
                 max_pages=1,
                 max_items=100,
@@ -1113,7 +1146,9 @@ def build_keepa_manifest(
                 read_only=True,
                 enabled_by_default=True,
                 credential_type="api_key",
-                rate_limit=RateLimitSpec(requests_per_window=15, window_seconds=60, max_concurrency=2, max_retries=1, retry_after_cap_s=60.0),
+                rate_limit=RateLimitSpec(
+                    requests_per_window=15, window_seconds=60, max_concurrency=2, max_retries=1, retry_after_cap_s=60.0
+                ),
                 max_bytes=2_097_152,
                 max_pages=1,
                 max_items=100,
@@ -1148,7 +1183,9 @@ def build_keepa_manifest(
                 read_only=True,
                 enabled_by_default=True,
                 credential_type="api_key",
-                rate_limit=RateLimitSpec(requests_per_window=10, window_seconds=60, max_concurrency=1, max_retries=0, retry_after_cap_s=60.0),
+                rate_limit=RateLimitSpec(
+                    requests_per_window=10, window_seconds=60, max_concurrency=1, max_retries=0, retry_after_cap_s=60.0
+                ),
                 max_bytes=1_048_576,
                 max_pages=1,
                 max_items=500,
@@ -1169,7 +1206,9 @@ def build_keepa_manifest(
                 read_only=True,
                 enabled_by_default=True,
                 credential_type="api_key",
-                rate_limit=RateLimitSpec(requests_per_window=30, window_seconds=60, max_concurrency=2, max_retries=1, retry_after_cap_s=30.0),
+                rate_limit=RateLimitSpec(
+                    requests_per_window=30, window_seconds=60, max_concurrency=2, max_retries=1, retry_after_cap_s=30.0
+                ),
                 max_bytes=65_536,
                 max_pages=1,
                 max_items=1,

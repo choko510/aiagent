@@ -11,5 +11,22 @@
     "Read-only Vault readiness separated from write rollout (AIAGENT_MCP_WRITE_PRODUCTION_ENABLED=1 + independent write_effect_verifier)",
     "Missing owner_approval_id, verifier, idempotency_key, RunFence epoch/revision, or UNKNOWN reconciliation fails closed",
     "Builtin tool shadowing (e.g. web_search) and credential-injection schema parameters rejected by validate_mcp_tool_safety"
-  ]
+  ],
+  "r16_06_runtime_write_authority": {
+    "wired_stages": [
+      "prepare",
+      "execute",
+      "_before_effect_send"
+    ],
+    "enforced_controls": [
+      "evaluate_mcp_write_rollout",
+      "write_contract_resolver live re-evaluation",
+      "owner approval revocation block (0 sends)",
+      "RunFence lease_epoch/goal_revision loss block before send (0 sends)",
+      "idempotency_key replay protection (recorded strictly at before_effect_send)",
+      "independent write_effect_verifier & UNKNOWN reconciliation"
+    ],
+    "test": "tests/test_camp_f_r16_runtime_authority_pg.py::test_r16_06_mcp_write_runtime_authority_and_revocation_races",
+    "status": "PASS"
+  }
 }

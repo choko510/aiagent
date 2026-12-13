@@ -44,8 +44,9 @@ from .dispatcher import (
     ForwardProxyConnectorTransport,
     PermitIssuer,
 )
+from .quota import ConnectorQuotaLedger, ConnectorQuotaPolicy, PostgresConnectorQuotaLedger
 from .registry import ConnectorRegistry
-from .store import ConnectorStore, InMemoryConnectorStore
+from .store import ConnectorStore, InMemoryConnectorStore, PostgresConnectorStore
 
 
 def connector_availability_decision(
@@ -63,9 +64,7 @@ def connector_availability_decision(
         return False, "CONNECTORS_DISABLED"
     prof = (profile if profile is not None else config.profile()).strip().lower()
     if prof == "production":
-        dec = evaluate_connectors_generic_production_gate(
-            profile=prof, env=eff_env, provider_id=provider_id
-        )
+        dec = evaluate_connectors_generic_production_gate(profile=prof, env=eff_env, provider_id=provider_id)
         return dec.allowed, dec.reason
     return True, "OK"
 
@@ -86,6 +85,11 @@ class ConnectorService:
         allow_insecure_for_tests: bool = False,
         oauth_clients: Mapping[str, OAuthClientConfig] | None = None,
         allowed_redirect_uris: Sequence[str] | None = None,
+        quota_ledger: ConnectorQuotaLedger | None = None,
+        quota_policies: Mapping[tuple[str, str] | str, ConnectorQuotaPolicy] | None = None,
+        evidence_store: Any = None,
+        profile: str | None = None,
+        env: Mapping[str, str] | None = None,
     ) -> None:
         self.store = store or InMemoryConnectorStore()
         self.crypto = crypto
@@ -119,6 +123,19 @@ class ConnectorService:
             allow_insecure_for_tests=allow_insecure_for_tests,
         )
         self.transport: ConnectorEgressTransport = transport or ForwardProxyConnectorTransport()
+        eff_profile = (profile if profile is not None else config.profile(env)).strip().lower()
+        eff_quota_ledger = quota_ledger
+        if eff_quota_ledger is None and isinstance(self.store, PostgresConnectorStore):
+            eff_quota_ledger = PostgresConnectorQuotaLedger(self.store.db)
+        self.quota_ledger: ConnectorQuotaLedger | None = eff_quota_ledger
+
+        eff_evidence_store = evidence_store
+        if eff_evidence_store is None and isinstance(self.store, PostgresConnectorStore):
+            from aiagent_core.evidence import CanonicalEvidenceStore
+
+            eff_evidence_store = CanonicalEvidenceStore(db=self.store.db, profile=eff_profile)
+        self.evidence_store: Any = eff_evidence_store
+
         self.dispatcher = ConnectorDispatcher(
             registry=self.registry,
             store=self.store,
@@ -126,6 +143,11 @@ class ConnectorService:
             transport=self.transport,
             adapters=adapters or dict(BUILTIN_ADAPTERS),
             oauth_clients=oauth_clients,
+            quota_ledger=eff_quota_ledger,
+            quota_policies=quota_policies,
+            evidence_store=eff_evidence_store,
+            profile=profile,
+            env=env,
         )
 
     def _find_manifest(self, scope: ConnectorScope, provider_id: str) -> ConnectorManifest:

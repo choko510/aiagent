@@ -211,7 +211,9 @@ def validate_hotel_search_request(
         ci = date.fromisoformat(check_in_date)
         co = date.fromisoformat(check_out_date)
     except ValueError as exc:
-        raise HotelRequestValidationError("INVALID_STAY_DATES", "check_in_date or check_out_date is not a valid calendar date") from exc
+        raise HotelRequestValidationError(
+            "INVALID_STAY_DATES", "check_in_date or check_out_date is not a valid calendar date"
+        ) from exc
     if ci >= co:
         raise HotelRequestValidationError("INVALID_STAY_DATES", "check_in_date must be strictly before check_out_date")
 
@@ -263,11 +265,15 @@ def validate_hotel_search_request(
 
     cc = (booker_country or "").strip().upper()
     if not _COUNTRY_RE.match(cc):
-        raise HotelRequestValidationError("INVALID_BOOKER_COUNTRY", f"booker_country must be ISO-3166 alpha-2, got {booker_country!r}")
+        raise HotelRequestValidationError(
+            "INVALID_BOOKER_COUNTRY", f"booker_country must be ISO-3166 alpha-2, got {booker_country!r}"
+        )
 
     cur = (currency or "").strip().upper()
     if not _CURRENCY_RE.match(cur):
-        raise HotelRequestValidationError("INVALID_CURRENCY", f"currency must be ISO-4217 3-letter code, got {currency!r}")
+        raise HotelRequestValidationError(
+            "INVALID_CURRENCY", f"currency must be ISO-4217 3-letter code, got {currency!r}"
+        )
 
     return HotelSearchRequest(
         provider_id=provider_id,
@@ -376,7 +382,9 @@ class NormalizedHotelOffer(_StrictModel):
     unknown_fields: list[str] = Field(default_factory=list)
     url_hint: str | None = None
 
-    @field_validator("base_amount", "taxes_amount", "mandatory_fees_amount", "onsite_fees_amount", "total_amount", "penalty_amount")
+    @field_validator(
+        "base_amount", "taxes_amount", "mandatory_fees_amount", "onsite_fees_amount", "total_amount", "penalty_amount"
+    )
     @classmethod
     def _validate_money_str(cls, v: str | None) -> str | None:
         if v is None:
@@ -456,7 +464,9 @@ def _compute_offer_completeness(
     return "incomplete", unknown
 
 
-def _parse_amadeus_cancellation(policies: dict[str, Any]) -> tuple[CancellationStatus, str | None, str | None, str | None, str | None]:
+def _parse_amadeus_cancellation(
+    policies: dict[str, Any],
+) -> tuple[CancellationStatus, str | None, str | None, str | None, str | None]:
     refundable = policies.get("refundable")
     if isinstance(refundable, dict) and str(refundable.get("cancellationRefund") or "").upper() == "NON_REFUNDABLE":
         return "non_refundable", None, None, None, None
@@ -475,7 +485,9 @@ def _parse_amadeus_cancellation(policies: dict[str, Any]) -> tuple[CancellationS
     deadline = first.get("deadline") if isinstance(first.get("deadline"), str) and first.get("deadline") else None
     tz = first.get("timezone") if isinstance(first.get("timezone"), str) and first.get("timezone") else None
     penalty_amt = _decimal_str_or_none(first.get("amount"))
-    penalty_cur = str(first.get("currency")).upper() if isinstance(first.get("currency"), str) and first.get("currency") else None
+    penalty_cur = (
+        str(first.get("currency")).upper() if isinstance(first.get("currency"), str) and first.get("currency") else None
+    )
 
     if c_type == "FULL_STAY" and not deadline:
         return "non_refundable", None, tz, penalty_amt, penalty_cur
@@ -486,7 +498,9 @@ def _parse_amadeus_cancellation(policies: dict[str, Any]) -> tuple[CancellationS
     return "unknown", deadline, tz, penalty_amt, penalty_cur
 
 
-def _parse_parking_fields(raw_parking: Any) -> tuple[ParkingExists, ParkingCost, str | None, ParkingAvailability, ParkingReservationRequired]:
+def _parse_parking_fields(
+    raw_parking: Any,
+) -> tuple[ParkingExists, ParkingCost, str | None, ParkingAvailability, ParkingReservationRequired]:
     """Parse explicit parking metadata conservatively; missing info MUST remain 'unknown'."""
     if raw_parking is None:
         return "unknown", "unknown", None, "unknown", "unknown"
@@ -494,12 +508,14 @@ def _parse_parking_fields(raw_parking: Any) -> tuple[ParkingExists, ParkingCost,
     if isinstance(raw_parking, dict):
         exists_raw = raw_parking.get("exists")
         exists: ParkingExists = (
-            "yes" if exists_raw is True or str(exists_raw).lower() == "yes"
+            "yes"
+            if exists_raw is True or str(exists_raw).lower() == "yes"
             else ("no" if exists_raw is False or str(exists_raw).lower() == "no" else "unknown")
         )
         cost_raw = str(raw_parking.get("cost") or "").lower()
         cost: ParkingCost = (
-            "free" if exists == "yes" and cost_raw == "free"
+            "free"
+            if exists == "yes" and cost_raw == "free"
             else ("paid" if exists == "yes" and cost_raw == "paid" else "unknown")
         )
         detail = sanitize_hotel_text(raw_parking.get("fee_detail"), max_length=160)
@@ -509,7 +525,8 @@ def _parse_parking_fields(raw_parking: Any) -> tuple[ParkingExists, ParkingCost,
         )
         res_raw = raw_parking.get("reservation_required")
         res_req: ParkingReservationRequired = (
-            "yes" if res_raw is True or str(res_raw).lower() == "yes"
+            "yes"
+            if res_raw is True or str(res_raw).lower() == "yes"
             else ("no" if res_raw is False or str(res_raw).lower() == "no" else "unknown")
         )
         return exists, cost, detail, avail, res_req
@@ -597,7 +614,11 @@ def normalize_amadeus_hotel_offers(
             price = _as_dict(offer.get("price"))
             base_amt = _decimal_str_or_none(price.get("base"))
             total_amt = _decimal_str_or_none(price.get("total"))
-            currency = str(price.get("currency")).upper() if isinstance(price.get("currency"), str) and price.get("currency") else None
+            currency = (
+                str(price.get("currency")).upper()
+                if isinstance(price.get("currency"), str) and price.get("currency")
+                else None
+            )
 
             # Taxes, mandatory fees, and onsite fees: only known if explicitly provided.
             taxes_amt: str | None = None
@@ -615,7 +636,11 @@ def normalize_amadeus_hotel_offers(
                     else:
                         all_numeric = False
                 if all_numeric:
-                    taxes_amt = str(int(tax_sum)) if tax_sum == tax_sum.to_integral_value() else format(tax_sum.normalize(), "f")
+                    taxes_amt = (
+                        str(int(tax_sum))
+                        if tax_sum == tax_sum.to_integral_value()
+                        else format(tax_sum.normalize(), "f")
+                    )
             elif isinstance(raw_taxes, (int, float, str)):
                 taxes_amt = _decimal_str_or_none(raw_taxes)
 
@@ -625,7 +650,9 @@ def normalize_amadeus_hotel_offers(
             raw_cond = price.get("conditionalFees")
             cond_fees = [
                 c
-                for c in (sanitize_hotel_text(x, max_length=120) for x in (raw_cond if isinstance(raw_cond, list) else []))
+                for c in (
+                    sanitize_hotel_text(x, max_length=120) for x in (raw_cond if isinstance(raw_cond, list) else [])
+                )
                 if c
             ]
 
@@ -793,7 +820,9 @@ def normalize_rakuten_vacant_hotels(
 
             # Rakuten VacantHotelSearch does not include structured cancellation deadline -> MUST remain "unknown".
             c_status: CancellationStatus = "unknown"
-            avail_status: AvailabilityStatus = "available" if rb.get("reserveUrl") or chosen_amt is not None else "unknown"
+            avail_status: AvailabilityStatus = (
+                "available" if rb.get("reserveUrl") or chosen_amt is not None else "unknown"
+            )
 
             comp, unknown_fields = _compute_offer_completeness(
                 total_price_complete=total_complete,
@@ -1082,7 +1111,12 @@ class AmadeusHotelAdapter:
         op: ConnectorOperationSpec,
         arguments: dict[str, Any],
     ) -> NormalizedObservation | None:
-        if not op.read_only or op.risk_class != "read" or op.method != "GET" or _FORBIDDEN_WRITE_OP_RE.search(op.operation_id):
+        if (
+            not op.read_only
+            or op.risk_class != "read"
+            or op.method != "GET"
+            or _FORBIDDEN_WRITE_OP_RE.search(op.operation_id)
+        ):
             return _blocked_hotel_observation(
                 manifest=manifest,
                 op=op,
@@ -1207,7 +1241,12 @@ class RakutenTravelAdapter:
         op: ConnectorOperationSpec,
         arguments: dict[str, Any],
     ) -> NormalizedObservation | None:
-        if not op.read_only or op.risk_class != "read" or op.method != "GET" or _FORBIDDEN_WRITE_OP_RE.search(op.operation_id):
+        if (
+            not op.read_only
+            or op.risk_class != "read"
+            or op.method != "GET"
+            or _FORBIDDEN_WRITE_OP_RE.search(op.operation_id)
+        ):
             return _blocked_hotel_observation(
                 manifest=manifest,
                 op=op,

@@ -570,6 +570,8 @@ class EvidenceRef(_StrictModel):
     event_at: str | None = None
     raw_ref: str
     extractor_revision: str
+    canonical_observation_id: str | None = None
+    canonical_evidence_id: str | None = None
 
 
 class PaginationCoverage(_StrictModel):

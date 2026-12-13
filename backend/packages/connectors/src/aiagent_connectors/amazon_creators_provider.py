@@ -435,8 +435,16 @@ def _normalize_offers_v2(item: Mapping[str, Any]) -> tuple[list[dict[str, Any]],
         price_obj = _get_ci(listing, "price", "Price")
         money_obj = _get_ci(price_obj, "money", "Money") if isinstance(price_obj, Mapping) else None
         money = _normalize_money(money_obj) if money_obj is not None else _normalize_money(price_obj)
-        saving_basis = _normalize_money(_get_ci(price_obj, "savingBasis", "SavingBasis")) if isinstance(price_obj, Mapping) else None
-        price_per_unit = _normalize_money(_get_ci(price_obj, "pricePerUnit", "PricePerUnit")) if isinstance(price_obj, Mapping) else None
+        saving_basis = (
+            _normalize_money(_get_ci(price_obj, "savingBasis", "SavingBasis"))
+            if isinstance(price_obj, Mapping)
+            else None
+        )
+        price_per_unit = (
+            _normalize_money(_get_ci(price_obj, "pricePerUnit", "PricePerUnit"))
+            if isinstance(price_obj, Mapping)
+            else None
+        )
 
         avail = _get_ci(listing, "availability", "Availability")
         avail_map = avail if isinstance(avail, Mapping) else {}
@@ -591,7 +599,9 @@ class AmazonCreatorsAdapter:
         if op.operation_id == "get_items":
             item_ids = arguments.get("itemIds")
             if not isinstance(item_ids, list) or len(item_ids) == 0:
-                raise ConnectorError("CREATORS_INVALID_INPUT", "get_items requires non-empty itemIds list", http_status=422)
+                raise ConnectorError(
+                    "CREATORS_INVALID_INPUT", "get_items requires non-empty itemIds list", http_status=422
+                )
             if len(item_ids) > CREATORS_MAX_ITEMS_PER_REQUEST:
                 raise ConnectorError(
                     "CREATORS_MAX_ITEMS_EXCEEDED",
@@ -610,11 +620,11 @@ class AmazonCreatorsAdapter:
                 or not isinstance(item_count, int)
                 or not (1 <= item_count <= CREATORS_MAX_ITEMS_PER_REQUEST)
             ):
-                    raise ConnectorError(
-                        "CREATORS_MAX_ITEMS_EXCEEDED",
-                        f"search_items itemCount must be an integer between 1 and {CREATORS_MAX_ITEMS_PER_REQUEST}",
-                        http_status=422,
-                    )
+                raise ConnectorError(
+                    "CREATORS_MAX_ITEMS_EXCEEDED",
+                    f"search_items itemCount must be an integer between 1 and {CREATORS_MAX_ITEMS_PER_REQUEST}",
+                    http_status=422,
+                )
             search_keys = ("keywords", "actor", "artist", "author", "brand", "browseNodeId", "title")
             if not any(isinstance(arguments.get(k), str) and arguments[k].strip() for k in search_keys):
                 raise ConnectorError(
@@ -627,7 +637,9 @@ class AmazonCreatorsAdapter:
         if op.operation_id == "get_variations":
             asin = arguments.get("asin")
             if not isinstance(asin, str) or not _ASIN_RE.fullmatch(asin):
-                raise ConnectorError("CREATORS_INVALID_ASIN", "get_variations requires a valid 10-char ASIN", http_status=422)
+                raise ConnectorError(
+                    "CREATORS_INVALID_ASIN", "get_variations requires a valid 10-char ASIN", http_status=422
+                )
             return None
 
         if op.operation_id == "get_browse_nodes":
@@ -646,10 +658,14 @@ class AmazonCreatorsAdapter:
                 )
             for nid in node_ids:
                 if not isinstance(nid, str) or not _BROWSE_NODE_ID_RE.fullmatch(nid):
-                    raise ConnectorError("CREATORS_INVALID_BROWSE_NODE_ID", f"invalid browseNodeId: {nid!r}", http_status=422)
+                    raise ConnectorError(
+                        "CREATORS_INVALID_BROWSE_NODE_ID", f"invalid browseNodeId: {nid!r}", http_status=422
+                    )
             return None
 
-        raise ConnectorError("CREATORS_UNKNOWN_OPERATION", f"unsupported Creators operation: {op.operation_id!r}", http_status=422)
+        raise ConnectorError(
+            "CREATORS_UNKNOWN_OPERATION", f"unsupported Creators operation: {op.operation_id!r}", http_status=422
+        )
 
     def extract_page(
         self,
@@ -811,7 +827,9 @@ def build_amazon_creators_manifest(
                 read_only=True,
                 enabled_by_default=True,
                 credential_type="oauth2",
-                rate_limit=RateLimitSpec(requests_per_window=10, window_seconds=10, max_concurrency=1, max_retries=0, retry_after_cap_s=30.0),
+                rate_limit=RateLimitSpec(
+                    requests_per_window=10, window_seconds=10, max_concurrency=1, max_retries=0, retry_after_cap_s=30.0
+                ),
                 max_bytes=1_048_576,
                 max_pages=1,
                 max_items=CREATORS_MAX_ITEMS_PER_REQUEST,
@@ -845,7 +863,9 @@ def build_amazon_creators_manifest(
                 read_only=True,
                 enabled_by_default=True,
                 credential_type="oauth2",
-                rate_limit=RateLimitSpec(requests_per_window=10, window_seconds=10, max_concurrency=1, max_retries=0, retry_after_cap_s=30.0),
+                rate_limit=RateLimitSpec(
+                    requests_per_window=10, window_seconds=10, max_concurrency=1, max_retries=0, retry_after_cap_s=30.0
+                ),
                 max_bytes=1_048_576,
                 max_pages=1,
                 max_items=CREATORS_MAX_ITEMS_PER_REQUEST,
@@ -874,7 +894,9 @@ def build_amazon_creators_manifest(
                 read_only=True,
                 enabled_by_default=True,
                 credential_type="oauth2",
-                rate_limit=RateLimitSpec(requests_per_window=10, window_seconds=10, max_concurrency=1, max_retries=0, retry_after_cap_s=30.0),
+                rate_limit=RateLimitSpec(
+                    requests_per_window=10, window_seconds=10, max_concurrency=1, max_retries=0, retry_after_cap_s=30.0
+                ),
                 max_bytes=1_048_576,
                 max_pages=1,
                 max_items=10,
@@ -907,7 +929,9 @@ def build_amazon_creators_manifest(
                 read_only=True,
                 enabled_by_default=True,
                 credential_type="oauth2",
-                rate_limit=RateLimitSpec(requests_per_window=10, window_seconds=10, max_concurrency=1, max_retries=0, retry_after_cap_s=30.0),
+                rate_limit=RateLimitSpec(
+                    requests_per_window=10, window_seconds=10, max_concurrency=1, max_retries=0, retry_after_cap_s=30.0
+                ),
                 max_bytes=524_288,
                 max_pages=1,
                 max_items=CREATORS_MAX_BROWSE_NODES_PER_REQUEST,

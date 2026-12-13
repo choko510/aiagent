@@ -123,9 +123,10 @@ def test_r13_01_production_capability_gate_and_x_v2_isolation() -> None:
     """Scenario 1: Unconfigured/unallowed providers fail closed; X v2 write isolated."""
     assert migrate.APP_SCHEMA_VERSION >= 75
 
-    assert connector_availability_decision(
-        profile="production", env={"AIAGENT_CONNECTORS_ENABLED": "1"}
-    ) == (False, "CONNECTORS_PRODUCTION_DISABLED")
+    assert connector_availability_decision(profile="production", env={"AIAGENT_CONNECTORS_ENABLED": "1"}) == (
+        False,
+        "CONNECTORS_PRODUCTION_DISABLED",
+    )
 
     cap_off = capability_gate.evaluate_capability(
         "connectors_generic",
@@ -262,14 +263,31 @@ async def test_r13_03_keepa_query_secret_redaction_and_real_http_fixture(monkeyp
                         "lastUpdate": 7850000,
                         "stats": {
                             "current": [
-                                19800, 21500, -1, -1, -1, -1, -1, -1, -1, -1,
-                                21500, -1, -1, -1, -1, -1, -1, -1, 19800,
+                                19800,
+                                21500,
+                                -1,
+                                -1,
+                                -1,
+                                -1,
+                                -1,
+                                -1,
+                                -1,
+                                -1,
+                                21500,
+                                -1,
+                                -1,
+                                -1,
+                                -1,
+                                -1,
+                                -1,
+                                -1,
+                                19800,
                             ]
                         },
                         "csv": [
                             [7849000, 20500, 7850000, 19800],  # amazon JPY
-                            [7849000, -1, 7850000, 21500],     # new JPY with -1 sentinel
-                            [7849000, -2],                     # used missing sentinel
+                            [7849000, -1, 7850000, 21500],  # new JPY with -1 sentinel
+                            [7849000, -2],  # used missing sentinel
                         ],
                     }
                 ],
@@ -553,7 +571,12 @@ def test_r13_06_07_08_09_10_creators_buyback_hotel_mcp_and_canonical_evidence() 
 
         # Scenario 6 + 10: Amazon Creators API enforces digest_only (NO raw response persisted) + PA-API 5 403 detection
         assert AMAZON_CREATORS_MANIFEST.compliance.raw_response_retention == "digest_only"
-        assert detect_paapi5_deprecation_error(status_code=403, payload={"__type": "com.amazon.paapi5#AccessDeniedException"}) is not None
+        assert (
+            detect_paapi5_deprecation_error(
+                status_code=403, payload={"__type": "com.amazon.paapi5#AccessDeniedException"}
+            )
+            is not None
+        )
         creators_adapter = AmazonCreatorsAdapter()
         creators_page = creators_adapter.extract_page(
             AMAZON_CREATORS_MANIFEST,
@@ -634,15 +657,19 @@ def test_r13_06_07_08_09_10_creators_buyback_hotel_mcp_and_canonical_evidence() 
         assert receipt_keepa.verification_status == "unverified"
 
         # Scenario 7: Buyback JP — up_to vs firm, variant mismatch, robots deny
-        denied = validate_merchant_access("blocked_shop", registry={"blocked_shop":
-            MerchantPolicy(
-                merchant_id="blocked_shop",
-                display_name="Blocked",
-                origin="https://blocked.example",
-                tos_approved=False,
-                robots_allowed=False,
-                parser_format="jp_electronics_json_feed_v1",
-                evidence_ref="robots-deny-test",),}
+        denied = validate_merchant_access(
+            "blocked_shop",
+            registry={
+                "blocked_shop": MerchantPolicy(
+                    merchant_id="blocked_shop",
+                    display_name="Blocked",
+                    origin="https://blocked.example",
+                    tos_approved=False,
+                    robots_allowed=False,
+                    parser_format="jp_electronics_json_feed_v1",
+                    evidence_ref="robots-deny-test",
+                ),
+            },
         )
         assert not denied.allowed
         q_up_to = parse_jp_electronics_json_feed_v1(
@@ -662,7 +689,8 @@ def test_r13_06_07_08_09_10_creators_buyback_hotel_mcp_and_canonical_evidence() 
                     }
                 ],
             },
-            merchant="Fixture Electronics JP", source_url="https://fixture-buyback.example/feed.json",
+            merchant="Fixture Electronics JP",
+            source_url="https://fixture-buyback.example/feed.json",
             fetched_at="2026-12-13T05:00:00Z",
         )
         q_other_cap = parse_jp_electronics_json_feed_v1(
@@ -682,7 +710,8 @@ def test_r13_06_07_08_09_10_creators_buyback_hotel_mcp_and_canonical_evidence() 
                     }
                 ],
             },
-            merchant="Fixture Electronics JP", source_url="https://fixture-buyback.example/feed.json",
+            merchant="Fixture Electronics JP",
+            source_url="https://fixture-buyback.example/feed.json",
             fetched_at="2026-12-13T05:00:00Z",
         )
         assert q_up_to[0].quote_type == "up_to_advertised"

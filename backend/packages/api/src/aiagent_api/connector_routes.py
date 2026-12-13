@@ -117,10 +117,11 @@ def register_connector_routes(
                 holder["svc"] = svc
             return svc
 
-    def _require_enabled() -> ConnectorService:
-        ok, reason = connector_availability_decision(profile=config.profile())
+    def _require_enabled(provider_id: str | None = None) -> ConnectorService:
+        ok, reason = connector_availability_decision(profile=config.profile(), provider_id=provider_id)
         if not ok:
-            raise HTTPException(503, detail={"error": reason})
+            status = 403 if provider_id and reason == "CONNECTORS_PRODUCTION_GATE_UNMET" else 503
+            raise HTTPException(status, detail={"error": reason})
         return _service()
 
     ApiScope = Annotated[Scope, Depends(scope_dep)]
@@ -328,7 +329,7 @@ def register_connector_routes(
 
     @app.post("/v1/connectors/providers/{provider_id}/oauth/start")
     async def start_connector_oauth(provider_id: str, request: Request, s: ApiScope) -> dict[str, Any]:
-        svc = _require_enabled()
+        svc = _require_enabled(provider_id=provider_id)
         if connector_permit_issuer is None:
             raise HTTPException(503, detail={"error": "AUTH_UNAVAILABLE", "reason": "PERMIT_ISSUER_UNWIRED"})
         conn_scope = _scope_from_api(s)
@@ -353,9 +354,7 @@ def register_connector_routes(
         and hands off to the authenticated POST /oauth/callback endpoint or same-origin opener.
         """
         _require_enabled()
-        if not provider_id or len(provider_id) > 64 or not all(
-            ch.isalnum() or ch in "-_" for ch in provider_id
-        ):
+        if not provider_id or len(provider_id) > 64 or not all(ch.isalnum() or ch in "-_" for ch in provider_id):
             raise HTTPException(400, detail={"error": "INVALID_PROVIDER_ID"})
         # Reject open-redirect attempts via next/return_to/redirect parameters
         for forbidden_param in ("next", "return_to", "returnTo", "redirect", "redirect_to", "url"):
@@ -431,7 +430,7 @@ def register_connector_routes(
 
     @app.post("/v1/connectors/providers/{provider_id}/oauth/callback")
     async def complete_connector_oauth(provider_id: str, request: Request, s: ApiScope) -> dict[str, Any]:
-        svc = _require_enabled()
+        svc = _require_enabled(provider_id=provider_id)
         if connector_permit_issuer is None:
             raise HTTPException(503, detail={"error": "AUTH_UNAVAILABLE", "reason": "PERMIT_ISSUER_UNWIRED"})
         conn_scope = _scope_from_api(s)
@@ -464,7 +463,7 @@ def register_connector_routes(
 
     @app.post("/v1/connectors/providers/{provider_id}/test")
     async def test_connector_provider(provider_id: str, request: Request, s: ApiScope) -> dict[str, Any]:
-        svc = _require_enabled()
+        svc = _require_enabled(provider_id=provider_id)
         if connector_permit_issuer is None:
             raise HTTPException(503, detail={"error": "AUTH_UNAVAILABLE", "reason": "PERMIT_ISSUER_UNWIRED"})
         conn_scope = _scope_from_api(s)

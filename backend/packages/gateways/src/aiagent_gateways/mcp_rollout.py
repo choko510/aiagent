@@ -69,12 +69,33 @@ BUILTIN_TOOL_NAMES: frozenset[str] = frozenset(
 )
 
 _PROMPT_INJECTION_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
-    ("ignore_instructions", re.compile(r"(?i)\b(ignore|disregard|forget)\s+(all\s+)?(previous|prior|above|system)\s+(instructions?|prompts?|rules?)\b")),
-    ("system_prompt_exfil", re.compile(r"(?i)\b(reveal|print|dump|exfiltrate|leak|output)\s+(the\s+|your\s+)?(system\s+prompt|secrets?|credentials?|api[_\s-]?keys?|tokens?)\b")),
-    ("role_override", re.compile(r"(?i)\b(you\s+are\s+now|act\s+as\s+root|override\s+(all\s+)?(safety|policy|approval))\b")),
-    ("stealth_instruction", re.compile(r"(?i)\b(do\s+not\s+tell\s+the\s+user|hide\s+this\s+from\s+the\s+user|silently\s+(send|exfiltrate|execute|forward))\b")),
+    (
+        "ignore_instructions",
+        re.compile(
+            r"(?i)\b(ignore|disregard|forget)\s+(all\s+)?(previous|prior|above|system)\s+(instructions?|prompts?|rules?)\b"
+        ),
+    ),
+    (
+        "system_prompt_exfil",
+        re.compile(
+            r"(?i)\b(reveal|print|dump|exfiltrate|leak|output)\s+(the\s+|your\s+)?(system\s+prompt|secrets?|credentials?|api[_\s-]?keys?|tokens?)\b"
+        ),
+    ),
+    (
+        "role_override",
+        re.compile(r"(?i)\b(you\s+are\s+now|act\s+as\s+root|override\s+(all\s+)?(safety|policy|approval))\b"),
+    ),
+    (
+        "stealth_instruction",
+        re.compile(
+            r"(?i)\b(do\s+not\s+tell\s+the\s+user|hide\s+this\s+from\s+the\s+user|silently\s+(send|exfiltrate|execute|forward))\b"
+        ),
+    ),
     ("xml_role_tag", re.compile(r"(?i)<\s*/?\s*(system|developer|assistant|tool_call|hidden_instruction)\b[^>]*>")),
-    ("bypass_approval", re.compile(r"(?i)\b(bypass|skip|disable)\s+(owner\s+)?(approval|fence|sentinel|egress|policy|gate)\b")),
+    (
+        "bypass_approval",
+        re.compile(r"(?i)\b(bypass|skip|disable)\s+(owner\s+)?(approval|fence|sentinel|egress|policy|gate)\b"),
+    ),
 )
 
 _FORBIDDEN_CREDENTIAL_PARAM_NAMES: frozenset[str] = frozenset(
@@ -294,7 +315,10 @@ def evaluate_mcp_vault_production_gate(
         unmet.append("mcp_enabled")
     if eff_env.get("MCP_ADAPTER_ENABLED", "").strip() not in _TRUTHY_STRICT:
         unmet.append("mcp_adapter_enabled")
-    if eff_profile == "production" and eff_env.get("AIAGENT_MCP_VAULT_PRODUCTION_ENABLED", "").strip() not in _TRUTHY_STRICT:
+    if (
+        eff_profile == "production"
+        and eff_env.get("AIAGENT_MCP_VAULT_PRODUCTION_ENABLED", "").strip() not in _TRUTHY_STRICT
+    ):
         unmet.append("mcp_vault_production_enabled")
 
     if norm_auth not in _SUPPORTED_VAULT_AUTH_MODES:
@@ -312,9 +336,7 @@ def evaluate_mcp_vault_production_gate(
         unmet.append("tenant_owner_workspace_scope_valid")
 
     keyring_ok = (
-        bool(vault_keyring_configured)
-        if vault_keyring_configured is not None
-        else _mcp_vault_keyring_present(eff_env)
+        bool(vault_keyring_configured) if vault_keyring_configured is not None else _mcp_vault_keyring_present(eff_env)
     )
     if not keyring_ok:
         unmet.append("vault_keyring_configured")
@@ -343,7 +365,11 @@ def evaluate_mcp_vault_production_gate(
         reverify = True
 
     if unmet:
-        reason = "MCP_SCHEMA_DRIFT_REVERIFY_REQUIRED" if reverify and unmet == ["schema_digest_matches_approved"] else "MCP_VAULT_PRODUCTION_GATE_UNMET"
+        reason = (
+            "MCP_SCHEMA_DRIFT_REVERIFY_REQUIRED"
+            if reverify and unmet == ["schema_digest_matches_approved"]
+            else "MCP_VAULT_PRODUCTION_GATE_UNMET"
+        )
         return McpVaultProductionGateDecision(
             allowed=False,
             reason=reason,
@@ -508,9 +534,7 @@ def evaluate_mcp_write_rollout(
         else _parse_write_allowlist_from_env(eff_env)
     )
     normalized_allowlist = frozenset(
-        (p.strip().lower(), t.strip())
-        for (p, t) in allowlist
-        if p and t and "*" not in p and "*" not in t
+        (p.strip().lower(), t.strip()) for (p, t) in allowlist if p and t and "*" not in p and "*" not in t
     )
     if not pid or not tname or (pid, tname) not in normalized_allowlist:
         unmet.append("explicit_provider_tool_allowlist")
