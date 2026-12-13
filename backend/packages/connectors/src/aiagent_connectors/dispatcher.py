@@ -1216,7 +1216,11 @@ class ConnectorDispatcher:
                     except QuotaCooldownError as exc:
                         req_headers.clear()
                         auth_headers.clear()
-                        retry_s = max(1.0, (exc.retry_after_at - datetime.now(UTC)).total_seconds())
+                        retry_s = (
+                            max(1.0, (exc.retry_after_at - datetime.now(UTC)).total_seconds())
+                            if exc.retry_after_at is not None
+                            else 60.0
+                        )
                         return None, permit_used, cur_refreshed, retry_s, None, "QUOTA_COOLDOWN_ACTIVE"
                     except QuotaExceededError as exc:
                         req_headers.clear()
