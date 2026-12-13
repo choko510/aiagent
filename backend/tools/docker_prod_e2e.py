@@ -1750,7 +1750,7 @@ class ProdComposeE2EHarness:
             "    continue\n"
             "  if not cmd: continue\n"
             "  low = cmd.lower()\n"
-            "  if 'aiagent_sandbox.supervisor' in low or 'socket.create_connection' in low: continue\n"
+            "  if 'aiagent_sandbox.supervisor' in low or 'socket.create_connection' in low or low == 'runc init': continue\n"
             "  if any(tok in low for tok in ('chromium', 'chrome', 'playwright', 'browser_debug_worker')):\n"
             "    browser_procs.append({'pid': pid, 'cmd': cmd[:120]})\n"
             "  else:\n"
