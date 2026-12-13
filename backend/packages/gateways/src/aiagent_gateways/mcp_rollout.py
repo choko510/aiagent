@@ -165,6 +165,8 @@ def _mcp_vault_keyring_present(env: Mapping[str, str]) -> bool:
     return (
         _has_secret_in_env(env, "AIAGENT_MCP_VAULT_KEYS")
         or _has_secret_in_env(env, "AIAGENT_MCP_VAULT_KEY")
+        or _has_secret_in_env(env, "AIAGENT_MCP_KEYS")
+        or _has_secret_in_env(env, "AIAGENT_MCP_KEY")
         or _has_secret_in_env(env, "AIAGENT_CONNECTOR_KEYS")
         or _has_secret_in_env(env, "AIAGENT_CONNECTOR_KEY")
     )

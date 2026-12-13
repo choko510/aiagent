@@ -889,6 +889,17 @@ def create_app(
     )
     resolved_radar_providers = radar_allowed_providers if radar_allowed_providers is not None else env_radar_providers
     resolved_radar_domains = radar_allowed_domains if radar_allowed_domains is not None else env_radar_domains
+    eff_sentinel = sentinel
+    if eff_sentinel is None:
+        _api_sentinel_ep = os.environ.get("AIAGENT_SENTINEL_ENDPOINT")
+        _api_sentinel_key = config.secret("AIAGENT_API_SENTINEL_RPC_KEY", required=False)
+        if _api_sentinel_ep and _api_sentinel_key is not None:
+            from aiagent_core.rpc import RpcClient
+            from aiagent_gateways.sentinel_port import RpcSentinel
+
+            eff_sentinel = RpcSentinel(RpcClient(_api_sentinel_ep, "api", bytes.fromhex(_api_sentinel_key.reveal())))
+    eff_egress_proxy = egress_proxy or os.environ.get("AIAGENT_EGRESS_PROXY", "").strip() or None
+
     resolved_radar_adapter = radar_adapter
     effective_search_router = radar_search_router
     if resolved_radar_adapter is None and effective_search_router is None:
@@ -906,11 +917,51 @@ def create_app(
         except Exception:
             effective_search_router = None
     if resolved_radar_adapter is None and effective_search_router is not None:
-        from aiagent_intelligence.opportunity_radar import build_production_radar_adapter
+        from urllib.parse import urlparse as _radar_urlparse
+
+        from aiagent_gateways.executors import Destination as _RadarDestination
+        from aiagent_gateways.web_fetch import HttpFetchExecutor as _RadarHttpFetchExecutor
+        from aiagent_intelligence.opportunity_radar import (
+            _RADAR_ACTIVE_PRINCIPAL,
+            build_production_radar_adapter,
+        )
         from aiagent_intelligence.store import PostgresGoalBudgetAuthority, PostgresIntelligenceStore
+
+        _radar_fetch_exec = _RadarHttpFetchExecutor(
+            proxy=eff_egress_proxy,
+            allow_private_addrs=notify_allow_private,
+            require_proxy=(config.profile() == "production"),
+        )
+        _radar_permit_issuer = None
+        if eff_sentinel is not None:
+
+            def _issue_radar_permit(url_str: str) -> str:
+                _u = _radar_urlparse(url_str)
+                _scheme = (_u.scheme or "https").lower()
+                _host = (_u.hostname or "").lower()
+                _port = _u.port or (443 if _scheme == "https" else 80)
+                _path = _u.path or "/"
+                _prin = _RADAR_ACTIVE_PRINCIPAL.get()
+                if _prin is None:
+                    raise RuntimeError("RADAR_PRINCIPAL_REQUIRED_FOR_SENTINEL_PERMIT")
+                return str(
+                    eff_sentinel.authorize_marketplace_read(
+                        _prin.tenant_id,
+                        _prin.owner_user_id,
+                        _prin.workspace_id,
+                        _RadarDestination(_scheme, _host, _port, "GET", target_path=_path),
+                        target_path=_path,
+                    )
+                )
+
+            _radar_permit_issuer = _issue_radar_permit
 
         resolved_radar_adapter = build_production_radar_adapter(
             search_router=effective_search_router,
+            web_fetch_executor=_radar_fetch_exec
+            if (_radar_permit_issuer is not None or config.profile() == "production")
+            else None,
+            permit_issuer=_radar_permit_issuer,
             evidence_store=PostgresIntelligenceStore(get_db()),
             budget_authority=PostgresGoalBudgetAuthority(get_db()),
             allowed_providers=resolved_radar_providers,
@@ -1010,17 +1061,6 @@ def create_app(
         return JSONResponse(
             {"error": "INVALID_REQUEST", "fields": [".".join(map(str, x["loc"])) for x in e.errors()]}, status_code=422
         )
-
-    eff_sentinel = sentinel
-    if eff_sentinel is None:
-        _api_sentinel_ep = os.environ.get("AIAGENT_SENTINEL_ENDPOINT")
-        _api_sentinel_key = config.secret("AIAGENT_API_SENTINEL_RPC_KEY", required=False)
-        if _api_sentinel_ep and _api_sentinel_key is not None:
-            from aiagent_core.rpc import RpcClient
-            from aiagent_gateways.sentinel_port import RpcSentinel
-
-            eff_sentinel = RpcSentinel(RpcClient(_api_sentinel_ep, "api", bytes.fromhex(_api_sentinel_key.reveal())))
-    eff_egress_proxy = egress_proxy or os.environ.get("AIAGENT_EGRESS_PROXY", "").strip() or None
 
     def _skill_registry() -> Any:
         from aiagent_domain.tools import SKILLS_DIR

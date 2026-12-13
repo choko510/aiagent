@@ -2427,8 +2427,12 @@ class ModelGateway:
             allowed.update({k: extra_specs[k] for k in req.tools if k in extra_specs})
         # W3-C-02: Enforce Persistent Goal tool & provider restrictions in ModelGateway
         goal_policy = None
-        req_tid = getattr(req, "tenant_id", None)
-        req_task_id = getattr(req, "task_id", None)
+        claim_obj = getattr(req, "claim", None)
+        req_tid = getattr(claim_obj, "tenant_id", None) or getattr(req, "tenant_id", None)
+        req_task_id = getattr(claim_obj, "task_id", None) or getattr(req, "task_id", None)
+        req_goal_rev = getattr(claim_obj, "goal_revision", None)
+        if req_goal_rev is None:
+            req_goal_rev = getattr(req, "goal_revision", None)
         if (
             getattr(self, "db", None) is not None
             and isinstance(req_tid, str)
@@ -2440,9 +2444,7 @@ class ModelGateway:
 
             def _load_mg_goal_policy() -> Any:
                 with self.db.tx(req_tid) as conn:
-                    return resolve_persistent_goal_policy(
-                        conn, req_tid, req_task_id, getattr(req, "goal_revision", None)
-                    )
+                    return resolve_persistent_goal_policy(conn, req_tid, req_task_id, req_goal_rev)
 
             goal_policy = await asyncio.to_thread(_load_mg_goal_policy)
             ok_state, state_reason = enforce_goal_policy(goal_policy)

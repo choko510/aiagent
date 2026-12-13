@@ -1486,11 +1486,14 @@ class RuntimeWorker:
                 ) != int(claim.restore_incarnation):
                     return None
                 ws_id = str(row["workspace_id"])
+                if not control.scope_active(conn, claim.tenant_id, claim.owner_user_id, ws_id):
+                    return None
 
                 # Atomic opt-in check locked FOR SHARE inside the SAME transaction (W3-B-02)
                 pol_row = conn.execute(
                     "SELECT capture_enabled FROM agent.learning_opt_in_policies "
-                    "WHERE tenant_id = %s::uuid AND owner_user_id = %s::uuid AND workspace_id = %s::uuid",
+                    "WHERE tenant_id = %s::uuid AND owner_user_id = %s::uuid AND workspace_id = %s::uuid "
+                    "FOR SHARE",
                     (claim.tenant_id, claim.owner_user_id, ws_id),
                 ).fetchone()
                 if pol_row is None or not bool(pol_row["capture_enabled"]):
@@ -1805,12 +1808,23 @@ class RuntimeWorker:
                 inferred_provider: str | None = None
                 if provider_name and provider_name.strip():
                     inferred_provider = provider_name.strip().lower()
-                elif isinstance(tool_args, dict) and isinstance(tool_args.get("provider"), str):
-                    inferred_provider = str(tool_args["provider"]).strip().lower()
-                elif "." in t_clean:
+                elif isinstance(tool_args, dict):
+                    raw_prov = tool_args.get("providerId") or tool_args.get("provider")
+                    if isinstance(raw_prov, str) and raw_prov.strip():
+                        inferred_provider = raw_prov.strip().lower()
+                if inferred_provider is None and "." in t_clean:
                     inferred_provider = t_clean.split(".", 1)[0].strip().lower()
-                if allowed_providers and inferred_provider and inferred_provider not in allowed_providers:
-                    return False, f"PERSISTENT_GOAL_PROVIDER_NOT_ALLOWED:{inferred_provider}"
+                tl_prov = t_clean.lower()
+                is_prov_bound = (
+                    tl_prov in ("connector_invoke_readonly", "connector_call", "web_search")
+                    or tl_prov.startswith("mcp_")
+                    or tl_prov.startswith("mcp.")
+                )
+                if allowed_providers:
+                    if inferred_provider and inferred_provider not in allowed_providers:
+                        return False, f"PERSISTENT_GOAL_PROVIDER_NOT_ALLOWED:{inferred_provider}"
+                    if is_prov_bound and not inferred_provider:
+                        return False, "PERSISTENT_GOAL_PROVIDER_NOT_ALLOWED:unknown"
 
                 boundary = (
                     g["approval_boundary_json"]
@@ -1852,13 +1866,14 @@ class RuntimeWorker:
                           FROM agent.approval_records
                          WHERE tenant_id = %s::uuid
                            AND run_id = %s::uuid
+                           AND goal_revision = %s
                            AND tool_key = %s
                            AND decision_code = 'APPROVED'
                            AND (expires_at IS NULL OR expires_at > now())
                            AND (request_sha256 IS NULL OR request_sha256 IN (%s, %s))
                          LIMIT 1
                         """,
-                        (claim.tenant_id, claim.run_id, t_clean, gw_sha, tuple_sha),
+                        (claim.tenant_id, claim.run_id, claim.goal_revision, t_clean, gw_sha, tuple_sha),
                     ).fetchone()
                     if appr is None:
                         return False, f"PERSISTENT_GOAL_APPROVAL_REQUIRED:{t_clean}"
@@ -2573,9 +2588,19 @@ class RuntimeWorker:
         budget_micro, spent_micro, _ = self._load_run_budget_and_goal(claim)
         cancelled = False
         fenced = False
+        paused = False
+        stale_goal = False
+        scope_revoked = False
         with self.db.tx(tenant=claim.tenant_id) as c:
             row = c.execute(
-                "SELECT status_code, lease_epoch, cancel_requested FROM agent.runs WHERE tenant_id=%s AND id=%s",
+                "SELECT r.status_code, r.lease_epoch, r.cancel_requested, r.pause_requested,"
+                " r.restore_incarnation AS run_restore_incarnation,"
+                " t.goal_revision, t.workspace_id,"
+                " s.restore_incarnation AS current_restore_incarnation"
+                " FROM agent.runs r"
+                " JOIN agent.tasks t ON t.tenant_id = r.tenant_id AND t.id = r.task_id"
+                " CROSS JOIN agent.schema_control s"
+                " WHERE r.tenant_id=%s AND r.id=%s",
                 (claim.tenant_id, claim.run_id),
             ).fetchone()
             if row is not None:
@@ -2584,14 +2609,39 @@ class RuntimeWorker:
                     "CANCELLING",
                 ):
                     cancelled = True
+                if bool(row.get("pause_requested")) or str(row.get("status_code") or "") == "PAUSED":
+                    paused = True
                 if int(row.get("lease_epoch", 0)) != int(claim.lease_epoch):
+                    fenced = True
+                if row.get("goal_revision") is not None and int(row["goal_revision"]) != int(claim.goal_revision):
+                    stale_goal = True
+                    fenced = True
+                if (
+                    row.get("run_restore_incarnation") is not None
+                    and row.get("current_restore_incarnation") is not None
+                    and (
+                        int(row["run_restore_incarnation"]) != int(row["current_restore_incarnation"])
+                        or int(row["run_restore_incarnation"]) != int(claim.restore_incarnation)
+                    )
+                ):
+                    fenced = True
+                if row.get("workspace_id") is not None and not control.scope_active(
+                    c, claim.tenant_id, claim.owner_user_id, str(row["workspace_id"])
+                ):
+                    scope_revoked = True
                     fenced = True
         return {
             "spent_micro_usd": spent_micro,
             "budget_micro_usd": budget_micro,
             "resource_pressure_ok": pressure_ok,
             "lease_epoch": claim.lease_epoch,
-            "metadata": {"cancelled": cancelled, "fenced": fenced},
+            "metadata": {
+                "cancelled": cancelled,
+                "fenced": fenced,
+                "paused": paused,
+                "stale_goal": stale_goal,
+                "scope_revoked": scope_revoked,
+            },
         }
 
     def _settle_child_delegation_if_any(
@@ -2748,9 +2798,9 @@ class RuntimeWorker:
                             )
                         return "RETRY" if state == "SCOPE_RESTORED" else state
                     res = control.finish_segment(self.db, claim, "CANCELLED", result_text=o.text, error_code=pg_code)
-                    self._settle_child_delegation_if_any(claim, "CANCELLED", error_message=pg_code)
-                    self._settle_bound_persistent_goal(claim, "CANCELLED")
-                    self._settle_bound_campaign_task(claim, "CANCELLED", verified_success=False, error_code=pg_code)
+                    self._settle_child_delegation_if_any(claim, res, error_message=pg_code)
+                    self._settle_bound_persistent_goal(claim, res)
+                    self._settle_bound_campaign_task(claim, res, verified_success=False, error_code=pg_code)
                     return res
                 target_status, verify_err = self._verify_final_outcome(claim, o.text or "")
                 if target_status == "STALE_GOAL":
@@ -2759,16 +2809,24 @@ class RuntimeWorker:
                 if target_status == "FENCED":
                     return "FENCED"
                 if target_status == "WAITING_APPROVAL":
-                    return control.finish_segment(self.db, claim, "WAITING_APPROVAL")
+                    res = control.finish_segment(self.db, claim, "WAITING_APPROVAL")
+                    if res in control.TERMINAL:
+                        self._settle_child_delegation_if_any(claim, res, error_message=res)
+                        self._settle_bound_persistent_goal(claim, res)
+                        self._settle_bound_campaign_task(claim, res, verified_success=False, error_code=res)
+                    return res
                 if target_status == "WAITING_INPUT":
-                    return control.finish_segment(self.db, claim, "WAITING_INPUT")
+                    res = control.finish_segment(self.db, claim, "WAITING_INPUT")
+                    if res in control.TERMINAL:
+                        self._settle_child_delegation_if_any(claim, res, error_message=res)
+                        self._settle_bound_persistent_goal(claim, res)
+                        self._settle_bound_campaign_task(claim, res, verified_success=False, error_code=res)
+                    return res
                 if target_status == "FAILED":
                     res = control.finish_segment(
                         self.db, claim, "FAILED", result_text=o.text, error_code=verify_err or "VERIFICATION_FAILED"
                     )
-                    self._settle_child_delegation_if_any(
-                        claim, "FAILED", result_summary=o.text, error_message=verify_err
-                    )
+                    self._settle_child_delegation_if_any(claim, res, result_summary=o.text, error_message=verify_err)
                     self._settle_bound_persistent_goal(claim, res)
                     self._settle_bound_campaign_task(
                         claim, res, verified_success=False, error_code=verify_err or "VERIFICATION_FAILED"
@@ -2785,9 +2843,7 @@ class RuntimeWorker:
                     res = control.finish_segment(
                         self.db, claim, "PARTIAL", result_text=o.text, error_code=verify_err or "VERIFICATION_PARTIAL"
                     )
-                    self._settle_child_delegation_if_any(
-                        claim, "PARTIAL", result_summary=o.text, error_message=verify_err
-                    )
+                    self._settle_child_delegation_if_any(claim, res, result_summary=o.text, error_message=verify_err)
                     self._settle_bound_persistent_goal(claim, res)
                     self._settle_bound_campaign_task(
                         claim, res, verified_success=False, error_code=verify_err or "VERIFICATION_PARTIAL"
@@ -2801,7 +2857,7 @@ class RuntimeWorker:
                     )
                     return res
                 res = control.finish_segment(self.db, claim, "SUCCEEDED", result_text=o.text)
-                self._settle_child_delegation_if_any(claim, "SUCCEEDED", result_summary=o.text)
+                self._settle_child_delegation_if_any(claim, res, result_summary=o.text)
                 self._settle_bound_persistent_goal(claim, res)
                 self._settle_bound_campaign_task(claim, res, verified_success=(res == "SUCCEEDED"))
                 self._capture_verified_experience_post_task(
@@ -2863,9 +2919,19 @@ class RuntimeWorker:
                             )
                 return "WAITING_SUBAGENT"
             if o.status == "AWAITING_APPROVAL":
-                return control.finish_segment(self.db, claim, "WAITING_APPROVAL")
+                res = control.finish_segment(self.db, claim, "WAITING_APPROVAL")
+                if res in control.TERMINAL:
+                    self._settle_child_delegation_if_any(claim, res, error_message=res)
+                    self._settle_bound_persistent_goal(claim, res)
+                    self._settle_bound_campaign_task(claim, res, verified_success=False, error_code=res)
+                return res
             if o.status == "WAITING_INPUT":
-                return control.finish_segment(self.db, claim, "WAITING_INPUT")
+                res = control.finish_segment(self.db, claim, "WAITING_INPUT")
+                if res in control.TERMINAL:
+                    self._settle_child_delegation_if_any(claim, res, error_message=res)
+                    self._settle_bound_persistent_goal(claim, res)
+                    self._settle_bound_campaign_task(claim, res, verified_success=False, error_code=res)
+                return res
             if o.status == "UNKNOWN_EFFECT":
                 res = control.finish_segment(self.db, claim, "WAITING_RECONCILIATION", error_code="UNKNOWN_EFFECT")
                 self._settle_bound_campaign_task(
@@ -2878,12 +2944,17 @@ class RuntimeWorker:
                 return res
             if o.status == "CANCELLED":
                 res = control.finish_segment(self.db, claim, "CANCELLED")
-                self._settle_child_delegation_if_any(claim, "CANCELLED", error_message=o.detail or "CANCELLED")
-                self._settle_bound_persistent_goal(claim, "CANCELLED")
-                self._settle_bound_campaign_task(claim, "CANCELLED", verified_success=False, error_code="CANCELLED")
+                self._settle_child_delegation_if_any(claim, res, error_message=o.detail or "CANCELLED")
+                self._settle_bound_persistent_goal(claim, res)
+                self._settle_bound_campaign_task(claim, res, verified_success=False, error_code="CANCELLED")
                 return res
             if o.status == "PAUSED":
-                return control.finish_segment(self.db, claim, "PAUSED")
+                res = control.finish_segment(self.db, claim, "PAUSED")
+                if res in control.TERMINAL:
+                    self._settle_child_delegation_if_any(claim, res, error_message=res)
+                    self._settle_bound_persistent_goal(claim, res)
+                    self._settle_bound_campaign_task(claim, res, verified_success=False, error_code=res)
+                return res
             if o.status == "REVOKED":
                 err_code = (o.detail or "SCOPE_REVOKED")[:60]
                 if err_code == "SCOPE_REVOKED":
@@ -2896,26 +2967,24 @@ class RuntimeWorker:
                         )
                     return "RETRY" if state == "SCOPE_RESTORED" else state
                 res = control.finish_segment(self.db, claim, "CANCELLED", error_code=err_code)
-                self._settle_child_delegation_if_any(claim, "CANCELLED", error_message=err_code)
-                self._settle_bound_persistent_goal(claim, "CANCELLED")
-                self._settle_bound_campaign_task(claim, "CANCELLED", verified_success=False, error_code=err_code)
+                self._settle_child_delegation_if_any(claim, res, error_message=err_code)
+                self._settle_bound_persistent_goal(claim, res)
+                self._settle_bound_campaign_task(claim, res, verified_success=False, error_code=err_code)
                 return res
             if o.status == "PARTIAL":
                 err_code = (o.detail or "PARTIAL")[:60]
                 res = control.finish_segment(self.db, claim, "PARTIAL", result_text=o.text, error_code=err_code)
                 self._settle_child_delegation_if_any(
-                    claim, "PARTIAL", result_summary=o.text, error_message=o.detail or "PARTIAL"
+                    claim, res, result_summary=o.text, error_message=o.detail or "PARTIAL"
                 )
-                self._settle_bound_persistent_goal(claim, "PARTIAL")
-                self._settle_bound_campaign_task(claim, "PARTIAL", verified_success=False, error_code=err_code)
+                self._settle_bound_persistent_goal(claim, res)
+                self._settle_bound_campaign_task(claim, res, verified_success=False, error_code=err_code)
                 return res
             if o.status == "BUDGET":
                 res = control.finish_segment(self.db, claim, "BUDGET_EXHAUSTED", error_code="BUDGET_EXHAUSTED")
-                self._settle_child_delegation_if_any(claim, "BUDGET_EXHAUSTED", error_message="BUDGET_EXHAUSTED")
-                self._settle_bound_persistent_goal(claim, "BUDGET_EXHAUSTED")
-                self._settle_bound_campaign_task(
-                    claim, "BUDGET_EXHAUSTED", verified_success=False, error_code="BUDGET_EXHAUSTED"
-                )
+                self._settle_child_delegation_if_any(claim, res, error_message="BUDGET_EXHAUSTED")
+                self._settle_bound_persistent_goal(claim, res)
+                self._settle_bound_campaign_task(claim, res, verified_success=False, error_code="BUDGET_EXHAUSTED")
                 return res
             if o.status == "STALEGOAL":
                 control.release(self.db, claim)
@@ -2924,10 +2993,10 @@ class RuntimeWorker:
                 return "FENCED"
             if last_attempt:  # retries exhausted: the run must not stay RUNNING behind a dead-lettered job
                 res = control.finish_segment(self.db, claim, "FAILED", error_code=(o.detail or "ERROR")[:60])
-                self._settle_child_delegation_if_any(claim, "FAILED", error_message=(o.detail or "ERROR")[:60])
-                self._settle_bound_persistent_goal(claim, "FAILED")
+                self._settle_child_delegation_if_any(claim, res, error_message=(o.detail or "ERROR")[:60])
+                self._settle_bound_persistent_goal(claim, res)
                 self._settle_bound_campaign_task(
-                    claim, "FAILED", verified_success=False, error_code=(o.detail or "ERROR")[:60]
+                    claim, res, verified_success=False, error_code=(o.detail or "ERROR")[:60]
                 )
                 return res
             control.release(self.db, claim)

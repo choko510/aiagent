@@ -141,3 +141,13 @@ BEGIN
     GRANT EXECUTE ON FUNCTION agent.run_cost_settlement_summary(uuid, uuid) TO aiagent_model_gateway;
   END IF;
 END $$;
+
+-- Wave 3 privacy erasure parity: allow aiagent_api INSERT on erasure ledger ONLY during active privacy_erasure
+GRANT INSERT ON agent.connector_quota_erasure_ledger TO aiagent_api;
+DROP POLICY IF EXISTS connector_quota_erasure_ledger_api_erasure_insert ON agent.connector_quota_erasure_ledger;
+CREATE POLICY connector_quota_erasure_ledger_api_erasure_insert
+    ON agent.connector_quota_erasure_ledger
+    AS RESTRICTIVE
+    FOR INSERT
+    TO aiagent_api
+    WITH CHECK (current_setting('aiagent.privacy_erasure', true) = '1');

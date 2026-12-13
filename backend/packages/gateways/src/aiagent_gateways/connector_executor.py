@@ -425,7 +425,7 @@ class ConnectorToolExecutor:
             goal_policy = resolve_persistent_goal_policy(c, claim.tenant_id, claim.task_id, claim.goal_revision)
             ok_goal, goal_reason = enforce_goal_policy(
                 goal_policy,
-                tool_name="connector_call",
+                tool_name="connector_invoke_readonly",
                 provider_id=provider_id,
                 check_provider=True,
             )

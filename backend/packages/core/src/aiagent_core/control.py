@@ -800,15 +800,23 @@ def finish_segment(
             (claim.tenant_id, claim.task_id),
         ).fetchone()
         run = c.execute(
-            "SELECT status_code, lease_epoch, lease_owner_ref,"
-            " coalesce(lease_expires_at > clock_timestamp(), false) AS lease_valid, cancel_requested, pause_requested FROM agent.runs"
-            " WHERE tenant_id=%s AND id=%s AND task_id=%s FOR UPDATE",
+            "SELECT r.status_code, r.lease_epoch, r.lease_owner_ref,"
+            " coalesce(r.lease_expires_at > clock_timestamp(), false) AS lease_valid,"
+            " r.cancel_requested, r.pause_requested,"
+            " r.restore_incarnation AS run_restore_incarnation,"
+            " s.restore_incarnation AS current_restore_incarnation"
+            " FROM agent.runs r CROSS JOIN agent.schema_control s"
+            " WHERE r.tenant_id=%s AND r.id=%s AND r.task_id=%s FOR UPDATE OF r",
             (claim.tenant_id, claim.run_id, claim.task_id),
         ).fetchone()
         if task is None or run is None:
             raise TenantMismatch(claim.run_id)
         if run["status_code"] in TERMINAL:
             raise (Cancelled if run["status_code"] == "CANCELLED" else RunTerminal)(run["status_code"])
+        if int(run["run_restore_incarnation"]) != int(run["current_restore_incarnation"]) or int(
+            run["run_restore_incarnation"]
+        ) != int(claim.restore_incarnation):
+            raise RestoreFenced(claim.run_id)
         if (
             run["lease_epoch"] != claim.lease_epoch
             or run["lease_owner_ref"] != claim.worker_ref

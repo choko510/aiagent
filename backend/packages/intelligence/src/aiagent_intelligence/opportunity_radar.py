@@ -14,6 +14,7 @@ import re
 import socket
 import urllib.request
 from collections.abc import Callable, Mapping, Sequence
+from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any, Literal, Protocol
@@ -220,6 +221,7 @@ class SearchFetchRadarAdapter:
 
 SearchGatewayFn = Callable[[str, str, str, int], Mapping[str, Any]]
 FetchGatewayFn = Callable[[str, str], Mapping[str, Any]]
+_RADAR_ACTIVE_PRINCIPAL: ContextVar[Principal | None] = ContextVar("radar_active_principal", default=None)
 CostRecorderFn = Callable[[int, str, str], None]
 EvidenceSinkFn = Callable[[SourceRecord, Principal], Any]
 
@@ -580,16 +582,30 @@ class LiveToolGatewayRadarAdapter:
         else:
             eff_domains = req_domains
 
-        eff_fetch_fn = (
-            build_safe_http_fetch_fn(
+        eff_fetch_fn: FetchGatewayFn | None = None
+        if self._uses_safe_http_fetch and self.allow_local_fixture:
+            eff_fetch_fn = build_safe_http_fetch_fn(
                 allowed_domains=eff_domains,
                 allow_local_fixture=self.allow_local_fixture,
                 timeout_s=self._safe_http_timeout_s,
                 default_cost_micro_usd=self.default_fetch_cost_micro_usd,
             )
-            if self._uses_safe_http_fetch
-            else self.fetch_fn
-        )
+        elif self.fetch_fn is not None and eff_domains:
+            _base_fetch_fn = self.fetch_fn
+            _allow_local = self.allow_local_fixture
+
+            def _scoped_fetch(url: str, provider_id: str) -> Mapping[str, Any]:
+                validated = validate_radar_url(
+                    url,
+                    allowed_domains=eff_domains,
+                    allow_local_fixture=_allow_local,
+                    resolve_dns=not _allow_local,
+                )
+                return _base_fetch_fn(validated, provider_id)
+
+            eff_fetch_fn = _scoped_fetch
+        else:
+            eff_fetch_fn = self.fetch_fn
 
         return LiveToolGatewayRadarAdapter(
             search_fn=self.search_fn,
@@ -864,6 +880,13 @@ class LiveToolGatewayRadarAdapter:
 
     def fetch_slot(self, slot: DiscoverySlot, *, principal: Principal, max_items: int) -> list[SourceRecord]:
         """Fetch candidates from authorized live ports with fail-closed provider/domain/budget enforcement."""
+        _principal_tok = _RADAR_ACTIVE_PRINCIPAL.set(principal)
+        try:
+            return self._fetch_slot_inner(slot, principal=principal, max_items=max_items)
+        finally:
+            _RADAR_ACTIVE_PRINCIPAL.reset(_principal_tok)
+
+    def _fetch_slot_inner(self, slot: DiscoverySlot, *, principal: Principal, max_items: int) -> list[SourceRecord]:
         self._assert_provider_allowed(slot)
         out: list[SourceRecord] = []
 
@@ -1178,6 +1201,7 @@ def build_production_radar_adapter(
     search_fn: SearchGatewayFn | None = None,
     fetch_fn: FetchGatewayFn | None = None,
     web_fetch_executor: Any | None = None,
+    permit_issuer: Callable[[str], str] | None = None,
     evidence_store: Any | None = None,
     evidence_sink: EvidenceSinkFn | None = None,
     connector_provider_port: Any | None = None,
@@ -1226,16 +1250,46 @@ def build_production_radar_adapter(
         if callable(exec_fn):
 
             def _exec_fetch(url: str, provider_id: str) -> Mapping[str, Any]:
-                eff_key = sha256_hex(f"radar-fetch|{provider_id}|{url}")
-                res = exec_fn(eff_key, {"url": url}, None)
+                validated = validate_radar_url(
+                    url,
+                    allowed_domains=norm_domains,
+                    allow_local_fixture=allow_local_fixture,
+                    resolve_dns=not allow_local_fixture,
+                )
+                if permit_issuer is None:
+                    raise IntelligenceError(
+                        "EGRESS_PERMIT_REQUIRED",
+                        "Sentinel egress permit issuer is required for Radar web fetch (W3-C-01)",
+                        http_status=403,
+                    )
+                permit = permit_issuer(validated)
+                if not permit or not str(permit).strip():
+                    raise IntelligenceError(
+                        "EGRESS_PERMIT_REQUIRED",
+                        "Sentinel egress permit is required for Radar web fetch (W3-C-01)",
+                        http_status=403,
+                    )
+                eff_key = sha256_hex(f"radar-fetch|{provider_id}|{validated}")
+                res = exec_fn(eff_key, {"url": validated}, str(permit))
                 if asyncio.iscoroutine(res):
                     res = _run_coro_sync(res)
-                return res if isinstance(res, Mapping) else {}
+                out = dict(res) if isinstance(res, Mapping) else {}
+                final_url = str(out.get("finalUrl") or out.get("url") or validated)
+                validate_radar_url(
+                    final_url,
+                    allowed_domains=norm_domains,
+                    allow_local_fixture=allow_local_fixture,
+                    resolve_dns=not allow_local_fixture,
+                )
+                out.setdefault("finalUrl", final_url)
+                out.setdefault("costMicroUsd", default_fetch_cost_micro_usd)
+                out["egressAuthority"] = "web_fetch_gateway_sentinel"
+                return out
 
             resolved_fetch_fn = _exec_fetch
         elif callable(web_fetch_executor):
             resolved_fetch_fn = web_fetch_executor
-    elif resolved_fetch_fn is None and norm_domains:
+    elif resolved_fetch_fn is None and norm_domains and allow_local_fixture:
         resolved_fetch_fn = build_safe_http_fetch_fn(
             allowed_domains=norm_domains,
             allow_local_fixture=allow_local_fixture,

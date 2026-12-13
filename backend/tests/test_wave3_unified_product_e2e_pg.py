@@ -904,3 +904,125 @@ def test_w3_i06_cross_campaign_feedback_notifications_privacy_and_rust_routes() 
         assert "pg_persistent_goals" in conf["receipt"]["retainedWithJustificationStores"]
     finally:
         drop_database(env.name)
+
+
+def test_w3_i08_adversarial_p0_p1_remediation_closure_pg() -> None:
+    """W3-I08: Targeted PG15 verification of all P0/P1 remediations (ModelGateway, Goal sleeping_budget, Verifier fail-closed, Radar no-urllib, PrivacyErasure)."""
+    from aiagent_core.rpc import RpcError
+    from aiagent_gateways.model_gateway import FakeModelProvider, ModelGateway, Route, SealedModelRequest
+    from aiagent_intelligence.opportunity_radar import build_production_radar_adapter
+    from aiagent_skills.self_improvement import SkillGovernanceError
+
+    env = make_database("w3_i08_p0_p1")
+    try:
+        t = admin.provision_tenant(env.owner)
+        tid, uid, ws = t["tenantId"], t["userId"], t["workspaceId"]
+        api_db = env.db("api")
+        rt_db = env.db("runtime")
+        mgw_db = env.db("model_gateway")
+        owner_db = Database(env.owner)
+        scope = Scope(tid, uid, ws)
+
+        # 1. Persistent Goal in sleeping_budget -> ModelGateway SealedModelRequest MUST deny!
+        with api_db.tx(tid) as gconn:
+            goal = PostgresPersistentGoalStore(gconn).create_goal(
+                tenant_id=tid,
+                owner_user_id=uid,
+                workspace_id=ws,
+                objective="Monitor GPU stock",
+                budget_micro_usd=50_000,
+                allowed_providers=["openai"],
+                allowed_tools=["search"],
+                timezone_id="Asia/Tokyo",
+            )
+        with owner_db.tx() as conn:
+            conn.execute(
+                "UPDATE agent.persistent_goals SET state = 'sleeping_budget' WHERE tenant_id = %s::uuid AND id = %s::uuid",
+                (tid, goal["id"]),
+            )
+        task_id, run_id = _create_task(api_db, scope, "Goal sleeping budget test", owner_db=owner_db)
+        with owner_db.tx() as conn:
+            conn.execute(
+                "UPDATE agent.persistent_goals SET active_task_id = %s WHERE tenant_id = %s::uuid AND id = %s::uuid",
+                (task_id, tid, goal["id"]),
+            )
+        claim = control.claim_run(rt_db, tid, run_id, "w-w3-i08", lease_s=60.0)
+        mgw = ModelGateway(
+            mgw_db,
+            {"fake": FakeModelProvider()},
+            {"fake-gateway": [Route("fake", "f")]},
+        )
+        req = SealedModelRequest.from_wire(
+            {
+                "claim": claim.to_wire(),
+                "stream": "main",
+                "system": "sys",
+                "model": "fake-gateway",
+                "messages": [{"kind": "user", "content": "hi"}],
+                "tools": ["search"],
+            }
+        )
+        with pytest.raises(RpcError, match="GOAL_NOT_ACTIVE:sleeping_budget"):
+            asyncio.run(mgw.complete(req))
+
+        # 2. capture_experience VERIFIED_SUCCESS without agent.run_verifications receipt MUST fail closed!
+        si = PostgresSelfImprovementStore(api_db)
+        si.upsert_opt_in_policy(tenant_id=tid, owner_user_id=uid, workspace_id=ws, capture_enabled=True)
+        with pytest.raises(SkillGovernanceError, match="authoritative verifier receipt"):
+            si.capture_experience(
+                tenant_id=tid,
+                owner_user_id=uid,
+                workspace_id=ws,
+                task_id=task_id,
+                run_id=run_id,
+                verifier_verdict="VERIFIED_SUCCESS",
+                summary="Unverified claim",
+                idempotency_key="w3-i08-unverified",
+            )
+
+        # 3. build_production_radar_adapter(allow_local_fixture=False) NEVER falls back to direct urllib, and requires permit_issuer
+        class _DummyFetchExec:
+            async def execute(self, effect_key: str, args: dict[str, Any], permit: str | None) -> dict[str, Any]:
+                del effect_key, args, permit
+                return {"finalUrl": "https://example.com/ok", "text": "ok"}
+
+        no_urllib_adapter = build_production_radar_adapter(
+            search_fn=lambda q, p, r, m: {"results": []},
+            allowed_providers=("web",),
+            allowed_domains=("example.com",),
+            allow_local_fixture=False,
+        )
+        assert no_urllib_adapter.fetch_fn is None
+
+        no_permit_adapter = build_production_radar_adapter(
+            web_fetch_executor=_DummyFetchExec(),
+            permit_issuer=None,
+            allowed_providers=("web",),
+            allowed_domains=("example.com",),
+            allow_local_fixture=False,
+        )
+        assert no_permit_adapter.fetch_fn is not None
+        with pytest.raises(IntelligenceError, match="EGRESS_PERMIT_REQUIRED"):
+            no_permit_adapter.fetch_fn("https://example.com/item", "web")
+
+        # 4. aiagent_api Privacy Erasure succeeds on run_learning_pins & connector_quota_reservations
+        with owner_db.tx() as conn:
+            conn.execute(
+                "INSERT INTO agent.run_learning_pins (tenant_id, run_id, owner_user_id, workspace_id, skill_name) "
+                "VALUES (%s::uuid, %s::uuid, %s::uuid, %s::uuid, 'skill:test:1')",
+                (tid, run_id, uid, ws),
+            )
+        svc = PrivacyService(api_db)
+        prev = svc.preview_erasure(tenant_id=tid, subject_type="user", subject_id=uid, actor_id=uid, workspace_id=ws)
+        conf = svc.confirm_erasure(
+            tid, prev["jobId"], prev["confirmToken"], uid, workspace_id=ws, allow_missing_blob_root=True
+        )
+        assert conf["status"] in ("completed", "COMPLETED", "COMPLETED_WITH_TOMBSTONES", "SUCCEEDED")
+        with owner_db.tx() as conn:
+            rem_pins = conn.execute(
+                "SELECT count(*) AS cnt FROM agent.run_learning_pins WHERE tenant_id = %s::uuid AND owner_user_id = %s::uuid",
+                (tid, uid),
+            ).fetchone()
+            assert int(rem_pins["cnt"]) == 0
+    finally:
+        drop_database(env.name)

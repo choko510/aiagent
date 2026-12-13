@@ -183,6 +183,18 @@ class McpToolExecutor:
             env=self.env,
         )
         if not decision.allowed:
+            if check_replay and eff_db is not None and ctx is not None and ctx.effect_key:
+                # If the effect was already committed/UNKNOWN in side_effect_records, surface canonical replay/UNKNOWN denial first.
+                try:
+                    self._check_persistent_write_idempotency(
+                        eff_db,
+                        entry=entry,
+                        ctx=ctx,
+                        idempotency_key=ctx.effect_key,
+                        stage="prepare",
+                    )
+                except McpError:
+                    raise
             raise McpError(
                 ErrorCode.POLICY_DENIED,
                 f"{decision.reason}:{','.join(decision.unmet_gates)}",
@@ -714,8 +726,14 @@ class PostgresMcpWriteContractResolver:
             adm = ctx.admission
             adm_lease_ok = adm is None or int(getattr(adm, "lease_epoch", -1)) == lease_epoch
             adm_goal_ok = adm is None or int(getattr(adm, "goal_revision", -1)) == goal_revision
+            intent_status_ok = str(intent["status_code"] or "") in (
+                "PENDING_APPROVAL",
+                "APPROVED",
+                "SENDING",
+            )
             run_fence_valid = (
-                str(run_row["status_code"]) not in terminal_states
+                intent_status_ok
+                and str(run_row["status_code"]) not in terminal_states
                 and not bool(run_row["cancel_requested"])
                 and not bool(run_row["pause_requested"])
                 and bool(run_row["lease_valid"])
@@ -732,7 +750,8 @@ class PostgresMcpWriteContractResolver:
         if apr_row is not None and run_row is not None:
             owner_approval_id = str(apr_row["id"] or "")
             owner_approved = (
-                str(apr_row["decision_code"] or "") == "APPROVED"
+                str(intent["status_code"] or "") in ("PENDING_APPROVAL", "APPROVED", "SENDING")
+                and str(apr_row["decision_code"] or "") == "APPROVED"
                 and not bool(apr_row["expired"])
                 and str(apr_row["owner_user_id"]) == entry.owner_user_id
                 and str(apr_row["request_sha256"]) == str(intent["request_sha256"])
@@ -829,11 +848,12 @@ def mcp_vault_crypto_from_env() -> Any:
     from aiagent_core import config
     from aiagent_core.logging import register_secret
 
-    for ring_var in ("AIAGENT_MCP_KEYS", "AIAGENT_CONNECTOR_KEYS"):
+    for ring_var in ("AIAGENT_MCP_VAULT_KEYS", "AIAGENT_MCP_KEYS", "AIAGENT_CONNECTOR_KEYS"):
         ring_secret = config.secret(ring_var, required=False)
         if ring_secret is not None:
             return CredentialVaultCrypto._from_ring_json(ring_secret.reveal())
     for single_var, ver_var in (
+        ("AIAGENT_MCP_VAULT_KEY", "AIAGENT_MCP_VAULT_KEY_VERSION"),
         ("AIAGENT_MCP_KEY", "AIAGENT_MCP_KEY_VERSION"),
         ("AIAGENT_CONNECTOR_KEY", "AIAGENT_CONNECTOR_KEY_VERSION"),
     ):

@@ -406,12 +406,21 @@ def test_r17_03_durable_skill_pin_restart_migration_and_midrun_revocation() -> N
             candidate_generation_enabled=True,
             auto_reuse_enabled=True,
         )
+        exp_task_id, exp_run_id = _create_task(api_db, Scope(tenant_id=tid, user_id=uid, workspace_id=ws), "Seed exp")
+        control.claim_run(rt_db, tid, exp_run_id, "w-seed", lease_s=60.0)
+        with rt_db.tx(tid) as vconn:
+            vconn.execute(
+                "INSERT INTO agent.run_verifications "
+                "(id, tenant_id, task_id, run_id, goal_revision, verification_seq, verdict, verifier_kind, report_json) "
+                "VALUES (%s::uuid, %s::uuid, %s::uuid, %s::uuid, 1, 1, 'VERIFIED', 'deterministic', '{}'::jsonb)",
+                (str(uuid7()), tid, exp_task_id, exp_run_id),
+            )
         exp = si.capture_experience(
             tenant_id=tid,
             owner_user_id=uid,
             workspace_id=ws,
-            task_id=str(uuid7()),
-            run_id=str(uuid7()),
+            task_id=exp_task_id,
+            run_id=exp_run_id,
             verifier_verdict="VERIFIED_SUCCESS",
             summary="Verified Q3 summary workflow",
             idempotency_key="r17-pin-exp-1",

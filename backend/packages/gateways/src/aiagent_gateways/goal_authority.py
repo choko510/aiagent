@@ -161,13 +161,7 @@ def enforce_goal_policy(
     Fail-closed: when ``policy.allowed_providers`` is configured and ``check_provider=True``,
     an unknown/empty ``provider_id`` is ALWAYS denied (never bypasses allowlist).
     """
-    if policy.goal_state is not None and policy.goal_state in (
-        "paused",
-        "cancelled",
-        "completed",
-        "budget_exhausted",
-        "failed",
-    ):
+    if policy.goal_state is not None and policy.goal_state != "active":
         return False, f"GOAL_NOT_ACTIVE:{policy.goal_state}"
 
     if tool_name:
@@ -209,7 +203,9 @@ def resolve_root_run_and_budget(
 
     visited: set[str] = {cur_run}
     root_run_id = cur_run
-    if _has_table_select(conn, "agent.subagent_delegations"):
+    has_delegations = _has_table_select(conn, "agent.subagent_delegations")
+    if has_delegations:
+        reached_top = False
         for _ in range(16):
             parent_row = conn.execute(
                 """
@@ -220,13 +216,16 @@ def resolve_root_run_and_budget(
                 """,
                 (tenant_id, root_run_id),
             ).fetchone()
-            if parent_row is None or not parent_row["parent_run_id"]:
+            if parent_row is None or not parent_row.get("parent_run_id"):
+                reached_top = True
                 break
             pid = str(parent_row["parent_run_id"])
             if pid in visited:
-                break
+                raise RootRunUnresolvedError("ROOT_RUN_UNRESOLVED", "cycle detected in subagent_delegations")
             visited.add(pid)
             root_run_id = pid
+        if not reached_top:
+            raise RootRunUnresolvedError("ROOT_RUN_UNRESOLVED", "subagent delegation depth exceeded 16")
 
     budget_row = conn.execute(
         """
@@ -244,26 +243,54 @@ def resolve_root_run_and_budget(
         """,
         (tenant_id, root_run_id),
     ).fetchone()
+    if budget_row is None:
+        raise RootRunUnresolvedError("ROOT_RUN_UNRESOLVED", f"root_run_id {root_run_id} not found in agent.runs")
     budget_cap: int | None = None
-    if budget_row is not None:
-        caps = [
-            int(v)
-            for v in (budget_row.get("max_cost_micro_usd"), budget_row.get("spec_budget_micro_usd"))
-            if v is not None
-        ]
-        if caps:
-            budget_cap = min(caps)
+    caps = [
+        int(v) for v in (budget_row.get("max_cost_micro_usd"), budget_row.get("spec_budget_micro_usd")) if v is not None
+    ]
+    if caps:
+        budget_cap = min(caps)
+
+    tree_run_ids: list[str] = [root_run_id]
+    if has_delegations:
+        seen_tree: set[str] = {root_run_id}
+        frontier: list[str] = [root_run_id]
+        for _ in range(16):
+            if not frontier:
+                break
+            next_frontier: list[str] = []
+            for parent_id in frontier:
+                child_rows = conn.execute(
+                    """
+                    SELECT child_run_id::text AS child_run_id
+                      FROM agent.subagent_delegations
+                     WHERE tenant_id = %s::uuid AND parent_run_id = %s::uuid
+                    """,
+                    (tenant_id, parent_id),
+                ).fetchall()
+                for cr in child_rows:
+                    cid = str(cr.get("child_run_id") or "")
+                    if cid and cid not in seen_tree:
+                        seen_tree.add(cid)
+                        tree_run_ids.append(cid)
+                        next_frontier.append(cid)
+            frontier = next_frontier
 
     spent = 0
+    from contextlib import nullcontext
+
+    tx_sp = conn.transaction() if hasattr(conn, "transaction") else nullcontext()
     try:
-        with conn.transaction():
-            cost_row = conn.execute(
-                "SELECT spend_micro_usd FROM agent.run_cost_settlement_summary(%s::uuid, %s::uuid)",
-                (tenant_id, root_run_id),
-            ).fetchone()
-            if cost_row is not None and cost_row["spend_micro_usd"] is not None:
-                spent = max(0, int(cost_row["spend_micro_usd"]))
-    except Exception:
-        spent = 0
+        with tx_sp:
+            for rid in tree_run_ids:
+                cost_row = conn.execute(
+                    "SELECT spend_micro_usd FROM agent.run_cost_settlement_summary(%s::uuid, %s::uuid)",
+                    (tenant_id, rid),
+                ).fetchone()
+                if cost_row is not None and cost_row.get("spend_micro_usd") is not None:
+                    spent += max(0, int(cost_row["spend_micro_usd"]))
+    except Exception as exc:
+        raise RootRunUnresolvedError("ROOT_RUN_BUDGET_UNAVAILABLE", f"cost settlement failed: {exc}") from exc
 
     return root_run_id, budget_cap, spent

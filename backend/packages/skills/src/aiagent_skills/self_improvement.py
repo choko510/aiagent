@@ -785,35 +785,50 @@ class PostgresSelfImprovementStore:
             # Check authoritative task/run fence and verifier receipt inside the same tx when real UUIDs are provided
             if _is_valid_uuid(run_id) and _is_valid_uuid(task_id):
                 run_task_row = active_conn.execute(
-                    "SELECT t.goal_revision, r.lease_epoch, r.cancel_requested, r.status_code "
+                    "SELECT t.goal_revision, t.owner_user_id::text AS owner_user_id, "
+                    "       t.workspace_id::text AS workspace_id, r.lease_epoch, "
+                    "       r.cancel_requested, r.status_code, "
+                    "       r.restore_incarnation AS run_restore_incarnation, "
+                    "       s.restore_incarnation AS current_restore_incarnation "
                     "FROM agent.runs r "
                     "JOIN agent.tasks t ON t.tenant_id = r.tenant_id AND t.id = r.task_id "
+                    "CROSS JOIN agent.schema_control s "
                     "WHERE r.tenant_id = %s::uuid AND r.id = %s::uuid AND r.task_id = %s::uuid "
                     "FOR SHARE OF r",
                     (tenant_id, run_id, task_id),
                 ).fetchone()
-                if run_task_row is not None:
-                    if bool(run_task_row["cancel_requested"]) or str(run_task_row["status_code"]) == "CANCELLED":
-                        raise SkillGovernanceError("cancelled run cannot be captured as learning experience (SSK-011)")
-                    if int(run_task_row["goal_revision"]) != int(goal_revision):
+                if run_task_row is None:
+                    raise SkillGovernanceError(
+                        f"run/task not found for experience capture: run={run_id} task={task_id} (W3-B-02)"
+                    )
+                if str(run_task_row["owner_user_id"]) != str(owner_user_id) or str(run_task_row["workspace_id"]) != str(
+                    workspace_id
+                ):
+                    raise SkillGovernanceError("owner/workspace mismatch between experience capture and task (W3-B-02)")
+                if int(run_task_row["run_restore_incarnation"]) != int(run_task_row["current_restore_incarnation"]):
+                    raise SkillGovernanceError("restore incarnation fenced for experience capture (W3-B-02)")
+                if bool(run_task_row["cancel_requested"]) or str(run_task_row["status_code"]) == "CANCELLED":
+                    raise SkillGovernanceError("cancelled run cannot be captured as learning experience (SSK-011)")
+                if int(run_task_row["goal_revision"]) != int(goal_revision):
+                    raise SkillGovernanceError(
+                        f"stale goal_revision {goal_revision} != db {run_task_row['goal_revision']} (W3-B-02)"
+                    )
+                if int(run_task_row["lease_epoch"]) != int(lease_epoch):
+                    raise SkillGovernanceError(
+                        f"stale lease_epoch {lease_epoch} != db {run_task_row['lease_epoch']} (W3-B-02)"
+                    )
+                v_row = active_conn.execute(
+                    "SELECT verdict FROM agent.run_verifications "
+                    "WHERE tenant_id = %s::uuid AND run_id = %s::uuid AND goal_revision = %s "
+                    "ORDER BY verification_seq DESC LIMIT 1",
+                    (tenant_id, run_id, goal_revision),
+                ).fetchone()
+                if verdict == "VERIFIED_SUCCESS":
+                    if v_row is None:
                         raise SkillGovernanceError(
-                            f"stale goal_revision {goal_revision} != db {run_task_row['goal_revision']} (W3-B-02)"
+                            "VERIFIED_SUCCESS requires authoritative verifier receipt in agent.run_verifications (W3-B-02)"
                         )
-                    if int(run_task_row["lease_epoch"]) != int(lease_epoch):
-                        raise SkillGovernanceError(
-                            f"stale lease_epoch {lease_epoch} != db {run_task_row['lease_epoch']} (W3-B-02)"
-                        )
-                    v_row = active_conn.execute(
-                        "SELECT verdict FROM agent.run_verifications "
-                        "WHERE tenant_id = %s::uuid AND run_id = %s::uuid "
-                        "ORDER BY verification_seq DESC LIMIT 1",
-                        (tenant_id, run_id),
-                    ).fetchone()
-                    if (
-                        v_row is not None
-                        and verdict == "VERIFIED_SUCCESS"
-                        and str(v_row["verdict"]).upper() not in ("VERIFIED", "VERIFIED_SUCCESS", "PASSED")
-                    ):
+                    if str(v_row["verdict"]).upper() not in ("VERIFIED", "VERIFIED_SUCCESS", "PASSED"):
                         raise SkillGovernanceError(
                             f"verifier receipt mismatch: db verdict={v_row['verdict']} vs requested {verdict} (W3-B-02)"
                         )

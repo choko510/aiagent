@@ -839,7 +839,7 @@ def test_r16_15_reviewer_p0_and_canonical_evidence_regressions(pg: Any, dbs: dic
         lease_epoch=1,
         goal_revision=1,
         worker_ref="w-r16-test",
-        restore_incarnation=0,
+        restore_incarnation=1,
     )
     live = worker._refresh_live_middleware_state(claim)
     assert live["metadata"]["cancelled"] is False
