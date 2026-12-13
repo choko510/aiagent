@@ -37,7 +37,7 @@ target "runtime" {
   dockerfile = "deploy/docker/Dockerfile"
   target     = "runtime-base"
   args = {
-    PACKAGES        = "aiagent-runtime aiagent-development aiagent-memory"
+    PACKAGES        = "aiagent-runtime aiagent-development aiagent-memory aiagent-skills aiagent-automation"
     INSTALL_BROWSER = "0"
   }
   tags       = ["${AIAGENT_IMAGE_PREFIX}/runtime:${TAG}"]
@@ -79,7 +79,7 @@ target "migrate" {
   dockerfile = "deploy/docker/Dockerfile"
   target     = "runtime-base"
   args = {
-    PACKAGES        = "aiagent-core aiagent-automation aiagent-event-ingestion"
+    PACKAGES        = "aiagent-core aiagent-automation aiagent-event-ingestion aiagent-memory aiagent-connectors"
     INSTALL_BROWSER = "0"
   }
   tags       = ["${AIAGENT_IMAGE_PREFIX}/migrate:${TAG}"]

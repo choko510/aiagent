@@ -201,6 +201,10 @@ def test_outbox_relay_terminally_retires_restore_stale_without_repolling(pg, ten
         tid = tenant["tenantId"]
         scope = Scope(tid, tenant["userId"], tenant["workspaceId"])
 
+        # Isolate from undispatched outbox rows left by earlier tests sharing the session-scoped pg fixture.
+        with psycopg.connect(pg.owner, autocommit=True) as c:
+            c.execute("UPDATE agent.outbox_messages SET dispatched_at = now() WHERE dispatched_at IS NULL")
+
         # Task 1 submitted at pre-restore incarnation
         ids_stale = commands.submit_task(api_db, scope, "pre-restore stale task")
         with psycopg.connect(pg.owner, autocommit=True) as c:
