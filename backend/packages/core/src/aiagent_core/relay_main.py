@@ -136,7 +136,8 @@ def _tick_camp_c_housekeeping(db: Database) -> tuple[int, int, int]:
         coord = PostgresCampaignLifecycleCoordinator(db)
         resumed_campaigns = coord.reconcile_quota_wait_campaigns(batch=25)
         resumed_campaigns += coord.dispatch_pending_campaigns(batch=25)
-        reconciled_campaigns = coord.reconcile_orphaned_campaign_tasks(batch=25)
+        reconciled_campaigns = coord.reconcile_waiting_campaigns(batch=25)
+        reconciled_campaigns += coord.reconcile_orphaned_campaign_tasks(batch=25)
     except Exception as exc:
         log(logger, logging.WARNING, "camp_c_campaign_reconcile_failed", exc=type(exc).__name__)
     try:

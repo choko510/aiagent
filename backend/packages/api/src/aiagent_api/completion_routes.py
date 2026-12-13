@@ -9,10 +9,9 @@ from collections.abc import Callable
 from typing import Annotated, Any
 
 from aiagent_automation.persistent_goal import PostgresPersistentGoalStore
-from aiagent_core import commands, config, notifications
+from aiagent_core import commands, config
 from aiagent_core.commands import CommandError, Scope
 from aiagent_event_ingestion.notification_intelligence import (
-    DeliveryAction,
     NotificationCandidate,
     NotificationIntent,
     PostgresNotificationDigestStore,
@@ -112,6 +111,7 @@ class NotificationEvalIn(BaseModel):
     locale: str = Field(default="en", min_length=1, max_length=32)
     trust_level: str = Field(default="standard", min_length=1, max_length=32)
     purpose: str = Field(default="general", min_length=1, max_length=64)
+    policy_version: int = Field(default=1, ge=1)
 
 
 class TelegramChallengeOut(BaseModel):
@@ -400,16 +400,18 @@ def build_completion_router(
         return {"paused": True, "goalId": goal_id}
 
     @router.post("/v1/goals/{goal_id}/resume")
-    async def resume_goal(goal_id: str, sc: S) -> dict[str, Any]:
+    async def resume_goal(goal_id: str, sc: S, body: dict[str, Any] | None = None) -> dict[str, Any]:
+        override_backoff = bool((body or {}).get("override_backoff", False))
         with get_db().tx(tenant=sc.tenant_id) as conn:
             ok = PostgresPersistentGoalStore(conn).resume_goal(
                 tenant_id=str(sc.tenant_id),
                 owner_user_id=str(sc.user_id),
                 workspace_id=str(sc.workspace_id),
                 goal_id=goal_id,
+                override_backoff=override_backoff,
             )
         if not ok:
-            raise HTTPException(status_code=404, detail="goal not found or not resumable")
+            raise HTTPException(status_code=409, detail="goal not found, budget exhausted, or backoff active")
         return {"resumed": True, "goalId": goal_id}
 
     @router.post("/v1/goals/{goal_id}/cancel")
@@ -465,8 +467,49 @@ def build_completion_router(
             locale=body.locale,
             trust_level=body.trust_level,
             purpose=body.purpose,
+            policy_version=body.policy_version,
         )
+        from aiagent_event_ingestion.notification_intelligence import route_notification_tx
+
         enqueued_intent_id: str | None = None
+        if body.binding_id:
+            with get_db().tx(tenant=sc.tenant_id) as conn:
+                routed = route_notification_tx(
+                    conn,
+                    tenant_id=str(sc.tenant_id),
+                    owner_user_id=str(sc.user_id),
+                    workspace_id=str(sc.workspace_id),
+                    binding_id=body.binding_id,
+                    destination_id=body.destination_id,
+                    dedup_key=body.dedup_key,
+                    intent=body.intent,
+                    title=body.title,
+                    body=body.body,
+                    timezone_id=body.timezone_id or "UTC",
+                    quiet_start_hour=body.quiet_start_hour,
+                    quiet_end_hour=body.quiet_end_hour,
+                    user_required=body.user_required,
+                    learned_suppress_score=body.learned_suppress_score,
+                    locale=body.locale,
+                    trust_level=body.trust_level,
+                    purpose=body.purpose,
+                    policy_version=body.policy_version,
+                    source_kind="system",
+                    source_ref=body.notification_id,
+                    now_utc=now_utc if (body.timezone_id or body.now_epoch > 0) else None,
+                    local_hour=body.local_hour if not body.timezone_id else None,
+                )
+            if routed.get("deliveryStatus") == "REJECTED":
+                err_code = str(routed.get("errorCode") or "NOTIFICATION_REJECTED")
+                status_code = 404 if err_code == "BINDING_NOT_FOUND" else 403
+                raise HTTPException(status_code=status_code, detail=err_code)
+            return {
+                "action": str(routed["action"]),
+                "priority": int(routed["priority"]),
+                "suppressionReason": routed.get("suppressionReason"),
+                "enqueuedNotificationId": routed.get("enqueuedNotificationId"),
+                "delivered": False,  # Delivery is confirmed only by NotificationDeliveryWorker receipt
+            }
         with get_db().tx(tenant=sc.tenant_id) as conn:
             dec = PostgresNotificationDigestStore(conn, engine=engine).enqueue(
                 candidate=cand,
@@ -477,24 +520,6 @@ def build_completion_router(
                 binding_id=body.binding_id,
                 now_utc=now_utc if body.timezone_id else None,
             )
-            if dec.action == DeliveryAction.DELIVER_NOW and body.binding_id:
-                try:
-                    res = notifications.enqueue_notification_tx(
-                        conn,
-                        tenant_id=str(sc.tenant_id),
-                        user_id=str(sc.user_id),
-                        workspace_id=str(sc.workspace_id),
-                        binding_id=body.binding_id,
-                        semantic_event_key=body.dedup_key,
-                        source_kind="system",
-                        source_ref=body.notification_id,
-                        title=body.title,
-                        summary_text=body.body,
-                        priority="critical" if body.user_required else "standard",
-                    )
-                except notifications.NotificationError as exc:
-                    raise HTTPException(status_code=exc.http_status, detail=exc.code) from None
-                enqueued_intent_id = str(res.get("id") or res.get("notificationId") or "")
         return {
             "action": dec.action.value,
             "priority": dec.priority,

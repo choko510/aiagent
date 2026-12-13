@@ -116,8 +116,10 @@ GRANT SELECT, DELETE ON agent.discovery_frontiers TO aiagent_ops;
 GRANT SELECT, INSERT, UPDATE ON agent.campaign_task_bindings TO aiagent_api, aiagent_runtime, aiagent_relay;
 GRANT SELECT, DELETE ON agent.campaign_task_bindings TO aiagent_ops;
 
--- Allow runtime & relay service roles to settle Endless Run cycles & resume QUOTA_WAIT
+-- Allow runtime & relay service roles to settle Endless Run cycles, reconcile effect receipts & resume QUOTA_WAIT
 GRANT SELECT, UPDATE ON agent.automation_campaigns TO aiagent_runtime, aiagent_relay;
+GRANT SELECT ON agent.tool_intents, agent.side_effect_records TO aiagent_relay;
+GRANT SELECT ON agent.side_effect_records TO aiagent_runtime;
 GRANT DELETE ON agent.automation_campaigns TO aiagent_ops;
 GRANT DELETE ON agent.persistent_goals, agent.persistent_goal_events, agent.notification_digest_queue TO aiagent_ops;
 
@@ -149,3 +151,36 @@ CREATE POLICY automation_campaigns_runtime_scope ON agent.automation_campaigns
   TO aiagent_runtime, aiagent_relay, aiagent_ops
   USING (true)
   WITH CHECK (true);
+
+-- 6. SECURITY DEFINER consent check for relay/runtime (C-09 / BE-P1-3 least privilege)
+CREATE OR REPLACE FUNCTION agent.check_memory_consent_active(
+  p_tenant_id text,
+  p_owner_user_id text,
+  p_recipient text
+) RETURNS boolean
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = pg_catalog, agent
+AS $$
+DECLARE
+  v_revoked_at timestamptz;
+  v_found boolean := false;
+BEGIN
+  SELECT revoked_at, true
+    INTO v_revoked_at, v_found
+  FROM agent.memory_consents
+  WHERE tenant_id = p_tenant_id::uuid
+    AND owner_user_id = p_owner_user_id::uuid
+    AND recipient = p_recipient
+  ORDER BY record_version DESC, granted_at DESC
+  LIMIT 1;
+  IF NOT v_found THEN
+    RETURN NULL;
+  END IF;
+  RETURN v_revoked_at IS NULL;
+END;
+$$;
+
+REVOKE ALL ON FUNCTION agent.check_memory_consent_active(text, text, text) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION agent.check_memory_consent_active(text, text, text)
+  TO aiagent_api, aiagent_runtime, aiagent_relay, aiagent_ops;

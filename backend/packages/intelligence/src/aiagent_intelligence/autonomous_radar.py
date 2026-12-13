@@ -303,6 +303,42 @@ class DiscoveryFrontierStore(Protocol):
         plan_id: str | None = None,
     ) -> DiscoveryFrontierRecord | None: ...
 
+    def claim_cycle(
+        self,
+        principal: Principal,
+        *,
+        frontier_id: str,
+        goal_id: str | None,
+        goal_revision: int,
+        plan_id: str,
+        cycle_number: int,
+        query_revision: int,
+        strategy_version: str,
+        population_known: bool,
+        feedback_version: int | None,
+        now: datetime,
+        claim_ttl_seconds: int = 300,
+    ) -> DiscoveryFrontierRecord: ...
+
+    def finalize_claimed_cycle(
+        self,
+        principal: Principal,
+        frontier: DiscoveryFrontierRecord,
+        *,
+        expected_query_revision: int,
+    ) -> DiscoveryFrontierRecord: ...
+
+    def find_seen_candidate_fingerprints(
+        self,
+        principal: Principal,
+        *,
+        candidate_fingerprints: Sequence[str],
+        goal_id: str | None = None,
+        plan_id: str | None = None,
+        exclude_cycle_number: int | None = None,
+        max_history_cycles: int = 500,
+    ) -> frozenset[str]: ...
+
     def get_seen_candidate_keys(
         self,
         principal: Principal,
@@ -359,6 +395,167 @@ class InMemoryDiscoveryFrontierStore:
             return None
         matched.sort(key=lambda r: (r.cycle_number, r.created_at), reverse=True)
         return matched[0]
+
+    def claim_cycle(
+        self,
+        principal: Principal,
+        *,
+        frontier_id: str,
+        goal_id: str | None,
+        goal_revision: int,
+        plan_id: str,
+        cycle_number: int,
+        query_revision: int,
+        strategy_version: str,
+        population_known: bool,
+        feedback_version: int | None,
+        now: datetime,
+        claim_ttl_seconds: int = 300,
+    ) -> DiscoveryFrontierRecord:
+        eff_ttl = max(0, int(claim_ttl_seconds))
+        cutoff = now - timedelta(seconds=eff_ttl)
+        scope = principal.scope_key()
+        key = (*scope, plan_id, cycle_number)
+        rec = DiscoveryFrontierRecord(
+            frontier_id=frontier_id,
+            tenant_id=principal.tenant_id,
+            owner_user_id=principal.owner_user_id,
+            workspace_id=principal.workspace_id,
+            goal_id=goal_id,
+            goal_revision=goal_revision,
+            plan_id=plan_id,
+            cycle_number=cycle_number,
+            query_revision=query_revision,
+            strategy_version=strategy_version,
+            status="RUNNING",
+            slots_json=[],
+            explored_slots_json=[],
+            unexplored_slots_json=[],
+            candidates_json=[],
+            excluded_reasons_json=[],
+            bias_warnings_json=[],
+            coverage_ratio=0.0,
+            population_known=population_known,
+            actual_cost_micro_usd=0,
+            feedback_version=feedback_version,
+            next_plan_json={"nextAction": "CONTINUE", "reason": "CYCLE_CLAIMED"},
+            created_at=now,
+            updated_at=now,
+        )
+        with self._lock:
+            for existing_key, existing_row in list(self._rows.items()):
+                if existing_key[:3] == scope and existing_key[3] == plan_id and existing_row.status == "RUNNING":
+                    if existing_row.created_at < cutoff:
+                        self._rows[existing_key] = DiscoveryFrontierRecord(
+                            frontier_id=existing_row.frontier_id,
+                            tenant_id=existing_row.tenant_id,
+                            owner_user_id=existing_row.owner_user_id,
+                            workspace_id=existing_row.workspace_id,
+                            goal_id=existing_row.goal_id,
+                            goal_revision=existing_row.goal_revision,
+                            plan_id=existing_row.plan_id,
+                            cycle_number=existing_row.cycle_number,
+                            query_revision=existing_row.query_revision,
+                            strategy_version=existing_row.strategy_version,
+                            status="FAILED",
+                            slots_json=list(existing_row.slots_json),
+                            explored_slots_json=list(existing_row.explored_slots_json),
+                            unexplored_slots_json=list(existing_row.unexplored_slots_json),
+                            candidates_json=list(existing_row.candidates_json),
+                            excluded_reasons_json=[
+                                *existing_row.excluded_reasons_json,
+                                {"reason": "STALE_CLAIM_TTL_EXPIRED"},
+                            ],
+                            bias_warnings_json=list(existing_row.bias_warnings_json),
+                            coverage_ratio=existing_row.coverage_ratio,
+                            population_known=existing_row.population_known,
+                            actual_cost_micro_usd=existing_row.actual_cost_micro_usd,
+                            feedback_version=existing_row.feedback_version,
+                            next_plan_json={
+                                "nextAction": "CONTINUE",
+                                "reason": "STALE_CLAIM_RECOVERED",
+                                "slots": [],
+                            },
+                            created_at=existing_row.created_at,
+                            updated_at=now,
+                        )
+                    else:
+                        raise IntelligenceError(
+                            "RADAR_CYCLE_CONFLICT",
+                            f"plan '{plan_id}' cycle {existing_row.cycle_number} is currently running",
+                            http_status=409,
+                        )
+            if key in self._rows:
+                raise IntelligenceError(
+                    "RADAR_CYCLE_CONFLICT",
+                    f"plan '{plan_id}' cycle {cycle_number} is already claimed",
+                    http_status=409,
+                )
+            self._rows[key] = rec
+        return rec
+
+    def finalize_claimed_cycle(
+        self,
+        principal: Principal,
+        frontier: DiscoveryFrontierRecord,
+        *,
+        expected_query_revision: int,
+    ) -> DiscoveryFrontierRecord:
+        if (frontier.tenant_id, frontier.owner_user_id, frontier.workspace_id) != principal.scope_key():
+            raise IntelligenceError("CROSS_OWNER_DENIED", "frontier scope mismatch", http_status=404)
+        key = (*principal.scope_key(), frontier.plan_id, frontier.cycle_number)
+        with self._lock:
+            cur = self._rows.get(key)
+            if (
+                cur is None
+                or cur.frontier_id != frontier.frontier_id
+                or cur.status != "RUNNING"
+                or cur.query_revision != expected_query_revision
+            ):
+                raise IntelligenceError(
+                    "RADAR_CYCLE_CAS_CONFLICT",
+                    f"frontier claim CAS conflict for plan '{frontier.plan_id}' cycle {frontier.cycle_number}",
+                    http_status=409,
+                )
+            self._rows[key] = frontier
+        return frontier
+
+    def find_seen_candidate_fingerprints(
+        self,
+        principal: Principal,
+        *,
+        candidate_fingerprints: Sequence[str],
+        goal_id: str | None = None,
+        plan_id: str | None = None,
+        exclude_cycle_number: int | None = None,
+        max_history_cycles: int = 500,
+    ) -> frozenset[str]:
+        targets = {fp for fp in candidate_fingerprints if isinstance(fp, str) and fp}
+        if not targets:
+            return frozenset()
+        scope = principal.scope_key()
+        with self._lock:
+            matched_rows = [
+                r
+                for k, r in self._rows.items()
+                if k[:3] == scope
+                and (goal_id is None or r.goal_id == goal_id)
+                and (plan_id is None or r.plan_id == plan_id)
+                and (exclude_cycle_number is None or r.cycle_number != exclude_cycle_number)
+            ]
+        matched_rows.sort(key=lambda r: (r.cycle_number, r.created_at), reverse=True)
+        seen: set[str] = set()
+        for r in matched_rows[: max(1, max_history_cycles)]:
+            for cand in r.candidates_json:
+                ck = cand.get("candidateKey")
+                rk = cand.get("recordKey")
+                if isinstance(ck, str) and ck in targets:
+                    seen.add(ck)
+                if isinstance(rk, str) and rk in targets:
+                    seen.add(rk)
+            if len(seen) == len(targets):
+                break
+        return frozenset(seen)
 
     def get_seen_candidate_keys(
         self,
@@ -523,12 +720,246 @@ class PostgresDiscoveryFrontierStore:
             row = c.execute(sql, tuple(params)).fetchone()
         return self._row_to_record(row) if row is not None else None
 
+    def claim_cycle(
+        self,
+        principal: Principal,
+        *,
+        frontier_id: str,
+        goal_id: str | None,
+        goal_revision: int,
+        plan_id: str,
+        cycle_number: int,
+        query_revision: int,
+        strategy_version: str,
+        population_known: bool,
+        feedback_version: int | None,
+        now: datetime,
+        claim_ttl_seconds: int = 300,
+    ) -> DiscoveryFrontierRecord:
+        del now
+        eff_ttl = max(0, int(claim_ttl_seconds))
+        with self.db.tx(tenant=principal.tenant_id) as c:
+            # Atomically recover stale RUNNING claims older than claim_ttl_seconds so a crashed worker
+            # or DB failure during finalize_claimed_cycle never permanently wedges plan_id.
+            c.execute(
+                "UPDATE agent.discovery_frontiers"
+                " SET status = 'FAILED',"
+                "     excluded_reasons_json = excluded_reasons_json || '[{"
+                '"reason":"STALE_CLAIM_TTL_EXPIRED"}]'
+                "'::jsonb,"
+                "     next_plan_json = %s,"
+                "     updated_at = now()"
+                " WHERE tenant_id = %s"
+                "   AND plan_id = %s"
+                "   AND status = 'RUNNING'"
+                "   AND created_at < now() - (%s * interval '1 second')",
+                (
+                    Jsonb({"nextAction": "CONTINUE", "reason": "STALE_CLAIM_RECOVERED", "slots": []}),
+                    principal.tenant_id,
+                    plan_id,
+                    eff_ttl,
+                ),
+            )
+            active_running = c.execute(
+                "SELECT cycle_number FROM agent.discovery_frontiers"
+                " WHERE tenant_id = %s AND plan_id = %s AND status = 'RUNNING'"
+                " FOR UPDATE LIMIT 1",
+                (principal.tenant_id, plan_id),
+            ).fetchone()
+            if active_running is not None:
+                raise IntelligenceError(
+                    "RADAR_CYCLE_CONFLICT",
+                    f"plan '{plan_id}' cycle {active_running['cycle_number']} is currently running",
+                    http_status=409,
+                )
+            row = c.execute(
+                "INSERT INTO agent.discovery_frontiers"
+                " (tenant_id, id, owner_user_id, workspace_id, goal_id, goal_revision, plan_id,"
+                "  cycle_number, query_revision, strategy_version, status,"
+                "  slots_json, explored_slots_json, unexplored_slots_json, candidates_json,"
+                "  excluded_reasons_json, bias_warnings_json, coverage_ratio, population_known,"
+                "  actual_cost_micro_usd, feedback_version, next_plan_json)"
+                " VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,'RUNNING',"
+                "  '[]'::jsonb,'[]'::jsonb,'[]'::jsonb,'[]'::jsonb,"
+                "  '[]'::jsonb,'[]'::jsonb,0.0,%s,0,%s,%s)"
+                " ON CONFLICT (tenant_id, plan_id, cycle_number) DO NOTHING"
+                " RETURNING *",
+                (
+                    principal.tenant_id,
+                    frontier_id,
+                    principal.owner_user_id,
+                    principal.workspace_id,
+                    goal_id,
+                    goal_revision,
+                    plan_id,
+                    cycle_number,
+                    query_revision,
+                    strategy_version,
+                    population_known,
+                    feedback_version,
+                    Jsonb({"nextAction": "CONTINUE", "reason": "CYCLE_CLAIMED"}),
+                ),
+            ).fetchone()
+        if row is None:
+            raise IntelligenceError(
+                "RADAR_CYCLE_CONFLICT",
+                f"plan '{plan_id}' cycle {cycle_number} is already claimed",
+                http_status=409,
+            )
+        return self._row_to_record(row)
+
+    def finalize_claimed_cycle(
+        self,
+        principal: Principal,
+        frontier: DiscoveryFrontierRecord,
+        *,
+        expected_query_revision: int,
+    ) -> DiscoveryFrontierRecord:
+        if (frontier.tenant_id, frontier.owner_user_id, frontier.workspace_id) != principal.scope_key():
+            raise IntelligenceError("CROSS_OWNER_DENIED", "frontier scope mismatch", http_status=404)
+        with self.db.tx(tenant=principal.tenant_id) as c:
+            row = c.execute(
+                "UPDATE agent.discovery_frontiers"
+                " SET goal_revision = %s,"
+                "     strategy_version = %s,"
+                "     status = %s,"
+                "     slots_json = %s,"
+                "     explored_slots_json = %s,"
+                "     unexplored_slots_json = %s,"
+                "     candidates_json = %s,"
+                "     excluded_reasons_json = %s,"
+                "     bias_warnings_json = %s,"
+                "     coverage_ratio = %s,"
+                "     population_known = %s,"
+                "     actual_cost_micro_usd = %s,"
+                "     feedback_version = %s,"
+                "     next_plan_json = %s,"
+                "     updated_at = now()"
+                " WHERE tenant_id = %s AND id = %s"
+                "   AND owner_user_id = %s AND workspace_id = %s"
+                "   AND plan_id = %s AND cycle_number = %s"
+                "   AND query_revision = %s AND status = 'RUNNING'"
+                " RETURNING *",
+                (
+                    frontier.goal_revision,
+                    frontier.strategy_version,
+                    frontier.status,
+                    Jsonb(frontier.slots_json),
+                    Jsonb(frontier.explored_slots_json),
+                    Jsonb(frontier.unexplored_slots_json),
+                    Jsonb(frontier.candidates_json),
+                    Jsonb(frontier.excluded_reasons_json),
+                    Jsonb(frontier.bias_warnings_json),
+                    frontier.coverage_ratio,
+                    frontier.population_known,
+                    frontier.actual_cost_micro_usd,
+                    frontier.feedback_version,
+                    Jsonb(frontier.next_plan_json),
+                    principal.tenant_id,
+                    frontier.frontier_id,
+                    principal.owner_user_id,
+                    principal.workspace_id,
+                    frontier.plan_id,
+                    frontier.cycle_number,
+                    expected_query_revision,
+                ),
+            ).fetchone()
+        if row is None:
+            raise IntelligenceError(
+                "RADAR_CYCLE_CAS_CONFLICT",
+                f"frontier claim CAS conflict for plan '{frontier.plan_id}' cycle {frontier.cycle_number}",
+                http_status=409,
+            )
+        return self._row_to_record(row)
+
+    def find_seen_candidate_fingerprints(
+        self,
+        principal: Principal,
+        *,
+        candidate_fingerprints: Sequence[str],
+        goal_id: str | None = None,
+        plan_id: str | None = None,
+        exclude_cycle_number: int | None = None,
+        max_history_cycles: int = 500,
+    ) -> frozenset[str]:
+        fingerprints = list(dict.fromkeys(fp for fp in candidate_fingerprints if isinstance(fp, str) and fp))
+        if not fingerprints:
+            return frozenset()
+        clauses = ["tenant_id=%s", "owner_user_id=%s", "workspace_id=%s"]
+        params: list[Any] = [principal.tenant_id, principal.owner_user_id, principal.workspace_id]
+        if goal_id is not None:
+            clauses.append("goal_id=%s")
+            params.append(goal_id)
+        if plan_id is not None:
+            clauses.append("plan_id=%s")
+            params.append(plan_id)
+        if exclude_cycle_number is not None:
+            clauses.append("cycle_number <> %s")
+            params.append(exclude_cycle_number)
+        params.append(max(1, int(max_history_cycles)))
+        params.append(fingerprints)
+        sql = (
+            "SELECT DISTINCT matched_key"
+            " FROM ("
+            "   SELECT candidates_json"
+            "   FROM agent.discovery_frontiers"
+            f"  WHERE {' AND '.join(clauses)}"
+            "   ORDER BY cycle_number DESC, created_at DESC"
+            "   LIMIT %s"
+            " ) recent"
+            " CROSS JOIN LATERAL jsonb_array_elements(recent.candidates_json) AS elem"
+            " CROSS JOIN LATERAL (VALUES (elem->>'candidateKey'), (elem->>'recordKey')) AS k(matched_key)"
+            " WHERE matched_key = ANY(%s)"
+        )
+        with self.db.tx(tenant=principal.tenant_id) as c:
+            rows = c.execute(sql, tuple(params)).fetchall()
+        return frozenset(str(r["matched_key"]) for r in rows if r.get("matched_key"))
+
+    def list_recent_explored_queries(
+        self,
+        principal: Principal,
+        *,
+        goal_id: str | None = None,
+        plan_id: str | None = None,
+        limit_cycles: int = 20,
+    ) -> set[str]:
+        clauses = ["tenant_id=%s", "owner_user_id=%s", "workspace_id=%s"]
+        params: list[Any] = [principal.tenant_id, principal.owner_user_id, principal.workspace_id]
+        if goal_id is not None:
+            clauses.append("goal_id=%s")
+            params.append(goal_id)
+        if plan_id is not None:
+            clauses.append("plan_id=%s")
+            params.append(plan_id)
+        params.append(max(1, int(limit_cycles)))
+        sql = (
+            "SELECT slots_json, explored_slots_json"
+            " FROM agent.discovery_frontiers"
+            f" WHERE {' AND '.join(clauses)}"
+            " ORDER BY cycle_number DESC, created_at DESC"
+            " LIMIT %s"
+        )
+        with self.db.tx(tenant=principal.tenant_id) as c:
+            rows = c.execute(sql, tuple(params)).fetchall()
+        executed: set[str] = set()
+        for row in rows:
+            explored_keys = set(row["explored_slots_json"] or [])
+            for s in row["slots_json"] or []:
+                if not isinstance(s, Mapping):
+                    continue
+                q = str(s.get("query") or "").strip().lower()
+                skey = str(s.get("slotKey") or "")
+                if q and (not skey or skey in explored_keys):
+                    executed.add(q)
+        return executed
+
     def get_seen_candidate_keys(
         self,
         principal: Principal,
         *,
         goal_id: str | None = None,
         plan_id: str | None = None,
+        limit: int = 50,
     ) -> frozenset[str]:
         clauses = ["tenant_id=%s", "owner_user_id=%s", "workspace_id=%s"]
         params: list[Any] = [principal.tenant_id, principal.owner_user_id, principal.workspace_id]
@@ -538,7 +969,12 @@ class PostgresDiscoveryFrontierStore:
         if plan_id is not None:
             clauses.append("plan_id=%s")
             params.append(plan_id)
-        sql = f"SELECT candidates_json FROM agent.discovery_frontiers WHERE {' AND '.join(clauses)}"
+        params.append(max(1, int(limit)))
+        sql = (
+            "SELECT candidates_json FROM agent.discovery_frontiers"
+            f" WHERE {' AND '.join(clauses)}"
+            " ORDER BY cycle_number DESC, created_at DESC LIMIT %s"
+        )
         with self.db.tx(tenant=principal.tenant_id) as c:
             rows = c.execute(sql, tuple(params)).fetchall()
         seen: set[str] = set()
@@ -618,10 +1054,13 @@ class AutonomousDiscoveryLoop:
         plan_id: str,
         prior: DiscoveryFrontierRecord | None,
     ) -> set[str]:
+        list_recent = getattr(self.frontier_store, "list_recent_explored_queries", None)
+        if callable(list_recent):
+            return set(list_recent(principal, goal_id=goal_id, plan_id=plan_id, limit_cycles=20))
         executed: set[str] = set()
         frontiers: list[DiscoveryFrontierRecord] = []
         if goal_id is not None:
-            frontiers = self.frontier_store.list_frontiers_for_goal(principal, goal_id, limit=50)
+            frontiers = self.frontier_store.list_frontiers_for_goal(principal, goal_id, limit=20)
         elif prior is not None:
             frontiers = [prior]
         for fr in frontiers:
@@ -832,6 +1271,7 @@ class AutonomousDiscoveryLoop:
         excluded_sources: Sequence[str] = (),
         excluded_categories: Sequence[str] = (),
         now: datetime | None = None,
+        claim_ttl_seconds: int = 300,
     ) -> AutonomousDiscoveryCycleResult:
         """Run one bounded autonomous discovery cycle with durable PG frontier & feedback exclusions."""
         eval_now = ensure_utc(now, field_name="now") or datetime.now(UTC)
@@ -895,8 +1335,16 @@ class AutonomousDiscoveryLoop:
                     skipped_reason="DUPLICATE_OR_OUT_OF_ORDER_WAKE",
                 )
 
+        eff_claim_ttl = max(0, int(claim_ttl_seconds))
         prior = self.frontier_store.get_latest_frontier(principal, goal_id=goal_id, plan_id=plan_id)
-        seen_keys = self.frontier_store.get_seen_candidate_keys(principal, goal_id=goal_id, plan_id=plan_id)
+        if prior is not None and prior.status == "RUNNING":
+            ref_now = max(eval_now, datetime.now(UTC))
+            if prior.created_at >= ref_now - timedelta(seconds=eff_claim_ttl):
+                raise IntelligenceError(
+                    "RADAR_CYCLE_CONFLICT",
+                    f"plan '{plan_id}' cycle {prior.cycle_number} is currently running",
+                    http_status=409,
+                )
         base_exclusions = (
             self.feedback_port.get_exclusions(principal, goal_id=goal_id)
             if self.feedback_port is not None
@@ -966,6 +1414,23 @@ class AutonomousDiscoveryLoop:
                 initial_slots=initial_slots,
             )
 
+        # Atomic Plan/Cycle Claim BEFORE performing any outbound search/fetch so concurrent calls
+        # on the same (tenant_id, plan_id, cycle_number) fail closed with 409 RADAR_CYCLE_CONFLICT.
+        claimed = self.frontier_store.claim_cycle(
+            principal,
+            frontier_id=str(uuid7()),
+            goal_id=goal_id,
+            goal_revision=goal_revision,
+            plan_id=plan_id,
+            cycle_number=cycle_number,
+            query_revision=query_revision,
+            strategy_version=self.strategy_version,
+            population_known=population_known,
+            feedback_version=exclusions.feedback_version,
+            now=eval_now,
+            claim_ttl_seconds=eff_claim_ttl,
+        )
+
         # If all candidate slots were filtered out (e.g. by feedback exclusions or exhaustion), enter STOP with 0 searches.
         if not slots:
             stop_next_plan: dict[str, Any] = {
@@ -974,10 +1439,10 @@ class AutonomousDiscoveryLoop:
                 "backoffSeconds": self.default_backoff_seconds,
                 "slots": [],
             }
-            empty_frontier = self.frontier_store.save_frontier(
+            empty_frontier = self.frontier_store.finalize_claimed_cycle(
                 principal,
                 DiscoveryFrontierRecord(
-                    frontier_id=str(uuid7()),
+                    frontier_id=claimed.frontier_id,
                     tenant_id=principal.tenant_id,
                     owner_user_id=principal.owner_user_id,
                     workspace_id=principal.workspace_id,
@@ -999,9 +1464,10 @@ class AutonomousDiscoveryLoop:
                     actual_cost_micro_usd=0,
                     feedback_version=exclusions.feedback_version,
                     next_plan_json=stop_next_plan,
-                    created_at=eval_now,
+                    created_at=claimed.created_at,
                     updated_at=eval_now,
                 ),
+                expected_query_revision=query_revision,
             )
             return AutonomousDiscoveryCycleResult(
                 frontier=empty_frontier,
@@ -1034,15 +1500,73 @@ class AutonomousDiscoveryLoop:
             strategy_version=self.strategy_version,
         )
 
-        outcome = execute_discovery_plan(
-            radar_plan,
-            principal=principal,
-            adapter=self.adapter,
-            reference_records=reference_records,
-            population_known=population_known,
-            max_quote_age_seconds=max_quote_age_seconds,
-            now=eval_now,
-        )
+        begin_cycle_fn = getattr(self.adapter, "begin_cycle_budget_tracking", None)
+        if callable(begin_cycle_fn):
+            begin_cycle_fn()
+        adapter_cost_before = int(getattr(self.adapter, "total_cost_micro_usd", 0) or 0)
+        adapter_held_before = int(getattr(self.adapter, "held_unknown_cost_micro_usd", 0) or 0)
+        try:
+            outcome = execute_discovery_plan(
+                radar_plan,
+                principal=principal,
+                adapter=self.adapter,
+                reference_records=reference_records,
+                population_known=population_known,
+                max_quote_age_seconds=max_quote_age_seconds,
+                now=eval_now,
+            )
+        except Exception as exc:
+            accrued_cost = max(0, int(getattr(self.adapter, "total_cost_micro_usd", 0) or 0) - adapter_cost_before)
+            accrued_held = max(
+                0, int(getattr(self.adapter, "held_unknown_cost_micro_usd", 0) or 0) - adapter_held_before
+            )
+            try:
+                self.frontier_store.finalize_claimed_cycle(
+                    principal,
+                    DiscoveryFrontierRecord(
+                        frontier_id=claimed.frontier_id,
+                        tenant_id=principal.tenant_id,
+                        owner_user_id=principal.owner_user_id,
+                        workspace_id=principal.workspace_id,
+                        goal_id=goal_id,
+                        goal_revision=goal_revision,
+                        plan_id=plan_id,
+                        cycle_number=cycle_number,
+                        query_revision=query_revision,
+                        strategy_version=self.strategy_version,
+                        status="FAILED",
+                        slots_json=[
+                            self._slot_to_dict(
+                                s,
+                                tenant_id=principal.tenant_id,
+                                plan_id=plan_id,
+                                strategy_version=self.strategy_version,
+                            )
+                            for s in slots
+                        ],
+                        explored_slots_json=[],
+                        unexplored_slots_json=[],
+                        candidates_json=[],
+                        excluded_reasons_json=[{"reason": f"CYCLE_EXECUTION_ERROR:{type(exc).__name__}"}],
+                        bias_warnings_json=[],
+                        coverage_ratio=0.0,
+                        population_known=population_known,
+                        actual_cost_micro_usd=accrued_cost,
+                        feedback_version=exclusions.feedback_version,
+                        next_plan_json={
+                            "nextAction": "BACKOFF",
+                            "reason": "CYCLE_EXECUTION_FAILED",
+                            "heldUnknownCostMicroUsd": accrued_held,
+                            "slots": [],
+                        },
+                        created_at=claimed.created_at,
+                        updated_at=eval_now,
+                    ),
+                    expected_query_revision=query_revision,
+                )
+            except Exception:
+                pass
+            raise
 
         # Update executed queries with slots explored in this cycle.
         explored_set = set(outcome.explored_slots)
@@ -1051,8 +1575,19 @@ class AutonomousDiscoveryLoop:
             if skey in explored_set:
                 executed_queries.add(s.query.strip().lower())
 
-        # Collect candidates & identify genuinely new candidates (not in prior seen_keys or feedback-excluded).
+        # Bounded Frontier Seen-Candidate Lookup: only check current cycle's candidate fingerprints in DB (O(current_cycle)).
         all_candidates = (*outcome.verified_opportunities, *outcome.needs_review)
+        current_fingerprints: list[str] = []
+        for cand in all_candidates:
+            current_fingerprints.append(cand.candidate_key)
+            current_fingerprints.append(cand.record_key)
+        seen_keys = self.frontier_store.find_seen_candidate_fingerprints(
+            principal,
+            candidate_fingerprints=current_fingerprints,
+            goal_id=goal_id,
+            plan_id=plan_id,
+            exclude_cycle_number=cycle_number,
+        )
         new_candidates: list[RadarCandidateEntry] = []
         candidates_json: list[dict[str, Any]] = []
         for cand in all_candidates:
@@ -1114,10 +1649,13 @@ class AutonomousDiscoveryLoop:
                 "slots": [],
             }
 
-        saved_frontier = self.frontier_store.save_frontier(
+        if outcome.held_unknown_cost_micro_usd > 0:
+            next_plan_json = {**next_plan_json, "heldUnknownCostMicroUsd": outcome.held_unknown_cost_micro_usd}
+
+        saved_frontier = self.frontier_store.finalize_claimed_cycle(
             principal,
             DiscoveryFrontierRecord(
-                frontier_id=str(uuid7()),
+                frontier_id=claimed.frontier_id,
                 tenant_id=principal.tenant_id,
                 owner_user_id=principal.owner_user_id,
                 workspace_id=principal.workspace_id,
@@ -1144,9 +1682,10 @@ class AutonomousDiscoveryLoop:
                 actual_cost_micro_usd=outcome.actual_cost_micro_usd,
                 feedback_version=exclusions.feedback_version,
                 next_plan_json=next_plan_json,
-                created_at=eval_now,
+                created_at=claimed.created_at,
                 updated_at=eval_now,
             ),
+            expected_query_revision=query_revision,
         )
 
         return AutonomousDiscoveryCycleResult(

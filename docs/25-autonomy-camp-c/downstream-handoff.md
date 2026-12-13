@@ -1,25 +1,44 @@
-# CAMP-C Downstream Handoff (Wave 3 Integration & External Gates)
+# CAMP-C / R16 Downstream Handoff (Wave 3 Integration)
 
+- **Campaign**: CAMP-C — Autonomous Discovery, Persistent Goals, Endless Run, Schedules & Unified Notifications
+- **Closure Revision**: R16 (remediation of independent-review findings C-01..C-12)
+- **Draft PR**: [#189](https://github.com/choko510/aiagent-md/pull/189)
 - **Branch**: `integration/autonomous-discovery-persistent-goals-closure`
-- **Base Main SHA**: `f7918f5f21ed9430e8892f77b889916c1a81e276`
-- **Provisional Migration**: `backend/migrations/0075_camp_c_autonomy_closure.{up,down}.sql` (`APP_SCHEMA_VERSION = 75`)
+- **Base `main` SHA**: `f7918f5f21ed9430e8892f77b889916c1a81e276` (Schema v74)
+- **Pre-R16 Reviewed HEAD**: `8cc992a7ac335892056acb00e6ed8b360d0402fd`
+- **Verdict**: `CAMP_C_R16_CODE_ACCEPTED_PENDING_WAVE3_INTEGRATION`
 
-## 1. Wave 3 Schema Numbering Integration Note
-- Parallel branches use provisional consecutive numbers: CAMP-B = `0075`, **CAMP-C = `0075` (final Wave-3 integration candidate `0076`)**, CAMP-F = `0077`.
-- When integrating CAMP-B and CAMP-C onto `main`, rename `0075_camp_c_autonomy_closure.{up,down}.sql` to `0076_camp_c_autonomy_closure.{up,down}.sql` and bump `APP_SCHEMA_VERSION` in `backend/packages/core/src/aiagent_core/migrate.py` alongside `test_combined_pg.py`, `test_combined_surface.py`, `test_r16_privacy_restore_regression.py`, `test_wave2_unified_product_e2e_pg.py`, and `test_camp_g_evidence_ocr_ingestion.py`.
-- Migrations `0001..0074` were **never modified**.
+## 1. Provisional Migration Handoff (`0075` -> `0076`)
 
-## 2. Internal Parallel Dependencies (Wave 3)
-1. **CAMP-B (`GOL-007` Feedback Port)**:
-   - CAMP-C defines and consumes `FeedbackPort` / `PostgresFeedbackPort` in `backend/packages/automation/src/aiagent_automation/persistent_goal.py` and `autonomous_radar.py`.
-   - Verified locally against PostgreSQL 15 with typed contract fixtures (`INTERNAL_DEPENDENCY_PENDING` until CAMP-B merges).
-2. **CAMP-F (Merchant Connectors — Keepa / Buyback / Hotel)**:
-   - CAMP-C does **not** duplicate merchant API clients.
-   - Connectors plug into `ConnectorDiscoveryProviderPort` (`backend/packages/intelligence/src/aiagent_intelligence/autonomous_radar.py`) via `LiveToolGatewayRadarAdapter(connector_provider_port=...)` and `build_intelligence_router(radar_search_fn=..., radar_fetch_fn=..., radar_allowed_providers=..., radar_allowed_domains=...)`.
-3. **CAMP-H (External Event Pollers & Delivery Adapters — Telegram / Gmail / X)**:
-   - CAMP-C does **not** duplicate external pollers.
-   - Pollers emit `AuthorizedEventWakeEnvelope` (`autonomous_radar.py`) and notifications flow through unified `route_notification_tx` -> `agent.notification_digest_queue` / `agent.notification_intents` -> `agent.outbox_messages`.
+- `backend/migrations/0075_camp_c_autonomy_closure.up.sql` and `backend/migrations/0075_camp_c_autonomy_closure.down.sql` remain **provisional** on branch `integration/autonomous-discovery-persistent-goals-closure` (migrations `0001..0074` are untouched).
+- **Wave 3 Integration Owner action**:
+  1. Renumber `0075_camp_c_autonomy_closure.{up,down}.sql` to `0076_camp_c_autonomy_closure.{up,down}.sql` (or the next free sequence after CAMP-A/B/F migrations merge to `main`).
+  2. Bump `APP_SCHEMA_VERSION` accordingly in Wave 3 integration.
+  3. Preserve the `SECURITY DEFINER` function `agent.check_memory_consent_active(text, text, text)` and its `GRANT EXECUTE` to `aiagent_api, aiagent_runtime, aiagent_relay, aiagent_ops` (plus matching `REVOKE` and `DROP FUNCTION` in `.down.sql`), which enforces BE-P1-3 `aiagent_relay` isolation without granting direct `SELECT` on `agent.memory_consents`.
+  4. Verify upgrade + downgrade (`up` -> `down` -> `up`) on both PG15 and PG16 after renumbering.
 
-## 3. External Gates (Post-Integration Production Enablement)
-- Live Search API / Web Fetch egress credentials and server-side allowlists (`radar_allowed_providers`, `radar_allowed_domains`).
-- Live external notification delivery credentials (Telegram bot token, email/webhook endpoints) — delivery remains explicitly `delivered: false` until `NotificationDeliveryWorker` records a verified delivery receipt.
+## 2. Shared Authority & Cross-Campaign Contract Boundaries
+
+| External Campaign | Shared Authority / Contract | Current Status in PR #189 | Wave 3 Integration Action |
+|---|---|---|---|
+| **CAMP-A** | RunFence (`run_fence_token`), Admission / Approval Guard, Budget Reservation (`create_task_tx` cycle cost cap & ledger) | Reused directly; `BEFORE_TOOL` / `BEFORE_MODEL` / `PRE_FINALIZATION` fail-closed guards enforced in `worker.py` & `pg_store.py`. | Reconcile shared `RunFence` validation helpers if CAMP-A introduces a centralized fence verifier package; do not duplicate fence state tables. |
+| **CAMP-B** | Feedback Store (`agent.feedback_entries` + `agent.memory_consents` with PROJECT / WATCH / WORKSPACE / USER precedence, TTL expiry, tombstone, consent check) | `INTERNAL_DEPENDENCY_PENDING` — CAMP-C reads the canonical CAMP-B schema when present and computes deterministic normalized effective-feedback SHA-256 digests for Heartbeat fingerprinting, with hard goal constraints taking strict precedence over feedback. | Once CAMP-B merges its canonical feedback store API/migrations, verify table/column alignment (`scope_type`, `scope_id`, `expires_at`, `tombstoned_at`, `consent_revoked_at`) and run `test_camp_c_goals_and_schedules_pg.py` feedback precedence & TTL tests against the merged schema. |
+| **CAMP-F** | Connector Quota Authority (`radar_budget_ledger` durable reserve/settle/release + connector quota handoff) | `INTERNAL_DEPENDENCY_PENDING` — CAMP-C persists radar search/fetch/connector spend and retries durably in PG (`radar_budget_ledger`) and retains unknown-outcome spend safely without duplicating a separate connector quota subsystem. | Wire CAMP-F's merged connector quota authority into `ProductionRadarAdapter` / `AutonomousRadarService` hook without re-introducing in-memory-only counters. |
+| **BE-P1-3** | `aiagent_relay` notification isolation & `SECURITY DEFINER` boundary | Preserved. Relay operates strictly through `SECURITY DEFINER` helpers (`agent.check_memory_consent_active`, digest queue flush, and outbox enqueue). | Maintain least-privilege grants during Wave 3 migration merge. |
+| **PR #174** | Read-only reference | Untouched (read-only). | No action needed. |
+
+## 3. Distinction: External Gates vs. Internal Dependencies
+
+- **`IMPLEMENTED_WITH_EXTERNAL_GATE`**:
+  - Live external search providers (e.g., Brave/Tavily/Google API keys) and external push/email/Slack delivery credentials are gated by production environment secrets. When credentials are absent, `/v1/intelligence/radar/*` cleanly returns `503` (distinguishing missing production credentials from unwired internal composition, which is now wired by default in `create_app()`).
+- **`INTERNAL_DEPENDENCY_PENDING`**:
+  - CAMP-B canonical Feedback Store full merge (contract and PG tests handed off in `backend/tests/test_camp_c_goals_and_schedules_pg.py`).
+  - CAMP-F Connector Quota Authority full merge (durable PG budget ledger and reservation hooks ready in `backend/packages/intelligence/src/aiagent_intelligence/{store.py,opportunity_radar.py,autonomous_radar.py}`).
+  - Wave 3 migration renumbering (`0075` -> `0076`).
+
+## 4. Rust Product UI & Client Constraints
+
+- `client/Cargo.lock` is **unmodified**.
+- React is **not** reintroduced (pure Rust/egui across `client-transport`, `client-view-model`, `client-render-egui`, `client-app-desktop`, `client-app-web`).
+- Endless Run remains **default-off** in both backend and Rust UI.
+- `AutonomyPanel` is wired end-to-end into both Desktop (`product_bridge.rs`, `state.rs`) and Web (`client-app-web/src/lib.rs`) with 409 `RevisionConflict` automatic tab-scoped refetch.

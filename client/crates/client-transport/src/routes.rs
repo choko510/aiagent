@@ -330,6 +330,11 @@ pub fn route_task_context_policy(task_id: &str) -> String {
 }
 
 #[must_use]
+pub fn route_campaign(campaign_id: &str) -> String {
+    format!("{ROUTE_CAMPAIGNS}/{campaign_id}")
+}
+
+#[must_use]
 pub fn route_campaign_action(campaign_id: &str, action: &str) -> String {
     format!("/v1/campaigns/{campaign_id}/{action}")
 }

@@ -42,7 +42,13 @@ from .opportunity_radar import (
     execute_discovery_plan,
 )
 from .reliability import ReliabilityTracker, SourceAttemptReceipt, SourceKey
-from .store import InMemoryIntelligenceStore, IntelligenceStore, PostgresIntelligenceStore
+from .store import (
+    InMemoryIntelligenceStore,
+    IntelligenceStore,
+    PostgresGoalBudgetAuthority,
+    PostgresIntelligenceStore,
+    RadarBudgetAuthority,
+)
 from .trend_fusion import TrendMetric, evaluate_trend, points_from_source_records
 
 
@@ -65,9 +71,12 @@ class IntelligenceService:
         min_independent_clusters: int = 30,
         frontier_store: DiscoveryFrontierStore | None = None,
         feedback_port: FeedbackPort | None = None,
+        radar_adapter: RadarProviderAdapter | None = None,
+        budget_authority: RadarBudgetAuthority | None = None,
     ) -> None:
         self.store: IntelligenceStore = store or InMemoryIntelligenceStore()
         self.min_independent_clusters = min_independent_clusters
+        self.radar_adapter: RadarProviderAdapter | None = radar_adapter
 
         self.discovery_planner = AutonomousDiscoveryPlanner()
         self.event_ordering = EventOrderingGuard()
@@ -83,6 +92,12 @@ class IntelligenceService:
             self.feedback_port = PostgresFeedbackPort(self.store.db)
         else:
             self.feedback_port = None
+        if budget_authority is not None:
+            self.budget_authority: RadarBudgetAuthority | None = budget_authority
+        elif isinstance(self.store, PostgresIntelligenceStore):
+            self.budget_authority = PostgresGoalBudgetAuthority(self.store.db)
+        else:
+            self.budget_authority = None
 
     def _build_tracker(self, principal: Principal) -> ReliabilityTracker:
         tracker = ReliabilityTracker(min_independent_clusters=self.min_independent_clusters)
@@ -877,7 +892,129 @@ class IntelligenceService:
         *,
         plan_id: str,
         goal_id: str | None = None,
-        goal_revision: int = 1,
+        goal_revision: int | None = None,
+        adapter: RadarProviderAdapter | None = None,
+        seed_queries: Sequence[str] = (),
+        initial_slots: Sequence[DiscoverySlot] = (),
+        providers: Sequence[str] = (),
+        regions: tuple[str, ...] = ("JP",),
+        target_classes: tuple[EntityKind, ...] = ("product",),
+        categories: tuple[str, ...] = ("general",),
+        expansion_queries: Sequence[str] = (),
+        reference_records: Sequence[SourceRecord] = (),
+        max_requests: int = 20,
+        max_candidates: int = 100,
+        max_exploration_slots: int = 10,
+        target_currency: str = "JPY",
+        min_profit_minor: int | None = None,
+        deadline_at: datetime | None = None,
+        population_known: bool = False,
+        max_quote_age_seconds: int = 86_400,
+        wake_envelope: AuthorizedEventWakeEnvelope | None = None,
+        excluded_sources: Sequence[str] = (),
+        excluded_categories: Sequence[str] = (),
+        frontier_store: DiscoveryFrontierStore | None = None,
+        feedback_port: FeedbackPort | None = None,
+        now: datetime | None = None,
+        claim_ttl_seconds: int = 300,
+    ) -> dict[str, Any]:
+        """Run one autonomous multi-cycle discovery iteration backed by durable frontiers & authorized gateway."""
+        # R16-01: Verify bound persistent_goal exists, belongs to (tenant, owner, workspace),
+        # is active, and matches goal_revision (if provided) before dispatching any search/fetch.
+        goal_snapshot = (
+            self.store.verify_persistent_goal(principal, goal_id, expected_revision=goal_revision)
+            if goal_id is not None
+            else None
+        )
+        eff_goal_revision = (
+            goal_revision if goal_revision is not None else (goal_snapshot.revision if goal_snapshot is not None else 1)
+        )
+
+        eff_adapter: RadarProviderAdapter | None = adapter if adapter is not None else self.radar_adapter
+        if eff_adapter is None:
+            raise IntelligenceError(
+                "RADAR_COMPOSITION_UNWIRED",
+                "no live radar adapter configured for autonomous discovery",
+                http_status=503,
+            )
+
+        # Always clone the shared singleton adapter via with_request_scope when adapter is None (even if
+        # goal_id is None) so concurrent calls never mutate shared counters, and bind CAMP-A durable goal
+        # budget authority when goal_id is present so spend & holds settle in PG.
+        if isinstance(eff_adapter, LiveToolGatewayRadarAdapter):
+            if adapter is None:
+                eff_adapter = eff_adapter.with_request_scope(
+                    allowed_providers=eff_adapter.allowed_providers,
+                    allowed_domains=eff_adapter.allowed_domains,
+                    budget_authority=(
+                        (eff_adapter.budget_authority or self.budget_authority)
+                        if goal_id is not None
+                        else eff_adapter.budget_authority
+                    ),
+                    goal_id=goal_id,
+                )
+            elif goal_id is not None:
+                if eff_adapter.budget_authority is None and self.budget_authority is not None:
+                    eff_adapter.budget_authority = self.budget_authority
+                if eff_adapter.goal_id is None:
+                    eff_adapter.goal_id = goal_id
+
+        eff_frontier_store = frontier_store or self.frontier_store
+        eff_feedback_port = feedback_port if feedback_port is not None else self.feedback_port
+        loop = self.discovery_planner.create_loop(
+            frontier_store=eff_frontier_store,
+            adapter=eff_adapter,
+            feedback_port=eff_feedback_port,
+            event_ordering=self.event_ordering,
+        )
+        cycle_result: AutonomousDiscoveryCycleResult = loop.run_cycle(
+            principal=principal,
+            goal_id=goal_id,
+            plan_id=plan_id,
+            goal_revision=eff_goal_revision,
+            seed_queries=seed_queries,
+            initial_slots=initial_slots,
+            providers=providers,
+            regions=regions,
+            target_classes=target_classes,
+            categories=categories,
+            expansion_queries=expansion_queries,
+            reference_records=reference_records,
+            max_requests=max_requests,
+            max_candidates=max_candidates,
+            max_exploration_slots=max_exploration_slots,
+            target_currency=target_currency,
+            min_profit_minor=min_profit_minor,
+            deadline_at=deadline_at,
+            population_known=population_known,
+            max_quote_age_seconds=max_quote_age_seconds,
+            wake_envelope=wake_envelope,
+            excluded_sources=excluded_sources,
+            excluded_categories=excluded_categories,
+            now=now,
+            claim_ttl_seconds=claim_ttl_seconds,
+        )
+        radar_record: dict[str, Any] | None = None
+        if cycle_result.plan is not None and cycle_result.outcome is not None:
+            radar_record = self.store.save_radar_outcome(
+                principal,
+                plan_id=cycle_result.plan.plan_id,
+                goal_revision=cycle_result.plan.goal_revision,
+                status=cycle_result.outcome.status,
+                plan_payload=cycle_result.plan.model_dump(mode="json"),
+                outcome_payload=cycle_result.outcome.to_dict(),
+            )
+        result_dict = cycle_result.to_dict()
+        result_dict["radarRecord"] = radar_record
+        return result_dict
+
+    def run_autonomous_radar(
+        self,
+        principal: Principal,
+        *,
+        plan_id: str,
+        goal_id: str | None = None,
+        goal_revision: int | None = None,
         adapter: RadarProviderAdapter | None = None,
         seed_queries: Sequence[str] = (),
         initial_slots: Sequence[DiscoverySlot] = (),
@@ -902,21 +1039,13 @@ class IntelligenceService:
         feedback_port: FeedbackPort | None = None,
         now: datetime | None = None,
     ) -> dict[str, Any]:
-        """Run one autonomous multi-cycle discovery iteration backed by durable frontiers & authorized gateway."""
-        eff_adapter = adapter or LiveToolGatewayRadarAdapter()
-        eff_frontier_store = frontier_store or self.frontier_store
-        eff_feedback_port = feedback_port if feedback_port is not None else self.feedback_port
-        loop = self.discovery_planner.create_loop(
-            frontier_store=eff_frontier_store,
-            adapter=eff_adapter,
-            feedback_port=eff_feedback_port,
-            event_ordering=self.event_ordering,
-        )
-        cycle_result: AutonomousDiscoveryCycleResult = loop.run_cycle(
-            principal=principal,
-            goal_id=goal_id,
+        """Alias for `run_autonomous_discovery` matching the HTTP route contract."""
+        return self.run_autonomous_discovery(
+            principal,
             plan_id=plan_id,
+            goal_id=goal_id,
             goal_revision=goal_revision,
+            adapter=adapter,
             seed_queries=seed_queries,
             initial_slots=initial_slots,
             providers=providers,
@@ -936,18 +1065,7 @@ class IntelligenceService:
             wake_envelope=wake_envelope,
             excluded_sources=excluded_sources,
             excluded_categories=excluded_categories,
+            frontier_store=frontier_store,
+            feedback_port=feedback_port,
             now=now,
         )
-        radar_record: dict[str, Any] | None = None
-        if cycle_result.plan is not None and cycle_result.outcome is not None:
-            radar_record = self.store.save_radar_outcome(
-                principal,
-                plan_id=cycle_result.plan.plan_id,
-                goal_revision=cycle_result.plan.goal_revision,
-                status=cycle_result.outcome.status,
-                plan_payload=cycle_result.plan.model_dump(mode="json"),
-                outcome_payload=cycle_result.outcome.to_dict(),
-            )
-        result_dict = cycle_result.to_dict()
-        result_dict["radarRecord"] = radar_record
-        return result_dict

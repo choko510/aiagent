@@ -35,10 +35,52 @@ class HeartbeatAction(StrEnum):
     MARK_COMPLETED = "mark_completed"
 
 
+def compute_effective_feedback_digest(
+    entries: list[tuple[str, str, int, str, Any]] | dict[str, Any],
+) -> str:
+    """Canonical SHA-256 over sorted [(scope, key, version, intent, value_sha256)] entries (R16-07 / C-09)."""
+    normalized: list[list[Any]] = []
+    if isinstance(entries, dict):
+        for key, entry in entries.items():
+            scope_val = entry.scope.value if hasattr(entry.scope, "value") else str(entry.scope)
+            intent_val = entry.intent.value if hasattr(entry.intent, "value") else str(entry.intent)
+            val_raw = json.dumps(entry.value, sort_keys=True, separators=(",", ":"), default=str)
+            val_sha = hashlib.sha256(val_raw.encode("utf-8")).hexdigest()
+            normalized.append([str(scope_val), str(key), int(entry.version), str(intent_val), val_sha])
+    else:
+        for scope_s, key_s, ver_i, intent_s, val in entries:
+            val_raw = json.dumps(val, sort_keys=True, separators=(",", ":"), default=str)
+            val_sha = hashlib.sha256(val_raw.encode("utf-8")).hexdigest()
+            normalized.append([str(scope_s), str(key_s), int(ver_i), str(intent_s), val_sha])
+    normalized.sort(key=lambda row: (row[0], row[1], row[2], row[3], row[4]))
+    raw = json.dumps(normalized, separators=(",", ":"))
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
+
+_EMPTY_FEEDBACK_DIGEST = compute_effective_feedback_digest([])
+
+
+def _is_feedback_entry_expired(value: Any, now_utc: datetime) -> bool:
+    """Checks optional TTL fields (expires_at / expiresAt / ttl_until) on a feedback value."""
+    if not isinstance(value, dict):
+        return False
+    raw_exp = value.get("expires_at") or value.get("expiresAt") or value.get("ttl_until")
+    if not isinstance(raw_exp, str) or not raw_exp.strip():
+        return False
+    try:
+        exp_dt = datetime.fromisoformat(raw_exp.strip().replace("Z", "+00:00"))
+        if exp_dt.tzinfo is None:
+            exp_dt = exp_dt.replace(tzinfo=UTC)
+        return exp_dt.astimezone(UTC) <= now_utc.astimezone(UTC)
+    except ValueError:
+        return False
+
+
 class FeedbackResolution(NamedTuple):
     preferences: dict[str, Any]
     exclusions: list[str]
     feedback_version: int
+    effective_feedback_digest: str = _EMPTY_FEEDBACK_DIGEST
 
 
 class FeedbackPort(Protocol):
@@ -55,10 +97,58 @@ class FeedbackPort(Protocol):
 
 
 class PostgresFeedbackPort:
-    """Reads active scoped preferences and exclusions from agent.feedback_learning_entries."""
+    """Integrates with CAMP-B PostgresFeedbackLearningStore.resolve_deterministic honoring scope precedence, TTL, tombstones, and consent (C-09)."""
 
-    def __init__(self, conn: Any) -> None:
+    def __init__(self, conn: Any, *, require_consent: bool = False, now_utc: datetime | None = None) -> None:
         self._conn = conn
+        self._require_consent = require_consent
+        self._now_utc = now_utc
+
+    def _consent_allowed(self, *, tenant_id: str, owner_user_id: str, workspace_id: str) -> bool:
+        from aiagent_core.control import scope_active
+
+        if not scope_active(self._conn, tenant_id, owner_user_id, workspace_id):
+            return False
+        fn_row = self._conn.execute(
+            "SELECT to_regprocedure('agent.check_memory_consent_active(text,text,text)') IS NOT NULL AS ok"
+        ).fetchone()
+        if fn_row is not None and bool(fn_row["ok"]):
+            consent_row = self._conn.execute(
+                "SELECT agent.check_memory_consent_active(%s, %s, 'feedback_learning') AS ok",
+                (tenant_id, owner_user_id),
+            ).fetchone()
+            ok_val = consent_row["ok"] if consent_row is not None else None
+            if ok_val is False:
+                return False
+            return not (self._require_consent and ok_val is not True)
+        # Fallback when direct SELECT privilege exists on agent.memory_consents.
+        priv = self._conn.execute(
+            "SELECT has_table_privilege(current_user, 'agent.memory_consents', 'SELECT') AS ok"
+        ).fetchone()
+        if priv is not None and bool(priv["ok"]):
+            rev = self._conn.execute(
+                """
+                SELECT granted_at, revoked_at
+                  FROM agent.memory_consents
+                 WHERE tenant_id = %s::uuid
+                   AND owner_user_id = %s::uuid
+                   AND recipient = 'feedback_learning'
+                 ORDER BY record_version DESC, granted_at DESC
+                 LIMIT 1
+                """,
+                (tenant_id, owner_user_id),
+            ).fetchone()
+            if rev is not None and rev["revoked_at"] is not None:
+                return False
+            return not (self._require_consent and (rev is None or rev["granted_at"] is None))
+        if self._require_consent:
+            row = self._conn.execute(
+                "SELECT agent.memory_consent_granted(%s::uuid, %s::uuid, %s) AS ok",
+                (tenant_id, owner_user_id, "feedback_learning"),
+            ).fetchone()
+            if row is None or not bool(row["ok"]):
+                return False
+        return True
 
     def resolve(
         self,
@@ -68,51 +158,86 @@ class PostgresFeedbackPort:
         workspace_id: str,
         goal_id: str,
     ) -> FeedbackResolution:
-        # Scope precedence (lowest -> highest): user < workspace < project/watch/task(goal_id)
-        scope_chain: list[tuple[str, str]] = [
-            ("user", owner_user_id),
-            ("workspace", workspace_id),
-            ("project", goal_id),
-            ("watch", goal_id),
-            ("task", goal_id),
+        from aiagent_memory.feedback_learning import (
+            FeedbackEntry,
+            FeedbackIntent,
+            FeedbackProvenance,
+            FeedbackScope,
+        )
+
+        if not self._consent_allowed(
+            tenant_id=tenant_id,
+            owner_user_id=owner_user_id,
+            workspace_id=workspace_id,
+        ):
+            return FeedbackResolution(
+                preferences={},
+                exclusions=[],
+                feedback_version=0,
+                effective_feedback_digest=_EMPTY_FEEDBACK_DIGEST,
+            )
+
+        now_utc = self._now_utc or _db_now(self._conn)
+        ordered_scopes = [
+            (FeedbackScope.USER, owner_user_id),
+            (FeedbackScope.WORKSPACE, workspace_id),
+            (FeedbackScope.PROJECT, goal_id),
+            (FeedbackScope.WATCH, goal_id),
+            (FeedbackScope.TASK, goal_id),
         ]
-        resolved: dict[str, dict[str, Any]] = {}
-        for scope_name, scope_id in scope_chain:
+        resolved: dict[str, FeedbackEntry] = {}
+        for scope, scope_id in ordered_scopes:
             rows = self._conn.execute(
                 """
                 SELECT DISTINCT ON (entry_key)
-                  entry_key, version, intent, value_json, active
+                  entry_id::text, owner_user_id::text, entry_key, version, intent, value_json,
+                  content_hash, active, prior_version, source_task_id, evidence_id, reason
                   FROM agent.feedback_learning_entries
-                 WHERE tenant_id = %s::uuid
-                   AND owner_user_id = %s::uuid
-                   AND workspace_id = %s::uuid
-                   AND scope = %s
-                   AND scope_id = %s
+                 WHERE tenant_id = %s::uuid AND owner_user_id = %s::uuid AND workspace_id = %s::uuid
+                   AND scope = %s AND scope_id = %s
                  ORDER BY entry_key, version DESC
                 """,
-                (tenant_id, owner_user_id, workspace_id, scope_name, scope_id),
+                (tenant_id, owner_user_id, workspace_id, scope.value, scope_id),
             ).fetchall()
             for r in rows:
-                key = str(r["entry_key"])
+                k = str(r["entry_key"])
                 if not bool(r["active"]):
-                    resolved.pop(key, None)
+                    resolved.pop(k, None)
                     continue
-                resolved[key] = {
-                    "key": key,
-                    "version": int(r["version"]),
-                    "intent": str(r["intent"]),
-                    "value": r["value_json"],
-                    "scope": scope_name,
-                }
+                if _is_feedback_entry_expired(r["value_json"], now_utc):
+                    continue
+                resolved[k] = FeedbackEntry(
+                    entry_id=str(r["entry_id"]),
+                    key=k,
+                    intent=FeedbackIntent(str(r["intent"])),
+                    scope=scope,
+                    scope_id=scope_id,
+                    value=r["value_json"],
+                    version=int(r["version"]),
+                    provenance=FeedbackProvenance(
+                        tenant_id,
+                        str(r["owner_user_id"]),
+                        r["source_task_id"],
+                        r["evidence_id"],
+                        str(r["reason"] or ""),
+                    ),
+                    active=True,
+                    content_hash=str(r["content_hash"]),
+                    prior_version=r["prior_version"],
+                )
 
+        active_entries: dict[str, Any] = {}
         preferences: dict[str, Any] = {}
         exclusion_set: set[str] = set()
         feedback_version = 0
         for key in sorted(resolved):
-            item = resolved[key]
-            feedback_version += int(item["version"])
-            intent = item["intent"]
-            val = item["value"]
+            entry = resolved[key]
+            if not entry.active or _is_feedback_entry_expired(entry.value, now_utc):
+                continue
+            active_entries[key] = entry
+            feedback_version += int(entry.version)
+            intent = entry.intent.value
+            val = entry.value
             if intent == "exclusion":
                 if isinstance(val, list):
                     for elem in val:
@@ -128,10 +253,12 @@ class PostgresFeedbackPort:
             else:
                 preferences[key] = val
 
+        digest = compute_effective_feedback_digest(active_entries)
         return FeedbackResolution(
             preferences=preferences,
             exclusions=sorted(exclusion_set),
             feedback_version=feedback_version,
+            effective_feedback_digest=digest,
         )
 
 
@@ -155,17 +282,20 @@ def compute_state_fingerprint(
     pending_wake_event_key: str | None = None,
     prior_cycle_outcome: dict[str, Any] | None = None,
     feedback_version: int = 0,
+    effective_feedback_digest: str | None = None,
     periodic_slot_iso: str | None = None,
 ) -> str:
-    """Deterministic SHA-256 fingerprint over goal state, wake event, outcome, feedback, and periodic slot."""
+    """Deterministic SHA-256 fingerprint over goal state, wake event, outcome, canonical feedback digest, and periodic slot."""
     outcome_raw = json.dumps(prior_cycle_outcome or {}, sort_keys=True, separators=(",", ":"), default=str)
     outcome_hash = hashlib.sha256(outcome_raw.encode("utf-8")).hexdigest()
+    normalized_digest = effective_feedback_digest if effective_feedback_digest else _EMPTY_FEEDBACK_DIGEST
     payload = {
         "revision": int(revision),
         "constraints": [str(c) for c in constraints],
         "pending_wake_event_key": pending_wake_event_key or "",
         "prior_cycle_outcome_hash": outcome_hash,
         "feedback_version": int(feedback_version),
+        "effective_feedback_digest": normalized_digest,
         "periodic_slot_iso": periodic_slot_iso or "",
     }
     raw = json.dumps(payload, sort_keys=True, separators=(",", ":"))
@@ -175,21 +305,134 @@ def compute_state_fingerprint(
 def _filter_preferences_by_constraints(
     constraints: list[str],
     preferences: dict[str, Any],
-) -> tuple[dict[str, Any], list[str]]:
-    """Current goal constraints always take precedence over learned preferences."""
-    lowered_constraints = [c.lower() for c in constraints]
+) -> tuple[dict[str, Any], list[str], list[dict[str, str]]]:
+    """Current hard goal constraints always take precedence over learned preferences (C-09)."""
     effective: dict[str, Any] = {}
     overridden: list[str] = []
+    decisions: list[dict[str, str]] = []
     for key in sorted(preferences):
         kl = key.lower()
-        conflict = any(
-            f"{kl}=" in c or f"{kl}:" in c or f"override {kl}" in c or f"ignore {kl}" in c for c in lowered_constraints
-        )
-        if conflict:
+        matched_constraint: str | None = None
+        for orig_c in constraints:
+            cl = orig_c.lower()
+            if f"{kl}=" in cl or f"{kl}:" in cl or f"override {kl}" in cl or f"ignore {kl}" in cl:
+                matched_constraint = orig_c
+                break
+        if matched_constraint is not None:
             overridden.append(key)
+            decisions.append(
+                {
+                    "kind": "preference",
+                    "key": key,
+                    "decision": "overridden_by_hard_constraint",
+                    "constraint": matched_constraint,
+                }
+            )
         else:
             effective[key] = preferences[key]
-    return effective, overridden
+    return effective, overridden, decisions
+
+
+def _filter_exclusions_by_constraints(
+    constraints: list[str],
+    exclusions: list[str],
+) -> tuple[list[str], list[str], list[dict[str, str]]]:
+    """Hard goal constraints that explicitly require/include an entity override learned exclusions (C-09)."""
+    effective: list[str] = []
+    overridden: list[str] = []
+    decisions: list[dict[str, str]] = []
+    for item in exclusions:
+        il = item.lower()
+        matched_constraint: str | None = None
+        for orig_c in constraints:
+            cl = orig_c.lower()
+            if (
+                f"include {il}" in cl
+                or f"require {il}" in cl
+                or f"allow {il}" in cl
+                or f"={il}" in cl
+                or f":{il}" in cl
+            ):
+                matched_constraint = orig_c
+                break
+        if matched_constraint is not None:
+            overridden.append(item)
+            decisions.append(
+                {
+                    "kind": "exclusion",
+                    "key": item,
+                    "decision": "overridden_by_hard_constraint",
+                    "constraint": matched_constraint,
+                }
+            )
+        else:
+            effective.append(item)
+    return effective, overridden, decisions
+
+
+def evaluate_stop_conditions(
+    stop_conditions: dict[str, Any] | None,
+    *,
+    spent_micro_usd: int,
+    completed_cycles: int,
+    consecutive_failures: int,
+    prior_outcome: dict[str, Any] | None = None,
+) -> str | None:
+    """Evaluates structured goal stop_conditions deterministically (R16-02 / C-02)."""
+    if not isinstance(stop_conditions, dict) or not stop_conditions:
+        return None
+    if bool(stop_conditions.get("stop_now") or stop_conditions.get("stopNow")):
+        return "stop_now"
+    raw_max_spend = stop_conditions.get("max_spent_micro_usd", stop_conditions.get("maxSpentMicroUsd"))
+    if isinstance(raw_max_spend, int) and not isinstance(raw_max_spend, bool) and spent_micro_usd >= raw_max_spend:
+        return "max_spent_micro_usd"
+    raw_max_cycles = stop_conditions.get("max_cycles", stop_conditions.get("maxCycles"))
+    if isinstance(raw_max_cycles, int) and not isinstance(raw_max_cycles, bool) and completed_cycles >= raw_max_cycles:
+        return "max_cycles"
+    raw_max_fail = stop_conditions.get("max_consecutive_failures", stop_conditions.get("maxConsecutiveFailures"))
+    if isinstance(raw_max_fail, int) and not isinstance(raw_max_fail, bool) and consecutive_failures >= raw_max_fail:
+        return "max_consecutive_failures"
+    raw_kw = stop_conditions.get("stop_on_keywords") or stop_conditions.get("stopOnKeywords")
+    if isinstance(raw_kw, list) and prior_outcome:
+        outcome_blob = json.dumps(prior_outcome, sort_keys=True, default=str).lower()
+        for kw in raw_kw:
+            tok = str(kw).strip().lower()
+            if tok and tok in outcome_blob:
+                return f"stop_keyword:{tok[:32]}"
+    return None
+
+
+def _build_persistent_goal_spec(
+    *,
+    goal_id: str,
+    revision: int,
+    objective: str,
+    constraints: list[str],
+    allowed_tools: list[str],
+    allowed_providers: list[str],
+    approval_boundary: dict[str, Any],
+    stop_conditions: dict[str, Any],
+    max_cycles: int | None,
+    effective_cap: int,
+    deadline_at: datetime | str | None,
+) -> dict[str, Any]:
+    """Builds structured executable goal_spec for create_task_tx (R16-02 / C-02)."""
+    req_approvals = [str(x).strip() for x in (approval_boundary.get("requireApprovalFor") or []) if str(x).strip()]
+    return {
+        "goal_id": f"persistent_goal:{goal_id}:r{int(revision)}",
+        "objective": objective,
+        "hard_constraints": list(constraints),
+        "persistent_goal_id": goal_id,
+        "persistent_goal_revision": int(revision),
+        "allowed_tools": list(allowed_tools) if allowed_tools else None,
+        "allowed_providers": list(allowed_providers),
+        "approval_boundary": dict(approval_boundary),
+        "required_approvals": req_approvals,
+        "stop_conditions": dict(stop_conditions),
+        "max_cycles": int(max_cycles) if max_cycles is not None else None,
+        "budget_micro_usd": int(effective_cap),
+        "deadline_at": deadline_at.isoformat() if isinstance(deadline_at, datetime) else deadline_at,
+    }
 
 
 def build_next_action_context(
@@ -207,14 +450,22 @@ def build_next_action_context(
     wake_reason: str | None = None,
 ) -> tuple[str, dict[str, Any]]:
     """Builds a structured next-action prompt and feedback receipt for CAMP-A's Planner."""
-    effective_prefs, overridden_keys = _filter_preferences_by_constraints(constraints, feedback.preferences)
+    effective_prefs, overridden_keys, pref_decisions = _filter_preferences_by_constraints(
+        constraints, feedback.preferences
+    )
+    effective_exclusions, overridden_exclusions, excl_decisions = _filter_exclusions_by_constraints(
+        constraints, feedback.exclusions
+    )
     coverage_gaps = prior_cycle_outcome.get("coverage_gaps") or prior_cycle_outcome.get("unexplored_slots") or []
 
     receipt: dict[str, Any] = {
         "feedbackVersion": feedback.feedback_version,
+        "effectiveFeedbackDigest": feedback.effective_feedback_digest,
         "appliedPreferences": effective_prefs,
         "overriddenByGoalConstraints": overridden_keys,
-        "exclusions": list(feedback.exclusions),
+        "exclusions": list(effective_exclusions),
+        "overriddenExclusionsByGoalConstraints": overridden_exclusions,
+        "precedenceDecisions": [*pref_decisions, *excl_decisions],
         "constraintsPrecedence": True,
     }
 
@@ -234,8 +485,8 @@ def build_next_action_context(
         lines.append("Prior Cycle Outcome: " + json.dumps(prior_cycle_outcome, sort_keys=True, default=str))
     if coverage_gaps:
         lines.append("Coverage Gaps: " + json.dumps(coverage_gaps, sort_keys=True, default=str))
-    if feedback.exclusions:
-        lines.append("Exclusions (do not revisit/recommend): " + ", ".join(feedback.exclusions))
+    if effective_exclusions:
+        lines.append("Exclusions (do not revisit/recommend): " + ", ".join(effective_exclusions))
     if effective_prefs:
         lines.append(
             f"Learned Preferences (feedback_version={feedback.feedback_version}, subordinate to goal constraints): "
@@ -774,8 +1025,7 @@ class PostgresPersistentGoalStore:
                    lease_owner = NULL,
                    lease_token = lease_token + 1,
                    lease_expires_at = NULL,
-                   next_eval_at = now(),
-                   backoff_until = NULL,
+                   next_eval_at = GREATEST(now(), COALESCE(backoff_until, now())),
                    last_wake_reason = 'user_steer',
                    updated_at = now()
              WHERE tenant_id = %s::uuid AND owner_user_id = %s::uuid
@@ -834,7 +1084,15 @@ class PostgresPersistentGoalStore:
         ).fetchone()
         return row is not None
 
-    def resume_goal(self, *, tenant_id: str, owner_user_id: str, workspace_id: str, goal_id: str) -> bool:
+    def resume_goal(
+        self,
+        *,
+        tenant_id: str,
+        owner_user_id: str,
+        workspace_id: str,
+        goal_id: str,
+        override_backoff: bool = False,
+    ) -> bool:
         from aiagent_core.control import scope_active
 
         if not scope_active(self._conn, tenant_id, owner_user_id, workspace_id):
@@ -847,14 +1105,21 @@ class PostgresPersistentGoalStore:
                    pause_reason = NULL,
                    backoff_until = NULL,
                    revision = revision + 1,
-                   last_wake_reason = 'user_resume',
+                   last_wake_reason = CASE
+                     WHEN %s AND backoff_until IS NOT NULL AND backoff_until > now()
+                       THEN 'user_resume_override_backoff'
+                     ELSE 'user_resume'
+                   END,
                    next_eval_at = now(),
                    updated_at = now()
              WHERE tenant_id = %s::uuid AND owner_user_id = %s::uuid
-               AND workspace_id = %s::uuid AND id = %s::uuid AND state IN ('paused', 'sleeping_budget')
+               AND workspace_id = %s::uuid AND id = %s::uuid
+               AND state IN ('paused', 'sleeping_budget')
+               AND (state <> 'sleeping_budget' OR budget_micro_usd > spent_micro_usd + reserved_micro_usd)
+               AND (%s OR backoff_until IS NULL OR backoff_until <= now())
             RETURNING id
             """,
-            (tenant_id, owner_user_id, workspace_id, goal_id),
+            (override_backoff, tenant_id, owner_user_id, workspace_id, goal_id, override_backoff),
         ).fetchone()
         return row is not None
 
@@ -923,6 +1188,7 @@ class PostgresPersistentGoalStore:
                    spent_micro_usd, progress, revision, completed_cycles, target_cycles, max_cycles,
                    goal_kind, eval_interval_seconds, cron_expr, timezone_id,
                    daily_budget_micro_usd, cycle_budget_micro_usd, daily_spent_micro_usd, daily_spent_date,
+                   allowed_tools_json, allowed_providers_json, stop_conditions_json,
                    approval_boundary_json, consecutive_failures, max_consecutive_failures,
                    last_cycle_outcome_json, last_heartbeat_at, backoff_until, next_eval_at,
                    deadline_at, lease_owner, lease_token,
@@ -1092,6 +1358,28 @@ class PostgresPersistentGoalStore:
         ):
             periodic_slot_iso = row["next_eval_at"].astimezone(tz).isoformat()
 
+        stop_conds = row["stop_conditions_json"] if isinstance(row["stop_conditions_json"], dict) else {}
+        stop_reason = evaluate_stop_conditions(
+            stop_conds,
+            spent_micro_usd=int(row["spent_micro_usd"]),
+            completed_cycles=completed_cycles,
+            consecutive_failures=int(row["consecutive_failures"]),
+            prior_outcome=prior_outcome,
+        )
+        if stop_reason is not None:
+            self._conn.execute(
+                """
+                UPDATE agent.persistent_goals
+                   SET state = 'paused', pause_reason = %s,
+                       lease_expires_at = NULL, last_heartbeat_at = %s, updated_at = now()
+                 WHERE tenant_id = %s::uuid AND id = %s::uuid
+                """,
+                (f"stop_condition:{stop_reason}", eval_now, tenant_id, goal_id),
+            )
+            return HeartbeatDecision(
+                goal_id, HeartbeatAction.SKIP_STOPPED, llm_calls=0, reason=f"stop_condition:{stop_reason}"
+            )
+
         effective_fp = (
             state_fingerprint
             if state_fingerprint
@@ -1101,6 +1389,7 @@ class PostgresPersistentGoalStore:
                 pending_wake_event_key=logical_event_key,
                 prior_cycle_outcome=prior_outcome,
                 feedback_version=fb.feedback_version,
+                effective_feedback_digest=fb.effective_feedback_digest,
                 periodic_slot_iso=periodic_slot_iso,
             )
         )
@@ -1172,6 +1461,47 @@ class PostgresPersistentGoalStore:
             wake_reason=resolved_wake_reason,
         )
 
+        from aiagent_domain import uuid7
+
+        allowed_tools_list = (
+            [str(x).strip() for x in row["allowed_tools_json"] if str(x).strip()]
+            if isinstance(row["allowed_tools_json"], list)
+            else []
+        )
+        allowed_providers_list = (
+            [str(x).strip() for x in row["allowed_providers_json"] if str(x).strip()]
+            if isinstance(row["allowed_providers_json"], list)
+            else []
+        )
+        structured_goal_spec = _build_persistent_goal_spec(
+            goal_id=goal_id,
+            revision=int(row["revision"]),
+            objective=str(row["objective"]),
+            constraints=constraints_list,
+            allowed_tools=allowed_tools_list,
+            allowed_providers=allowed_providers_list,
+            approval_boundary=approval_boundary,
+            stop_conditions=stop_conds,
+            max_cycles=int(max_cycles) if max_cycles is not None else None,
+            effective_cap=effective_cap,
+            deadline_at=row["deadline_at"],
+        )
+
+        # R16-03 (C-03): Proactively reserve cycle budget in DB BEFORE task creation/dispatch.
+        effective_reserve = max(0, reserve_micro_usd) if reserve_micro_usd > 0 else effective_cap
+        reservation_id = uuid7()
+        self._conn.execute(
+            """
+            UPDATE agent.persistent_goals
+               SET active_reservation_id = %s::uuid,
+                   active_reservation_micro_usd = %s,
+                   reserved_micro_usd = reserved_micro_usd + %s,
+                   updated_at = now()
+             WHERE tenant_id = %s::uuid AND id = %s::uuid AND lease_token = %s
+            """,
+            (reservation_id, effective_reserve, effective_reserve, tenant_id, goal_id, lease_token),
+        )
+
         created = create_task_tx(
             self._conn,
             tenant_id=tenant_id,
@@ -1182,6 +1512,7 @@ class PostgresPersistentGoalStore:
             trigger_key=logical_event_key or f"goal:{goal_id}:fp:{effective_fp}:r{int(row['revision'])}",
             max_cost_micro_usd=effective_cap,
             deadline_at=row["deadline_at"],
+            goal_spec=structured_goal_spec,
         )
         task_id = created["taskId"]
 
@@ -1204,7 +1535,6 @@ class PostgresPersistentGoalStore:
                SET active_task_id = %s,
                    active_goal_revision = revision,
                    last_state_fingerprint = %s,
-                   reserved_micro_usd = reserved_micro_usd + %s,
                    next_eval_at = %s,
                    last_heartbeat_at = %s,
                    last_wake_reason = %s,
@@ -1217,7 +1547,6 @@ class PostgresPersistentGoalStore:
             (
                 task_id,
                 effective_fp,
-                max(0, reserve_micro_usd),
                 next_eval,
                 eval_now,
                 resolved_wake_reason,
@@ -1349,7 +1678,7 @@ class PostgresPersistentGoalStore:
                        daily_spent_micro_usd = %s,
                        daily_spent_date = %s,
                        consecutive_failures = %s,
-                       backoff_until = %s + make_interval(secs => %s),
+                       backoff_until = CASE WHEN %s THEN NULL ELSE %s + make_interval(secs => %s) END,
                        state = %s,
                        pause_reason = %s,
                        last_cycle_outcome_json = %s::jsonb,
@@ -1362,6 +1691,7 @@ class PostgresPersistentGoalStore:
                     new_daily_spent,
                     today_local,
                     new_failures,
+                    auto_paused,
                     now_ts,
                     backoff_seconds,
                     new_state,
@@ -1452,7 +1782,8 @@ def evaluate_due_goals_tx(
                progress, revision, deadline_at, completed_cycles, lease_token,
                goal_kind, target_cycles, eval_interval_seconds, cron_expr,
                last_state_fingerprint, timezone_id, daily_budget_micro_usd,
-               cycle_budget_micro_usd, max_cycles, approval_boundary_json,
+               cycle_budget_micro_usd, max_cycles, allowed_tools_json,
+               allowed_providers_json, stop_conditions_json, approval_boundary_json,
                consecutive_failures, max_consecutive_failures, last_cycle_outcome_json,
                last_heartbeat_at, backoff_until, daily_spent_micro_usd, daily_spent_date,
                next_eval_at, last_wake_reason
@@ -1653,12 +1984,43 @@ def evaluate_due_goals_tx(
         ):
             periodic_slot_iso = g["next_eval_at"].astimezone(tz).isoformat()
 
+        stop_conds = g["stop_conditions_json"] if isinstance(g["stop_conditions_json"], dict) else {}
+        stop_reason = evaluate_stop_conditions(
+            stop_conds,
+            spent_micro_usd=int(g["spent_micro_usd"]),
+            completed_cycles=completed_cycles,
+            consecutive_failures=int(g["consecutive_failures"]),
+            prior_outcome=prior_outcome,
+        )
+        if stop_reason is not None:
+            conn.execute(
+                """
+                UPDATE agent.persistent_goals
+                   SET state = 'paused', pause_reason = %s,
+                       lease_expires_at = NULL, last_heartbeat_at = %s, updated_at = now()
+                 WHERE tenant_id = %s AND id = %s
+                """,
+                (f"stop_condition:{stop_reason}", now, g["tenant_id"], g["id"]),
+            )
+            results.append(
+                {
+                    "goal_id": gid,
+                    "tenant_id": tid,
+                    "action": HeartbeatAction.SKIP_STOPPED.value,
+                    "task_id": None,
+                    "llm_calls": 0,
+                    "reason": f"stop_condition:{stop_reason}",
+                }
+            )
+            continue
+
         fp = compute_state_fingerprint(
             revision=int(g["revision"]),
             constraints=constraints_list,
             pending_wake_event_key=None,
             prior_cycle_outcome=prior_outcome,
             feedback_version=fb.feedback_version,
+            effective_feedback_digest=fb.effective_feedback_digest,
             periodic_slot_iso=periodic_slot_iso,
         )
 
@@ -1734,8 +2096,44 @@ def evaluate_due_goals_tx(
             wake_reason=wake_reason,
         )
 
+        allowed_tools_list = (
+            [str(x).strip() for x in g["allowed_tools_json"] if str(x).strip()]
+            if isinstance(g["allowed_tools_json"], list)
+            else []
+        )
+        allowed_providers_list = (
+            [str(x).strip() for x in g["allowed_providers_json"] if str(x).strip()]
+            if isinstance(g["allowed_providers_json"], list)
+            else []
+        )
+        structured_goal_spec = _build_persistent_goal_spec(
+            goal_id=gid,
+            revision=int(g["revision"]),
+            objective=str(g["objective"]),
+            constraints=constraints_list,
+            allowed_tools=allowed_tools_list,
+            allowed_providers=allowed_providers_list,
+            approval_boundary=approval_boundary,
+            stop_conditions=stop_conds,
+            max_cycles=int(max_cycles) if max_cycles is not None else None,
+            effective_cap=effective_cap,
+            deadline_at=g["deadline_at"],
+        )
+
+        # R16-03 (C-03): Proactively reserve cycle budget in DB BEFORE task creation/dispatch.
         reservation_id = uuid7()
         dispatch_seq = int(g["lease_token"]) + 1
+        conn.execute(
+            """
+            UPDATE agent.persistent_goals
+               SET active_reservation_id = %s::uuid,
+                   active_reservation_micro_usd = %s,
+                   reserved_micro_usd = reserved_micro_usd + %s,
+                   updated_at = now()
+             WHERE tenant_id = %s AND id = %s
+            """,
+            (reservation_id, effective_cap, effective_cap, g["tenant_id"], g["id"]),
+        )
         out = create_task_tx(
             conn,
             tenant_id=tid,
@@ -1746,15 +2144,13 @@ def evaluate_due_goals_tx(
             trigger_key=f"goal:{gid}:dispatch:{dispatch_seq}:r{int(g['revision'])}",
             max_cost_micro_usd=effective_cap,
             deadline_at=g["deadline_at"],
+            goal_spec=structured_goal_spec,
         )
         conn.execute(
             """
             UPDATE agent.persistent_goals
                SET active_task_id = %s,
-                   active_reservation_id = %s::uuid,
-                   active_reservation_micro_usd = %s,
                    active_goal_revision = revision,
-                   reserved_micro_usd = reserved_micro_usd + %s,
                    last_state_fingerprint = %s,
                    lease_owner = %s,
                    lease_token = lease_token + 1,
@@ -1770,9 +2166,6 @@ def evaluate_due_goals_tx(
             """,
             (
                 out["taskId"],
-                reservation_id,
-                effective_cap,
-                effective_cap,
                 fp,
                 worker_id,
                 now,

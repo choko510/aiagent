@@ -150,5 +150,82 @@
         "Production notification delivery provider credentials"
       ]
     }
+  ],
+  "r16UpdatedAt": "2026-12-13T09:54:02Z",
+  "r16ReviewedBaseHead": "8cc992a7ac335892056acb00e6ed8b360d0402fd",
+  "r16ClosureStatus": "ALL_C01_TO_C12_CLOSED",
+  "r16Findings": [
+    {
+      "id": "C-01",
+      "requirement": "R16-01",
+      "status": "CLOSED",
+      "summary": "Wired production Radar composition in app.py via build_router_from_env + build_production_radar_adapter, fail-closed server allowlist (503 RADAR_SERVER_ALLOWLIST_UNCONFIGURED / RADAR_COMPOSITION_UNWIRED / RADAR_PROVIDER_CREDENTIALS_MISSING), DNS/CGNAT/redirect-hop SSRF validation, DB goal/owner/workspace/revision check, and real create_app + HTTP fixture Product E2E."
+    },
+    {
+      "id": "C-02",
+      "requirement": "R16-02",
+      "status": "CLOSED",
+      "summary": "Propagated structured goal_spec (allowed_tools, allowed_providers, approval_boundary, stop_conditions, deadline_at, max_cost_micro_usd) to create_task_tx and enforced at runtime in worker.py via _verify_persistent_goal_authority + _PersistentGoalAuthorityMiddleware (including approval expiry/request_sha256 binding and BEFORE_MODEL provider fail-closed)."
+    },
+    {
+      "id": "C-03",
+      "requirement": "R16-03",
+      "status": "CLOSED",
+      "summary": "Passed effective cycle cost cap to create_task_tx, enforced total/daily/cycle reservations with UTC day rollover & concurrent held_cost subtraction, and preserved cumulative spend across QUOTA_WAIT/retry/failure/cancel/UNKNOWN."
+    },
+    {
+      "id": "C-04",
+      "requirement": "R16-03",
+      "status": "CLOSED",
+      "summary": "Settled real token/cost/tool_calls from DB ledger & agent.tool_intents (eliminating tools_used=0 default under-accounting) and preserved stale task spend accounting."
+    },
+    {
+      "id": "C-05",
+      "requirement": "R16-04",
+      "status": "CLOSED",
+      "summary": "Connected WAITING_RECONCILIATION recovery (reconcile_waiting_campaigns_tx in relay_main.py) to canonical Effect receipts (agent.tool_intents + agent.side_effect_records), separated UNKNOWN_EFFECT (settled_at IS NULL, effect_reconciled=false) from settled bindings, finalized confirmed cycles via finalize_reconciled_cycle, and guarded multi-intent unresolved states."
+    },
+    {
+      "id": "C-06",
+      "requirement": "R16-04",
+      "status": "CLOSED",
+      "summary": "Enforced goal_revision, control_version, restore_incarnation, and lease_epoch RunFence at settlement; stale lease_epoch workers abort without poisoning valid settlements; stale tasks settle actual spend without crediting new goal achievement; pre-execution REVOKED releases active_task_id and reserved_micro_usd."
+    },
+    {
+      "id": "C-07",
+      "requirement": "R16-05",
+      "status": "CLOSED",
+      "summary": "Reused CAMP-A PostgresGoalBudgetAuthority + defined CAMP-F ConnectorQuotaPort (INTERNAL_DEPENDENCY_PENDING without duplicating CAMP-F quota), persisted durable search/fetch/retry spend & conservative unknown-spend holds, and fixed daily/cycle cumulative reservation checks."
+    },
+    {
+      "id": "C-08",
+      "requirement": "R16-06",
+      "status": "CLOSED",
+      "summary": "Unified Watch, Change, manual /v1/notifications, /v1/notifications/evaluate, Goal, and Campaign notifications through route_notification_tx; validated binding/scope/consent BEFORE digest queue insert with savepoint rollback; enforced strict 10-key digest grouping + latest TZ/quiet-hours/consent re-verification on flush while preserving BE-P1-3 aiagent_relay SECURITY DEFINER isolation."
+    },
+    {
+      "id": "C-09",
+      "requirement": "R16-07",
+      "status": "CLOSED",
+      "summary": "Integrated CAMP-B PostgresFeedbackLearningStore with pre-precedence TTL expiry filtering, tombstone/scope precedence (TASK>WATCH>PROJECT>WORKSPACE>USER), SECURITY DEFINER agent.check_memory_consent_active for relay/runtime, canonical SHA-256 effective_feedback_digest in Heartbeat Fingerprint, and Hard Goal Constraints precedence."
+    },
+    {
+      "id": "C-10",
+      "requirement": "R16-02",
+      "status": "CLOSED",
+      "summary": "Guarded steer_goal and resume_goal against silent bypass of backoff_until / sleeping_budget (requiring explicit override_backoff) and enforced stop_conditions, deadline, and max_cycles at runtime."
+    },
+    {
+      "id": "C-11",
+      "requirement": "R16-08",
+      "status": "CLOSED",
+      "summary": "Wired real Rust Product UI CRUD (Goals, Schedules, Campaigns) across client-transport, client-view-model, client-render-egui, client-app-desktop (ProductBridge + CenterView::Autonomy), and client-app-web with per-tab 409 RevisionConflict auto-refetch, Endless Run default-off, zero React, and untouched client/Cargo.lock."
+    },
+    {
+      "id": "C-12",
+      "requirement": "R16-05",
+      "status": "CLOSED",
+      "summary": "Implemented atomic PostgreSQL claim_cycle / finalize_claimed_cycle CAS with 300s stale-claim lease recovery and bounded DB seen-candidate fingerprint lookup (find_seen_candidate_fingerprints) eliminating full-history frontier loads."
+    }
   ]
 }

@@ -132,6 +132,9 @@ class Cycle:
     parked: bool = False
     park_reason: str | None = None
     verified_commit_sha: str | None = None
+    accumulated_cost: int = 0
+    accumulated_tokens: int = 0
+    accumulated_tools: int = 0
 
 
 @dataclass
@@ -249,6 +252,9 @@ class Campaign:
                     if item.get("verified_commit_sha") is not None
                     else None
                 ),
+                accumulated_cost=_as_int(item.get("accumulated_cost", 0), "accumulated_cost"),
+                accumulated_tokens=_as_int(item.get("accumulated_tokens", 0), "accumulated_tokens"),
+                accumulated_tools=_as_int(item.get("accumulated_tools", 0), "accumulated_tools"),
             )
             for item in (_as_mapping(x, "cycle") for x in _as_list(value.get("cycles", []), "cycles"))
         ]
@@ -674,6 +680,79 @@ class CampaignController:
 
         self.store.mutate(campaign_id, op)
 
+    def finalize_reconciled_cycle(self, campaign_id: str, cycle_id: str, *, evidence_ref: str) -> None:
+        """Finalize a cycle whose UNKNOWN effect was externally reconciled as CONFIRMED (B-P1)."""
+
+        def op(c: Campaign) -> None:
+            cycle = self._cycle(c, cycle_id)
+            if cycle.phase == Phase.DONE:
+                return
+            if any(
+                e.state in (EffectState.MAY_HAVE_SENT, EffectState.UNKNOWN) and e.cycle_id == cycle_id
+                for e in c.effects
+            ):
+                raise Rejected("EFFECT_BARRIER")
+            if not cycle.usage_finalized:
+                rem_cost = max(0, c.plan.cost_per_cycle - cycle.accumulated_cost)
+                rem_tok = max(0, c.plan.tokens_per_cycle - cycle.accumulated_tokens)
+                rem_tool = max(0, c.plan.tools_per_cycle - cycle.accumulated_tools)
+                c.held_cost = max(0, c.held_cost - rem_cost)
+                c.held_tokens = max(0, c.held_tokens - rem_tok)
+                c.held_tools = max(0, c.held_tools - rem_tool)
+                cycle.usage_finalized = True
+            cycle.phase = Phase.DONE
+            cycle.parked = False
+            cycle.park_reason = None
+            if evidence_ref and evidence_ref not in cycle.evidence_refs:
+                cycle.evidence_refs.append(evidence_ref)
+            if cycle.result is None:
+                cycle.result = ResultState.UNVERIFIED
+            self._event(c, "CYCLE_RECONCILED_CONFIRMED", cycle)
+
+        self.store.mutate(campaign_id, op)
+
+    def record_partial_usage(
+        self,
+        campaign_id: str,
+        cycle_id: str,
+        *,
+        cost_micro_usd: int,
+        tokens: int,
+        tools: int,
+        reason: str = "PARTIAL_USAGE",
+    ) -> None:
+        """Accumulate spend from non-terminal attempts (QUOTA_WAIT, UNKNOWN, retries) without dropping prior spend (C-04)."""
+        add_cost = max(0, int(cost_micro_usd))
+        add_tokens = max(0, int(tokens))
+        add_tools = max(0, int(tools))
+        if add_cost == 0 and add_tokens == 0 and add_tools == 0:
+            return
+
+        def op(c: Campaign) -> None:
+            cycle = self._cycle(c, cycle_id)
+            if cycle.usage_finalized:
+                return
+            self._rollover_daily_budget(c)
+            prev_rem_cost = max(0, c.plan.cost_per_cycle - cycle.accumulated_cost)
+            prev_rem_tokens = max(0, c.plan.tokens_per_cycle - cycle.accumulated_tokens)
+            prev_rem_tools = max(0, c.plan.tools_per_cycle - cycle.accumulated_tools)
+            cycle.accumulated_cost += add_cost
+            cycle.accumulated_tokens += add_tokens
+            cycle.accumulated_tools += add_tools
+            new_rem_cost = max(0, c.plan.cost_per_cycle - cycle.accumulated_cost)
+            new_rem_tokens = max(0, c.plan.tokens_per_cycle - cycle.accumulated_tokens)
+            new_rem_tools = max(0, c.plan.tools_per_cycle - cycle.accumulated_tools)
+            c.spent_cost += add_cost
+            c.daily_spent_cost += add_cost
+            c.spent_tokens += add_tokens
+            c.spent_tools += add_tools
+            c.held_cost = max(0, c.held_cost - (prev_rem_cost - new_rem_cost))
+            c.held_tokens = max(0, c.held_tokens - (prev_rem_tokens - new_rem_tokens))
+            c.held_tools = max(0, c.held_tools - (prev_rem_tools - new_rem_tools))
+            self._event(c, reason, cycle)
+
+        self.store.mutate(campaign_id, op)
+
     def complete_cycle(
         self,
         campaign_id: str,
@@ -706,20 +785,29 @@ class CampaignController:
             )
             if receipt_valid:
                 assert cost_micro_usd is not None and tokens is not None and tools is not None
+                total_cycle_cost = cycle.accumulated_cost + cost_micro_usd
+                total_cycle_tokens = cycle.accumulated_tokens + tokens
+                total_cycle_tools = cycle.accumulated_tools + tools
                 if (
-                    cost_micro_usd > c.plan.cost_per_cycle
-                    or tokens > c.plan.tokens_per_cycle
-                    or tools > c.plan.tools_per_cycle
+                    total_cycle_cost > c.plan.cost_per_cycle
+                    or total_cycle_tokens > c.plan.tokens_per_cycle
+                    or total_cycle_tools > c.plan.tools_per_cycle
                 ):
                     raise Rejected("USAGE_OVER_RESERVATION")
                 self._rollover_daily_budget(c)
+                rem_cost_hold = max(0, c.plan.cost_per_cycle - cycle.accumulated_cost)
+                rem_tok_hold = max(0, c.plan.tokens_per_cycle - cycle.accumulated_tokens)
+                rem_tool_hold = max(0, c.plan.tools_per_cycle - cycle.accumulated_tools)
                 c.spent_cost += cost_micro_usd
                 c.daily_spent_cost += cost_micro_usd
                 c.spent_tokens += tokens
                 c.spent_tools += tools
-                c.held_cost -= c.plan.cost_per_cycle
-                c.held_tokens -= c.plan.tokens_per_cycle
-                c.held_tools -= c.plan.tools_per_cycle
+                cycle.accumulated_cost = total_cycle_cost
+                cycle.accumulated_tokens = total_cycle_tokens
+                cycle.accumulated_tools = total_cycle_tools
+                c.held_cost = max(0, c.held_cost - rem_cost_hold)
+                c.held_tokens = max(0, c.held_tokens - rem_tok_hold)
+                c.held_tools = max(0, c.held_tools - rem_tool_hold)
             # Unknown usage remains held, and new cycles cannot begin.
             cycle.usage_finalized = receipt_valid
             passed = bool(
@@ -828,7 +916,7 @@ class CampaignController:
                         item.status = "CANCELLED"
             if action == "RESUME":
                 for cycle in c.cycles:
-                    if cycle.phase != Phase.DONE:
+                    if cycle.phase != Phase.DONE and not cycle.parked:
                         key = f"campaign:{c.plan.campaign_id}:cycle:{cycle.cycle_id}:resume:v{c.control_version}"
                         c.outbox.append(Dispatch(key, cycle.cycle_id, c.control_version))
             if command_id:

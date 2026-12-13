@@ -1,22 +1,18 @@
 {
-  "testFile": "backend/tests/test_camp_c_radar_discovery_pg.py",
-  "command": "AIAGENT_TEST_PG_URL=postgresql://postgres@127.0.0.1:5439/aiagent_test backend/.venv/bin/pytest -q backend/tests/test_camp_c_radar_discovery_pg.py",
-  "result": "3 passed",
-  "scenarios": [
-    {
-      "id": "RAD-E2E-1",
-      "name": "Multi-cycle real HTTP Search/Fetch discovery (Cycle 1 -> Feedback Exclusion -> Cycle 2 -> Cycle 3 BACKOFF/IDLE 0 searches)",
-      "status": "PASS"
-    },
-    {
-      "id": "RAD-E2E-2",
-      "name": "Disallowed provider/domain fail-closed (0 external calls), budget/request cap EXHAUSTED, prompt-injection stripping, cross-tenant FORCE RLS",
-      "status": "PASS"
-    },
-    {
-      "id": "RAD-E2E-3",
-      "name": "CAMP-F ConnectorDiscoveryProviderPort & CAMP-H AuthorizedEventWakeEnvelope dedup/out-of-order guard",
-      "status": "PASS"
-    }
-  ]
+  "updatedAt": "2026-12-13T09:54:02Z",
+  "suite": "backend/tests/test_camp_c_radar_discovery_pg.py + test_camp_c_e2e_and_privacy_pg.py",
+  "postgresVersion": "15",
+  "testsPassed": 13,
+  "testsFailed": 0,
+  "verifiedInvariants": [
+    "create_app wires build_production_radar_adapter via build_router_from_env (never incompatible web_extraction_service.search_router)",
+    "503 distinction: RADAR_SERVER_ALLOWLIST_UNCONFIGURED vs RADAR_COMPOSITION_UNWIRED vs RADAR_PROVIDER_CREDENTIALS_MISSING",
+    "SSRF DNS resolution + non-global IP (RFC 6598 CGNAT 100.64.0.1) + redirect-hop domain intersection rejection",
+    "DB persistent_goals owner/workspace/active/revision verification (404/403/409)",
+    "Atomic claim_cycle + finalize_claimed_cycle CAS + 300s stale RUNNING claim recovery",
+    "Bounded find_seen_candidate_fingerprints across 60 historical cycles (p50=0.83ms, p95=1.33ms)",
+    "Durable total/daily+reserved/cycle budget accounting + UTC day rollover + conservative unknown spend hold"
+  ],
+  "externalGate": "Live third-party search provider API keys (IMPLEMENTED_WITH_EXTERNAL_GATE)",
+  "internalDependencyPending": "CAMP-F live ConnectorQuotaPort backend"
 }

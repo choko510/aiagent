@@ -1,3 +1,7 @@
+DROP FUNCTION IF EXISTS agent.check_memory_consent_active(text, text, text);
+REVOKE SELECT ON agent.tool_intents, agent.side_effect_records FROM aiagent_relay;
+REVOKE SELECT ON agent.side_effect_records FROM aiagent_runtime;
+
 DROP POLICY IF EXISTS automation_campaigns_runtime_scope ON agent.automation_campaigns;
 
 -- 0075_camp_c_autonomy_closure.down.sql

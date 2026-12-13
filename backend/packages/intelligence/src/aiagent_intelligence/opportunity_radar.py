@@ -7,12 +7,17 @@ condition match, discloses unexplored regions/coverage, and never auto-purchases
 
 from __future__ import annotations
 
+import asyncio
+import hashlib
+import ipaddress
 import re
+import socket
+import urllib.request
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any, Literal, Protocol
-from urllib.parse import urlsplit
+from urllib.parse import urljoin, urlsplit
 
 from aiagent_domain import sha256_hex
 from pydantic import BaseModel, ConfigDict, Field, field_validator
@@ -30,6 +35,7 @@ from .contracts import (
 from .decision_risk import DecisionRiskResult, PriceComponent, ScenarioInput, evaluate_decision_risk
 from .entity_resolution import ResolutionPolicy, compare_records
 from .reliability import AdmissionStatus
+from .store import RadarBudgetAuthority, RadarBudgetReservation
 
 SlotStrategy = Literal["category", "deal_feed", "search_expansion", "changed_collection"]
 DiscoveryStatus = Literal[
@@ -215,13 +221,216 @@ class SearchFetchRadarAdapter:
 SearchGatewayFn = Callable[[str, str, str, int], Mapping[str, Any]]
 FetchGatewayFn = Callable[[str, str], Mapping[str, Any]]
 CostRecorderFn = Callable[[int, str, str], None]
+EvidenceSinkFn = Callable[[SourceRecord, Principal], Any]
+
+
+class ConnectorQuotaPort(Protocol):
+    """CAMP-F connector quota hook (implemented by CAMP-F; never duplicated in CAMP-C)."""
+
+    def check_and_consume(
+        self,
+        *,
+        principal: Principal,
+        provider_id: str,
+        operation: str,
+        estimated_units: int = 1,
+    ) -> Mapping[str, Any]: ...
+
+
+_DISALLOWED_HOST_SUFFIXES: tuple[str, ...] = (".localhost", ".local", ".internal")
+
+
+def validate_radar_url(
+    url: str,
+    *,
+    allowed_domains: frozenset[str],
+    allow_local_fixture: bool = False,
+    resolve_dns: bool = False,
+) -> str:
+    """Validate URL scheme, non-global/private/loopback target rejection, DNS resolution, and server-side domain allowlist.
+
+    Raises IntelligenceError("DOMAIN_NOT_ALLOWED" | "URL_RESOLVED_TO_NON_GLOBAL_IP" | "URL_DNS_RESOLUTION_FAILED", ..., http_status=403)
+    on any violation.
+    """
+    cleaned = (url or "").strip()
+    if not cleaned:
+        raise IntelligenceError("DOMAIN_NOT_ALLOWED", "empty URL is not allowed", http_status=403)
+    parsed = urlsplit(cleaned)
+    scheme = (parsed.scheme or "").strip().lower()
+    if scheme not in {"http", "https"}:
+        raise IntelligenceError(
+            "DOMAIN_NOT_ALLOWED",
+            f"disallowed URL scheme '{scheme or 'missing'}': {cleaned}",
+            http_status=403,
+        )
+    host = (parsed.hostname or "").strip().lower().rstrip(".")
+    if not host:
+        raise IntelligenceError("DOMAIN_NOT_ALLOWED", f"URL missing host: {cleaned}", http_status=403)
+
+    ip_obj: ipaddress.IPv4Address | ipaddress.IPv6Address | None = None
+    if not allow_local_fixture:
+        if host == "localhost" or host.endswith(_DISALLOWED_HOST_SUFFIXES):
+            raise IntelligenceError(
+                "DOMAIN_NOT_ALLOWED",
+                f"private/loopback host '{host}' is not allowed in production mode",
+                http_status=403,
+            )
+        try:
+            ip_obj = ipaddress.ip_address(host)
+        except ValueError:
+            ip_obj = None
+        if ip_obj is not None and (
+            not ip_obj.is_global
+            or ip_obj.is_private
+            or ip_obj.is_loopback
+            or ip_obj.is_link_local
+            or ip_obj.is_multicast
+            or ip_obj.is_reserved
+            or ip_obj.is_unspecified
+        ):
+            raise IntelligenceError(
+                "DOMAIN_NOT_ALLOWED",
+                f"non-global/private/loopback IP target '{host}' is not allowed in production mode",
+                http_status=403,
+            )
+
+    normalized_allowed = frozenset(d.strip().lower().rstrip(".") for d in allowed_domains if d.strip())
+    if not normalized_allowed:
+        raise IntelligenceError("DOMAIN_NOT_ALLOWED", "allowed_domains is empty", http_status=403)
+    if not any(host == allowed or host.endswith(f".{allowed}") for allowed in normalized_allowed):
+        raise IntelligenceError(
+            "DOMAIN_NOT_ALLOWED",
+            f"host '{host}' is not in server allowed_domains",
+            http_status=403,
+        )
+
+    if resolve_dns and not allow_local_fixture and ip_obj is None:
+        port = parsed.port or (443 if scheme == "https" else 80)
+        try:
+            addr_infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+        except socket.gaierror as exc:
+            raise IntelligenceError(
+                "URL_DNS_RESOLUTION_FAILED",
+                f"DNS resolution failed for host '{host}': {exc}",
+                http_status=403,
+            ) from None
+        if not addr_infos:
+            raise IntelligenceError(
+                "URL_DNS_RESOLUTION_FAILED",
+                f"DNS resolution returned no addresses for host '{host}'",
+                http_status=403,
+            )
+        for info in addr_infos:
+            raw_addr = str(info[4][0])
+            try:
+                resolved_ip = ipaddress.ip_address(raw_addr)
+            except ValueError:
+                raise IntelligenceError(
+                    "URL_DNS_RESOLUTION_FAILED",
+                    f"invalid resolved IP '{raw_addr}' for host '{host}'",
+                    http_status=403,
+                ) from None
+            if not resolved_ip.is_global:
+                raise IntelligenceError(
+                    "URL_RESOLVED_TO_NON_GLOBAL_IP",
+                    f"host '{host}' resolved to non-global IP '{raw_addr}'",
+                    http_status=403,
+                )
+
+    return cleaned
+
+
+def build_safe_http_fetch_fn(
+    *,
+    allowed_domains: frozenset[str],
+    allow_local_fixture: bool = False,
+    timeout_s: float = 10.0,
+    max_redirects: int = 5,
+    max_bytes: int = 1_048_576,
+    default_cost_micro_usd: int = 500,
+) -> FetchGatewayFn:
+    """Build a safe HTTP/HTTPS fetch callable validating initial URL, every redirect hop, and final URL."""
+    norm_domains = frozenset(d.strip().lower().rstrip(".") for d in allowed_domains if d.strip())
+
+    class _ValidatedRedirectHandler(urllib.request.HTTPRedirectHandler):
+        def __init__(self) -> None:
+            super().__init__()
+            self._hops = 0
+
+        def redirect_request(  # type: ignore[override]
+            self,
+            req: urllib.request.Request,
+            fp: Any,
+            code: int,
+            msg: str,
+            headers: Any,
+            newurl: str,
+        ) -> urllib.request.Request | None:
+            self._hops += 1
+            if self._hops > max_redirects:
+                raise IntelligenceError(
+                    "DOMAIN_NOT_ALLOWED",
+                    f"too many HTTP redirects (>{max_redirects})",
+                    http_status=403,
+                )
+            resolved = urljoin(req.full_url, newurl)
+            validate_radar_url(
+                resolved,
+                allowed_domains=norm_domains,
+                allow_local_fixture=allow_local_fixture,
+                resolve_dns=not allow_local_fixture,
+            )
+            return super().redirect_request(req, fp, code, msg, headers, resolved)
+
+    def _fetch(url: str, provider_id: str) -> Mapping[str, Any]:
+        del provider_id
+        validated = validate_radar_url(
+            url,
+            allowed_domains=norm_domains,
+            allow_local_fixture=allow_local_fixture,
+            resolve_dns=not allow_local_fixture,
+        )
+        opener = urllib.request.build_opener(_ValidatedRedirectHandler())
+        req = urllib.request.Request(  # noqa: S310
+            validated,
+            headers={"User-Agent": "aiagent-opportunity-radar/1.0"},
+        )
+        with opener.open(req, timeout=timeout_s) as resp:
+            final_url = str(resp.geturl() or validated)
+            validate_radar_url(
+                final_url,
+                allowed_domains=norm_domains,
+                allow_local_fixture=allow_local_fixture,
+                resolve_dns=not allow_local_fixture,
+            )
+            raw = resp.read(max_bytes + 1)
+            truncated = len(raw) > max_bytes
+            if truncated:
+                raw = raw[:max_bytes]
+            status = int(getattr(resp, "status", 200) or 200)
+        text = raw.decode("utf-8", errors="replace")
+        digest = hashlib.sha256(raw).hexdigest()
+        title_m = re.search(r"<title[^>]*>([^<]+)</title>", text, re.IGNORECASE)
+        return {
+            "finalUrl": final_url,
+            "status": status,
+            "observedAt": datetime.now(UTC).isoformat(),
+            "contentSha256": digest,
+            "truncated": truncated,
+            "text": text,
+            "title": title_m.group(1).strip() if title_m else None,
+            "costMicroUsd": default_cost_micro_usd,
+        }
+
+    return _fetch
 
 
 class LiveToolGatewayRadarAdapter:
-    """Real authorized discovery adapter backed by SearchRouter, HTTP/WEX fetch, and optional CAMP-F connectors.
+    """Real authorized discovery adapter backed by SearchRouter, safe HTTP/WEX fetch, and optional CAMP-F connectors.
 
-    Enforces fail-closed provider & domain admission (RAD-014), request & micro-USD budget caps (RAD-011),
-    prompt-injection sanitization on untrusted web text, and real request cost accounting.
+    Enforces fail-closed provider & domain admission (RAD-014), redirect final-URL validation,
+    durable CAMP-A budget authority + request & micro-USD caps (RAD-011), CAMP-F quota hook,
+    prompt-injection sanitization on untrusted web text, and canonical evidence persistence.
     """
 
     adapter_kind: str = "live_authorized_gateway"
@@ -232,42 +441,173 @@ class LiveToolGatewayRadarAdapter:
         search_fn: SearchGatewayFn | None = None,
         fetch_fn: FetchGatewayFn | None = None,
         connector_provider_port: Any | None = None,
+        connector_quota_port: ConnectorQuotaPort | None = None,
+        require_connector_quota_port: bool = False,
         allowed_providers: frozenset[str] = frozenset(),
         allowed_domains: frozenset[str] = frozenset(),
+        budget_authority: RadarBudgetAuthority | None = None,
+        goal_id: str | None = None,
         cost_recorder: CostRecorderFn | None = None,
+        evidence_sink: EvidenceSinkFn | None = None,
         budget_micro_usd: int | None = None,
         max_requests: int | None = None,
         default_search_cost_micro_usd: int = 1_000,
         default_fetch_cost_micro_usd: int = 500,
         auto_fetch_search_urls: bool = True,
+        allow_local_fixture: bool = False,
+        provider_credentials_missing: bool = False,
+        server_allowlist_configured: bool = True,
+        _uses_safe_http_fetch: bool = False,
+        _safe_http_timeout_s: float = 10.0,
     ) -> None:
         self.search_fn = search_fn
         self.fetch_fn = fetch_fn
         self.connector_provider_port = connector_provider_port
+        self.connector_quota_port = connector_quota_port
+        self.require_connector_quota_port = require_connector_quota_port
         self.allowed_providers = frozenset(p.strip().lower() for p in allowed_providers if p.strip())
-        self.allowed_domains = frozenset(d.strip().lower() for d in allowed_domains if d.strip())
+        self.allowed_domains = frozenset(d.strip().lower().rstrip(".") for d in allowed_domains if d.strip())
+        self.budget_authority = budget_authority
+        self.goal_id = goal_id
         self.cost_recorder = cost_recorder
+        self.evidence_sink = evidence_sink
         self.budget_micro_usd = budget_micro_usd
         self.max_requests = max_requests
         self.default_search_cost_micro_usd = max(0, int(default_search_cost_micro_usd))
         self.default_fetch_cost_micro_usd = max(0, int(default_fetch_cost_micro_usd))
         self.auto_fetch_search_urls = auto_fetch_search_urls
+        self.allow_local_fixture = allow_local_fixture
+        self.provider_credentials_missing = provider_credentials_missing
+        self.server_allowlist_configured = server_allowlist_configured
+        self._uses_safe_http_fetch = _uses_safe_http_fetch
+        self._safe_http_timeout_s = _safe_http_timeout_s
 
         self.total_cost_micro_usd: int = 0
+        self.held_unknown_cost_micro_usd: int = 0
+        self.retry_cost_micro_usd: int = 0
+        self._cycle_spend_baseline_micro_usd: int = 0
         self.requests_made: int = 0
         self.denied_events: list[dict[str, Any]] = []
         self.rate_limited_events: list[dict[str, Any]] = []
 
+    def begin_cycle_budget_tracking(self) -> None:
+        """Snapshot current cumulative adapter spend as the baseline for a new discovery cycle."""
+        self._cycle_spend_baseline_micro_usd = self.total_cost_micro_usd + self.held_unknown_cost_micro_usd
+
+    @property
+    def cycle_spent_micro_usd(self) -> int:
+        return max(
+            0,
+            (self.total_cost_micro_usd + self.held_unknown_cost_micro_usd) - self._cycle_spend_baseline_micro_usd,
+        )
+
+    def with_request_scope(
+        self,
+        *,
+        allowed_providers: frozenset[str],
+        allowed_domains: frozenset[str],
+        budget_micro_usd: int | None = None,
+        max_requests: int | None = None,
+        budget_authority: RadarBudgetAuthority | None = None,
+        goal_id: str | None = None,
+        evidence_sink: EvidenceSinkFn | None = None,
+    ) -> LiveToolGatewayRadarAdapter:
+        """Clone this wired adapter with per-request intersected allowlists and caps."""
+        req_providers = frozenset(p.strip().lower() for p in allowed_providers if p.strip())
+        req_domains = frozenset(d.strip().lower().rstrip(".") for d in allowed_domains if d.strip())
+        eff_providers = (self.allowed_providers & req_providers) if self.allowed_providers else req_providers
+        if self.allowed_domains:
+            eff_domains = frozenset(
+                d
+                for d in req_domains
+                if d in self.allowed_domains or any(d.endswith(f".{allowed}") for allowed in self.allowed_domains)
+            )
+        else:
+            eff_domains = req_domains
+
+        eff_fetch_fn = (
+            build_safe_http_fetch_fn(
+                allowed_domains=eff_domains,
+                allow_local_fixture=self.allow_local_fixture,
+                timeout_s=self._safe_http_timeout_s,
+                default_cost_micro_usd=self.default_fetch_cost_micro_usd,
+            )
+            if self._uses_safe_http_fetch
+            else self.fetch_fn
+        )
+
+        return LiveToolGatewayRadarAdapter(
+            search_fn=self.search_fn,
+            fetch_fn=eff_fetch_fn,
+            connector_provider_port=self.connector_provider_port,
+            connector_quota_port=self.connector_quota_port,
+            require_connector_quota_port=self.require_connector_quota_port,
+            allowed_providers=eff_providers,
+            allowed_domains=eff_domains,
+            budget_authority=budget_authority if budget_authority is not None else self.budget_authority,
+            goal_id=goal_id if goal_id is not None else self.goal_id,
+            cost_recorder=self.cost_recorder,
+            evidence_sink=evidence_sink if evidence_sink is not None else self.evidence_sink,
+            budget_micro_usd=budget_micro_usd if budget_micro_usd is not None else self.budget_micro_usd,
+            max_requests=max_requests if max_requests is not None else self.max_requests,
+            default_search_cost_micro_usd=self.default_search_cost_micro_usd,
+            default_fetch_cost_micro_usd=self.default_fetch_cost_micro_usd,
+            auto_fetch_search_urls=self.auto_fetch_search_urls,
+            allow_local_fixture=self.allow_local_fixture,
+            provider_credentials_missing=self.provider_credentials_missing,
+            server_allowlist_configured=self.server_allowlist_configured,
+            _uses_safe_http_fetch=self._uses_safe_http_fetch,
+            _safe_http_timeout_s=self._safe_http_timeout_s,
+        )
+
     def _is_domain_allowed(self, url: str) -> bool:
-        if not self.allowed_domains:
+        try:
+            validate_radar_url(
+                url,
+                allowed_domains=self.allowed_domains,
+                allow_local_fixture=self.allow_local_fixture,
+            )
+            return True
+        except IntelligenceError:
             return False
-        parsed = urlsplit(url.strip())
-        host = (parsed.hostname or "").strip().lower()
-        if not host:
-            return False
-        return any(host == allowed or host.endswith(f".{allowed}") for allowed in self.allowed_domains)
+
+    def _validate_final_url(self, payload: Mapping[str, Any], *, requested_url: str, provider_id: str) -> None:
+        final_url = str(payload.get("finalUrl") or payload.get("final_url") or "").strip()
+        target = final_url or requested_url
+        try:
+            validate_radar_url(
+                target,
+                allowed_domains=self.allowed_domains,
+                allow_local_fixture=self.allow_local_fixture,
+            )
+        except IntelligenceError as exc:
+            self.denied_events.append(
+                {
+                    "providerId": provider_id,
+                    "requestedUrl": requested_url,
+                    "finalUrl": target,
+                    "reason": "REDIRECT_FINAL_URL_NOT_ALLOWED",
+                }
+            )
+            raise IntelligenceError(
+                "DOMAIN_NOT_ALLOWED",
+                f"redirect final URL is not allowed ({target}): {exc.detail}",
+                http_status=403,
+            ) from None
 
     def _assert_provider_allowed(self, slot: DiscoverySlot) -> None:
+        if self.provider_credentials_missing:
+            raise IntelligenceError(
+                "RADAR_PROVIDER_CREDENTIALS_MISSING",
+                "radar search provider credentials are not configured",
+                http_status=503,
+            )
+        if not self.server_allowlist_configured:
+            raise IntelligenceError(
+                "RADAR_SERVER_ALLOWLIST_UNCONFIGURED",
+                "server-side radar allowlist is not configured",
+                http_status=503,
+            )
         if slot.admission != "ALLOWED":
             self.denied_events.append(
                 {
@@ -295,35 +635,106 @@ class LiveToolGatewayRadarAdapter:
                 http_status=403,
             )
 
-    def _check_caps_before_call(self, estimated_cost_micro_usd: int, *, provider_id: str, op: str) -> None:
+    def _reserve_before_call(
+        self,
+        estimated_cost_micro_usd: int,
+        *,
+        principal: Principal,
+        provider_id: str,
+        op: str,
+    ) -> RadarBudgetReservation | None:
         if self.max_requests is not None and self.requests_made >= self.max_requests:
             raise IntelligenceError(
                 "MAX_REQUESTS_EXCEEDED",
                 f"adapter max_requests cap ({self.max_requests}) reached before {op} on {provider_id}",
                 http_status=429,
             )
-        if (
-            self.budget_micro_usd is not None
-            and (self.total_cost_micro_usd + estimated_cost_micro_usd) > self.budget_micro_usd
-        ):
+        committed = self.total_cost_micro_usd + self.held_unknown_cost_micro_usd
+        if self.budget_micro_usd is not None and (committed + estimated_cost_micro_usd) > self.budget_micro_usd:
             raise IntelligenceError(
                 "BUDGET_EXCEEDED",
                 f"adapter budget_micro_usd cap ({self.budget_micro_usd}) exceeded before {op} on {provider_id}",
                 http_status=429,
             )
+        if self.budget_authority is not None:
+            return self.budget_authority.reserve(
+                principal,
+                goal_id=self.goal_id,
+                estimated_micro_usd=estimated_cost_micro_usd,
+                provider_id=provider_id,
+                operation=op,
+                cycle_spent_micro_usd=self.cycle_spent_micro_usd,
+            )
+        return None
 
-    def _record_call_cost(
-        self, payload: Mapping[str, Any] | None, *, default_cost: int, provider_id: str, op: str
+    def _settle_call_cost(
+        self,
+        payload: Mapping[str, Any] | None,
+        *,
+        principal: Principal,
+        reservation: RadarBudgetReservation | None,
+        default_cost: int,
+        provider_id: str,
+        op: str,
+        unknown_spend: bool = False,
     ) -> None:
         self.requests_made += 1
-        actual = default_cost
+        retry_cost = 0
+        is_unknown = unknown_spend
+        actual: int | None = default_cost
+
         if payload is not None:
-            raw_cost = payload.get("costMicroUsd", payload.get("cost_micro_usd"))
-            if isinstance(raw_cost, int) and not isinstance(raw_cost, bool) and raw_cost >= 0:
-                actual = raw_cost
-        self.total_cost_micro_usd += actual
+            raw_retry = payload.get("retryCostMicroUsd", payload.get("retry_cost_micro_usd"))
+            if isinstance(raw_retry, int) and not isinstance(raw_retry, bool) and raw_retry >= 0:
+                retry_cost = raw_retry
+            if payload.get("costUnknown") is True or payload.get("cost_unknown") is True:
+                is_unknown = True
+                actual = None
+            elif "costMicroUsd" in payload or "cost_micro_usd" in payload:
+                raw_cost = payload.get("costMicroUsd", payload.get("cost_micro_usd"))
+                if raw_cost is None:
+                    is_unknown = True
+                    actual = None
+                elif isinstance(raw_cost, int) and not isinstance(raw_cost, bool) and raw_cost >= 0:
+                    actual = raw_cost
+        elif unknown_spend:
+            actual = None
+
+        if is_unknown or actual is None:
+            held = reservation.reserved_micro_usd if reservation is not None else default_cost
+            self.held_unknown_cost_micro_usd += held
+            if retry_cost > 0:
+                self.total_cost_micro_usd += retry_cost
+                self.retry_cost_micro_usd += retry_cost
+            if self.budget_authority is not None and reservation is not None:
+                self.budget_authority.settle(
+                    principal,
+                    reservation,
+                    actual_micro_usd=None,
+                    retry_cost_micro_usd=retry_cost,
+                )
+            if self.cost_recorder is not None:
+                self.cost_recorder(held + retry_cost, provider_id, f"{op}:unknown_held")
+            return
+
+        total_call_cost = actual + retry_cost
+        self.total_cost_micro_usd += total_call_cost
+        self.retry_cost_micro_usd += retry_cost
+        if self.budget_authority is not None and reservation is not None:
+            self.budget_authority.settle(
+                principal,
+                reservation,
+                actual_micro_usd=actual,
+                retry_cost_micro_usd=retry_cost,
+            )
         if self.cost_recorder is not None:
-            self.cost_recorder(actual, provider_id, op)
+            self.cost_recorder(total_call_cost, provider_id, op)
+
+    def _persist_evidence(self, records: Sequence[SourceRecord], principal: Principal) -> None:
+        if self.evidence_sink is None:
+            return
+        for rec in records:
+            self.evidence_sink(rec, principal)
 
     @staticmethod
     def _sanitize_record(rec: SourceRecord) -> SourceRecord:
@@ -405,18 +816,55 @@ class LiveToolGatewayRadarAdapter:
         if self.connector_provider_port is not None:
             port_provider = str(getattr(self.connector_provider_port, "provider_id", "")).strip().lower()
             if port_provider and port_provider == slot.provider_id.strip().lower():
-                self._check_caps_before_call(
+                if self.connector_quota_port is not None:
+                    quota_res = self.connector_quota_port.check_and_consume(
+                        principal=principal,
+                        provider_id=slot.provider_id,
+                        operation="connector_discover",
+                        estimated_units=1,
+                    )
+                    if isinstance(quota_res, Mapping) and quota_res.get("allowed") is False:
+                        raise IntelligenceError(
+                            "CONNECTOR_QUOTA_EXCEEDED",
+                            f"connector quota denied for {slot.provider_id}: {quota_res.get('reason', 'quota_exceeded')}",
+                            http_status=429,
+                        )
+                elif self.require_connector_quota_port:
+                    raise IntelligenceError(
+                        "INTERNAL_DEPENDENCY_PENDING",
+                        f"CAMP-F ConnectorQuotaPort is not configured for live connector '{slot.provider_id}'",
+                        http_status=503,
+                    )
+                reservation = self._reserve_before_call(
                     self.default_search_cost_micro_usd,
+                    principal=principal,
                     provider_id=slot.provider_id,
                     op="connector_discover",
                 )
-                discover_fn = getattr(self.connector_provider_port, "discover_candidates", None)
-                if callable(discover_fn):
-                    raw_recs = discover_fn(slot=slot, principal=principal, max_items=max_items)
-                else:
-                    raw_recs = self.connector_provider_port.fetch_slot(slot, principal=principal, max_items=max_items)
-                self._record_call_cost(
+                try:
+                    discover_fn = getattr(self.connector_provider_port, "discover_candidates", None)
+                    if callable(discover_fn):
+                        raw_recs = discover_fn(slot=slot, principal=principal, max_items=max_items)
+                    else:
+                        raw_recs = self.connector_provider_port.fetch_slot(
+                            slot, principal=principal, max_items=max_items
+                        )
+                except Exception:
+                    # Unknown spend on failed/interrupted connector call: hold conservatively.
+                    self._settle_call_cost(
+                        None,
+                        principal=principal,
+                        reservation=reservation,
+                        default_cost=self.default_search_cost_micro_usd,
+                        provider_id=slot.provider_id,
+                        op="connector_discover",
+                        unknown_spend=True,
+                    )
+                    raise
+                self._settle_call_cost(
                     None,
+                    principal=principal,
+                    reservation=reservation,
                     default_cost=self.default_search_cost_micro_usd,
                     provider_id=slot.provider_id,
                     op="connector_discover",
@@ -424,55 +872,89 @@ class LiveToolGatewayRadarAdapter:
                 for rec in list(raw_recs)[:max_items]:
                     rec.assert_principal(principal)
                     out.append(self._sanitize_record(rec))
+                self._persist_evidence(out, principal)
                 return out
 
-        # 2. Direct URL fetch when slot.query is an http/https URL.
+        # 2. Direct URL fetch when slot.query is an http/https URL (or non-http scheme URL attempt).
         q_stripped = slot.query.strip()
-        if q_stripped.startswith(("http://", "https://")):
+        if "://" in q_stripped:
             if not self._is_domain_allowed(q_stripped):
                 self.denied_events.append(
                     {"providerId": slot.provider_id, "url": q_stripped, "reason": "DOMAIN_NOT_ALLOWED"}
                 )
                 raise IntelligenceError(
                     "DOMAIN_NOT_ALLOWED",
-                    f"target URL domain is not in allowed_domains: {q_stripped}",
+                    f"target URL domain or scheme is not allowed: {q_stripped}",
                     http_status=403,
                 )
             if self.fetch_fn is None:
                 raise IntelligenceError(
-                    "ADAPTER_UNCONFIGURED",
+                    "RADAR_COMPOSITION_UNWIRED",
                     "fetch_fn is not configured for LiveToolGatewayRadarAdapter",
                     http_status=503,
                 )
-            self._check_caps_before_call(
+            reservation = self._reserve_before_call(
                 self.default_fetch_cost_micro_usd,
+                principal=principal,
                 provider_id=slot.provider_id,
                 op="web_fetch",
             )
-            payload = self.fetch_fn(q_stripped, slot.provider_id)
-            self._record_call_cost(
+            try:
+                payload = self.fetch_fn(q_stripped, slot.provider_id)
+            except Exception:
+                self._settle_call_cost(
+                    None,
+                    principal=principal,
+                    reservation=reservation,
+                    default_cost=self.default_fetch_cost_micro_usd,
+                    provider_id=slot.provider_id,
+                    op="web_fetch",
+                    unknown_spend=True,
+                )
+                raise
+            self._settle_call_cost(
                 payload,
+                principal=principal,
+                reservation=reservation,
                 default_cost=self.default_fetch_cost_micro_usd,
                 provider_id=slot.provider_id,
                 op="web_fetch",
             )
-            return [self._adapt_fetch_payload(payload, slot=slot, principal=principal)]
+            self._validate_final_url(payload, requested_url=q_stripped, provider_id=slot.provider_id)
+            rec = self._adapt_fetch_payload(payload, slot=slot, principal=principal)
+            self._persist_evidence((rec,), principal)
+            return [rec]
 
-        # 3. Authorized SearchRouter call + optional HTTP/WEX extraction on allowed-domain result URLs.
+        # 3. Authorized SearchRouter call + optional safe HTTP/WEX extraction on allowed-domain result URLs.
         if self.search_fn is None:
             raise IntelligenceError(
-                "ADAPTER_UNCONFIGURED",
+                "RADAR_COMPOSITION_UNWIRED",
                 "search_fn is not configured for LiveToolGatewayRadarAdapter",
                 http_status=503,
             )
-        self._check_caps_before_call(
+        search_reservation = self._reserve_before_call(
             self.default_search_cost_micro_usd,
+            principal=principal,
             provider_id=slot.provider_id,
             op="search",
         )
-        search_payload = self.search_fn(slot.query, slot.provider_id, slot.region, max_items)
-        self._record_call_cost(
+        try:
+            search_payload = self.search_fn(slot.query, slot.provider_id, slot.region, max_items)
+        except Exception:
+            self._settle_call_cost(
+                None,
+                principal=principal,
+                reservation=search_reservation,
+                default_cost=self.default_search_cost_micro_usd,
+                provider_id=slot.provider_id,
+                op="search",
+                unknown_spend=True,
+            )
+            raise
+        self._settle_call_cost(
             search_payload,
+            principal=principal,
+            reservation=search_reservation,
             default_cost=self.default_search_cost_micro_usd,
             provider_id=slot.provider_id,
             op="search",
@@ -509,18 +991,34 @@ class LiveToolGatewayRadarAdapter:
                     url = str(item.get("url") or "").strip()
                     if not url:
                         continue
-                    self._check_caps_before_call(
+                    fetch_reservation = self._reserve_before_call(
                         self.default_fetch_cost_micro_usd,
+                        principal=principal,
                         provider_id=slot.provider_id,
                         op="web_fetch",
                     )
-                    fetch_payload = self.fetch_fn(url, slot.provider_id)
-                    self._record_call_cost(
+                    try:
+                        fetch_payload = self.fetch_fn(url, slot.provider_id)
+                    except Exception:
+                        self._settle_call_cost(
+                            None,
+                            principal=principal,
+                            reservation=fetch_reservation,
+                            default_cost=self.default_fetch_cost_micro_usd,
+                            provider_id=slot.provider_id,
+                            op="web_fetch",
+                            unknown_spend=True,
+                        )
+                        raise
+                    self._settle_call_cost(
                         fetch_payload,
+                        principal=principal,
+                        reservation=fetch_reservation,
                         default_cost=self.default_fetch_cost_micro_usd,
                         provider_id=slot.provider_id,
                         op="web_fetch",
                     )
+                    self._validate_final_url(fetch_payload, requested_url=url, provider_id=slot.provider_id)
                     out.append(
                         self._adapt_fetch_payload(
                             fetch_payload,
@@ -530,7 +1028,9 @@ class LiveToolGatewayRadarAdapter:
                         )
                     )
                 if out:
-                    return out[:max_items]
+                    final_out = out[:max_items]
+                    self._persist_evidence(final_out, principal)
+                    return final_out
 
             filtered_payload = dict(search_payload)
             filtered_payload["results"] = allowed_results
@@ -541,7 +1041,7 @@ class LiveToolGatewayRadarAdapter:
                 entity_kind=slot.entity_kind,
                 max_items=max_items,
             )
-            return [
+            sanitized = [
                 self._sanitize_record(
                     r.model_copy(
                         update={
@@ -553,6 +1053,8 @@ class LiveToolGatewayRadarAdapter:
                 )
                 for r in recs
             ][:max_items]
+            self._persist_evidence(sanitized, principal)
+            return sanitized
 
         # Fallback for text-only search payload (no URL list)
         recs = from_search_results(
@@ -562,7 +1064,172 @@ class LiveToolGatewayRadarAdapter:
             entity_kind=slot.entity_kind,
             max_items=max_items,
         )
-        return [self._sanitize_record(r) for r in recs][:max_items]
+        sanitized_fallback = [self._sanitize_record(r) for r in recs][:max_items]
+        self._persist_evidence(sanitized_fallback, principal)
+        return sanitized_fallback
+
+
+def _run_coro_sync(coro: Any) -> Any:
+    return asyncio.run(coro)
+
+
+def _wrap_search_router(search_router: Any) -> tuple[SearchGatewayFn, bool]:
+    """Adapt a SearchRouterExecutor / UnifiedSearchRouter / SearchRouter into a synchronous SearchGatewayFn.
+
+    Returns (search_fn, credentials_missing).
+    """
+    inner_router = getattr(search_router, "router", search_router)
+    providers = getattr(inner_router, "providers", None)
+    if providers is None:
+        providers = getattr(inner_router, "_providers", None)
+    credentials_missing = providers is not None and len(providers) == 0
+
+    def _search(query: str, provider_id: str, region: str, max_results: int) -> Mapping[str, Any]:
+        if credentials_missing:
+            raise IntelligenceError(
+                "RADAR_PROVIDER_CREDENTIALS_MISSING",
+                "search router has no configured external providers/credentials",
+                http_status=503,
+            )
+        execute_fn = getattr(search_router, "execute", None)
+        if callable(execute_fn):
+            eff_key = sha256_hex(f"radar-search|{provider_id}|{region}|{query}|{max_results}")
+            res = execute_fn(
+                eff_key,
+                {"query": query, "region": region, "result_count": max_results},
+                None,
+            )
+            if asyncio.iscoroutine(res):
+                res = _run_coro_sync(res)
+            return res if isinstance(res, Mapping) else {"results": []}
+        search_fn = getattr(inner_router, "search", None)
+        if callable(search_fn):
+            res = search_fn(query=query, region=region, result_count=max_results)
+            if asyncio.iscoroutine(res):
+                res = _run_coro_sync(res)
+            return res if isinstance(res, Mapping) else {"results": []}
+        raise IntelligenceError(
+            "RADAR_COMPOSITION_UNWIRED",
+            "search_router does not implement execute() or search()",
+            http_status=503,
+        )
+
+    return _search, credentials_missing
+
+
+def build_production_radar_adapter(
+    *,
+    search_router: Any | None = None,
+    search_fn: SearchGatewayFn | None = None,
+    fetch_fn: FetchGatewayFn | None = None,
+    web_fetch_executor: Any | None = None,
+    evidence_store: Any | None = None,
+    evidence_sink: EvidenceSinkFn | None = None,
+    connector_provider_port: Any | None = None,
+    connector_quota_port: ConnectorQuotaPort | None = None,
+    budget_authority: RadarBudgetAuthority | None = None,
+    cost_recorder: CostRecorderFn | None = None,
+    allowed_providers: Sequence[str] | frozenset[str] = frozenset(),
+    allowed_domains: Sequence[str] | frozenset[str] = frozenset(),
+    budget_micro_usd: int | None = None,
+    max_requests: int | None = None,
+    default_search_cost_micro_usd: int = 1_000,
+    default_fetch_cost_micro_usd: int = 500,
+    auto_fetch_search_urls: bool = True,
+    allow_local_fixture: bool = False,
+    credentials_configured: bool | None = None,
+    require_server_allowlist: bool = False,
+    require_connector_quota_port: bool = True,
+    timeout_s: float = 10.0,
+) -> LiveToolGatewayRadarAdapter:
+    """Canonical production factory composing SearchRouter + safe Web Fetch + Canonical Evidence persistence.
+
+    - Never enables local/loopback fixture fetching by default (`allow_local_fixture=False`).
+    - Distinguishes RADAR_COMPOSITION_UNWIRED vs RADAR_PROVIDER_CREDENTIALS_MISSING vs
+      RADAR_SERVER_ALLOWLIST_UNCONFIGURED.
+    - Persists fetched SourceRecords to `evidence_store` (IntelligenceStore.upsert_source_record) or `evidence_sink`.
+    """
+    norm_providers = frozenset(p.strip().lower() for p in allowed_providers if p.strip())
+    norm_domains = frozenset(d.strip().lower().rstrip(".") for d in allowed_domains if d.strip())
+    server_allowlist_ok = bool(norm_providers and norm_domains)
+    if require_server_allowlist and not server_allowlist_ok:
+        raise IntelligenceError(
+            "RADAR_SERVER_ALLOWLIST_UNCONFIGURED",
+            "server-side radar allowed_providers and allowed_domains must both be configured",
+            http_status=503,
+        )
+
+    resolved_search_fn: SearchGatewayFn | None = search_fn
+    router_creds_missing = False
+    if resolved_search_fn is None and search_router is not None:
+        resolved_search_fn, router_creds_missing = _wrap_search_router(search_router)
+
+    uses_safe_http_fetch = False
+    resolved_fetch_fn: FetchGatewayFn | None = fetch_fn
+    if resolved_fetch_fn is None and web_fetch_executor is not None:
+        exec_fn = getattr(web_fetch_executor, "execute", None)
+        if callable(exec_fn):
+
+            def _exec_fetch(url: str, provider_id: str) -> Mapping[str, Any]:
+                eff_key = sha256_hex(f"radar-fetch|{provider_id}|{url}")
+                res = exec_fn(eff_key, {"url": url}, None)
+                if asyncio.iscoroutine(res):
+                    res = _run_coro_sync(res)
+                return res if isinstance(res, Mapping) else {}
+
+            resolved_fetch_fn = _exec_fetch
+        elif callable(web_fetch_executor):
+            resolved_fetch_fn = web_fetch_executor
+    elif resolved_fetch_fn is None and norm_domains:
+        resolved_fetch_fn = build_safe_http_fetch_fn(
+            allowed_domains=norm_domains,
+            allow_local_fixture=allow_local_fixture,
+            timeout_s=timeout_s,
+            default_cost_micro_usd=default_fetch_cost_micro_usd,
+        )
+        uses_safe_http_fetch = True
+
+    if resolved_search_fn is None and resolved_fetch_fn is None and connector_provider_port is None:
+        raise IntelligenceError(
+            "RADAR_COMPOSITION_UNWIRED",
+            "production radar adapter requires at least one of search_router/search_fn, web_fetch_executor/fetch_fn, or connector_provider_port",
+            http_status=503,
+        )
+
+    creds_missing = (credentials_configured is False) or (credentials_configured is None and router_creds_missing)
+
+    resolved_evidence_sink: EvidenceSinkFn | None = evidence_sink
+    if resolved_evidence_sink is None and evidence_store is not None:
+        upsert_fn = getattr(evidence_store, "upsert_source_record", None)
+        if callable(upsert_fn):
+
+            def _store_sink(rec: SourceRecord, principal: Principal) -> None:
+                upsert_fn(principal, rec)
+
+            resolved_evidence_sink = _store_sink
+
+    return LiveToolGatewayRadarAdapter(
+        search_fn=resolved_search_fn,
+        fetch_fn=resolved_fetch_fn,
+        connector_provider_port=connector_provider_port,
+        connector_quota_port=connector_quota_port,
+        require_connector_quota_port=require_connector_quota_port,
+        allowed_providers=norm_providers,
+        allowed_domains=norm_domains,
+        budget_authority=budget_authority,
+        cost_recorder=cost_recorder,
+        evidence_sink=resolved_evidence_sink,
+        budget_micro_usd=budget_micro_usd,
+        max_requests=max_requests,
+        default_search_cost_micro_usd=default_search_cost_micro_usd,
+        default_fetch_cost_micro_usd=default_fetch_cost_micro_usd,
+        auto_fetch_search_urls=auto_fetch_search_urls,
+        allow_local_fixture=allow_local_fixture,
+        provider_credentials_missing=creds_missing,
+        server_allowlist_configured=server_allowlist_ok,
+        _uses_safe_http_fetch=uses_safe_http_fetch,
+        _safe_http_timeout_s=timeout_s,
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -614,6 +1281,7 @@ class DiscoveryOutcome:
     population_known: bool = False
     coverage_disclosure: str = ""
     actual_cost_micro_usd: int = 0
+    held_unknown_cost_micro_usd: int = 0
     freshness_warnings: tuple[str, ...] = ()
     contradiction_warnings: tuple[str, ...] = ()
 
@@ -634,6 +1302,7 @@ class DiscoveryOutcome:
             "populationKnown": self.population_known,
             "coverageDisclosure": self.coverage_disclosure,
             "actualCostMicroUsd": self.actual_cost_micro_usd,
+            "heldUnknownCostMicroUsd": self.held_unknown_cost_micro_usd,
             "freshnessWarnings": list(self.freshness_warnings),
             "contradictionWarnings": list(self.contradiction_warnings),
             "autoPurchaseExecuted": self.auto_purchase_executed,
@@ -751,6 +1420,7 @@ def execute_discovery_plan(
 
     eval_now = ensure_utc(now, field_name="now") or datetime.now(UTC)
     cost_before = int(getattr(adapter, "total_cost_micro_usd", 0) or 0)
+    held_before = int(getattr(adapter, "held_unknown_cost_micro_usd", 0) or 0)
 
     explored: list[str] = []
     explored_providers: set[str] = set()
@@ -1137,7 +1807,9 @@ def execute_discovery_plan(
         final_status = "COMPLETED"
 
     cost_after = int(getattr(adapter, "total_cost_micro_usd", 0) or 0)
+    held_after = int(getattr(adapter, "held_unknown_cost_micro_usd", 0) or 0)
     actual_cost_micro_usd = max(0, cost_after - cost_before)
+    held_unknown_cost_micro_usd = max(0, held_after - held_before)
 
     coverage_disclosure = _build_coverage_disclosure(
         explored_count=len(explored),
@@ -1167,6 +1839,7 @@ def execute_discovery_plan(
         population_known=population_known,
         coverage_disclosure=coverage_disclosure,
         actual_cost_micro_usd=actual_cost_micro_usd,
+        held_unknown_cost_micro_usd=held_unknown_cost_micro_usd,
         freshness_warnings=tuple(dict.fromkeys(freshness_warnings)),
         contradiction_warnings=contradiction_warnings,
     )

@@ -1,21 +1,18 @@
 {
-  "testFiles": [
-    "backend/tests/test_camp_c_goals_and_schedules_pg.py",
-    "backend/tests/test_r4_real_mem0_and_goal_closure_pg.py"
-  ],
-  "result": "10 passed (6 + 4)",
-  "idleHeartbeatProof": {
-    "unchangedTicks": 100,
-    "goalEvaluations": 1000,
-    "idleLlmCalls": 0,
-    "idleTasksDispatched": 0,
-    "heartbeatP95Ms": 10.18
-  },
-  "scenarios": [
-    "100 unchanged heartbeat ticks -> 0 LLM calls, 0 tasks, idle_tick_count == 100",
-    "Concurrent scheduler contention -> 0 duplicate dispatches",
-    "CAS steer/revise revision conflict (409) & lease_token invalidation",
-    "Consecutive failure exponential backoff & auto-pause requiring explicit Owner resume",
-    "FeedbackPort reflection into next-action planner context with receipt"
+  "updatedAt": "2026-12-13T09:54:02Z",
+  "suite": "backend/tests/test_camp_c_goals_and_schedules_pg.py",
+  "postgresVersion": "15",
+  "testsPassed": 15,
+  "testsFailed": 0,
+  "idleLlmCalls": 0,
+  "idleTasksDispatched": 0,
+  "verifiedInvariants": [
+    "Structured goal_spec propagated to create_task_tx and enforced at runtime in worker.py",
+    "Approval boundary verifies expires_at > now() and request_sha256 binding",
+    "BEFORE_MODEL fails closed when allowed_providers is set and model/provider is unknown",
+    "steer_goal / resume_goal respect backoff_until and sleeping_budget unless override_backoff=True",
+    "Pre-execution REVOKED settles task and releases active_task_id + reserved_micro_usd",
+    "Stale task binding settles actual spend without crediting new goal achievement",
+    "CAMP-B FeedbackPort uses SECURITY DEFINER agent.check_memory_consent_active, pre-precedence TTL filter, canonical SHA-256 effective_feedback_digest, and Hard Goal Constraints precedence"
   ]
 }

@@ -650,3 +650,370 @@ def test_r10_durable_digest_grouping_flush_idempotency_and_invariants_pg(
         digest_intents = [r for r in intents if r["delivery_purpose"] == "digest"]
         assert len(digest_intents) == 2
         assert all(r["status"] == "QUEUED" for r in digest_intents)
+
+
+def test_r16_03_campaign_proactive_cost_cap_real_tools_and_cumulative_spend_across_quota_wait(
+    dbs: dict[str, Database],
+    tenant: dict[str, str],
+) -> None:
+    """R16-03 (C-03/C-04): Proactive cycle max_cost_micro_usd, real tool count, and cumulative spend across QUOTA_WAIT retry."""
+    t0 = datetime(2026, 12, 13, 10, 0, tzinfo=UTC)
+    clock = FakeClock(t0)
+    camp_id = f"camp-cumul-{uuid7()[:8]}"
+    store, _ctrl, task1_id = _create_and_dispatch_cycle1(
+        dbs, tenant, camp_id, clock, max_cycles=3, target_count=3, cost_per_cycle=1_000, max_cost_micro_usd=2_500
+    )
+
+    # Verify create_task_tx received proactive max_cost_micro_usd == 1000 and deadline_at
+    with dbs["runtime"].tx(tenant=tenant["tenantId"]) as c:
+        run1 = c.execute(
+            "SELECT id::text, max_cost_micro_usd FROM agent.runs WHERE tenant_id=%s AND task_id=%s",
+            (tenant["tenantId"], task1_id),
+        ).fetchone()
+        assert run1 is not None
+        assert int(run1["max_cost_micro_usd"]) == 1_000
+        run1_id = str(run1["id"])
+
+    # Insert 2 real executed tool_intents + 1 DENIED intent via tool_gateway
+    with dbs["tool_gateway"].tx(tenant=tenant["tenantId"]) as tc:
+        for idx, status in enumerate(("DONE", "CONFIRMED", "DENIED"), start=1):
+            tc.execute(
+                "INSERT INTO agent.tool_intents ("
+                " tenant_id, id, task_id, run_id, tool_key, invocation_key, request_sha256,"
+                " safe_arguments_json, risk_class, goal_revision, status_code)"
+                " VALUES (%s,%s,%s,%s,'web.search',%s,%s,'{}'::jsonb,'read',1,%s)",
+                (tenant["tenantId"], uuid7(), task1_id, run1_id, f"inv-{idx}", f"{idx:064x}", status),
+            )
+
+    # Settle via runtime role (which can read agent.tool_intents) with QUOTA_WAIT (429) and spend 300
+    coord_rt = PostgresCampaignLifecycleCoordinator(dbs["runtime"], clock=clock)
+    retry_after = (t0 + timedelta(minutes=5)).isoformat()
+    q_res = coord_rt.settle_bound_task(
+        tenant["tenantId"],
+        task1_id,
+        terminal_status="FAILED",
+        verified_success=False,
+        actual_cost_micro_usd=300,
+        tokens_used=400,
+        tools_used=0,  # deliberately 0; coordinator MUST read real 2 tools from agent.tool_intents!
+        error_code="429",
+        quota_retry_after_utc=retry_after,
+    )
+    assert q_res["settled"] is True
+    assert q_res["state"] == str(CampaignState.QUOTA_WAIT)
+    assert q_res["spentCostMicroUsd"] == 300
+    assert q_res["spentTools"] == 2
+
+    # Resume QUOTA_WAIT after cooldown -> re-dispatches Cycle 1 Attempt 2 with remaining cycle cap 700
+    coord_relay = PostgresCampaignLifecycleCoordinator(dbs["relay"], clock=clock)
+    assert coord_relay.reconcile_quota_wait_campaigns(now_utc=t0 + timedelta(minutes=6)) >= 1
+    with dbs["runtime"].tx(tenant=tenant["tenantId"]) as c:
+        rebound = c.execute(
+            "SELECT task_id::text, actual_cost_micro_usd FROM agent.campaign_task_bindings"
+            " WHERE tenant_id=%s AND campaign_id=%s AND cycle_id=%s",
+            (tenant["tenantId"], camp_id, f"{camp_id}:1"),
+        ).fetchone()
+        assert rebound is not None
+        task1_retry_id = str(rebound["task_id"])
+        assert task1_retry_id != task1_id
+        # Prior attempt spend must NOT be wiped to 0 on rebind!
+        assert int(rebound["actual_cost_micro_usd"]) == 300
+
+        run2 = c.execute(
+            "SELECT max_cost_micro_usd FROM agent.runs WHERE tenant_id=%s AND task_id=%s",
+            (tenant["tenantId"], task1_retry_id),
+        ).fetchone()
+        assert run2 is not None
+        assert int(run2["max_cost_micro_usd"]) == 700
+
+    # Settle Attempt 2 with spend 450, tools 1 -> cumulative spent_cost == 750, spent_tools == 3
+    clock.advance(minutes=6)
+    ok_res = coord_relay.settle_bound_task(
+        tenant["tenantId"],
+        task1_retry_id,
+        terminal_status="SUCCEEDED",
+        verified_success=True,
+        actual_cost_micro_usd=450,
+        tokens_used=500,
+        tools_used=1,
+    )
+    assert ok_res["settled"] is True
+    assert ok_res["verifiedSuccess"] is True
+    assert ok_res["spentCostMicroUsd"] == 750
+    assert ok_res["spentTools"] == 3
+    camp_after = store.read(camp_id)
+    assert camp_after.spent_cost == 750
+    assert camp_after.spent_tools == 3
+
+
+def test_r16_04_unknown_effect_reconciliation_and_stale_settlement_fencing(
+    dbs: dict[str, Database],
+    tenant: dict[str, str],
+) -> None:
+    """R16-04 (C-05/C-06): UNKNOWN_EFFECT keeps settled_at=NULL until receipt confirms; stale settlement settles spend without crediting achievement."""
+    from aiagent_automation.pg_store import reconcile_waiting_campaigns_tx
+
+    clock = FakeClock(datetime(2026, 12, 13, 10, 0, tzinfo=UTC))
+
+    # Part 1 (C-05): UNKNOWN_EFFECT -> settled_at=NULL, effect_reconciled=false, spend preserved, receipt-gated recovery
+    camp_u = f"camp-reconcile-{uuid7()[:8]}"
+    store_u, _ctrl_u, task_u = _create_and_dispatch_cycle1(dbs, tenant, camp_u, clock, max_cycles=3, target_count=3)
+    coord = PostgresCampaignLifecycleCoordinator(dbs["relay"], clock=clock)
+    res_u = coord.settle_bound_task(
+        tenant["tenantId"],
+        task_u,
+        terminal_status="PARTIAL",
+        verified_success=False,
+        actual_cost_micro_usd=200,
+        tokens_used=250,
+        tools_used=1,
+        effect_state="UNKNOWN",
+    )
+    assert res_u["settled"] is True
+    assert res_u["state"] == str(CampaignState.WAITING_RECONCILIATION)
+    assert res_u["effectReconciled"] is False
+    assert res_u["spentCostMicroUsd"] == 200
+
+    with dbs["runtime"].tx(tenant=tenant["tenantId"]) as c:
+        b_u = c.execute(
+            "SELECT settled_at, settlement_status, effect_reconciled, actual_cost_micro_usd"
+            " FROM agent.campaign_task_bindings WHERE tenant_id=%s AND task_id=%s",
+            (tenant["tenantId"], task_u),
+        ).fetchone()
+        assert b_u is not None
+        assert b_u["settled_at"] is None
+        assert b_u["settlement_status"] == "UNKNOWN_EFFECT"
+        assert bool(b_u["effect_reconciled"]) is False
+        assert int(b_u["actual_cost_micro_usd"]) == 200
+        run_u_row = c.execute(
+            "SELECT id::text FROM agent.runs WHERE tenant_id=%s AND task_id=%s",
+            (tenant["tenantId"], task_u),
+        ).fetchone()
+        assert run_u_row is not None
+        run_u_id = str(run_u_row["id"])
+
+    # Orphan sweeper MUST NOT touch UNKNOWN_EFFECT rows; waiting reconciler without receipt returns 0
+    assert coord.reconcile_orphaned_campaign_tasks(batch=25) == 0
+    assert reconcile_waiting_campaigns_tx(dbs["api"], clock=clock, batch=25) == 0
+    assert store_u.read(camp_u).state == CampaignState.WAITING_RECONCILIATION
+
+    # Insert canonical tool_intent + side_effect_record confirming RECONCILED_SENT
+    ti_id = uuid7()
+    with dbs["tool_gateway"].tx(tenant=tenant["tenantId"]) as tc:
+        tc.execute(
+            "INSERT INTO agent.tool_intents ("
+            " tenant_id, id, task_id, run_id, tool_key, invocation_key, request_sha256,"
+            " safe_arguments_json, risk_class, goal_revision, status_code)"
+            " VALUES (%s,%s,%s,%s,'email.send','eff-key-1',%s,'{}'::jsonb,'external_irreversible',1,'CONFIRMED')",
+            (tenant["tenantId"], ti_id, task_u, run_u_id, "a" * 64),
+        )
+        tc.execute(
+            "INSERT INTO agent.side_effect_records ("
+            " tenant_id, id, tool_intent_id, effect_key, request_sha256, outcome_code,"
+            " attempt_fence, external_receipt_ref)"
+            " VALUES (%s,%s,%s,%s,%s,'RECONCILED_SENT',1,'rcpt-ext-123')",
+            (tenant["tenantId"], uuid7(), ti_id, f"eff:{task_u}", "a" * 64),
+        )
+
+    # Reconciler sees canonical receipt -> marks effect_reconciled=true, settled_at=now(), moves WAITING_RECONCILIATION -> PAUSED
+    rec_cnt = reconcile_waiting_campaigns_tx(
+        dbs["relay"],
+        clock=clock,
+        batch=25,
+        receipt_verifier=lambda b: ("CONFIRMED", "rcpt-ext-123") if b["task_id"] == task_u else None,
+    )
+    assert rec_cnt == 1
+    assert store_u.read(camp_u).state == CampaignState.PAUSED
+    with dbs["runtime"].tx(tenant=tenant["tenantId"]) as c:
+        b_after = c.execute(
+            "SELECT settled_at, settlement_status, effect_reconciled"
+            " FROM agent.campaign_task_bindings WHERE tenant_id=%s AND task_id=%s",
+            (tenant["tenantId"], task_u),
+        ).fetchone()
+        assert b_after is not None
+        assert b_after["settled_at"] is not None
+        assert bool(b_after["effect_reconciled"]) is True
+        assert b_after["settlement_status"] == "EFFECT_RECONCILED_CONFIRMED"
+
+    # Part 2 (C-06): Stale settlement after steer -> settles spend, NEVER credits achievement
+    camp_s = f"camp-stale-{uuid7()[:8]}"
+    store_s, ctrl_s, task_s = _create_and_dispatch_cycle1(dbs, tenant, camp_s, clock, max_cycles=3, target_count=3)
+    ctrl_s.steer(camp_s, new_goal_revision="2", expected_control_version=1, new_goal_text="Pivoted goal")
+
+    res_s = coord.settle_bound_task(
+        tenant["tenantId"],
+        task_s,
+        terminal_status="SUCCEEDED",
+        verified_success=True,
+        actual_cost_micro_usd=350,
+        tokens_used=400,
+        tools_used=2,
+    )
+    assert res_s["settled"] is True
+    assert res_s["staleFenced"] is True
+    assert res_s["verifiedSuccess"] is False
+    assert res_s["completedCount"] == 0
+    assert res_s["spentCostMicroUsd"] == 350
+    assert res_s["dispatchedNext"] == 0
+    camp_s_after = store_s.read(camp_s)
+    assert len(camp_s_after.completed_items) == 0
+    assert camp_s_after.spent_cost == 350
+
+
+def test_audit_b_fenced_unknown_reconcile_finalizes_cycle_and_multi_intent_guard(
+    dbs: dict[str, Database],
+    tenant: dict[str, str],
+) -> None:
+    """B-P0/B-P1: Fenced UNKNOWN_EFFECT reconciles cleanly; CONFIRMED finalizes cycle so RESUME does not re-enqueue; multi-intent blocks premature confirmation; stale lease_epoch does not poison settlement."""
+    from aiagent_automation.campaign import Campaign, EffectState, Phase
+    from aiagent_automation.pg_store import (
+        PostgresQueueDispatch,
+        _inspect_canonical_effect_receipt,
+        reconcile_waiting_campaigns_tx,
+    )
+    from aiagent_core import control
+    from aiagent_runtime.worker import RuntimeWorker
+
+    clock = FakeClock(datetime(2026, 12, 13, 12, 0, tzinfo=UTC))
+
+    # 1. Fenced UNKNOWN_EFFECT -> reconcile -> CONFIRMED finalizes cycle (no re-enqueue on RESUME)
+    camp_id = f"camp-fenced-unk-{uuid7()[:8]}"
+    store, ctrl, task_id = _create_and_dispatch_cycle1(dbs, tenant, camp_id, clock, max_cycles=3, target_count=3)
+    ctrl.control(camp_id, "PAUSE", expected_control_version=1)
+
+    coord = PostgresCampaignLifecycleCoordinator(dbs["relay"], clock=clock)
+    res_f = coord.settle_bound_task(
+        tenant["tenantId"],
+        task_id,
+        terminal_status="PARTIAL",
+        verified_success=False,
+        actual_cost_micro_usd=150,
+        tokens_used=200,
+        tools_used=1,
+        effect_state="UNKNOWN",
+    )
+    assert res_f["settled"] is True
+    assert res_f["state"] == str(CampaignState.WAITING_RECONCILIATION)
+
+    with dbs["runtime"].tx(tenant=tenant["tenantId"]) as c:
+        run_row = c.execute(
+            "SELECT id::text FROM agent.runs WHERE tenant_id=%s AND task_id=%s",
+            (tenant["tenantId"], task_id),
+        ).fetchone()
+        assert run_row is not None
+        run_id = str(run_row["id"])
+
+    # Insert 2 tool_intents: intent 1 CONFIRMED with side_effect_record, intent 2 still SENDING
+    ti1 = uuid7()
+    ti2 = uuid7()
+    with dbs["tool_gateway"].tx(tenant=tenant["tenantId"]) as tc:
+        tc.execute(
+            "INSERT INTO agent.tool_intents (tenant_id, id, task_id, run_id, tool_key, invocation_key, request_sha256, safe_arguments_json, risk_class, goal_revision, status_code)"
+            " VALUES (%s,%s,%s,%s,'email.send','k1',%s,'{}'::jsonb,'external_irreversible',1,'CONFIRMED')",
+            (tenant["tenantId"], ti1, task_id, run_id, "b" * 64),
+        )
+        tc.execute(
+            "INSERT INTO agent.side_effect_records (tenant_id, id, tool_intent_id, effect_key, request_sha256, outcome_code, attempt_fence, external_receipt_ref)"
+            " VALUES (%s,%s,%s,%s,%s,'CONFIRMED',1,'rcpt-1')",
+            (tenant["tenantId"], uuid7(), ti1, f"eff1:{task_id}", "b" * 64),
+        )
+        tc.execute(
+            "INSERT INTO agent.tool_intents (tenant_id, id, task_id, run_id, tool_key, invocation_key, request_sha256, safe_arguments_json, risk_class, goal_revision, status_code)"
+            " VALUES (%s,%s,%s,%s,'email.send','k2',%s,'{}'::jsonb,'external_irreversible',1,'SENDING')",
+            (tenant["tenantId"], ti2, task_id, run_id, "c" * 64),
+        )
+
+    # Multi-intent guard: must return UNKNOWN and NOT reconcile while ti2 is SENDING
+    with dbs["relay"].tx(tenant=tenant["tenantId"]) as rc:
+        inspected = _inspect_canonical_effect_receipt(rc, tenant_id=tenant["tenantId"], task_id=task_id)
+        assert inspected is not None and inspected[0] == EffectState.UNKNOWN
+    assert reconcile_waiting_campaigns_tx(dbs["relay"], clock=clock, batch=25) == 0
+
+    # Resolve ti2 -> now reconciler confirms and finalizes cycle (phase=DONE, usage_finalized=True, held_cost=0)
+    with dbs["tool_gateway"].tx(tenant=tenant["tenantId"]) as tc:
+        tc.execute(
+            "UPDATE agent.tool_intents SET status_code='CONFIRMED' WHERE tenant_id=%s AND id=%s",
+            (tenant["tenantId"], ti2),
+        )
+        tc.execute(
+            "INSERT INTO agent.side_effect_records (tenant_id, id, tool_intent_id, effect_key, request_sha256, outcome_code, attempt_fence, external_receipt_ref)"
+            " VALUES (%s,%s,%s,%s,%s,'CONFIRMED',1,'rcpt-2')",
+            (tenant["tenantId"], uuid7(), ti2, f"eff2:{task_id}", "c" * 64),
+        )
+    assert reconcile_waiting_campaigns_tx(dbs["relay"], clock=clock, batch=25) == 1
+    camp_after = store.read(camp_id)
+    assert camp_after.state == CampaignState.PAUSED
+    assert camp_after.cycles[0].phase == Phase.DONE
+    assert camp_after.cycles[0].usage_finalized is True
+    assert camp_after.held_cost == 0
+
+    # RESUME must NOT re-enqueue the already-confirmed cycle
+    pending_before = sum(1 for item in camp_after.outbox if item.status == "PENDING")
+    ctrl.control(camp_id, "RESUME", expected_control_version=camp_after.control_version)
+    camp_resumed = store.read(camp_id)
+    pending_after = sum(1 for item in camp_resumed.outbox if item.status == "PENDING")
+    assert pending_after == pending_before
+
+    # 2. Stale lease_epoch worker must NOT poison valid campaign settlement
+    camp_ep = f"camp-epoch-{uuid7()[:8]}"
+    store_ep, _ctrl_ep, task_ep = _create_and_dispatch_cycle1(dbs, tenant, camp_ep, clock, max_cycles=2, target_count=2)
+    with dbs["runtime"].tx(tenant=tenant["tenantId"]) as c:
+        rr = c.execute(
+            "SELECT id::text FROM agent.runs WHERE tenant_id=%s AND task_id=%s",
+            (tenant["tenantId"], task_ep),
+        ).fetchone()
+        assert rr is not None
+        run_ep = str(rr["id"])
+    claim_ep = control.claim_run(dbs["runtime"], tenant["tenantId"], run_ep, "w-ep-1", lease_s=60.0)
+    control.mark_running(dbs["runtime"], claim_ep)
+    control.finish_segment(dbs["runtime"], claim_ep, "SUCCEEDED", result_text="done")
+    from dataclasses import replace as _replace
+
+    stale_claim = _replace(claim_ep, lease_epoch=claim_ep.lease_epoch - 1)
+    worker = RuntimeWorker(dbs["runtime"], None, worker_id="w-ep-stale")  # type: ignore[arg-type]
+    worker._settle_bound_campaign_task(stale_claim, "SUCCEEDED", verified_success=True)
+    with dbs["runtime"].tx(tenant=tenant["tenantId"]) as c:
+        b_ep = c.execute(
+            "SELECT settled_at, settlement_status FROM agent.campaign_task_bindings WHERE tenant_id=%s AND task_id=%s",
+            (tenant["tenantId"], task_ep),
+        ).fetchone()
+        assert b_ep is not None
+        assert b_ep["settled_at"] is None  # stale worker did NOT poison settlement!
+
+    # 3. Re-dispatch after steer updates campaign_task_bindings cleanly & exhausted token budget rejects dispatch
+    camp_re = f"camp-redisp-{uuid7()[:8]}"
+    store_re, ctrl_re, task_re1 = _create_and_dispatch_cycle1(dbs, tenant, camp_re, clock, max_cycles=2, target_count=2)
+    ctrl_re.control(camp_re, "PAUSE", expected_control_version=1)
+    ctrl_re.control(camp_re, "RESUME", expected_control_version=2)
+    camp_re_state = store_re.read(camp_re)
+    q = PostgresQueueDispatch(dbs["relay"], owner_user_id=tenant["userId"], workspace_id=tenant["workspaceId"])
+    dispatched = q.request_run(
+        tenant_id=tenant["tenantId"],
+        campaign_id=camp_re,
+        cycle_id=camp_re_state.cycles[0].cycle_id,
+        dedupe_key=f"redisp-key-{uuid7()[:8]}",
+        control_version=camp_re_state.control_version,
+    )
+    assert dispatched is True
+    with dbs["runtime"].tx(tenant=tenant["tenantId"]) as c:
+        b_re = c.execute(
+            "SELECT task_id::text, control_version FROM agent.campaign_task_bindings WHERE tenant_id=%s AND campaign_id=%s AND cycle_id=%s",
+            (tenant["tenantId"], camp_re, camp_re_state.cycles[0].cycle_id),
+        ).fetchone()
+        assert b_re is not None
+        assert str(b_re["task_id"]) != task_re1
+        assert int(b_re["control_version"]) == camp_re_state.control_version
+
+    # Exhausted cycle tokens must reject dispatch instead of clamping to 1
+    def _exhaust_tokens(ag: Campaign) -> None:
+        ag.cycles[0].accumulated_tokens = ag.plan.tokens_per_cycle
+
+    store_re.mutate(camp_re, _exhaust_tokens)
+    dispatched_exhausted = q.request_run(
+        tenant_id=tenant["tenantId"],
+        campaign_id=camp_re,
+        cycle_id=camp_re_state.cycles[0].cycle_id,
+        dedupe_key=f"redisp-exhausted-{uuid7()[:8]}",
+        control_version=camp_re_state.control_version + 1,
+    )
+    assert dispatched_exhausted is False

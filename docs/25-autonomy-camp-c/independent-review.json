@@ -1,60 +1,57 @@
 {
-  "campaign": "CAMP-C",
-  "reviewDate": "2026-12-13",
+  "updatedAt": "2026-12-13T09:54:02Z",
+  "round": "R16-09",
   "reviewers": [
     {
-      "reviewer": "Reviewer-A-Radar-Evidence",
-      "initialVerdict": "FAIL_P0_P1",
-      "postRemediationVerdict": "PASS_WITH_P2",
-      "p0Count": 2,
-      "p1Count": 2,
-      "p2Count": 4,
-      "remediated": [
-        "P0 #1: LiveToolGatewayRadarAdapter fail-closed (503 ADAPTER_UNCONFIGURED) when search_fn/fetch_fn unconfigured; POST /v1/intelligence/radar/autonomous fails closed with 503 if live gateway not wired",
-        "P0 #2: Fixed goal_id='goal:{uuid7()}' UUID crash -> validated UUID or None in POST /radar/autonomous and GET /radar/frontiers",
-        "P1 #1: Intersected caller allowed_providers/allowed_domains with server-side policy allowlist; forwarded excluded_sources/excluded_categories",
-        "P1 #2: Scoped EventOrderingGuard by principal.scope_key() + threading.Lock + dedup_key(), validated wake_envelope.goal_id, eliminated rejected-wake fall-through"
-      ]
+      "id": "Reviewer-A",
+      "scope": "Radar, Evidence, Gateway, Provider Authority (C-01, C-07, C-12)",
+      "initialFindings": {
+        "P0": 1,
+        "P1": 3,
+        "P2": 2
+      },
+      "remediated": {
+        "P0": 1,
+        "P1": 3,
+        "P2": 2
+      },
+      "unresolvedP0P1": 0,
+      "finalVerdict": "PASS"
     },
     {
-      "reviewer": "Reviewer-B-Goal-Endless-Schedule",
-      "initialVerdict": "FAIL_P0_P1",
-      "postRemediationVerdict": "PASS_WITH_P2",
-      "p0Count": 0,
-      "p1Count": 5,
-      "p2Count": 5,
-      "remediated": [
-        "P1 #1: Persisted daily_spent_micro_usd and daily_spent_date in worker.py _settle_persistent_goal_verified",
-        "P1 #2: Replaced hardcoded 'UTC' with goal timezone_id in worker.py _next_after",
-        "P1 #3: Fixed dispatch_pending_campaigns starvation by filtering state='ACTIVE' AND pending outbox directly in SQL (with aiagent_relay in automation_campaigns_runtime_scope)",
-        "P1 #4: Preserved existing constraints_json when steering with steer_note alone in completion_routes.py",
-        "P1 #5: Added auto_dispatch parameter to reconcile_orphaned_campaign_tasks and passed auto_dispatch=False from worker.py under aiagent_runtime",
-        "P2 bonus: Cleared stale lease_owner/lease_expires_at and bumped lease_token in persistent_goal.py revise_goal"
-      ]
+      "id": "Reviewer-B",
+      "scope": "Persistent Goal Authority, Endless Run Budget, Durable Effect Reconciliation, RunFence (C-02, C-03, C-04, C-05, C-06, C-10)",
+      "initialFindings": {
+        "P0": 3,
+        "P1": 5,
+        "P2": 2
+      },
+      "remediated": {
+        "P0": 3,
+        "P1": 5,
+        "P2": 2
+      },
+      "unresolvedP0P1": 0,
+      "finalVerdict": "PASS"
     },
     {
-      "reviewer": "Reviewer-C-Notification-Privacy-Client",
-      "initialVerdict": "FAIL_P0_P1",
-      "postRemediationVerdict": "PASS_WITH_P2",
-      "p0Count": 1,
-      "p1Count": 4,
-      "p2Count": 2,
-      "remediated": [
-        "P0 #1: Scoped POST /v1/notifications/digest/flush by owner_user_id and workspace_id in flush_due_digests_to_outbox (preventing cross-user tenant-wide flush/disclosure)",
-        "P1 #1: Fixed KeyError res['notificationId'] -> res.get('id') + ZoneInfo 422 validation + NotificationError HTTP mapping in POST /v1/notifications/evaluate",
-        "P1 #2: Moved GET /v1/intelligence/radar/frontiers above GET /v1/intelligence/radar/{plan_id} to eliminate FastAPI route shadowing",
-        "P1 #3: Added agent.campaign_task_bindings to PrivacyService._iter_subject_export_pages for complete DSAR export",
-        "P1 #4: Threaded watch timezone_id, binding quiet_start_hour/quiet_end_hour, evidence_urls, and observed_at into change_store.py -> route_notification_tx",
-        "P2 bonus: Tightened exact action assertions in test_camp_c_e2e_and_privacy_pg.py"
-      ]
+      "id": "Reviewer-C",
+      "scope": "Schedule, Notification Authority, Feedback Integration, Privacy, Rust Product UI (C-08, C-09, C-11)",
+      "initialFindings": {
+        "P0": 2,
+        "P1": 3,
+        "P2": 3
+      },
+      "remediated": {
+        "P0": 2,
+        "P1": 3,
+        "P2": 3
+      },
+      "unresolvedP0P1": 0,
+      "finalVerdict": "PASS"
     }
   ],
-  "summary": {
-    "totalP0": 3,
-    "totalP0Fixed": 3,
-    "totalP1": 11,
-    "totalP1Fixed": 11,
-    "remainingP0P1": 0,
-    "verification": "ruff check 0 errors, mypy 12 files 0 errors, 73 PG15/contract tests PASS (56 + 17)"
-  }
+  "totalUnresolvedP0": 0,
+  "totalUnresolvedP1": 0,
+  "overallVerdict": "PASS"
 }

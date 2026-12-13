@@ -349,6 +349,8 @@ pub struct WebAppController {
     pub target_drafts: BTreeMap<String, String>,
     pub customization_v2: customization_v2_ui::WebCustomizationV2Runtime,
     pub privacy_state: client_view_model::PrivacyViewModelState,
+    pub autonomy_panel: client_view_model::autonomy::AutonomyPanelState,
+    pub pending_autonomy_intents: Vec<client_view_model::autonomy::AutonomyActionIntent>,
 }
 
 impl Default for WebAppController {
@@ -423,6 +425,8 @@ impl WebAppController {
             target_drafts: BTreeMap::new(),
             customization_v2: customization_v2_ui::WebCustomizationV2Runtime::new_empty(),
             privacy_state: client_view_model::PrivacyViewModelState::new(),
+            autonomy_panel: client_view_model::autonomy::AutonomyPanelState::default(),
+            pending_autonomy_intents: Vec::new(),
         }
     }
 
@@ -503,6 +507,8 @@ impl WebAppController {
         self.target_drafts.clear();
         self.state.workspace.purge_for_session_change();
         self.privacy_state = client_view_model::PrivacyViewModelState::new();
+        self.autonomy_panel = client_view_model::autonomy::AutonomyPanelState::default();
+        self.pending_autonomy_intents.clear();
         self.customization_v2.purge_on_logout();
         urls
     }
@@ -544,6 +550,8 @@ impl WebAppController {
         }
         if is_logout_or_switch || self.state.session.scope.session_epoch != prev_session_epoch {
             self.privacy_state = client_view_model::PrivacyViewModelState::new();
+        self.autonomy_panel = client_view_model::autonomy::AutonomyPanelState::default();
+        self.pending_autonomy_intents.clear();
             self.customization_v2.purge_on_logout();
         }
         // Enforce CUI-T18 invariant even if any external state attempted mutation.
@@ -2692,8 +2700,9 @@ impl WebAppController {
 
         let main_body = match &self.state.navigation.section {
             PrimarySection::Activity => format!(
-                "<section id=\"v8-activity\" aria-label=\"Activity\"><div id=\"v8-slot-notifications-items\" class=\"v2-slot-anchor\" data-product-anchor=\"notifications.items\">{slot_notif}</div><ul id=\"v8-activity-list\" role=\"list\">{}</ul></section>",
-                self.render_activity_list_items_html()
+                "<section id=\"v8-activity\" aria-label=\"Activity\"><div id=\"v8-slot-notifications-items\" class=\"v2-slot-anchor\" data-product-anchor=\"notifications.items\">{slot_notif}</div><ul id=\"v8-activity-list\" role=\"list\">{}</ul>{}</section>",
+                self.render_activity_list_items_html(),
+                self.render_autonomy_panel_html(),
             ),
             PrimarySection::Studio => format!(
                 "<section id=\"v8-studio\" aria-label=\"AI Customization Studio\" data-wasm-enabled=\"{}\"><div id=\"v8-studio-body\">{}</div><div id=\"v8-slot-settings-sections\" class=\"v2-slot-anchor\" data-product-anchor=\"settings.sections\">{slot_settings}</div></section>",
@@ -8083,5 +8092,185 @@ mod wasm_entry {
                 }
             })
             .map_err(|e| JsValue::from_str(&e))
+    }
+}
+
+
+impl WebAppController {
+    /// Dispatches a typed [`client_view_model::autonomy::AutonomyActionIntent`] in the Web shell,
+    /// enforcing Endless Run default-off opt-in guards and queueing the intent for transport execution.
+    pub fn dispatch_autonomy_intent(
+        &mut self,
+        intent: client_view_model::autonomy::AutonomyActionIntent,
+    ) -> Result<(), String> {
+        use client_view_model::autonomy::{AutonomyActionIntent, GoalKindVm};
+        match &intent {
+            AutonomyActionIntent::CreateGoal {
+                goal_kind: GoalKindVm::UntilStopped,
+                endless_run_enabled: false,
+                ..
+            }
+            | AutonomyActionIntent::CreateCampaign {
+                endless_run_enabled: false,
+                ..
+            } => {
+                let msg = "Endless Run is OFF by default; explicit opt-in is required.".to_owned();
+                self.autonomy_panel
+                    .handle_error("ENDLESS_RUN_OPT_IN_REQUIRED", msg.clone());
+                return Err(msg);
+            }
+            _ => {}
+        }
+        self.pending_autonomy_intents.push(intent);
+        Ok(())
+    }
+
+    /// Handles HTTP 409 `RevisionConflict` in the Web shell by surfacing an error banner
+    /// and queueing the automatic refetch intent for the conflicted resource tab.
+    pub fn handle_autonomy_revision_conflict(
+        &mut self,
+        resource: &str,
+        resource_id: &str,
+        message: &str,
+    ) -> client_view_model::autonomy::AutonomyActionIntent {
+        let follow_up = self
+            .autonomy_panel
+            .handle_revision_conflict(resource, resource_id, message);
+        self.pending_autonomy_intents.push(follow_up.clone());
+        follow_up
+    }
+
+    /// Drains queued [`client_view_model::autonomy::AutonomyActionIntent`] operations for the browser executor.
+    pub fn take_pending_autonomy_intents(
+        &mut self,
+    ) -> Vec<client_view_model::autonomy::AutonomyActionIntent> {
+        std::mem::take(&mut self.pending_autonomy_intents)
+    }
+
+    /// Renders the zero-React Rust Autonomy Controls panel HTML (`C-P1 #5`).
+    #[must_use]
+    pub fn render_autonomy_panel_html(&self) -> String {
+        use client_view_model::autonomy::{AutonomyTab, ScheduleControlVm};
+        let mut tabs_html = String::new();
+        for &tab in AutonomyTab::all() {
+            let active = self.autonomy_panel.active_tab == tab;
+            tabs_html.push_str(&format!(
+                "<button type=\"button\" class=\"v8-tab-btn\" data-autonomy-tab=\"{}\" aria-selected=\"{active}\">{}</button>",
+                escape_html(tab.label()),
+                escape_html(tab.label()),
+            ));
+        }
+        let banner_html = self
+            .autonomy_panel
+            .error_banner
+            .as_ref()
+            .map(|b| {
+                format!(
+                    "<div class=\"v8-error-banner\" role=\"alert\" data-autonomy-conflict=\"{}\">[{}] {}</div>",
+                    b.is_revision_conflict,
+                    escape_html(&b.code),
+                    escape_html(&b.message),
+                )
+            })
+            .unwrap_or_default();
+        let endless_checked = if self.autonomy_panel.endless_run_enabled {
+            " checked"
+        } else {
+            ""
+        };
+        let body_html = match self.autonomy_panel.active_tab {
+            AutonomyTab::Goals => {
+                let mut items = String::new();
+                for g in &self.autonomy_panel.goals {
+                    items.push_str(&format!(
+                        "<li data-goal-id=\"{}\"><strong>{}</strong> [rev {}] — {} ({})</li>",
+                        escape_html(&g.goal_id),
+                        escape_html(&g.objective),
+                        g.revision,
+                        escape_html(&g.status_explanation()),
+                        escape_html(&g.budget_summary()),
+                    ));
+                }
+                format!("<ul id=\"v8-autonomy-goals\" role=\"list\">{items}</ul>")
+            }
+            AutonomyTab::Schedules => {
+                let mut items = String::new();
+                for s in &self.autonomy_panel.schedules {
+                    items.push_str(&format!(
+                        "<li data-schedule-id=\"{}\"><strong>{}</strong> [ver {}]</li>",
+                        escape_html(&s.schedule_id),
+                        escape_html(&s.goal),
+                        s.record_version,
+                    ));
+                }
+                format!(
+                    "<p class=\"v8-notice\">{}</p><ul id=\"v8-autonomy-schedules\" role=\"list\">{items}</ul>",
+                    escape_html(ScheduleControlVm::disable_vs_cancel_notice()),
+                )
+            }
+            AutonomyTab::Campaigns => {
+                let mut items = String::new();
+                for c in &self.autonomy_panel.campaigns {
+                    items.push_str(&format!(
+                        "<li data-campaign-id=\"{}\"><strong>{}</strong> [cv {}] — {} ({})</li>",
+                        escape_html(&c.campaign_id),
+                        escape_html(&c.campaign_id),
+                        c.control_version,
+                        escape_html(&c.wait_summary()),
+                        escape_html(&c.budget_summary()),
+                    ));
+                }
+                format!("<ul id=\"v8-autonomy-campaigns\" role=\"list\">{items}</ul>")
+            }
+        };
+        format!(
+            "<section id=\"v8-autonomy-panel\" aria-label=\"Autonomy Controls\" data-endless-run-enabled=\"{}\">\
+             <header class=\"v8-autonomy-header\"><h3>Autonomy Controls</h3>\
+             <div role=\"tablist\">{tabs_html}</div>\
+             <label><input type=\"checkbox\" data-autonomy-endless-opt-in=\"1\"{endless_checked} /> Enable Endless Run (explicit opt-in)</label>\
+             </header>{banner_html}{body_html}</section>",
+            self.autonomy_panel.endless_run_enabled,
+        )
+    }
+}
+
+#[cfg(test)]
+mod autonomy_web_wiring_tests {
+    use super::*;
+    use client_view_model::autonomy::{AutonomyActionIntent, AutonomyTab};
+
+    #[test]
+    fn web_controller_wires_autonomy_panel_default_off_and_conflict_refetch() {
+        let mut ctrl = WebAppController::new();
+        assert!(!ctrl.autonomy_panel.endless_run_enabled);
+        assert!(ctrl
+            .dispatch_autonomy_intent(AutonomyActionIntent::CreateCampaign {
+                goal_text: "Endless".to_owned(),
+                endless_run_enabled: false,
+                max_cycles: 5,
+                max_cost_micro_usd: 1_000_000,
+            })
+            .is_err());
+
+        ctrl.autonomy_panel.active_tab = AutonomyTab::Goals;
+        let follow_up = ctrl.handle_autonomy_revision_conflict(
+            "schedule",
+            "sched-9",
+            "expected version 2, current 3",
+        );
+        assert_eq!(follow_up, AutonomyActionIntent::RefreshSchedules);
+        assert_eq!(
+            ctrl.autonomy_panel.pending_refetch,
+            Some(AutonomyTab::Schedules)
+        );
+        assert_eq!(
+            ctrl.take_pending_autonomy_intents(),
+            vec![AutonomyActionIntent::RefreshSchedules]
+        );
+
+        let html = ctrl.render_autonomy_panel_html();
+        assert!(html.contains("id=\"v8-autonomy-panel\""));
+        assert!(html.contains("data-endless-run-enabled=\"false\""));
+        assert!(html.contains("REVISION_CONFLICT"));
     }
 }

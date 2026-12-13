@@ -1,7 +1,15 @@
-//! CAMP-C R11 product controls view-models for Persistent Goals, Autonomous Opportunity Radar,
+//! CAMP-C R11 / R16-08 product controls view-models for Persistent Goals, Autonomous Opportunity Radar,
 //! Endless Run Campaigns, Recurring Schedules, and Notification Intelligence (Web & Desktop Rust clients).
 
 use serde::{Deserialize, Serialize};
+
+/// Format micro-USD as a readable dollar string (e.g. `1_250_000` -> `$1.25`).
+#[must_use]
+pub fn format_micro_usd(micro_usd: u64) -> String {
+    let dollars = micro_usd / 1_000_000;
+    let cents = (micro_usd % 1_000_000) / 10_000;
+    format!("${dollars}.{cents:02}")
+}
 
 /// Goal recurrence mode. `OneShot` is the safe default; infinite execution is never enabled by default.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -14,7 +22,39 @@ pub enum GoalKindVm {
     UntilStopped,
 }
 
-/// Persistent Goal creation & status control view-model (R1/R2/R3/R11).
+impl GoalKindVm {
+    #[must_use]
+    pub const fn as_api_str(self) -> &'static str {
+        match self {
+            Self::OneShot => "one_shot",
+            Self::Periodic => "periodic",
+            Self::UntilAchieved => "until_achieved",
+            Self::UntilStopped => "until_stopped",
+        }
+    }
+
+    #[must_use]
+    pub fn from_api_str(raw: &str) -> Self {
+        match raw {
+            "periodic" => Self::Periodic,
+            "until_achieved" => Self::UntilAchieved,
+            "until_stopped" => Self::UntilStopped,
+            _ => Self::OneShot,
+        }
+    }
+
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::OneShot => "One-Shot",
+            Self::Periodic => "Periodic",
+            Self::UntilAchieved => "Until Achieved",
+            Self::UntilStopped => "Until Stopped (Endless)",
+        }
+    }
+}
+
+/// Persistent Goal creation & status control view-model (R1/R2/R3/R11/R16-08).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PersistentGoalControlVm {
@@ -31,6 +71,14 @@ pub struct PersistentGoalControlVm {
     pub next_eval_at: Option<String>,
     pub budget_micro_usd: u64,
     pub spent_micro_usd: u64,
+    #[serde(default)]
+    pub reserved_micro_usd: u64,
+    #[serde(default)]
+    pub daily_budget_micro_usd: Option<u64>,
+    #[serde(default)]
+    pub daily_spent_micro_usd: u64,
+    #[serde(default)]
+    pub cycle_budget_micro_usd: Option<u64>,
     pub completed_cycles: u32,
     pub max_cycles: Option<u32>,
     pub consecutive_failures: u32,
@@ -53,6 +101,10 @@ impl Default for PersistentGoalControlVm {
             next_eval_at: None,
             budget_micro_usd: 1_000_000,
             spent_micro_usd: 0,
+            reserved_micro_usd: 0,
+            daily_budget_micro_usd: None,
+            daily_spent_micro_usd: 0,
+            cycle_budget_micro_usd: None,
             completed_cycles: 0,
             max_cycles: Some(5),
             consecutive_failures: 0,
@@ -70,10 +122,36 @@ impl PersistentGoalControlVm {
         } else if self.state == "sleeping_budget" {
             "Paused: budget exhausted".to_string()
         } else if self.state == "active" && self.idle_tick_count > 0 {
-            format!("Idle heartbeat ({} unchanged ticks, 0 LLM calls)", self.idle_tick_count)
+            format!(
+                "Idle heartbeat ({} unchanged ticks, 0 LLM calls)",
+                self.idle_tick_count
+            )
         } else {
             format!("State: {}", self.state)
         }
+    }
+
+    /// Formats total, daily, and per-cycle budget spent vs cap for the Autonomy UI.
+    #[must_use]
+    pub fn budget_summary(&self) -> String {
+        let total = format!(
+            "Total: {} / {}",
+            format_micro_usd(self.spent_micro_usd),
+            format_micro_usd(self.budget_micro_usd)
+        );
+        let daily = match self.daily_budget_micro_usd {
+            Some(cap) => format!(
+                "Daily: {} / {}",
+                format_micro_usd(self.daily_spent_micro_usd),
+                format_micro_usd(cap)
+            ),
+            None => format!("Daily: {} / uncapped", format_micro_usd(self.daily_spent_micro_usd)),
+        };
+        let cycle = match self.cycle_budget_micro_usd {
+            Some(cap) => format!("Cycle cap: {}", format_micro_usd(cap)),
+            None => "Cycle cap: uncapped".to_string(),
+        };
+        format!("{total} | {daily} | {cycle}")
     }
 }
 
@@ -108,7 +186,7 @@ impl RadarFrontierVm {
     }
 }
 
-/// Endless Run Campaign multi-cycle & QUOTA_WAIT view-model (R7/R8/R11).
+/// Endless Run Campaign multi-cycle & QUOTA_WAIT view-model (R7/R8/R11/R16-08).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CampaignCycleStatusVm {
@@ -120,6 +198,16 @@ pub struct CampaignCycleStatusVm {
     pub max_cycles: u32,
     pub verified_successes: u32,
     pub total_cost_micro_usd: u64,
+    #[serde(default)]
+    pub max_cost_micro_usd: u64,
+    #[serde(default = "default_control_version")]
+    pub control_version: u64,
+    #[serde(default)]
+    pub goal_revision: String,
+}
+
+fn default_control_version() -> u64 {
+    1
 }
 
 impl CampaignCycleStatusVm {
@@ -136,13 +224,31 @@ impl CampaignCycleStatusVm {
             )
         }
     }
+
+    #[must_use]
+    pub fn budget_summary(&self) -> String {
+        if self.max_cost_micro_usd > 0 {
+            format!(
+                "Campaign cost: {} / {}",
+                format_micro_usd(self.total_cost_micro_usd),
+                format_micro_usd(self.max_cost_micro_usd)
+            )
+        } else {
+            format!(
+                "Campaign cost: {}",
+                format_micro_usd(self.total_cost_micro_usd)
+            )
+        }
+    }
 }
 
-/// Recurring Schedule control view-model (R9/R11).
+/// Recurring Schedule control view-model (R9/R11/R16-08).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ScheduleControlVm {
     pub schedule_id: String,
+    #[serde(default)]
+    pub goal: String,
     pub kind: String,
     pub cron_expr: Option<String>,
     pub timezone_id: String,
@@ -184,6 +290,226 @@ impl Default for NotificationPolicyVm {
     }
 }
 
+// ============================================================================
+// Interactive Autonomy Panel State & Action Intents (CAMP-C R16-08 / C-11)
+// ============================================================================
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AutonomyTab {
+    #[default]
+    Goals,
+    Schedules,
+    Campaigns,
+}
+
+impl AutonomyTab {
+    #[must_use]
+    pub const fn all() -> &'static [Self] {
+        &[Self::Goals, Self::Schedules, Self::Campaigns]
+    }
+
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Goals => "Persistent Goals",
+            Self::Schedules => "Schedules",
+            Self::Campaigns => "Endless Run Campaigns",
+        }
+    }
+}
+
+/// Error banner surfaced in the Autonomy panel, including automatic Revision Conflict refetch state.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AutonomyErrorBanner {
+    pub code: String,
+    pub message: String,
+    pub is_revision_conflict: bool,
+    pub refetch_triggered: bool,
+}
+
+/// Typed user operations emitted by the Autonomy UI panel and executed against Backend HTTP APIs.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum AutonomyActionIntent {
+    RefreshAll,
+    RefreshGoals,
+    RefreshSchedules,
+    RefreshCampaigns,
+    CreateGoal {
+        objective: String,
+        goal_kind: GoalKindVm,
+        endless_run_enabled: bool,
+        timezone_id: String,
+        budget_micro_usd: u64,
+        daily_budget_micro_usd: Option<u64>,
+        cycle_budget_micro_usd: Option<u64>,
+        max_cycles: Option<u32>,
+    },
+    EditGoal {
+        goal_id: String,
+        expected_revision: u32,
+        objective: Option<String>,
+        budget_micro_usd: Option<u64>,
+        daily_budget_micro_usd: Option<u64>,
+        cycle_budget_micro_usd: Option<u64>,
+        max_cycles: Option<u32>,
+    },
+    SteerGoal {
+        goal_id: String,
+        expected_revision: u32,
+        steer_note: String,
+    },
+    PauseGoal {
+        goal_id: String,
+    },
+    ResumeGoal {
+        goal_id: String,
+    },
+    CancelGoal {
+        goal_id: String,
+    },
+    CreateSchedule {
+        goal: String,
+        cron_expr: String,
+        timezone_id: String,
+        catchup_policy: String,
+    },
+    EditSchedule {
+        schedule_id: String,
+        expected_record_version: u64,
+        goal: Option<String>,
+        cron_expr: Option<String>,
+        timezone_id: Option<String>,
+    },
+    PauseSchedule {
+        schedule_id: String,
+        expected_record_version: u64,
+    },
+    ResumeSchedule {
+        schedule_id: String,
+        expected_record_version: u64,
+    },
+    DisableSchedule {
+        schedule_id: String,
+        expected_record_version: u64,
+    },
+    CreateCampaign {
+        goal_text: String,
+        endless_run_enabled: bool,
+        max_cycles: u32,
+        max_cost_micro_usd: u64,
+    },
+    PauseCampaign {
+        campaign_id: String,
+        expected_control_version: u64,
+    },
+    ResumeCampaign {
+        campaign_id: String,
+        expected_control_version: u64,
+    },
+    CancelCampaign {
+        campaign_id: String,
+        expected_control_version: u64,
+    },
+}
+
+/// Interactive state container for the Autonomy Product UI panel (R16-08).
+///
+/// Invariants:
+/// - `endless_run_enabled` is ALWAYS `false` by default (explicit user opt-in required).
+/// - HTTP `409 Conflict` (`RevisionConflict`) displays an error banner and triggers an automatic
+///   refetch of the latest server state.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AutonomyPanelState {
+    pub active_tab: AutonomyTab,
+    /// Endless Run is strictly default-off; explicit user opt-in is required before starting endless runs.
+    pub endless_run_enabled: bool,
+    pub goals: Vec<PersistentGoalControlVm>,
+    pub schedules: Vec<ScheduleControlVm>,
+    pub campaigns: Vec<CampaignCycleStatusVm>,
+    pub error_banner: Option<AutonomyErrorBanner>,
+    pub status_message: Option<String>,
+    pub pending_refetch: Option<AutonomyTab>,
+    pub refetch_count: u32,
+}
+
+impl Default for AutonomyPanelState {
+    fn default() -> Self {
+        Self {
+            active_tab: AutonomyTab::Goals,
+            endless_run_enabled: false,
+            goals: Vec::new(),
+            schedules: Vec::new(),
+            campaigns: Vec::new(),
+            error_banner: None,
+            status_message: None,
+            pending_refetch: None,
+            refetch_count: 0,
+        }
+    }
+}
+
+impl AutonomyPanelState {
+    /// Returns true only when the user has explicitly opted into Endless Run mode.
+    #[must_use]
+    pub const fn can_start_endless_run(&self) -> bool {
+        self.endless_run_enabled
+    }
+
+    /// Returns true when a revision conflict has armed a pending refetch for a tab.
+    #[must_use]
+    pub const fn has_pending_refetch(&self) -> bool {
+        self.pending_refetch.is_some()
+    }
+
+    /// Handles a typed HTTP `409 Conflict` (`RevisionConflict`) by surfacing an error banner
+    /// and returning the automatic refetch intent for the affected resource collection.
+    pub fn handle_revision_conflict(
+        &mut self,
+        resource: &str,
+        resource_id: &str,
+        message: &str,
+    ) -> AutonomyActionIntent {
+        self.error_banner = Some(AutonomyErrorBanner {
+            code: "REVISION_CONFLICT".to_string(),
+            message: format!(
+                "Revision conflict on {resource} '{resource_id}' ({message}). Refreshing latest server state..."
+            ),
+            is_revision_conflict: true,
+            refetch_triggered: true,
+        });
+        let (conflict_tab, intent) = match resource {
+            "goal" => (AutonomyTab::Goals, AutonomyActionIntent::RefreshGoals),
+            "schedule" => (AutonomyTab::Schedules, AutonomyActionIntent::RefreshSchedules),
+            "campaign" => (AutonomyTab::Campaigns, AutonomyActionIntent::RefreshCampaigns),
+            _ => (self.active_tab, AutonomyActionIntent::RefreshAll),
+        };
+        self.pending_refetch = Some(conflict_tab);
+        self.refetch_count = self.refetch_count.saturating_add(1);
+        intent
+    }
+
+    pub fn handle_error(&mut self, code: impl Into<String>, message: impl Into<String>) {
+        self.error_banner = Some(AutonomyErrorBanner {
+            code: code.into(),
+            message: message.into(),
+            is_revision_conflict: false,
+            refetch_triggered: false,
+        });
+    }
+
+    pub fn clear_error(&mut self) {
+        self.error_banner = None;
+    }
+
+    pub fn complete_refetch(&mut self) {
+        self.pending_refetch = None;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -195,6 +521,52 @@ mod tests {
         assert!(!vm.infinite_run_enabled);
         assert!(vm.read_only_default);
         assert!(vm.max_cycles.is_some());
+    }
+
+    #[test]
+    fn autonomy_panel_keeps_endless_run_default_off() {
+        let state = AutonomyPanelState::default();
+        assert!(!state.endless_run_enabled);
+        assert!(!state.can_start_endless_run());
+        assert_eq!(state.active_tab, AutonomyTab::Goals);
+        assert!(state.error_banner.is_none());
+    }
+
+    #[test]
+    fn revision_conflict_triggers_error_banner_and_auto_refetch() {
+        let mut state = AutonomyPanelState::default();
+        let intent = state.handle_revision_conflict(
+            "schedule",
+            "sched-42",
+            "record_version conflict: expected 2, current 3",
+        );
+        assert_eq!(intent, AutonomyActionIntent::RefreshSchedules);
+        assert_eq!(state.pending_refetch, Some(AutonomyTab::Schedules));
+        assert!(state.has_pending_refetch());
+        assert_eq!(state.refetch_count, 1);
+        let banner = state.error_banner.as_ref().expect("banner set");
+        assert!(banner.is_revision_conflict);
+        assert!(banner.refetch_triggered);
+        assert_eq!(banner.code, "REVISION_CONFLICT");
+        state.complete_refetch();
+        assert_eq!(state.pending_refetch, None);
+        assert!(!state.has_pending_refetch());
+    }
+
+    #[test]
+    fn goal_budget_summary_displays_total_daily_and_cycle_caps() {
+        let vm = PersistentGoalControlVm {
+            budget_micro_usd: 5_000_000,
+            spent_micro_usd: 1_250_000,
+            daily_budget_micro_usd: Some(1_000_000),
+            daily_spent_micro_usd: 250_000,
+            cycle_budget_micro_usd: Some(200_000),
+            ..PersistentGoalControlVm::default()
+        };
+        let summary = vm.budget_summary();
+        assert!(summary.contains("Total: $1.25 / $5.00"), "got {summary}");
+        assert!(summary.contains("Daily: $0.25 / $1.00"), "got {summary}");
+        assert!(summary.contains("Cycle cap: $0.20"), "got {summary}");
     }
 
     #[test]
@@ -227,6 +599,9 @@ mod tests {
             max_cycles: 5,
             verified_successes: 1,
             total_cost_micro_usd: 1500,
+            max_cost_micro_usd: 1_000_000,
+            control_version: 2,
+            goal_revision: "1".to_string(),
         };
         assert!(camp.wait_summary().contains("0 LLM calls while parked"));
         assert!(ScheduleControlVm::disable_vs_cancel_notice().contains("future runs only"));

@@ -18,6 +18,7 @@ from .campaign import (
     CampaignController,
     CampaignState,
     Clock,
+    Effect,
     EffectState,
     FakeClock,
     Phase,
@@ -217,6 +218,35 @@ class PostgresQueueDispatch(QueueDispatch):
                     ),
                 )
                 return True
+            # R16-03 (C-03) & B-P2: Enforce remaining cycle/total/daily budget & token/tool caps proactively before dispatch.
+            rem_cycle_cost = max(0, camp.plan.cost_per_cycle - cycle.accumulated_cost)
+            other_held_cost = sum(
+                max(0, camp.plan.cost_per_cycle - other.accumulated_cost)
+                for other in camp.cycles
+                if other.cycle_id != cycle_id and other.phase != Phase.DONE and not other.usage_finalized
+            )
+            rem_total_cost = max(0, camp.plan.policy.max_cost_micro_usd - camp.spent_cost - other_held_cost)
+            effective_cycle_cost = min(rem_cycle_cost, rem_total_cost)
+            if camp.plan.policy.daily_cost_limit_micro_usd is not None:
+                rem_daily = max(
+                    0, camp.plan.policy.daily_cost_limit_micro_usd - camp.daily_spent_cost - other_held_cost
+                )
+                effective_cycle_cost = min(effective_cycle_cost, rem_daily)
+            if effective_cycle_cost <= 0:
+                return False
+            rem_cycle_tokens = camp.plan.tokens_per_cycle - cycle.accumulated_tokens
+            rem_cycle_tools = camp.plan.tools_per_cycle - cycle.accumulated_tools
+            if rem_cycle_tokens <= 0 or rem_cycle_tools <= 0:
+                return False
+            total_held_needed = other_held_cost + effective_cycle_cost
+            if camp.held_cost < total_held_needed:
+                camp.held_cost = max(camp.held_cost, total_held_needed)
+                c.execute(
+                    "UPDATE agent.automation_campaigns SET campaign_json=%s, updated_at=now()"
+                    " WHERE tenant_id=%s AND id=%s AND owner_user_id=%s",
+                    (Jsonb(camp.wire()), tenant_id, campaign_id, self._owner_user_id),
+                )
+
             child_goal = camp.plan.child_task_goal(cycle.cycle_id, cycle.logical_work_item_id)
             created = create_task_tx(
                 c,
@@ -227,8 +257,10 @@ class PostgresQueueDispatch(QueueDispatch):
                 profile=self._profile,
                 actor={"type": "service", "id": "automation"},
                 trigger_key=dedupe_key,
-                token_budget=camp.plan.tokens_per_cycle,
-                max_tool_calls=camp.plan.tools_per_cycle,
+                token_budget=rem_cycle_tokens,
+                max_tool_calls=rem_cycle_tools,
+                max_cost_micro_usd=effective_cycle_cost,
+                deadline_at=camp.plan.policy.deadline_utc,
             )
             c.execute(
                 "INSERT INTO agent.campaign_task_bindings ("
@@ -243,10 +275,12 @@ class PostgresQueueDispatch(QueueDispatch):
                 "     settled_at = NULL,"
                 "     settlement_status = NULL,"
                 "     verified_success = false,"
-                "     actual_cost_micro_usd = 0,"
+                "     effect_reconciled = false,"
+                "     actual_cost_micro_usd = agent.campaign_task_bindings.actual_cost_micro_usd,"
                 "     quota_retry_after_utc = NULL"
-                " WHERE agent.campaign_task_bindings.settlement_status = 'QUOTA_WAIT'"
-                "   AND EXCLUDED.control_version > agent.campaign_task_bindings.control_version",
+                " WHERE agent.campaign_task_bindings.settlement_status IN ("
+                "       'QUOTA_WAIT', 'STALE_FENCED', 'FENCED_PAUSED', 'EFFECT_RECONCILED_NOT_SENT')"
+                "    OR EXCLUDED.control_version > agent.campaign_task_bindings.control_version",
                 (
                     tenant_id,
                     created["taskId"],
@@ -320,7 +354,7 @@ class PostgresCampaignLifecycleCoordinator:
             binding = c.execute(
                 "SELECT tenant_id::text, task_id::text, owner_user_id::text, workspace_id::text,"
                 " campaign_id, cycle_id, logical_work_item_id, control_version, goal_revision,"
-                " settled_at, settlement_status"
+                " settled_at, settlement_status, effect_reconciled"
                 " FROM agent.campaign_task_bindings"
                 " WHERE tenant_id=%s AND task_id=%s FOR UPDATE",
                 (tenant_id, task_id),
@@ -334,6 +368,14 @@ class PostgresCampaignLifecycleCoordinator:
                     "campaignId": str(binding["campaign_id"]),
                     "cycleId": str(binding["cycle_id"]),
                     "settlementStatus": binding["settlement_status"],
+                }
+            if str(binding["settlement_status"] or "") == "UNKNOWN_EFFECT" and not bool(binding["effect_reconciled"]):
+                return {
+                    "settled": False,
+                    "reason": "awaiting_effect_reconciliation",
+                    "campaignId": str(binding["campaign_id"]),
+                    "cycleId": str(binding["cycle_id"]),
+                    "settlementStatus": "UNKNOWN_EFFECT",
                 }
 
             owner_user_id = str(binding["owner_user_id"])
@@ -378,7 +420,32 @@ class PostgresCampaignLifecycleCoordinator:
                 effective_cost = max(effective_cost, ledger_cost_total)
                 effective_tokens = max(effective_tokens, run_tokens_total)
 
-            strictly_verified = bool(verified_success is True and terminal_status == "SUCCEEDED")
+            # R16-03 (C-04): Count actual executed tool intents from canonical DB ledger.
+            tool_priv = c.execute(
+                "SELECT has_table_privilege(current_user, 'agent.tool_intents', 'SELECT') AS can_read"
+            ).fetchone()
+            if tool_priv is not None and bool(tool_priv["can_read"]):
+                t_cnt = c.execute(
+                    "SELECT COUNT(*) AS cnt FROM agent.tool_intents"
+                    " WHERE tenant_id=%s AND task_id=%s"
+                    "   AND status_code NOT IN ('DENIED', 'STALE_GOAL', 'REVOKED')",
+                    (tenant_id, task_id),
+                ).fetchone()
+                if t_cnt is not None:
+                    effective_tools = max(effective_tools, int(t_cnt["cnt"] or 0))
+
+            # R16-04 (C-06): Verify RunFence (restore_incarnation) against agent.schema_control.
+            stale_restore = False
+            fence_row = c.execute(
+                "SELECT r.restore_incarnation AS run_inc, s.restore_incarnation AS cur_inc"
+                "  FROM agent.runs r CROSS JOIN agent.schema_control s"
+                " WHERE r.tenant_id=%s AND r.task_id=%s"
+                " ORDER BY r.attempt_no DESC LIMIT 1",
+                (tenant_id, task_id),
+            ).fetchone()
+            if fence_row is not None and int(fence_row["run_inc"]) != int(fence_row["cur_inc"]):
+                stale_restore = True
+
             store = PostgresCampaignStore(
                 self._db,
                 tenant_id=tenant_id,
@@ -392,6 +459,17 @@ class PostgresCampaignLifecycleCoordinator:
                 profile=self._profile,
                 resource_governor=self._resource_governor,
             )
+            camp = store.read(campaign_id)
+            binding_goal_rev = int(binding["goal_revision"])
+            binding_ctrl_ver = int(binding["control_version"])
+            camp_goal_rev = _parse_goal_revision(camp.plan.goal_revision)
+            is_stale_binding = (
+                (binding_goal_rev != camp_goal_rev) or (binding_ctrl_ver != camp.control_version) or stale_restore
+            )
+
+            strictly_verified = bool(
+                verified_success is True and terminal_status == "SUCCEEDED" and not is_stale_binding
+            )
             ctrl = CampaignController(
                 store,
                 self._clock,
@@ -399,29 +477,132 @@ class PostgresCampaignLifecycleCoordinator:
                 verifier=_CoordinatorVerifier(strictly_verified),
                 resource_governor=self._resource_governor,
             )
-            camp = store.read(campaign_id)
+
+            # R16-04 (C-06): Stale binding (goal revised / control_version bumped / restore_incarnation drifted)
+            # while campaign is still ACTIVE: settle actual spend, NEVER credit toward new goal achievement.
+            if is_stale_binding and camp.state == CampaignState.ACTIVE and camp.authorized:
+                ctrl.record_partial_usage(
+                    campaign_id,
+                    cycle_id,
+                    cost_micro_usd=effective_cost,
+                    tokens=effective_tokens,
+                    tools=effective_tools,
+                    reason="STALE_RUN_SPEND_SETTLED",
+                )
+                updated_camp = store.read(campaign_id)
+                c.execute(
+                    "UPDATE agent.campaign_task_bindings"
+                    " SET settled_at=now(), settlement_status='STALE_FENCED', verified_success=false,"
+                    "     actual_cost_micro_usd=actual_cost_micro_usd + %s, effect_reconciled=true"
+                    " WHERE tenant_id=%s AND task_id=%s",
+                    (effective_cost, tenant_id, task_id),
+                )
+                return {
+                    "settled": True,
+                    "campaignId": campaign_id,
+                    "cycleId": cycle_id,
+                    "result": str(ResultState.UNVERIFIED),
+                    "state": str(updated_camp.state),
+                    "fenced": True,
+                    "staleFenced": True,
+                    "completedCount": len(updated_camp.completed_items),
+                    "cycleCount": len(updated_camp.cycles),
+                    "spentCostMicroUsd": updated_camp.spent_cost,
+                    "spentTools": updated_camp.spent_tools,
+                    "verifiedSuccess": False,
+                    "dispatchedNext": 0,
+                }
 
             # Pause / Cancel / Revoke / Terminal fence: settle accounting cleanly, dispatch 0 new cycles.
             if camp.state in _FENCED_CAMPAIGN_STATES or not camp.authorized:
+                is_unknown_eff = effect_state.upper() in ("UNKNOWN", "UNKNOWN_EFFECT")
+                if is_unknown_eff:
+                    ctrl.record_partial_usage(
+                        campaign_id,
+                        cycle_id,
+                        cost_micro_usd=effective_cost,
+                        tokens=effective_tokens,
+                        tools=effective_tools,
+                        reason="UNKNOWN_EFFECT_USAGE",
+                    )
+                    intent_id = f"task:{task_id}:effect"
+
+                    def _admit_fenced_unknown(ag: Campaign) -> None:
+                        cy = next((x for x in ag.cycles if x.cycle_id == cycle_id), None)
+                        if cy is not None:
+                            cy.started = True
+                            if cy.phase == Phase.PLAN:
+                                cy.phase = Phase.EXECUTE
+                        if not any(e.intent_id == intent_id for e in ag.effects):
+                            ag.effects.append(Effect(intent_id, cycle_id, f"task:{task_id}"))
+                            ag.events.append(
+                                Audit(
+                                    len(ag.events) + 1,
+                                    self._clock.now().isoformat(),
+                                    "EFFECT_MAY_HAVE_SENT",
+                                    str(ag.state),
+                                    cycle_id,
+                                )
+                            )
+
+                    store.mutate(campaign_id, _admit_fenced_unknown)
+                    ctrl.record_effect(campaign_id, intent_id, EffectState.UNKNOWN)
+                    updated_camp = store.read(campaign_id)
+                    c.execute(
+                        "UPDATE agent.campaign_task_bindings"
+                        " SET settled_at=NULL, settlement_status='UNKNOWN_EFFECT',"
+                        "     verified_success=false, actual_cost_micro_usd=actual_cost_micro_usd + %s,"
+                        "     effect_reconciled=false"
+                        " WHERE tenant_id=%s AND task_id=%s",
+                        (effective_cost, tenant_id, task_id),
+                    )
+                    return {
+                        "settled": True,
+                        "campaignId": campaign_id,
+                        "cycleId": cycle_id,
+                        "result": str(ResultState.UNVERIFIED),
+                        "state": str(updated_camp.state),
+                        "fenced": True,
+                        "effectReconciled": False,
+                        "completedCount": len(updated_camp.completed_items),
+                        "cycleCount": len(updated_camp.cycles),
+                        "spentCostMicroUsd": updated_camp.spent_cost,
+                        "spentTools": updated_camp.spent_tools,
+                        "verifiedSuccess": False,
+                        "dispatchedNext": 0,
+                    }
+
+                fenced_allow_credit = bool(
+                    strictly_verified
+                    and not is_stale_binding
+                    and camp.authorized
+                    and camp.state not in (CampaignState.STOPPED, CampaignState.REVOKED, CampaignState.STOP_REQUESTED)
+                )
 
                 def _settle_fenced(ag: Campaign) -> ResultState:
                     cy = next((x for x in ag.cycles if x.cycle_id == cycle_id), None)
                     res_state = (
                         ResultState.VERIFIED
-                        if strictly_verified
+                        if fenced_allow_credit
                         else ResultState.UNVERIFIED
                         if terminal_status == "SUCCEEDED"
                         else ResultState.FAILED
                     )
                     if cy is not None and cy.phase != Phase.DONE:
                         if not cy.usage_finalized:
+                            rem_cost = max(0, ag.plan.cost_per_cycle - cy.accumulated_cost)
+                            rem_tok = max(0, ag.plan.tokens_per_cycle - cy.accumulated_tokens)
+                            rem_tool = max(0, ag.plan.tools_per_cycle - cy.accumulated_tools)
                             ag.spent_cost += effective_cost
                             ag.daily_spent_cost += effective_cost
                             ag.spent_tokens += effective_tokens
                             ag.spent_tools += effective_tools
-                            ag.held_cost = max(0, ag.held_cost - ag.plan.cost_per_cycle)
-                            ag.held_tokens = max(0, ag.held_tokens - ag.plan.tokens_per_cycle)
-                            ag.held_tools = max(0, ag.held_tools - ag.plan.tools_per_cycle)
+                            cy.accumulated_cost += effective_cost
+                            cy.accumulated_tokens += effective_tokens
+                            cy.accumulated_tools += effective_tools
+                            ag.held_cost = max(0, ag.held_cost - rem_cost)
+                            ag.held_tokens = max(0, ag.held_tokens - rem_tok)
+                            ag.held_tools = max(0, ag.held_tools - rem_tool)
                             cy.usage_finalized = True
                         cy.result = res_state
                         cy.phase = Phase.DONE
@@ -444,14 +625,14 @@ class PostgresCampaignLifecycleCoordinator:
                 updated_camp = store.read(campaign_id)
                 c.execute(
                     "UPDATE agent.campaign_task_bindings"
-                    " SET settled_at=now(), settlement_status=%s, verified_success=%s,"
-                    "     actual_cost_micro_usd=%s, effect_reconciled=%s"
+                    " SET settled_at=now(),"
+                    "     settlement_status=%s, verified_success=%s,"
+                    "     actual_cost_micro_usd=actual_cost_micro_usd + %s, effect_reconciled=true"
                     " WHERE tenant_id=%s AND task_id=%s",
                     (
                         f"FENCED_{updated_camp.state}",
                         fenced_res == ResultState.VERIFIED,
                         effective_cost,
-                        effect_state.upper() != "UNKNOWN",
                         tenant_id,
                         task_id,
                     ),
@@ -466,12 +647,22 @@ class PostgresCampaignLifecycleCoordinator:
                     "completedCount": len(updated_camp.completed_items),
                     "cycleCount": len(updated_camp.cycles),
                     "spentCostMicroUsd": updated_camp.spent_cost,
+                    "spentTools": updated_camp.spent_tools,
                     "verifiedSuccess": fenced_res == ResultState.VERIFIED,
                     "dispatchedNext": 0,
                 }
 
-            # R8 UNKNOWN Effect Guard: record unknown effect & halt without dispatching a duplicate cycle.
-            if effect_state.upper() == "UNKNOWN":
+            # R8/R16-04 UNKNOWN Effect Guard: accumulate spend, record unknown effect, keep settled_at=NULL & effect_reconciled=false.
+            if effect_state.upper() in ("UNKNOWN", "UNKNOWN_EFFECT"):
+                ctrl.record_partial_usage(
+                    campaign_id,
+                    cycle_id,
+                    cost_micro_usd=effective_cost,
+                    tokens=effective_tokens,
+                    tools=effective_tools,
+                    reason="UNKNOWN_EFFECT_USAGE",
+                )
+                camp = store.read(campaign_id)
                 cy = next((x for x in camp.cycles if x.cycle_id == cycle_id), None)
                 if cy is not None and camp.state == CampaignState.ACTIVE:
                     if not cy.started:
@@ -487,8 +678,9 @@ class PostgresCampaignLifecycleCoordinator:
                 updated_camp = store.read(campaign_id)
                 c.execute(
                     "UPDATE agent.campaign_task_bindings"
-                    " SET settled_at=now(), settlement_status='UNKNOWN_EFFECT',"
-                    "     verified_success=false, actual_cost_micro_usd=%s, effect_reconciled=false"
+                    " SET settled_at=NULL, settlement_status='UNKNOWN_EFFECT',"
+                    "     verified_success=false, actual_cost_micro_usd=actual_cost_micro_usd + %s,"
+                    "     effect_reconciled=false"
                     " WHERE tenant_id=%s AND task_id=%s",
                     (effective_cost, tenant_id, task_id),
                 )
@@ -498,17 +690,29 @@ class PostgresCampaignLifecycleCoordinator:
                     "cycleId": cycle_id,
                     "state": str(updated_camp.state),
                     "effectState": "UNKNOWN",
+                    "effectReconciled": False,
                     "completedCount": len(updated_camp.completed_items),
                     "cycleCount": len(updated_camp.cycles),
+                    "spentCostMicroUsd": updated_camp.spent_cost,
+                    "spentTools": updated_camp.spent_tools,
                     "verifiedSuccess": False,
                     "dispatchedNext": 0,
                 }
 
-            # R8 Quota Wait: transition to QUOTA_WAIT on 429 / quota exhaustion without busy-looping.
+            # R8/R16-03 Quota Wait: preserve cumulative spend & transition to QUOTA_WAIT on 429 / quota exhaustion.
             is_quota_error = quota_retry_after_utc is not None or (
                 error_code is not None and error_code.upper() in _QUOTA_ERROR_CODES
             )
             if is_quota_error:
+                ctrl.record_partial_usage(
+                    campaign_id,
+                    cycle_id,
+                    cost_micro_usd=effective_cost,
+                    tokens=effective_tokens,
+                    tools=effective_tools,
+                    reason="QUOTA_WAIT_USAGE",
+                )
+                camp = store.read(campaign_id)
                 retry_dt = (
                     parse_utc(quota_retry_after_utc)
                     if quota_retry_after_utc is not None
@@ -523,7 +727,7 @@ class PostgresCampaignLifecycleCoordinator:
                 c.execute(
                     "UPDATE agent.campaign_task_bindings"
                     " SET settled_at=now(), settlement_status='QUOTA_WAIT', verified_success=false,"
-                    "     actual_cost_micro_usd=%s, quota_retry_after_utc=%s::timestamptz"
+                    "     actual_cost_micro_usd=actual_cost_micro_usd + %s, quota_retry_after_utc=%s::timestamptz"
                     " WHERE tenant_id=%s AND task_id=%s",
                     (effective_cost, retry_iso, tenant_id, task_id),
                 )
@@ -536,6 +740,8 @@ class PostgresCampaignLifecycleCoordinator:
                     "quotaRetryAfterUtc": retry_iso,
                     "completedCount": len(updated_camp.completed_items),
                     "cycleCount": len(updated_camp.cycles),
+                    "spentCostMicroUsd": updated_camp.spent_cost,
+                    "spentTools": updated_camp.spent_tools,
                     "verifiedSuccess": False,
                     "dispatchedNext": 0,
                 }
@@ -603,13 +809,19 @@ class PostgresCampaignLifecycleCoordinator:
                         else ResultState.FAILED
                     )
                     if target_cy is not None and target_cy.phase != Phase.DONE:
+                        rem_cost = max(0, ag.plan.cost_per_cycle - target_cy.accumulated_cost)
+                        rem_tok = max(0, ag.plan.tokens_per_cycle - target_cy.accumulated_tokens)
+                        rem_tool = max(0, ag.plan.tools_per_cycle - target_cy.accumulated_tools)
                         ag.spent_cost += effective_cost
                         ag.daily_spent_cost += effective_cost
                         ag.spent_tokens += effective_tokens
                         ag.spent_tools += effective_tools
-                        ag.held_cost = max(0, ag.held_cost - ag.plan.cost_per_cycle)
-                        ag.held_tokens = max(0, ag.held_tokens - ag.plan.tokens_per_cycle)
-                        ag.held_tools = max(0, ag.held_tools - ag.plan.tools_per_cycle)
+                        target_cy.accumulated_cost += effective_cost
+                        target_cy.accumulated_tokens += effective_tokens
+                        target_cy.accumulated_tools += effective_tools
+                        ag.held_cost = max(0, ag.held_cost - rem_cost)
+                        ag.held_tokens = max(0, ag.held_tokens - rem_tok)
+                        ag.held_tools = max(0, ag.held_tools - rem_tool)
                         target_cy.usage_finalized = True
                         target_cy.result = res_s
                         target_cy.phase = Phase.DONE
@@ -633,7 +845,7 @@ class PostgresCampaignLifecycleCoordinator:
             c.execute(
                 "UPDATE agent.campaign_task_bindings"
                 " SET settled_at=now(), settlement_status=%s, verified_success=%s,"
-                "     actual_cost_micro_usd=%s, effect_reconciled=true"
+                "     actual_cost_micro_usd=actual_cost_micro_usd + %s, effect_reconciled=true"
                 " WHERE tenant_id=%s AND task_id=%s",
                 (
                     str(result_state),
@@ -654,6 +866,8 @@ class PostgresCampaignLifecycleCoordinator:
                 "completedCount": len(updated_camp.completed_items),
                 "cycleCount": len(updated_camp.cycles),
                 "spentCostMicroUsd": updated_camp.spent_cost,
+                "spentTokens": updated_camp.spent_tokens,
+                "spentTools": updated_camp.spent_tools,
                 "verifiedSuccess": result_state == ResultState.VERIFIED,
                 "dispatchedNext": 0,
                 "createdRuns": [],
@@ -723,8 +937,10 @@ class PostgresCampaignLifecycleCoordinator:
                     self._db,
                     owner_user_id=uid,
                     workspace_id=wid,
+                    profile=self._profile,
+                    resource_governor=self._resource_governor,
                 )
-                ctrl = CampaignController(store, self._clock, queue)
+                ctrl = CampaignController(store, self._clock, queue, resource_governor=self._resource_governor)
                 dispatched_total += ctrl.dispatch_pending(cid)
             except Exception:
                 import logging
@@ -863,6 +1079,7 @@ class PostgresCampaignLifecycleCoordinator:
                 "     LIMIT 1"
                 "  ) r ON true"
                 " WHERE b.settled_at IS NULL"
+                "   AND COALESCE(b.settlement_status, '') <> 'UNKNOWN_EFFECT'"
                 "   AND r.status_code = ANY(%s)"
                 " ORDER BY b.dispatched_at ASC"
                 " LIMIT %s",
@@ -883,6 +1100,215 @@ class PostgresCampaignLifecycleCoordinator:
             if res.get("settled") is True:
                 reconciled += 1
         return reconciled
+
+    def reconcile_waiting_campaigns(
+        self,
+        batch: int = 25,
+        *,
+        receipt_verifier: Callable[[dict[str, Any]], tuple[str, str] | None] | None = None,
+    ) -> int:
+        """Reconcile WAITING_RECONCILIATION campaigns only when canonical DB effect receipts confirm outcome (C-05)."""
+        return reconcile_waiting_campaigns_tx(
+            self._db,
+            clock=self._clock,
+            batch=batch,
+            receipt_verifier=receipt_verifier,
+        )
+
+
+def _inspect_canonical_effect_receipt(
+    c: Any,
+    *,
+    tenant_id: str,
+    task_id: str,
+) -> tuple[EffectState, str] | None:
+    """Inspects canonical DB effect receipts (side_effect_records, tool_intents, outbox_messages) for a task."""
+    ser_priv = c.execute(
+        "SELECT has_table_privilege(current_user, 'agent.side_effect_records', 'SELECT') AS ok"
+    ).fetchone()
+    ti_priv = c.execute("SELECT has_table_privilege(current_user, 'agent.tool_intents', 'SELECT') AS ok").fetchone()
+    has_ser_priv = ser_priv is not None and bool(ser_priv["ok"])
+    has_ti_priv = ti_priv is not None and bool(ti_priv["ok"])
+
+    if has_ti_priv:
+        ti_rows = c.execute(
+            "SELECT id::text, status_code FROM agent.tool_intents WHERE tenant_id = %s::uuid AND task_id = %s::uuid",
+            (tenant_id, task_id),
+        ).fetchall()
+        if ti_rows:
+            statuses = {str(r["status_code"]).upper() for r in ti_rows}
+            if statuses & {"SENDING", "UNKNOWN", "PENDING_APPROVAL"}:
+                return EffectState.UNKNOWN, ""
+            if has_ser_priv:
+                ser_rows = c.execute(
+                    "SELECT se.id::text, se.tool_intent_id::text, se.outcome_code, se.external_receipt_ref"
+                    "  FROM agent.side_effect_records se"
+                    "  JOIN agent.tool_intents ti ON ti.tenant_id = se.tenant_id AND ti.id = se.tool_intent_id"
+                    " WHERE se.tenant_id = %s::uuid AND ti.task_id = %s::uuid",
+                    (tenant_id, task_id),
+                ).fetchall()
+                ser_by_intent: dict[str, list[Any]] = {}
+                for sr in ser_rows:
+                    ser_by_intent.setdefault(str(sr["tool_intent_id"]), []).append(sr)
+                if ser_rows:
+                    non_sending_terminal = {"FAILED", "DENIED", "CANCELLED", "EXPIRED", "REVOKED", "STALE_GOAL"}
+                    terminal_ser = {"CONFIRMED", "RECONCILED_SENT", "FAILED", "RECONCILED_NOT_SENT"}
+                    for ti in ti_rows:
+                        ti_id = str(ti["id"])
+                        ti_st = str(ti["status_code"]).upper()
+                        se_list = ser_by_intent.get(ti_id, [])
+                        if not se_list:
+                            if ti_st not in non_sending_terminal:
+                                return EffectState.UNKNOWN, ""
+                            continue
+                        se_outcomes = {str(r["outcome_code"]).upper() for r in se_list}
+                        if se_outcomes & {"SENDING", "UNKNOWN"} or not (se_outcomes & terminal_ser):
+                            return EffectState.UNKNOWN, ""
+                    outcomes = {str(r["outcome_code"]).upper() for r in ser_rows}
+                    confirmed = [
+                        r for r in ser_rows if str(r["outcome_code"]).upper() in ("CONFIRMED", "RECONCILED_SENT")
+                    ]
+                    if confirmed:
+                        ref = str(confirmed[0]["external_receipt_ref"] or f"side_effect:{confirmed[0]['id']}")
+                        return EffectState.CONFIRMED, ref
+                    if outcomes <= {"FAILED", "RECONCILED_NOT_SENT"}:
+                        ref = str(ser_rows[0]["external_receipt_ref"] or f"side_effect:{ser_rows[0]['id']}")
+                        return EffectState.NOT_SENT, ref
+                    return EffectState.UNKNOWN, ""
+            confirmed_ti = [r for r in ti_rows if str(r["status_code"]).upper() in ("CONFIRMED", "DONE")]
+            if confirmed_ti:
+                return EffectState.CONFIRMED, f"tool_intent:{confirmed_ti[0]['id']}"
+            if statuses <= {"FAILED", "DENIED", "CANCELLED", "EXPIRED", "REVOKED", "STALE_GOAL"}:
+                return EffectState.NOT_SENT, f"tool_intent:{ti_rows[0]['id']}"
+            return EffectState.UNKNOWN, ""
+
+    ob_priv = c.execute("SELECT has_table_privilege(current_user, 'agent.outbox_messages', 'SELECT') AS ok").fetchone()
+    if ob_priv is not None and bool(ob_priv["ok"]):
+        ob_rows = c.execute(
+            "SELECT id::text, dedupe_key, safe_payload_json, dispatched_at"
+            "  FROM agent.outbox_messages"
+            " WHERE tenant_id = %s::uuid"
+            "   AND dispatched_at IS NOT NULL"
+            "   AND (safe_payload_json->>'taskId' = %s OR dedupe_key LIKE %s)"
+            " ORDER BY created_at DESC LIMIT 5",
+            (tenant_id, task_id, f"effect:{task_id}%"),
+        ).fetchall()
+        for r in ob_rows:
+            payload = r["safe_payload_json"] if isinstance(r["safe_payload_json"], dict) else {}
+            eff_out = str(payload.get("effectOutcome") or payload.get("effect_outcome") or "").upper()
+            if eff_out in ("CONFIRMED", "RECONCILED_SENT", "COMMITTED"):
+                ref = str(payload.get("receiptRef") or f"outbox:{r['id']}")
+                return EffectState.CONFIRMED, ref
+            if eff_out in ("NOT_SENT", "ABORTED", "RECONCILED_NOT_SENT"):
+                ref = str(payload.get("receiptRef") or f"outbox:{r['id']}")
+                return EffectState.NOT_SENT, ref
+    return None
+
+
+def reconcile_waiting_campaigns_tx(
+    db: Database,
+    *,
+    clock: Clock | None = None,
+    batch: int = 25,
+    receipt_verifier: Callable[[dict[str, Any]], tuple[str, str] | None] | None = None,
+) -> int:
+    """Durable recovery for WAITING_RECONCILIATION campaigns (R16-04 / C-05).
+
+    Inspects canonical DB effect receipts (side_effect_records, tool_intents, outbox_messages) or
+    an independent verifier callback. Only when a receipt confirms committed/aborted does this mark
+    effect_reconciled=true, settled_at=now(), and transition the campaign out of WAITING_RECONCILIATION.
+    Never blindly re-executes an UNKNOWN effect.
+    """
+    eff_clock: Clock = clock or SystemClock()
+    bounded = max(1, min(batch, 200))
+    with db.tx() as c:
+        pending = c.execute(
+            "SELECT tenant_id::text, task_id::text, owner_user_id::text, workspace_id::text,"
+            "       campaign_id, cycle_id, logical_work_item_id, control_version, goal_revision"
+            "  FROM agent.campaign_task_bindings"
+            " WHERE settlement_status = 'UNKNOWN_EFFECT'"
+            "   AND effect_reconciled = false"
+            "   AND settled_at IS NULL"
+            " ORDER BY dispatched_at ASC"
+            " LIMIT %s",
+            (bounded,),
+        ).fetchall()
+
+    reconciled = 0
+    for row in pending:
+        tenant_id = str(row["tenant_id"])
+        task_id = str(row["task_id"])
+        owner_user_id = str(row["owner_user_id"])
+        workspace_id = str(row["workspace_id"])
+        campaign_id = str(row["campaign_id"])
+        binding_dict = dict(row)
+
+        resolved_pair: tuple[EffectState, str] | None = None
+        if receipt_verifier is not None:
+            verdict = receipt_verifier(binding_dict)
+            if verdict is not None:
+                raw_state, ref = verdict
+                norm = str(raw_state).strip().upper()
+                if norm in ("CONFIRMED", "COMMITTED", "RECONCILED_SENT"):
+                    resolved_pair = (EffectState.CONFIRMED, str(ref))
+                elif norm in ("NOT_SENT", "ABORTED", "RECONCILED_NOT_SENT"):
+                    resolved_pair = (EffectState.NOT_SENT, str(ref))
+
+        with db.tx(tenant=tenant_id) as c:
+            locked = c.execute(
+                "SELECT settlement_status, effect_reconciled, settled_at"
+                "  FROM agent.campaign_task_bindings"
+                " WHERE tenant_id=%s AND task_id=%s FOR UPDATE",
+                (tenant_id, task_id),
+            ).fetchone()
+            if (
+                locked is None
+                or str(locked["settlement_status"] or "") != "UNKNOWN_EFFECT"
+                or bool(locked["effect_reconciled"])
+                or locked["settled_at"] is not None
+            ):
+                continue
+
+            if resolved_pair is None:
+                resolved_pair = _inspect_canonical_effect_receipt(c, tenant_id=tenant_id, task_id=task_id)
+            if resolved_pair is None or resolved_pair[0] == EffectState.UNKNOWN:
+                continue
+
+            eff_state, evidence_ref = resolved_pair
+            store = PostgresCampaignStore(
+                db,
+                tenant_id=tenant_id,
+                owner_user_id=owner_user_id,
+                workspace_id=workspace_id,
+            )
+            queue = PostgresQueueDispatch(
+                db,
+                owner_user_id=owner_user_id,
+                workspace_id=workspace_id,
+            )
+            ctrl = CampaignController(store, eff_clock, queue)
+            intent_id = f"task:{task_id}:effect"
+            try:
+                ctrl.record_effect(campaign_id, intent_id, eff_state, evidence_ref=evidence_ref)
+                if eff_state == EffectState.CONFIRMED:
+                    ctrl.finalize_reconciled_cycle(campaign_id, str(row["cycle_id"]), evidence_ref=evidence_ref)
+            except Rejected:
+                continue
+            final_status = (
+                "EFFECT_RECONCILED_CONFIRMED" if eff_state == EffectState.CONFIRMED else "EFFECT_RECONCILED_NOT_SENT"
+            )
+            c.execute(
+                "UPDATE agent.campaign_task_bindings"
+                "   SET effect_reconciled = true,"
+                "       settled_at = now(),"
+                "       settlement_status = %s"
+                " WHERE tenant_id = %s AND task_id = %s"
+                "   AND settlement_status = 'UNKNOWN_EFFECT'"
+                "   AND effect_reconciled = false",
+                (final_status, tenant_id, task_id),
+            )
+            reconciled += 1
+    return reconciled
 
 
 class PostgresWatchStore:

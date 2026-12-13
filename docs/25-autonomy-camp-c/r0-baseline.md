@@ -37,3 +37,11 @@ CAMP-K's out-of-scope handoff labeled `12-intelligence` (68) as CAMP-C and `07-a
   - **CAMP-B (Feedback Port)**: Read active scoped preferences from `agent.feedback_learning_entries` via a typed `FeedbackPort` contract (verified with PG fixtures; documented as `INTERNAL_DEPENDENCY_PENDING` for full CAMP-B promotion loop).
   - **CAMP-F (Connector Read Providers)**: Invoke commerce/travel read providers through `ToolGateway` / `ConnectorRegistry` contract without duplicating merchant API clients inside CAMP-C.
   - **CAMP-H (External Events & Delivery)**: Provide authorized event wake envelope + dedup key contract and unified notification port; do not implement Telegram/Gmail/X pollers.
+
+## R16 Closure Baseline
+- **Reviewed Pre-R16 HEAD**: `8cc992a7ac335892056acb00e6ed8b360d0402fd`
+- **PR #189**: Draft (`integration/autonomous-discovery-persistent-goals-closure`)
+- **Base `main` SHA**: `f7918f5f21ed9430e8892f77b889916c1a81e276` (Schema v74, migrations `0001..0074` immutable)
+- **Provisional Migration**: `0075_camp_c_autonomy_closure` (renumbering to `0076` deferred to Wave-3 Integration owner)
+- **Scope**: Remediate independent-review findings `C-01`..`C-12` across `R16-01`..`R16-09` with 0 unresolved P0/P1.
+- **Updated At**: `2026-12-13T09:54:02Z`

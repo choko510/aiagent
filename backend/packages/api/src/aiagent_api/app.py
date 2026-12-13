@@ -544,6 +544,10 @@ def create_app(
     multimodal_vision_gateway: Any = None,
     browser_observe_hub: BrowserObserveHub | None = None,
     web_extraction_service: Any = None,
+    radar_adapter: Any = None,
+    radar_search_router: Any = None,
+    radar_allowed_providers: frozenset[str] | None = None,
+    radar_allowed_domains: frozenset[str] | None = None,
     connector_service: Any = None,
     connector_transport: Any = None,
     connector_permit_issuer: Any = None,
@@ -875,6 +879,44 @@ def create_app(
                 )
             return getattr(bundle.router, name)
 
+    env_radar_providers = frozenset(
+        p.strip().lower() for p in os.environ.get("AIAGENT_RADAR_ALLOWED_PROVIDERS", "").split(",") if p.strip()
+    )
+    env_radar_domains = frozenset(
+        d.strip().lower() for d in os.environ.get("AIAGENT_RADAR_ALLOWED_DOMAINS", "").split(",") if d.strip()
+    )
+    resolved_radar_providers = radar_allowed_providers if radar_allowed_providers is not None else env_radar_providers
+    resolved_radar_domains = radar_allowed_domains if radar_allowed_domains is not None else env_radar_domains
+    resolved_radar_adapter = radar_adapter
+    effective_search_router = radar_search_router
+    if resolved_radar_adapter is None and effective_search_router is None:
+        try:
+            from aiagent_gateways.search_router import build_router_from_env
+
+            is_prod = config.profile() == "production"
+            effective_search_router = build_router_from_env(
+                proxy=egress_proxy,
+                allow_private_addrs=notify_allow_private,
+                require_proxy=is_prod,
+                db=get_db(),
+                require_durable_quota=is_prod,
+            )
+        except Exception:
+            effective_search_router = None
+    if resolved_radar_adapter is None and effective_search_router is not None:
+        from aiagent_intelligence.opportunity_radar import build_production_radar_adapter
+        from aiagent_intelligence.store import PostgresGoalBudgetAuthority, PostgresIntelligenceStore
+
+        resolved_radar_adapter = build_production_radar_adapter(
+            search_router=effective_search_router,
+            evidence_store=PostgresIntelligenceStore(get_db()),
+            budget_authority=PostgresGoalBudgetAuthority(get_db()),
+            allowed_providers=resolved_radar_providers,
+            allowed_domains=resolved_radar_domains,
+            allow_local_fixture=False,
+        )
+    app.state.radar_adapter = resolved_radar_adapter
+
     app.include_router(
         build_intelligence_router(
             get_db,
@@ -882,6 +924,9 @@ def create_app(
             profile=config.profile(),
             web_artifact_store=web_extraction_service.store if web_extraction_service is not None else None,
             x_router=_LazyXRouterProxy(),  # type: ignore[arg-type]
+            radar_adapter=resolved_radar_adapter,
+            radar_allowed_providers=resolved_radar_providers,
+            radar_allowed_domains=resolved_radar_domains,
         )
     )
     app.include_router(
@@ -3061,24 +3106,104 @@ def create_app(
                     raise notifications.NotificationError("NO_ACTIVE_BINDINGS", http_status=422)
                 queued: list[dict[str, Any]] = []
                 dedupe = f"watch:{s.tenant_id}:{watch_id}:r{watch.revision}:{slot_dt.isoformat()}"
+                from aiagent_event_ingestion.notification_intelligence import (
+                    NotificationIntent,
+                    route_notification_tx,
+                )
+
                 for bid in target_bindings:
-                    intent = notifications.enqueue_notification_tx(
+                    b_meta = c.execute(
+                        "SELECT timezone_id, quiet_start_hour, quiet_end_hour FROM agent.notification_bindings"
+                        " WHERE tenant_id = %s AND id = %s",
+                        (s.tenant_id, bid),
+                    ).fetchone()
+                    b_tz = str(b_meta["timezone_id"]) if b_meta and b_meta.get("timezone_id") else "UTC"
+                    b_qs = (
+                        int(b_meta["quiet_start_hour"]) if b_meta and b_meta.get("quiet_start_hour") is not None else 0
+                    )
+                    b_qe = int(b_meta["quiet_end_hour"]) if b_meta and b_meta.get("quiet_end_hour") is not None else 0
+                    routed = route_notification_tx(
                         c,
                         tenant_id=s.tenant_id,
-                        user_id=s.user_id,
+                        owner_user_id=s.user_id,
                         workspace_id=s.workspace_id,
                         binding_id=bid,
-                        semantic_event_key=f"watch:{watch_id}:r{watch.revision}:{slot_dt.isoformat()}",
+                        destination_id=bid,
+                        dedup_key=f"watch:{watch_id}:r{watch.revision}:{slot_dt.isoformat()}",
+                        intent=(
+                            NotificationIntent.REQUIRED_ALERT
+                            if priority == "critical"
+                            else NotificationIntent.OPPORTUNITY
+                        ),
+                        title=title,
+                        body=summary,
+                        timezone_id=b_tz,
+                        quiet_start_hour=b_qs,
+                        quiet_end_hour=b_qe,
+                        user_required=(priority == "critical"),
                         source_kind="watch",
                         source_ref=watch_id,
-                        title=title,
-                        summary_text=summary,
                         evidence_urls=evidence_urls,
                         observed_at=slot_dt,
                         now_utc=eval_now,
-                        priority=priority,
                     )
-                    queued.append(intent)
+                    if routed.get("deliveryStatus") == "REJECTED":
+                        err_code = str(routed.get("errorCode") or "NOTIFICATION_REJECTED")
+                        raise notifications.NotificationError(
+                            err_code,
+                            http_status=404 if err_code == "BINDING_NOT_FOUND" else 403,
+                        )
+                    if routed.get("action") == "defer_digest":
+                        enq = notifications.enqueue_notification_tx(
+                            c,
+                            tenant_id=s.tenant_id,
+                            user_id=s.user_id,
+                            workspace_id=s.workspace_id,
+                            binding_id=bid,
+                            semantic_event_key=f"watch:{watch_id}:r{watch.revision}:{slot_dt.isoformat()}",
+                            delivery_purpose="alert",
+                            priority=priority,
+                            source_kind="watch",
+                            source_ref=watch_id,
+                            title=title,
+                            summary_text=summary,
+                            evidence_urls=evidence_urls,
+                            observed_at=slot_dt,
+                            now_utc=eval_now,
+                        )
+                        c.execute(
+                            "UPDATE agent.notification_digest_queue"
+                            " SET flushed_at = now(), flushed_notification_id = %s::uuid"
+                            " WHERE tenant_id = %s AND owner_user_id = %s AND dedup_key = %s AND flushed_at IS NULL",
+                            (
+                                enq["id"],
+                                s.tenant_id,
+                                s.user_id,
+                                f"watch:{watch_id}:r{watch.revision}:{slot_dt.isoformat()}",
+                            ),
+                        )
+                        queued.append(
+                            {
+                                "id": enq["id"],
+                                "status": enq["status"],
+                                "notBeforeAt": enq.get("notBeforeAt"),
+                                "action": routed.get("action"),
+                                "deduplicated": bool(enq.get("deduplicated") or routed.get("deduplicated", False)),
+                            }
+                        )
+                    else:
+                        queued.append(
+                            {
+                                "id": routed.get("enqueuedNotificationId"),
+                                "status": routed.get("deliveryStatus") or routed.get("action"),
+                                "notBeforeAt": eval_now.isoformat(),
+                                "action": routed.get("action"),
+                                "deduplicated": bool(
+                                    routed.get("deduplicated", False)
+                                    or routed.get("suppressionReason") == "duplicate_in_pg_outbox"
+                                ),
+                            }
+                        )
                 c.execute(
                     "UPDATE agent.automation_watch_slots SET status='SENT'"
                     " WHERE tenant_id=%s AND dedupe_key=%s AND status='PENDING'",
@@ -3094,14 +3219,15 @@ def create_app(
 
         res = await asyncio.to_thread(op)
         if res["claimed"] and dispatch_now:
-            intent_ids = [str(q["id"]) for q in res["queuedNotifications"]]
-            res["dispatch"] = await _notify_worker().run_once(
-                tenant_id=s.tenant_id,
-                owner_user_id=s.user_id,
-                workspace_id=s.workspace_id,
-                intent_ids=intent_ids,
-                batch=max(1, len(intent_ids)),
-            )
+            intent_ids = [str(q["id"]) for q in res["queuedNotifications"] if q.get("id")]
+            if intent_ids:
+                res["dispatch"] = await _notify_worker().run_once(
+                    tenant_id=s.tenant_id,
+                    owner_user_id=s.user_id,
+                    workspace_id=s.workspace_id,
+                    intent_ids=intent_ids,
+                    batch=max(1, len(intent_ids)),
+                )
         return res
 
     # ------------------------------------------------------------------ Notification Bindings & Outbox APIs
@@ -3281,24 +3407,91 @@ def create_app(
             }
 
         def tx_op() -> dict[str, Any]:
+            from aiagent_event_ingestion.notification_intelligence import (
+                NotificationIntent,
+                route_notification_tx,
+            )
+
             with get_db().tx(tenant=s.tenant_id) as c:
-                return notifications.enqueue_notification_tx(
+                purpose_str = str(body.get("deliveryPurpose") or "alert")
+                b_meta = c.execute(
+                    "SELECT timezone_id, quiet_start_hour, quiet_end_hour FROM agent.notification_bindings"
+                    " WHERE tenant_id = %s AND id = %s",
+                    (s.tenant_id, binding_id),
+                ).fetchone()
+                b_tz = str(b_meta["timezone_id"]) if b_meta and b_meta.get("timezone_id") else "UTC"
+                b_qs = int(b_meta["quiet_start_hour"]) if b_meta and b_meta.get("quiet_start_hour") is not None else 0
+                b_qe = int(b_meta["quiet_end_hour"]) if b_meta and b_meta.get("quiet_end_hour") is not None else 0
+                sem_key = str(body.get("semanticEventKey") or f"manual:{uuid7()}")
+                routed = route_notification_tx(
                     c,
                     tenant_id=s.tenant_id,
-                    user_id=s.user_id,
+                    owner_user_id=s.user_id,
                     workspace_id=s.workspace_id,
                     binding_id=binding_id,
-                    semantic_event_key=str(body.get("semanticEventKey") or f"manual:{uuid7()}"),
+                    destination_id=binding_id,
+                    dedup_key=sem_key,
+                    intent=(
+                        NotificationIntent.REQUIRED_ALERT if priority == "critical" else NotificationIntent.OPPORTUNITY
+                    ),
+                    title=str(body.get("title") or ""),
+                    body=str(body.get("summaryText") or ""),
+                    timezone_id=b_tz,
+                    quiet_start_hour=b_qs,
+                    quiet_end_hour=b_qe,
+                    user_required=(priority == "critical"),
+                    purpose=purpose_str,
                     source_kind=str(body.get("sourceKind") or "system"),
                     source_ref=str(body.get("sourceRef") or "manual"),
-                    title=str(body.get("title") or ""),
-                    summary_text=str(body.get("summaryText") or ""),
                     evidence_urls=[str(u) for u in (raw_ev or []) if isinstance(u, str)],
                     observed_at=observed_dt,
                     now_utc=eval_now,
-                    priority=priority,
-                    delivery_purpose=str(body.get("deliveryPurpose") or "alert"),
                 )
+                if routed.get("deliveryStatus") == "REJECTED":
+                    err_code = str(routed.get("errorCode") or "NOTIFICATION_REJECTED")
+                    raise notifications.NotificationError(
+                        err_code,
+                        http_status=404 if err_code == "BINDING_NOT_FOUND" else 403,
+                    )
+                if routed.get("action") == "defer_digest":
+                    enq = notifications.enqueue_notification_tx(
+                        c,
+                        tenant_id=s.tenant_id,
+                        user_id=s.user_id,
+                        workspace_id=s.workspace_id,
+                        binding_id=binding_id,
+                        semantic_event_key=sem_key,
+                        delivery_purpose=purpose_str,
+                        priority=priority,
+                        source_kind=str(body.get("sourceKind") or "system"),
+                        source_ref=str(body.get("sourceRef") or "manual"),
+                        title=str(body.get("title") or ""),
+                        summary_text=str(body.get("summaryText") or ""),
+                        evidence_urls=[str(u) for u in (raw_ev or []) if isinstance(u, str)],
+                        observed_at=observed_dt,
+                        now_utc=eval_now,
+                    )
+                    c.execute(
+                        "UPDATE agent.notification_digest_queue"
+                        " SET flushed_at = now(), flushed_notification_id = %s::uuid"
+                        " WHERE tenant_id = %s AND owner_user_id = %s AND dedup_key = %s AND flushed_at IS NULL",
+                        (enq["id"], s.tenant_id, s.user_id, sem_key),
+                    )
+                    return {
+                        "id": enq["id"],
+                        "status": enq["status"],
+                        "notBeforeAt": enq.get("notBeforeAt"),
+                        "action": routed.get("action"),
+                        "deduplicated": bool(enq.get("deduplicated") or routed.get("deduplicated", False)),
+                    }
+                return {
+                    "id": routed.get("enqueuedNotificationId"),
+                    "status": routed.get("deliveryStatus") or routed.get("action"),
+                    "action": routed.get("action"),
+                    "deduplicated": bool(
+                        routed.get("deduplicated", False) or routed.get("suppressionReason") == "duplicate_in_pg_outbox"
+                    ),
+                }
 
         created = await asyncio.to_thread(tx_op)
         dispatch_res = (
@@ -3309,7 +3502,7 @@ def create_app(
                 intent_ids=[str(created["id"])],
                 batch=1,
             )
-            if dispatch_now
+            if dispatch_now and created.get("id")
             else None
         )
         return {"schemaVersion": "1.0", "dryRun": False, "notification": created, "dispatch": dispatch_res}
