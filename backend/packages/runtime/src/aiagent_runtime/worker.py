@@ -25,19 +25,37 @@ from aiagent_core.db import Database
 from aiagent_core.logging import log, setup
 from aiagent_core.migrate import check_compatible
 from aiagent_core.queue import Job, QueuePort
-from aiagent_core.recovery_observability import ObservabilityCostTracer, RestoreIncarnationFence
 from aiagent_core.resources import ResourceExhaustedError, ResourceGovernor
 from aiagent_core.rpc import RpcClient
 from aiagent_core.service import Lifecycle
 from aiagent_domain.generated import RunJobPointerV1
+from aiagent_domain.tools import PROFILE_TOOLS
 from pydantic import ValidationError
 
 from .adapter import DeepAgentsRuntime, SegmentOutcome
 from .agent import Gateways, fault
-from .middleware import BudgetGuardMiddleware, MiddlewareChain, MiddlewareContext, MiddlewarePhase
-from .outcome_check import ResultVerifier
-from .pipelines import PipelineCheckpoint, PipelineStep, SandboxToolPipeline
-from .planner import ExecutionPlan, ExplorationLoopGuard, GoalSpec, PlanStep
+from .middleware import (
+    ApprovalGuardMiddleware,
+    BudgetGuardMiddleware,
+    MiddlewareChain,
+    MiddlewareContext,
+    MiddlewarePhase,
+    PolicyGuardMiddleware,
+    ResourceGovernorMiddleware,
+    RunFenceMiddleware,
+)
+from .outcome_check import (
+    VerificationVerdict,
+    persist_verification_report,
+    verify_run_outcome,
+)
+from .planner import (
+    ExecutionPlan,
+    ExplorationLoopGuard,
+    GoalSpec,
+    should_use_planner,
+)
+from .planner_store import PlanConcurrencyError, load_goal_spec, load_latest_execution_plan, save_execution_plan
 from .subagent import SubagentCoordinator, SubagentLimits
 
 logger = logging.getLogger("aiagent.worker")
@@ -64,14 +82,20 @@ class RuntimeWorker:
         self.governor = governor or ResourceGovernor()
         self.inflight: set[asyncio.Task[Any]] = set()
         self.recycle_reason: str | None = None
-        self.cost_tracer = ObservabilityCostTracer()
-        self.incarnation_fence = RestoreIncarnationFence()
-        self.result_verifier = ResultVerifier()
-        self.middleware_chain = MiddlewareChain([BudgetGuardMiddleware()])
-        self.loop_guard = ExplorationLoopGuard()
-        self.subagent_coordinator = SubagentCoordinator(parent_allowed_tools=frozenset(), limits=SubagentLimits())
-        self._plan_cls = (GoalSpec, PlanStep, ExecutionPlan)
-        self._pipeline_cls = (PipelineStep, PipelineCheckpoint, SandboxToolPipeline)
+        self.middleware_chain = MiddlewareChain(
+            [
+                RunFenceMiddleware(),
+                PolicyGuardMiddleware(),
+                ResourceGovernorMiddleware(),
+                BudgetGuardMiddleware(),
+                ApprovalGuardMiddleware(),
+            ]
+        )
+        self.subagent_coordinator = SubagentCoordinator(
+            parent_allowed_tools=frozenset(PROFILE_TOOLS.get("default", ())),
+            limits=SubagentLimits.from_host_profile(governor=self.governor),
+            governor=self.governor,
+        )
         self._goal_reconcile_interval_s = 15.0
         self._next_goal_reconcile_mono = 0.0
         self._privacy_maintenance_interval_s = float(os.environ.get("AIAGENT_PRIVACY_MAINTENANCE_INTERVAL_S", "60"))
@@ -353,16 +377,76 @@ class RuntimeWorker:
         try:
             profile = await asyncio.to_thread(self._profile, claim)
 
+            def _deny_outcome(dec: Any, default_detail: str) -> SegmentOutcome:
+                mw_name = str(getattr(dec, "middleware_name", "") or "")
+                detail = str(getattr(dec, "reason", "") or "")[:60] or default_detail
+                if mw_name == "budget_guard":
+                    return SegmentOutcome("BUDGET", detail=detail)
+                if mw_name == "run_fence":
+                    return SegmentOutcome("FENCEDOUT", detail=detail)
+                return SegmentOutcome("ERROR", detail=detail)
+
             async def _exec_segment() -> SegmentOutcome:
                 await asyncio.to_thread(control.mark_running, self.db, claim)
-                mw_ctx = MiddlewareContext(
-                    run_id=claim.run_id,
-                    tenant_id=claim.tenant_id,
-                    phase=MiddlewarePhase.BEFORE_PLAN,
+                run_budget_micro, run_spent_micro, goal_spec = await asyncio.to_thread(
+                    self._load_run_budget_and_goal, claim
                 )
-                mw_decision = await self.middleware_chain.run(mw_ctx)
+                from aiagent_domain.tools import INTERNAL_TOOLS, get_tool_registry
+
+                reg_profile_tools = frozenset(
+                    m.tool_key for m in get_tool_registry().discover(profile=profile, include_revoked=False)
+                )
+                base_allowed = (
+                    reg_profile_tools
+                    | frozenset(INTERNAL_TOOLS)
+                    | frozenset({"task", "ingest_file_readonly", "generate_artifact", "run_sandbox_pipeline"})
+                )
+                if goal_spec is not None and goal_spec.allowed_tools is not None:
+                    allowed_tools = base_allowed & goal_spec.allowed_tools
+                else:
+                    allowed_tools = base_allowed
+                forbidden_tools = (
+                    (goal_spec.forbidden_tools | goal_spec.forbidden_actions) if goal_spec is not None else frozenset()
+                )
+
+                def _mk_mw_ctx(phase: MiddlewarePhase, *, error: str | None = None) -> MiddlewareContext:
+                    pressure_ok = bool(self.governor.can_claim()[0])
+                    return MiddlewareContext(
+                        run_id=claim.run_id,
+                        tenant_id=claim.tenant_id,
+                        phase=phase,
+                        goal_revision=claim.goal_revision,
+                        lease_epoch=claim.lease_epoch,
+                        spent_micro_usd=run_spent_micro,
+                        budget_micro_usd=run_budget_micro,
+                        allowed_tools=allowed_tools,
+                        forbidden_tools=forbidden_tools,
+                        error=error,
+                        resource_pressure_ok=pressure_ok,
+                    )
+
+                if str(job.payload.get("kind") or "") == "run.resume":
+                    res_dec = await self.middleware_chain.run(_mk_mw_ctx(MiddlewarePhase.ON_RESUME))
+                    if not res_dec.allow:
+                        return _deny_outcome(res_dec, "RESUME_BLOCKED")
+
+                mw_decision = await self.middleware_chain.run(_mk_mw_ctx(MiddlewarePhase.BEFORE_PLAN))
                 if not mw_decision.allow:
-                    return SegmentOutcome("BUDGET", detail=mw_decision.reason[:60] or "MIDDLEWARE_BLOCKED")
+                    return _deny_outcome(mw_decision, "MIDDLEWARE_BLOCKED")
+
+                exec_plan = await asyncio.to_thread(self._build_or_load_execution_plan, claim, goal_spec)
+
+                after_plan_dec = await self.middleware_chain.run(_mk_mw_ctx(MiddlewarePhase.AFTER_PLAN))
+                if not after_plan_dec.allow:
+                    return _deny_outcome(after_plan_dec, "PLAN_BLOCKED")
+
+                run_loop_guard = (
+                    exec_plan.loop_guard
+                    if exec_plan is not None
+                    else ExplorationLoopGuard(
+                        max_repeats=goal_spec.max_identical_actions if goal_spec is not None else 3
+                    )
+                )
                 seg_out = SegmentOutcome("CANCELLED")
                 streamed_chunks = 0
 
@@ -372,9 +456,27 @@ class RuntimeWorker:
                         streamed_chunks += 1
 
                 sig = inspect.signature(self.runtime.run_segment)
-                accepts_on_delta = "on_delta" in sig.parameters or any(
-                    p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()
-                )
+                has_varkw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values())
+                run_kwargs: dict[str, Any] = {}
+                if has_varkw or "on_delta" in sig.parameters:
+                    run_kwargs["on_delta"] = _on_delta
+                if has_varkw or "goal_spec" in sig.parameters:
+                    run_kwargs["goal_spec"] = goal_spec
+                if has_varkw or "execution_plan" in sig.parameters:
+                    run_kwargs["execution_plan"] = exec_plan
+                if has_varkw or "middleware_chain" in sig.parameters:
+                    run_kwargs["middleware_chain"] = self.middleware_chain
+                if has_varkw or "loop_guard" in sig.parameters:
+                    run_kwargs["loop_guard"] = run_loop_guard
+                if has_varkw or "subagent_coordinator" in sig.parameters:
+                    run_kwargs["subagent_coordinator"] = self.subagent_coordinator
+                if has_varkw or "budget_micro_usd" in sig.parameters:
+                    run_kwargs["budget_micro_usd"] = run_budget_micro
+                if has_varkw or "spent_micro_usd" in sig.parameters:
+                    run_kwargs["spent_micro_usd"] = run_spent_micro
+                if has_varkw or "refresh_live_state" in sig.parameters:
+                    run_kwargs["refresh_live_state"] = lambda: self._refresh_live_middleware_state(claim)
+
                 for _ in range(MAX_REBUILDS + 1):
                     with core_telemetry.start_span(
                         "worker.run_segment",
@@ -382,14 +484,41 @@ class RuntimeWorker:
                         tracer_name="aiagent.worker",
                         attributes={"worker.profile": profile},
                     ) as seg_span:
-                        if accepts_on_delta:
-                            seg_out = await self.runtime.run_segment(claim, profile, on_delta=_on_delta)
-                        else:
-                            seg_out = await self.runtime.run_segment(claim, profile)
+                        seg_out = await self.runtime.run_segment(claim, profile, **run_kwargs)
                         seg_span.set_attribute("worker.outcome", seg_out.status)
                     if seg_out.status != "REBUILD":
                         break
                     log(logger, logging.WARNING, "rebuild from HEAD", run=claim.run_id, detail=seg_out.detail)
+
+                if exec_plan is not None:
+                    try:
+                        await asyncio.to_thread(
+                            save_execution_plan,
+                            self.db,
+                            claim.tenant_id,
+                            claim.task_id,
+                            claim.run_id,
+                            claim.goal_revision,
+                            exec_plan,
+                            replan_reason=f"segment:{seg_out.status.lower()}",
+                            expected_lease_epoch=claim.lease_epoch,
+                        )
+                    except PlanConcurrencyError as cas_exc:
+                        log(logger, logging.WARNING, "execution plan CAS conflict", run=claim.run_id, err=str(cas_exc))
+                        return SegmentOutcome("FENCEDOUT", detail="PLAN_CAS_CONFLICT")
+                if seg_out.status == "FINAL":
+                    fin_dec = await self.middleware_chain.run(_mk_mw_ctx(MiddlewarePhase.BEFORE_FINALIZATION))
+                    if not fin_dec.allow:
+                        return _deny_outcome(fin_dec, "FINALIZATION_BLOCKED")
+                    ver_dec = await self.middleware_chain.run(_mk_mw_ctx(MiddlewarePhase.BEFORE_VERIFY))
+                    if not ver_dec.allow:
+                        return SegmentOutcome("ERROR", detail=ver_dec.reason[:60] or "VERIFY_BLOCKED")
+                elif seg_out.status == "CANCELLED":
+                    await self.middleware_chain.run(_mk_mw_ctx(MiddlewarePhase.ON_CANCEL))
+                elif seg_out.status == "PAUSED":
+                    await self.middleware_chain.run(_mk_mw_ctx(MiddlewarePhase.ON_PAUSE))
+                elif seg_out.status == "ERROR":
+                    await self.middleware_chain.run(_mk_mw_ctx(MiddlewarePhase.ON_ERROR, error=seg_out.detail))
                 return seg_out
 
             segment_task = asyncio.create_task(_exec_segment())
@@ -892,28 +1021,426 @@ class RuntimeWorker:
                 reconciled += 1
         return reconciled
 
+    def _load_run_budget_and_goal(self, claim: control.Claim) -> tuple[int | None, int, GoalSpec | None]:
+        """Load real run cost budget/spend (including child reservations) and authoritative GoalSpec from PG (CAMP-A R1/R4/R16)."""
+        if not hasattr(self.db, "tx"):
+            return None, 0, None
+        budget_micro: int | None = None
+        spent_micro = 0
+        with self.db.tx(tenant=claim.tenant_id) as c:
+            row = c.execute(
+                "SELECT max_cost_micro_usd FROM agent.runs WHERE tenant_id=%s AND id=%s",
+                (claim.tenant_id, claim.run_id),
+            ).fetchone()
+            if row is not None and row.get("max_cost_micro_usd") is not None:
+                budget_micro = int(row["max_cost_micro_usd"])
+            cost_row = c.execute(
+                "SELECT spend_micro_usd FROM agent.run_cost_settlement_summary(%s::uuid, %s::uuid)",
+                (claim.tenant_id, claim.run_id),
+            ).fetchone()
+            if cost_row is not None and cost_row.get("spend_micro_usd") is not None:
+                spent_micro = int(cost_row["spend_micro_usd"])
+            child_row = c.execute(
+                "SELECT COALESCE(SUM(GREATEST(reserved_micro_usd, spent_micro_usd)), 0)::bigint AS child_cost"
+                " FROM agent.subagent_delegations"
+                " WHERE tenant_id=%s AND parent_run_id=%s",
+                (claim.tenant_id, claim.run_id),
+            ).fetchone()
+            if child_row is not None and child_row.get("child_cost") is not None:
+                spent_micro += max(0, int(child_row["child_cost"]))
+        goal_spec = load_goal_spec(self.db, claim.tenant_id, claim.task_id, claim.goal_revision)
+        if goal_spec is not None and goal_spec.max_micro_usd is not None:
+            budget_micro = (
+                min(budget_micro, goal_spec.max_micro_usd) if budget_micro is not None else goal_spec.max_micro_usd
+            )
+        return budget_micro, spent_micro, goal_spec
+
+    def _build_or_load_execution_plan(self, claim: control.Claim, goal_spec: GoalSpec | None) -> ExecutionPlan | None:
+        """Conditionally build or reload ExecutionPlan for non-trivial goals (0 extra LLM calls on trivial chat)."""
+        if goal_spec is None or not should_use_planner(goal_spec):
+            return None
+        exec_plan = load_latest_execution_plan(self.db, claim.tenant_id, claim.run_id)
+        if exec_plan is None:
+            exec_plan = ExecutionPlan.build_initial_plan(goal_spec)
+            save_execution_plan(
+                self.db,
+                claim.tenant_id,
+                claim.task_id,
+                claim.run_id,
+                claim.goal_revision,
+                exec_plan,
+                replan_reason="initial",
+            )
+        return exec_plan
+
+    def _verify_final_outcome(self, claim: control.Claim, output_text: str) -> tuple[str, str | None]:
+        """Run independent ResultVerifier against authoritative PG EvidenceAdmissionPort before FINAL -> SUCCEEDED (R17-03/R17-04)."""
+        from .outcome_check import PostgresEvidenceAdmissionPort
+
+        goal_spec = load_goal_spec(self.db, claim.tenant_id, claim.task_id, claim.goal_revision)
+        admission = PostgresEvidenceAdmissionPort().collect(
+            self.db,
+            tenant_id=claim.tenant_id,
+            owner_user_id=claim.owner_user_id,
+            task_id=claim.task_id,
+            run_id=claim.run_id,
+            goal_revision=claim.goal_revision,
+            goal_max_micro_usd=goal_spec.max_micro_usd if goal_spec is not None else None,
+        )
+
+        plan_incomplete_steps: list[str] = list(admission.active_subagents)
+        plan_step_count = 0
+        latest_plan = load_latest_execution_plan(self.db, claim.tenant_id, claim.run_id)
+        if latest_plan is not None:
+            from .planner import StepStatus
+
+            plan_step_count = len(latest_plan.steps)
+            generic_single_fallback = (
+                plan_step_count == 1
+                and "execute" in latest_plan.steps
+                and latest_plan.steps["execute"].tool_name is None
+                and latest_plan.steps["execute"].status in (StepStatus.PENDING, StepStatus.READY)
+                and not latest_plan.steps["execute"].tool_call_ids
+                and (goal_spec is None or not goal_spec.acceptance_criteria)
+                and not admission.tool_receipts
+                and not admission.external_effects
+                and not admission.artifacts
+                and not admission.test_results
+            )
+            if plan_step_count >= 1 and not generic_single_fallback:
+                plan_incomplete_steps.extend(latest_plan.incomplete_required_steps())
+
+        report = verify_run_outcome(
+            goal=goal_spec,
+            output_text=output_text,
+            tool_receipts=admission.tool_receipts,
+            external_effects=admission.external_effects,
+            artifacts=admission.artifacts,
+            test_results=admission.test_results,
+            canonical_evidence=admission.canonical_evidence,
+            budget_exceeded=admission.budget_exceeded,
+            pending_approvals=admission.pending_approvals,
+            plan_incomplete_steps=plan_incomplete_steps,
+            plan_step_count=plan_step_count,
+            subagent_failures=admission.subagent_failures,
+            expected_tenant_id=claim.tenant_id,
+            expected_owner_user_id=claim.owner_user_id,
+            expected_workspace_id=admission.workspace_id,
+            expected_goal_revision=claim.goal_revision,
+        )
+        # R17-04 TOCTOU check: ensure goal_revision and lease_epoch did not drift during verification
+        with self.db.tx(tenant=claim.tenant_id) as c:
+            chk = c.execute(
+                "SELECT r.lease_epoch, t.goal_revision"
+                " FROM agent.runs r JOIN agent.tasks t ON t.tenant_id = r.tenant_id AND t.id = r.task_id"
+                " WHERE r.tenant_id=%s AND r.id=%s",
+                (claim.tenant_id, claim.run_id),
+            ).fetchone()
+            if chk is not None:
+                if int(chk["goal_revision"]) != int(claim.goal_revision):
+                    return "STALE_GOAL", "VERIFICATION_STALE_GOAL"
+                claim_lease_epoch = getattr(claim, "lease_epoch", None)
+                if claim_lease_epoch is not None and int(chk["lease_epoch"]) != int(claim_lease_epoch):
+                    return "FENCED", "VERIFICATION_LEASE_LOST"
+        persist_verification_report(
+            self.db,
+            claim.tenant_id,
+            claim.task_id,
+            claim.run_id,
+            claim.goal_revision,
+            report,
+            verifier_kind="deterministic",
+        )
+        # R16-01 / R17-04: Strict 6-verdict mapping — NEVER convert non-VERIFIED verdicts into SUCCEEDED.
+        if report.verdict == VerificationVerdict.VERIFIED:
+            return "SUCCEEDED", None
+        if report.verdict == VerificationVerdict.EXTERNAL_GATE_PENDING:
+            return "WAITING_APPROVAL", "EXTERNAL_GATE_PENDING"
+        if report.verdict == VerificationVerdict.USER_INPUT_REQUIRED:
+            return "WAITING_INPUT", "USER_INPUT_REQUIRED"
+        if report.verdict == VerificationVerdict.FAILED:
+            return "FAILED", "VERIFICATION_FAILED"
+        if report.verdict in (VerificationVerdict.PARTIALLY_VERIFIED, VerificationVerdict.PARTIAL):
+            return "PARTIAL", "VERIFICATION_PARTIAL"
+        return "PARTIAL", "VERIFICATION_INCONCLUSIVE"
+
+    def _refresh_live_middleware_state(self, claim: control.Claim) -> dict[str, Any]:
+        """Refresh live RunFence, budget+child reservations, and ResourceGovernor pressure before model/tool calls (R16-07)."""
+        pressure_ok = bool(self.governor.can_claim()[0])
+        if not hasattr(self.db, "tx"):
+            return {"resource_pressure_ok": pressure_ok, "lease_epoch": claim.lease_epoch}
+        budget_micro, spent_micro, _ = self._load_run_budget_and_goal(claim)
+        cancelled = False
+        fenced = False
+        with self.db.tx(tenant=claim.tenant_id) as c:
+            row = c.execute(
+                "SELECT status_code, lease_epoch, cancel_requested FROM agent.runs WHERE tenant_id=%s AND id=%s",
+                (claim.tenant_id, claim.run_id),
+            ).fetchone()
+            if row is not None:
+                if bool(row.get("cancel_requested")) or str(row.get("status_code") or "") in (
+                    "CANCELLED",
+                    "CANCELLING",
+                ):
+                    cancelled = True
+                if int(row.get("lease_epoch", 0)) != int(claim.lease_epoch):
+                    fenced = True
+        return {
+            "spent_micro_usd": spent_micro,
+            "budget_micro_usd": budget_micro,
+            "resource_pressure_ok": pressure_ok,
+            "lease_epoch": claim.lease_epoch,
+            "metadata": {"cancelled": cancelled, "fenced": fenced},
+        }
+
+    def _settle_child_delegation_if_any(
+        self,
+        claim: control.Claim,
+        final_state: str,
+        *,
+        result_summary: str | None = None,
+        error_message: str | None = None,
+    ) -> None:
+        """Settle parent-child subagent_delegations row (rolling up grandchild cost & preserving UNKNOWN reservations) and auto-resume parent run (R17-01/R17-06)."""
+        if not hasattr(self.db, "tx"):
+            return
+        status_map = {
+            "SUCCEEDED": "completed",
+            "PARTIAL": "completed",
+            "FAILED": "failed",
+            "CANCELLED": "cancelled",
+            "BUDGET_EXHAUSTED": "budget_exceeded",
+            "EXPIRED": "failed",
+        }
+        deleg_status = status_map.get(final_state)
+        if deleg_status is None:
+            return
+        verdict_map = {
+            "SUCCEEDED": "VERIFIED",
+            "PARTIAL": "PARTIALLY_VERIFIED",
+            "FAILED": "FAILED",
+            "CANCELLED": "FAILED",
+            "BUDGET_EXHAUSTED": "FAILED",
+            "EXPIRED": "FAILED",
+        }
+        with self.db.tx(tenant=claim.tenant_id) as c:
+            cost_row = c.execute(
+                "SELECT settlement_status, spend_micro_usd FROM agent.run_cost_settlement_summary(%s::uuid, %s::uuid)",
+                (claim.tenant_id, claim.run_id),
+            ).fetchone()
+            settlement_status = str(cost_row["settlement_status"]) if cost_row is not None else "ZERO_COST"
+            own_spent = (
+                max(0, int(cost_row["spend_micro_usd"]))
+                if cost_row is not None and cost_row.get("spend_micro_usd") is not None
+                else 0
+            )
+            grandchild_row = c.execute(
+                "SELECT COALESCE(SUM(GREATEST(reserved_micro_usd, spent_micro_usd)), 0)::bigint AS gc_cost"
+                " FROM agent.subagent_delegations"
+                " WHERE tenant_id = %s AND parent_run_id = %s",
+                (claim.tenant_id, claim.run_id),
+            ).fetchone()
+            gc_spent = (
+                max(0, int(grandchild_row["gc_cost"]))
+                if grandchild_row is not None and grandchild_row.get("gc_cost") is not None
+                else 0
+            )
+            actual_spent = own_spent + gc_spent
+            keep_reservation = settlement_status in ("UNKNOWN", "PENDING")
+
+            updated = c.execute(
+                "UPDATE agent.subagent_delegations"
+                " SET status = %s,"
+                "     spent_micro_usd = GREATEST(spent_micro_usd, %s),"
+                "     reserved_micro_usd = CASE WHEN %s THEN GREATEST(reserved_micro_usd, %s) ELSE 0 END,"
+                "     verification_verdict = COALESCE(verification_verdict, %s),"
+                "     result_summary = COALESCE(%s, result_summary),"
+                "     error_message = COALESCE(%s, error_message),"
+                "     settled_at = COALESCE(settled_at, now()),"
+                "     updated_at = now()"
+                " WHERE tenant_id = %s AND child_run_id = %s AND settled_at IS NULL"
+                " RETURNING id::text, parent_task_id::text, parent_run_id::text",
+                (
+                    deleg_status,
+                    actual_spent,
+                    keep_reservation,
+                    actual_spent,
+                    verdict_map.get(final_state),
+                    (result_summary or "")[:1000] or None,
+                    (error_message or "")[:500] or None,
+                    claim.tenant_id,
+                    claim.run_id,
+                ),
+            ).fetchone()
+            if updated is None:
+                return
+
+            parent_task_id = str(updated["parent_task_id"])
+            parent_run_id = str(updated["parent_run_id"])
+            remaining = c.execute(
+                "SELECT COUNT(*) AS cnt FROM agent.subagent_delegations"
+                " WHERE tenant_id = %s AND parent_run_id = %s AND status IN ('queued', 'running', 'paused')",
+                (claim.tenant_id, parent_run_id),
+            ).fetchone()
+            if remaining is not None and int(remaining["cnt"]) == 0:
+                prow = c.execute(
+                    "SELECT r.status_code, r.cancel_requested, r.pause_requested, t.goal_revision"
+                    " FROM agent.runs r JOIN agent.tasks t ON t.tenant_id = r.tenant_id AND t.id = r.task_id"
+                    " WHERE r.tenant_id = %s AND r.id = %s",
+                    (claim.tenant_id, parent_run_id),
+                ).fetchone()
+                if (
+                    prow is not None
+                    and not bool(prow["cancel_requested"])
+                    and not bool(prow["pause_requested"])
+                    and str(prow["status_code"]) in ("CREATED", "RUNNING", "WAITING_INPUT")
+                ):
+                    from aiagent_core.events import append_event, enqueue_run_job
+
+                    ev = append_event(
+                        c,
+                        tenant_id=claim.tenant_id,
+                        aggregate_type="run",
+                        aggregate_id=parent_run_id,
+                        kind="run.state_changed",
+                        payload={
+                            "from": str(prow["status_code"]),
+                            "to": str(prow["status_code"]),
+                            "cause": "subagent_settled",
+                            "childRunId": claim.run_id,
+                        },
+                        actor={"type": "service", "id": "subagent_delegation"},
+                        owner_user_id=claim.owner_user_id,
+                        task_id=parent_task_id,
+                        run_id=parent_run_id,
+                    )
+                    enqueue_run_job(
+                        c,
+                        tenant_id=claim.tenant_id,
+                        task_id=parent_task_id,
+                        run_id=parent_run_id,
+                        kind="run.resume",
+                        goal_revision=int(prow["goal_revision"]),
+                        dedupe_key=f"run:{parent_run_id}:child_settled:{claim.run_id}",
+                        event_id=ev,
+                    )
+
     def _finish(self, claim: control.Claim, o: SegmentOutcome, last_attempt: bool = False) -> str:
         fault("worker_before_finish")
         try:
             if o.status == "FINAL":
+                target_status, verify_err = self._verify_final_outcome(claim, o.text or "")
+                if target_status == "STALE_GOAL":
+                    control.release(self.db, claim)
+                    return "STALE_GOAL"
+                if target_status == "FENCED":
+                    return "FENCED"
+                if target_status == "WAITING_APPROVAL":
+                    return control.finish_segment(self.db, claim, "WAITING_APPROVAL")
+                if target_status == "WAITING_INPUT":
+                    return control.finish_segment(self.db, claim, "WAITING_INPUT")
+                if target_status == "FAILED":
+                    res = control.finish_segment(
+                        self.db, claim, "FAILED", result_text=o.text, error_code=verify_err or "VERIFICATION_FAILED"
+                    )
+                    self._settle_child_delegation_if_any(
+                        claim, "FAILED", result_summary=o.text, error_message=verify_err
+                    )
+                    self._settle_bound_persistent_goal(claim, "FAILED")
+                    return res
+                if target_status == "PARTIAL":
+                    res = control.finish_segment(
+                        self.db, claim, "PARTIAL", result_text=o.text, error_code=verify_err or "VERIFICATION_PARTIAL"
+                    )
+                    self._settle_child_delegation_if_any(
+                        claim, "PARTIAL", result_summary=o.text, error_message=verify_err
+                    )
+                    self._settle_bound_persistent_goal(claim, "PARTIAL")
+                    return res
                 res = control.finish_segment(self.db, claim, "SUCCEEDED", result_text=o.text)
+                self._settle_child_delegation_if_any(claim, "SUCCEEDED", result_summary=o.text)
                 self._settle_bound_persistent_goal(claim, "SUCCEEDED")
                 return res
+            if o.status == "WAITING_SUBAGENT":
+                control.release(self.db, claim)
+                # If all child delegations settled before release finished, enqueue parent resume immediately (race-free).
+                with self.db.tx(tenant=claim.tenant_id) as c:
+                    rem = c.execute(
+                        "SELECT COUNT(*) AS cnt FROM agent.subagent_delegations"
+                        " WHERE tenant_id = %s AND parent_run_id = %s AND status IN ('queued', 'running', 'paused')",
+                        (claim.tenant_id, claim.run_id),
+                    ).fetchone()
+                    if rem is not None and int(rem["cnt"]) == 0:
+                        prow = c.execute(
+                            "SELECT r.status_code, r.cancel_requested, r.pause_requested, t.goal_revision"
+                            " FROM agent.runs r JOIN agent.tasks t ON t.tenant_id = r.tenant_id AND t.id = r.task_id"
+                            " WHERE r.tenant_id = %s AND r.id = %s",
+                            (claim.tenant_id, claim.run_id),
+                        ).fetchone()
+                        if (
+                            prow is not None
+                            and not bool(prow["cancel_requested"])
+                            and not bool(prow["pause_requested"])
+                            and str(prow["status_code"]) in ("CREATED", "RUNNING", "WAITING_INPUT")
+                        ):
+                            from aiagent_core.events import append_event, enqueue_run_job
+
+                            ev = append_event(
+                                c,
+                                tenant_id=claim.tenant_id,
+                                aggregate_type="run",
+                                aggregate_id=claim.run_id,
+                                kind="run.state_changed",
+                                payload={
+                                    "from": str(prow["status_code"]),
+                                    "to": str(prow["status_code"]),
+                                    "cause": "subagent_settled_before_release",
+                                },
+                                actor={"type": "service", "id": "subagent_delegation"},
+                                owner_user_id=claim.owner_user_id,
+                                task_id=claim.task_id,
+                                run_id=claim.run_id,
+                            )
+                            enqueue_run_job(
+                                c,
+                                tenant_id=claim.tenant_id,
+                                task_id=claim.task_id,
+                                run_id=claim.run_id,
+                                kind="run.resume",
+                                goal_revision=int(prow["goal_revision"]),
+                                dedupe_key=f"run:{claim.run_id}:child_settled_release:{o.detail or 'all'}",
+                                event_id=ev,
+                            )
+                return "WAITING_SUBAGENT"
             if o.status == "AWAITING_APPROVAL":
                 return control.finish_segment(self.db, claim, "WAITING_APPROVAL")
+            if o.status == "WAITING_INPUT":
+                return control.finish_segment(self.db, claim, "WAITING_INPUT")
             if o.status == "UNKNOWN_EFFECT":
                 return control.finish_segment(self.db, claim, "WAITING_RECONCILIATION", error_code="UNKNOWN_EFFECT")
             if o.status == "CANCELLED":
                 res = control.finish_segment(self.db, claim, "CANCELLED")
+                self._settle_child_delegation_if_any(claim, "CANCELLED", error_message=o.detail or "CANCELLED")
                 self._settle_bound_persistent_goal(claim, "CANCELLED")
                 return res
             if o.status == "PAUSED":
                 return control.finish_segment(self.db, claim, "PAUSED")
             if o.status == "REVOKED":
                 state = control.settle_stopped(self.db, claim.tenant_id, claim.run_id, revoked=True)
+                if state != "SCOPE_RESTORED":
+                    self._settle_child_delegation_if_any(claim, "FAILED", error_message="SCOPE_REVOKED")
                 return "RETRY" if state == "SCOPE_RESTORED" else state
+            if o.status == "PARTIAL":
+                err_code = (o.detail or "PARTIAL")[:60]
+                res = control.finish_segment(self.db, claim, "PARTIAL", result_text=o.text, error_code=err_code)
+                self._settle_child_delegation_if_any(
+                    claim, "PARTIAL", result_summary=o.text, error_message=o.detail or "PARTIAL"
+                )
+                self._settle_bound_persistent_goal(claim, "PARTIAL")
+                return res
             if o.status == "BUDGET":
                 res = control.finish_segment(self.db, claim, "BUDGET_EXHAUSTED", error_code="BUDGET_EXHAUSTED")
+                self._settle_child_delegation_if_any(claim, "BUDGET_EXHAUSTED", error_message="BUDGET_EXHAUSTED")
                 self._settle_bound_persistent_goal(claim, "BUDGET_EXHAUSTED")
                 return res
             if o.status == "STALEGOAL":
@@ -923,16 +1450,20 @@ class RuntimeWorker:
                 return "FENCED"
             if last_attempt:  # retries exhausted: the run must not stay RUNNING behind a dead-lettered job
                 res = control.finish_segment(self.db, claim, "FAILED", error_code=(o.detail or "ERROR")[:60])
+                self._settle_child_delegation_if_any(claim, "FAILED", error_message=(o.detail or "ERROR")[:60])
                 self._settle_bound_persistent_goal(claim, "FAILED")
                 return res
             control.release(self.db, claim)
             return "RETRY"  # ERROR / REBUILD exhausted: queue retry with backoff
         except control.Cancelled:
+            self._settle_child_delegation_if_any(claim, "CANCELLED", error_message="CANCELLED")
             return "CANCELLED"
         except control.Paused:
             return control.finish_segment(self.db, claim, "PAUSED")
         except control.ScopeRevoked:
-            return control.settle_stopped(self.db, claim.tenant_id, claim.run_id, revoked=True)
+            res = control.settle_stopped(self.db, claim.tenant_id, claim.run_id, revoked=True)
+            self._settle_child_delegation_if_any(claim, "CANCELLED", error_message="SCOPE_REVOKED")
+            return res
         except (control.FencedOut, control.RunTerminal):
             return "FENCED"
         except control.StaleGoal:

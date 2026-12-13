@@ -4,7 +4,13 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import hashlib
+import json
+import mimetypes
 import os
+import re
+import shutil
+import tempfile
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
@@ -13,12 +19,31 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 from urllib.parse import urljoin, urlsplit
 
-from .contracts import BrowserError, BrowserTarget, FormInput, PrivacyInspection, RawCaptureResult, TabSummary
+from .contracts import (
+    BrowserError,
+    BrowserNetworkPolicy,
+    BrowserTarget,
+    DomElementSummary,
+    DomInspectResult,
+    DownloadResult,
+    FormInput,
+    PageContentResult,
+    PrivacyInspection,
+    RawCaptureResult,
+    ScreenshotResult,
+    TabManageOperation,
+    TabSummary,
+    WaitCondition,
+    clamp_action_timeout,
+)
 from .lifecycle_manager import BrowserCapacityError, OnDemandBrowserManager
 from .live_observe import safe_origin_of
 
 if TYPE_CHECKING:
     from playwright.async_api import Browser, BrowserContext, Locator, Page, Playwright, Route
+
+_SAFE_FILENAME_RE = re.compile(r"[^A-Za-z0-9._-]+")
+_DISALLOWED_RESOURCE_TYPES = frozenset({"websocket", "eventsource", "beacon", "ping"})
 
 
 @dataclass(slots=True)
@@ -37,6 +62,9 @@ class _PrivatePage:
     tabs: dict[str, _PrivateTab] = field(default_factory=dict)
     active_tab_id: str = "tab-1"
     next_tab_seq: int = 2
+    network_policy: BrowserNetworkPolicy = field(default_factory=BrowserNetworkPolicy)
+    download_dir: Path | None = None
+    blocked_requests: list[tuple[str, str]] = field(default_factory=list)
 
 
 _PRIVACY_DOM_INSPECT_JS = """() => {
@@ -134,8 +162,79 @@ _PRIVACY_DOM_INSPECT_JS = """() => {
 }"""
 
 
+_DOM_INSPECT_JS = """(maxElements) => {
+  const selector = 'a, button, input, select, textarea, summary, [role], [data-testid], h1, h2, h3';
+  const nodes = Array.from(document.querySelectorAll(selector));
+  const elements = [];
+  const cap = Math.max(1, Math.min(Number(maxElements) || 100, 250));
+  const sensitiveRe = /\\b(?:password|passwd|otp|2fa|cvv|cvc|token|secret)\\b/i;
+
+  const isVisible = (el) => {
+    const style = window.getComputedStyle(el);
+    if (!style || style.display === 'none' || style.visibility === 'hidden' || style.opacity === '0') {
+      return false;
+    }
+    const rect = el.getBoundingClientRect();
+    return rect.width > 0 || rect.height > 0;
+  };
+
+  for (let i = 0; i < nodes.length && elements.length < cap; i++) {
+    const el = nodes[i];
+    const tag = (el.tagName || '').toLowerCase();
+    const role = el.getAttribute('role') || (
+      tag === 'a' ? 'link' :
+      tag === 'button' ? 'button' :
+      tag === 'select' ? 'combobox' :
+      tag === 'textarea' ? 'textbox' :
+      tag === 'input' ? (el.getAttribute('type') === 'checkbox' ? 'checkbox' : 'textbox') :
+      (tag === 'h1' || tag === 'h2' || tag === 'h3') ? 'heading' : null
+    );
+    const inputType = tag === 'input' ? String(el.getAttribute('type') || 'text').toLowerCase() : null;
+    const testId = el.getAttribute('data-testid') || null;
+    let rawName = (
+      el.getAttribute('aria-label') ||
+      el.getAttribute('placeholder') ||
+      el.getAttribute('name') ||
+      (tag === 'input' ? '' : (el.innerText || el.textContent || ''))
+    );
+    rawName = String(rawName || '').replace(/\\s+/g, ' ').trim().slice(0, 120);
+    if (inputType === 'password' || sensitiveRe.test(rawName)) {
+      rawName = '[REDACTED]';
+    }
+    let href = null;
+    if (tag === 'a') {
+      const rawHref = el.getAttribute('href');
+      if (rawHref && !rawHref.startsWith('#') && !rawHref.toLowerCase().startsWith('javascript:')) {
+        try {
+          href = new URL(rawHref, document.baseURI).origin;
+        } catch (_e) {
+          href = null;
+        }
+      }
+    }
+    elements.push({
+      refId: 'el-' + (elements.length + 1),
+      tag,
+      role,
+      name: rawName,
+      testId: testId ? String(testId).slice(0, 120) : null,
+      inputType,
+      visible: isVisible(el),
+      enabled: !el.disabled && el.getAttribute('aria-disabled') !== 'true',
+      hrefOrigin: href,
+    });
+  }
+  return {
+    title: String(document.title || '').slice(0, 160),
+    elementCount: nodes.length,
+    elements,
+    truncated: nodes.length > elements.length,
+  };
+}"""
+
+
 def _resolve_dev_chromium_executable(default_executable: str | None) -> str | None:
-    """In non-production profiles, locate an installed ms-playwright Chromium revision if Playwright's default is absent."""
+    """In non-production profiles, locate an installed Chromium binary if Playwright's default is absent."""
     if default_executable and Path(default_executable).is_file():
         return None
     if os.environ.get("AIAGENT_PROFILE", "production").strip().lower() == "production":
@@ -168,16 +267,28 @@ def _resolve_dev_chromium_executable(default_executable: str | None) -> str | No
                     cand = d / rel
                     if cand.is_file():
                         return str(cand)
+    for sys_candidate in ("/usr/bin/chromium", "/usr/bin/chromium-browser", "/usr/bin/google-chrome"):
+        if Path(sys_candidate).is_file():
+            return sys_candidate
     return None
 
 
+def _sanitize_download_filename(suggested: str) -> str:
+    base = Path(suggested or "download.bin").name
+    cleaned = _SAFE_FILENAME_RE.sub("_", base).strip("._")
+    if not cleaned:
+        cleaned = "download.bin"
+    return cleaned[:120]
+
+
 class PlaywrightBrowserWorker:
-    """Offline fixture renderer, not a production egress transport or privileged CDP broker."""
+    """Sandboxed Playwright Chromium worker enforcing Sentinel/Egress policy and Browser Action Engine."""
 
     def __init__(
         self,
         *,
         executable_path: str | None = None,
+        proxy: str | None = None,
         lifecycle_manager: OnDemandBrowserManager | None = None,
         idle_timeout_s: float | None = None,
         max_sessions: int | None = None,
@@ -188,8 +299,13 @@ class PlaywrightBrowserWorker:
         self._pages: dict[str, _PrivatePage] = {}
         self._session_scopes: dict[str, tuple[str, str, str]] = {}
         self._lock = asyncio.Lock()
-        env_exec = os.environ.get("AIAGENT_BROWSER_CHROMIUM_EXECUTABLE", "").strip()
+        env_exec = (
+            os.environ.get("AIAGENT_CHROMIUM_EXECUTABLE", "").strip()
+            or os.environ.get("AIAGENT_BROWSER_CHROMIUM_EXECUTABLE", "").strip()
+        )
         self._executable_path = executable_path if executable_path is not None else (env_exec or None)
+        env_proxy = os.environ.get("AIAGENT_EGRESS_PROXY", "").strip()
+        self._proxy = proxy if proxy is not None else (env_proxy or None)
         self._lifecycle = (
             lifecycle_manager
             if lifecycle_manager is not None
@@ -220,11 +336,77 @@ class PlaywrightBrowserWorker:
                 exec_path = _resolve_dev_chromium_executable(self._playwright.chromium.executable_path)
             if exec_path:
                 launch_kwargs["executable_path"] = exec_path
+            if self._proxy:
+                launch_kwargs["proxy"] = {"server": self._proxy}
             self._browser = await self._playwright.chromium.launch(**launch_kwargs)
         except Exception as exc:
             await self._shutdown_browser()
             raise BrowserError("BROWSER_START_BLOCKED") from exc
         return self._browser
+
+    @staticmethod
+    def _record_blocked(blocked: list[tuple[str, str]], reason: str, resource_type: str) -> None:
+        if len(blocked) >= 128:
+            blocked.pop(0)
+        blocked.append((reason, resource_type))
+
+    async def _install_egress_filter(
+        self,
+        context: BrowserContext,
+        policy: BrowserNetworkPolicy,
+        blocked: list[tuple[str, str]],
+    ) -> None:
+        """Install Sentinel/Egress-aware request filter on the BrowserContext (R5)."""
+
+        async def _egress_route(route: Route) -> None:
+            req = route.request
+            res_type = str(req.resource_type or "other").lower()
+            url = str(req.url or "")
+            if res_type in _DISALLOWED_RESOURCE_TYPES:
+                self._record_blocked(blocked, f"disallowed_resource:{res_type}", res_type)
+                await route.abort("blockedbyclient")
+                return
+            allowed, reason = policy.is_url_allowed(url)
+            if not allowed:
+                self._record_blocked(blocked, reason, res_type)
+                await route.abort("blockedbyclient")
+                return
+            if res_type == "script" and not policy.is_js_allowed_for_url(url):
+                self._record_blocked(blocked, "js_policy_denied", res_type)
+                await route.abort("blockedbyclient")
+                return
+            if res_type != "document" and not policy.allow_subresources:
+                self._record_blocked(blocked, "subresource_denied", res_type)
+                await route.abort("blockedbyclient")
+                return
+            if res_type == "document":
+                # Fetch without auto-following redirects so every 3xx hop is vetted against egress policy.
+                try:
+                    resp = await route.fetch(max_redirects=0)
+                except Exception:
+                    await route.abort("failed")
+                    return
+                if 300 <= resp.status < 400:
+                    loc = resp.headers.get("location") or resp.headers.get("Location")
+                    if loc:
+                        next_url = urljoin(url, loc)
+                        next_ok, next_reason = policy.is_url_allowed(next_url)
+                        if not next_ok:
+                            self._record_blocked(blocked, f"redirect:{next_reason}", res_type)
+                            await route.fulfill(
+                                status=403,
+                                body="EGRESS_DENIED",
+                                content_type="text/plain",
+                                headers={"x-aiagent-egress-denied": "1"},
+                            )
+                            return
+                await route.fulfill(response=resp)
+                return
+            await route.continue_()
+
+        if hasattr(context, "unroute"):
+            await context.unroute("**/*")
+        await context.route("**/*", _egress_route)
 
     async def start(
         self,
@@ -232,6 +414,8 @@ class PlaywrightBrowserWorker:
         *,
         storage_state: dict[str, Any] | None = None,
         allow_js: bool = False,
+        network_policy: BrowserNetworkPolicy | None = None,
+        accept_downloads: bool = False,
         tenant_id: str = "default",
         user_id: str = "default",
         task_id: str = "default",
@@ -239,6 +423,8 @@ class PlaywrightBrowserWorker:
         async with self._lock:
             if session_id in self._pages:
                 raise BrowserError("DUPLICATE_SESSION")
+            policy = network_policy if network_policy is not None else BrowserNetworkPolicy()
+            effective_js = bool(allow_js or policy.js_policy != "deny")
             try:
                 self._lifecycle.acquire(
                     session_id=session_id,
@@ -258,23 +444,19 @@ class PlaywrightBrowserWorker:
                     await self._shutdown_browser()
                 raise
             context: BrowserContext | None = None
+            blocked: list[tuple[str, str]] = []
             try:
                 ctx_kwargs: dict[str, Any] = {
-                    "java_script_enabled": allow_js,
+                    "java_script_enabled": effective_js,
                     "service_workers": "block",
-                    "accept_downloads": False,
+                    "accept_downloads": bool(accept_downloads or bool(policy.allowed_hosts)),
                     "permissions": [],
                     "viewport": {"width": 1280, "height": 720},
                 }
                 if storage_state is not None:
                     ctx_kwargs["storage_state"] = storage_state
                 context = await browser.new_context(**ctx_kwargs)
-
-                # Nothing inside the browser may open a raw socket bypassing the gateway/SSRF layer.
-                async def reject_network(route: Route) -> None:
-                    await route.abort("blockedbyclient")
-
-                await context.route("**/*", reject_network)
+                await self._install_egress_filter(context, policy, blocked)
                 page = await context.new_page()
             except Exception as exc:
                 if context is not None:
@@ -293,8 +475,17 @@ class PlaywrightBrowserWorker:
                 tabs={"tab-1": first_tab},
                 active_tab_id="tab-1",
                 next_tab_seq=2,
+                network_policy=policy,
+                blocked_requests=blocked,
             )
             self._session_scopes[session_id] = (tenant_id, user_id, task_id)
+
+    def blocked_requests_for(self, session_id: str) -> tuple[tuple[str, str], ...]:
+        """Return bounded audit log of blocked egress requests `(reason, resource_type)`."""
+        obj = self._pages.get(session_id)
+        if obj is None:
+            return ()
+        return tuple(obj.blocked_requests)
 
     def _tab(self, session_id: str, tab_id: str | None = None) -> _PrivateTab:
         obj = self._pages.get(session_id)
@@ -309,8 +500,8 @@ class PlaywrightBrowserWorker:
         self._lifecycle.touch(session_id)
         return tab
 
-    def _page(self, session_id: str) -> Page:
-        return self._tab(session_id).page
+    def _page(self, session_id: str, tab_id: str | None = None) -> Page:
+        return self._tab(session_id, tab_id).page
 
     def _classify_error(
         self,
@@ -389,14 +580,17 @@ class PlaywrightBrowserWorker:
                     await obj.context.unroute("**/*")
                     await obj.context.route("**/*", fulfill_main_only)
                     try:
-                        await page.goto(origin_url, wait_until="domcontentloaded", timeout=10_000)
+                        try:
+                            await page.goto(origin_url, wait_until="domcontentloaded", timeout=10_000)
+                        except Exception as nav_exc:
+                            if "ERR_BLOCKED_BY_ADMINISTRATOR" not in str(nav_exc):
+                                raise
+                            await asyncio.sleep(0.05)
+                            with contextlib.suppress(Exception):
+                                await page.goto("about:blank", wait_until="domcontentloaded", timeout=3_000)
+                            await page.set_content(html, wait_until="domcontentloaded", timeout=10_000)
                     finally:
-
-                        async def reject_network(route: Route) -> None:
-                            await route.abort("blockedbyclient")
-
-                        await obj.context.unroute("**/*")
-                        await obj.context.route("**/*", reject_network)
+                        await self._install_egress_filter(obj.context, obj.network_policy, obj.blocked_requests)
                     tab.logical_url = origin_url
                 else:
                     await page.set_content(html, wait_until="domcontentloaded", timeout=10_000)
@@ -411,6 +605,57 @@ class PlaywrightBrowserWorker:
             except Exception as exc:
                 raise self._classify_error(session_id, exc) from exc
 
+    async def navigate_live(
+        self,
+        session_id: str,
+        url: str,
+        *,
+        wait_until: Literal["domcontentloaded", "load", "networkidle"] = "domcontentloaded",
+        timeout_ms: int = 10_000,
+        tab_id: str | None = None,
+    ) -> str:
+        """Navigate directly under Sentinel/Egress policy with controlled JS rendering (R5)."""
+        clamped = clamp_action_timeout("navigate", timeout_ms)
+        async with self._lock:
+            obj = self._pages.get(session_id)
+            if obj is None or self._browser is None or not self._browser.is_connected():
+                raise BrowserError("BROWSER_CRASHED")
+            allowed, reason = obj.network_policy.is_url_allowed(url)
+            if not allowed:
+                self._record_blocked(obj.blocked_requests, reason, "document")
+                raise BrowserError("EGRESS_DENIED")
+            try:
+                tab = self._tab(session_id, tab_id)
+                page = tab.page
+                resp = await page.goto(url, wait_until=wait_until, timeout=clamped)
+                if resp is not None and resp.headers.get("x-aiagent-egress-denied") == "1":
+                    raise BrowserError("EGRESS_DENIED")
+                final_url = str(page.url or "")
+                if final_url and final_url != "about:blank":
+                    final_ok, final_reason = obj.network_policy.is_url_allowed(final_url)
+                    if not final_ok:
+                        self._record_blocked(obj.blocked_requests, f"redirect:{final_reason}", "document")
+                        with contextlib.suppress(Exception):
+                            await page.goto("about:blank", wait_until="domcontentloaded", timeout=2000)
+                        raise BrowserError("EGRESS_DENIED")
+                tab.logical_url = final_url or url
+                tab.page_generation += 1
+                status_code = resp.status if resp is not None else 200
+                if status_code in (401, 403):
+                    return "NEEDS_LOGIN"
+                challenge = await self._detect_challenge(page)
+                return challenge or "OK"
+            except BrowserError:
+                raise
+            except Exception as exc:
+                if "ERR_BLOCKED_BY_CLIENT" in str(exc):
+                    with contextlib.suppress(Exception):
+                        await page.goto("about:blank", wait_until="domcontentloaded", timeout=2000)
+                    raise BrowserError("EGRESS_DENIED") from exc
+                raise self._classify_error(
+                    session_id, exc, timeout_code="ACTION_TIMEOUT", default_code="ACTION_FAILED"
+                ) from exc
+
     async def set_tab_url(self, session_id: str, url: str | None, *, tab_id: str | None = None) -> None:
         async with self._lock:
             tab = self._tab(session_id, tab_id)
@@ -423,6 +668,7 @@ class PlaywrightBrowserWorker:
         *,
         html: str | None = None,
         origin_url: str | None = None,
+        navigate_url: str | None = None,
         max_tabs: int = 6,
     ) -> TabSummary:
         async with self._lock:
@@ -431,12 +677,39 @@ class PlaywrightBrowserWorker:
                 raise BrowserError("BROWSER_CRASHED")
             if len(obj.tabs) >= max_tabs:
                 raise BrowserError("TAB_QUOTA")
+            if navigate_url is not None:
+                allowed, reason = obj.network_policy.is_url_allowed(navigate_url)
+                if not allowed:
+                    self._record_blocked(obj.blocked_requests, reason, "document")
+                    raise BrowserError("EGRESS_DENIED")
             tab_id = f"tab-{obj.next_tab_seq}"
             obj.next_tab_seq += 1
             page = await obj.context.new_page()
-            tab = _PrivateTab(tab_id=tab_id, page=page, logical_url=origin_url)
+            tab = _PrivateTab(tab_id=tab_id, page=page, logical_url=origin_url or navigate_url)
             obj.tabs[tab_id] = tab
-            if html is not None:
+            if navigate_url is not None:
+                resp = await page.goto(navigate_url, wait_until="domcontentloaded", timeout=10_000)
+                if resp is not None and resp.headers.get("x-aiagent-egress-denied") == "1":
+                    obj.tabs.pop(tab_id, None)
+                    with contextlib.suppress(Exception):
+                        await page.close()
+                    raise BrowserError("EGRESS_DENIED")
+                final_url = str(page.url or "")
+                if final_url and final_url != "about:blank":
+                    final_ok, final_reason = obj.network_policy.is_url_allowed(final_url)
+                    if not final_ok:
+                        self._record_blocked(obj.blocked_requests, f"redirect:{final_reason}", "document")
+                        obj.tabs.pop(tab_id, None)
+                        with contextlib.suppress(Exception):
+                            await page.close()
+                        raise BrowserError("EGRESS_DENIED")
+                tab.logical_url = final_url or navigate_url
+            elif html is not None:
+                if os.environ.get("AIAGENT_PROFILE", "").strip().lower() == "production":
+                    obj.tabs.pop(tab_id, None)
+                    with contextlib.suppress(Exception):
+                        await page.close()
+                    raise BrowserError("RAW_HTML_DISABLED_IN_PRODUCTION")
                 await page.set_content(html, wait_until="domcontentloaded", timeout=10_000)
             title = ""
             try:
@@ -524,20 +797,463 @@ class PlaywrightBrowserWorker:
                 obj.active_tab_id = next_id
                 obj.page = next_tab.page
 
-    async def scroll(self, session_id: str, *, delta_y: int = 400, tab_id: str | None = None) -> None:
+    async def tab_manage(
+        self,
+        session_id: str,
+        operation: TabManageOperation,
+        *,
+        tab_id: str | None = None,
+        url: str | None = None,
+        html: str | None = None,
+        max_tabs: int = 6,
+    ) -> dict[str, Any]:
+        """Unified tab management (`list`, `open`, `switch`, `close`) within bounded max_tabs."""
+        if operation == "list":
+            tabs = await self.list_tabs(session_id)
+            return {
+                "operation": "list",
+                "tabs": [
+                    {
+                        "tabId": t.tab_id,
+                        "title": t.title,
+                        "safeOrigin": t.safe_origin,
+                        "active": t.active,
+                        "pageGeneration": t.page_generation,
+                    }
+                    for t in tabs
+                ],
+            }
+        if operation == "open":
+            created = await self.open_tab(
+                session_id,
+                html=html,
+                navigate_url=url,
+                max_tabs=max_tabs,
+            )
+            return {
+                "operation": "open",
+                "tab": {
+                    "tabId": created.tab_id,
+                    "title": created.title,
+                    "safeOrigin": created.safe_origin,
+                    "active": created.active,
+                    "pageGeneration": created.page_generation,
+                },
+            }
+        if operation == "switch":
+            if not tab_id:
+                raise BrowserError("TAB_NOT_FOUND")
+            selected = await self.select_tab(session_id, tab_id)
+            return {
+                "operation": "switch",
+                "tab": {
+                    "tabId": selected.tab_id,
+                    "title": selected.title,
+                    "safeOrigin": selected.safe_origin,
+                    "active": selected.active,
+                    "pageGeneration": selected.page_generation,
+                },
+            }
+        if operation == "close":
+            if not tab_id:
+                raise BrowserError("TAB_NOT_CLOSABLE")
+            await self.close_tab(session_id, tab_id)
+            tabs = await self.list_tabs(session_id)
+            return {
+                "operation": "close",
+                "closedTabId": tab_id,
+                "remainingTabs": len(tabs),
+            }
+        raise BrowserError("INVALID_TAB_OPERATION")
+
+    async def scroll(
+        self,
+        session_id: str,
+        *,
+        delta_y: int = 400,
+        delta_x: int = 0,
+        target: BrowserTarget | None = None,
+        timeout_ms: int = 3000,
+        tab_id: str | None = None,
+    ) -> dict[str, int]:
+        clamped = clamp_action_timeout("scroll", timeout_ms)
         async with self._lock:
             try:
                 tab = self._tab(session_id, tab_id)
-                await tab.page.evaluate("(dy) => window.scrollBy(0, dy)", int(delta_y))
+                page = tab.page
+                if target is not None:
+                    loc = await self._strict_target(page, target)
+                    await loc.scroll_into_view_if_needed(timeout=clamped)
+                elif int(delta_x) == 0:
+                    await page.evaluate("(dy) => window.scrollBy(0, dy)", int(delta_y))
+                else:
+                    await page.evaluate("([dx, dy]) => window.scrollBy(dx, dy)", [int(delta_x), int(delta_y)])
+                pos = await page.evaluate(
+                    "() => ({ scrollX: Math.round(window.scrollX || 0), scrollY: Math.round(window.scrollY || 0) })"
+                )
+                return {
+                    "scrollX": int(pos.get("scrollX", 0)) if isinstance(pos, dict) else 0,
+                    "scrollY": int(pos.get("scrollY", 0)) if isinstance(pos, dict) else 0,
+                }
             except BrowserError:
                 raise
             except Exception as exc:
-                raise self._classify_error(session_id, exc) from exc
+                raise self._classify_error(
+                    session_id, exc, timeout_code="ACTION_TIMEOUT", default_code="ACTION_FAILED"
+                ) from exc
+
+    async def fill(
+        self,
+        session_id: str,
+        target: BrowserTarget,
+        value: str,
+        *,
+        timeout_ms: int = 5000,
+        tab_id: str | None = None,
+    ) -> str:
+        if not isinstance(value, str) or len(value) > 4096:
+            raise BrowserError("INVALID_TARGET")
+        clamped = clamp_action_timeout("fill", timeout_ms)
+        async with self._lock:
+            try:
+                tab = self._tab(session_id, tab_id)
+                page = tab.page
+                loc = await self._strict_target(page, target)
+                await loc.fill(value, timeout=clamped)
+                tab.page_generation += 1
+                challenge = await self._detect_challenge(page)
+                return challenge or "OK"
+            except BrowserError:
+                raise
+            except Exception as exc:
+                raise self._classify_error(
+                    session_id, exc, timeout_code="ACTION_TIMEOUT", default_code="ACTION_FAILED"
+                ) from exc
+
+    async def select(
+        self,
+        session_id: str,
+        target: BrowserTarget,
+        *,
+        value: str | None = None,
+        label: str | None = None,
+        index: int | None = None,
+        timeout_ms: int = 5000,
+        tab_id: str | None = None,
+    ) -> list[str]:
+        if value is None and label is None and index is None:
+            raise BrowserError("INVALID_SELECT_OPTION")
+        clamped = clamp_action_timeout("select", timeout_ms)
+        async with self._lock:
+            try:
+                tab = self._tab(session_id, tab_id)
+                page = tab.page
+                loc = await self._strict_target(page, target)
+                if value is not None:
+                    selected = await loc.select_option(value=value, timeout=clamped)
+                elif label is not None:
+                    selected = await loc.select_option(label=label, timeout=clamped)
+                else:
+                    selected = await loc.select_option(index=int(index or 0), timeout=clamped)
+                tab.page_generation += 1
+                return [str(x) for x in selected]
+            except BrowserError:
+                raise
+            except Exception as exc:
+                raise self._classify_error(
+                    session_id, exc, timeout_code="ACTION_TIMEOUT", default_code="ACTION_FAILED"
+                ) from exc
+
+    async def press(
+        self,
+        session_id: str,
+        key: str,
+        *,
+        target: BrowserTarget | None = None,
+        timeout_ms: int = 3000,
+        tab_id: str | None = None,
+    ) -> str:
+        if not isinstance(key, str) or not key.strip() or len(key) > 64 or any(c in key for c in ("\r", "\n", "\0")):
+            raise BrowserError("INVALID_KEY")
+        clamped = clamp_action_timeout("press", timeout_ms)
+        async with self._lock:
+            try:
+                tab = self._tab(session_id, tab_id)
+                page = tab.page
+                if target is not None:
+                    loc = await self._strict_target(page, target)
+                    await loc.press(key, timeout=clamped)
+                else:
+                    await page.keyboard.press(key)
+                tab.page_generation += 1
+                challenge = await self._detect_challenge(page)
+                return challenge or "OK"
+            except BrowserError:
+                raise
+            except Exception as exc:
+                raise self._classify_error(
+                    session_id, exc, timeout_code="ACTION_TIMEOUT", default_code="ACTION_FAILED"
+                ) from exc
+
+    async def wait(
+        self,
+        session_id: str,
+        *,
+        condition: WaitCondition = "timeout",
+        target: BrowserTarget | None = None,
+        timeout_ms: int = 2000,
+        tab_id: str | None = None,
+    ) -> str:
+        if condition not in ("selector", "networkidle", "timeout"):
+            raise BrowserError("INVALID_WAIT_CONDITION")
+        clamped = clamp_action_timeout("wait", timeout_ms)
+        async with self._lock:
+            try:
+                tab = self._tab(session_id, tab_id)
+                page = tab.page
+                if condition == "selector":
+                    if target is None:
+                        raise BrowserError("INVALID_TARGET")
+                    loc = self._locator(page, target)
+                    await loc.first.wait_for(state="visible", timeout=clamped)
+                elif condition == "networkidle":
+                    await page.wait_for_load_state("networkidle", timeout=clamped)
+                else:
+                    await asyncio.sleep(clamped / 1000.0)
+                challenge = await self._detect_challenge(page)
+                return challenge or "OK"
+            except BrowserError:
+                raise
+            except Exception as exc:
+                raise self._classify_error(
+                    session_id, exc, timeout_code="ACTION_TIMEOUT", default_code="ACTION_FAILED"
+                ) from exc
+
+    async def screenshot(
+        self,
+        session_id: str,
+        *,
+        tab_id: str | None = None,
+        image_format: Literal["png", "jpeg"] = "png",
+        quality: int = 75,
+        max_bytes: int = 1024 * 1024,
+        timeout_ms: int = 4000,
+        redact_sensitive: bool = True,
+    ) -> ScreenshotResult:
+        if image_format not in ("png", "jpeg"):
+            raise BrowserError("INVALID_IMAGE_FORMAT")
+        clamped = clamp_action_timeout("screenshot", timeout_ms)
+        bounded_max = max(4096, min(int(max_bytes), 2 * 1024 * 1024))
+        if redact_sensitive:
+            privacy = await self.inspect_privacy(session_id, tab_id=tab_id)
+            if not privacy.allowed:
+                raise BrowserError("SCREENSHOT_PRIVACY_BLOCKED")
+        async with self._lock:
+            try:
+                tab = self._tab(session_id, tab_id)
+                page = tab.page
+                vp = page.viewport_size or {"width": 1280, "height": 720}
+                cur_w = int(vp.get("width") or 1280)
+                cur_h = int(vp.get("height") or 720)
+                shot_kwargs: dict[str, Any] = {
+                    "type": image_format,
+                    "full_page": False,
+                    "timeout": clamped,
+                }
+                if image_format == "jpeg":
+                    shot_kwargs["quality"] = max(1, min(int(quality), 100))
+                raw_bytes = bytes(await page.screenshot(**shot_kwargs))
+                if len(raw_bytes) > bounded_max:
+                    raise BrowserError("SCREENSHOT_TOO_LARGE")
+                mime: Literal["image/png", "image/jpeg"] = "image/png" if image_format == "png" else "image/jpeg"
+                return ScreenshotResult(
+                    data=raw_bytes,
+                    width=cur_w,
+                    height=cur_h,
+                    mime_type=mime,
+                    tab_id=tab.tab_id,
+                    page_generation=tab.page_generation,
+                    size_bytes=len(raw_bytes),
+                    sha256=hashlib.sha256(raw_bytes).hexdigest(),
+                    redacted=redact_sensitive,
+                )
+            except BrowserError:
+                raise
+            except Exception as exc:
+                raise self._classify_error(
+                    session_id, exc, timeout_code="ACTION_TIMEOUT", default_code="ACTION_FAILED"
+                ) from exc
+
+    async def dom_inspect(
+        self,
+        session_id: str,
+        *,
+        tab_id: str | None = None,
+        max_elements: int = 100,
+        timeout_ms: int = 4000,
+    ) -> DomInspectResult:
+        clamped = clamp_action_timeout("dom_inspect", timeout_ms)
+        cap = max(1, min(int(max_elements), 250))
+        async with self._lock:
+            try:
+                tab = self._tab(session_id, tab_id)
+                page = tab.page
+                raw = await asyncio.wait_for(page.evaluate(_DOM_INSPECT_JS, cap), timeout=clamped / 1000.0)
+                if not isinstance(raw, dict):
+                    raise BrowserError("ACTION_FAILED")
+                raw_url = str(page.url) if page.url else ""
+                effective_url = tab.logical_url if raw_url in ("", "about:blank") else raw_url
+                elems: list[DomElementSummary] = []
+                for item in raw.get("elements") or ():
+                    if not isinstance(item, dict):
+                        continue
+                    elems.append(
+                        DomElementSummary(
+                            ref_id=str(item.get("refId") or ""),
+                            tag=str(item.get("tag") or ""),
+                            role=str(item["role"]) if item.get("role") else None,
+                            name=str(item.get("name") or ""),
+                            test_id=str(item["testId"]) if item.get("testId") else None,
+                            input_type=str(item["inputType"]) if item.get("inputType") else None,
+                            visible=bool(item.get("visible", False)),
+                            enabled=bool(item.get("enabled", False)),
+                            href_origin=str(item["hrefOrigin"]) if item.get("hrefOrigin") else None,
+                        )
+                    )
+                return DomInspectResult(
+                    tab_id=tab.tab_id,
+                    page_generation=tab.page_generation,
+                    title=str(raw.get("title") or "")[:160],
+                    safe_origin=safe_origin_of(effective_url),
+                    element_count=int(raw.get("elementCount") or len(elems)),
+                    elements=tuple(elems),
+                    truncated=bool(raw.get("truncated", False)),
+                    observed_at=datetime.now(UTC).isoformat(),
+                )
+            except BrowserError:
+                raise
+            except Exception as exc:
+                raise self._classify_error(
+                    session_id, exc, timeout_code="ACTION_TIMEOUT", default_code="ACTION_FAILED"
+                ) from exc
+
+    async def page_content(
+        self,
+        session_id: str,
+        *,
+        tab_id: str | None = None,
+        max_chars: int = 16_384,
+        include_html: bool = False,
+        max_html_chars: int = 32_768,
+        timeout_ms: int = 4000,
+    ) -> PageContentResult:
+        clamped = clamp_action_timeout("page_content", timeout_ms)
+        text_cap = max(128, min(int(max_chars), 65_536))
+        html_cap = max(256, min(int(max_html_chars), 131_072))
+        async with self._lock:
+            try:
+                tab = self._tab(session_id, tab_id)
+                page = tab.page
+                title = str(await page.title())[:160]
+                raw_text = await page.locator("body").inner_text(timeout=clamped)
+                text_truncated = len(raw_text) > text_cap
+                bounded_text = raw_text[:text_cap]
+                bounded_html: str | None = None
+                html_truncated = False
+                if include_html:
+                    raw_html = await asyncio.wait_for(page.content(), timeout=clamped / 1000.0)
+                    html_truncated = len(raw_html) > html_cap
+                    bounded_html = raw_html[:html_cap]
+                raw_url = str(page.url) if page.url else ""
+                effective_url = tab.logical_url if raw_url in ("", "about:blank") else raw_url
+                return PageContentResult(
+                    tab_id=tab.tab_id,
+                    page_generation=tab.page_generation,
+                    title=title,
+                    safe_origin=safe_origin_of(effective_url),
+                    text=bounded_text,
+                    html=bounded_html,
+                    text_truncated=text_truncated,
+                    html_truncated=html_truncated,
+                    observed_at=datetime.now(UTC).isoformat(),
+                )
+            except BrowserError:
+                raise
+            except Exception as exc:
+                raise self._classify_error(
+                    session_id, exc, timeout_code="ACTION_TIMEOUT", default_code="ACTION_FAILED"
+                ) from exc
+
+    async def download(
+        self,
+        session_id: str,
+        target: BrowserTarget,
+        *,
+        tab_id: str | None = None,
+        max_bytes: int | None = None,
+        timeout_ms: int = 10_000,
+    ) -> DownloadResult:
+        """Trigger a bounded download to an isolated session temp dir; never arbitrary paths."""
+        clamped = clamp_action_timeout("download", timeout_ms)
+        async with self._lock:
+            obj = self._pages.get(session_id)
+            if obj is None or self._browser is None or not self._browser.is_connected():
+                raise BrowserError("BROWSER_CRASHED")
+            size_cap = min(
+                int(max_bytes) if max_bytes is not None else obj.network_policy.max_download_bytes,
+                obj.network_policy.max_download_bytes,
+            )
+            if size_cap < 1:
+                raise BrowserError("INVALID_DOWNLOAD_CAP")
+            try:
+                tab = self._tab(session_id, tab_id)
+                page = tab.page
+                loc = await self._strict_target(page, target)
+                async with page.expect_download(timeout=clamped) as dl_info:
+                    await loc.click(timeout=clamped)
+                dl = await dl_info.value
+                dl_url = str(dl.url or "")
+                if dl_url:
+                    ok, reason = obj.network_policy.is_url_allowed(dl_url)
+                    if not ok:
+                        with contextlib.suppress(Exception):
+                            await dl.cancel()
+                        self._record_blocked(obj.blocked_requests, f"download:{reason}", "download")
+                        raise BrowserError("EGRESS_DENIED")
+                if obj.download_dir is None:
+                    obj.download_dir = Path(tempfile.mkdtemp(prefix="aiagent-browser-dl-"))
+                suggested = str(dl.suggested_filename or "download.bin")
+                safe_name = _sanitize_download_filename(suggested)
+                dest_path = (obj.download_dir / safe_name).resolve()
+                # Defense-in-depth: ensure destination stays strictly inside session temp dir.
+                if obj.download_dir.resolve() not in dest_path.parents:
+                    raise BrowserError("INVALID_DOWNLOAD_PATH")
+                await dl.save_as(str(dest_path))
+                size = dest_path.stat().st_size
+                if size > size_cap:
+                    with contextlib.suppress(OSError):
+                        dest_path.unlink()
+                    raise BrowserError("DOWNLOAD_TOO_LARGE")
+                digest = hashlib.sha256(dest_path.read_bytes()).hexdigest()
+                mime_type, _ = mimetypes.guess_type(safe_name)
+                tab.page_generation += 1
+                return DownloadResult(
+                    filename=safe_name,
+                    suggested_filename=suggested[:120],
+                    mime_type=mime_type,
+                    size_bytes=size,
+                    sha256=digest,
+                    temp_path=str(dest_path),
+                    safe_origin=safe_origin_of(dl_url or tab.logical_url),
+                )
+            except BrowserError:
+                raise
+            except Exception as exc:
+                raise self._classify_error(
+                    session_id, exc, timeout_code="ACTION_TIMEOUT", default_code="ACTION_FAILED"
+                ) from exc
 
     async def inspect_privacy(self, session_id: str, tab_id: str | None = None) -> PrivacyInspection:
-        import hashlib
-        import json
-
         async with self._lock:
             tab = self._tab(session_id, tab_id)
             page = tab.page
@@ -750,34 +1466,52 @@ class PlaywrightBrowserWorker:
         storage_state: dict[str, Any],
         *,
         allow_js: bool = False,
+        network_policy: BrowserNetworkPolicy | None = None,
     ) -> None:
         async with self._lock:
             tenant_id, user_id, task_id = self._session_scopes.get(session_id, ("default", "default", "default"))
+            prev_obj = self._pages.get(session_id)
+            effective_policy = (
+                network_policy
+                if network_policy is not None
+                else (prev_obj.network_policy if prev_obj is not None else None)
+            )
             await self._close_locked(session_id, shutdown_if_idle=False)
         await self.start(
             session_id,
             storage_state=storage_state,
             allow_js=allow_js,
+            network_policy=effective_policy,
             tenant_id=tenant_id,
             user_id=user_id,
             task_id=task_id,
         )
 
-    async def observe(self, session_id: str) -> str:
+    async def observe(self, session_id: str, *, tab_id: str | None = None) -> str:
         async with self._lock:
             try:
-                return await self._page(session_id).locator("body").inner_text(timeout=10_000)
+                return await self._page(session_id, tab_id).locator("body").inner_text(timeout=10_000)
             except BrowserError:
                 raise
             except Exception as exc:
                 raise self._classify_error(session_id, exc) from exc
 
-    async def click(self, session_id: str, target: BrowserTarget, *, timeout_ms: int = 5000) -> str:
+    async def click(
+        self,
+        session_id: str,
+        target: BrowserTarget,
+        *,
+        timeout_ms: int = 5000,
+        tab_id: str | None = None,
+    ) -> str:
+        clamped = clamp_action_timeout("click", timeout_ms)
         async with self._lock:
             try:
-                page = self._page(session_id)
+                tab = self._tab(session_id, tab_id)
+                page = tab.page
                 loc = await self._strict_target(page, target)
-                await loc.click(timeout=timeout_ms)
+                await loc.click(timeout=clamped)
+                tab.page_generation += 1
                 challenge = await self._detect_challenge(page)
                 return challenge or "OK"
             except BrowserError:
@@ -795,6 +1529,7 @@ class PlaywrightBrowserWorker:
         current_url: str,
         timeout_ms: int = 5000,
     ) -> dict[str, Any]:
+        clamped = clamp_action_timeout("click", timeout_ms)
         async with self._lock:
             try:
                 page = self._page(session_id)
@@ -807,7 +1542,7 @@ class PlaywrightBrowserWorker:
                         if (!raw || raw.startsWith('#')) return { navUrl: null };
                         return { navUrl: raw };
                     }""",
-                    timeout=timeout_ms,
+                    timeout=clamped,
                 )
                 raw = info.get("navUrl") if isinstance(info, dict) else None
                 if not isinstance(raw, str) or not raw:
@@ -830,6 +1565,7 @@ class PlaywrightBrowserWorker:
         timeout_ms: int = 5000,
         apply_inputs: bool = True,
     ) -> dict[str, Any]:
+        clamped = clamp_action_timeout("submit", timeout_ms)
         async with self._lock:
             handles: list[Any] = []
             try:
@@ -837,7 +1573,7 @@ class PlaywrightBrowserWorker:
                 if apply_inputs:
                     for item in inputs:
                         field_loc = await self._strict_target(page, item.target)
-                        await field_loc.fill(item.value, timeout=timeout_ms)
+                        await field_loc.fill(item.value, timeout=clamped)
                     submit_loc = await self._strict_target(page, target)
                     info = await submit_loc.evaluate(
                         """el => {
@@ -860,20 +1596,20 @@ class PlaywrightBrowserWorker:
                                 fields: fields,
                             };
                         }""",
-                        timeout=timeout_ms,
+                        timeout=clamped,
                     )
                 else:
                     # Non-mutating DOM preview: resolve elements strictly without writing .fill() values.
                     override_pairs: list[tuple[Any, str]] = []
                     for item in inputs:
                         field_loc = await self._strict_target(page, item.target)
-                        fh = await field_loc.element_handle(timeout=timeout_ms)
+                        fh = await field_loc.element_handle(timeout=clamped)
                         if fh is None:
                             raise BrowserError("ACTION_FAILED")
                         handles.append(fh)
                         override_pairs.append((fh, item.value))
                     submit_loc = await self._strict_target(page, target)
-                    submit_handle = await submit_loc.element_handle(timeout=timeout_ms)
+                    submit_handle = await submit_loc.element_handle(timeout=clamped)
                     if submit_handle is None:
                         raise BrowserError("ACTION_FAILED")
                     handles.append(submit_handle)
@@ -906,7 +1642,7 @@ class PlaywrightBrowserWorker:
                             }""",
                             [submit_handle, [[fh, val] for fh, val in override_pairs]],
                         ),
-                        timeout=timeout_ms / 1000.0,
+                        timeout=clamped / 1000.0,
                     )
                 if not isinstance(info, dict) or not info.get("hasForm"):
                     return {"hasForm": False}
@@ -940,16 +1676,20 @@ class PlaywrightBrowserWorker:
         target: BrowserTarget,
         inputs: tuple[FormInput, ...] = (),
         *,
-        timeout_ms: int = 5000,
+        timeout_ms: int = 8000,
+        tab_id: str | None = None,
     ) -> str:
+        clamped = clamp_action_timeout("submit", timeout_ms)
         async with self._lock:
             try:
-                page = self._page(session_id)
+                tab = self._tab(session_id, tab_id)
+                page = tab.page
                 for item in inputs:
                     field_loc = await self._strict_target(page, item.target)
-                    await field_loc.fill(item.value, timeout=timeout_ms)
+                    await field_loc.fill(item.value, timeout=clamped)
                 submit_loc = await self._strict_target(page, target)
-                await submit_loc.click(timeout=timeout_ms)
+                await submit_loc.click(timeout=clamped)
+                tab.page_generation += 1
                 challenge = await self._detect_challenge(page)
                 return challenge or "OK"
             except BrowserError:
@@ -981,6 +1721,7 @@ class PlaywrightBrowserWorker:
                 self._session_scopes.pop(session_id, None)
                 obj = self._pages.pop(session_id, None)
                 if obj is not None:
+                    self._cleanup_download_dir(obj.download_dir)
                     try:
                         await obj.context.close()
                     except Exception:
@@ -1010,10 +1751,17 @@ class PlaywrightBrowserWorker:
             with contextlib.suppress(asyncio.CancelledError):
                 await task
 
+    @staticmethod
+    def _cleanup_download_dir(download_dir: Path | None) -> None:
+        if download_dir is not None:
+            with contextlib.suppress(OSError):
+                shutil.rmtree(download_dir, ignore_errors=True)
+
     async def _close_locked(self, session_id: str, *, shutdown_if_idle: bool = True) -> None:
         self._session_scopes.pop(session_id, None)
         obj = self._pages.pop(session_id, None)
         if obj is not None:
+            self._cleanup_download_dir(obj.download_dir)
             try:
                 await obj.context.close()
             except Exception:
@@ -1021,6 +1769,101 @@ class PlaywrightBrowserWorker:
         self._lifecycle.close_session(session_id)
         if shutdown_if_idle and self._auto_shutdown_when_idle and not self._pages:
             await self._shutdown_browser()
+
+    async def apply_takeover_input(
+        self,
+        session_id: str,
+        event: Any,
+        *,
+        timeout_ms: int = 8_000,
+    ) -> dict[str, Any]:
+        """Execute a human takeover input event directly inside the real Playwright BrowserContext and await completion (R16-05)."""
+        clamped = max(500, min(int(timeout_ms), 12_000))
+        async with self._lock:
+            obj = self._pages.get(session_id)
+            if obj is None or self._browser is None or not self._browser.is_connected():
+                raise BrowserError("BROWSER_CRASHED")
+            tab = self._tab(session_id, None)
+            page = tab.page
+            kind = str(getattr(event, "kind", "") or "").strip().lower()
+            try:
+                if kind == "click":
+                    selector = getattr(event, "selector", None)
+                    x = getattr(event, "x", None)
+                    y = getattr(event, "y", None)
+                    if selector:
+                        await page.locator(str(selector)).first.click(timeout=clamped)
+                    elif x is not None and y is not None:
+                        await page.mouse.click(float(x), float(y))
+                    else:
+                        raise BrowserError("INVALID_TAKEOVER_INPUT")
+                elif kind == "type":
+                    text = getattr(event, "text", None)
+                    if text is None:
+                        raise BrowserError("INVALID_TAKEOVER_INPUT")
+                    selector = getattr(event, "selector", None)
+                    if selector:
+                        await page.locator(str(selector)).first.fill(str(text), timeout=clamped)
+                    else:
+                        await page.keyboard.insert_text(str(text))
+                elif kind == "key":
+                    key = getattr(event, "key", None)
+                    if not key:
+                        raise BrowserError("INVALID_TAKEOVER_INPUT")
+                    selector = getattr(event, "selector", None)
+                    if selector:
+                        await page.locator(str(selector)).first.press(str(key), timeout=clamped)
+                    else:
+                        await page.keyboard.press(str(key))
+                elif kind == "scroll":
+                    dx = int(getattr(event, "delta_x", 0) or 0)
+                    dy = int(getattr(event, "delta_y", 0) or 0)
+                    await page.mouse.wheel(dx, dy)
+                elif kind == "navigate":
+                    url = str(getattr(event, "url", "") or "").strip()
+                    if not url:
+                        raise BrowserError("INVALID_TAKEOVER_INPUT")
+                    allowed, reason = obj.network_policy.is_url_allowed(url)
+                    if not allowed:
+                        self._record_blocked(obj.blocked_requests, f"takeover_nav:{reason}", "document")
+                        raise BrowserError("EGRESS_DENIED")
+                    resp = await page.goto(url, wait_until="domcontentloaded", timeout=clamped)
+                    if resp is not None and resp.headers.get("x-aiagent-egress-denied") == "1":
+                        raise BrowserError("EGRESS_DENIED")
+                    final_url = str(page.url or "")
+                    if final_url and final_url != "about:blank":
+                        final_ok, final_reason = obj.network_policy.is_url_allowed(final_url)
+                        if not final_ok:
+                            self._record_blocked(obj.blocked_requests, f"takeover_redirect:{final_reason}", "document")
+                            raise BrowserError("EGRESS_DENIED")
+                    tab.logical_url = final_url or url
+                elif kind == "submit":
+                    selector = getattr(event, "selector", None)
+                    if selector:
+                        await page.locator(str(selector)).first.click(timeout=clamped)
+                    else:
+                        await page.keyboard.press("Enter")
+                else:
+                    raise BrowserError("UNSUPPORTED_TAKEOVER_INPUT")
+                tab.page_generation += 1
+                title = ""
+                with contextlib.suppress(Exception):
+                    title = str(await page.title())[:120]
+                return {
+                    "applied": True,
+                    "executed": True,
+                    "kind": kind,
+                    "tabId": tab.tab_id,
+                    "pageGeneration": tab.page_generation,
+                    "title": title,
+                    "safeOrigin": safe_origin_of(str(page.url or tab.logical_url or "")),
+                }
+            except BrowserError:
+                raise
+            except Exception as exc:
+                raise self._classify_error(
+                    session_id, exc, timeout_code="ACTION_TIMEOUT", default_code="ACTION_FAILED"
+                ) from exc
 
     async def close(self, session_id: str) -> None:
         async with self._lock:

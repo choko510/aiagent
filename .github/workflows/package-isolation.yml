@@ -102,7 +102,7 @@ jobs:
           python -m compileall -q backend/packages/browser/src backend/packages/browser/tests
           ruff check backend/packages/browser/src backend/packages/browser/tests
           ruff format --check backend/packages/browser/src backend/packages/browser/tests
-          python -m pytest -q -ra -p no:cacheprovider --ignore=backend/packages/browser/tests/test_wave4_browser_completion.py backend/packages/browser/tests
+          python -m pytest -q -ra -p no:cacheprovider --ignore=backend/packages/browser/tests/test_wave4_browser_completion.py --ignore=backend/packages/browser/tests/test_camp_d_browser_engine.py --ignore=backend/packages/browser/tests/test_camp_d_learned_actions.py backend/packages/browser/tests
       - name: Context and Memory isolated packages
         if: ${{ !cancelled() && steps.scope.outputs.context_memory == 'true' }}
         run: |

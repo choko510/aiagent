@@ -1,0 +1,141 @@
+{
+  "campaign": "CAMP-A",
+  "release": "R17",
+  "title": "Final Runtime Reachability & Execution Integrity Hotfix — Acceptance Evidence",
+  "branch": "integration/agent-runtime-product-closure",
+  "pr": 184,
+  "baseline_main_sha": "83bcb6420d5cf6aa627fcfc6d658b2879f32feff",
+  "audit_baseline": {
+    "pr": 174,
+    "sha": "8dacdc11a69049af098524333dccd3bba6a4b715"
+  },
+  "schema_version": 72,
+  "migration": "0072_camp_a_agent_runtime_closure",
+  "evidence_classification_policy": {
+    "VERIFIED_PRODUCT_PATH": "Executed through real DeepAgents Graph + real ModelGateway + real ToolGateway + real RuntimeWorker + real PostgreSQL 15 with deterministic local model provider.",
+    "VERIFIED_LOCAL_AND_PG": "Verified via direct unit/integration harness against real PostgreSQL 15 or deterministic local execution (not claimed as agent-invoked product E2E).",
+    "INTERNAL_DEPENDENCY_PENDING": "Awaiting Wave 2 integration with sibling campaigns (e.g. CAMP-G CanonicalEvidenceStore table, CAMP-D live web/takeover adapters)."
+  },
+  "scenarios": [
+    {
+      "scenario_id": "R17-01 / Scenario A",
+      "title": "Durable Subagent Actual DeepAgents Agent Invocation",
+      "evidence_level": "VERIFIED_PRODUCT_PATH",
+      "test": "backend/tests/test_camp_a_r17_reachability_pg.py::test_r17_01_scenario_a_durable_subagent_real_agent_e2e",
+      "verified_properties": [
+        "Real DeepAgents parent agent emits task(subagent_type='durable:*') tool calls without direct test calls to spawn_child_task_and_run()",
+        "Single-worker (concurrency=1) deadlock-free parent WAITING_SUBAGENT -> child execution -> child verification -> budget settlement -> parent auto-resume",
+        "2 parallel durable children executed and admitted before parent resumes",
+        "Child tool allowlist narrowed strictly below parent surface; task excluded by default",
+        "Child failure, parent cancel propagation, parent pause/resume, and worker restart recovery verified on real PostgreSQL 15"
+      ]
+    },
+    {
+      "scenario_id": "R17-02 / Scenario B",
+      "title": "Sandbox Pipeline Actual DeepAgents Agent Invocation",
+      "evidence_level": "VERIFIED_PRODUCT_PATH",
+      "test": "backend/tests/test_camp_a_r17_reachability_pg.py::test_r17_02_scenario_b_sandbox_pipeline_real_agent_approval_restart_and_guards",
+      "verified_properties": [
+        "Real DeepAgents agent invokes 3-step run_sandbox_pipeline through real ToolGateway",
+        "Step 3 send_message pauses at PENDING_APPROVAL, worker1 stops, owner approves, fresh worker2 restarts and resumes via _settle_pending with ZERO duplicate executions of steps 1-2 and exactly 1 execution of step 3",
+        "ToolGateway record_internal strictly verifies canonical_json against agent.sandbox_pipeline_runs row",
+        "DAG digest mismatch, explicit empty allowlist, unregistered/revoked tool, RunFence CAS, and TimeoutError -> unknown_effect=True fail closed"
+      ]
+    },
+    {
+      "scenario_id": "R17-03",
+      "title": "Strict Executable Planner Step Binding",
+      "evidence_level": "VERIFIED_PRODUCT_PATH",
+      "test": "backend/tests/test_camp_a_r17_reachability_pg.py::test_r17_03_strict_executable_planner_step_binding",
+      "verified_properties": [
+        "Real agent calls bind to active ExecutionPlan steps via next_step_for_tool() with argument compatibility and DAG dependency checks",
+        "Parallel step conflict, non-terminal/failed/error tool JSON payloads, and Command.update ToolMessage errors never mark steps COMPLETED",
+        "Single-step plans supported; replan preserves unmet acceptance criteria"
+      ]
+    },
+    {
+      "scenario_id": "R17-04 / Scenario C",
+      "title": "Result Verifier Actual Evidence Admission",
+      "evidence_level": "VERIFIED_PRODUCT_PATH",
+      "test": "backend/tests/test_camp_a_r17_reachability_pg.py::test_r17_04_scenario_c_result_verifier_real_evidence_admission",
+      "verified_properties": [
+        "RuntimeWorker._verify_final_outcome() queries PostgresEvidenceAdmissionPort (real tool_intents receipts, real agent.generated_artifacts verified rows, real test execution receipts, and CAMP-G agent.canonical_evidence when present)",
+        "LLM self-attestation without matching execution evidence is rejected (never SUCCEEDED)",
+        "Strict full-suite test verification rejects partial/skipped suites; pure negation and comparison predicates reject token-bag matches; TOCTOU goal_revision/lease_epoch checks enforced"
+      ],
+      "cross_campaign_note": {
+        "status": "INTERNAL_DEPENDENCY_PENDING",
+        "detail": "Live agent.canonical_evidence table is owned by CAMP-G (PR #182); CAMP-A queries it dynamically via to_regclass('agent.canonical_evidence') and enforces all 9 CanonicalEvidenceRef authority fields once merged in Wave 2."
+      }
+    },
+    {
+      "scenario_id": "R17-05",
+      "title": "Canonical Tool Registry Reachability",
+      "evidence_level": "VERIFIED_PRODUCT_PATH",
+      "test": "backend/tests/test_camp_a_r17_reachability_pg.py::test_r17_05_canonical_tool_registry_reachability_and_cross_campaign_alignment",
+      "verified_properties": [
+        "make_tools(), adapter.py, worker.py, build_graph(), and GatewayChatModel._agenerate() resolve active tools from canonical ToolRegistry",
+        "Revoked tools are excluded from agent tool surface and blocked across runtime/gateway",
+        "Non-builtin registrations cannot shadow or override builtin tool keys",
+        "CAMP-D (13+2+takeover) and CAMP-G (14-arg ingest_file_readonly) tool surface alignment verified"
+      ]
+    },
+    {
+      "scenario_id": "R17-06",
+      "title": "Parent/Child Budget Atomicity on Real ModelGateway Path",
+      "evidence_level": "VERIFIED_LOCAL_AND_PG",
+      "test": "backend/tests/test_camp_a_r17_reachability_pg.py::test_r17_06_parent_child_budget_atomicity_and_unknown_cost_pin",
+      "verified_properties": [
+        "Real concurrent 2-thread barrier race on agent.runs FOR UPDATE allows exactly 1 child reservation and rejects the overspending sibling",
+        "Real metered ModelGateway (non-zero RouteRates) enforces parent+child GREATEST(reserved_micro_usd, spent_micro_usd) ceiling",
+        "Grandchild spend rolls up on settlement; UNKNOWN cost settlement pins reserved_micro_usd on child cancel",
+        "SECURITY DEFINER agent.create_delegated_child_run_records enforces owner/workspace/profile/status/budget/restore_incarnation/allowed_models inside SQL"
+      ]
+    },
+    {
+      "scenario_id": "R17-07 / Scenario D",
+      "title": "Trivial Conversational Chat Zero Extra LLM Overhead",
+      "evidence_level": "VERIFIED_PRODUCT_PATH",
+      "test": "backend/tests/test_camp_a_r17_reachability_pg.py::test_r17_07_scenario_d_trivial_chat_zero_extra_llm_overhead",
+      "verified_properties": [
+        "Trivial chat completes through real DeepAgents + ModelGateway + RuntimeWorker with exactly 1 model attempt, 0 ExecutionPlan rows, and 0 extra Planner/Verifier LLM calls"
+      ]
+    },
+    {
+      "scenario_id": "R17-08",
+      "title": "Independent 3-Reviewer P0/P1 Regression Suite",
+      "evidence_level": "VERIFIED_LOCAL_AND_PG",
+      "test": "backend/tests/test_camp_a_r17_reachability_pg.py::test_r17_08_independent_review_p0_p1_regressions",
+      "verified_properties": [
+        "All P0 and P1 findings across Reviewer A, Reviewer B, and Reviewer C are fixed and covered by real PostgreSQL 15 regression assertions"
+      ]
+    }
+  ],
+  "local_pg15_test_runs": {
+    "r17_and_regression_batch": {
+      "passed": 45,
+      "failed": 0,
+      "suites": [
+        "tests/test_camp_a_r17_reachability_pg.py (8 passed)",
+        "tests/test_camp_a_r16_closure_pg.py",
+        "tests/test_camp_a_product_acceptance_pg.py",
+        "tests/test_db_migrations.py (12 passed including test_least_privilege)",
+        "tests/test_combined_surface.py",
+        "tests/test_gateways.py::test_tool_surface_snapshot"
+      ]
+    },
+    "runtime_faults_and_pause_revocation": {
+      "passed": 45,
+      "failed": 0,
+      "suites": [
+        "tests/test_runtime_faults.py",
+        "tests/test_runtime_pause_revocation.py"
+      ]
+    },
+    "static_checks": {
+      "ruff_format_check": "PASS",
+      "ruff_check": "PASS",
+      "mypy_11_source_files": "PASS"
+    }
+  }
+}

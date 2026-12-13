@@ -1,0 +1,49 @@
+{
+  "schemaVersion": "1.0",
+  "task": "R16-01",
+  "generatedAtUtc": "2026-12-12T13:17:00Z",
+  "implementation": [
+    "backend/packages/runtime/src/aiagent_runtime/outcome_check.py",
+    "backend/packages/runtime/src/aiagent_runtime/worker.py"
+  ],
+  "verdictContract": [
+    "VERIFIED",
+    "PARTIALLY_VERIFIED",
+    "FAILED",
+    "INCONCLUSIVE",
+    "USER_INPUT_REQUIRED",
+    "EXTERNAL_GATE_PENDING"
+  ],
+  "nonVerifiedToSucceededBlocked": true,
+  "llmSelfAttestationRejectedForExecutionTasks": true,
+  "canonicalEvidenceChecks": [
+    "tenant_id",
+    "owner_user_id",
+    "workspace_id",
+    "source_artifact_id",
+    "content_digest",
+    "verification_status",
+    "revoked",
+    "valid_until",
+    "source_locator",
+    "authority_current",
+    "goal_revision"
+  ],
+  "negativeTestsVerified": [
+    "1. Claiming all tests passed without running tests -> not VERIFIED",
+    "2. Claiming nonexistent artifact generation -> not VERIFIED",
+    "3. Passing FAILED tool receipt as proof -> FAILED",
+    "4. Unrelated evidence for acceptance criterion -> not VERIFIED",
+    "5. UNKNOWN external effect remaining -> INCONCLUSIVE",
+    "6. Revoked evidence -> rejected & not VERIFIED",
+    "7. Cross-tenant / cross-owner / cross-workspace evidence -> rejected & not VERIFIED",
+    "8. Stale goal_revision evidence -> rejected & not VERIFIED",
+    "9. Incomplete required PlanStep remaining -> PARTIALLY_VERIFIED",
+    "10. Insufficient evidence / rejected-only evidence -> INCONCLUSIVE",
+    "11. Real-PG RuntimeWorker._verify_final_outcome blocks SUCCEEDED on unverified execution tasks"
+  ],
+  "testSuites": [
+    "backend/tests/test_camp_a_r16_closure_pg.py::test_r16_01_verifier_ten_negative_cases_and_worker_gate",
+    "backend/tests/test_camp_a_r16_closure_pg.py::test_r16_15_reviewer_p0_and_canonical_evidence_regressions"
+  ]
+}

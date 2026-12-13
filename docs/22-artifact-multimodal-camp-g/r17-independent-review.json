@@ -1,0 +1,156 @@
+{
+  "round": "R17-09",
+  "generatedAt": "2026-12-12T14:29:00Z",
+  "reviewProtocol": "3 independent read-only subagent reviewers separated from implementation",
+  "reviewers": [
+    {
+      "reviewer": "Reviewer A (Vision Gateway / Consent / Budget)",
+      "initialVerdict": "FAIL",
+      "postRemediationStatus": "ALL_FINDINGS_REMEDIATED_AND_REGRESSION_TESTED",
+      "findings": [
+        {
+          "id": "R17-A-01",
+          "severity": "P0",
+          "status": "FIXED",
+          "summary": "Enforced expiry, scope, crop_scope_hash, and retention policy checks on consent_id-only branch in ModelGateway.invoke_vision"
+        },
+        {
+          "id": "R17-A-02",
+          "severity": "P1",
+          "status": "FIXED",
+          "summary": "Fixed parent-run budget SQL for task_id IS NULL settled spend and avoided UNKNOWN double-counting; regression test added"
+        },
+        {
+          "id": "R17-A-03",
+          "severity": "P2",
+          "status": "FIXED",
+          "summary": "Enforced production rejection of gateway_url in ModelGatewayVisionAdapter.__init__ and env-aware default in from_gateway_url; regression test added"
+        },
+        {
+          "id": "R17-A-04",
+          "severity": "P2",
+          "status": "FIXED",
+          "summary": "Included page1 in _rpc_invoke crop payloads and translated RpcError into structured _GatewayVisionDeniedError"
+        },
+        {
+          "id": "R17-A-05",
+          "severity": "P2",
+          "status": "FIXED",
+          "summary": "Bounded transient_job_tokens with max size + TTL eviction and enforced durable_binding.owner_user_id == p.owner_user_id"
+        },
+        {
+          "id": "R17-A-06",
+          "severity": "P2",
+          "status": "FIXED",
+          "summary": "Hardened Decimal parsing of estimatedCostUsd/actualCostUsd with UNKNOWN settlement fallback on malformed provider cost"
+        },
+        {
+          "id": "R17-A-07",
+          "severity": "P3",
+          "status": "FIXED",
+          "summary": "Populated content_hash/crop_scope_hash on VisionConsent and validated consentRevision prior to persistence"
+        }
+      ]
+    },
+    {
+      "reviewer": "Reviewer B (Worker Isolation / Attestation / Privacy)",
+      "initialVerdict": "FAIL",
+      "postRemediationStatus": "ALL_FINDINGS_REMEDIATED_AND_REGRESSION_TESTED",
+      "findings": [
+        {
+          "id": "RB-01",
+          "severity": "P1",
+          "status": "FIXED",
+          "summary": "Enforced fail-closed nnp_val is not True in verify_isolated_worker_attestation(); regression test added"
+        },
+        {
+          "id": "RB-02",
+          "severity": "P1",
+          "status": "FIXED",
+          "summary": "Enforced strict default trusted_issuers allowlist (docker-first-attestor) even when AIAGENT_ATTESTATION_TRUSTED_ISSUERS is unset; regression test added"
+        },
+        {
+          "id": "RB-03",
+          "severity": "P1",
+          "status": "FIXED",
+          "summary": "Invoked has_cross_subsystem_worker_identity_collision() inside verify_isolated_worker_attestation() and added cross-env identity checks in both workers; regression test added"
+        },
+        {
+          "id": "RB-04",
+          "severity": "P1",
+          "status": "FIXED",
+          "summary": "Switched _apply_pr_set_no_new_privs() to ctypes.CDLL(None, use_errno=True), failed closed with exit(71) on Linux, and passed/enforced cpu_limit, memory_limit_mb, and RLIMIT_NPROC in child workers"
+        },
+        {
+          "id": "RB-05",
+          "severity": "P2",
+          "status": "FIXED",
+          "summary": "Rejected cmd_override and deployment_identity drift in is_trusted_isolated_executor; regression test added"
+        },
+        {
+          "id": "RB-06",
+          "severity": "P2",
+          "status": "FIXED",
+          "summary": "Extended _probe_os_network_isolated() to inspect /proc/self/net/dev and /proc/self/net/ipv6_route in addition to IPv4 route table"
+        },
+        {
+          "id": "RB-07",
+          "severity": "P3",
+          "status": "FIXED",
+          "summary": "Scoped PG skip mark in test_r17_worker_binding_evidence_atomicity_pg.py to R17-05/R17-06 only and added dedicated regression test suite"
+        }
+      ]
+    },
+    {
+      "reviewer": "Reviewer C (Evidence Trust Boundary / Confidentiality / PG Atomicity / Governance)",
+      "initialVerdict": "FAIL",
+      "postRemediationStatus": "ALL_FINDINGS_REMEDIATED_AND_REGRESSION_TESTED",
+      "findings": [
+        {
+          "id": "R17-C-01",
+          "severity": "P1",
+          "status": "FIXED",
+          "summary": "Wired API keyring into CanonicalEvidenceStore in multimodal_api.py and redacted confidential normalized_value_json in service.py"
+        },
+        {
+          "id": "R17-C-02",
+          "severity": "P2",
+          "status": "FIXED",
+          "summary": "Gated AES-256-GCM decryption in get_observation()/get_evidence() behind explicit authorized EvidenceAuthorityScope + decrypt=True; regression test added"
+        },
+        {
+          "id": "R17-C-03",
+          "severity": "P2",
+          "status": "FIXED",
+          "summary": "Required non-None EvidenceAuthorityScope in export_for_verifier() in production and enforced EVIDENCE_CALLER_ROLES; regression test added"
+        },
+        {
+          "id": "R17-C-04",
+          "severity": "P3",
+          "status": "ACKNOWLEDGED",
+          "summary": "MultimodalService default profile retained as development for unit test ergonomics while API composition root explicitly passes runtime profile (production/test/dev)"
+        },
+        {
+          "id": "R17-C-05",
+          "severity": "P3",
+          "status": "FIXED",
+          "summary": "Propagated task_id and run_id into EvidenceAuthorityScope in MultimodalService._finish_and_project_atomic"
+        }
+      ]
+    }
+  ],
+  "governanceVerification": {
+    "migrations0001To0071Untouched": true,
+    "clientCargoLockUntouched": true,
+    "migration0072UpDownSymmetric": true,
+    "forceRlsOnAllNewTables": true,
+    "noNewPrCreated": true,
+    "noForcePush": true
+  },
+  "openCountsAfterRemediation": {
+    "P0": 0,
+    "P1": 0,
+    "P2": 0,
+    "P3": 1
+  }
+}

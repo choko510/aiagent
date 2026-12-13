@@ -1,0 +1,195 @@
+{
+  "campaign": "CAMP-D / R16",
+  "pr": 183,
+  "audit_baseline": "PR #174 @ 8dacdc11a69049af098524333dccd3bba6a4b715",
+  "generated_at": "2026-12-12T10:27:31.811199+00:00",
+  "total_findings": 14,
+  "summary": {
+    "VERIFIED_LOCAL_E2E": 5,
+    "INTERNAL_DEPENDENCY_PENDING": 3,
+    "REPLACED_EQUIVALENT": 2,
+    "EXPERIMENTAL_GATED": 4
+  },
+  "findings": [
+    {
+      "finding_id": "SPEC-GAP-0001",
+      "severity": "P3",
+      "title": "Jev Browser (jev-browser) is an adapter without upstream binary, library, or IPC transport",
+      "r16_status": "EXPERIMENTAL_GATED",
+      "evidence": [
+        "backend/packages/web_extraction/src/aiagent_web_extraction/search_and_adapters.py",
+        "docs/21-web-browser-camp-d/R7_lightpanda_jev_experimental.md"
+      ],
+      "note": "Bounded HTTP/IPC JSON-RPC 2.0 transport and strict EXPERIMENTAL feature gate implemented; upstream external runtime remains an experimental opt-in."
+    },
+    {
+      "finding_id": "SPEC-GAP-0002",
+      "severity": "P3",
+      "title": "Lightpanda adapter only implements shutil.which probe with zero CDP/launch/fetch implementation and no Docker binary",
+      "r16_status": "EXPERIMENTAL_GATED",
+      "evidence": [
+        "backend/packages/web_extraction/src/aiagent_web_extraction/search_and_adapters.py",
+        "docs/21-web-browser-camp-d/R7_lightpanda_jev_experimental.md"
+      ],
+      "note": "CDP health/probe/fetch adapter implemented behind explicit EXPERIMENTAL feature gate; upstream binary not bundled in default core-2g image."
+    },
+    {
+      "finding_id": "SPEC-GAP-0003",
+      "severity": "P2",
+      "title": "Scrapling adapter is a static arithmetic stub with zero scrapling package dependency or import",
+      "r16_status": "REPLACED_EQUIVALENT",
+      "evidence": [
+        "backend/packages/web_extraction/src/aiagent_web_extraction/search_and_adapters.py",
+        "backend/tests/test_camp_d_r16_closure.py::test_r16_11_adaptive_dom_matcher_large_dom_reorder_and_abstention",
+        "docs/21-web-browser-camp-d/R6_scrapling_evaluation.md"
+      ],
+      "note": "Replaced cleanly by pure-Python lxml/bs4/cssselect AdaptiveDomMatcher (40.96 KiB peak heap on 300-card DOM reorder with safe abstention)."
+    },
+    {
+      "finding_id": "SPEC-GAP-0011",
+      "severity": "P2",
+      "title": "SearXNG service container is omitted from deploy/compose/compose.yaml despite searxng being the default AIAGENT_SEARCH_BACKEND",
+      "r16_status": "VERIFIED_LOCAL_E2E",
+      "evidence": [
+        "deploy/compose/compose.searxng.yaml",
+        "deploy/compose/searxng/settings.yml",
+        "backend/packages/gateways/src/aiagent_gateways/search_router.py::is_explicit_searxng_service_url",
+        "backend/tests/test_camp_d_r16_closure.py::test_r16_03_searxng_explicit_internal_allowlist_and_compose_profile"
+      ],
+      "note": "Optional Compose profile searxng wired with read_only/cap_drop=ALL and explicit internal allowlist without loosening general private-IP SSRF rules; live Docker daemon container boot executes on GitHub Actions CI."
+    },
+    {
+      "finding_id": "SPEC-GAP-0034",
+      "severity": "P1",
+      "title": "Production Search silently falls back to MockSearchExecutor returning fake data when AIAGENT_SEARCH_URL is unset, and Compose does not wire search env vars",
+      "r16_status": "VERIFIED_LOCAL_E2E",
+      "evidence": [
+        "backend/packages/gateways/src/aiagent_gateways/search_router.py",
+        "backend/packages/gateways/src/aiagent_gateways/executors.py",
+        "backend/packages/gateways/src/aiagent_gateways/browser_executor.py",
+        "backend/tests/test_camp_d_r16_closure.py::test_r16_01_real_http_search_and_no_fake_results"
+      ],
+      "note": "Fail-closed CapabilityUnavailableError when unconfigured; single shared SearchRouterExecutor reused by Browser/Orchestrator with proxy/permit enforcement."
+    },
+    {
+      "finding_id": "SPEC-GAP-0035",
+      "severity": "P1",
+      "title": "Split-brain Search Router: multi-provider SearchRouter is dead/unwired; production SearchRouterExecutor is single-provider and lacks capability/filter tracking, URL dedup, and hit URL validation",
+      "r16_status": "VERIFIED_LOCAL_E2E",
+      "evidence": [
+        "backend/packages/gateways/src/aiagent_gateways/search_router.py",
+        "backend/packages/gateways/src/aiagent_gateways/executors.py",
+        "backend/packages/gateways/src/aiagent_gateways/browser_executor.py",
+        "backend/tests/test_camp_d_r16_closure.py::test_r16_01_browser_reuses_shared_search_executor_and_enforces_egress_and_permits",
+        "backend/tests/test_camp_d_r16_closure.py::test_r16_02_pg_quota_concurrent_atomicity_and_restart_durability"
+      ],
+      "note": "UnifiedSearchRouter is the sole canonical search authority across API, Gateway, Browser, and WebOrchestrator; atomic PG PostgresQuotaTracker verified under 8-thread concurrency and restart."
+    },
+    {
+      "finding_id": "SPEC-GAP-0036",
+      "severity": "P2",
+      "title": "Learned Browser Actions are never selected, recorded, re-authorized, or replayed in production tasks; both in-memory engine and PG methods are unwired",
+      "r16_status": "INTERNAL_DEPENDENCY_PENDING",
+      "internal_dependency": "CAMP-A (PR #184 owns domain/tools.py schema registration)",
+      "evidence": [
+        "backend/packages/browser/src/aiagent_browser/learned_actions.py",
+        "backend/tests/test_camp_d_learned_actions.py",
+        "backend/tests/test_camp_d_r16_closure.py::test_r16_07_and_08_dom_side_effect_and_sensitive_dom_attributes",
+        "docs/21-web-browser-camp-d/r16-browser-tool-manifest.json"
+      ],
+      "note": "Learned actions engine, PG persistence, DOM sensitivity guards, and re-authorization implemented & verified; Wave 2 registration in CAMP-A domain/tools.py tracked via manifest."
+    },
+    {
+      "finding_id": "SPEC-GAP-0037",
+      "severity": "P1",
+      "title": "Browser Live Observation is unconditionally hard-disabled in production profile (PRODUCTION_DISABLED) despite cross-process RPC relay implementation",
+      "r16_status": "VERIFIED_LOCAL_E2E",
+      "evidence": [
+        "backend/packages/browser/src/aiagent_browser/live_observe.py",
+        "backend/packages/core/src/aiagent_core/capability_gate.py",
+        "backend/tests/test_camp_d_r16_closure.py::test_r16_06_trusted_isolation_attestation_signed_forged_expired_revoked"
+      ],
+      "note": "Production gate evaluates signed CAMP-K FULL_RUNTIME_VERIFIED Docker attestation via aiagent_core.docker_attestation.validate_docker_attestation; forged/expired/revoked/drifted/bootstrap attestations rejected."
+    },
+    {
+      "finding_id": "SPEC-GAP-0038",
+      "severity": "P1",
+      "title": "Human Takeover / Login Handoff lacks interactive browser control, UI-to-API authenticate wiring, one-time tickets (HND-003), and CapSolver gate (HND-017..023)",
+      "r16_status": "VERIFIED_LOCAL_E2E",
+      "external_gate": "CapSolver commercial API key & owner approval (HND-017..023) remains explicit opt-in External Gate",
+      "evidence": [
+        "backend/packages/browser/src/aiagent_browser/takeover_controller.py",
+        "backend/packages/browser/src/aiagent_browser/worker.py::apply_takeover_input",
+        "backend/packages/gateways/src/aiagent_gateways/tool_gateway.py::browser_takeover_input",
+        "backend/packages/gateways/src/aiagent_gateways/servers.py",
+        "backend/packages/api/src/aiagent_api/browser_observe_routes.py",
+        "backend/tests/test_camp_d_r16_closure.py::test_r16_04_durable_pg_takeover_restart_and_lease_expiry",
+        "backend/tests/test_camp_d_r16_closure.py::test_r16_05_cross_process_rpc_takeover_input_real_playwright_chromium"
+      ],
+      "note": "Durable PG takeover authority (one-time atomic tickets, exclusive lease, restart/expiry holds PAUSED) + cross-process RPC input -> real Playwright Chromium login -> handback -> agent resume verified with zero secret leakage."
+    },
+    {
+      "finding_id": "SPEC-GAP-0039",
+      "severity": "P1",
+      "title": "Web Extraction Engine and automatic HTTP/Browser artifact sinks are unconditionally hard-disabled in production profile (WEB_EXTRACTION_PRODUCTION_DISABLED)",
+      "r16_status": "INTERNAL_DEPENDENCY_PENDING",
+      "internal_dependency": "CAMP-G (PR #182 owns CanonicalObservationV1 evidence store persistence)",
+      "evidence": [
+        "backend/packages/web_extraction/src/aiagent_web_extraction/service.py",
+        "backend/packages/web_extraction/src/aiagent_web_extraction/contracts.py::to_camp_g_observation_payload",
+        "backend/tests/test_camp_d_r16_closure.py::test_r16_06_trusted_isolation_attestation_signed_forged_expired_revoked",
+        "backend/tests/test_camp_d_r16_closure.py::test_r16_09_and_10_pg_provenance_restart_camp_g_projection_and_privacy_erasure",
+        "docs/21-web-browser-camp-d/r16-evidence-handoff.md"
+      ],
+      "note": "Production gate uses CAMP-K signed Docker attestation; durable PG provenance and CAMP-G CanonicalObservationV1 projection verified; Wave 2 wiring to CAMP-G PR #182 pending merge."
+    },
+    {
+      "finding_id": "SPEC-GAP-0040",
+      "severity": "P2",
+      "title": "Browser Action Engine runs with JavaScript disabled by default (allow_js=False), aborts all browser network requests, and exposes only navigate/click/submit tools",
+      "r16_status": "INTERNAL_DEPENDENCY_PENDING",
+      "internal_dependency": "CAMP-A (PR #184 owns domain/tools.py schema registration)",
+      "evidence": [
+        "backend/packages/browser/src/aiagent_browser/contracts.py",
+        "backend/packages/browser/src/aiagent_browser/worker.py",
+        "backend/packages/gateways/src/aiagent_gateways/browser_executor.py",
+        "backend/tests/test_camp_d_r16_closure.py::test_r16_07_and_08_dom_side_effect_and_sensitive_dom_attributes",
+        "docs/21-web-browser-camp-d/r16-browser-tool-manifest.json"
+      ],
+      "note": "All 13 browser actions, policy-controlled JS/egress, and DOM/form/context-aware side-effect classifier verified; Wave 2 registration in CAMP-A domain/tools.py tracked via manifest."
+    },
+    {
+      "finding_id": "SPEC-GAP-0041",
+      "severity": "P3",
+      "title": "LightpandaAdapter is only a shutil.which binary probe with zero CDP connection, capability probe, or browser execution (correctly EXPERIMENTAL per spec)",
+      "r16_status": "EXPERIMENTAL_GATED",
+      "evidence": [
+        "backend/packages/web_extraction/src/aiagent_web_extraction/search_and_adapters.py",
+        "docs/21-web-browser-camp-d/R7_lightpanda_jev_experimental.md"
+      ],
+      "note": "CDP probe/fetch implemented behind explicit EXPERIMENTAL gate; non-blocking per spec."
+    },
+    {
+      "finding_id": "SPEC-GAP-0042",
+      "severity": "P3",
+      "title": "JevAdvisoryAdapter is only an in-memory proposal filter with zero Jev core/LLM transport integration (correctly EXPERIMENTAL per spec)",
+      "r16_status": "EXPERIMENTAL_GATED",
+      "evidence": [
+        "backend/packages/web_extraction/src/aiagent_web_extraction/search_and_adapters.py",
+        "docs/21-web-browser-camp-d/R7_lightpanda_jev_experimental.md"
+      ],
+      "note": "Bounded HTTP/IPC JSON-RPC 2.0 transport implemented behind explicit EXPERIMENTAL gate; non-blocking per spec."
+    },
+    {
+      "finding_id": "SPEC-GAP-0043",
+      "severity": "P3",
+      "title": "ScraplingAdapter is only a dead arithmetic comparison helper; however, functional offline extraction role IS concretely replaced by lxml/bs4/cssselect Extraction Worker",
+      "r16_status": "REPLACED_EQUIVALENT",
+      "evidence": [
+        "backend/packages/web_extraction/src/aiagent_web_extraction/search_and_adapters.py",
+        "backend/tests/test_camp_d_r16_closure.py::test_r16_11_adaptive_dom_matcher_large_dom_reorder_and_abstention"
+      ],
+      "note": "AdaptiveDomMatcher replaces Scrapling cleanly with verified large-DOM relocation and safe abstention."
+    }
+  ]
+}

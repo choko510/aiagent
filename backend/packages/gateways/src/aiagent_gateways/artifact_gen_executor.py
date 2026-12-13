@@ -162,12 +162,15 @@ class ArtifactGenToolExecutor:
         except Exception as exc:
             raise ExecutorFailed(f"ARTGEN_INVALID: {exc}"[:120]) from exc
 
-        return {
+        out: dict[str, Any] = {
             "receipt": f"artgen:{result['artifact']['artifactId']}",
             "artifact": result["artifact"],
             "manifest": result["manifest"],
             "inspection": result["inspection"],
         }
+        if "repairState" in result:
+            out["repairState"] = result["repairState"]
+        return out
 
     def _query_sync(self, effect_key: str) -> dict[str, Any] | None:
         allowed, _reason = artgen_availability_decision(profile=config.profile())

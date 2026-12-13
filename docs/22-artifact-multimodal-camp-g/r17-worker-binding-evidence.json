@@ -1,0 +1,27 @@
+{
+  "round": "R17-04",
+  "generatedAt": "2026-12-12T14:29:00Z",
+  "status": "PASS",
+  "verifiedComponents": [
+    "aiagent_core.capability_gate.verify_isolated_worker_attestation",
+    "aiagent_multimodal.jail_executor.SubprocessJailParserExecutor",
+    "aiagent_multimodal._worker._apply_posix_confinement",
+    "aiagent_artifact_generation.worker.SubprocessArtifactWorker"
+  ],
+  "testFile": "backend/tests/test_r17_worker_binding_evidence_atomicity_pg.py",
+  "testFunctions": [
+    "test_r17_04_live_worker_binding_and_os_isolation_all_11_cases",
+    "test_r17_reviewer_b_regressions_nnp_issuer_collision_and_cmd_override"
+  ],
+  "controlsVerified": [
+    "Signed attestation bound to live runtime_config_digest(), worker_endpoint, worker_identity, deployment_identity",
+    "Fail-closed rejection when no_new_privileges is False or omitted (RB-01)",
+    "Fail-closed trusted_issuers allowlist even when AIAGENT_ATTESTATION_TRUSTED_ISSUERS is unset (RB-02)",
+    "Cross-subsystem worker identity collision rejected inside verify_isolated_worker_attestation() and both workers (RB-03)",
+    "Linux PR_SET_NO_NEW_PRIVS via ctypes.CDLL(None, use_errno=True) with fail-closed exit(71) in --child (RB-04)",
+    "Worker cpu_limit, memory_limit_mb, and RLIMIT_NPROC (pid_limit) passed and enforced in child processes (RB-04)",
+    "cmd_override and deployment_identity drift invalidate is_trusted_isolated_executor (RB-05)",
+    "Truthful _probe_os_network_isolated() inspects /proc/self/net/dev, /proc/self/net/route, and /proc/self/net/ipv6_route separately from python_socket_guard (RB-06)",
+    "Live revocation via AIAGENT_REVOKED_ATTESTATION_IDS and revocation_checker callback"
+  ]
+}

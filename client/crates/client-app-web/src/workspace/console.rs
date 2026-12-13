@@ -327,7 +327,13 @@ fn render_browser_subtab(ws: &ProductWorkspaceState) -> String {
                 "<li data-browser-session-id=\"{sid}\" data-testid=\"browser-session-{sid}\">\
                    <strong>{sid}</strong> [{st}] — {url}\
                    <button type=\"button\" class=\"v8-btn\" data-ws-action=\"browser_observe\" data-target-id=\"{sid}\">観測</button>\
+                   <button type=\"button\" class=\"v8-btn\" data-ws-action=\"browser_takeover_status\" data-target-id=\"{sid}\">状態</button>\
+                   <button type=\"button\" class=\"v8-btn\" data-ws-action=\"browser_takeover_ticket\" data-target-id=\"{sid}\">Ticket発行</button>\
+                   <button type=\"button\" class=\"v8-btn\" data-ws-action=\"browser_takeover_redeem\" data-target-id=\"{sid}\">Ticket適用</button>\
                    <button type=\"button\" class=\"v8-btn\" data-ws-action=\"browser_takeover_start\" data-target-id=\"{sid}\">Takeover開始</button>\
+                   <button type=\"button\" class=\"v8-btn\" data-ws-action=\"browser_takeover_authenticate\" data-target-id=\"{sid}\">ログイン認証</button>\
+                   <button type=\"button\" class=\"v8-btn\" data-ws-action=\"browser_takeover_input\" data-target-id=\"{sid}\">操作入力</button>\
+                   <button type=\"button\" class=\"v8-btn\" data-ws-action=\"browser_takeover_handback\" data-target-id=\"{sid}\">返却</button>\
                    <button type=\"button\" class=\"v8-btn\" data-ws-action=\"browser_takeover_complete\" data-target-id=\"{sid}\">完了</button>\
                    <button type=\"button\" class=\"v8-btn v8-danger\" data-ws-action=\"browser_takeover_abort\" data-target-id=\"{sid}\">中断</button>\
                  </li>",
@@ -749,15 +755,82 @@ fn render_extraction_subtab(ws: &ProductWorkspaceState) -> String {
 }
 
 fn render_artifacts_subtab(ws: &ProductWorkspaceState) -> String {
+    let active_id = ws
+        .selected_artifact_preview
+        .as_ref()
+        .map(|p| p.artifact_id.as_str())
+        .or(ws.selected_artifact_id.as_deref());
+
+    let progress_html = if let Some(ref job) = ws.artifact_job_progress {
+        let cancel_btn = if job.cancellable && job.status == "running" {
+            let jid = job.job_id.as_deref().unwrap_or("active");
+            format!(
+                " <button type=\"button\" class=\"v8-btn v8-danger\" data-ws-action=\"artifact_cancel_job\" data-target-id=\"{}\">キャンセル (Cancel)</button>",
+                escape_html(jid),
+            )
+        } else {
+            String::new()
+        };
+        format!(
+            "<div class=\"v8-banner v8-info\" id=\"v8-artifact-progress-banner\" data-job-status=\"{st}\">\
+               <strong>処理中 ({op}):</strong> {label} [{st}]{cancel_btn}\
+             </div>",
+            op = escape_html(&job.operation),
+            label = escape_html(&job.progress_label),
+            st = escape_html(&job.status),
+        )
+    } else {
+        String::new()
+    };
+
+    let error_html = if let Some(ref err) = ws.artifact_error_detail {
+        let retry_badge = if err.retryable {
+            " <span class=\"v8-badge\">retryable</span>"
+        } else {
+            ""
+        };
+        let fields_note = if err.fields.is_empty() {
+            String::new()
+        } else {
+            format!(
+                " <span class=\"v8-muted\">({})</span>",
+                escape_html(&err.fields.join(", "))
+            )
+        };
+        format!(
+            "<div class=\"v8-banner v8-error\" id=\"v8-artifact-error-banner\" data-error-code=\"{code}\">\
+               <strong>{code}</strong>: {msg}{retry_badge}{fields_note}\
+               <button type=\"button\" class=\"v8-btn\" data-ws-action=\"artifact_clear_error\" data-target-id=\"clear\">閉じる</button>\
+             </div>",
+            code = escape_html(&err.code),
+            msg = escape_html(&err.message),
+        )
+    } else {
+        String::new()
+    };
+
     let mut rows = String::new();
     if ws.generated_artifacts.is_empty() {
         rows.push_str("<li class=\"v8-muted\">生成済みアーティファクトはありません。</li>");
     } else {
         for a in &ws.generated_artifacts {
+            let is_selected = active_id == Some(a.id.as_str());
+            let sha_badge = if a.sha256.is_empty() {
+                String::new()
+            } else {
+                let prefix: String = a.sha256.chars().take(12).collect();
+                format!(" <code class=\"v8-sha\">{}</code>", escape_html(&prefix))
+            };
+            let active_badge = if is_selected {
+                " <span class=\"v8-badge v8-badge-active\">ACTIVE</span>"
+            } else {
+                ""
+            };
             rows.push_str(&format!(
-                "<li data-artifact-id=\"{id}\">\
-                   <strong>{title}</strong> ({kind} / v{ver}) [{st}]\
+                "<li data-artifact-id=\"{id}\" data-selected=\"{is_selected}\">\
+                   <strong>{title}</strong> ({kind} / v{ver}) [{st}]{sha_badge}{active_badge}\
                    <button type=\"button\" class=\"v8-btn\" data-ws-action=\"artifact_preview\" data-target-id=\"{id}\">プレビュー</button>\
+                   <button type=\"button\" class=\"v8-btn\" data-ws-action=\"artifact_detail\" data-target-id=\"{id}\">履歴・詳細</button>\
                    <a class=\"v8-btn\" href=\"/v1/artifacts/generated/{id}/download\" download>ダウンロード</a>\
                    <button type=\"button\" class=\"v8-btn v8-danger\" data-ws-confirm-kind=\"artifact_delete\" data-target-id=\"{id}\" data-confirm-title=\"アーティファクト削除\" data-confirm-detail=\"{title} を削除しますか？\">削除</button>\
                  </li>",
@@ -770,21 +843,199 @@ fn render_artifacts_subtab(ws: &ProductWorkspaceState) -> String {
         }
     }
 
-    let preview_html = if let Some(ref prev) = ws.selected_artifact_preview {
+    let repair_html = if let Some(ref rs) = ws.selected_artifact_repair_state {
+        let defects_list = if rs.defects.is_empty() {
+            String::new()
+        } else {
+            let items: String = rs
+                .defects
+                .iter()
+                .map(|d| format!("<li>{}</li>", escape_html(d)))
+                .collect();
+            format!("<ul class=\"v8-defect-list\">{items}</ul>")
+        };
         format!(
-            "<div class=\"v8-detail-card\" id=\"v8-artifact-preview-card\" data-artifact-id=\"{aid}\">\
+            "<div class=\"v8-detail-subcard\" id=\"v8-artifact-repair-state\" data-repair-status=\"{st}\">\
+               <h5>Repair &amp; Quality Inspection</h5>\
+               <p>Status: <strong>{st}</strong> | Inspection: <strong>{insp}</strong> | Rounds: {rounds} | Defects Fixed: {fixed} | Rejected: {rej}</p>\
+               {defects_list}\
+             </div>",
+            st = escape_html(&rs.status),
+            insp = if rs.passed { "PASSED" } else { "FAILED" },
+            rounds = rs.rounds_attempted,
+            fixed = rs.defects_fixed,
+            rej = rs.rejected_count,
+        )
+    } else {
+        String::new()
+    };
+
+    let versions_html = if !ws.artifact_versions.is_empty() {
+        let current_aid = active_id.unwrap_or("");
+        let mut vrows = String::new();
+        for v in &ws.artifact_versions {
+            let sha_prefix: String = v.sha256.chars().take(12).collect();
+            let active_tag = if v.is_active || v.artifact_id == current_aid {
+                " <span class=\"v8-badge v8-badge-active\">ACTIVE</span>"
+            } else {
+                ""
+            };
+            let controls = if !v.is_active
+                && !current_aid.is_empty()
+                && v.artifact_id != current_aid
+            {
+                format!(
+                    "<button type=\"button\" class=\"v8-btn\" data-ws-action=\"artifact_preview\" data-target-id=\"{vid}\">表示</button>\
+                     <button type=\"button\" class=\"v8-btn\" data-ws-action=\"artifact_compare\" data-target-id=\"{cur}\" data-extra=\"{vid}\">比較 (Compare)</button>\
+                     <button type=\"button\" class=\"v8-btn\" data-ws-action=\"artifact_rollback\" data-target-id=\"{cur}\" data-extra=\"{vid}\">ロールバック (Rollback)</button>",
+                    vid = escape_html(&v.artifact_id),
+                    cur = escape_html(current_aid),
+                )
+            } else {
+                String::new()
+            };
+            vrows.push_str(&format!(
+                "<li data-version-artifact-id=\"{vid}\" data-version-number=\"{ver}\">\
+                   <strong>v{ver}</strong>{active_tag} <code>{sha}</code> ({bytes} B) <span class=\"v8-muted\">{ts}</span> {controls}\
+                 </li>",
+                vid = escape_html(&v.artifact_id),
+                ver = v.version,
+                sha = escape_html(&sha_prefix),
+                bytes = v.byte_size,
+                ts = escape_html(&v.created_at),
+            ));
+        }
+        format!(
+            "<div class=\"v8-detail-subcard\" id=\"v8-artifact-versions-card\">\
+               <h5>Version History ({count})</h5>\
+               <ul class=\"v8-list\">{vrows}</ul>\
+             </div>",
+            count = ws.artifact_versions.len(),
+        )
+    } else {
+        String::new()
+    };
+
+    let compare_html = if let Some(ref cmp) = ws.selected_artifact_comparison {
+        let added = if cmp.added_elements.is_empty() {
+            "なし".to_owned()
+        } else {
+            escape_html(&cmp.added_elements.join(", "))
+        };
+        let modified = if cmp.changed_elements.is_empty() {
+            "なし".to_owned()
+        } else {
+            escape_html(&cmp.changed_elements.join(", "))
+        };
+        let removed = if cmp.removed_elements.is_empty() {
+            "なし".to_owned()
+        } else {
+            escape_html(&cmp.removed_elements.join(", "))
+        };
+        format!(
+            "<div class=\"v8-detail-subcard\" id=\"v8-artifact-compare-card\" data-base-id=\"{base}\" data-other-id=\"{other}\">\
+               <h5>Version Comparison: v{bv} vs v{ov}</h5>\
+               <p>SHA-256 Changed: <strong>{sha_chg}</strong> | Byte Delta: <strong>{bdelta:+} B</strong> | Title Changed: <strong>{tchg}</strong> | Defect Delta: <strong>{ddelta:+}</strong></p>\
+               <ul>\
+                 <li><strong>Added:</strong> {added}</li>\
+                 <li><strong>Modified:</strong> {modified}</li>\
+                 <li><strong>Removed:</strong> {removed}</li>\
+               </ul>\
+             </div>",
+            base = escape_html(&cmp.base_artifact_id),
+            other = escape_html(&cmp.other_artifact_id),
+            bv = cmp.base_version,
+            ov = cmp.other_version,
+            sha_chg = cmp.sha256_changed,
+            bdelta = cmp.byte_size_delta,
+            tchg = cmp.title_changed,
+            ddelta = cmp.defect_count_delta,
+        )
+    } else {
+        String::new()
+    };
+
+    let preview_html = if let Some(ref prev) = ws.selected_artifact_preview {
+        let is_html = prev.preview_kind == "html_sandbox"
+            || prev.format.eq_ignore_ascii_case("html")
+            || prev.mime_type.to_ascii_lowercase().contains("html");
+        let is_image = prev.preview_kind == "image"
+            || matches!(prev.format.to_ascii_lowercase().as_str(), "png" | "svg")
+            || prev.mime_type.to_ascii_lowercase().starts_with("image/");
+        let rendered_preview = if is_html {
+            format!(
+                "<iframe class=\"v8-artifact-sandbox-iframe\" id=\"v8-artifact-sandbox-frame\" sandbox=\"\" srcdoc=\"{srcdoc}\" title=\"Sandboxed Artifact Preview: {title}\"></iframe>",
+                srcdoc = escape_html(&prev.content),
+                title = escape_html(&prev.title),
+            )
+        } else if is_image {
+            let img_src = prev
+                .download_url
+                .as_deref()
+                .filter(|u| u.starts_with("/v1/artifacts/generated/"))
+                .map(ToOwned::to_owned)
+                .unwrap_or_else(|| {
+                    format!("/v1/artifacts/generated/{}/download", prev.artifact_id)
+                });
+            format!(
+                "<div class=\"v8-artifact-image-preview\"><img src=\"{src}\" alt=\"{title}\" /></div>",
+                src = escape_html(&img_src),
+                title = escape_html(&prev.title),
+            )
+        } else {
+            format!(
+                "<pre class=\"v8-code-preview\">{body}</pre>",
+                body = escape_html(&prev.content),
+            )
+        };
+        let rev_plan_note = ws
+            .last_revision_plan_summary
+            .as_deref()
+            .map(|s| {
+                format!(
+                    "<p class=\"v8-muted\" id=\"v8-artifact-revision-plan\">Last revision: {}</p>",
+                    escape_html(s)
+                )
+            })
+            .unwrap_or_default();
+        format!(
+            "<div class=\"v8-detail-card\" id=\"v8-artifact-preview-card\" data-artifact-id=\"{aid}\" data-artifact-format=\"{fmt}\">\
                <h4>Preview: {title} (v{ver}, {mime})</h4>\
-               <pre class=\"v8-code-preview\">{body}</pre>\
-               <form id=\"v8-artifact-revise-form\" class=\"v8-inline-form\" data-artifact-id=\"{aid}\">\
-                 <input id=\"v8-artifact-revise-prompt\" type=\"text\" placeholder=\"改訂指示を入力...\" required />\
+               <div class=\"v8-artifact-preview-actions\">\
+                 <a class=\"v8-btn\" href=\"/v1/artifacts/generated/{aid}/download\" download>ダウンロード (Download)</a>\
+               </div>\
+               {rendered_preview}\
+               {rev_plan_note}\
+               {repair_html}\
+               <form id=\"v8-artifact-revise-form\" class=\"v8-revise-composer\" data-artifact-id=\"{aid}\" data-artifact-format=\"{fmt}\">\
+                 <h5>Targeted Revision Composer</h5>\
+                 <input id=\"v8-artifact-revise-prompt\" type=\"text\" placeholder=\"改訂指示を入力 (例: スライド2のタイトルを更新)...\" required />\
+                 <select id=\"v8-artifact-revise-scope\" aria-label=\"Revision Target Scope\">\
+                   <option value=\"full\">全体 (Full)</option>\
+                   <option value=\"slide\">スライド指定 (Slide)</option>\
+                   <option value=\"page\">ページ指定 (Page)</option>\
+                   <option value=\"section\">セクション指定 (Section)</option>\
+                   <option value=\"sheet\">シート / セル指定 (Sheet / Cell)</option>\
+                 </select>\
+                 <input id=\"v8-artifact-revise-index\" type=\"number\" min=\"1\" max=\"100\" value=\"1\" placeholder=\"番号 (Slide/Page/Section)\" />\
+                 <input id=\"v8-artifact-revise-sheet\" type=\"text\" placeholder=\"シート名 (例: Summary)\" />\
+                 <input id=\"v8-artifact-revise-cell\" type=\"text\" placeholder=\"セル座標 (例: B2)\" />\
+                 <input id=\"v8-artifact-revise-title\" type=\"text\" placeholder=\"更新タイトル / 見出し (任意)\" />\
+                 <textarea id=\"v8-artifact-revise-content\" rows=\"2\" placeholder=\"更新本文 / 箇条書き / セル値 (任意)\"></textarea>\
                  <button type=\"submit\" class=\"v8-btn\">改訂版を生成 (Revise)</button>\
                </form>\
+               {versions_html}\
+               {compare_html}\
              </div>",
             aid = escape_html(&prev.artifact_id),
+            fmt = escape_html(&prev.format),
             title = escape_html(&prev.title),
             ver = prev.version,
             mime = escape_html(&prev.mime_type),
-            body = escape_html(&prev.content),
+        )
+    } else if !repair_html.is_empty() || !versions_html.is_empty() || !compare_html.is_empty() {
+        format!(
+            "<div class=\"v8-detail-card\" id=\"v8-artifact-detail-card\">{repair_html}{versions_html}{compare_html}</div>"
         )
     } else {
         String::new()
@@ -793,6 +1044,8 @@ fn render_artifacts_subtab(ws: &ProductWorkspaceState) -> String {
     format!(
         "<div class=\"v8-panel\" id=\"v8-artifacts-panel\">\
            <h3>Artifact Generator</h3>\
+           {progress_html}\
+           {error_html}\
            <form id=\"v8-artifact-generate-form\" class=\"v8-inline-form\">\
              <input id=\"v8-artifact-title\" type=\"text\" placeholder=\"タイトル\" required />\
              <select id=\"v8-artifact-kind\" aria-label=\"Artifact Kind\">\
@@ -1579,6 +1832,22 @@ pub fn apply_console_subtab_payload(ws: &mut ProductWorkspaceState, sub: Console
                             .and_then(|x| x.as_str())
                             .unwrap_or("")
                             .to_owned(),
+                        sha256: v
+                            .get("sha256")
+                            .and_then(|x| x.as_str())
+                            .unwrap_or("")
+                            .to_owned(),
+                        byte_size: v
+                            .get("byteSize")
+                            .or_else(|| v.get("byte_size"))
+                            .and_then(|x| x.as_u64())
+                            .unwrap_or(0),
+                        mime_type: v
+                            .get("mimeType")
+                            .or_else(|| v.get("mime_type"))
+                            .and_then(|x| x.as_str())
+                            .unwrap_or("")
+                            .to_owned(),
                     })
                 })
                 .collect();
@@ -2115,5 +2384,140 @@ mod x_connector_ui_tests {
         assert!(ws.x_providers.is_empty());
         assert!(ws.x_monitors.is_empty());
         assert!(ws.x_active_handoff.is_none());
+    }
+
+    #[test]
+    fn r12_artifacts_subtab_renders_sandbox_iframe_composer_lineage_compare_repair_and_errors() {
+        let mut ws = ProductWorkspaceState {
+            active_console_sub_tab: ConsoleSubTab::Artifacts,
+            ..Default::default()
+        };
+        ws.selected_artifact_id = Some("art-v2".into());
+        ws.generated_artifacts.push(GeneratedArtifactItem {
+            id: "art-v2".into(),
+            title: "report.html".into(),
+            kind: "html".into(),
+            status: "ready".into(),
+            version: 2,
+            created_at: "2026-12-12T01:00:00Z".into(),
+            sha256: "abcdef1234567890".into(),
+            byte_size: 2048,
+            mime_type: "text/html".into(),
+        });
+        ws.selected_artifact_preview =
+            Some(client_core::product_workspace::ArtifactPreviewSnapshot {
+                artifact_id: "art-v2".into(),
+                title: "report.html".into(),
+                format: "html".into(),
+                mime_type: "text/html".into(),
+                preview_kind: "html_sandbox".into(),
+                content: "<html><body><h1>Report</h1><script>alert(1)</script></body></html>"
+                    .into(),
+                download_url: Some("/v1/artifacts/generated/art-v2/download".into()),
+                version: 2,
+                sha256: "abcdef1234567890".into(),
+            });
+        ws.artifact_versions = vec![
+            client_core::product_workspace::ArtifactVersionItem {
+                artifact_id: "art-v1".into(),
+                version: 1,
+                parent_artifact_id: None,
+                file_name: "report.html".into(),
+                sha256: "1111222233334444".into(),
+                byte_size: 1800,
+                status: "ready".into(),
+                summary: "v1".into(),
+                created_at: "2026-12-12T00:30:00Z".into(),
+                is_active: false,
+            },
+            client_core::product_workspace::ArtifactVersionItem {
+                artifact_id: "art-v2".into(),
+                version: 2,
+                parent_artifact_id: Some("art-v1".into()),
+                file_name: "report.html".into(),
+                sha256: "abcdef1234567890".into(),
+                byte_size: 2048,
+                status: "ready".into(),
+                summary: "v2".into(),
+                created_at: "2026-12-12T01:00:00Z".into(),
+                is_active: true,
+            },
+        ];
+        ws.selected_artifact_repair_state = Some(
+            client_core::product_workspace::ArtifactRepairStateSnapshot {
+                status: "repaired".into(),
+                rounds_attempted: 1,
+                repaired: true,
+                rolled_back: false,
+                original_defect_count: 2,
+                final_defect_count: 0,
+                defects_fixed: 2,
+                rejected_count: 0,
+                passed: true,
+                defects: vec![],
+            },
+        );
+        ws.selected_artifact_comparison =
+            Some(client_core::product_workspace::ArtifactComparisonSnapshot {
+                base_artifact_id: "art-v2".into(),
+                base_version: 2,
+                other_artifact_id: "art-v1".into(),
+                other_version: 1,
+                same_version_group: true,
+                sha256_changed: true,
+                byte_size_delta: -248,
+                title_changed: true,
+                base_title: "Report v2".into(),
+                other_title: "Report v1".into(),
+                added_elements: vec!["section:2".into()],
+                changed_elements: vec!["section:1".into()],
+                removed_elements: vec![],
+                base_passed: true,
+                other_passed: true,
+                defect_count_delta: 0,
+            });
+        ws.artifact_job_progress = Some(client_core::product_workspace::ArtifactJobProgress {
+            job_id: Some("job-42".into()),
+            operation: "revise".into(),
+            status: "running".into(),
+            progress_label: "Revising section 1...".into(),
+            cancellable: true,
+        });
+        ws.artifact_error_detail = Some(client_core::product_workspace::ArtifactErrorDetail {
+            code: "REVISION_NO_EFFECTIVE_CHANGE".into(),
+            message: "zero effective changes".into(),
+            retryable: false,
+            fields: vec![],
+        });
+
+        let html = render_artifacts_subtab(&ws);
+        // Sandboxed iframe with empty sandbox="" attribute and escaped srcdoc
+        assert!(html.contains("id=\"v8-artifact-sandbox-frame\""));
+        assert!(html.contains("sandbox=\"\""));
+        assert!(html.contains("srcdoc=\"&lt;html&gt;"));
+        assert!(!html.contains("<script>alert(1)</script>"));
+        // Download link
+        assert!(html.contains("/v1/artifacts/generated/art-v2/download"));
+        // Targeted revision composer controls
+        assert!(html.contains("id=\"v8-artifact-revise-scope\""));
+        assert!(html.contains("id=\"v8-artifact-revise-index\""));
+        assert!(html.contains("id=\"v8-artifact-revise-sheet\""));
+        assert!(html.contains("id=\"v8-artifact-revise-cell\""));
+        assert!(html.contains("id=\"v8-artifact-revise-title\""));
+        assert!(html.contains("id=\"v8-artifact-revise-content\""));
+        // Version history, compare, and rollback controls
+        assert!(html.contains("id=\"v8-artifact-versions-card\""));
+        assert!(html.contains("data-ws-action=\"artifact_compare\""));
+        assert!(html.contains("data-ws-action=\"artifact_rollback\""));
+        assert!(html.contains("id=\"v8-artifact-compare-card\""));
+        assert!(html.contains("section:2"));
+        assert!(html.contains("section:1"));
+        // Repair state, progress + cancel, and structured error banner
+        assert!(html.contains("id=\"v8-artifact-repair-state\""));
+        assert!(html.contains("Defects Fixed: 2"));
+        assert!(html.contains("id=\"v8-artifact-progress-banner\""));
+        assert!(html.contains("data-ws-action=\"artifact_cancel_job\""));
+        assert!(html.contains("id=\"v8-artifact-error-banner\""));
+        assert!(html.contains("REVISION_NO_EFFECTIVE_CHANGE"));
     }
 }

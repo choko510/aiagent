@@ -1,0 +1,67 @@
+{
+  "campaign": "CAMP-D / R17",
+  "branch": "integration/web-browser-engine-product-closure",
+  "pr_number": 183,
+  "baseline_main": "83bcb6420d5cf6aa627fcfc6d658b2879f32feff",
+  "spec_audit_ref": "PR #174 @ 8dacdc11a69049af098524333dccd3bba6a4b715",
+  "generated_at": "2026-12-12T12:26:12.566580+00:00",
+  "tracks": {
+    "R17-01_durable_takeover_authority": {
+      "status": "VERIFIED_PRODUCT_PATH",
+      "migration": "backend/migrations/0072_camp_d_durable_takeover_authority.{up,down}.sql",
+      "test": "tests/test_camp_d_r17_acceptance.py::test_r17_01_complete_durable_takeover_authority_all_10_pg_cases",
+      "cases_verified": 10
+    },
+    "R17-02_input_auth_before_side_effect": {
+      "status": "VERIFIED_PRODUCT_PATH",
+      "test": "tests/test_camp_d_r17_acceptance.py::test_r17_02_input_authorization_before_side_effect_all_10_cases",
+      "cases_verified": 10
+    },
+    "R17-03_production_search_quota": {
+      "status": "VERIFIED_PRODUCT_PATH",
+      "test": "tests/test_camp_d_r17_acceptance.py::test_r17_03_production_search_quota_on_real_product_path",
+      "verified": [
+        "SearchRouterExecutor -> UnifiedSearchRouter(db=db) -> PostgresQuotaTracker -> real HTTP fixture",
+        "Zero in-memory fallback when require_durable_quota=True (fail-closed ConfigurationError)",
+        "Shared-credential multi-tenant quota_scope=provider_account enforced across tenants",
+        "Restart persistence across fresh UnifiedSearchRouter instances on real PostgreSQL"
+      ]
+    },
+    "R17-04_real_cross_process_takeover_e2e": {
+      "status": "VERIFIED_PRODUCT_PATH",
+      "test": "tests/test_camp_d_r17_acceptance.py::test_r17_04_real_cross_process_rpc_hmac_pg_playwright_takeover_e2e",
+      "components": [
+        "real TcpRpcServer (build_tool_server)",
+        "real RpcClient + HMAC",
+        "real PostgreSQL 15.20",
+        "real Playwright Chromium",
+        "zero _MockGateway"
+      ]
+    },
+    "R17-05_searxng_hardening": {
+      "status": "IMPLEMENTED_WITH_EXTERNAL_GATE",
+      "test": "tests/test_camp_d_r17_acceptance.py::test_r17_05_searxng_compose_and_settings_hardening",
+      "image_pinned": "searxng/searxng:2025.3.1-b3619c34c",
+      "external_gate": "Live Docker container run requires Docker-enabled CI/host (sandbox DOCKER_AVAILABLE=0)."
+    },
+    "R17-06_attestation_and_privacy_lifecycle": {
+      "status": "VERIFIED_PRODUCT_PATH",
+      "tests": [
+        "tests/test_camp_d_r17_acceptance.py::test_r17_06_worker_identity_attestation_and_privacy_lifecycle_0072",
+        "tests/test_k2_privacy_lifecycle.py"
+      ]
+    },
+    "R17-07_internal_integration_readiness": {
+      "status": "INTERNAL_DEPENDENCY_PENDING",
+      "dependencies": [
+        "CAMP-A (PR #184): domain/tools.py registration for 10 R8 actions + 2 learned-action tools + Wave 2 migration 0072 renumbering",
+        "CAMP-G (PR #182): CanonicalObservationV1 artifact sink + Wave 2 migration 0072 renumbering"
+      ],
+      "capsolver_policy": "DISABLED_BY_DEFAULT_HUMAN_TAKEOVER_PRIMARY"
+    },
+    "R17-08_ci_fix": {
+      "status": "VERIFIED_LOCAL_E2E",
+      "fix": "backend/tests/test_camp_d_product_e2e.py (_pg_dsn yield env.url -> yield env.owner)"
+    }
+  }
+}

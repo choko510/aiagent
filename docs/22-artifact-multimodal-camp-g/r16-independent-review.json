@@ -1,0 +1,170 @@
+{
+  "campaign": "CAMP-G",
+  "phase": "R16-13",
+  "title": "Independent Adversarial Review & Full Remediation Record",
+  "generatedAt": "2026-12-12T11:25:00Z",
+  "reviewers": [
+    {
+      "id": "Reviewer-A",
+      "scope": "Artifact Revision Fidelity, Visual QA, DeckCraft Protocol & Rust Desktop/Web Clients",
+      "findingsCount": 7,
+      "findings": [
+        {
+          "id": "REV-A-001",
+          "severity": "P1",
+          "summary": "clippy::field_reassign_with_default in client-app-web/src/workspace/console.rs:2385",
+          "status": "REMEDIATED",
+          "verification": "cargo clippy -- -D warnings PASS (0 warnings)"
+        },
+        {
+          "id": "REV-A-002",
+          "severity": "P1",
+          "summary": "Cross-sheet RHS formulas in XLSX revision could hijack target sheet detection",
+          "status": "REMEDIATED",
+          "verification": "Added _strip_xlsx_rhs_for_sheet_detection() and regression test in test_r16_artifact_revision_and_qa.py"
+        },
+        {
+          "id": "REV-A-003",
+          "severity": "P1",
+          "summary": "Desktop BridgeCommand::FetchArtifactDetail & CompareArtifactVersions unwired; live SubmitRevision/RollbackVersion could stick in running state",
+          "status": "REMEDIATED",
+          "verification": "Wired in product_bridge.rs/state.rs; client-app-desktop 60/60 tests PASS"
+        },
+        {
+          "id": "REV-A-004",
+          "severity": "P2",
+          "summary": "Layout-only dispatch bypassed ambiguous/missing target checks and gateway plan lacked slide_idx bounds check",
+          "status": "REMEDIATED",
+          "verification": "Reordered target validation and added bounds check in revision.py"
+        },
+        {
+          "id": "REV-A-005",
+          "severity": "P2",
+          "summary": "preserve_tables flag needed unification with _is_layout_only_request",
+          "status": "REMEDIATED",
+          "verification": "preserve_tables = _has_preserve_table_constraint or _is_layout_only_request"
+        },
+        {
+          "id": "REV-A-006",
+          "severity": "P2",
+          "summary": "get_peak_rss_mb() checked VmRSS before VmHWM",
+          "status": "REMEDIATED",
+          "verification": "VmHWM now checked before VmRSS in repair.py"
+        },
+        {
+          "id": "REV-A-007",
+          "severity": "INFO",
+          "summary": "Missing DeckCraft serverInfo.version should default cleanly to 'unknown'",
+          "status": "REMEDIATED",
+          "verification": "Defaulted to 'unknown' in deckcraft_protocol.py"
+        }
+      ]
+    },
+    {
+      "id": "Reviewer-B",
+      "scope": "External Vision Cost Guard, Consent, Canonical Evidence Atomicity & Parser Composition",
+      "findingsCount": 6,
+      "findings": [
+        {
+          "id": "R16-B-01",
+          "severity": "P1",
+          "summary": "AtomicVisionCostGuard.reserve() allowed zero-cost retry reuse",
+          "status": "REMEDIATED",
+          "verification": "Removed zero-cost retry reuse; every dispatch consumes budget against $0.20"
+        },
+        {
+          "id": "R16-B-02",
+          "severity": "P1",
+          "summary": "_ingest_file_readonly_sync() cache hit did not verify full 7-dimension idempotency_key",
+          "status": "REMEDIATED",
+          "verification": "7-dimension idempotency_key matched before skipping parse"
+        },
+        {
+          "id": "R16-B-03",
+          "severity": "P1",
+          "summary": "verification_status='verified' allowed without unconditional verifier_authority on some paths",
+          "status": "REMEDIATED",
+          "verification": "Unconditional non-empty verifier_authority enforced on create and update"
+        },
+        {
+          "id": "R16-B-04",
+          "severity": "P2",
+          "summary": "UPSERT could strip non-null task_id/run_id",
+          "status": "REMEDIATED",
+          "verification": "Reject stripping non-null task_id/run_id + PG ON CONFLICT IS NOT DISTINCT FROM guards"
+        },
+        {
+          "id": "R16-B-05",
+          "severity": "P2",
+          "summary": "Injected non-isolated executors could bypass production API isolation guard",
+          "status": "REMEDIATED",
+          "verification": "API routers reject non-isolated executors/workers in production with HTTP 503"
+        },
+        {
+          "id": "R16-B-06",
+          "severity": "P2",
+          "summary": "Strategy B STALE_LEASE recovery did not revoke uncommitted observations/evidence",
+          "status": "REMEDIATED",
+          "verification": "STALE_LEASE recovery now revokes uncommitted observations/evidence"
+        },
+        {
+          "id": "R16-B-09",
+          "severity": "INFO",
+          "summary": "multimodal_executor.py should forward workspace_id explicitly",
+          "status": "REMEDIATED",
+          "verification": "workspace_id forwarded in multimodal_executor.py"
+        }
+      ]
+    },
+    {
+      "id": "Reviewer-C",
+      "scope": "Worker Isolation Attestation, Kernel Posture, Shared Storage & CAMP-K Privacy/Restore",
+      "findingsCount": 6,
+      "findings": [
+        {
+          "id": "R16-C-001",
+          "severity": "P0",
+          "summary": "Plain python -I subprocesses hardcoded read_only_rootfs/seccomp/landlock claims",
+          "status": "REMEDIATED",
+          "verification": "Replaced with live /proc probe and attestation-backed @property is_trusted_isolated_executor"
+        },
+        {
+          "id": "R16-C-002",
+          "severity": "P0",
+          "summary": "Production capability gate needed require_bindings=True fail-closed & cross-subsystem identity collision check",
+          "status": "REMEDIATED",
+          "verification": "Enforced require_bindings=True and has_cross_subsystem_worker_identity_collision()"
+        },
+        {
+          "id": "R16-C-003",
+          "severity": "P0",
+          "summary": "privacy.py blob discovery did not scan real ArtifactGenBlobStore and QuarantineBlobStore subdirectories",
+          "status": "REMEDIATED",
+          "verification": "Added _CANONICAL_BLOB_SUBDIRS scanning and verified with real ArtifactGenBlobStore + QuarantineBlobStore"
+        },
+        {
+          "id": "R16-C-004",
+          "severity": "P1",
+          "summary": "Production API routers accepted injected non-isolated executors/workers",
+          "status": "REMEDIATED",
+          "verification": "Production routers now fail closed with HTTP 503"
+        },
+        {
+          "id": "R16-C-005",
+          "severity": "P1",
+          "summary": "Residual verification canon_rem did not check canonical_evidence_claim_edges",
+          "status": "REMEDIATED",
+          "verification": "Added canonical_evidence_claim_edges residual count check in privacy.py"
+        },
+        {
+          "id": "R16-C-006",
+          "severity": "P2",
+          "summary": "Non-prod MMI temp dir mismatch and AIAGENT_MMI_BLOB_ROOT leakage into artifact gen fallback",
+          "status": "REMEDIATED",
+          "verification": "Unified <tmp>/aiagent-mmi-quarantine and excluded AIAGENT_MMI_BLOB_ROOT from artifact gen fallback"
+        }
+      ]
+    }
+  ],
+  "overallVerdict": "ALL_P0_P1_P2_REMEDIATED_AND_VERIFIED"
+}

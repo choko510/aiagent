@@ -32,6 +32,10 @@ _ACTIVE: Final[dict[bytes, str]] = {
     b"/OpenAction": "open action",
     b"/AA": "additional action",
 }
+_ACTIVE_PATTERNS: Final[tuple[tuple[re.Pattern[bytes], str], ...]] = tuple(
+    (re.compile(re.escape(marker) + rb"(?=[\s\(\)\<\>\[\]\{\}/%]|$)"), reason) for marker, reason in _ACTIVE.items()
+)
+_STREAM_BLOCK = re.compile(rb"stream\r?\n.*?\r?\n?endstream", re.DOTALL)
 _URI = re.compile(rb"/URI\s*[\(\<]")
 
 
@@ -50,7 +54,8 @@ def preflight_pdf(data: bytes, limits: MmiLimits) -> PdfPreflight:
         raise MmiError("UNSUPPORTED_FORMAT", "not a PDF file")
     version = _VERSION.match(data)
     encrypted = b"/Encrypt" in data
-    active = tuple(reason for marker, reason in _ACTIVE.items() if marker in data)
+    scan_data = data if b"/ObjStm" in data else _STREAM_BLOCK.sub(b"stream\nendstream", data)
+    active = tuple(reason for pattern, reason in _ACTIVE_PATTERNS if pattern.search(scan_data))
     page_count = len(_PAGE.findall(data))
     counts = [int(m.group(1)) for m in re.finditer(rb"/Count\s+(\d+)", data) if int(m.group(1)) < 1_000_000]
     if counts:

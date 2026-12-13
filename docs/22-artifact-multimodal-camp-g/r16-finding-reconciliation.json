@@ -1,0 +1,174 @@
+{
+  "campaign": "CAMP-G",
+  "phase": "R16",
+  "title": "R16 Finding Reconciliation & Closure Matrix",
+  "prNumber": 182,
+  "branch": "integration/artifact-multimodal-product-closure",
+  "baseCommitOriginMain": "83bcb6420d5cf6aa627fcfc6d658b2879f32feff",
+  "priorHeadBeforeR16": "de901d64e3a1005b50d986975b3466ec550d9c3e",
+  "generatedAt": "2026-12-12T11:25:00Z",
+  "statusSummary": {
+    "totalWorkPackages": 14,
+    "completed": 14,
+    "adversarialFindingsTotal": 17,
+    "adversarialFindingsRemediated": 17,
+    "openP0": 0,
+    "openP1": 0,
+    "openP2": 0,
+    "externalGatesOpen": 2
+  },
+  "workPackages": [
+    {
+      "id": "R16-00",
+      "title": "Latest-main & Parallel Campaign Reconciliation",
+      "status": "CLOSED",
+      "evidence": [
+        "Zero edits to migrations 0001..0071 or client/Cargo.lock",
+        "0072_camp_g_canonical_evidence.{up,down}.sql contiguous against origin/main schema v71",
+        "Merge-order protocol for CAMP-A (#184) 0072 -> 0073 renumbering documented in r16-cross-campaign-contract.md"
+      ]
+    },
+    {
+      "id": "R16-01",
+      "title": "Cryptographic Signed Worker Isolation Attestation",
+      "status": "CLOSED",
+      "evidence": [
+        "capability_gate.py, worker.py, jail_executor.py, contracts.py, limits.py",
+        "Fail-closed in production when keys, runtime bindings, or signed attestations are missing/mismatched",
+        "Honest /proc kernel posture probe; python -I never claims full OS sandbox isolation",
+        "backend/tests/test_r16_isolation_and_parser_composition.py"
+      ]
+    },
+    {
+      "id": "R16-02",
+      "title": "External Vision Product Wiring & Consent",
+      "status": "CLOSED",
+      "evidence": [
+        "Composition Root -> MultimodalService -> Pipeline -> ModelGatewayVisionAdapter -> AtomicVisionCostGuard (<=3 crops, <=$0.20, every dispatch metered) -> Independent Verification -> Canonical Evidence",
+        "Cryptographically signed VisionConsent (user_id, tenant_id, workspace_id, artifact_id, provider_id, scope, expires_at + revocation)",
+        "EXIF/GPS stripping + explicit residual PII risk + real local HTTP ModelGateway fixture E2E",
+        "backend/tests/test_r16_vision_and_evidence_integrity.py"
+      ]
+    },
+    {
+      "id": "R16-03",
+      "title": "Canonical Evidence Atomicity & Durable Projection",
+      "status": "CLOSED",
+      "evidence": [
+        "Strategy A same-TX PG commit + Strategy B durable resumable projection state machine (pending/projecting/partial/completed/failed/revoked)",
+        "STALE_LEASE cleanup revokes uncommitted observations/evidence",
+        "agent.canonical_evidence_projections table with FORCE ROW LEVEL SECURITY in 0072"
+      ]
+    },
+    {
+      "id": "R16-04",
+      "title": "Evidence Authority, Immutability & Confidentiality Parity",
+      "status": "CLOSED",
+      "evidence": [
+        "Full tenant/owner/workspace/source_artifact_id/task_id/run_id scoping",
+        "UPSERT immutability with PG ON CONFLICT IS NOT DISTINCT FROM guards",
+        "Unconditional non-empty verifier_authority required for verification_status='verified'",
+        "Fail-closed in production when PostgreSQL is absent"
+      ]
+    },
+    {
+      "id": "R16-05",
+      "title": "Unified Trusted Parser Composition across API & Tool Gateway",
+      "status": "CLOSED",
+      "evidence": [
+        "OK_INJECTED_EXECUTOR bypass removed; production routers reject non-isolated executors with 503",
+        "Kanaria ASR strictly isolated; 7-dimension idempotency key enforced on cache hit",
+        "Agent Task -> Tool Gateway -> Isolated Parser -> Canonical Evidence E2E verified"
+      ]
+    },
+    {
+      "id": "R16-06",
+      "title": "Artifact Revision Instruction Fidelity & Desktop/Web Wiring",
+      "status": "CLOSED",
+      "evidence": [
+        "JP/EN slide readability, section shortening, layout-only preserving table data, XLSX cross-sheet RHS safe target detection, compound multi-edits",
+        "Ambiguous/missing/unsupported rejection, partial-apply reporting, typed Model Gateway plan hook",
+        "Desktop BridgeCommand::FetchArtifactDetail & CompareArtifactVersions wired; live submit/rollback state cleanup",
+        "backend/tests/test_r16_artifact_revision_and_qa.py"
+      ]
+    },
+    {
+      "id": "R16-07",
+      "title": "Visual QA Honesty & Bounded Repair",
+      "status": "CLOSED",
+      "evidence": [
+        "VISUAL_UNVERIFIED whenever rasterizer is absent/failed; never visual_qa_passed=True from structural QA alone",
+        "Bounded repair (max_rounds, max_total_seconds, max_rss_mb via VmHWM, max_output_bytes, cancel_check) + positional content fidelity rollback"
+      ]
+    },
+    {
+      "id": "R16-08",
+      "title": "DeckCraft Protocol & Honest EXT-DECKCRAFT-01 Gate",
+      "status": "CLOSED",
+      "evidence": [
+        "upstreamBinaryVerified=False, mockTestsProveUpstreamCompatibility=False",
+        "python-pptx fail-closed fallback + stdio JSON-RPC harness verified"
+      ]
+    },
+    {
+      "id": "R16-09",
+      "title": "Full CAMP-K Privacy & Restore Regression on Live PG15",
+      "status": "CLOSED",
+      "evidence": [
+        "All 4 canonical tables registered across all 6 privacy.py surfaces",
+        "Backup A -> Erase A -> Create B -> Restore A / Restore B verified on live PG15",
+        "Real ArtifactGenBlobStore + QuarantineBlobStore blob discovery & erasure verified",
+        "backend/tests/test_r16_privacy_restore_regression.py + test_k2_privacy_lifecycle.py"
+      ]
+    },
+    {
+      "id": "R16-10",
+      "title": "Production Shared Storage Alignment & core-2g Mixed-Workload Benchmark",
+      "status": "CLOSED",
+      "evidence": [
+        "Shared storage root aligned across artifact_gen_routes.py, multimodal_api.py, multimodal_executor.py, and PrivacyService (fail-closed if unset or /tmp in production)",
+        "core-2g mixed workload peak RSS 335.00 MB combined upper bound (<< 1664 MiB budget)",
+        "backend/tests/test_r16_shared_storage_and_benchmark.py"
+      ]
+    },
+    {
+      "id": "R16-11",
+      "title": "PR #182 CI Root-Cause Remediation",
+      "status": "CLOSED",
+      "evidence": [
+        "Fixed ruff format across 15+ Python files (781 files formatted, ruff check 0 errors)",
+        "Fixed Rust cargo fmt and clippy warnings across client-core, client-runtime, client-app-web, client-app-desktop",
+        "Verified locally before push; awaiting final GitHub Actions run on pushed HEAD"
+      ]
+    },
+    {
+      "id": "R16-12",
+      "title": "Cross-Campaign Contracts & 12 R16 Deliverables",
+      "status": "CLOSED",
+      "evidence": [
+        "All 12 deliverables materialized in docs/22-artifact-multimodal-camp-g/"
+      ]
+    },
+    {
+      "id": "R16-13",
+      "title": "3 Independent Adversarial Reviewers & Full Remediation",
+      "status": "CLOSED",
+      "evidence": [
+        "17 findings across Reviewers A (7), B (6), C (6) deduplicated and 100% remediated",
+        "167/167 backend + live PG15 tests passing; 188/188 Rust tests passing"
+      ]
+    }
+  ],
+  "externalGates": [
+    {
+      "gateId": "EXT-VISION-01",
+      "status": "OPEN",
+      "reason": "External Vision Provider API credentials not provisioned in sandbox/CI; local HTTP ModelGateway provider E2E verified end-to-end."
+    },
+    {
+      "gateId": "EXT-DECKCRAFT-01",
+      "status": "OPEN",
+      "reason": "Pinned upstream deckcraft-cli v0.16.0 Linux binary not installed in container; python-pptx fallback and stdio JSON-RPC harness verified."
+    }
+  ]
+}

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ipaddress
 import re
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -27,7 +28,53 @@ class State(StrEnum):
     CLOSED = "CLOSED"
 
 
+class ActionSideEffectClass(StrEnum):
+    """Side-effect classification for every Browser Action Engine operation (BACT-006)."""
+
+    READ_ONLY = "read_only"
+    STATE_MUTATING = "state_mutating"
+    EXTERNAL_COMMIT = "external_commit"
+
+
+class WebTier(StrEnum):
+    """Deterministic 5-tier escalation ladder for Search / HTTP / Browser orchestration (R5)."""
+
+    SEARCH_API = "search_api"
+    HTTP_FETCH = "http_fetch"
+    STATIC_EXTRACTION = "static_extraction"
+    JS_RENDERING = "js_rendering"
+    INTERACTIVE_BROWSER = "interactive_browser"
+
+
+BrowserActionName = Literal[
+    "navigate",
+    "click",
+    "fill",
+    "select",
+    "scroll",
+    "submit",
+    "wait",
+    "screenshot",
+    "dom_inspect",
+    "tab_manage",
+    "page_content",
+    "download",
+    "press",
+]
+TabManageOperation = Literal["list", "open", "switch", "close"]
+WaitCondition = Literal["selector", "networkidle", "timeout"]
+JsPolicyMode = Literal["deny", "allowlist", "session"]
+
 _DECIMAL = re.compile(r"(?:0|[1-9][0-9]*)\Z")
+_CAMEL_BOUNDARY_RE = re.compile(r"([a-z0-9])([A-Z])")
+_EXTERNAL_COMMIT_HINT_RE = re.compile(
+    r"\b(?:buy|purchase|checkout|pay|payment|order|place\s+order|confirm\s+order|"
+    r"delete|remove\s+account|close\s+account|deactivate|transfer|wire|send\s+money|"
+    r"submit|publish|post\s+now|book\s+now|reserve|cancel\s+subscription|"
+    r"change\s+password|change\s+email|grant\s+access|revoke\s+key)\b",
+    re.IGNORECASE,
+)
+_EXTERNAL_COMMIT_CJK_RE = re.compile(r"(?:購入|削除|送信|決済|退会|確定|注文|送金|解約|支払い|パスワード変更|権限付与)")
 
 
 @dataclass(frozen=True, slots=True)
@@ -123,6 +170,470 @@ class FormInput:
             raise BrowserError("INVALID_TARGET")
         if not isinstance(self.value, str) or len(self.value) > 4096:
             raise BrowserError("INVALID_TARGET")
+
+
+@dataclass(frozen=True, slots=True)
+class ActionPolicy:
+    """Permission, side-effect classification, and strict timeout cap for a browser action."""
+
+    action: BrowserActionName
+    side_effect_class: ActionSideEffectClass
+    default_timeout_ms: int
+    max_timeout_ms: int
+    requires_target: bool
+    requires_approval: bool
+    allow_auto_retry: bool = False
+
+    def __post_init__(self) -> None:
+        if not (100 <= self.default_timeout_ms <= self.max_timeout_ms <= 12_000):
+            raise ValueError("invalid action timeout bounds")
+
+
+DEFAULT_ACTION_POLICIES: dict[str, ActionPolicy] = {
+    "navigate": ActionPolicy(
+        action="navigate",
+        side_effect_class=ActionSideEffectClass.READ_ONLY,
+        default_timeout_ms=10_000,
+        max_timeout_ms=12_000,
+        requires_target=False,
+        requires_approval=False,
+        allow_auto_retry=False,
+    ),
+    "click": ActionPolicy(
+        action="click",
+        side_effect_class=ActionSideEffectClass.STATE_MUTATING,
+        default_timeout_ms=5_000,
+        max_timeout_ms=12_000,
+        requires_target=True,
+        requires_approval=False,
+        allow_auto_retry=False,
+    ),
+    "fill": ActionPolicy(
+        action="fill",
+        side_effect_class=ActionSideEffectClass.STATE_MUTATING,
+        default_timeout_ms=5_000,
+        max_timeout_ms=10_000,
+        requires_target=True,
+        requires_approval=False,
+        allow_auto_retry=False,
+    ),
+    "select": ActionPolicy(
+        action="select",
+        side_effect_class=ActionSideEffectClass.STATE_MUTATING,
+        default_timeout_ms=5_000,
+        max_timeout_ms=10_000,
+        requires_target=True,
+        requires_approval=False,
+        allow_auto_retry=False,
+    ),
+    "scroll": ActionPolicy(
+        action="scroll",
+        side_effect_class=ActionSideEffectClass.READ_ONLY,
+        default_timeout_ms=3_000,
+        max_timeout_ms=5_000,
+        requires_target=False,
+        requires_approval=False,
+        allow_auto_retry=True,
+    ),
+    "submit": ActionPolicy(
+        action="submit",
+        side_effect_class=ActionSideEffectClass.EXTERNAL_COMMIT,
+        default_timeout_ms=8_000,
+        max_timeout_ms=12_000,
+        requires_target=True,
+        requires_approval=True,
+        allow_auto_retry=False,
+    ),
+    "wait": ActionPolicy(
+        action="wait",
+        side_effect_class=ActionSideEffectClass.READ_ONLY,
+        default_timeout_ms=5_000,
+        max_timeout_ms=10_000,
+        requires_target=False,
+        requires_approval=False,
+        allow_auto_retry=False,
+    ),
+    "screenshot": ActionPolicy(
+        action="screenshot",
+        side_effect_class=ActionSideEffectClass.READ_ONLY,
+        default_timeout_ms=4_000,
+        max_timeout_ms=8_000,
+        requires_target=False,
+        requires_approval=False,
+        allow_auto_retry=True,
+    ),
+    "dom_inspect": ActionPolicy(
+        action="dom_inspect",
+        side_effect_class=ActionSideEffectClass.READ_ONLY,
+        default_timeout_ms=4_000,
+        max_timeout_ms=8_000,
+        requires_target=False,
+        requires_approval=False,
+        allow_auto_retry=True,
+    ),
+    "tab_manage": ActionPolicy(
+        action="tab_manage",
+        side_effect_class=ActionSideEffectClass.READ_ONLY,
+        default_timeout_ms=3_000,
+        max_timeout_ms=8_000,
+        requires_target=False,
+        requires_approval=False,
+        allow_auto_retry=False,
+    ),
+    "page_content": ActionPolicy(
+        action="page_content",
+        side_effect_class=ActionSideEffectClass.READ_ONLY,
+        default_timeout_ms=4_000,
+        max_timeout_ms=8_000,
+        requires_target=False,
+        requires_approval=False,
+        allow_auto_retry=True,
+    ),
+    "download": ActionPolicy(
+        action="download",
+        side_effect_class=ActionSideEffectClass.STATE_MUTATING,
+        default_timeout_ms=10_000,
+        max_timeout_ms=12_000,
+        requires_target=True,
+        requires_approval=False,
+        allow_auto_retry=False,
+    ),
+    "press": ActionPolicy(
+        action="press",
+        side_effect_class=ActionSideEffectClass.STATE_MUTATING,
+        default_timeout_ms=3_000,
+        max_timeout_ms=8_000,
+        requires_target=False,
+        requires_approval=False,
+        allow_auto_retry=False,
+    ),
+}
+
+
+def is_external_commit_hint(target: BrowserTarget | None = None, intent_hint: str | None = None) -> bool:
+    """Detect purchase/delete/account-change/form-submission patterns requiring explicit approval."""
+    candidates: list[str] = []
+    if target is not None:
+        candidates.append(target.selector)
+        if target.role_name:
+            candidates.append(target.role_name)
+    if intent_hint:
+        candidates.append(intent_hint)
+    combined = " ".join(candidates)
+    if not combined:
+        return False
+    if _EXTERNAL_COMMIT_CJK_RE.search(combined):
+        return True
+    normalized = _CAMEL_BOUNDARY_RE.sub(r"\1 \2", combined)
+    normalized = re.sub(r"""[\-_./:#\[\]()"'=]+""", " ", normalized)
+    return bool(_EXTERNAL_COMMIT_HINT_RE.search(normalized))
+
+
+def get_action_policy(
+    action: str,
+    *,
+    sub_operation: str | None = None,
+    target: BrowserTarget | None = None,
+    intent_hint: str | None = None,
+    key: str | None = None,
+) -> ActionPolicy:
+    """Resolve authoritative ActionPolicy including sub-operation and external-commit escalation."""
+    base = DEFAULT_ACTION_POLICIES.get(action)
+    if base is None:
+        raise BrowserError("UNSUPPORTED_ACTION")
+    if action == "tab_manage":
+        op = (sub_operation or "list").strip().lower()
+        if op not in ("list", "open", "switch", "close"):
+            raise BrowserError("INVALID_TAB_OPERATION")
+        if op in ("open", "close"):
+            return ActionPolicy(
+                action="tab_manage",
+                side_effect_class=ActionSideEffectClass.STATE_MUTATING,
+                default_timeout_ms=5_000,
+                max_timeout_ms=8_000,
+                requires_target=False,
+                requires_approval=False,
+                allow_auto_retry=False,
+            )
+        return base
+    if action == "click" and is_external_commit_hint(target=target, intent_hint=intent_hint):
+        return ActionPolicy(
+            action="click",
+            side_effect_class=ActionSideEffectClass.EXTERNAL_COMMIT,
+            default_timeout_ms=base.default_timeout_ms,
+            max_timeout_ms=base.max_timeout_ms,
+            requires_target=True,
+            requires_approval=True,
+            allow_auto_retry=False,
+        )
+    if action == "press":
+        norm_key = (key or "").strip().lower()
+        if norm_key in ("enter", "return", "space", " ") or is_external_commit_hint(
+            target=target, intent_hint=intent_hint
+        ):
+            return ActionPolicy(
+                action="press",
+                side_effect_class=ActionSideEffectClass.EXTERNAL_COMMIT,
+                default_timeout_ms=base.default_timeout_ms,
+                max_timeout_ms=base.max_timeout_ms,
+                requires_target=False,
+                requires_approval=True,
+                allow_auto_retry=False,
+            )
+    return base
+
+
+def clamp_action_timeout(
+    action: str,
+    requested_ms: int | None = None,
+    *,
+    sub_operation: str | None = None,
+) -> int:
+    """Enforce strictly bounded per-action timeout cap."""
+    policy = get_action_policy(action, sub_operation=sub_operation)
+    if requested_ms is None:
+        return policy.default_timeout_ms
+    try:
+        val = int(requested_ms)
+    except (TypeError, ValueError) as exc:
+        raise BrowserError("INVALID_TIMEOUT") from exc
+    if val < 100:
+        return 100
+    return min(val, policy.max_timeout_ms)
+
+
+@dataclass(frozen=True, slots=True)
+class BrowserActionSpec:
+    """Typed action request specification for Browser Action Engine (R8)."""
+
+    action: BrowserActionName
+    target: BrowserTarget | None = None
+    value: str | None = field(default=None, repr=False)
+    label: str | None = None
+    index: int | None = None
+    key: str | None = None
+    delta_x: int = 0
+    delta_y: int = 400
+    wait_condition: WaitCondition = "timeout"
+    timeout_ms: int | None = None
+    tab_operation: TabManageOperation | None = None
+    tab_id: str | None = None
+    url: str | None = None
+    image_format: Literal["png", "jpeg"] = "png"
+    quality: int = 75
+    max_bytes: int = 1024 * 1024
+    max_chars: int = 16_384
+    include_html: bool = False
+    inputs: tuple[FormInput, ...] = ()
+    intent_hint: str | None = None
+
+    def policy(self) -> ActionPolicy:
+        return get_action_policy(
+            self.action,
+            sub_operation=self.tab_operation,
+            target=self.target,
+            intent_hint=self.intent_hint,
+        )
+
+    def bounded_timeout_ms(self) -> int:
+        return clamp_action_timeout(self.action, self.timeout_ms, sub_operation=self.tab_operation)
+
+
+@dataclass(frozen=True, slots=True)
+class DomElementSummary:
+    """Bounded DOM/AX element summary; never includes raw input values or CDP handles."""
+
+    ref_id: str
+    tag: str
+    role: str | None
+    name: str
+    test_id: str | None
+    input_type: str | None
+    visible: bool
+    enabled: bool
+    href_origin: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class DomInspectResult:
+    """Bounded accessibility/DOM summary with element refs (BACT-003, BACT-005, BACT-011)."""
+
+    tab_id: str
+    page_generation: int
+    title: str
+    safe_origin: str | None
+    element_count: int
+    elements: tuple[DomElementSummary, ...]
+    truncated: bool
+    observed_at: str
+
+
+@dataclass(frozen=True, slots=True)
+class PageContentResult:
+    """Bounded text and optional HTML extraction from the active browser tab."""
+
+    tab_id: str
+    page_generation: int
+    title: str
+    safe_origin: str | None
+    text: str
+    html: str | None
+    text_truncated: bool
+    html_truncated: bool
+    observed_at: str
+
+
+@dataclass(frozen=True, slots=True)
+class ScreenshotResult:
+    """Bounded PNG/JPEG viewport screenshot captured under privacy guard (BACT-011)."""
+
+    data: bytes = field(repr=False)
+    width: int
+    height: int
+    mime_type: Literal["image/png", "image/jpeg"]
+    tab_id: str
+    page_generation: int
+    size_bytes: int
+    sha256: str
+    redacted: bool = True
+
+
+@dataclass(frozen=True, slots=True)
+class DownloadResult:
+    """Bounded, safe-temp-path download result with SHA-256 integrity digest."""
+
+    filename: str
+    suggested_filename: str
+    mime_type: str | None
+    size_bytes: int
+    sha256: str
+    temp_path: str
+    safe_origin: str | None
+
+
+@dataclass(frozen=True, slots=True)
+class BrowserNetworkPolicy:
+    """Sentinel/Egress-aware network and JS rendering policy for Chromium contexts (R5).
+
+    Defaults are strictly fail-closed: JS denied, no external hosts allowed, no private IPs.
+    """
+
+    js_policy: JsPolicyMode = "deny"
+    js_allowed_origins: frozenset[str] = frozenset()
+    allowed_hosts: frozenset[str] = frozenset()
+    allow_https: bool = True
+    allow_http: bool = False
+    allow_private_addrs: frozenset[str] = frozenset()
+    allow_subresources: bool = False
+    max_download_bytes: int = 2 * 1024 * 1024
+
+    def __post_init__(self) -> None:
+        if self.js_policy not in ("deny", "allowlist", "session"):
+            raise ValueError("invalid js_policy")
+        if not (1024 <= self.max_download_bytes <= 10 * 1024 * 1024):
+            raise ValueError("invalid max_download_bytes")
+
+    @staticmethod
+    def _is_private_or_special_ip(host: str) -> bool:
+        try:
+            addr = ipaddress.ip_address(host.strip("[]"))
+        except ValueError:
+            return False
+        return bool(
+            addr.is_private
+            or addr.is_loopback
+            or addr.is_link_local
+            or addr.is_multicast
+            or addr.is_reserved
+            or addr.is_unspecified
+        )
+
+    @staticmethod
+    def _normalize_origin(url: str) -> str | None:
+        try:
+            parts = urlsplit(url)
+        except ValueError:
+            return None
+        scheme = parts.scheme.lower()
+        host = (parts.hostname or "").lower()
+        if scheme not in ("http", "https") or not host:
+            return None
+        port = parts.port
+        default_port = 443 if scheme == "https" else 80
+        host_net = f"[{host}]" if ":" in host else host
+        if port is not None and port != default_port:
+            return f"{scheme}://{host_net}:{port}"
+        return f"{scheme}://{host_net}"
+
+    def is_url_allowed(self, url: str) -> tuple[bool, str]:
+        """Validate URL against scheme, host allowlist, and private/loopback IP guards."""
+        if (
+            not isinstance(url, str)
+            or not url
+            or len(url) > 2048
+            or "\\" in url
+            or any(ord(c) < 32 or ord(c) == 127 or c.isspace() for c in url)
+        ):
+            return False, "invalid_url"
+        try:
+            parts = urlsplit(url)
+        except ValueError:
+            return False, "invalid_url"
+        scheme = parts.scheme.lower()
+        if scheme not in ("http", "https"):
+            return False, f"disallowed_scheme:{scheme or 'empty'}"
+        if scheme == "https" and not self.allow_https:
+            return False, "https_disabled"
+        if scheme == "http" and not self.allow_http:
+            return False, "http_disabled"
+        if parts.username is not None or parts.password is not None:
+            return False, "embedded_credentials"
+        host = (parts.hostname or "").lower()
+        if not host or not host.isascii():
+            return False, "invalid_host"
+
+        # Block localhost / private / loopback / link-local / metadata targets unless explicitly allowed.
+        if host in ("localhost", "localhost.localdomain") or host.endswith(".localhost"):
+            if host not in self.allow_private_addrs and "127.0.0.1" not in self.allow_private_addrs:
+                return False, "private_host_blocked"
+        elif self._is_private_or_special_ip(host) and host not in self.allow_private_addrs:
+            return False, "private_ip_blocked"
+
+        if not self.allowed_hosts:
+            return False, "no_allowed_hosts"
+        if "*" not in self.allowed_hosts and host not in self.allowed_hosts:
+            return False, "host_not_allowed"
+        return True, "allowed"
+
+    def is_js_allowed_for_url(self, url: str) -> bool:
+        """Return True only if JS execution is explicitly permitted for this URL."""
+        if self.js_policy == "deny":
+            return False
+        allowed, _ = self.is_url_allowed(url)
+        if not allowed:
+            return False
+        if self.js_policy == "session":
+            return True
+        # allowlist mode: match exact normalized origin or hostname
+        origin = self._normalize_origin(url)
+        try:
+            host = (urlsplit(url).hostname or "").lower()
+        except ValueError:
+            return False
+        normalized_allow = {item.strip().lower().rstrip("/") for item in self.js_allowed_origins if item.strip()}
+        return bool((origin and origin in normalized_allow) or (host and host in normalized_allow))
+
+
+@dataclass(frozen=True, slots=True)
+class EscalationDecision:
+    """Deterministic escalation decision across Search / HTTP / Static / JS / Interactive tiers."""
+
+    selected_tier: WebTier
+    attempted_tiers: tuple[WebTier, ...]
+    escalated: bool
+    reason: str
+    js_required_signals: tuple[str, ...] = ()
+    allow_js: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -400,3 +911,80 @@ def validate_browser_url(
 
 
 IdFactory = Callable[[], str]
+
+
+_EXTERNAL_COMMIT_DOM_TOKENS: frozenset[str] = frozenset(
+    {
+        "purchase",
+        "checkout",
+        "pay",
+        "payment",
+        "buy",
+        "order",
+        "place order",
+        "submit",
+        "delete",
+        "remove",
+        "destroy",
+        "publish",
+        "send",
+        "transfer",
+        "wire",
+        "authorize",
+        "approve",
+        "revoke",
+        "confirm",
+        "close account",
+        "change password",
+        "book",
+        "reserve",
+    }
+)
+
+
+def classify_dom_side_effect(
+    action: str,
+    *,
+    selector: str | None = None,
+    label: str | None = None,
+    dom_attributes: dict[str, object] | None = None,
+    form_method: str | None = None,
+    form_action: str | None = None,
+    current_url: str | None = None,
+) -> ActionSideEffectClass:
+    """Classify browser action side-effect using DOM/form/URL context, not just tool name (R16-07)."""
+    base = get_action_policy(action).side_effect_class
+    if base == ActionSideEffectClass.EXTERNAL_COMMIT:
+        return ActionSideEffectClass.EXTERNAL_COMMIT
+
+    meth = (form_method or "").strip().upper()
+    if meth in ("POST", "PUT", "PATCH", "DELETE"):
+        return ActionSideEffectClass.EXTERNAL_COMMIT
+
+    attrs = dom_attributes or {}
+    attr_type = str(attrs.get("type") or "").strip().lower()
+    if attr_type == "submit":
+        return ActionSideEffectClass.EXTERNAL_COMMIT
+
+    haystack_parts = [
+        selector or "",
+        label or "",
+        form_action or "",
+        str(attrs.get("aria-label") or ""),
+        str(attrs.get("name") or ""),
+        str(attrs.get("id") or ""),
+        str(attrs.get("data-action") or ""),
+        str(attrs.get("data-testid") or ""),
+        str(attrs.get("value") or ""),
+    ]
+    haystack = " ".join(haystack_parts).lower()
+    if any(tok in haystack for tok in _EXTERNAL_COMMIT_DOM_TOKENS):
+        return ActionSideEffectClass.EXTERNAL_COMMIT
+
+    url_low = (current_url or "").lower()
+    if action in ("click", "press", "submit") and any(
+        seg in url_low for seg in ("/checkout", "/payment", "/billing", "/transfer", "/delete", "/admin/delete")
+    ):
+        return ActionSideEffectClass.EXTERNAL_COMMIT
+
+    return base

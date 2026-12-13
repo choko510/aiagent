@@ -16,12 +16,14 @@ from .contracts import (
     GenerationLimits,
     GenerationRequestV1,
     RevisionRequestV1,
-    apply_partial_revision,
     assert_safe_artifact_id,
     extract_referenced_image_ids,
     sanitize_filename,
     validate_plan,
 )
+from .inspector import summarize_visual_qa_status
+from .repair import RepairBounds, run_bounded_repair_loop
+from .revision import ModelGatewayRevisionAdapter, diff_plans, plan_and_apply_revision
 from .storage_port import ScopedArtifactReadPort
 from .store import (
     AdmittedImageResolver,
@@ -33,7 +35,6 @@ from .store import (
     utc_future_iso,
     utc_now_iso,
 )
-from .versioning_and_deckcraft import ArtifactVersionStore, inspect_and_repair_artifact, verify_deckcraft_binary
 from .worker import ArtifactWorker, SubprocessArtifactWorker
 
 
@@ -86,6 +87,9 @@ class ArtifactGenerationService:
         limits: GenerationLimits | None = None,
         retention_days: int = 14,
         isolation_note: str = "isolated subprocess worker",
+        repair_bounds: RepairBounds | None = None,
+        repair_planner: Any = None,
+        revision_gateway_adapter: ModelGatewayRevisionAdapter | None = None,
     ) -> None:
         self.store = store
         self.blobs = blobs
@@ -99,9 +103,20 @@ class ArtifactGenerationService:
         self.retention_days = retention_days
         self.isolation_note = isolation_note
         self.read_port = ScopedArtifactReadPort(artgen_store=store, artgen_blobs=blobs)
-        self.version_store = ArtifactVersionStore()
-        self.deckcraft_probe = verify_deckcraft_binary(binary_path=None, expected_sha256=None)
-        self._inspect_and_repair = inspect_and_repair_artifact
+        self.repair_bounds = repair_bounds or RepairBounds(max_candidate_bytes=self.limits.max_output_bytes)
+        self._repair_planner = repair_planner
+        self._revision_gateway_adapter = revision_gateway_adapter
+
+    @staticmethod
+    def _enrich_inspection_status(inspection_dict: dict[str, Any]) -> dict[str, Any]:
+        enriched = dict(inspection_dict)
+        vqa = summarize_visual_qa_status(
+            visual_qa_performed=bool(enriched.get("visualQaPerformed", False)),
+            defects=list(enriched.get("defects") or []),
+            structural_passed=bool(enriched.get("passed", False)),
+        )
+        enriched.update(vqa)
+        return enriched
 
     def _unseal_record(
         self, principal: Principal, rec: GeneratedArtifactRecord
@@ -180,6 +195,8 @@ class ArtifactGenerationService:
         request: GenerationRequestV1,
         *,
         cancel_event: threading.Event | None = None,
+        cancel_check: Callable[[], bool] | None = None,
+        rss_mb_provider: Callable[[], float] | None = None,
         pre_commit_fence: Callable[[], None] | None = None,
         commit_tx_fence: Callable[[Any], None] | None = None,
     ) -> dict[str, Any]:
@@ -231,6 +248,7 @@ class ArtifactGenerationService:
                 limits=self.limits,
                 timeout_seconds=timeout_s,
                 cancel_event=cancel_event,
+                allow_defects=True,
             )
         except ArtifactGenError as exc:
             job_status = (
@@ -271,23 +289,43 @@ class ArtifactGenerationService:
                     "VERIFICATION_FAILED", f"embedded image digest changed before commit: {img_id}", http_status=409
                 )
 
+        initial_plan_dict = typed_plan.model_dump(mode="json")
+        worker_res, effective_plan_dict, repair_state = run_bounded_repair_loop(
+            worker=self.worker,
+            fmt=request.format,
+            original_plan_dict=initial_plan_dict,
+            initial_result=worker_res,
+            images=images,
+            parent_artifact_id=request.parentArtifactId,
+            limits=self.limits,
+            timeout_seconds=timeout_s,
+            bounds=self.repair_bounds,
+            cancel_event=cancel_event,
+            cancel_check=cancel_check,
+            rss_mb_provider=rss_mb_provider,
+            repair_planner=self._repair_planner,
+        )
+        if repair_state.get("cancelled") or (cancel_check is not None and cancel_check()):
+            self.store.finish_job_failed(principal, job_id, status="cancelled", error_code="CANCELLED")
+            raise ArtifactGenError("CANCELLED", "generation cancelled during repair loop", http_status=409)
+        if not worker_res.inspection.passed:
+            self.store.finish_job_failed(principal, job_id, status="failed", error_code="QUALITY_CHECK_FAILED")
+            defect_codes = [str(d.get("code")) for d in worker_res.inspection.defects if d.get("severity") == "error"]
+            raise ArtifactGenError(
+                "QUALITY_CHECK_FAILED",
+                f"artifact failed structural/visual quality inspection: {', '.join(defect_codes) or 'unknown'}",
+                http_status=422,
+            )
+
         artifact_id = str(uuid7())
         version_group_id = parent_rec.version_group_id if parent_rec is not None else artifact_id
-        _insp_fn = getattr(self, "_inspect_and_repair", None)
-        if callable(_insp_fn) and worker_res.inspection is not None:
-            _summary_pages = [str(getattr(worker_res.inspection, "summary", None) or request.format)]
-            _repaired_pages, _q_report = _insp_fn(pages=_summary_pages)
-            if not _q_report.passed:
-                self.store.finish_job_failed(principal, job_id, status="failed", error_code="QUALITY_CHECK_FAILED")
-                raise ArtifactGenError(
-                    "QUALITY_CHECK_FAILED", "artifact structural quality check failed", http_status=422
-                )
         version_number = None if parent_rec is not None else 1
 
         storage_key, sha256_hex_val, byte_len = self.blobs.put_blob(principal, artifact_id, worker_res.content)
         manifest_dict = worker_res.manifest.to_dict()
-        inspection_dict = worker_res.inspection.to_dict()
-        plan_dict = typed_plan.model_dump(mode="json")
+        manifest_dict["repairState"] = repair_state
+        inspection_dict = self._enrich_inspection_status(worker_res.inspection.to_dict())
+        plan_dict = effective_plan_dict
         if self.blobs.encrypted_at_rest:
             stored_manifest = self.blobs.seal_json(
                 principal, artifact_id, sha256_hex_val, manifest_dict, purpose="manifest"
@@ -398,6 +436,7 @@ class ArtifactGenerationService:
             "artifact": artifact_ref_dict(rec, manifest=manifest_dict),
             "manifest": manifest_dict,
             "inspection": inspection_dict,
+            "repairState": repair_state,
         }
 
     def revise(
@@ -407,7 +446,9 @@ class ArtifactGenerationService:
         revision: RevisionRequestV1,
         *,
         cancel_event: threading.Event | None = None,
+        cancel_check: Callable[[], bool] | None = None,
         commit_tx_fence: Callable[[Any], None] | None = None,
+        gateway_adapter: ModelGatewayRevisionAdapter | None = None,
     ) -> dict[str, Any]:
         safe_parent_id = assert_safe_artifact_id(parent_artifact_id, field_name="parentArtifactId")
         parent = self.store.get_artifact(principal, safe_parent_id)
@@ -434,7 +475,14 @@ class ArtifactGenerationService:
             )
 
         _, _, parent_plan = self._unseal_record(principal, parent)
-        revised_plan = apply_partial_revision(parent.format, parent_plan, revision)
+        revised_plan, rev_plan = plan_and_apply_revision(
+            parent.format,
+            parent_plan,
+            revision,
+            parent_artifact_id=parent.id,
+            parent_file_name=parent.file_name,
+            gateway_adapter=gateway_adapter or self._revision_gateway_adapter,
+        )
         next_file_name = (
             sanitize_filename(revision.fileName, parent.format) if revision.fileName is not None else parent.file_name
         )
@@ -458,10 +506,111 @@ class ArtifactGenerationService:
             runId=parent.run_id,
             timeoutSeconds=revision.timeoutSeconds,
         )
-        out = self.generate(principal, req, cancel_event=cancel_event, commit_tx_fence=commit_tx_fence)
+        out = self.generate(
+            principal,
+            req,
+            cancel_event=cancel_event,
+            cancel_check=cancel_check,
+            commit_tx_fence=commit_tx_fence,
+        )
         out["reviseMode"] = "plan_regeneration"
         out["roundTripEditSupported"] = False
         out["parentSha256"] = parent.content_sha256
+        out["revisionStatus"] = rev_plan.status
+        out["editClassification"] = rev_plan.edit_classification
+        out["revisionPlan"] = rev_plan.to_dict()
+        return out
+
+    def compare_versions(
+        self,
+        principal: Principal,
+        artifact_id: str,
+        other_id: str,
+    ) -> dict[str, Any]:
+        """Compare two owner-scoped artifact versions (structure, plan diff, inspection diff, and byte delta)."""
+        base_rec = self._require_live_artifact(principal, artifact_id)
+        other_rec = self._require_live_artifact(principal, other_id)
+        if base_rec.format != other_rec.format:
+            raise ArtifactGenError(
+                "INVALID_REQUEST",
+                f"cannot compare artifacts of different formats: {base_rec.format} vs {other_rec.format}",
+                http_status=422,
+            )
+        base_m, base_i, base_p = self._unseal_record(principal, base_rec)
+        other_m, other_i, other_p = self._unseal_record(principal, other_rec)
+        plan_diff = diff_plans(base_rec.format, base_p, other_p)
+        base_defects = list(base_i.get("defects") or [])
+        other_defects = list(other_i.get("defects") or [])
+        return {
+            "baseArtifact": artifact_ref_dict(base_rec, manifest=base_m),
+            "otherArtifact": artifact_ref_dict(other_rec, manifest=other_m),
+            "sameVersionGroup": base_rec.version_group_id == other_rec.version_group_id,
+            "sha256Changed": base_rec.content_sha256 != other_rec.content_sha256,
+            "byteSizeDelta": other_rec.byte_length - base_rec.byte_length,
+            "planDiff": plan_diff,
+            "inspectionDiff": {
+                "basePassed": bool(base_i.get("passed", False)),
+                "otherPassed": bool(other_i.get("passed", False)),
+                "baseDefectCount": len(base_defects),
+                "otherDefectCount": len(other_defects),
+                "defectCountDelta": len(other_defects) - len(base_defects),
+                "baseSlideCount": base_i.get("slideCount"),
+                "otherSlideCount": other_i.get("slideCount"),
+                "basePageCount": base_i.get("pageCount"),
+                "otherPageCount": other_i.get("pageCount"),
+                "baseSheetCount": base_i.get("sheetCount"),
+                "otherSheetCount": other_i.get("sheetCount"),
+            },
+        }
+
+    def rollback_version(
+        self,
+        principal: Principal,
+        artifact_id: str,
+        *,
+        target_version: int | None = None,
+        target_artifact_id: str | None = None,
+        idempotency_key: str | None = None,
+    ) -> dict[str, Any]:
+        """Safely rollback to an earlier immutable version by creating a new version restored from the target."""
+        current = self._require_live_artifact(principal, artifact_id)
+        versions = [v for v in self.store.list_versions(principal, current.version_group_id) if v.status != "revoked"]
+        target: GeneratedArtifactRecord | None = None
+        if target_artifact_id is not None:
+            safe_target_id = assert_safe_artifact_id(target_artifact_id, field_name="targetArtifactId")
+            target = next((v for v in versions if v.id == safe_target_id), None)
+        elif target_version is not None:
+            target = next((v for v in versions if v.version_number == int(target_version)), None)
+        elif current.parent_artifact_id is not None:
+            target = next((v for v in versions if v.id == current.parent_artifact_id), None)
+
+        if target is None:
+            raise ArtifactGenError("PARENT_NOT_FOUND", "rollback target version not found", http_status=404)
+        if target.id == current.id:
+            raise ArtifactGenError(
+                "REVISION_NO_EFFECTIVE_CHANGE",
+                "rollback target is already the current version",
+                http_status=422,
+            )
+
+        _, _, target_plan = self._unseal_record(principal, target)
+        req = GenerationRequestV1(
+            format=current.format,
+            fileName=current.file_name,
+            plan=target_plan,
+            parentArtifactId=current.id,
+            idempotencyKey=idempotency_key,
+            taskId=current.task_id,
+            runId=current.run_id,
+        )
+        out = self.generate(principal, req)
+        out["rollback"] = {
+            "rolledBackFromArtifactId": current.id,
+            "rolledBackFromVersion": current.version_number,
+            "restoredFromArtifactId": target.id,
+            "restoredFromVersion": target.version_number,
+            "preservedOriginalVersions": True,
+        }
         return out
 
     def list_artifacts(self, principal: Principal, *, limit: int = 50) -> list[dict[str, Any]]:
@@ -485,7 +634,7 @@ class ArtifactGenerationService:
         return {
             "artifact": artifact_ref_dict(rec, manifest=manifest),
             "manifest": manifest,
-            "inspection": inspection,
+            "inspection": self._enrich_inspection_status(inspection),
             "versions": versions,
         }
 
@@ -498,7 +647,7 @@ class ArtifactGenerationService:
     ) -> dict[str, Any]:
         rec = self._require_live_artifact(principal, artifact_id)
         manifest, raw_inspection, _ = self._unseal_record(principal, rec)
-        inspection = dict(raw_inspection)
+        inspection = self._enrich_inspection_status(raw_inspection)
         art_ref = artifact_ref_dict(rec, manifest=manifest)
         if preview_mode == "visual" and not inspection.get("visualPreviewAvailable", False):
             return {

@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import os
 import re
-from dataclasses import dataclass
+from collections.abc import Mapping
+from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Annotated, Any, Final, Literal
 
 from aiagent_domain import is_uuid7
@@ -77,18 +79,47 @@ def artgen_availability_decision(
     profile: str | None = None,
     enabled_env: str | None = None,
     attested_worker_env: str | None = None,
+    env: Mapping[str, str] | None = None,
 ) -> tuple[bool, str]:
-    """Default-off and production hard-off fail-closed availability policy."""
+    """Default-off and production fail-closed availability policy aligned with capability_gate (R16-01 / SPEC-GAP-0066)."""
     del attested_worker_env  # bare env self-assertion must never unlock production
+    eff_env = env if env is not None else os.environ
     enabled = (
-        (enabled_env if enabled_env is not None else os.environ.get("AIAGENT_ARTIFACT_GEN_ENABLED", "0"))
-        .strip()
-        .lower()
+        (enabled_env if enabled_env is not None else eff_env.get("AIAGENT_ARTIFACT_GEN_ENABLED", "0")).strip().lower()
     )
     if enabled not in {"1", "true", "yes", "on"}:
         return False, "ARTGEN_DISABLED"
-    eff_profile = (profile if profile is not None else os.environ.get("AIAGENT_PROFILE", "production")).strip().lower()
+    eff_profile = (profile if profile is not None else eff_env.get("AIAGENT_PROFILE", "production")).strip().lower()
     if eff_profile == "production":
+        isolated_worker = eff_env.get("AIAGENT_ARTIFACT_GEN_ISOLATED_WORKER", "").strip().lower()
+        if isolated_worker in {"1", "true", "yes", "on"}:
+            from aiagent_core.capability_gate import (
+                has_cross_subsystem_worker_identity_collision,
+                verify_isolated_worker_attestation,
+            )
+
+            if not has_cross_subsystem_worker_identity_collision(eff_env):
+                raw_att = eff_env.get("AIAGENT_ARTIFACT_GEN_WORKER_ATTESTATION", "").strip()
+                if not raw_att:
+                    att_file = eff_env.get("AIAGENT_ARTIFACT_GEN_WORKER_ATTESTATION_FILE", "").strip()
+                    if att_file:
+                        try:
+                            p = Path(att_file)
+                            if p.is_file():
+                                raw_att = p.read_text(encoding="utf-8").strip()
+                        except OSError:
+                            raw_att = ""
+                attested_ok, _unmet = verify_isolated_worker_attestation(
+                    raw_att,
+                    env=eff_env,
+                    expected_worker_identity=eff_env.get("AIAGENT_ARTIFACT_GEN_WORKER_IDENTITY", "").strip() or None,
+                    expected_deployment_identity=eff_env.get("AIAGENT_DEPLOYMENT_IDENTITY", "").strip() or None,
+                    expected_runtime_config_digest=eff_env.get("AIAGENT_ARTIFACT_GEN_RUNTIME_CONFIG_DIGEST", "").strip()
+                    or None,
+                    require_bindings=True,
+                )
+                if attested_ok:
+                    return True, "OK_ISOLATED_WORKER"
         return False, "ARTGEN_PRODUCTION_DISABLED"
     return True, "OK"
 
@@ -586,6 +617,20 @@ class PptxSlidePatchV1(_StrictModel):
     slide: PptxSlideSpec
 
 
+class XlsxCellPatchV1(_StrictModel):
+    sheet: str = Field(min_length=1, max_length=31)
+    cell: str = Field(min_length=2, max_length=12)
+    value: XlsxCellValue
+
+    @field_validator("cell")
+    @classmethod
+    def _check_cell(cls, v: str) -> str:
+        c = v.strip().upper()
+        if not _CELL_REF_RE.fullmatch(c):
+            raise ValueError("invalid cell coordinate")
+        return c
+
+
 class GenerationRequestV1(_StrictModel):
     schemaVersion: Literal["1.0"] = "1.0"
     format: ArtifactFormat
@@ -616,8 +661,12 @@ class RevisionRequestV1(_StrictModel):
     fileName: str | None = Field(default=None, min_length=1, max_length=160)
     plan: dict[str, Any] | None = None
     slideUpdates: list[PptxSlidePatchV1] = Field(default_factory=list, max_length=100)
+    sectionUpdates: list[dict[str, Any]] = Field(default_factory=list, max_length=100)
+    pageUpdates: list[dict[str, Any]] = Field(default_factory=list, max_length=100)
+    sheetUpdates: list[dict[str, Any]] = Field(default_factory=list, max_length=20)
+    cellUpdates: list[XlsxCellPatchV1] = Field(default_factory=list, max_length=500)
     title: str | None = Field(default=None, min_length=1, max_length=300)
-    instruction: str | None = Field(default=None, max_length=500)
+    instruction: str | None = Field(default=None, max_length=1000)
     idempotencyKey: str | None = Field(default=None, min_length=1, max_length=256)
     timeoutSeconds: float | None = Field(default=None, gt=0.1, le=30.0)
     editMode: Literal["plan_regeneration", "file_edit", "round_trip_edit", "in_place_edit"] = "plan_regeneration"
@@ -627,8 +676,20 @@ class RevisionRequestV1(_StrictModel):
 
     @model_validator(mode="after")
     def _check_nonempty_revision(self) -> RevisionRequestV1:
-        if self.plan is None and not self.slideUpdates and self.title is None:
-            raise ValueError("revision must provide plan, slideUpdates, or title")
+        has_instruction = bool(self.instruction and self.instruction.strip())
+        if (
+            self.plan is None
+            and not self.slideUpdates
+            and not self.sectionUpdates
+            and not self.pageUpdates
+            and not self.sheetUpdates
+            and not self.cellUpdates
+            and self.title is None
+            and not has_instruction
+        ):
+            raise ValueError(
+                "revision must provide plan, slideUpdates, sectionUpdates, pageUpdates, sheetUpdates, cellUpdates, title, or instruction"
+            )
         return self
 
 
@@ -638,37 +699,47 @@ def apply_partial_revision(
     revision: RevisionRequestV1,
 ) -> dict[str, Any]:
     """Produce a revised plan dict from a parent plan without mutating the parent."""
-    if revision.plan is not None:
-        candidate = dict(revision.plan)
-        candidate.setdefault("format", parent_format)
-        validate_plan(parent_format, candidate)
-        return candidate
-    if parent_format != "pptx" and revision.slideUpdates:
-        raise ArtifactGenError("INVALID_REQUEST", "slideUpdates is only supported for pptx artifacts")
-    merged = json_deepcopy_dict(parent_plan_dict)
-    if revision.title is not None:
-        merged["title"] = revision.title
-    if parent_format == "pptx" and revision.slideUpdates:
-        slides = list(merged.get("slides", []))
-        for patch in revision.slideUpdates:
-            idx = patch.slideNumber - 1
-            if idx < 0 or idx >= len(slides):
-                raise ArtifactGenError(
-                    "INVALID_REQUEST",
-                    f"slideNumber {patch.slideNumber} out of range (1..{len(slides)})",
-                )
-            slide_dict = patch.slide.model_dump(mode="json")
-            slide_dict["slideNumber"] = patch.slideNumber
-            slides[idx] = slide_dict
-        merged["slides"] = slides
-    validate_plan(parent_format, merged)
-    return merged
+    from .revision import plan_and_apply_revision
+
+    revised, _rev_plan = plan_and_apply_revision(parent_format, parent_plan_dict, revision)
+    return revised
 
 
 def json_deepcopy_dict(obj: dict[str, Any]) -> dict[str, Any]:
     import json
 
     return json.loads(json.dumps(obj, ensure_ascii=False))  # type: ignore[no-any-return]
+
+
+@dataclass(frozen=True, slots=True)
+class InspectionDefectV1:
+    code: str
+    severity: Literal["error", "warning"]
+    location: str
+    message: str
+    repairable: bool = False
+    details: dict[str, Any] = field(default_factory=dict)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "code": self.code,
+            "severity": self.severity,
+            "location": self.location,
+            "message": self.message,
+            "repairable": self.repairable,
+            "details": dict(self.details),
+        }
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> InspectionDefectV1:
+        return cls(
+            code=str(data["code"]),
+            severity="error" if data.get("severity") == "error" else "warning",
+            location=str(data.get("location") or "document"),
+            message=str(data.get("message") or ""),
+            repairable=bool(data.get("repairable", False)),
+            details=dict(data.get("details") or {}),
+        )
 
 
 @dataclass(frozen=True, slots=True)
@@ -695,6 +766,10 @@ class InspectionReportV1:
     visual_preview_reason: str | None
     structured_preview: dict[str, Any] | None = None
     visual_qa_performed: bool = False
+    defects: list[dict[str, Any]] = field(default_factory=list)
+    inspection_capabilities: dict[str, Any] = field(default_factory=dict)
+    inspection_limitations: list[str] = field(default_factory=list)
+    visual_qa_metrics: dict[str, Any] | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -720,6 +795,10 @@ class InspectionReportV1:
             "visualPreviewReason": self.visual_preview_reason,
             "visualQaPerformed": self.visual_qa_performed,
             "structuredPreview": self.structured_preview,
+            "defects": list(self.defects),
+            "inspectionCapabilities": dict(self.inspection_capabilities),
+            "inspectionLimitations": list(self.inspection_limitations),
+            "visualQaMetrics": self.visual_qa_metrics,
         }
 
     @classmethod
@@ -747,6 +826,10 @@ class InspectionReportV1:
             visual_preview_reason=data.get("visualPreviewReason"),
             structured_preview=data.get("structuredPreview"),
             visual_qa_performed=bool(data.get("visualQaPerformed", False)),
+            defects=list(data.get("defects") or []),
+            inspection_capabilities=dict(data.get("inspectionCapabilities") or {}),
+            inspection_limitations=list(data.get("inspectionLimitations") or []),
+            visual_qa_metrics=data.get("visualQaMetrics"),
         )
 
 

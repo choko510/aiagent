@@ -10682,6 +10682,8 @@ pub mod wasm_net {
                     | "task_inspect"
                     | "memory_revisions"
                     | "artifact_preview"
+                    | "artifact_detail"
+                    | "artifact_compare"
                     | "artifact_versions"
                     | "mm_load_context"
             );
@@ -11387,14 +11389,56 @@ pub mod wasm_net {
                             "refresh_console",
                         ))
                         .map_err(|e| e.to_owned()),
-                    // Console: Browser Takeover
-                    "browser_takeover_start" | "browser_takeover_complete" | "browser_takeover_abort" => {
+                    // Console: Browser Takeover & Login Handoff (R9/R10)
+                    "browser_takeover_status" => check_seg(&target_id)
+                        .map(|()| (
+                            HttpMethod::Get,
+                            client_transport::routes::route_browser_takeover(&target_id, "status"),
+                            None,
+                            "refresh_console",
+                        ))
+                        .map_err(|e| e.to_owned()),
+                    "browser_takeover_ticket" => check_seg(&target_id)
+                        .map(|()| (
+                            HttpMethod::Post,
+                            client_transport::routes::route_browser_takeover(&target_id, "ticket"),
+                            Some(payload_json.unwrap_or_else(|| r#"{"reason":"NEEDS_LOGIN"}"#.to_owned())),
+                            "refresh_console",
+                        ))
+                        .map_err(|e| e.to_owned()),
+                    "browser_takeover_handback" => check_seg(&target_id)
+                        .map(|()| (
+                            HttpMethod::Post,
+                            client_transport::routes::route_browser_takeover(&target_id, "handback"),
+                            Some(payload_json.unwrap_or_else(|| r#"{"storageStateAttached":false}"#.to_owned())),
+                            "refresh_console",
+                        ))
+                        .map_err(|e| e.to_owned()),
+                    "browser_takeover_redeem"
+                    | "browser_takeover_authenticate"
+                    | "browser_takeover_input" => {
+                        let sub_act = action.trim_start_matches("browser_takeover_");
+                        check_seg(&target_id).map_err(|e| e.to_owned()).and_then(|()| {
+                            let body = payload_json.ok_or_else(|| {
+                                format!("Protocol error ({action}): missing JSON payload for takeover/{sub_act}")
+                            })?;
+                            Ok((
+                                HttpMethod::Post,
+                                client_transport::routes::route_browser_takeover(&target_id, sub_act),
+                                Some(body),
+                                "refresh_console",
+                            ))
+                        })
+                    }
+                    "browser_takeover_start"
+                    | "browser_takeover_complete"
+                    | "browser_takeover_abort" => {
                         let sub_act = action.trim_start_matches("browser_takeover_");
                         check_seg(&target_id)
                             .map(|()| (
                                 HttpMethod::Post,
                                 client_transport::routes::route_browser_takeover(&target_id, sub_act),
-                                Some("{}".to_owned()),
+                                Some(payload_json.unwrap_or_else(|| "{}".to_owned())),
                                 "refresh_console",
                             ))
                             .map_err(|e| e.to_owned())
@@ -11488,7 +11532,7 @@ pub mod wasm_net {
                             ))
                             .map_err(|e| e.to_owned())
                     }
-                    // Console: Artifacts
+                    // Console: Artifacts (R12 / SPEC-GAP-0067)
                     "artifact_preview" => check_seg(&target_id)
                         .map(|()| (
                             HttpMethod::Get,
@@ -11497,6 +11541,51 @@ pub mod wasm_net {
                             "artifact_preview",
                         ))
                         .map_err(|e| e.to_owned()),
+                    "artifact_detail" => check_seg(&target_id)
+                        .map(|()| (
+                            HttpMethod::Get,
+                            format!("{}/{target_id}", client_transport::routes::ROUTE_ARTIFACTS_GENERATED),
+                            None,
+                            "artifact_detail",
+                        ))
+                        .map_err(|e| e.to_owned()),
+                    "artifact_compare" => {
+                        let other_id = extra.clone().unwrap_or_default();
+                        check_seg(&target_id)
+                            .and_then(|()| check_seg(&other_id))
+                            .map(|()| (
+                                HttpMethod::Get,
+                                format!(
+                                    "{}/{target_id}/compare?other_id={other_id}",
+                                    client_transport::routes::ROUTE_ARTIFACTS_GENERATED
+                                ),
+                                None,
+                                "artifact_compare",
+                            ))
+                            .map_err(|e| e.to_owned())
+                    }
+                    "artifact_rollback" => {
+                        let target_ver_id = extra.clone().unwrap_or_default();
+                        check_seg(&target_id)
+                            .map_err(|e| e.to_owned())
+                            .and_then(|()| {
+                                check_seg(&target_ver_id).map_err(|e| e.to_owned())?;
+                                crate::workspace_contracts::build_artifact_rollback_request(
+                                    Some(&target_ver_id),
+                                    None,
+                                )
+                                .map(|v| (
+                                    HttpMethod::Post,
+                                    format!(
+                                        "{}/{target_id}/rollback",
+                                        client_transport::routes::ROUTE_ARTIFACTS_GENERATED
+                                    ),
+                                    Some(v.to_string()),
+                                    "artifact_rollback",
+                                ))
+                                .map_err(|e| e.to_string())
+                            })
+                    }
                     "artifact_delete" => check_seg(&target_id)
                         .map(|()| (
                             HttpMethod::Delete,
@@ -12026,6 +12115,18 @@ pub mod wasm_net {
                                     .and_then(|v| v.get("artifact"))
                                     .or(val_opt.as_ref());
                                 let prev_obj = val_opt.as_ref().and_then(|v| v.get("preview"));
+                                let preview_kind = prev_obj
+                                    .and_then(|p| p.get("kind").and_then(|s| s.as_str()))
+                                    .unwrap_or("structured_summary")
+                                    .to_owned();
+                                let download_url = prev_obj
+                                    .and_then(|p| p.get("downloadUrl").and_then(|s| s.as_str()))
+                                    .or_else(|| {
+                                        art_obj.and_then(|a| {
+                                            a.get("downloadUrl").and_then(|s| s.as_str())
+                                        })
+                                    })
+                                    .map(ToOwned::to_owned);
                                 let content = prev_obj
                                     .and_then(|p| {
                                         p.get("html")
@@ -12057,8 +12158,9 @@ pub mod wasm_net {
                                     })
                                     .unwrap_or_else(|| raw.clone())
                                     .chars()
-                                    .take(8192)
+                                    .take(65536)
                                     .collect();
+                                c.state.workspace.selected_artifact_id = Some(target_id.clone());
                                 c.state.workspace.selected_artifact_preview =
                                     Some(client_core::product_workspace::ArtifactPreviewSnapshot {
                                         artifact_id: target_id.clone(),
@@ -12070,6 +12172,14 @@ pub mod wasm_net {
                                             })
                                             .unwrap_or(&target_id)
                                             .to_owned(),
+                                        format: art_obj
+                                            .and_then(|a| {
+                                                a.get("format")
+                                                    .or_else(|| a.get("kind"))
+                                                    .and_then(|s| s.as_str())
+                                            })
+                                            .unwrap_or("")
+                                            .to_owned(),
                                         mime_type: art_obj
                                             .and_then(|a| {
                                                 a.get("mimeType")
@@ -12078,11 +12188,70 @@ pub mod wasm_net {
                                             })
                                             .unwrap_or("text/plain")
                                             .to_owned(),
+                                        preview_kind,
                                         content,
+                                        download_url,
                                         version: art_obj
                                             .and_then(|a| a.get("version").and_then(|n| n.as_i64()))
                                             .unwrap_or(1),
+                                        sha256: art_obj
+                                            .and_then(|a| a.get("sha256").and_then(|s| s.as_str()))
+                                            .unwrap_or("")
+                                            .to_owned(),
                                     });
+                                if let Some(ref v) = val_opt
+                                    && let Some(rs) =
+                                        crate::workspace_contracts::parse_artifact_repair_state(v)
+                                {
+                                    c.state.workspace.selected_artifact_repair_state = Some(rs);
+                                }
+                            }
+                            "artifact_detail" => {
+                                if let Ok((versions, repair_state)) =
+                                    crate::workspace_contracts::parse_artifact_detail_response(&raw)
+                                {
+                                    c.state.workspace.selected_artifact_id =
+                                        Some(target_id.clone());
+                                    c.state.workspace.artifact_versions = versions;
+                                    if repair_state.is_some() {
+                                        c.state.workspace.selected_artifact_repair_state =
+                                            repair_state;
+                                    }
+                                }
+                            }
+                            "artifact_compare" => {
+                                if let Ok(cmp) =
+                                    crate::workspace_contracts::parse_artifact_compare_response(
+                                        &raw,
+                                    )
+                                {
+                                    c.state.workspace.artifact_compare_other_id = extra.clone();
+                                    c.state.workspace.selected_artifact_comparison = Some(cmp);
+                                }
+                            }
+                            "artifact_rollback" => {
+                                c.state.workspace.artifact_job_progress = None;
+                                c.state.workspace.artifact_error_detail = None;
+                                if let Some(ref v) = val_opt {
+                                    if let Some(new_id) = v
+                                        .get("artifact")
+                                        .and_then(|a| a.get("artifactId"))
+                                        .and_then(|s| s.as_str())
+                                    {
+                                        c.state.workspace.selected_artifact_id =
+                                            Some(new_id.to_owned());
+                                    }
+                                    if let Some(rs) =
+                                        crate::workspace_contracts::parse_artifact_repair_state(v)
+                                    {
+                                        c.state.workspace.selected_artifact_repair_state = Some(rs);
+                                    }
+                                    c.state.workspace.feedback_banner = Some(
+                                        "ロールバック版を作成しました (Rollback complete)."
+                                            .to_owned(),
+                                    );
+                                }
+                                should_refresh_console = true;
                             }
                             "mm_job" => {
                                 if let Some(parsed) = parsed_mm_job.take() {
@@ -12202,6 +12371,31 @@ pub mod wasm_net {
                         }
                         spawn_browser_observe(obs_sid, with_ctrl, patch_ui);
                     }
+                    if action == "artifact_rollback"
+                        && let Some(new_aid) = val_opt
+                            .as_ref()
+                            .and_then(|v| v.get("artifact"))
+                            .and_then(|a| a.get("artifactId"))
+                            .and_then(|s| s.as_str())
+                            .map(ToOwned::to_owned)
+                    {
+                        spawn_workspace_action(
+                            "artifact_preview".to_owned(),
+                            new_aid.clone(),
+                            None,
+                            None,
+                            with_ctrl,
+                            patch_ui,
+                        );
+                        spawn_workspace_action(
+                            "artifact_detail".to_owned(),
+                            new_aid,
+                            None,
+                            None,
+                            with_ctrl,
+                            patch_ui,
+                        );
+                    }
                     if should_refresh_mkt {
                         spawn_refresh_marketplace(with_ctrl, patch_ui);
                     } else if should_refresh_console {
@@ -12211,18 +12405,29 @@ pub mod wasm_net {
                     }
                 }
                 Ok((status, val_opt)) => {
-                    let detail = val_opt
-                        .as_ref()
-                        .and_then(|v| v.get("detail").and_then(|d| d.as_str()))
-                        .unwrap_or("request rejected");
+                    let parsed_err = crate::workspace_contracts::parse_artifact_error_detail(
+                        status,
+                        val_opt.as_ref(),
+                    );
+                    let detail_text = format!("{}: {}", parsed_err.code, parsed_err.message);
                     if let Some(ref handle) = idem_handle {
-                        ws_idem_settle_http_error(with_ctrl, handle, status, detail);
+                        ws_idem_settle_http_error(with_ctrl, handle, status, &detail_text);
+                    }
+                    if action.starts_with("artifact_") {
+                        with_ctrl(&mut |c| {
+                            if c.state.session.scope.session_epoch == epoch
+                                && c.state.workspace.active_request_generation == req_gen
+                            {
+                                c.state.workspace.artifact_job_progress = None;
+                                c.state.workspace.artifact_error_detail = Some(parsed_err.clone());
+                            }
+                        });
                     }
                     set_workspace_error(
                         with_ctrl,
                         epoch,
                         req_gen,
-                        format!("{action} failed (HTTP {status}): {detail}"),
+                        format!("{action} failed (HTTP {status}): {detail_text}"),
                         patch_ui,
                     );
                 }
@@ -13416,6 +13621,36 @@ pub mod wasm_net {
                                 if let Some(ref mut draft) = c.state.workspace.mcp_upgrade_draft {
                                     draft.discovered = Some(snap);
                                 }
+                            } else if refresh_target == "artifact_mutation" {
+                                c.state.workspace.artifact_job_progress = None;
+                                c.state.workspace.artifact_error_detail = None;
+                                if let Some(ref v) = val_opt {
+                                    if let Some(new_id) = v
+                                        .get("artifact")
+                                        .and_then(|a| a.get("artifactId"))
+                                        .and_then(|s| s.as_str())
+                                    {
+                                        c.state.workspace.selected_artifact_id =
+                                            Some(new_id.to_owned());
+                                    }
+                                    if let Some(rs) =
+                                        crate::workspace_contracts::parse_artifact_repair_state(v)
+                                    {
+                                        c.state.workspace.selected_artifact_repair_state = Some(rs);
+                                    }
+                                    if let Some(scopes) = v
+                                        .get("revisionPlan")
+                                        .and_then(|rp| rp.get("targetScope"))
+                                        .and_then(|s| s.as_array())
+                                    {
+                                        let list: Vec<&str> =
+                                            scopes.iter().filter_map(|x| x.as_str()).collect();
+                                        if !list.is_empty() {
+                                            c.state.workspace.last_revision_plan_summary =
+                                                Some(list.join(", "));
+                                        }
+                                    }
+                                }
                             }
                         }
                     });
@@ -13432,24 +13667,62 @@ pub mod wasm_net {
                         ws_idem_settle(with_ctrl, &idem, WsIdemSettlement::Succeeded);
                     }
                     if same_epoch {
+                        let new_artifact_id = val_opt
+                            .as_ref()
+                            .and_then(|v| v.get("artifact"))
+                            .and_then(|a| a.get("artifactId"))
+                            .and_then(|s| s.as_str())
+                            .map(ToOwned::to_owned);
                         match refresh_target {
                             "marketplace" => spawn_refresh_marketplace(with_ctrl, patch_ui),
                             "console" => spawn_refresh_console_subtab(with_ctrl, patch_ui),
+                            "artifact_mutation" => {
+                                spawn_refresh_console_subtab(with_ctrl, patch_ui);
+                                if let Some(new_aid) = new_artifact_id {
+                                    spawn_workspace_action(
+                                        "artifact_preview".to_owned(),
+                                        new_aid.clone(),
+                                        None,
+                                        None,
+                                        with_ctrl,
+                                        patch_ui,
+                                    );
+                                    spawn_workspace_action(
+                                        "artifact_detail".to_owned(),
+                                        new_aid,
+                                        None,
+                                        None,
+                                        with_ctrl,
+                                        patch_ui,
+                                    );
+                                }
+                            }
                             _ => patch_ui(),
                         }
                     }
                 }
                 Ok((status, val_opt)) => {
-                    let detail = val_opt
-                        .as_ref()
-                        .and_then(|v| v.get("detail").and_then(|d| d.as_str()))
-                        .unwrap_or("request rejected");
-                    ws_idem_settle_http_error(with_ctrl, &idem, status, detail);
+                    let parsed_err = crate::workspace_contracts::parse_artifact_error_detail(
+                        status,
+                        val_opt.as_ref(),
+                    );
+                    let detail_text = format!("{}: {}", parsed_err.code, parsed_err.message);
+                    ws_idem_settle_http_error(with_ctrl, &idem, status, &detail_text);
+                    if refresh_target == "artifact_mutation" {
+                        with_ctrl(&mut |c| {
+                            if c.state.session.scope.session_epoch == epoch
+                                && c.state.workspace.active_request_generation == req_gen
+                            {
+                                c.state.workspace.artifact_job_progress = None;
+                                c.state.workspace.artifact_error_detail = Some(parsed_err.clone());
+                            }
+                        });
+                    }
                     set_workspace_error(
                         with_ctrl,
                         epoch,
                         req_gen,
-                        format!("{label} failed (HTTP {status}): {detail}"),
+                        format!("{label} failed (HTTP {status}): {detail_text}"),
                         patch_ui,
                     );
                 }

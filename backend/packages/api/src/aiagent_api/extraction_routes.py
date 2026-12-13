@@ -20,18 +20,27 @@ from aiagent_core.capability_gate import (
 )
 from aiagent_core.resources import ResourceExhaustedError, ResourceGovernor
 from aiagent_web_extraction import PARSER_NAME, PARSER_VERSION
-from aiagent_web_extraction.adapters import to_evidence_records, to_observation_records
+from aiagent_web_extraction.adapters import (
+    CANONICAL_EVIDENCE_STORAGE_OWNER,
+    canonical_evidence_reference,
+    project_to_camp_g_evidence,
+    to_evidence_records,
+    to_observation_records,
+)
 from aiagent_web_extraction.contracts import (
     DEFAULT_LIMITS,
+    TRUST_LEVEL_UNTRUSTED_WEB,
     ExpectedFieldSpec,
     ResponseArtifact,
     SelectorQuery,
     WebExtractionError,
+    build_web_extraction_artifact,
 )
 from aiagent_web_extraction.service import (
     OwnerPrincipal,
     PostgresWebArtifactStore,
     WebExtractionService,
+    evaluate_web_extraction_production_gates,
     load_web_artifact_key_ring,
     web_extraction_availability_decision,
 )
@@ -41,8 +50,10 @@ from fastapi.responses import JSONResponse
 _MAX_JSON_BODY = 5 * 1024 * 1024  # allow up to 4 MiB HTML + JSON envelope overhead
 
 
-def _web_extraction_runtime_probe(eff_profile: str, _env: Mapping[str, str]) -> tuple[bool, str, tuple[str, ...]]:
-    allowed, reason = web_extraction_availability_decision(profile=eff_profile)
+def _web_extraction_runtime_probe(eff_profile: str, env: Mapping[str, str]) -> tuple[bool, str, tuple[str, ...]]:
+    if eff_profile.strip().lower() == "production":
+        return evaluate_web_extraction_production_gates(env=env)
+    allowed, reason = web_extraction_availability_decision(profile=eff_profile, env=env)
     return allowed, reason, () if allowed else (reason.lower(),)
 
 
@@ -181,6 +192,7 @@ def build_extraction_router(
             if (allowed and svc is not None)
             else ("subprocess_offline_rlimit" if allowed else "unavailable")
         )
+        prod_allowed, _prod_reason, prod_unmet = evaluate_web_extraction_production_gates()
         return JSONResponse(
             {
                 "enabled": allowed,
@@ -194,11 +206,16 @@ def build_extraction_router(
                 "resourceGoverned": resource_governor is not None,
                 "maxInputBytes": DEFAULT_LIMITS.max_input_bytes,
                 "maxClaims": DEFAULT_LIMITS.max_claims,
-                "developmentOnly": True,
+                "developmentOnly": not prod_allowed,
                 "retentionGcWired": True,
+                "privacyErasureWired": True,
                 "encryptionConfigured": load_web_artifact_key_ring(profile=profile) is not None,
-                "productionReady": False,
-                "note": "Offline worker only; production remains fail-closed until VM isolation is attested.",
+                "productionReady": prod_allowed,
+                "productionUnmetGates": list(prod_unmet),
+                "trustLevel": TRUST_LEVEL_UNTRUSTED_WEB,
+                "executableInstructions": False,
+                "canonicalEvidenceOwner": CANONICAL_EVIDENCE_STORAGE_OWNER,
+                "note": "Isolated offline subprocess worker; production requires enabled flag, encryption keyring, subprocess isolation, and Sentinel egress proxy.",
             }
         )
 
@@ -277,6 +294,15 @@ def build_extraction_router(
             raise _http_err(exc) from None
         return JSONResponse(revoked.metadata_dict())
 
+    @router.delete("/artifacts/{artifact_id}")
+    async def delete_artifact(artifact_id: str, p: P) -> JSONResponse:
+        svc = _service()
+        try:
+            report = svc.delete_artifact(p, artifact_id)
+        except WebExtractionError as exc:
+            raise _http_err(exc) from None
+        return JSONResponse(report.to_dict())
+
     @router.post("/artifacts/{artifact_id}/extract")
     async def extract_artifact(
         artifact_id: str,
@@ -295,8 +321,18 @@ def build_extraction_router(
         finally:
             if resource_governor is not None and lease is not None:
                 resource_governor.release(lease, run_id=op_id, lease_epoch=0)
+        ev_ref = canonical_evidence_reference(artifact_id, result.source_digest)
+        projection = project_to_camp_g_evidence(result, artifact_id=artifact_id)
+        wex_artifact = build_web_extraction_artifact(
+            result,
+            artifact_id=artifact_id,
+            evidence_reference=ev_ref,
+        )
         out = result.to_dict()
         out["artifactId"] = artifact_id
+        out["evidenceReference"] = ev_ref
+        out["evidenceProjection"] = projection.to_dict()
+        out["extractionArtifact"] = wex_artifact.to_dict()
         out["evidence"] = to_evidence_records(result, artifact_id=artifact_id)
         out["observations"] = to_observation_records(
             result,

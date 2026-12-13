@@ -1,0 +1,21 @@
+{
+  "schemaVersion": "1.0",
+  "task": "R16-05",
+  "generatedAtUtc": "2026-12-12T13:17:00Z",
+  "implementation": [
+    "backend/packages/runtime/src/aiagent_runtime/subagent.py",
+    "backend/packages/runtime/src/aiagent_runtime/worker.py",
+    "backend/packages/gateways/src/aiagent_gateways/model_gateway.py",
+    "backend/packages/core/src/aiagent_core/commands.py"
+  ],
+  "verifiedControls": [
+    "ModelGateway._cost_budget_denial includes active child reserved_micro_usd and settled spent_micro_usd (guarded by to_regclass without fail-open catch)",
+    "ModelGateway.require_verified_capability restores production default (config.profile() == 'production')",
+    "RuntimeWorker settles child delegations after control.finish_segment succeeds in FINAL, CANCELLED, BUDGET, REVOKED, and final FAILED branches",
+    "commands._propagate_children_control queries agent.run_cost_settlement_summary on cancel and records GREATEST(spent_micro_usd, child_spent)"
+  ],
+  "testSuites": [
+    "backend/tests/test_camp_a_r16_closure_pg.py::test_r16_04_05_subagent_db_depth_delegation_spec_and_settlement",
+    "backend/tests/test_r4_r5_observability.py::test_r16_07_real_end_to_end_otlp_receiver_and_prometheus_scrape"
+  ]
+}

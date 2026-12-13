@@ -14,7 +14,7 @@ from aiagent_core.commands import Scope
 from aiagent_core.db import Database
 from aiagent_core.rpc import RpcClient
 from aiagent_domain.rpcwire import RpcAuthError, RpcError, encode_frame, sign_request
-from aiagent_domain.tools import INTERNAL_TOOL_SPECS, TOOLS
+from aiagent_domain.tools import ALL_REGISTERED_TOOLS, INTERNAL_TOOL_SPECS, TOOLS
 from aiagent_gateways.model_gateway import ModelGateway, Route, SealedModelRequest
 from aiagent_gateways.privacy import StreamPrivacyGate
 from aiagent_gateways.providers import FakeModelProvider, ProviderEvent
@@ -578,7 +578,7 @@ def test_tool_surface_snapshot() -> None:
     mmi_surface = tool_surface(build_graph("default", None, extra_tools=[STUBS["ingest_file_readonly"]]))
     assert mmi_surface == {"tools": ["ingest_file_readonly", "read_file", "search", "send_message", "task"]}
     for key, stub in STUBS.items():  # stubs mirror the registry schema exactly
-        assert set(stub.args) == set(TOOLS[key].parameters["properties"]), key
+        assert set(stub.args) == set(ALL_REGISTERED_TOOLS[key].parameters["properties"]), key
     skill_graph = build_graph(
         "default",
         None,

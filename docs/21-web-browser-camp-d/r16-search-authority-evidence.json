@@ -1,0 +1,39 @@
+{
+  "campaign": "CAMP-D / R16",
+  "tracks": [
+    "R16-01",
+    "R16-02"
+  ],
+  "generated_at": "2026-12-12T10:27:31.811199+00:00",
+  "canonical_authority": {
+    "single_router": "aiagent_gateways.search_router.UnifiedSearchRouter",
+    "shared_executor_injection": "browser_from_env(db, search_executor=search) wired from build_executors_from_env()",
+    "eliminated_split_brain": "browser_from_env()._env_search_fn no longer instantiates build_router_from_env() per query"
+  },
+  "enforced_contracts": [
+    "SearchExecutionContext (tenant_id, owner_user_id, workspace_id, task_id, run_id, goal_revision, lease_epoch, budget_reserver, permit_validator)",
+    "Fail-closed search_proxy_required when require_proxy=True and AIAGENT_EGRESS_PROXY unset",
+    "Fail-closed missing_egress_permit, permit_expired, permit_destination_mismatch",
+    "No egress_denied fallback bypass to secondary provider",
+    "No fake results when unconfigured (CapabilityUnavailableError)",
+    "Fail-closed invalid/negative quota env vars (ConfigurationError)",
+    "Fail-closed unknown_provider_cost (negative or unset cost_per_request_usd)",
+    "Durable atomic PostgresQuotaTracker using pg_advisory_xact_lock + existing agent.cost_usage_records (0 new migrations)"
+  ],
+  "verified_tests": [
+    "backend/tests/test_camp_d_r16_closure.py::test_r16_01_browser_reuses_shared_search_executor_and_enforces_egress_and_permits",
+    "backend/tests/test_camp_d_r16_closure.py::test_r16_01_real_http_search_and_no_fake_results",
+    "backend/tests/test_camp_d_r16_closure.py::test_r16_02_invalid_quota_and_unknown_cost_fail_closed",
+    "backend/tests/test_camp_d_r16_closure.py::test_r16_02_pg_quota_concurrent_atomicity_and_restart_durability",
+    "backend/tests/test_camp_d_search_and_web.py"
+  ],
+  "pg_concurrency_result": {
+    "postgres_version": "15.20",
+    "workers": 8,
+    "daily_limit": 3,
+    "reserved_count": 3,
+    "rejected_count": 5,
+    "post_restart_reserve": false,
+    "post_restart_reason": "daily_quota_exceeded"
+  }
+}

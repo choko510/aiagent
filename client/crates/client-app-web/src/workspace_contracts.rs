@@ -2019,24 +2019,662 @@ pub fn build_approval_decision_request(
     }))
 }
 
+/// Target scope for structured artifact revisions (`SPEC-GAP-0067` / R12).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ArtifactRevisionTarget {
+    Full,
+    Slide {
+        slide_number: u32,
+    },
+    Page {
+        page_index: u32,
+    },
+    Section {
+        section_index: u32,
+    },
+    Sheet {
+        sheet_name: String,
+        cell_ref: Option<String>,
+    },
+}
+
+fn validate_xlsx_cell_ref(op: &'static str, raw: &str) -> Result<String, ContractError> {
+    let trimmed = raw.trim().to_ascii_uppercase();
+    let bytes = trimmed.as_bytes();
+    let mut i = 0usize;
+    while i < bytes.len() && bytes[i].is_ascii_uppercase() {
+        i += 1;
+    }
+    let row_part = if i < trimmed.len() { &trimmed[i..] } else { "" };
+    if i == 0
+        || i > 3
+        || row_part.is_empty()
+        || row_part.len() > 5
+        || row_part.starts_with('0')
+        || !row_part.bytes().all(|b| b.is_ascii_digit())
+    {
+        return Err(ContractError::InvalidContractValue {
+            operation: op,
+            field: "cellRef",
+            reason: format!("invalid A1 cell coordinate '{raw}'"),
+        });
+    }
+    Ok(trimmed)
+}
+
+fn parse_scalar_cell_value(raw: &str) -> Value {
+    let trimmed = raw.trim();
+    if trimmed.starts_with('=') {
+        return json!({ "kind": "formula", "formula": trimmed });
+    }
+    if trimmed.eq_ignore_ascii_case("true") {
+        return Value::Bool(true);
+    }
+    if trimmed.eq_ignore_ascii_case("false") {
+        return Value::Bool(false);
+    }
+    let no_commas = trimmed.replace(',', "");
+    if let Ok(n) = no_commas.parse::<i64>() {
+        return Value::Number(n.into());
+    }
+    if let Ok(f) = no_commas.parse::<f64>()
+        && let Some(num) = serde_json::Number::from_f64(f)
+    {
+        return Value::Number(num);
+    }
+    Value::String(trimmed.to_owned())
+}
+
 /// Builds `POST /v1/artifacts/generated/{id}/revise` (`RevisionRequestV1`, `extra="forbid"`).
+///
+/// Supports full-document instruction revisions as well as targeted slide, page, section,
+/// sheet, and cell patches so the backend applies real structural edits rather than no-ops.
 pub fn build_artifact_revise_request(
+    format: Option<&str>,
     title: Option<&str>,
     instruction: &str,
+    target: Option<&ArtifactRevisionTarget>,
+    target_content: Option<&str>,
 ) -> Result<Value, ContractError> {
     let op = "artifact_revise";
-    let instr = require_non_empty(op, "instruction", instruction)?;
-    let raw_title = title
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or(instr);
-    let rev_title: String = raw_title.chars().take(300).collect();
-    Ok(json!({
-        "schemaVersion": "1.0",
-        "title": rev_title,
-        "instruction": instr,
-        "editMode": "plan_regeneration",
-    }))
+    let fmt = format
+        .map(|f| f.trim().to_ascii_lowercase())
+        .unwrap_or_default();
+    let instr = instruction.trim();
+    let opt_title = title.map(str::trim).filter(|s| !s.is_empty());
+    let opt_content = target_content.map(str::trim).filter(|s| !s.is_empty());
+
+    if instr.is_empty() && opt_title.is_none() && opt_content.is_none() {
+        return Err(ContractError::MissingRequiredField {
+            operation: op,
+            field: "instruction",
+        });
+    }
+
+    let mut obj = serde_json::Map::new();
+    obj.insert("schemaVersion".to_owned(), Value::String("1.0".to_owned()));
+    obj.insert(
+        "editMode".to_owned(),
+        Value::String("plan_regeneration".to_owned()),
+    );
+    if !instr.is_empty() {
+        obj.insert(
+            "instruction".to_owned(),
+            Value::String(instr.chars().take(1000).collect()),
+        );
+    }
+
+    match target.unwrap_or(&ArtifactRevisionTarget::Full) {
+        ArtifactRevisionTarget::Full => {
+            if let Some(t) = opt_title {
+                obj.insert(
+                    "title".to_owned(),
+                    Value::String(t.chars().take(300).collect()),
+                );
+            }
+        }
+        ArtifactRevisionTarget::Slide { slide_number } => {
+            if *slide_number == 0 || *slide_number > 100 {
+                return Err(ContractError::InvalidContractValue {
+                    operation: op,
+                    field: "slideIndex",
+                    reason: "slideIndex must be between 1 and 100".to_owned(),
+                });
+            }
+            if !fmt.is_empty() && fmt != "pptx" {
+                return Err(ContractError::InvalidContractValue {
+                    operation: op,
+                    field: "slideIndex",
+                    reason: format!("slide target requires pptx format (got '{fmt}')"),
+                });
+            }
+            if opt_title.is_some() || opt_content.is_some() {
+                let bullets: Vec<String> = opt_content
+                    .map(|c| {
+                        c.lines()
+                            .map(str::trim)
+                            .filter(|l| !l.is_empty())
+                            .map(ToOwned::to_owned)
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                obj.insert(
+                    "slideUpdates".to_owned(),
+                    json!([{
+                        "slideNumber": slide_number,
+                        "slide": {
+                            "layout": "title_content",
+                            "title": opt_title.unwrap_or("Updated Slide"),
+                            "bullets": bullets,
+                        }
+                    }]),
+                );
+            } else {
+                let scoped = format!("Slide {slide_number}: {instr}");
+                obj.insert(
+                    "instruction".to_owned(),
+                    Value::String(scoped.chars().take(1000).collect()),
+                );
+            }
+        }
+        ArtifactRevisionTarget::Section { section_index } => {
+            if *section_index == 0 || *section_index > 100 {
+                return Err(ContractError::InvalidContractValue {
+                    operation: op,
+                    field: "sectionIndex",
+                    reason: "sectionIndex must be between 1 and 100".to_owned(),
+                });
+            }
+            if !fmt.is_empty() && !matches!(fmt.as_str(), "html" | "docx" | "pdf") {
+                return Err(ContractError::InvalidContractValue {
+                    operation: op,
+                    field: "sectionIndex",
+                    reason: format!("section target requires html/docx/pdf format (got '{fmt}')"),
+                });
+            }
+            if opt_title.is_some() || opt_content.is_some() {
+                let mut patch = serde_json::Map::new();
+                patch.insert("sectionIndex".to_owned(), json!(section_index));
+                if let Some(h) = opt_title {
+                    patch.insert("newHeading".to_owned(), Value::String(h.to_owned()));
+                }
+                if let Some(c) = opt_content {
+                    let paras: Vec<String> = c
+                        .lines()
+                        .map(str::trim)
+                        .filter(|l| !l.is_empty())
+                        .map(ToOwned::to_owned)
+                        .collect();
+                    if !paras.is_empty() {
+                        patch.insert("paragraphs".to_owned(), json!(paras));
+                    }
+                }
+                obj.insert(
+                    "sectionUpdates".to_owned(),
+                    Value::Array(vec![Value::Object(patch)]),
+                );
+            } else {
+                let scoped = format!("Section {section_index}: {instr}");
+                obj.insert(
+                    "instruction".to_owned(),
+                    Value::String(scoped.chars().take(1000).collect()),
+                );
+            }
+        }
+        ArtifactRevisionTarget::Page { page_index } => {
+            if *page_index == 0 || *page_index > 100 {
+                return Err(ContractError::InvalidContractValue {
+                    operation: op,
+                    field: "pageIndex",
+                    reason: "pageIndex must be between 1 and 100".to_owned(),
+                });
+            }
+            if !fmt.is_empty() && !matches!(fmt.as_str(), "docx" | "pdf" | "html") {
+                return Err(ContractError::InvalidContractValue {
+                    operation: op,
+                    field: "pageIndex",
+                    reason: format!("page target requires docx/pdf/html format (got '{fmt}')"),
+                });
+            }
+            if opt_title.is_some() || opt_content.is_some() {
+                let mut patch = serde_json::Map::new();
+                patch.insert("sectionIndex".to_owned(), json!(page_index));
+                if let Some(h) = opt_title {
+                    patch.insert("newHeading".to_owned(), Value::String(h.to_owned()));
+                }
+                if let Some(c) = opt_content {
+                    let paras: Vec<String> = c
+                        .lines()
+                        .map(str::trim)
+                        .filter(|l| !l.is_empty())
+                        .map(ToOwned::to_owned)
+                        .collect();
+                    if !paras.is_empty() {
+                        patch.insert("paragraphs".to_owned(), json!(paras));
+                    }
+                }
+                obj.insert(
+                    "pageUpdates".to_owned(),
+                    Value::Array(vec![Value::Object(patch)]),
+                );
+            } else {
+                let scoped = format!("Page {page_index}: {instr}");
+                obj.insert(
+                    "instruction".to_owned(),
+                    Value::String(scoped.chars().take(1000).collect()),
+                );
+            }
+        }
+        ArtifactRevisionTarget::Sheet {
+            sheet_name,
+            cell_ref,
+        } => {
+            let sname = require_non_empty(op, "sheetName", sheet_name)?;
+            if sname.len() > 31 {
+                return Err(ContractError::InvalidContractValue {
+                    operation: op,
+                    field: "sheetName",
+                    reason: "sheetName must be <= 31 characters".to_owned(),
+                });
+            }
+            if !fmt.is_empty() && fmt != "xlsx" {
+                return Err(ContractError::InvalidContractValue {
+                    operation: op,
+                    field: "sheetName",
+                    reason: format!("sheet target requires xlsx format (got '{fmt}')"),
+                });
+            }
+            if let Some(raw_cell) = cell_ref.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                let coord = validate_xlsx_cell_ref(op, raw_cell)?;
+                let cell_val = opt_content.or(opt_title).unwrap_or(instr);
+                obj.insert(
+                    "cellUpdates".to_owned(),
+                    json!([{
+                        "sheet": sname,
+                        "cell": coord,
+                        "value": parse_scalar_cell_value(cell_val),
+                    }]),
+                );
+            } else if opt_title.is_some() || opt_content.is_some() {
+                let mut patch = serde_json::Map::new();
+                patch.insert("name".to_owned(), Value::String(sname.to_owned()));
+                if let Some(new_name) = opt_title {
+                    patch.insert("newName".to_owned(), Value::String(new_name.to_owned()));
+                }
+                if let Some(c) = opt_content {
+                    let append_rows: Vec<Vec<Value>> = c
+                        .lines()
+                        .map(str::trim)
+                        .filter(|l| !l.is_empty())
+                        .map(|line| line.split(',').map(parse_scalar_cell_value).collect())
+                        .collect();
+                    if !append_rows.is_empty() {
+                        patch.insert("appendRows".to_owned(), json!(append_rows));
+                    }
+                }
+                obj.insert(
+                    "sheetUpdates".to_owned(),
+                    Value::Array(vec![Value::Object(patch)]),
+                );
+            } else {
+                let scoped = format!("Sheet '{sname}': {instr}");
+                obj.insert(
+                    "instruction".to_owned(),
+                    Value::String(scoped.chars().take(1000).collect()),
+                );
+            }
+        }
+    }
+
+    Ok(Value::Object(obj))
+}
+
+/// Builds `POST /v1/artifacts/generated/{id}/rollback` payload.
+pub fn build_artifact_rollback_request(
+    target_artifact_id: Option<&str>,
+    target_version: Option<i64>,
+) -> Result<Value, ContractError> {
+    let op = "artifact_rollback";
+    if let Some(tid) = target_artifact_id.map(str::trim).filter(|s| !s.is_empty()) {
+        return Ok(json!({ "targetArtifactId": tid }));
+    }
+    if let Some(ver) = target_version {
+        if ver < 1 {
+            return Err(ContractError::InvalidContractValue {
+                operation: op,
+                field: "targetVersion",
+                reason: "targetVersion must be >= 1".to_owned(),
+            });
+        }
+        return Ok(json!({ "targetVersion": ver }));
+    }
+    Err(ContractError::MissingRequiredField {
+        operation: op,
+        field: "targetArtifactId",
+    })
+}
+
+/// Parses `repairState` and `inspection` from any artifact detail/generate/revise/preview response.
+#[must_use]
+pub fn parse_artifact_repair_state(
+    val: &Value,
+) -> Option<client_core::product_workspace::ArtifactRepairStateSnapshot> {
+    let repair_obj = val
+        .get("repairState")
+        .or_else(|| val.get("manifest").and_then(|m| m.get("repairState")));
+    let inspection_obj = val.get("inspection");
+    if repair_obj.is_none() && inspection_obj.is_none() {
+        return None;
+    }
+    let rounds_attempted = repair_obj
+        .and_then(|r| r.get("roundsAttempted"))
+        .and_then(Value::as_u64)
+        .unwrap_or(0) as u32;
+    let repaired = repair_obj
+        .and_then(|r| r.get("repaired"))
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let rolled_back = repair_obj
+        .and_then(|r| r.get("rolledBack"))
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let original_defect_count = repair_obj
+        .and_then(|r| r.get("originalArtifact"))
+        .and_then(|o| o.get("defectCount"))
+        .and_then(Value::as_u64)
+        .unwrap_or(0) as usize;
+    let final_defect_count = repair_obj
+        .and_then(|r| r.get("verifiedRevision"))
+        .and_then(|v| v.get("defectCount"))
+        .and_then(Value::as_u64)
+        .or_else(|| {
+            inspection_obj
+                .and_then(|i| i.get("defects"))
+                .and_then(Value::as_array)
+                .map(|a| a.len() as u64)
+        })
+        .unwrap_or(0) as usize;
+    let rejected_count = repair_obj
+        .and_then(|r| r.get("rejectedRevisions"))
+        .and_then(Value::as_array)
+        .map(Vec::len)
+        .unwrap_or(0);
+    let passed = repair_obj
+        .and_then(|r| r.get("verifiedRevision"))
+        .and_then(|v| v.get("passed"))
+        .and_then(Value::as_bool)
+        .or_else(|| {
+            inspection_obj
+                .and_then(|i| i.get("passed"))
+                .and_then(Value::as_bool)
+        })
+        .unwrap_or(true);
+    let status = if rolled_back {
+        "rolled_back".to_owned()
+    } else if repaired {
+        "repaired".to_owned()
+    } else if !passed {
+        "failed".to_owned()
+    } else {
+        "verified".to_owned()
+    };
+    let defects = inspection_obj
+        .and_then(|i| i.get("defects"))
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .take(20)
+                .map(|d| {
+                    let code = d.get("code").and_then(Value::as_str).unwrap_or("DEFECT");
+                    let loc = d
+                        .get("location")
+                        .and_then(Value::as_str)
+                        .unwrap_or("document");
+                    let msg = d.get("message").and_then(Value::as_str).unwrap_or("");
+                    if msg.is_empty() {
+                        format!("{code} @ {loc}")
+                    } else {
+                        format!("{code} @ {loc}: {msg}")
+                    }
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    Some(
+        client_core::product_workspace::ArtifactRepairStateSnapshot {
+            status,
+            rounds_attempted,
+            repaired,
+            rolled_back,
+            original_defect_count,
+            final_defect_count,
+            defects_fixed: original_defect_count.saturating_sub(final_defect_count),
+            rejected_count,
+            passed,
+            defects,
+        },
+    )
+}
+
+/// Parses `GET /v1/artifacts/generated/{id}` into version lineage and repair state.
+pub fn parse_artifact_detail_response(
+    raw: &str,
+) -> Result<
+    (
+        Vec<client_core::product_workspace::ArtifactVersionItem>,
+        Option<client_core::product_workspace::ArtifactRepairStateSnapshot>,
+    ),
+    ContractError,
+> {
+    let op = "artifact_detail";
+    let val: Value = serde_json::from_str(raw).map_err(|e| ContractError::InvalidJson {
+        operation: op,
+        detail: e.to_string(),
+    })?;
+    let active_id = val
+        .get("artifact")
+        .and_then(|a| a.get("artifactId").or_else(|| a.get("id")))
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let versions = val
+        .get("versions")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|v| {
+                    let vid = v
+                        .get("artifactId")
+                        .or_else(|| v.get("id"))
+                        .and_then(Value::as_str)?
+                        .to_owned();
+                    let ver = v.get("version").and_then(Value::as_i64).unwrap_or(1);
+                    let sha = v
+                        .get("sha256")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_owned();
+                    let sha_prefix: String = sha.chars().take(12).collect();
+                    let file_name = v
+                        .get("fileName")
+                        .and_then(Value::as_str)
+                        .unwrap_or(&vid)
+                        .to_owned();
+                    let created_at = v
+                        .get("createdAt")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_owned();
+                    let status = v
+                        .get("status")
+                        .and_then(Value::as_str)
+                        .unwrap_or("ready")
+                        .to_owned();
+                    let byte_size = v.get("byteSize").and_then(Value::as_u64).unwrap_or(0);
+                    let parent_artifact_id = v
+                        .get("parentArtifactId")
+                        .and_then(Value::as_str)
+                        .map(ToOwned::to_owned);
+                    Some(client_core::product_workspace::ArtifactVersionItem {
+                        is_active: !active_id.is_empty() && vid == active_id,
+                        artifact_id: vid,
+                        version: ver,
+                        parent_artifact_id,
+                        file_name,
+                        sha256: sha,
+                        byte_size,
+                        status,
+                        summary: format!("v{ver} ({sha_prefix})"),
+                        created_at,
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let repair_state = parse_artifact_repair_state(&val);
+    Ok((versions, repair_state))
+}
+
+/// Parses `GET /v1/artifacts/generated/{id}/compare?other_id=...`.
+pub fn parse_artifact_compare_response(
+    raw: &str,
+) -> Result<client_core::product_workspace::ArtifactComparisonSnapshot, ContractError> {
+    let op = "artifact_compare";
+    let val: Value = serde_json::from_str(raw).map_err(|e| ContractError::InvalidJson {
+        operation: op,
+        detail: e.to_string(),
+    })?;
+    let base = val.get("baseArtifact");
+    let other = val.get("otherArtifact");
+    let plan_diff = val.get("planDiff");
+    let insp_diff = val.get("inspectionDiff");
+    let str_list = |obj: Option<&Value>, key: &str| -> Vec<String> {
+        obj.and_then(|o| o.get(key))
+            .and_then(Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|v| v.as_str().map(ToOwned::to_owned))
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    Ok(client_core::product_workspace::ArtifactComparisonSnapshot {
+        base_artifact_id: base
+            .and_then(|b| b.get("artifactId"))
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_owned(),
+        base_version: base
+            .and_then(|b| b.get("version"))
+            .and_then(Value::as_i64)
+            .unwrap_or(0),
+        other_artifact_id: other
+            .and_then(|o| o.get("artifactId"))
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_owned(),
+        other_version: other
+            .and_then(|o| o.get("version"))
+            .and_then(Value::as_i64)
+            .unwrap_or(0),
+        same_version_group: val
+            .get("sameVersionGroup")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
+        sha256_changed: val
+            .get("sha256Changed")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
+        byte_size_delta: val
+            .get("byteSizeDelta")
+            .and_then(Value::as_i64)
+            .unwrap_or(0),
+        title_changed: plan_diff
+            .and_then(|d| d.get("titleChanged"))
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
+        base_title: plan_diff
+            .and_then(|d| d.get("baseTitle"))
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_owned(),
+        other_title: plan_diff
+            .and_then(|d| d.get("otherTitle"))
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_owned(),
+        added_elements: str_list(plan_diff, "addedElements"),
+        changed_elements: str_list(plan_diff, "changedElements"),
+        removed_elements: str_list(plan_diff, "removedElements"),
+        base_passed: insp_diff
+            .and_then(|i| i.get("basePassed"))
+            .and_then(Value::as_bool)
+            .unwrap_or(true),
+        other_passed: insp_diff
+            .and_then(|i| i.get("otherPassed"))
+            .and_then(Value::as_bool)
+            .unwrap_or(true),
+        defect_count_delta: insp_diff
+            .and_then(|i| i.get("defectCountDelta"))
+            .and_then(Value::as_i64)
+            .unwrap_or(0),
+    })
+}
+
+/// Parses structured FastAPI error responses from `/v1/artifacts/generated/*`.
+#[must_use]
+pub fn parse_artifact_error_detail(
+    http_status: u16,
+    val_opt: Option<&Value>,
+) -> client_core::product_workspace::ArtifactErrorDetail {
+    if let Some(val) = val_opt {
+        let detail = val.get("detail").unwrap_or(val);
+        if let Some(obj) = detail.as_object() {
+            let code = obj
+                .get("error")
+                .and_then(Value::as_str)
+                .unwrap_or("ARTIFACT_ERROR")
+                .to_owned();
+            let message = obj
+                .get("message")
+                .or_else(|| obj.get("reason"))
+                .and_then(Value::as_str)
+                .unwrap_or(&code)
+                .to_owned();
+            let retryable = obj
+                .get("retryable")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let fields = obj
+                .get("fields")
+                .and_then(Value::as_array)
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|v| v.as_str().map(ToOwned::to_owned))
+                        .collect()
+                })
+                .unwrap_or_default();
+            return client_core::product_workspace::ArtifactErrorDetail {
+                code,
+                message,
+                retryable,
+                fields,
+            };
+        }
+        if let Some(s) = detail.as_str() {
+            return client_core::product_workspace::ArtifactErrorDetail {
+                code: format!("HTTP_{http_status}"),
+                message: s.to_owned(),
+                retryable: http_status == 429 || http_status >= 500,
+                fields: Vec::new(),
+            };
+        }
+    }
+    client_core::product_workspace::ArtifactErrorDetail {
+        code: format!("HTTP_{http_status}"),
+        message: "request rejected".to_owned(),
+        retryable: http_status == 429 || http_status >= 500,
+        fields: Vec::new(),
+    }
 }
 
 /// Builds `POST /v1/devices/{id}/consents` (`ConsentUpdateRequest`, `extra="forbid"`).
@@ -2472,7 +3110,14 @@ mod tests {
             ),
             (
                 "artifact_revise",
-                build_artifact_revise_request(Some("R11 Artifact Report v2"), "Refine executive summary").unwrap(),
+                build_artifact_revise_request(
+                    Some("html"),
+                    Some("R11 Artifact Report v2"),
+                    "Refine executive summary",
+                    Some(&ArtifactRevisionTarget::Full),
+                    None,
+                )
+                .unwrap(),
             ),
         ];
         for (name, val) in samples {
@@ -2846,5 +3491,76 @@ mod tests {
         assert_eq!(parsed.provider_id, "twifork");
         assert_eq!(parsed.browser_session_id.as_deref(), Some("bs_99"));
         assert!(parse_x_handoff_start_response("{}").is_err());
+    }
+
+    #[test]
+    fn r12_artifact_targeted_revise_compare_rollback_and_error_contracts() {
+        let slide_payload = build_artifact_revise_request(
+            Some("pptx"),
+            Some("Revenue Slide"),
+            "Update Q4 slide",
+            Some(&ArtifactRevisionTarget::Slide { slide_number: 2 }),
+            Some("Revenue +20%\nMargin +3pt"),
+        )
+        .expect("slide revise payload");
+        assert_eq!(slide_payload["editMode"], "plan_regeneration");
+        assert_eq!(slide_payload["slideUpdates"][0]["slideNumber"], 2);
+        assert_eq!(
+            slide_payload["slideUpdates"][0]["slide"]["title"],
+            "Revenue Slide"
+        );
+
+        let cell_payload = build_artifact_revise_request(
+            Some("xlsx"),
+            None,
+            "Update B2",
+            Some(&ArtifactRevisionTarget::Sheet {
+                sheet_name: "Summary".into(),
+                cell_ref: Some("B2".into()),
+            }),
+            Some("=SUM(A1:A5)"),
+        )
+        .expect("cell revise payload");
+        assert_eq!(cell_payload["cellUpdates"][0]["sheet"], "Summary");
+        assert_eq!(cell_payload["cellUpdates"][0]["cell"], "B2");
+        assert_eq!(cell_payload["cellUpdates"][0]["value"]["kind"], "formula");
+
+        let sec_payload = build_artifact_revise_request(
+            Some("html"),
+            Some("Conclusion"),
+            "Refine section 2",
+            Some(&ArtifactRevisionTarget::Section { section_index: 2 }),
+            Some("Updated body line"),
+        )
+        .expect("section revise payload");
+        assert_eq!(sec_payload["sectionUpdates"][0]["sectionIndex"], 2);
+        assert_eq!(sec_payload["sectionUpdates"][0]["newHeading"], "Conclusion");
+
+        assert!(
+            build_artifact_revise_request(
+                Some("xlsx"),
+                None,
+                "Bad cell",
+                Some(&ArtifactRevisionTarget::Sheet {
+                    sheet_name: "Summary".into(),
+                    cell_ref: Some("Z0".into()),
+                }),
+                Some("42"),
+            )
+            .is_err()
+        );
+
+        let rb = build_artifact_rollback_request(Some("art-v1"), None).expect("rollback");
+        assert_eq!(rb["targetArtifactId"], "art-v1");
+
+        let err_val = json!({
+            "detail": {
+                "error": "UNSUPPORTED_REVISION_ELEMENT",
+                "message": "macros_or_vba not supported"
+            }
+        });
+        let err = parse_artifact_error_detail(422, Some(&err_val));
+        assert_eq!(err.code, "UNSUPPORTED_REVISION_ELEMENT");
+        assert!(err.message.contains("macros_or_vba"));
     }
 }

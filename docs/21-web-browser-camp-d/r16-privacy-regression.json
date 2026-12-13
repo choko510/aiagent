@@ -1,0 +1,20 @@
+{
+  "campaign": "CAMP-D / R16",
+  "track": "R16-10",
+  "generated_at": "2026-12-12T10:27:31.811199+00:00",
+  "postgres_version": "15.20",
+  "verified_controls": [
+    "Cross-owner artifact read blocked (Owner B cannot read Owner A artifact)",
+    "DSAR/Erasure (erase_owner_data with tombstone_ref=dsar-r16-001) deletes Owner A artifacts durably in PG",
+    "Post-erasure read by Owner A fails even with allow_expired=True, allow_revoked=True",
+    "Owner B artifacts remain intact and readable after Owner A erasure",
+    "Takeover audit log & API outputs contain zero plaintext password/credential leakage",
+    "Sensitive DOM attributes (type=password, autocomplete=one-time-code, hidden csrf_token) rejected from learned action recording"
+  ],
+  "tests": [
+    "backend/tests/test_camp_d_r16_closure.py::test_r16_09_and_10_pg_provenance_restart_camp_g_projection_and_privacy_erasure",
+    "backend/tests/test_camp_d_r16_closure.py::test_r16_05_cross_process_rpc_takeover_input_real_playwright_chromium",
+    "backend/tests/test_camp_d_r16_closure.py::test_r16_07_and_08_dom_side_effect_and_sensitive_dom_attributes"
+  ],
+  "status": "PASSED"
+}

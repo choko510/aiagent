@@ -1,0 +1,135 @@
+{
+  "campaign_id": "CAMP-G",
+  "round": "R15",
+  "reviewers": [
+    {
+      "reviewer_id": "reviewer-1-artifact-gen-editing",
+      "domain": "Artifact Generation / Editing / Rust UI",
+      "initial_verdict": "FAIL_WITH_FINDINGS",
+      "findings": [
+        {
+          "id": "R15-ART-001",
+          "severity": "P1",
+          "file": "client/crates/client-app-desktop/src/state.rs",
+          "status": "REMEDIATED",
+          "resolution": "Wired ArtifactWorkspacePanelState and render_artifact_workspace_panel() into live Desktop CenterView::Artifacts with action dispatch and unit test."
+        },
+        {
+          "id": "R15-ART-002",
+          "severity": "P2",
+          "file": "backend/packages/artifact_generation/src/aiagent_artifact_generation/repair.py",
+          "status": "REMEDIATED",
+          "resolution": "Normalized empty blank slide layout to title_content instead of deleting mandatory slide title, preventing CORE_TEXT_SHRUNK rollback."
+        },
+        {
+          "id": "R15-ART-003",
+          "severity": "P3",
+          "file": "backend/packages/artifact_generation/src/aiagent_artifact_generation/deckcraft_protocol.py",
+          "status": "REMEDIATED",
+          "resolution": "Removed redundant `and bin_path.is_symlink()` guard so parent-directory symlinks are rejected fail-closed."
+        },
+        {
+          "id": "R15-ART-004",
+          "severity": "P3",
+          "file": "backend/packages/artifact_generation/src/aiagent_artifact_generation/revision.py",
+          "status": "REMEDIATED",
+          "resolution": "Normalized revision.fileName via sanitize_filename() before comparing against parent_file_name."
+        }
+      ]
+    },
+    {
+      "reviewer_id": "reviewer-2-multimodal-evidence",
+      "domain": "Multimodal / Evidence / OCR / Vision / Audio-Video",
+      "initial_verdict": "FAIL_WITH_FINDINGS",
+      "findings": [
+        {
+          "id": "R2-F1",
+          "severity": "P1",
+          "file": "backend/packages/gateways/src/aiagent_gateways/multimodal_executor.py",
+          "status": "REMEDIATED",
+          "resolution": "Extended TOOLS['ingest_file_readonly'] in aiagent_domain/tools.py with bounded selective-reading params and routed MultimodalToolExecutor._query_sync directly to _ingest_file_readonly_sync without requiring an action discriminator."
+        },
+        {
+          "id": "R2-F2",
+          "severity": "P1",
+          "file": "backend/packages/api/src/aiagent_api/multimodal_api.py",
+          "status": "REMEDIATED",
+          "resolution": "Passed evidence_store=CanonicalEvidenceStore(db=db) in multimodal_api.py and auto-wired CanonicalEvidenceStore(db=getattr(store, 'db', None)) in MultimodalService.__init__."
+        },
+        {
+          "id": "R2-F3",
+          "severity": "P2",
+          "file": "backend/packages/core/src/aiagent_core/evidence.py",
+          "status": "REMEDIATED",
+          "resolution": "Added owner_id filtering to detect_contradictions() and forwarded owner_id from export_for_verifier()."
+        },
+        {
+          "id": "R2-F4",
+          "severity": "P3",
+          "file": "backend/packages/gateways/src/aiagent_gateways/multimodal_executor.py",
+          "status": "REMEDIATED",
+          "resolution": "Capped returned observationIds and evidenceIds to 50 and added totalObservations/totalEvidence counts."
+        }
+      ]
+    },
+    {
+      "reviewer_id": "reviewer-3-security-privacy-reachability",
+      "domain": "Security / Privacy / Capability Gate / Product Reachability",
+      "initial_verdict": "FAIL_WITH_FINDINGS",
+      "findings": [
+        {
+          "id": "R15-SEC-001",
+          "severity": "P1",
+          "file": "backend/packages/api/src/aiagent_api/multimodal_api.py",
+          "status": "REMEDIATED",
+          "resolution": "Handled OK_ISOLATED_PARSER in production /v1/multimodal/capabilities branch with accurate parserIsolation, supportedFormats, localOcr, and encryptedAtRest."
+        },
+        {
+          "id": "R15-SEC-002",
+          "severity": "P1",
+          "file": "backend/packages/api/src/aiagent_api/multimodal_api.py",
+          "status": "REMEDIATED",
+          "resolution": "Refused InProcessParserExecutor unconditionally in production and enforced SubprocessJailParserExecutor for OK_ISOLATED_PARSER."
+        },
+        {
+          "id": "R15-SEC-003",
+          "severity": "P2",
+          "file": "backend/packages/multimodal/src/aiagent_multimodal/detection.py",
+          "status": "REMEDIATED",
+          "resolution": "Made vbaProject.bin OOXML macro detection case-insensitive (`name.lower().endswith('vbaproject.bin')`)."
+        },
+        {
+          "id": "R15-HYG-004",
+          "severity": "P3",
+          "file": "pgdata/",
+          "status": "REMEDIATED",
+          "resolution": "Stopped local test PostgreSQL instance and removed untracked pgdata/ directory."
+        }
+      ]
+    }
+  ],
+  "post_remediation_summary": {
+    "open_p0": 0,
+    "open_p1": 0,
+    "open_p2": 0,
+    "open_p3": 0,
+    "external_gates": [
+      {
+        "gate_id": "EXT-DECKCRAFT-01",
+        "findings": ["SPEC-GAP-0010", "SPEC-GAP-0070"],
+        "description": "Pinned upstream deckcraft-cli v0.16.0 Linux release binary execution in operator-provisioned container (python-pptx remains default fallback)."
+      },
+      {
+        "gate_id": "EXT-VISION-01",
+        "findings": ["SPEC-GAP-0069"],
+        "description": "Live external vision provider credentials and pricing/retention attestation via ModelGateway (local-first pipeline + ModelGateway adapter verified locally)."
+      },
+      {
+        "gate_id": "EXT-DOCKER-CI-01",
+        "findings": ["SPEC-GAP-0005", "SPEC-GAP-0006", "SPEC-GAP-0066"],
+        "description": "Full Docker image build + container E2E + GitHub Actions CI green verification on pushed Draft PR."
+      }
+    ],
+    "final_verdict": "CAMP_G_CODE_ACCEPTED_WITH_EXTERNAL_GATES"
+  }
+}

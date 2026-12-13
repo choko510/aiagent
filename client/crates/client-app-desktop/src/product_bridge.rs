@@ -314,6 +314,15 @@ pub enum BridgeCommand {
         session_epoch: u64,
         artifact_id: String,
     },
+    FetchArtifactDetail {
+        session_epoch: u64,
+        artifact_id: String,
+    },
+    CompareArtifactVersions {
+        session_epoch: u64,
+        base_artifact_id: String,
+        other_artifact_id: String,
+    },
     Logout {
         session_epoch: u64,
     },
@@ -548,6 +557,23 @@ pub enum BridgeEvent {
         content_type: Option<String>,
         byte_length: usize,
     },
+    ArtifactDetailLoaded {
+        session_epoch: u64,
+        artifact_id: String,
+        response_json: String,
+    },
+    ArtifactComparisonLoaded {
+        session_epoch: u64,
+        base_artifact_id: String,
+        other_artifact_id: String,
+        response_json: String,
+    },
+    ArtifactOperationFailed {
+        session_epoch: u64,
+        artifact_id: String,
+        operation: String,
+        error: String,
+    },
     RemoteDevicesLoaded {
         session_epoch: u64,
         capabilities: Option<RemoteDeviceCapabilities>,
@@ -639,6 +665,9 @@ impl BridgeEvent {
             | Self::WatchesLoaded { session_epoch, .. }
             | Self::WatchCreated { session_epoch, .. }
             | Self::ArtifactDownloaded { session_epoch, .. }
+            | Self::ArtifactDetailLoaded { session_epoch, .. }
+            | Self::ArtifactComparisonLoaded { session_epoch, .. }
+            | Self::ArtifactOperationFailed { session_epoch, .. }
             | Self::RemoteDevicesLoaded { session_epoch, .. }
             | Self::RemoteDeviceDetailLoaded { session_epoch, .. }
             | Self::RemoteDevicePairingStarted { session_epoch, .. }
@@ -1813,6 +1842,93 @@ fn run_worker_loop(
                             });
                         }
                         Err(e) => send_err(&event_tx, session_epoch, "download_artifact", e),
+                    }
+                    ctx.request_repaint();
+                }
+            }
+            BridgeCommand::FetchArtifactDetail {
+                session_epoch,
+                artifact_id,
+            } => {
+                if let Some(c) = &client {
+                    let valid_id = !artifact_id.trim().is_empty()
+                        && !artifact_id.contains('/')
+                        && !artifact_id.contains("..")
+                        && !artifact_id.contains('?')
+                        && !artifact_id.contains('#');
+                    if !valid_id {
+                        let _ = event_tx.send(BridgeEvent::ArtifactOperationFailed {
+                            session_epoch,
+                            artifact_id,
+                            operation: "fetch_detail".to_string(),
+                            error: "invalid artifact_id".to_string(),
+                        });
+                    } else {
+                        let endpoint = format!("/v1/artifacts/generated/{artifact_id}");
+                        match c.get_json::<serde_json::Value>(&endpoint) {
+                            Ok(val) => {
+                                let _ = event_tx.send(BridgeEvent::ArtifactDetailLoaded {
+                                    session_epoch,
+                                    artifact_id,
+                                    response_json: val.to_string(),
+                                });
+                            }
+                            Err(e) => {
+                                let _ = event_tx.send(BridgeEvent::ArtifactOperationFailed {
+                                    session_epoch,
+                                    artifact_id,
+                                    operation: "fetch_detail".to_string(),
+                                    error: e.to_string(),
+                                });
+                            }
+                        }
+                    }
+                    ctx.request_repaint();
+                }
+            }
+            BridgeCommand::CompareArtifactVersions {
+                session_epoch,
+                base_artifact_id,
+                other_artifact_id,
+            } => {
+                if let Some(c) = &client {
+                    let is_safe = |id: &str| {
+                        !id.trim().is_empty()
+                            && !id.contains('/')
+                            && !id.contains("..")
+                            && !id.contains('?')
+                            && !id.contains('#')
+                            && !id.contains('&')
+                    };
+                    if !is_safe(&base_artifact_id) || !is_safe(&other_artifact_id) {
+                        let _ = event_tx.send(BridgeEvent::ArtifactOperationFailed {
+                            session_epoch,
+                            artifact_id: base_artifact_id,
+                            operation: "compare".to_string(),
+                            error: "invalid artifact_id for comparison".to_string(),
+                        });
+                    } else {
+                        let endpoint = format!(
+                            "/v1/artifacts/generated/{base_artifact_id}/compare?other_id={other_artifact_id}"
+                        );
+                        match c.get_json::<serde_json::Value>(&endpoint) {
+                            Ok(val) => {
+                                let _ = event_tx.send(BridgeEvent::ArtifactComparisonLoaded {
+                                    session_epoch,
+                                    base_artifact_id,
+                                    other_artifact_id,
+                                    response_json: val.to_string(),
+                                });
+                            }
+                            Err(e) => {
+                                let _ = event_tx.send(BridgeEvent::ArtifactOperationFailed {
+                                    session_epoch,
+                                    artifact_id: base_artifact_id,
+                                    operation: "compare".to_string(),
+                                    error: e.to_string(),
+                                });
+                            }
+                        }
                     }
                     ctx.request_repaint();
                 }

@@ -110,10 +110,14 @@ def test_generate_and_reopen_japanese_docx_with_admitted_image(tmp_path: Path) -
     assert len(reopened.tables) == 1
     assert len(reopened.inline_shapes) == 1
 
-    # Unsupported visual preview must be explicitly marked unavailable.
+    # Visual preview reflects real raster QA availability (soffice+pdftoppm when installed).
     vis = svc.inspect_artifact(owner, res["artifact"]["artifactId"], preview_mode="visual")
-    assert vis["preview"]["available"] is False
-    assert vis["preview"]["reason"] == "OFFICE_RASTER_PREVIEW_UNAVAILABLE"
+    if vis["inspection"]["visualQaPerformed"]:
+        assert vis["preview"]["available"] is True
+        assert vis["inspection"]["visualQaMetrics"]["renderedPages"] >= 1
+    else:
+        assert vis["preview"]["available"] is False
+        assert vis["preview"]["reason"] == "OFFICE_RASTER_PREVIEW_UNAVAILABLE"
 
 
 def test_generate_xlsx_with_formulas_and_injection_sanitization(tmp_path: Path) -> None:
@@ -281,8 +285,12 @@ def test_generate_pdf_png_svg_and_csp_html(tmp_path: Path) -> None:
     )
     assert pdf_res["inspection"]["passed"] is True
     assert pdf_res["inspection"]["pageCount"] >= 2
-    assert pdf_res["inspection"]["previewAvailable"] is False
-    assert pdf_res["inspection"]["previewReason"] == "PDF_PREVIEW_RENDERER_UNAVAILABLE"
+    if pdf_res["inspection"]["visualQaPerformed"]:
+        assert pdf_res["inspection"]["previewAvailable"] is True
+        assert pdf_res["inspection"]["visualPreviewAvailable"] is True
+    else:
+        assert pdf_res["inspection"]["previewAvailable"] is False
+        assert pdf_res["inspection"]["previewReason"] == "PDF_PREVIEW_RENDERER_UNAVAILABLE"
     _, pdf_bytes = svc.download_artifact(owner, pdf_res["artifact"]["artifactId"])
     assert pdf_bytes.startswith(b"%PDF-")
 
@@ -845,7 +853,7 @@ def test_w3_legacy_null_digest_conflict_image_hash_binding_deckcraft_and_forbidd
         ),
     )
     assert auto_res["artifact"]["renderer"] == "python-pptx"
-    assert auto_res["inspection"]["visualQaPerformed"] is False
+    assert isinstance(auto_res["inspection"]["visualQaPerformed"], bool)
     assert any("DECKCRAFT" in w for w in auto_res["inspection"]["warnings"])
 
 

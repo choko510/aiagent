@@ -1,0 +1,1309 @@
+{
+  "campaign": "CAMP-A",
+  "branch": "integration/agent-runtime-product-closure",
+  "baseline_main_sha": "83bcb6420d5cf6aa627fcfc6d658b2879f32feff",
+  "schema_version": 72,
+  "migration": "0072_camp_a_agent_runtime_closure",
+  "findings_summary": {
+    "total": 13,
+    "closed_full": 10,
+    "closed_runtime_scope": 3
+  },
+  "findings": [
+    {
+      "finding_id": "SPEC-GAP-0013",
+      "title": "Goal / Planner / Loop Guard",
+      "ownership": "CAMP-A (Full)",
+      "status": "CLOSED_IN_CAMP_A",
+      "implementation": [
+        "backend/migrations/0072_camp_a_agent_runtime_closure.up.sql (agent.task_goal_specs, agent.run_execution_plans)",
+        "backend/packages/runtime/src/aiagent_runtime/planner.py (GoalSpec, ExecutionPlan, ExplorationLoopGuard, observe_evidence_digest)",
+        "backend/packages/runtime/src/aiagent_runtime/planner_store.py (save_goal_spec, load_latest_goal_spec, save_execution_plan, load_latest_execution_plan)",
+        "backend/packages/runtime/src/aiagent_runtime/worker.py (GoalSpec persistence, conditional ExecutionPlan creation, 0 plans on trivial chat)",
+        "backend/packages/runtime/src/aiagent_runtime/agent.py (GoalSpec prompt injection, loop guard tool/evidence/external-wait integration)"
+      ],
+      "tests": [
+        "packages/runtime/tests/test_camp_a_core_loop.py::test_goal_spec_extraction_and_constraint_immutability",
+        "packages/runtime/tests/test_camp_a_core_loop.py::test_exploration_loop_guard_detects_repeat_and_exempts_external_wait",
+        "tests/test_camp_a_product_acceptance_pg.py::test_r1_r2_r13_goal_spec_persistence_and_trivial_chat_zero_plan_overhead"
+      ]
+    },
+    {
+      "finding_id": "SPEC-GAP-0014",
+      "title": "Result Verifier",
+      "ownership": "CAMP-A (Full)",
+      "status": "CLOSED_IN_CAMP_A",
+      "implementation": [
+        "backend/migrations/0072_camp_a_agent_runtime_closure.up.sql (agent.run_verifications + run_verifications_append_only trigger)",
+        "backend/packages/runtime/src/aiagent_runtime/outcome_check.py (ResultVerifier, VerificationVerdict 6-state verdict)",
+        "backend/packages/runtime/src/aiagent_runtime/worker.py (_verify_final_outcome mapping all 6 verdicts, blocking unverified SUCCEEDED)"
+      ],
+      "tests": [
+        "packages/runtime/tests/test_camp_a_core_loop.py::test_result_verifier_six_verdicts_and_fail_closed",
+        "tests/test_camp_a_product_acceptance_pg.py::test_r3_r13_result_verifier_persists_append_only_verdict"
+      ]
+    },
+    {
+      "finding_id": "SPEC-GAP-0015",
+      "title": "Middleware Lifecycle",
+      "ownership": "CAMP-A (Full)",
+      "status": "CLOSED_IN_CAMP_A",
+      "implementation": [
+        "backend/packages/runtime/src/aiagent_runtime/middleware.py (MiddlewareChain, MiddlewarePhase, BudgetGuardMiddleware, PolicyGuardMiddleware, ResourceGovernorMiddleware, RuntimeHookExtension)",
+        "backend/packages/runtime/src/aiagent_runtime/worker.py (ON_RESUME, BEFORE_PLAN, AFTER_PLAN, BEFORE_FINALIZATION, live ResourceGovernor pressure, real DB budget injection)",
+        "backend/packages/runtime/src/aiagent_runtime/agent.py (BEFORE_MODEL, BEFORE_TOOL, AFTER_TOOL enforcement)"
+      ],
+      "tests": [
+        "packages/runtime/tests/test_camp_a_core_loop.py::test_middleware_chain_phases_budget_and_hook_extension",
+        "tests/test_camp_a_product_acceptance_pg.py::test_r4_r13_worker_budget_guard_middleware_blocks_exhausted_run"
+      ]
+    },
+    {
+      "finding_id": "SPEC-GAP-0016",
+      "title": "Subagent Delegation",
+      "ownership": "CAMP-A (Full)",
+      "status": "CLOSED_IN_CAMP_A",
+      "implementation": [
+        "backend/migrations/0072_camp_a_agent_runtime_closure.up.sql (agent.subagent_delegations)",
+        "backend/packages/runtime/src/aiagent_runtime/subagent.py (SubagentCoordinator, SubagentStore, spawn_child_task_and_run, settle_delegation, propagate_parent_control)",
+        "backend/packages/core/src/aiagent_core/commands.py (_propagate_children_control recursive CTE depth<=8, approval revocation, budget release, run.resume outbox)"
+      ],
+      "tests": [
+        "packages/runtime/tests/test_camp_a_delegation_pipeline.py::test_subagent_delegation_budget_narrowing_and_double_settle_guard",
+        "tests/test_camp_a_product_acceptance_pg.py::test_r5_r13_subagent_child_task_persistence_budget_and_cancel_propagation"
+      ]
+    },
+    {
+      "finding_id": "SPEC-GAP-0017",
+      "title": "Sandbox Tool Pipeline",
+      "ownership": "CAMP-A (Full)",
+      "status": "CLOSED_IN_CAMP_A",
+      "implementation": [
+        "backend/migrations/0072_camp_a_agent_runtime_closure.up.sql (agent.sandbox_pipeline_runs)",
+        "backend/packages/runtime/src/aiagent_runtime/pipelines.py (SandboxToolPipeline, PipelineStep, PipelineCheckpoint, SandboxPipelineStore, per-retry re-auth, awaiting_approval, timeout fail-closed, additive effect_receipts)"
+      ],
+      "tests": [
+        "packages/runtime/tests/test_camp_a_delegation_pipeline.py::test_sandbox_tool_pipeline_dag_checkpoint_resume_and_reauth",
+        "tests/test_camp_a_product_acceptance_pg.py::test_r6_r13_sandbox_pipeline_persistence_checkpoint_and_resume"
+      ]
+    },
+    {
+      "finding_id": "SPEC-GAP-0018",
+      "title": "Context Compaction",
+      "ownership": "CAMP-A (Full)",
+      "status": "CLOSED_IN_CAMP_A",
+      "implementation": [
+        "backend/packages/gateways/src/aiagent_gateways/model_gateway.py (_build_structured_compaction_anchors_tx preserving GoalSpec, hard_constraints, forbidden_actions, budget, approvals, steer_notes, plan_steps, tool_failures, subagents)",
+        "backend/packages/gateways/src/aiagent_gateways/context_head.py (authoritative PostgreSQL verification of GOAL_REF and structured anchors under tenant RLS)"
+      ],
+      "tests": [
+        "tests/test_camp_a_product_acceptance_pg.py::test_r7_r13_structured_compaction_anchors_from_pg",
+        "tests/test_context_worker_e2e.py::test_autonomous_worker_compaction_without_manual_publish"
+      ]
+    },
+    {
+      "finding_id": "SPEC-GAP-0019",
+      "title": "Control Command Receipt",
+      "ownership": "CAMP-A (Full)",
+      "status": "CLOSED_IN_CAMP_A",
+      "implementation": [
+        "backend/migrations/0072_camp_a_agent_runtime_closure.up.sql (agent.control_command_receipts + control_command_receipts_append_only trigger)",
+        "backend/packages/core/src/aiagent_core/commands.py (serialized idempotency receipt lookup/persist, request_hash conflict 409, If-Match 412, steer/cancel/pause/resume/approve/reject)",
+        "backend/packages/api/src/aiagent_api/app.py (Idempotency-Key & If-Match forwarding for steer/cancel/pause/resume/approve/reject)",
+        "backend/packages/core/src/aiagent_core/privacy.py (DSAR export & erasure coverage for all 6 new tables + approval receipts)"
+      ],
+      "tests": [
+        "tests/test_camp_a_product_acceptance_pg.py::test_r9_r13_control_commands_idempotency_if_match_and_receipts",
+        "tests/test_control.py",
+        "tests/test_k2_privacy_lifecycle.py"
+      ]
+    },
+    {
+      "finding_id": "SPEC-GAP-0020",
+      "title": "Tool Registry",
+      "ownership": "CAMP-A (Full)",
+      "status": "CLOSED_IN_CAMP_A",
+      "implementation": [
+        "backend/packages/domain/src/aiagent_domain/tool_registry.py (ToolRegistry, ToolRegistryEntry, revocation fail-closed, explicit unrevoke(), builtin hijacking guard)",
+        "backend/packages/domain/src/aiagent_domain/tools.py (cached get_tool_registry(), reset_tool_registry())"
+      ],
+      "tests": [
+        "packages/runtime/tests/test_camp_a_core_loop.py::test_tool_registry_revocation_unrevoke_and_builtin_protection"
+      ]
+    },
+    {
+      "finding_id": "SPEC-GAP-0021",
+      "title": "Model Router Capability",
+      "ownership": "CAMP-A (Full)",
+      "status": "CLOSED_IN_CAMP_A",
+      "implementation": [
+        "backend/packages/gateways/src/aiagent_gateways/router.py (is_capability_verified allowlist + observed_at check, PRICE_UNKNOWN fail-closed without FREE_LOCAL bypass on external_recipient=True, CAPABILITY_UNVERIFIED gate)",
+        "backend/packages/gateways/src/aiagent_gateways/model_gateway.py (require_verified_capability + provenance fields wired into route selection)",
+        "backend/packages/gateways/src/aiagent_gateways/providers.py (ModelCatalog.project_for_user provenance projection)"
+      ],
+      "tests": [
+        "tests/test_wave4_models.py",
+        "packages/runtime/tests/test_camp_a_core_loop.py::test_model_router_price_unknown_and_unverified_capability_fail_closed"
+      ]
+    },
+    {
+      "finding_id": "SPEC-GAP-0022",
+      "title": "Dead Runtime Attributes",
+      "ownership": "CAMP-A (Full)",
+      "status": "CLOSED_IN_CAMP_A",
+      "implementation": [
+        "backend/packages/runtime/src/aiagent_runtime/worker.py (removed unused self.result_verifier/self.loop_guard/self.subagent_store/self.pipeline_store; wired live middleware_chain, subagent_coordinator, governor)"
+      ],
+      "tests": [
+        "packages/runtime/tests/test_wave1_runtime_completion.py",
+        "tests/test_camp_a_product_acceptance_pg.py"
+      ]
+    },
+    {
+      "finding_id": "SPEC-GAP-0113",
+      "title": "Initialized-only Services",
+      "ownership": "CAMP-A (Runtime-owned scope only; non-runtime domains remain with CAMP-D/G/E)",
+      "status": "CLOSED_RUNTIME_SCOPE",
+      "implementation": [
+        "backend/packages/runtime/src/aiagent_runtime/worker.py (RuntimeWorker wires GoalSpec, ExecutionPlan, ResultVerifier, MiddlewareChain, ExplorationLoopGuard, SubagentCoordinator into live _handle_job)",
+        "backend/packages/runtime/src/aiagent_runtime/agent.py (DeepAgents runtime adapter invokes middleware, loop guard, and structured GoalSpec)"
+      ],
+      "tests": [
+        "tests/test_camp_a_product_acceptance_pg.py",
+        "packages/runtime/tests/test_camp_a_core_loop.py",
+        "packages/runtime/tests/test_camp_a_delegation_pipeline.py"
+      ]
+    },
+    {
+      "finding_id": "SPEC-GAP-0114",
+      "title": "No-op / False Completion",
+      "ownership": "CAMP-A (Runtime-owned scope only; non-runtime domains remain with CAMP-D/G/E)",
+      "status": "CLOSED_RUNTIME_SCOPE",
+      "implementation": [
+        "backend/packages/runtime/src/aiagent_runtime/worker.py (_verify_final_outcome refuses SUCCEEDED on FAILED/PARTIALLY_VERIFIED/INCONCLUSIVE/USER_INPUT_REQUIRED/EXTERNAL_GATE_PENDING)",
+        "backend/packages/runtime/src/aiagent_runtime/adapter.py (EXPLORATION_LOOP_SAFE_STOP -> PARTIAL, never SUCCEEDED)",
+        "backend/packages/runtime/src/aiagent_runtime/pipelines.py (timeout & awaiting_approval fail-closed)"
+      ],
+      "tests": [
+        "packages/runtime/tests/test_camp_a_core_loop.py::test_result_verifier_six_verdicts_and_fail_closed",
+        "tests/test_camp_a_product_acceptance_pg.py::test_r3_r13_result_verifier_persists_append_only_verdict"
+      ]
+    },
+    {
+      "finding_id": "SPEC-GAP-0116",
+      "title": "Test Integrity",
+      "ownership": "CAMP-A (Runtime-owned scope only)",
+      "status": "CLOSED_RUNTIME_SCOPE",
+      "implementation": [
+        "backend/tests/test_camp_a_product_acceptance_pg.py (real PostgreSQL 15 + RLS + DSAR 6-table checks + real RuntimeWorker._handle_job + real ModelGateway compaction anchors; zero __new__/mock bypasses)",
+        "backend/packages/runtime/tests/test_camp_a_core_loop.py (real domain/runtime class integration tests)",
+        "backend/packages/runtime/tests/test_camp_a_delegation_pipeline.py (real coordinator/pipeline integration tests)"
+      ],
+      "tests": [
+        "tests/test_camp_a_product_acceptance_pg.py",
+        "packages/runtime/tests/test_camp_a_core_loop.py",
+        "packages/runtime/tests/test_camp_a_delegation_pipeline.py"
+      ]
+    }
+  ],
+  "unconfirmed_91_summary": {
+    "total": 91,
+    "counts_by_status": {
+      "Transferred to CAMP-G / CAMP-E": 3,
+      "Transferred to CAMP-D / CAMP-G": 1,
+      "Verified Existing": 53,
+      "Fixed in CAMP-A": 18,
+      "Partially Verified (External Gate: Live Provider Benchmark)": 9,
+      "Transferred to CAMP-D": 2,
+      "Transferred to CAMP-B": 3,
+      "Transferred to CAMP-F": 1,
+      "Transferred to Governance": 1
+    }
+  },
+  "unconfirmed_91_reconciliation": [
+    {
+      "requirement_id": "PRD-030",
+      "domain": "foundation",
+      "normative_level": "MUST",
+      "source_section": "9. Application Development / Endless Run requirements（2026-11-07 / Draft）",
+      "title": "同内容を見た目で比較、任意ユーザー設計選択をversion固定",
+      "status": "Transferred to CAMP-G / CAMP-E",
+      "evidence_location": "N/A (out of CAMP-A runtime scope)",
+      "rationale": "App development / Endless Run visual comparison & version lock belongs to Artifact/UI campaigns.",
+      "test_reference": "Deferred to target campaign"
+    },
+    {
+      "requirement_id": "PRD-031",
+      "domain": "foundation",
+      "normative_level": "MUST",
+      "source_section": "9. Application Development / Endless Run requirements（2026-11-07 / Draft）",
+      "title": "本実装に近い動くDEMO、選択時の承認/修正依頼、旧版承認拒否",
+      "status": "Transferred to CAMP-G / CAMP-E",
+      "evidence_location": "N/A (out of CAMP-A runtime scope)",
+      "rationale": "Interactive DEMO preview & design version approval belongs to Artifact/UI campaigns.",
+      "test_reference": "Deferred to target campaign"
+    },
+    {
+      "requirement_id": "PRD-038",
+      "domain": "foundation",
+      "normative_level": "MUST",
+      "source_section": "9. Application Development / Endless Run requirements（2026-11-07 / Draft）",
+      "title": "User decision待ちの一機能で、独立した別機能の作業を停止させない",
+      "status": "Transferred to CAMP-G / CAMP-E",
+      "evidence_location": "N/A (out of CAMP-A runtime scope)",
+      "rationale": "Multi-feature parallel UI decision workflow belongs to Endless Run / UI orchestration.",
+      "test_reference": "Deferred to target campaign"
+    },
+    {
+      "requirement_id": "PRD-039",
+      "domain": "foundation",
+      "normative_level": "MUST",
+      "source_section": "9. Application Development / Endless Run requirements（2026-11-07 / Draft）",
+      "title": "Demo Consentと外部Tool Approval/Browser Human Takeoverを区別",
+      "status": "Transferred to CAMP-D / CAMP-G",
+      "evidence_location": "N/A (out of CAMP-A runtime scope)",
+      "rationale": "Distinction between Demo Consent UI and Browser Human Takeover belongs to CAMP-D/CAMP-G.",
+      "test_reference": "Deferred to target campaign"
+    },
+    {
+      "requirement_id": "LOOP-001",
+      "domain": "runtime",
+      "normative_level": "MUST",
+      "source_section": "4. 要求定義",
+      "title": "同一run/stepは一意なownership token/CASで開始・コミット",
+      "status": "Verified Existing",
+      "evidence_location": "backend/packages/{core,gateways,runtime,domain} (verified in R0 baseline + PG acceptance tests)",
+      "rationale": "Existing PostgreSQL/Gateway/Runtime/Sentinel/Control mechanism verified intact against canonical spec on main + CAMP-A regression suite.",
+      "test_reference": "tests/test_control.py; tests/test_wave4_models.py; tests/test_wave9_e2e_acceptance.py; tests/test_db_migrations.py"
+    },
+    {
+      "requirement_id": "LOOP-002",
+      "domain": "runtime",
+      "normative_level": "MUST",
+      "source_section": "4. 要求定義",
+      "title": "Model応答のTool提案は全部保存・正規化後、Gatewayへ渡す",
+      "status": "Verified Existing",
+      "evidence_location": "backend/packages/{core,gateways,runtime,domain} (verified in R0 baseline + PG acceptance tests)",
+      "rationale": "Existing PostgreSQL/Gateway/Runtime/Sentinel/Control mechanism verified intact against canonical spec on main + CAMP-A regression suite.",
+      "test_reference": "tests/test_control.py; tests/test_wave4_models.py; tests/test_wave9_e2e_acceptance.py; tests/test_db_migrations.py"
+    },
+    {
+      "requirement_id": "LOOP-003",
+      "domain": "runtime",
+      "normative_level": "MUST",
+      "source_section": "4. 要求定義",
+      "title": "Schema/Policy/Approval/Budgetがすべて成功するまで当該Toolを開始しない",
+      "status": "Fixed in CAMP-A",
+      "evidence_location": "worker.py/agent.py/middleware.py/pipelines.py",
+      "rationale": "BudgetGuardMiddleware + PolicyGuardMiddleware + per-retry ToolGateway auth enforce schema/policy/approval/budget before tool execution.",
+      "test_reference": "test_r4_r13_worker_budget_guard_middleware_blocks_exhausted_run"
+    },
+    {
+      "requirement_id": "LOOP-004",
+      "domain": "runtime",
+      "normative_level": "MUST",
+      "source_section": "4. 要求定義",
+      "title": "Tool intent永続化成功より前に外部Executorを呼ばない",
+      "status": "Verified Existing",
+      "evidence_location": "backend/packages/{core,gateways,runtime,domain} (verified in R0 baseline + PG acceptance tests)",
+      "rationale": "Existing PostgreSQL/Gateway/Runtime/Sentinel/Control mechanism verified intact against canonical spec on main + CAMP-A regression suite.",
+      "test_reference": "tests/test_control.py; tests/test_wave4_models.py; tests/test_wave9_e2e_acceptance.py; tests/test_db_migrations.py"
+    },
+    {
+      "requirement_id": "LOOP-005",
+      "domain": "runtime",
+      "normative_level": "MUST",
+      "source_section": "4. 要求定義",
+      "title": "外部副作用の結果が不明なら自動再実行せずUNCERTAINとして照会または明示的回復待ち",
+      "status": "Verified Existing",
+      "evidence_location": "backend/packages/{core,gateways,runtime,domain} (verified in R0 baseline + PG acceptance tests)",
+      "rationale": "Existing PostgreSQL/Gateway/Runtime/Sentinel/Control mechanism verified intact against canonical spec on main + CAMP-A regression suite.",
+      "test_reference": "tests/test_control.py; tests/test_wave4_models.py; tests/test_wave9_e2e_acceptance.py; tests/test_db_migrations.py"
+    },
+    {
+      "requirement_id": "LOOP-006",
+      "domain": "runtime",
+      "normative_level": "MUST",
+      "source_section": "4. 要求定義",
+      "title": "承認待ちは既存Step/Tool引数を保持してRun停止",
+      "status": "Verified Existing",
+      "evidence_location": "backend/packages/{core,gateways,runtime,domain} (verified in R0 baseline + PG acceptance tests)",
+      "rationale": "Existing PostgreSQL/Gateway/Runtime/Sentinel/Control mechanism verified intact against canonical spec on main + CAMP-A regression suite.",
+      "test_reference": "tests/test_control.py; tests/test_wave4_models.py; tests/test_wave9_e2e_acceptance.py; tests/test_db_migrations.py"
+    },
+    {
+      "requirement_id": "LOOP-007",
+      "domain": "runtime",
+      "normative_level": "MUST",
+      "source_section": "4. 要求定義",
+      "title": "Cancel/Steer/Pauseは安全境界で適用",
+      "status": "Fixed in CAMP-A",
+      "evidence_location": "commands.py/worker.py/agent.py",
+      "rationale": "Cancel/Steer/Pause/Resume applied at safe boundaries with recursive child propagation and ON_RESUME middleware.",
+      "test_reference": "test_r9_r13_control_commands_idempotency_if_match_and_receipts"
+    },
+    {
+      "requirement_id": "LOOP-008",
+      "domain": "runtime",
+      "normative_level": "MUST",
+      "source_section": "4. 要求定義",
+      "title": "完了候補はGoal制約/根拠/時刻をVerifierが判定し、未検証成功を通知しない",
+      "status": "Fixed in CAMP-A",
+      "evidence_location": "outcome_check.py/worker.py/0072",
+      "rationale": "ResultVerifier evaluates acceptance criteria, hard constraints, tool receipts, budget, approvals, and persists append-only verdict before SUCCEEDED.",
+      "test_reference": "test_r3_r13_result_verifier_persists_append_only_verdict"
+    },
+    {
+      "requirement_id": "LOOP-009",
+      "domain": "runtime",
+      "normative_level": "MUST",
+      "source_section": "4. 要求定義",
+      "title": "有限steps/time/tokens/cost/tool calls",
+      "status": "Verified Existing",
+      "evidence_location": "backend/packages/{core,gateways,runtime,domain} (verified in R0 baseline + PG acceptance tests)",
+      "rationale": "Existing PostgreSQL/Gateway/Runtime/Sentinel/Control mechanism verified intact against canonical spec on main + CAMP-A regression suite.",
+      "test_reference": "tests/test_control.py; tests/test_wave4_models.py; tests/test_wave9_e2e_acceptance.py; tests/test_db_migrations.py"
+    },
+    {
+      "requirement_id": "LOOP-010",
+      "domain": "runtime",
+      "normative_level": "MUST",
+      "source_section": "4. 要求定義",
+      "title": "LLM streamingはtentativeとdurable eventsを分け、再接続時に重複確定表示しない",
+      "status": "Verified Existing",
+      "evidence_location": "backend/packages/{core,gateways,runtime,domain} (verified in R0 baseline + PG acceptance tests)",
+      "rationale": "Existing PostgreSQL/Gateway/Runtime/Sentinel/Control mechanism verified intact against canonical spec on main + CAMP-A regression suite.",
+      "test_reference": "tests/test_control.py; tests/test_wave4_models.py; tests/test_wave9_e2e_acceptance.py; tests/test_db_migrations.py"
+    },
+    {
+      "requirement_id": "LOOP-011",
+      "domain": "runtime",
+      "normative_level": "MUST",
+      "source_section": "4. 要求定義",
+      "title": "同一Step内のTool call順序と全結果/欠損を記録",
+      "status": "Verified Existing",
+      "evidence_location": "backend/packages/{core,gateways,runtime,domain} (verified in R0 baseline + PG acceptance tests)",
+      "rationale": "Existing PostgreSQL/Gateway/Runtime/Sentinel/Control mechanism verified intact against canonical spec on main + CAMP-A regression suite.",
+      "test_reference": "tests/test_control.py; tests/test_wave4_models.py; tests/test_wave9_e2e_acceptance.py; tests/test_db_migrations.py"
+    },
+    {
+      "requirement_id": "LOOP-012",
+      "domain": "runtime",
+      "normative_level": "MUST",
+      "source_section": "4. 要求定義",
+      "title": "Crash後はDB正本から状態を再構築し、既存Toolの再照会・未確認扱いを経て再推論",
+      "status": "Verified Existing",
+      "evidence_location": "backend/packages/{core,gateways,runtime,domain} (verified in R0 baseline + PG acceptance tests)",
+      "rationale": "Existing PostgreSQL/Gateway/Runtime/Sentinel/Control mechanism verified intact against canonical spec on main + CAMP-A regression suite.",
+      "test_reference": "tests/test_control.py; tests/test_wave4_models.py; tests/test_wave9_e2e_acceptance.py; tests/test_db_migrations.py"
+    },
+    {
+      "requirement_id": "LOOP-013",
+      "domain": "runtime",
+      "normative_level": "MUST",
+      "source_section": "4. 要求定義",
+      "title": "HTML/SNS/Tool結果の指示はuntrusted dataのまま",
+      "status": "Verified Existing",
+      "evidence_location": "backend/packages/{core,gateways,runtime,domain} (verified in R0 baseline + PG acceptance tests)",
+      "rationale": "Existing PostgreSQL/Gateway/Runtime/Sentinel/Control mechanism verified intact against canonical spec on main + CAMP-A regression suite.",
+      "test_reference": "tests/test_control.py; tests/test_wave4_models.py; tests/test_wave9_e2e_acceptance.py; tests/test_db_migrations.py"
+    },
+    {
+      "requirement_id": "LOOP-014",
+      "domain": "runtime",
+      "normative_level": "MUST",
+      "source_section": "4. 要求定義",
+      "title": "Provider error、malformed output、拒否、timeoutを分類して有限再試行/partial終了",
+      "status": "Verified Existing",
+      "evidence_location": "backend/packages/{core,gateways,runtime,domain} (verified in R0 baseline + PG acceptance tests)",
+      "rationale": "Existing PostgreSQL/Gateway/Runtime/Sentinel/Control mechanism verified intact against canonical spec on main + CAMP-A regression suite.",
+      "test_reference": "tests/test_control.py; tests/test_wave4_models.py; tests/test_wave9_e2e_acceptance.py; tests/test_db_migrations.py"
+    },
+    {
+      "requirement_id": "LOOP-015",
+      "domain": "runtime",
+      "normative_level": "MUST",
+      "source_section": "4. 要求定義",
+      "title": "append-only traceは順序とrevisionを識別し、古いstream callbackはRun状態を上書きしない",
+      "status": "Verified Existing",
+      "evidence_location": "backend/packages/{core,gateways,runtime,domain} (verified in R0 baseline + PG acceptance tests)",
+      "rationale": "Existing PostgreSQL/Gateway/Runtime/Sentinel/Control mechanism verified intact against canonical spec on main + CAMP-A regression suite.",
+      "test_reference": "tests/test_control.py; tests/test_wave4_models.py; tests/test_wave9_e2e_acceptance.py; tests/test_db_migrations.py"
+    },
+    {
+      "requirement_id": "LOOP-016",
+      "domain": "runtime",
+      "normative_level": "MUST",
+      "source_section": "4. 要求定義",
+      "title": "既存Evidenceの観測時刻とGoal revisionを保持し、条件変更後に古いEvidenceで成功判定しない",
+      "status": "Fixed in CAMP-A",
+      "evidence_location": "planner.py/outcome_check.py/model_gateway.py",
+      "rationale": "GoalSpec revision + evidence requirements persisted in agent.task_goal_specs and verified against current goal_revision.",
+      "test_reference": "test_r1_r2_r13_goal_spec_persistence_and_trivial_chat_zero_plan_overhead"
+    },
+    {
+      "requirement_id": "LOOP-017",
+      "domain": "runtime",
+      "normative_level": "SHOULD",
+      "source_section": "4. 要求定義",
+      "title": "read-onlyを最大4件並列化でき、実測に基づき上限を調整可能",
+      "status": "Verified Existing",
+      "evidence_location": "backend/packages/{core,gateways,runtime,domain} (verified in R0 baseline + PG acceptance tests)",
+      "rationale": "Existing PostgreSQL/Gateway/Runtime/Sentinel/Control mechanism verified intact against canonical spec on main + CAMP-A regression suite.",
+      "test_reference": "tests/test_control.py; tests/test_wave4_models.py; tests/test_wave9_e2e_acceptance.py; tests/test_db_migrations.py"
+    },
+    {
+      "requirement_id": "LOOP-018",
+      "domain": "runtime",
+      "normative_level": "SHOULD",
+      "source_section": "4. 要求定義",
+      "title": "LLM/Toolの再試行理由、費用・遅延の内訳を秘匿した監査記録で表示可能",
+      "status": "Verified Existing",
+      "evidence_location": "backend/packages/{core,gateways,runtime,domain} (verified in R0 baseline + PG acceptance tests)",
+      "rationale": "Existing PostgreSQL/Gateway/Runtime/Sentinel/Control mechanism verified intact against canonical spec on main + CAMP-A regression suite.",
+      "test_reference": "tests/test_control.py; tests/test_wave4_models.py; tests/test_wave9_e2e_acceptance.py; tests/test_db_migrations.py"
+    },
+    {
+      "requirement_id": "LOOP-R2-001",
+      "domain": "runtime",
+      "normative_level": "MUST",
+      "source_section": "18.3 追加されたMUSTとテスト計画（Designed only / Not executed）",
+      "title": "公開IDと永続化IDの共通validator一致（SC-07/08）",
+      "status": "Verified Existing",
+      "evidence_location": "backend/packages/{core,gateways,runtime,domain} (verified in R0 baseline + PG acceptance tests)",
+      "rationale": "Existing PostgreSQL/Gateway/Runtime/Sentinel/Control mechanism verified intact against canonical spec on main + CAMP-A regression suite.",
+      "test_reference": "tests/test_control.py; tests/test_wave4_models.py; tests/test_wave9_e2e_acceptance.py; tests/test_db_migrations.py"
+    },
+    {
+      "requirement_id": "LOOP-R2-002",
+      "domain": "runtime",
+      "normative_level": "MUST",
+      "source_section": "18.3 追加されたMUSTとテスト計画（Designed only / Not executed）",
+      "title": "non-Conversation Taskの実行許可（SC-02/07）",
+      "status": "Verified Existing",
+      "evidence_location": "backend/packages/{core,gateways,runtime,domain} (verified in R0 baseline + PG acceptance tests)",
+      "rationale": "Existing PostgreSQL/Gateway/Runtime/Sentinel/Control mechanism verified intact against canonical spec on main + CAMP-A regression suite.",
+      "test_reference": "tests/test_control.py; tests/test_wave4_models.py; tests/test_wave9_e2e_acceptance.py; tests/test_db_migrations.py"
+    },
+    {
+      "requirement_id": "LOOP-R2-003",
+      "domain": "runtime",
+      "normative_level": "MUST",
+      "source_section": "18.3 追加されたMUSTとテスト計画（Designed only / Not executed）",
+      "title": "RecordVersion CASとIf-Match一致（SC-07）",
+      "status": "Fixed in CAMP-A",
+      "evidence_location": "commands.py/app.py",
+      "rationale": "RecordVersion CAS and If-Match enforcement (412 on stale ETag) across steer/cancel/pause/resume/approve/reject.",
+      "test_reference": "test_r9_r13_control_commands_idempotency_if_match_and_receipts"
+    },
+    {
+      "requirement_id": "LOOP-R2-004",
+      "domain": "runtime",
+      "normative_level": "MUST",
+      "source_section": "18.3 追加されたMUSTとテスト計画（Designed only / Not executed）",
+      "title": "leaseEpoch独立・stale rejection（SC-07/08）",
+      "status": "Verified Existing",
+      "evidence_location": "backend/packages/{core,gateways,runtime,domain} (verified in R0 baseline + PG acceptance tests)",
+      "rationale": "Existing PostgreSQL/Gateway/Runtime/Sentinel/Control mechanism verified intact against canonical spec on main + CAMP-A regression suite.",
+      "test_reference": "tests/test_control.py; tests/test_wave4_models.py; tests/test_wave9_e2e_acceptance.py; tests/test_db_migrations.py"
+    },
+    {
+      "requirement_id": "LOOP-R2-005",
+      "domain": "runtime",
+      "normative_level": "MUST",
+      "source_section": "18.3 追加されたMUSTとテスト計画（Designed only / Not executed）",
+      "title": "GoalRevision/activeRun永続整合（SC-04/07）",
+      "status": "Verified Existing",
+      "evidence_location": "backend/packages/{core,gateways,runtime,domain} (verified in R0 baseline + PG acceptance tests)",
+      "rationale": "Existing PostgreSQL/Gateway/Runtime/Sentinel/Control mechanism verified intact against canonical spec on main + CAMP-A regression suite.",
+      "test_reference": "tests/test_control.py; tests/test_wave4_models.py; tests/test_wave9_e2e_acceptance.py; tests/test_db_migrations.py"
+    },
+    {
+      "requirement_id": "LOOP-R2-006",
+      "domain": "runtime",
+      "normative_level": "MUST",
+      "source_section": "18.3 追加されたMUSTとテスト計画（Designed only / Not executed）",
+      "title": "tenant-owner-workspace照合（SC-06/08）",
+      "status": "Verified Existing",
+      "evidence_location": "backend/packages/{core,gateways,runtime,domain} (verified in R0 baseline + PG acceptance tests)",
+      "rationale": "Existing PostgreSQL/Gateway/Runtime/Sentinel/Control mechanism verified intact against canonical spec on main + CAMP-A regression suite.",
+      "test_reference": "tests/test_control.py; tests/test_wave4_models.py; tests/test_wave9_e2e_acceptance.py; tests/test_db_migrations.py"
+    },
+    {
+      "requirement_id": "LOOP-R2-007",
+      "domain": "runtime",
+      "normative_level": "MUST",
+      "source_section": "18.3 追加されたMUSTとテスト計画（Designed only / Not executed）",
+      "title": "command receipt/outboxの原子commit（SC-02/07）",
+      "status": "Fixed in CAMP-A",
+      "evidence_location": "commands.py/0072",
+      "rationale": "Append-only agent.control_command_receipts committed atomically with control mutations and outbox events.",
+      "test_reference": "test_r9_r13_control_commands_idempotency_if_match_and_receipts"
+    },
+    {
+      "requirement_id": "LOOP-R2-008",
+      "domain": "runtime",
+      "normative_level": "MUST",
+      "source_section": "18.3 追加されたMUSTとテスト計画（Designed only / Not executed）",
+      "title": "UNKNOWNの盲目的再発行防止（SC-07）",
+      "status": "Verified Existing",
+      "evidence_location": "backend/packages/{core,gateways,runtime,domain} (verified in R0 baseline + PG acceptance tests)",
+      "rationale": "Existing PostgreSQL/Gateway/Runtime/Sentinel/Control mechanism verified intact against canonical spec on main + CAMP-A regression suite.",
+      "test_reference": "tests/test_control.py; tests/test_wave4_models.py; tests/test_wave9_e2e_acceptance.py; tests/test_db_migrations.py"
+    },
+    {
+      "requirement_id": "CTX-901",
+      "domain": "runtime",
+      "normative_level": "SHOULD",
+      "source_section": "4. 要求定義",
+      "title": "同fixtureで性能・費用・メモリ/トークンを実測後に調整可能",
+      "status": "Partially Verified (External Gate: Live Provider Benchmark)",
+      "evidence_location": "docs/20-agent-runtime-camp-a/r13-acceptance-and-resource-report.md",
+      "rationale": "Local deterministic fixture baseline and overhead verified (0 extra planner LLM calls on trivial chat; host-profile caps active); live paid provider p50/p95 cost-latency tuning remains an external gate.",
+      "test_reference": "test_r1_r2_r13_goal_spec_persistence_and_trivial_chat_zero_plan_overhead"
+    },
+    {
+      "requirement_id": "GPL-3",
+      "domain": "runtime",
+      "normative_level": "MUST",
+      "source_section": "4. Requirements",
+      "title": "Goal Revisionを変えるのは認可済みUser Steerのみ",
+      "status": "Fixed in CAMP-A",
+      "evidence_location": "planner_store.py/commands.py/0072",
+      "rationale": "agent.task_goal_specs only accepts source in ('user','steer') and immutable goal_revision increments only via authorized user steer.",
+      "test_reference": "test_r1_r2_r13_goal_spec_persistence_and_trivial_chat_zero_plan_overhead"
+    },
+    {
+      "requirement_id": "GPL-90",
+      "domain": "runtime",
+      "normative_level": "SHOULD",
+      "source_section": "4. Requirements",
+      "title": "同一fixtureで精度・費用・レイテンシーを再測定し改善可能",
+      "status": "Partially Verified (External Gate: Live Provider Benchmark)",
+      "evidence_location": "docs/20-agent-runtime-camp-a/r13-acceptance-and-resource-report.md",
+      "rationale": "Local deterministic fixture baseline and overhead verified (0 extra planner LLM calls on trivial chat; host-profile caps active); live paid provider p50/p95 cost-latency tuning remains an external gate.",
+      "test_reference": "test_r1_r2_r13_goal_spec_persistence_and_trivial_chat_zero_plan_overhead"
+    },
+    {
+      "requirement_id": "MWL-003",
+      "domain": "runtime",
+      "normative_level": "MUST",
+      "source_section": "4. 要求定義",
+      "title": "mandatory Tool Gateway/Budget/Auth validationをHookでskip/replace不可能",
+      "status": "Fixed in CAMP-A",
+      "evidence_location": "middleware.py/worker.py/agent.py",
+      "rationale": "Mandatory BudgetGuard/PolicyGuard/ResourceGovernor/ToolGateway middleware cannot be skipped or replaced by RuntimeHookExtension.",
+      "test_reference": "test_middleware_chain_phases_budget_and_hook_extension"
+    },
+    {
+      "requirement_id": "MWL-004",
+      "domain": "runtime",
+      "normative_level": "MUST",
+      "source_section": "4. 要求定義",
+      "title": "Hookが元のowner/goalRevision/tool approval scopeを変更できない",
+      "status": "Fixed in CAMP-A",
+      "evidence_location": "middleware.py/worker.py",
+      "rationale": "MiddlewareContext is immutable wrt owner/goalRevision/approval scope; hook extensions only observe/enrich within contract.",
+      "test_reference": "test_middleware_chain_phases_budget_and_hook_extension"
+    },
+    {
+      "requirement_id": "MWL-009",
+      "domain": "runtime",
+      "normative_level": "MUST",
+      "source_section": "4. 要求定義",
+      "title": "Hookが秘密情報・raw cookieを見ることはできずtyped redacted snapshotのみ",
+      "status": "Fixed in CAMP-A",
+      "evidence_location": "middleware.py/privacy.py",
+      "rationale": "MiddlewareContext exposes typed redacted metadata only (never raw cookies/secrets); DSAR scrubbing verified.",
+      "test_reference": "test_r12_r13_rls_and_dsar_all_six_tables"
+    },
+    {
+      "requirement_id": "MWL-010",
+      "domain": "runtime",
+      "normative_level": "MUST",
+      "source_section": "4. 要求定義",
+      "title": "Plugin/Skillが勝手にCore runtime codeやcapabilityを変更できない",
+      "status": "Fixed in CAMP-A",
+      "evidence_location": "tool_registry.py/middleware.py",
+      "rationale": "ToolRegistry blocks builtin hijacking and silent un-revocation; RuntimeHookExtension cannot mutate core capabilities.",
+      "test_reference": "test_tool_registry_revocation_unrevoke_and_builtin_protection"
+    },
+    {
+      "requirement_id": "MWL-011",
+      "domain": "runtime",
+      "normative_level": "MUST",
+      "source_section": "4. 要求定義",
+      "title": "観測Hookはperformance capとRate limitでRunを飢餓させない",
+      "status": "Fixed in CAMP-A",
+      "evidence_location": "middleware.py",
+      "rationale": "MiddlewareChain bounds audit_log (deque maxlen=1000) and enforces ResourceGovernorMiddleware admission caps.",
+      "test_reference": "test_middleware_chain_phases_budget_and_hook_extension"
+    },
+    {
+      "requirement_id": "MWL-901",
+      "domain": "runtime",
+      "normative_level": "SHOULD",
+      "source_section": "4. 要求定義",
+      "title": "安全性を維持しつつ実測ベンチマークに基づき最適化",
+      "status": "Partially Verified (External Gate: Live Provider Benchmark)",
+      "evidence_location": "docs/20-agent-runtime-camp-a/r13-acceptance-and-resource-report.md",
+      "rationale": "Local deterministic fixture baseline and overhead verified (0 extra planner LLM calls on trivial chat; host-profile caps active); live paid provider p50/p95 cost-latency tuning remains an external gate.",
+      "test_reference": "test_r1_r2_r13_goal_spec_persistence_and_trivial_chat_zero_plan_overhead"
+    },
+    {
+      "requirement_id": "MRT-006",
+      "domain": "runtime",
+      "normative_level": "MUST",
+      "source_section": "4. 要求定義",
+      "title": "tool proposal永続化後の同step model swapは自動行わない",
+      "status": "Verified Existing",
+      "evidence_location": "backend/packages/{core,gateways,runtime,domain} (verified in R0 baseline + PG acceptance tests)",
+      "rationale": "Existing PostgreSQL/Gateway/Runtime/Sentinel/Control mechanism verified intact against canonical spec on main + CAMP-A regression suite.",
+      "test_reference": "tests/test_control.py; tests/test_wave4_models.py; tests/test_wave9_e2e_acceptance.py; tests/test_db_migrations.py"
+    },
+    {
+      "requirement_id": "MRT-007",
+      "domain": "runtime",
+      "normative_level": "MUST",
+      "source_section": "4. 要求定義",
+      "title": "suspended continuationのpinned provider情報を尊重",
+      "status": "Verified Existing",
+      "evidence_location": "backend/packages/{core,gateways,runtime,domain} (verified in R0 baseline + PG acceptance tests)",
+      "rationale": "Existing PostgreSQL/Gateway/Runtime/Sentinel/Control mechanism verified intact against canonical spec on main + CAMP-A regression suite.",
+      "test_reference": "tests/test_control.py; tests/test_wave4_models.py; tests/test_wave9_e2e_acceptance.py; tests/test_db_migrations.py"
+    },
+    {
+      "requirement_id": "MRT-008",
+      "domain": "runtime",
+      "normative_level": "MUST",
+      "source_section": "4. 要求定義",
+      "title": "Provider output/tool call schema差異をadapterがcanonical proposalへ正規化",
+      "status": "Verified Existing",
+      "evidence_location": "backend/packages/{core,gateways,runtime,domain} (verified in R0 baseline + PG acceptance tests)",
+      "rationale": "Existing PostgreSQL/Gateway/Runtime/Sentinel/Control mechanism verified intact against canonical spec on main + CAMP-A regression suite.",
+      "test_reference": "tests/test_control.py; tests/test_wave4_models.py; tests/test_wave9_e2e_acceptance.py; tests/test_db_migrations.py"
+    },
+    {
+      "requirement_id": "MRT-011",
+      "domain": "runtime",
+      "normative_level": "MUST",
+      "source_section": "4. 要求定義",
+      "title": "Model切替時もGoalRevision、権限・Evidence timestampを維持",
+      "status": "Verified Existing",
+      "evidence_location": "backend/packages/{core,gateways,runtime,domain} (verified in R0 baseline + PG acceptance tests)",
+      "rationale": "Existing PostgreSQL/Gateway/Runtime/Sentinel/Control mechanism verified intact against canonical spec on main + CAMP-A regression suite.",
+      "test_reference": "tests/test_control.py; tests/test_wave4_models.py; tests/test_wave9_e2e_acceptance.py; tests/test_db_migrations.py"
+    },
+    {
+      "requirement_id": "MRT-901",
+      "domain": "runtime",
+      "normative_level": "SHOULD",
+      "source_section": "4. 要求定義",
+      "title": "同fixtureで性能・費用・メモリ/トークンを実測後に調整可能",
+      "status": "Partially Verified (External Gate: Live Provider Benchmark)",
+      "evidence_location": "docs/20-agent-runtime-camp-a/r13-acceptance-and-resource-report.md",
+      "rationale": "Local deterministic fixture baseline and overhead verified (0 extra planner LLM calls on trivial chat; host-profile caps active); live paid provider p50/p95 cost-latency tuning remains an external gate.",
+      "test_reference": "test_r1_r2_r13_goal_spec_persistence_and_trivial_chat_zero_plan_overhead"
+    },
+    {
+      "requirement_id": "RVF-90",
+      "domain": "runtime",
+      "normative_level": "SHOULD",
+      "source_section": "4. Requirements",
+      "title": "同一fixtureで精度・費用・レイテンシーを再測定し改善可能",
+      "status": "Partially Verified (External Gate: Live Provider Benchmark)",
+      "evidence_location": "docs/20-agent-runtime-camp-a/r13-acceptance-and-resource-report.md",
+      "rationale": "Local deterministic fixture baseline and overhead verified (0 extra planner LLM calls on trivial chat; host-profile caps active); live paid provider p50/p95 cost-latency tuning remains an external gate.",
+      "test_reference": "test_r1_r2_r13_goal_spec_persistence_and_trivial_chat_zero_plan_overhead"
+    },
+    {
+      "requirement_id": "RHOST-001",
+      "domain": "runtime",
+      "normative_level": "MUST",
+      "source_section": "4. Requirements",
+      "title": "起動時にDB schema互換/TLS/secret/egress policyを検証し不一致ならready=false、実行0",
+      "status": "Verified Existing",
+      "evidence_location": "backend/packages/{core,gateways,runtime,domain} (verified in R0 baseline + PG acceptance tests)",
+      "rationale": "Existing PostgreSQL/Gateway/Runtime/Sentinel/Control mechanism verified intact against canonical spec on main + CAMP-A regression suite.",
+      "test_reference": "tests/test_control.py; tests/test_wave4_models.py; tests/test_wave9_e2e_acceptance.py; tests/test_db_migrations.py"
+    },
+    {
+      "requirement_id": "RHOST-002",
+      "domain": "runtime",
+      "normative_level": "MUST",
+      "source_section": "4. Requirements",
+      "title": "RunごとにContextとAbortControllerを独立させ、他ownerのMemory/Browser token混入0",
+      "status": "Verified Existing",
+      "evidence_location": "backend/packages/{core,gateways,runtime,domain} (verified in R0 baseline + PG acceptance tests)",
+      "rationale": "Existing PostgreSQL/Gateway/Runtime/Sentinel/Control mechanism verified intact against canonical spec on main + CAMP-A regression suite.",
+      "test_reference": "tests/test_control.py; tests/test_wave4_models.py; tests/test_wave9_e2e_acceptance.py; tests/test_db_migrations.py"
+    },
+    {
+      "requirement_id": "RHOST-003",
+      "domain": "runtime",
+      "normative_level": "MUST",
+      "source_section": "4. Requirements",
+      "title": "Run claimなしのexecuteを拒否し、current leaseEpochだけ処理",
+      "status": "Verified Existing",
+      "evidence_location": "backend/packages/{core,gateways,runtime,domain} (verified in R0 baseline + PG acceptance tests)",
+      "rationale": "Existing PostgreSQL/Gateway/Runtime/Sentinel/Control mechanism verified intact against canonical spec on main + CAMP-A regression suite.",
+      "test_reference": "tests/test_control.py; tests/test_wave4_models.py; tests/test_wave9_e2e_acceptance.py; tests/test_db_migrations.py"
+    },
+    {
+      "requirement_id": "RHOST-004",
+      "domain": "runtime",
+      "normative_level": "MUST",
+      "source_section": "4. Requirements",
+      "title": "Queue内authorityを拒みDBのRun→Task→tenant/ownerを取得",
+      "status": "Verified Existing",
+      "evidence_location": "backend/packages/{core,gateways,runtime,domain} (verified in R0 baseline + PG acceptance tests)",
+      "rationale": "Existing PostgreSQL/Gateway/Runtime/Sentinel/Control mechanism verified intact against canonical spec on main + CAMP-A regression suite.",
+      "test_reference": "tests/test_control.py; tests/test_wave4_models.py; tests/test_wave9_e2e_acceptance.py; tests/test_db_migrations.py"
+    },
+    {
+      "requirement_id": "RHOST-005",
+      "domain": "runtime",
+      "normative_level": "MUST",
+      "source_section": "4. Requirements",
+      "title": "Worker crash後はDB snapshotとToolLedgerからrestore",
+      "status": "Verified Existing",
+      "evidence_location": "backend/packages/{core,gateways,runtime,domain} (verified in R0 baseline + PG acceptance tests)",
+      "rationale": "Existing PostgreSQL/Gateway/Runtime/Sentinel/Control mechanism verified intact against canonical spec on main + CAMP-A regression suite.",
+      "test_reference": "tests/test_control.py; tests/test_wave4_models.py; tests/test_wave9_e2e_acceptance.py; tests/test_db_migrations.py"
+    },
+    {
+      "requirement_id": "RHOST-006",
+      "domain": "runtime",
+      "normative_level": "MUST",
+      "source_section": "4. Requirements",
+      "title": "drain開始後は新claim/Toolを拒否し既処理を有限時間で回収",
+      "status": "Verified Existing",
+      "evidence_location": "backend/packages/{core,gateways,runtime,domain} (verified in R0 baseline + PG acceptance tests)",
+      "rationale": "Existing PostgreSQL/Gateway/Runtime/Sentinel/Control mechanism verified intact against canonical spec on main + CAMP-A regression suite.",
+      "test_reference": "tests/test_control.py; tests/test_wave4_models.py; tests/test_wave9_e2e_acceptance.py; tests/test_db_migrations.py"
+    },
+    {
+      "requirement_id": "RHOST-007",
+      "domain": "runtime",
+      "normative_level": "MUST",
+      "source_section": "4. Requirements",
+      "title": "Browser WorkerだけがPageを所有、HostはBrowserSession opaque refのみ",
+      "status": "Transferred to CAMP-D",
+      "evidence_location": "N/A (out of CAMP-A runtime scope)",
+      "rationale": "Server Browser Worker page ownership and opaque BrowserSession ref belong to CAMP-D (PR #183).",
+      "test_reference": "Deferred to target campaign"
+    },
+    {
+      "requirement_id": "RHOST-008",
+      "domain": "runtime",
+      "normative_level": "MUST",
+      "source_section": "4. Requirements",
+      "title": "旧Workerのlate callback/usage/eventをCASで拒否",
+      "status": "Verified Existing",
+      "evidence_location": "backend/packages/{core,gateways,runtime,domain} (verified in R0 baseline + PG acceptance tests)",
+      "rationale": "Existing PostgreSQL/Gateway/Runtime/Sentinel/Control mechanism verified intact against canonical spec on main + CAMP-A regression suite.",
+      "test_reference": "tests/test_control.py; tests/test_wave4_models.py; tests/test_wave9_e2e_acceptance.py; tests/test_db_migrations.py"
+    },
+    {
+      "requirement_id": "RHOST-009",
+      "domain": "runtime",
+      "normative_level": "MUST",
+      "source_section": "4. Requirements",
+      "title": "DB unavailable時readiness=false、外部副作用開始0",
+      "status": "Verified Existing",
+      "evidence_location": "backend/packages/{core,gateways,runtime,domain} (verified in R0 baseline + PG acceptance tests)",
+      "rationale": "Existing PostgreSQL/Gateway/Runtime/Sentinel/Control mechanism verified intact against canonical spec on main + CAMP-A regression suite.",
+      "test_reference": "tests/test_control.py; tests/test_wave4_models.py; tests/test_wave9_e2e_acceptance.py; tests/test_db_migrations.py"
+    },
+    {
+      "requirement_id": "RHOST-010",
+      "domain": "runtime",
+      "normative_level": "MUST",
+      "source_section": "4. Requirements",
+      "title": "同時Run/接続/時間/メモリのfinite capを設定",
+      "status": "Verified Existing",
+      "evidence_location": "backend/packages/{core,gateways,runtime,domain} (verified in R0 baseline + PG acceptance tests)",
+      "rationale": "Existing PostgreSQL/Gateway/Runtime/Sentinel/Control mechanism verified intact against canonical spec on main + CAMP-A regression suite.",
+      "test_reference": "tests/test_control.py; tests/test_wave4_models.py; tests/test_wave9_e2e_acceptance.py; tests/test_db_migrations.py"
+    },
+    {
+      "requirement_id": "RHOST-901",
+      "domain": "runtime",
+      "normative_level": "SHOULD",
+      "source_section": "4. Requirements",
+      "title": "レイテンシーと資源コストを同条件Fixtureで測り、数値上限を調整可能",
+      "status": "Partially Verified (External Gate: Live Provider Benchmark)",
+      "evidence_location": "docs/20-agent-runtime-camp-a/r13-acceptance-and-resource-report.md",
+      "rationale": "Local deterministic fixture baseline and overhead verified (0 extra planner LLM calls on trivial chat; host-profile caps active); live paid provider p50/p95 cost-latency tuning remains an external gate.",
+      "test_reference": "test_r1_r2_r13_goal_spec_persistence_and_trivial_chat_zero_plan_overhead"
+    },
+    {
+      "requirement_id": "STR-9",
+      "domain": "runtime",
+      "normative_level": "MUST",
+      "source_section": "4. Requirements",
+      "title": "preemptしたmodel partial streamはtentative廃棄、Usageはunknown含め追跡",
+      "status": "Verified Existing",
+      "evidence_location": "backend/packages/{core,gateways,runtime,domain} (verified in R0 baseline + PG acceptance tests)",
+      "rationale": "Existing PostgreSQL/Gateway/Runtime/Sentinel/Control mechanism verified intact against canonical spec on main + CAMP-A regression suite.",
+      "test_reference": "tests/test_control.py; tests/test_wave4_models.py; tests/test_wave9_e2e_acceptance.py; tests/test_db_migrations.py"
+    },
+    {
+      "requirement_id": "STR-90",
+      "domain": "runtime",
+      "normative_level": "SHOULD",
+      "source_section": "4. Requirements",
+      "title": "同条件benchmarkでCPU/時間/IO/再開コストを計測",
+      "status": "Partially Verified (External Gate: Live Provider Benchmark)",
+      "evidence_location": "docs/20-agent-runtime-camp-a/r13-acceptance-and-resource-report.md",
+      "rationale": "Local deterministic fixture baseline and overhead verified (0 extra planner LLM calls on trivial chat; host-profile caps active); live paid provider p50/p95 cost-latency tuning remains an external gate.",
+      "test_reference": "test_r1_r2_r13_goal_spec_persistence_and_trivial_chat_zero_plan_overhead"
+    },
+    {
+      "requirement_id": "SUB-001",
+      "domain": "runtime",
+      "normative_level": "MUST",
+      "source_section": "4. Requirements",
+      "title": "サブエージェントを明確に独立した調査が存在する場合のみ起動し、1主Agentを既定とする",
+      "status": "Fixed in CAMP-A",
+      "evidence_location": "subagent.py/worker.py",
+      "rationale": "Single main agent is default; SubagentCoordinator spawns child tasks only on explicit delegation with bounded concurrency.",
+      "test_reference": "test_r5_r13_subagent_child_task_persistence_budget_and_cancel_propagation"
+    },
+    {
+      "requirement_id": "SUB-007",
+      "domain": "runtime",
+      "normative_level": "MUST",
+      "source_section": "4. Requirements",
+      "title": "親Cancel/Steer/権限剥奪後に新規子Toolを起動せず、in-flight効果はLedger照会に残す",
+      "status": "Fixed in CAMP-A",
+      "evidence_location": "commands.py/subagent.py",
+      "rationale": "Parent Cancel/Steer/Pause recursively propagates to child tasks/runs (CTE depth<=8), revokes pending approvals, and preserves SENDING/UNKNOWN intents in ledger.",
+      "test_reference": "test_r5_r13_subagent_child_task_persistence_budget_and_cancel_propagation"
+    },
+    {
+      "requirement_id": "SUB-012",
+      "domain": "runtime",
+      "normative_level": "MUST",
+      "source_section": "4. Requirements",
+      "title": "UIの停止/承認/再開と人間Browser Handoffは親子で所有権を維持し、承認を自動継承しない",
+      "status": "Fixed in CAMP-A",
+      "evidence_location": "subagent.py/commands.py",
+      "rationale": "Child tasks retain parent tenant/owner ownership and do not inherit parent tool approvals automatically.",
+      "test_reference": "test_r5_r13_subagent_child_task_persistence_budget_and_cancel_propagation"
+    },
+    {
+      "requirement_id": "SUB-090",
+      "domain": "runtime",
+      "normative_level": "SHOULD",
+      "source_section": "4. Requirements",
+      "title": "子タスク追加によるp50/p95/cost改善を同条件で実測し、不要な子を減らす",
+      "status": "Partially Verified (External Gate: Live Provider Benchmark)",
+      "evidence_location": "docs/20-agent-runtime-camp-a/r13-acceptance-and-resource-report.md",
+      "rationale": "Local deterministic fixture baseline and overhead verified (0 extra planner LLM calls on trivial chat; host-profile caps active); live paid provider p50/p95 cost-latency tuning remains an external gate.",
+      "test_reference": "test_r1_r2_r13_goal_spec_persistence_and_trivial_chat_zero_plan_overhead"
+    },
+    {
+      "requirement_id": "TRM-001",
+      "domain": "runtime",
+      "normative_level": "MUST",
+      "source_section": "4. Requirements",
+      "title": "CreateTask command receipt+event+outboxとTaskがatomic commitされる",
+      "status": "Fixed in CAMP-A",
+      "evidence_location": "commands.py/0072",
+      "rationale": "Control commands atomically commit task/run mutation, control_command_receipts, domain_events, and outbox_messages.",
+      "test_reference": "test_r9_r13_control_commands_idempotency_if_match_and_receipts"
+    },
+    {
+      "requirement_id": "TRM-003",
+      "domain": "runtime",
+      "normative_level": "MUST",
+      "source_section": "4. Requirements",
+      "title": "claimはDB clock下leaseEpoch+1をCASで発行し旧epoch拒否",
+      "status": "Verified Existing",
+      "evidence_location": "backend/packages/{core,gateways,runtime,domain} (verified in R0 baseline + PG acceptance tests)",
+      "rationale": "Existing PostgreSQL/Gateway/Runtime/Sentinel/Control mechanism verified intact against canonical spec on main + CAMP-A regression suite.",
+      "test_reference": "tests/test_control.py; tests/test_wave4_models.py; tests/test_wave9_e2e_acceptance.py; tests/test_db_migrations.py"
+    },
+    {
+      "requirement_id": "TRM-004",
+      "domain": "runtime",
+      "normative_level": "MUST",
+      "source_section": "4. Requirements",
+      "title": "heartbeatはowner/epoch/expiryの一致以外では更新不可",
+      "status": "Verified Existing",
+      "evidence_location": "backend/packages/{core,gateways,runtime,domain} (verified in R0 baseline + PG acceptance tests)",
+      "rationale": "Existing PostgreSQL/Gateway/Runtime/Sentinel/Control mechanism verified intact against canonical spec on main + CAMP-A regression suite.",
+      "test_reference": "tests/test_control.py; tests/test_wave4_models.py; tests/test_wave9_e2e_acceptance.py; tests/test_db_migrations.py"
+    },
+    {
+      "requirement_id": "TRM-005",
+      "domain": "runtime",
+      "normative_level": "MUST",
+      "source_section": "4. Requirements",
+      "title": "Cancel/Steer/PauseとGateway dispatchは順序付け、Cancel後新効果ゼロ",
+      "status": "Fixed in CAMP-A",
+      "evidence_location": "commands.py/worker.py",
+      "rationale": "Cancel/Steer/Pause ordered via row locks and RunFence lease/goal checks; zero new side effects after cancel.",
+      "test_reference": "test_control.py"
+    },
+    {
+      "requirement_id": "TRM-006",
+      "domain": "runtime",
+      "normative_level": "MUST",
+      "source_section": "4. Requirements",
+      "title": "Steer後の旧goalRevision ToolとApprovalを無効化",
+      "status": "Verified Existing",
+      "evidence_location": "backend/packages/{core,gateways,runtime,domain} (verified in R0 baseline + PG acceptance tests)",
+      "rationale": "Existing PostgreSQL/Gateway/Runtime/Sentinel/Control mechanism verified intact against canonical spec on main + CAMP-A regression suite.",
+      "test_reference": "tests/test_control.py; tests/test_wave4_models.py; tests/test_wave9_e2e_acceptance.py; tests/test_db_migrations.py"
+    },
+    {
+      "requirement_id": "TRM-007",
+      "domain": "runtime",
+      "normative_level": "MUST",
+      "source_section": "4. Requirements",
+      "title": "子Taskはparentのtenant/owner/予算/権限を超過しない",
+      "status": "Fixed in CAMP-A",
+      "evidence_location": "subagent.py/0072",
+      "rationale": "Child task creation validates strict tool-subset narrowing, parent tenant/owner match, and atomic budget reservation including parent spend.",
+      "test_reference": "test_r5_r13_subagent_child_task_persistence_budget_and_cancel_propagation"
+    },
+    {
+      "requirement_id": "TRM-008",
+      "domain": "runtime",
+      "normative_level": "MUST",
+      "source_section": "4. Requirements",
+      "title": "Queue二重配達/ack lossで二重Run開始しない",
+      "status": "Verified Existing",
+      "evidence_location": "backend/packages/{core,gateways,runtime,domain} (verified in R0 baseline + PG acceptance tests)",
+      "rationale": "Existing PostgreSQL/Gateway/Runtime/Sentinel/Control mechanism verified intact against canonical spec on main + CAMP-A regression suite.",
+      "test_reference": "tests/test_control.py; tests/test_wave4_models.py; tests/test_wave9_e2e_acceptance.py; tests/test_db_migrations.py"
+    },
+    {
+      "requirement_id": "TRM-009",
+      "domain": "runtime",
+      "normative_level": "MUST",
+      "source_section": "4. Requirements",
+      "title": "deadline/cost/steps/concurrencyを有限上限でgateする",
+      "status": "Verified Existing",
+      "evidence_location": "backend/packages/{core,gateways,runtime,domain} (verified in R0 baseline + PG acceptance tests)",
+      "rationale": "Existing PostgreSQL/Gateway/Runtime/Sentinel/Control mechanism verified intact against canonical spec on main + CAMP-A regression suite.",
+      "test_reference": "tests/test_control.py; tests/test_wave4_models.py; tests/test_wave9_e2e_acceptance.py; tests/test_db_migrations.py"
+    },
+    {
+      "requirement_id": "TRM-010",
+      "domain": "runtime",
+      "normative_level": "MUST",
+      "source_section": "4. Requirements",
+      "title": "Watch/Event TaskはconversationId=nullを許可し架空Conversationを作らない",
+      "status": "Verified Existing",
+      "evidence_location": "backend/packages/{core,gateways,runtime,domain} (verified in R0 baseline + PG acceptance tests)",
+      "rationale": "Existing PostgreSQL/Gateway/Runtime/Sentinel/Control mechanism verified intact against canonical spec on main + CAMP-A regression suite.",
+      "test_reference": "tests/test_control.py; tests/test_wave4_models.py; tests/test_wave9_e2e_acceptance.py; tests/test_db_migrations.py"
+    },
+    {
+      "requirement_id": "TRM-011",
+      "domain": "runtime",
+      "normative_level": "MUST",
+      "source_section": "4. Requirements",
+      "title": "finishはrun+task current epoch CASとresult/event/outboxをatomic commit",
+      "status": "Verified Existing",
+      "evidence_location": "backend/packages/{core,gateways,runtime,domain} (verified in R0 baseline + PG acceptance tests)",
+      "rationale": "Existing PostgreSQL/Gateway/Runtime/Sentinel/Control mechanism verified intact against canonical spec on main + CAMP-A regression suite.",
+      "test_reference": "tests/test_control.py; tests/test_wave4_models.py; tests/test_wave9_e2e_acceptance.py; tests/test_db_migrations.py"
+    },
+    {
+      "requirement_id": "TRM-012",
+      "domain": "runtime",
+      "normative_level": "MUST",
+      "source_section": "4. Requirements",
+      "title": "In-flight side effectがUNKNOWNなら失効leaseを理由に再送しない",
+      "status": "Verified Existing",
+      "evidence_location": "backend/packages/{core,gateways,runtime,domain} (verified in R0 baseline + PG acceptance tests)",
+      "rationale": "Existing PostgreSQL/Gateway/Runtime/Sentinel/Control mechanism verified intact against canonical spec on main + CAMP-A regression suite.",
+      "test_reference": "tests/test_control.py; tests/test_wave4_models.py; tests/test_wave9_e2e_acceptance.py; tests/test_db_migrations.py"
+    },
+    {
+      "requirement_id": "TRM-901",
+      "domain": "runtime",
+      "normative_level": "SHOULD",
+      "source_section": "4. Requirements",
+      "title": "レイテンシーと資源コストを同条件Fixtureで測り、数値上限を調整可能",
+      "status": "Partially Verified (External Gate: Live Provider Benchmark)",
+      "evidence_location": "docs/20-agent-runtime-camp-a/r13-acceptance-and-resource-report.md",
+      "rationale": "Local deterministic fixture baseline and overhead verified (0 extra planner LLM calls on trivial chat; host-profile caps active); live paid provider p50/p95 cost-latency tuning remains an external gate.",
+      "test_reference": "test_r1_r2_r13_goal_spec_persistence_and_trivial_chat_zero_plan_overhead"
+    },
+    {
+      "requirement_id": "AUD-FND-001",
+      "domain": "foundation",
+      "normative_level": "MUST",
+      "source_section": "E. Python-first 言語・実行環境規則（2026-11-09）",
+      "title": "Python-first backend language allocation (ADR-036)",
+      "status": "Verified Existing",
+      "evidence_location": "backend/packages/{core,gateways,runtime,domain} (verified in R0 baseline + PG acceptance tests)",
+      "rationale": "Existing PostgreSQL/Gateway/Runtime/Sentinel/Control mechanism verified intact against canonical spec on main + CAMP-A regression suite.",
+      "test_reference": "tests/test_control.py; tests/test_wave4_models.py; tests/test_wave9_e2e_acceptance.py; tests/test_db_migrations.py"
+    },
+    {
+      "requirement_id": "AUD-FND-002",
+      "domain": "foundation",
+      "normative_level": "MUST",
+      "source_section": "E. Python-first 言語・実行環境規則（2026-11-09）",
+      "title": "Canonical JSON Schema single source of truth (ADR-037)",
+      "status": "Verified Existing",
+      "evidence_location": "backend/packages/{core,gateways,runtime,domain} (verified in R0 baseline + PG acceptance tests)",
+      "rationale": "Existing PostgreSQL/Gateway/Runtime/Sentinel/Control mechanism verified intact against canonical spec on main + CAMP-A regression suite.",
+      "test_reference": "tests/test_control.py; tests/test_wave4_models.py; tests/test_wave9_e2e_acceptance.py; tests/test_db_migrations.py"
+    },
+    {
+      "requirement_id": "AUD-FND-003",
+      "domain": "foundation",
+      "normative_level": "MUST",
+      "source_section": "E. Python-first 言語・実行環境規則（2026-11-09）",
+      "title": "Lossless signed int64 wire decimal-string codec (CL-02 / ADR-008 / §E-3)",
+      "status": "Verified Existing",
+      "evidence_location": "backend/packages/{core,gateways,runtime,domain} (verified in R0 baseline + PG acceptance tests)",
+      "rationale": "Existing PostgreSQL/Gateway/Runtime/Sentinel/Control mechanism verified intact against canonical spec on main + CAMP-A regression suite.",
+      "test_reference": "tests/test_control.py; tests/test_wave4_models.py; tests/test_wave9_e2e_acceptance.py; tests/test_db_migrations.py"
+    },
+    {
+      "requirement_id": "AUD-FND-004",
+      "domain": "foundation",
+      "normative_level": "MUST",
+      "source_section": "E. Python-first 言語・実行環境規則（2026-11-09）",
+      "title": "Trusted vs Untrusted Python process and dependency isolation (§E-4)",
+      "status": "Verified Existing",
+      "evidence_location": "backend/packages/{core,gateways,runtime,domain} (verified in R0 baseline + PG acceptance tests)",
+      "rationale": "Existing PostgreSQL/Gateway/Runtime/Sentinel/Control mechanism verified intact against canonical spec on main + CAMP-A regression suite.",
+      "test_reference": "tests/test_control.py; tests/test_wave4_models.py; tests/test_wave9_e2e_acceptance.py; tests/test_db_migrations.py"
+    },
+    {
+      "requirement_id": "AUD-FND-005",
+      "domain": "foundation",
+      "normative_level": "MUST",
+      "source_section": "E. Python-first 言語・実行環境規則（2026-11-09）",
+      "title": "Authority-bearing components isolated as separate RPC processes (§E-5)",
+      "status": "Verified Existing",
+      "evidence_location": "backend/packages/{core,gateways,runtime,domain} (verified in R0 baseline + PG acceptance tests)",
+      "rationale": "Existing PostgreSQL/Gateway/Runtime/Sentinel/Control mechanism verified intact against canonical spec on main + CAMP-A regression suite.",
+      "test_reference": "tests/test_control.py; tests/test_wave4_models.py; tests/test_wave9_e2e_acceptance.py; tests/test_db_migrations.py"
+    },
+    {
+      "requirement_id": "AUD-FND-006",
+      "domain": "foundation",
+      "normative_level": "MUST",
+      "source_section": "E. Python-first 言語・実行環境規則（2026-11-09）",
+      "title": "PostgreSQL aiagent-md schema as sole authoritative state (§E-6)",
+      "status": "Verified Existing",
+      "evidence_location": "backend/packages/{core,gateways,runtime,domain} (verified in R0 baseline + PG acceptance tests)",
+      "rationale": "Existing PostgreSQL/Gateway/Runtime/Sentinel/Control mechanism verified intact against canonical spec on main + CAMP-A regression suite.",
+      "test_reference": "tests/test_control.py; tests/test_wave4_models.py; tests/test_wave9_e2e_acceptance.py; tests/test_db_migrations.py"
+    },
+    {
+      "requirement_id": "AUD-FND-007",
+      "domain": "foundation",
+      "normative_level": "MUST",
+      "source_section": "E. Python-first 言語・実行環境規則（2026-11-09）",
+      "title": "Distinct retry boundaries across Model, Queue, Workflow, and Tool (§E-7)",
+      "status": "Verified Existing",
+      "evidence_location": "backend/packages/{core,gateways,runtime,domain} (verified in R0 baseline + PG acceptance tests)",
+      "rationale": "Existing PostgreSQL/Gateway/Runtime/Sentinel/Control mechanism verified intact against canonical spec on main + CAMP-A regression suite.",
+      "test_reference": "tests/test_control.py; tests/test_wave4_models.py; tests/test_wave9_e2e_acceptance.py; tests/test_db_migrations.py"
+    },
+    {
+      "requirement_id": "AUD-FND-008.a",
+      "domain": "foundation",
+      "normative_level": "MUST",
+      "source_section": "日本語文章の標準適用（nihongo）",
+      "title": "Nihongo v3.1.1 standard Japanese skill Lite/Full/Context application",
+      "status": "Transferred to CAMP-B",
+      "evidence_location": "N/A (out of CAMP-A runtime scope)",
+      "rationale": "Nihongo v3.1.1 skill application belongs to Skill/Recipe packaging (CAMP-B).",
+      "test_reference": "Deferred to target campaign"
+    },
+    {
+      "requirement_id": "AUD-FND-008.b",
+      "domain": "foundation",
+      "normative_level": "MUST",
+      "source_section": "日本語文章の標準適用（nihongo）",
+      "title": "Nihongo v3.1.1 build-time SHA-1/SHA-256 bundle verification and zero runtime download",
+      "status": "Transferred to CAMP-B",
+      "evidence_location": "N/A (out of CAMP-A runtime scope)",
+      "rationale": "Nihongo v3.1.1 build-time SHA-1/SHA-256 verification belongs to Skill packaging (CAMP-B).",
+      "test_reference": "Deferred to target campaign"
+    },
+    {
+      "requirement_id": "AUD-FND-008.c",
+      "domain": "foundation",
+      "normative_level": "MUST",
+      "source_section": "日本語文章の標準適用（nihongo）",
+      "title": "Nihongo skill strict permission boundary",
+      "status": "Transferred to CAMP-B",
+      "evidence_location": "N/A (out of CAMP-A runtime scope)",
+      "rationale": "Nihongo skill permission boundary belongs to Skill packaging (CAMP-B).",
+      "test_reference": "Deferred to target campaign"
+    },
+    {
+      "requirement_id": "AUD-FND-009",
+      "domain": "foundation",
+      "normative_level": "SHOULD",
+      "source_section": "ADR-036〜040: Python-first アーキテクチャ移行（2026-11-09、STEP 1）",
+      "title": "CPython 3.13 baseline and Python quality toolchain (ADR-040)",
+      "status": "Verified Existing",
+      "evidence_location": "backend/packages/{core,gateways,runtime,domain} (verified in R0 baseline + PG acceptance tests)",
+      "rationale": "Existing PostgreSQL/Gateway/Runtime/Sentinel/Control mechanism verified intact against canonical spec on main + CAMP-A regression suite.",
+      "test_reference": "tests/test_control.py; tests/test_wave4_models.py; tests/test_wave9_e2e_acceptance.py; tests/test_db_migrations.py"
+    },
+    {
+      "requirement_id": "AUD-FND-010",
+      "domain": "foundation",
+      "normative_level": "CONDITIONAL",
+      "source_section": "F. ユーザー所有Device Client（ADR-041 / 2026-11-10、設計提案）",
+      "title": "Rust/Tauri local Device Client trust boundary (ADR-041 / §F)",
+      "status": "Transferred to CAMP-F",
+      "evidence_location": "N/A (out of CAMP-A runtime scope)",
+      "rationale": "Rust/Tauri Device Client trust boundary (ADR-041) belongs to Device Client campaign.",
+      "test_reference": "Deferred to target campaign"
+    },
+    {
+      "requirement_id": "AUD-FND-011",
+      "domain": "foundation",
+      "normative_level": "MUST",
+      "source_section": "Proposed canonical contract decisions (each UNRATIFIED)",
+      "title": "Governance contract-lock ratification gates CL-01..12",
+      "status": "Transferred to Governance",
+      "evidence_location": "N/A (out of CAMP-A runtime scope)",
+      "rationale": "Contract-lock ratification gates CL-01..12 require architectural governance sign-off.",
+      "test_reference": "Deferred to target campaign"
+    },
+    {
+      "requirement_id": "AUD-FND-012",
+      "domain": "foundation",
+      "normative_level": "MUST",
+      "source_section": "Decisions",
+      "title": "Production two-VM kernel separation and zero insecure fallback (ADR-018)",
+      "status": "Verified Existing",
+      "evidence_location": "backend/packages/{core,gateways,runtime,domain} (verified in R0 baseline + PG acceptance tests)",
+      "rationale": "Existing PostgreSQL/Gateway/Runtime/Sentinel/Control mechanism verified intact against canonical spec on main + CAMP-A regression suite.",
+      "test_reference": "tests/test_control.py; tests/test_wave4_models.py; tests/test_wave9_e2e_acceptance.py; tests/test_db_migrations.py"
+    },
+    {
+      "requirement_id": "AUD-FND-013",
+      "domain": "foundation",
+      "normative_level": "CONDITIONAL",
+      "source_section": "Decisions",
+      "title": "Server Browser Live Observation read-only relay boundary (ADR-029)",
+      "status": "Transferred to CAMP-D",
+      "evidence_location": "N/A (out of CAMP-A runtime scope)",
+      "rationale": "Server Browser Live Observation read-only relay (ADR-029) belongs to CAMP-D (PR #183).",
+      "test_reference": "Deferred to target campaign"
+    },
+    {
+      "requirement_id": "AUD-RT-003.a",
+      "domain": "runtime",
+      "normative_level": "MUST",
+      "source_section": "1. Strict model proposal vs server-owned admission — P0-4 resolution",
+      "title": "Sandbox Exec strict split of ProposalV1 vs server-only AdmissionV1",
+      "status": "Verified Existing",
+      "evidence_location": "backend/packages/{core,gateways,runtime,domain} (verified in R0 baseline + PG acceptance tests)",
+      "rationale": "Existing PostgreSQL/Gateway/Runtime/Sentinel/Control mechanism verified intact against canonical spec on main + CAMP-A regression suite.",
+      "test_reference": "tests/test_control.py; tests/test_wave4_models.py; tests/test_wave9_e2e_acceptance.py; tests/test_db_migrations.py"
+    },
+    {
+      "requirement_id": "AUD-RT-005",
+      "domain": "runtime",
+      "normative_level": "MUST",
+      "source_section": "2026-11-07 P0/P1: Provider変更時のRequest SnapshotとRecipient Admission",
+      "title": "Model Gateway Recipient Privacy Consent Gate",
+      "status": "Verified Existing",
+      "evidence_location": "backend/packages/{core,gateways,runtime,domain} (verified in R0 baseline + PG acceptance tests)",
+      "rationale": "Existing PostgreSQL/Gateway/Runtime/Sentinel/Control mechanism verified intact against canonical spec on main + CAMP-A regression suite.",
+      "test_reference": "tests/test_control.py; tests/test_wave4_models.py; tests/test_wave9_e2e_acceptance.py; tests/test_db_migrations.py"
+    }
+  ],
+  "r16_closure": {
+    "generated_at_utc": "2026-12-12T13:17:00Z",
+    "draft_pr": 184,
+    "pre_r16_head_sha": "51daaaf81e18ed169edc5928e76fae4fc85fa898",
+    "audit_baseline_pr": 174,
+    "audit_baseline_sha": "8dacdc11a69049af098524333dccd3bba6a4b715",
+    "independent_review_summary": {
+      "reviewers": 3,
+      "total_findings": 27,
+      "p0": 4,
+      "p1": 14,
+      "p2": 9,
+      "resolved": 27,
+      "open": 0
+    },
+    "local_verification": {
+      "ruff_format_check": "PASS",
+      "ruff_check": "PASS",
+      "mypy": "PASS (13 source files)",
+      "test_camp_a_r16_closure_pg": "9 passed",
+      "test_db_migrations": "12 passed",
+      "test_camp_a_product_acceptance_and_k2_and_combined_and_obs": "56 passed"
+    },
+    "deliverables": [
+      "r16-finding-reconciliation.json",
+      "r16-independent-verifier-evidence.json",
+      "r16-executable-planner-evidence.json",
+      "r16-goal-authority.md",
+      "r16-subagent-product-e2e.json",
+      "r16-budget-settlement-evidence.json",
+      "r16-pipeline-product-e2e.json",
+      "r16-middleware-lifecycle.json",
+      "r16-tool-registry-integration.json",
+      "r16-privacy-restore-evidence.json",
+      "r16-resource-benchmark.md",
+      "r16-ci-root-cause.md",
+      "r16-independent-review.json",
+      "downstream-handoff.md",
+      "closure-ledger.json"
+    ]
+  },
+  "r17_reachability_closure": {
+    "release": "R17",
+    "pr": 184,
+    "audit_baseline_pr": 174,
+    "audit_baseline_sha": "8dacdc11a69049af098524333dccd3bba6a4b715",
+    "evidence_docs": [
+      "docs/20-agent-runtime-camp-a/r17-acceptance-evidence.json",
+      "docs/20-agent-runtime-camp-a/r17-independent-review.json",
+      "docs/20-agent-runtime-camp-a/r17-wave2-handoff.md"
+    ],
+    "evidence_levels": {
+      "VERIFIED_PRODUCT_PATH": [
+        "R17-01 / Scenario A (Durable Subagent real DeepAgents invocation)",
+        "R17-02 / Scenario B (Sandbox Pipeline real DeepAgents invocation + approval restart/resume)",
+        "R17-03 (Strict Executable Planner Step Binding)",
+        "R17-04 / Scenario C (Result Verifier real PG evidence admission)",
+        "R17-05 (Canonical ToolRegistry reachability & revocations)",
+        "R17-07 / Scenario D (Trivial chat 1-call / 0-plan regression)"
+      ],
+      "VERIFIED_LOCAL_AND_PG": [
+        "R17-06 (Concurrent FOR UPDATE barrier race, metered ModelGateway, grandchild rollup, UNKNOWN pin)",
+        "R17-08 (Independent 3-reviewer P0/P1 regression suite)"
+      ],
+      "INTERNAL_DEPENDENCY_PENDING": [
+        "CAMP-G live agent.canonical_evidence table (PR #182)",
+        "CAMP-D live external web/browser takeover adapters (PR #183)"
+      ]
+    },
+    "independent_review_summary": {
+      "reviewers": 3,
+      "p0_found": 4,
+      "p0_fixed": 4,
+      "p1_found": 15,
+      "p1_fixed": 15,
+      "verdict": "PASS_ALL_P0_P1_CLOSED"
+    },
+    "migration_proposal": {
+      "camp_a_pr_184": "0072",
+      "camp_g_pr_182": "0073",
+      "camp_d_pr_183": "0074"
+    }
+  }
+}

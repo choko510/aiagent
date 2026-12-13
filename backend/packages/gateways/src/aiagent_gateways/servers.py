@@ -203,6 +203,56 @@ def build_model_server(
 
     srv.register("model.studio_complete", studio_complete, {"api"})
 
+    async def vision_attest(caller: str, body: dict[str, Any]) -> dict[str, Any]:
+        del caller
+        return gw.attest_vision(
+            tenant_id=str(body.get("tenantId") or "*"),
+            owner_user_id=str(body.get("ownerUserId") or ""),
+            workspace_id=str(body.get("workspaceId") or ""),
+            provider_id=str(body["providerId"]) if body.get("providerId") else None,
+            model=str(body["model"]) if body.get("model") else None,
+            crop_count=int(body.get("cropCount", 1) or 1),
+            max_tokens=int(body.get("maxTokens", 4096) or 4096),
+        )
+
+    srv.register("model.vision_attest", vision_attest, {"api", "runtime"})
+
+    async def vision_invoke(caller: str, body: dict[str, Any]) -> dict[str, Any]:
+        del caller
+        try:
+            tenant_id = str(body["tenantId"]).strip()
+            owner_user_id = str(body["ownerUserId"]).strip()
+            workspace_id = str(body["workspaceId"]).strip()
+            artifact_id = str(body["artifactId"]).strip()
+            crops = body.get("crops")
+            if not tenant_id or not owner_user_id or not workspace_id or not artifact_id or not isinstance(crops, list):
+                raise ValueError("invalid vision_invoke payload")
+        except (KeyError, TypeError, ValueError):
+            raise RpcError("BAD_REQUEST") from None
+        return await gw.invoke_vision(
+            tenant_id=tenant_id,
+            owner_user_id=owner_user_id,
+            workspace_id=workspace_id,
+            artifact_id=artifact_id,
+            job_id=str(body.get("jobId") or ""),
+            task_id=str(body["taskId"]) if body.get("taskId") else None,
+            run_id=str(body["runId"]) if body.get("runId") else None,
+            provider=str(body["provider"]) if body.get("provider") else None,
+            model=str(body["model"]) if body.get("model") else None,
+            requested_fields=list(body.get("requestedFields") or ()),
+            crops=crops,
+            consent_token=str(body.get("consentToken") or ""),
+            consent_id=str(body["consentId"]) if body.get("consentId") else None,
+            content_hash=str(body["contentHash"]) if body.get("contentHash") else None,
+            effect_id=str(body["effectId"]) if body.get("effectId") else None,
+            timeout_ms=int(body.get("timeoutMs", 15_000) or 15_000),
+            parent_run_budget_micro_usd=int(body["parentRunBudgetMicroUsd"])
+            if body.get("parentRunBudgetMicroUsd") is not None
+            else None,
+        )
+
+    srv.register("model.vision_invoke", vision_invoke, {"api", "runtime"})
+
     async def memory_semantic_retrieve(caller: str, body: dict[str, Any]) -> dict[str, Any]:
         del caller
         return await gw.retrieve_owner_memory(
@@ -474,6 +524,32 @@ def build_tool_server(keys: dict[str, bytes], endpoint: str, gw: ToolGateway) ->
             session_generation=gen,
         )
 
+    async def takeover_input(_caller: str, body: dict[str, Any]) -> dict[str, Any]:
+        tenant_id = str(body.get("tenantId") or "")
+        owner_user_id = str(body.get("ownerUserId") or "")
+        workspace_id = str(body["workspaceId"]) if body.get("workspaceId") is not None else None
+        session_id = str(body.get("sessionId") or "")
+        lease_id = str(body["leaseId"]) if body.get("leaseId") is not None else None
+        generation = int(body["generation"]) if body.get("generation") is not None else None
+        sequence = int(body["sequence"]) if body.get("sequence") is not None else None
+        idempotency_key = str(body["idempotencyKey"]) if body.get("idempotencyKey") is not None else None
+        request_digest = str(body["requestDigest"]) if body.get("requestDigest") is not None else None
+        event = body.get("event")
+        if not isinstance(event, dict):
+            raise RpcError("BAD_REQUEST")
+        return await gw.browser_takeover_input(
+            tenant_id=tenant_id,
+            owner_user_id=owner_user_id,
+            workspace_id=workspace_id,
+            session_id=session_id,
+            lease_id=lease_id,
+            generation=generation,
+            sequence=sequence,
+            idempotency_key=idempotency_key,
+            request_digest=request_digest,
+            event=event,
+        )
+
     srv.register("tool.submit", submit, {"runtime"})
     srv.register("tool.list_mcp_tools", list_mcp_tools, {"runtime"})
     srv.register("tool.list_run_skills", list_run_skills, {"runtime"})
@@ -500,6 +576,7 @@ def build_tool_server(keys: dict[str, bytes], endpoint: str, gw: ToolGateway) ->
     srv.register("browser.observe.subscribe", observe_subscribe, {"api"}, streaming=True)
     srv.register("browser.observe.revoke", observe_revoke, {"api"})
     srv.register("browser.observe.reattach", observe_reattach, {"api"})
+    srv.register("browser.takeover.input", takeover_input, {"api"})
     return srv
 
 

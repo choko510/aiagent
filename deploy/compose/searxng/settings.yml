@@ -1,0 +1,32 @@
+# Minimal, hardened SearXNG configuration for aiagent-md (CAMP-D R4 / SPEC-GAP-0011).
+# Enables JSON API output for SearchRouterExecutor while respecting upstream rate limits
+# and disabling telemetry/metrics/autocomplete endpoints.
+use_default_settings: true
+
+general:
+  instance_name: "aiagent-searxng"
+  enable_metrics: false
+
+search:
+  safe_search: 0
+  autocomplete: ""
+  default_lang: "auto"
+  formats:
+    - html
+    - json
+
+server:
+  bind_address: "0.0.0.0"
+  port: 8080
+  # Supplied strictly via required SEARXNG_SECRET environment variable (no hardcoded default).
+  limiter: true
+  public_instance: false
+  image_proxy: false
+  method: "GET"
+
+outgoing:
+  request_timeout: 5.0
+  max_request_timeout: 10.0
+  pool_connections: 32
+  pool_maxsize: 10
+  enable_http2: true

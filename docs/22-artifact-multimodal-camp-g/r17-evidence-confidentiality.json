@@ -1,0 +1,19 @@
+{
+  "round": "R17-05",
+  "generatedAt": "2026-12-12T14:29:00Z",
+  "status": "PASS",
+  "testFile": "backend/tests/test_r17_worker_binding_evidence_atomicity_pg.py",
+  "testFunction": "test_r17_05_canonical_evidence_trust_boundary_and_confidentiality_all_10_cases",
+  "controlsVerified": [
+    "Mandatory EvidenceAuthorityScope on record_observation / record_evidence / export_for_dsar / export_for_verifier (in production)",
+    "Strict EVIDENCE_CALLER_ROLES & TRUSTED_VERIFIER_AUTHORITIES allowlists",
+    "Cross-tenant, cross-owner, cross-workspace, cross-artifact, and revoked authority rejection",
+    "AES-256-GCM encryption at rest in PostgreSQL for canonical_observations and canonical_evidence wired via API keyring (R17-C-01)",
+    "Zero plaintext confidential values in raw PostgreSQL rows (verified via direct SQL query)",
+    "Key rotation (k1 -> k2) preserves readability of k1 records while encrypting new rows under k2",
+    "get_observation() and get_evidence() require explicit authorized EvidenceAuthorityScope + decrypt=True to decrypt AES-256-GCM envelopes (R17-C-02)",
+    "Authorized DSAR export decrypts cleanly for privacy_lifecycle / admin_retention_worker; unauthorized roles rejected",
+    "Confidential normalized_value_json redacted in service.py projection (R17-C-01)",
+    "task_id and run_id propagated into EvidenceAuthorityScope in MultimodalService (R17-C-05)"
+  ]
+}

@@ -1,0 +1,23 @@
+{
+  "round": "R17-06",
+  "generatedAt": "2026-12-12T14:29:00Z",
+  "status": "PASS",
+  "testFile": "backend/tests/test_r17_worker_binding_evidence_atomicity_pg.py",
+  "testFunction": "test_r17_06_real_pg_evidence_atomicity_and_recovery_all_9_cases",
+  "controlsVerified": [
+    "Single PostgreSQL transaction commits job completion, projection_status, canonical_observations, and canonical_evidence atomically",
+    "Mid-transaction failure rolls back job completion and leaves zero partial observations/evidence",
+    "Strategy B (in-memory / cross-store non-atomic fallback) strictly forbidden in production profile",
+    "Projection ledger tracks STARTED -> COMPLETED / FAILED with attempt_count and counts",
+    "recover_incomplete_projections() resumes and repairs stale/failed projections idempotently",
+    "Duplicate projection re-execution is idempotent (no duplicate canonical rows)",
+    "Concurrent projection attempts serialized cleanly without corruption",
+    "Migration 0072 up/down symmetry verified on live PostgreSQL 15 with FORCE RLS on all 6 tables"
+  ],
+  "localVerificationSummary": {
+    "ruffFormat": "784 files already formatted",
+    "ruffCheck": "All checks passed!",
+    "mypy": "Success: no issues found in 13 source files",
+    "livePostgres15Pytest": "111 passed, 0 failed, 0 skipped in 55.24s (9 test suites including all R14/R16/R17/gateways/docker-first suites)"
+  }
+}

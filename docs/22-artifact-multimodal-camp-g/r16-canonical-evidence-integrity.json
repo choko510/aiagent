@@ -1,0 +1,55 @@
+{
+  "campaign": "CAMP-G",
+  "phase": "R16-03 & R16-04",
+  "title": "Canonical Evidence Atomicity, Authority & Immutability Verification",
+  "generatedAt": "2026-12-12T11:25:00Z",
+  "schemaMigration": {
+    "file": "backend/migrations/0072_camp_g_canonical_evidence.up.sql",
+    "downFile": "backend/migrations/0072_camp_g_canonical_evidence.down.sql",
+    "tables": [
+      "agent.canonical_observations",
+      "agent.canonical_evidence",
+      "agent.canonical_evidence_claim_edges",
+      "agent.canonical_evidence_projections"
+    ],
+    "rlsEnforced": true,
+    "forceRls": true,
+    "addedInR16": [
+      "task_id and run_id columns for full task/run scoping",
+      "superseded status in verification_status CHECK constraint",
+      "agent.canonical_evidence_projections table with FORCE ROW LEVEL SECURITY"
+    ]
+  },
+  "atomicityStrategies": {
+    "strategyA": "Single PostgreSQL transaction committing observations, evidence, claim edges, and projection state atomically",
+    "strategyB": "Durable resumable projection state machine (pending -> projecting -> partial -> completed | failed | revoked) with lease_owner/lease_epoch and STALE_LEASE recovery revoking uncommitted observations/evidence (remediation R16-B-06)"
+  },
+  "authorityAndImmutability": {
+    "scopingKeys": [
+      "tenant_id",
+      "owner_id",
+      "workspace_id",
+      "source_artifact_id",
+      "task_id",
+      "run_id"
+    ],
+    "upsertImmutability": "Rejects stripping non-null task_id/run_id or mutating immutable identity fields; PostgreSQL ON CONFLICT uses IS NOT DISTINCT FROM guards (remediation R16-B-04)",
+    "verifierAuthority": "Unconditional non-empty verifier_authority required for verification_status='verified' on both create and update (remediation R16-B-03)",
+    "contradictionScopeValidation": "Cross-tenant/cross-scope claim edge linking rejected fail-closed",
+    "productionDbFailClosed": "Production profile fails closed when PostgreSQL store is absent"
+  },
+  "verificationSuites": [
+    {
+      "testFile": "backend/tests/test_r16_vision_and_evidence_integrity.py",
+      "status": "PASSED"
+    },
+    {
+      "testFile": "backend/tests/test_camp_g_r14_pg_acceptance.py",
+      "status": "PASSED"
+    },
+    {
+      "testFile": "backend/tests/test_camp_g_evidence_ocr_ingestion.py",
+      "status": "PASSED"
+    }
+  ]
+}

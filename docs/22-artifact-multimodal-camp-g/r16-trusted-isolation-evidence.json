@@ -1,0 +1,60 @@
+{
+  "campaign": "CAMP-G",
+  "phase": "R16-01",
+  "title": "Trusted Worker Isolation Attestation & Kernel Posture Evidence",
+  "generatedAt": "2026-12-12T11:25:00Z",
+  "attestationMechanism": {
+    "reusedModule": "aiagent_core.docker_attestation",
+    "capabilityGate": "aiagent_core.capability_gate",
+    "subsystems": [
+      "artifact_generation",
+      "multimodal_parser"
+    ],
+    "productionFailClosedRules": [
+      "Missing signing key or attestation JSON -> capability denied (fail-closed)",
+      "require_bindings=True in production -> missing runtime binding env vars rejected",
+      "Cross-subsystem worker identity collision detected via has_cross_subsystem_worker_identity_collision()",
+      "API routers (artifact_gen_routes.py, multimodal_api.py) reject injected non-isolated executors/workers in production with HTTP 503",
+      "OK_INJECTED_EXECUTOR bypass permanently removed"
+    ]
+  },
+  "honestKernelPosture": {
+    "pythonIsolatedFlag": "python -I",
+    "claimsFullOsSandbox": false,
+    "liveProcProbe": {
+      "checks": [
+        "/proc/self/status Seccomp",
+        "/proc/self/status NoNewPrivs",
+        "/proc/self/mountinfo rootfs read-only flag",
+        "os.geteuid() != 0 (non-root)"
+      ],
+      "hardcodedFalseClaimsRemoved": true,
+      "remediationRef": "R16-C-001"
+    },
+    "subprocessEnforcement": {
+      "scrubbedEnvironment": true,
+      "rlimitsApplied": [
+        "RLIMIT_CPU",
+        "RLIMIT_AS",
+        "RLIMIT_FSIZE",
+        "RLIMIT_NOFILE"
+      ],
+      "nonRootExecution": true,
+      "attestationBackedTrustedProperty": "@property is_trusted_isolated_executor"
+    }
+  },
+  "verificationSuites": [
+    {
+      "testFile": "backend/tests/test_r16_isolation_and_parser_composition.py",
+      "status": "PASSED"
+    },
+    {
+      "testFile": "backend/tests/test_camp_g_privacy_sandbox_security.py",
+      "status": "PASSED"
+    },
+    {
+      "testFile": "backend/tests/test_r2_capability_gate.py",
+      "status": "PASSED"
+    }
+  ]
+}

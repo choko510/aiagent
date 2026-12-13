@@ -2,14 +2,12 @@
 
 from __future__ import annotations
 
-import hashlib
 import io
-import json
 import math
 import os
 import re
-import subprocess
-import tempfile
+import threading
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Protocol
@@ -58,6 +56,16 @@ from .contracts import (
     XlsxPlanV1,
     XlsxTypedCell,
     sanitize_spreadsheet_text,
+)
+from .deckcraft_protocol import (
+    DECKCRAFT_EXTERNAL_GATE_ID,
+    DeckCraftGatewayHook,
+    DeckCraftRenderResult,
+    inspect_deckcraft_backend,
+    render_deck_via_deckcraft,
+)
+from .deckcraft_protocol import (
+    DEFAULT_TIMEOUT_SECONDS as DECKCRAFT_DEFAULT_TIMEOUT_SECONDS,
 )
 
 _CJK_FONT_CANDIDATES_NAMES = (
@@ -192,12 +200,19 @@ class PythonPptxDeckRenderer:
                 body_box = slide.shapes.add_textbox(Inches(0.7), Inches(top_offset), body_width, Inches(4.8))
                 btf = body_box.text_frame
                 btf.word_wrap = True
+                total_b_chars = sum(len(b) for b in slide_spec.bullets)
+                if len(slide_spec.bullets) <= 4 and total_b_chars <= 220:
+                    bullet_pt, bullet_space = 18, 10
+                elif len(slide_spec.bullets) <= 6 and total_b_chars <= 420:
+                    bullet_pt, bullet_space = 16, 8
+                else:
+                    bullet_pt, bullet_space = 14, 6
                 for b_idx, bullet in enumerate(slide_spec.bullets):
                     bp = btf.paragraphs[0] if b_idx == 0 else btf.add_paragraph()
-                    bp.space_after = Pt(8)
+                    bp.space_after = Pt(bullet_space)
                     brun = bp.add_run()
                     brun.text = f"• {bullet}"
-                    brun.font.size = Pt(16)
+                    brun.font.size = Pt(bullet_pt)
                     brun.font.color.rgb = RGBColor(0x28, 0x35, 0x47)  # type: ignore[no-untyped-call]
                     _set_pptx_east_asia_font(brun, font_name)
 
@@ -282,83 +297,33 @@ class PythonPptxDeckRenderer:
 
 def deck_backend_status() -> dict[str, Any]:
     """Report real DeckCraft / python-pptx backend availability without exaggerating unverified capabilities."""
-    bin_raw = os.environ.get("AIAGENT_DECKCRAFT_MCP_BIN", "").strip()
-    sha_raw = os.environ.get("AIAGENT_DECKCRAFT_MCP_SHA256", "").strip().lower()
-    isolated = os.environ.get("AIAGENT_DECKCRAFT_ISOLATED", "0").strip().lower() in {"1", "true", "yes", "on"}
-    if not bin_raw:
-        return {
-            "active": "python-pptx",
-            "deckcraftMcp": "unconfigured",
-            "deckcraftConfigured": False,
-            "deckcraftIsolated": False,
-            "deckcraftReady": False,
-            "fallbackActive": True,
-            "visualQaPerformed": False,
-        }
-    bin_path = Path(bin_raw)
-    if not bin_path.is_file() or bin_path.is_symlink() or not isolated or not re.fullmatch(r"[0-9a-f]{64}", sha_raw):
-        return {
-            "active": "python-pptx",
-            "deckcraftMcp": "misconfigured_fail_closed",
-            "deckcraftConfigured": True,
-            "deckcraftIsolated": isolated,
-            "deckcraftReady": False,
-            "fallbackActive": True,
-            "visualQaPerformed": False,
-        }
-    actual_sha = hashlib.sha256(bin_path.read_bytes()).hexdigest()
-    if actual_sha != sha_raw:
-        return {
-            "active": "python-pptx",
-            "deckcraftMcp": "digest_mismatch_fail_closed",
-            "deckcraftConfigured": True,
-            "deckcraftIsolated": isolated,
-            "deckcraftReady": False,
-            "fallbackActive": True,
-            "visualQaPerformed": False,
-        }
-    return {
-        "active": "deckcraft-mcp",
-        "deckcraftMcp": "configured_isolated",
-        "deckcraftConfigured": True,
-        "deckcraftIsolated": True,
-        "deckcraftReady": True,
-        "fallbackActive": False,
-        "visualQaPerformed": False,
-    }
+    return inspect_deckcraft_backend()
 
 
 class DeckCraftSlotRenderer:
-    """Headless DeckCraft MCP backend (docs/03-tools/deckcraft-mcp-roadmap.md).
+    """Headless DeckCraft MCP backend (docs/03-tools/deckcraft-mcp-roadmap.md, CAMP-G R6).
 
-    Fails closed unless a pinned, SHA-256-verified headless DeckCraft CLI worker is attested as isolated.
+    Delegates to :mod:`aiagent_artifact_generation.deckcraft_protocol`. Fails closed unless a
+    pinned, SHA-256-verified, non-symlink headless DeckCraft CLI worker is attested as isolated.
+    ``PythonPptxDeckRenderer`` remains the mandatory default fallback.
     """
 
     backend_id = "deckcraft-mcp"
     backend_version = "unconfigured"
 
-    @staticmethod
-    def _mcp_call(
-        proc: subprocess.Popen[bytes],
-        req_id: int,
-        method: str,
-        params: dict[str, Any],
-    ) -> dict[str, Any]:
-        assert proc.stdin is not None and proc.stdout is not None
-        frame = json.dumps(
-            {"jsonrpc": "2.0", "id": req_id, "method": method, "params": params},
-            separators=(",", ":"),
-            ensure_ascii=False,
-        ).encode("utf-8")
-        proc.stdin.write(frame + b"\n")
-        proc.stdin.flush()
-        line = proc.stdout.readline(4 * 1024 * 1024)
-        if not line:
-            raise ArtifactGenError("WORKER_CRASH", f"deckcraft-mcp closed stream during {method}")
-        resp = json.loads(line.decode("utf-8"))
-        if isinstance(resp, dict) and resp.get("error"):
-            raise ArtifactGenError("WORKER_CRASH", f"deckcraft-mcp error in {method}: {resp['error']}")
-        return dict(resp.get("result") or {}) if isinstance(resp, dict) else {}
+    def __init__(
+        self,
+        *,
+        gateway_hook: DeckCraftGatewayHook | Callable[..., Any] | None = None,
+        timeout_seconds: float = DECKCRAFT_DEFAULT_TIMEOUT_SECONDS,
+        export_pdf: bool = False,
+        render_previews: bool = False,
+    ) -> None:
+        self._gateway_hook = gateway_hook
+        self._timeout_seconds = timeout_seconds
+        self._export_pdf = export_pdf
+        self._render_previews = render_previews
+        self.last_result: DeckCraftRenderResult | None = None
 
     def render(
         self,
@@ -366,104 +331,25 @@ class DeckCraftSlotRenderer:
         *,
         images: dict[str, bytes],
         output_path: Path,
+        cancel_event: threading.Event | None = None,
     ) -> RenderOutcome:
-        status = deck_backend_status()
-        if not status["deckcraftReady"]:
-            raise ArtifactGenError(
-                "POLICY_DENIED",
-                "deckcraft-mcp backend is not pinned or verified; python-pptx is the active backend",
-            )
-        bin_path = Path(os.environ["AIAGENT_DECKCRAFT_MCP_BIN"].strip()).resolve()
-        with tempfile.TemporaryDirectory(prefix="deckcraft-work-") as work_root_str:
-            work_root = Path(work_root_str)
-            inputs_dir = work_root / "inputs"
-            outputs_dir = work_root / "outputs"
-            inputs_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
-            outputs_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
-            image_paths: dict[str, str] = {}
-            for img_id, img_bytes in images.items():
-                img_file = inputs_dir / f"{img_id}.png"
-                img_file.write_bytes(img_bytes)
-                image_paths[img_id] = str(img_file)
-            deck_out = outputs_dir / "deck.pptx"
-            cmd = [
-                str(bin_path),
-                "mcp",
-                "--automation-read-root",
-                str(inputs_dir),
-                "--automation-read-root",
-                str(outputs_dir),
-                "--automation-write-root",
-                str(outputs_dir),
-            ]
-            proc = subprocess.Popen(  # noqa: S603
-                cmd,
-                stdin=subprocess.PIPE,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                cwd=str(work_root),
-            )
-            try:
-                init = self._mcp_call(
-                    proc,
-                    1,
-                    "initialize",
-                    {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "aiagent-artgen"}},
-                )
-                self._mcp_call(
-                    proc,
-                    2,
-                    "tools/call",
-                    {
-                        "name": "new_presentation",
-                        "arguments": {"title": plan.title, "aspectRatio": plan.aspectRatio},
-                    },
-                )
-                req_id = 3
-                for slide_spec in plan.slides:
-                    slide_args: dict[str, Any] = {
-                        "layout": slide_spec.layout,
-                        "title": slide_spec.title,
-                        "subtitle": slide_spec.subtitle,
-                        "bullets": list(slide_spec.bullets),
-                        "speakerNotes": slide_spec.speakerNotes,
-                    }
-                    if slide_spec.table is not None:
-                        slide_args["table"] = slide_spec.table.model_dump(mode="json")
-                    if slide_spec.chart is not None:
-                        slide_args["chart"] = slide_spec.chart.model_dump(mode="json")
-                    if slide_spec.image is not None:
-                        slide_args["imagePath"] = image_paths.get(slide_spec.image.artifactId)
-                    self._mcp_call(
-                        proc,
-                        req_id,
-                        "tools/call",
-                        {"name": "add_slide", "arguments": slide_args},
-                    )
-                    req_id += 1
-                self._mcp_call(
-                    proc,
-                    req_id,
-                    "tools/call",
-                    {"name": "export", "arguments": {"format": "pptx", "path": str(deck_out)}},
-                )
-            finally:
-                if proc.stdin is not None:
-                    proc.stdin.close()
-                try:
-                    proc.wait(timeout=5.0)
-                except subprocess.TimeoutExpired:
-                    proc.kill()
-            if not deck_out.is_file() or deck_out.is_symlink():
-                raise ArtifactGenError("WORKER_CRASH", "deckcraft-mcp did not produce pptx output")
-            output_path.write_bytes(deck_out.read_bytes())
-            server_ver = str((init.get("serverInfo") or {}).get("version") or "0.16.0")
-            return RenderOutcome(
-                renderer=self.backend_id,
-                renderer_version=server_ver,
-                font_status=f"deckcraft_font:{plan.fontFamily or 'system'}",
-                warnings=[],
-            )
+        result = render_deck_via_deckcraft(
+            plan,
+            images=images,
+            timeout_seconds=self._timeout_seconds,
+            cancel_event=cancel_event,
+            gateway_hook=self._gateway_hook,
+            export_pdf=self._export_pdf,
+            render_previews=self._render_previews,
+        )
+        self.last_result = result
+        output_path.write_bytes(result.pptx_bytes)
+        return RenderOutcome(
+            renderer=self.backend_id,
+            renderer_version=result.server_version,
+            font_status=f"deckcraft_font:{result.font_family}",
+            warnings=list(result.warnings),
+        )
 
 
 _DECK_RENDERERS: dict[str, DeckRenderer] = {
@@ -866,7 +752,11 @@ def render_plan(
                 renderer=outcome.renderer,
                 renderer_version=outcome.renderer_version,
                 font_status=outcome.font_status,
-                warnings=[*outcome.warnings, "DECKCRAFT_UNCONFIGURED_FALLBACK_PYTHON_PPTX"],
+                warnings=[
+                    *outcome.warnings,
+                    "DECKCRAFT_UNCONFIGURED_FALLBACK_PYTHON_PPTX",
+                    f"{DECKCRAFT_EXTERNAL_GATE_ID}:UPSTREAM_BINARY_UNVERIFIED",
+                ],
                 formulas_evaluated=outcome.formulas_evaluated,
             )
         backend = _DECK_RENDERERS.get(plan.deckBackend)

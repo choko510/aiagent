@@ -24,7 +24,15 @@ from .parsers.base import ParseInput
 _MAX_STDIN_BYTES = 40 * 1024 * 1024  # base64 of 20 MiB + metadata overhead
 
 
-def _apply_posix_confinement(limits: MmiLimits, *, workdir: Path, strict_linux: bool) -> None:
+def _apply_posix_confinement(
+    limits: MmiLimits,
+    *,
+    workdir: Path,
+    strict_linux: bool,
+    cpu_limit_seconds: int | None = None,
+    memory_limit_mb: int | None = None,
+    pid_limit: int | None = None,
+) -> None:
     if sys.platform == "win32":
         if strict_linux:
             raise MmiError("POLICY_DENIED", "strict Linux jail is unavailable on Windows")
@@ -37,13 +45,23 @@ def _apply_posix_confinement(limits: MmiLimits, *, workdir: Path, strict_linux: 
         resource.setrlimit(kind, (target, target))
 
     _set_limit(resource.RLIMIT_CORE, 0)
-    _set_limit(resource.RLIMIT_CPU, max(1, int(limits.cpu_seconds)))
+    eff_cpu = (
+        min(max(1, int(limits.cpu_seconds)), max(1, int(cpu_limit_seconds)))
+        if cpu_limit_seconds
+        else max(1, int(limits.cpu_seconds))
+    )
+    _set_limit(resource.RLIMIT_CPU, eff_cpu)
     _set_limit(resource.RLIMIT_FSIZE, max(1024 * 1024, int(limits.temp_bytes)))
     if hasattr(resource, "RLIMIT_NOFILE"):
         _set_limit(resource.RLIMIT_NOFILE, 64)
     if hasattr(resource, "RLIMIT_AS"):
         # Enforce an upper memory bound during parse without prematurely breaking 64-bit shared libs.
-        _set_limit(resource.RLIMIT_AS, max(int(limits.rss_bytes), 256 * 1024 * 1024))
+        target_mem = max(int(limits.rss_bytes), 256 * 1024 * 1024)
+        if memory_limit_mb is not None:
+            target_mem = min(target_mem, max(int(memory_limit_mb) * 1024 * 1024, 256 * 1024 * 1024))
+        _set_limit(resource.RLIMIT_AS, target_mem)
+    if pid_limit is not None and hasattr(resource, "RLIMIT_NPROC"):
+        _set_limit(resource.RLIMIT_NPROC, max(1, int(pid_limit)))
 
     if sys.platform.startswith("linux"):
         try:
@@ -80,7 +98,14 @@ def main() -> int:
         limits = MmiLimits(**dict(payload.get("limits") or {}))
         strict_linux = bool(payload.get("strictLinux", False))
         workdir = Path(str(payload["workdir"]))
-        _apply_posix_confinement(limits, workdir=workdir, strict_linux=strict_linux)
+        _apply_posix_confinement(
+            limits,
+            workdir=workdir,
+            strict_linux=strict_linux,
+            cpu_limit_seconds=payload.get("cpuLimitSeconds"),
+            memory_limit_mb=payload.get("memoryLimitMb"),
+            pid_limit=payload.get("pidLimit"),
+        )
         remaining = float(payload.get("remainingSeconds", limits.wall_clock_seconds))
         inp = ParseInput(
             source_artifact_id=str(payload["sourceArtifactId"]),

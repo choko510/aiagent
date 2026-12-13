@@ -122,6 +122,32 @@ def resolve_route_capability(route: Route, provider: Any) -> Capability:
     return provider.capability(route.provider_model)  # type: ignore[no-any-return]
 
 
+_VERIFIED_CAPABILITY_STATUSES: frozenset[str] = frozenset({"VERIFIED", "VERIFIED_PROBE", "VERIFIED_FIXTURE"})
+
+
+def is_capability_verified(cap: Capability) -> bool:
+    """Return True only when a Capability is explicitly verified via allowlisted status and provenance."""
+    status = (cap.verification_status or "").strip().upper()
+    if not bool(cap.verified) or status not in _VERIFIED_CAPABILITY_STATUSES:
+        return False
+    return not (status != "VERIFIED_FIXTURE" and not (cap.observed_at or "").strip())
+
+
+def capability_provenance_summary(cap: Capability) -> dict[str, Any]:
+    """Return a structured provenance and verification summary for a Capability record."""
+    return {
+        "provider": cap.provider,
+        "externalRecipient": cap.external_recipient,
+        "verified": cap.verified,
+        "verificationStatus": cap.verification_status,
+        "isVerified": is_capability_verified(cap),
+        "observedAt": cap.observed_at,
+        "source": cap.source,
+        "version": cap.version,
+        "costState": cap.cost_state,
+    }
+
+
 def route_rejection_reason(
     route: Route,
     providers: dict[str, Any],
@@ -138,14 +164,17 @@ def route_rejection_reason(
     route_rate: RouteRates | None = None,
     require_known_rates: bool = False,
     require_provider_hard_cap: bool = False,
+    require_verified_capability: bool = False,
 ) -> str | None:
-    """Verify route enablement, capabilities, context/output bounds, consent, and rate requirements."""
+    """Verify route enablement, capabilities, verification provenance, context/output bounds, consent, and rate requirements."""
     if not route.enabled:
         return "MODEL_DISABLED"
     provider = providers.get(route.provider)
     if provider is None:
         return "MODEL_POLICY"
     cap = resolve_route_capability(route, provider)
+    if require_verified_capability and not is_capability_verified(cap):
+        return "CAPABILITY_UNVERIFIED"
     if requires_tools and not cap.tools:
         return "CAPABILITY"
     if requires_structured_output and not cap.structured_output:
@@ -271,6 +300,7 @@ class ModelCatalog:
         route_rates: dict[str, RouteRates],
         breaker: RouteBreaker,
         require_known_rates: bool = False,
+        require_verified_capability: bool = False,
     ) -> list[dict[str, Any]]:
         items: list[dict[str, Any]] = []
         for logical_model in sorted(set(routes) | set(self.models_meta)):
@@ -302,6 +332,7 @@ class ModelCatalog:
                         route_rate=rate,
                         require_known_rates=require_known_rates or entry.require_known_rate,
                         require_provider_hard_cap=entry.require_provider_hard_cap,
+                        require_verified_capability=require_verified_capability,
                     )
                 )
                 if rej is None:
@@ -355,6 +386,10 @@ class ModelCatalog:
                     "thinkingParam": primary_cap.thinking_param,
                     "verified": primary_cap.verified,
                     "verificationStatus": primary_cap.verification_status,
+                    "observedAt": primary_cap.observed_at,
+                    "source": primary_cap.source,
+                    "version": primary_cap.version,
+                    "costState": primary_cap.cost_state,
                 }
                 if primary_cap is not None
                 else None

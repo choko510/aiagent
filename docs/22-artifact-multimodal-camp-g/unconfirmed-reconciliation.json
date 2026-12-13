@@ -1,0 +1,136 @@
+{
+  "campaign_id": "CAMP-G",
+  "baseline_main_sha": "83bcb6420d5cf6aa627fcfc6d658b2879f32feff",
+  "audit_source_pr": 174,
+  "audit_source_sha": "8dacdc11a69049af098524333dccd3bba6a4b715",
+  "camp_k_handoff_discrepancy": {
+    "camp_k_markdown_table_swap": "docs/19-production-foundation-camp-k/camp-a-to-j-handoff.md mislabeled CAMP-G as marketplace/mcp_vault (1) and CAMP-H as artifact_generation/multimodal_general (79), whereas capability_gate.py correctly assigns artifact_generation and multimodal_general to CAMP-G.",
+    "camp_k_inventory_camp_g_count": 1,
+    "official_audit_camp_g_domain_unconfirmed_count": 11,
+    "reason_for_reextraction": "EVD-004/005/006/009/011/015/016/017 and AUD-CTR-005 were tagged under domain='contracts' and AUD-DEV-002 (BE-37 DeckCraft MCP) under domain='app-development', so CAMP-K domain filtering omitted 10 of 11 CAMP-G-owned UNCONFIRMED requirements."
+  },
+  "requirements": [
+    {
+      "requirement_id": "AUD-CTR-005",
+      "original_audit_domain": "contracts",
+      "specification_source": "docs/01-contracts/evidence-artifact-contracts.md",
+      "specification_section": "2026-11-07 P0/P1: Sealed Original・Redacted Projection・Evidence entailment",
+      "normative_level": "MUST",
+      "baseline_classification": "UNCONFIRMED",
+      "camp_k_handoff_status": "MISROUTED_OR_OMITTED_IN_CAMP_K_HANDOFF",
+      "camp_g_target_round": "R7/R13",
+      "camp_g_reclassification": "VERIFIED_LOCAL_AND_PG"
+    },
+    {
+      "requirement_id": "AUD-DEV-002",
+      "original_audit_domain": "app-development",
+      "specification_source": "docs/17-backend-completion/implementation-gap-register.md",
+      "specification_section": "BE-37 DeckCraft MCP",
+      "normative_level": "CONDITIONAL",
+      "baseline_classification": "UNCONFIRMED",
+      "camp_k_handoff_status": "MISROUTED_OR_OMITTED_IN_CAMP_K_HANDOFF",
+      "camp_g_target_round": "R6",
+      "camp_g_reclassification": "IMPLEMENTED_WITH_EXTERNAL_GATE",
+      "external_gate": "EXT-DECKCRAFT-01"
+    },
+    {
+      "requirement_id": "EVD-004",
+      "original_audit_domain": "contracts",
+      "specification_source": "docs/01-contracts/evidence-artifact-contracts.md",
+      "specification_section": "4. Requirements",
+      "normative_level": "MUST",
+      "baseline_classification": "UNCONFIRMED",
+      "camp_k_handoff_status": "MISROUTED_OR_OMITTED_IN_CAMP_K_HANDOFF",
+      "camp_g_target_round": "R7/R13",
+      "camp_g_reclassification": "VERIFIED_LOCAL_AND_PG"
+    },
+    {
+      "requirement_id": "EVD-005",
+      "original_audit_domain": "contracts",
+      "specification_source": "docs/01-contracts/evidence-artifact-contracts.md",
+      "specification_section": "4. Requirements",
+      "normative_level": "MUST",
+      "baseline_classification": "UNCONFIRMED",
+      "camp_k_handoff_status": "MISROUTED_OR_OMITTED_IN_CAMP_K_HANDOFF",
+      "camp_g_target_round": "R7/R13",
+      "camp_g_reclassification": "VERIFIED_LOCAL_AND_PG"
+    },
+    {
+      "requirement_id": "EVD-006",
+      "original_audit_domain": "contracts",
+      "specification_source": "docs/01-contracts/evidence-artifact-contracts.md",
+      "specification_section": "4. Requirements",
+      "normative_level": "MUST",
+      "baseline_classification": "UNCONFIRMED",
+      "camp_k_handoff_status": "MISROUTED_OR_OMITTED_IN_CAMP_K_HANDOFF",
+      "camp_g_target_round": "R7/R13",
+      "camp_g_reclassification": "VERIFIED_LOCAL_AND_PG"
+    },
+    {
+      "requirement_id": "EVD-009",
+      "original_audit_domain": "contracts",
+      "specification_source": "docs/01-contracts/evidence-artifact-contracts.md",
+      "specification_section": "4. Requirements",
+      "normative_level": "MUST",
+      "baseline_classification": "UNCONFIRMED",
+      "camp_k_handoff_status": "MISROUTED_OR_OMITTED_IN_CAMP_K_HANDOFF",
+      "camp_g_target_round": "R7/R13",
+      "camp_g_reclassification": "VERIFIED_LOCAL_AND_PG"
+    },
+    {
+      "requirement_id": "EVD-011",
+      "original_audit_domain": "contracts",
+      "specification_source": "docs/01-contracts/evidence-artifact-contracts.md",
+      "specification_section": "4. Requirements",
+      "normative_level": "MUST",
+      "baseline_classification": "UNCONFIRMED",
+      "camp_k_handoff_status": "MISROUTED_OR_OMITTED_IN_CAMP_K_HANDOFF",
+      "camp_g_target_round": "R7/R13",
+      "camp_g_reclassification": "VERIFIED_LOCAL_AND_PG"
+    },
+    {
+      "requirement_id": "EVD-015",
+      "original_audit_domain": "contracts",
+      "specification_source": "docs/01-contracts/evidence-artifact-contracts.md",
+      "specification_section": "4. Requirements",
+      "normative_level": "MUST",
+      "baseline_classification": "UNCONFIRMED",
+      "camp_k_handoff_status": "MISROUTED_OR_OMITTED_IN_CAMP_K_HANDOFF",
+      "camp_g_target_round": "R7/R13",
+      "camp_g_reclassification": "VERIFIED_LOCAL_AND_PG"
+    },
+    {
+      "requirement_id": "EVD-016",
+      "original_audit_domain": "contracts",
+      "specification_source": "docs/01-contracts/evidence-artifact-contracts.md",
+      "specification_section": "4. Requirements",
+      "normative_level": "SHOULD",
+      "baseline_classification": "UNCONFIRMED",
+      "camp_k_handoff_status": "MISROUTED_OR_OMITTED_IN_CAMP_K_HANDOFF",
+      "camp_g_target_round": "R7/R13",
+      "camp_g_reclassification": "VERIFIED_LOCAL_AND_PG"
+    },
+    {
+      "requirement_id": "EVD-017",
+      "original_audit_domain": "contracts",
+      "specification_source": "docs/01-contracts/evidence-artifact-contracts.md",
+      "specification_section": "4. Requirements",
+      "normative_level": "SHOULD",
+      "baseline_classification": "UNCONFIRMED",
+      "camp_k_handoff_status": "MISROUTED_OR_OMITTED_IN_CAMP_K_HANDOFF",
+      "camp_g_target_round": "R7/R13",
+      "camp_g_reclassification": "VERIFIED_LOCAL_AND_PG"
+    },
+    {
+      "requirement_id": "MMI-021",
+      "original_audit_domain": "multimodal",
+      "specification_source": "docs/15-multimodal/multimodal-ingestion.md",
+      "specification_section": "4. 規範要求と判定基準",
+      "normative_level": "MUST",
+      "baseline_classification": "UNCONFIRMED",
+      "camp_k_handoff_status": "CAMP-G (1 item)",
+      "camp_g_target_round": "R9/R13",
+      "camp_g_reclassification": "VERIFIED_LOCAL_AND_PG"
+    }
+  ]
+}

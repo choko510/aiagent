@@ -1,0 +1,35 @@
+{
+  "schemaVersion": "1.0",
+  "task": "R16-11",
+  "generatedAtUtc": "2026-12-12T13:17:00Z",
+  "implementation": [
+    "backend/migrations/0072_camp_a_agent_runtime_closure.up.sql",
+    "backend/packages/core/src/aiagent_core/privacy.py",
+    "docs/19-production-foundation-camp-k/privacy-data-inventory.json"
+  ],
+  "inventorySummary": {
+    "storeId": "pg_camp_a_runtime_state",
+    "totalStores": 25,
+    "retentionSupported": false,
+    "retentionSupportedCount": 6,
+    "implementedTables": [
+      "agent.task_goal_specs",
+      "agent.run_execution_plans",
+      "agent.run_verifications",
+      "agent.subagent_delegations",
+      "agent.sandbox_pipeline_runs",
+      "agent.control_command_receipts"
+    ]
+  },
+  "verifiedControls": [
+    "Append-only triggers on task_goal_specs and run_verifications use forbid_mutation_unless_privacy_erasure()",
+    "DSAR export yields all 6 Migration 0072 tables under dedicated 'camp_a_runtime_state' bucket (including parent_authority_json)",
+    "preview_erasure includes pg_camp_a_runtime_state in matchingCounts",
+    "control_command_receipts matched by target_id (task & approval IDs) and actor_user_id even when subject has 0 tasks",
+    "Backup A -> Erasure -> Restore A replay achieves zero reappearance across all 6 CAMP-A tables"
+  ],
+  "testSuites": [
+    "backend/tests/test_camp_a_r16_closure_pg.py::test_r16_11_privacy_dsar_erasure_and_restore_zero_reappearance",
+    "backend/tests/test_k2_privacy_lifecycle.py"
+  ]
+}

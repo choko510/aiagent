@@ -220,6 +220,12 @@ def test_pdf_preflight_rejects_active_content() -> None:
     assert info.page_count == 1
     doc = PdfParser().parse(make_input("pdf", pdf_bytes()))
     assert doc.metadata["pageCount"] == 1
+    # Embedded subset font names (/AAAAAA+DejaVuSans) and binary stream bytes must not false-positive as /AA or /JS
+    benign_font_pdf = pdf_bytes(extra="/BaseFont /AAAAAA+DejaVuSans")
+    assert preflight_pdf(benign_font_pdf, MmiLimits()).page_count == 1
+    with pytest.raises(MmiError) as exc_aa:
+        preflight_pdf(pdf_bytes(extra="/AA << /O 1 0 R >>"), MmiLimits())
+    assert exc_aa.value.code == "UNSUPPORTED_ACTIVE_CONTENT"
 
 
 def test_pdf_native_text_and_page_locator() -> None:

@@ -1,0 +1,95 @@
+{
+  "campaign": "CAMP-D / R18",
+  "pr": "https://github.com/choko510/aiagent-md/pull/183",
+  "branch": "integration/web-browser-engine-product-closure",
+  "baseline_main": "83bcb6420d5cf6aa627fcfc6d658b2879f32feff",
+  "prior_r17_head": "93459b261201b7b24822f5b5dcf44a29f7540ca2",
+  "spec_audit_ref": "PR #174 @ 8dacdc11a69049af098524333dccd3bba6a4b715",
+  "generated_at": "2026-12-12T14:14:24.215714+00:00",
+  "verdict": "CAMP_D_CODE_ACCEPTED_PENDING_WAVE2_INTEGRATION_AND_EXTERNAL_GATES",
+  "r18_tracks": {
+    "R18-00_baseline_and_wave2": {
+      "status": "VERIFIED",
+      "open_prs_checked": [
+        "#184 (CAMP-A, 0072)",
+        "#183 (CAMP-D, 0072)",
+        "#182 (CAMP-G, 0072)",
+        "#181 (Frontend)",
+        "#174 (SPEC-AUDIT-01)"
+      ],
+      "domain_tools_py_untouched": true
+    },
+    "R18-01_atomic_gateway_input_execution_claim": {
+      "status": "VERIFIED_PRODUCT_PATH",
+      "mechanism": "PG pg_advisory_xact_lock + atomic CAS SENDING->EXECUTING with execution_owner/claimed_at/generation + monotonic terminal guard (APPLIED never overwritten by late UNKNOWN/REJECTED)",
+      "tests": [
+        "backend/tests/test_camp_d_r18_acceptance.py::test_r18_01_atomic_gateway_input_execution_claim_real_pg_and_chromium"
+      ],
+      "verified_cases": [
+        "4-way concurrent duplicate RPCs -> exactly 1 DOM counter increment (count == 1)",
+        "Idempotent replay after APPLIED -> deduplicated=True, DOM count unchanged",
+        "Same idempotencyKey with mutated payload -> IDEMPOTENCY_PAYLOAD_MISMATCH, DOM unchanged",
+        "Late UNKNOWN/REJECTED after APPLIED -> rejected, status remains APPLIED",
+        "Gateway crash after browser execution -> status transitions to UNKNOWN without auto-retry"
+      ]
+    },
+    "R18-02_handback_and_input_serialization": {
+      "status": "VERIFIED_PRODUCT_PATH",
+      "mechanism": "handback() transitions lease to HANDBACK_PENDING and raises TAKEOVER_INPUT_IN_FLIGHT while SENDING/EXECUTING receipts exist; new inputs rejected with TAKEOVER_HANDBACK_PENDING; bounded per-session control lock + PG mode/generation fence in BrowserSessionExecutor; legacy /takeover/complete and /takeover/abort unified on PG authority",
+      "tests": [
+        "backend/tests/test_camp_d_r18_acceptance.py::test_r18_02_handback_and_input_serialization"
+      ]
+    },
+    "R18-03_search_budget_prod_role_and_erasure_safety": {
+      "status": "VERIFIED_PRODUCT_PATH",
+      "mechanism": "Separated SEARCH_QUOTA (call-count, 0 micro-USD when budget_reserver present) from SEARCH_BUDGET (PostgresSearchBudgetReserver enforcing agent.runs.max_cost_micro_usd on agent.cost_usage_records); 3-step admission (can_afford pre-flight -> SEARCH_QUOTA -> atomic SEARCH_BUDGET) prevents both wasted quota slots and phantom budget charges; fail-closed paid search without budget_reserver; full Gateway context propagated to browser-internal _env_search_fn; GRANT SELECT, INSERT ON agent.cost_usage_records TO aiagent_tool_gateway added in 0072",
+      "tests": [
+        "backend/tests/test_camp_d_r18_acceptance.py::test_r18_03_search_budget_prod_role_and_erasure_safety",
+        "backend/tests/test_camp_d_r17_acceptance.py::test_r17_03_production_search_quota_on_real_product_path"
+      ],
+      "verified_under_prod_role": "aiagent_tool_gateway",
+      "erasure_does_not_restore_provider_quota": true
+    },
+    "R18-04_real_process_boundary_takeover_e2e": {
+      "status": "VERIFIED_PRODUCT_PATH",
+      "mechanism": "Two independent OS subprocesses (Tool Gateway + Playwright Chromium as aiagent_tool_gateway DB role; Uvicorn/FastAPI API as aiagent_api DB role) communicating over TCP HMAC RPC + real PostgreSQL 15; verified ticket/redeem/login inputs, API process restart recovery, handback, and fail-closed 503 TAKEOVER_INPUT_SINK_UNAVAILABLE when Gateway stops",
+      "tests": [
+        "backend/tests/test_camp_d_r18_acceptance.py::test_r18_04_real_process_boundary_takeover_e2e"
+      ],
+      "prod_db_role_fixes_caught": [
+        "GRANT UPDATE ON agent.browser_sessions TO aiagent_api",
+        "GRANT SELECT ON agent.browser_sessions TO aiagent_tool_gateway + browser_session_tool_gateway_select RLS policy",
+        "GRANT SELECT, INSERT ON agent.human_takeover_nonces TO aiagent_api + human_takeover_nonces_api_scope RLS policy",
+        "claim_gateway_input_execution uses least-privilege SELECT (already serialized by pg_advisory_xact_lock)",
+        "RpcLiveObservationRelay.forward_takeover_input maps OSError/TimeoutError/ConnectionError to 503 TAKEOVER_INPUT_SINK_UNAVAILABLE"
+      ]
+    },
+    "R18-05_real_searxng_container_acceptance": {
+      "status": "WIRED_IN_GITHUB_DOCKER_CI",
+      "script": "backend/tools/verify_searxng_container_e2e.py",
+      "workflow": ".github/workflows/docker-first-ci.yml (Real Production Compose E2E (R1-04 / R3))",
+      "pinned_image": "searxng/searxng:2026.12.11-810901eb5",
+      "verifies": [
+        "core-2g default compose does not include searxng",
+        "compose.searxng.yaml requires SEARXNG_SECRET",
+        "real container /healthz + UnifiedSearchRouter HTTP JSON search + private-IP SSRF rejection + container restart recovery"
+      ]
+    },
+    "R18-06_privacy_keyed_digest_and_dsar": {
+      "status": "VERIFIED_PRODUCT_PATH",
+      "mechanism": "Per-lease 256-bit random digest_key_hex for keyed HMAC-SHA256 request_digest on browser_takeover_input_receipts; low-entropy OTP/password values produce distinct per-lease digests differing from unkeyed SHA-256; DSAR export never leaks plaintext secrets or digest_key_hex",
+      "tests": [
+        "backend/tests/test_camp_d_r18_acceptance.py::test_r18_06_keyed_hmac_digest_protects_low_entropy_secrets",
+        "backend/tests/test_k2_privacy_lifecycle.py"
+      ]
+    }
+  },
+  "local_regression_summary": {
+    "r18_acceptance": "5 passed",
+    "r17_acceptance": "6 passed",
+    "camp_d_full_plus_migrations_plus_privacy": "82 passed, 3 skipped (optional external gates), 0 failed",
+    "ruff_check": "PASS (0 errors)",
+    "ruff_format": "PASS (0 diffs)",
+    "mypy": "PASS (0 errors in 5 touched package files)"
+  }
+}

@@ -1,0 +1,36 @@
+{
+  "campaign": "CAMP-D / R16",
+  "track": "R16-03",
+  "generated_at": "2026-12-12T10:27:31.811199+00:00",
+  "compose_profile": {
+    "file": "deploy/compose/compose.searxng.yaml",
+    "settings": "deploy/compose/searxng/settings.yml",
+    "profile_name": "searxng",
+    "hardening": [
+      "read_only: true",
+      "cap_drop: [ALL]",
+      "no-new-privileges: true",
+      "mem_limit: 256m"
+    ],
+    "default_core_2g_impact_when_disabled": "0 MiB (optional profile not started by default)"
+  },
+  "explicit_internal_allowlist": {
+    "function": "aiagent_gateways.search_router.is_explicit_searxng_service_url",
+    "allowed_example": "http://searxng:8080/search?q=test -> True",
+    "blocked_private_examples": [
+      "http://127.0.0.1:8080/search -> False",
+      "http://169.254.169.254/latest/meta-data -> False",
+      "http://10.0.0.5:8080/search -> False"
+    ],
+    "general_private_ip_ssrf_preserved": true
+  },
+  "local_http_fixture_e2e": {
+    "test": "backend/tests/test_camp_d_r16_closure.py::test_r16_01_real_http_search_and_no_fake_results",
+    "status": "PASSED"
+  },
+  "docker_daemon_container_status": {
+    "sandbox_docker_available": false,
+    "ci_execution": "GitHub Actions CI Docker-first workflow",
+    "classification": "VERIFIED_LOCAL_E2E (CI container check pending workflow completion)"
+  }
+}

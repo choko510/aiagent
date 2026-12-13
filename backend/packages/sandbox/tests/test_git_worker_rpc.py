@@ -202,6 +202,10 @@ def test_read_only_python_projection_worker_stream_is_source_and_scope_bound(
             with pytest.raises(RpcError):
                 await cancelled_stream.__anext__()
             await cancelled_stream.aclose()
+            for _ in range(200):
+                if cancelled_payload["operation"] not in service._projection_live:
+                    break
+                await asyncio.sleep(0.01)
             assert cancelled_payload["operation"] not in service._projection_live
             monkeypatch.setattr(service, "source_projection", real_source_projection)
             # read-only RPC is exposed only with an explicit test/development server switch
@@ -278,6 +282,10 @@ def test_read_only_python_projection_worker_stream_is_source_and_scope_bound(
                 active=lambda: True,
             )
             assert sink.getvalue() == expected_wire
+            for _ in range(200):
+                if not service._projection_live:
+                    break
+                await asyncio.sleep(0.01)
             assert frames[-1]["kind"] == "complete" and service._projection_live == {}
         finally:
             await server.close()

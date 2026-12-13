@@ -1,0 +1,54 @@
+{
+  "campaign": "CAMP-G",
+  "phase": "R16-09",
+  "title": "CAMP-K Privacy & Restore Regression Evidence on Live PostgreSQL 15",
+  "generatedAt": "2026-12-12T11:25:00Z",
+  "databaseEngine": "PostgreSQL 15 (live local cluster, isolated fresh DBs per test)",
+  "registeredCanonicalTables": [
+    "agent.canonical_observations",
+    "agent.canonical_evidence",
+    "agent.canonical_evidence_claim_edges",
+    "agent.canonical_evidence_projections"
+  ],
+  "privacySurfacesVerified": [
+    "SUPPORTED_RETENTION_CATEGORY_TARGETS",
+    "PRIVACY_DATA_INVENTORY",
+    "DSAR streaming export with secret scrubbing & tenant isolation",
+    "Erasure preview matchingCounts across all 4 tables",
+    "Erasure execution, cascade deletion, and residual verification (including canonical_evidence_claim_edges via remediation R16-C-005)",
+    "Retention GC with legal-hold awareness across all 4 tables"
+  ],
+  "blobStorageDiscoveryParity": {
+    "remediationRef": "R16-C-003",
+    "scannedSubdirs": [
+      ".",
+      "artifacts/artifacts",
+      "artifacts",
+      "mmi/quarantine",
+      "quarantine"
+    ],
+    "realStoreIntegrationVerified": [
+      "ArtifactGenBlobStore",
+      "QuarantineBlobStore"
+    ]
+  },
+  "restoreReconciliationMatrix": {
+    "scenario": "Create A -> Backup A -> Erase A (with signed external tombstone) -> Create B -> Restore A + Reconciliation Gate -> Backup B -> Restore B",
+    "assertions": [
+      "Restoring Backup A reapplies external erasure tombstones and leaves 0 resurrected rows across all 4 canonical tables and 0 resurrected blobs",
+      "Post-erasure Data B (created after erasure cutoff) is preserved intact and never erased during Restore B reconciliation",
+      "Tampered/missing tombstone ledger fails closed before service resume"
+    ]
+  },
+  "combinedLivePgTestRun": {
+    "totalPassed": 167,
+    "totalFailed": 0,
+    "totalErrors": 0,
+    "suites": [
+      "backend/tests/test_r16_privacy_restore_regression.py",
+      "backend/tests/test_k2_privacy_lifecycle.py",
+      "backend/tests/test_camp_g_r14_pg_acceptance.py",
+      "backend/tests/test_r16_shared_storage_and_benchmark.py"
+    ]
+  }
+}

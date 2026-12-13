@@ -1,0 +1,21 @@
+{
+  "schemaVersion": "1.0",
+  "task": "R16-04",
+  "generatedAtUtc": "2026-12-12T13:17:00Z",
+  "implementation": [
+    "backend/packages/runtime/src/aiagent_runtime/subagent.py",
+    "backend/packages/runtime/src/aiagent_runtime/worker.py",
+    "backend/packages/core/src/aiagent_core/commands.py"
+  ],
+  "verifiedProperties": [
+    "Authoritative delegation depth derived from PostgreSQL via (child_run_id = parent_run_id OR child_task_id = parent_task_id)",
+    "Child task_goal_specs persisted with source='delegation' and parent_authority_json",
+    "Parent hard_constraints, forbidden_actions, required_approvals, evidence_requirements, and deadline_at propagated and narrowed",
+    "Active child delegations block parent premature completion via plan_incomplete_steps",
+    "Recursive cancel/pause/resume propagation through commands._propagate_children_control"
+  ],
+  "testSuites": [
+    "backend/tests/test_camp_a_r16_closure_pg.py::test_r16_04_05_subagent_db_depth_delegation_spec_and_settlement",
+    "backend/tests/test_camp_a_product_acceptance_pg.py::test_r5_r13_subagent_child_task_persistence_budget_and_cancel_propagation"
+  ]
+}

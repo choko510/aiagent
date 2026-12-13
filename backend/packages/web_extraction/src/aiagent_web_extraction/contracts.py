@@ -51,6 +51,9 @@ FIELD_KINDS: Final[frozenset[str]] = frozenset(
     {"money", "date", "text", "number", "boolean", "stock", "sku", "model", "condition"}
 )
 RESULT_STATUSES: Final[frozenset[str]] = frozenset({"complete", "partial", "unavailable", "failed"})
+QualityState = Literal["complete", "partial", "truncated_bounded", "degraded", "failed"]
+QUALITY_STATES: Final[frozenset[str]] = frozenset({"complete", "partial", "truncated_bounded", "degraded", "failed"})
+TRUST_LEVEL_UNTRUSTED_WEB: Final[Literal["UNTRUSTED_WEB_CONTENT"]] = "UNTRUSTED_WEB_CONTENT"
 ProvenanceKind = Literal["SERVER_FETCH", "SERVER_BROWSER", "USER_PROVIDED"]
 PROVENANCE_KINDS: Final[frozenset[str]] = frozenset({"SERVER_FETCH", "SERVER_BROWSER", "USER_PROVIDED"})
 
@@ -748,6 +751,23 @@ class ContextBudgetMetadata:
         )
 
 
+def derive_quality_state(
+    status: str,
+    *,
+    truncated: bool = False,
+) -> QualityState:
+    """Derive canonical Web Extraction quality_state from extraction status and truncation flags."""
+    if status == "failed":
+        return "failed"
+    if truncated:
+        return "truncated_bounded"
+    if status == "unavailable":
+        return "degraded"
+    if status == "partial":
+        return "partial"
+    return "complete"
+
+
 @dataclass(frozen=True, slots=True)
 class ExtractResult:
     source_digest: str
@@ -773,14 +793,37 @@ class ExtractResult:
     schema_version: Literal[1] = 1
     untrusted_data: Literal[True] = True
     provenance_kind: ProvenanceKind = "USER_PROVIDED"
+    quality_state: QualityState | None = None
+    trust_level: Literal["UNTRUSTED_WEB_CONTENT"] = TRUST_LEVEL_UNTRUSTED_WEB
+    executable_instructions: Literal[False] = False
+    extraction_method: str = "lxml_subprocess"
+    evidence_reference: str | None = None
+
+    def __post_init__(self) -> None:
+        if self.quality_state is None:
+            derived = derive_quality_state(self.status, truncated=self.budget.truncated)
+            object.__setattr__(self, "quality_state", derived)
+        elif self.quality_state not in QUALITY_STATES:
+            raise ValueError(f"invalid quality_state: {self.quality_state}")
+        if self.trust_level != TRUST_LEVEL_UNTRUSTED_WEB:
+            raise ValueError("extracted web content must remain UNTRUSTED_WEB_CONTENT")
+        if self.executable_instructions is not False:
+            raise ValueError("extracted web content must never carry executable_instructions=True")
+
+    @property
+    def effective_quality_state(self) -> QualityState:
+        return self.quality_state or derive_quality_state(self.status, truncated=self.budget.truncated)
 
     def to_dict(self) -> dict[str, Any]:
         return {
             "schemaVersion": self.schema_version,
             "untrustedData": self.untrusted_data,
+            "trustLevel": self.trust_level,
+            "executableInstructions": self.executable_instructions,
             "provenanceKind": self.provenance_kind,
             "parserName": self.parser_name,
             "parserVersion": self.parser_version,
+            "extractionMethod": self.extraction_method,
             "sourceDigest": self.source_digest,
             "baseUrl": self.base_url,
             "statusCode": self.status_code,
@@ -788,6 +831,8 @@ class ExtractResult:
             "fetchedAt": self.fetched_at,
             "extractedAt": self.extracted_at,
             "status": self.status,
+            "qualityState": self.effective_quality_state,
+            "evidenceReference": self.evidence_reference,
             "title": self.title,
             "mainText": self.main_text,
             "promptInjectionSignals": list(self.prompt_injection_signals),
@@ -806,15 +851,20 @@ class ExtractResult:
         return {
             "schemaVersion": self.schema_version,
             "untrustedData": True,
+            "trustLevel": TRUST_LEVEL_UNTRUSTED_WEB,
+            "executableInstructions": False,
             "provenanceKind": self.provenance_kind,
             "parserName": self.parser_name,
             "parserVersion": self.parser_version,
+            "extractionMethod": self.extraction_method,
             "sourceDigest": self.source_digest,
             "baseUrl": self.base_url,
             "statusCode": self.status_code,
             "fetchedAt": self.fetched_at,
             "extractedAt": self.extracted_at,
             "status": self.status,
+            "qualityState": self.effective_quality_state,
+            "evidenceReference": self.evidence_reference,
             "title": self.title,
             "mainText": self.main_text,
             "fields": [f.to_dict() for f in self.fields],
@@ -831,12 +881,19 @@ class ExtractResult:
         raw_prov = str(data.get("provenanceKind") or "USER_PROVIDED")
         if raw_prov not in PROVENANCE_KINDS:
             raw_prov = "USER_PROVIDED"
+        raw_qs = data.get("qualityState")
+        qs: QualityState | None = cast(QualityState, raw_qs) if raw_qs in QUALITY_STATES else None
+        raw_ev_ref = data.get("evidenceReference")
+        ev_ref = str(raw_ev_ref) if isinstance(raw_ev_ref, str) and raw_ev_ref.strip() else None
         return cls(
             schema_version=1,
             untrusted_data=True,
+            trust_level=TRUST_LEVEL_UNTRUSTED_WEB,
+            executable_instructions=False,
             provenance_kind=cast(ProvenanceKind, raw_prov),
             parser_name=str(data.get("parserName") or PARSER_NAME),
             parser_version=str(data.get("parserVersion") or PARSER_VERSION),
+            extraction_method=str(data.get("extractionMethod") or "lxml_subprocess"),
             source_digest=str(data["sourceDigest"]),
             base_url=str(data["baseUrl"]),
             status_code=int(data["statusCode"]),
@@ -844,6 +901,8 @@ class ExtractResult:
             fetched_at=str(data["fetchedAt"]),
             extracted_at=str(data["extractedAt"]),
             status=cast(Any, data["status"]),
+            quality_state=qs,
+            evidence_reference=ev_ref,
             title=data.get("title"),
             main_text=str(data.get("mainText") or ""),
             prompt_injection_signals=tuple(str(s) for s in (data.get("promptInjectionSignals") or ())),
@@ -856,3 +915,196 @@ class ExtractResult:
             warnings=tuple(str(w) for w in (data.get("warnings") or ())),
             budget=ContextBudgetMetadata.from_dict(cast(Mapping[str, Any], data["budget"])),
         )
+
+
+@dataclass(frozen=True, slots=True)
+class BoundedExtractionPolicy:
+    """Strict size and cardinality bounds for large-content web extraction."""
+
+    max_raw_bytes: int = DEFAULT_LIMITS.max_input_bytes
+    max_text_chars: int = DEFAULT_LIMITS.max_text_chars
+    max_tables: int = DEFAULT_LIMITS.max_tables
+    max_fields: int = DEFAULT_LIMITS.max_claims
+    max_dom_nodes: int = 20_000
+
+    def __post_init__(self) -> None:
+        for name in ("max_raw_bytes", "max_text_chars", "max_tables", "max_fields", "max_dom_nodes"):
+            val = getattr(self, name)
+            if isinstance(val, bool) or not isinstance(val, int) or val <= 0:
+                raise WebExtractionError("INVALID_REQUEST", f"{name} must be a positive integer")
+
+
+@dataclass(frozen=True, slots=True)
+class WebExtractionArtifact:
+    """Complete immutable Web Extraction Artifact contract (CAMP-D R12 / EXT-001 / EXT-002)."""
+
+    source_url: str
+    retrieved_at: str
+    content_hash: str
+    extraction_method: str
+    structured_fields: tuple[dict[str, Any], ...]
+    tables: tuple[dict[str, Any], ...]
+    text: str
+    provenance: dict[str, Any]
+    evidence_reference: str
+    quality_state: QualityState
+    prompt_injection_signals: tuple[str, ...] = ()
+    trust_level: Literal["UNTRUSTED_WEB_CONTENT"] = TRUST_LEVEL_UNTRUSTED_WEB
+    executable_instructions: Literal[False] = False
+    untrusted_data: Literal[True] = True
+    artifact_id: str | None = None
+
+    def __post_init__(self) -> None:
+        clean_url = sanitize_url(self.source_url, allow_fixture=True)
+        if not clean_url:
+            raise WebExtractionError("INVALID_REQUEST", "source_url must be a valid http(s) or fixture URL")
+        object.__setattr__(self, "source_url", clean_url)
+        validate_iso_instant(self.retrieved_at, "retrieved_at")
+        validate_sha256(self.content_hash, "content_hash")
+        if not isinstance(self.extraction_method, str) or not self.extraction_method.strip():
+            raise WebExtractionError("INVALID_REQUEST", "extraction_method must be non-empty")
+        if not isinstance(self.evidence_reference, str) or not self.evidence_reference.strip():
+            raise WebExtractionError("INVALID_REQUEST", "evidence_reference must be non-empty")
+        if self.quality_state not in QUALITY_STATES:
+            raise WebExtractionError("INVALID_REQUEST", f"invalid quality_state: {self.quality_state}")
+        if self.trust_level != TRUST_LEVEL_UNTRUSTED_WEB or self.executable_instructions is not False:
+            raise WebExtractionError(
+                "POLICY_DENIED",
+                "web extraction artifacts must remain untrusted non-executable data",
+                http_status=403,
+            )
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "artifact_id": self.artifact_id,
+            "source_url": self.source_url,
+            "retrieved_at": self.retrieved_at,
+            "content_hash": self.content_hash,
+            "extraction_method": self.extraction_method,
+            "structured_fields": [dict(f) for f in self.structured_fields],
+            "tables": [dict(t) for t in self.tables],
+            "text": self.text,
+            "provenance": dict(self.provenance),
+            "evidence_reference": self.evidence_reference,
+            "quality_state": self.quality_state,
+            "prompt_injection_signals": list(self.prompt_injection_signals),
+            "trust_level": self.trust_level,
+            "executable_instructions": self.executable_instructions,
+            "untrusted_data": self.untrusted_data,
+        }
+
+    def to_camp_g_observation_payload(
+        self,
+        *,
+        tenant_id: str,
+        owner_id: str,
+        workspace_id: str,
+        observation_id: str | None = None,
+        observation_type: Literal[
+            "text_span",
+            "table",
+            "ocr_region",
+            "audio_transcript",
+            "video_keyframe",
+            "claim_candidate",
+            "structured_metric",
+        ] = "text_span",
+        confidence: float = 0.85,
+        access_authority: str = "owner_private",
+    ) -> dict[str, Any]:
+        """Project this WebExtractionArtifact to CAMP-G CanonicalObservationV1 (no parallel Evidence Store)."""
+        import uuid as _uuid
+
+        obs_id = observation_id or f"obs_{_uuid.uuid4().hex}"
+        quality_flags: list[str] = [self.quality_state]
+        if self.prompt_injection_signals:
+            quality_flags.append("prompt_injection_isolated")
+        return {
+            "observation_id": obs_id,
+            "tenant_id": tenant_id,
+            "owner_id": owner_id,
+            "workspace_id": workspace_id,
+            "source_artifact_id": self.artifact_id or self.evidence_reference,
+            "source_artifact_kind": "web_extraction",
+            "content_hash": self.content_hash,
+            "parser_version": str(self.provenance.get("extraction_worker_version") or self.extraction_method),
+            "observation_type": observation_type,
+            "payload_json": {
+                "text": self.text,
+                "structured_fields": [dict(f) for f in self.structured_fields],
+                "tables": [dict(t) for t in self.tables],
+                "trust_level": self.trust_level,
+                "executable_instructions": self.executable_instructions,
+                "untrusted_data": self.untrusted_data,
+            },
+            "locator_json": {
+                "source_url": self.source_url,
+                "extraction_method": self.extraction_method,
+                "evidence_reference": self.evidence_reference,
+            },
+            "confidence": max(0.0, min(1.0, float(confidence))),
+            "quality_flags_json": tuple(quality_flags),
+            "provenance_json": dict(self.provenance),
+            "observed_at": utc_now_iso(),
+            "fetched_at": self.retrieved_at,
+            "access_authority": access_authority,
+        }
+
+
+def build_web_extraction_artifact(
+    result: ExtractResult,
+    *,
+    artifact_id: str | None = None,
+    extraction_method: str | None = None,
+    fetcher: str | None = None,
+    redirect_chain: tuple[str, ...] = (),
+    source_kind: str | None = None,
+    evidence_reference: str | None = None,
+) -> WebExtractionArtifact:
+    """Materialize the 10-field canonical WebExtractionArtifact from an ExtractResult."""
+    eff_method = (
+        extraction_method
+        or result.extraction_method
+        or ("browser_dom" if source_kind == "browser_snapshot" else "lxml_subprocess")
+    )
+    eff_fetcher = fetcher or (
+        "browser_snapshot"
+        if (source_kind == "browser_snapshot" or result.provenance_kind == "SERVER_BROWSER")
+        else ("http_fetch" if result.provenance_kind == "SERVER_FETCH" else "user_upload")
+    )
+    eff_ev_ref = (
+        evidence_reference
+        or result.evidence_reference
+        or (
+            f"evidence:wex:{artifact_id}:{result.source_digest[:16]}"
+            if artifact_id
+            else f"evidence:wex:sha256:{result.source_digest[:16]}"
+        )
+    )
+    safe_redirects = [u for u in (sanitize_url(r, allow_fixture=True) for r in redirect_chain) if u]
+    provenance = {
+        "fetcher": eff_fetcher,
+        "status": result.status_code,
+        "redirect_chain": safe_redirects,
+        "extraction_worker_version": f"{result.parser_name}/{result.parser_version}",
+        "provenance_kind": result.provenance_kind,
+        "source_kind": source_kind or eff_fetcher,
+        "artifact_id": artifact_id,
+    }
+    return WebExtractionArtifact(
+        source_url=result.base_url,
+        retrieved_at=result.fetched_at,
+        content_hash=result.source_digest,
+        extraction_method=eff_method,
+        structured_fields=tuple(f.to_dict() for f in result.fields),
+        tables=tuple(t.to_dict() for t in result.tables),
+        text=result.main_text,
+        provenance=provenance,
+        evidence_reference=eff_ev_ref,
+        quality_state=result.effective_quality_state,
+        prompt_injection_signals=result.prompt_injection_signals,
+        trust_level=TRUST_LEVEL_UNTRUSTED_WEB,
+        executable_instructions=False,
+        untrusted_data=True,
+        artifact_id=artifact_id,
+    )

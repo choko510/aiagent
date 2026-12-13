@@ -1,0 +1,507 @@
+{
+  "schema_version": "wave2-diff-ledger.v1",
+  "generated_at_utc": "2026-12-12T17:39:49.803216+00:00",
+  "repository": "https://github.com/choko510/aiagent-md",
+  "integration_branch": "integration/wave2-product-closure",
+  "audit_baseline_pr": 174,
+  "audit_baseline_sha": "8dacdc11a69049af098524333dccd3bba6a4b715",
+  "audit_baseline_pr_modified": false,
+  "fixed_baseline_shas": {
+    "origin_main": "3ee2447f153a7264b7fa7aeb35f65eb3ae73acd1",
+    "pr_181_frontend_perf_r1": "ffad45291d0647d9f395e996d53237da3dacebac",
+    "pr_185_frontend_perf_r2": "bed341edb85d68abe90becfe1ede44f4e25cc8d2",
+    "pr_184_camp_a": "07c2ab48c9ccfffa3d3bc376e9f734ec08436529",
+    "pr_183_camp_d": "ae60710b15f601aad7d643d7edd7bff6c072f88c",
+    "pr_182_camp_g": "3e85305583f9a3816c047c207b4639b5e5ce2595"
+  },
+  "schema_migration_reconciliation": {
+    "app_schema_version": 74,
+    "preserved_immutable_range": "0001..0071",
+    "migrations": [
+      {
+        "version": 72,
+        "campaign": "CAMP-A",
+        "files": [
+          "backend/migrations/0072_camp_a_agent_runtime_closure.up.sql",
+          "backend/migrations/0072_camp_a_agent_runtime_closure.down.sql"
+        ],
+        "tables": [
+          "agent.task_goal_specs",
+          "agent.run_execution_plans",
+          "agent.run_verifications",
+          "agent.subagent_delegations",
+          "agent.sandbox_pipeline_runs",
+          "agent.control_command_receipts"
+        ]
+      },
+      {
+        "version": 73,
+        "campaign": "CAMP-G",
+        "files": [
+          "backend/migrations/0073_camp_g_canonical_evidence.up.sql",
+          "backend/migrations/0073_camp_g_canonical_evidence.down.sql"
+        ],
+        "tables": [
+          "agent.canonical_observations",
+          "agent.canonical_evidence",
+          "agent.canonical_evidence_claim_edges",
+          "agent.canonical_evidence_projections",
+          "agent.vision_consents",
+          "agent.mmi_job_vision_bindings"
+        ]
+      },
+      {
+        "version": 74,
+        "campaign": "CAMP-D",
+        "files": [
+          "backend/migrations/0074_camp_d_durable_takeover_authority.up.sql",
+          "backend/migrations/0074_camp_d_durable_takeover_authority.down.sql"
+        ],
+        "tables": [
+          "agent.browser_takeover_tickets",
+          "agent.browser_takeover_leases",
+          "agent.browser_takeover_input_receipts"
+        ]
+      }
+    ]
+  },
+  "independent_review_w2_11": {
+    "reviewers": 3,
+    "pre_remediation_counts": {
+      "P0": 2,
+      "P1": 8,
+      "P2": 12
+    },
+    "remediated_counts": {
+      "P0": 2,
+      "P1": 8,
+      "P2": 5
+    },
+    "remaining_open_counts": {
+      "P0": 0,
+      "P1": 0
+    },
+    "remediated_commit": "717a145068fd56fefac9d2849a9f7280e62238ed"
+  },
+  "finding_reclassification_summary": {
+    "total_findings": 39,
+    "by_campaign": {
+      "CAMP-A": 13,
+      "CAMP-D": 14,
+      "CAMP-G": 12
+    },
+    "by_wave2_status": {
+      "VERIFIED_INTEGRATED_E2E": 30,
+      "EXPERIMENTAL_GATED": 4,
+      "REPLACED_EQUIVALENT": 2,
+      "CODE_VERIFIED_EXTERNAL_GATE_OPEN": 3
+    }
+  },
+  "external_gates": [
+    {
+      "gate_id": "EXT-VISION-01",
+      "status": "OPEN",
+      "owner": "External Ops / Credentials",
+      "reason": "External Vision Provider API credentials are not provisioned in sandbox/CI; local HTTP ModelGateway provider E2E, consent, and unified PG budget enforcement are verified."
+    },
+    {
+      "gate_id": "EXT-DECKCRAFT-01",
+      "status": "OPEN",
+      "owner": "External Ops / Container Image",
+      "reason": "Pinned upstream deckcraft-cli v0.16.0 Linux binary is not installed in the container; python-pptx fallback and stdio JSON-RPC harness are verified."
+    }
+  ],
+  "findings": [
+    {
+      "finding_id": "SPEC-GAP-0013",
+      "campaign": "CAMP-A",
+      "severity": "P1",
+      "title": "Independent ResultVerifier wired to CanonicalEvidenceStore.export_for_verifier()",
+      "pre_wave2_status": "CLOSED_LOCAL",
+      "wave2_status": "VERIFIED_INTEGRATED_E2E",
+      "external_gate": null,
+      "note": "Verified on integrated Wave-2 branch with PG15 E2E and W2-11 remediation."
+    },
+    {
+      "finding_id": "SPEC-GAP-0014",
+      "campaign": "CAMP-A",
+      "severity": "P1",
+      "title": "Executable DAG Planner integrated with durable PostgreSQL persistence",
+      "pre_wave2_status": "CLOSED_LOCAL",
+      "wave2_status": "VERIFIED_INTEGRATED_E2E",
+      "external_gate": null,
+      "note": "Verified on integrated Wave-2 branch with PG15 E2E and W2-11 remediation."
+    },
+    {
+      "finding_id": "SPEC-GAP-0015",
+      "campaign": "CAMP-A",
+      "severity": "P1",
+      "title": "GoalSpec authority & Goal Revision monotonicity enforced fail-closed",
+      "pre_wave2_status": "CLOSED_LOCAL",
+      "wave2_status": "VERIFIED_INTEGRATED_E2E",
+      "external_gate": null,
+      "note": "Verified on integrated Wave-2 branch with PG15 E2E and W2-11 remediation."
+    },
+    {
+      "finding_id": "SPEC-GAP-0016",
+      "campaign": "CAMP-A",
+      "severity": "P1",
+      "title": "Durable Subagent delegation & child run settlement wired end-to-end",
+      "pre_wave2_status": "CLOSED_LOCAL",
+      "wave2_status": "VERIFIED_INTEGRATED_E2E",
+      "external_gate": null,
+      "note": "Verified on integrated Wave-2 branch with PG15 E2E and W2-11 remediation."
+    },
+    {
+      "finding_id": "SPEC-GAP-0017",
+      "campaign": "CAMP-A",
+      "severity": "P1",
+      "title": "Unified parent/child/search/vision budget ledger with advisory lock",
+      "pre_wave2_status": "CLOSED_LOCAL",
+      "wave2_status": "VERIFIED_INTEGRATED_E2E",
+      "external_gate": null,
+      "note": "Verified on integrated Wave-2 branch with PG15 E2E and W2-11 remediation."
+    },
+    {
+      "finding_id": "SPEC-GAP-0018",
+      "campaign": "CAMP-A",
+      "severity": "P1",
+      "title": "Sandboxed Tool Pipeline reachable via Canonical Tool Registry & ToolGateway",
+      "pre_wave2_status": "CLOSED_LOCAL",
+      "wave2_status": "VERIFIED_INTEGRATED_E2E",
+      "external_gate": null,
+      "note": "Verified on integrated Wave-2 branch with PG15 E2E and W2-11 remediation."
+    },
+    {
+      "finding_id": "SPEC-GAP-0019",
+      "campaign": "CAMP-A",
+      "severity": "P2",
+      "title": "Middleware lifecycle & hardened hook isolation",
+      "pre_wave2_status": "CLOSED_LOCAL",
+      "wave2_status": "VERIFIED_INTEGRATED_E2E",
+      "external_gate": null,
+      "note": "Verified on integrated Wave-2 branch with PG15 E2E and W2-11 remediation."
+    },
+    {
+      "finding_id": "SPEC-GAP-0020",
+      "campaign": "CAMP-A",
+      "severity": "P1",
+      "title": "ExplorationLoopGuard SAFE_STOP & RuntimeWorker PARTIAL settlement",
+      "pre_wave2_status": "CLOSED_LOCAL",
+      "wave2_status": "VERIFIED_INTEGRATED_E2E",
+      "external_gate": null,
+      "note": "Verified on integrated Wave-2 branch with PG15 E2E and W2-11 remediation."
+    },
+    {
+      "finding_id": "SPEC-GAP-0021",
+      "campaign": "CAMP-A",
+      "severity": "P2",
+      "title": "Compaction preserves immutable runtime state & goal authority",
+      "pre_wave2_status": "CLOSED_LOCAL",
+      "wave2_status": "VERIFIED_INTEGRATED_E2E",
+      "external_gate": null,
+      "note": "Verified on integrated Wave-2 branch with PG15 E2E and W2-11 remediation."
+    },
+    {
+      "finding_id": "SPEC-GAP-0022",
+      "campaign": "CAMP-A",
+      "severity": "P1",
+      "title": "Canonical Tool Registry unified across CAMP-A/D/G (41 tools)",
+      "pre_wave2_status": "CLOSED_LOCAL",
+      "wave2_status": "VERIFIED_INTEGRATED_E2E",
+      "external_gate": null,
+      "note": "Verified on integrated Wave-2 branch with PG15 E2E and W2-11 remediation."
+    },
+    {
+      "finding_id": "SPEC-GAP-0113",
+      "campaign": "CAMP-A",
+      "severity": "P1",
+      "title": "Privacy lifecycle & restore-safe erasure covering all 15 Wave-2 tables",
+      "pre_wave2_status": "CLOSED_LOCAL",
+      "wave2_status": "VERIFIED_INTEGRATED_E2E",
+      "external_gate": null,
+      "note": "Verified on integrated Wave-2 branch with PG15 E2E and W2-11 remediation."
+    },
+    {
+      "finding_id": "SPEC-GAP-0114",
+      "campaign": "CAMP-A",
+      "severity": "P2",
+      "title": "Zero-overhead conversational fast path (no Planner/Subagent/Verifier LLM)",
+      "pre_wave2_status": "CLOSED_LOCAL",
+      "wave2_status": "VERIFIED_INTEGRATED_E2E",
+      "external_gate": null,
+      "note": "Verified on integrated Wave-2 branch with PG15 E2E and W2-11 remediation."
+    },
+    {
+      "finding_id": "SPEC-GAP-0116",
+      "campaign": "CAMP-A",
+      "severity": "P1",
+      "title": "CAMP-A CI closure & deterministic git_worker_rpc cleanup fix",
+      "pre_wave2_status": "CLOSED_LOCAL",
+      "wave2_status": "VERIFIED_INTEGRATED_E2E",
+      "external_gate": null,
+      "note": "Verified on integrated Wave-2 branch with PG15 E2E and W2-11 remediation."
+    },
+    {
+      "finding_id": "SPEC-GAP-0001",
+      "campaign": "CAMP-D",
+      "severity": "P3",
+      "title": "Jev Browser (jev-browser) is an adapter without upstream binary, library, or IPC transport",
+      "pre_wave2_status": "EXPERIMENTAL_GATED",
+      "wave2_status": "EXPERIMENTAL_GATED",
+      "external_gate": null,
+      "note": "Preserved honest classification (EXPERIMENTAL_GATED) with fail-closed capability gate."
+    },
+    {
+      "finding_id": "SPEC-GAP-0002",
+      "campaign": "CAMP-D",
+      "severity": "P3",
+      "title": "Lightpanda adapter only implements shutil.which probe with zero CDP/launch/fetch implementation and no Docker binary",
+      "pre_wave2_status": "EXPERIMENTAL_GATED",
+      "wave2_status": "EXPERIMENTAL_GATED",
+      "external_gate": null,
+      "note": "Preserved honest classification (EXPERIMENTAL_GATED) with fail-closed capability gate."
+    },
+    {
+      "finding_id": "SPEC-GAP-0003",
+      "campaign": "CAMP-D",
+      "severity": "P2",
+      "title": "Scrapling adapter is a static arithmetic stub with zero scrapling package dependency or import",
+      "pre_wave2_status": "REPLACED_EQUIVALENT",
+      "wave2_status": "REPLACED_EQUIVALENT",
+      "external_gate": null,
+      "note": "Preserved honest classification (REPLACED_EQUIVALENT) with fail-closed capability gate."
+    },
+    {
+      "finding_id": "SPEC-GAP-0011",
+      "campaign": "CAMP-D",
+      "severity": "P2",
+      "title": "SearXNG service container is omitted from deploy/compose/compose.yaml despite searxng being the default AIAGENT_SEARCH_BACKEND",
+      "pre_wave2_status": "VERIFIED_LOCAL_E2E",
+      "wave2_status": "VERIFIED_INTEGRATED_E2E",
+      "external_gate": null,
+      "note": "Verified in unified Wave-2 product path on live PG15 (W2-02/W2-06/W2-09/W2-11)."
+    },
+    {
+      "finding_id": "SPEC-GAP-0034",
+      "campaign": "CAMP-D",
+      "severity": "P1",
+      "title": "Production Search silently falls back to MockSearchExecutor returning fake data when AIAGENT_SEARCH_URL is unset, and Compose does not wire search env vars",
+      "pre_wave2_status": "VERIFIED_LOCAL_E2E",
+      "wave2_status": "VERIFIED_INTEGRATED_E2E",
+      "external_gate": null,
+      "note": "Verified in unified Wave-2 product path on live PG15 (W2-02/W2-06/W2-09/W2-11)."
+    },
+    {
+      "finding_id": "SPEC-GAP-0035",
+      "campaign": "CAMP-D",
+      "severity": "P1",
+      "title": "Split-brain Search Router: multi-provider SearchRouter is dead/unwired; production SearchRouterExecutor is single-provider and lacks capability/filter tracking, URL dedup, and hit URL validation",
+      "pre_wave2_status": "VERIFIED_LOCAL_E2E",
+      "wave2_status": "VERIFIED_INTEGRATED_E2E",
+      "external_gate": null,
+      "note": "Verified in unified Wave-2 product path on live PG15 (W2-02/W2-06/W2-09/W2-11)."
+    },
+    {
+      "finding_id": "SPEC-GAP-0036",
+      "campaign": "CAMP-D",
+      "severity": "P2",
+      "title": "Learned Browser Actions are never selected, recorded, re-authorized, or replayed in production tasks; both in-memory engine and PG methods are unwired",
+      "pre_wave2_status": "INTERNAL_DEPENDENCY_PENDING",
+      "wave2_status": "VERIFIED_INTEGRATED_E2E",
+      "external_gate": null,
+      "note": "Resolved in Wave-2 via unified Tool Registry (W2-05), Canonical Evidence persistence (W2-04), and ModelGateway surface admission (W2-11 P0-2)."
+    },
+    {
+      "finding_id": "SPEC-GAP-0037",
+      "campaign": "CAMP-D",
+      "severity": "P1",
+      "title": "Browser Live Observation is unconditionally hard-disabled in production profile (PRODUCTION_DISABLED) despite cross-process RPC relay implementation",
+      "pre_wave2_status": "VERIFIED_LOCAL_E2E",
+      "wave2_status": "VERIFIED_INTEGRATED_E2E",
+      "external_gate": null,
+      "note": "Verified in unified Wave-2 product path on live PG15 (W2-02/W2-06/W2-09/W2-11)."
+    },
+    {
+      "finding_id": "SPEC-GAP-0038",
+      "campaign": "CAMP-D",
+      "severity": "P1",
+      "title": "Human Takeover / Login Handoff lacks interactive browser control, UI-to-API authenticate wiring, one-time tickets (HND-003), and CapSolver gate (HND-017..023)",
+      "pre_wave2_status": "VERIFIED_LOCAL_E2E",
+      "wave2_status": "VERIFIED_INTEGRATED_E2E",
+      "external_gate": null,
+      "note": "Verified in unified Wave-2 product path on live PG15 (W2-02/W2-06/W2-09/W2-11)."
+    },
+    {
+      "finding_id": "SPEC-GAP-0039",
+      "campaign": "CAMP-D",
+      "severity": "P1",
+      "title": "Web Extraction Engine and automatic HTTP/Browser artifact sinks are unconditionally hard-disabled in production profile (WEB_EXTRACTION_PRODUCTION_DISABLED)",
+      "pre_wave2_status": "INTERNAL_DEPENDENCY_PENDING",
+      "wave2_status": "VERIFIED_INTEGRATED_E2E",
+      "external_gate": null,
+      "note": "Resolved in Wave-2 via unified Tool Registry (W2-05), Canonical Evidence persistence (W2-04), and ModelGateway surface admission (W2-11 P0-2)."
+    },
+    {
+      "finding_id": "SPEC-GAP-0040",
+      "campaign": "CAMP-D",
+      "severity": "P2",
+      "title": "Browser Action Engine runs with JavaScript disabled by default (allow_js=False), aborts all browser network requests, and exposes only navigate/click/submit tools",
+      "pre_wave2_status": "INTERNAL_DEPENDENCY_PENDING",
+      "wave2_status": "VERIFIED_INTEGRATED_E2E",
+      "external_gate": null,
+      "note": "Resolved in Wave-2 via unified Tool Registry (W2-05), Canonical Evidence persistence (W2-04), and ModelGateway surface admission (W2-11 P0-2)."
+    },
+    {
+      "finding_id": "SPEC-GAP-0041",
+      "campaign": "CAMP-D",
+      "severity": "P3",
+      "title": "LightpandaAdapter is only a shutil.which binary probe with zero CDP connection, capability probe, or browser execution (correctly EXPERIMENTAL per spec)",
+      "pre_wave2_status": "EXPERIMENTAL_GATED",
+      "wave2_status": "EXPERIMENTAL_GATED",
+      "external_gate": null,
+      "note": "Preserved honest classification (EXPERIMENTAL_GATED) with fail-closed capability gate."
+    },
+    {
+      "finding_id": "SPEC-GAP-0042",
+      "campaign": "CAMP-D",
+      "severity": "P3",
+      "title": "JevAdvisoryAdapter is only an in-memory proposal filter with zero Jev core/LLM transport integration (correctly EXPERIMENTAL per spec)",
+      "pre_wave2_status": "EXPERIMENTAL_GATED",
+      "wave2_status": "EXPERIMENTAL_GATED",
+      "external_gate": null,
+      "note": "Preserved honest classification (EXPERIMENTAL_GATED) with fail-closed capability gate."
+    },
+    {
+      "finding_id": "SPEC-GAP-0043",
+      "campaign": "CAMP-D",
+      "severity": "P3",
+      "title": "ScraplingAdapter is only a dead arithmetic comparison helper; however, functional offline extraction role IS concretely replaced by lxml/bs4/cssselect Extraction Worker",
+      "pre_wave2_status": "REPLACED_EQUIVALENT",
+      "wave2_status": "REPLACED_EQUIVALENT",
+      "external_gate": null,
+      "note": "Preserved honest classification (REPLACED_EQUIVALENT) with fail-closed capability gate."
+    },
+    {
+      "finding_id": "SPEC-GAP-0005",
+      "campaign": "CAMP-G",
+      "severity": "P1",
+      "title": "Signed worker isolation attestation & trusted parser composition",
+      "pre_wave2_status": "CLOSED_LOCAL",
+      "wave2_status": "VERIFIED_INTEGRATED_E2E",
+      "external_gate": null,
+      "note": "Verified in unified Wave-2 product path on live PG15."
+    },
+    {
+      "finding_id": "SPEC-GAP-0006",
+      "campaign": "CAMP-G",
+      "severity": "P1",
+      "title": "Canonical Evidence atomic projection, confidentiality & verifier export",
+      "pre_wave2_status": "CLOSED_LOCAL",
+      "wave2_status": "VERIFIED_INTEGRATED_E2E",
+      "external_gate": null,
+      "note": "Verified in unified Wave-2 product path on live PG15."
+    },
+    {
+      "finding_id": "SPEC-GAP-0010",
+      "campaign": "CAMP-G",
+      "severity": "P2",
+      "title": "DeckCraft CLI stdio JSON-RPC protocol & python-pptx fallback",
+      "pre_wave2_status": "CLOSED_WITH_EXTERNAL_GATE",
+      "wave2_status": "CODE_VERIFIED_EXTERNAL_GATE_OPEN",
+      "external_gate": "EXT-DECKCRAFT-01",
+      "note": "Internal product code & local provider/harness E2E verified; external gate EXT-DECKCRAFT-01 remains OPEN."
+    },
+    {
+      "finding_id": "SPEC-GAP-0012",
+      "campaign": "CAMP-G",
+      "severity": "P1",
+      "title": "14-argument ingest_file_readonly contract preserved in unified agent surface",
+      "pre_wave2_status": "CLOSED_LOCAL",
+      "wave2_status": "VERIFIED_INTEGRATED_E2E",
+      "external_gate": null,
+      "note": "Verified in unified Wave-2 product path on live PG15."
+    },
+    {
+      "finding_id": "SPEC-GAP-0065",
+      "campaign": "CAMP-G",
+      "severity": "P1",
+      "title": "Multimodal document/PDF/image/audio/video isolated parsing pipeline",
+      "pre_wave2_status": "CLOSED_LOCAL",
+      "wave2_status": "VERIFIED_INTEGRATED_E2E",
+      "external_gate": null,
+      "note": "Verified in unified Wave-2 product path on live PG15."
+    },
+    {
+      "finding_id": "SPEC-GAP-0066",
+      "campaign": "CAMP-G",
+      "severity": "P1",
+      "title": "External Vision gateway wiring, consent authority & unified PG budget ledger",
+      "pre_wave2_status": "CLOSED_WITH_EXTERNAL_GATE",
+      "wave2_status": "CODE_VERIFIED_EXTERNAL_GATE_OPEN",
+      "external_gate": "EXT-VISION-01",
+      "note": "Internal product code & local provider/harness E2E verified; external gate EXT-VISION-01 remains OPEN."
+    },
+    {
+      "finding_id": "SPEC-GAP-0067",
+      "campaign": "CAMP-G",
+      "severity": "P1",
+      "title": "Artifact generation & instruction-faithful revision wired in Tool Registry",
+      "pre_wave2_status": "CLOSED_LOCAL",
+      "wave2_status": "VERIFIED_INTEGRATED_E2E",
+      "external_gate": null,
+      "note": "Verified in unified Wave-2 product path on live PG15."
+    },
+    {
+      "finding_id": "SPEC-GAP-0068",
+      "campaign": "CAMP-G",
+      "severity": "P2",
+      "title": "Visual QA honesty (VERIFIED vs VISUAL_UNVERIFIED) & bounded repair",
+      "pre_wave2_status": "CLOSED_LOCAL",
+      "wave2_status": "VERIFIED_INTEGRATED_E2E",
+      "external_gate": null,
+      "note": "Verified in unified Wave-2 product path on live PG15."
+    },
+    {
+      "finding_id": "SPEC-GAP-0069",
+      "campaign": "CAMP-G",
+      "severity": "P1",
+      "title": "Canonical Evidence retention/revocation/encryption & contradiction redaction",
+      "pre_wave2_status": "CLOSED_LOCAL",
+      "wave2_status": "VERIFIED_INTEGRATED_E2E",
+      "external_gate": null,
+      "note": "Verified in unified Wave-2 product path on live PG15."
+    },
+    {
+      "finding_id": "SPEC-GAP-0070",
+      "campaign": "CAMP-G",
+      "severity": "P2",
+      "title": "DeckCraft external binary gate honesty (EXT-DECKCRAFT-01)",
+      "pre_wave2_status": "CLOSED_WITH_EXTERNAL_GATE",
+      "wave2_status": "CODE_VERIFIED_EXTERNAL_GATE_OPEN",
+      "external_gate": "EXT-DECKCRAFT-01",
+      "note": "Internal product code & local provider/harness E2E verified; external gate EXT-DECKCRAFT-01 remains OPEN."
+    },
+    {
+      "finding_id": "SPEC-GAP-0071",
+      "campaign": "CAMP-G",
+      "severity": "P1",
+      "title": "Unified privacy inventory, DSAR, legal hold & restore-safe erasure for MMI/Evidence/Vision",
+      "pre_wave2_status": "CLOSED_LOCAL",
+      "wave2_status": "VERIFIED_INTEGRATED_E2E",
+      "external_gate": null,
+      "note": "Verified in unified Wave-2 product path on live PG15."
+    },
+    {
+      "finding_id": "SPEC-GAP-0072",
+      "campaign": "CAMP-G",
+      "severity": "P2",
+      "title": "Shared storage alignment & core-2g resource governor bounded execution",
+      "pre_wave2_status": "CLOSED_LOCAL",
+      "wave2_status": "VERIFIED_INTEGRATED_E2E",
+      "external_gate": null,
+      "note": "Verified in unified Wave-2 product path on live PG15."
+    }
+  ],
+  "verdict": "WAVE2_INTEGRATION_CODE_ACCEPTED_WITH_EXTERNAL_GATES"
+}

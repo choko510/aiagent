@@ -1230,7 +1230,7 @@ pub struct MemoryRevisionItem {
     pub created_at: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct GeneratedArtifactItem {
     pub id: String,
@@ -1239,24 +1239,117 @@ pub struct GeneratedArtifactItem {
     pub status: String,
     pub version: i64,
     pub created_at: String,
+    #[serde(default)]
+    pub sha256: String,
+    #[serde(default)]
+    pub byte_size: u64,
+    #[serde(default)]
+    pub mime_type: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ArtifactPreviewSnapshot {
     pub artifact_id: String,
     pub title: String,
+    #[serde(default)]
+    pub format: String,
     pub mime_type: String,
+    #[serde(default)]
+    pub preview_kind: String,
     pub content: String,
+    #[serde(default)]
+    pub download_url: Option<String>,
     pub version: i64,
+    #[serde(default)]
+    pub sha256: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ArtifactVersionItem {
+    #[serde(default)]
+    pub artifact_id: String,
     pub version: i64,
+    #[serde(default)]
+    pub parent_artifact_id: Option<String>,
+    #[serde(default)]
+    pub file_name: String,
+    #[serde(default)]
+    pub sha256: String,
+    #[serde(default)]
+    pub byte_size: u64,
+    #[serde(default)]
+    pub status: String,
     pub summary: String,
     pub created_at: String,
+    #[serde(default)]
+    pub is_active: bool,
+}
+
+/// Bounded repair-loop telemetry surfaced from `repairState` and `inspection`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ArtifactRepairStateSnapshot {
+    pub status: String,
+    pub rounds_attempted: u32,
+    pub repaired: bool,
+    pub rolled_back: bool,
+    pub original_defect_count: usize,
+    pub final_defect_count: usize,
+    pub defects_fixed: usize,
+    pub rejected_count: usize,
+    pub passed: bool,
+    #[serde(default)]
+    pub defects: Vec<String>,
+}
+
+/// Structured diff between two artifact versions (`GET /v1/artifacts/generated/{id}/compare?other_id=...`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ArtifactComparisonSnapshot {
+    pub base_artifact_id: String,
+    pub base_version: i64,
+    pub other_artifact_id: String,
+    pub other_version: i64,
+    pub same_version_group: bool,
+    pub sha256_changed: bool,
+    pub byte_size_delta: i64,
+    pub title_changed: bool,
+    pub base_title: String,
+    pub other_title: String,
+    #[serde(default)]
+    pub added_elements: Vec<String>,
+    #[serde(default)]
+    pub changed_elements: Vec<String>,
+    #[serde(default)]
+    pub removed_elements: Vec<String>,
+    pub base_passed: bool,
+    pub other_passed: bool,
+    pub defect_count_delta: i64,
+}
+
+/// Active artifact job progress & cancellation state in the UI.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ArtifactJobProgress {
+    pub job_id: Option<String>,
+    pub operation: String,
+    pub status: String,
+    pub progress_label: String,
+    pub cancellable: bool,
+}
+
+/// Structured error detail returned by `/v1/artifacts/generated/*` endpoints
+/// (e.g. `REVISION_NO_EFFECTIVE_CHANGE`, `UNSUPPORTED_REVISION_ELEMENT`, `QUALITY_CHECK_FAILED`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ArtifactErrorDetail {
+    pub code: String,
+    pub message: String,
+    pub retryable: bool,
+    #[serde(default)]
+    pub fields: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1397,10 +1490,17 @@ pub struct ProductWorkspaceState {
     pub selected_memory_id: Option<String>,
     pub memory_revisions: Vec<MemoryRevisionItem>,
     pub context_policy_summary: Option<String>,
-    // Console: Artifacts
+    // Console: Artifacts (R12 / SPEC-GAP-0067)
     pub generated_artifacts: Vec<GeneratedArtifactItem>,
+    pub selected_artifact_id: Option<String>,
     pub selected_artifact_preview: Option<ArtifactPreviewSnapshot>,
     pub artifact_versions: Vec<ArtifactVersionItem>,
+    pub selected_artifact_repair_state: Option<ArtifactRepairStateSnapshot>,
+    pub selected_artifact_comparison: Option<ArtifactComparisonSnapshot>,
+    pub artifact_compare_other_id: Option<String>,
+    pub artifact_job_progress: Option<ArtifactJobProgress>,
+    pub artifact_error_detail: Option<ArtifactErrorDetail>,
+    pub last_revision_plan_summary: Option<String>,
     // Multimodal Ingestion
     pub multimodal_artifact: Option<MultimodalArtifactSummary>,
     pub multimodal_jobs: Vec<MultimodalJobItem>,
@@ -1525,8 +1625,15 @@ impl ProductWorkspaceState {
         self.memory_revisions.clear();
         self.context_policy_summary = None;
         self.generated_artifacts.clear();
+        self.selected_artifact_id = None;
         self.selected_artifact_preview = None;
         self.artifact_versions.clear();
+        self.selected_artifact_repair_state = None;
+        self.selected_artifact_comparison = None;
+        self.artifact_compare_other_id = None;
+        self.artifact_job_progress = None;
+        self.artifact_error_detail = None;
+        self.last_revision_plan_summary = None;
         self.multimodal_artifact = None;
         self.multimodal_jobs.clear();
         self.multimodal_status_summary = None;
@@ -1887,5 +1994,95 @@ mod tests {
         assert!(ws.pending_confirmation.is_none());
         assert_eq!(ws.active_request_generation, prev_req_gen + 1);
         assert_eq!(ws.mcp_discovery_generation, prev_disc_gen + 1);
+    }
+
+    #[test]
+    fn product_workspace_purge_clears_r12_artifact_state() {
+        let mut ws = ProductWorkspaceState {
+            selected_artifact_id: Some("art-2".into()),
+            selected_artifact_preview: Some(ArtifactPreviewSnapshot {
+                artifact_id: "art-2".into(),
+                title: "deck.pptx".into(),
+                format: "pptx".into(),
+                mime_type:
+                    "application/vnd.openxmlformats-officedocument.presentationml.presentation"
+                        .into(),
+                preview_kind: "structured_summary".into(),
+                content: "{}".into(),
+                download_url: Some("/v1/artifacts/generated/art-2/download".into()),
+                version: 2,
+                sha256: "a".repeat(64),
+            }),
+            ..ProductWorkspaceState::default()
+        };
+        ws.artifact_versions.push(ArtifactVersionItem {
+            artifact_id: "art-1".into(),
+            version: 1,
+            parent_artifact_id: None,
+            file_name: "deck.pptx".into(),
+            sha256: "b".repeat(64),
+            byte_size: 2048,
+            status: "ready".into(),
+            summary: "v1".into(),
+            created_at: "2026-12-12T00:00:00Z".into(),
+            is_active: false,
+        });
+        ws.selected_artifact_repair_state = Some(ArtifactRepairStateSnapshot {
+            status: "repaired".into(),
+            rounds_attempted: 1,
+            repaired: true,
+            rolled_back: false,
+            original_defect_count: 2,
+            final_defect_count: 0,
+            defects_fixed: 2,
+            rejected_count: 0,
+            passed: true,
+            defects: vec![],
+        });
+        ws.selected_artifact_comparison = Some(ArtifactComparisonSnapshot {
+            base_artifact_id: "art-1".into(),
+            base_version: 1,
+            other_artifact_id: "art-2".into(),
+            other_version: 2,
+            same_version_group: true,
+            sha256_changed: true,
+            byte_size_delta: 512,
+            title_changed: true,
+            base_title: "Old".into(),
+            other_title: "New".into(),
+            added_elements: vec!["slide:3".into()],
+            changed_elements: vec!["slide:1".into()],
+            removed_elements: vec![],
+            base_passed: true,
+            other_passed: true,
+            defect_count_delta: 0,
+        });
+        ws.artifact_compare_other_id = Some("art-1".into());
+        ws.artifact_job_progress = Some(ArtifactJobProgress {
+            job_id: Some("job-9".into()),
+            operation: "revise".into(),
+            status: "running".into(),
+            progress_label: "Revising...".into(),
+            cancellable: true,
+        });
+        ws.artifact_error_detail = Some(ArtifactErrorDetail {
+            code: "REVISION_NO_EFFECTIVE_CHANGE".into(),
+            message: "no change".into(),
+            retryable: false,
+            fields: vec![],
+        });
+        ws.last_revision_plan_summary = Some("slide:1".into());
+
+        ws.purge_for_session_change();
+
+        assert!(ws.selected_artifact_id.is_none());
+        assert!(ws.selected_artifact_preview.is_none());
+        assert!(ws.artifact_versions.is_empty());
+        assert!(ws.selected_artifact_repair_state.is_none());
+        assert!(ws.selected_artifact_comparison.is_none());
+        assert!(ws.artifact_compare_other_id.is_none());
+        assert!(ws.artifact_job_progress.is_none());
+        assert!(ws.artifact_error_detail.is_none());
+        assert!(ws.last_revision_plan_summary.is_none());
     }
 }

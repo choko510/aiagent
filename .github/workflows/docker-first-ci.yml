@@ -163,6 +163,7 @@ jobs:
           docker compose -f compose.yaml -f compose.core-2g.yaml -f compose.edge-l7.yaml -f compose.device-gateway.yaml --profile device config --quiet
           docker compose -f compose.yaml -f compose.core-2g.yaml -f compose.edge-l7.yaml -f ../ingress/cloudflare-tunnel/compose.cloudflared.yaml --profile cloudflare config --quiet
           docker compose -f compose.yaml -f compose.asr.yaml config --quiet
+          AIAGENT_SEARXNG_SECRET=ci-test-secret-0123456789abcdef0123456789abcdef docker compose -f compose.yaml -f compose.searxng.yaml --profile search-searxng config --quiet
       - name: Validate seccomp-cell.json & install.sh dry-run
         run: |
           python3 -m json.tool deploy/docker/seccomp-cell.json >/dev/null
@@ -256,12 +257,17 @@ jobs:
             --port 18080 \
             --out /tmp/r1-04-prod-e2e-report.json
           cat /tmp/r1-04-prod-e2e-report.json
-      - name: Upload R1-04 Production E2E Evidence
+      - name: Run Real SearXNG Optional Container Acceptance (CAMP-D R18-05)
+        run: |
+          backend/.venv/bin/python backend/tools/verify_searxng_container_e2e.py             --out /tmp/r18-05-searxng-container-e2e.json
+      - name: Upload R1-04 & R18-05 Production E2E Evidence
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: docker-first-r1-prod-e2e-evidence
-          path: /tmp/r1-04-prod-e2e-report.json
+          path: |
+            /tmp/r1-04-prod-e2e-report.json
+            /tmp/r18-05-searxng-container-e2e.json
           if-no-files-found: warn
 
   docker-first-installer-e2e:

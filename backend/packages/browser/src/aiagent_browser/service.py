@@ -33,7 +33,23 @@ from .contracts import (
     validate_browser_url,
 )
 from .jev_adapter import JevAdvisoryAdapter
-from .learned_actions import LearnedBrowserActionEngine
+from .learned_actions import (
+    FORBIDDEN_REPLAY_ACTIONS,
+    ActionPostcondition,
+    ActionPreconditions,
+    DomFingerprint,
+    LearnedActionRecord,
+    LearnedBrowserActionEngine,
+    LearnedReplayResult,
+    RecordedBrowserStep,
+    RunSessionFence,
+    classify_step_policy,
+    compute_structural_dom_fingerprint,
+    deserialize_pg_row_to_record,
+    serialize_record_to_pg_steps,
+    validate_and_sanitize_steps,
+    verify_postconditions,
+)
 from .takeover_controller import BrowserSessionControl
 
 
@@ -112,6 +128,7 @@ class BrowserSessionService:
         allow_http_web: bool = False,
         web_submitter: object | None = None,
         live_observer: Any = None,
+        learned_actions: LearnedBrowserActionEngine | None = None,
     ) -> None:
         if (
             not allowed_fixture_hosts
@@ -131,7 +148,7 @@ class BrowserSessionService:
         self._web_hosts = frozenset(h.strip().lower() for h in allowed_web_hosts if h.strip())
         self._allow_https = allow_https
         self._allow_http_web = allow_http_web
-        self._learned_actions = LearnedBrowserActionEngine()
+        self._learned_actions = learned_actions if learned_actions is not None else LearnedBrowserActionEngine()
         self._jev_adapter = JevAdvisoryAdapter()
         self._takeover_controls: dict[str, BrowserSessionControl] = {}
         self._web_submitter = web_submitter
@@ -735,6 +752,46 @@ class BrowserSessionService:
         if ctrl is not None:
             ctrl.assert_agent_may_act()
 
+    @property
+    def learned_actions(self) -> LearnedBrowserActionEngine:
+        eng = getattr(self, "_learned_actions", None)
+        if eng is None:
+            eng = LearnedBrowserActionEngine()
+            self._learned_actions = eng
+        return eng
+
+    async def compute_live_dom_fingerprint(
+        self,
+        session_id: str,
+        authority: Authority,
+        *,
+        current_url: str | None = None,
+    ) -> DomFingerprint:
+        """Compute live structural SHA-256 DOM/ARIA fingerprint on the active browser session."""
+        entry = await self._check(session_id, authority, "observe")
+        url_str = current_url or entry.current_url or ""
+        elements: tuple[Any, ...] = ()
+        title = ""
+        dom_inspect_fn = getattr(self._worker, "dom_inspect", None)
+        if callable(dom_inspect_fn):
+            dom = await dom_inspect_fn(session_id)
+            elements = tuple(getattr(dom, "elements", ()) or ())
+            title = str(getattr(dom, "title", "") or "")
+            if not url_str and getattr(dom, "safe_origin", None):
+                url_str = str(dom.safe_origin)
+        else:
+            raw_obs = await self._worker.observe(session_id)
+            title = str(raw_obs)[:120]
+        parts = urlsplit(url_str)
+        origin = f"{parts.scheme.lower()}://{parts.netloc.lower()}" if (parts.scheme and parts.netloc) else url_str
+        url_path = parts.path or "/"
+        return compute_structural_dom_fingerprint(
+            origin=origin,
+            url_path=url_path,
+            elements=elements,
+            title=title,
+        )
+
     def save_learned_action_pg(
         self,
         conn: Any,
@@ -747,12 +804,82 @@ class BrowserSessionService:
         dom_fingerprint: str,
         steps: list[dict[str, Any]],
         expires_at: str | None = None,
+        preconditions: ActionPreconditions | dict[str, Any] | None = None,
+        postconditions: ActionPostcondition | dict[str, Any] | None = None,
+        aria_fingerprint: str = "",
+        landmarks: tuple[str, ...] = (),
+        allow_approval_gated: bool = False,
     ) -> str:
-        """Persists a verified learned browser action into canonical agent.learned_browser_actions (R7-07)."""
-        import json as _json
-        import uuid as _uuid
+        """Validates, sanitizes, versions, and persists a learned browser action into agent.learned_browser_actions."""
+        sanitized_steps, side_effect_class, requires_approval = validate_and_sanitize_steps(
+            steps,
+            allow_state_mutating=True,
+            allow_approval_gated=allow_approval_gated,
+        )
+        version = 1
+        try:
+            cnt_row = conn.execute(
+                """
+                SELECT COALESCE(COUNT(*), 0) AS cnt
+                  FROM agent.learned_browser_actions
+                 WHERE tenant_id = %s::uuid AND owner_user_id = %s::uuid AND workspace_id = %s::uuid
+                   AND origin = %s AND action_name = %s
+                """,
+                (tenant_id, owner_user_id, workspace_id, origin, action_name),
+            ).fetchone()
+            if cnt_row is not None:
+                raw_cnt = cnt_row["cnt"] if isinstance(cnt_row, dict) else cnt_row[0]
+                version = int(raw_cnt) + 1
+        except Exception:
+            version = 1
 
-        action_id = str(_uuid.uuid4())
+        if isinstance(preconditions, ActionPreconditions):
+            pre_obj = preconditions
+        elif isinstance(preconditions, dict):
+            pre_obj = ActionPreconditions.from_dict(preconditions, default_origin=origin)
+        else:
+            pre_obj = ActionPreconditions(
+                origin=origin,
+                url_path_pattern="*",
+                required_selectors=(),
+                required_landmarks=landmarks,
+            )
+
+        if isinstance(postconditions, ActionPostcondition):
+            post_obj = postconditions
+        elif isinstance(postconditions, dict):
+            post_obj = ActionPostcondition.from_dict(postconditions)
+        else:
+            post_obj = ActionPostcondition()
+
+        action_id = str(uuid.uuid4())
+        from datetime import UTC, datetime
+
+        now_iso = datetime.now(UTC).isoformat()
+        record = LearnedActionRecord(
+            action_id=action_id,
+            tenant_id=tenant_id,
+            owner_id=owner_user_id,
+            workspace_id=workspace_id,
+            origin=origin,
+            intent=action_name,
+            steps=sanitized_steps,
+            preconditions=pre_obj,
+            postconditions=post_obj,
+            selector=sanitized_steps[0].selector,
+            dom_fingerprint=dom_fingerprint,
+            aria_fingerprint=aria_fingerprint,
+            version=version,
+            side_effect_class=side_effect_class,
+            requires_approval=requires_approval,
+            created_at=now_iso,
+            updated_at=now_iso,
+            expires_at=expires_at,
+            active=True,
+            landmarks=landmarks,
+        )
+        serialized_steps = serialize_record_to_pg_steps(record)
+
         conn.execute(
             """
             INSERT INTO agent.learned_browser_actions (
@@ -768,11 +895,59 @@ class BrowserSessionService:
                 origin,
                 action_name,
                 dom_fingerprint,
-                _json.dumps(steps),
+                json.dumps(serialized_steps),
                 expires_at,
             ),
         )
+        eng = getattr(self, "_learned_actions", None)
+        if eng is not None:
+            eng.register_record(record)
         return action_id
+
+    def load_learned_actions_pg(
+        self,
+        conn: Any,
+        *,
+        tenant_id: str,
+        owner_user_id: str,
+        workspace_id: str,
+        origin: str | None = None,
+        action_name: str | None = None,
+        include_inactive: bool = False,
+    ) -> list[LearnedActionRecord]:
+        """Load persisted learned browser actions from agent.learned_browser_actions (survives service restart)."""
+        clauses = [
+            "tenant_id = %s::uuid",
+            "owner_user_id = %s::uuid",
+            "workspace_id = %s::uuid",
+        ]
+        params: list[Any] = [tenant_id, owner_user_id, workspace_id]
+        if not include_inactive:
+            clauses.append("active = true")
+            clauses.append("(expires_at IS NULL OR expires_at > now())")
+        if origin is not None:
+            clauses.append("origin = %s")
+            params.append(origin)
+        if action_name is not None:
+            clauses.append("action_name = %s")
+            params.append(action_name)
+        sql = (
+            "SELECT id::text AS id, tenant_id::text AS tenant_id, owner_user_id::text AS owner_user_id, "
+            "workspace_id::text AS workspace_id, origin, action_name, dom_fingerprint, steps_json, "
+            "active, expires_at, created_at, updated_at "
+            "FROM agent.learned_browser_actions "
+            f"WHERE {' AND '.join(clauses)} "
+            "ORDER BY created_at DESC"
+        )
+        rows = conn.execute(sql, tuple(params)).fetchall()
+        records: list[LearnedActionRecord] = []
+        eng = getattr(self, "_learned_actions", None)
+        for row in rows:
+            rec = deserialize_pg_row_to_record(row)
+            records.append(rec)
+            if eng is not None:
+                eng.register_record(rec)
+        return records
 
     def replay_learned_action_pg(
         self,
@@ -784,11 +959,19 @@ class BrowserSessionService:
         origin: str,
         action_name: str,
         current_dom_fingerprint: str,
+        authorize_step: Any = None,
+        authorize_approval: Any = None,
+        approval_granted: bool = False,
+        execute_step: Any = None,
+        postcondition_observation: dict[str, Any] | None = None,
+        postcondition_check: Any = None,
     ) -> dict[str, Any]:
-        """Replays a persisted learned browser action with DOM drift & expiry detection (R7-07)."""
+        """Validates and optionally replays a persisted learned browser action with re-auth, drift, and postcondition checks."""
         row = conn.execute(
             """
-            SELECT id::text, dom_fingerprint, steps_json, active,
+            SELECT id::text AS id, tenant_id::text AS tenant_id, owner_user_id::text AS owner_user_id,
+                   workspace_id::text AS workspace_id, origin, action_name,
+                   dom_fingerprint, steps_json, active, expires_at, created_at, updated_at,
                    (expires_at IS NOT NULL AND expires_at <= now()) AS expired
               FROM agent.learned_browser_actions
              WHERE tenant_id = %s::uuid AND owner_user_id = %s::uuid AND workspace_id = %s::uuid
@@ -798,9 +981,302 @@ class BrowserSessionService:
             (tenant_id, owner_user_id, workspace_id, origin, action_name),
         ).fetchone()
         if row is None:
-            return {"status": "NOT_FOUND", "steps": []}
+            return {"status": "NOT_FOUND", "steps": [], "fallbackRequired": True}
         if bool(row["expired"]):
-            return {"status": "EXPIRED", "actionId": str(row["id"]), "steps": []}
+            return {"status": "EXPIRED", "actionId": str(row["id"]), "steps": [], "fallbackRequired": True}
         if str(row["dom_fingerprint"]) != current_dom_fingerprint:
-            return {"status": "DOM_DRIFT_FALLBACK", "actionId": str(row["id"]), "steps": []}
-        return {"status": "REPLAY_READY", "actionId": str(row["id"]), "steps": list(row["steps_json"])}
+            return {
+                "status": "DOM_DRIFT_FALLBACK",
+                "actionId": str(row["id"]),
+                "steps": [],
+                "reason": "dom_drift_detected",
+                "fallbackRequired": True,
+            }
+
+        record = deserialize_pg_row_to_record(row)
+        clean_steps = [s.to_dict() for s in record.steps]
+
+        # Enforce FORBIDDEN_REPLAY_ACTIONS, approval gating, and per-step Gateway re-authorization (LBA-004)
+        for step in record.steps:
+            act = step.action.strip().lower()
+            sec, policy_req_app = classify_step_policy(
+                act,
+                selector=step.selector,
+                kind=step.kind,
+                role_name=step.role_name,
+                intent_hint=str(step.params.get("intentHint") or ""),
+            )
+            needs_approval = (
+                step.requires_approval
+                or policy_req_app
+                or record.requires_approval
+                or act in FORBIDDEN_REPLAY_ACTIONS
+                or sec == "external_commit"
+            )
+            if needs_approval:
+                approved = bool(approval_granted)
+                if callable(authorize_approval):
+                    approved = bool(authorize_approval(step))
+                if not approved:
+                    return {
+                        "status": "REPLAY_AUTHORIZATION_DENIED",
+                        "actionId": record.action_id,
+                        "version": record.version,
+                        "steps": [],
+                        "reason": "approval_required",
+                    }
+            if callable(authorize_step) and not bool(authorize_step(step)):
+                return {
+                    "status": "REPLAY_AUTHORIZATION_DENIED",
+                    "actionId": record.action_id,
+                    "version": record.version,
+                    "steps": [],
+                    "reason": "step_authorization_denied",
+                }
+
+        if callable(execute_step):
+            outputs: list[dict[str, Any]] = []
+            for step in record.steps:
+                outputs.append(execute_step(step))
+            if callable(postcondition_check):
+                if not bool(postcondition_check(outputs)):
+                    return {
+                        "status": "POSTCONDITION_FAILED",
+                        "actionId": record.action_id,
+                        "version": record.version,
+                        "steps": clean_steps,
+                        "outputs": outputs,
+                        "reason": "postcondition_failed",
+                        "fallbackRequired": True,
+                    }
+            elif postcondition_observation is not None:
+                ok, reason = verify_postconditions(
+                    record.postconditions,
+                    observation_text=str(postcondition_observation.get("observation_text") or ""),
+                    current_url=str(postcondition_observation.get("current_url") or ""),
+                    present_selectors=postcondition_observation.get("present_selectors"),
+                    outputs=outputs,
+                )
+                if not ok:
+                    return {
+                        "status": "POSTCONDITION_FAILED",
+                        "actionId": record.action_id,
+                        "version": record.version,
+                        "steps": clean_steps,
+                        "outputs": outputs,
+                        "reason": reason,
+                        "fallbackRequired": True,
+                    }
+            return {
+                "status": "REPLAYED",
+                "actionId": record.action_id,
+                "version": record.version,
+                "steps": clean_steps,
+                "outputs": outputs,
+                "postconditionVerified": True,
+                "fallbackRequired": False,
+            }
+
+        return {
+            "status": "REPLAY_READY",
+            "actionId": record.action_id,
+            "version": record.version,
+            "sideEffectClass": record.side_effect_class,
+            "steps": clean_steps,
+            "fallbackRequired": False,
+        }
+
+    async def _execute_learned_step_on_worker(
+        self,
+        session_id: str,
+        authority: Authority,
+        step: RecordedBrowserStep,
+        *,
+        timeout_ms: int = 5000,
+    ) -> dict[str, Any]:
+        """Execute a single re-authorized learned step on the underlying BrowserWorker."""
+        act = step.action.strip().lower()
+        target = BrowserTarget(step.kind, step.selector, step.role_name) if step.selector.strip() else None
+        worker: Any = self._worker
+
+        if act == "navigate":
+            target_url = str(step.params.get("url") or step.selector)
+            obs = await self.navigate(session_id, authority, target_url)
+            return {"action": "navigate", "status": "OK", "observation": obs.text}
+
+        if act in ("click", "click_filter"):
+            if target is None:
+                raise BrowserError("INVALID_TARGET")
+            out = await self.click(session_id, authority, target, timeout_ms=timeout_ms)
+            return {"action": act, "status": out.status, "after": out.after_observation.text}
+
+        if act == "fill":
+            if target is None:
+                raise BrowserError("INVALID_TARGET")
+            entry = await self._operation(session_id, authority, "fill")
+            async with entry.lock:
+                await self._operation(session_id, authority, "fill")
+                st = await worker.fill(session_id, target, str(step.params.get("value") or ""), timeout_ms=timeout_ms)
+                entry.generation += 1
+            return {"action": "fill", "status": st}
+
+        if act == "select":
+            if target is None:
+                raise BrowserError("INVALID_TARGET")
+            entry = await self._operation(session_id, authority, "select")
+            async with entry.lock:
+                await self._operation(session_id, authority, "select")
+                selected = await worker.select(
+                    session_id,
+                    target,
+                    value=str(step.params["value"]) if step.params.get("value") is not None else None,
+                    label=str(step.params["label"]) if step.params.get("label") is not None else None,
+                    index=int(step.params["index"]) if step.params.get("index") is not None else None,
+                    timeout_ms=timeout_ms,
+                )
+                entry.generation += 1
+            return {"action": "select", "status": "OK", "selected": selected}
+
+        if act == "press":
+            entry = await self._operation(session_id, authority, "press")
+            async with entry.lock:
+                await self._operation(session_id, authority, "press")
+                st = await worker.press(
+                    session_id,
+                    str(step.params.get("key") or "Enter"),
+                    target=target,
+                    timeout_ms=timeout_ms,
+                )
+                entry.generation += 1
+            return {"action": "press", "status": st}
+
+        if act == "scroll":
+            entry = await self._operation(session_id, authority, "scroll")
+            async with entry.lock:
+                await self._operation(session_id, authority, "scroll")
+                pos = await worker.scroll(
+                    session_id,
+                    delta_y=int(step.params.get("deltaY", 400)),
+                    delta_x=int(step.params.get("deltaX", 0)),
+                    target=target,
+                    timeout_ms=timeout_ms,
+                )
+            return {"action": "scroll", "status": "OK", **(pos if isinstance(pos, dict) else {})}
+
+        if act in ("wait", "wait_selector"):
+            entry = await self._operation(session_id, authority, "wait")
+            cond = (
+                "selector"
+                if (act == "wait_selector" or target is not None)
+                else str(step.params.get("condition") or "timeout")
+            )
+            async with entry.lock:
+                await self._operation(session_id, authority, "wait")
+                st = await worker.wait(session_id, condition=cond, target=target, timeout_ms=timeout_ms)
+            return {"action": act, "status": st}
+
+        if act == "dom_inspect":
+            entry = await self._operation(session_id, authority, "dom_inspect")
+            async with entry.lock:
+                await self._operation(session_id, authority, "dom_inspect")
+                dom = await worker.dom_inspect(session_id, timeout_ms=timeout_ms)
+            return {"action": "dom_inspect", "status": "OK", "elementCount": dom.element_count}
+
+        if act in ("page_content", "extract", "snapshot", "observe"):
+            obs = await self.observe(session_id, authority)
+            return {"action": act, "status": "OK", "text": obs.text}
+
+        if act == "submit":
+            if target is None:
+                raise BrowserError("INVALID_TARGET")
+            out = await self.submit(session_id, authority, target, (), timeout_ms=timeout_ms)
+            return {"action": "submit", "status": out.status, "after": out.after_observation.text}
+
+        raise BrowserError("UNSUPPORTED_ACTION")
+
+    async def replay_learned_action(
+        self,
+        session_id: str,
+        authority: Authority,
+        *,
+        record: LearnedActionRecord,
+        authorize_step: Any = None,
+        timeout_ms: int = 5000,
+    ) -> LearnedReplayResult:
+        """Full live validated replay on an active browser session (LBA-004, LBA-005, LBA-006, LBA-007)."""
+        # Pre-check scope/authority/fence and takeover before inspecting DOM
+        try:
+            self.assert_session_agent_allowed(session_id)
+            entry = await self._operation(session_id, authority, "observe")
+        except BrowserError as exc:
+            return LearnedReplayResult(
+                status="denied",
+                reason="REPLAY_AUTHORIZATION_DENIED",
+                action_id=record.action_id,
+                version=record.version,
+                drift_details={"denialReason": exc.code},
+            )
+
+        live_fp = await self.compute_live_dom_fingerprint(session_id, authority, current_url=entry.current_url)
+        fence = RunSessionFence(
+            run_id=authority.run_id,
+            session_id=session_id,
+            tenant_id=authority.tenant_id,
+            owner_id=authority.owner_user_id,
+            active=True,
+            lease_epoch=authority.lease_epoch,
+        )
+
+        async def _auth_origin(_fence: RunSessionFence, origin_url: str) -> bool:
+            try:
+                probe_url = entry.current_url or origin_url
+                self._validate_url(probe_url)
+                await self._gate.permit(authority, probe_url)
+                return True
+            except BrowserError:
+                return False
+
+        async def _auth_approval(_fence: RunSessionFence, step: RecordedBrowserStep) -> bool:
+            if self._approval is None:
+                return False
+            target = (
+                BrowserTarget(step.kind, step.selector, step.role_name)
+                if step.selector.strip()
+                else BrowserTarget("css", "body")
+            )
+            try:
+                await self._approval.approve(authority, session_id, target)
+                return True
+            except BrowserError:
+                return False
+
+        async def _auth_step(_fence: RunSessionFence, step: RecordedBrowserStep) -> bool:
+            try:
+                await self._operation(session_id, authority, step.action)
+            except BrowserError:
+                return False
+            if authorize_step is not None:
+                res = authorize_step(_fence, step)
+                if asyncio.iscoroutine(res):
+                    return bool(await res)
+                return bool(res)
+            return True
+
+        async def _exec_step(_fence: RunSessionFence, step: RecordedBrowserStep) -> dict[str, Any]:
+            return await self._execute_learned_step_on_worker(session_id, authority, step, timeout_ms=timeout_ms)
+
+        async def _obs_post(_fence: RunSessionFence) -> dict[str, Any]:
+            obs = await self.observe(session_id, authority)
+            _, _, cur_url, _ = self.session_details(session_id, authority)
+            return {"observation_text": obs.text, "current_url": cur_url or ""}
+
+        return await self.learned_actions.replay_action(
+            record=record,
+            fence=fence,
+            live_fingerprint=live_fp,
+            authorize_step=_auth_step,
+            execute_step=_exec_step,
+            authorize_origin=_auth_origin,
+            authorize_approval=_auth_approval,
+            observe_postcondition=_obs_post,
+        )

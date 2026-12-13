@@ -138,11 +138,14 @@ def test_api_end_to_end_generate_preview_download_revise_and_owner_fencing(
     assert rev_res.json()["artifact"]["version"] == 2
     assert rev_res.json()["artifact"]["parentArtifactId"] == v1_id
 
-    # Visual preview explicitly unavailable for office pptx
+    # Visual preview reflects real raster QA capability (soffice+pdftoppm when installed)
     vis = client.get(f"/v1/artifacts/generated/{v2_id}/preview?mode=visual", headers={"X-Test-User": "u1"})
     assert vis.status_code == 200
-    assert vis.json()["preview"]["available"] is False
-    assert vis.json()["preview"]["reason"] == "OFFICE_RASTER_PREVIEW_UNAVAILABLE"
+    if vis.json()["inspection"]["visualQaPerformed"]:
+        assert vis.json()["preview"]["available"] is True
+    else:
+        assert vis.json()["preview"]["available"] is False
+        assert vis.json()["preview"]["reason"] == "OFFICE_RASTER_PREVIEW_UNAVAILABLE"
 
     # Authenticated download returns valid PPTX bytes with nosniff + sandbox CSP
     dl = client.get(f"/v1/artifacts/generated/{v2_id}/download", headers={"X-Test-User": "u1"})
@@ -200,7 +203,7 @@ async def test_api_capabilities_and_gateway_reconcile_lost_ack(monkeypatch: pyte
     assert cap.status_code == 200
     body = cap.json()
     assert body["enabled"] is True
-    assert body["visualQaPerformed"] is False
+    assert body["visualQaPerformed"] is bool(body["visualQaCapabilities"]["pdftoppmAvailable"])
     assert body["metadataEncryptionSupported"] is True
     assert body["deckBackends"]["active"] == "python-pptx"
 

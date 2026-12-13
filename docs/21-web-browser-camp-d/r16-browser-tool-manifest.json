@@ -1,0 +1,84 @@
+{
+  "campaign": "CAMP-D / R16",
+  "tracks": [
+    "R16-07",
+    "R16-08"
+  ],
+  "generated_at": "2026-12-12T10:27:31.811199+00:00",
+  "ownership_boundary": {
+    "domain_tools_owner": "CAMP-A (PR #184: backend/packages/domain/src/aiagent_domain/tools.py)",
+    "camp_d_did_not_modify_domain_tools": true,
+    "classification": "INTERNAL_DEPENDENCY_PENDING"
+  },
+  "side_effect_classifier": "aiagent_browser.contracts.classify_dom_side_effect",
+  "dom_sensitivity_detector": "aiagent_browser.learned_actions.is_sensitive_dom_attributes",
+  "actions": [
+    {
+      "name": "browser.navigate",
+      "default_side_effect": "READ_ONLY",
+      "approval_required_on_commit": false
+    },
+    {
+      "name": "browser.click",
+      "default_side_effect": "STATE_MUTATING",
+      "dom_upgrade_to": "EXTERNAL_COMMIT"
+    },
+    {
+      "name": "browser.fill",
+      "default_side_effect": "STATE_MUTATING",
+      "blocks_sensitive_dom": true
+    },
+    {
+      "name": "browser.select",
+      "default_side_effect": "STATE_MUTATING"
+    },
+    {
+      "name": "browser.press",
+      "default_side_effect": "STATE_MUTATING"
+    },
+    {
+      "name": "browser.scroll",
+      "default_side_effect": "READ_ONLY"
+    },
+    {
+      "name": "browser.wait",
+      "default_side_effect": "READ_ONLY"
+    },
+    {
+      "name": "browser.submit",
+      "default_side_effect": "EXTERNAL_COMMIT",
+      "approval_required": true
+    },
+    {
+      "name": "browser.screenshot",
+      "default_side_effect": "READ_ONLY"
+    },
+    {
+      "name": "browser.dom_inspect",
+      "default_side_effect": "READ_ONLY"
+    },
+    {
+      "name": "browser.page_content",
+      "default_side_effect": "READ_ONLY"
+    },
+    {
+      "name": "browser.tab_manage",
+      "default_side_effect": "STATE_MUTATING"
+    },
+    {
+      "name": "browser.download",
+      "default_side_effect": "EXTERNAL_COMMIT",
+      "approval_required": true
+    },
+    {
+      "name": "browser.learned_action.record",
+      "default_side_effect": "STATE_MUTATING",
+      "blocks_sensitive_dom": true
+    },
+    {
+      "name": "browser.learned_action.replay",
+      "default_side_effect": "EXTERNAL_COMMIT",
+      "reauthorization_required": true
+    }
+  ]
+}

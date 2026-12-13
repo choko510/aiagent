@@ -1,0 +1,26 @@
+{
+  "campaign": "CAMP-D / R16",
+  "track": "R16-05",
+  "generated_at": "2026-12-12T10:27:31.811199+00:00",
+  "rpc_contract": {
+    "method": "browser.takeover.input",
+    "authorized_caller": "api",
+    "server_handler": "backend/packages/gateways/src/aiagent_gateways/servers.py",
+    "client_method": "backend/packages/gateways/src/aiagent_gateways/tool_gateway.py::browser_takeover_input",
+    "api_relay": "backend/packages/api/src/aiagent_api/browser_observe_routes.py::RpcLiveObservationRelay.forward_takeover_input",
+    "executor_bridge": "backend/packages/gateways/src/aiagent_gateways/browser_executor.py::BrowserSessionExecutor.forward_takeover_input",
+    "playwright_sink": "backend/packages/browser/src/aiagent_browser/worker.py::PlaywrightBrowserWorker.apply_takeover_input"
+  },
+  "e2e_verification": {
+    "test": "backend/tests/test_camp_d_r16_closure.py::test_r16_05_cross_process_rpc_takeover_input_real_playwright_chromium",
+    "runtime": "Real Playwright Chromium",
+    "steps_verified": [
+      "Agent renders login page in real Playwright Chromium",
+      "Human issues & redeems one-time takeover ticket -> exclusive lease",
+      "Human types username, sensitive password, and clicks Sign In via RpcLiveObservationRelay -> BrowserSessionExecutor -> awaited PlaywrightBrowserWorker.apply_takeover_input",
+      "Audit log & API responses verified to contain zero plaintext password leakage",
+      "Explicit handback -> Agent resumes in authenticated Playwright context, observes 'Authenticated Dashboard OK', and retains session cookie r16_auth=valid"
+    ],
+    "status": "PASSED"
+  }
+}

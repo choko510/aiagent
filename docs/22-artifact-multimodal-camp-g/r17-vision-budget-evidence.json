@@ -1,0 +1,79 @@
+{
+  "round": "R17-03",
+  "generatedAt": "2026-12-12T14:29:00Z",
+  "status": "PASS",
+  "singleBillingLedger": {
+    "reusedTables": [
+      "agent.background_cost_reservations (extended with purpose='vision_fallback', artifact_id, job_id, effect_id, provider_id, model_id)",
+      "agent.cost_usage_records (metering_kind_code='vision_fallback')"
+    ],
+    "noSecondBillingLedger": true,
+    "hardCapUsd": "0.20",
+    "hardCapMicroUsd": 200000,
+    "concurrencyControl": "PostgreSQL pg_advisory_xact_lock per (tenant, artifact) and (tenant, run_id)",
+    "idempotencyIndex": "idx_background_cost_reservations_effect_id (partial unique index)"
+  },
+  "requiredPgTests": {
+    "testFile": "backend/tests/test_r17_vision_gateway_consent_budget_pg.py",
+    "testFunctions": [
+      "test_r17_03_persistent_vision_budget_and_settlement_all_9_pg_cases",
+      "test_r17_reviewer_a_regressions_parent_run_and_production_url"
+    ],
+    "cases": [
+      {
+        "id": 1,
+        "case": "Concurrent multi-worker Vision requests serialized under $0.20 cap",
+        "status": "PASS"
+      },
+      {
+        "id": 2,
+        "case": "Cumulative cap excess rejected",
+        "status": "PASS"
+      },
+      {
+        "id": 3,
+        "case": "Cumulative spend persists across Gateway restart",
+        "status": "PASS"
+      },
+      {
+        "id": 4,
+        "case": "Retry consumes additional reservation",
+        "status": "PASS"
+      },
+      {
+        "id": 5,
+        "case": "Provider response loss / timeout settles as UNKNOWN",
+        "status": "PASS"
+      },
+      {
+        "id": 6,
+        "case": "Post-execution pre-settlement worker kill preserves RESERVED/UNKNOWN spend",
+        "status": "PASS"
+      },
+      {
+        "id": 7,
+        "case": "Duplicate effect_id double settlement rejected",
+        "status": "PASS"
+      },
+      {
+        "id": 8,
+        "case": "Parent run budget exhaustion rejected (both task_id set and task_id=None)",
+        "status": "PASS"
+      },
+      {
+        "id": 9,
+        "case": "Revoked consent incurs zero charges and zero outbound HTTP calls",
+        "status": "PASS"
+      },
+      {
+        "id": 10,
+        "case": "Unknown-cost provider rejected fail-closed (VISION_PRICING_UNKNOWN)",
+        "status": "PASS"
+      }
+    ]
+  },
+  "reviewRemediations": [
+    "R17-A-02 (P1): Fixed parent-run budget SQL to prevent task_id=None SETTLED bypass and task_id!=None UNKNOWN double-counting",
+    "R17-A-06 (P2): Hardened Decimal parsing of estimatedCostUsd and actualCostUsd with UNKNOWN settlement fallback on malformed provider cost"
+  ]
+}

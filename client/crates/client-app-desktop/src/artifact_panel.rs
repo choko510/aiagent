@@ -1,4 +1,12 @@
+use client_core::product_workspace::{
+    ArtifactComparisonSnapshot, ArtifactErrorDetail, ArtifactJobProgress,
+    ArtifactRepairStateSnapshot, ArtifactVersionItem,
+};
 use client_render_egui::to_color32;
+use client_runtime::artifact::{
+    ArtifactRevisionDraft, ArtifactRevisionScope, build_revision_request_json,
+    parse_artifact_compare_response, parse_artifact_detail_response, parse_artifact_error_detail,
+};
 use client_theme::ProtectedShellInvariants;
 use egui::{CornerRadius, Frame, Margin, RichText, Stroke};
 use serde::{Deserialize, Serialize};
@@ -135,6 +143,25 @@ pub enum ArtifactPanelAction {
     OpenIsolatedViewer {
         artifact_id: String,
     },
+    FetchArtifactDetail {
+        artifact_id: String,
+    },
+    SubmitRevision {
+        artifact_id: String,
+        request_json: serde_json::Value,
+    },
+    CompareVersions {
+        base_artifact_id: String,
+        other_artifact_id: String,
+    },
+    RollbackVersion {
+        artifact_id: String,
+        target_artifact_id: String,
+    },
+    CancelActiveJob {
+        job_id: Option<String>,
+    },
+    ClearErrorDetail,
 }
 
 #[derive(Debug, Clone)]
@@ -167,6 +194,12 @@ pub struct ArtifactPanelTelemetry {
     pub isolated_html_notice_shown: bool,
     pub too_large_notice_shown: bool,
     pub download_button_enabled: bool,
+    pub revision_composer_shown: bool,
+    pub version_history_count: usize,
+    pub comparison_shown: bool,
+    pub repair_state_shown: bool,
+    pub job_progress_shown: bool,
+    pub error_detail_shown: bool,
 }
 
 #[must_use]
@@ -540,4 +573,584 @@ pub fn render_artifact_panel(
     }
 
     telemetry
+}
+
+/// Target scope selector for the desktop R12 revision composer.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum DesktopRevisionScopeKind {
+    #[default]
+    Full,
+    Slide,
+    Page,
+    Section,
+    Sheet,
+}
+
+impl DesktopRevisionScopeKind {
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Full => "Full Document",
+            Self::Slide => "Slide (PPTX)",
+            Self::Page => "Page (PDF/DOCX)",
+            Self::Section => "Section (HTML/DOCX/PDF)",
+            Self::Sheet => "Sheet / Cell (XLSX)",
+        }
+    }
+
+    #[must_use]
+    pub const fn all() -> &'static [Self] {
+        &[
+            Self::Full,
+            Self::Slide,
+            Self::Page,
+            Self::Section,
+            Self::Sheet,
+        ]
+    }
+}
+
+/// Complete R12 desktop artifact workspace state combining safe preview/download
+/// with targeted revision composer, version lineage, comparison diff, repair state,
+/// active job progress/cancellation, and structured error details.
+#[derive(Debug, Clone)]
+pub struct ArtifactWorkspacePanelState {
+    pub base: ArtifactPanelState,
+    pub selected_format: String,
+    pub versions: Vec<ArtifactVersionItem>,
+    pub repair_state: Option<ArtifactRepairStateSnapshot>,
+    pub comparison: Option<ArtifactComparisonSnapshot>,
+    pub job_progress: Option<ArtifactJobProgress>,
+    pub error_detail: Option<ArtifactErrorDetail>,
+    pub last_revision_plan_summary: Option<String>,
+    pub revision_instruction: String,
+    pub revision_scope_kind: DesktopRevisionScopeKind,
+    pub revision_target_index: u32,
+    pub revision_sheet_name: String,
+    pub revision_cell_ref: String,
+    pub revision_target_title: String,
+    pub revision_target_content: String,
+}
+
+impl Default for ArtifactWorkspacePanelState {
+    fn default() -> Self {
+        Self {
+            base: ArtifactPanelState::default(),
+            selected_format: String::new(),
+            versions: Vec::new(),
+            repair_state: None,
+            comparison: None,
+            job_progress: None,
+            error_detail: None,
+            last_revision_plan_summary: None,
+            revision_instruction: String::new(),
+            revision_scope_kind: DesktopRevisionScopeKind::Full,
+            revision_target_index: 1,
+            revision_sheet_name: String::new(),
+            revision_cell_ref: String::new(),
+            revision_target_title: String::new(),
+            revision_target_content: String::new(),
+        }
+    }
+}
+
+impl ArtifactWorkspacePanelState {
+    /// Applies a `GET /v1/artifacts/generated/{id}` response to populate version lineage
+    /// and `repairState`.
+    pub fn apply_detail_response(&mut self, raw_json: &str) -> Result<(), String> {
+        let parsed = parse_artifact_detail_response(raw_json)?;
+        self.base.selected_artifact_id = Some(parsed.artifact.id.clone());
+        self.selected_format = parsed.artifact.kind.clone();
+        self.versions = parsed.versions;
+        self.repair_state = parsed.repair_state;
+        self.error_detail = None;
+        Ok(())
+    }
+
+    /// Applies a `GET /v1/artifacts/generated/{id}/compare?other_id=...` response.
+    pub fn apply_compare_response(&mut self, raw_json: &str) -> Result<(), String> {
+        let cmp = parse_artifact_compare_response(raw_json)?;
+        self.comparison = Some(cmp);
+        self.error_detail = None;
+        Ok(())
+    }
+
+    /// Parses and surfaces a structured backend error response (e.g.
+    /// `REVISION_NO_EFFECTIVE_CHANGE`, `UNSUPPORTED_REVISION_ELEMENT`).
+    pub fn apply_error_response(&mut self, http_status: u16, raw_body: &str) {
+        self.job_progress = None;
+        self.error_detail = Some(parse_artifact_error_detail(http_status, raw_body));
+    }
+
+    /// Builds the `RevisionRequestV1` payload from the current composer fields.
+    pub fn build_current_revision_request(&self) -> Result<serde_json::Value, String> {
+        let scope = match self.revision_scope_kind {
+            DesktopRevisionScopeKind::Full => ArtifactRevisionScope::Full,
+            DesktopRevisionScopeKind::Slide => ArtifactRevisionScope::Slide {
+                slide_number: self.revision_target_index,
+            },
+            DesktopRevisionScopeKind::Page => ArtifactRevisionScope::Page {
+                page_index: self.revision_target_index,
+            },
+            DesktopRevisionScopeKind::Section => ArtifactRevisionScope::Section {
+                section_index: self.revision_target_index,
+            },
+            DesktopRevisionScopeKind::Sheet => ArtifactRevisionScope::Sheet {
+                sheet_name: self.revision_sheet_name.clone(),
+                cell_ref: {
+                    let c = self.revision_cell_ref.trim();
+                    if c.is_empty() {
+                        None
+                    } else {
+                        Some(c.to_owned())
+                    }
+                },
+            },
+        };
+        let draft = ArtifactRevisionDraft {
+            instruction: self.revision_instruction.clone(),
+            scope,
+            target_title: {
+                let t = self.revision_target_title.trim();
+                if t.is_empty() {
+                    None
+                } else {
+                    Some(t.to_owned())
+                }
+            },
+            target_content: {
+                let c = self.revision_target_content.trim();
+                if c.is_empty() {
+                    None
+                } else {
+                    Some(c.to_owned())
+                }
+            },
+        };
+        build_revision_request_json(&self.selected_format, &draft)
+    }
+}
+
+/// Renders the full R12 desktop artifact workspace panel:
+/// - Active job progress & cancel button
+/// - Structured error detail banner
+/// - Safe artifact preview & confirmed download controls
+/// - Repair state & quality inspection summary
+/// - Targeted revision composer (Full / Slide / Page / Section / Sheet+Cell)
+/// - Version history list with active badge, Switch, Compare, and Rollback
+/// - Structured version comparison diff summary
+pub fn render_artifact_workspace_panel(
+    ui: &mut egui::Ui,
+    state: &mut ArtifactWorkspacePanelState,
+    invariants: &ProtectedShellInvariants,
+) -> ArtifactPanelTelemetry {
+    let pal = invariants.palette;
+    let mut telemetry = ArtifactPanelTelemetry::default();
+
+    // 1. Active Job Progress & Cancellation
+    if let Some(ref job) = state.job_progress {
+        telemetry.job_progress_shown = true;
+        Frame::new()
+            .fill(to_color32(pal.shell_bg))
+            .stroke(Stroke::new(1.0, to_color32(pal.focus_ring)))
+            .corner_radius(CornerRadius::same(6))
+            .inner_margin(Margin::symmetric(8, 6))
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new(format!(
+                            "Processing ({}): {} [{}]",
+                            job.operation, job.progress_label, job.status
+                        ))
+                        .strong()
+                        .color(to_color32(pal.shell_text)),
+                    );
+                    if job.cancellable
+                        && job.status == "running"
+                        && ui.button("Cancel Job").clicked()
+                    {
+                        telemetry
+                            .actions
+                            .push(ArtifactPanelAction::CancelActiveJob {
+                                job_id: job.job_id.clone(),
+                            });
+                    }
+                });
+            });
+        ui.add_space(4.0);
+    }
+
+    // 2. Structured Error Detail Banner
+    if let Some(ref err) = state.error_detail {
+        telemetry.error_detail_shown = true;
+        Frame::new()
+            .fill(to_color32(pal.shell_bg))
+            .stroke(Stroke::new(1.5, to_color32(pal.focus_ring)))
+            .corner_radius(CornerRadius::same(6))
+            .inner_margin(Margin::symmetric(8, 6))
+            .show(ui, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(
+                        RichText::new(format!("{}: {}", err.code, err.message))
+                            .strong()
+                            .color(to_color32(pal.shell_text)),
+                    );
+                    if err.retryable {
+                        ui.label("[retryable]");
+                    }
+                    if !err.fields.is_empty() {
+                        ui.label(format!("fields: {}", err.fields.join(", ")));
+                    }
+                    if ui.button("Dismiss").clicked() {
+                        telemetry
+                            .actions
+                            .push(ArtifactPanelAction::ClearErrorDetail);
+                    }
+                });
+            });
+        ui.add_space(4.0);
+    }
+
+    // 3. Base Safe Preview & Download Panel
+    let base_tel = render_artifact_panel(ui, &state.base, invariants);
+    telemetry.rendered_artifact_count = base_tel.rendered_artifact_count;
+    telemetry.isolated_html_notice_shown = base_tel.isolated_html_notice_shown;
+    telemetry.too_large_notice_shown = base_tel.too_large_notice_shown;
+    telemetry.download_button_enabled = base_tel.download_button_enabled;
+    for act in base_tel.actions {
+        if let ArtifactPanelAction::SelectArtifact { ref artifact_id } = act {
+            telemetry
+                .actions
+                .push(ArtifactPanelAction::FetchArtifactDetail {
+                    artifact_id: artifact_id.clone(),
+                });
+        }
+        telemetry.actions.push(act);
+    }
+
+    let active_artifact_id = state
+        .base
+        .selected_artifact_id
+        .clone()
+        .or_else(|| state.base.artifacts.first().map(|a| a.artifact_id.clone()));
+
+    // 4. Repair State & Quality Inspection
+    if let Some(ref rs) = state.repair_state {
+        telemetry.repair_state_shown = true;
+        ui.add_space(6.0);
+        ui.separator();
+        ui.label(RichText::new("Repair & Quality Inspection").strong());
+        ui.label(format!(
+            "Status: {} | Inspection: {} | Rounds: {} | Defects Fixed: {} | Rejected: {}",
+            rs.status,
+            if rs.passed { "PASSED" } else { "FAILED" },
+            rs.rounds_attempted,
+            rs.defects_fixed,
+            rs.rejected_count,
+        ));
+        for defect in &rs.defects {
+            ui.monospace(format!("- {defect}"));
+        }
+    }
+
+    // 5. Targeted Revision Composer (SPEC-GAP-0067)
+    if let Some(ref aid) = active_artifact_id {
+        telemetry.revision_composer_shown = true;
+        ui.add_space(6.0);
+        ui.separator();
+        ui.label(RichText::new("Targeted Revision Composer").strong());
+        if let Some(ref summary) = state.last_revision_plan_summary {
+            ui.label(format!("Last applied revision: {summary}"));
+        }
+
+        ui.horizontal_wrapped(|ui| {
+            ui.label("Target Scope:");
+            for scope_opt in DesktopRevisionScopeKind::all() {
+                if ui
+                    .selectable_label(state.revision_scope_kind == *scope_opt, scope_opt.label())
+                    .clicked()
+                {
+                    state.revision_scope_kind = *scope_opt;
+                }
+            }
+        });
+
+        match state.revision_scope_kind {
+            DesktopRevisionScopeKind::Full => {}
+            DesktopRevisionScopeKind::Slide
+            | DesktopRevisionScopeKind::Page
+            | DesktopRevisionScopeKind::Section => {
+                ui.horizontal(|ui| {
+                    ui.label("Target Index (1..100):");
+                    ui.add(egui::DragValue::new(&mut state.revision_target_index).range(1..=100));
+                });
+            }
+            DesktopRevisionScopeKind::Sheet => {
+                ui.horizontal(|ui| {
+                    ui.label("Sheet Name:");
+                    ui.text_edit_singleline(&mut state.revision_sheet_name);
+                    ui.label("Cell Ref (e.g. B2):");
+                    ui.text_edit_singleline(&mut state.revision_cell_ref);
+                });
+            }
+        }
+
+        ui.horizontal(|ui| {
+            ui.label("Instruction:");
+            ui.text_edit_singleline(&mut state.revision_instruction);
+        });
+        ui.horizontal(|ui| {
+            ui.label("Updated Title/Heading (optional):");
+            ui.text_edit_singleline(&mut state.revision_target_title);
+        });
+        ui.label("Updated Content / Bullets / Cell Value (optional):");
+        ui.text_edit_multiline(&mut state.revision_target_content);
+
+        if ui.button("Apply Targeted Revision").clicked() {
+            match state.build_current_revision_request() {
+                Ok(req_json) => {
+                    state.error_detail = None;
+                    telemetry.actions.push(ArtifactPanelAction::SubmitRevision {
+                        artifact_id: aid.clone(),
+                        request_json: req_json,
+                    });
+                }
+                Err(reason) => {
+                    state.error_detail = Some(ArtifactErrorDetail {
+                        code: "INVALID_REQUEST".to_owned(),
+                        message: reason,
+                        retryable: false,
+                        fields: Vec::new(),
+                    });
+                }
+            }
+        }
+    }
+
+    // 6. Version History & Rollback
+    if !state.versions.is_empty() {
+        ui.add_space(6.0);
+        ui.separator();
+        ui.label(RichText::new(format!("Version History ({})", state.versions.len())).strong());
+        let active_id_str = active_artifact_id.as_deref().unwrap_or("");
+        for ver in &state.versions {
+            telemetry.version_history_count += 1;
+            let sha_prefix: String = ver.sha256.chars().take(12).collect();
+            let active_label = if ver.is_active || ver.artifact_id == active_id_str {
+                " [ACTIVE]"
+            } else {
+                ""
+            };
+            ui.horizontal_wrapped(|ui| {
+                ui.label(format!(
+                    "v{}{} | sha:{} | {} B | {}",
+                    ver.version, active_label, sha_prefix, ver.byte_size, ver.created_at
+                ));
+                if !ver.is_active && !active_id_str.is_empty() && ver.artifact_id != active_id_str {
+                    if ui.button(format!("Switch to v{}", ver.version)).clicked() {
+                        telemetry.actions.push(ArtifactPanelAction::SelectArtifact {
+                            artifact_id: ver.artifact_id.clone(),
+                        });
+                        telemetry
+                            .actions
+                            .push(ArtifactPanelAction::FetchArtifactDetail {
+                                artifact_id: ver.artifact_id.clone(),
+                            });
+                    }
+                    if ui.button(format!("Compare v{}", ver.version)).clicked() {
+                        telemetry
+                            .actions
+                            .push(ArtifactPanelAction::CompareVersions {
+                                base_artifact_id: active_id_str.to_owned(),
+                                other_artifact_id: ver.artifact_id.clone(),
+                            });
+                    }
+                    if ui.button(format!("Rollback to v{}", ver.version)).clicked() {
+                        telemetry
+                            .actions
+                            .push(ArtifactPanelAction::RollbackVersion {
+                                artifact_id: active_id_str.to_owned(),
+                                target_artifact_id: ver.artifact_id.clone(),
+                            });
+                    }
+                }
+            });
+        }
+    }
+
+    // 7. Version Comparison Diff Summary
+    if let Some(ref cmp) = state.comparison {
+        telemetry.comparison_shown = true;
+        ui.add_space(6.0);
+        ui.separator();
+        ui.label(
+            RichText::new(format!(
+                "Version Comparison: v{} vs v{}",
+                cmp.base_version, cmp.other_version
+            ))
+            .strong(),
+        );
+        ui.label(format!(
+            "SHA-256 Changed: {} | Byte Delta: {:+} B | Title Changed: {} | Defect Delta: {:+}",
+            cmp.sha256_changed, cmp.byte_size_delta, cmp.title_changed, cmp.defect_count_delta
+        ));
+        ui.label(format!(
+            "Added: {}",
+            if cmp.added_elements.is_empty() {
+                "none".to_owned()
+            } else {
+                cmp.added_elements.join(", ")
+            }
+        ));
+        ui.label(format!(
+            "Modified: {}",
+            if cmp.changed_elements.is_empty() {
+                "none".to_owned()
+            } else {
+                cmp.changed_elements.join(", ")
+            }
+        ));
+        ui.label(format!(
+            "Removed: {}",
+            if cmp.removed_elements.is_empty() {
+                "none".to_owned()
+            } else {
+                cmp.removed_elements.join(", ")
+            }
+        ));
+    }
+
+    telemetry
+}
+
+#[cfg(test)]
+mod r12_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn desktop_r12_workspace_panel_renders_all_controls_and_builds_targeted_revisions() {
+        let ctx = egui::Context::default();
+        let invariants = ProtectedShellInvariants::builtin_default();
+        let mut ws = ArtifactWorkspacePanelState::default();
+        ws.base.artifacts.push(ArtifactPanelItem {
+            artifact_id: "art-v2".into(),
+            file_name: "deck.pptx".into(),
+            mime_type: "application/vnd.openxmlformats-officedocument.presentationml.presentation"
+                .into(),
+            byte_length: 4096,
+            sha256: Some("abcdef1234567890".into()),
+            projection: Some(ArtifactProjection::PlainText {
+                text: "Slide 1: Overview".into(),
+                truncated: false,
+            }),
+        });
+        ws.base.download_policy = ArtifactDownloadPolicy {
+            max_download_bytes: 1024 * 1024,
+            authorized: true,
+            auth_denial_reason: None,
+        };
+        ws.apply_detail_response(
+            &json!({
+                "artifact": {
+                    "artifactId": "art-v2",
+                    "version": 2,
+                    "format": "pptx",
+                    "fileName": "deck.pptx",
+                    "mimeType": "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+                    "byteSize": 4096,
+                    "sha256": "abcdef1234567890",
+                    "status": "ready",
+                    "createdAt": "2026-12-12T01:00:00Z"
+                },
+                "manifest": {
+                    "repairState": {
+                        "originalArtifact": { "defectCount": 1, "passed": false },
+                        "verifiedRevision": { "source": "repaired", "roundNumber": 1, "defectCount": 0, "passed": true },
+                        "rejectedRevisions": [],
+                        "roundsAttempted": 1,
+                        "repaired": true,
+                        "rolledBack": false
+                    }
+                },
+                "inspection": { "passed": true, "defects": [] },
+                "versions": [
+                    { "artifactId": "art-v1", "version": 1, "fileName": "deck.pptx", "sha256": "111122223333", "byteSize": 3900, "status": "ready", "createdAt": "2026-12-12T00:00:00Z" },
+                    { "artifactId": "art-v2", "version": 2, "fileName": "deck.pptx", "sha256": "abcdef123456", "byteSize": 4096, "status": "ready", "createdAt": "2026-12-12T01:00:00Z" }
+                ]
+            })
+            .to_string(),
+        )
+        .expect("detail applied");
+
+        ws.apply_compare_response(
+            &json!({
+                "baseArtifact": { "artifactId": "art-v2", "version": 2 },
+                "otherArtifact": { "artifactId": "art-v1", "version": 1 },
+                "sameVersionGroup": true,
+                "sha256Changed": true,
+                "byteSizeDelta": -196,
+                "planDiff": {
+                    "titleChanged": false,
+                    "baseTitle": "Deck",
+                    "otherTitle": "Deck",
+                    "changedElements": ["slide:2"],
+                    "addedElements": ["slide:3"],
+                    "removedElements": []
+                },
+                "inspectionDiff": {
+                    "basePassed": true,
+                    "otherPassed": true,
+                    "defectCountDelta": 0
+                }
+            })
+            .to_string(),
+        )
+        .expect("compare applied");
+
+        ws.job_progress = Some(ArtifactJobProgress {
+            job_id: Some("job-7".into()),
+            operation: "revise".into(),
+            status: "running".into(),
+            progress_label: "Updating slide 2".into(),
+            cancellable: true,
+        });
+        ws.apply_error_response(
+            422,
+            r#"{"detail":{"error":"REVISION_NO_EFFECTIVE_CHANGE","message":"no change applied"}}"#,
+        );
+        // Restore running progress to verify both progress and error render cleanly
+        ws.job_progress = Some(ArtifactJobProgress {
+            job_id: Some("job-7".into()),
+            operation: "revise".into(),
+            status: "running".into(),
+            progress_label: "Updating slide 2".into(),
+            cancellable: true,
+        });
+
+        ws.revision_scope_kind = DesktopRevisionScopeKind::Slide;
+        ws.revision_target_index = 2;
+        ws.revision_instruction = "Update slide 2 revenue".into();
+        ws.revision_target_title = "Q4 Revenue".into();
+        ws.revision_target_content = "ARR +25%".into();
+        let req = ws
+            .build_current_revision_request()
+            .expect("revision request built");
+        assert_eq!(req["slideUpdates"][0]["slideNumber"], 2);
+        assert_eq!(req["slideUpdates"][0]["slide"]["title"], "Q4 Revenue");
+
+        let mut tel = ArtifactPanelTelemetry::default();
+        let full = ctx.run_ui(egui::RawInput::default(), |ui| {
+            tel = render_artifact_workspace_panel(ui, &mut ws, &invariants);
+        });
+        assert!(!full.shapes.is_empty());
+        assert!(tel.revision_composer_shown);
+        assert_eq!(tel.version_history_count, 2);
+        assert!(tel.comparison_shown);
+        assert!(tel.repair_state_shown);
+        assert!(tel.job_progress_shown);
+        assert!(tel.error_detail_shown);
+        assert!(tel.download_button_enabled);
+        full.drop_without_applying_deltas();
+    }
 }

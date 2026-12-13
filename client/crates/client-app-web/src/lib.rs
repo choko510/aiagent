@@ -5078,6 +5078,81 @@ mod wasm_entry {
                 patch_dom();
                 return;
             }
+            if action == "artifact_clear_error" {
+                CONTROLLER.with(|c| {
+                    let ws = &mut c.borrow_mut().state.workspace;
+                    ws.artifact_error_detail = None;
+                    ws.error_banner = None;
+                });
+                patch_dom();
+                return;
+            }
+            if action == "artifact_cancel_job" {
+                CONTROLLER.with(|c| {
+                    let ws = &mut c.borrow_mut().state.workspace;
+                    ws.bump_request_generation();
+                    if let Some(ref mut job) = ws.artifact_job_progress {
+                        job.status = "cancelled".to_owned();
+                        job.cancellable = false;
+                        job.progress_label = "キャンセルされました (Cancelled)".to_owned();
+                    }
+                    ws.feedback_banner =
+                        Some("アーティファクト処理をキャンセルしました。".to_owned());
+                });
+                patch_dom();
+                return;
+            }
+            if action == "artifact_preview" {
+                CONTROLLER.with(|c| {
+                    let ws = &mut c.borrow_mut().state.workspace;
+                    ws.selected_artifact_id = Some(target_id.clone());
+                    ws.artifact_error_detail = None;
+                    ws.selected_artifact_comparison = None;
+                });
+                patch_dom();
+                wasm_net::spawn_workspace_action(
+                    "artifact_preview".to_owned(),
+                    target_id.clone(),
+                    None,
+                    None,
+                    with_controller,
+                    patch_dom,
+                );
+                wasm_net::spawn_workspace_action(
+                    "artifact_detail".to_owned(),
+                    target_id,
+                    None,
+                    None,
+                    with_controller,
+                    patch_dom,
+                );
+                return;
+            }
+            if action == "artifact_rollback" {
+                let extra = btn.get_attribute("data-extra");
+                CONTROLLER.with(|c| {
+                    let ws = &mut c.borrow_mut().state.workspace;
+                    ws.artifact_error_detail = None;
+                    ws.artifact_job_progress =
+                        Some(client_core::product_workspace::ArtifactJobProgress {
+                            job_id: Some(target_id.clone()),
+                            operation: "rollback".to_owned(),
+                            status: "running".to_owned(),
+                            progress_label: "バージョンをロールバック中...".to_owned(),
+                            cancellable: true,
+                        });
+                });
+                patch_dom();
+                wasm_net::spawn_workspace_action(
+                    "artifact_rollback".to_owned(),
+                    target_id,
+                    extra,
+                    None,
+                    with_controller,
+                    patch_dom,
+                );
+                return;
+            }
             if action == "mcp_select_cred" {
                 CONTROLLER.with(|c| {
                     c.borrow_mut().state.workspace.selected_mcp_id = Some(target_id);
@@ -6804,20 +6879,48 @@ mod wasm_entry {
                 clear_input(&doc, "v8-artifact-title");
                 clear_input(&doc, "v8-artifact-prompt");
                 if !title.is_empty() && !prompt.is_empty() {
-                    let Ok(body_val) = crate::workspace_contracts::build_artifact_generate_request(
+                    match crate::workspace_contracts::build_artifact_generate_request(
                         &kind, &title, &prompt,
-                    ) else {
-                        return;
-                    };
-                    let body = body_val.to_string();
-                    wasm_net::spawn_workspace_json_post(
-                        "artifact_generate".to_owned(),
-                        client_transport::routes::ROUTE_ARTIFACTS_GENERATED.to_owned(),
-                        body,
-                        "console",
-                        with_controller,
-                        patch_dom,
-                    );
+                    ) {
+                        Ok(body_val) => {
+                            CONTROLLER.with(|c| {
+                                let ws = &mut c.borrow_mut().state.workspace;
+                                ws.artifact_error_detail = None;
+                                ws.artifact_job_progress =
+                                    Some(client_core::product_workspace::ArtifactJobProgress {
+                                        job_id: None,
+                                        operation: "generate".to_owned(),
+                                        status: "running".to_owned(),
+                                        progress_label: format!("Generating {kind}: {title}..."),
+                                        cancellable: true,
+                                    });
+                            });
+                            patch_dom();
+                            let body = body_val.to_string();
+                            wasm_net::spawn_workspace_json_post(
+                                "artifact_generate".to_owned(),
+                                client_transport::routes::ROUTE_ARTIFACTS_GENERATED.to_owned(),
+                                body,
+                                "artifact_mutation",
+                                with_controller,
+                                patch_dom,
+                            );
+                        }
+                        Err(err) => {
+                            CONTROLLER.with(|c| {
+                                let ws = &mut c.borrow_mut().state.workspace;
+                                ws.error_banner = Some(err.to_string());
+                                ws.artifact_error_detail =
+                                    Some(client_core::product_workspace::ArtifactErrorDetail {
+                                        code: "INVALID_REQUEST".to_owned(),
+                                        message: err.to_string(),
+                                        retryable: false,
+                                        fields: Vec::new(),
+                                    });
+                            });
+                            patch_dom();
+                        }
+                    }
                 }
             }
             return;
@@ -6829,40 +6932,107 @@ mod wasm_entry {
                 && let Some(doc) = web_sys::window().and_then(|w| w.document())
             {
                 let prompt = read_input(&doc, "v8-artifact-revise-prompt");
-                clear_input(&doc, "v8-artifact-revise-prompt");
-                if !prompt.is_empty() {
-                    let cur_title = CONTROLLER.with(|c| {
-                        c.borrow()
-                            .state
-                            .workspace
-                            .generated_artifacts
-                            .iter()
-                            .find(|a| a.id == aid)
-                            .map(|a| a.title.clone())
+                let scope_raw = read_input(&doc, "v8-artifact-revise-scope");
+                let index_raw = read_input(&doc, "v8-artifact-revise-index");
+                let sheet_raw = read_input(&doc, "v8-artifact-revise-sheet");
+                let cell_raw = read_input(&doc, "v8-artifact-revise-cell");
+                let rev_title_raw = read_input(&doc, "v8-artifact-revise-title");
+                let rev_content_raw = read_input(&doc, "v8-artifact-revise-content");
+                let parsed_idx = index_raw.trim().parse::<u32>().unwrap_or(1).max(1);
+                let rev_target = match scope_raw.trim().to_ascii_lowercase().as_str() {
+                    "slide" => crate::workspace_contracts::ArtifactRevisionTarget::Slide {
+                        slide_number: parsed_idx,
+                    },
+                    "page" => crate::workspace_contracts::ArtifactRevisionTarget::Page {
+                        page_index: parsed_idx,
+                    },
+                    "section" => crate::workspace_contracts::ArtifactRevisionTarget::Section {
+                        section_index: parsed_idx,
+                    },
+                    "sheet" => crate::workspace_contracts::ArtifactRevisionTarget::Sheet {
+                        sheet_name: sheet_raw.trim().to_owned(),
+                        cell_ref: {
+                            let c = cell_raw.trim();
+                            if c.is_empty() {
+                                None
+                            } else {
+                                Some(c.to_owned())
+                            }
+                        },
+                    },
+                    _ => crate::workspace_contracts::ArtifactRevisionTarget::Full,
+                };
+                let artifact_fmt = target
+                    .get_attribute("data-artifact-format")
+                    .filter(|s| !s.trim().is_empty())
+                    .or_else(|| {
+                        CONTROLLER.with(|c| {
+                            c.borrow()
+                                .state
+                                .workspace
+                                .generated_artifacts
+                                .iter()
+                                .find(|a| a.id == aid)
+                                .map(|a| a.kind.clone())
+                        })
                     });
-                    match crate::workspace_contracts::build_artifact_revise_request(
-                        cur_title.as_deref(),
-                        &prompt,
-                    ) {
-                        Ok(val) => {
-                            wasm_net::spawn_workspace_json_post(
-                                "artifact_revise".to_owned(),
-                                format!(
-                                    "{}/{aid}/revise",
-                                    client_transport::routes::ROUTE_ARTIFACTS_GENERATED
-                                ),
-                                val.to_string(),
-                                "console",
-                                with_controller,
-                                patch_dom,
-                            );
-                        }
-                        Err(err) => {
-                            CONTROLLER.with(|c| {
-                                c.borrow_mut().state.workspace.error_banner = Some(err.to_string());
-                            });
-                            patch_dom();
-                        }
+                let opt_title = {
+                    let t = rev_title_raw.trim();
+                    if t.is_empty() { None } else { Some(t) }
+                };
+                let opt_content = {
+                    let c = rev_content_raw.trim();
+                    if c.is_empty() { None } else { Some(c) }
+                };
+                match crate::workspace_contracts::build_artifact_revise_request(
+                    artifact_fmt.as_deref(),
+                    opt_title,
+                    &prompt,
+                    Some(&rev_target),
+                    opt_content,
+                ) {
+                    Ok(val) => {
+                        clear_input(&doc, "v8-artifact-revise-prompt");
+                        clear_input(&doc, "v8-artifact-revise-title");
+                        clear_input(&doc, "v8-artifact-revise-content");
+                        CONTROLLER.with(|c| {
+                            let ws = &mut c.borrow_mut().state.workspace;
+                            ws.artifact_error_detail = None;
+                            ws.artifact_job_progress =
+                                Some(client_core::product_workspace::ArtifactJobProgress {
+                                    job_id: Some(aid.clone()),
+                                    operation: "revise".to_owned(),
+                                    status: "running".to_owned(),
+                                    progress_label: format!("Revising artifact {aid}..."),
+                                    cancellable: true,
+                                });
+                        });
+                        patch_dom();
+                        wasm_net::spawn_workspace_json_post(
+                            "artifact_revise".to_owned(),
+                            format!(
+                                "{}/{aid}/revise",
+                                client_transport::routes::ROUTE_ARTIFACTS_GENERATED
+                            ),
+                            val.to_string(),
+                            "artifact_mutation",
+                            with_controller,
+                            patch_dom,
+                        );
+                    }
+                    Err(err) => {
+                        CONTROLLER.with(|c| {
+                            let ws = &mut c.borrow_mut().state.workspace;
+                            ws.error_banner = Some(err.to_string());
+                            ws.artifact_error_detail =
+                                Some(client_core::product_workspace::ArtifactErrorDetail {
+                                    code: "INVALID_REQUEST".to_owned(),
+                                    message: err.to_string(),
+                                    retryable: false,
+                                    fields: Vec::new(),
+                                });
+                        });
+                        patch_dom();
                     }
                 }
             }

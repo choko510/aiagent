@@ -32,6 +32,13 @@ from aiagent_browser import (
     browser_live_observe_availability_decision,
     browser_live_observe_enabled,
 )
+from aiagent_browser.live_observe import evaluate_browser_live_observe_production_gates
+from aiagent_browser.takeover_controller import (
+    CAPSOLVER_POLICY_REASON,
+    TakeoverError,
+    TakeoverHandoffManager,
+    TakeoverInputEvent,
+)
 from aiagent_core import config
 from aiagent_core.rpc import RpcClient
 from aiagent_domain import is_uuid7, uuid7
@@ -579,6 +586,28 @@ class RpcLiveObservationRelay:
                 session_generation=int(body["sessionGeneration"]),
             )
             return res
+        if method == "browser.takeover.input":
+            extra_kw: dict[str, Any] = {}
+            if body.get("workspaceId") is not None:
+                extra_kw["workspace_id"] = str(body["workspaceId"])
+            if body.get("leaseId") is not None:
+                extra_kw["lease_id"] = str(body["leaseId"])
+            if body.get("generation") is not None:
+                extra_kw["generation"] = int(body["generation"])
+            if body.get("sequence") is not None:
+                extra_kw["sequence"] = int(body["sequence"])
+            if body.get("idempotencyKey") is not None:
+                extra_kw["idempotency_key"] = str(body["idempotencyKey"])
+            if body.get("requestDigest") is not None:
+                extra_kw["request_digest"] = str(body["requestDigest"])
+            res = await gw.browser_takeover_input(
+                tenant_id=str(body["tenantId"]),
+                owner_user_id=str(body["ownerUserId"]),
+                session_id=str(body["sessionId"]),
+                event=dict(body["event"]),
+                **extra_kw,
+            )
+            return res
         raise RpcError("FORBIDDEN_METHOD")
 
     async def _stream_subscribe(self, body: dict[str, Any]) -> AsyncGenerator[tuple[str, dict[str, Any]], None]:
@@ -884,6 +913,89 @@ class RpcLiveObservationRelay:
             if isinstance(res.get("revocationCounter"), int):
                 self._rev_cache[session_id] = int(res["revocationCounter"])
 
+    async def forward_takeover_input(
+        self,
+        *,
+        tenant_id: str,
+        owner_user_id: str,
+        session_id: str,
+        event: TakeoverInputEvent,
+        workspace_id: str | None = None,
+        lease_id: str | None = None,
+        generation: int | None = None,
+        sequence: int | None = None,
+        idempotency_key: str | None = None,
+        request_digest: str | None = None,
+    ) -> dict[str, Any]:
+        payload: dict[str, Any] = {
+            "kind": event.kind,
+            "sensitive": bool(event.sensitive),
+        }
+        if event.x is not None:
+            payload["x"] = event.x
+        if event.y is not None:
+            payload["y"] = event.y
+        if event.selector is not None:
+            payload["selector"] = event.selector
+        if event.text is not None:
+            payload["text"] = event.text
+        if event.key is not None:
+            payload["key"] = event.key
+        if event.delta_x is not None:
+            payload["deltaX"] = event.delta_x
+        if event.delta_y is not None:
+            payload["deltaY"] = event.delta_y
+        if event.url is not None:
+            payload["url"] = event.url
+        rpc_body: dict[str, Any] = {
+            "tenantId": tenant_id,
+            "ownerUserId": owner_user_id,
+            "sessionId": session_id,
+            "event": payload,
+        }
+        if workspace_id is not None:
+            rpc_body["workspaceId"] = workspace_id
+        if lease_id is not None:
+            rpc_body["leaseId"] = lease_id
+        if generation is not None:
+            rpc_body["generation"] = int(generation)
+        if sequence is not None:
+            rpc_body["sequence"] = int(sequence)
+        if idempotency_key is not None:
+            rpc_body["idempotencyKey"] = idempotency_key
+        if request_digest is not None:
+            rpc_body["requestDigest"] = request_digest
+        try:
+            return await self._call("browser.takeover.input", rpc_body)
+        except RpcError as exc:
+            if exc.code in (
+                "UNSUPPORTED_INPUT_KIND",
+                "FORBIDDEN_NAVIGATION_SCHEME",
+                "TAKEOVER_LEASE_NOT_ACTIVE",
+                "TAKEOVER_LEASE_MISMATCH",
+                "TAKEOVER_LEASE_EXPIRED",
+                "TAKEOVER_GENERATION_STALE",
+                "TICKET_OWNER_MISMATCH",
+                "TAKEOVER_INPUT_OUT_OF_ORDER",
+                "IDEMPOTENCY_PAYLOAD_MISMATCH",
+                "TAKEOVER_INPUT_ALREADY_FINALIZED",
+                "TAKEOVER_INPUT_LIMIT_EXCEEDED",
+                "TAKEOVER_AUTHORITY_UNAVAILABLE",
+                "TAKEOVER_HANDBACK_PENDING",
+                "TAKEOVER_INPUT_ALREADY_CLAIMED",
+                "TAKEOVER_INPUT_UNKNOWN_EFFECT",
+                "TAKEOVER_INPUT_REJECTED",
+                "TAKEOVER_RESERVATION_REQUIRED",
+                "TAKEOVER_SESSION_BUSY",
+                "TAKEOVER_INPUT_IN_FLIGHT",
+                "SESSION_CLOSED",
+                "SESSION_NOT_FOUND",
+            ):
+                raise TakeoverError(exc.code, code=exc.code) from None
+            raise TakeoverError("TAKEOVER_INPUT_SINK_UNAVAILABLE", code="TAKEOVER_INPUT_SINK_UNAVAILABLE") from None
+        except (OSError, TimeoutError, ConnectionError):
+            raise TakeoverError("TAKEOVER_INPUT_SINK_UNAVAILABLE", code="TAKEOVER_INPUT_SINK_UNAVAILABLE") from None
+
 
 class BrowserObserveHub:
     """Combines LiveObservationManager / RpcLiveObservationRelay and ObserveTicketRegistry for API + Worker."""
@@ -894,6 +1006,8 @@ class BrowserObserveHub:
         manager: LiveObservationManager | None = None,
         relay: RpcLiveObservationRelay | None = None,
         tickets: ObserveTicketRegistry | None = None,
+        takeover_manager: TakeoverHandoffManager | None = None,
+        takeover_input_sink: Callable[[str, TakeoverInputEvent], Any] | None = None,
         admission_lookup: AdmissionLookupFn | None = None,
         require_ws_origin: bool = False,
         auth_check_interval_s: float = 0.4,
@@ -902,6 +1016,9 @@ class BrowserObserveHub:
         self.manager = manager
         self.relay = relay
         self.tickets = tickets or ObserveTicketRegistry()
+        self.takeover_manager = takeover_manager or TakeoverHandoffManager()
+        self.takeover_input_sink = takeover_input_sink
+        self._session_takeover_sinks: dict[str, Callable[[str, TakeoverInputEvent], Any]] = {}
         self.admission_lookup = admission_lookup
         self.require_ws_origin = require_ws_origin
         self.auth_check_interval_s = auth_check_interval_s
@@ -910,6 +1027,15 @@ class BrowserObserveHub:
     @property
     def has_backend(self) -> bool:
         return self.manager is not None or self.relay is not None
+
+    def register_takeover_input_sink(self, session_id: str, sink: Callable[[str, TakeoverInputEvent], Any]) -> None:
+        self._session_takeover_sinks[session_id] = sink
+
+    def unregister_takeover_input_sink(self, session_id: str) -> None:
+        self._session_takeover_sinks.pop(session_id, None)
+
+    def resolve_takeover_input_sink(self, session_id: str) -> Callable[[str, TakeoverInputEvent], Any] | None:
+        return self._session_takeover_sinks.get(session_id) or self.takeover_input_sink
 
     async def revoke_session(
         self,
@@ -920,6 +1046,8 @@ class BrowserObserveHub:
         owner_user_id: str | None = None,
     ) -> None:
         self.tickets.revoke_session(session_id, reason=reason)
+        if reason != "HUMAN_TAKEOVER":
+            self.takeover_manager.revoke_session(session_id, reason=reason)
         if self.manager is not None:
             self.manager.revoke_session(session_id, reason=reason)
         if self.relay is not None:
@@ -976,6 +1104,37 @@ class SwitchTabRequest(_StrictModel):
     tab_id: str = Field(alias="tabId", min_length=1, max_length=64)
 
 
+class IssueTakeoverTicketRequest(_StrictModel):
+    reason: str = Field(default="NEEDS_LOGIN", min_length=1, max_length=64)
+    ttl_seconds: int | None = Field(default=None, alias="ttlSeconds", ge=1, le=300)
+
+
+class RedeemTakeoverTicketRequest(_StrictModel):
+    ticket: str = Field(min_length=16, max_length=256)
+    lease_ttl_seconds: int | None = Field(default=None, alias="leaseTtlSeconds", ge=1, le=3600)
+
+
+class TakeoverInputRequest(_StrictModel):
+    lease_id: str = Field(alias="leaseId", min_length=1, max_length=128)
+    kind: Literal["click", "type", "key", "scroll", "navigate", "submit"]
+    x: float | None = Field(default=None)
+    y: float | None = Field(default=None)
+    selector: str | None = Field(default=None, max_length=256)
+    text: str | None = Field(default=None, max_length=4096)
+    key: str | None = Field(default=None, max_length=64)
+    delta_x: int | None = Field(default=None, alias="deltaX")
+    delta_y: int | None = Field(default=None, alias="deltaY")
+    url: str | None = Field(default=None, max_length=2048)
+    sensitive: bool = Field(default=False)
+    sequence: int | None = Field(default=None, ge=1)
+    idempotency_key: str | None = Field(default=None, alias="idempotencyKey", min_length=1, max_length=128)
+
+
+class TakeoverHandbackRequest(_StrictModel):
+    lease_id: str | None = Field(default=None, alias="leaseId", min_length=1, max_length=128)
+    storage_state_attached: bool = Field(default=False, alias="storageStateAttached")
+
+
 def _no_store(response: Response) -> None:
     response.headers["Cache-Control"] = "private, no-store"
     response.headers["Pragma"] = "no-cache"
@@ -991,11 +1150,14 @@ def build_browser_observe_router(
 ) -> APIRouter:
     router = APIRouter(tags=["browser-live-observation"])
     lookup_admission: AdmissionLookupFn = hub.admission_lookup or pg_admission_lookup(get_db)
+    if hub.takeover_manager._db is None and get_db is not None:
+        hub.takeover_manager.bind_db(get_db)
 
     def _is_available() -> tuple[bool, str]:
         env_profile = os.environ.get("AIAGENT_PROFILE", "").strip().lower()
         if profile == "production" or env_profile == "production":
-            return False, "BROWSER_LIVE_OBSERVE_PRODUCTION_DISABLED"
+            allowed, reason, _ = evaluate_browser_live_observe_production_gates()
+            return allowed, reason
         if enabled is not browser_live_observe_enabled:
             if not enabled():
                 return False, "BROWSER_LIVE_OBSERVE_DISABLED"
@@ -1685,6 +1847,358 @@ def build_browser_observe_router(
             hub.tickets.revoke(subscription_id, reason=close_reason)
             await hub.unsubscribe(subscription_id)
 
+    def _raise_takeover_http(exc: TakeoverError) -> None:
+        code = exc.code
+        if code in ("TICKET_OWNER_MISMATCH", "TICKET_INVALID", "FORBIDDEN_NAVIGATION_SCHEME"):
+            raise HTTPException(403, detail={"error": code}) from None
+        if code in ("TICKET_EXPIRED", "TICKET_REVOKED"):
+            raise HTTPException(410, detail={"error": code}) from None
+        if code == "SESSION_NOT_FOUND":
+            raise HTTPException(404, detail={"error": code}) from None
+        if code in (
+            "TICKET_REPLAYED",
+            "CONCURRENT_TAKEOVER_DENIED",
+            "AGENT_PAUSED_FOR_TAKEOVER",
+            "TAKEOVER_LEASE_NOT_ACTIVE",
+            "TAKEOVER_LEASE_MISMATCH",
+            "TAKEOVER_LEASE_EXPIRED",
+            "TAKEOVER_GENERATION_STALE",
+            "SESSION_CLOSED",
+            "TAKEOVER_INPUT_OUT_OF_ORDER",
+            "IDEMPOTENCY_PAYLOAD_MISMATCH",
+            "TAKEOVER_INPUT_ALREADY_FINALIZED",
+            "TAKEOVER_INPUT_IN_FLIGHT",
+            "TAKEOVER_INPUT_OUTCOME_UNKNOWN",
+            "TAKEOVER_INPUT_UNKNOWN_EFFECT",
+            "TAKEOVER_INPUT_REJECTED",
+            "TAKEOVER_RESERVATION_REQUIRED",
+            "TAKEOVER_INPUT_ALREADY_CLAIMED",
+            "TAKEOVER_HANDBACK_PENDING",
+            "TAKEOVER_EXECUTION_OWNER_MISMATCH",
+            "TAKEOVER_INPUT_STATE_CONFLICT",
+        ):
+            raise HTTPException(409, detail={"error": code}) from None
+        if code == "TAKEOVER_INPUT_LIMIT_EXCEEDED":
+            raise HTTPException(429, detail={"error": code}) from None
+        if code in ("TAKEOVER_INPUT_SINK_UNAVAILABLE", "TAKEOVER_AUTHORITY_UNAVAILABLE"):
+            raise HTTPException(503, detail={"error": code}) from None
+        raise HTTPException(422, detail={"error": code}) from None
+
+    @router.post("/v1/browser/sessions/{session_id}/takeover/ticket", status_code=201)
+    async def issue_takeover_ticket(
+        session_id: str,
+        request: Request,
+        response: Response,
+        s: scope_dep_type,
+    ) -> dict[str, Any]:
+        _no_store(response)
+        if not is_uuid7(session_id):
+            raise HTTPException(404)
+        raw_body = await request.body()
+        if len(raw_body) > 16 * 1024:
+            raise HTTPException(413, detail={"error": "BODY_TOO_LARGE"})
+        parsed_body: dict[str, Any] = {}
+        if raw_body:
+            try:
+                loaded = json.loads(raw_body)
+            except ValueError:
+                raise HTTPException(422, detail={"error": "INVALID_JSON"}) from None
+            if not isinstance(loaded, dict):
+                raise HTTPException(422, detail={"error": "INVALID_REQUEST"})
+            parsed_body = loaded
+        req_model = IssueTakeoverTicketRequest.model_validate(parsed_body)
+        tenant_id, user_id, workspace_id = _scope_ids(s)
+        snap = await lookup_admission(tenant_id, user_id, session_id)
+        if snap is None:
+            raise HTTPException(404)
+        if snap.state == "CLOSED" or not snap.scope_active:
+            raise HTTPException(409, detail={"error": "TAKEOVER_NOT_ALLOWED"})
+        try:
+            rec, raw_ticket = hub.takeover_manager.issue_ticket(
+                tenant_id=tenant_id,
+                owner_id=user_id,
+                workspace_id=snap.workspace_id or workspace_id,
+                session_id=session_id,
+                reason=req_model.reason,
+                ttl_seconds=req_model.ttl_seconds,
+            )
+        except TakeoverError as exc:
+            _raise_takeover_http(exc)
+        return {
+            "schemaVersion": "1.0",
+            "sessionId": session_id,
+            "ticketId": rec.ticket_id,
+            "ticket": raw_ticket,
+            "audience": rec.audience,
+            "reason": rec.reason,
+            "expiresAt": datetime.fromtimestamp(rec.expires_at, tz=UTC).isoformat(),
+            "capsolverPolicy": CAPSOLVER_POLICY_REASON,
+        }
+
+    @router.post("/v1/browser/sessions/{session_id}/takeover/redeem")
+    async def redeem_takeover_ticket(
+        session_id: str,
+        request: Request,
+        response: Response,
+        s: scope_dep_type,
+    ) -> dict[str, Any]:
+        _no_store(response)
+        if not is_uuid7(session_id):
+            raise HTTPException(404)
+        raw_body = await request.body()
+        if len(raw_body) > 16 * 1024:
+            raise HTTPException(413, detail={"error": "BODY_TOO_LARGE"})
+        try:
+            loaded = json.loads(raw_body) if raw_body else {}
+        except ValueError:
+            raise HTTPException(422, detail={"error": "INVALID_JSON"}) from None
+        if not isinstance(loaded, dict):
+            raise HTTPException(422, detail={"error": "INVALID_REQUEST"})
+        req_model = RedeemTakeoverTicketRequest.model_validate(loaded)
+        tenant_id, user_id, workspace_id = _scope_ids(s)
+        snap = await lookup_admission(tenant_id, user_id, session_id)
+        if snap is None:
+            raise HTTPException(404)
+        if snap.state == "CLOSED" or not snap.scope_active:
+            raise HTTPException(409, detail={"error": "SESSION_NOT_ACTIVE"})
+        eff_workspace = snap.workspace_id or workspace_id
+        try:
+            lease = hub.takeover_manager.redeem_ticket(
+                raw_ticket=req_model.ticket,
+                tenant_id=tenant_id,
+                owner_id=user_id,
+                workspace_id=eff_workspace,
+                session_id=session_id,
+                lease_ttl_seconds=req_model.lease_ttl_seconds,
+            )
+        except TakeoverError as exc:
+            _raise_takeover_http(exc)
+        await hub.revoke_session(
+            session_id,
+            reason="HUMAN_TAKEOVER",
+            tenant_id=tenant_id,
+            owner_user_id=user_id,
+        )
+        return {
+            "schemaVersion": "1.0",
+            **lease.to_safe_dict(),
+            "mode": "HUMAN",
+            "capsolverPolicy": CAPSOLVER_POLICY_REASON,
+        }
+
+    @router.post("/v1/browser/sessions/{session_id}/takeover/input")
+    async def forward_takeover_input(
+        session_id: str,
+        request: Request,
+        response: Response,
+        s: scope_dep_type,
+    ) -> dict[str, Any]:
+        _no_store(response)
+        if not is_uuid7(session_id):
+            raise HTTPException(404)
+        raw_body = await request.body()
+        if len(raw_body) > 32 * 1024:
+            raise HTTPException(413, detail={"error": "BODY_TOO_LARGE"})
+        try:
+            loaded = json.loads(raw_body) if raw_body else {}
+        except ValueError:
+            raise HTTPException(422, detail={"error": "INVALID_JSON"}) from None
+        if not isinstance(loaded, dict):
+            raise HTTPException(422, detail={"error": "INVALID_REQUEST"})
+        req_model = TakeoverInputRequest.model_validate(loaded)
+        tenant_id, user_id, workspace_id = _scope_ids(s)
+        snap = await lookup_admission(tenant_id, user_id, session_id)
+        if snap is None:
+            raise HTTPException(404)
+        if snap.state == "CLOSED" or not snap.scope_active:
+            raise HTTPException(409, detail={"error": "SESSION_NOT_ACTIVE"})
+        eff_workspace = snap.workspace_id or workspace_id
+        evt = TakeoverInputEvent(
+            kind=req_model.kind,
+            x=req_model.x,
+            y=req_model.y,
+            selector=req_model.selector,
+            text=req_model.text,
+            key=req_model.key,
+            delta_x=req_model.delta_x,
+            delta_y=req_model.delta_y,
+            url=req_model.url,
+            sensitive=req_model.sensitive,
+            sequence=req_model.sequence,
+            idempotency_key=req_model.idempotency_key,
+        )
+        resolved_sink = hub.resolve_takeover_input_sink(session_id)
+        try:
+            if resolved_sink is not None:
+                res = await asyncio.to_thread(
+                    hub.takeover_manager.forward_human_input,
+                    lease_id=req_model.lease_id,
+                    tenant_id=tenant_id,
+                    owner_id=user_id,
+                    workspace_id=eff_workspace,
+                    session_id=session_id,
+                    event=evt,
+                    sink=resolved_sink,
+                )
+            elif hub.relay is not None:
+                # R17-02: Authorize, sequence-check, and reserve receipt BEFORE RPC side effect!
+                resv = await asyncio.to_thread(
+                    hub.takeover_manager.reserve_human_input,
+                    lease_id=req_model.lease_id,
+                    tenant_id=tenant_id,
+                    owner_id=user_id,
+                    workspace_id=eff_workspace,
+                    session_id=session_id,
+                    event=evt,
+                )
+                if resv.get("deduplicated"):
+                    res = dict(resv["cachedResult"])
+                else:
+                    try:
+                        rpc_res = await hub.relay.forward_takeover_input(
+                            tenant_id=tenant_id,
+                            owner_user_id=user_id,
+                            workspace_id=eff_workspace,
+                            session_id=session_id,
+                            lease_id=req_model.lease_id,
+                            generation=int(resv["generation"]),
+                            sequence=int(resv["sequence"]),
+                            idempotency_key=str(resv["idempotencyKey"]),
+                            request_digest=str(resv["requestDigest"]),
+                            event=evt,
+                        )
+                    except TakeoverError as exc:
+                        final_status = (
+                            "REJECTED"
+                            if exc.code
+                            in (
+                                "UNSUPPORTED_INPUT_KIND",
+                                "FORBIDDEN_NAVIGATION_SCHEME",
+                                "TAKEOVER_LEASE_NOT_ACTIVE",
+                                "TAKEOVER_LEASE_MISMATCH",
+                                "TAKEOVER_LEASE_EXPIRED",
+                                "TAKEOVER_GENERATION_STALE",
+                                "TICKET_OWNER_MISMATCH",
+                                "SESSION_CLOSED",
+                                "SESSION_NOT_FOUND",
+                            )
+                            else "UNKNOWN"
+                        )
+                        await asyncio.to_thread(
+                            hub.takeover_manager.finalize_human_input,
+                            tenant_id=tenant_id,
+                            owner_id=user_id,
+                            workspace_id=eff_workspace,
+                            session_id=session_id,
+                            lease_id=req_model.lease_id,
+                            idempotency_key=str(resv["idempotencyKey"]),
+                            request_digest=str(resv["requestDigest"]),
+                            event=evt,
+                            input_count=int(resv["inputCount"]),
+                            status=final_status,
+                            sink_result=None,
+                        )
+                        raise
+                    except Exception:
+                        await asyncio.to_thread(
+                            hub.takeover_manager.finalize_human_input,
+                            tenant_id=tenant_id,
+                            owner_id=user_id,
+                            workspace_id=eff_workspace,
+                            session_id=session_id,
+                            lease_id=req_model.lease_id,
+                            idempotency_key=str(resv["idempotencyKey"]),
+                            request_digest=str(resv["requestDigest"]),
+                            event=evt,
+                            input_count=int(resv["inputCount"]),
+                            status="UNKNOWN",
+                            sink_result=None,
+                        )
+                        raise
+                    res = await asyncio.to_thread(
+                        hub.takeover_manager.finalize_human_input,
+                        tenant_id=tenant_id,
+                        owner_id=user_id,
+                        workspace_id=eff_workspace,
+                        session_id=session_id,
+                        lease_id=req_model.lease_id,
+                        idempotency_key=str(resv["idempotencyKey"]),
+                        request_digest=str(resv["requestDigest"]),
+                        event=evt,
+                        input_count=int(resv["inputCount"]),
+                        status="APPLIED",
+                        sink_result=rpc_res,
+                    )
+            else:
+                raise TakeoverError("TAKEOVER_INPUT_SINK_UNAVAILABLE", code="TAKEOVER_INPUT_SINK_UNAVAILABLE")
+        except TakeoverError as exc:
+            _raise_takeover_http(exc)
+        return {"schemaVersion": "1.0", **res}
+
+    @router.post("/v1/browser/sessions/{session_id}/takeover/handback")
+    async def handback_takeover_control(
+        session_id: str,
+        request: Request,
+        response: Response,
+        s: scope_dep_type,
+    ) -> dict[str, Any]:
+        _no_store(response)
+        if not is_uuid7(session_id):
+            raise HTTPException(404)
+        raw_body = await request.body()
+        if len(raw_body) > 16 * 1024:
+            raise HTTPException(413, detail={"error": "BODY_TOO_LARGE"})
+        parsed_body: dict[str, Any] = {}
+        if raw_body:
+            try:
+                loaded = json.loads(raw_body)
+            except ValueError:
+                raise HTTPException(422, detail={"error": "INVALID_JSON"}) from None
+            if not isinstance(loaded, dict):
+                raise HTTPException(422, detail={"error": "INVALID_REQUEST"})
+            parsed_body = loaded
+        req_model = TakeoverHandbackRequest.model_validate(parsed_body)
+        tenant_id, user_id, workspace_id = _scope_ids(s)
+        snap = await lookup_admission(tenant_id, user_id, session_id)
+        if snap is None:
+            raise HTTPException(404)
+        if snap.state == "CLOSED" or not snap.scope_active:
+            raise HTTPException(409, detail={"error": "SESSION_NOT_ACTIVE"})
+        eff_workspace = snap.workspace_id or workspace_id
+        try:
+            res = hub.takeover_manager.handback(
+                lease_id=req_model.lease_id,
+                tenant_id=tenant_id,
+                owner_id=user_id,
+                workspace_id=eff_workspace,
+                session_id=session_id,
+                storage_state_attached=req_model.storage_state_attached,
+            )
+        except TakeoverError as exc:
+            _raise_takeover_http(exc)
+        await hub.reattach_session(
+            session_id,
+            session_generation=int(res.get("generation") or 1),
+            tenant_id=tenant_id,
+            owner_user_id=user_id,
+        )
+        return {"schemaVersion": "1.0", **res}
+
+    @router.get("/v1/browser/sessions/{session_id}/takeover/status")
+    async def get_takeover_status(
+        session_id: str,
+        response: Response,
+        s: scope_dep_type,
+    ) -> dict[str, Any]:
+        _no_store(response)
+        if not is_uuid7(session_id):
+            raise HTTPException(404)
+        tenant_id, user_id, _ = _scope_ids(s)
+        snap = await lookup_admission(tenant_id, user_id, session_id)
+        if snap is None:
+            raise HTTPException(404)
+        return {"schemaVersion": "1.0", **hub.takeover_manager.status_snapshot(session_id, tenant_id=tenant_id)}
+
     return router
 
 
@@ -1716,7 +2230,36 @@ def build_default_observe_hub(tool_gateway: Any = None, *, profile: str = "produ
                 relay = RpcLiveObservationRelay(tool_gateway=tool_gateway)
         if mgr is None and relay is None:
             endpoint = (os.environ.get("AIAGENT_TOOL_GATEWAY_ENDPOINT") or "").strip()
-            rpc_key = config.secret("AIAGENT_API_TOOL_RPC_KEY", required=False)
+            rpc_key = config.secret("AIAGENT_API_TOOL_GATEWAY_RPC_KEY", required=False) or config.secret(
+                "AIAGENT_API_TOOL_RPC_KEY", required=False
+            )
+            if endpoint and rpc_key is not None:
+                try:
+                    key_bytes = bytes.fromhex(rpc_key.reveal().strip())
+                except ValueError:
+                    key_bytes = b""
+                if len(key_bytes) >= 32:
+                    relay = RpcLiveObservationRelay(client=RpcClient(endpoint, "api", key_bytes))
+    wired_sink: Callable[[str, TakeoverInputEvent], Any] | None = None
+    if tool_gateway is not None:
+        executors = getattr(tool_gateway, "_executors", None) or getattr(tool_gateway, "executors", None)
+        if isinstance(executors, dict):
+            for ex in executors.values():
+                candidate = getattr(ex, "forward_takeover_input", None)
+                if callable(candidate):
+                    wired_sink = candidate
+                    break
+    if relay is None and wired_sink is None and browser_live_observe_availability_decision(profile=profile)[0]:
+        if tool_gateway is not None and hasattr(tool_gateway, "browser_takeover_input"):
+            relay = RpcLiveObservationRelay(tool_gateway=tool_gateway)
+        else:
+            endpoint = (os.environ.get("AIAGENT_TOOL_GATEWAY_ENDPOINT") or "").strip()
+            try:
+                rpc_key = config.secret("AIAGENT_API_TOOL_GATEWAY_RPC_KEY", required=False) or config.secret(
+                    "AIAGENT_API_TOOL_RPC_KEY", required=False
+                )
+            except config.ConfigError:
+                rpc_key = None
             if endpoint and rpc_key is not None:
                 try:
                     key_bytes = bytes.fromhex(rpc_key.reveal().strip())
@@ -1728,6 +2271,7 @@ def build_default_observe_hub(tool_gateway: Any = None, *, profile: str = "produ
         manager=mgr,
         relay=relay,
         tickets=ObserveTicketRegistry(),
+        takeover_input_sink=wired_sink,
         require_ws_origin=(profile == "production"),
     )
 
@@ -1741,10 +2285,12 @@ __all__ = [
     "PrivacyGate",
     "RelayViewerState",
     "RpcLiveObservationRelay",
+    "TakeoverHandoffManager",
     "allowed_observe_origins_from_env",
     "browser_live_observe_availability_decision",
     "browser_live_observe_enabled",
     "build_browser_observe_router",
     "build_default_observe_hub",
+    "evaluate_browser_live_observe_production_gates",
     "pg_admission_lookup",
 ]

@@ -1,0 +1,55 @@
+# Optional self-hosted SearXNG Search Sidecar overlay (CAMP-D R4 / SPEC-GAP-0011).
+# Kept strictly opt-in via Compose profile `search-searxng` so low-memory `core-2g`
+# deployments never run SearXNG unless explicitly enabled.
+#
+# Supported Search Deployment Modes:
+#   (a) Self-hosted SearXNG sidecar (this overlay):
+#         docker compose -f compose.yaml -f compose.searxng.yaml --profile search-searxng up -d
+#   (b) User-specified external SearXNG (no overlay needed):
+#         AIAGENT_SEARCH_BACKEND=searxng AIAGENT_SEARCH_URL=https://search.example.com/search
+#   (c) Official external Search API (Brave Search API, no overlay needed):
+#         AIAGENT_SEARCH_PROVIDERS=brave AIAGENT_BRAVE_SEARCH_API_KEY_FILE=/run/secrets/brave_search_api_key
+#       Or multi-provider failover / fanout:
+#         AIAGENT_SEARCH_PROVIDERS=searxng,brave
+
+services:
+  tool-gateway:
+    environment:
+      AIAGENT_SEARCH_BACKEND: ${AIAGENT_SEARCH_BACKEND:-searxng}
+      AIAGENT_SEARCH_URL: ${AIAGENT_SEARCH_URL:-http://searxng:8080/search}
+      AIAGENT_SEARCH_PROVIDERS: ${AIAGENT_SEARCH_PROVIDERS:-searxng}
+      AIAGENT_SEARCH_TIMEOUT_SECONDS: ${AIAGENT_SEARCH_TIMEOUT_SECONDS:-15}
+      AIAGENT_SEARXNG_ALLOWED_INTERNAL_URLS: ${AIAGENT_SEARXNG_ALLOWED_INTERNAL_URLS:-http://searxng:8080}
+
+  searxng:
+    image: ${AIAGENT_SEARXNG_IMAGE:-searxng/searxng:2026.12.11-810901eb5}
+    profiles: ["search-searxng"]
+    restart: unless-stopped
+    read_only: true
+    user: "977:977"
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: ${AIAGENT_SEARXNG_MEM_LIMIT:-256m}
+    deploy:
+      resources:
+        limits:
+          cpus: "${AIAGENT_SEARXNG_CPU_LIMIT:-0.5}"
+          memory: ${AIAGENT_SEARXNG_MEM_LIMIT:-256m}
+          pids: 128
+    networks: [rpc, egress]
+    environment:
+      SEARXNG_SETTINGS_PATH: /etc/searxng/settings.yml
+      SEARXNG_SECRET: ${AIAGENT_SEARXNG_SECRET:?AIAGENT_SEARXNG_SECRET must be set to a random 32+ byte secret}
+      SEARXNG_LIMITER: "true"
+      SEARXNG_BASE_URL: "http://searxng:8080/"
+    volumes:
+      - ./searxng/settings.yml:/etc/searxng/settings.yml:ro
+    tmpfs:
+      - "/tmp:size=32m,mode=1777"
+      - "/var/cache/searxng:size=32m,mode=1777"
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q --spider http://127.0.0.1:8080/healthz || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 6
+      start_period: 20s

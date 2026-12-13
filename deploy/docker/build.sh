@@ -1,5 +1,5 @@
 #!/usr/bin/env sh
-# Build aiagent-md Docker images (D3-F, D4-D, D5-B, R1-01, R1-09, R2-07).
+# Build aiagent-md Docker images (D3-F, D4-D, D5-B, R1-01, R1-09, R2-07, CAMP-G R1).
 #
 # Usage:
 #   sh deploy/docker/build.sh [--dev] [--all] [--with-asr]
@@ -103,6 +103,9 @@ verify_entrypoint() {
   run_docker run --rm --network none --entrypoint python "$tag_ref" -c "$check_cmd"
 }
 
+# Post-build smoke assertion shared by multimodal / artifact-generation images (CAMP-G R1).
+MMI_ARTGEN_SMOKE="import os, shutil, subprocess, pdfplumber, PIL, pypdfium2, docx, openpyxl, pptx, reportlab; assert shutil.which('tesseract') is not None, 'tesseract missing'; langs = set(subprocess.check_output(['tesseract', '--list-langs'], text=True).split()); assert {'eng', 'jpn'}.issubset(langs), f'missing tesseract langs: {langs}'; assert shutil.which('pdftoppm') is not None, 'pdftoppm missing'; assert os.path.isfile('/usr/share/fonts/opentype/ipafont-gothic/ipag.ttf'), 'ipag.ttf missing'"
+
 if [ "$BUILD_DEV" = "1" ]; then
   run_build deploy/docker/Dockerfile runtime-base all "aiagent-gateways aiagent-sentinel aiagent-api aiagent-runtime aiagent-core" auto
 else
@@ -123,14 +126,14 @@ fi
 
 if [ "$VERIFY_ENTRYPOINTS" = "1" ]; then
   if [ "$BUILD_DEV" != "1" ]; then
-    verify_entrypoint api      "import os, aiagent_api.app; assert not os.path.isdir('/opt/pw-browsers')"
-    verify_entrypoint runtime  "import aiagent_runtime.worker, importlib.util; assert importlib.util.find_spec('playwright') is None"
-    verify_entrypoint gateways "import os, aiagent_gateways.servers, playwright.async_api; assert os.path.isdir('/opt/pw-browsers')"
-    verify_entrypoint sentinel "import aiagent_sentinel.main, importlib.util; assert importlib.util.find_spec('playwright') is None"
-    verify_entrypoint migrate  "import aiagent_core.migrate, aiagent_core.relay_main, aiagent_core.tcpforward, importlib.util; assert importlib.util.find_spec('playwright') is None"
+    verify_entrypoint api      "import os, aiagent_api.app; assert not os.path.isdir('/opt/pw-browsers'); ${MMI_ARTGEN_SMOKE}"
+    verify_entrypoint runtime  "import shutil, aiagent_runtime.worker, importlib.util; assert importlib.util.find_spec('playwright') is None and shutil.which('tesseract') is None"
+    verify_entrypoint gateways "import os, aiagent_gateways.servers, playwright.async_api; assert os.path.isdir('/opt/pw-browsers'); ${MMI_ARTGEN_SMOKE}"
+    verify_entrypoint sentinel "import shutil, aiagent_sentinel.main, importlib.util; assert importlib.util.find_spec('playwright') is None and shutil.which('tesseract') is None"
+    verify_entrypoint migrate  "import shutil, aiagent_core.migrate, aiagent_core.relay_main, aiagent_core.tcpforward, importlib.util; assert importlib.util.find_spec('playwright') is None and shutil.which('tesseract') is None"
   fi
   if [ "$BUILD_DEV" = "1" ] || [ "$BUILD_ALL" = "1" ]; then
-    verify_entrypoint all      "import os, aiagent_api.app, aiagent_runtime.worker, aiagent_gateways.servers, aiagent_sentinel.main, playwright.async_api; assert os.path.isdir('/opt/pw-browsers')"
+    verify_entrypoint all      "import os, aiagent_api.app, aiagent_runtime.worker, aiagent_gateways.servers, aiagent_sentinel.main, playwright.async_api; assert os.path.isdir('/opt/pw-browsers'); ${MMI_ARTGEN_SMOKE}"
   fi
   verify_entrypoint cell       "import os, aiagent_sandbox.supervisor, aiagent_sandbox.browser_debug_worker, playwright.async_api, importlib.util; assert importlib.util.find_spec('psycopg') is None and os.path.isdir('/opt/pw-browsers')"
   verify_entrypoint device-gateway "import os, importlib.resources, importlib.util, json, device_gateway.server, device_gateway.wss, nacl, websockets, psycopg, jsonschema; assert os.getuid() == 10001; assert importlib.util.find_spec('playwright') is None; files = importlib.resources.files('device_gateway.schemas'); assert json.loads((files / 'device-connection-v1.schema.json').read_text(encoding='utf-8')) and json.loads((files / 'device-pairing-v3.schema.json').read_text(encoding='utf-8'))"

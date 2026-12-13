@@ -18,7 +18,7 @@ from datetime import UTC, datetime
 from hashlib import sha256
 from html.parser import HTMLParser
 from typing import Any
-from urllib.parse import quote, urljoin, urlsplit
+from urllib.parse import urljoin, urlsplit
 
 import httpx
 from aiagent_core import config
@@ -172,6 +172,7 @@ class FetchedHttpResponse:
     content_sha256: str
     location: str | None = None
     set_cookies: tuple[str, ...] = ()
+    response_headers: tuple[tuple[str, str], ...] = ()
 
 
 def _pinned_target_url(parsed: ParsedHttpUrl, vetted_ip: str) -> tuple[str, dict[str, str], dict[str, Any]]:
@@ -384,6 +385,7 @@ async def safe_http_get(
     follow_redirects: bool = True,
     raise_on_http_error: bool = True,
     require_proxy: bool = False,
+    return_http_errors: bool = False,
 ) -> FetchedHttpResponse:
     """Perform SSRF-vetted HTTP(S) request strictly through Trusted Egress Proxy (when configured/production)."""
     bounded_max = max(256, min(max_bytes, HARD_MAX_FETCH_BYTES))
@@ -439,6 +441,7 @@ async def safe_http_get(
             )
             hdr_map = {k.lower(): v for k, v in resp_hdrs_list}
             set_cookies = tuple(v for k, v in resp_hdrs_list if k.lower() == "set-cookie")
+            resp_headers_tuple = tuple(resp_hdrs_list)
         else:
             assert vetted_ip is not None
             target_url, pinned_headers, req_extensions = _pinned_target_url(parsed, vetted_ip)
@@ -458,6 +461,7 @@ async def safe_http_get(
                         status_code = resp.status_code
                         hdr_map = {k.lower(): v for k, v in resp.headers.items()}
                         set_cookies = tuple(resp.headers.get_list("set-cookie"))
+                        resp_headers_tuple = tuple((str(k), str(v)) for k, v in resp.headers.items())
                         chunks: list[bytes] = []
                         total = 0
                         truncated = False
@@ -494,18 +498,20 @@ async def safe_http_get(
                     content_sha256=sha256(body).hexdigest(),
                     location=next_url,
                     set_cookies=set_cookies,
+                    response_headers=resp_headers_tuple,
                 )
             current_url = next_url
             if status_code in (301, 302, 303):
                 current_method = "GET"
                 current_body = None
             continue
-        if status_code >= 500 or status_code == 408:
-            raise ExecutorUnknown(f"http_{status_code}")
-        if status_code >= 400 and current_method not in ("GET", "HEAD"):
-            raise ExecutorUnknown(f"http_{status_code}")
-        if status_code >= 400 and (raise_on_http_error or status_code not in (401, 403)):
-            raise ExecutorFailed(f"http_{status_code}")
+        if not return_http_errors:
+            if status_code >= 500 or status_code == 408:
+                raise ExecutorUnknown(f"http_{status_code}")
+            if status_code >= 400 and current_method not in ("GET", "HEAD"):
+                raise ExecutorUnknown(f"http_{status_code}")
+            if status_code >= 400 and (raise_on_http_error or status_code not in (401, 403)):
+                raise ExecutorFailed(f"http_{status_code}")
         return FetchedHttpResponse(
             status=status_code,
             final_url=parsed.canonical_url,
@@ -515,6 +521,7 @@ async def safe_http_get(
             observed_at=datetime.now(UTC).isoformat(),
             content_sha256=sha256(body).hexdigest(),
             set_cookies=set_cookies,
+            response_headers=resp_headers_tuple,
         )
     raise ExecutorFailed("redirect_limit")
 
@@ -587,88 +594,113 @@ class HttpFetchExecutor:
 
 
 class SearchRouterExecutor:
-    """Real Search backend executor (SearXNG JSON / Brave Search API compatible) over Sentinel egress."""
+    """Unified multi-provider Search executor delegating to `UnifiedSearchRouter` over Sentinel egress."""
 
     def __init__(
         self,
-        url: str,
+        url: str | None = None,
         *,
         backend_kind: str = "searxng",
         api_key: Secret | None = None,
+        router: Any | None = None,
         proxy: str | None = None,
         resolver: Resolver | None = None,
         allow_private_addrs: frozenset[str] = frozenset(),
         timeout_s: float = 15.0,
         verify: bool | ssl.SSLContext = True,
+        require_proxy: bool = False,
     ) -> None:
-        self.url = url.rstrip("/")
-        self.backend_kind = backend_kind.lower()
-        self.api_key = api_key
+        from .search_router import ProviderConfig, UnifiedSearchRouter
+
         self.proxy = proxy
         self.resolver = resolver
         self.allow_private_addrs = allow_private_addrs
         self.timeout_s = timeout_s
         self.verify = verify
-        parsed = parse_safe_http_url(self.url)
-        self._dest = Destination(parsed.scheme, parsed.host, parsed.port, "GET")
+        self.require_proxy = require_proxy
+        self.context: dict[str, dict[str, Any]] = {}
+
+        if router is not None:
+            self._router: UnifiedSearchRouter = router
+            first = router.providers[0] if router.providers else None
+            self.url = first.endpoint_url if first is not None else ""
+            self.backend_kind = first.kind if first is not None else backend_kind.lower()
+            self.api_key = first.api_key if first is not None else api_key
+        elif url is not None and url.strip():
+            self.url = url.strip().rstrip("/")
+            self.backend_kind = backend_kind.lower()
+            self.api_key = api_key
+            # Validate URL up front for fail-fast misconfiguration detection
+            parse_safe_http_url(self.url)
+            provider = ProviderConfig(
+                provider_id=self.backend_kind,
+                kind=self.backend_kind,
+                endpoint_url=self.url,
+                api_key=api_key,
+                timeout_s=timeout_s,
+            )
+            self._router = UnifiedSearchRouter(
+                [provider],
+                proxy=proxy,
+                resolver=resolver,
+                allow_private_addrs=allow_private_addrs,
+                verify=verify,
+                require_proxy=require_proxy,
+            )
+        else:
+            self.url = ""
+            self.backend_kind = backend_kind.lower()
+            self.api_key = api_key
+            self._router = UnifiedSearchRouter(
+                [],
+                proxy=proxy,
+                resolver=resolver,
+                allow_private_addrs=allow_private_addrs,
+                verify=verify,
+                require_proxy=require_proxy,
+            )
+
+    @property
+    def router(self) -> Any:
+        return self._router
 
     def destination(self) -> Destination | None:
-        return self._dest
+        return self._router.primary_destination()
 
     async def execute(self, effect_key: str, args: dict[str, Any], permit: str | None) -> dict[str, Any]:
-        del effect_key
-        q = quote(str(args["query"]), safe="")
-        sep = "&" if "?" in self.url else "?"
-        if self.backend_kind == "brave":
-            query_url = f"{self.url}{sep}q={q}&count=10"
-        else:
-            query_url = f"{self.url}{sep}q={q}&format=json"
-        headers: dict[str, str] = {"accept": "application/json"}
-        if self.api_key is not None:
-            if self.backend_kind == "brave":
-                headers["X-Subscription-Token"] = self.api_key.reveal()
-            else:
-                headers["Authorization"] = "Bearer " + self.api_key.reveal()
-        resp = await safe_http_get(
-            query_url,
-            resolver=self.resolver,
-            allow_private_addrs=self.allow_private_addrs,
-            proxy=self.proxy,
-            proxy_permit=permit,
-            extra_headers=headers,
-            max_bytes=HARD_MAX_FETCH_BYTES,
-            timeout_s=self.timeout_s,
-            verify=self.verify,
-            max_redirects=0,
-        )
-        try:
-            import json
+        from .search_router import DEFAULT_RESULT_COUNT, SearchExecutionContext, SearchRequest
 
-            data = json.loads(resp.body.decode("utf-8", "strict"))
-        except ValueError as exc:
-            raise ExecutorFailed("invalid_search_response") from exc
-        raw_items = (
-            (data.get("web") or {}).get("results", []) if self.backend_kind == "brave" else data.get("results", [])
+        ctx = self.context.pop(effect_key, {})
+        raw_count = args.get("result_count", args.get("count", DEFAULT_RESULT_COUNT))
+        result_count = int(raw_count) if raw_count is not None else DEFAULT_RESULT_COUNT
+        req = SearchRequest(
+            query=str(args.get("query", "")),
+            locale=str(args["locale"]) if args.get("locale") is not None else None,
+            region=str(args["region"]) if args.get("region") is not None else None,
+            freshness=args.get("freshness"),
+            result_count=result_count,
+            timeout_s=float(args["timeout_s"]) if args.get("timeout_s") is not None else None,
+            fanout=bool(args.get("fanout", False)),
         )
-        items: list[dict[str, str]] = []
-        if isinstance(raw_items, list):
-            for it in raw_items[:10]:
-                if not isinstance(it, dict):
-                    continue
-                snippet = str(it.get("description") or it.get("content") or it.get("snippet") or "")
-                items.append(
-                    {
-                        "title": redact_secrets(str(it.get("title") or ""))[:240],
-                        "url": redact_secrets(str(it.get("url") or ""))[:1024],
-                        "snippet": redact_secrets(snippet)[:1024],
-                    }
-                )
-        return {
-            "trustBoundary": "UNTRUSTED_SEARCH_RESULTS",
-            "backend": self.backend_kind,
-            "observedAt": resp.observed_at,
-            "results": items,
-        }
+        exec_ctx: SearchExecutionContext | None = None
+        if ctx:
+            exec_ctx = SearchExecutionContext(
+                tenant_id=str(ctx.get("tenant_id") or ""),
+                owner_user_id=str(ctx.get("owner_user_id") or ""),
+                workspace_id=str(ctx.get("workspace_id") or ""),
+                task_id=str(ctx.get("task_id") or ""),
+                run_id=str(ctx.get("run_id") or ""),
+                goal_revision=str(ctx.get("goal_revision") or "0"),
+                lease_epoch=str(ctx.get("lease_epoch") or "0"),
+                budget_reserver=ctx.get("budget_reserver"),
+                permit_validator=ctx.get("permit_validator"),
+            )
+        return await self._router.search(
+            req,
+            permit=permit,
+            permit_issuer=ctx.get("permit_issuer"),
+            exec_ctx=exec_ctx,
+        )
 
     async def query(self, effect_key: str, permit: str | None = None) -> dict[str, Any] | None:
         del effect_key, permit

@@ -1,0 +1,54 @@
+{
+  "campaign": "CAMP-D / R18",
+  "generated_at": "2026-12-12T14:14:24.215714+00:00",
+  "reviewer_scope": "Independent diff, concurrency, DB privilege/RLS, budget accounting, privacy, and governance audit across R18-00..R18-06",
+  "governance_checks": {
+    "single_existing_draft_pr_183": true,
+    "no_force_push": true,
+    "no_push_to_main": true,
+    "domain_tools_py_untouched": true,
+    "other_prs_untouched": true,
+    "capsolver_default_disabled": true,
+    "no_new_oss_introduced": true,
+    "no_tests_deleted_or_relaxed": true
+  },
+  "critical_findings_caught_and_fixed_during_r18": [
+    {
+      "id": "R18-REV-01",
+      "severity": "P1",
+      "summary": "aiagent_tool_gateway lacked SELECT/INSERT on agent.cost_usage_records for durable search quota/budget",
+      "fix": "Added GRANT SELECT, INSERT ON agent.cost_usage_records TO aiagent_tool_gateway in 0072 up/down migration and verified under real aiagent_tool_gateway DB role"
+    },
+    {
+      "id": "R18-REV-02",
+      "severity": "P1",
+      "summary": "aiagent_api lacked UPDATE on agent.browser_sessions and SELECT/INSERT+RLS on agent.human_takeover_nonces; aiagent_tool_gateway lacked SELECT+RLS on agent.browser_sessions",
+      "fix": "Added least-privilege GRANTs and tenant-scoped RLS policies in 0072 up/down migration and removed unnecessary FOR UPDATE on browser_sessions in claim_gateway_input_execution (already serialized by pg_advisory_xact_lock)"
+    },
+    {
+      "id": "R18-REV-03",
+      "severity": "P1",
+      "summary": "Budget reservation before quota check caused quota-rejected requests to still record SEARCH_BUDGET cost rows",
+      "fix": "Implemented 3-step admission (read-only can_afford -> SEARCH_QUOTA -> atomic SEARCH_BUDGET) in search_router.py; verified 0 phantom charges and 0 wasted quota slots"
+    },
+    {
+      "id": "R18-REV-04",
+      "severity": "P2",
+      "summary": "Gateway TCP disconnect raised unhandled OSError (HTTP 500) instead of fail-closed 503 TAKEOVER_INPUT_SINK_UNAVAILABLE",
+      "fix": "Mapped (OSError, TimeoutError, ConnectionError) in RpcLiveObservationRelay.forward_takeover_input to TakeoverError(TAKEOVER_INPUT_SINK_UNAVAILABLE) -> HTTP 503"
+    }
+  ],
+  "remaining_gates": {
+    "wave2_internal_integration": [
+      "Migration 0072 renumbering across CAMP-A (#184), CAMP-D (#183), CAMP-G (#182)",
+      "CAMP-A domain/tools.py canonical registration of browser_observe_* / browser_takeover_* / learned_action tools",
+      "CAMP-G canonical artifact/evidence pipeline integration"
+    ],
+    "external_gates": [
+      "Live paid search provider API credentials (Brave/Tavily/Exa/Serper) in staging/production",
+      "Live production remote browser isolation / mTLS / KMS deployment attestation",
+      "Experimental Jev / Lightpanda upstream external runtimes (explicitly gated off by default)"
+    ]
+  },
+  "review_verdict": "APPROVED_FOR_PR_183_DRAFT_PENDING_CI_AND_WAVE2"
+}

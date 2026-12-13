@@ -1,0 +1,39 @@
+{
+  "campaign": "CAMP-D / R17",
+  "generated_at": "2026-12-12T12:26:12.566580+00:00",
+  "reviewers": {
+    "reviewer_a_takeover_atomicity": {
+      "scope": "Migration 0072, TakeoverHandoffManager, browser_observe_routes.py, servers.py, tool_gateway.py",
+      "verdict": "PASS",
+      "checks": [
+        "Zero in-memory fallback on DB failure (raises TAKEOVER_AUTHORITY_UNAVAILABLE)",
+        "Nonce INSERT failure never swallowed (raises TAKEOVER_NONCE_PERSISTENCE_FAILED)",
+        "Active HUMAN lease exclusivity enforced by partial unique index uq_browser_takeover_leases_active_human",
+        "Bounded lease TTL (<= 1800s) and monotonic generation verified",
+        "API reserves input receipt BEFORE RPC; Gateway re-verifies lease/generation/sequence/idempotency/digest BEFORE browser worker execution"
+      ]
+    },
+    "reviewer_b_search_quota_and_searxng": {
+      "scope": "search_router.py, web_fetch.py, executors.py, browser_executor.py, tool_gateway.py, compose.searxng.yaml, settings.yml",
+      "verdict": "PASS",
+      "checks": [
+        "Real product path wires db=db into UnifiedSearchRouter -> PostgresQuotaTracker",
+        "Production mode (require_durable_quota=True) fails closed on missing tenant/task/run context",
+        "Shared-credential multi-tenant accounting enforced via quota_scope=provider_account",
+        "SearXNG compose uses pinned image tag, mandatory secret env var, read-only rootfs, non-root UID, explicit internal allowlist"
+      ]
+    },
+    "reviewer_c_e2e_privacy_attestation_ci": {
+      "scope": "live_observe.py, privacy.py, test_camp_d_product_e2e.py, test_camp_d_r17_acceptance.py, ledger",
+      "verdict": "PASS",
+      "checks": [
+        "Real TCP RpcServer + RpcClient + HMAC + PostgreSQL + Playwright Chromium takeover E2E verified without _MockGateway",
+        "Worker identity binding added to verify_browser_isolation_attestation",
+        "All 3 Migration 0072 tables registered in PrivacyService with secret-free DSAR export and CASCADE erasure",
+        "All 94 local regression/acceptance tests, ruff check/format, and mypy (11 files) passed with 0 errors",
+        "Honest taxonomy preserved: CAMP-A/G remain INTERNAL_DEPENDENCY_PENDING; Docker-host/external-API gates remain IMPLEMENTED_WITH_EXTERNAL_GATE"
+      ]
+    }
+  },
+  "final_verdict": "PASS_CODE_ACCEPTED_PENDING_WAVE2_INTEGRATION_AND_EXTERNAL_GATES"
+}

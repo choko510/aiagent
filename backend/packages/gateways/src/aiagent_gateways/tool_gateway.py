@@ -22,6 +22,7 @@ import json
 import logging
 import os
 import re
+import secrets
 import time
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime
@@ -40,7 +41,7 @@ from aiagent_core.resources import ResourceClass, ResourceExhaustedError, Resour
 from aiagent_core.step4_gate import is_reserved_tool
 from aiagent_domain import canonical_json, is_uuid7, sha256_hex, uuid7
 from aiagent_domain.rpcwire import RpcError
-from aiagent_domain.tools import INTERNAL_TOOLS, PROFILE_TOOLS, TOOLS, ToolSpec
+from aiagent_domain.tools import ALL_REGISTERED_TOOLS, INTERNAL_TOOLS, PROFILE_TOOLS, TOOLS, ToolSpec
 from aiagent_mcp_adapter.canonical import digest
 from aiagent_mcp_adapter.contracts import RegistrySnapshot, ToolEntry, ToolRef
 from aiagent_mcp_adapter.errors import McpError
@@ -51,6 +52,7 @@ from psycopg.types.json import Jsonb
 from .executors import Destination, Executor, ExecutorFailed, ExecutorUnknown, valid_receipt
 from .mcp_authority import RunAdmission
 from .mcp_executor import McpCallContext
+from .search_router import PostgresSearchBudgetReserver
 
 log = logging.getLogger("aiagent.tool_gateway")
 SERVICE = {"type": "service", "id": "tool_gateway"}
@@ -105,9 +107,13 @@ def content_of(o: dict[str, Any]) -> str:
 class ToolGateway:
     _EXECUTOR_RESOURCE_CLASS: ClassVar[dict[str, ResourceClass]] = {
         "browser_fixture": "browser",
+        "camp_d_browser": "browser",
         "sandbox_cell": "build",
         "web_extraction": "parser",
         "artifact_gen": "build",
+        "camp_g_artifact": "build",
+        "camp_g_evidence": "parser",
+        "camp_a_pipeline": "tool",
         "multimodal": "parser",
     }
 
@@ -1022,7 +1028,34 @@ class ToolGateway:
             override = self._sandbox_executor_override.get()
             if override is not None:
                 return override
-        return self.executors.get(spec.executor)
+        existing = self.executors.get(spec.executor)
+        if existing is not None:
+            return existing
+        if spec.executor == "camp_d_browser" and "browser_fixture" in self.executors:
+            from .executors import CampDBrowserToolExecutor
+
+            adapter: Executor = CampDBrowserToolExecutor(self.db, browser_executor=self.executors["browser_fixture"])
+            self.executors["camp_d_browser"] = adapter
+            return adapter
+        if spec.executor == "camp_g_artifact" and "artifact_gen" in self.executors:
+            from .executors import CampGArtifactRevisionExecutor
+
+            adapter = CampGArtifactRevisionExecutor(self.db, artifact_gen_executor=self.executors["artifact_gen"])
+            self.executors["camp_g_artifact"] = adapter
+            return adapter
+        if spec.executor == "camp_g_evidence" and self.db is not None:
+            from .executors import CampGCanonicalEvidenceExecutor
+
+            adapter = CampGCanonicalEvidenceExecutor(self.db)
+            self.executors["camp_g_evidence"] = adapter
+            return adapter
+        if spec.executor == "camp_a_pipeline" and self.db is not None:
+            from .executors import CampASandboxPipelineExecutor
+
+            adapter = CampASandboxPipelineExecutor(self.db, tool_gateway=self)
+            self.executors["camp_a_pipeline"] = adapter
+            return adapter
+        return None
 
     # ------------------------------------------------------------------ mcp persistence helpers
     def _mcp_authority_obj(self) -> Any:
@@ -1205,6 +1238,36 @@ class ToolGateway:
         with self.db.conn() as c:
             prop = control.find_proposal(c, claim.tenant_id, claim.run_id, tool_call_id)
             hit = control.find_tool(c, claim.tenant_id, claim.run_id, tool_call_id)
+            if prop is None and "__pipe__" in tool_call_id:
+                parent_tc_id, pipe_idem = tool_call_id.split("__pipe__", 1)
+                parent_prop = control.find_proposal(c, claim.tenant_id, claim.run_id, parent_tc_id)
+                if parent_prop is not None and parent_prop[0].get("name") == "run_sandbox_pipeline":
+                    p_args = parent_prop[0].get("args") or {}
+                    p_id = str(p_args.get("pipeline_id") or "")
+                    for s in p_args.get("steps") or ():
+                        if not isinstance(s, dict):
+                            continue
+                        sid = str(s.get("step_id") or "")
+                        raw_idem = str(s.get("idempotency_key") or f"{p_id}:{sid}")
+                        expected_tag = sha256_hex(f"{p_id}:{raw_idem}")[:24]
+                        legacy_idem = re.sub(r"[^A-Za-z0-9_-]", "_", raw_idem)
+                        s_args = s.get("args") if isinstance(s.get("args"), dict) else {}
+                        deps = {str(d) for d in (s.get("depends_on") or ()) if str(d).strip()}
+                        if "_depends_outputs" in args:
+                            dep_out = args.get("_depends_outputs")
+                            if not deps or not isinstance(dep_out, dict) or not set(dep_out.keys()).issubset(deps):
+                                continue
+                        req_args_clean = {k: v for k, v in args.items() if k != "_depends_outputs"}
+                        if (
+                            pipe_idem in (expected_tag, legacy_idem)
+                            and s.get("tool_name") == tool
+                            and s_args == req_args_clean
+                        ):
+                            prop = (
+                                {"id": tool_call_id, "name": tool, "args": args},
+                                f"subagent:pipe_{re.sub(r'[^a-z0-9_-]', '_', parent_tc_id.lower())[:40]}",
+                            )
+                            break
         if prop is None or prop[0].get("name") != tool or prop[0].get("args") != args:
             raise RpcError("NOT_IN_HEAD", "tool call is not a committed proposal or differs from it")
         stream = prop[1]
@@ -1218,7 +1281,9 @@ class ToolGateway:
             return await asyncio.to_thread(self._deny, claim, tool_call_id, tool, "DEVELOPMENT_ONLY", stream)
         # STEP 4 names must remain fail-closed even if a registry/profile changes
         # before the PostgreSQL, Run/Goal/fence, effect-ledger and Sentinel adapters exist.
-        if is_reserved_tool(tool):
+        if is_reserved_tool(tool) and not (
+            tool in ALL_REGISTERED_TOOLS and ALL_REGISTERED_TOOLS[tool].executor == "camp_d_browser"
+        ):
             return await asyncio.to_thread(self._deny, claim, tool_call_id, tool, "STEP4_NOT_INTEGRATED", stream)
         pending = await asyncio.to_thread(self._load_durable_mcp_pending, claim, tool_call_id)
         if pending is not None:
@@ -1277,7 +1342,11 @@ class ToolGateway:
                         snapshot=snapshot,
                         entry=entry,
                     )
-        spec = TOOLS.get(tool)
+        from aiagent_domain.tools import get_tool_registry
+
+        if get_tool_registry().is_revoked(tool):
+            return await asyncio.to_thread(self._deny, claim, tool_call_id, tool, "TOOL_REVOKED", stream)
+        spec = ALL_REGISTERED_TOOLS.get(tool)
         if spec is None:
             return self._deny(claim, tool_call_id, tool, "unknown tool", stream)
         if not Draft202012Validator(spec.parameters).is_valid(args):
@@ -1489,7 +1558,7 @@ class ToolGateway:
         spec: ToolSpec | None = None,
         mcp_context: McpCallContext | None = None,
     ) -> dict[str, Any]:
-        spec = spec or TOOLS[tool]
+        spec = spec or ALL_REGISTERED_TOOLS[tool]
         executor = self._executor_for(spec)
         bind_fn = getattr(executor, "bind_request", None) if executor is not None else None
         bound_form: dict[str, Any] | None = None
@@ -1544,6 +1613,7 @@ class ToolGateway:
                         and tool in ("device_inspect_readonly", "device_action")
                         and "device" in self.executors
                     )
+                    or (stream == "main" and spec.executor == "camp_d_browser" and executor is not None)
                 )
             ):
                 needs_bind = True
@@ -1615,6 +1685,7 @@ class ToolGateway:
                 assert run is not None
                 from aiagent_artifact_generation.contracts import artgen_availability_decision
                 from aiagent_connectors.service import connector_availability_decision
+                from aiagent_core.capability_gate import evaluate_capability
                 from aiagent_intelligence import intelligence_availability_decision
                 from aiagent_multimodal.limits import mmi_availability_decision
                 from aiagent_web_extraction.service import web_extraction_availability_decision
@@ -1625,6 +1696,7 @@ class ToolGateway:
                     stream == "main"
                     and tool == "ingest_file_readonly"
                     and "multimodal" in self.executors
+                    and evaluate_capability("multimodal_general", profile=config.profile()).allowed
                     and mmi_availability_decision(profile=config.profile(), require_worker_rpc_secret=False)[0]
                 )
                 device_exec = self.executors.get("device")
@@ -1659,8 +1731,34 @@ class ToolGateway:
                     and "intelligence" in self.executors
                     and intelligence_availability_decision(profile=config.profile())[0]
                 )
+                from aiagent_domain.tools import get_tool_registry
+
+                reg_manifest = get_tool_registry().resolve(tool, include_revoked=False)
+                registry_profile_allowed = reg_manifest is not None and task["profile_code"] in reg_manifest.profiles
+                camp_d_browser_main = (
+                    stream == "main"
+                    and spec.executor == "camp_d_browser"
+                    and ("camp_d_browser" in self.executors or "browser_fixture" in self.executors)
+                )
+                camp_g_artifact_main = (
+                    stream == "main"
+                    and tool == "artifact_revision"
+                    and ("camp_g_artifact" in self.executors or "artifact_gen" in self.executors)
+                    and artgen_availability_decision(profile=config.profile())[0]
+                )
+                camp_g_evidence_main = (
+                    stream == "main"
+                    and tool == "canonical_evidence_query"
+                    and ("camp_g_evidence" in self.executors or self.db is not None)
+                )
+                camp_a_pipeline_main = (
+                    stream == "main"
+                    and tool == "run_sandbox_pipeline"
+                    and ("camp_a_pipeline" in self.executors or self.db is not None)
+                )
                 if (
                     tool not in PROFILE_TOOLS.get(task["profile_code"], ())
+                    and not registry_profile_allowed
                     and not (development_git and tool == "git.commit")
                     and mcp_context is None
                     and not (tool == "skill_read" and stream == "main" and "skill" in self.executors)
@@ -1670,6 +1768,10 @@ class ToolGateway:
                     and not artgen_main
                     and not connector_main
                     and not intelligence_main
+                    and not camp_d_browser_main
+                    and not camp_g_artifact_main
+                    and not camp_g_evidence_main
+                    and not camp_a_pipeline_main
                 ):
                     return self._finish_denied(
                         c,
@@ -2025,7 +2127,7 @@ class ToolGateway:
         spec: ToolSpec | None = None,
         mcp_context: McpCallContext | None = None,
     ) -> dict[str, Any]:
-        spec = spec or TOOLS[tool]
+        spec = spec or ALL_REGISTERED_TOOLS[tool]
         effect_key = f"{claim.tenant_id}:{intent['id']}"
         with self.db.tx() as c:
             prev = c.execute(
@@ -2234,8 +2336,11 @@ class ToolGateway:
 
             executor.context[effect_key] = {
                 "tool": tool,
+                "tool_call_id": tool_call_id,
+                "tool_gateway": self,
                 "tenant_id": claim.tenant_id,
                 "owner_user_id": claim.owner_user_id,
+                "workspace_id": str(intent.get("workspace_id") or args.get("workspaceId") or ""),
                 "task_id": claim.task_id,
                 "run_id": claim.run_id,
                 "intent_id": intent["id"],
@@ -2247,6 +2352,7 @@ class ToolGateway:
                 "restore_incarnation": claim.restore_incarnation,
                 "permit_issuer": _issue_hop_permit,
                 "reconcile_permit_issuer": _issue_reconcile_permit,
+                "budget_reserver": PostgresSearchBudgetReserver(self.db) if isinstance(self.db, Database) else None,
                 "bound_form": bound_form,
             }
         if tool == "git.commit":
@@ -2464,9 +2570,9 @@ class ToolGateway:
     def record_internal(self, claim: Claim, tool_call_id: str, tool: str, content: str) -> dict[str, Any]:
         """Framework-internal tool results (subagent `task`) enter HEAD only if grounded: the content must be exactly
         the final answer of a sub-agent stream committed in HEAD (by the Model Gateway) after the proposal."""
-        if tool not in INTERNAL_TOOLS or len(content) > MAX_CONTENT:
+        if (tool not in INTERNAL_TOOLS and tool != "run_sandbox_pipeline") or len(content) > MAX_CONTENT:
             raise RpcError("DENIED", "not an internal tool")
-        with self.db.tx() as c:
+        with self.db.tx(tenant=claim.tenant_id) as c:
             control.check_current(c, claim)
             prop = control.find_proposal(c, claim.tenant_id, claim.run_id, tool_call_id)
             if prop is None or prop[0].get("name") != tool:
@@ -2479,15 +2585,87 @@ class ToolGateway:
                 and any(t.get("id") == tool_call_id for t in e["checkpoint_json"].get("tool_calls", []))
             )
             if tool == "task":
-                finals = {
-                    e["checkpoint_json"].get("content")
-                    for e in entries
-                    if e["checkpoint_revision"] > prop_rev
-                    and e["stream"].startswith("subagent:")
-                    and e["entry_kind"] == "assistant"
-                    and not e["checkpoint_json"].get("tool_calls")
-                }
-                admitted = content in finals
+                prop_args = prop[0].get("args") or {}
+                sub_type = str(prop_args.get("subagent_type") or "").strip().lower()
+                if sub_type == "durable" or sub_type.startswith("durable:"):
+                    drow = c.execute(
+                        "SELECT id::text, child_task_id::text, child_run_id::text, status,"
+                        " verification_verdict, result_summary, evidence_ids_json, spent_micro_usd, error_message"
+                        " FROM agent.subagent_delegations"
+                        " WHERE tenant_id = %s AND parent_run_id = %s AND subagent_id = %s",
+                        (claim.tenant_id, claim.run_id, tool_call_id),
+                    ).fetchone()
+                    if drow is not None and str(drow["status"]) not in ("queued", "running", "paused"):
+                        verdict = str(drow.get("verification_verdict") or "INCONCLUSIVE").upper()
+                        st = str(drow["status"])
+                        admitted_ok = st == "completed" and verdict == "VERIFIED"
+                        expected = canonical_json(
+                            {
+                                "status": "DONE" if admitted_ok else "FAILED",
+                                "delegation_id": str(drow["id"]),
+                                "child_task_id": drow.get("child_task_id"),
+                                "child_run_id": drow.get("child_run_id"),
+                                "delegation_status": st,
+                                "verification_verdict": verdict,
+                                "result_summary": drow.get("result_summary") or "",
+                                "evidence_ids": list(drow.get("evidence_ids_json") or []),
+                                "spent_micro_usd": int(drow.get("spent_micro_usd") or 0),
+                                "error": drow.get("error_message"),
+                            }
+                        )
+                        admitted = content == expected
+                    else:
+                        admitted = False
+                else:
+                    finals = {
+                        e["checkpoint_json"].get("content")
+                        for e in entries
+                        if e["checkpoint_revision"] > prop_rev
+                        and e["stream"].startswith("subagent:")
+                        and e["entry_kind"] == "assistant"
+                        and not e["checkpoint_json"].get("tool_calls")
+                    }
+                    admitted = content in finals
+            elif tool == "run_sandbox_pipeline":
+                import json
+
+                prop_args = prop[0].get("args") or {}
+                p_id = str(prop_args.get("pipeline_id") or "")
+                prow = c.execute(
+                    "SELECT status, completed_outputs_json, artifact_refs_json, effect_receipts_json,"
+                    " failed_step_id, error_message"
+                    " FROM agent.sandbox_pipeline_runs"
+                    " WHERE tenant_id = %s AND run_id = %s AND pipeline_id = %s",
+                    (claim.tenant_id, claim.run_id, p_id),
+                ).fetchone()
+                if prow is not None and str(prow["status"]) in ("succeeded", "failed"):
+                    expected_payload = {
+                        "status": "DONE" if str(prow["status"]) == "succeeded" else "FAILED",
+                        "pipeline_id": p_id,
+                        "succeeded": str(prow["status"]) == "succeeded",
+                        "outputs": dict(prow["completed_outputs_json"] or {}),
+                        "artifact_refs": dict(prow["artifact_refs_json"] or {}),
+                        "effect_receipts": dict(prow["effect_receipts_json"] or {}),
+                        "failed_step_id": prow["failed_step_id"],
+                        "error": prow["error_message"],
+                    }
+                    admitted = content == canonical_json(expected_payload)
+                elif prow is None:
+                    try:
+                        parsed = json.loads(content)
+                    except ValueError:
+                        parsed = None
+                    admitted = (
+                        isinstance(parsed, dict)
+                        and str(parsed.get("pipeline_id") or "") == p_id
+                        and parsed.get("status") == "FAILED"
+                        and not parsed.get("succeeded")
+                        and not parsed.get("outputs")
+                        and not parsed.get("effect_receipts")
+                        and not parsed.get("artifact_refs")
+                    )
+                else:
+                    admitted = False
             else:
                 admitted = _grounded_read(content, entries, prop[0])
             o = outcome(
@@ -3017,6 +3195,204 @@ class ToolGateway:
         except BrowserError as exc:
             raise RpcError(exc.code) from None
 
+    async def browser_takeover_input(
+        self,
+        *,
+        tenant_id: str,
+        owner_user_id: str,
+        session_id: str,
+        event: dict[str, Any],
+        workspace_id: str | None = None,
+        lease_id: str | None = None,
+        generation: int | None = None,
+        sequence: int | None = None,
+        idempotency_key: str | None = None,
+        request_digest: str | None = None,
+    ) -> dict[str, Any]:
+        """Authenticated cross-process Human Takeover input RPC with pre-side-effect authority check (R17-02)."""
+        from urllib.parse import urlsplit
+
+        from aiagent_browser.takeover_controller import (
+            ALLOWED_TAKEOVER_INPUT_KINDS,
+            TakeoverError,
+            TakeoverHandoffManager,
+            TakeoverInputEvent,
+            compute_input_request_digest,
+        )
+
+        if not tenant_id.strip() or not owner_user_id.strip() or not is_uuid7(session_id):
+            raise RpcError("BAD_REQUEST")
+        kind = str(event.get("kind") or "").strip().lower()
+        if kind not in ALLOWED_TAKEOVER_INPUT_KINDS:
+            raise RpcError("UNSUPPORTED_INPUT_KIND")
+        raw_url = str(event["url"]) if event.get("url") is not None else None
+        if kind == "navigate" and raw_url is not None:
+            try:
+                scheme = urlsplit(raw_url.strip()).scheme.lower()
+            except ValueError:
+                scheme = ""
+            if scheme not in ("http", "https"):
+                raise RpcError("FORBIDDEN_NAVIGATION_SCHEME")
+
+        evt = TakeoverInputEvent(
+            kind=kind,  # type: ignore[arg-type]
+            x=float(event["x"]) if event.get("x") is not None else None,
+            y=float(event["y"]) if event.get("y") is not None else None,
+            selector=str(event["selector"]) if event.get("selector") is not None else None,
+            text=str(event["text"]) if event.get("text") is not None else None,
+            key=str(event["key"]) if event.get("key") is not None else None,
+            delta_x=int(event["deltaX"]) if event.get("deltaX") is not None else None,
+            delta_y=int(event["deltaY"]) if event.get("deltaY") is not None else None,
+            url=raw_url,
+            sensitive=bool(event.get("sensitive", False)),
+            sequence=sequence,
+            idempotency_key=idempotency_key,
+        )
+
+        ex = self._browser_executor()
+        if ex is None or not hasattr(ex, "forward_takeover_input"):
+            raise RpcError("UNAVAILABLE", "TAKEOVER_INPUT_SINK_UNAVAILABLE")
+
+        del compute_input_request_digest
+        exec_owner = f"gw:{secrets.token_hex(8)}"
+        claim_info: dict[str, Any] | None = None
+        if isinstance(self.db, Database):
+            if (
+                not lease_id
+                or not workspace_id
+                or generation is None
+                or sequence is None
+                or not idempotency_key
+                or not request_digest
+            ):
+                raise RpcError("TAKEOVER_LEASE_MISMATCH")
+
+            def _claim_gateway_execution() -> dict[str, Any]:
+                mgr = TakeoverHandoffManager(db=self.db)
+                return mgr.claim_gateway_input_execution(
+                    tenant_id=tenant_id,
+                    owner_id=owner_user_id,
+                    workspace_id=workspace_id,
+                    session_id=session_id,
+                    lease_id=lease_id,
+                    generation=generation,
+                    sequence=sequence,
+                    idempotency_key=idempotency_key,
+                    request_digest=request_digest,
+                    execution_owner=exec_owner,
+                    event=evt,
+                )
+
+            try:
+                claim_info = await asyncio.to_thread(_claim_gateway_execution)
+            except TakeoverError as exc:
+                raise RpcError(exc.code) from None
+
+            if claim_info.get("alreadyApplied"):
+                cached = dict(claim_info.get("cachedResult") or {})
+                return {
+                    "accepted": bool(cached.get("accepted", True)),
+                    "executed": bool(cached.get("executed", True)),
+                    "deduplicated": True,
+                    "kind": kind,
+                    "safeUrl": cached.get("safeUrl"),
+                    "executionOwner": claim_info.get("executionOwner"),
+                }
+
+        def _invoke_browser() -> Any:
+            try:
+                return ex.forward_takeover_input(
+                    session_id,
+                    evt,
+                    tenant_id=tenant_id,
+                    expected_generation=generation,
+                )
+            except TypeError:
+                return ex.forward_takeover_input(session_id, evt)
+
+        try:
+            result = await asyncio.to_thread(_invoke_browser)
+        except BrowserError as exc:
+            if isinstance(self.db, Database) and lease_id and workspace_id and idempotency_key and request_digest:
+                try:
+                    mgr = TakeoverHandoffManager(db=self.db)
+                    await asyncio.to_thread(
+                        mgr.finalize_human_input,
+                        tenant_id=tenant_id,
+                        owner_id=owner_user_id,
+                        workspace_id=workspace_id,
+                        session_id=session_id,
+                        lease_id=lease_id,
+                        idempotency_key=idempotency_key,
+                        request_digest=request_digest,
+                        event=evt,
+                        input_count=int((claim_info or {}).get("inputCount", sequence or 1)),
+                        status="REJECTED" if exc.code in ("TAKEOVER_GENERATION_STALE", "SESSION_CLOSED") else "UNKNOWN",
+                        sink_result=None,
+                        expected_generation=generation,
+                        execution_owner=exec_owner,
+                    )
+                except Exception:
+                    pass
+            raise RpcError(exc.code) from None
+        except Exception as exc:
+            if isinstance(self.db, Database) and lease_id and workspace_id and idempotency_key and request_digest:
+                try:
+                    mgr = TakeoverHandoffManager(db=self.db)
+                    await asyncio.to_thread(
+                        mgr.finalize_human_input,
+                        tenant_id=tenant_id,
+                        owner_id=owner_user_id,
+                        workspace_id=workspace_id,
+                        session_id=session_id,
+                        lease_id=lease_id,
+                        idempotency_key=idempotency_key,
+                        request_digest=request_digest,
+                        event=evt,
+                        input_count=int((claim_info or {}).get("inputCount", sequence or 1)),
+                        status="UNKNOWN",
+                        sink_result=None,
+                        expected_generation=generation,
+                        execution_owner=exec_owner,
+                    )
+                except Exception:
+                    pass
+            raise RpcError("TAKEOVER_INPUT_EXECUTION_FAILED", str(exc)[:200]) from None
+
+        out_res = (
+            {
+                "accepted": bool(result.get("accepted", True)),
+                "executed": bool(result.get("executed", True)),
+                "kind": kind,
+                "safeUrl": result.get("safeUrl"),
+                "executionOwner": exec_owner,
+            }
+            if isinstance(result, dict)
+            else {"accepted": True, "executed": True, "kind": kind, "executionOwner": exec_owner}
+        )
+        if isinstance(self.db, Database) and lease_id and workspace_id and idempotency_key and request_digest:
+            try:
+                mgr = TakeoverHandoffManager(db=self.db)
+                await asyncio.to_thread(
+                    mgr.finalize_human_input,
+                    tenant_id=tenant_id,
+                    owner_id=owner_user_id,
+                    workspace_id=workspace_id,
+                    session_id=session_id,
+                    lease_id=lease_id,
+                    idempotency_key=idempotency_key,
+                    request_digest=request_digest,
+                    event=evt,
+                    input_count=int((claim_info or {}).get("inputCount", sequence or 1)),
+                    status="APPLIED",
+                    sink_result=out_res,
+                    expected_generation=generation,
+                    execution_owner=exec_owner,
+                )
+            except TakeoverError as exc:
+                raise RpcError(exc.code) from None
+        return out_res
+
     # ------------------------------------------------------------------ reconciliation (operator / api)
     async def reconcile(self, tenant_id: str, intent_id: str, *, owner_user_id: str | None = None) -> dict[str, Any]:
         initial = self.db.one(
@@ -3033,7 +3409,7 @@ class ToolGateway:
             raise RpcError("NOT_FOUND")
         if initial["status_code"] not in ("UNKNOWN", "SENDING"):
             return {"status": initial["status_code"]}
-        spec = TOOLS[initial["tool_key"]]
+        spec = ALL_REGISTERED_TOOLS[initial["tool_key"]]
         if spec.risk_class != "read" and initial.get("side_effect_outcome") not in ("SENDING", "UNKNOWN"):
             return {"status": initial["status_code"]}
         executor = self.executors.get(spec.executor)

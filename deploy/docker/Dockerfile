@@ -1,4 +1,4 @@
-# aiagent-md Docker-first backend images (D3-F, D4-D, R1-01, R1-09).
+# aiagent-md Docker-first backend images (D3-F, D4-D, R1-01, R1-09, CAMP-G R1).
 # Multi-stage, reproducible, multi-arch (linux/amd64, linux/arm64) build.
 # Each service image carries ONLY its required package set:
 #   - api, runtime, sentinel, migrate do NOT depend on playwright (/opt/venv/bin/playwright absent)
@@ -7,6 +7,13 @@
 #       * libatomic1 (~9 KB) is ALWAYS installed when Playwright's Node driver is present.
 #       * Chromium is installed when INSTALL_BROWSER=auto (default) or INSTALL_BROWSER=1.
 #       * Passing INSTALL_BROWSER=0 skips the Chromium binary while preserving Playwright driver deps.
+#   - api, gateways, and all include aiagent-multimodal / aiagent-artifact-generation and install:
+#       * tesseract-ocr + tesseract-ocr-eng + tesseract-ocr-jpn (OCR runtime)
+#       * poppler-utils (pdftoppm / PDF rasterization utilities)
+#       * fonts-ipafont-gothic (~12.2 MiB installed, IPA Font License v1.0, static .ttf for ReportLab/Matplotlib;
+#         chosen over fonts-noto-cjk ~91.0 MiB .ttc to keep images lean while ensuring full Japanese glyph coverage).
+#   - runtime, sentinel, and migrate do NOT include aiagent-multimodal or aiagent-artifact-generation
+#     and therefore stay lean without OCR, Poppler, or CJK font packages.
 ARG PYTHON_IMAGE=python:3.13-slim@sha256:e48f59cdba69a3cbd9ed2cf0f348d90d45a8d350d98134cf1070bc106ee9ed90
 
 FROM ${PYTHON_IMAGE} AS build
@@ -53,6 +60,15 @@ RUN if [ -x /opt/venv/bin/playwright ]; then \
         /opt/venv/bin/playwright install --with-deps chromium && \
         chmod -R a+rX /opt/pw-browsers; \
       fi && \
+      rm -rf /var/lib/apt/lists/* /tmp/*; \
+    fi
+RUN if /opt/venv/bin/python -c "import importlib.util, sys; sys.exit(0 if (importlib.util.find_spec('aiagent_multimodal') or importlib.util.find_spec('aiagent_artifact_generation')) else 1)"; then \
+      apt-get update && apt-get install -y --no-install-recommends \
+        tesseract-ocr \
+        tesseract-ocr-eng \
+        tesseract-ocr-jpn \
+        poppler-utils \
+        fonts-ipafont-gothic && \
       rm -rf /var/lib/apt/lists/* /tmp/*; \
     fi
 USER 10001:10001

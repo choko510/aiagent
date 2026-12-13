@@ -3,11 +3,15 @@ name = "aiagent-multimodal"
 version = "0.1.0"
 description = "Safe multimodal ingestion: bounded intake, isolated parsing, grounded locators"
 requires-python = ">=3.12,<3.14"
-dependencies = ["cryptography==50.0.2"]
+dependencies = [
+  "cryptography==50.0.2",
+  "pdfplumber>=0.11.10,<0.12",
+  "Pillow>=12.2,<14",
+]
 
 [project.optional-dependencies]
-pdf = ["pdfplumber>=0.11.10,<0.12"]
-image = ["Pillow>=12.2,<14"]
+pdf = []
+image = []
 xlsx = []
 office = []
 asr = ["numpy>=2.0,<3", "onnxruntime>=1.24.4"]

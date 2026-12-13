@@ -1,0 +1,221 @@
+{
+  "schemaVersion": "1.0",
+  "task": "R16-15",
+  "generatedAtUtc": "2026-12-12T13:17:00Z",
+  "reviewers": [
+    {
+      "id": "Reviewer-A",
+      "scope": "planner.py, planner_store.py, adapter.py, agent.py, pipelines.py, tool_registry.py",
+      "findingsCount": 12
+    },
+    {
+      "id": "Reviewer-B",
+      "scope": "subagent.py, commands.py, model_gateway.py, middleware.py, privacy.py, 0072 migration",
+      "findingsCount": 8
+    },
+    {
+      "id": "Reviewer-C",
+      "scope": "outcome_check.py, worker.py, test_camp_a_r16_closure_pg.py",
+      "findingsCount": 7
+    }
+  ],
+  "summary": {
+    "totalFindings": 27,
+    "p0": 4,
+    "p1": 14,
+    "p2": 9,
+    "resolved": 27,
+    "open": 0
+  },
+  "findings": [
+    {
+      "id": "REV-A-1",
+      "severity": "P0",
+      "file": "pipelines.py",
+      "status": "RESOLVED",
+      "resolution": "_authorize returns False on denial; SandboxToolPipeline.run requires auth_res is True"
+    },
+    {
+      "id": "REV-A-2",
+      "severity": "P0",
+      "file": "pipelines.py",
+      "status": "RESOLVED",
+      "resolution": "Checkpoint resume fails closed immediately on UNKNOWN effect receipt"
+    },
+    {
+      "id": "REV-A-3",
+      "severity": "P1",
+      "file": "pipelines.py",
+      "status": "RESOLVED",
+      "resolution": "Reject non-success gateway statuses, persist UNKNOWN on TimeoutError, preserve attempts on final save"
+    },
+    {
+      "id": "REV-A-4",
+      "severity": "P1",
+      "file": "agent.py, planner.py",
+      "status": "RESOLVED",
+      "resolution": "Catch GraphInterrupt alongside AwaitingApproval; resume WAITING_APPROVAL/WAITING_INPUT in next_step_for_tool"
+    },
+    {
+      "id": "REV-A-5",
+      "severity": "P1",
+      "file": "agent.py",
+      "status": "RESOLVED",
+      "resolution": "Regex-strip model-emitted <immutable_runtime_state> and unconditionally prepend fresh state block"
+    },
+    {
+      "id": "REV-A-6",
+      "severity": "P1",
+      "file": "adapter.py",
+      "status": "RESOLVED",
+      "resolution": "Merge dynamic skill_read, ingest_file_readonly, connector_invoke_readonly, and cap_tools into allowed_tools"
+    },
+    {
+      "id": "REV-A-7",
+      "severity": "P1",
+      "file": "adapter.py",
+      "status": "RESOLVED",
+      "resolution": "Map USER_INPUT_REQUIRED to WAITING_INPUT in _CODE_TO_STATUS"
+    },
+    {
+      "id": "REV-A-8",
+      "severity": "P1",
+      "file": "planner.py, agent.py",
+      "status": "RESOLVED",
+      "resolution": "Serialize/restore seen_evidence_digests, track real spend delta, short-circuit repeated tool call on REPLAN"
+    },
+    {
+      "id": "REV-A-9",
+      "severity": "P1",
+      "file": "planner_store.py",
+      "status": "RESOLVED",
+      "resolution": "Lock agent.runs FOR UPDATE on any CAS arg; fail closed when GoalSpec missing on restore"
+    },
+    {
+      "id": "REV-A-10",
+      "severity": "P2",
+      "file": "agent.py",
+      "status": "RESOLVED",
+      "resolution": "Catch PlanValidationError in awrap_tool_call and raise GatewayRejected('PLAN_CONSTRAINT_VIOLATION')"
+    },
+    {
+      "id": "REV-A-11",
+      "severity": "P2",
+      "file": "planner.py",
+      "status": "RESOLVED",
+      "resolution": "Support JSON quotes in _REQ_ID_RE, cancel READY/WAITING steps, include network_destinations/workspace_scope/parent_authority_ref in hash & preservation checks"
+    },
+    {
+      "id": "REV-A-12",
+      "severity": "P2",
+      "file": "tool_registry.py",
+      "status": "RESOLVED",
+      "resolution": "Register CAMP-D browser contracts under profiles=('browser', 'web')"
+    },
+    {
+      "id": "REV-B-1",
+      "severity": "P1",
+      "file": "model_gateway.py",
+      "status": "RESOLVED",
+      "resolution": "Verified opt-in AIAGENT_MODEL_REQUIRE_VERIFIED_CAPABILITY=1 contract (required by Real Production Compose E2E which runs AIAGENT_PROFILE=production with unverified fixture provider)"
+    },
+    {
+      "id": "REV-B-2",
+      "severity": "P1",
+      "file": "model_gateway.py",
+      "status": "RESOLVED",
+      "resolution": "Remove fail-open except Exception around child_reserved_cost; guard with to_regclass using fetchall"
+    },
+    {
+      "id": "REV-B-3",
+      "severity": "P1",
+      "file": "privacy.py",
+      "status": "RESOLVED",
+      "resolution": "Match control_command_receipts by task target_id, approval target_id, and user actor_user_id even when subject has 0 tasks"
+    },
+    {
+      "id": "REV-B-4",
+      "severity": "P1",
+      "file": "privacy.py, privacy-data-inventory.json",
+      "status": "RESOLVED",
+      "resolution": "Remove task_goal_specs from pg_task_goal_revisions; export all 6 0072 tables under 'camp_a_runtime_state' including parent_authority_json"
+    },
+    {
+      "id": "REV-B-5",
+      "severity": "P2",
+      "file": "privacy.py, privacy-data-inventory.json",
+      "status": "RESOLVED",
+      "resolution": "Set retention_supported=False on pg_camp_a_runtime_state and include it in preview_erasure matchingCounts"
+    },
+    {
+      "id": "REV-B-6",
+      "severity": "P2",
+      "file": "middleware.py",
+      "status": "RESOLVED",
+      "resolution": "Add MiddlewareChain.revoke_hook() to revoke hooks in place and fail closed"
+    },
+    {
+      "id": "REV-B-7",
+      "severity": "P2",
+      "file": "subagent.py",
+      "status": "RESOLVED",
+      "resolution": "Derive depth via (child_run_id OR child_task_id) and include deadline_at in child_spec_canonical"
+    },
+    {
+      "id": "REV-B-8",
+      "severity": "P2",
+      "file": "commands.py",
+      "status": "RESOLVED",
+      "resolution": "Query run_cost_settlement_summary on child cancel propagation and record GREATEST(spent_micro_usd, child_spent)"
+    },
+    {
+      "id": "REV-C-1",
+      "severity": "P0",
+      "file": "worker.py",
+      "status": "RESOLVED",
+      "resolution": "Fix _refresh_live_middleware_state query column to status_code and check ('CANCELLED', 'CANCELLING')"
+    },
+    {
+      "id": "REV-C-2",
+      "severity": "P0",
+      "file": "worker.py",
+      "status": "RESOLVED",
+      "resolution": "Verified R7-02 async memory_extract outbox contract: RuntimeWorker.handle() must NOT run legacy synchronous duplicate extraction (confirmed by test_r5_2_runtime_worker_autonomous_post_task_memory_extraction_via_model_gateway)"
+    },
+    {
+      "id": "REV-C-3",
+      "severity": "P1",
+      "file": "worker.py",
+      "status": "RESOLVED",
+      "resolution": "Settle child delegations after finish_segment succeeds in FINAL, CANCELLED, BUDGET, REVOKED, and FAILED branches + WAITING_INPUT handling"
+    },
+    {
+      "id": "REV-C-4",
+      "severity": "P1",
+      "file": "outcome_check.py",
+      "status": "RESOLVED",
+      "resolution": "Remove '' from success statuses, add pending_approval/expired/stale_goal/revoked/budget_exhausted, and fail closed on unrecognized statuses"
+    },
+    {
+      "id": "REV-C-5",
+      "severity": "P1",
+      "file": "outcome_check.py",
+      "status": "RESOLVED",
+      "resolution": "Return INCONCLUSIVE on no-criteria execution task when only rejected evidence exists; include plan_incomplete_steps & evidence_store in classify_task_verification_kind"
+    },
+    {
+      "id": "REV-C-6",
+      "severity": "P2",
+      "file": "worker.py",
+      "status": "RESOLVED",
+      "resolution": "Include active child delegations in plan_incomplete_steps"
+    },
+    {
+      "id": "REV-C-7",
+      "severity": "P2",
+      "file": "test_camp_a_r16_closure_pg.py",
+      "status": "RESOLVED",
+      "resolution": "Added real-PG regression tests covering all 9 CanonicalEvidenceRef checks, _verify_final_outcome, _refresh_live_middleware_state, revoke_hook, and pipeline P0 fixes"
+    }
+  ]
+}

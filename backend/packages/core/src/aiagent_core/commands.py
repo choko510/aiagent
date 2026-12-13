@@ -120,6 +120,7 @@ def create_task_tx(
     allowed_models: list[str] | None = None,
     deadline_at: datetime | str | None = None,
     initial_history: list[dict[str, Any]] | None = None,
+    goal_spec: dict[str, Any] | None = None,
 ) -> dict[str, str]:
     """Task + goal revision 1 + Run attempt 1 + seed HEAD entry + events + run.start outbox, inside caller's TX."""
     _require_commands_admission()
@@ -236,6 +237,16 @@ def create_task_tx(
         )
         prev_snap = snap
     c.execute("UPDATE agent.tasks SET active_run_id=%s WHERE tenant_id=%s AND id=%s", (run_id, tenant_id, task_id))
+    _persist_task_goal_spec(
+        c,
+        tenant_id=tenant_id,
+        task_id=task_id,
+        goal_revision=1,
+        owner_user_id=owner_user_id,
+        goal_text=goal,
+        source="user",
+        goal_spec=goal_spec,
+    )
     append_event(
         c,
         tenant_id=tenant_id,
@@ -282,6 +293,7 @@ def submit_task(
     model: str | None = None,
     deadline_at: datetime | str | None = None,
     idempotency_key: str | None = None,
+    goal_spec: dict[str, Any] | None = None,
 ) -> dict[str, str]:
     profile = profile or "default"
     if profile not in DEFAULT_MODELS:
@@ -313,6 +325,7 @@ def submit_task(
             actor=s.actor,
             allowed_models=[model] if model is not None else None,
             deadline_at=deadline_at,
+            goal_spec=goal_spec,
         )
         _idem_end(c, s, "task.submit", idempotency_key, out)
         return out
@@ -332,13 +345,363 @@ def _lock_owned(c: psycopg.Connection[Row], s: Scope, task_id: str) -> tuple[Row
     return task, run
 
 
-def steer(db: Database, s: Scope, task_id: str, goal: str, expected_goal_revision: int) -> dict[str, str]:
+def parse_if_match_revision(if_match: str | None) -> int | None:
+    """Parse HTTP If-Match header ('3', '"3"', 'W/"3"') into an integer revision."""
+    if not if_match:
+        return None
+    cleaned = if_match.strip()
+    if cleaned.startswith("W/"):
+        cleaned = cleaned[2:].strip()
+    cleaned = cleaned.strip('"').strip("'")
+    if not cleaned:
+        return None
+    try:
+        val = int(cleaned)
+    except ValueError:
+        raise CommandError("INVALID_IF_MATCH", 400) from None
+    if val < 1:
+        raise CommandError("INVALID_IF_MATCH", 400)
+    return val
+
+
+def _lookup_control_receipt(
+    c: Any,
+    *,
+    tenant_id: str,
+    actor_user_id: str,
+    command_kind: str,
+    target_id: str,
+    idempotency_key: str | None,
+    request_sha256: str,
+) -> dict[str, str] | None:
+    if not idempotency_key:
+        return None
+    row = c.execute(
+        "SELECT request_sha256, response_json FROM agent.control_command_receipts"
+        " WHERE tenant_id=%s AND actor_user_id=%s AND command_kind=%s AND target_id=%s AND idempotency_key=%s",
+        (tenant_id, actor_user_id, command_kind, target_id, idempotency_key),
+    ).fetchone()
+    if row is None:
+        return None
+    if str(row["request_sha256"]) != request_sha256:
+        raise CommandError("IDEMPOTENCY_KEY_CONFLICT", 409)
+    resp = dict(row["response_json"])
+    return {str(k): str(v) for k, v in resp.items()}
+
+
+def _save_control_receipt(
+    c: Any,
+    *,
+    tenant_id: str,
+    actor_user_id: str,
+    command_kind: str,
+    target_id: str,
+    idempotency_key: str | None,
+    request_sha256: str,
+    expected_revision: int | None,
+    resulting_revision: int | None,
+    response: dict[str, str],
+) -> None:
+    if not idempotency_key:
+        return
+    c.execute(
+        "INSERT INTO agent.control_command_receipts("
+        " id, tenant_id, actor_user_id, command_kind, target_id, idempotency_key,"
+        " request_sha256, expected_revision, resulting_revision, http_status, response_json)"
+        " VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,200,%s)"
+        " ON CONFLICT (tenant_id, actor_user_id, command_kind, target_id, idempotency_key) DO NOTHING",
+        (
+            uuid7(),
+            tenant_id,
+            actor_user_id,
+            command_kind,
+            target_id,
+            idempotency_key,
+            request_sha256,
+            expected_revision,
+            resulting_revision,
+            Jsonb(response),
+        ),
+    )
+
+
+def _persist_task_goal_spec(
+    c: Any,
+    *,
+    tenant_id: str,
+    task_id: str,
+    goal_revision: int,
+    owner_user_id: str,
+    goal_text: str,
+    source: str = "user",
+    goal_spec: dict[str, Any] | None = None,
+) -> None:
+    exists = c.execute("SELECT to_regclass('agent.task_goal_specs') IS NOT NULL AS ok").fetchone()
+    if exists is None or not bool(exists["ok"]):
+        return
+    c.execute("SELECT set_config('aiagent.tenant_id', %s, true)", (tenant_id,))
+    spec = goal_spec or {}
+    objective = str(spec.get("objective") or goal_text).strip() or goal_text
+    hard_constraints = [
+        str(x).strip() for x in (spec.get("hard_constraints") or spec.get("constraints") or []) if str(x).strip()
+    ]
+    soft_preferences = [str(x).strip() for x in (spec.get("soft_preferences") or []) if str(x).strip()]
+    acceptance_criteria = [str(x).strip() for x in (spec.get("acceptance_criteria") or []) if str(x).strip()]
+    raw_allowed = spec.get("allowed_tools")
+    allowed_tools: list[str] | None = (
+        sorted({str(x).strip() for x in raw_allowed if str(x).strip()}) if raw_allowed is not None else None
+    )
+    forbidden_actions = sorted(
+        {str(x).strip() for x in (spec.get("forbidden_actions") or spec.get("forbidden_tools") or []) if str(x).strip()}
+    )
+    required_approvals = [str(x).strip() for x in (spec.get("required_approvals") or []) if str(x).strip()]
+    evidence_requirements = [str(x).strip() for x in (spec.get("evidence_requirements") or []) if str(x).strip()]
+    budget_micro_usd = spec.get("budget_micro_usd")
+    if budget_micro_usd is not None:
+        budget_micro_usd = max(0, int(budget_micro_usd))
+    deadline_at = spec.get("deadline_at")
+    goal_id = str(spec.get("goal_id") or f"goal:{task_id}:r{goal_revision}")
+    canonical = {
+        "goal_id": goal_id,
+        "objective": objective,
+        "acceptance_criteria": acceptance_criteria,
+        "hard_constraints": hard_constraints,
+        "soft_preferences": soft_preferences,
+        "allowed_tools": allowed_tools,
+        "forbidden_actions": forbidden_actions,
+        "budget_micro_usd": budget_micro_usd,
+        "deadline_at": deadline_at,
+        "required_approvals": required_approvals,
+        "evidence_requirements": evidence_requirements,
+        "source": source,
+    }
+    c.execute(
+        "INSERT INTO agent.task_goal_specs("
+        " id, tenant_id, task_id, goal_revision, owner_user_id, goal_id, objective,"
+        " acceptance_criteria_json, hard_constraints_json, soft_preferences_json,"
+        " allowed_tools_json, forbidden_actions_json, budget_micro_usd, deadline_at,"
+        " required_approvals_json, evidence_requirements_json, source, immutable_sha256)"
+        " VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)"
+        " ON CONFLICT (tenant_id, task_id, goal_revision) DO NOTHING",
+        (
+            uuid7(),
+            tenant_id,
+            task_id,
+            goal_revision,
+            owner_user_id,
+            goal_id,
+            objective,
+            Jsonb(acceptance_criteria),
+            Jsonb(hard_constraints),
+            Jsonb(soft_preferences),
+            Jsonb(allowed_tools) if allowed_tools is not None else None,
+            Jsonb(forbidden_actions),
+            budget_micro_usd,
+            deadline_at,
+            Jsonb(required_approvals),
+            Jsonb(evidence_requirements),
+            source,
+            sha256_hex(canonical),
+        ),
+    )
+
+
+def _propagate_children_control(
+    c: Any,
+    *,
+    tenant_id: str,
+    parent_task_id: str,
+    action: str,
+    actor: dict[str, Any] | None = None,
+    owner_user_id: str | None = None,
+) -> int:
+    """Recursively propagate cancel/pause/resume from a parent task to all active descendant tasks & delegations."""
+    desc_rows = c.execute(
+        """
+        WITH RECURSIVE tree AS (
+            SELECT id, 1 AS depth
+            FROM agent.tasks
+            WHERE tenant_id = %s AND parent_task_id = %s
+            UNION ALL
+            SELECT t.id, tree.depth + 1
+            FROM agent.tasks t
+            JOIN tree ON t.parent_task_id = tree.id
+            WHERE t.tenant_id = %s AND tree.depth < 8
+        )
+        SELECT id FROM tree
+        """,
+        (tenant_id, parent_task_id, tenant_id),
+    ).fetchall()
+    desc_ids = [str(r["id"]) for r in desc_rows]
+    if not desc_ids:
+        return 0
+    children = c.execute(
+        "SELECT t.id AS task_id, t.active_run_id AS run_id, t.goal_revision, t.owner_user_id,"
+        " r.status_code AS run_status, r.record_version AS run_ver,"
+        " coalesce(r.lease_expires_at > now(), false) AS live"
+        " FROM agent.tasks t"
+        " JOIN agent.runs r ON r.tenant_id = t.tenant_id AND r.id = t.active_run_id"
+        " WHERE t.tenant_id=%s AND t.id = ANY(%s::uuid[])"
+        " AND r.status_code NOT IN ('SUCCEEDED','PARTIAL','FAILED','CANCELLED','EXPIRED','BUDGET_EXHAUSTED')"
+        " ORDER BY t.id ASC"
+        " FOR UPDATE OF t, r",
+        (tenant_id, desc_ids),
+    ).fetchall()
+    count = 0
+    eff_actor = actor or {"type": "service", "id": "parent_control_propagation"}
+    for ch in children:
+        ch_owner = owner_user_id or str(ch["owner_user_id"])
+        if action == "cancel":
+            pending = c.execute(
+                "SELECT count(*) AS n FROM agent.tool_intents WHERE tenant_id=%s AND run_id=%s"
+                " AND status_code IN ('SENDING','UNKNOWN')",
+                (tenant_id, ch["run_id"]),
+            ).fetchone()
+            leased = ch["run_status"] in ("CLAIMED", "RUNNING") and bool(ch["live"])
+            if leased:
+                target = "CANCELLING"
+            elif pending and int(pending["n"]) > 0:
+                target = "WAITING_RECONCILIATION"
+            else:
+                target = "CANCELLED"
+            c.execute(
+                "UPDATE agent.runs SET cancel_requested=true, status_code=%s,"
+                " ended_at=CASE WHEN %s THEN now() ELSE ended_at END,"
+                " record_version=record_version+1, updated_at=now() WHERE tenant_id=%s AND id=%s",
+                (target, target == "CANCELLED", tenant_id, ch["run_id"]),
+            )
+            c.execute(
+                "UPDATE agent.approval_records SET decision_code='REVOKED', decided_at=now(), record_version=record_version+1"
+                " WHERE tenant_id=%s AND run_id=%s AND decision_code='PENDING'",
+                (tenant_id, ch["run_id"]),
+            )
+            c.execute(
+                "UPDATE agent.tasks SET status_code=%s, record_version=record_version+1, updated_at=now()"
+                " WHERE tenant_id=%s AND id=%s",
+                (target, tenant_id, ch["task_id"]),
+            )
+            spend_row = c.execute(
+                "SELECT spend_micro_usd FROM agent.run_cost_settlement_summary(%s::uuid, %s::uuid)",
+                (tenant_id, ch["run_id"]),
+            ).fetchone()
+            child_spent = (
+                max(0, int(spend_row["spend_micro_usd"]))
+                if spend_row is not None and spend_row.get("spend_micro_usd") is not None
+                else 0
+            )
+            c.execute(
+                "UPDATE agent.subagent_delegations SET status='cancelled', reserved_micro_usd=0,"
+                " spent_micro_usd=GREATEST(spent_micro_usd, %s),"
+                " updated_at=now(), settled_at=COALESCE(settled_at, now())"
+                " WHERE tenant_id=%s AND child_task_id=%s AND status NOT IN ('completed','failed','cancelled','budget_exceeded')",
+                (child_spent, tenant_id, ch["task_id"]),
+            )
+            count += 1
+        elif action == "pause":
+            target = (
+                "PAUSED" if ch["run_status"] in ("CREATED", "WAITING_APPROVAL", "WAITING_INPUT") else ch["run_status"]
+            )
+            c.execute(
+                "UPDATE agent.runs SET pause_requested=true, status_code=%s, record_version=record_version+1, updated_at=now()"
+                " WHERE tenant_id=%s AND id=%s",
+                (target, tenant_id, ch["run_id"]),
+            )
+            if target == "PAUSED":
+                c.execute(
+                    "UPDATE agent.tasks SET status_code='PAUSED', record_version=record_version+1, updated_at=now()"
+                    " WHERE tenant_id=%s AND id=%s",
+                    (tenant_id, ch["task_id"]),
+                )
+            c.execute(
+                "UPDATE agent.subagent_delegations SET status='paused', updated_at=now()"
+                " WHERE tenant_id=%s AND child_task_id=%s AND status IN ('queued','running')",
+                (tenant_id, ch["task_id"]),
+            )
+            count += 1
+        elif action == "resume":
+            c.execute(
+                "UPDATE agent.runs SET pause_requested=false, record_version=record_version+1, updated_at=now()"
+                " WHERE tenant_id=%s AND id=%s",
+                (tenant_id, ch["run_id"]),
+            )
+            if ch["run_status"] == "PAUSED":
+                c.execute(
+                    "UPDATE agent.tasks SET status_code='RUNNING', record_version=record_version+1, updated_at=now()"
+                    " WHERE tenant_id=%s AND id=%s AND status_code='PAUSED'",
+                    (tenant_id, ch["task_id"]),
+                )
+            ev = append_event(
+                c,
+                tenant_id=tenant_id,
+                aggregate_type="run",
+                aggregate_id=str(ch["run_id"]),
+                kind="run.state_changed",
+                payload={"from": ch["run_status"], "to": ch["run_status"], "cause": "parent_resume"},
+                actor=eff_actor,
+                owner_user_id=ch_owner,
+                task_id=str(ch["task_id"]),
+                run_id=str(ch["run_id"]),
+            )
+            enqueue_run_job(
+                c,
+                tenant_id=tenant_id,
+                task_id=str(ch["task_id"]),
+                run_id=str(ch["run_id"]),
+                kind="run.resume",
+                goal_revision=int(ch["goal_revision"]),
+                dedupe_key=f"run:{ch['run_id']}:parent-resume:{ch['run_ver']}",
+                event_id=ev,
+            )
+            c.execute(
+                "UPDATE agent.subagent_delegations SET status='running', updated_at=now()"
+                " WHERE tenant_id=%s AND child_task_id=%s AND status='paused'",
+                (tenant_id, ch["task_id"]),
+            )
+            count += 1
+    return count
+
+
+def steer(
+    db: Database,
+    s: Scope,
+    task_id: str,
+    goal: str,
+    expected_goal_revision: int,
+    *,
+    idempotency_key: str | None = None,
+    if_match: str | None = None,
+    goal_spec: dict[str, Any] | None = None,
+) -> dict[str, str]:
     """New immutable goal revision (CAS on goal_revision). Old approvals/intents/snapshots become stale; the active
     run gets the new goal as a HEAD user entry and a resume job. The worker's old claim is refused at its next
     admission (StaleGoal), never silently continued."""
     _require_commands_admission()
+    expected_rec_ver = parse_if_match_revision(if_match)
+    req_hash = sha256_hex(
+        {
+            "op": "steer",
+            "taskId": task_id,
+            "goal": goal,
+            "expectedGoalRevision": expected_goal_revision,
+            "ifMatch": expected_rec_ver,
+            "goalSpec": goal_spec,
+        }
+    )
     with db.tx(tenant=s.tenant_id) as c:
         task, run = _lock_owned(c, s, task_id)
+        cached = _lookup_control_receipt(
+            c,
+            tenant_id=s.tenant_id,
+            actor_user_id=s.user_id,
+            command_kind="steer",
+            target_id=task_id,
+            idempotency_key=idempotency_key,
+            request_sha256=req_hash,
+        )
+        if cached is not None:
+            return cached
+        if expected_rec_ver is not None and int(task["record_version"]) != expected_rec_ver:
+            raise CommandError("PRECONDITION_FAILED", 412)
         if task["status_code"] in TERMINAL or run["status_code"] in TERMINAL:
             raise CommandError("TERMINAL", 409)
         if run["cancel_requested"]:
@@ -421,17 +784,70 @@ def steer(db: Database, s: Scope, task_id: str, goal: str, expected_goal_revisio
             dedupe_key=f"run:{run['id']}:steer:{rev}",
             event_id=ev,
         )
-        return {"taskId": task_id, "goalRevision": str(rev)}
+        _persist_task_goal_spec(
+            c,
+            tenant_id=s.tenant_id,
+            task_id=task_id,
+            goal_revision=rev,
+            owner_user_id=s.user_id,
+            goal_text=goal,
+            source="steer",
+            goal_spec=goal_spec,
+        )
+        resp = {"taskId": task_id, "goalRevision": str(rev), "recordVersion": str(int(task["record_version"]) + 1)}
+        _save_control_receipt(
+            c,
+            tenant_id=s.tenant_id,
+            actor_user_id=s.user_id,
+            command_kind="steer",
+            target_id=task_id,
+            idempotency_key=idempotency_key,
+            request_sha256=req_hash,
+            expected_revision=expected_rec_ver,
+            resulting_revision=int(task["record_version"]) + 1,
+            response=resp,
+        )
+        return resp
 
 
-def cancel(db: Database, s: Scope, task_id: str) -> dict[str, str]:
+def cancel(
+    db: Database, s: Scope, task_id: str, *, idempotency_key: str | None = None, if_match: str | None = None
+) -> dict[str, str]:
     """Cancel is terminal for admission immediately (gateways refuse new model/tool work); effects that already
     passed final admission keep their ledger state. With SENDING/UNKNOWN effects the run goes to
     WAITING_RECONCILIATION instead of CANCELLED (01-03)."""
+    expected_rec_ver = parse_if_match_revision(if_match)
+    req_hash = sha256_hex({"op": "cancel", "taskId": task_id, "ifMatch": expected_rec_ver})
     with db.tx(tenant=s.tenant_id) as c:
         _task, run = _lock_owned(c, s, task_id)
+        cached = _lookup_control_receipt(
+            c,
+            tenant_id=s.tenant_id,
+            actor_user_id=s.user_id,
+            command_kind="cancel",
+            target_id=task_id,
+            idempotency_key=idempotency_key,
+            request_sha256=req_hash,
+        )
+        if cached is not None:
+            return cached
+        if expected_rec_ver is not None and int(_task["record_version"]) != expected_rec_ver:
+            raise CommandError("PRECONDITION_FAILED", 412)
         if run["status_code"] in TERMINAL:
-            return {"taskId": task_id, "state": run["status_code"]}
+            resp = {"taskId": task_id, "state": run["status_code"], "recordVersion": str(_task["record_version"])}
+            _save_control_receipt(
+                c,
+                tenant_id=s.tenant_id,
+                actor_user_id=s.user_id,
+                command_kind="cancel",
+                target_id=task_id,
+                idempotency_key=idempotency_key,
+                request_sha256=req_hash,
+                expected_revision=expected_rec_ver,
+                resulting_revision=int(_task["record_version"]),
+                response=resp,
+            )
+            return resp
         pending = c.execute(
             "SELECT count(*) AS n FROM agent.tool_intents WHERE tenant_id=%s AND run_id=%s"
             " AND status_code IN ('SENDING','UNKNOWN')",
@@ -479,12 +895,43 @@ def cancel(db: Database, s: Scope, task_id: str) -> dict[str, str]:
             task_id=task_id,
             run_id=run["id"],
         )
-        return {"taskId": task_id, "state": target}
+        _propagate_children_control(c, tenant_id=s.tenant_id, parent_task_id=task_id, action="cancel")
+        resp = {"taskId": task_id, "state": target, "recordVersion": str(int(_task["record_version"]) + 1)}
+        _save_control_receipt(
+            c,
+            tenant_id=s.tenant_id,
+            actor_user_id=s.user_id,
+            command_kind="cancel",
+            target_id=task_id,
+            idempotency_key=idempotency_key,
+            request_sha256=req_hash,
+            expected_revision=expected_rec_ver,
+            resulting_revision=int(_task["record_version"]) + 1,
+            response=resp,
+        )
+        return resp
 
 
-def pause(db: Database, s: Scope, task_id: str) -> dict[str, str]:
+def pause(
+    db: Database, s: Scope, task_id: str, *, idempotency_key: str | None = None, if_match: str | None = None
+) -> dict[str, str]:
+    expected_rec_ver = parse_if_match_revision(if_match)
+    req_hash = sha256_hex({"op": "pause", "taskId": task_id, "ifMatch": expected_rec_ver})
     with db.tx(tenant=s.tenant_id) as c:
         _task, run = _lock_owned(c, s, task_id)
+        cached = _lookup_control_receipt(
+            c,
+            tenant_id=s.tenant_id,
+            actor_user_id=s.user_id,
+            command_kind="pause",
+            target_id=task_id,
+            idempotency_key=idempotency_key,
+            request_sha256=req_hash,
+        )
+        if cached is not None:
+            return cached
+        if expected_rec_ver is not None and int(_task["record_version"]) != expected_rec_ver:
+            raise CommandError("PRECONDITION_FAILED", 412)
         if run["status_code"] in TERMINAL or run["cancel_requested"]:
             raise CommandError("NOT_PAUSABLE", 409)
         target = (
@@ -513,13 +960,45 @@ def pause(db: Database, s: Scope, task_id: str) -> dict[str, str]:
             task_id=task_id,
             run_id=run["id"],
         )
-        return {"taskId": task_id, "state": target}
+        _propagate_children_control(c, tenant_id=s.tenant_id, parent_task_id=task_id, action="pause")
+        new_ver = int(_task["record_version"]) + (1 if target == "PAUSED" else 0)
+        resp = {"taskId": task_id, "state": target, "recordVersion": str(new_ver)}
+        _save_control_receipt(
+            c,
+            tenant_id=s.tenant_id,
+            actor_user_id=s.user_id,
+            command_kind="pause",
+            target_id=task_id,
+            idempotency_key=idempotency_key,
+            request_sha256=req_hash,
+            expected_revision=expected_rec_ver,
+            resulting_revision=new_ver,
+            response=resp,
+        )
+        return resp
 
 
-def resume(db: Database, s: Scope, task_id: str) -> dict[str, str]:
+def resume(
+    db: Database, s: Scope, task_id: str, *, idempotency_key: str | None = None, if_match: str | None = None
+) -> dict[str, str]:
     _require_commands_admission()
+    expected_rec_ver = parse_if_match_revision(if_match)
+    req_hash = sha256_hex({"op": "resume", "taskId": task_id, "ifMatch": expected_rec_ver})
     with db.tx(tenant=s.tenant_id) as c:
         task, run = _lock_owned(c, s, task_id)
+        cached = _lookup_control_receipt(
+            c,
+            tenant_id=s.tenant_id,
+            actor_user_id=s.user_id,
+            command_kind="resume",
+            target_id=task_id,
+            idempotency_key=idempotency_key,
+            request_sha256=req_hash,
+        )
+        if cached is not None:
+            return cached
+        if expected_rec_ver is not None and int(task["record_version"]) != expected_rec_ver:
+            raise CommandError("PRECONDITION_FAILED", 412)
         if run["status_code"] in TERMINAL or run["cancel_requested"]:
             raise CommandError("NOT_RESUMABLE", 409)
         c.execute(
@@ -549,11 +1028,35 @@ def resume(db: Database, s: Scope, task_id: str) -> dict[str, str]:
             dedupe_key=f"run:{run['id']}:resume:{run['record_version']}",
             event_id=ev,
         )
-        return {"taskId": task_id, "state": run["status_code"]}
+        _propagate_children_control(
+            c, tenant_id=s.tenant_id, parent_task_id=task_id, action="resume", actor=s.actor, owner_user_id=s.user_id
+        )
+        resp = {"taskId": task_id, "state": run["status_code"], "recordVersion": str(task["record_version"])}
+        _save_control_receipt(
+            c,
+            tenant_id=s.tenant_id,
+            actor_user_id=s.user_id,
+            command_kind="resume",
+            target_id=task_id,
+            idempotency_key=idempotency_key,
+            request_sha256=req_hash,
+            expected_revision=expected_rec_ver,
+            resulting_revision=int(task["record_version"]),
+            response=resp,
+        )
+        return resp
 
 
 def decide_approval(
-    db: Database, s: Scope, approval_id: str, decision: str, request_sha256: str, expected_record_version: int
+    db: Database,
+    s: Scope,
+    approval_id: str,
+    decision: str,
+    request_sha256: str,
+    expected_record_version: int,
+    *,
+    idempotency_key: str | None = None,
+    if_match: str | None = None,
 ) -> dict[str, str]:
     """Owner decision bound to the frozen request hash and record version; the decision and the resume job are
     committed atomically (outbox). Self-approval by a model is impossible: only an authenticated owner reaches this."""
@@ -561,6 +1064,19 @@ def decide_approval(
         raise CommandError("BAD_DECISION", 422)
     if decision == "APPROVED":
         _require_commands_admission()
+    if_match_ver = parse_if_match_revision(if_match)
+    if if_match_ver is not None and if_match_ver != expected_record_version:
+        raise CommandError("PRECONDITION_FAILED", 412)
+    cmd_kind = "approve" if decision == "APPROVED" else "reject"
+    req_hash = sha256_hex(
+        {
+            "op": cmd_kind,
+            "approvalId": approval_id,
+            "decision": decision,
+            "requestSha256": request_sha256,
+            "expectedRecordVersion": expected_record_version,
+        }
+    )
     with db.tx(tenant=s.tenant_id) as c:
         a = c.execute(
             "SELECT a.*, a.expires_at < now() AS expired, t.goal_revision AS task_goal FROM agent.approval_records a"
@@ -570,11 +1086,24 @@ def decide_approval(
         ).fetchone()
         if a is None:
             raise CommandError("NOT_FOUND", 404)
+        cached = _lookup_control_receipt(
+            c,
+            tenant_id=s.tenant_id,
+            actor_user_id=s.user_id,
+            command_kind=cmd_kind,
+            target_id=approval_id,
+            idempotency_key=idempotency_key,
+            request_sha256=req_hash,
+        )
+        if cached is not None:
+            return cached
         # ntlint scan authorization is intentionally unavailable until the
         # Credential Broker, per-send budget and Sentinel transport are wired.
         # A forged or premature approval must not activate outbound disclosure.
         if a["tool_key"] == "ntlint.scan" and decision == "APPROVED":
             raise CommandError("NTLINT_UNAVAILABLE", 409)
+        if if_match_ver is not None and int(a["record_version"]) != if_match_ver:
+            raise CommandError("PRECONDITION_FAILED", 412)
         if a["decision_code"] != "PENDING":
             raise CommandError("NOT_PENDING", 409)
         if a["record_version"] != expected_record_version:
@@ -617,4 +1146,17 @@ def decide_approval(
             dedupe_key=f"run:{a['run_id']}:approval:{approval_id}",
             event_id=ev,
         )
-        return {"approvalId": approval_id, "decision": decision}
+        resp = {"approvalId": approval_id, "decision": decision, "recordVersion": str(expected_record_version + 1)}
+        _save_control_receipt(
+            c,
+            tenant_id=s.tenant_id,
+            actor_user_id=s.user_id,
+            command_kind=cmd_kind,
+            target_id=approval_id,
+            idempotency_key=idempotency_key,
+            request_sha256=req_hash,
+            expected_revision=expected_record_version,
+            resulting_revision=expected_record_version + 1,
+            response=resp,
+        )
+        return resp

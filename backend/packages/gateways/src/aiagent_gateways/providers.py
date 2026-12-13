@@ -127,6 +127,10 @@ class Capability:
     thinking_param: str | None = None
     verified: bool = False
     verification_status: str = "UNVERIFIED"
+    observed_at: str | None = None
+    source: str = "static_unverified"
+    version: str = "1"
+    cost_state: str = "UNKNOWN"
 
 
 @dataclass
@@ -913,6 +917,8 @@ class FakeModelProvider:
             thinking_param=None,
             verified=True,
             verification_status="VERIFIED_FIXTURE",
+            source="fixture",
+            cost_state="FREE_LOCAL",
         )
 
     async def stream(
@@ -1005,6 +1011,8 @@ class AnthropicProvider:
             thinking_param="anthropic_thinking",
             verified=False,
             verification_status="STATIC_CONFIGURED",
+            source="static_default",
+            cost_state="UNKNOWN",
         )
 
     async def list_models(self) -> list[str]:
@@ -1237,6 +1245,8 @@ class OpenAIProvider:
             thinking_param="openai_reasoning_effort" if is_reasoning else None,
             verified=False,
             verification_status="STATIC_CONFIGURED",
+            source="static_default",
+            cost_state="UNKNOWN",
         )
 
     async def list_models(self) -> list[str]:
@@ -1486,6 +1496,8 @@ class GeminiProvider:
             thinking_param="gemini_thinking_budget" if supports_reasoning else None,
             verified=False,
             verification_status="STATIC_CONFIGURED",
+            source="static_default",
+            cost_state="UNKNOWN",
         )
 
     async def list_models(self) -> list[str]:

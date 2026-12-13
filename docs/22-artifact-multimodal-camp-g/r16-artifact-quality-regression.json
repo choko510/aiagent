@@ -1,0 +1,57 @@
+{
+  "campaign": "CAMP-G",
+  "phase": "R16-06, R16-07 & R16-08",
+  "title": "Artifact Revision Fidelity, Visual QA Honesty & DeckCraft Gate Regression",
+  "generatedAt": "2026-12-12T11:25:00Z",
+  "revisionFidelity": {
+    "supportedInstructions": [
+      "Japanese and English slide readability improvements",
+      "Targeted section shortening while preserving untouched sections",
+      "Layout-only edits with strict table data preservation (preserve_tables = _has_preserve_table_constraint or _is_layout_only_request)",
+      "XLSX cell formula updates with cross-sheet RHS stripping (_strip_xlsx_rhs_for_sheet_detection, remediation REV-A-002)",
+      "Compound multi-edits with partial-apply reporting",
+      "Typed Model Gateway revision plan hook with slide_idx bounds checking (remediation REV-A-004/005)",
+      "Ambiguous, missing-target, and unsupported instruction fail-closed rejection"
+    ],
+    "desktopAndWebClientParity": [
+      "BridgeCommand::FetchArtifactDetail and CompareArtifactVersions wired in product_bridge.rs/state.rs (remediation REV-A-003)",
+      "Live desktop SubmitRevision/RollbackVersion clears running state cleanly on completion/error",
+      "client-core + client-runtime: 128/128 tests passed; client-app-desktop: 60/60 tests passed; client-app-web clippy 0 warnings"
+    ]
+  },
+  "visualQaHonesty": {
+    "unverifiedPosture": "VISUAL_UNVERIFIED returned whenever LibreOffice/pdftoppm rasterizer is absent or fails; visual_qa_passed is never set to True from structural QA alone",
+    "boundedRepair": {
+      "bounds": [
+        "max_rounds",
+        "max_total_seconds",
+        "max_rss_mb (VmHWM checked before VmRSS, remediation REV-A-006)",
+        "max_output_bytes",
+        "cancel_check"
+      ],
+      "fidelityRollback": "Positional content fidelity violations reject degraded repair candidates and roll back to last known good bytes"
+    }
+  },
+  "deckCraftGate": {
+    "gateId": "EXT-DECKCRAFT-01",
+    "status": "OPEN",
+    "upstreamBinaryVerified": false,
+    "mockTestsProveUpstreamCompatibility": false,
+    "missingServerInfoVersionDefault": "unknown (remediation REV-A-007)",
+    "fallbackBackend": "python-pptx (verified fail-closed)"
+  },
+  "verificationSuites": [
+    {
+      "testFile": "backend/tests/test_r16_artifact_revision_and_qa.py",
+      "status": "PASSED"
+    },
+    {
+      "testFile": "backend/packages/artifact_generation/tests/test_camp_g_r3_r4_r5_closure.py",
+      "status": "PASSED"
+    },
+    {
+      "testFile": "backend/packages/artifact_generation/tests/test_deckcraft_protocol.py",
+      "status": "PASSED"
+    }
+  ]
+}

@@ -16,7 +16,7 @@ import logging
 import math
 import os
 import time
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, Literal
 
@@ -31,11 +31,11 @@ from aiagent_core.resources import ResourceExhaustedError, ResourceGovernor
 from aiagent_domain import sha256_hex, uuid7
 from aiagent_domain.rpcwire import RpcError
 from aiagent_domain.tools import (
+    ALL_REGISTERED_TOOLS,
     INTERNAL_TOOL_SPECS,
     INTERNAL_TOOLS,
     NIHONGO_AUTHORITY_BOUNDARY,
     PROFILE_TOOLS,
-    TOOLS,
     ToolSpec,
     nihongo_full_for_goal,
     packaged_nihongo_full,
@@ -176,7 +176,7 @@ def _estimate_request_tokens(
     Exact tiktoken is used where available, otherwise a CJK-aware conservative approximation, plus a 10% margin.
     The provider's maximum output (`output_bound`) is always reserved.
     """
-    allowed = {k: TOOLS[k] for k in req.tools if k in TOOLS}
+    allowed = {k: ALL_REGISTERED_TOOLS[k] for k in req.tools if k in ALL_REGISTERED_TOOLS}
     allowed.update({k: INTERNAL_TOOL_SPECS[k] for k in req.tools if k in INTERNAL_TOOL_SPECS})
     if extra_specs and req.stream == "main":
         allowed.update({k: extra_specs[k] for k in req.tools if k in extra_specs})
@@ -432,6 +432,7 @@ class ModelGateway:
         catalog: ModelCatalog | None = None,
         require_known_rates: bool | None = None,
         require_provider_hard_cap: bool = False,
+        require_verified_capability: bool | None = None,
         daily_micro_usd_limit: int | None = None,
         run_micro_usd_limit: int | None = None,
         governor: ResourceGovernor | None = None,
@@ -470,6 +471,11 @@ class ModelGateway:
         )
         self.require_provider_hard_cap = bool(require_provider_hard_cap) or (
             os.environ.get("AIAGENT_MODEL_REQUIRE_PROVIDER_HARD_CAP", "").strip() == "1"
+        )
+        self.require_verified_capability = (
+            bool(require_verified_capability)
+            if require_verified_capability is not None
+            else (os.environ.get("AIAGENT_MODEL_REQUIRE_VERIFIED_CAPABILITY", "").strip() == "1")
         )
         self.daily_micro_usd_limit = (
             daily_micro_usd_limit
@@ -662,6 +668,7 @@ class ModelGateway:
             route_rate=rate,
             require_known_rates=req_known,
             require_provider_hard_cap=req_hard_cap,
+            require_verified_capability=self.require_verified_capability,
         )
         if rej is not None:
             return rej
@@ -850,6 +857,142 @@ class ModelGateway:
         entry = self._cost_ledger_meta.get(usage_key)
         return dict(entry) if entry is not None else None
 
+    @staticmethod
+    def _row_val(row: Any, key: str, idx: int = 0) -> Any:
+        if row is None:
+            return None
+        return row.get(key) if isinstance(row, Mapping) else row[idx]
+
+    @classmethod
+    def _fetchone_safe(cls, cur: Any) -> Any:
+        fn = getattr(cur, "fetchone", None)
+        if callable(fn):
+            return fn()
+        fa = getattr(cur, "fetchall", None)
+        if callable(fa):
+            rows = fa()
+            return rows[0] if rows else None
+        return None
+
+    @classmethod
+    def _table_readable(cls, c: Any, qualified_name: str) -> bool:
+        cur = c.execute(
+            "SELECT (to_regclass(%s) IS NOT NULL AND has_table_privilege(current_user, %s, 'SELECT')) AS ok",
+            (qualified_name, qualified_name),
+        )
+        row = cls._fetchone_safe(cur)
+        return bool(cls._row_val(row, "ok"))
+
+    @classmethod
+    def _runs_has_parent_run_id(cls, c: Any) -> bool:
+        cur = c.execute(
+            "SELECT 1 AS ok FROM information_schema.columns"
+            " WHERE table_schema = 'agent' AND table_name = 'runs' AND column_name = 'parent_run_id' LIMIT 1"
+        )
+        row = cls._fetchone_safe(cur)
+        return bool(row)
+
+    @classmethod
+    def _resolve_run_tree_root(cls, c: Any, tenant_id: str, run_id: str) -> tuple[str, list[str], bool, bool]:
+        c.execute("SELECT set_config('aiagent.tenant_id', %s, true)", (tenant_id,))
+        has_subagent_tbl = cls._table_readable(c, "agent.subagent_delegations")
+        has_runs_tbl = cls._table_readable(c, "agent.runs")
+        has_parent_col = has_runs_tbl and cls._runs_has_parent_run_id(c)
+        ancestors: list[str] = [str(run_id)]
+        seen: set[str] = {str(run_id)}
+        cur = str(run_id)
+        for _ in range(16):
+            parent_id: str | None = None
+            if has_subagent_tbl:
+                prows = c.execute(
+                    "SELECT parent_run_id::text AS parent_run_id FROM agent.subagent_delegations"
+                    " WHERE tenant_id=%s AND child_run_id=%s LIMIT 1",
+                    (tenant_id, cur),
+                ).fetchall()
+                raw_p = cls._row_val(prows[0] if prows else None, "parent_run_id")
+                if raw_p:
+                    parent_id = str(raw_p)
+            if parent_id is None and has_parent_col:
+                prows = c.execute(
+                    "SELECT parent_run_id::text AS parent_run_id FROM agent.runs"
+                    " WHERE tenant_id=%s AND id=%s AND parent_run_id IS NOT NULL LIMIT 1",
+                    (tenant_id, cur),
+                ).fetchall()
+                raw_p = cls._row_val(prows[0] if prows else None, "parent_run_id")
+                if raw_p:
+                    parent_id = str(raw_p)
+            if not parent_id or parent_id in seen:
+                break
+            seen.add(parent_id)
+            ancestors.append(parent_id)
+            cur = parent_id
+        return cur, ancestors, has_subagent_tbl, has_parent_col
+
+    @classmethod
+    def _collect_run_tree(
+        cls,
+        c: Any,
+        tenant_id: str,
+        root_run_id: str,
+        has_subagent_tbl: bool,
+        has_parent_col: bool,
+    ) -> tuple[list[str], list[dict[str, Any]], dict[str, list[str]]]:
+        tree_ids: list[str] = [root_run_id]
+        visited: set[str] = {root_run_id}
+        children_map: dict[str, list[str]] = {}
+        delegations: list[dict[str, Any]] = []
+        frontier: list[str] = [root_run_id]
+        for _ in range(16):
+            if not frontier:
+                break
+            next_frontier: list[str] = []
+            if has_subagent_tbl:
+                drows = c.execute(
+                    "SELECT parent_run_id::text AS parent_run_id, child_run_id::text AS child_run_id,"
+                    " COALESCE(reserved_micro_usd, 0)::bigint AS reserved_micro_usd,"
+                    " COALESCE(spent_micro_usd, 0)::bigint AS spent_micro_usd,"
+                    " status, settled_at"
+                    " FROM agent.subagent_delegations"
+                    " WHERE tenant_id=%s AND parent_run_id = ANY(%s::uuid[])",
+                    (tenant_id, frontier),
+                ).fetchall()
+                for dr in drows:
+                    p_id = str(cls._row_val(dr, "parent_run_id", 0) or "")
+                    c_id_raw = cls._row_val(dr, "child_run_id", 1)
+                    c_id = str(c_id_raw) if c_id_raw is not None else None
+                    delegations.append(
+                        {
+                            "parent_run_id": p_id,
+                            "child_run_id": c_id,
+                            "reserved_micro_usd": max(0, int(cls._row_val(dr, "reserved_micro_usd", 2) or 0)),
+                            "spent_micro_usd": max(0, int(cls._row_val(dr, "spent_micro_usd", 3) or 0)),
+                            "status": str(cls._row_val(dr, "status", 4) or ""),
+                            "settled_at": cls._row_val(dr, "settled_at", 5),
+                        }
+                    )
+                    if c_id and c_id not in visited:
+                        visited.add(c_id)
+                        tree_ids.append(c_id)
+                        next_frontier.append(c_id)
+                        children_map.setdefault(p_id, []).append(c_id)
+            if has_parent_col:
+                crows = c.execute(
+                    "SELECT parent_run_id::text AS parent_run_id, id::text AS child_run_id"
+                    " FROM agent.runs"
+                    " WHERE tenant_id=%s AND parent_run_id = ANY(%s::uuid[])",
+                    (tenant_id, frontier),
+                ).fetchall()
+                for cr in crows:
+                    p_id = str(cls._row_val(cr, "parent_run_id", 0) or "")
+                    c_id = str(cls._row_val(cr, "child_run_id", 1) or "")
+                    if c_id and c_id not in visited:
+                        visited.add(c_id)
+                        tree_ids.append(c_id)
+                        next_frontier.append(c_id)
+                        children_map.setdefault(p_id, []).append(c_id)
+            frontier = next_frontier
+        return tree_ids, delegations, children_map
+
     def _cost_budget_denial(
         self,
         c: Any,
@@ -859,10 +1002,35 @@ class ModelGateway:
         *,
         run_max_cost_micro_usd: int | None = None,
     ) -> str | None:
-        limits = [x for x in (self.run_micro_usd_limit, run_max_cost_micro_usd) if x is not None]
-        effective_run_limit = min(limits) if limits else None
-        if effective_run_limit is None and self.daily_micro_usd_limit is None:
+        root_run_id, ancestor_run_ids, has_subagent_tbl, has_parent_col = self._resolve_run_tree_root(
+            c, req.claim.tenant_id, req.claim.run_id
+        )
+        root_run_max_cost: int | None = run_max_cost_micro_usd
+        if root_run_id != req.claim.run_id:
+            rrows = c.execute(
+                "SELECT max_cost_micro_usd FROM agent.runs WHERE tenant_id=%s AND id=%s",
+                (req.claim.tenant_id, root_run_id),
+            ).fetchall()
+            raw_rcap = self._row_val(rrows[0] if rrows else None, "max_cost_micro_usd")
+            root_run_max_cost = int(raw_rcap) if raw_rcap is not None else None
+
+        root_limits = [x for x in (self.run_micro_usd_limit, root_run_max_cost) if x is not None]
+        effective_root_limit = min(root_limits) if root_limits else None
+        child_limits = (
+            [x for x in (self.run_micro_usd_limit, run_max_cost_micro_usd) if x is not None]
+            if root_run_id != req.claim.run_id
+            else []
+        )
+        effective_child_limit = min(child_limits) if child_limits else None
+        if effective_root_limit is None and effective_child_limit is None and self.daily_micro_usd_limit is None:
             return None
+
+        # Unified run-level advisory lock shared with SearchRouter & VisionCostGuard (W2-06)
+        c.execute(
+            "SELECT pg_advisory_xact_lock(hashtext(%s))",
+            (f"run_budget:{req.claim.tenant_id}:{root_run_id}",),
+        )
+
         rate, pricing_source = self._resolve_route_pricing(req.model, route)
         ps_label = pricing_source.lower()
         if pricing_source == PRICING_SOURCE_UNKNOWN:
@@ -887,34 +1055,131 @@ class ModelGateway:
                 return COST_UNKNOWN_MODEL_BLOCKED
             est_cost = est_cost_opt
 
-        def _sum_attempts_cost(rows: list[dict[str, Any]]) -> int:
-            total = 0
-            for r in rows:
-                mk = str(r["model_key"])
-                pk = str(r["provider_key"] or "")
-                r_rate = (self.route_rates.get(f"{pk}:{mk}") if pk else None) or self.route_rates.get(mk)
-                if r_rate is None and not self._is_verified_free(provider_name=pk, model_name=mk):
-                    r_rate = self.fallback_route_rate or rate
-                if r_rate is None:
-                    continue
-                if r["status_code"] == "COMPLETED" and r["usage_quality"] != "UNKNOWN":
-                    total += r_rate.estimate_micro_usd(r["input_tokens"] or 0, r["output_tokens"] or 0) or 0
-                elif r["status_code"] in ("RESERVED", "STREAMING") or (
-                    r["status_code"] == "FAILED" and r["usage_quality"] == "UNKNOWN"
-                ):
-                    total += r_rate.estimate_micro_usd(int(r["tokens_reserved"] or 0), 0) or 0
-            return total
+        def _attempt_cost(r: Mapping[str, Any]) -> int:
+            mk = str(r["model_key"])
+            pk = str(r["provider_key"] or "")
+            r_rate = (self.route_rates.get(f"{pk}:{mk}") if pk else None) or self.route_rates.get(mk)
+            if r_rate is None and not self._is_verified_free(provider_name=pk, model_name=mk):
+                r_rate = self.fallback_route_rate or rate
+            if r_rate is None:
+                return 0
+            if r["status_code"] == "COMPLETED" and r["usage_quality"] != "UNKNOWN":
+                return r_rate.estimate_micro_usd(r["input_tokens"] or 0, r["output_tokens"] or 0) or 0
+            if r["status_code"] in ("RESERVED", "STREAMING") or (
+                r["status_code"] == "FAILED" and r["usage_quality"] == "UNKNOWN"
+            ):
+                return r_rate.estimate_micro_usd(int(r["tokens_reserved"] or 0), 0) or 0
+            return 0
 
-        if effective_run_limit is not None:
+        def _sum_attempts_cost(rows: list[dict[str, Any]]) -> int:
+            return sum(_attempt_cost(r) for r in rows)
+
+        if effective_root_limit is not None or effective_child_limit is not None:
+            tree_ids, delegations, children_map = self._collect_run_tree(
+                c, req.claim.tenant_id, root_run_id, has_subagent_tbl, has_parent_col
+            )
+            attempts_by_run: dict[str, int] = {r: 0 for r in tree_ids}
             run_rows = c.execute(
-                "SELECT model_key, provider_key, status_code, usage_quality,"
+                "SELECT run_id::text AS run_id, model_key, provider_key, status_code, usage_quality,"
                 " input_tokens, output_tokens, tokens_reserved"
-                " FROM agent.model_attempts WHERE tenant_id=%s AND run_id=%s",
-                (req.claim.tenant_id, req.claim.run_id),
+                " FROM agent.model_attempts WHERE tenant_id=%s AND run_id = ANY(%s::uuid[])",
+                (req.claim.tenant_id, tree_ids),
             ).fetchall()
-            if _sum_attempts_cost(run_rows) + est_cost > effective_run_limit:
+            for r in run_rows:
+                rid = str(r.get("run_id") or req.claim.run_id)
+                attempts_by_run[rid] = attempts_by_run.get(rid, 0) + _attempt_cost(r)
+
+            model_usage_by_run: dict[str, int] = {r: 0 for r in tree_ids}
+            other_usage_by_run: dict[str, int] = {r: 0 for r in tree_ids}
+            if self._table_readable(c, "agent.cost_usage_records"):
+                urows = c.execute(
+                    "SELECT run_id::text AS run_id,"
+                    " COALESCE(SUM(CASE WHEN metering_kind_code IN ('model_tokens', 'model_embed_tokens')"
+                    "   THEN COALESCE(estimated_cost_micro_usd, 0) ELSE 0 END), 0)::bigint AS model_spent,"
+                    " COALESCE(SUM(CASE WHEN metering_kind_code NOT IN ('model_tokens', 'model_embed_tokens')"
+                    "   THEN COALESCE(estimated_cost_micro_usd, 0) ELSE 0 END), 0)::bigint AS other_spent"
+                    " FROM agent.cost_usage_records"
+                    " WHERE tenant_id=%s AND run_id = ANY(%s::uuid[])"
+                    " GROUP BY run_id",
+                    (req.claim.tenant_id, tree_ids),
+                ).fetchall()
+                for ur in urows:
+                    rid = str(self._row_val(ur, "run_id", 0) or "")
+                    if rid:
+                        model_usage_by_run[rid] = max(0, int(self._row_val(ur, "model_spent", 1) or 0))
+                        other_usage_by_run[rid] = max(0, int(self._row_val(ur, "other_spent", 2) or 0))
+
+            bg_res_by_run: dict[str, int] = {r: 0 for r in tree_ids}
+            if self._table_readable(c, "agent.background_cost_reservations"):
+                brows = c.execute(
+                    "SELECT run_id::text AS run_id, COALESCE(SUM("
+                    "CASE"
+                    " WHEN status = 'SETTLED' THEN COALESCE(settled_micro_usd, reserved_micro_usd)"
+                    " WHEN status IN ('RESERVED', 'UNKNOWN') THEN reserved_micro_usd"
+                    " ELSE 0 END"
+                    "), 0)::bigint AS bg_spent"
+                    " FROM agent.background_cost_reservations"
+                    " WHERE tenant_id=%s AND run_id = ANY(%s::uuid[])"
+                    " AND (status = 'RESERVED' OR (status IN ('SETTLED', 'UNKNOWN') AND task_id IS NULL))"
+                    " GROUP BY run_id",
+                    (req.claim.tenant_id, tree_ids),
+                ).fetchall()
+                for br in brows:
+                    rid = str(self._row_val(br, "run_id", 0) or "")
+                    if rid:
+                        bg_res_by_run[rid] = max(0, int(self._row_val(br, "bg_spent", 1) or 0))
+
+            actual_by_run: dict[str, int] = {
+                rid: max(attempts_by_run.get(rid, 0), model_usage_by_run.get(rid, 0))
+                + other_usage_by_run.get(rid, 0)
+                + bg_res_by_run.get(rid, 0)
+                for rid in tree_ids
+            }
+
+            def _subtree_nodes(start: str) -> set[str]:
+                nodes: set[str] = {start}
+                stack = [start]
+                while stack:
+                    n = stack.pop()
+                    for ch in children_map.get(n, ()):
+                        if ch not in nodes:
+                            nodes.add(ch)
+                            stack.append(ch)
+                return nodes
+
+            def _subtree_actual(start: str) -> int:
+                return sum(actual_by_run.get(n, 0) for n in _subtree_nodes(start))
+
+            anc_set = set(ancestor_run_ids)
+
+            def _unspent_for_scope(scope_nodes: set[str]) -> int:
+                extra = 0
+                for d in delegations:
+                    if d["parent_run_id"] not in scope_nodes:
+                        continue
+                    c_id = d["child_run_id"]
+                    if c_id is not None and c_id in anc_set:
+                        continue
+                    is_active = d["status"] in ("queued", "running", "paused") and d["settled_at"] is None
+                    committed_d = (
+                        max(d["reserved_micro_usd"], d["spent_micro_usd"]) if is_active else d["spent_micro_usd"]
+                    )
+                    child_actual = _subtree_actual(c_id) if c_id is not None else 0
+                    if committed_d > child_actual:
+                        extra += committed_d - child_actual
+                return extra
+
+            root_nodes = set(tree_ids)
+            root_total = sum(actual_by_run.values()) + _unspent_for_scope(root_nodes)
+            if effective_root_limit is not None and root_total + est_cost > effective_root_limit:
                 core_metrics.record_cost_guard_decision(ps_label, "deny_budget_exhausted")
                 return "BUDGET_EXHAUSTED"
+            if effective_child_limit is not None:
+                cur_nodes = _subtree_nodes(req.claim.run_id)
+                cur_total = sum(actual_by_run.get(n, 0) for n in cur_nodes) + _unspent_for_scope(cur_nodes)
+                if cur_total + est_cost > effective_child_limit:
+                    core_metrics.record_cost_guard_decision(ps_label, "deny_budget_exhausted")
+                    return "BUDGET_EXHAUSTED"
         if self.daily_micro_usd_limit is not None:
             day_rows = c.execute(
                 "SELECT model_key, provider_key, status_code, usage_quality,"
@@ -965,6 +1230,13 @@ class ModelGateway:
         chosen_route: Route | None = None
         with self.db.tx() as c:
             try:
+                # Unified lock order (W2-11 P0-1): acquire run_budget advisory lock BEFORE
+                # FOR UPDATE on agent.runs to prevent AB-BA deadlocks with SearchRouter/Vision/Subagent.
+                root_run_id, _, _, _ = self._resolve_run_tree_root(c, req.claim.tenant_id, req.claim.run_id)
+                c.execute(
+                    "SELECT pg_advisory_xact_lock(hashtext(%s))",
+                    (f"run_budget:{req.claim.tenant_id}:{root_run_id}",),
+                )
                 run = control.check_current(c, req.claim, for_update=True)
                 task = c.execute(
                     "SELECT profile_code, workspace_id, (deadline_at IS NOT NULL AND deadline_at <= clock_timestamp()) AS expired"
@@ -974,7 +1246,15 @@ class ModelGateway:
                 assert task is not None
                 if bool(task.get("expired")):
                     reason = "DEADLINE_EXCEEDED"
-                surface = set(PROFILE_TOOLS.get(task["profile_code"], ())) | INTERNAL_TOOLS
+                from aiagent_domain.tools import get_tool_registry
+
+                tool_registry = get_tool_registry()
+                surface = (
+                    set(PROFILE_TOOLS.get(task["profile_code"], ()))
+                    | {m.tool_key for m in tool_registry.discover(profile=task["profile_code"], include_revoked=False)}
+                    | INTERNAL_TOOLS
+                )
+                surface -= {k for k in surface if tool_registry.is_revoked(k)}
                 if extra_specs and req.stream == "main":
                     surface |= set(extra_specs)
                 if req.stream == "main" and "skill_read" in req.tools:
@@ -1027,10 +1307,32 @@ class ModelGateway:
                         "device_inspect_readonly",
                         "device_action",
                     ):
-                        if cap_tool in req.tools and self._next_wave_tool_allowed(
-                            c, req.claim, str(task["workspace_id"]), cap_tool
+                        if (
+                            cap_tool in req.tools
+                            and not tool_registry.is_revoked(cap_tool)
+                            and self._next_wave_tool_allowed(c, req.claim, str(task["workspace_id"]), cap_tool)
                         ):
                             surface.add(cap_tool)
+                    for req_tool in req.tools:
+                        if req_tool in surface:
+                            continue
+                        spec = ALL_REGISTERED_TOOLS.get(req_tool)
+                        if spec is None:
+                            continue
+                        reg_manifest = tool_registry.resolve(req_tool, include_revoked=False)
+                        if reg_manifest is None:
+                            continue
+                        if (
+                            spec.executor == "camp_d_browser"
+                            or req_tool in ("canonical_evidence_query", "run_sandbox_pipeline")
+                            or (
+                                req_tool == "artifact_revision"
+                                and self._next_wave_tool_allowed(
+                                    c, req.claim, str(task["workspace_id"]), "generate_artifact"
+                                )
+                            )
+                        ):
+                            surface.add(req_tool)
                 if not cached:
                     prior_unknown = c.execute(
                         "SELECT id,reason_code,provider_key FROM agent.model_attempts"
@@ -1526,6 +1828,128 @@ class ModelGateway:
                 self.verify_claim_with_llm(claim, model, quote, full_text, source_hash=source_hash, nli=nli),
             ).result()
 
+    def _build_structured_compaction_anchors(
+        self,
+        *,
+        claim: Claim,
+        goal_text: str,
+        run: dict[str, Any],
+        Anchor: Any,
+        AnchorKind: Any,
+    ) -> tuple[Any, ...]:
+        """Build typed immutable anchors from PostgreSQL authoritative runtime tables (CAMP-A R7)."""
+        with self.db.tx(tenant=claim.tenant_id) as c:
+            return self._build_structured_compaction_anchors_tx(
+                c, claim=claim, goal_text=goal_text, run=run, Anchor=Anchor, AnchorKind=AnchorKind
+            )
+
+    def _build_structured_compaction_anchors_tx(
+        self,
+        c: Any,
+        *,
+        claim: Claim,
+        goal_text: str,
+        run: dict[str, Any],
+        Anchor: Any,
+        AnchorKind: Any,
+    ) -> tuple[Any, ...]:
+        anchors: list[Any] = [Anchor(AnchorKind.GOAL_REF, f"goal:{claim.goal_revision}", goal_text)]
+        spec_row = c.execute(
+            "SELECT objective, hard_constraints_json, forbidden_actions_json, budget_micro_usd,"
+            " deadline_at, evidence_requirements_json, required_approvals_json"
+            " FROM agent.task_goal_specs"
+            " WHERE tenant_id=%s AND task_id=%s AND goal_revision <= %s"
+            " ORDER BY goal_revision DESC LIMIT 1",
+            (claim.tenant_id, claim.task_id, claim.goal_revision),
+        ).fetchone()
+        if spec_row is not None:
+            for idx, hc in enumerate(spec_row["hard_constraints_json"] or ()):
+                val = str(hc).strip()
+                if val:
+                    anchors.append(Anchor(AnchorKind.CONSTRAINT, f"hard_constraint:{idx}", val))
+            for idx, fa in enumerate(spec_row["forbidden_actions_json"] or ()):
+                val = str(fa).strip()
+                if val:
+                    anchors.append(Anchor(AnchorKind.EXCLUSION, f"forbidden_action:{idx}", val))
+            if spec_row["budget_micro_usd"] is not None:
+                usd_val = f"{max(0, int(spec_row['budget_micro_usd'])) / 1_000_000:.6f}"
+                anchors.append(
+                    Anchor(AnchorKind.MONEY, f"goal_budget:{claim.goal_revision}", usd_val, unit="usd", currency="USD")
+                )
+            if spec_row["deadline_at"] is not None:
+                anchors.append(
+                    Anchor(AnchorKind.DATE_TIME, f"goal_deadline:{claim.goal_revision}", str(spec_row["deadline_at"]))
+                )
+            for idx, er in enumerate(spec_row["evidence_requirements_json"] or ()):
+                val = str(er).strip()
+                if val:
+                    anchors.append(Anchor(AnchorKind.CONSTRAINT, f"evidence_req:{idx}", val))
+        if run.get("token_budget") is not None:
+            rem_tok = max(
+                0,
+                int(run["token_budget"]) - int(run.get("tokens_used") or 0) - int(run.get("tokens_reserved") or 0),
+            )
+            anchors.append(
+                Anchor(
+                    AnchorKind.CONSTRAINT,
+                    f"run_budget:{claim.run_id}",
+                    f"remaining_budget_units {rem_tok}",
+                    unit="units",
+                )
+            )
+        if run.get("max_cost_micro_usd") is not None:
+            spend_row = c.execute(
+                "SELECT COALESCE(SUM(estimated_cost_micro_usd), 0)::bigint AS spent"
+                " FROM agent.cost_usage_records"
+                " WHERE tenant_id=%s AND run_id=%s AND estimated_cost_micro_usd IS NOT NULL",
+                (claim.tenant_id, claim.run_id),
+            ).fetchone()
+            spent_cost = int(spend_row["spent"]) if spend_row is not None else 0
+            rem_cost = max(0, int(run["max_cost_micro_usd"]) - spent_cost)
+            usd_rem = f"{rem_cost / 1_000_000:.6f}"
+            anchors.append(
+                Anchor(AnchorKind.MONEY, f"run_cost_budget:{claim.run_id}", usd_rem, unit="usd", currency="USD")
+            )
+        approvals = c.execute(
+            "SELECT id, tool_key, decision_code FROM agent.approval_records"
+            " WHERE tenant_id=%s AND run_id=%s AND decision_code IN ('PENDING','APPROVED')"
+            " ORDER BY requested_at DESC LIMIT 10",
+            (claim.tenant_id, claim.run_id),
+        ).fetchall()
+        for a in approvals:
+            anchors.append(Anchor(AnchorKind.APPROVAL, f"approval:{a['id']}", f"{a['tool_key']}:{a['decision_code']}"))
+        plan_row = c.execute(
+            "SELECT plan_revision, steps_json, steer_notes_json FROM agent.run_execution_plans"
+            " WHERE tenant_id=%s AND run_id=%s ORDER BY plan_revision DESC LIMIT 1",
+            (claim.tenant_id, claim.run_id),
+        ).fetchone()
+        if plan_row is not None:
+            for idx, note in enumerate(plan_row["steer_notes_json"] or ()):
+                val = str(note).strip()
+                if val:
+                    anchors.append(Anchor(AnchorKind.CONSTRAINT, f"steer_note:{idx}", val))
+            for st in (plan_row["steps_json"] or ())[:16]:
+                if not isinstance(st, dict):
+                    continue
+                sid = str(st.get("step_id") or "")
+                stt = str(st.get("status") or "")
+                desc = str(st.get("description") or "")[:160]
+                if stt in ("pending", "running"):
+                    anchors.append(Anchor(AnchorKind.PENDING_EFFECT, f"plan_step:{sid}", f"{stt}:{desc}"))
+                elif stt == "failed":
+                    err = str(st.get("error") or "failed")[:160]
+                    anchors.append(Anchor(AnchorKind.UNRESOLVED, f"tool_failure:{sid}", f"{desc}:{err}"))
+        subs = c.execute(
+            "SELECT subagent_id, role, status FROM agent.subagent_delegations"
+            " WHERE tenant_id=%s AND parent_run_id=%s ORDER BY created_at DESC LIMIT 10",
+            (claim.tenant_id, claim.run_id),
+        ).fetchall()
+        for sub in subs:
+            anchors.append(
+                Anchor(AnchorKind.PENDING_EFFECT, f"subagent:{sub['subagent_id']}", f"{sub['role']}:{sub['status']}")
+            )
+        return tuple(anchors)
+
     def compact_context(
         self,
         claim: Claim,
@@ -1669,7 +2093,13 @@ class ModelGateway:
                 policy_version=head_port.policy_version(context.scope),
                 memory_source_epoch=retrieval.source_epoch,
                 raw_event_cursor=f"head:{head}",
-                anchors=(Anchor(AnchorKind.GOAL_REF, f"goal:{claim.goal_revision}", str(task["goal_text"])),),
+                anchors=self._build_structured_compaction_anchors(
+                    claim=claim,
+                    goal_text=str(task["goal_text"]),
+                    run=run,
+                    Anchor=Anchor,
+                    AnchorKind=AnchorKind,
+                ),
                 budget=ModelBudget(
                     policy.model,
                     "v1",
@@ -1959,7 +2389,7 @@ class ModelGateway:
         rej = self._route_rejection(req, route, msg_chars)
         if rej is not None:
             return rej
-        with self.db.conn() as c:
+        with self.db.tx(tenant=req.claim.tenant_id) as c:
             try:
                 run = control.check_current(c, req.claim)
             except control.ControlError as e:
@@ -1991,7 +2421,7 @@ class ModelGateway:
     ) -> tuple[StreamPrivacyGate, int]:
         # Both normal tools and read-only framework-internal tools must be exposed to the provider
         # with trusted schemas; the runtime may request only names, never supply or broaden schemas.
-        allowed = {k: TOOLS[k] for k in req.tools if k in TOOLS}
+        allowed = {k: ALL_REGISTERED_TOOLS[k] for k in req.tools if k in ALL_REGISTERED_TOOLS}
         allowed.update({k: INTERNAL_TOOL_SPECS[k] for k in req.tools if k in INTERNAL_TOOL_SPECS})
         if extra_specs and req.stream == "main":
             allowed.update({k: extra_specs[k] for k in req.tools if k in extra_specs})
@@ -2545,6 +2975,7 @@ class ModelGateway:
                 route_rates=self.route_rates,
                 breaker=self._breaker,
                 require_known_rates=self.require_known_rates,
+                require_verified_capability=self.require_verified_capability,
             )
             selectable = [str(item["model"]) for item in projected if item.get("selectable") is True]
             if not selectable:
@@ -2746,6 +3177,7 @@ class ModelGateway:
                 route_rates=self.route_rates,
                 breaker=self._breaker,
                 require_known_rates=self.require_known_rates,
+                require_verified_capability=self.require_verified_capability,
             ),
             "providers": self.catalog.project_providers(
                 profile=eff_profile,
@@ -3850,3 +4282,397 @@ class ModelGateway:
         finally:
             if self.governor is not None and emb_lease is not None:
                 self.governor.release(emb_lease)
+
+    # ------------------------------------------------- R17-01/02/03 Vision RPC
+    def _find_vision_provider(
+        self,
+        *,
+        provider_id: str | None = None,
+        model: str | None = None,
+    ) -> tuple[str, str, Any] | None:
+        """Resolve an authorized vision-capable provider from the live ModelGateway registry."""
+        for route_list in self.routes.values():
+            for route in route_list:
+                prov = self.providers.get(route.provider)
+                if prov is None:
+                    continue
+                if provider_id and route.provider != provider_id:
+                    continue
+                if model and route.provider_model != model:
+                    continue
+                if getattr(prov, "supports_vision", False) or callable(getattr(prov, "complete_vision", None)):
+                    return route.provider, route.provider_model, prov
+        for pname, prov in self.providers.items():
+            if provider_id and pname != provider_id:
+                continue
+            if getattr(prov, "supports_vision", False) or callable(getattr(prov, "complete_vision", None)):
+                pmodel = model or str(
+                    getattr(prov, "vision_model", None) or getattr(prov, "default_model", "vision-v1")
+                )
+                return pname, pmodel, prov
+        return None
+
+    def attest_vision(
+        self,
+        *,
+        tenant_id: str = "*",
+        owner_user_id: str = "",
+        workspace_id: str = "",
+        provider_id: str | None = None,
+        model: str | None = None,
+        crop_count: int = 1,
+        max_tokens: int = 4096,
+    ) -> dict[str, Any]:
+        """R17-01: Formal ModelGateway vision capability, pricing & retention attestation."""
+        del tenant_id, owner_user_id, workspace_id
+        found = self._find_vision_provider(provider_id=provider_id, model=model)
+        if found is None:
+            return {
+                "available": False,
+                "provider": provider_id or "",
+                "model": model or "",
+                "viaModelGateway": True,
+                "supportsVision": False,
+                "authorized": False,
+                "retentionPolicy": "",
+                "estimatedCostUsd": None,
+                "estimatedTokens": 0,
+                "reason": "VISION_PROVIDER_UNAVAILABLE",
+            }
+        pname, mname, prov = found
+        if getattr(prov, "authorized", True) is False:
+            return {
+                "available": False,
+                "provider": pname,
+                "model": mname,
+                "viaModelGateway": True,
+                "supportsVision": True,
+                "authorized": False,
+                "retentionPolicy": "",
+                "estimatedCostUsd": None,
+                "estimatedTokens": 0,
+                "reason": "VISION_PROVIDER_UNAUTHORIZED",
+            }
+        retention_policy = str(getattr(prov, "retention_policy", "") or "").strip()
+        if not retention_policy:
+            return {
+                "available": False,
+                "provider": pname,
+                "model": mname,
+                "viaModelGateway": True,
+                "supportsVision": True,
+                "authorized": True,
+                "retentionPolicy": "",
+                "estimatedCostUsd": None,
+                "estimatedTokens": 0,
+                "reason": "VISION_RETENTION_POLICY_UNKNOWN",
+            }
+        raw_cost = getattr(prov, "estimated_vision_cost_usd", None)
+        est_tokens = int(getattr(prov, "estimated_vision_tokens", min(1024 * max(1, int(crop_count)), max_tokens)))
+        if raw_cost is None:
+            # Try route pricing table; fail closed if unknown
+            route_rates = None
+            for alias, rlist in self.routes.items():
+                for r in rlist:
+                    if r.provider == pname and r.provider_model == mname:
+                        route_rates = self._resolve_route_pricing(alias, r)[0]
+                        break
+            if route_rates is not None and (
+                route_rates.input_micro_usd_per_1m > 0 or route_rates.output_micro_usd_per_1m > 0
+            ):
+                micro = (
+                    est_tokens * (route_rates.input_micro_usd_per_1m + route_rates.output_micro_usd_per_1m)
+                ) // 1_000_000
+                raw_cost = f"{micro / 1_000_000:.6f}"
+        if raw_cost is None:
+            return {
+                "available": False,
+                "provider": pname,
+                "model": mname,
+                "viaModelGateway": True,
+                "supportsVision": True,
+                "authorized": True,
+                "retentionPolicy": retention_policy,
+                "estimatedCostUsd": None,
+                "estimatedTokens": est_tokens,
+                "reason": "VISION_PRICING_UNKNOWN",
+            }
+        return {
+            "available": True,
+            "provider": pname,
+            "model": mname,
+            "viaModelGateway": True,
+            "supportsVision": True,
+            "authorized": True,
+            "retentionPolicy": retention_policy,
+            "estimatedCostUsd": str(raw_cost),
+            "estimatedTokens": est_tokens,
+            "reason": "OK",
+        }
+
+    async def invoke_vision(
+        self,
+        *,
+        tenant_id: str,
+        owner_user_id: str,
+        workspace_id: str,
+        artifact_id: str,
+        job_id: str = "",
+        task_id: str | None = None,
+        run_id: str | None = None,
+        provider: str | None = None,
+        model: str | None = None,
+        requested_fields: Sequence[str] = (),
+        crops: Sequence[Mapping[str, Any]] = (),
+        consent_token: str = "",
+        consent_id: str | None = None,
+        content_hash: str | None = None,
+        effect_id: str | None = None,
+        timeout_ms: int = 15_000,
+        parent_run_budget_micro_usd: int | None = None,
+    ) -> dict[str, Any]:
+        """R17-01/02/03: Formal ModelGateway vision invocation with durable PG consent + PG cost ledger."""
+        from decimal import Decimal
+
+        from aiagent_multimodal.vision_authority import (
+            PostgresVisionBudgetLedger,
+            PostgresVisionConsentStore,
+            compute_crop_scope_hash,
+            usd_to_micro_usd,
+        )
+        from aiagent_multimodal.vision_fallback import (
+            DEFAULT_VISION_CONSENT_SCOPE,
+            VisionConsent,
+            VisionConsentVerifier,
+        )
+
+        if not tenant_id or not owner_user_id or not workspace_id or not artifact_id:
+            raise RpcError("BAD_REQUEST", "tenantId, ownerUserId, workspaceId, and artifactId are required")
+        if not crops or len(crops) > 3:
+            raise RpcError("BAD_REQUEST", "vision invocation requires 1..3 sanitized crops")
+        for c_item in crops:
+            if (
+                not c_item.get("exifStripped")
+                or not c_item.get("residualPiiRiskDisclosed")
+                or c_item.get("piiFullyRemoved")
+            ):
+                raise RpcError("VISION_INVALID_IMAGE", "crop failed EXIF/redaction invariant")
+
+        att = self.attest_vision(
+            tenant_id=tenant_id,
+            owner_user_id=owner_user_id,
+            workspace_id=workspace_id,
+            provider_id=provider,
+            model=model,
+            crop_count=len(crops),
+        )
+        if not att.get("available"):
+            raise RpcError("VISION_PROVIDER_UNAVAILABLE", str(att.get("reason") or "provider unavailable"))
+
+        pname = str(att["provider"])
+        mname = str(att["model"])
+        found = self._find_vision_provider(provider_id=pname, model=mname)
+        if found is None:
+            raise RpcError("VISION_PROVIDER_UNAVAILABLE", "vision provider not registered")
+        _, _, prov = found
+
+        # Verify durable consent in PostgreSQL when consent_token or consent_id is provided (or required)
+        consent_store = PostgresVisionConsentStore(self.db)
+        if consent_token:
+            verifier = VisionConsentVerifier(consent_store=consent_store, profile=config.profile())
+            consent_env = VisionConsent(
+                granted=True,
+                consent_token=consent_token,
+                granted_by_user_id=owner_user_id,
+                tenant_id=tenant_id,
+                workspace_id=workspace_id,
+                artifact_id=artifact_id,
+                provider_id=pname,
+                scope=DEFAULT_VISION_CONSENT_SCOPE,
+                consent_id=consent_id,
+            )
+            crop_hash = compute_crop_scope_hash(crops)
+            ok_c, reason_c = await asyncio.to_thread(
+                verifier.verify,
+                consent_env,
+                expected_user_id=owner_user_id,
+                expected_tenant_id=tenant_id,
+                expected_workspace_id=workspace_id,
+                expected_artifact_id=artifact_id,
+                expected_provider_id=pname,
+                expected_content_hash=content_hash,
+                expected_crop_scope_hash=crop_hash,
+            )
+            if not ok_c:
+                raise RpcError("VISION_CONSENT_REQUIRED", reason_c)
+            if not consent_env.allows_retention_policy(str(att.get("retentionPolicy") or "")):
+                raise RpcError("VISION_RETENTION_POLICY_BLOCKED", "retention policy not consented")
+        elif consent_id:
+            rec = await asyncio.to_thread(consent_store.get_consent, tenant_id, consent_id)
+            if rec is None or rec.revoked_at is not None:
+                raise RpcError("VISION_CONSENT_REQUIRED", "durable consent missing or revoked")
+            if rec.owner_user_id != owner_user_id or rec.workspace_id != workspace_id or rec.artifact_id != artifact_id:
+                raise RpcError("VISION_CONSENT_REQUIRED", "durable consent scope mismatch")
+            if rec.provider_id != pname:
+                raise RpcError("VISION_CONSENT_REQUIRED", "durable consent provider mismatch")
+            if rec.scope != DEFAULT_VISION_CONSENT_SCOPE:
+                raise RpcError("VISION_CONSENT_REQUIRED", "durable consent scope mismatch")
+            if not rec.expires_at:
+                raise RpcError("VISION_CONSENT_REQUIRED", "durable consent missing expiration")
+            from datetime import UTC, datetime
+
+            try:
+                exp_dt = datetime.fromisoformat(rec.expires_at.replace("Z", "+00:00"))
+                if exp_dt.tzinfo is None:
+                    exp_dt = exp_dt.replace(tzinfo=UTC)
+            except ValueError:
+                raise RpcError("VISION_CONSENT_REQUIRED", "durable consent invalid expiration") from None
+            if datetime.now(UTC) >= exp_dt:
+                raise RpcError("VISION_CONSENT_REQUIRED", "durable consent expired")
+            if content_hash and rec.content_hash != "0" * 64 and rec.content_hash != content_hash.lower():
+                raise RpcError("VISION_CONSENT_REQUIRED", "durable consent content_hash mismatch")
+            crop_hash = compute_crop_scope_hash(crops)
+            if rec.crop_scope_hash and rec.crop_scope_hash not in ("0" * 64, crop_hash):
+                raise RpcError("VISION_CONSENT_REQUIRED", "durable consent crop_scope_hash mismatch")
+            att_ret = str(att.get("retentionPolicy") or "").strip().lower()
+            consented_rets = {str(p).strip().lower() for p in rec.retention_policies if str(p).strip()}
+            if att_ret != "zero_retention" and att_ret not in consented_rets:
+                raise RpcError("VISION_RETENTION_POLICY_BLOCKED", "retention policy not consented")
+        else:
+            raise RpcError("VISION_CONSENT_REQUIRED", "explicit durable vision consent is required")
+
+        # Atomic PostgreSQL budget reservation (reuses agent.background_cost_reservations + agent.cost_usage_records)
+        def _safe_usd_decimal(raw_val: Any) -> Decimal | None:
+            if raw_val is None or isinstance(raw_val, bool):
+                return None
+            try:
+                dec = Decimal(str(raw_val))
+            except Exception:
+                return None
+            if not dec.is_finite() or dec < Decimal("0"):
+                return None
+            return dec
+
+        est_usd = _safe_usd_decimal(att.get("estimatedCostUsd"))
+        if est_usd is None:
+            raise RpcError("VISION_PRICING_UNKNOWN", "invalid estimated vision cost")
+        est_micro = usd_to_micro_usd(est_usd)
+        ledger = PostgresVisionBudgetLedger(self.db)
+        reserved_ok, res_reason, res_id = await asyncio.to_thread(
+            ledger.reserve,
+            tenant_id=tenant_id,
+            owner_user_id=owner_user_id,
+            workspace_id=workspace_id,
+            artifact_id=artifact_id,
+            job_id=job_id or None,
+            task_id=task_id,
+            run_id=run_id,
+            effect_id=effect_id,
+            provider_id=pname,
+            model_id=mname,
+            reserved_micro_usd=est_micro,
+            parent_run_budget_micro_usd=parent_run_budget_micro_usd,
+        )
+        if not reserved_ok or res_id is None:
+            raise RpcError("MODEL_BUDGET", res_reason)
+
+        # Invoke registered provider adapter with timeout & safe settlement
+        attempt_id = str(uuid7())
+        dispatched = False
+        try:
+            complete_vision = getattr(prov, "complete_vision", None)
+            if not callable(complete_vision):
+                await asyncio.to_thread(
+                    ledger.settle,
+                    tenant_id=tenant_id,
+                    reservation_id=res_id,
+                    actual_micro_usd=None,
+                    status="RELEASED",
+                )
+                raise RpcError("VISION_PROVIDER_UNAVAILABLE", "provider lacks complete_vision implementation")
+            dispatched = True
+            raw_resp = await asyncio.wait_for(
+                complete_vision(
+                    model=mname,
+                    crops=list(crops),
+                    requested_fields=list(requested_fields),
+                    tenant_id=tenant_id,
+                    artifact_id=artifact_id,
+                ),
+                timeout=max(0.5, float(timeout_ms) / 1000.0),
+            )
+        except RpcError:
+            raise
+        except TimeoutError:
+            await asyncio.to_thread(
+                ledger.settle,
+                tenant_id=tenant_id,
+                reservation_id=res_id,
+                actual_micro_usd=None,
+                status="UNKNOWN" if dispatched else "RELEASED",
+                task_id=task_id,
+                run_id=run_id,
+                provider_key=pname,
+            )
+            raise RpcError("PROVIDER_TIMEOUT", "vision provider timed out") from None
+        except asyncio.CancelledError:
+            await asyncio.to_thread(
+                ledger.settle,
+                tenant_id=tenant_id,
+                reservation_id=res_id,
+                actual_micro_usd=None,
+                status="UNKNOWN" if dispatched else "RELEASED",
+                task_id=task_id,
+                run_id=run_id,
+                provider_key=pname,
+            )
+            raise
+        except Exception as exc:
+            await asyncio.to_thread(
+                ledger.settle,
+                tenant_id=tenant_id,
+                reservation_id=res_id,
+                actual_micro_usd=None,
+                status="UNKNOWN" if dispatched else "RELEASED",
+                task_id=task_id,
+                run_id=run_id,
+                provider_key=pname,
+            )
+            raise RpcError("PROVIDER_ERROR", f"vision provider failed: {type(exc).__name__}") from None
+
+        has_actual_cost = isinstance(raw_resp, dict) and "actualCostUsd" in raw_resp
+        parsed_actual_usd = _safe_usd_decimal(raw_resp.get("actualCostUsd")) if has_actual_cost else est_usd
+        if parsed_actual_usd is None:
+            actual_micro = est_micro
+            settle_status = "UNKNOWN"
+        else:
+            actual_micro = usd_to_micro_usd(parsed_actual_usd)
+            settle_status = "SETTLED"
+        raw_tokens = raw_resp.get("actualTokens") if isinstance(raw_resp, dict) else None
+        try:
+            actual_tokens = int(raw_tokens) if raw_tokens is not None else int(att["estimatedTokens"])
+        except (TypeError, ValueError):
+            actual_tokens = int(att["estimatedTokens"])
+        await asyncio.to_thread(
+            ledger.settle,
+            tenant_id=tenant_id,
+            reservation_id=res_id,
+            actual_micro_usd=actual_micro if settle_status == "SETTLED" else None,
+            status=settle_status,
+            task_id=task_id,
+            run_id=run_id,
+            provider_key=pname,
+            input_units=actual_tokens,
+            output_units=0,
+        )
+        raw_proposals = raw_resp.get("proposals", []) if isinstance(raw_resp, dict) else []
+        return {
+            "provider": pname,
+            "model": mname,
+            "proposals": list(raw_proposals),
+            "actualCostUsd": f"{Decimal(actual_micro) / Decimal('1000000'):.6f}",
+            "actualTokens": actual_tokens,
+            "attemptId": str(raw_resp.get("attemptId") or attempt_id) if isinstance(raw_resp, dict) else attempt_id,
+            "reservationId": res_id,
+            "verification": "unverified",
+        }

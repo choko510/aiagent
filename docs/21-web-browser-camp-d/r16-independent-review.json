@@ -1,0 +1,45 @@
+{
+  "campaign": "CAMP-D / R16",
+  "track": "R16-14",
+  "generated_at": "2026-12-12T10:27:31.811199+00:00",
+  "tracks": [
+    {
+      "track": "Security & Isolation Reviewer",
+      "verdict": "PASS",
+      "checked": [
+        "UnifiedSearchRouter enforces require_proxy, permit_validator, destination-scoped permits, and blocks egress_denied fallback bypass",
+        "is_explicit_searxng_service_url allows only configured searxng:8080 without weakening general private-IP SSRF checks",
+        "Live observation and web extraction production gates require signed CAMP-K FULL_RUNTIME_VERIFIED Docker attestation",
+        "Takeover audit logs and RPC responses verified to leak zero plaintext credentials",
+        "DOM attribute sensitivity detector blocks password/OTP/CSRF fields even with opaque selectors"
+      ],
+      "issues_found_and_fixed": [
+        "Verified PostgresQuotaTracker SQL against real PG 15.20 schema (agent.cost_usage_records.provider_key/metering_kind_code/measured_at)",
+        "Verified apply_takeover_input returns executed=True for audit confirmation"
+      ]
+    },
+    {
+      "track": "Durability & Concurrency Reviewer",
+      "verdict": "PASS",
+      "checked": [
+        "PostgresQuotaTracker uses pg_advisory_xact_lock + agent.cost_usage_records; 8-thread concurrent test enforced exact daily_limit=3 and survived restart",
+        "TakeoverHandoffManager persists state to agent.browser_sessions + agent.human_takeover_nonces; expired lease and API restart hold PAUSED and never auto-resume AGENT",
+        "WebExtractionService.load_provenance_summary reads directly from PostgresWebArtifactStore across simulated restart",
+        "Zero new SQL migrations introduced (avoids 0072 collision with CAMP-A and CAMP-G)"
+      ],
+      "issues_found_and_fixed": [
+        "Fixed load_provenance_summary to read stored.owner.{tenant_id,owner_user_id,workspace_id}"
+      ]
+    },
+    {
+      "track": "Integration & Governance Reviewer",
+      "verdict": "PASS",
+      "checked": [
+        "Consolidated onto existing Draft PR #183 (no new PR, no force-push, no merge)",
+        "Did not modify CAMP-A domain/tools.py, uv.lock, pyproject.toml, or migrations 0001..0071",
+        "All 14 Findings match exact PR #174 titles; CAMP-A and CAMP-G dependencies honestly classified as INTERNAL_DEPENDENCY_PENDING rather than External Gates",
+        "All 3 PR #183 CI failure root causes resolved locally and verified before push"
+      ]
+    }
+  ]
+}

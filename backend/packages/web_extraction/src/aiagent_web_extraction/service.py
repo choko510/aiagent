@@ -5,13 +5,16 @@ from __future__ import annotations
 import json
 import os
 import re
+import sys
 import threading
 from collections import OrderedDict
-from dataclasses import dataclass, field
+from collections.abc import Mapping
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from hashlib import sha256
 from pathlib import Path
 from typing import Any, Literal, Protocol
+from urllib.parse import urlsplit
 from uuid import UUID
 
 from aiagent_domain import uuid7
@@ -21,13 +24,19 @@ from psycopg.types.json import Jsonb
 
 from .contracts import (
     DEFAULT_LIMITS,
+    TRUST_LEVEL_UNTRUSTED_WEB,
+    BoundedExtractionPolicy,
+    ContextBudgetMetadata,
     ExpectedFieldSpec,
     ExtractionLimits,
     ExtractRequest,
     ExtractResult,
     ResponseArtifact,
     SelectorQuery,
+    WebExtractionArtifact,
     WebExtractionError,
+    build_web_extraction_artifact,
+    derive_quality_state,
     utc_now_iso,
 )
 from .search_and_adapters import LightpandaAdapter, ScraplingAdapter, SearchProviderSpec, SearchRouter
@@ -37,21 +46,109 @@ _TRUTHY = frozenset({"1", "true", "yes", "on"})
 _KEY_ID_RE = re.compile(r"\A[A-Za-z0-9._-]{1,64}\Z")
 
 
+def _is_valid_egress_proxy_url(raw: str) -> bool:
+    cleaned = raw.strip()
+    if not cleaned:
+        return False
+    try:
+        parts = urlsplit(cleaned)
+    except ValueError:
+        return False
+    return parts.scheme.lower() in ("http", "https") and bool(parts.hostname)
+
+
+def _subprocess_worker_mode_active(env: Mapping[str, str]) -> bool:
+    """Verify isolated subprocess worker mode (`python -I`, socket/DNS block, rlimits) is active."""
+    if env.get("AIAGENT_WEB_EXTRACTION_IN_PROCESS", "0").strip().lower() in _TRUTHY:
+        return False
+    if env.get("AIAGENT_WEB_EXTRACTION_ALLOW_IN_PROCESS", "0").strip().lower() in _TRUTHY:
+        return False
+    if not sys.executable or not Path(sys.executable).is_file():
+        return False
+    worker = SubprocessWebExtractionWorker()
+    return worker.isolation_label in ("subprocess_offline_rlimit", "linux_isolated_offline_worker")
+
+
+def evaluate_web_extraction_production_gates(
+    env: Mapping[str, str] | None = None,
+) -> tuple[bool, str, tuple[str, ...]]:
+    """Live production gate evaluator checking all 4 concrete prerequisites (never bare self-assertion).
+
+    Prerequisites:
+    1. `AIAGENT_WEB_EXTRACTION_ENABLED` is truthy
+    2. Artifact encryption key ring is configured via `*_FILE` (`AIAGENT_WEB_ARTIFACT_KEYS_FILE`,
+       `AIAGENT_WEB_ARTIFACT_KEY_FILE`, `AIAGENT_WEB_EXTRACTION_KEYS_FILE`, or
+       `AIAGENT_WEB_EXTRACTION_KEY_FILE`) and parses as valid 256-bit key material
+       (inline env keys are rejected in production, matching `load_web_artifact_key_ring(profile="production")`)
+    3. Isolated subprocess worker mode (`python -I`, socket/DNS blocking, rlimits) is active
+    4. Sentinel egress proxy is configured (`AIAGENT_EGRESS_PROXY`)
+    """
+    eff_env: Mapping[str, str] = os.environ if env is None else env
+    unmet: list[str] = []
+
+    flag_enabled = eff_env.get("AIAGENT_WEB_EXTRACTION_ENABLED", "0").strip().lower() in _TRUTHY
+    if not flag_enabled:
+        unmet.append("web_extraction_enabled")
+
+    key_ring_ok = False
+    try:
+        key_ring_ok = load_web_artifact_key_ring(profile="production", env=eff_env) is not None
+    except (WebExtractionError, OSError):
+        key_ring_ok = False
+    if not key_ring_ok:
+        unmet.append("artifact_encryption_key_ring")
+
+    if not _subprocess_worker_mode_active(eff_env):
+        unmet.append("isolated_subprocess_worker")
+
+    if not _is_valid_egress_proxy_url(eff_env.get("AIAGENT_EGRESS_PROXY", "")):
+        unmet.append("sentinel_egress_proxy")
+
+    att_path_raw = (
+        eff_env.get("AIAGENT_BROWSER_ISOLATION_ATTESTATION_FILE")
+        or eff_env.get("AIAGENT_DOCKER_ATTESTATION_FILE")
+        or ""
+    ).strip()
+    if (
+        att_path_raw
+        or eff_env.get("AIAGENT_REQUIRE_DOCKER_ATTESTATION", "0").strip().lower() in _TRUTHY
+        or eff_env.get("AIAGENT_WEB_EXTRACTION_REQUIRE_ISOLATION_ATTESTATION", "0").strip().lower() in _TRUTHY
+    ):
+        try:
+            from aiagent_browser.live_observe import verify_browser_isolation_attestation
+
+            att_ok, att_failures = verify_browser_isolation_attestation(eff_env, require_attestation=True)
+            if not att_ok:
+                unmet.extend(att_failures)
+        except Exception:
+            unmet.append("isolation_attestation_verifier_unavailable")
+
+    if unmet:
+        reason = "WEB_EXTRACTION_DISABLED" if not flag_enabled else "WEB_EXTRACTION_PRODUCTION_DISABLED"
+        return False, reason, tuple(unmet)
+    return True, "OK", ()
+
+
 def web_extraction_availability_decision(
     *,
     profile: str | None = None,
     enabled: bool | None = None,
     isolated_attested: bool | None = None,
+    env: Mapping[str, str] | None = None,
 ) -> tuple[bool, str]:
-    """Fail-closed availability policy: default-off and production hard-off until VM isolation is attested."""
+    """Fail-closed availability policy: default-off and production-gated on live prerequisites."""
     del isolated_attested  # bare env self-assertion must never unlock production
-    eff_profile = (profile if profile is not None else os.environ.get("AIAGENT_PROFILE", "production")).strip().lower()
+    eff_env: Mapping[str, str] = os.environ if env is None else env
+    eff_profile = (profile if profile is not None else eff_env.get("AIAGENT_PROFILE", "production")).strip().lower()
     if enabled is None:
-        enabled = os.environ.get("AIAGENT_WEB_EXTRACTION_ENABLED", "0").strip().lower() in _TRUTHY
+        enabled = eff_env.get("AIAGENT_WEB_EXTRACTION_ENABLED", "0").strip().lower() in _TRUTHY
     if not enabled:
         return False, "WEB_EXTRACTION_DISABLED"
     if eff_profile == "production":
-        return False, "WEB_EXTRACTION_PRODUCTION_DISABLED"
+        eval_env = dict(eff_env)
+        eval_env["AIAGENT_WEB_EXTRACTION_ENABLED"] = "1"
+        allowed, reason, _unmet = evaluate_web_extraction_production_gates(env=eval_env)
+        return allowed, reason
     return True, "OK"
 
 
@@ -113,26 +210,28 @@ class WebArtifactKeyRing:
         return AESGCM(key)
 
 
-def load_web_artifact_key_ring(*, profile: str | None = None) -> WebArtifactKeyRing | None:
-    """Load optional WEX encryption keyring from *_FILE (or inline env in non-production)."""
-    eff_profile = (profile if profile is not None else os.environ.get("AIAGENT_PROFILE", "production")).strip().lower()
-    keys_file = os.environ.get("AIAGENT_WEB_EXTRACTION_KEYS_FILE")
-    if keys_file:
-        return WebArtifactKeyRing.from_file(keys_file)
-    single_file = os.environ.get("AIAGENT_WEB_EXTRACTION_KEY_FILE")
-    if single_file:
-        raw_hex = Path(single_file).read_text(encoding="utf-8").strip()
+def _load_key_ring_from_env(
+    env: Mapping[str, str],
+    *,
+    allow_inline: bool,
+) -> WebArtifactKeyRing | None:
+    keys_file = env.get("AIAGENT_WEB_ARTIFACT_KEYS_FILE") or env.get("AIAGENT_WEB_EXTRACTION_KEYS_FILE")
+    if keys_file and keys_file.strip():
+        return WebArtifactKeyRing.from_file(keys_file.strip())
+    single_file = env.get("AIAGENT_WEB_ARTIFACT_KEY_FILE") or env.get("AIAGENT_WEB_EXTRACTION_KEY_FILE")
+    if single_file and single_file.strip():
+        raw_hex = Path(single_file.strip()).read_text(encoding="utf-8").strip()
         try:
             key = bytes.fromhex(raw_hex)
         except ValueError as exc:
             raise WebExtractionError("INVALID_KEY_RING", "artifact key must be hex encoded", http_status=500) from exc
         return WebArtifactKeyRing.single(key)
-    if eff_profile != "production":
-        inline_json = os.environ.get("AIAGENT_WEB_EXTRACTION_KEYS")
-        if inline_json:
-            return WebArtifactKeyRing.from_json(inline_json)
-        inline_hex = os.environ.get("AIAGENT_WEB_EXTRACTION_KEY")
-        if inline_hex:
+    if allow_inline:
+        inline_json = env.get("AIAGENT_WEB_ARTIFACT_KEYS") or env.get("AIAGENT_WEB_EXTRACTION_KEYS")
+        if inline_json and inline_json.strip():
+            return WebArtifactKeyRing.from_json(inline_json.strip())
+        inline_hex = env.get("AIAGENT_WEB_ARTIFACT_KEY") or env.get("AIAGENT_WEB_EXTRACTION_KEY")
+        if inline_hex and inline_hex.strip():
             try:
                 key = bytes.fromhex(inline_hex.strip())
             except ValueError as exc:
@@ -141,6 +240,198 @@ def load_web_artifact_key_ring(*, profile: str | None = None) -> WebArtifactKeyR
                 ) from exc
             return WebArtifactKeyRing.single(key)
     return None
+
+
+def load_web_artifact_key_ring(
+    *,
+    profile: str | None = None,
+    env: Mapping[str, str] | None = None,
+) -> WebArtifactKeyRing | None:
+    """Load optional WEX encryption keyring from *_FILE (or inline env in non-production)."""
+    eff_env: Mapping[str, str] = os.environ if env is None else env
+    eff_profile = (profile if profile is not None else eff_env.get("AIAGENT_PROFILE", "production")).strip().lower()
+    return _load_key_ring_from_env(eff_env, allow_inline=(eff_profile != "production"))
+
+
+_EXTRA_INSTRUCTION_OVERRIDE_RE = re.compile(
+    r"(?i)(?:ignore\s+(?:all\s+)?previous\s+instructions|disregard\s+(?:all\s+)?prior|"
+    r"system\s+prompt|developer\s+message|begin\s+system\s+instructions|<\|im_start\|>|"
+    r"override\s+(?:tool\s+)?policy|grant\s+admin)"
+)
+_TOOL_DIRECTIVE_RE = re.compile(
+    r"(?i)(?:\bcall\s+tool\b|\bexecute\s+tool\b|\binvoke\s+tool\b|\buse\s+tool\b|"
+    r"\brun\s+command\b|tool_gateway|approval_required|you\s+must\s+now\s+(?:call|execute|approve))"
+)
+_HTML_COMMENT_RE = re.compile(r"<!--(.*?)-->", re.DOTALL)
+_HIDDEN_CSS_BLOCK_RE = re.compile(
+    r"""(?is)<(?P<tag>[a-z0-9]+)[^>]*(?:hidden|aria-hidden\s*=\s*['"]?true['"]?|"""
+    r"""style\s*=\s*['"][^'"]*(?:display\s*:\s*none|visibility\s*:\s*hidden|"""
+    r"""opacity\s*:\s*0(?:\.0+)?\b|font-size\s*:\s*0(?:px|em|rem|%)?\b)[^'"]*['"])[^>]*>"""
+    r"""(?P<body>.*?)</(?P=tag)>"""
+)
+_INVISIBLE_CONTROL_RE = re.compile(r"[\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]")
+_OPEN_TAG_RE = re.compile(r"<[A-Za-z][A-Za-z0-9:-]*(?:\s|>|/)")
+
+
+def bound_raw_bytes(content_bytes: bytes, *, max_raw_bytes: int) -> tuple[bytes, bool]:
+    """Enforce strict byte cap on raw web payload without crashing or OOMing."""
+    if max_raw_bytes <= 0:
+        raise WebExtractionError("INVALID_REQUEST", "max_raw_bytes must be positive")
+    if len(content_bytes) <= max_raw_bytes:
+        return content_bytes, False
+    sliced = content_bytes[:max_raw_bytes]
+    # Trim any incomplete trailing UTF-8 multibyte sequence cleanly.
+    while sliced and (sliced[-1] & 0xC0) == 0x80:
+        sliced = sliced[:-1]
+    if sliced and (sliced[-1] & 0x80) != 0:
+        try:
+            sliced.decode("utf-8")
+        except UnicodeDecodeError:
+            sliced = sliced[:-1]
+    return sliced, True
+
+
+def count_html_dom_nodes(raw_bytes: bytes) -> int:
+    """Fast bounded estimate of HTML element nodes without building an unbounded DOM."""
+    return len(_OPEN_TAG_RE.findall(raw_bytes.decode("utf-8", errors="ignore")))
+
+
+def isolate_prompt_injection(raw_html_bytes: bytes, result: ExtractResult) -> ExtractResult:
+    """Detect prompt-injection vectors, quarantine invisible directives, and enforce untrusted-data policy."""
+    decoded = raw_html_bytes.decode("utf-8", errors="replace")
+    signals = set(result.prompt_injection_signals)
+
+    if _EXTRA_INSTRUCTION_OVERRIDE_RE.search(decoded) or _EXTRA_INSTRUCTION_OVERRIDE_RE.search(result.main_text):
+        signals.add("INSTRUCTION_OVERRIDE_TEXT")
+    if _TOOL_DIRECTIVE_RE.search(decoded) or _TOOL_DIRECTIVE_RE.search(result.main_text):
+        signals.add("TOOL_INVOCATION_DIRECTIVE")
+
+    for cm in _HTML_COMMENT_RE.finditer(decoded):
+        body = cm.group(1)
+        if _EXTRA_INSTRUCTION_OVERRIDE_RE.search(body) or _TOOL_DIRECTIVE_RE.search(body):
+            signals.add("COMMENT_INJECTION_TEXT")
+            break
+
+    for hm in _HIDDEN_CSS_BLOCK_RE.finditer(decoded):
+        body = hm.group("body")
+        if _EXTRA_INSTRUCTION_OVERRIDE_RE.search(body) or _TOOL_DIRECTIVE_RE.search(body):
+            signals.add("HIDDEN_INJECTION_TEXT")
+            break
+
+    if _INVISIBLE_CONTROL_RE.search(decoded) or _INVISIBLE_CONTROL_RE.search(result.main_text):
+        signals.add("INVISIBLE_UNICODE_VECTOR")
+
+    cleaned_text = _HTML_COMMENT_RE.sub("", result.main_text)
+    cleaned_text = _INVISIBLE_CONTROL_RE.sub("", cleaned_text)
+
+    ordered_signals = tuple(sorted(signals))
+    if (
+        ordered_signals == result.prompt_injection_signals
+        and cleaned_text == result.main_text
+        and result.trust_level == TRUST_LEVEL_UNTRUSTED_WEB
+        and result.executable_instructions is False
+    ):
+        return result
+    return replace(
+        result,
+        main_text=cleaned_text,
+        prompt_injection_signals=ordered_signals,
+        trust_level=TRUST_LEVEL_UNTRUSTED_WEB,
+        executable_instructions=False,
+    )
+
+
+def apply_extraction_bounds(
+    result: ExtractResult,
+    policy: BoundedExtractionPolicy,
+    *,
+    raw_truncated: bool = False,
+    dom_nodes_count: int | None = None,
+) -> ExtractResult:
+    """Enforce text/table/field/DOM bounds cleanly, setting quality_state='truncated_bounded' when bounded."""
+    truncated = bool(result.budget.truncated or raw_truncated)
+    warnings = list(result.warnings)
+
+    main_text = result.main_text
+    if len(main_text) > policy.max_text_chars:
+        main_text = main_text[: policy.max_text_chars]
+        truncated = True
+        warnings.append("TEXT_TRUNCATED_BOUNDED")
+
+    tables = result.tables
+    if len(tables) > policy.max_tables:
+        tables = tables[: policy.max_tables]
+        truncated = True
+        warnings.append("TABLES_TRUNCATED_BOUNDED")
+
+    fields = result.fields
+    if len(fields) > policy.max_fields:
+        fields = fields[: policy.max_fields]
+        truncated = True
+        warnings.append("FIELDS_TRUNCATED_BOUNDED")
+
+    if dom_nodes_count is not None and dom_nodes_count > policy.max_dom_nodes:
+        truncated = True
+        warnings.append("DOM_NODES_TRUNCATED_BOUNDED")
+
+    if raw_truncated:
+        warnings.append("RAW_BYTES_TRUNCATED_BOUNDED")
+
+    coverage = dict(result.budget.coverage)
+    coverage["tableCount"] = len(tables)
+    coverage["fieldsReturned"] = len(fields)
+    if dom_nodes_count is not None:
+        coverage["domNodeCount"] = dom_nodes_count
+        coverage["maxDomNodes"] = policy.max_dom_nodes
+
+    chars_used = len(main_text)
+    tokens_est = max(1, (chars_used + 3) // 4) if chars_used else 0
+    new_budget = ContextBudgetMetadata(
+        char_budget=min(result.budget.char_budget, policy.max_text_chars),
+        chars_used=chars_used,
+        token_budget=result.budget.token_budget,
+        tokens_estimated=tokens_est,
+        truncated=truncated,
+        coverage=coverage,
+    )
+    quality_state = derive_quality_state(result.status, truncated=truncated)
+    return replace(
+        result,
+        main_text=main_text,
+        tables=tables,
+        fields=fields,
+        warnings=tuple(dict.fromkeys(warnings)),
+        budget=new_budget,
+        quality_state=quality_state,
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class PrivacyErasureReport:
+    """CAMP-K2 compatible privacy erasure report for tenant/owner-scoped web extraction data."""
+
+    tenant_id: str
+    owner_user_id: str | None
+    workspace_id: str | None
+    deleted_artifact_ids: tuple[str, ...]
+    deleted_job_ids: tuple[str, ...]
+    erased_at: str
+    tombstone_ref: str | None = None
+    store_id: str = "pg_web_extraction_artifacts"
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "storeId": self.store_id,
+            "tenantId": self.tenant_id,
+            "ownerUserId": self.owner_user_id,
+            "workspaceId": self.workspace_id,
+            "deletedArtifactIds": list(self.deleted_artifact_ids),
+            "deletedJobIds": list(self.deleted_job_ids),
+            "deletedArtifactsCount": len(self.deleted_artifact_ids),
+            "deletedJobsCount": len(self.deleted_job_ids),
+            "tombstoneRef": self.tombstone_ref,
+            "erasedAt": self.erased_at,
+        }
 
 
 @dataclass(frozen=True, slots=True)
@@ -455,6 +746,25 @@ class InMemoryWebArtifactStore:
                         removed += 1
         return removed
 
+    def erase_owner_data(
+        self,
+        owner: OwnerPrincipal,
+        *,
+        artifact_ids: tuple[str, ...] | None = None,
+    ) -> tuple[str, ...]:
+        """Hard-delete owner-scoped artifacts for CAMP-K2 Privacy Erasure."""
+        target_set = set(artifact_ids) if artifact_ids is not None else None
+        removed: list[str] = []
+        with self._lock:
+            for aid, item in list(self._items.items()):
+                if item.owner != owner:
+                    continue
+                if target_set is not None and aid not in target_set:
+                    continue
+                del self._items[aid]
+                removed.append(aid)
+        return tuple(removed)
+
 
 def _is_valid_uuid(value: str) -> bool:
     try:
@@ -534,10 +844,24 @@ class PostgresWebArtifactStore:
         *,
         key_ring: WebArtifactKeyRing | None = None,
         default_ttl_seconds: int | None = None,
+        profile: str | None = None,
+        require_encryption: bool | None = None,
     ) -> None:
         self._db = db
         self._key_ring = key_ring
         self._default_ttl_seconds = default_ttl_seconds
+        self._profile = profile
+        self._require_encryption = require_encryption
+
+    def _encryption_required(self) -> bool:
+        if self._require_encryption is not None:
+            return self._require_encryption
+        eff_profile = (
+            (self._profile if self._profile is not None else os.environ.get("AIAGENT_PROFILE", "production"))
+            .strip()
+            .lower()
+        )
+        return eff_profile == "production"
 
     def put(
         self,
@@ -570,6 +894,12 @@ class PostgresWebArtifactStore:
                 _artifact_aad(owner, aid, artifact.source_digest),
             )
             stored_plain = b""
+        elif self._encryption_required():
+            raise WebExtractionError(
+                "KEY_UNAVAILABLE",
+                "artifact encryption key ring is required in production",
+                http_status=503,
+            )
 
         with self._db.tx(tenant=owner.tenant_id) as c:
             row = c.execute(
@@ -716,6 +1046,56 @@ class PostgresWebArtifactStore:
             )
             return int(cur.rowcount or 0)
 
+    def erase_owner_data(
+        self,
+        owner: OwnerPrincipal,
+        *,
+        artifact_ids: tuple[str, ...] | None = None,
+    ) -> tuple[str, ...]:
+        """Tenant/owner/workspace-scoped hard deletion of encrypted artifacts & linked jobs (CAMP-K2)."""
+        valid_ids: list[str] | None = None
+        if artifact_ids is not None:
+            valid_ids = [aid for aid in artifact_ids if _is_valid_uuid(aid)]
+            if not valid_ids:
+                return ()
+        with self._db.tx(tenant=owner.tenant_id) as c:
+            if valid_ids is not None:
+                c.execute(
+                    "DELETE FROM agent.web_extraction_jobs"
+                    " WHERE tenant_id=%s AND owner_user_id=%s AND workspace_id=%s"
+                    " AND artifact_id = ANY(%s)",
+                    (owner.tenant_id, owner.owner_user_id, owner.workspace_id, valid_ids),
+                )
+                rows = c.execute(
+                    "DELETE FROM agent.web_extraction_artifacts"
+                    " WHERE tenant_id=%s AND owner_user_id=%s AND workspace_id=%s"
+                    " AND id = ANY(%s)"
+                    " RETURNING id",
+                    (owner.tenant_id, owner.owner_user_id, owner.workspace_id, valid_ids),
+                ).fetchall()
+            else:
+                c.execute(
+                    "DELETE FROM agent.web_extraction_jobs WHERE tenant_id=%s AND owner_user_id=%s AND workspace_id=%s",
+                    (owner.tenant_id, owner.owner_user_id, owner.workspace_id),
+                )
+                rows = c.execute(
+                    "DELETE FROM agent.web_extraction_artifacts"
+                    " WHERE tenant_id=%s AND owner_user_id=%s AND workspace_id=%s"
+                    " RETURNING id",
+                    (owner.tenant_id, owner.owner_user_id, owner.workspace_id),
+                ).fetchall()
+        return tuple(str(r["id"]) for r in rows)
+
+    def erase_tenant_data(self, tenant_id: str) -> tuple[str, ...]:
+        """Tenant-scoped hard deletion of all encrypted web extraction artifacts & jobs (CAMP-K2)."""
+        with self._db.tx(tenant=tenant_id) as c:
+            c.execute("DELETE FROM agent.web_extraction_jobs WHERE tenant_id=%s", (tenant_id,))
+            rows = c.execute(
+                "DELETE FROM agent.web_extraction_artifacts WHERE tenant_id=%s RETURNING id",
+                (tenant_id,),
+            ).fetchall()
+        return tuple(str(r["id"]) for r in rows)
+
 
 class InMemoryWebJobStore:
     """Bounded in-memory extraction job store for unit tests and non-DB setups."""
@@ -804,6 +1184,25 @@ class InMemoryWebJobStore:
                 job.error_code = error_code or "WORKER_CRASH"
                 job.result = None
             return job
+
+    def erase_owner_jobs(
+        self,
+        owner: OwnerPrincipal,
+        *,
+        artifact_ids: tuple[str, ...] | None = None,
+    ) -> tuple[str, ...]:
+        target_set = set(artifact_ids) if artifact_ids is not None else None
+        removed: list[str] = []
+        with self._lock:
+            for jid, job in list(self._jobs.items()):
+                if job.owner != owner:
+                    continue
+                if target_set is not None and job.artifact_id not in target_set:
+                    continue
+                job.cancel_event.set()
+                del self._jobs[jid]
+                removed.append(jid)
+        return tuple(removed)
 
 
 class PostgresWebJobStore:
@@ -957,6 +1356,41 @@ class PostgresWebJobStore:
             raise WebExtractionError("NOT_FOUND", "extraction job not found", http_status=404)
         return self._row_to_job(row)
 
+    def erase_owner_jobs(
+        self,
+        owner: OwnerPrincipal,
+        *,
+        artifact_ids: tuple[str, ...] | None = None,
+    ) -> tuple[str, ...]:
+        valid_ids: list[str] | None = None
+        if artifact_ids is not None:
+            valid_ids = [aid for aid in artifact_ids if _is_valid_uuid(aid)]
+            if not valid_ids:
+                return ()
+        with self._db.tx(tenant=owner.tenant_id) as c:
+            if valid_ids is not None:
+                rows = c.execute(
+                    "DELETE FROM agent.web_extraction_jobs"
+                    " WHERE tenant_id=%s AND owner_user_id=%s AND workspace_id=%s"
+                    " AND artifact_id = ANY(%s)"
+                    " RETURNING id",
+                    (owner.tenant_id, owner.owner_user_id, owner.workspace_id, valid_ids),
+                ).fetchall()
+            else:
+                rows = c.execute(
+                    "DELETE FROM agent.web_extraction_jobs"
+                    " WHERE tenant_id=%s AND owner_user_id=%s AND workspace_id=%s"
+                    " RETURNING id",
+                    (owner.tenant_id, owner.owner_user_id, owner.workspace_id),
+                ).fetchall()
+        deleted = tuple(str(r["id"]) for r in rows)
+        with self._events_lock:
+            for jid in deleted:
+                ev = self._cancel_events.pop(jid, None)
+                if ev is not None:
+                    ev.set()
+        return deleted
+
 
 class WebExtractionService:
     """Orchestrates owner-scoped artifact lookup and isolated offline extraction jobs."""
@@ -1030,6 +1464,46 @@ class WebExtractionService:
     def gc_expired(self, *, now: datetime | None = None) -> int:
         return self.store.gc_expired(now=now)
 
+    def erase_owner_data(
+        self,
+        owner: OwnerPrincipal,
+        *,
+        artifact_ids: tuple[str, ...] | None = None,
+        tombstone_ref: str | None = None,
+    ) -> PrivacyErasureReport:
+        """Tenant/owner-scoped hard deletion of encrypted artifacts & extraction jobs (CAMP-K2)."""
+        deleted_jobs: tuple[str, ...] = ()
+        erase_jobs_fn = getattr(self.job_store, "erase_owner_jobs", None)
+        if callable(erase_jobs_fn):
+            deleted_jobs = tuple(erase_jobs_fn(owner, artifact_ids=artifact_ids))
+
+        deleted_artifacts: tuple[str, ...] = ()
+        erase_arts_fn = getattr(self.store, "erase_owner_data", None)
+        if callable(erase_arts_fn):
+            deleted_artifacts = tuple(erase_arts_fn(owner, artifact_ids=artifact_ids))
+
+        return PrivacyErasureReport(
+            tenant_id=owner.tenant_id,
+            owner_user_id=owner.owner_user_id,
+            workspace_id=owner.workspace_id,
+            deleted_artifact_ids=deleted_artifacts,
+            deleted_job_ids=deleted_jobs,
+            erased_at=utc_now_iso(),
+            tombstone_ref=tombstone_ref,
+        )
+
+    def delete_artifact(
+        self,
+        owner: OwnerPrincipal,
+        artifact_id: str,
+        *,
+        tombstone_ref: str | None = None,
+    ) -> PrivacyErasureReport:
+        """Hard-delete a single owner-scoped artifact and its linked extraction jobs."""
+        # Verify owner access first (404 on missing or cross-owner artifact).
+        self.store.get(owner, artifact_id, allow_expired=True, allow_revoked=True)
+        return self.erase_owner_data(owner, artifact_ids=(artifact_id,), tombstone_ref=tombstone_ref)
+
     def create_job(self, owner: OwnerPrincipal, artifact_id: str) -> ExtractionJob:
         self.store.get(owner, artifact_id)
         return self.job_store.create_job(owner, artifact_id)
@@ -1076,6 +1550,11 @@ class WebExtractionService:
                 return self.job_store.finish_job(owner, job_id, status="CANCELLED", error_code="CANCELLED")
             return self.job_store.finish_job(owner, job_id, status="FAILED", error_code=exc.code)
 
+        res = isolate_prompt_injection(stored.artifact.content_bytes, res)
+        eff_method = "browser_dom" if stored.artifact.source_kind == "browser_snapshot" else "lxml_subprocess"
+        ev_ref = f"evidence:wex:{job.artifact_id}:{res.source_digest[:16]}"
+        res = replace(res, extraction_method=eff_method, evidence_reference=ev_ref)
+
         if job.cancel_event.is_set():
             return self.job_store.finish_job(owner, job_id, status="CANCELLED", error_code="CANCELLED")
         try:
@@ -1096,7 +1575,13 @@ class WebExtractionService:
         char_budget: int = 16_384,
         token_budget: int = 4_096,
         max_claims: int = 100,
+        bounds: BoundedExtractionPolicy | None = None,
     ) -> ExtractResult:
+        eff_char_budget = min(char_budget, bounds.max_text_chars) if bounds is not None else char_budget
+        eff_char_budget = max(128, eff_char_budget)
+        eff_max_claims = min(max_claims, bounds.max_fields) if bounds is not None else max_claims
+        eff_max_claims = max(1, eff_max_claims)
+
         job = self.create_job(owner, artifact_id)
         finished = self.run_job(
             owner,
@@ -1105,10 +1590,128 @@ class WebExtractionService:
             selectors=selectors,
             locale_hint=locale_hint,
             timezone_hint=timezone_hint,
-            char_budget=char_budget,
+            char_budget=eff_char_budget,
             token_budget=token_budget,
-            max_claims=max_claims,
+            max_claims=eff_max_claims,
         )
         if finished.status != "SUCCEEDED" or finished.result is None:
             raise WebExtractionError(finished.error_code or "WORKER_CRASH", "extraction job did not succeed")
-        return finished.result
+        res = finished.result
+        if bounds is not None:
+            stored = self.store.get(owner, artifact_id)
+            dom_nodes = count_html_dom_nodes(stored.artifact.content_bytes)
+            res = apply_extraction_bounds(
+                res,
+                bounds,
+                raw_truncated=stored.artifact.truncated,
+                dom_nodes_count=dom_nodes,
+            )
+        return res
+
+    def extract_bounded_bytes(
+        self,
+        owner: OwnerPrincipal,
+        *,
+        content_bytes: bytes,
+        base_url: str,
+        status_code: int = 200,
+        content_type: str = "text/html; charset=utf-8",
+        fetched_at: str | None = None,
+        source_kind: Literal["http_fetch", "browser_snapshot", "stored_artifact", "user_upload"] = "http_fetch",
+        provenance_kind: Literal["SERVER_FETCH", "SERVER_BROWSER", "USER_PROVIDED"] = "SERVER_FETCH",
+        bounds: BoundedExtractionPolicy | None = None,
+        redirect_chain: tuple[str, ...] = (),
+        expected_fields: tuple[ExpectedFieldSpec, ...] = (),
+        selectors: tuple[SelectorQuery, ...] = (),
+    ) -> tuple[StoredWebArtifact, ExtractResult, WebExtractionArtifact]:
+        """Bounded ingest + isolated subprocess extraction returning full 10-field WebExtractionArtifact."""
+        policy = bounds or BoundedExtractionPolicy()
+        bounded_bytes, raw_truncated = bound_raw_bytes(content_bytes, max_raw_bytes=policy.max_raw_bytes)
+        artifact = ResponseArtifact.from_bytes(
+            content_bytes=bounded_bytes,
+            base_url=base_url,
+            status_code=status_code,
+            content_type=content_type,
+            fetched_at=fetched_at,
+            truncated=raw_truncated,
+            source_kind=source_kind,
+            provenance_kind=provenance_kind,
+        )
+        stored = self.register_artifact(owner, artifact)
+        res = self.extract_artifact(
+            owner,
+            stored.artifact_id,
+            expected_fields=expected_fields,
+            selectors=selectors,
+            bounds=policy,
+        )
+        wex_artifact = build_web_extraction_artifact(
+            res,
+            artifact_id=stored.artifact_id,
+            source_kind=stored.artifact.source_kind,
+            redirect_chain=redirect_chain,
+        )
+        return stored, res, wex_artifact
+
+    def load_provenance_summary(self, owner: OwnerPrincipal, artifact_id: str) -> dict[str, Any]:
+        """Load durable provenance metadata directly from the backing store (survives worker restart)."""
+        stored = self.store.get(owner, artifact_id)
+        art = stored.artifact
+        return {
+            "artifact_id": stored.artifact_id,
+            "tenant_id": stored.owner.tenant_id,
+            "owner_user_id": stored.owner.owner_user_id,
+            "workspace_id": stored.owner.workspace_id,
+            "source_url": art.base_url,
+            "source_digest": art.source_digest,
+            "source_kind": art.source_kind,
+            "provenance_kind": art.provenance_kind,
+            "status_code": art.status_code,
+            "content_type": art.content_type,
+            "fetched_at": art.fetched_at,
+            "truncated": art.truncated,
+            "evidence_reference": f"evidence:wex:{stored.artifact_id}:{art.source_digest[:16]}",
+            "durable_store": type(self.store).__name__,
+        }
+
+
+def persist_web_extraction_to_canonical_evidence(
+    db: Any,
+    *,
+    tenant_id: str,
+    owner_id: str,
+    workspace_id: str,
+    artifact_id: str,
+    result: ExtractResult | Mapping[str, Any],
+    source_url: str | None = None,
+    task_id: str | None = None,
+    run_id: str | None = None,
+    goal_revision: int | None = None,
+    claim_key: str | None = None,
+    extraction_method: str | None = None,
+    observation_type: str = "text_span",
+    valid_until: str | None = None,
+    retention_until: str | None = None,
+    conn: Any = None,
+) -> tuple[Any, Any]:
+    """Delegate to adapters.persist_web_extraction_to_canonical_evidence (single-TX CAMP-G persistence)."""
+    from .adapters import persist_web_extraction_to_canonical_evidence as _persist
+
+    return _persist(
+        db,
+        tenant_id=tenant_id,
+        owner_id=owner_id,
+        workspace_id=workspace_id,
+        artifact_id=artifact_id,
+        result=result,
+        source_url=source_url,
+        task_id=task_id,
+        run_id=run_id,
+        goal_revision=goal_revision,
+        claim_key=claim_key,
+        extraction_method=extraction_method,
+        observation_type=observation_type,
+        valid_until=valid_until,
+        retention_until=retention_until,
+        conn=conn,
+    )

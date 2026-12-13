@@ -1,0 +1,72 @@
+{
+  "round": "R17-02",
+  "generatedAt": "2026-12-12T14:29:00Z",
+  "status": "PASS",
+  "durableTables": [
+    "agent.vision_consents (ENABLE + FORCE ROW LEVEL SECURITY)",
+    "agent.mmi_job_vision_bindings (ENABLE + FORCE ROW LEVEL SECURITY)"
+  ],
+  "productionSecretPolicy": "FAIL_CLOSED (AIAGENT_VISION_CONSENT_SECRET required in production; HTTP 503 VISION_CONSENT_SECRET_UNCONFIGURED; no ephemeral fallback)",
+  "tokenStoragePolicy": "SHA-256 hash only in PostgreSQL; bounded TTL in-process handoff cache for same-worker create->run",
+  "requiredTestCases": {
+    "testFile": "backend/tests/test_r17_vision_gateway_consent_budget_pg.py",
+    "testFunction": "test_r17_02_durable_vision_consent_authority_all_10_cases",
+    "cases": [
+      {
+        "id": 1,
+        "case": "Worker A issues consent, Worker B verifies via PG",
+        "status": "PASS"
+      },
+      {
+        "id": 2,
+        "case": "Consent revoked -> separate worker send rejected",
+        "status": "PASS"
+      },
+      {
+        "id": 3,
+        "case": "API restart preserves revocation state in PG",
+        "status": "PASS"
+      },
+      {
+        "id": 4,
+        "case": "Artifact content hash change rejects old consent",
+        "status": "PASS"
+      },
+      {
+        "id": 5,
+        "case": "Provider change rejects old consent",
+        "status": "PASS"
+      },
+      {
+        "id": 6,
+        "case": "Crop scope change requires re-approval (crop_scope_hash)",
+        "status": "PASS"
+      },
+      {
+        "id": 7,
+        "case": "Expired consent rejected",
+        "status": "PASS"
+      },
+      {
+        "id": 8,
+        "case": "Production refuses unset signing secret (no ephemeral fallback)",
+        "status": "PASS"
+      },
+      {
+        "id": 9,
+        "case": "Consent revoked after job creation and before run rejected",
+        "status": "PASS"
+      },
+      {
+        "id": 10,
+        "case": "Revoked consent retry rejected",
+        "status": "PASS"
+      }
+    ]
+  },
+  "reviewRemediations": [
+    "R17-A-01 (P0): Enforced expiry, scope, crop_scope_hash, and retention policy checks on consent_id-only RPC branch in ModelGateway.invoke_vision",
+    "R17-A-05 (P2): Bounded transient_job_tokens with max size + TTL eviction and enforced durable_binding.owner_user_id == p.owner_user_id",
+    "R17-A-07 (P3): Populated content_hash/crop_scope_hash on VisionConsent and validated consentRevision prior to issuance"
+  ]
+}

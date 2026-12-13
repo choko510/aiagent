@@ -1,0 +1,22 @@
+{
+  "schemaVersion": "1.0",
+  "task": "R16-07",
+  "generatedAtUtc": "2026-12-12T13:17:00Z",
+  "implementation": [
+    "backend/packages/runtime/src/aiagent_runtime/middleware.py",
+    "backend/packages/runtime/src/aiagent_runtime/worker.py",
+    "backend/packages/runtime/src/aiagent_runtime/agent.py"
+  ],
+  "verifiedControls": [
+    "HookRegistration enforces timeout_s, fail_closed, and revocation",
+    "MiddlewareChain.revoke_hook(hook_id) revokes hook in place so subsequent runs fail closed",
+    "AFTER_TOOL executes inside finally block even when handler raises",
+    "GraphInterrupt and AwaitingApproval both transition bound PlanStep to WAITING_APPROVAL",
+    "RuntimeWorker._refresh_live_middleware_state queries status_code, lease_epoch, cancel_requested, and live spend",
+    "Post-task memory extraction preserved on verified SUCCEEDED runs"
+  ],
+  "testSuites": [
+    "backend/tests/test_camp_a_r16_closure_pg.py::test_r16_07_hook_timeout_and_revocation_fail_closed",
+    "backend/tests/test_camp_a_r16_closure_pg.py::test_r16_15_reviewer_p0_and_canonical_evidence_regressions"
+  ]
+}

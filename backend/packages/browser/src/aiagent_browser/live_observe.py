@@ -10,9 +10,10 @@ import contextlib
 import os
 import re
 from collections import deque
-from collections.abc import Awaitable, Callable, Coroutine
+from collections.abc import Awaitable, Callable, Coroutine, Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any, Literal, TypeVar
 from urllib.parse import urlsplit
 
@@ -31,24 +32,192 @@ from .contracts import (
 T = TypeVar("T")
 
 
-def browser_live_observe_availability_decision(*, profile: str | None = None) -> tuple[bool, str]:
-    """Default-off feature gate for Browser Live Observation; hard-off in production until worker relay is attested."""
-    raw = os.environ.get("AIAGENT_BROWSER_LIVE_OBSERVE_ENABLED", "").strip().lower()
-    if raw not in ("1", "true", "yes", "on"):
-        return False, "BROWSER_LIVE_OBSERVE_DISABLED"
-    eff_profile = (profile if profile is not None else os.environ.get("AIAGENT_PROFILE", "production")).strip().lower()
+_TRUTHY_VALUES = frozenset({"1", "true", "yes", "on"})
+_FALSY_VALUES = frozenset({"0", "false", "no", "off"})
+_VALID_ORIGIN_POLICIES = frozenset({"session_origin", "same_origin", "strict"})
+
+
+def _read_hex_rpc_key(env: Mapping[str, str], base_var: str) -> bytes | None:
+    raw = (env.get(base_var) or "").strip()
+    if not raw:
+        file_path = (env.get(f"{base_var}_FILE") or "").strip()
+        if file_path:
+            try:
+                raw = Path(file_path).read_text(encoding="utf-8").strip()
+            except OSError:
+                return None
+    if not raw:
+        return None
+    try:
+        key_bytes = bytes.fromhex(raw)
+    except ValueError:
+        return None
+    return key_bytes if len(key_bytes) >= 32 else None
+
+
+def verify_browser_isolation_attestation(
+    env: Mapping[str, str],
+    *,
+    require_attestation: bool = False,
+    expected_worker_identity: str | None = None,
+) -> tuple[bool, tuple[str, ...]]:
+    """Verify CAMP-K signed Docker isolation attestation when configured or required (R16-06)."""
+    att_path_raw = (
+        env.get("AIAGENT_BROWSER_ISOLATION_ATTESTATION_FILE") or env.get("AIAGENT_DOCKER_ATTESTATION_FILE") or ""
+    ).strip()
+    must_verify = (
+        require_attestation
+        or bool(att_path_raw)
+        or (env.get("AIAGENT_BROWSER_REQUIRE_ISOLATION_ATTESTATION") or "").strip().lower() in _TRUTHY_VALUES
+        or (env.get("AIAGENT_REQUIRE_DOCKER_ATTESTATION") or "").strip().lower() in _TRUTHY_VALUES
+    )
+    if not must_verify:
+        return True, ()
+    if not att_path_raw:
+        return False, ("isolation_attestation_missing",)
+    att_path = Path(att_path_raw)
+    if not att_path.is_file():
+        return False, ("isolation_attestation_file_missing",)
+    try:
+        import json
+
+        att_doc = json.loads(att_path.read_text(encoding="utf-8"))
+    except Exception:
+        return False, ("isolation_attestation_invalid_json",)
+    if not isinstance(att_doc, dict):
+        return False, ("isolation_attestation_invalid_format",)
+    try:
+        from aiagent_core.docker_attestation import (
+            AttestationPhase,
+            load_attestation_hmac_key,
+            load_attestation_verify_key,
+            validate_docker_attestation,
+        )
+    except Exception:
+        return False, ("isolation_attestation_verifier_unavailable",)
+
+    verify_key = load_attestation_verify_key(env) or load_attestation_hmac_key(env)
+    if verify_key is None:
+        return False, ("isolation_attestation_verify_key_missing",)
+
+    ok, failures = validate_docker_attestation(
+        att_doc,
+        hmac_key=verify_key,
+        require_signature=True,
+        expected_phase=AttestationPhase.FULL_RUNTIME_VERIFIED.value,
+        expected_deployment_identity=(env.get("AIAGENT_DEPLOYMENT_IDENTITY") or "").strip() or None,
+        expected_compose_project=(env.get("AIAGENT_COMPOSE_PROJECT") or "").strip() or None,
+        expected_effective_compose_sha256=(env.get("AIAGENT_EFFECTIVE_COMPOSE_SHA256") or "").strip() or None,
+        expected_engine_identity=(env.get("AIAGENT_ENGINE_IDENTITY") or "").strip() or None,
+    )
+    if not ok:
+        return False, tuple(failures)
+    eff_worker_id = (expected_worker_identity or env.get("AIAGENT_BROWSER_WORKER_IDENTITY") or "").strip()
+    if eff_worker_id:
+        att_worker_id = str(
+            att_doc.get("worker_identity")
+            or (att_doc.get("claims") or {}).get("worker_identity")
+            or att_doc.get("deployment_identity")
+            or ""
+        ).strip()
+        if att_worker_id != eff_worker_id:
+            return False, ("isolation_attestation_worker_identity_mismatch",)
+    return True, ()
+
+
+def _is_valid_egress_proxy(raw_proxy: str) -> bool:
+    cleaned = raw_proxy.strip()
+    if not cleaned:
+        return False
+    try:
+        parts = urlsplit(cleaned)
+    except ValueError:
+        return False
+    scheme = parts.scheme.lower()
+    host = (parts.hostname or "").strip()
+    return scheme in ("http", "https", "socks5", "socks5h") and bool(host)
+
+
+def evaluate_browser_live_observe_production_gates(
+    env: Mapping[str, str] | None = None,
+) -> tuple[bool, str, tuple[str, ...]]:
+    """Evaluate concrete browser isolation & production prerequisites for Live Observation.
+
+    Returns ``(allowed, reason, unmet_gates)`` without relying on bare env self-assertions:
+    1. ``AIAGENT_BROWSER_LIVE_OBSERVE_ENABLED`` is truthy.
+    2. Browser isolation: ``AIAGENT_BROWSER_SANDBOX_ENFORCED`` is not disabled (default true)
+       and ``AIAGENT_EGRESS_PROXY`` is configured with a valid proxy URL.
+    3. Cross-process RPC key (``AIAGENT_API_TOOL_GATEWAY_RPC_KEY`` or ``*_FILE``, or legacy
+       ``AIAGENT_API_TOOL_RPC_KEY`` / ``*_FILE``) is valid (>= 32 bytes hex).
+    4. Allowed origins (``AIAGENT_BROWSER_LIVE_OBSERVE_ALLOWED_ORIGINS`` with >= 1 valid
+       non-wildcard origin) or explicit session origin policy
+       (``AIAGENT_BROWSER_LIVE_OBSERVE_ORIGIN_POLICY``) is configured.
+    """
+    eff_env: Mapping[str, str] = os.environ if env is None else env
+    unmet: list[str] = []
+
+    raw_enabled = (eff_env.get("AIAGENT_BROWSER_LIVE_OBSERVE_ENABLED") or "").strip().lower()
+    if raw_enabled not in _TRUTHY_VALUES:
+        unmet.append("live_observe_enabled")
+
+    raw_sandbox = (eff_env.get("AIAGENT_BROWSER_SANDBOX_ENFORCED") or "").strip().lower()
+    if raw_sandbox in _FALSY_VALUES:
+        unmet.append("browser_sandbox_enforced")
+
+    att_ok, att_failures = verify_browser_isolation_attestation(eff_env)
+    if not att_ok:
+        unmet.extend(att_failures)
+
+    raw_proxy = eff_env.get("AIAGENT_EGRESS_PROXY") or ""
+    if not _is_valid_egress_proxy(raw_proxy):
+        unmet.append("egress_proxy_configured")
+
+    rpc_key = _read_hex_rpc_key(eff_env, "AIAGENT_API_TOOL_GATEWAY_RPC_KEY")
+    if rpc_key is None:
+        rpc_key = _read_hex_rpc_key(eff_env, "AIAGENT_API_TOOL_RPC_KEY")
+    if rpc_key is None:
+        unmet.append("tool_gateway_rpc_key_valid")
+
+    raw_origins = eff_env.get("AIAGENT_BROWSER_LIVE_OBSERVE_ALLOWED_ORIGINS") or ""
+    valid_origins = [
+        norm
+        for item in raw_origins.split(",")
+        if item.strip() and (norm := _normalize_allowed_origin(item)) is not None
+    ]
+    origin_policy = (eff_env.get("AIAGENT_BROWSER_LIVE_OBSERVE_ORIGIN_POLICY") or "").strip().lower()
+    if not valid_origins and origin_policy not in _VALID_ORIGIN_POLICIES:
+        unmet.append("allowed_origins_configured")
+
+    if unmet:
+        if "live_observe_enabled" in unmet:
+            return False, "BROWSER_LIVE_OBSERVE_DISABLED", tuple(unmet)
+        return False, "BROWSER_LIVE_OBSERVE_PRODUCTION_DISABLED", tuple(unmet)
+    return True, "OK", ()
+
+
+def browser_live_observe_availability_decision(
+    *, profile: str | None = None, env: Mapping[str, str] | None = None
+) -> tuple[bool, str]:
+    """Default-off feature gate for Browser Live Observation; production delegates to live isolation/RPC gates."""
+    eff_env: Mapping[str, str] = os.environ if env is None else env
+    eff_profile = (profile if profile is not None else eff_env.get("AIAGENT_PROFILE", "production")).strip().lower()
     if eff_profile == "production":
-        return False, "BROWSER_LIVE_OBSERVE_PRODUCTION_DISABLED"
+        allowed, reason, _ = evaluate_browser_live_observe_production_gates(env=eff_env)
+        return allowed, reason
+    raw = (eff_env.get("AIAGENT_BROWSER_LIVE_OBSERVE_ENABLED") or "").strip().lower()
+    if raw not in _TRUTHY_VALUES:
+        return False, "BROWSER_LIVE_OBSERVE_DISABLED"
     return True, "OK"
 
 
-def browser_live_observe_enabled(*, profile: str | None = None) -> bool:
+def browser_live_observe_enabled(*, profile: str | None = None, env: Mapping[str, str] | None = None) -> bool:
     """Default-off feature flag for Browser Live Observation."""
-    return browser_live_observe_availability_decision(profile=profile)[0]
+    return browser_live_observe_availability_decision(profile=profile, env=env)[0]
 
 
-def allowed_observe_origins_from_env() -> frozenset[str]:
-    raw = os.environ.get("AIAGENT_BROWSER_LIVE_OBSERVE_ALLOWED_ORIGINS", "")
+def allowed_observe_origins_from_env(env: Mapping[str, str] | None = None) -> frozenset[str]:
+    eff_env: Mapping[str, str] = os.environ if env is None else env
+    raw = eff_env.get("AIAGENT_BROWSER_LIVE_OBSERVE_ALLOWED_ORIGINS", "")
     return frozenset(item.strip() for item in raw.split(",") if item.strip())
 
 

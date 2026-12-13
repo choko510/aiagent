@@ -1,0 +1,1457 @@
+{
+  "campaign": "CAMP-D / R18",
+  "branch": "integration/web-browser-engine-product-closure",
+  "baseline_main_commit": "83bcb64",
+  "spec_audit_ref": "PR #174 @ 8dacdc11a69049af098524333dccd3bba6a4b715",
+  "generated_at": "2026-12-12T14:14:24.215714+00:00",
+  "final_verdict": "CAMP_D_CODE_ACCEPTED_PENDING_WAVE2_INTEGRATION_AND_EXTERNAL_GATES",
+  "findings_summary": {
+    "total": 14,
+    "by_status": {
+      "EXPERIMENTAL": 4,
+      "VERIFIED_LOCAL_E2E": 2,
+      "IMPLEMENTED_WITH_EXTERNAL_GATE": 1,
+      "VERIFIED_PRODUCT_PATH": 4,
+      "INTERNAL_DEPENDENCY_PENDING": 3
+    }
+  },
+  "findings": [
+    {
+      "finding_id": "SPEC-GAP-0001",
+      "severity": "P3",
+      "title": "Jev Browser (jev-browser) is an adapter without upstream binary, library, or IPC transport",
+      "r16_status": "EXPERIMENTAL_GATED",
+      "evidence": [
+        "backend/packages/web_extraction/src/aiagent_web_extraction/search_and_adapters.py",
+        "docs/21-web-browser-camp-d/R7_lightpanda_jev_experimental.md"
+      ],
+      "note": "Bounded HTTP/IPC JSON-RPC 2.0 adapter behind explicit EXPERIMENTAL gate; upstream external runtime opt-in.",
+      "r17_status": "EXPERIMENTAL",
+      "r18_status": "EXPERIMENTAL"
+    },
+    {
+      "finding_id": "SPEC-GAP-0002",
+      "severity": "P3",
+      "title": "Lightpanda adapter only implements shutil.which probe with zero CDP/launch/fetch implementation and no Docker binary",
+      "r16_status": "EXPERIMENTAL_GATED",
+      "evidence": [
+        "backend/packages/web_extraction/src/aiagent_web_extraction/search_and_adapters.py",
+        "docs/21-web-browser-camp-d/R7_lightpanda_jev_experimental.md"
+      ],
+      "note": "CDP health/probe/fetch adapter behind explicit EXPERIMENTAL gate; upstream binary not bundled in default core-2g image.",
+      "r17_status": "EXPERIMENTAL",
+      "r18_status": "EXPERIMENTAL"
+    },
+    {
+      "finding_id": "SPEC-GAP-0003",
+      "severity": "P2",
+      "title": "Scrapling adapter is a static arithmetic stub with zero scrapling package dependency or import",
+      "r16_status": "REPLACED_EQUIVALENT",
+      "evidence": [
+        "backend/packages/web_extraction/src/aiagent_web_extraction/search_and_adapters.py",
+        "backend/tests/test_camp_d_r16_closure.py::test_r16_11_adaptive_dom_matcher_large_dom_reorder_and_abstention",
+        "docs/21-web-browser-camp-d/R6_scrapling_evaluation.md"
+      ],
+      "note": "Replaced by pure-Python lxml/bs4/cssselect AdaptiveDomMatcher (verified on 300-card DOM reorder with safe abstention).",
+      "r17_status": "VERIFIED_LOCAL_E2E",
+      "r18_status": "VERIFIED_LOCAL_E2E"
+    },
+    {
+      "finding_id": "SPEC-GAP-0011",
+      "severity": "P2",
+      "title": "SearXNG service container is omitted from deploy/compose/compose.yaml despite searxng being the default AIAGENT_SEARCH_BACKEND",
+      "r16_status": "VERIFIED_LOCAL_E2E",
+      "evidence": [
+        "deploy/compose/compose.searxng.yaml",
+        "deploy/compose/searxng/settings.yml",
+        "backend/packages/gateways/src/aiagent_gateways/search_router.py::is_explicit_searxng_service_url",
+        "backend/tests/test_camp_d_r16_closure.py::test_r16_03_searxng_explicit_internal_allowlist_and_compose_profile",
+        "backend/tests/test_camp_d_r17_acceptance.py::test_r17_05_searxng_compose_and_settings_hardening"
+      ],
+      "note": "SearXNG compose hardened in R17-05 (pinned image 2025.3.1-b3619c34c, mandatory secret, read-only rootfs, non-root UID, explicit internal allowlist); live Docker container startup requires Docker-enabled host/CI.",
+      "r17_status": "IMPLEMENTED_WITH_EXTERNAL_GATE",
+      "r18_status": "IMPLEMENTED_WITH_EXTERNAL_GATE"
+    },
+    {
+      "finding_id": "SPEC-GAP-0034",
+      "severity": "P1",
+      "title": "Production Search silently falls back to MockSearchExecutor returning fake data when AIAGENT_SEARCH_URL is unset, and Compose does not wire search env vars",
+      "r16_status": "VERIFIED_LOCAL_E2E",
+      "evidence": [
+        "backend/packages/gateways/src/aiagent_gateways/search_router.py",
+        "backend/packages/gateways/src/aiagent_gateways/executors.py",
+        "backend/packages/gateways/src/aiagent_gateways/browser_executor.py",
+        "backend/tests/test_camp_d_r16_closure.py::test_r16_01_real_http_search_and_no_fake_results",
+        "backend/tests/test_camp_d_r17_acceptance.py::test_r17_03_production_search_quota_on_real_product_path"
+      ],
+      "note": "Production Search fails closed without credentials/proxy; SearchRouterExecutor -> UnifiedSearchRouter(db=db) -> PostgresQuotaTracker -> real HTTP provider fixture verified in R17-03.",
+      "r17_status": "VERIFIED_PRODUCT_PATH",
+      "r18_status": "VERIFIED_PRODUCT_PATH"
+    },
+    {
+      "finding_id": "SPEC-GAP-0035",
+      "severity": "P1",
+      "title": "Split-brain Search Router: multi-provider SearchRouter is dead/unwired; production SearchRouterExecutor is single-provider and lacks capability/filter tracking, URL dedup, and hit URL validation",
+      "r16_status": "VERIFIED_LOCAL_E2E",
+      "evidence": [
+        "backend/packages/gateways/src/aiagent_gateways/search_router.py",
+        "backend/packages/gateways/src/aiagent_gateways/executors.py",
+        "backend/packages/gateways/src/aiagent_gateways/browser_executor.py",
+        "backend/tests/test_camp_d_r16_closure.py::test_r16_01_browser_reuses_shared_search_executor_and_enforces_egress_and_permits",
+        "backend/tests/test_camp_d_r16_closure.py::test_r16_02_pg_quota_concurrent_atomicity_and_restart_durability",
+        "backend/tests/test_camp_d_r17_acceptance.py::test_r17_03_production_search_quota_on_real_product_path"
+      ],
+      "note": "Single canonical UnifiedSearchRouter + durable PG PostgresQuotaTracker with provider_account multi-tenant accounting, restart persistence, and fail-closed prod mode verified in R17-03.",
+      "r17_status": "VERIFIED_PRODUCT_PATH",
+      "r18_status": "VERIFIED_PRODUCT_PATH"
+    },
+    {
+      "finding_id": "SPEC-GAP-0036",
+      "severity": "P2",
+      "title": "Learned Browser Actions are never selected, recorded, re-authorized, or replayed in production tasks; both in-memory engine and PG methods are unwired",
+      "r16_status": "INTERNAL_DEPENDENCY_PENDING",
+      "internal_dependency": "CAMP-A (PR #184 owns domain/tools.py schema registration)",
+      "evidence": [
+        "backend/packages/browser/src/aiagent_browser/learned_actions.py",
+        "backend/tests/test_camp_d_learned_actions.py",
+        "backend/tests/test_camp_d_r16_closure.py::test_r16_07_and_08_dom_side_effect_and_sensitive_dom_attributes",
+        "docs/21-web-browser-camp-d/r16-browser-tool-manifest.json"
+      ],
+      "note": "Learned Browser Actions implemented & PG-verified; waiting on CAMP-A (PR #184) domain/tools.py schema registration.",
+      "r17_status": "INTERNAL_DEPENDENCY_PENDING",
+      "r18_status": "INTERNAL_DEPENDENCY_PENDING"
+    },
+    {
+      "finding_id": "SPEC-GAP-0037",
+      "severity": "P1",
+      "title": "Browser Live Observation is unconditionally hard-disabled in production profile (PRODUCTION_DISABLED) despite cross-process RPC relay implementation",
+      "r16_status": "VERIFIED_LOCAL_E2E",
+      "evidence": [
+        "backend/packages/browser/src/aiagent_browser/live_observe.py",
+        "backend/packages/core/src/aiagent_core/capability_gate.py",
+        "backend/tests/test_camp_d_r16_closure.py::test_r16_06_trusted_isolation_attestation_signed_forged_expired_revoked",
+        "backend/migrations/0072_camp_d_durable_takeover_authority.up.sql",
+        "backend/tests/test_camp_d_r17_acceptance.py::test_r17_01_complete_durable_takeover_authority_all_10_pg_cases",
+        "backend/tests/test_camp_d_r17_acceptance.py::test_r17_02_input_authorization_before_side_effect_all_10_cases",
+        "backend/tests/test_camp_d_r17_acceptance.py::test_r17_04_real_cross_process_rpc_hmac_pg_playwright_takeover_e2e"
+      ],
+      "note": "Browser Live Observation verified over real TCP RpcServer + RpcClient + HMAC auth + worker-identity attestation binding in R17-04/R17-06.",
+      "r17_status": "VERIFIED_PRODUCT_PATH",
+      "r18_status": "VERIFIED_PRODUCT_PATH"
+    },
+    {
+      "finding_id": "SPEC-GAP-0038",
+      "severity": "P1",
+      "title": "Human Takeover / Login Handoff lacks interactive browser control, UI-to-API authenticate wiring, one-time tickets (HND-003), and CapSolver gate (HND-017..023)",
+      "r16_status": "VERIFIED_LOCAL_E2E",
+      "external_gate": "CapSolver commercial API key & owner approval (HND-017..023) remains explicit opt-in External Gate",
+      "evidence": [
+        "backend/packages/browser/src/aiagent_browser/takeover_controller.py",
+        "backend/packages/browser/src/aiagent_browser/worker.py::apply_takeover_input",
+        "backend/packages/gateways/src/aiagent_gateways/tool_gateway.py::browser_takeover_input",
+        "backend/packages/gateways/src/aiagent_gateways/servers.py",
+        "backend/packages/api/src/aiagent_api/browser_observe_routes.py",
+        "backend/tests/test_camp_d_r16_closure.py::test_r16_04_durable_pg_takeover_restart_and_lease_expiry",
+        "backend/tests/test_camp_d_r16_closure.py::test_r16_05_cross_process_rpc_takeover_input_real_playwright_chromium",
+        "backend/migrations/0072_camp_d_durable_takeover_authority.up.sql",
+        "backend/tests/test_camp_d_r17_acceptance.py::test_r17_01_complete_durable_takeover_authority_all_10_pg_cases",
+        "backend/tests/test_camp_d_r17_acceptance.py::test_r17_02_input_authorization_before_side_effect_all_10_cases",
+        "backend/tests/test_camp_d_r17_acceptance.py::test_r17_04_real_cross_process_rpc_hmac_pg_playwright_takeover_e2e"
+      ],
+      "note": "Complete durable PG Takeover Authority (Migration 0072), pre-side-effect authorization (API reserve -> Gateway PG re-verify -> browser apply -> finalize), and real TCP RpcServer+RpcClient+HMAC+PG+Playwright Chromium E2E verified in R17-01/R17-02/R17-04.",
+      "r17_status": "VERIFIED_PRODUCT_PATH",
+      "r18_status": "VERIFIED_PRODUCT_PATH"
+    },
+    {
+      "finding_id": "SPEC-GAP-0039",
+      "severity": "P1",
+      "title": "Web Extraction Engine and automatic HTTP/Browser artifact sinks are unconditionally hard-disabled in production profile (WEB_EXTRACTION_PRODUCTION_DISABLED)",
+      "r16_status": "INTERNAL_DEPENDENCY_PENDING",
+      "internal_dependency": "CAMP-G (PR #182 owns CanonicalObservationV1 evidence store persistence)",
+      "evidence": [
+        "backend/packages/web_extraction/src/aiagent_web_extraction/service.py",
+        "backend/packages/web_extraction/src/aiagent_web_extraction/contracts.py::to_camp_g_observation_payload",
+        "backend/tests/test_camp_d_r16_closure.py::test_r16_06_trusted_isolation_attestation_signed_forged_expired_revoked",
+        "backend/tests/test_camp_d_r16_closure.py::test_r16_09_and_10_pg_provenance_restart_camp_g_projection_and_privacy_erasure",
+        "docs/21-web-browser-camp-d/r16-evidence-handoff.md"
+      ],
+      "note": "Web Extraction Engine & sinks implemented & verified locally; waiting on CAMP-G (PR #182) CanonicalObservationV1 canonical artifact sink wiring.",
+      "r17_status": "INTERNAL_DEPENDENCY_PENDING",
+      "r18_status": "INTERNAL_DEPENDENCY_PENDING"
+    },
+    {
+      "finding_id": "SPEC-GAP-0040",
+      "severity": "P2",
+      "title": "Browser Action Engine runs with JavaScript disabled by default (allow_js=False), aborts all browser network requests, and exposes only navigate/click/submit tools",
+      "r16_status": "INTERNAL_DEPENDENCY_PENDING",
+      "internal_dependency": "CAMP-A (PR #184 owns domain/tools.py schema registration)",
+      "evidence": [
+        "backend/packages/browser/src/aiagent_browser/contracts.py",
+        "backend/packages/browser/src/aiagent_browser/worker.py",
+        "backend/packages/gateways/src/aiagent_gateways/browser_executor.py",
+        "backend/tests/test_camp_d_r16_closure.py::test_r16_07_and_08_dom_side_effect_and_sensitive_dom_attributes",
+        "docs/21-web-browser-camp-d/r16-browser-tool-manifest.json"
+      ],
+      "note": "Browser Action Engine allow_js & all 13 actions implemented & verified on real Chromium/PG; waiting on CAMP-A (PR #184) domain/tools.py schema registration.",
+      "r17_status": "INTERNAL_DEPENDENCY_PENDING",
+      "r18_status": "INTERNAL_DEPENDENCY_PENDING"
+    },
+    {
+      "finding_id": "SPEC-GAP-0041",
+      "severity": "P3",
+      "title": "LightpandaAdapter is only a shutil.which binary probe with zero CDP connection, capability probe, or browser execution (correctly EXPERIMENTAL per spec)",
+      "r16_status": "EXPERIMENTAL_GATED",
+      "evidence": [
+        "backend/packages/web_extraction/src/aiagent_web_extraction/search_and_adapters.py",
+        "docs/21-web-browser-camp-d/R7_lightpanda_jev_experimental.md"
+      ],
+      "note": "Lightpanda CDP adapter behind explicit EXPERIMENTAL gate.",
+      "r17_status": "EXPERIMENTAL",
+      "r18_status": "EXPERIMENTAL"
+    },
+    {
+      "finding_id": "SPEC-GAP-0042",
+      "severity": "P3",
+      "title": "JevAdvisoryAdapter is only an in-memory proposal filter with zero Jev core/LLM transport integration (correctly EXPERIMENTAL per spec)",
+      "r16_status": "EXPERIMENTAL_GATED",
+      "evidence": [
+        "backend/packages/web_extraction/src/aiagent_web_extraction/search_and_adapters.py",
+        "docs/21-web-browser-camp-d/R7_lightpanda_jev_experimental.md"
+      ],
+      "note": "Jev advisory adapter behind explicit EXPERIMENTAL gate.",
+      "r17_status": "EXPERIMENTAL",
+      "r18_status": "EXPERIMENTAL"
+    },
+    {
+      "finding_id": "SPEC-GAP-0043",
+      "severity": "P3",
+      "title": "ScraplingAdapter is only a dead arithmetic comparison helper; however, functional offline extraction role IS concretely replaced by lxml/bs4/cssselect Extraction Worker",
+      "r16_status": "REPLACED_EQUIVALENT",
+      "evidence": [
+        "backend/packages/web_extraction/src/aiagent_web_extraction/search_and_adapters.py",
+        "backend/tests/test_camp_d_r16_closure.py::test_r16_11_adaptive_dom_matcher_large_dom_reorder_and_abstention"
+      ],
+      "note": "Pure-Python AdaptiveDomMatcher replacement verified locally on 300-card DOM reorder.",
+      "r17_status": "VERIFIED_LOCAL_E2E",
+      "r18_status": "VERIFIED_LOCAL_E2E"
+    }
+  ],
+  "unconfirmed_summary": {
+    "total": 104,
+    "by_status": {
+      "INTERNAL_DEPENDENCY_PENDING": 24,
+      "VERIFIED_LOCAL_E2E": 35,
+      "EXPERIMENTAL": 17,
+      "IMPLEMENTED_WITH_EXTERNAL_GATE": 28
+    }
+  },
+  "unconfirmed_requirements": [
+    {
+      "requirement_id": "BACT-003",
+      "specification_source": "docs/04-web-browser/browser-action-engine.md",
+      "normative_level": "MUST",
+      "previous_status": "UNCONFIRMED",
+      "camp_d_status": "INTERNAL_DEPENDENCY_PENDING",
+      "evidence": "packages/browser/src/aiagent_browser/{contracts.py,worker.py,learned_actions.py}, packages/gateways/src/aiagent_gateways/browser_executor.py; test_camp_d_browser_engine.py, test_camp_d_learned_actions.py",
+      "note": "All 13 browser_* actions, side-effect policies, _DbApprovalPort gating, and Learned Browser Actions implemented & verified on real Chromium/PG; external gate: CAMP-A owns domain/tools.py schema registration for the 10 new R8 actions & 2 learned-action tools.",
+      "r16_status": "INTERNAL_DEPENDENCY_PENDING",
+      "r17_status": "INTERNAL_DEPENDENCY_PENDING"
+    },
+    {
+      "requirement_id": "BACT-004",
+      "specification_source": "docs/04-web-browser/browser-action-engine.md",
+      "normative_level": "MUST",
+      "previous_status": "UNCONFIRMED",
+      "camp_d_status": "INTERNAL_DEPENDENCY_PENDING",
+      "evidence": "packages/browser/src/aiagent_browser/{contracts.py,worker.py,learned_actions.py}, packages/gateways/src/aiagent_gateways/browser_executor.py; test_camp_d_browser_engine.py, test_camp_d_learned_actions.py",
+      "note": "All 13 browser_* actions, side-effect policies, _DbApprovalPort gating, and Learned Browser Actions implemented & verified on real Chromium/PG; external gate: CAMP-A owns domain/tools.py schema registration for the 10 new R8 actions & 2 learned-action tools.",
+      "r16_status": "INTERNAL_DEPENDENCY_PENDING",
+      "r17_status": "INTERNAL_DEPENDENCY_PENDING"
+    },
+    {
+      "requirement_id": "BACT-006",
+      "specification_source": "docs/04-web-browser/browser-action-engine.md",
+      "normative_level": "MUST",
+      "previous_status": "UNCONFIRMED",
+      "camp_d_status": "INTERNAL_DEPENDENCY_PENDING",
+      "evidence": "packages/browser/src/aiagent_browser/{contracts.py,worker.py,learned_actions.py}, packages/gateways/src/aiagent_gateways/browser_executor.py; test_camp_d_browser_engine.py, test_camp_d_learned_actions.py",
+      "note": "All 13 browser_* actions, side-effect policies, _DbApprovalPort gating, and Learned Browser Actions implemented & verified on real Chromium/PG; external gate: CAMP-A owns domain/tools.py schema registration for the 10 new R8 actions & 2 learned-action tools.",
+      "r16_status": "INTERNAL_DEPENDENCY_PENDING",
+      "r17_status": "INTERNAL_DEPENDENCY_PENDING"
+    },
+    {
+      "requirement_id": "BACT-007",
+      "specification_source": "docs/04-web-browser/browser-action-engine.md",
+      "normative_level": "MUST",
+      "previous_status": "UNCONFIRMED",
+      "camp_d_status": "INTERNAL_DEPENDENCY_PENDING",
+      "evidence": "packages/browser/src/aiagent_browser/{contracts.py,worker.py,learned_actions.py}, packages/gateways/src/aiagent_gateways/browser_executor.py; test_camp_d_browser_engine.py, test_camp_d_learned_actions.py",
+      "note": "All 13 browser_* actions, side-effect policies, _DbApprovalPort gating, and Learned Browser Actions implemented & verified on real Chromium/PG; external gate: CAMP-A owns domain/tools.py schema registration for the 10 new R8 actions & 2 learned-action tools.",
+      "r16_status": "INTERNAL_DEPENDENCY_PENDING",
+      "r17_status": "INTERNAL_DEPENDENCY_PENDING"
+    },
+    {
+      "requirement_id": "BACT-008",
+      "specification_source": "docs/04-web-browser/browser-action-engine.md",
+      "normative_level": "MUST",
+      "previous_status": "UNCONFIRMED",
+      "camp_d_status": "INTERNAL_DEPENDENCY_PENDING",
+      "evidence": "packages/browser/src/aiagent_browser/{contracts.py,worker.py,learned_actions.py}, packages/gateways/src/aiagent_gateways/browser_executor.py; test_camp_d_browser_engine.py, test_camp_d_learned_actions.py",
+      "note": "All 13 browser_* actions, side-effect policies, _DbApprovalPort gating, and Learned Browser Actions implemented & verified on real Chromium/PG; external gate: CAMP-A owns domain/tools.py schema registration for the 10 new R8 actions & 2 learned-action tools.",
+      "r16_status": "INTERNAL_DEPENDENCY_PENDING",
+      "r17_status": "INTERNAL_DEPENDENCY_PENDING"
+    },
+    {
+      "requirement_id": "BACT-009",
+      "specification_source": "docs/04-web-browser/browser-action-engine.md",
+      "normative_level": "MUST",
+      "previous_status": "UNCONFIRMED",
+      "camp_d_status": "INTERNAL_DEPENDENCY_PENDING",
+      "evidence": "packages/browser/src/aiagent_browser/{contracts.py,worker.py,learned_actions.py}, packages/gateways/src/aiagent_gateways/browser_executor.py; test_camp_d_browser_engine.py, test_camp_d_learned_actions.py",
+      "note": "All 13 browser_* actions, side-effect policies, _DbApprovalPort gating, and Learned Browser Actions implemented & verified on real Chromium/PG; external gate: CAMP-A owns domain/tools.py schema registration for the 10 new R8 actions & 2 learned-action tools.",
+      "r16_status": "INTERNAL_DEPENDENCY_PENDING",
+      "r17_status": "INTERNAL_DEPENDENCY_PENDING"
+    },
+    {
+      "requirement_id": "BACT-010",
+      "specification_source": "docs/04-web-browser/browser-action-engine.md",
+      "normative_level": "MUST",
+      "previous_status": "UNCONFIRMED",
+      "camp_d_status": "INTERNAL_DEPENDENCY_PENDING",
+      "evidence": "packages/browser/src/aiagent_browser/{contracts.py,worker.py,learned_actions.py}, packages/gateways/src/aiagent_gateways/browser_executor.py; test_camp_d_browser_engine.py, test_camp_d_learned_actions.py",
+      "note": "All 13 browser_* actions, side-effect policies, _DbApprovalPort gating, and Learned Browser Actions implemented & verified on real Chromium/PG; external gate: CAMP-A owns domain/tools.py schema registration for the 10 new R8 actions & 2 learned-action tools.",
+      "r16_status": "INTERNAL_DEPENDENCY_PENDING",
+      "r17_status": "INTERNAL_DEPENDENCY_PENDING"
+    },
+    {
+      "requirement_id": "BACT-011",
+      "specification_source": "docs/04-web-browser/browser-action-engine.md",
+      "normative_level": "MUST",
+      "previous_status": "UNCONFIRMED",
+      "camp_d_status": "INTERNAL_DEPENDENCY_PENDING",
+      "evidence": "packages/browser/src/aiagent_browser/{contracts.py,worker.py,learned_actions.py}, packages/gateways/src/aiagent_gateways/browser_executor.py; test_camp_d_browser_engine.py, test_camp_d_learned_actions.py",
+      "note": "All 13 browser_* actions, side-effect policies, _DbApprovalPort gating, and Learned Browser Actions implemented & verified on real Chromium/PG; external gate: CAMP-A owns domain/tools.py schema registration for the 10 new R8 actions & 2 learned-action tools.",
+      "r16_status": "INTERNAL_DEPENDENCY_PENDING",
+      "r17_status": "INTERNAL_DEPENDENCY_PENDING"
+    },
+    {
+      "requirement_id": "BACT-012",
+      "specification_source": "docs/04-web-browser/browser-action-engine.md",
+      "normative_level": "MUST",
+      "previous_status": "UNCONFIRMED",
+      "camp_d_status": "INTERNAL_DEPENDENCY_PENDING",
+      "evidence": "packages/browser/src/aiagent_browser/{contracts.py,worker.py,learned_actions.py}, packages/gateways/src/aiagent_gateways/browser_executor.py; test_camp_d_browser_engine.py, test_camp_d_learned_actions.py",
+      "note": "All 13 browser_* actions, side-effect policies, _DbApprovalPort gating, and Learned Browser Actions implemented & verified on real Chromium/PG; external gate: CAMP-A owns domain/tools.py schema registration for the 10 new R8 actions & 2 learned-action tools.",
+      "r16_status": "INTERNAL_DEPENDENCY_PENDING",
+      "r17_status": "INTERNAL_DEPENDENCY_PENDING"
+    },
+    {
+      "requirement_id": "BACT-013",
+      "specification_source": "docs/04-web-browser/browser-action-engine.md",
+      "normative_level": "SHOULD",
+      "previous_status": "UNCONFIRMED",
+      "camp_d_status": "INTERNAL_DEPENDENCY_PENDING",
+      "evidence": "packages/browser/src/aiagent_browser/{contracts.py,worker.py,learned_actions.py}, packages/gateways/src/aiagent_gateways/browser_executor.py; test_camp_d_browser_engine.py, test_camp_d_learned_actions.py",
+      "note": "All 13 browser_* actions, side-effect policies, _DbApprovalPort gating, and Learned Browser Actions implemented & verified on real Chromium/PG; external gate: CAMP-A owns domain/tools.py schema registration for the 10 new R8 actions & 2 learned-action tools.",
+      "r16_status": "INTERNAL_DEPENDENCY_PENDING",
+      "r17_status": "INTERNAL_DEPENDENCY_PENDING"
+    },
+    {
+      "requirement_id": "BSESS-004",
+      "specification_source": "docs/04-web-browser/browser-session-manager.md",
+      "normative_level": "MUST",
+      "previous_status": "UNCONFIRMED",
+      "camp_d_status": "VERIFIED_LOCAL_E2E",
+      "evidence": "packages/browser/src/aiagent_browser/{worker.py,service.py,live_observe.py}; packages/api/src/aiagent_api/browser_observe_routes.py; test_camp_d_observe_and_takeover.py, test_camp_d_product_e2e.py",
+      "note": "On-demand Chromium lifecycle, Sentinel egress proxy, CAMP-K Capability Gate individual activation, bounded live observation & Rust client wiring verified.",
+      "r16_status": "VERIFIED_LOCAL_E2E",
+      "r17_status": "VERIFIED_LOCAL_E2E"
+    },
+    {
+      "requirement_id": "BSESS-005",
+      "specification_source": "docs/04-web-browser/browser-session-manager.md",
+      "normative_level": "MUST",
+      "previous_status": "UNCONFIRMED",
+      "camp_d_status": "VERIFIED_LOCAL_E2E",
+      "evidence": "packages/browser/src/aiagent_browser/{worker.py,service.py,live_observe.py}; packages/api/src/aiagent_api/browser_observe_routes.py; test_camp_d_observe_and_takeover.py, test_camp_d_product_e2e.py",
+      "note": "On-demand Chromium lifecycle, Sentinel egress proxy, CAMP-K Capability Gate individual activation, bounded live observation & Rust client wiring verified.",
+      "r16_status": "VERIFIED_LOCAL_E2E",
+      "r17_status": "VERIFIED_LOCAL_E2E"
+    },
+    {
+      "requirement_id": "BSESS-006",
+      "specification_source": "docs/04-web-browser/browser-session-manager.md",
+      "normative_level": "MUST",
+      "previous_status": "UNCONFIRMED",
+      "camp_d_status": "VERIFIED_LOCAL_E2E",
+      "evidence": "packages/browser/src/aiagent_browser/{worker.py,service.py,live_observe.py}; packages/api/src/aiagent_api/browser_observe_routes.py; test_camp_d_observe_and_takeover.py, test_camp_d_product_e2e.py",
+      "note": "On-demand Chromium lifecycle, Sentinel egress proxy, CAMP-K Capability Gate individual activation, bounded live observation & Rust client wiring verified.",
+      "r16_status": "VERIFIED_LOCAL_E2E",
+      "r17_status": "VERIFIED_LOCAL_E2E"
+    },
+    {
+      "requirement_id": "BSESS-007",
+      "specification_source": "docs/04-web-browser/browser-session-manager.md",
+      "normative_level": "MUST",
+      "previous_status": "UNCONFIRMED",
+      "camp_d_status": "VERIFIED_LOCAL_E2E",
+      "evidence": "packages/browser/src/aiagent_browser/{worker.py,service.py,live_observe.py}; packages/api/src/aiagent_api/browser_observe_routes.py; test_camp_d_observe_and_takeover.py, test_camp_d_product_e2e.py",
+      "note": "On-demand Chromium lifecycle, Sentinel egress proxy, CAMP-K Capability Gate individual activation, bounded live observation & Rust client wiring verified.",
+      "r16_status": "VERIFIED_LOCAL_E2E",
+      "r17_status": "VERIFIED_LOCAL_E2E"
+    },
+    {
+      "requirement_id": "BSESS-008",
+      "specification_source": "docs/04-web-browser/browser-session-manager.md",
+      "normative_level": "MUST",
+      "previous_status": "UNCONFIRMED",
+      "camp_d_status": "VERIFIED_LOCAL_E2E",
+      "evidence": "packages/browser/src/aiagent_browser/{worker.py,service.py,live_observe.py}; packages/api/src/aiagent_api/browser_observe_routes.py; test_camp_d_observe_and_takeover.py, test_camp_d_product_e2e.py",
+      "note": "On-demand Chromium lifecycle, Sentinel egress proxy, CAMP-K Capability Gate individual activation, bounded live observation & Rust client wiring verified.",
+      "r16_status": "VERIFIED_LOCAL_E2E",
+      "r17_status": "VERIFIED_LOCAL_E2E"
+    },
+    {
+      "requirement_id": "BSESS-009",
+      "specification_source": "docs/04-web-browser/browser-session-manager.md",
+      "normative_level": "MUST",
+      "previous_status": "UNCONFIRMED",
+      "camp_d_status": "VERIFIED_LOCAL_E2E",
+      "evidence": "packages/browser/src/aiagent_browser/{worker.py,service.py,live_observe.py}; packages/api/src/aiagent_api/browser_observe_routes.py; test_camp_d_observe_and_takeover.py, test_camp_d_product_e2e.py",
+      "note": "On-demand Chromium lifecycle, Sentinel egress proxy, CAMP-K Capability Gate individual activation, bounded live observation & Rust client wiring verified.",
+      "r16_status": "VERIFIED_LOCAL_E2E",
+      "r17_status": "VERIFIED_LOCAL_E2E"
+    },
+    {
+      "requirement_id": "BSESS-010",
+      "specification_source": "docs/04-web-browser/browser-session-manager.md",
+      "normative_level": "MUST",
+      "previous_status": "UNCONFIRMED",
+      "camp_d_status": "VERIFIED_LOCAL_E2E",
+      "evidence": "packages/browser/src/aiagent_browser/{worker.py,service.py,live_observe.py}; packages/api/src/aiagent_api/browser_observe_routes.py; test_camp_d_observe_and_takeover.py, test_camp_d_product_e2e.py",
+      "note": "On-demand Chromium lifecycle, Sentinel egress proxy, CAMP-K Capability Gate individual activation, bounded live observation & Rust client wiring verified.",
+      "r16_status": "VERIFIED_LOCAL_E2E",
+      "r17_status": "VERIFIED_LOCAL_E2E"
+    },
+    {
+      "requirement_id": "BSESS-011",
+      "specification_source": "docs/04-web-browser/browser-session-manager.md",
+      "normative_level": "MUST",
+      "previous_status": "UNCONFIRMED",
+      "camp_d_status": "VERIFIED_LOCAL_E2E",
+      "evidence": "packages/browser/src/aiagent_browser/{worker.py,service.py,live_observe.py}; packages/api/src/aiagent_api/browser_observe_routes.py; test_camp_d_observe_and_takeover.py, test_camp_d_product_e2e.py",
+      "note": "On-demand Chromium lifecycle, Sentinel egress proxy, CAMP-K Capability Gate individual activation, bounded live observation & Rust client wiring verified.",
+      "r16_status": "VERIFIED_LOCAL_E2E",
+      "r17_status": "VERIFIED_LOCAL_E2E"
+    },
+    {
+      "requirement_id": "BSESS-012",
+      "specification_source": "docs/04-web-browser/browser-session-manager.md",
+      "normative_level": "MUST",
+      "previous_status": "UNCONFIRMED",
+      "camp_d_status": "VERIFIED_LOCAL_E2E",
+      "evidence": "packages/browser/src/aiagent_browser/{worker.py,service.py,live_observe.py}; packages/api/src/aiagent_api/browser_observe_routes.py; test_camp_d_observe_and_takeover.py, test_camp_d_product_e2e.py",
+      "note": "On-demand Chromium lifecycle, Sentinel egress proxy, CAMP-K Capability Gate individual activation, bounded live observation & Rust client wiring verified.",
+      "r16_status": "VERIFIED_LOCAL_E2E",
+      "r17_status": "VERIFIED_LOCAL_E2E"
+    },
+    {
+      "requirement_id": "BSESS-013",
+      "specification_source": "docs/04-web-browser/browser-session-manager.md",
+      "normative_level": "MUST",
+      "previous_status": "UNCONFIRMED",
+      "camp_d_status": "VERIFIED_LOCAL_E2E",
+      "evidence": "packages/browser/src/aiagent_browser/{worker.py,service.py,live_observe.py}; packages/api/src/aiagent_api/browser_observe_routes.py; test_camp_d_observe_and_takeover.py, test_camp_d_product_e2e.py",
+      "note": "On-demand Chromium lifecycle, Sentinel egress proxy, CAMP-K Capability Gate individual activation, bounded live observation & Rust client wiring verified.",
+      "r16_status": "VERIFIED_LOCAL_E2E",
+      "r17_status": "VERIFIED_LOCAL_E2E"
+    },
+    {
+      "requirement_id": "BSESS-014",
+      "specification_source": "docs/04-web-browser/browser-session-manager.md",
+      "normative_level": "SHOULD",
+      "previous_status": "UNCONFIRMED",
+      "camp_d_status": "VERIFIED_LOCAL_E2E",
+      "evidence": "packages/browser/src/aiagent_browser/{worker.py,service.py,live_observe.py}; packages/api/src/aiagent_api/browser_observe_routes.py; test_camp_d_observe_and_takeover.py, test_camp_d_product_e2e.py",
+      "note": "On-demand Chromium lifecycle, Sentinel egress proxy, CAMP-K Capability Gate individual activation, bounded live observation & Rust client wiring verified.",
+      "r16_status": "VERIFIED_LOCAL_E2E",
+      "r17_status": "VERIFIED_LOCAL_E2E"
+    },
+    {
+      "requirement_id": "BSESS-016",
+      "specification_source": "docs/04-web-browser/browser-session-manager.md",
+      "normative_level": "CONDITIONAL",
+      "previous_status": "UNCONFIRMED",
+      "camp_d_status": "VERIFIED_LOCAL_E2E",
+      "evidence": "packages/browser/src/aiagent_browser/{worker.py,service.py,live_observe.py}; packages/api/src/aiagent_api/browser_observe_routes.py; test_camp_d_observe_and_takeover.py, test_camp_d_product_e2e.py",
+      "note": "On-demand Chromium lifecycle, Sentinel egress proxy, CAMP-K Capability Gate individual activation, bounded live observation & Rust client wiring verified.",
+      "r16_status": "VERIFIED_LOCAL_E2E",
+      "r17_status": "VERIFIED_LOCAL_E2E"
+    },
+    {
+      "requirement_id": "EXT-003",
+      "specification_source": "docs/04-web-browser/data-extraction-and-normalization.md",
+      "normative_level": "MUST",
+      "previous_status": "UNCONFIRMED",
+      "camp_d_status": "INTERNAL_DEPENDENCY_PENDING",
+      "evidence": "packages/web_extraction/src/aiagent_web_extraction/{contracts.py,service.py,adapters.py}; packages/gateways/src/aiagent_gateways/extraction_executor.py; packages/api/src/aiagent_api/extraction_routes.py; test_camp_d_extraction_integration.py, test_camp_d_product_e2e.py",
+      "note": "Production *_FILE key-ring enforcement, fail-closed PG artifact encryption, prompt-injection isolation, Privacy Erasure, and CAMP-G canonical Evidence boundary verified.",
+      "r16_status": "INTERNAL_DEPENDENCY_PENDING",
+      "r17_status": "INTERNAL_DEPENDENCY_PENDING"
+    },
+    {
+      "requirement_id": "EXT-004",
+      "specification_source": "docs/04-web-browser/data-extraction-and-normalization.md",
+      "normative_level": "MUST",
+      "previous_status": "UNCONFIRMED",
+      "camp_d_status": "INTERNAL_DEPENDENCY_PENDING",
+      "evidence": "packages/web_extraction/src/aiagent_web_extraction/{contracts.py,service.py,adapters.py}; packages/gateways/src/aiagent_gateways/extraction_executor.py; packages/api/src/aiagent_api/extraction_routes.py; test_camp_d_extraction_integration.py, test_camp_d_product_e2e.py",
+      "note": "Production *_FILE key-ring enforcement, fail-closed PG artifact encryption, prompt-injection isolation, Privacy Erasure, and CAMP-G canonical Evidence boundary verified.",
+      "r16_status": "INTERNAL_DEPENDENCY_PENDING",
+      "r17_status": "INTERNAL_DEPENDENCY_PENDING"
+    },
+    {
+      "requirement_id": "EXT-006",
+      "specification_source": "docs/04-web-browser/data-extraction-and-normalization.md",
+      "normative_level": "MUST",
+      "previous_status": "UNCONFIRMED",
+      "camp_d_status": "INTERNAL_DEPENDENCY_PENDING",
+      "evidence": "packages/web_extraction/src/aiagent_web_extraction/{contracts.py,service.py,adapters.py}; packages/gateways/src/aiagent_gateways/extraction_executor.py; packages/api/src/aiagent_api/extraction_routes.py; test_camp_d_extraction_integration.py, test_camp_d_product_e2e.py",
+      "note": "Production *_FILE key-ring enforcement, fail-closed PG artifact encryption, prompt-injection isolation, Privacy Erasure, and CAMP-G canonical Evidence boundary verified.",
+      "r16_status": "INTERNAL_DEPENDENCY_PENDING",
+      "r17_status": "INTERNAL_DEPENDENCY_PENDING"
+    },
+    {
+      "requirement_id": "EXT-007",
+      "specification_source": "docs/04-web-browser/data-extraction-and-normalization.md",
+      "normative_level": "MUST",
+      "previous_status": "UNCONFIRMED",
+      "camp_d_status": "INTERNAL_DEPENDENCY_PENDING",
+      "evidence": "packages/web_extraction/src/aiagent_web_extraction/{contracts.py,service.py,adapters.py}; packages/gateways/src/aiagent_gateways/extraction_executor.py; packages/api/src/aiagent_api/extraction_routes.py; test_camp_d_extraction_integration.py, test_camp_d_product_e2e.py",
+      "note": "Production *_FILE key-ring enforcement, fail-closed PG artifact encryption, prompt-injection isolation, Privacy Erasure, and CAMP-G canonical Evidence boundary verified.",
+      "r16_status": "INTERNAL_DEPENDENCY_PENDING",
+      "r17_status": "INTERNAL_DEPENDENCY_PENDING"
+    },
+    {
+      "requirement_id": "EXT-008",
+      "specification_source": "docs/04-web-browser/data-extraction-and-normalization.md",
+      "normative_level": "MUST",
+      "previous_status": "UNCONFIRMED",
+      "camp_d_status": "INTERNAL_DEPENDENCY_PENDING",
+      "evidence": "packages/web_extraction/src/aiagent_web_extraction/{contracts.py,service.py,adapters.py}; packages/gateways/src/aiagent_gateways/extraction_executor.py; packages/api/src/aiagent_api/extraction_routes.py; test_camp_d_extraction_integration.py, test_camp_d_product_e2e.py",
+      "note": "Production *_FILE key-ring enforcement, fail-closed PG artifact encryption, prompt-injection isolation, Privacy Erasure, and CAMP-G canonical Evidence boundary verified.",
+      "r16_status": "INTERNAL_DEPENDENCY_PENDING",
+      "r17_status": "INTERNAL_DEPENDENCY_PENDING"
+    },
+    {
+      "requirement_id": "EXT-009",
+      "specification_source": "docs/04-web-browser/data-extraction-and-normalization.md",
+      "normative_level": "MUST",
+      "previous_status": "UNCONFIRMED",
+      "camp_d_status": "INTERNAL_DEPENDENCY_PENDING",
+      "evidence": "packages/web_extraction/src/aiagent_web_extraction/{contracts.py,service.py,adapters.py}; packages/gateways/src/aiagent_gateways/extraction_executor.py; packages/api/src/aiagent_api/extraction_routes.py; test_camp_d_extraction_integration.py, test_camp_d_product_e2e.py",
+      "note": "Production *_FILE key-ring enforcement, fail-closed PG artifact encryption, prompt-injection isolation, Privacy Erasure, and CAMP-G canonical Evidence boundary verified.",
+      "r16_status": "INTERNAL_DEPENDENCY_PENDING",
+      "r17_status": "INTERNAL_DEPENDENCY_PENDING"
+    },
+    {
+      "requirement_id": "EXT-010",
+      "specification_source": "docs/04-web-browser/data-extraction-and-normalization.md",
+      "normative_level": "MUST",
+      "previous_status": "UNCONFIRMED",
+      "camp_d_status": "INTERNAL_DEPENDENCY_PENDING",
+      "evidence": "packages/web_extraction/src/aiagent_web_extraction/{contracts.py,service.py,adapters.py}; packages/gateways/src/aiagent_gateways/extraction_executor.py; packages/api/src/aiagent_api/extraction_routes.py; test_camp_d_extraction_integration.py, test_camp_d_product_e2e.py",
+      "note": "Production *_FILE key-ring enforcement, fail-closed PG artifact encryption, prompt-injection isolation, Privacy Erasure, and CAMP-G canonical Evidence boundary verified.",
+      "r16_status": "INTERNAL_DEPENDENCY_PENDING",
+      "r17_status": "INTERNAL_DEPENDENCY_PENDING"
+    },
+    {
+      "requirement_id": "EXT-011",
+      "specification_source": "docs/04-web-browser/data-extraction-and-normalization.md",
+      "normative_level": "MUST",
+      "previous_status": "UNCONFIRMED",
+      "camp_d_status": "INTERNAL_DEPENDENCY_PENDING",
+      "evidence": "packages/web_extraction/src/aiagent_web_extraction/{contracts.py,service.py,adapters.py}; packages/gateways/src/aiagent_gateways/extraction_executor.py; packages/api/src/aiagent_api/extraction_routes.py; test_camp_d_extraction_integration.py, test_camp_d_product_e2e.py",
+      "note": "Production *_FILE key-ring enforcement, fail-closed PG artifact encryption, prompt-injection isolation, Privacy Erasure, and CAMP-G canonical Evidence boundary verified.",
+      "r16_status": "INTERNAL_DEPENDENCY_PENDING",
+      "r17_status": "INTERNAL_DEPENDENCY_PENDING"
+    },
+    {
+      "requirement_id": "EXT-012",
+      "specification_source": "docs/04-web-browser/data-extraction-and-normalization.md",
+      "normative_level": "MUST",
+      "previous_status": "UNCONFIRMED",
+      "camp_d_status": "INTERNAL_DEPENDENCY_PENDING",
+      "evidence": "packages/web_extraction/src/aiagent_web_extraction/{contracts.py,service.py,adapters.py}; packages/gateways/src/aiagent_gateways/extraction_executor.py; packages/api/src/aiagent_api/extraction_routes.py; test_camp_d_extraction_integration.py, test_camp_d_product_e2e.py",
+      "note": "Production *_FILE key-ring enforcement, fail-closed PG artifact encryption, prompt-injection isolation, Privacy Erasure, and CAMP-G canonical Evidence boundary verified.",
+      "r16_status": "INTERNAL_DEPENDENCY_PENDING",
+      "r17_status": "INTERNAL_DEPENDENCY_PENDING"
+    },
+    {
+      "requirement_id": "EXT-013",
+      "specification_source": "docs/04-web-browser/data-extraction-and-normalization.md",
+      "normative_level": "MUST",
+      "previous_status": "UNCONFIRMED",
+      "camp_d_status": "INTERNAL_DEPENDENCY_PENDING",
+      "evidence": "packages/web_extraction/src/aiagent_web_extraction/{contracts.py,service.py,adapters.py}; packages/gateways/src/aiagent_gateways/extraction_executor.py; packages/api/src/aiagent_api/extraction_routes.py; test_camp_d_extraction_integration.py, test_camp_d_product_e2e.py",
+      "note": "Production *_FILE key-ring enforcement, fail-closed PG artifact encryption, prompt-injection isolation, Privacy Erasure, and CAMP-G canonical Evidence boundary verified.",
+      "r16_status": "INTERNAL_DEPENDENCY_PENDING",
+      "r17_status": "INTERNAL_DEPENDENCY_PENDING"
+    },
+    {
+      "requirement_id": "EXT-014",
+      "specification_source": "docs/04-web-browser/data-extraction-and-normalization.md",
+      "normative_level": "MUST",
+      "previous_status": "UNCONFIRMED",
+      "camp_d_status": "INTERNAL_DEPENDENCY_PENDING",
+      "evidence": "packages/web_extraction/src/aiagent_web_extraction/{contracts.py,service.py,adapters.py}; packages/gateways/src/aiagent_gateways/extraction_executor.py; packages/api/src/aiagent_api/extraction_routes.py; test_camp_d_extraction_integration.py, test_camp_d_product_e2e.py",
+      "note": "Production *_FILE key-ring enforcement, fail-closed PG artifact encryption, prompt-injection isolation, Privacy Erasure, and CAMP-G canonical Evidence boundary verified.",
+      "r16_status": "INTERNAL_DEPENDENCY_PENDING",
+      "r17_status": "INTERNAL_DEPENDENCY_PENDING"
+    },
+    {
+      "requirement_id": "EXT-015",
+      "specification_source": "docs/04-web-browser/data-extraction-and-normalization.md",
+      "normative_level": "SHOULD",
+      "previous_status": "UNCONFIRMED",
+      "camp_d_status": "INTERNAL_DEPENDENCY_PENDING",
+      "evidence": "packages/web_extraction/src/aiagent_web_extraction/{contracts.py,service.py,adapters.py}; packages/gateways/src/aiagent_gateways/extraction_executor.py; packages/api/src/aiagent_api/extraction_routes.py; test_camp_d_extraction_integration.py, test_camp_d_product_e2e.py",
+      "note": "Production *_FILE key-ring enforcement, fail-closed PG artifact encryption, prompt-injection isolation, Privacy Erasure, and CAMP-G canonical Evidence boundary verified.",
+      "r16_status": "INTERNAL_DEPENDENCY_PENDING",
+      "r17_status": "INTERNAL_DEPENDENCY_PENDING"
+    },
+    {
+      "requirement_id": "FETCH-005",
+      "specification_source": "docs/04-web-browser/http-fetch.md",
+      "normative_level": "MUST",
+      "previous_status": "UNCONFIRMED",
+      "camp_d_status": "VERIFIED_LOCAL_E2E",
+      "evidence": "packages/gateways/src/aiagent_gateways/{web_fetch.py,web_orchestrator.py}; test_camp_d_search_router.py, test_camp_d_browser_engine.py",
+      "note": "Sentinel egress enforcement, 5-tier Search/HTTP/Static/JS/Browser orchestration, snippet vs. fetched body separation verified.",
+      "r16_status": "VERIFIED_LOCAL_E2E",
+      "r17_status": "VERIFIED_LOCAL_E2E"
+    },
+    {
+      "requirement_id": "FETCH-006",
+      "specification_source": "docs/04-web-browser/http-fetch.md",
+      "normative_level": "MUST",
+      "previous_status": "UNCONFIRMED",
+      "camp_d_status": "VERIFIED_LOCAL_E2E",
+      "evidence": "packages/gateways/src/aiagent_gateways/{web_fetch.py,web_orchestrator.py}; test_camp_d_search_router.py, test_camp_d_browser_engine.py",
+      "note": "Sentinel egress enforcement, 5-tier Search/HTTP/Static/JS/Browser orchestration, snippet vs. fetched body separation verified.",
+      "r16_status": "VERIFIED_LOCAL_E2E",
+      "r17_status": "VERIFIED_LOCAL_E2E"
+    },
+    {
+      "requirement_id": "FETCH-007",
+      "specification_source": "docs/04-web-browser/http-fetch.md",
+      "normative_level": "MUST",
+      "previous_status": "UNCONFIRMED",
+      "camp_d_status": "VERIFIED_LOCAL_E2E",
+      "evidence": "packages/gateways/src/aiagent_gateways/{web_fetch.py,web_orchestrator.py}; test_camp_d_search_router.py, test_camp_d_browser_engine.py",
+      "note": "Sentinel egress enforcement, 5-tier Search/HTTP/Static/JS/Browser orchestration, snippet vs. fetched body separation verified.",
+      "r16_status": "VERIFIED_LOCAL_E2E",
+      "r17_status": "VERIFIED_LOCAL_E2E"
+    },
+    {
+      "requirement_id": "FETCH-008",
+      "specification_source": "docs/04-web-browser/http-fetch.md",
+      "normative_level": "MUST",
+      "previous_status": "UNCONFIRMED",
+      "camp_d_status": "VERIFIED_LOCAL_E2E",
+      "evidence": "packages/gateways/src/aiagent_gateways/{web_fetch.py,web_orchestrator.py}; test_camp_d_search_router.py, test_camp_d_browser_engine.py",
+      "note": "Sentinel egress enforcement, 5-tier Search/HTTP/Static/JS/Browser orchestration, snippet vs. fetched body separation verified.",
+      "r16_status": "VERIFIED_LOCAL_E2E",
+      "r17_status": "VERIFIED_LOCAL_E2E"
+    },
+    {
+      "requirement_id": "FETCH-009",
+      "specification_source": "docs/04-web-browser/http-fetch.md",
+      "normative_level": "MUST",
+      "previous_status": "UNCONFIRMED",
+      "camp_d_status": "VERIFIED_LOCAL_E2E",
+      "evidence": "packages/gateways/src/aiagent_gateways/{web_fetch.py,web_orchestrator.py}; test_camp_d_search_router.py, test_camp_d_browser_engine.py",
+      "note": "Sentinel egress enforcement, 5-tier Search/HTTP/Static/JS/Browser orchestration, snippet vs. fetched body separation verified.",
+      "r16_status": "VERIFIED_LOCAL_E2E",
+      "r17_status": "VERIFIED_LOCAL_E2E"
+    },
+    {
+      "requirement_id": "FETCH-010",
+      "specification_source": "docs/04-web-browser/http-fetch.md",
+      "normative_level": "MUST",
+      "previous_status": "UNCONFIRMED",
+      "camp_d_status": "VERIFIED_LOCAL_E2E",
+      "evidence": "packages/gateways/src/aiagent_gateways/{web_fetch.py,web_orchestrator.py}; test_camp_d_search_router.py, test_camp_d_browser_engine.py",
+      "note": "Sentinel egress enforcement, 5-tier Search/HTTP/Static/JS/Browser orchestration, snippet vs. fetched body separation verified.",
+      "r16_status": "VERIFIED_LOCAL_E2E",
+      "r17_status": "VERIFIED_LOCAL_E2E"
+    },
+    {
+      "requirement_id": "FETCH-011",
+      "specification_source": "docs/04-web-browser/http-fetch.md",
+      "normative_level": "MUST",
+      "previous_status": "UNCONFIRMED",
+      "camp_d_status": "VERIFIED_LOCAL_E2E",
+      "evidence": "packages/gateways/src/aiagent_gateways/{web_fetch.py,web_orchestrator.py}; test_camp_d_search_router.py, test_camp_d_browser_engine.py",
+      "note": "Sentinel egress enforcement, 5-tier Search/HTTP/Static/JS/Browser orchestration, snippet vs. fetched body separation verified.",
+      "r16_status": "VERIFIED_LOCAL_E2E",
+      "r17_status": "VERIFIED_LOCAL_E2E"
+    },
+    {
+      "requirement_id": "FETCH-012",
+      "specification_source": "docs/04-web-browser/http-fetch.md",
+      "normative_level": "MUST",
+      "previous_status": "UNCONFIRMED",
+      "camp_d_status": "VERIFIED_LOCAL_E2E",
+      "evidence": "packages/gateways/src/aiagent_gateways/{web_fetch.py,web_orchestrator.py}; test_camp_d_search_router.py, test_camp_d_browser_engine.py",
+      "note": "Sentinel egress enforcement, 5-tier Search/HTTP/Static/JS/Browser orchestration, snippet vs. fetched body separation verified.",
+      "r16_status": "VERIFIED_LOCAL_E2E",
+      "r17_status": "VERIFIED_LOCAL_E2E"
+    },
+    {
+      "requirement_id": "FETCH-013",
+      "specification_source": "docs/04-web-browser/http-fetch.md",
+      "normative_level": "MUST",
+      "previous_status": "UNCONFIRMED",
+      "camp_d_status": "VERIFIED_LOCAL_E2E",
+      "evidence": "packages/gateways/src/aiagent_gateways/{web_fetch.py,web_orchestrator.py}; test_camp_d_search_router.py, test_camp_d_browser_engine.py",
+      "note": "Sentinel egress enforcement, 5-tier Search/HTTP/Static/JS/Browser orchestration, snippet vs. fetched body separation verified.",
+      "r16_status": "VERIFIED_LOCAL_E2E",
+      "r17_status": "VERIFIED_LOCAL_E2E"
+    },
+    {
+      "requirement_id": "FETCH-014",
+      "specification_source": "docs/04-web-browser/http-fetch.md",
+      "normative_level": "SHOULD",
+      "previous_status": "UNCONFIRMED",
+      "camp_d_status": "VERIFIED_LOCAL_E2E",
+      "evidence": "packages/gateways/src/aiagent_gateways/{web_fetch.py,web_orchestrator.py}; test_camp_d_search_router.py, test_camp_d_browser_engine.py",
+      "note": "Sentinel egress enforcement, 5-tier Search/HTTP/Static/JS/Browser orchestration, snippet vs. fetched body separation verified.",
+      "r16_status": "VERIFIED_LOCAL_E2E",
+      "r17_status": "VERIFIED_LOCAL_E2E"
+    },
+    {
+      "requirement_id": "FETCH-015",
+      "specification_source": "docs/04-web-browser/http-fetch.md",
+      "normative_level": "SHOULD",
+      "previous_status": "UNCONFIRMED",
+      "camp_d_status": "VERIFIED_LOCAL_E2E",
+      "evidence": "packages/gateways/src/aiagent_gateways/{web_fetch.py,web_orchestrator.py}; test_camp_d_search_router.py, test_camp_d_browser_engine.py",
+      "note": "Sentinel egress enforcement, 5-tier Search/HTTP/Static/JS/Browser orchestration, snippet vs. fetched body separation verified.",
+      "r16_status": "VERIFIED_LOCAL_E2E",
+      "r17_status": "VERIFIED_LOCAL_E2E"
+    },
+    {
+      "requirement_id": "JEV-002",
+      "specification_source": "docs/04-web-browser/jev-adapter.md",
+      "normative_level": "CONDITIONAL",
+      "previous_status": "UNCONFIRMED",
+      "camp_d_status": "EXPERIMENTAL",
+      "evidence": "packages/browser/src/aiagent_browser/jev_adapter.py (JevExperimentalAdapter HTTP JSON-RPC + manifest pinning + authority separation); docs/21-web-browser-camp-d/R7_lightpanda_jev_experimental.md; test_camp_d_jev_experimental.py",
+      "note": "Maintained strictly EXPERIMENTAL behind AIAGENT_EXPERIMENTAL_JEV_ENABLED=1 (rev b767894987cd, MIT); default Playwright Chromium path preserved.",
+      "r16_status": "EXPERIMENTAL_GATED",
+      "r17_status": "EXPERIMENTAL"
+    },
+    {
+      "requirement_id": "JEV-003",
+      "specification_source": "docs/04-web-browser/jev-adapter.md",
+      "normative_level": "CONDITIONAL",
+      "previous_status": "UNCONFIRMED",
+      "camp_d_status": "EXPERIMENTAL",
+      "evidence": "packages/browser/src/aiagent_browser/jev_adapter.py (JevExperimentalAdapter HTTP JSON-RPC + manifest pinning + authority separation); docs/21-web-browser-camp-d/R7_lightpanda_jev_experimental.md; test_camp_d_jev_experimental.py",
+      "note": "Maintained strictly EXPERIMENTAL behind AIAGENT_EXPERIMENTAL_JEV_ENABLED=1 (rev b767894987cd, MIT); default Playwright Chromium path preserved.",
+      "r16_status": "EXPERIMENTAL_GATED",
+      "r17_status": "EXPERIMENTAL"
+    },
+    {
+      "requirement_id": "JEV-005",
+      "specification_source": "docs/04-web-browser/jev-adapter.md",
+      "normative_level": "CONDITIONAL",
+      "previous_status": "UNCONFIRMED",
+      "camp_d_status": "EXPERIMENTAL",
+      "evidence": "packages/browser/src/aiagent_browser/jev_adapter.py (JevExperimentalAdapter HTTP JSON-RPC + manifest pinning + authority separation); docs/21-web-browser-camp-d/R7_lightpanda_jev_experimental.md; test_camp_d_jev_experimental.py",
+      "note": "Maintained strictly EXPERIMENTAL behind AIAGENT_EXPERIMENTAL_JEV_ENABLED=1 (rev b767894987cd, MIT); default Playwright Chromium path preserved.",
+      "r16_status": "EXPERIMENTAL_GATED",
+      "r17_status": "EXPERIMENTAL"
+    },
+    {
+      "requirement_id": "JEV-006",
+      "specification_source": "docs/04-web-browser/jev-adapter.md",
+      "normative_level": "CONDITIONAL",
+      "previous_status": "UNCONFIRMED",
+      "camp_d_status": "EXPERIMENTAL",
+      "evidence": "packages/browser/src/aiagent_browser/jev_adapter.py (JevExperimentalAdapter HTTP JSON-RPC + manifest pinning + authority separation); docs/21-web-browser-camp-d/R7_lightpanda_jev_experimental.md; test_camp_d_jev_experimental.py",
+      "note": "Maintained strictly EXPERIMENTAL behind AIAGENT_EXPERIMENTAL_JEV_ENABLED=1 (rev b767894987cd, MIT); default Playwright Chromium path preserved.",
+      "r16_status": "EXPERIMENTAL_GATED",
+      "r17_status": "EXPERIMENTAL"
+    },
+    {
+      "requirement_id": "JEV-007",
+      "specification_source": "docs/04-web-browser/jev-adapter.md",
+      "normative_level": "CONDITIONAL",
+      "previous_status": "UNCONFIRMED",
+      "camp_d_status": "EXPERIMENTAL",
+      "evidence": "packages/browser/src/aiagent_browser/jev_adapter.py (JevExperimentalAdapter HTTP JSON-RPC + manifest pinning + authority separation); docs/21-web-browser-camp-d/R7_lightpanda_jev_experimental.md; test_camp_d_jev_experimental.py",
+      "note": "Maintained strictly EXPERIMENTAL behind AIAGENT_EXPERIMENTAL_JEV_ENABLED=1 (rev b767894987cd, MIT); default Playwright Chromium path preserved.",
+      "r16_status": "EXPERIMENTAL_GATED",
+      "r17_status": "EXPERIMENTAL"
+    },
+    {
+      "requirement_id": "JEV-009",
+      "specification_source": "docs/04-web-browser/jev-adapter.md",
+      "normative_level": "CONDITIONAL",
+      "previous_status": "UNCONFIRMED",
+      "camp_d_status": "EXPERIMENTAL",
+      "evidence": "packages/browser/src/aiagent_browser/jev_adapter.py (JevExperimentalAdapter HTTP JSON-RPC + manifest pinning + authority separation); docs/21-web-browser-camp-d/R7_lightpanda_jev_experimental.md; test_camp_d_jev_experimental.py",
+      "note": "Maintained strictly EXPERIMENTAL behind AIAGENT_EXPERIMENTAL_JEV_ENABLED=1 (rev b767894987cd, MIT); default Playwright Chromium path preserved.",
+      "r16_status": "EXPERIMENTAL_GATED",
+      "r17_status": "EXPERIMENTAL"
+    },
+    {
+      "requirement_id": "JEV-010",
+      "specification_source": "docs/04-web-browser/jev-adapter.md",
+      "normative_level": "CONDITIONAL",
+      "previous_status": "UNCONFIRMED",
+      "camp_d_status": "EXPERIMENTAL",
+      "evidence": "packages/browser/src/aiagent_browser/jev_adapter.py (JevExperimentalAdapter HTTP JSON-RPC + manifest pinning + authority separation); docs/21-web-browser-camp-d/R7_lightpanda_jev_experimental.md; test_camp_d_jev_experimental.py",
+      "note": "Maintained strictly EXPERIMENTAL behind AIAGENT_EXPERIMENTAL_JEV_ENABLED=1 (rev b767894987cd, MIT); default Playwright Chromium path preserved.",
+      "r16_status": "EXPERIMENTAL_GATED",
+      "r17_status": "EXPERIMENTAL"
+    },
+    {
+      "requirement_id": "JEV-011",
+      "specification_source": "docs/04-web-browser/jev-adapter.md",
+      "normative_level": "CONDITIONAL",
+      "previous_status": "UNCONFIRMED",
+      "camp_d_status": "EXPERIMENTAL",
+      "evidence": "packages/browser/src/aiagent_browser/jev_adapter.py (JevExperimentalAdapter HTTP JSON-RPC + manifest pinning + authority separation); docs/21-web-browser-camp-d/R7_lightpanda_jev_experimental.md; test_camp_d_jev_experimental.py",
+      "note": "Maintained strictly EXPERIMENTAL behind AIAGENT_EXPERIMENTAL_JEV_ENABLED=1 (rev b767894987cd, MIT); default Playwright Chromium path preserved.",
+      "r16_status": "EXPERIMENTAL_GATED",
+      "r17_status": "EXPERIMENTAL"
+    },
+    {
+      "requirement_id": "JEV-013",
+      "specification_source": "docs/04-web-browser/jev-adapter.md",
+      "normative_level": "SHOULD",
+      "previous_status": "UNCONFIRMED",
+      "camp_d_status": "EXPERIMENTAL",
+      "evidence": "packages/browser/src/aiagent_browser/jev_adapter.py (JevExperimentalAdapter HTTP JSON-RPC + manifest pinning + authority separation); docs/21-web-browser-camp-d/R7_lightpanda_jev_experimental.md; test_camp_d_jev_experimental.py",
+      "note": "Maintained strictly EXPERIMENTAL behind AIAGENT_EXPERIMENTAL_JEV_ENABLED=1 (rev b767894987cd, MIT); default Playwright Chromium path preserved.",
+      "r16_status": "EXPERIMENTAL_GATED",
+      "r17_status": "EXPERIMENTAL"
+    },
+    {
+      "requirement_id": "LP-002",
+      "specification_source": "docs/04-web-browser/lightpanda-adapter.md",
+      "normative_level": "CONDITIONAL",
+      "previous_status": "UNCONFIRMED",
+      "camp_d_status": "EXPERIMENTAL",
+      "evidence": "packages/web_extraction/src/aiagent_web_extraction/search_and_adapters.py (LightpandaExperimentalAdapter + RFC 6455 CDP + Chromium fallback); docs/21-web-browser-camp-d/R7_lightpanda_jev_experimental.md; test_camp_d_oss_adapters.py",
+      "note": "Maintained strictly EXPERIMENTAL behind AIAGENT_EXPERIMENTAL_LIGHTPANDA_ENABLED=1 (AGPL-3.0-only, v1.0.7); default Chromium path preserved.",
+      "r16_status": "EXPERIMENTAL_GATED",
+      "r17_status": "EXPERIMENTAL"
+    },
+    {
+      "requirement_id": "LP-005",
+      "specification_source": "docs/04-web-browser/lightpanda-adapter.md",
+      "normative_level": "CONDITIONAL",
+      "previous_status": "UNCONFIRMED",
+      "camp_d_status": "EXPERIMENTAL",
+      "evidence": "packages/web_extraction/src/aiagent_web_extraction/search_and_adapters.py (LightpandaExperimentalAdapter + RFC 6455 CDP + Chromium fallback); docs/21-web-browser-camp-d/R7_lightpanda_jev_experimental.md; test_camp_d_oss_adapters.py",
+      "note": "Maintained strictly EXPERIMENTAL behind AIAGENT_EXPERIMENTAL_LIGHTPANDA_ENABLED=1 (AGPL-3.0-only, v1.0.7); default Chromium path preserved.",
+      "r16_status": "EXPERIMENTAL_GATED",
+      "r17_status": "EXPERIMENTAL"
+    },
+    {
+      "requirement_id": "LP-006",
+      "specification_source": "docs/04-web-browser/lightpanda-adapter.md",
+      "normative_level": "CONDITIONAL",
+      "previous_status": "UNCONFIRMED",
+      "camp_d_status": "EXPERIMENTAL",
+      "evidence": "packages/web_extraction/src/aiagent_web_extraction/search_and_adapters.py (LightpandaExperimentalAdapter + RFC 6455 CDP + Chromium fallback); docs/21-web-browser-camp-d/R7_lightpanda_jev_experimental.md; test_camp_d_oss_adapters.py",
+      "note": "Maintained strictly EXPERIMENTAL behind AIAGENT_EXPERIMENTAL_LIGHTPANDA_ENABLED=1 (AGPL-3.0-only, v1.0.7); default Chromium path preserved.",
+      "r16_status": "EXPERIMENTAL_GATED",
+      "r17_status": "EXPERIMENTAL"
+    },
+    {
+      "requirement_id": "LP-007",
+      "specification_source": "docs/04-web-browser/lightpanda-adapter.md",
+      "normative_level": "CONDITIONAL",
+      "previous_status": "UNCONFIRMED",
+      "camp_d_status": "EXPERIMENTAL",
+      "evidence": "packages/web_extraction/src/aiagent_web_extraction/search_and_adapters.py (LightpandaExperimentalAdapter + RFC 6455 CDP + Chromium fallback); docs/21-web-browser-camp-d/R7_lightpanda_jev_experimental.md; test_camp_d_oss_adapters.py",
+      "note": "Maintained strictly EXPERIMENTAL behind AIAGENT_EXPERIMENTAL_LIGHTPANDA_ENABLED=1 (AGPL-3.0-only, v1.0.7); default Chromium path preserved.",
+      "r16_status": "EXPERIMENTAL_GATED",
+      "r17_status": "EXPERIMENTAL"
+    },
+    {
+      "requirement_id": "LP-010",
+      "specification_source": "docs/04-web-browser/lightpanda-adapter.md",
+      "normative_level": "CONDITIONAL",
+      "previous_status": "UNCONFIRMED",
+      "camp_d_status": "EXPERIMENTAL",
+      "evidence": "packages/web_extraction/src/aiagent_web_extraction/search_and_adapters.py (LightpandaExperimentalAdapter + RFC 6455 CDP + Chromium fallback); docs/21-web-browser-camp-d/R7_lightpanda_jev_experimental.md; test_camp_d_oss_adapters.py",
+      "note": "Maintained strictly EXPERIMENTAL behind AIAGENT_EXPERIMENTAL_LIGHTPANDA_ENABLED=1 (AGPL-3.0-only, v1.0.7); default Chromium path preserved.",
+      "r16_status": "EXPERIMENTAL_GATED",
+      "r17_status": "EXPERIMENTAL"
+    },
+    {
+      "requirement_id": "LP-011",
+      "specification_source": "docs/04-web-browser/lightpanda-adapter.md",
+      "normative_level": "CONDITIONAL",
+      "previous_status": "UNCONFIRMED",
+      "camp_d_status": "EXPERIMENTAL",
+      "evidence": "packages/web_extraction/src/aiagent_web_extraction/search_and_adapters.py (LightpandaExperimentalAdapter + RFC 6455 CDP + Chromium fallback); docs/21-web-browser-camp-d/R7_lightpanda_jev_experimental.md; test_camp_d_oss_adapters.py",
+      "note": "Maintained strictly EXPERIMENTAL behind AIAGENT_EXPERIMENTAL_LIGHTPANDA_ENABLED=1 (AGPL-3.0-only, v1.0.7); default Chromium path preserved.",
+      "r16_status": "EXPERIMENTAL_GATED",
+      "r17_status": "EXPERIMENTAL"
+    },
+    {
+      "requirement_id": "LP-012",
+      "specification_source": "docs/04-web-browser/lightpanda-adapter.md",
+      "normative_level": "CONDITIONAL",
+      "previous_status": "UNCONFIRMED",
+      "camp_d_status": "EXPERIMENTAL",
+      "evidence": "packages/web_extraction/src/aiagent_web_extraction/search_and_adapters.py (LightpandaExperimentalAdapter + RFC 6455 CDP + Chromium fallback); docs/21-web-browser-camp-d/R7_lightpanda_jev_experimental.md; test_camp_d_oss_adapters.py",
+      "note": "Maintained strictly EXPERIMENTAL behind AIAGENT_EXPERIMENTAL_LIGHTPANDA_ENABLED=1 (AGPL-3.0-only, v1.0.7); default Chromium path preserved.",
+      "r16_status": "EXPERIMENTAL_GATED",
+      "r17_status": "EXPERIMENTAL"
+    },
+    {
+      "requirement_id": "LP-013",
+      "specification_source": "docs/04-web-browser/lightpanda-adapter.md",
+      "normative_level": "SHOULD",
+      "previous_status": "UNCONFIRMED",
+      "camp_d_status": "EXPERIMENTAL",
+      "evidence": "packages/web_extraction/src/aiagent_web_extraction/search_and_adapters.py (LightpandaExperimentalAdapter + RFC 6455 CDP + Chromium fallback); docs/21-web-browser-camp-d/R7_lightpanda_jev_experimental.md; test_camp_d_oss_adapters.py",
+      "note": "Maintained strictly EXPERIMENTAL behind AIAGENT_EXPERIMENTAL_LIGHTPANDA_ENABLED=1 (AGPL-3.0-only, v1.0.7); default Chromium path preserved.",
+      "r16_status": "EXPERIMENTAL_GATED",
+      "r17_status": "EXPERIMENTAL"
+    },
+    {
+      "requirement_id": "HND-005",
+      "specification_source": "docs/04-web-browser/login-challenges-human-handoff.md",
+      "normative_level": "MUST",
+      "previous_status": "UNCONFIRMED",
+      "camp_d_status": "IMPLEMENTED_WITH_EXTERNAL_GATE",
+      "evidence": "packages/browser/src/aiagent_browser/takeover_controller.py; packages/api/src/aiagent_api/browser_observe_routes.py; client/crates/client-app-web/src/{browser_executor.rs,workspace/console.rs}; test_camp_d_observe_and_takeover.py",
+      "note": "One-time SHA-256 tickets, exclusive control lease, fail-closed 503 when sink unavailable, single-char key redaction, CapSolver hard-disabled, Rust client payloads fixed & verified.",
+      "r16_status": "EXTERNAL_GATE_OWNER_REQUIRED",
+      "r17_status": "IMPLEMENTED_WITH_EXTERNAL_GATE"
+    },
+    {
+      "requirement_id": "HND-006",
+      "specification_source": "docs/04-web-browser/login-challenges-human-handoff.md",
+      "normative_level": "MUST",
+      "previous_status": "UNCONFIRMED",
+      "camp_d_status": "IMPLEMENTED_WITH_EXTERNAL_GATE",
+      "evidence": "packages/browser/src/aiagent_browser/takeover_controller.py; packages/api/src/aiagent_api/browser_observe_routes.py; client/crates/client-app-web/src/{browser_executor.rs,workspace/console.rs}; test_camp_d_observe_and_takeover.py",
+      "note": "One-time SHA-256 tickets, exclusive control lease, fail-closed 503 when sink unavailable, single-char key redaction, CapSolver hard-disabled, Rust client payloads fixed & verified.",
+      "r16_status": "EXTERNAL_GATE_OWNER_REQUIRED",
+      "r17_status": "IMPLEMENTED_WITH_EXTERNAL_GATE"
+    },
+    {
+      "requirement_id": "HND-009",
+      "specification_source": "docs/04-web-browser/login-challenges-human-handoff.md",
+      "normative_level": "MUST",
+      "previous_status": "UNCONFIRMED",
+      "camp_d_status": "IMPLEMENTED_WITH_EXTERNAL_GATE",
+      "evidence": "packages/browser/src/aiagent_browser/takeover_controller.py; packages/api/src/aiagent_api/browser_observe_routes.py; client/crates/client-app-web/src/{browser_executor.rs,workspace/console.rs}; test_camp_d_observe_and_takeover.py",
+      "note": "One-time SHA-256 tickets, exclusive control lease, fail-closed 503 when sink unavailable, single-char key redaction, CapSolver hard-disabled, Rust client payloads fixed & verified.",
+      "r16_status": "EXTERNAL_GATE_OWNER_REQUIRED",
+      "r17_status": "IMPLEMENTED_WITH_EXTERNAL_GATE"
+    },
+    {
+      "requirement_id": "HND-010",
+      "specification_source": "docs/04-web-browser/login-challenges-human-handoff.md",
+      "normative_level": "MUST",
+      "previous_status": "UNCONFIRMED",
+      "camp_d_status": "IMPLEMENTED_WITH_EXTERNAL_GATE",
+      "evidence": "packages/browser/src/aiagent_browser/takeover_controller.py; packages/api/src/aiagent_api/browser_observe_routes.py; client/crates/client-app-web/src/{browser_executor.rs,workspace/console.rs}; test_camp_d_observe_and_takeover.py",
+      "note": "One-time SHA-256 tickets, exclusive control lease, fail-closed 503 when sink unavailable, single-char key redaction, CapSolver hard-disabled, Rust client payloads fixed & verified.",
+      "r16_status": "EXTERNAL_GATE_OWNER_REQUIRED",
+      "r17_status": "IMPLEMENTED_WITH_EXTERNAL_GATE"
+    },
+    {
+      "requirement_id": "HND-011",
+      "specification_source": "docs/04-web-browser/login-challenges-human-handoff.md",
+      "normative_level": "MUST",
+      "previous_status": "UNCONFIRMED",
+      "camp_d_status": "IMPLEMENTED_WITH_EXTERNAL_GATE",
+      "evidence": "packages/browser/src/aiagent_browser/takeover_controller.py; packages/api/src/aiagent_api/browser_observe_routes.py; client/crates/client-app-web/src/{browser_executor.rs,workspace/console.rs}; test_camp_d_observe_and_takeover.py",
+      "note": "One-time SHA-256 tickets, exclusive control lease, fail-closed 503 when sink unavailable, single-char key redaction, CapSolver hard-disabled, Rust client payloads fixed & verified.",
+      "r16_status": "EXTERNAL_GATE_OWNER_REQUIRED",
+      "r17_status": "IMPLEMENTED_WITH_EXTERNAL_GATE"
+    },
+    {
+      "requirement_id": "HND-012",
+      "specification_source": "docs/04-web-browser/login-challenges-human-handoff.md",
+      "normative_level": "MUST",
+      "previous_status": "UNCONFIRMED",
+      "camp_d_status": "IMPLEMENTED_WITH_EXTERNAL_GATE",
+      "evidence": "packages/browser/src/aiagent_browser/takeover_controller.py; packages/api/src/aiagent_api/browser_observe_routes.py; client/crates/client-app-web/src/{browser_executor.rs,workspace/console.rs}; test_camp_d_observe_and_takeover.py",
+      "note": "One-time SHA-256 tickets, exclusive control lease, fail-closed 503 when sink unavailable, single-char key redaction, CapSolver hard-disabled, Rust client payloads fixed & verified.",
+      "r16_status": "EXTERNAL_GATE_OWNER_REQUIRED",
+      "r17_status": "IMPLEMENTED_WITH_EXTERNAL_GATE"
+    },
+    {
+      "requirement_id": "HND-014",
+      "specification_source": "docs/04-web-browser/login-challenges-human-handoff.md",
+      "normative_level": "MUST",
+      "previous_status": "UNCONFIRMED",
+      "camp_d_status": "IMPLEMENTED_WITH_EXTERNAL_GATE",
+      "evidence": "packages/browser/src/aiagent_browser/takeover_controller.py; packages/api/src/aiagent_api/browser_observe_routes.py; client/crates/client-app-web/src/{browser_executor.rs,workspace/console.rs}; test_camp_d_observe_and_takeover.py",
+      "note": "One-time SHA-256 tickets, exclusive control lease, fail-closed 503 when sink unavailable, single-char key redaction, CapSolver hard-disabled, Rust client payloads fixed & verified.",
+      "r16_status": "EXTERNAL_GATE_OWNER_REQUIRED",
+      "r17_status": "IMPLEMENTED_WITH_EXTERNAL_GATE"
+    },
+    {
+      "requirement_id": "HND-015",
+      "specification_source": "docs/04-web-browser/login-challenges-human-handoff.md",
+      "normative_level": "SHOULD",
+      "previous_status": "UNCONFIRMED",
+      "camp_d_status": "IMPLEMENTED_WITH_EXTERNAL_GATE",
+      "evidence": "packages/browser/src/aiagent_browser/takeover_controller.py; packages/api/src/aiagent_api/browser_observe_routes.py; client/crates/client-app-web/src/{browser_executor.rs,workspace/console.rs}; test_camp_d_observe_and_takeover.py",
+      "note": "One-time SHA-256 tickets, exclusive control lease, fail-closed 503 when sink unavailable, single-char key redaction, CapSolver hard-disabled, Rust client payloads fixed & verified.",
+      "r16_status": "EXTERNAL_GATE_OWNER_REQUIRED",
+      "r17_status": "IMPLEMENTED_WITH_EXTERNAL_GATE"
+    },
+    {
+      "requirement_id": "SCR-001",
+      "specification_source": "docs/04-web-browser/scrapling-sidecar.md",
+      "normative_level": "MUST",
+      "previous_status": "UNCONFIRMED",
+      "camp_d_status": "VERIFIED_LOCAL_E2E",
+      "evidence": "packages/web_extraction/src/aiagent_web_extraction/search_and_adapters.py (AdaptiveDomMatcher + lxml/bs4/cssselect); docs/21-web-browser-camp-d/R6_scrapling_evaluation.md; test_camp_d_oss_adapters.py",
+      "note": "Evaluated Scrapling v0.5.3 on real DOM mutations; avoided anti-bot/stealth surface and uv.lock churn via native AdaptiveDomMatcher (100% v1 & v2 mutated match, 0% false positive).",
+      "r16_status": "REPLACED_EQUIVALENT",
+      "r17_status": "VERIFIED_LOCAL_E2E"
+    },
+    {
+      "requirement_id": "SCR-004",
+      "specification_source": "docs/04-web-browser/scrapling-sidecar.md",
+      "normative_level": "MUST",
+      "previous_status": "UNCONFIRMED",
+      "camp_d_status": "VERIFIED_LOCAL_E2E",
+      "evidence": "packages/web_extraction/src/aiagent_web_extraction/search_and_adapters.py (AdaptiveDomMatcher + lxml/bs4/cssselect); docs/21-web-browser-camp-d/R6_scrapling_evaluation.md; test_camp_d_oss_adapters.py",
+      "note": "Evaluated Scrapling v0.5.3 on real DOM mutations; avoided anti-bot/stealth surface and uv.lock churn via native AdaptiveDomMatcher (100% v1 & v2 mutated match, 0% false positive).",
+      "r16_status": "REPLACED_EQUIVALENT",
+      "r17_status": "VERIFIED_LOCAL_E2E"
+    },
+    {
+      "requirement_id": "SCR-005",
+      "specification_source": "docs/04-web-browser/scrapling-sidecar.md",
+      "normative_level": "MUST",
+      "previous_status": "UNCONFIRMED",
+      "camp_d_status": "VERIFIED_LOCAL_E2E",
+      "evidence": "packages/web_extraction/src/aiagent_web_extraction/search_and_adapters.py (AdaptiveDomMatcher + lxml/bs4/cssselect); docs/21-web-browser-camp-d/R6_scrapling_evaluation.md; test_camp_d_oss_adapters.py",
+      "note": "Evaluated Scrapling v0.5.3 on real DOM mutations; avoided anti-bot/stealth surface and uv.lock churn via native AdaptiveDomMatcher (100% v1 & v2 mutated match, 0% false positive).",
+      "r16_status": "REPLACED_EQUIVALENT",
+      "r17_status": "VERIFIED_LOCAL_E2E"
+    },
+    {
+      "requirement_id": "SCR-007",
+      "specification_source": "docs/04-web-browser/scrapling-sidecar.md",
+      "normative_level": "MUST",
+      "previous_status": "UNCONFIRMED",
+      "camp_d_status": "VERIFIED_LOCAL_E2E",
+      "evidence": "packages/web_extraction/src/aiagent_web_extraction/search_and_adapters.py (AdaptiveDomMatcher + lxml/bs4/cssselect); docs/21-web-browser-camp-d/R6_scrapling_evaluation.md; test_camp_d_oss_adapters.py",
+      "note": "Evaluated Scrapling v0.5.3 on real DOM mutations; avoided anti-bot/stealth surface and uv.lock churn via native AdaptiveDomMatcher (100% v1 & v2 mutated match, 0% false positive).",
+      "r16_status": "REPLACED_EQUIVALENT",
+      "r17_status": "VERIFIED_LOCAL_E2E"
+    },
+    {
+      "requirement_id": "SCR-008",
+      "specification_source": "docs/04-web-browser/scrapling-sidecar.md",
+      "normative_level": "MUST",
+      "previous_status": "UNCONFIRMED",
+      "camp_d_status": "VERIFIED_LOCAL_E2E",
+      "evidence": "packages/web_extraction/src/aiagent_web_extraction/search_and_adapters.py (AdaptiveDomMatcher + lxml/bs4/cssselect); docs/21-web-browser-camp-d/R6_scrapling_evaluation.md; test_camp_d_oss_adapters.py",
+      "note": "Evaluated Scrapling v0.5.3 on real DOM mutations; avoided anti-bot/stealth surface and uv.lock churn via native AdaptiveDomMatcher (100% v1 & v2 mutated match, 0% false positive).",
+      "r16_status": "REPLACED_EQUIVALENT",
+      "r17_status": "VERIFIED_LOCAL_E2E"
+    },
+    {
+      "requirement_id": "SCR-011",
+      "specification_source": "docs/04-web-browser/scrapling-sidecar.md",
+      "normative_level": "MUST",
+      "previous_status": "UNCONFIRMED",
+      "camp_d_status": "VERIFIED_LOCAL_E2E",
+      "evidence": "packages/web_extraction/src/aiagent_web_extraction/search_and_adapters.py (AdaptiveDomMatcher + lxml/bs4/cssselect); docs/21-web-browser-camp-d/R6_scrapling_evaluation.md; test_camp_d_oss_adapters.py",
+      "note": "Evaluated Scrapling v0.5.3 on real DOM mutations; avoided anti-bot/stealth surface and uv.lock churn via native AdaptiveDomMatcher (100% v1 & v2 mutated match, 0% false positive).",
+      "r16_status": "REPLACED_EQUIVALENT",
+      "r17_status": "VERIFIED_LOCAL_E2E"
+    },
+    {
+      "requirement_id": "SCR-012",
+      "specification_source": "docs/04-web-browser/scrapling-sidecar.md",
+      "normative_level": "MUST",
+      "previous_status": "UNCONFIRMED",
+      "camp_d_status": "VERIFIED_LOCAL_E2E",
+      "evidence": "packages/web_extraction/src/aiagent_web_extraction/search_and_adapters.py (AdaptiveDomMatcher + lxml/bs4/cssselect); docs/21-web-browser-camp-d/R6_scrapling_evaluation.md; test_camp_d_oss_adapters.py",
+      "note": "Evaluated Scrapling v0.5.3 on real DOM mutations; avoided anti-bot/stealth surface and uv.lock churn via native AdaptiveDomMatcher (100% v1 & v2 mutated match, 0% false positive).",
+      "r16_status": "REPLACED_EQUIVALENT",
+      "r17_status": "VERIFIED_LOCAL_E2E"
+    },
+    {
+      "requirement_id": "SRCH-002",
+      "specification_source": "docs/04-web-browser/search-router.md",
+      "normative_level": "MUST",
+      "previous_status": "UNCONFIRMED",
+      "camp_d_status": "IMPLEMENTED_WITH_EXTERNAL_GATE",
+      "evidence": "packages/gateways/src/aiagent_gateways/{search_router.py,executors.py}; deploy/compose/compose.searxng.yaml; test_camp_d_search_router.py, test_camp_d_product_e2e.py",
+      "note": "Fail-closed production authority, SearXNG + Brave Search multi-provider router, RRF fusion, canonical URL & open-redirect sanitization, and optional SearXNG profile implemented & verified; external gate: live paid Brave API key & Docker daemon CI.",
+      "r16_status": "EXTERNAL_GATE_OWNER_REQUIRED",
+      "r17_status": "IMPLEMENTED_WITH_EXTERNAL_GATE"
+    },
+    {
+      "requirement_id": "SRCH-004",
+      "specification_source": "docs/04-web-browser/search-router.md",
+      "normative_level": "MUST",
+      "previous_status": "UNCONFIRMED",
+      "camp_d_status": "IMPLEMENTED_WITH_EXTERNAL_GATE",
+      "evidence": "packages/gateways/src/aiagent_gateways/{search_router.py,executors.py}; deploy/compose/compose.searxng.yaml; test_camp_d_search_router.py, test_camp_d_product_e2e.py",
+      "note": "Fail-closed production authority, SearXNG + Brave Search multi-provider router, RRF fusion, canonical URL & open-redirect sanitization, and optional SearXNG profile implemented & verified; external gate: live paid Brave API key & Docker daemon CI.",
+      "r16_status": "EXTERNAL_GATE_OWNER_REQUIRED",
+      "r17_status": "IMPLEMENTED_WITH_EXTERNAL_GATE"
+    },
+    {
+      "requirement_id": "SRCH-005",
+      "specification_source": "docs/04-web-browser/search-router.md",
+      "normative_level": "MUST",
+      "previous_status": "UNCONFIRMED",
+      "camp_d_status": "IMPLEMENTED_WITH_EXTERNAL_GATE",
+      "evidence": "packages/gateways/src/aiagent_gateways/{search_router.py,executors.py}; deploy/compose/compose.searxng.yaml; test_camp_d_search_router.py, test_camp_d_product_e2e.py",
+      "note": "Fail-closed production authority, SearXNG + Brave Search multi-provider router, RRF fusion, canonical URL & open-redirect sanitization, and optional SearXNG profile implemented & verified; external gate: live paid Brave API key & Docker daemon CI.",
+      "r16_status": "EXTERNAL_GATE_OWNER_REQUIRED",
+      "r17_status": "IMPLEMENTED_WITH_EXTERNAL_GATE"
+    },
+    {
+      "requirement_id": "SRCH-006",
+      "specification_source": "docs/04-web-browser/search-router.md",
+      "normative_level": "MUST",
+      "previous_status": "UNCONFIRMED",
+      "camp_d_status": "IMPLEMENTED_WITH_EXTERNAL_GATE",
+      "evidence": "packages/gateways/src/aiagent_gateways/{search_router.py,executors.py}; deploy/compose/compose.searxng.yaml; test_camp_d_search_router.py, test_camp_d_product_e2e.py",
+      "note": "Fail-closed production authority, SearXNG + Brave Search multi-provider router, RRF fusion, canonical URL & open-redirect sanitization, and optional SearXNG profile implemented & verified; external gate: live paid Brave API key & Docker daemon CI.",
+      "r16_status": "EXTERNAL_GATE_OWNER_REQUIRED",
+      "r17_status": "IMPLEMENTED_WITH_EXTERNAL_GATE"
+    },
+    {
+      "requirement_id": "SRCH-011",
+      "specification_source": "docs/04-web-browser/search-router.md",
+      "normative_level": "MUST",
+      "previous_status": "UNCONFIRMED",
+      "camp_d_status": "IMPLEMENTED_WITH_EXTERNAL_GATE",
+      "evidence": "packages/gateways/src/aiagent_gateways/{search_router.py,executors.py}; deploy/compose/compose.searxng.yaml; test_camp_d_search_router.py, test_camp_d_product_e2e.py",
+      "note": "Fail-closed production authority, SearXNG + Brave Search multi-provider router, RRF fusion, canonical URL & open-redirect sanitization, and optional SearXNG profile implemented & verified; external gate: live paid Brave API key & Docker daemon CI.",
+      "r16_status": "EXTERNAL_GATE_OWNER_REQUIRED",
+      "r17_status": "IMPLEMENTED_WITH_EXTERNAL_GATE"
+    },
+    {
+      "requirement_id": "SRCH-012",
+      "specification_source": "docs/04-web-browser/search-router.md",
+      "normative_level": "MUST",
+      "previous_status": "UNCONFIRMED",
+      "camp_d_status": "IMPLEMENTED_WITH_EXTERNAL_GATE",
+      "evidence": "packages/gateways/src/aiagent_gateways/{search_router.py,executors.py}; deploy/compose/compose.searxng.yaml; test_camp_d_search_router.py, test_camp_d_product_e2e.py",
+      "note": "Fail-closed production authority, SearXNG + Brave Search multi-provider router, RRF fusion, canonical URL & open-redirect sanitization, and optional SearXNG profile implemented & verified; external gate: live paid Brave API key & Docker daemon CI.",
+      "r16_status": "EXTERNAL_GATE_OWNER_REQUIRED",
+      "r17_status": "IMPLEMENTED_WITH_EXTERNAL_GATE"
+    },
+    {
+      "requirement_id": "SRCH-015",
+      "specification_source": "docs/04-web-browser/search-router.md",
+      "normative_level": "MUST",
+      "previous_status": "UNCONFIRMED",
+      "camp_d_status": "IMPLEMENTED_WITH_EXTERNAL_GATE",
+      "evidence": "packages/gateways/src/aiagent_gateways/{search_router.py,executors.py}; deploy/compose/compose.searxng.yaml; test_camp_d_search_router.py, test_camp_d_product_e2e.py",
+      "note": "Fail-closed production authority, SearXNG + Brave Search multi-provider router, RRF fusion, canonical URL & open-redirect sanitization, and optional SearXNG profile implemented & verified; external gate: live paid Brave API key & Docker daemon CI.",
+      "r16_status": "EXTERNAL_GATE_OWNER_REQUIRED",
+      "r17_status": "IMPLEMENTED_WITH_EXTERNAL_GATE"
+    },
+    {
+      "requirement_id": "SRCH-016",
+      "specification_source": "docs/04-web-browser/search-router.md",
+      "normative_level": "MUST",
+      "previous_status": "UNCONFIRMED",
+      "camp_d_status": "IMPLEMENTED_WITH_EXTERNAL_GATE",
+      "evidence": "packages/gateways/src/aiagent_gateways/{search_router.py,executors.py}; deploy/compose/compose.searxng.yaml; test_camp_d_search_router.py, test_camp_d_product_e2e.py",
+      "note": "Fail-closed production authority, SearXNG + Brave Search multi-provider router, RRF fusion, canonical URL & open-redirect sanitization, and optional SearXNG profile implemented & verified; external gate: live paid Brave API key & Docker daemon CI.",
+      "r16_status": "EXTERNAL_GATE_OWNER_REQUIRED",
+      "r17_status": "IMPLEMENTED_WITH_EXTERNAL_GATE"
+    },
+    {
+      "requirement_id": "SRCH-018",
+      "specification_source": "docs/04-web-browser/search-router.md",
+      "normative_level": "MUST",
+      "previous_status": "UNCONFIRMED",
+      "camp_d_status": "IMPLEMENTED_WITH_EXTERNAL_GATE",
+      "evidence": "packages/gateways/src/aiagent_gateways/{search_router.py,executors.py}; deploy/compose/compose.searxng.yaml; test_camp_d_search_router.py, test_camp_d_product_e2e.py",
+      "note": "Fail-closed production authority, SearXNG + Brave Search multi-provider router, RRF fusion, canonical URL & open-redirect sanitization, and optional SearXNG profile implemented & verified; external gate: live paid Brave API key & Docker daemon CI.",
+      "r16_status": "EXTERNAL_GATE_OWNER_REQUIRED",
+      "r17_status": "IMPLEMENTED_WITH_EXTERNAL_GATE"
+    },
+    {
+      "requirement_id": "SRCH-019",
+      "specification_source": "docs/04-web-browser/search-router.md",
+      "normative_level": "MUST",
+      "previous_status": "UNCONFIRMED",
+      "camp_d_status": "IMPLEMENTED_WITH_EXTERNAL_GATE",
+      "evidence": "packages/gateways/src/aiagent_gateways/{search_router.py,executors.py}; deploy/compose/compose.searxng.yaml; test_camp_d_search_router.py, test_camp_d_product_e2e.py",
+      "note": "Fail-closed production authority, SearXNG + Brave Search multi-provider router, RRF fusion, canonical URL & open-redirect sanitization, and optional SearXNG profile implemented & verified; external gate: live paid Brave API key & Docker daemon CI.",
+      "r16_status": "EXTERNAL_GATE_OWNER_REQUIRED",
+      "r17_status": "IMPLEMENTED_WITH_EXTERNAL_GATE"
+    },
+    {
+      "requirement_id": "SRCH-022",
+      "specification_source": "docs/04-web-browser/search-router.md",
+      "normative_level": "MUST",
+      "previous_status": "UNCONFIRMED",
+      "camp_d_status": "IMPLEMENTED_WITH_EXTERNAL_GATE",
+      "evidence": "packages/gateways/src/aiagent_gateways/{search_router.py,executors.py}; deploy/compose/compose.searxng.yaml; test_camp_d_search_router.py, test_camp_d_product_e2e.py",
+      "note": "Fail-closed production authority, SearXNG + Brave Search multi-provider router, RRF fusion, canonical URL & open-redirect sanitization, and optional SearXNG profile implemented & verified; external gate: live paid Brave API key & Docker daemon CI.",
+      "r16_status": "EXTERNAL_GATE_OWNER_REQUIRED",
+      "r17_status": "IMPLEMENTED_WITH_EXTERNAL_GATE"
+    },
+    {
+      "requirement_id": "SRCH-023",
+      "specification_source": "docs/04-web-browser/search-router.md",
+      "normative_level": "SHOULD",
+      "previous_status": "UNCONFIRMED",
+      "camp_d_status": "IMPLEMENTED_WITH_EXTERNAL_GATE",
+      "evidence": "packages/gateways/src/aiagent_gateways/{search_router.py,executors.py}; deploy/compose/compose.searxng.yaml; test_camp_d_search_router.py, test_camp_d_product_e2e.py",
+      "note": "Fail-closed production authority, SearXNG + Brave Search multi-provider router, RRF fusion, canonical URL & open-redirect sanitization, and optional SearXNG profile implemented & verified; external gate: live paid Brave API key & Docker daemon CI.",
+      "r16_status": "EXTERNAL_GATE_OWNER_REQUIRED",
+      "r17_status": "IMPLEMENTED_WITH_EXTERNAL_GATE"
+    },
+    {
+      "requirement_id": "SRCH-024",
+      "specification_source": "docs/04-web-browser/search-router.md",
+      "normative_level": "SHOULD",
+      "previous_status": "UNCONFIRMED",
+      "camp_d_status": "IMPLEMENTED_WITH_EXTERNAL_GATE",
+      "evidence": "packages/gateways/src/aiagent_gateways/{search_router.py,executors.py}; deploy/compose/compose.searxng.yaml; test_camp_d_search_router.py, test_camp_d_product_e2e.py",
+      "note": "Fail-closed production authority, SearXNG + Brave Search multi-provider router, RRF fusion, canonical URL & open-redirect sanitization, and optional SearXNG profile implemented & verified; external gate: live paid Brave API key & Docker daemon CI.",
+      "r16_status": "EXTERNAL_GATE_OWNER_REQUIRED",
+      "r17_status": "IMPLEMENTED_WITH_EXTERNAL_GATE"
+    },
+    {
+      "requirement_id": "SRCH-025",
+      "specification_source": "docs/04-web-browser/search-router.md",
+      "normative_level": "SHOULD",
+      "previous_status": "UNCONFIRMED",
+      "camp_d_status": "IMPLEMENTED_WITH_EXTERNAL_GATE",
+      "evidence": "packages/gateways/src/aiagent_gateways/{search_router.py,executors.py}; deploy/compose/compose.searxng.yaml; test_camp_d_search_router.py, test_camp_d_product_e2e.py",
+      "note": "Fail-closed production authority, SearXNG + Brave Search multi-provider router, RRF fusion, canonical URL & open-redirect sanitization, and optional SearXNG profile implemented & verified; external gate: live paid Brave API key & Docker daemon CI.",
+      "r16_status": "EXTERNAL_GATE_OWNER_REQUIRED",
+      "r17_status": "IMPLEMENTED_WITH_EXTERNAL_GATE"
+    },
+    {
+      "requirement_id": "SRCH-028",
+      "specification_source": "docs/04-web-browser/search-router.md",
+      "normative_level": "MUST",
+      "previous_status": "UNCONFIRMED",
+      "camp_d_status": "IMPLEMENTED_WITH_EXTERNAL_GATE",
+      "evidence": "packages/gateways/src/aiagent_gateways/{search_router.py,executors.py}; deploy/compose/compose.searxng.yaml; test_camp_d_search_router.py, test_camp_d_product_e2e.py",
+      "note": "Fail-closed production authority, SearXNG + Brave Search multi-provider router, RRF fusion, canonical URL & open-redirect sanitization, and optional SearXNG profile implemented & verified; external gate: live paid Brave API key & Docker daemon CI.",
+      "r16_status": "EXTERNAL_GATE_OWNER_REQUIRED",
+      "r17_status": "IMPLEMENTED_WITH_EXTERNAL_GATE"
+    },
+    {
+      "requirement_id": "SRCH-029",
+      "specification_source": "docs/04-web-browser/search-router.md",
+      "normative_level": "MUST",
+      "previous_status": "UNCONFIRMED",
+      "camp_d_status": "IMPLEMENTED_WITH_EXTERNAL_GATE",
+      "evidence": "packages/gateways/src/aiagent_gateways/{search_router.py,executors.py}; deploy/compose/compose.searxng.yaml; test_camp_d_search_router.py, test_camp_d_product_e2e.py",
+      "note": "Fail-closed production authority, SearXNG + Brave Search multi-provider router, RRF fusion, canonical URL & open-redirect sanitization, and optional SearXNG profile implemented & verified; external gate: live paid Brave API key & Docker daemon CI.",
+      "r16_status": "EXTERNAL_GATE_OWNER_REQUIRED",
+      "r17_status": "IMPLEMENTED_WITH_EXTERNAL_GATE"
+    },
+    {
+      "requirement_id": "SRCH-030",
+      "specification_source": "docs/04-web-browser/search-router.md",
+      "normative_level": "MUST",
+      "previous_status": "UNCONFIRMED",
+      "camp_d_status": "IMPLEMENTED_WITH_EXTERNAL_GATE",
+      "evidence": "packages/gateways/src/aiagent_gateways/{search_router.py,executors.py}; deploy/compose/compose.searxng.yaml; test_camp_d_search_router.py, test_camp_d_product_e2e.py",
+      "note": "Fail-closed production authority, SearXNG + Brave Search multi-provider router, RRF fusion, canonical URL & open-redirect sanitization, and optional SearXNG profile implemented & verified; external gate: live paid Brave API key & Docker daemon CI.",
+      "r16_status": "EXTERNAL_GATE_OWNER_REQUIRED",
+      "r17_status": "IMPLEMENTED_WITH_EXTERNAL_GATE"
+    },
+    {
+      "requirement_id": "SRCH-031",
+      "specification_source": "docs/04-web-browser/search-router.md",
+      "normative_level": "MUST",
+      "previous_status": "UNCONFIRMED",
+      "camp_d_status": "IMPLEMENTED_WITH_EXTERNAL_GATE",
+      "evidence": "packages/gateways/src/aiagent_gateways/{search_router.py,executors.py}; deploy/compose/compose.searxng.yaml; test_camp_d_search_router.py, test_camp_d_product_e2e.py",
+      "note": "Fail-closed production authority, SearXNG + Brave Search multi-provider router, RRF fusion, canonical URL & open-redirect sanitization, and optional SearXNG profile implemented & verified; external gate: live paid Brave API key & Docker daemon CI.",
+      "r16_status": "EXTERNAL_GATE_OWNER_REQUIRED",
+      "r17_status": "IMPLEMENTED_WITH_EXTERNAL_GATE"
+    },
+    {
+      "requirement_id": "SRCH-032",
+      "specification_source": "docs/04-web-browser/search-router.md",
+      "normative_level": "MUST",
+      "previous_status": "UNCONFIRMED",
+      "camp_d_status": "IMPLEMENTED_WITH_EXTERNAL_GATE",
+      "evidence": "packages/gateways/src/aiagent_gateways/{search_router.py,executors.py}; deploy/compose/compose.searxng.yaml; test_camp_d_search_router.py, test_camp_d_product_e2e.py",
+      "note": "Fail-closed production authority, SearXNG + Brave Search multi-provider router, RRF fusion, canonical URL & open-redirect sanitization, and optional SearXNG profile implemented & verified; external gate: live paid Brave API key & Docker daemon CI.",
+      "r16_status": "EXTERNAL_GATE_OWNER_REQUIRED",
+      "r17_status": "IMPLEMENTED_WITH_EXTERNAL_GATE"
+    },
+    {
+      "requirement_id": "AUD-BRW-001",
+      "specification_source": "docs/04-web-browser/browser-action-engine.md",
+      "normative_level": "MUST",
+      "previous_status": "UNCONFIRMED",
+      "camp_d_status": "INTERNAL_DEPENDENCY_PENDING",
+      "evidence": "packages/browser/src/aiagent_browser/{contracts.py,worker.py,learned_actions.py}, packages/gateways/src/aiagent_gateways/browser_executor.py; test_camp_d_browser_engine.py, test_camp_d_learned_actions.py",
+      "note": "All 13 browser_* actions, side-effect policies, _DbApprovalPort gating, and Learned Browser Actions implemented & verified on real Chromium/PG; external gate: CAMP-A owns domain/tools.py schema registration for the 10 new R8 actions & 2 learned-action tools.",
+      "r16_status": "INTERNAL_DEPENDENCY_PENDING",
+      "r17_status": "INTERNAL_DEPENDENCY_PENDING"
+    },
+    {
+      "requirement_id": "AUD-BRW-002",
+      "specification_source": "docs/04-web-browser/browser-action-engine.md",
+      "normative_level": "CONDITIONAL",
+      "previous_status": "UNCONFIRMED",
+      "camp_d_status": "INTERNAL_DEPENDENCY_PENDING",
+      "evidence": "packages/browser/src/aiagent_browser/{contracts.py,worker.py,learned_actions.py}, packages/gateways/src/aiagent_gateways/browser_executor.py; test_camp_d_browser_engine.py, test_camp_d_learned_actions.py",
+      "note": "All 13 browser_* actions, side-effect policies, _DbApprovalPort gating, and Learned Browser Actions implemented & verified on real Chromium/PG; external gate: CAMP-A owns domain/tools.py schema registration for the 10 new R8 actions & 2 learned-action tools.",
+      "r16_status": "INTERNAL_DEPENDENCY_PENDING",
+      "r17_status": "INTERNAL_DEPENDENCY_PENDING"
+    },
+    {
+      "requirement_id": "AUD-BRW-003",
+      "specification_source": "docs/04-web-browser/browser-session-manager.md",
+      "normative_level": "MUST",
+      "previous_status": "UNCONFIRMED",
+      "camp_d_status": "VERIFIED_LOCAL_E2E",
+      "evidence": "packages/browser/src/aiagent_browser/{worker.py,service.py,live_observe.py}; packages/api/src/aiagent_api/browser_observe_routes.py; test_camp_d_observe_and_takeover.py, test_camp_d_product_e2e.py",
+      "note": "On-demand Chromium lifecycle, Sentinel egress proxy, CAMP-K Capability Gate individual activation, bounded live observation & Rust client wiring verified.",
+      "r16_status": "VERIFIED_LOCAL_E2E",
+      "r17_status": "VERIFIED_LOCAL_E2E"
+    },
+    {
+      "requirement_id": "AUD-BRW-004",
+      "specification_source": "docs/04-web-browser/browser-session-manager.md",
+      "normative_level": "MUST",
+      "previous_status": "UNCONFIRMED",
+      "camp_d_status": "VERIFIED_LOCAL_E2E",
+      "evidence": "packages/browser/src/aiagent_browser/{worker.py,service.py,live_observe.py}; packages/api/src/aiagent_api/browser_observe_routes.py; test_camp_d_observe_and_takeover.py, test_camp_d_product_e2e.py",
+      "note": "On-demand Chromium lifecycle, Sentinel egress proxy, CAMP-K Capability Gate individual activation, bounded live observation & Rust client wiring verified.",
+      "r16_status": "VERIFIED_LOCAL_E2E",
+      "r17_status": "VERIFIED_LOCAL_E2E"
+    },
+    {
+      "requirement_id": "AUD-BRW-005",
+      "specification_source": "docs/04-web-browser/browser-session-manager.md",
+      "normative_level": "CONDITIONAL",
+      "previous_status": "UNCONFIRMED",
+      "camp_d_status": "VERIFIED_LOCAL_E2E",
+      "evidence": "packages/browser/src/aiagent_browser/{worker.py,service.py,live_observe.py}; packages/api/src/aiagent_api/browser_observe_routes.py; test_camp_d_observe_and_takeover.py, test_camp_d_product_e2e.py",
+      "note": "On-demand Chromium lifecycle, Sentinel egress proxy, CAMP-K Capability Gate individual activation, bounded live observation & Rust client wiring verified.",
+      "r16_status": "VERIFIED_LOCAL_E2E",
+      "r17_status": "VERIFIED_LOCAL_E2E"
+    },
+    {
+      "requirement_id": "AUD-BRW-006",
+      "specification_source": "docs/04-web-browser/browser-session-manager.md",
+      "normative_level": "MUST",
+      "previous_status": "UNCONFIRMED",
+      "camp_d_status": "VERIFIED_LOCAL_E2E",
+      "evidence": "packages/browser/src/aiagent_browser/{worker.py,service.py,live_observe.py}; packages/api/src/aiagent_api/browser_observe_routes.py; test_camp_d_observe_and_takeover.py, test_camp_d_product_e2e.py",
+      "note": "On-demand Chromium lifecycle, Sentinel egress proxy, CAMP-K Capability Gate individual activation, bounded live observation & Rust client wiring verified.",
+      "r16_status": "VERIFIED_LOCAL_E2E",
+      "r17_status": "VERIFIED_LOCAL_E2E"
+    },
+    {
+      "requirement_id": "AUD-BRW-007",
+      "specification_source": "docs/04-web-browser/login-challenges-human-handoff.md",
+      "normative_level": "MUST",
+      "previous_status": "UNCONFIRMED",
+      "camp_d_status": "IMPLEMENTED_WITH_EXTERNAL_GATE",
+      "evidence": "packages/browser/src/aiagent_browser/takeover_controller.py; packages/api/src/aiagent_api/browser_observe_routes.py; client/crates/client-app-web/src/{browser_executor.rs,workspace/console.rs}; test_camp_d_observe_and_takeover.py",
+      "note": "One-time SHA-256 tickets, exclusive control lease, fail-closed 503 when sink unavailable, single-char key redaction, CapSolver hard-disabled, Rust client payloads fixed & verified.",
+      "r16_status": "EXTERNAL_GATE_OWNER_REQUIRED",
+      "r17_status": "IMPLEMENTED_WITH_EXTERNAL_GATE"
+    },
+    {
+      "requirement_id": "AUD-BRW-008",
+      "specification_source": "docs/04-web-browser/scrapling-sidecar.md",
+      "normative_level": "MUST",
+      "previous_status": "UNCONFIRMED",
+      "camp_d_status": "VERIFIED_LOCAL_E2E",
+      "evidence": "packages/web_extraction/src/aiagent_web_extraction/search_and_adapters.py (AdaptiveDomMatcher + lxml/bs4/cssselect); docs/21-web-browser-camp-d/R6_scrapling_evaluation.md; test_camp_d_oss_adapters.py",
+      "note": "Evaluated Scrapling v0.5.3 on real DOM mutations; avoided anti-bot/stealth surface and uv.lock churn via native AdaptiveDomMatcher (100% v1 & v2 mutated match, 0% false positive).",
+      "r16_status": "REPLACED_EQUIVALENT",
+      "r17_status": "VERIFIED_LOCAL_E2E"
+    }
+  ],
+  "external_gates": [
+    {
+      "id": "EXT-GATE-BRAVE",
+      "scope": "Brave Search commercial API key & owner approval for live external provider calls",
+      "status": "EXTERNAL_GATE_OWNER_REQUIRED"
+    },
+    {
+      "id": "EXT-GATE-CAPSOLVER",
+      "scope": "CapSolver commercial API key & owner approval (HND-017..023)",
+      "status": "EXTERNAL_GATE_OWNER_REQUIRED"
+    }
+  ],
+  "verification_evidence": {
+    "ruff_check": "All checks passed (30 modified/created Python files, exit 0)",
+    "mypy": "Success: no issues found in 23 source files (exit 0)",
+    "pytest_full": "152 passed, 0 failed, 0 skipped in 65.41s (real PostgreSQL 15.20 + real Playwright Chromium /usr/bin/chromium)",
+    "cargo_check": "cargo check -p client-app-web: 0 errors, 0 warnings",
+    "shared_file_policy": "7/7 PASS",
+    "r17_local_pg_and_playwright_suite": {
+      "command": "uv --directory backend run pytest tests/test_camp_d_r17_acceptance.py tests/test_camp_d_r16_closure.py tests/test_camp_d_product_e2e.py tests/test_camp_d_observe_and_takeover.py tests/test_browser_observe_api.py tests/test_db_migrations.py tests/test_k2_privacy_lifecycle.py tests/test_docker_first_optimization.py",
+      "passed": 94,
+      "failed": 0,
+      "ruff_check": "All checks passed!",
+      "ruff_format": "13 files already formatted",
+      "mypy": "Success: no issues found in 11 source files"
+    }
+  },
+  "internal_dependencies": [
+    {
+      "campaign": "CAMP-A",
+      "pr": 184,
+      "scope": "domain/tools.py schema registration for R8 browser actions & learned actions",
+      "handoff_artifact": "docs/21-web-browser-camp-d/r16-browser-tool-manifest.json"
+    },
+    {
+      "campaign": "CAMP-G",
+      "pr": 182,
+      "scope": "CanonicalObservationV1 evidence store persistence (Migration 0072_camp_g_canonical_evidence)",
+      "handoff_artifact": "docs/21-web-browser-camp-d/r16-evidence-handoff.md"
+    }
+  ],
+  "migration_coordination": {
+    "camp_d_migration": "0072_camp_d_durable_takeover_authority",
+    "tables_added": [
+      "agent.browser_takeover_tickets",
+      "agent.browser_takeover_leases",
+      "agent.browser_takeover_input_receipts"
+    ],
+    "wave2_conflict_notice": "PR #184 (CAMP-A), PR #182 (CAMP-G), and PR #183 (CAMP-D) all use migration 0072 on their respective branches; Wave 2 integration will assign sequential numbers (0072/0073/0074) upon merge.",
+    "privacy_lifecycle_registered": true
+  },
+  "wave2_coordination": {
+    "migration_0072_collision": [
+      "PR #183 (CAMP-D): backend/migrations/0072_camp_d_durable_takeover_authority.{up,down}.sql",
+      "PR #184 (CAMP-A): migration 0072",
+      "PR #182 (CAMP-G): migration 0072"
+    ],
+    "resolution": "Renumbering coordinated with Wave 2 integrator upon merge; CAMP-D schema is additive and isolated to browser_takeover_* tables plus least-privilege GRANT/POLICY additions on browser_sessions, human_takeover_nonces, and cost_usage_records.",
+    "internal_dependencies_pending": [
+      "CAMP-A (PR #184): domain/tools.py canonical registration of browser_observe_* / browser_takeover_* / learned_action tools",
+      "CAMP-G (PR #182): canonical multimodal/evidence artifact pipeline integration"
+    ]
+  }
+}

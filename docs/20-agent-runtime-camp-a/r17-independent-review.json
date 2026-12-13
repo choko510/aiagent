@@ -1,0 +1,194 @@
+{
+  "campaign": "CAMP-A",
+  "release": "R17",
+  "audit_date": "2026-12-12",
+  "branch": "integration/agent-runtime-product-closure",
+  "pr": 184,
+  "reviewers_count": 3,
+  "reviewer_budget_max": 3,
+  "initial_verdict": "BLOCK_P0_P1",
+  "post_remediation_verdict": "PASS_ALL_P0_P1_CLOSED",
+  "summary": {
+    "p0_found": 4,
+    "p0_fixed": 4,
+    "p1_found": 15,
+    "p1_fixed": 15,
+    "p2_found": 12,
+    "p2_fixed": 8
+  },
+  "reviewers": [
+    {
+      "reviewer": "Reviewer A — Subagent & Pipeline Auditor",
+      "scope": [
+        "runtime/agent.py",
+        "runtime/adapter.py",
+        "runtime/subagent.py",
+        "runtime/pipelines.py",
+        "runtime/worker.py",
+        "gateways/tool_gateway.py"
+      ],
+      "findings": [
+        {
+          "id": "REV-A-P0-1",
+          "severity": "P0",
+          "title": "ToolGateway.record_internal accepted forged run_sandbox_pipeline payloads",
+          "status": "FIXED",
+          "fix": "tool_gateway.py reconstructs canonical_json from agent.sandbox_pipeline_runs (status in succeeded/failed, completed_outputs_json, artifact_refs_json, effect_receipts_json, failed_step_id, error_message) and requires exact match."
+        },
+        {
+          "id": "REV-A-P0-2",
+          "severity": "P0",
+          "title": "Pipeline TimeoutError swallowed into generic failed instead of unknown_effect=True",
+          "status": "FIXED",
+          "fix": "pipelines.py returns unknown_effect=True on TimeoutError without retry; verified in test_r17_08."
+        },
+        {
+          "id": "REV-A-P1-1",
+          "severity": "P1",
+          "title": "128-char __pipe__ tool_call_id truncation mismatch & unvalidated _depends_outputs",
+          "status": "FIXED",
+          "fix": "agent.py, adapter.py, and tool_gateway.py use fixed-length sha256_hex(f'{pipeline_id}:{idem_key}')[:24] tags and validate _depends_outputs keys against declared depends_on."
+        },
+        {
+          "id": "REV-A-P1-2",
+          "severity": "P1",
+          "title": "GatewayRejected inside pipeline step swallowed by except Exception",
+          "status": "FIXED",
+          "fix": "Added PipelineControlAbort in pipelines.py, re-raised before except Exception, and translated back to GatewayRejected in agent.py & adapter.py."
+        },
+        {
+          "id": "REV-A-P1-3",
+          "severity": "P1",
+          "title": "adapter._settle_pending skipped unanswered run_sandbox_pipeline proposals",
+          "status": "FIXED",
+          "fix": "adapter._settle_pending executes unanswered run_sandbox_pipeline via execute_tool_gateway_pipeline and admits result through tool.record_internal."
+        },
+        {
+          "id": "REV-A-P1-4",
+          "severity": "P1",
+          "title": "Durable child spawn missing lease_epoch / goal_revision / restore_incarnation / cancel_requested checks",
+          "status": "FIXED",
+          "fix": "agent.py passes expected_lease_epoch, expected_goal_revision, expected_restore_incarnation, max_total_subagents to subagent.py and SQL SECURITY DEFINER."
+        },
+        {
+          "id": "REV-A-P1-5",
+          "severity": "P1",
+          "title": "Parent WAITING_SUBAGENT auto-resume lacked cancel/pause/status guard and used invalid domain_events kind",
+          "status": "FIXED",
+          "fix": "worker.py gates auto-resume on status_code='WAITING_SUBAGENT' AND NOT cancel_requested AND NOT pause_requested, uses kind='run.state_changed', and settles child on control.Cancelled/ScopeRevoked."
+        }
+      ]
+    },
+    {
+      "reviewer": "Reviewer B — Planner, Verifier & Registry Auditor",
+      "scope": [
+        "runtime/planner.py",
+        "runtime/outcome_check.py",
+        "domain/tool_registry.py",
+        "domain/tools.py",
+        "runtime/agent.py",
+        "runtime/adapter.py",
+        "runtime/worker.py"
+      ],
+      "findings": [
+        {
+          "id": "REV-B-P1-1",
+          "severity": "P1",
+          "title": "Pure negation criteria without digits could match unrelated receipts via _STOPWORDS drop of 'not'",
+          "status": "FIXED",
+          "fix": "outcome_check.py removes 'not' from _STOPWORDS and enforces exact-phrase structured check for all has_negation criteria."
+        },
+        {
+          "id": "REV-B-P1-2",
+          "severity": "P1",
+          "title": "_is_full_suite_passing and PostgresEvidenceAdmissionPort allowed partial/skipped test suites",
+          "status": "FIXED",
+          "fix": "outcome_check.py requires explicit pass, rejects skipped/error/pending/running/cancelled/unknown, rejects total_count<=0 or passed_count<total_count, and preserves total_count/skipped_count/suite_complete."
+        },
+        {
+          "id": "REV-B-P1-3",
+          "severity": "P1",
+          "title": "PostgresEvidenceAdmissionPort queried non-existent agent.artifacts instead of agent.generated_artifacts",
+          "status": "FIXED",
+          "fix": "outcome_check.py queries agent.generated_artifacts (status='verified' AND content_sha256 IS NOT NULL); Migration 0072 grants read-only SELECT + tenant RLS to aiagent_runtime."
+        },
+        {
+          "id": "REV-B-P1-4",
+          "severity": "P1",
+          "title": "build_graph researcher subagent resolved risk_class from static TOOLS dict instead of ToolRegistry",
+          "status": "FIXED",
+          "fix": "agent.py resolves researcher read-only tools via get_tool_registry().resolve(t.name, include_revoked=False)."
+        },
+        {
+          "id": "REV-B-P1-5",
+          "severity": "P1",
+          "title": "adapter.py and worker.py built base_allowed_tools from static PROFILE_TOOLS instead of ToolRegistry",
+          "status": "FIXED",
+          "fix": "Both adapter.py and worker.py derive base_allowed_tools from get_tool_registry().discover(profile=profile, include_revoked=False) minus revoked keys."
+        },
+        {
+          "id": "REV-B-P1-6",
+          "severity": "P1",
+          "title": "RuntimeGovernanceMiddleware did not unwrap Command.update messages or handle REJECTED/WAITING_INPUT/non-terminal statuses",
+          "status": "FIXED",
+          "fix": "agent.py unwraps Command.update ToolMessages, treats REJECTED and payload errors as failed, routes WAITING_INPUT/USER_INPUT_REQUIRED to mark_waiting_input(), and skips mark_completed() on non-terminal statuses."
+        }
+      ]
+    },
+    {
+      "reviewer": "Reviewer C — Budget, Security & Test Integrity Auditor",
+      "scope": [
+        "migrations/0072_camp_a_agent_runtime_closure.up.sql",
+        "migrations/0072_camp_a_agent_runtime_closure.down.sql",
+        "gateways/model_gateway.py",
+        "runtime/subagent.py",
+        "runtime/worker.py",
+        "tests/test_camp_a_r17_reachability_pg.py"
+      ],
+      "findings": [
+        {
+          "id": "REV-C-P0-1",
+          "severity": "P0",
+          "title": "SECURITY DEFINER create_delegated_child_run_records did not enforce owner/workspace/profile/status/restore_incarnation/allowed_models inside SQL",
+          "status": "FIXED",
+          "fix": "Migration 0072 locks parent agent.runs FOR UPDATE, joins agent.tasks & agent.schema_control, and enforces owner_user_id, workspace_id, profile_code, restore_incarnation, allowed_models <@ parent, non-terminal/non-paused/non-cancelled status, lease_epoch, and deadline propagation inside SQL."
+        },
+        {
+          "id": "REV-C-P0-2",
+          "severity": "P0",
+          "title": "SECURITY DEFINER allowed NULL/negative budget or over-budget child reservation when called directly",
+          "status": "FIXED",
+          "fix": "Migration 0072 rejects NULL/<0 budget and computes full committed spend (parent settlement + GREATEST(reserved_micro_usd, spent_micro_usd)) inside SQL failing closed on PENDING/UNKNOWN."
+        },
+        {
+          "id": "REV-C-P1-1",
+          "severity": "P1",
+          "title": "Migration 0072 down.sql revoked EXECUTE on agent.run_cost_settlement_summary owned by Migration 0057",
+          "status": "FIXED",
+          "fix": "Removed redundant GRANT/REVOKE on agent.run_cost_settlement_summary from Migration 0072 up/down SQL."
+        },
+        {
+          "id": "REV-C-P1-2",
+          "severity": "P1",
+          "title": "Status-gated child cost SUM in model_gateway.py, subagent.py, worker.py could undercount reserved/spent",
+          "status": "FIXED",
+          "fix": "Unified all child cost rollups to COALESCE(SUM(GREATEST(reserved_micro_usd, spent_micro_usd)), 0)::bigint."
+        },
+        {
+          "id": "REV-C-P1-3",
+          "severity": "P1",
+          "title": "subagent.py did not enforce task_goal_specs.budget_micro_usd narrowing or fail-closed on PENDING/UNKNOWN parent settlement",
+          "status": "FIXED",
+          "fix": "subagent.py narrows parent cap with task_goal_specs.budget_micro_usd and fails closed when parent settlement_status is PENDING or UNKNOWN."
+        },
+        {
+          "id": "REV-C-P1-4",
+          "severity": "P1",
+          "title": "test_r17_06 lacked metered RouteRates and concurrent barrier race proof on FOR UPDATE",
+          "status": "FIXED",
+          "fix": "Updated test_r17_06 with real metered RouteRates (1,000,000 micro-USD/1M tokens) and 2-thread threading.Barrier race test verifying exact 1-win / 1-budget-reject atomicity."
+        }
+      ]
+    }
+  ]
+}

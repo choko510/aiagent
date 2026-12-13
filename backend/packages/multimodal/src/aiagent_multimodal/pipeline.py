@@ -16,7 +16,7 @@ from __future__ import annotations
 import hashlib
 import threading
 import time
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any, Final, Protocol
@@ -30,8 +30,23 @@ from .parser_registry import DEFAULT_REGISTRY, ParserRegistry
 from .parsers.audio_video import AUDIO_VIDEO_FORMATS, AudioVideoAsrParser
 from .parsers.base import Document, ParseInput
 from .verification import VerificationResult, verify_candidates
+from .vision_fallback import (
+    DECISION_ALLOWED,
+    DECISION_CROP_TOO_LARGE,
+    DECISION_INVALID_IMAGE,
+    DECISION_LOCAL_SUFFICIENT,
+    CropSpec,
+    ModelGatewayVisionAdapter,
+    RedactedCrop,
+    VisionConsent,
+    VisionFallbackDecision,
+    VisionFallbackPolicy,
+    is_local_result_sufficient,
+    prepare_redacted_crop,
+)
 
 _TERMINAL_WARNING: Final = "OUTCOME_PARTIAL"
+_IMAGE_FORMATS: Final[frozenset[str]] = frozenset({"png", "jpeg", "webp"})
 
 
 @dataclass(frozen=True, slots=True)
@@ -40,6 +55,7 @@ class ProcessResult:
     citations: list[dict[str, Any]]
     document: Document
     verification: VerificationResult
+    vision_decision: VisionFallbackDecision | None = None
 
 
 class ParserExecutor(Protocol):
@@ -105,6 +121,8 @@ class Pipeline:
     limits: MmiLimits
     executor: ParserExecutor
     registry: ParserRegistry = field(default_factory=lambda: DEFAULT_REGISTRY)
+    vision_gateway: ModelGatewayVisionAdapter | None = None
+    vision_policy: VisionFallbackPolicy = field(default_factory=VisionFallbackPolicy)
 
     def detect(self, raw: bytes, *, file_name: str, declared_mime: str, format_hint: str | None = None) -> Any:
         if len(raw) > self.limits.max_file_bytes:
@@ -130,6 +148,11 @@ class Pipeline:
         tenant_id: str | None = None,
         user_id: str | None = None,
         workspace_id: str | None = None,
+        vision_consent: VisionConsent | None = None,
+        vision_crops: Sequence[CropSpec | RedactedCrop] | None = None,
+        vision_redaction_boxes: Sequence[tuple[float, float, float, float]] = (),
+        vision_budget_key: str | None = None,
+        vision_attempt_key: str | None = None,
     ) -> ProcessResult:
         if owner_revoked:
             raise MmiError("OWNER_REVOKED", "owner revoked access before parse")
@@ -197,6 +220,113 @@ class Pipeline:
         if document.partial:
             warnings.append("DOCUMENT_PARTIAL")
         warnings.extend(document.warnings)
+
+        vision_decision: VisionFallbackDecision | None = None
+        if request.allow_external_vision:
+            local_sufficient = is_local_result_sufficient(
+                document=document,
+                candidates=candidates,
+                missing_fields=missing,
+                policy=self.vision_policy,
+            )
+            if self.vision_policy.local_first and local_sufficient:
+                vision_decision = VisionFallbackDecision(
+                    allowed=False,
+                    code=DECISION_LOCAL_SUFFICIENT,
+                    reason="local parser/OCR already resolved requested fields cleanly; zero external calls made",
+                    invoked=False,
+                )
+            else:
+                adapter = self.vision_gateway or ModelGatewayVisionAdapter(policy=self.vision_policy)
+                prepared_crops: list[RedactedCrop] = []
+                crop_error: VisionFallbackDecision | None = None
+                if vision_crops is not None:
+                    for item in vision_crops:
+                        if isinstance(item, RedactedCrop):
+                            prepared_crops.append(item)
+                        else:
+                            try:
+                                prepared_crops.append(
+                                    prepare_redacted_crop(
+                                        raw,
+                                        crop_id=item.crop_id,
+                                        source_artifact_id=source_artifact_id,
+                                        source_sha256=source_sha256,
+                                        normalized_bbox=item.normalized_bbox,
+                                        redacted_regions=item.redacted_regions or vision_redaction_boxes,
+                                        max_crop_pixels=self.vision_policy.effective_max_crop_pixels(self.limits),
+                                        page1=item.page1,
+                                    )
+                                )
+                            except MmiError as exc:
+                                crop_error = VisionFallbackDecision(
+                                    allowed=False,
+                                    code=DECISION_CROP_TOO_LARGE
+                                    if exc.code == "PIXEL_LIMIT"
+                                    else DECISION_INVALID_IMAGE,
+                                    reason=exc.detail or exc.code,
+                                    invoked=False,
+                                    gate_failed="image_scope",
+                                )
+                                break
+                elif detection.format in _IMAGE_FORMATS:
+                    try:
+                        prepared_crops.append(
+                            prepare_redacted_crop(
+                                raw,
+                                crop_id="crop:1",
+                                source_artifact_id=source_artifact_id,
+                                source_sha256=source_sha256,
+                                redacted_regions=vision_redaction_boxes,
+                                max_crop_pixels=self.vision_policy.effective_max_crop_pixels(self.limits),
+                            )
+                        )
+                    except MmiError as exc:
+                        crop_error = VisionFallbackDecision(
+                            allowed=False,
+                            code=DECISION_CROP_TOO_LARGE if exc.code == "PIXEL_LIMIT" else DECISION_INVALID_IMAGE,
+                            reason=exc.detail or exc.code,
+                            invoked=False,
+                            gate_failed="image_scope",
+                        )
+
+                if crop_error is not None and vision_consent is not None and vision_consent.is_valid:
+                    vision_decision = crop_error
+                    warnings.append(crop_error.code)
+                else:
+                    fb_result = adapter.run_fallback(
+                        request=request,
+                        local_sufficient=local_sufficient,
+                        consent=vision_consent,
+                        crops=prepared_crops,
+                        limits=self.limits,
+                        source_artifact_id=source_artifact_id,
+                        source_sha256=source_sha256,
+                        parser_build_digest=self.registry.build_digest,
+                        policy=self.vision_policy,
+                        tenant_id=tenant_id,
+                        user_id=user_id,
+                        workspace_id=workspace_id,
+                        budget_key=vision_budget_key,
+                        attempt_key=vision_attempt_key,
+                    )
+                    vision_decision = fb_result.decision
+                    if fb_result.decision.code == DECISION_ALLOWED and fb_result.candidates:
+                        anchored_keys = {c.field_key for c in candidates if c.verification == "anchored"}
+                        added = tuple(c for c in fb_result.candidates if c.field_key not in anchored_keys)
+                        if added:
+                            candidates = (*candidates, *added)
+                            warnings.append("EXTERNAL_VISION_UNVERIFIED")
+                            present = {c.field_key for c in candidates}
+                            missing = tuple(f for f in requested if _canonical_field(f) not in present)
+                            unresolved = {
+                                c.field_key
+                                for c in candidates
+                                if c.value_state in {"unknown", "estimated"} or c.verification != "anchored"
+                            }
+                    elif fb_result.decision.code not in {DECISION_ALLOWED, DECISION_LOCAL_SUFFICIENT}:
+                        warnings.append(fb_result.decision.code)
+
         if verification.anchored == 0 and candidates:
             warnings.append("NO_ANCHORED_CANDIDATES")
         if missing:
@@ -220,7 +350,7 @@ class Pipeline:
             processed_at=datetime.now(UTC).isoformat().replace("+00:00", "Z"),
         )
         citations = [_citation(c, detection.format, source_artifact_id, source_sha256) for c in candidates]
-        return ProcessResult(outcome.to_dict(), citations, document, verification)
+        return ProcessResult(outcome.to_dict(), citations, document, verification, vision_decision=vision_decision)
 
 
 def _canonical_field(name: str) -> str:

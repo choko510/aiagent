@@ -227,7 +227,7 @@ def _sniff(data: bytes, limits: MmiLimits, *, asr_only: bool = False) -> tuple[s
 
 
 def _classify_ooxml(data: bytes, names: tuple[str, ...], limits: MmiLimits) -> str:
-    if any(name.endswith("vbaProject.bin") for name in names):
+    if any(name.lower().endswith("vbaproject.bin") for name in names):
         raise MmiError("UNSUPPORTED_ACTIVE_CONTENT", "macro project inside OOXML container")
     if "[Content_Types].xml" not in names:
         raise MmiError("AMBIGUOUS_FORMAT", "ZIP container is not OOXML")

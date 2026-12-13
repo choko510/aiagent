@@ -1,0 +1,44 @@
+{
+  "schemaVersion": "1.0",
+  "task": "R16-02 / R16-08 / R16-09",
+  "generatedAtUtc": "2026-12-12T13:17:00Z",
+  "implementation": [
+    "backend/packages/runtime/src/aiagent_runtime/planner.py",
+    "backend/packages/runtime/src/aiagent_runtime/planner_store.py",
+    "backend/packages/runtime/src/aiagent_runtime/agent.py",
+    "backend/packages/runtime/src/aiagent_runtime/adapter.py",
+    "backend/packages/runtime/src/aiagent_runtime/worker.py"
+  ],
+  "stepStates": [
+    "pending",
+    "ready",
+    "running",
+    "waiting_approval",
+    "waiting_input",
+    "completed",
+    "failed",
+    "cancelled",
+    "superseded",
+    "skipped"
+  ],
+  "casPersistenceControls": [
+    "SELECT ... FROM agent.runs FOR UPDATE whenever any CAS parameter is supplied",
+    "lease_epoch match",
+    "input_goal_revision match",
+    "restore_incarnation match",
+    "expected_plan_revision match",
+    "Fail-closed load_latest_execution_plan when authoritative GoalSpec is missing",
+    "Zero silent suppression of plan save failures"
+  ],
+  "loopGuardAndCompaction": {
+    "normalizedEvidenceDigest": true,
+    "seenEvidenceDigestsPersisted": true,
+    "realSpendDeltaTracked": true,
+    "replanShortCircuitsRepeatedTool": true,
+    "immutableRuntimeStateStrippedAndPrepended": true,
+    "trivialChatPlannerLlmCalls": 0
+  },
+  "testSuites": [
+    "backend/tests/test_camp_a_r16_closure_pg.py::test_r16_02_03_08_09_planner_cas_goal_authority_loop_guard_compaction"
+  ]
+}

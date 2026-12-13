@@ -1,0 +1,21 @@
+{
+  "campaign": "CAMP-D / R16",
+  "track": "R16-06",
+  "generated_at": "2026-12-12T10:27:31.811199+00:00",
+  "verifier": "aiagent_core.docker_attestation.validate_docker_attestation",
+  "required_phase": "FULL_RUNTIME_VERIFIED",
+  "integrated_gates": [
+    "backend/packages/browser/src/aiagent_browser/live_observe.py::evaluate_browser_live_observe_production_gates",
+    "backend/packages/web_extraction/src/aiagent_web_extraction/service.py::evaluate_web_extraction_production_gates",
+    "backend/packages/core/src/aiagent_core/capability_gate.py (delegates to both)"
+  ],
+  "verified_cases": {
+    "valid_signed_full_runtime_verified": "PASS",
+    "forged_hmac_signature": "REJECT",
+    "expired_attestation": "REJECT",
+    "revoked_attestation": "REJECT",
+    "compose_config_drift": "REJECT",
+    "bootstrap_probe_phase": "REJECT"
+  },
+  "test": "backend/tests/test_camp_d_r16_closure.py::test_r16_06_trusted_isolation_attestation_signed_forged_expired_revoked"
+}

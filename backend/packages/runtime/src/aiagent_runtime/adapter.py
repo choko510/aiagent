@@ -12,6 +12,7 @@ import asyncio
 import os
 import uuid
 from dataclasses import dataclass, field
+from dataclasses import replace as dc_replace
 from typing import Any
 
 from aiagent_core import config, control
@@ -26,6 +27,7 @@ from langgraph.types import Command
 from .agent import (
     STUBS,
     AwaitingApproval,
+    AwaitingSubagent,
     ContextUse,
     GatewayRejected,
     Gateways,
@@ -72,6 +74,8 @@ _CODE_TO_STATUS = {
     "SCOPE_REVOKED": "REVOKED",
     "TERMINAL": "CANCELLED",
     "BUDGET_EXHAUSTED": "BUDGET",
+    "EXPLORATION_LOOP_SAFE_STOP": "PARTIAL",
+    "USER_INPUT_REQUIRED": "WAITING_INPUT",
     "MODEL_OUTCOME_UNKNOWN": "UNKNOWN_EFFECT",
     "CONTEXT_OUTCOME_UNKNOWN": "UNKNOWN_EFFECT",
     "PROVIDER_OUTCOME_UNKNOWN": "UNKNOWN_EFFECT",
@@ -207,6 +211,128 @@ class DeepAgentsRuntime:
             for tc in e.get("tool_calls", []):
                 if tc["id"] in answered:
                     continue
+                if tc["name"] == "run_sandbox_pipeline":
+                    from aiagent_domain import canonical_json, sha256_hex
+
+                    from .pipelines import (
+                        PipelineControlAbort,
+                        PipelineDefinitionMismatchError,
+                        PipelineError,
+                        PipelineFenceError,
+                        PipelineStep,
+                        execute_tool_gateway_pipeline,
+                    )
+
+                    tc_args = tc.get("args") or {}
+                    p_id = str(tc_args.get("pipeline_id") or "").strip()
+                    raw_steps = tc_args.get("steps") or []
+                    parsed_steps: list[PipelineStep] = []
+                    for raw in raw_steps:
+                        if not isinstance(raw, dict):
+                            raise GatewayRejected("PIPELINE_INVALID_STEP")
+                        sid = str(raw.get("step_id") or "").strip()
+                        tname = str(raw.get("tool_name") or "").strip()
+                        sargs = raw.get("args")
+                        if not sid or not tname or not isinstance(sargs, dict):
+                            raise GatewayRejected("PIPELINE_INVALID_STEP")
+                        deps = tuple(str(d) for d in (raw.get("depends_on") or ()) if str(d).strip())
+                        parsed_steps.append(
+                            PipelineStep(
+                                step_id=sid,
+                                tool_name=tname,
+                                args=dict(sargs),
+                                depends_on=deps,
+                                max_retries=int(raw.get("max_retries", 0)),
+                                idempotency_key=str(raw["idempotency_key"]) if raw.get("idempotency_key") else None,
+                                timeout_s=float(raw["timeout_s"]) if raw.get("timeout_s") is not None else None,
+                            )
+                        )
+                    forbidden_tools: frozenset[str] = (
+                        (
+                            frozenset(getattr(rc.goal_spec, "forbidden_tools", frozenset()) or ())
+                            | frozenset(getattr(rc.goal_spec, "forbidden_actions", frozenset()) or ())
+                        )
+                        if rc.goal_spec is not None
+                        else frozenset()
+                    )
+
+                    async def _gw_submit_settle(
+                        step_tool: str,
+                        step_args: dict[str, Any],
+                        idem_key: str,
+                        _tc_id: str = tc["id"],
+                        _p_id: str = p_id,
+                    ) -> dict[str, Any]:
+                        tag = sha256_hex(f"{_p_id}:{idem_key}")[:24]
+                        try:
+                            return await submit_tool(rc, f"{_tc_id}__pipe__{tag}", step_tool, step_args)
+                        except GatewayRejected as exc:
+                            raise PipelineControlAbort(exc.code) from exc
+
+                    try:
+                        pres = await execute_tool_gateway_pipeline(
+                            db=self.db,
+                            tenant_id=rc.claim.tenant_id,
+                            task_id=rc.claim.task_id,
+                            run_id=rc.claim.run_id,
+                            pipeline_id=p_id,
+                            steps=parsed_steps,
+                            tool_gateway_submit=_gw_submit_settle,
+                            allowed_tools=rc.allowed_tools,
+                            forbidden_tools=forbidden_tools,
+                            expected_lease_epoch=rc.claim.lease_epoch,
+                            expected_goal_revision=rc.claim.goal_revision,
+                            expected_restore_incarnation=rc.claim.restore_incarnation,
+                            require_registered_tools=True,
+                        )
+                    except PipelineControlAbort as exc:
+                        raise GatewayRejected(exc.code) from None
+                    except PipelineFenceError:
+                        raise GatewayRejected("FENCED") from None
+                    except PipelineDefinitionMismatchError as exc:
+                        content_str = canonical_json(
+                            {
+                                "status": "FAILED",
+                                "pipeline_id": p_id,
+                                "error": f"PIPELINE_DEFINITION_MISMATCH: {exc}",
+                            }
+                        )
+                    except PipelineError as exc:
+                        content_str = canonical_json({"status": "FAILED", "pipeline_id": p_id, "error": str(exc)})
+                    else:
+                        if pres.awaiting_approval:
+                            raise AwaitingApproval(str(pres.approval_id), tc["id"])
+                        if pres.unknown_effect:
+                            raise UnknownEffect(f"{tc['id']}:{pres.failed_step_id or p_id}")
+                        if pres.cancelled:
+                            raise GatewayRejected("CANCELLED")
+                        content_str = canonical_json(
+                            {
+                                "status": "DONE" if pres.succeeded else "FAILED",
+                                "pipeline_id": pres.pipeline_id,
+                                "succeeded": pres.succeeded,
+                                "outputs": pres.outputs,
+                                "artifact_refs": pres.artifact_refs,
+                                "effect_receipts": pres.effect_receipts,
+                                "failed_step_id": pres.failed_step_id,
+                                "error": pres.error,
+                            }
+                        )
+                    try:
+                        await rc.gw.tool.call(
+                            "tool.record_internal",
+                            {
+                                "claim": rc.claim.to_wire(),
+                                "toolCallId": tc["id"],
+                                "tool": "run_sandbox_pipeline",
+                                "content": content_str,
+                            },
+                        )
+                    except RpcError as e:
+                        raise GatewayRejected(e.code) from None
+                    except (OSError, EOFError, TimeoutError) as e:
+                        raise GatewayRejected("GATEWAY_UNAVAILABLE") from e
+                    continue
                 if tc["name"] in TOOLS or tc["name"].startswith("mcp_"):
                     o = await submit_tool(rc, tc["id"], tc["name"], tc["args"])
                     if o["status"] == "PENDING_APPROVAL":
@@ -216,7 +342,55 @@ class DeepAgentsRuntime:
                     if o["status"] == "CANCELLED":
                         raise GatewayRejected("CANCELLED")
                 else:
-                    # an internal call (sub-agent / read_file) interrupted by a crash: record an explicit, ungrounded
+                    # Check if this is a durable subagent delegation tracked in PostgreSQL (R17-01)
+                    if tc["name"] == "task":
+                        tc_args = tc.get("args") or {}
+                        sub_type = str(tc_args.get("subagent_type") or "").strip().lower()
+                        if sub_type == "durable" or sub_type.startswith("durable:"):
+                            with self.db.tx(tenant=rc.claim.tenant_id) as conn:
+                                drow = conn.execute(
+                                    "SELECT id::text, child_task_id::text, child_run_id::text, status,"
+                                    " verification_verdict, result_summary, evidence_ids_json, spent_micro_usd, error_message"
+                                    " FROM agent.subagent_delegations"
+                                    " WHERE tenant_id = %s AND parent_run_id = %s AND subagent_id = %s",
+                                    (rc.claim.tenant_id, rc.claim.run_id, tc["id"]),
+                                ).fetchone()
+                            if drow is not None:
+                                st = str(drow["status"])
+                                if st in ("queued", "running", "paused"):
+                                    raise AwaitingSubagent([str(drow["id"])])
+                                from aiagent_domain import canonical_json
+
+                                verdict = str(drow.get("verification_verdict") or "INCONCLUSIVE").upper()
+                                admitted_ok = st == "completed" and verdict == "VERIFIED"
+                                content = canonical_json(
+                                    {
+                                        "status": "DONE" if admitted_ok else "FAILED",
+                                        "delegation_id": str(drow["id"]),
+                                        "child_task_id": drow.get("child_task_id"),
+                                        "child_run_id": drow.get("child_run_id"),
+                                        "delegation_status": st,
+                                        "verification_verdict": verdict,
+                                        "result_summary": drow.get("result_summary") or "",
+                                        "evidence_ids": list(drow.get("evidence_ids_json") or []),
+                                        "spent_micro_usd": int(drow.get("spent_micro_usd") or 0),
+                                        "error": drow.get("error_message"),
+                                    }
+                                )
+                                try:
+                                    await rc.gw.tool.call(
+                                        "tool.record_internal",
+                                        {
+                                            "claim": rc.claim.to_wire(),
+                                            "toolCallId": tc["id"],
+                                            "tool": tc["name"],
+                                            "content": content,
+                                        },
+                                    )
+                                except RpcError as err:
+                                    raise GatewayRejected(err.code) from None
+                                continue
+                    # an internal call (in-process sub-agent / read_file) interrupted by a crash: record an explicit, ungrounded
                     # result so HEAD and framework agree; the model may re-delegate.
                     try:
                         await rc.gw.tool.call(
@@ -383,7 +557,72 @@ class DeepAgentsRuntime:
             ).fetchone()
         return dict(row) if row is not None else None
 
-    async def run_segment(self, claim: Claim, profile: str, *, on_delta: Any = None) -> SegmentOutcome:
+    def _format_goal_and_plan_prompt(self, goal_spec: Any, execution_plan: Any) -> str:
+        """Format authoritative GoalSpec constraints and active ExecutionPlan for DeepAgents system prompt (CAMP-A R1/R2)."""
+        if goal_spec is None and execution_plan is None:
+            return ""
+        lines: list[str] = []
+        if goal_spec is not None:
+            hcs = tuple(getattr(goal_spec, "hard_constraints", ()) or ()) or tuple(
+                getattr(goal_spec, "constraints", ()) or ()
+            )
+            acs = tuple(getattr(goal_spec, "acceptance_criteria", ()) or ())
+            fas = tuple(getattr(goal_spec, "forbidden_actions", ()) or ())
+            ftools = sorted(getattr(goal_spec, "forbidden_tools", frozenset()) or ())
+            raw_atools = getattr(goal_spec, "allowed_tools", None)
+            atools = sorted(raw_atools) if raw_atools is not None else None
+            approvals = tuple(getattr(goal_spec, "required_approvals", ()) or ())
+            reqs = tuple(getattr(goal_spec, "evidence_requirements", ()) or ())
+            deadline = getattr(goal_spec, "deadline_at", None)
+            budget = getattr(goal_spec, "max_micro_usd", None)
+            if hcs or acs or fas or ftools or atools is not None or approvals or reqs or deadline or budget is not None:
+                lines.append("<authoritative_goal_constraints>")
+                if hcs:
+                    lines.append(
+                        "Hard Constraints (MUST NOT be weakened or dropped): " + "; ".join(str(x) for x in hcs)
+                    )
+                if fas:
+                    lines.append("Forbidden Actions (MUST NOT perform): " + "; ".join(str(x) for x in fas))
+                if ftools:
+                    lines.append("Forbidden Tools (MUST NOT call): " + ", ".join(str(t) for t in ftools))
+                if atools is not None:
+                    lines.append("Allowed Tools: " + (", ".join(str(t) for t in atools) if atools else "(none)"))
+                if approvals:
+                    lines.append("Required Approvals: " + "; ".join(str(a) for a in approvals))
+                if acs:
+                    lines.append("Acceptance Criteria (verified independently): " + "; ".join(str(x) for x in acs))
+                if reqs:
+                    lines.append("Evidence Requirements: " + "; ".join(str(x) for x in reqs))
+                if deadline:
+                    lines.append(f"Deadline: {deadline}")
+                if budget is not None:
+                    lines.append(f"Budget Cap (micro-USD): {int(budget)}")
+                lines.append("</authoritative_goal_constraints>")
+        if execution_plan is not None:
+            steps = getattr(execution_plan, "steps", {}) or {}
+            steer_notes = getattr(execution_plan, "steer_notes", []) or []
+            if len(steps) > 1 or steer_notes:
+                lines.append("<active_execution_plan>")
+                for sid, st in list(steps.items())[:16]:
+                    lines.append(f"- [{st.status.value}] {sid}: {st.description}")
+                lines.append("</active_execution_plan>")
+        return "\n".join(lines)
+
+    async def run_segment(
+        self,
+        claim: Claim,
+        profile: str,
+        *,
+        on_delta: Any = None,
+        goal_spec: Any = None,
+        execution_plan: Any = None,
+        middleware_chain: Any = None,
+        loop_guard: Any = None,
+        subagent_coordinator: Any = None,
+        budget_micro_usd: int | None = None,
+        spent_micro_usd: int = 0,
+        refresh_live_state: Any = None,
+    ) -> SegmentOutcome:
         if profile == "development":
             dev_cycle = await asyncio.to_thread(self._load_queued_dev_cycle, claim)
             if dev_cycle is not None:
@@ -394,8 +633,52 @@ class DeepAgentsRuntime:
                 seg: SegmentOutcome = await self.dev_runner.run_cycle_segment(claim, dev_cycle)
                 return seg
         selected_model = self._run_model(claim)
-        rc = RunCtx(claim, self.gw, selected_model, on_delta)
+        from aiagent_domain.tools import INTERNAL_TOOLS, get_tool_registry
+
+        _reg = get_tool_registry()
+        _active_keys = frozenset(m.tool_key for m in _reg.discover(profile=profile, include_revoked=False))
+        _revoked_keys = frozenset(m.tool_key for m in _reg.discover(profile=profile, include_revoked=True) if m.revoked)
+        base_allowed_tools = (
+            _active_keys
+            | frozenset(INTERNAL_TOOLS)
+            | frozenset({"task", "ingest_file_readonly", "generate_artifact", "run_sandbox_pipeline"})
+        ) - _revoked_keys
+        if goal_spec is None and hasattr(self.db, "tx"):
+            try:
+                from .planner_store import load_goal_spec
+
+                goal_spec = await asyncio.to_thread(
+                    load_goal_spec, self.db, claim.tenant_id, claim.task_id, claim.goal_revision
+                )
+            except Exception as exc:
+                return SegmentOutcome("ERROR", detail=f"GOAL_SPEC_LOAD_FAILED:{type(exc).__name__}")
+        gs_allowed_raw = getattr(goal_spec, "allowed_tools", None) if goal_spec is not None else None
+        # R16-03: explicit empty frozenset() denies all tools; non-empty intersects with profile+internal surface.
+        allowed_tools = base_allowed_tools if gs_allowed_raw is None else base_allowed_tools & frozenset(gs_allowed_raw)
+        rc = RunCtx(
+            claim,
+            self.gw,
+            selected_model,
+            on_delta,
+            goal_spec=goal_spec,
+            execution_plan=execution_plan,
+            middleware_chain=middleware_chain,
+            loop_guard=loop_guard,
+            subagent_coordinator=subagent_coordinator,
+            budget_micro_usd=budget_micro_usd,
+            spent_micro_usd=spent_micro_usd,
+            allowed_tools=allowed_tools,
+            refresh_live_state=refresh_live_state,
+            db=self.db,
+        )
         mcp_specs = await self._load_mcp_tools(rc)
+        if mcp_specs:
+            mcp_names = frozenset(str(s.get("name") or "") for s in mcp_specs if s.get("name"))
+            if gs_allowed_raw is None:
+                allowed_tools = allowed_tools | mcp_names
+            else:
+                allowed_tools = allowed_tools | (mcp_names & frozenset(gs_allowed_raw))
+            rc = dc_replace(rc, allowed_tools=allowed_tools)
         artifacts = await list_run_multimodal_artifacts(rc)
         connectors_enabled = os.environ.get("AIAGENT_CONNECTORS_ENABLED", "").strip().lower() in {
             "1",
@@ -430,19 +713,70 @@ class DeepAgentsRuntime:
         except GatewayRejected as e:
             return SegmentOutcome(_CODE_TO_STATUS.get(e.code, "ERROR"), detail=e.code)
         if context_head is not None:
-            rc = RunCtx(claim, self.gw, selected_model, on_delta, ContextUse(context_head))
+            rc = RunCtx(
+                claim,
+                self.gw,
+                selected_model,
+                on_delta,
+                ContextUse(context_head),
+                goal_spec=goal_spec,
+                execution_plan=execution_plan,
+                middleware_chain=middleware_chain,
+                loop_guard=loop_guard,
+                subagent_coordinator=subagent_coordinator,
+                budget_micro_usd=budget_micro_usd,
+                spent_micro_usd=spent_micro_usd,
+                allowed_tools=allowed_tools,
+                refresh_live_state=refresh_live_state,
+                db=self.db,
+            )
+        dynamic_tool_names: set[str] = set()
+        if skills:
+            dynamic_tool_names.add("skill_read")
+        if artifacts:
+            dynamic_tool_names.add("ingest_file_readonly")
+        if connectors:
+            dynamic_tool_names.add("connector_invoke_readonly")
+        for name in cap_tools:
+            if name in STUBS:
+                dynamic_tool_names.add(name)
+        if dynamic_tool_names:
+            admitted_dynamic = (
+                frozenset(dynamic_tool_names)
+                if gs_allowed_raw is None
+                else frozenset(dynamic_tool_names) & frozenset(gs_allowed_raw)
+            )
+            allowed_tools = allowed_tools | admitted_dynamic
+            rc = dc_replace(rc, allowed_tools=allowed_tools)
+        from aiagent_domain.tools import get_tool_registry
+
+        pipeline_flag = os.environ.get("AIAGENT_SANDBOX_PIPELINE_ENABLED", "").strip().lower() in {
+            "1",
+            "true",
+            "yes",
+            "on",
+        }
+        pipeline_requested = (gs_allowed_raw is not None and "run_sandbox_pipeline" in gs_allowed_raw) or pipeline_flag
+        pipeline_active = (
+            pipeline_requested
+            and "run_sandbox_pipeline" in allowed_tools
+            and get_tool_registry().resolve("run_sandbox_pipeline", include_revoked=False) is not None
+        )
         extra_tools = [
             *make_mcp_tools(mcp_specs),
             *([STUBS["skill_read"]] if skills else []),
             *([STUBS["ingest_file_readonly"]] if artifacts else []),
             *([STUBS["connector_invoke_readonly"]] if connectors else []),
+            *([STUBS["run_sandbox_pipeline"]] if pipeline_active else []),
             *(STUBS[name] for name in cap_tools if name in STUBS),
         ]
         feedback_prompt = self._load_feedback_prompt(claim)
         canonical_memory_prompt = await self._load_canonical_memory_prompt(rc)
+        goal_plan_prompt = self._format_goal_and_plan_prompt(goal_spec, execution_plan)
         prompt_parts = [
             p
             for p in (
+                goal_plan_prompt,
                 feedback_prompt,
                 canonical_memory_prompt,
                 format_skill_catalog(skills) if skills else "",
@@ -452,15 +786,17 @@ class DeepAgentsRuntime:
             if p
         ]
         extra_system_prompt = "\n\n".join(prompt_parts)
+        effective_allowed_for_graph = allowed_tools if gs_allowed_raw is not None else None
+        bg_kwargs: dict[str, Any] = {
+            "max_input_tokens": self.max_input_tokens,
+            "extra_tools": extra_tools,
+            "extra_system_prompt": extra_system_prompt,
+        }
+        if effective_allowed_for_graph is not None:
+            bg_kwargs["allowed_tools"] = effective_allowed_for_graph
         graph = (
-            build_graph(
-                profile,
-                self.saver,
-                max_input_tokens=self.max_input_tokens,
-                extra_tools=extra_tools,
-                extra_system_prompt=extra_system_prompt,
-            )
-            if extra_tools or extra_system_prompt
+            build_graph(profile, self.saver, **bg_kwargs)
+            if extra_tools or extra_system_prompt or effective_allowed_for_graph is not None
             else self.graph(profile)
         )
         ref = control.framework_ref(self.db, claim.tenant_id, claim.run_id)
@@ -506,6 +842,8 @@ class DeepAgentsRuntime:
             return SegmentOutcome("FINAL", text=head[-1]["content"])
         except UnknownEffect:
             return SegmentOutcome("UNKNOWN_EFFECT")
+        except AwaitingSubagent as e:
+            return SegmentOutcome("WAITING_SUBAGENT", detail=",".join(e.delegation_ids))
         except AwaitingApproval as e:
             return SegmentOutcome("AWAITING_APPROVAL", approval_ids=[e.approval_id])
         except GraphInterrupt:  # pragma: no cover - surfaced via __interrupt__ normally

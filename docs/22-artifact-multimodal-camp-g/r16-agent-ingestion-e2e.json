@@ -1,0 +1,28 @@
+{
+  "campaign": "CAMP-G",
+  "phase": "R16-05",
+  "title": "Unified Trusted Parser Composition & Agent Ingestion E2E",
+  "generatedAt": "2026-12-12T11:25:00Z",
+  "e2eFlow": [
+    "Agent Task invokes Tool Gateway multimodal_executor (ingest_file_readonly)",
+    "Tool Gateway forwards workspace_id, tenant_id, owner_id, task_id, run_id (remediation R16-B-09)",
+    "7-dimension idempotency key verified before skipping parse on cache hit (remediation R16-B-02)",
+    "Isolated SubprocessJailParserExecutor executes parser with python -I, scrubbed env, rlimits, and signed attestation check",
+    "Kanaria ASR strictly isolated; no in-process fallback allowed in production",
+    "Observations & Evidence projected atomically into CanonicalEvidenceStore"
+  ],
+  "removedBypasses": [
+    "OK_INJECTED_EXECUTOR bypass removed from capability gate and parser composition",
+    "Production API routers reject injected non-isolated executors/workers with HTTP 503 (remediation R16-C-004 / R16-B-05)"
+  ],
+  "verificationSuites": [
+    {
+      "testFile": "backend/tests/test_r16_isolation_and_parser_composition.py",
+      "status": "PASSED"
+    },
+    {
+      "testFile": "backend/tests/test_camp_g_evidence_ocr_ingestion.py",
+      "status": "PASSED"
+    }
+  ]
+}

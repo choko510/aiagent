@@ -19,9 +19,11 @@ Design invariants (R16-06):
 
 from __future__ import annotations
 
+import json
 import os
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, Literal
 from urllib.parse import urlsplit
@@ -29,6 +31,13 @@ from urllib.parse import urlsplit
 from aiagent_core import config as _core_config
 from aiagent_core.config import PROFILES, ConfigError
 from aiagent_core.config import profile as _config_profile
+from aiagent_core.docker_attestation import (
+    AttestationPhase,
+    load_attestation_verify_key,
+    normalize_attestation_phase,
+    sign_docker_attestation,
+    verify_docker_attestation_signature,
+)
 
 CapabilityCategory = Literal[
     "live_runtime_gated",
@@ -281,6 +290,383 @@ def _evaluate_memory_semantic_live(
     return False, reason, ("memory_semantic_enabled",)
 
 
+_INVALID_CELL_IDS = frozenset({"", "0", "false", "no", "off", "none", "null", "default", "true", "1"})
+_FORBIDDEN_ISOLATION_MODES = frozenset(
+    {
+        "in_process",
+        "inprocess",
+        "in_process_dev",
+        "none",
+        "unisolated",
+        "non_isolated",
+        "non-isolated",
+        "python_i",
+        "python_i_only",
+        "python_-i",
+        "python -i",
+        "env_stripping",
+        "env_strip_only",
+        "subprocess_only",
+        "subprocess_python_i",
+    }
+)
+
+
+def has_cross_subsystem_worker_identity_collision(env: Mapping[str, str]) -> bool:
+    """Return True when artifact-generation and multimodal-parser worker identities collide (R16-C-002)."""
+    artgen_id = env.get("AIAGENT_ARTIFACT_GEN_WORKER_IDENTITY", "").strip()
+    parser_id = env.get("AIAGENT_MULTIMODAL_PARSER_WORKER_IDENTITY", "").strip()
+    return bool(artgen_id and parser_id and artgen_id == parser_id)
+
+
+def _parse_attestation_iso_utc(raw: Any) -> datetime | None:
+    if not isinstance(raw, str) or not raw.strip():
+        return None
+    try:
+        dt = datetime.fromisoformat(raw.strip().replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=UTC)
+    return dt
+
+
+def _read_attestation_from_env(env: Mapping[str, str], direct_var: str, file_var: str) -> str:
+    direct = env.get(direct_var, "").strip()
+    if direct:
+        return direct
+    file_path = env.get(file_var, "").strip()
+    if not file_path:
+        return ""
+    try:
+        p = Path(file_path)
+        if not p.is_file():
+            return ""
+        return p.read_text(encoding="utf-8").strip()
+    except OSError:
+        return ""
+
+
+def issue_worker_isolation_attestation(
+    *,
+    signing_key: bytes,
+    worker_identity: str,
+    deployment_identity: str,
+    container_id: str,
+    runtime_config_digest: str,
+    worker_endpoint: str,
+    cell_id: str | None = None,
+    non_root_uid: int = 10001,
+    network_isolated: bool = True,
+    read_only_rootfs: bool = True,
+    seccomp_enforced: bool = True,
+    landlock_enforced: bool = True,
+    cpu_limit: float = 2.0,
+    memory_limit_mb: int = 512,
+    pid_limit: int = 64,
+    phase: str = AttestationPhase.FULL_RUNTIME_VERIFIED.value,
+    revoked: bool = False,
+    isolation_mode: str = "isolated_worker",
+    no_new_privileges: bool = True,
+    issuer_id: str = "docker-first-attestor",
+    attestation_id: str | None = None,
+    ttl_seconds: int = 3600,
+    now: datetime | None = None,
+    issued_at: str | None = None,
+    expires_at: str | None = None,
+) -> dict[str, Any]:
+    """Issue and cryptographically sign a Worker Isolation Attestation payload (R16-01)."""
+    now_dt = now or datetime.now(UTC)
+    issued_str = issued_at or now_dt.replace(microsecond=0).isoformat().replace("+00:00", "Z")
+    expires_str = expires_at or (now_dt + timedelta(seconds=ttl_seconds)).replace(microsecond=0).isoformat().replace(
+        "+00:00", "Z"
+    )
+    payload: dict[str, Any] = {
+        "schema_version": "1.0",
+        "worker_identity": worker_identity,
+        "deployment_identity": deployment_identity,
+        "container_id": container_id,
+        "cell_id": cell_id if cell_id is not None else container_id,
+        "issued_at": issued_str,
+        "expires_at": expires_str,
+        "runtime_config_digest": runtime_config_digest,
+        "non_root_uid": non_root_uid,
+        "network_isolated": network_isolated,
+        "read_only_rootfs": read_only_rootfs,
+        "seccomp_enforced": seccomp_enforced,
+        "landlock_enforced": landlock_enforced,
+        "cpu_limit": cpu_limit,
+        "memory_limit_mb": memory_limit_mb,
+        "pid_limit": pid_limit,
+        "worker_endpoint": worker_endpoint,
+        "phase": phase,
+        "revoked": revoked,
+        "isolation_mode": isolation_mode,
+        "no_new_privileges": bool(no_new_privileges),
+        "issuer_id": issuer_id,
+        "attestation_id": attestation_id or f"att:{worker_identity}:{container_id}:{issued_str}",
+    }
+    return sign_docker_attestation(payload, signing_key)
+
+
+def verify_isolated_worker_attestation(
+    raw: str | Mapping[str, Any] | None,
+    *,
+    verify_key: bytes | None = None,
+    env: Mapping[str, str] | None = None,
+    now: datetime | None = None,
+    expected_worker_identity: str | None = None,
+    expected_deployment_identity: str | None = None,
+    expected_runtime_config_digest: str | None = None,
+    expected_worker_endpoint: str | None = None,
+    trusted_issuers: frozenset[str] | tuple[str, ...] | None = None,
+    revocation_checker: Callable[[str], bool] | None = None,
+    require_bindings: bool = True,
+) -> tuple[bool, tuple[str, ...]]:
+    """Cryptographically verify a signed Worker Isolation Attestation (R16-01 / SPEC-GAP-0066).
+
+    Strictly rejects bare env self-assertions, arbitrary key=value strings, unsigned JSON,
+    forged signatures, expired/revoked attestations, cross-worker reuse, config drift,
+    non-isolated executors, and python -I / env-stripping-only claims. Fails closed when
+    the verification key or attestation is missing or invalid.
+    """
+    eff_env = _effective_env(env)
+    parsed: dict[str, Any]
+    if isinstance(raw, Mapping):
+        parsed = dict(raw)
+    else:
+        text = (raw or "").strip()
+        if not text or text.lower() in _TRUTHY or text.lower() in _FALSY:
+            return False, ("attestation_missing",)
+        if not text.startswith("{"):
+            return False, ("invalid_attestation_format",)
+        try:
+            loaded = json.loads(text)
+        except (ValueError, TypeError):
+            return False, ("invalid_attestation_format",)
+        if not isinstance(loaded, dict) or not loaded:
+            return False, ("invalid_attestation_format",)
+        parsed = loaded
+
+    eff_key = verify_key if verify_key is not None else load_attestation_verify_key(eff_env)
+    if eff_key is None:
+        return False, ("verify_key_missing",)
+
+    unmet: list[str] = []
+
+    raw_sig = parsed.get("signature")
+    if (
+        not isinstance(raw_sig, str)
+        or not (raw_sig.startswith("hmac-sha256:") or raw_sig.startswith("ed25519:"))
+        or not verify_docker_attestation_signature(parsed, eff_key)
+    ):
+        unmet.append("invalid_signature")
+
+    def _get(snake: str, camel: str | None = None) -> Any:
+        if snake in parsed:
+            return parsed[snake]
+        if camel is not None and camel in parsed:
+            return parsed[camel]
+        return None
+
+    raw_phase = _get("phase", "attestationPhase")
+    canonical_phase = normalize_attestation_phase(raw_phase) if isinstance(raw_phase, str) else None
+
+    revoked_val = _get("revoked")
+    if revoked_val is True or canonical_phase == AttestationPhase.REVOKED:
+        unmet.append("attestation_revoked")
+    elif revoked_val is not False:
+        unmet.append("revoked_flag_missing")
+
+    if canonical_phase != AttestationPhase.FULL_RUNTIME_VERIFIED:
+        unmet.append("phase_not_full_runtime_verified")
+
+    now_dt = now or datetime.now(UTC)
+    issued_dt = _parse_attestation_iso_utc(_get("issued_at", "issuedAt"))
+    if issued_dt is None or issued_dt > now_dt + timedelta(seconds=300):
+        unmet.append("issued_at_invalid")
+
+    expires_dt = _parse_attestation_iso_utc(_get("expires_at", "expiresAt"))
+    if expires_dt is None:
+        unmet.append("expires_at_invalid")
+    elif expires_dt <= now_dt:
+        unmet.append("attestation_expired")
+    elif issued_dt is not None and expires_dt <= issued_dt:
+        unmet.append("expires_at_invalid")
+
+    def _valid_id(val: Any) -> str:
+        if not isinstance(val, str):
+            return ""
+        s = val.strip()
+        return "" if (not s or s.lower() in _INVALID_CELL_IDS) else s
+
+    worker_identity = _valid_id(_get("worker_identity", "workerIdentity"))
+    if not worker_identity:
+        unmet.append("worker_identity_missing")
+
+    deployment_identity = _valid_id(_get("deployment_identity", "deploymentIdentity"))
+    if not deployment_identity:
+        unmet.append("deployment_identity_missing")
+
+    container_id = _valid_id(_get("container_id", "containerId"))
+    cell_id = _valid_id(_get("cell_id", "cellId"))
+    if not container_id and not cell_id:
+        unmet.append("container_or_cell_id_missing")
+
+    raw_digest = _get("runtime_config_digest", "runtimeConfigDigest")
+    runtime_config_digest = (
+        raw_digest.strip()
+        if isinstance(raw_digest, str)
+        and len(raw_digest.strip()) >= 16
+        and not any(c.isspace() for c in raw_digest.strip())
+        else ""
+    )
+    if not runtime_config_digest:
+        unmet.append("runtime_config_digest_missing")
+
+    worker_endpoint = _valid_id(_get("worker_endpoint", "workerEndpoint"))
+    if not worker_endpoint:
+        unmet.append("worker_endpoint_missing")
+
+    non_root_uid = _get("non_root_uid", "nonRootUid")
+    if isinstance(non_root_uid, bool) or not isinstance(non_root_uid, int) or non_root_uid <= 0:
+        unmet.append("non_root_uid_invalid")
+
+    if _get("network_isolated", "networkIsolated") is not True:
+        unmet.append("network_not_isolated")
+
+    if _get("read_only_rootfs", "readOnlyRootfs") is not True:
+        unmet.append("rootfs_not_read_only")
+
+    seccomp_ok = _get("seccomp_enforced", "seccompEnforced") is True
+    landlock_ok = _get("landlock_enforced", "landlockEnforced") is True
+    if not (seccomp_ok or landlock_ok):
+        unmet.append("kernel_confinement_missing")
+
+    cpu_limit = _get("cpu_limit", "cpuLimit")
+    if isinstance(cpu_limit, bool) or not isinstance(cpu_limit, (int, float)) or cpu_limit <= 0:
+        unmet.append("cpu_limit_invalid")
+
+    memory_limit_mb = _get("memory_limit_mb", "memoryLimitMb")
+    if isinstance(memory_limit_mb, bool) or not isinstance(memory_limit_mb, (int, float)) or memory_limit_mb <= 0:
+        unmet.append("memory_limit_mb_invalid")
+
+    pid_limit = _get("pid_limit", "pidLimit")
+    if isinstance(pid_limit, bool) or not isinstance(pid_limit, int) or pid_limit <= 0:
+        unmet.append("pid_limit_invalid")
+
+    for mode_key in ("isolation_mode", "isolationMode", "executor_type", "executorType", "sandbox_mode", "sandboxMode"):
+        raw_mode = parsed.get(mode_key)
+        if isinstance(raw_mode, str) and raw_mode.strip().lower() in _FORBIDDEN_ISOLATION_MODES:
+            unmet.append("non_isolated_executor_rejected")
+            break
+    if parsed.get("isolated") is False and "non_isolated_executor_rejected" not in unmet:
+        unmet.append("non_isolated_executor_rejected")
+
+    eff_expected_worker = (expected_worker_identity or "").strip()
+    eff_expected_dep = (expected_deployment_identity or "").strip()
+    if not eff_expected_dep:
+        eff_expected_dep = eff_env.get("AIAGENT_DEPLOYMENT_IDENTITY", "").strip()
+    eff_expected_digest = (expected_runtime_config_digest or "").strip()
+
+    if require_bindings:
+        if not eff_expected_worker:
+            unmet.append("expected_worker_identity_missing")
+        if not eff_expected_dep:
+            unmet.append("expected_deployment_identity_missing")
+        if not eff_expected_digest:
+            unmet.append("expected_runtime_config_digest_missing")
+
+    if eff_expected_worker and worker_identity and worker_identity != eff_expected_worker:
+        unmet.append("worker_identity_mismatch")
+    if eff_expected_dep and deployment_identity and deployment_identity != eff_expected_dep:
+        unmet.append("deployment_identity_mismatch")
+    if eff_expected_digest and runtime_config_digest and runtime_config_digest != eff_expected_digest:
+        unmet.append("runtime_config_digest_drift")
+
+    eff_expected_ep = (expected_worker_endpoint or "").strip()
+    if eff_expected_ep and worker_endpoint and worker_endpoint != eff_expected_ep:
+        unmet.append("worker_endpoint_mismatch")
+
+    nnp_val = _get("no_new_privileges", "noNewPrivileges")
+    if nnp_val is not True:
+        unmet.append("no_new_privileges_disabled")
+
+    issuer_val = _get("issuer_id", "issuerId")
+    env_issuers_raw = eff_env.get("AIAGENT_ATTESTATION_TRUSTED_ISSUERS", "").strip()
+    if trusted_issuers is not None:
+        eff_trusted_issuers = frozenset(s.strip() for s in trusted_issuers if s.strip())
+    elif env_issuers_raw:
+        eff_trusted_issuers = frozenset(s.strip() for s in env_issuers_raw.split(",") if s.strip())
+    else:
+        eff_trusted_issuers = frozenset({"docker-first-attestor"})
+    if not isinstance(issuer_val, str) or not issuer_val.strip() or issuer_val.strip() not in eff_trusted_issuers:
+        unmet.append("untrusted_issuer")
+
+    if has_cross_subsystem_worker_identity_collision(eff_env):
+        unmet.append("cross_subsystem_worker_identity_collision")
+
+    att_id = _valid_id(_get("attestation_id", "attestationId"))
+    revoked_env = {s.strip() for s in eff_env.get("AIAGENT_REVOKED_ATTESTATION_IDS", "").split(",") if s.strip()}
+    candidates = [x for x in (att_id, container_id, worker_identity) if x]
+    if any(c in revoked_env for c in candidates) and "attestation_revoked" not in unmet:
+        unmet.append("attestation_revoked")
+    if (
+        revocation_checker is not None
+        and any(revocation_checker(c) for c in candidates)
+        and "attestation_revoked" not in unmet
+    ):
+        unmet.append("attestation_revoked")
+
+    if unmet:
+        return False, tuple(unmet)
+    return True, ()
+
+
+def _evaluate_artifact_generation_live(
+    eff_profile: str,
+    env: Mapping[str, str],
+    gates_satisfied: Mapping[str, bool] | None,
+) -> tuple[bool, str, tuple[str, ...]]:
+    """Live runtime probe mirroring aiagent_artifact_generation.contracts.artgen_availability_decision()."""
+    enabled = env.get("AIAGENT_ARTIFACT_GEN_ENABLED", "0").strip().lower() in _TRUTHY
+    if eff_profile != "production":
+        if not enabled:
+            return False, "ARTGEN_DISABLED", ("artifact_gen_enabled",)
+        return True, "OK", ()
+    if gates_satisfied is not None:
+        required = CAPABILITY_CONTRACTS["artifact_generation"].required_gates
+        unmet = tuple(g for g in required if not gates_satisfied.get(g, False))
+        if unmet:
+            return False, "ARTGEN_PRODUCTION_DISABLED", unmet
+        return True, "OK_ISOLATED_WORKER", ()
+    unmet_live: list[str] = []
+    if not enabled:
+        unmet_live.append("artifact_gen_enabled")
+    isolated_flag = env.get("AIAGENT_ARTIFACT_GEN_ISOLATED_WORKER", "").strip().lower() in _TRUTHY
+    raw_att = _read_attestation_from_env(
+        env,
+        "AIAGENT_ARTIFACT_GEN_WORKER_ATTESTATION",
+        "AIAGENT_ARTIFACT_GEN_WORKER_ATTESTATION_FILE",
+    )
+    if has_cross_subsystem_worker_identity_collision(env):
+        attested_ok = False
+    else:
+        attested_ok, _attested_unmet = verify_isolated_worker_attestation(
+            raw_att,
+            env=env,
+            expected_worker_identity=env.get("AIAGENT_ARTIFACT_GEN_WORKER_IDENTITY", "").strip() or None,
+            expected_deployment_identity=env.get("AIAGENT_DEPLOYMENT_IDENTITY", "").strip() or None,
+            expected_runtime_config_digest=env.get("AIAGENT_ARTIFACT_GEN_RUNTIME_CONFIG_DIGEST", "").strip() or None,
+            require_bindings=True,
+        )
+    if not (isolated_flag and attested_ok):
+        unmet_live.append("isolated_worker_attested")
+    if unmet_live:
+        return False, "ARTGEN_PRODUCTION_DISABLED", tuple(unmet_live)
+    return True, "OK_ISOLATED_WORKER", ()
+
+
 def _evaluate_multimodal_general_live(
     eff_profile: str,
     env: Mapping[str, str],
@@ -298,10 +684,78 @@ def _evaluate_multimodal_general_live(
         if unmet:
             return False, "MMI_PRODUCTION_DISABLED", unmet
         return True, "ok", ()
+    isolated_parser = env.get("AIAGENT_MULTIMODAL_ISOLATED_PARSER", "").strip().lower() in _TRUTHY
+    raw_att = _read_attestation_from_env(
+        env,
+        "AIAGENT_MULTIMODAL_PARSER_ATTESTATION",
+        "AIAGENT_MULTIMODAL_PARSER_ATTESTATION_FILE",
+    )
+    if has_cross_subsystem_worker_identity_collision(env):
+        parser_attested = False
+    else:
+        parser_attested, _parser_unmet = verify_isolated_worker_attestation(
+            raw_att,
+            env=env,
+            expected_worker_identity=env.get("AIAGENT_MULTIMODAL_PARSER_WORKER_IDENTITY", "").strip() or None,
+            expected_deployment_identity=env.get("AIAGENT_DEPLOYMENT_IDENTITY", "").strip() or None,
+            expected_runtime_config_digest=env.get("AIAGENT_MULTIMODAL_PARSER_RUNTIME_CONFIG_DIGEST", "").strip()
+            or None,
+            require_bindings=True,
+        )
+    if isolated_parser and parser_attested:
+        return True, "OK_ISOLATED_PARSER", ()
     asr_ok, _asr_reason, _asr_unmet = _evaluate_kanaria_asr_worker_live(eff_profile, env, None)
     if asr_ok:
         return True, "OK_ASR_WORKER_ONLY", ()
     return False, "MMI_PRODUCTION_DISABLED", ("isolated_parser_sandbox_or_asr_worker_rpc",)
+
+
+def _evaluate_browser_live_observe_live(
+    eff_profile: str,
+    env: Mapping[str, str],
+    gates_satisfied: Mapping[str, bool] | None,
+) -> tuple[bool, str, tuple[str, ...]]:
+    """Delegate live Browser Live Observation readiness to aiagent_browser.live_observe (CAMP-D R9/R13)."""
+    if gates_satisfied is not None:
+        required = CAPABILITY_CONTRACTS["browser_live_observe"].required_gates
+        unmet = tuple(g for g in required if not gates_satisfied.get(g, False))
+        if unmet:
+            return False, "BROWSER_LIVE_OBSERVE_PRODUCTION_DISABLED", unmet
+        return True, "ok", ()
+    try:
+        from aiagent_browser.live_observe import evaluate_browser_live_observe_production_gates
+
+        return evaluate_browser_live_observe_production_gates(env=env)
+    except ImportError:
+        return (
+            False,
+            "BROWSER_LIVE_OBSERVE_PRODUCTION_DISABLED",
+            CAPABILITY_CONTRACTS["browser_live_observe"].required_gates,
+        )
+
+
+def _evaluate_web_extraction_live(
+    eff_profile: str,
+    env: Mapping[str, str],
+    gates_satisfied: Mapping[str, bool] | None,
+) -> tuple[bool, str, tuple[str, ...]]:
+    """Delegate live Web Extraction readiness to aiagent_web_extraction.service (CAMP-D R12/R13)."""
+    if gates_satisfied is not None:
+        required = CAPABILITY_CONTRACTS["web_extraction"].required_gates
+        unmet = tuple(g for g in required if not gates_satisfied.get(g, False))
+        if unmet:
+            return False, "WEB_EXTRACTION_PRODUCTION_DISABLED", unmet
+        return True, "ok", ()
+    try:
+        from aiagent_web_extraction.service import evaluate_web_extraction_production_gates
+
+        return evaluate_web_extraction_production_gates(env=env)
+    except ImportError:
+        return (
+            False,
+            "WEB_EXTRACTION_PRODUCTION_DISABLED",
+            CAPABILITY_CONTRACTS["web_extraction"].required_gates,
+        )
 
 
 CAPABILITY_CONTRACTS: dict[str, ActivationContract] = {
@@ -397,21 +851,27 @@ CAPABILITY_CONTRACTS: dict[str, ActivationContract] = {
     # --- Unimplemented or pending domain campaigns (MUST remain closed in production) ---
     "artifact_generation": ActivationContract(
         feature_id="artifact_generation",
-        category="unimplemented_or_pending_campaign",
+        category="gated_by_contract",
         disabled_reason="ARTGEN_PRODUCTION_DISABLED",
-        required_gates=("camp_g_sandbox_and_qa_closure",),
+        required_gates=("artifact_gen_enabled", "isolated_worker_attested"),
         owner_campaign="CAMP-G",
-        description="Artifact generation remains production-disabled until CAMP-G completes sandbox/QA gates.",
+        description="Artifact generation requires AIAGENT_ARTIFACT_GEN_ENABLED=1 and attested non-root/no-network/resource-bounded isolated worker confinement in production (CAMP-G / SPEC-GAP-0066).",
         runtime_delegation="aiagent_artifact_generation.contracts.artgen_availability_decision",
     ),
     "browser_live_observe": ActivationContract(
         feature_id="browser_live_observe",
-        category="unimplemented_or_pending_campaign",
+        category="gated_by_contract",
         disabled_reason="BROWSER_LIVE_OBSERVE_PRODUCTION_DISABLED",
-        required_gates=("camp_d_browser_isolation_closure",),
+        required_gates=(
+            "live_observe_enabled",
+            "browser_sandbox_enforced",
+            "egress_proxy_configured",
+            "tool_gateway_rpc_key_valid",
+            "allowed_origins_configured",
+        ),
         owner_campaign="CAMP-D",
-        description="Browser live observe remains production-disabled until CAMP-D.",
-        runtime_delegation="aiagent_browser.live_observe.browser_live_observe_availability_decision",
+        description="Browser live observation gated by browser isolation, Sentinel egress, RPC key, and origin allowlist (CAMP-D R9/R13).",
+        runtime_delegation="aiagent_browser.live_observe.evaluate_browser_live_observe_production_gates",
     ),
     "change_intelligence": ActivationContract(
         feature_id="change_intelligence",
@@ -478,12 +938,17 @@ CAPABILITY_CONTRACTS: dict[str, ActivationContract] = {
     ),
     "web_extraction": ActivationContract(
         feature_id="web_extraction",
-        category="unimplemented_or_pending_campaign",
+        category="gated_by_contract",
         disabled_reason="WEB_EXTRACTION_PRODUCTION_DISABLED",
-        required_gates=("camp_d_web_extraction_closure",),
+        required_gates=(
+            "web_extraction_enabled",
+            "artifact_encryption_key_ring",
+            "isolated_subprocess_worker",
+            "sentinel_egress_proxy",
+        ),
         owner_campaign="CAMP-D",
-        description="Web extraction remains production-disabled until CAMP-D (SPEC-GAP-0039).",
-        runtime_delegation="aiagent_web_extraction.service.web_extraction_availability_decision",
+        description="Web extraction and automatic artifact sinks gated by encryption key ring, isolated subprocess worker, and Sentinel egress (CAMP-D R12/R13).",
+        runtime_delegation="aiagent_web_extraction.service.evaluate_web_extraction_production_gates",
     ),
 }
 
@@ -497,6 +962,9 @@ _LIVE_EVALUATORS: dict[
     "device_control": _evaluate_device_control_live,
     "memory_semantic": _evaluate_memory_semantic_live,
     "multimodal_general": _evaluate_multimodal_general_live,
+    "artifact_generation": _evaluate_artifact_generation_live,
+    "browser_live_observe": _evaluate_browser_live_observe_live,
+    "web_extraction": _evaluate_web_extraction_live,
 }
 
 

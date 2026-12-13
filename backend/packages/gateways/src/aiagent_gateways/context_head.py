@@ -229,7 +229,7 @@ class PostgresHeadPort:
                 or item.source_refs != record.source_refs
             ):
                 raise SafeStop("STALE_MEMORY")
-        with self.db.tx() as c:
+        with self.db.tx(tenant=scope.tenant_id) as c:
             run = control.check_current(c, self.claim, for_update=True)
             task = c.execute(
                 "SELECT t.profile_code,g.goal_text FROM agent.tasks t JOIN agent.task_goal_revisions g"
@@ -244,14 +244,64 @@ class PostgresHeadPort:
                 or req.budget.model_id not in run["allowed_models"]
             ):
                 raise SafeStop("STALE_CONTEXT")
-            # This slice has only a canonical unstructured goal; do not invent typed constraints.
+            # CAMP-A R1/R7: anchor[0] must be the canonical GOAL_REF; any additional anchors must
+            # carry authoritative PostgreSQL-backed structured prefixes (never forged GOAL_REF).
+            _AUTH_ANCHOR_PREFIXES = (
+                "hard_constraint:",
+                "forbidden_action:",
+                "goal_budget:",
+                "goal_deadline:",
+                "evidence_req:",
+                "run_budget:",
+                "run_cost_budget:",
+                "approval:",
+                "steer_note:",
+                "plan_step:",
+                "tool_failure:",
+                "subagent:",
+            )
             if (
-                len(req.anchors) != 1
+                not req.anchors
                 or req.anchors[0].kind != AnchorKind.GOAL_REF
                 or req.anchors[0].value != task["goal_text"]
                 or req.anchors[0].source_ref != f"goal:{goal_revision}"
+                or any(
+                    a.kind == AnchorKind.GOAL_REF or not str(a.source_ref).startswith(_AUTH_ANCHOR_PREFIXES)
+                    for a in req.anchors[1:]
+                )
             ):
                 raise SafeStop("INVALID_GOAL_ANCHOR")
+            # Verify structured anchors beyond GOAL_REF against authoritative PostgreSQL rows
+            if len(req.anchors) > 1:
+                spec_row = c.execute(
+                    "SELECT hard_constraints_json, forbidden_actions_json, evidence_requirements_json"
+                    " FROM agent.task_goal_specs"
+                    " WHERE tenant_id=%s AND task_id=%s AND goal_revision <= %s"
+                    " ORDER BY goal_revision DESC LIMIT 1",
+                    (scope.tenant_id, scope.task_id, goal_revision),
+                ).fetchone()
+                valid_hc = {str(x).strip() for x in (spec_row["hard_constraints_json"] or ())} if spec_row else set()
+                valid_fa = {str(x).strip() for x in (spec_row["forbidden_actions_json"] or ())} if spec_row else set()
+                valid_er = (
+                    {str(x).strip() for x in (spec_row["evidence_requirements_json"] or ())} if spec_row else set()
+                )
+                app_rows = c.execute(
+                    "SELECT id FROM agent.approval_records WHERE tenant_id=%s AND run_id=%s",
+                    (scope.tenant_id, self.claim.run_id),
+                ).fetchall()
+                valid_app_ids = {str(r["id"]) for r in app_rows}
+                for a in req.anchors[1:]:
+                    ref = str(a.source_ref)
+                    if ref.startswith("hard_constraint:") and a.value not in valid_hc:
+                        raise SafeStop("INVALID_GOAL_ANCHOR")
+                    if ref.startswith("forbidden_action:") and a.value not in valid_fa:
+                        raise SafeStop("INVALID_GOAL_ANCHOR")
+                    if ref.startswith("evidence_req:") and a.value not in valid_er:
+                        raise SafeStop("INVALID_GOAL_ANCHOR")
+                    if ref.startswith("approval:"):
+                        aid = ref.split(":", 1)[1]
+                        if aid not in valid_app_ids:
+                            raise SafeStop("INVALID_GOAL_ANCHOR")
             locked = self.memory._call_tx(c, "memory_epoch_lock", scope, int(memory_epoch))
             if locked is None or not locked["memory_epoch_lock"]:
                 raise SafeStop("STALE_MEMORY")

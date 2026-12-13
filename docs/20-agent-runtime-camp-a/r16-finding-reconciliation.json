@@ -1,0 +1,113 @@
+{
+  "schemaVersion": "1.0",
+  "campaign": "CAMP-A",
+  "round": "R16",
+  "generatedAtUtc": "2026-12-12T13:17:00Z",
+  "repository": "https://github.com/choko510/aiagent-md",
+  "draftPr": 184,
+  "branch": "integration/agent-runtime-product-closure",
+  "baselineMainSha": "83bcb6420d5cf6aa627fcfc6d658b2879f32feff",
+  "preR16HeadSha": "51daaaf81e18ed169edc5928e76fae4fc85fa898",
+  "auditBaselinePr": 174,
+  "auditBaselineSha": "8dacdc11a69049af098524333dccd3bba6a4b715",
+  "migrationCoordination": {
+    "campAMigration": "0072_camp_a_agent_runtime_closure",
+    "campGPr": 182,
+    "campGMigration": "0072 (tentative)",
+    "proposal": "Maintain 0072 for CAMP-A if merged first and renumber CAMP-G to 0073; follow latest main and Owner merge order as authority.",
+    "historicalMigrationsModified": false
+  },
+  "protectedContracts": [
+    "CAMP-K Capability Gate",
+    "ResourceGovernor",
+    "Cost Guard",
+    "Privacy Lifecycle & Restore-safe Erasure (25 stores in privacy-data-inventory.json)",
+    "X Connector 2.0",
+    "Kanaria ASR",
+    "Universal Connectivity",
+    "Unified Rust Client",
+    "CI parallelization and fast paths"
+  ],
+  "r16Tasks": [
+    {
+      "id": "R16-00",
+      "title": "Latest-main & Concurrent Campaign Reconciliation",
+      "status": "CLOSED"
+    },
+    {
+      "id": "R16-01",
+      "title": "Independent Result Verification Integrity",
+      "status": "CLOSED"
+    },
+    {
+      "id": "R16-02",
+      "title": "Executable DAG Planner Integration",
+      "status": "CLOSED"
+    },
+    {
+      "id": "R16-03",
+      "title": "Goal Authority & Constraint Enforcement",
+      "status": "CLOSED"
+    },
+    {
+      "id": "R16-04",
+      "title": "Subagent Delegation Product E2E",
+      "status": "CLOSED"
+    },
+    {
+      "id": "R16-05",
+      "title": "Subagent Budget Settlement & Depth Authority",
+      "status": "CLOSED"
+    },
+    {
+      "id": "R16-06",
+      "title": "Sandboxed Tool Pipeline Product Reachability",
+      "status": "CLOSED"
+    },
+    {
+      "id": "R16-07",
+      "title": "Middleware Lifecycle & Hardened Hook Isolation",
+      "status": "CLOSED"
+    },
+    {
+      "id": "R16-08",
+      "title": "Exploration Loop Guard & Strategy Shift",
+      "status": "CLOSED"
+    },
+    {
+      "id": "R16-09",
+      "title": "Compaction Immutable Runtime State Preservation",
+      "status": "CLOSED"
+    },
+    {
+      "id": "R16-10",
+      "title": "Tool Registry CAMP-D/G Contract Integration",
+      "status": "CLOSED"
+    },
+    {
+      "id": "R16-11",
+      "title": "Privacy Lifecycle & Restore-safe Erasure Closure",
+      "status": "CLOSED"
+    },
+    {
+      "id": "R16-12",
+      "title": "Resource Footprint & Zero-Overhead Trivial Chat Benchmark",
+      "status": "CLOSED"
+    },
+    {
+      "id": "R16-13",
+      "title": "CI Root Cause Analysis & Remediation",
+      "status": "CLOSED"
+    },
+    {
+      "id": "R16-14",
+      "title": "Real-PG Product Closure Acceptance Suite",
+      "status": "CLOSED"
+    },
+    {
+      "id": "R16-15",
+      "title": "Independent 3-Reviewer Audit & All 27 Findings Closure",
+      "status": "CLOSED"
+    }
+  ]
+}

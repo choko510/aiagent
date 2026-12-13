@@ -1,0 +1,22 @@
+{
+  "schemaVersion": "1.0",
+  "task": "R16-06",
+  "generatedAtUtc": "2026-12-12T13:17:00Z",
+  "implementation": [
+    "backend/packages/runtime/src/aiagent_runtime/pipelines.py",
+    "backend/packages/runtime/src/aiagent_runtime/adapter.py"
+  ],
+  "verifiedControls": [
+    "execute_tool_gateway_pipeline routes all steps through ToolGateway and DurablePipelineStore",
+    "Strict boolean authorization: _authorize returns False on denial and SandboxToolPipeline.run requires auth_res is True",
+    "UNKNOWN external effect never auto-retried despite max_retries > 0",
+    "Checkpoint resume with existing UNKNOWN receipt fails closed immediately with UNKNOWN_EFFECT_RECONCILIATION_REQUIRED",
+    "TimeoutError persists UNKNOWN receipt and fails closed",
+    "Gateway PENDING_APPROVAL/AWAITING_APPROVAL/DENIED/CANCELLED/FAILED statuses rejected explicitly",
+    "Attempts preserved across final save_checkpoint"
+  ],
+  "testSuites": [
+    "backend/tests/test_camp_a_r16_closure_pg.py::test_r16_06_execute_tool_gateway_pipeline_unknown_never_retried",
+    "backend/tests/test_camp_a_r16_closure_pg.py::test_r16_15_reviewer_p0_and_canonical_evidence_regressions"
+  ]
+}

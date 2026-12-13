@@ -13,6 +13,7 @@ services:
     image: "aiagent/all:${TAG:-dev}"
     environment:
       AIAGENT_PROFILE: development
+      AIAGENT_SEARCH_BACKEND: mock
       AIAGENT_BROWSER_ALLOWED_WEB_HOSTS: portal
       AIAGENT_WEB_FETCH_ALLOW_PRIVATE: "10.250.250.10"
       AIAGENT_RUST_WEB_DIST_DIR: ${AIAGENT_RUST_WEB_DIST_DIR:-/opt/aiagent/rust-web-dist}
@@ -38,6 +39,7 @@ services:
     security_opt: !override ["no-new-privileges:true", "seccomp=unconfined", "apparmor=unconfined"]
     environment:
       AIAGENT_PROFILE: development
+      AIAGENT_SEARCH_BACKEND: mock
       AIAGENT_SANDBOX_ENDPOINT: tcp:cell:7000
       AIAGENT_MESSAGE_RECEIVER_URL: http://receiver:8099/messages
       AIAGENT_MESSAGE_RECEIVER_CREDENTIAL_HOST: receiver

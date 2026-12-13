@@ -1,23 +1,38 @@
-"""PNG/JPEG/WebP validation and optional local OCR (15-01 §9).
+"""PNG/JPEG/WebP validation, quality assessment (MMI-022), and EXIF-aware local OCR (MMI-007).
 
 Dimensions are read from the container *before* decoding so a decompression
 bomb is refused without allocating the bitmap. Decoding and OCR are optional
 adapters; when absent the document explicitly says local OCR was unavailable
-instead of inventing text.
+instead of inventing text. EXIF GPS/camera metadata is always stripped from
+all outputs.
 """
 
 from __future__ import annotations
 
+import io
 import struct
 from dataclasses import dataclass
-from typing import Final
+from typing import Any, Final
 
 from ..errors import MmiError
 from ..limits import MmiLimits
+from ..ocr.tesseract import exif_inverse_matrix
 from .base import BaseParser, Document, ImageRef, ParseInput, Section, TextBlock
 
 _PNG_SIGNATURE: Final[bytes] = b"\x89PNG\r\n\x1a\n"
 _SOF: Final[frozenset[int]] = frozenset({0xC0, 0xC1, 0xC2, 0xC3, 0xC5, 0xC6, 0xC7, 0xC9, 0xCA, 0xCB, 0xCD, 0xCE, 0xCF})
+
+# Document quality detection thresholds (MMI-022)
+MIN_OCR_EDGE_PX: Final[int] = 300
+MIN_OCR_PIXELS: Final[int] = 90_000
+BLUR_LAPLACIAN_VAR_THRESHOLD: Final[float] = 35.0
+BLANK_CONTRAST_STDDEV_THRESHOLD: Final[float] = 1.5
+LOW_CONTRAST_STDDEV_THRESHOLD: Final[float] = 12.0
+LOW_CONTRAST_RANGE_THRESHOLD: Final[int] = 20
+
+# Low-confidence OCR gating threshold (normalized 0..1; Tesseract raw 0..100)
+OCR_LOW_CONFIDENCE_THRESHOLD: Final[float] = 0.60
+OCR_LOW_CONFIDENCE_RAW_THRESHOLD: Final[float] = OCR_LOW_CONFIDENCE_THRESHOLD * 100.0
 
 
 @dataclass(frozen=True, slots=True)
@@ -67,7 +82,27 @@ def _png(data: bytes) -> ImageInfo:
         raise MmiError("UNSUPPORTED_FORMAT", "unsupported PNG color type")
     if data[28] != 0:
         raise MmiError("BAD_ARCHIVE", "unsupported PNG interlace method")
-    return ImageInfo("png", width, height, channels, bit_depth)
+    orientation = _png_exif_orientation(data)
+    return ImageInfo("png", width, height, channels, bit_depth, orientation)
+
+
+def _png_exif_orientation(data: bytes) -> int:
+    """Scan PNG chunks for an eXIf chunk (raw TIFF header) without decoding pixel data."""
+    pos = 8
+    limit = len(data)
+    while pos + 12 <= limit:
+        length = struct.unpack(">I", data[pos : pos + 4])[0]
+        chunk_type = data[pos + 4 : pos + 8]
+        chunk_start = pos + 8
+        chunk_end = chunk_start + length
+        if chunk_end + 4 > limit:
+            break
+        if chunk_type == b"eXIf":
+            return _exif_orientation(data[chunk_start:chunk_end])
+        if chunk_type == b"IEND":
+            break
+        pos = chunk_end + 4
+    return 1
 
 
 def _jpeg(data: bytes) -> ImageInfo:
@@ -152,9 +187,82 @@ def _webp(data: bytes) -> ImageInfo:
     raise MmiError("UNSUPPORTED_FORMAT", "unsupported WebP chunk")
 
 
+def assess_image_quality(data: bytes, info: ImageInfo) -> dict[str, Any]:
+    """Assess image quality for OCR readiness without OpenCV (MMI-022).
+
+    Evaluates resolution, blur (Laplacian variance), contrast/blankness, and EXIF rotation.
+    Never exposes EXIF GPS or camera metadata.
+    """
+    warnings: list[str] = []
+    low_resolution = min(info.width_px, info.height_px) < MIN_OCR_EDGE_PX or info.pixels < MIN_OCR_PIXELS
+    if low_resolution:
+        warnings.append("IMAGE_LOW_RESOLUTION")
+
+    rotation_present = info.exif_orientation != 1
+    blur_score: float | None = None
+    is_blurry = False
+    contrast_stddev: float | None = None
+    dynamic_range: int | None = None
+    is_blank = False
+    is_low_contrast = False
+
+    try:
+        from PIL import Image, ImageFilter, ImageStat
+
+        with Image.open(io.BytesIO(data)) as img:
+            gray = img.convert("L")
+            stat = ImageStat.Stat(gray)
+            contrast_stddev = round(float(stat.stddev[0]), 4)
+            lo, hi = gray.getextrema()
+            lo_val = lo[0] if isinstance(lo, tuple) else lo
+            hi_val = hi[0] if isinstance(hi, tuple) else hi
+            dynamic_range = int(hi_val) - int(lo_val)
+
+            if contrast_stddev < BLANK_CONTRAST_STDDEV_THRESHOLD or dynamic_range <= 2:
+                is_blank = True
+                warnings.append("IMAGE_BLANK")
+            elif contrast_stddev < LOW_CONTRAST_STDDEV_THRESHOLD or dynamic_range < LOW_CONTRAST_RANGE_THRESHOLD:
+                is_low_contrast = True
+                warnings.append("IMAGE_LOW_CONTRAST")
+
+            if not is_blank and gray.width >= 8 and gray.height >= 8:
+                laplacian = ImageFilter.Kernel(
+                    (3, 3),
+                    [0, 1, 0, 1, -4, 1, 0, 1, 0],
+                    scale=1,
+                    offset=128,
+                )
+                filtered = gray.filter(laplacian)
+                inner = filtered.crop((2, 2, filtered.width - 2, filtered.height - 2))
+                blur_score = round(float(ImageStat.Stat(inner).var[0]), 4)
+                if blur_score < BLUR_LAPLACIAN_VAR_THRESHOLD:
+                    is_blurry = True
+                    warnings.append("IMAGE_BLURRY")
+    except Exception:
+        # Pillow unavailable or image could not be decoded for quality metrics; keep resolution/EXIF checks.
+        pass
+
+    return {
+        "widthPx": info.width_px,
+        "heightPx": info.height_px,
+        "pixels": info.pixels,
+        "lowResolution": low_resolution,
+        "blurScore": blur_score,
+        "blurThreshold": BLUR_LAPLACIAN_VAR_THRESHOLD,
+        "isBlurry": is_blurry,
+        "contrastStddev": contrast_stddev,
+        "dynamicRange": dynamic_range,
+        "isBlank": is_blank,
+        "isLowContrast": is_low_contrast,
+        "exifOrientation": info.exif_orientation,
+        "rotationPresent": rotation_present,
+        "warnings": warnings,
+    }
+
+
 class ImageParser(BaseParser):
     format = "*"
-    revision = "1.0.0"
+    revision = "1.1.0"
 
     def parse(self, inp: ParseInput) -> Document:
         info = sniff_image(inp.data)
@@ -162,6 +270,7 @@ class ImageParser(BaseParser):
         decoded_limit = inp.limits.max_image_pixels * inp.limits.max_image_channels
         if info.pixels * info.channels > decoded_limit:
             raise MmiError("PIXEL_LIMIT", "decoded image bytes exceed limit")
+        quality_report = assess_image_quality(inp.data, info)
         doc = self._document(
             inp,
             metadata={
@@ -175,7 +284,8 @@ class ImageParser(BaseParser):
                     "exifOrientation": info.exif_orientation,
                     "animated": info.animated,
                     "metadataStripped": True,
-                }
+                },
+                "qualityReport": quality_report,
             },
         )
         image_ref = ImageRef(
@@ -193,10 +303,16 @@ class ImageParser(BaseParser):
             locator=None,
             images=[image_ref],
         )
+        warnings: list[str] = list(doc.warnings)
         if info.animated:
-            doc.warnings = ("ANIMATED_IMAGE_FIRST_FRAME_ONLY",)
+            warnings.append("ANIMATED_IMAGE_FIRST_FRAME_ONLY")
         if info.exif_orientation != 1:
-            doc.warnings = (*doc.warnings, "EXIF_ORIENTATION_PRESENT")
+            warnings.append("EXIF_ORIENTATION_PRESENT")
+        for qwarn in quality_report["warnings"]:
+            if qwarn not in warnings:
+                warnings.append(qwarn)
+        doc.warnings = tuple(warnings)
+
         ocr_requested = bool(inp.options.get("run_ocr", False))
         if ocr_requested:
             self._run_ocr(inp, doc, section, info)
@@ -213,14 +329,31 @@ class ImageParser(BaseParser):
             doc.warnings = (*doc.warnings, "LOCAL_OCR_UNAVAILABLE")
             return
         try:
-            result = engine.run(inp.data, languages=str(inp.options.get("ocr_languages", "jpn+eng")))
+            result = engine.run(
+                inp.data,
+                languages=str(inp.options.get("ocr_languages", "jpn+eng")),
+                exif_orientation=info.exif_orientation,
+                source_width_px=info.width_px,
+                source_height_px=info.height_px,
+            )
         except TesseractUnavailable:
             doc.warnings = (*doc.warnings, "LOCAL_OCR_UNAVAILABLE")
             return
         except TimeoutError:
             raise MmiError("PARSE_TIMEOUT", "local OCR exceeded its deadline") from None
-        if info.exif_orientation != 1:
+
+        expected_inv_id = f"ocr:exif-inv-{info.exif_orientation}:1"
+        exif_inverse_applied = info.exif_orientation != 1 and result.transform_id == expected_inv_id
+        if info.exif_orientation != 1 and not exif_inverse_applied:
             doc.warnings = (*doc.warnings, "OCR_COORDINATES_EXIF_UNCORRECTED")
+
+        transform_matrix = (
+            [list(row) for row in exif_inverse_matrix(info.exif_orientation, info.width_px, info.height_px)]
+            if (info.exif_orientation == 1 or exif_inverse_applied)
+            else [[1, 0, 0], [0, 1, 0], [0, 0, 1]]
+        )
+
+        low_conf_count = 0
         for index, region in enumerate(result.regions[: inp.limits.max_ocr_regions], start=1):
             bbox = _normalized(region.left, region.top, region.left + region.width, region.top + region.height, info)
             locator = self._locator(
@@ -233,6 +366,10 @@ class ImageParser(BaseParser):
                 transform_id=result.transform_id,
                 layer="ocr",
             )
+            block_flags: list[str] = ["ocr_unverified"]
+            if region.confidence < OCR_LOW_CONFIDENCE_RAW_THRESHOLD:
+                block_flags.append("low_confidence")
+                low_conf_count += 1
             section.blocks.append(
                 TextBlock(
                     block_id=f"ocr:{index}",
@@ -242,6 +379,7 @@ class ImageParser(BaseParser):
                     recognition_confidence_raw=region.confidence,
                     extraction_method="ocr",
                     ordinal1=index,
+                    flags=tuple(block_flags),
                 )
             )
         doc.metadata["ocr"] = {
@@ -250,7 +388,14 @@ class ImageParser(BaseParser):
             "languages": result.languages,
             "languagePackDigest": result.language_pack_digest,
             "regions": len(result.regions),
+            "transformId": result.transform_id,
+            "transformMatrix": transform_matrix,
+            "exifInverseApplied": exif_inverse_applied,
+            "lowConfidenceThreshold": OCR_LOW_CONFIDENCE_THRESHOLD,
+            "lowConfidenceRegions": low_conf_count,
         }
+        if low_conf_count > 0 and "OCR_LOW_CONFIDENCE" not in doc.warnings:
+            doc.warnings = (*doc.warnings, "OCR_LOW_CONFIDENCE")
         if not result.regions:
             doc.warnings = (*doc.warnings, "OCR_NO_TEXT")
 

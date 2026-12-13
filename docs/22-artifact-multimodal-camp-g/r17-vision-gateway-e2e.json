@@ -1,0 +1,47 @@
+{
+  "round": "R17-01",
+  "generatedAt": "2026-12-12T14:29:00Z",
+  "status": "PASS",
+  "baseMain": "83bcb6420d5cf6aa627fcfc6d658b2879f32feff",
+  "previousPrHead": "edff25945058a5c0b2d72a2763e96857013dd25b",
+  "architecture": {
+    "singleModelGateway": true,
+    "rpcServer": "aiagent_gateways.servers.build_model_server",
+    "rpcMethods": [
+      "model.vision_attest",
+      "model.vision_invoke"
+    ],
+    "allowedCallerServices": [
+      "api",
+      "runtime"
+    ],
+    "apiCompositionRoot": "aiagent_api.app.create_app -> ModelGatewayVisionAdapter.from_rpc_client",
+    "arbitraryGatewayUrlBlockedInProduction": true,
+    "directProviderBypassBlocked": true
+  },
+  "e2eVerification": {
+    "testFile": "backend/tests/test_r17_vision_gateway_consent_budget_pg.py",
+    "testFunction": "test_r17_01_real_model_gateway_rpc_e2e_multi_process",
+    "processes": [
+      "FastAPI /v1/multimodal API (composition root)",
+      "Real ModelGateway RPC Server (build_model_server over authenticated internal RPC)",
+      "Live PostgreSQL 15 (migrations 0001..0072)",
+      "Local Provider HTTP Fixture (verifying exact outbound HTTP request count)"
+    ],
+    "verifiedControls": [
+      "Authenticated internal RPC (model.vision_attest / model.vision_invoke)",
+      "Tenant / Owner / Workspace / Artifact / Job / Run scope binding",
+      "Provider capability check (supports_vision + complete_vision)",
+      "Egress policy & credential authority enforcement",
+      "Data retention policy enforcement (zero_retention or explicit consent)",
+      "Redacted EXIF-stripped crop verification",
+      "Unknown-cost fail-closed (VISION_PRICING_UNKNOWN)",
+      "Timeout / cancellation / provider error safe settlement (UNKNOWN vs RELEASED)",
+      "Production rejection of untrusted HTTP gateway_url in both from_gateway_url() and __init__()"
+    ],
+    "result": "PASS"
+  },
+  "openExternalGates": [
+    "EXT-VISION-01"
+  ]
+}

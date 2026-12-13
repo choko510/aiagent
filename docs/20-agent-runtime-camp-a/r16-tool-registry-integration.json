@@ -1,0 +1,17 @@
+{
+  "schemaVersion": "1.0",
+  "task": "R16-10",
+  "generatedAtUtc": "2026-12-12T13:17:00Z",
+  "implementation": [
+    "backend/packages/domain/src/aiagent_domain/tool_registry.py"
+  ],
+  "verifiedControls": [
+    "build_default_tool_registry() wires register_camp_d_browser_contracts and register_camp_g_artifact_contracts",
+    "CAMP-D browser contracts registered under profiles=('browser', 'web') with builtin immutability",
+    "CAMP-G artifact/multimodal contracts registered with explicit schema and capability tags",
+    "Revoked tools fail closed until explicit unrevoke()"
+  ],
+  "testSuites": [
+    "backend/tests/test_camp_a_r16_closure_pg.py::test_r16_10_tool_registry_camp_d_and_camp_g_contracts"
+  ]
+}
