@@ -117,9 +117,7 @@ class AuthorizedEventWakeEnvelope(BaseModel):
         return ensure_utc(v, field_name="occurred_at")
 
     def dedup_key(self) -> str:
-        return sha256_hex(
-            f"{self.tenant_id}|{self.provider}|{self.stream_id}|{self.event_id}|{self.sequence}"
-        )
+        return sha256_hex(f"{self.tenant_id}|{self.provider}|{self.stream_id}|{self.event_id}|{self.sequence}")
 
 
 @dataclass(frozen=True)
@@ -660,7 +658,9 @@ class AutonomousDiscoveryLoop:
         )
 
     @staticmethod
-    def _slot_to_dict(slot: RadarDiscoverySlot, *, tenant_id: str, plan_id: str, strategy_version: str) -> dict[str, Any]:
+    def _slot_to_dict(
+        slot: RadarDiscoverySlot, *, tenant_id: str, plan_id: str, strategy_version: str
+    ) -> dict[str, Any]:
         return {
             "slotKey": slot.slot_key(tenant_id, plan_id, strategy_version),
             "provider_id": slot.provider_id,
@@ -747,9 +747,7 @@ class AutonomousDiscoveryLoop:
         # 1. Re-queue retryable unexplored slots (e.g. MAX_REQUESTS_REACHED / MAX_EXPLORATION_SLOTS_REACHED),
         #    never re-queuing permanently excluded or denied providers/categories.
         retryable_reasons = {"MAX_REQUESTS_REACHED", "MAX_EXPLORATION_SLOTS_REACHED", "MAX_CANDIDATES_REACHED"}
-        slot_by_key = {
-            s.slot_key(tenant_id, plan_id, self.strategy_version): s for s in current_slots
-        }
+        slot_by_key = {s.slot_key(tenant_id, plan_id, self.strategy_version): s for s in current_slots}
         for u in outcome.unexplored_slots:
             if u.get("reason") not in retryable_reasons:
                 continue
@@ -941,9 +939,7 @@ class AutonomousDiscoveryLoop:
         default_kind: EntityKind = target_classes[0] if target_classes else "product"
         default_region = regions[0] if regions else "JP"
 
-        executed_queries = self._collect_executed_queries(
-            principal, goal_id=goal_id, plan_id=plan_id, prior=prior
-        )
+        executed_queries = self._collect_executed_queries(principal, goal_id=goal_id, plan_id=plan_id, prior=prior)
 
         # Build slots for this cycle: Cycle 1 uses seed/initial slots; Cycle 2+ uses prior next_plan_json.
         slots: list[RadarDiscoverySlot] = []
@@ -1061,11 +1057,7 @@ class AutonomousDiscoveryLoop:
         candidates_json: list[dict[str, Any]] = []
         for cand in all_candidates:
             is_excluded_by_key = cand.candidate_key.lower() in exclusions.excluded_candidate_keys
-            is_new = (
-                not is_excluded_by_key
-                and cand.candidate_key not in seen_keys
-                and cand.record_key not in seen_keys
-            )
+            is_new = not is_excluded_by_key and cand.candidate_key not in seen_keys and cand.record_key not in seen_keys
             if is_new:
                 new_candidates.append(cand)
             d = cand.to_dict()
@@ -1137,7 +1129,9 @@ class AutonomousDiscoveryLoop:
                 strategy_version=self.strategy_version,
                 status=outcome.status,
                 slots_json=[
-                    self._slot_to_dict(s, tenant_id=principal.tenant_id, plan_id=plan_id, strategy_version=self.strategy_version)
+                    self._slot_to_dict(
+                        s, tenant_id=principal.tenant_id, plan_id=plan_id, strategy_version=self.strategy_version
+                    )
                     for s in slots
                 ],
                 explored_slots_json=list(outcome.explored_slots),

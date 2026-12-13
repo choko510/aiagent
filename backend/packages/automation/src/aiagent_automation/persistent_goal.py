@@ -183,8 +183,7 @@ def _filter_preferences_by_constraints(
     for key in sorted(preferences):
         kl = key.lower()
         conflict = any(
-            f"{kl}=" in c or f"{kl}:" in c or f"override {kl}" in c or f"ignore {kl}" in c
-            for c in lowered_constraints
+            f"{kl}=" in c or f"{kl}:" in c or f"override {kl}" in c or f"ignore {kl}" in c for c in lowered_constraints
         )
         if conflict:
             overridden.append(key)
@@ -1077,7 +1076,9 @@ class PostgresPersistentGoalStore:
                 goal_id, HeartbeatAction.SKIP_ACTIVE_TASK, llm_calls=0, reason="task already active"
             )
 
-        constraints_list = [str(x) for x in row["constraints_json"]] if isinstance(row["constraints_json"], list) else []
+        constraints_list = (
+            [str(x) for x in row["constraints_json"]] if isinstance(row["constraints_json"], list) else []
+        )
         prior_outcome = row["last_cycle_outcome_json"] if isinstance(row["last_cycle_outcome_json"], dict) else {}
         port = feedback_port or PostgresFeedbackPort(self._conn)
         fb = port.resolve(tenant_id=tenant_id, owner_user_id=uid, workspace_id=wid, goal_id=goal_id)

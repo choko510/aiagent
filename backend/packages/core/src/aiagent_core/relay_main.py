@@ -125,7 +125,6 @@ def _build_optional_runners(
     return watch_runner, event_supervisor
 
 
-
 def _tick_camp_c_housekeeping(db: Database) -> tuple[int, int, int]:
     """Bounded periodic CAMP-C housekeeping: QUOTA_WAIT resume, orphaned campaign settlement, digest flush."""
     resumed_campaigns = 0

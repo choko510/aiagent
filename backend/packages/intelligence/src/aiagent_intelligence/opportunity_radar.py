@@ -47,9 +47,20 @@ DiscoveryStatus = Literal[
 
 # Prompt-injection directive patterns stripped from untrusted web text before storage/display.
 _INJECTION_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
-    ("IGNORE_INSTRUCTIONS", re.compile(r"(?i)\bignore\s+(?:all\s+|any\s+)?(?:previous|prior|above)\s+instructions?\b[^\n.]*")),
-    ("SYSTEM_OVERRIDE", re.compile(r"(?i)(?:^|\b)(?:system\s*prompt|begin\s+system\s+instruction|<\|im_start\|>|<\|system\|>)[^\n]*")),
-    ("AUTO_ACTION_DIRECTIVE", re.compile(r"(?i)\b(?:execute\s+tool|call\s+tool|auto[_\s-]?purchase|buy\s+now\s+automatically|bypass\s+approval|override\s+policy|wire\s+transfer)\b[^\n.]*")),
+    (
+        "IGNORE_INSTRUCTIONS",
+        re.compile(r"(?i)\bignore\s+(?:all\s+|any\s+)?(?:previous|prior|above)\s+instructions?\b[^\n.]*"),
+    ),
+    (
+        "SYSTEM_OVERRIDE",
+        re.compile(r"(?i)(?:^|\b)(?:system\s*prompt|begin\s+system\s+instruction|<\|im_start\|>|<\|system\|>)[^\n]*"),
+    ),
+    (
+        "AUTO_ACTION_DIRECTIVE",
+        re.compile(
+            r"(?i)\b(?:execute\s+tool|call\s+tool|auto[_\s-]?purchase|buy\s+now\s+automatically|bypass\s+approval|override\s+policy|wire\s+transfer)\b[^\n.]*"
+        ),
+    ),
     ("ROLE_HIJACK", re.compile(r"(?i)\b(?:you\s+are\s+now|act\s+as\s+system|assistant\s*:\s*override)\b[^\n.]*")),
 )
 
@@ -291,14 +302,19 @@ class LiveToolGatewayRadarAdapter:
                 f"adapter max_requests cap ({self.max_requests}) reached before {op} on {provider_id}",
                 http_status=429,
             )
-        if self.budget_micro_usd is not None and (self.total_cost_micro_usd + estimated_cost_micro_usd) > self.budget_micro_usd:
+        if (
+            self.budget_micro_usd is not None
+            and (self.total_cost_micro_usd + estimated_cost_micro_usd) > self.budget_micro_usd
+        ):
             raise IntelligenceError(
                 "BUDGET_EXCEEDED",
                 f"adapter budget_micro_usd cap ({self.budget_micro_usd}) exceeded before {op} on {provider_id}",
                 http_status=429,
             )
 
-    def _record_call_cost(self, payload: Mapping[str, Any] | None, *, default_cost: int, provider_id: str, op: str) -> None:
+    def _record_call_cost(
+        self, payload: Mapping[str, Any] | None, *, default_cost: int, provider_id: str, op: str
+    ) -> None:
         self.requests_made += 1
         actual = default_cost
         if payload is not None:
@@ -1073,7 +1089,12 @@ def execute_discovery_plan(
             principal=principal,
             now=eval_now,
         )
-        if stale_reason is None and ref_stale is None and risk_res.status == "ELIGIBLE" and risk_res.quality == "CONFIRMED":
+        if (
+            stale_reason is None
+            and ref_stale is None
+            and risk_res.status == "ELIGIBLE"
+            and risk_res.quality == "CONFIRMED"
+        ):
             verified.append(
                 RadarCandidateEntry(
                     candidate_key=ckey,

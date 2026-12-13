@@ -95,7 +95,9 @@ def is_in_quiet_hours_tz(now_utc: datetime, tz_name: str, quiet_start_hour: int,
     return quiet_start_hour <= hr < quiet_end_hour
 
 
-def compute_quiet_window_exit_utc(now_utc: datetime, tz_name: str, quiet_start_hour: int, quiet_end_hour: int) -> datetime:
+def compute_quiet_window_exit_utc(
+    now_utc: datetime, tz_name: str, quiet_start_hour: int, quiet_end_hour: int
+) -> datetime:
     """Compute the UTC instant when the active quiet window exits in tz_name (handles midnight wrap, DST, leap days)."""
     utc_now = _ensure_utc(now_utc)
     if not is_in_quiet_hours_tz(utc_now, tz_name, quiet_start_hour, quiet_end_hour):
@@ -119,7 +121,6 @@ def compute_quiet_window_exit_utc(now_utc: datetime, tz_name: str, quiet_start_h
     if exit_utc <= utc_now:
         exit_utc = end_local.replace(fold=1).astimezone(UTC)
     return exit_utc
-
 
 
 def _enqueue_notification_safe_tx(
@@ -832,7 +833,9 @@ def route_notification_tx(
         NotificationIntent.REQUIRED_ALERT,
         NotificationIntent.ACTION_APPROVAL,
     )
-    outbox_priority = "critical" if is_critical else ("low" if intent_enum == NotificationIntent.LOW_PRIORITY else "standard")
+    outbox_priority = (
+        "critical" if is_critical else ("low" if intent_enum == NotificationIntent.LOW_PRIORITY else "standard")
+    )
     eff_source_kind = source_kind if source_kind in ("watch", "task", "campaign", "system") else "system"
 
     try:

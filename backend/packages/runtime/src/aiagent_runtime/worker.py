@@ -892,7 +892,9 @@ class RuntimeWorker:
                 max_cycles_cap = int(g["max_cycles"]) if g.get("max_cycles") is not None else None
                 if ok_cycle and max_cycles_cap is not None and next_cycles >= max_cycles_cap:
                     achieved = True
-                failed_cycle = db_terminal_status in ("FAILED", "ERROR", "EXPIRED") and not was_cancelled and not stale_rev
+                failed_cycle = (
+                    db_terminal_status in ("FAILED", "ERROR", "EXPIRED") and not was_cancelled and not stale_rev
+                )
                 prev_fail_count = int(g.get("consecutive_failures") or 0)
                 max_fail_limit = max(1, int(g.get("max_consecutive_failures") or 3))
                 next_fail_count = (prev_fail_count + 1) if failed_cycle else (0 if ok_cycle else prev_fail_count)
@@ -1107,7 +1109,9 @@ class RuntimeWorker:
         try:
             from aiagent_automation.pg_store import PostgresCampaignLifecycleCoordinator
 
-            reconciled += PostgresCampaignLifecycleCoordinator(self.db).reconcile_orphaned_campaign_tasks(batch=50, auto_dispatch=False)
+            reconciled += PostgresCampaignLifecycleCoordinator(self.db).reconcile_orphaned_campaign_tasks(
+                batch=50, auto_dispatch=False
+            )
         except Exception as exc:
             log(
                 logger,
@@ -1443,7 +1447,9 @@ class RuntimeWorker:
                         claim, "FAILED", result_summary=o.text, error_message=verify_err
                     )
                     self._settle_bound_persistent_goal(claim, "FAILED")
-                    self._settle_bound_campaign_task(claim, "FAILED", verified_success=False, error_code=verify_err or "VERIFICATION_FAILED")
+                    self._settle_bound_campaign_task(
+                        claim, "FAILED", verified_success=False, error_code=verify_err or "VERIFICATION_FAILED"
+                    )
                     return res
                 if target_status == "PARTIAL":
                     res = control.finish_segment(
@@ -1453,7 +1459,9 @@ class RuntimeWorker:
                         claim, "PARTIAL", result_summary=o.text, error_message=verify_err
                     )
                     self._settle_bound_persistent_goal(claim, "PARTIAL")
-                    self._settle_bound_campaign_task(claim, "PARTIAL", verified_success=False, error_code=verify_err or "VERIFICATION_PARTIAL")
+                    self._settle_bound_campaign_task(
+                        claim, "PARTIAL", verified_success=False, error_code=verify_err or "VERIFICATION_PARTIAL"
+                    )
                     return res
                 res = control.finish_segment(self.db, claim, "SUCCEEDED", result_text=o.text)
                 self._settle_child_delegation_if_any(claim, "SUCCEEDED", result_summary=o.text)
@@ -1517,7 +1525,13 @@ class RuntimeWorker:
                 return control.finish_segment(self.db, claim, "WAITING_INPUT")
             if o.status == "UNKNOWN_EFFECT":
                 res = control.finish_segment(self.db, claim, "WAITING_RECONCILIATION", error_code="UNKNOWN_EFFECT")
-                self._settle_bound_campaign_task(claim, "WAITING_RECONCILIATION", verified_success=False, effect_state="UNKNOWN", error_code="UNKNOWN_EFFECT")
+                self._settle_bound_campaign_task(
+                    claim,
+                    "WAITING_RECONCILIATION",
+                    verified_success=False,
+                    effect_state="UNKNOWN",
+                    error_code="UNKNOWN_EFFECT",
+                )
                 return res
             if o.status == "CANCELLED":
                 res = control.finish_segment(self.db, claim, "CANCELLED")
@@ -1545,7 +1559,9 @@ class RuntimeWorker:
                 res = control.finish_segment(self.db, claim, "BUDGET_EXHAUSTED", error_code="BUDGET_EXHAUSTED")
                 self._settle_child_delegation_if_any(claim, "BUDGET_EXHAUSTED", error_message="BUDGET_EXHAUSTED")
                 self._settle_bound_persistent_goal(claim, "BUDGET_EXHAUSTED")
-                self._settle_bound_campaign_task(claim, "BUDGET_EXHAUSTED", verified_success=False, error_code="BUDGET_EXHAUSTED")
+                self._settle_bound_campaign_task(
+                    claim, "BUDGET_EXHAUSTED", verified_success=False, error_code="BUDGET_EXHAUSTED"
+                )
                 return res
             if o.status == "STALEGOAL":
                 control.release(self.db, claim)
@@ -1556,7 +1572,9 @@ class RuntimeWorker:
                 res = control.finish_segment(self.db, claim, "FAILED", error_code=(o.detail or "ERROR")[:60])
                 self._settle_child_delegation_if_any(claim, "FAILED", error_message=(o.detail or "ERROR")[:60])
                 self._settle_bound_persistent_goal(claim, "FAILED")
-                self._settle_bound_campaign_task(claim, "FAILED", verified_success=False, error_code=(o.detail or "ERROR")[:60])
+                self._settle_bound_campaign_task(
+                    claim, "FAILED", verified_success=False, error_code=(o.detail or "ERROR")[:60]
+                )
                 return res
             control.release(self.db, claim)
             return "RETRY"  # ERROR / REBUILD exhausted: queue retry with backoff

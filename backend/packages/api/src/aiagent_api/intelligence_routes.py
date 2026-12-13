@@ -87,8 +87,6 @@ class RadarSlotInput(_Strict):
     admission: Literal["ALLOWED", "PENDING_REVIEW", "BLOCKED", "EXPIRED", "UNKNOWN"] = "ALLOWED"
 
 
-
-
 class AutonomousRadarRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     goal_id: str | None = Field(default=None, max_length=128)
@@ -462,7 +460,6 @@ def build_intelligence_router(
             raise _to_http(exc) from None
         return report.model_dump(mode="json")
 
-
     @router.post("/radar/autonomous")
     async def run_autonomous_radar(body: AutonomousRadarRequest, principal: P) -> dict[str, Any]:
         if radar_search_fn is None and radar_fetch_fn is None:
@@ -482,16 +479,10 @@ def build_intelligence_router(
 
         req_providers = frozenset(body.allowed_providers)
         eff_providers = (
-            (req_providers & radar_allowed_providers)
-            if radar_allowed_providers is not None
-            else req_providers
+            (req_providers & radar_allowed_providers) if radar_allowed_providers is not None else req_providers
         )
         req_domains = frozenset(body.allowed_domains)
-        eff_domains = (
-            (req_domains & radar_allowed_domains)
-            if radar_allowed_domains is not None
-            else req_domains
-        )
+        eff_domains = (req_domains & radar_allowed_domains) if radar_allowed_domains is not None else req_domains
         if not eff_providers:
             raise HTTPException(status_code=403, detail="PROVIDER_NOT_ALLOWED")
 
@@ -524,7 +515,5 @@ def build_intelligence_router(
         except IntelligenceError as exc:
             raise _to_http(exc) from None
         return dict(result)
-
-
 
     return router

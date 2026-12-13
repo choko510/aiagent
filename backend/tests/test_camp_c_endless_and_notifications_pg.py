@@ -208,9 +208,7 @@ def test_r7_verifier_gated_success_rejects_unverified_self_report(
 ) -> None:
     clock = FakeClock(datetime(2026, 12, 13, 10, 0, tzinfo=UTC))
     camp_id = f"camp-unverified-{uuid7()[:8]}"
-    store, _ctrl, task1_id = _create_and_dispatch_cycle1(
-        dbs, tenant, camp_id, clock, max_cycles=2, target_count=2
-    )
+    store, _ctrl, task1_id = _create_and_dispatch_cycle1(dbs, tenant, camp_id, clock, max_cycles=2, target_count=2)
     coord = PostgresCampaignLifecycleCoordinator(dbs["relay"], clock=clock)
 
     res = coord.settle_bound_task(
@@ -237,9 +235,7 @@ def test_r7_duplicate_settlement_and_orphan_crash_recovery_zero_duplicates(
 ) -> None:
     clock = FakeClock(datetime(2026, 12, 13, 10, 0, tzinfo=UTC))
     camp_id = f"camp-orphan-{uuid7()[:8]}"
-    store, _ctrl, task1_id = _create_and_dispatch_cycle1(
-        dbs, tenant, camp_id, clock, max_cycles=3, target_count=3
-    )
+    store, _ctrl, task1_id = _create_and_dispatch_cycle1(dbs, tenant, camp_id, clock, max_cycles=3, target_count=3)
     coord = PostgresCampaignLifecycleCoordinator(dbs["relay"], clock=clock)
 
     # Simulate worker crash/SIGKILL after marking agent.runs terminal but before settle_bound_task ran.
@@ -279,9 +275,7 @@ def test_r8_quota_wait_no_busy_loop_and_clean_resume(
     t0 = datetime(2026, 12, 13, 10, 0, tzinfo=UTC)
     clock = FakeClock(t0)
     camp_id = f"camp-quota-{uuid7()[:8]}"
-    store, _ctrl, task1_id = _create_and_dispatch_cycle1(
-        dbs, tenant, camp_id, clock, max_cycles=3, target_count=2
-    )
+    store, _ctrl, task1_id = _create_and_dispatch_cycle1(dbs, tenant, camp_id, clock, max_cycles=3, target_count=2)
     coord = PostgresCampaignLifecycleCoordinator(dbs["relay"], clock=clock)
     retry_after = (t0 + timedelta(minutes=5)).isoformat()
 
@@ -363,9 +357,7 @@ def test_r8_unknown_effect_guard_and_pause_cancel_fence(
 
     # Part 2: Pause/Cancel fence settles accounting cleanly and dispatches 0 new cycles.
     camp_paused = f"camp-cancel-{uuid7()[:8]}"
-    store_p, ctrl_p, task_p = _create_and_dispatch_cycle1(
-        dbs, tenant, camp_paused, clock, max_cycles=3, target_count=3
-    )
+    store_p, ctrl_p, task_p = _create_and_dispatch_cycle1(dbs, tenant, camp_paused, clock, max_cycles=3, target_count=3)
     ctrl_p.control(camp_paused, "STOP", expected_control_version=1)
     assert store_p.read(camp_paused).state == CampaignState.STOPPED
 

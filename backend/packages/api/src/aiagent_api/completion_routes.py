@@ -369,9 +369,7 @@ def build_completion_router(
                         workspace_id=str(sc.workspace_id),
                         goal_id=goal_id,
                     )
-                    existing_constraints = (
-                        list(existing.get("constraints_json") or []) if existing is not None else []
-                    )
+                    existing_constraints = list(existing.get("constraints_json") or []) if existing is not None else []
                     steered_constraints = [*existing_constraints, f"steer:{body.steer_note}"]
                 else:
                     steered_constraints = [*steered_constraints, f"steer:{body.steer_note}"]

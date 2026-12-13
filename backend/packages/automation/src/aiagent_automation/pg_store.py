@@ -403,6 +403,7 @@ class PostgresCampaignLifecycleCoordinator:
 
             # Pause / Cancel / Revoke / Terminal fence: settle accounting cleanly, dispatch 0 new cycles.
             if camp.state in _FENCED_CAMPAIGN_STATES or not camp.authorized:
+
                 def _settle_fenced(ag: Campaign) -> ResultState:
                     cy = next((x for x in ag.cycles if x.cycle_id == cycle_id), None)
                     res_state = (
@@ -571,7 +572,9 @@ class PostgresCampaignLifecycleCoordinator:
                 if evidence_refs is not None
                 else ([f"task:{task_id}:verified"] if strictly_verified else [])
             )
-            eff_gate = quality_gate_ref if quality_gate_ref is not None else ("verifier:passed" if strictly_verified else None)
+            eff_gate = (
+                quality_gate_ref if quality_gate_ref is not None else ("verifier:passed" if strictly_verified else None)
+            )
 
             try:
                 result_state = ctrl.complete_cycle(
@@ -679,7 +682,6 @@ class PostgresCampaignLifecycleCoordinator:
 
         return result_payload
 
-
     def dispatch_pending_campaigns(self, batch: int = 25) -> int:
         """Dispatch pending Cycle 2+ work items for RUNNING campaigns (called by aiagent_relay)."""
         bounded = max(1, min(batch, 200))
@@ -711,7 +713,11 @@ class PostgresCampaignLifecycleCoordinator:
                     workspace_id=wid,
                 )
                 snap = store.read(cid)
-                if snap is None or snap.state != CampaignState.ACTIVE or not any(o.status == "PENDING" for o in snap.outbox):
+                if (
+                    snap is None
+                    or snap.state != CampaignState.ACTIVE
+                    or not any(o.status == "PENDING" for o in snap.outbox)
+                ):
                     continue
                 queue = PostgresQueueDispatch(
                     self._db,

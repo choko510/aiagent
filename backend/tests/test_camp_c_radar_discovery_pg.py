@@ -579,8 +579,7 @@ def test_freshness_and_cross_source_contradictions_with_live_http(
     # Stale quote must NOT be promoted to verified_opportunities!
     assert len(outcome.verified_opportunities) == 0
     assert any(
-        (c.exclusion_reason or "").startswith(("EXPIRED_QUOTE:", "STALE_QUOTE_AGE:"))
-        for c in outcome.needs_review
+        (c.exclusion_reason or "").startswith(("EXPIRED_QUOTE:", "STALE_QUOTE_AGE:")) for c in outcome.needs_review
     )
     assert any(w.startswith("PRICE_CONTRADICTION:") for w in outcome.contradiction_warnings)
     assert any(w.startswith("STOCK_CONTRADICTION:") for w in outcome.contradiction_warnings)
