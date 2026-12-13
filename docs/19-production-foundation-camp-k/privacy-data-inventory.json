@@ -10,12 +10,12 @@
   "countsByStorageKind": {
     "audit_log": 1,
     "blob_store": 1,
-    "postgres": 21,
+    "postgres": 22,
     "tombstone_log": 2
   },
   "countsByErasureMode": {
     "anonymize": 3,
-    "delete": 6,
+    "delete": 7,
     "retain_with_justification": 16
   },
   "countsByExportMode": {
@@ -23,12 +23,12 @@
     "excluded_compliance_log": 1,
     "excluded_derived_index": 1,
     "metadata_redacted": 4,
-    "stream_jsonl": 18
+    "stream_jsonl": 19
   },
-  "exportableStoreCount": 22,
-  "erasableStoreCount": 9,
+  "exportableStoreCount": 23,
+  "erasableStoreCount": 10,
   "retentionSupportedCount": 6,
-  "restoreReappearancePreventionCount": 15,
+  "restoreReappearancePreventionCount": 16,
   "stores": [
     {
       "store_id": "pg_workspaces",
@@ -222,7 +222,8 @@
       "implemented_tables": [
         "agent.persistent_goals",
         "agent.persistent_goal_events",
-        "agent.persistent_goal_settlements"
+        "agent.persistent_goal_settlements",
+        "agent.discovery_frontiers"
       ],
       "secret_redaction_rule": "scrub_keys_and_tokens",
       "description": "Persistent autonomous goal definitions, dispatch events, and cost settlement records.",
@@ -234,7 +235,8 @@
       "implementedTables": [
         "agent.persistent_goals",
         "agent.persistent_goal_events",
-        "agent.persistent_goal_settlements"
+        "agent.persistent_goal_settlements",
+        "agent.discovery_frontiers"
       ]
     },
     {
@@ -484,7 +486,10 @@
         "agent.connector_credential_refs",
         "agent.connector_oauth_states",
         "agent.connector_manifests",
-        "agent.connector_control_nonces"
+        "agent.connector_control_nonces",
+        "agent.connector_quota_cooldowns",
+        "agent.connector_quota_erasure_ledger",
+        "agent.connector_quota_reservations"
       ],
       "secret_redaction_rule": "metadata_only_never_export_secrets_or_nonces",
       "description": "Connector connection and X-connector credential reference metadata (secrets never exported; revoked out-of-band).",
@@ -498,7 +503,10 @@
         "agent.connector_credential_refs",
         "agent.connector_oauth_states",
         "agent.connector_manifests",
-        "agent.connector_control_nonces"
+        "agent.connector_control_nonces",
+        "agent.connector_quota_cooldowns",
+        "agent.connector_quota_erasure_ledger",
+        "agent.connector_quota_reservations"
       ]
     },
     {
@@ -557,7 +565,8 @@
         "agent.automation_watch_slots",
         "agent.watch_change_baselines",
         "agent.watch_change_decisions",
-        "agent.automation_campaigns"
+        "agent.automation_campaigns",
+        "agent.campaign_task_bindings"
       ],
       "secret_redaction_rule": "scrub_keys_and_tokens",
       "description": "Event subscriptions, scheduled watches, change baselines, and automation campaign definitions.",
@@ -572,7 +581,8 @@
         "agent.automation_watch_slots",
         "agent.watch_change_baselines",
         "agent.watch_change_decisions",
-        "agent.automation_campaigns"
+        "agent.automation_campaigns",
+        "agent.campaign_task_bindings"
       ]
     },
     {
@@ -833,7 +843,8 @@
         "agent.agent_recipe_runs",
         "agent.plugin_packages",
         "agent.plugin_publisher_keys",
-        "agent.run_learning_pins"
+        "agent.run_learning_pins",
+        "agent.procedural_memory_extraction_executions"
       ]
     },
     {

@@ -2916,7 +2916,10 @@ class PrivacyService:
                 (tenant_id, *art_extra),
                 batch_size=batch_size,
             ):
-                yield "discovery_frontiers", [_scrub_secrets(dict(r)) for r in page]
+                yield (
+                    "persistent_goals",
+                    [{"record_kind": "discovery_frontier", **_scrub_secrets(dict(r))} for r in page],
+                )
 
         # 12. Intelligence assessments & evidence (pg_intel_evidence)
         if _can_query_table(conn, "agent.intel_assessments", "SELECT"):

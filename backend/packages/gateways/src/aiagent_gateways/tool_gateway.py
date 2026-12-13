@@ -131,13 +131,17 @@ class ToolGateway:
         mcp_authority: Any = None,
         ntlint_dry_run_service: NtlintDryRunService | None = None,
         governor: ResourceGovernor | None = None,
+        test_goal_policy_resolver: Any = None,
     ) -> None:
         if development_git_enabled and config.profile() == "production":
             raise ValueError("Git commit requires verified production isolation")
+        if test_goal_policy_resolver is not None and config.profile() == "production":
+            raise ValueError("test_goal_policy_resolver is forbidden in production")
         self.db, self.executors, self.sentinel = db, executors, sentinel
         self.ttl, self.max_tool_calls = approval_ttl_s, max_tool_calls
         self._development_git_enabled = development_git_enabled
         self._ntlint_dry_run_service = ntlint_dry_run_service
+        self._test_goal_policy_resolver = test_goal_policy_resolver
         # Internal-only per-async-call executor binding for the already admitted
         # dry-run proposal. ContextVar is copied into asyncio.to_thread.
         self._sandbox_executor_override: contextvars.ContextVar[Executor | None] = contextvars.ContextVar(
@@ -1232,6 +1236,7 @@ class ToolGateway:
         )
 
         from .goal_authority import (
+            GoalAuthorityUnavailableError,
             RootRunUnresolvedError,
             enforce_goal_policy,
             resolve_persistent_goal_policy,
@@ -1336,8 +1341,13 @@ class ToolGateway:
                 if str(resolved_meta["tenant_id"]) != claim.tenant_id or str(resolved_meta["workspace_id"]) != ws_id:
                     return "DENIED", "PLUGIN_SCOPE_MISMATCH"
 
-                # W3-C-02: Enforce Persistent Goal tool & active-state authority on Plugin tools
-                goal_policy = resolve_persistent_goal_policy(conn, claim.tenant_id, claim.task_id, claim.goal_revision)
+                # W3-C-02 / W4-I00: Enforce Persistent Goal tool & active-state authority on Plugin tools (fail-closed)
+                try:
+                    goal_policy = resolve_persistent_goal_policy(
+                        conn, claim.tenant_id, claim.task_id, claim.goal_revision
+                    )
+                except GoalAuthorityUnavailableError as exc:
+                    return "DENIED", exc.code
                 ok_goal, goal_reason = enforce_goal_policy(goal_policy, tool_name=tool)
                 if not ok_goal:
                     return "DENIED", goal_reason
@@ -1657,24 +1667,41 @@ class ToolGateway:
         if prop is None or prop[0].get("name") != tool or prop[0].get("args") != args:
             raise RpcError("NOT_IN_HEAD", "tool call is not a committed proposal or differs from it")
         stream = prop[1]
-        from .goal_authority import enforce_goal_policy, resolve_persistent_goal_policy
+        from .goal_authority import (
+            GoalAuthorityUnavailableError,
+            enforce_goal_policy,
+            resolve_persistent_goal_policy,
+        )
 
-        def _check_mcp_goal() -> tuple[bool, str]:
-            if not hasattr(self.db, "tx"):
-                return True, ""
-            with self.db.tx(claim.tenant_id) as conn:
-                gp = resolve_persistent_goal_policy(conn, claim.tenant_id, claim.task_id, claim.goal_revision)
-                prov = args.get("providerId") or args.get("provider")
-                return enforce_goal_policy(
-                    gp,
-                    tool_name=tool,
-                    provider_id=str(prov) if prov is not None else None,
-                    check_provider=True,
-                )
+        def _check_goal_chokepoint() -> tuple[bool, str]:
+            prov = args.get("providerId") or args.get("provider")
+            is_provider_tool = (
+                tool in ("connector_invoke_readonly", "connector_call", "web_search")
+                or tool.startswith(("mcp_", "mcp."))
+                or prov is not None
+            )
+            if self._test_goal_policy_resolver is not None:
+                gp = self._test_goal_policy_resolver(claim, tool, args)
+            else:
+                if self.db is None or not hasattr(self.db, "tx"):
+                    return False, "GOAL_AUTHORITY_UNAVAILABLE"
+                try:
+                    with self.db.tx(claim.tenant_id) as conn:
+                        gp = resolve_persistent_goal_policy(conn, claim.tenant_id, claim.task_id, claim.goal_revision)
+                except GoalAuthorityUnavailableError as exc:
+                    return False, exc.code
+                except Exception:
+                    return False, "GOAL_AUTHORITY_DB_ERROR"
+            return enforce_goal_policy(
+                gp,
+                tool_name=tool,
+                provider_id=str(prov) if prov is not None else None,
+                check_provider=is_provider_tool,
+            )
 
-        ok_mcp_goal, mcp_goal_reason = await asyncio.to_thread(_check_mcp_goal)
-        if not ok_mcp_goal:
-            return await asyncio.to_thread(self._deny, claim, tool_call_id, tool, mcp_goal_reason, stream)
+        ok_goal_all, goal_reason_all = await asyncio.to_thread(_check_goal_chokepoint)
+        if not ok_goal_all:
+            return await asyncio.to_thread(self._deny, claim, tool_call_id, tool, goal_reason_all, stream)
         if hit is not None:
             import json
 
@@ -1689,28 +1716,6 @@ class ToolGateway:
             tool in ALL_REGISTERED_TOOLS and ALL_REGISTERED_TOOLS[tool].executor == "camp_d_browser"
         ):
             return await asyncio.to_thread(self._deny, claim, tool_call_id, tool, "STEP4_NOT_INTEGRATED", stream)
-
-        def _check_goal_chokepoint() -> tuple[bool, str]:
-            if not hasattr(self.db, "tx"):
-                return True, ""
-            with self.db.tx(claim.tenant_id) as conn:
-                gp = resolve_persistent_goal_policy(conn, claim.tenant_id, claim.task_id, claim.goal_revision)
-                prov = args.get("providerId") or args.get("provider")
-                is_provider_tool = (
-                    tool in ("connector_invoke_readonly", "connector_call", "web_search")
-                    or tool.startswith(("mcp_", "mcp."))
-                    or prov is not None
-                )
-                return enforce_goal_policy(
-                    gp,
-                    tool_name=tool,
-                    provider_id=str(prov) if prov is not None else None,
-                    check_provider=is_provider_tool,
-                )
-
-        ok_goal_all, goal_reason_all = await asyncio.to_thread(_check_goal_chokepoint)
-        if not ok_goal_all:
-            return await asyncio.to_thread(self._deny, claim, tool_call_id, tool, goal_reason_all, stream)
         pending = await asyncio.to_thread(self._load_durable_mcp_pending, claim, tool_call_id)
         if pending is not None:
             pending_spec, pending_context = pending

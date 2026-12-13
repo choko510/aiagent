@@ -2440,13 +2440,22 @@ class ModelGateway:
             and isinstance(req_task_id, str)
             and req_task_id
         ):
-            from .goal_authority import enforce_goal_policy, resolve_persistent_goal_policy
+            from .goal_authority import (
+                GoalAuthorityUnavailableError,
+                enforce_goal_policy,
+                resolve_persistent_goal_policy,
+            )
 
             def _load_mg_goal_policy() -> Any:
+                if not hasattr(self.db, "tx"):
+                    raise GoalAuthorityUnavailableError("GOAL_AUTHORITY_UNAVAILABLE", "db lacks .tx")
                 with self.db.tx(req_tid) as conn:
                     return resolve_persistent_goal_policy(conn, req_tid, req_task_id, req_goal_rev)
 
-            goal_policy = await asyncio.to_thread(_load_mg_goal_policy)
+            try:
+                goal_policy = await asyncio.to_thread(_load_mg_goal_policy)
+            except GoalAuthorityUnavailableError as exc:
+                raise RpcError(exc.code) from exc
             ok_state, state_reason = enforce_goal_policy(goal_policy)
             if not ok_state:
                 raise RpcError(state_reason)
