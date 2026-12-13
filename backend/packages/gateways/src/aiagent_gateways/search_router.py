@@ -2214,6 +2214,9 @@ def search_executor_from_env(
     )
     if router.providers:
         return SearchRouterExecutor(router=router, proxy=proxy, allow_private_addrs=allow_private_addrs)
-    if allow_mock or config.profile() == "test":
+    explicit_dev_mock = (
+        config.profile() == "development" and os.environ.get("AIAGENT_SEARCH_BACKEND", "").strip().lower() == "mock"
+    )
+    if allow_mock or config.profile() == "test" or explicit_dev_mock:
         return MockSearchExecutor(allow_mock=True)
     return SearchRouterExecutor(router=router, proxy=proxy, allow_private_addrs=allow_private_addrs)
