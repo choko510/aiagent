@@ -780,7 +780,21 @@ def test_r17_04_scoped_plugin_authority_rotation_vs_revocation_and_tool_gateway(
         assert "expired" in reason_exp
         del pkg_a_v1
     finally:
-        for _d in (locals().get("owner_db"), locals().get("api_db"), locals().get("rt_db"), locals().get("gw_db")):
+        _b = locals().get("binder")
+        _t = locals().get("tid")
+        if _b is not None and _t is not None:
+            for _pid in ("calc-plug", "other-plug"):
+                try:
+                    _b.unbind_plugin(tenant_id=_t, plugin_id=_pid)
+                except Exception:
+                    pass
+        for _d in (
+            locals().get("owner_db"),
+            locals().get("api_db"),
+            locals().get("rt_db"),
+            locals().get("gw_db"),
+            locals().get("mgw_db"),
+        ):
             if _d is not None:
                 _d.close()
         drop_database(env)
