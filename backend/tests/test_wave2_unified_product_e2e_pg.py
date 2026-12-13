@@ -155,7 +155,7 @@ def _seed_tenant_user_workspace_run(
 
 def test_w2_02_migration_v71_to_v74_upgrade_down_up_and_force_rls(monkeypatch: pytest.MonkeyPatch) -> None:
     """W2-02: Upgrade v71 -> v74 preserving existing data, down/up 74->71->74, FORCE RLS on all 15 Wave-2 tables."""
-    assert migrate.APP_SCHEMA_VERSION == 74
+    assert migrate.APP_SCHEMA_VERSION == 75
     admin_url, db_name, dsn = _create_temp_db("wave2_mig")
     try:
         # 1. Apply 0001..0071 only (baseline main)
@@ -171,11 +171,11 @@ def test_w2_02_migration_v71_to_v74_upgrade_down_up_and_force_rls(monkeypatch: p
 
         # 2. Upgrade v71 -> v74
         upgraded = migrate.up(dsn)
-        assert upgraded == [72, 73, 74]
+        assert upgraded == [72, 73, 74, 75]
 
         with psycopg.connect(dsn) as conn:
             ver = conn.execute("SELECT schema_version FROM agent.schema_control").fetchone()[0]
-            assert ver == 74
+            assert ver == 75
 
             # Existing v71 data preserved
             row = conn.execute(
@@ -202,10 +202,10 @@ def test_w2_02_migration_v71_to_v74_upgrade_down_up_and_force_rls(monkeypatch: p
         # 3. Down 74 -> 71 and re-apply 72, 73, 74
         monkeypatch.setenv("AIAGENT_ALLOW_DOWN", "1")
         reverted = migrate.down(dsn, to=71)
-        assert reverted == [74, 73, 72]
+        assert reverted == [75, 74, 73, 72]
 
         reapplied = migrate.up(dsn)
-        assert reapplied == [72, 73, 74]
+        assert reapplied == [72, 73, 74, 75]
         assert migrate.up(dsn) == []
 
         # Pre-upgrade v71 data still intact after down/up roundtrip

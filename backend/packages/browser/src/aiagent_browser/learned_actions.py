@@ -156,8 +156,12 @@ _SENSITIVE_VALUE_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(r"\bBearer\s+[A-Za-z0-9._\-~+/]+=*", re.IGNORECASE),
     re.compile(r"\beyJ[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{5,}\b"),
     re.compile(r"\b(?:sk|pk|rk|ghp|gho|ghu|glpat|xoxb|xoxp|AIza)[A-Za-z0-9_\-]{12,}\b"),
-    # Cookie / session headers
+    # Cookie / session headers & query/kv auth tokens
     re.compile(r"\b(?:sessionid|jsessionid|connect\.sid|auth_token|csrftoken)\s*=\s*[^;\s]+", re.IGNORECASE),
+    re.compile(
+        r"\b(?:access_token|refresh_token|id_token|api_key|apikey|session_token|token|password|passwd|secret)\s*=\s*[^&\s;]+",
+        re.IGNORECASE,
+    ),
     # Email PII
     re.compile(r"\b[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}\b"),
     # US SSN
@@ -377,7 +381,9 @@ def sanitize_and_validate_step(
     act = step.action.strip().lower()
     if not act:
         raise RecipeError("step action must be non-empty")
-    if is_sensitive_selector(step.selector or "") or (step.role_name and is_sensitive_selector(step.role_name)):
+    if act != "navigate" and (
+        is_sensitive_selector(step.selector or "") or (step.role_name and is_sensitive_selector(step.role_name))
+    ):
         raise RecipeError(f"sensitive input selector {step.selector!r} cannot be recorded")
 
     if act in FORBIDDEN_REPLAY_ACTIONS:
@@ -536,6 +542,7 @@ class LearnedActionRecord:
     expires_at: str | None = None
     active: bool = True
     landmarks: tuple[str, ...] = ()
+    requires_reauthorization: bool = True
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -559,6 +566,7 @@ class LearnedActionRecord:
             "expires_at": self.expires_at,
             "active": self.active,
             "landmarks": list(self.landmarks),
+            "requires_reauthorization": self.requires_reauthorization,
         }
 
     @classmethod
@@ -586,6 +594,7 @@ class LearnedActionRecord:
             expires_at=str(raw["expires_at"]) if raw.get("expires_at") else None,
             active=bool(raw.get("active", True)),
             landmarks=tuple(str(x) for x in (raw.get("landmarks") or ())),
+            requires_reauthorization=bool(raw.get("requires_reauthorization", True)),
         )
 
 
@@ -799,6 +808,7 @@ def serialize_record_to_pg_steps(record: LearnedActionRecord) -> list[dict[str, 
                 "preconditions": record.preconditions.to_dict(),
                 "postconditions": record.postconditions.to_dict(),
                 "landmarks": list(record.landmarks),
+                "requires_reauthorization": record.requires_reauthorization,
             },
         }
     return raw_steps
@@ -870,6 +880,7 @@ def deserialize_pg_row_to_record(row: Any) -> LearnedActionRecord:
         expires_at=expires_at,
         active=active,
         landmarks=tuple(str(x) for x in (meta.get("landmarks") or ())),
+        requires_reauthorization=bool(meta.get("requires_reauthorization", True)),
     )
 
 
@@ -896,6 +907,7 @@ class RunSessionFence:
     owner_id: str
     active: bool = True
     lease_epoch: str | None = None
+    workspace_id: str | None = None
 
 
 @dataclass(frozen=True)
@@ -912,6 +924,226 @@ StepExecuteFn = Callable[[RunSessionFence, RecordedBrowserStep], Awaitable[dict[
 OriginAuthorizeFn = Callable[[RunSessionFence, str], Awaitable[bool]]
 ApprovalAuthorizeFn = Callable[[RunSessionFence, RecordedBrowserStep], Awaitable[bool]]
 PostconditionObserveFn = Callable[[RunSessionFence], Awaitable[dict[str, Any]]]
+
+
+_LOGIN_OR_AUTH_ACTIONS: frozenset[str] = frozenset({"login", "authenticate", "change_password"})
+
+
+def _is_sensitive_run_step(raw: RecordedBrowserStep | dict[str, Any]) -> bool:
+    """Returns True when a recorded run step is a login/auth input or targets a sensitive DOM field."""
+    if isinstance(raw, RecordedBrowserStep):
+        act = raw.action.strip().lower()
+        if act in _LOGIN_OR_AUTH_ACTIONS:
+            return True
+        if act != "navigate" and (
+            is_sensitive_selector(raw.selector or "") or (raw.role_name and is_sensitive_selector(raw.role_name))
+        ):
+            return True
+        dom_attrs = raw.params.get("dom_attributes") or raw.params.get("domAttributes")
+        return bool(isinstance(dom_attrs, dict) and is_sensitive_dom_attributes(dom_attrs))
+
+    act = str(raw.get("action") or raw.get("op") or "").strip().lower()
+    if act in _LOGIN_OR_AUTH_ACTIONS:
+        return True
+    selector = str(raw.get("selector") or "").strip()
+    role_name = str(raw.get("role_name") or "").strip()
+    if act != "navigate" and (is_sensitive_selector(selector) or (role_name and is_sensitive_selector(role_name))):
+        return True
+    for attr_key in ("dom_attributes", "domAttributes", "attributes"):
+        dom_attrs = raw.get(attr_key)
+        if isinstance(dom_attrs, dict) and is_sensitive_dom_attributes(dom_attrs):
+            return True
+    params = raw.get("params")
+    if isinstance(params, dict):
+        for attr_key in ("dom_attributes", "domAttributes", "attributes"):
+            dom_attrs = params.get(attr_key)
+            if isinstance(dom_attrs, dict) and is_sensitive_dom_attributes(dom_attrs):
+                return True
+        intent_hint = str(params.get("intentHint") or raw.get("intentHint") or "").strip().lower()
+        if any(tok in intent_hint for tok in ("login", "sign_in", "signin", "password", "authenticate")):
+            return True
+    return False
+
+
+def sanitize_run_to_learned_action_candidate(
+    *,
+    tenant_id: str,
+    owner_id: str,
+    workspace_id: str = "",
+    origin: str,
+    intent: str,
+    fingerprint: DomFingerprint,
+    steps: Sequence[RecordedBrowserStep | dict[str, Any]],
+    verified_run: bool = True,
+    preconditions: ActionPreconditions | None = None,
+    postconditions: ActionPostcondition | None = None,
+    expires_at: str | None = None,
+    allow_state_mutating: bool = False,
+    allow_approval_gated: bool = False,
+    action_id: str | None = None,
+) -> LearnedActionRecord:
+    """Convert a verified browser run into a sanitized LearnedActionRecord candidate (CAMP-B R11).
+
+    Strips login inputs, passwords, cookies, auth tokens, bearer headers, and sensitive DOM fields,
+    enforces the read-only allowlist by default, and always marks requires_reauthorization=True.
+    """
+    if not verified_run:
+        raise RecipeError("only verified browser runs can be converted into learned action candidates")
+    norm_origin = _normalize_origin(origin or fingerprint.origin)
+    if not norm_origin:
+        raise RecipeError("origin must be non-empty")
+
+    filtered_steps: list[RecordedBrowserStep | dict[str, Any]] = []
+    for raw in steps:
+        if _is_sensitive_run_step(raw):
+            continue
+        if isinstance(raw, dict):
+            cleaned_raw: dict[str, Any] = {}
+            for k, v in raw.items():
+                ks = str(k)
+                if _is_sensitive_key(ks) or ks in ("headers", "cookies", "storage_state", "storageState"):
+                    # Preserve non-sensitive headers only after stripping auth/cookie/token keys
+                    if ks == "headers" and isinstance(v, dict):
+                        safe_headers = sanitize_step_params(v)
+                        if safe_headers:
+                            cleaned_raw[ks] = safe_headers
+                    continue
+                if ks in ("dom_attributes", "domAttributes", "attributes"):
+                    continue
+                if isinstance(v, str):
+                    cleaned_raw[ks] = sanitize_text_value(v)
+                elif isinstance(v, dict):
+                    cleaned_raw[ks] = sanitize_step_params(v)
+                else:
+                    cleaned_raw[ks] = v
+            filtered_steps.append(cleaned_raw)
+        else:
+            filtered_steps.append(
+                RecordedBrowserStep(
+                    step_id=raw.step_id,
+                    action=raw.action,
+                    selector=sanitize_text_value(raw.selector),
+                    required_capability=raw.required_capability,
+                    params=sanitize_step_params(dict(raw.params), redact_fill_value=(raw.action == "fill")),
+                    kind=raw.kind,
+                    role_name=sanitize_text_value(raw.role_name) if raw.role_name is not None else None,
+                    side_effect_class=raw.side_effect_class,
+                    requires_approval=raw.requires_approval,
+                )
+            )
+
+    if not filtered_steps:
+        raise RecipeError("no safe non-sensitive steps remain after sanitizing browser run")
+
+    sanitized_steps, side_effect_class, requires_approval = validate_and_sanitize_steps(
+        filtered_steps,
+        allow_state_mutating=allow_state_mutating,
+        allow_approval_gated=allow_approval_gated,
+    )
+    now_iso = datetime.now(UTC).isoformat()
+    pre = preconditions or ActionPreconditions(
+        origin=norm_origin,
+        url_path_pattern=fingerprint.url_pattern,
+        required_selectors=tuple(s.selector for s in sanitized_steps if s.selector and s.action != "navigate"),
+        required_landmarks=fingerprint.landmarks,
+    )
+    post = postconditions or ActionPostcondition()
+    return LearnedActionRecord(
+        action_id=action_id or str(uuid.uuid4()),
+        tenant_id=tenant_id,
+        owner_id=owner_id,
+        workspace_id=workspace_id,
+        origin=norm_origin,
+        intent=intent,
+        steps=sanitized_steps,
+        preconditions=pre,
+        postconditions=post,
+        selector=sanitized_steps[0].selector,
+        dom_fingerprint=fingerprint.dom_hash,
+        aria_fingerprint=fingerprint.aria_hash,
+        version=1,
+        side_effect_class=side_effect_class,
+        requires_approval=requires_approval,
+        created_at=now_iso,
+        updated_at=now_iso,
+        expires_at=expires_at,
+        active=True,
+        landmarks=fingerprint.landmarks,
+        requires_reauthorization=True,
+    )
+
+
+async def verify_replay_authority(
+    *,
+    record: LearnedActionRecord,
+    fence: RunSessionFence,
+    current_origin: str,
+    authorize_step: StepAuthorizeFn,
+    current_workspace_id: str | None = None,
+    authorize_origin: OriginAuthorizeFn | None = None,
+    authorize_approval: ApprovalAuthorizeFn | None = None,
+    revoked_action_ids: frozenset[str] | set[str] = frozenset(),
+) -> tuple[bool, str, dict[str, Any]]:
+    """Enforce RunSessionFence, owner/workspace/origin match, non-revoked status, and per-step ToolGateway re-auth (CAMP-B R11)."""
+    if not record.active or record.action_id in revoked_action_ids:
+        return False, "REPLAY_AUTHORIZATION_DENIED", {"denialReason": "action_revoked_or_inactive"}
+
+    if record.expires_at:
+        try:
+            exp_dt = datetime.fromisoformat(record.expires_at.replace("Z", "+00:00"))
+            if exp_dt <= datetime.now(UTC):
+                return False, "REPLAY_AUTHORIZATION_DENIED", {"denialReason": "action_expired"}
+        except ValueError:
+            return False, "REPLAY_AUTHORIZATION_DENIED", {"denialReason": "action_expiry_invalid"}
+
+    if not fence.active or fence.tenant_id != record.tenant_id or fence.owner_id != record.owner_id:
+        return False, "REPLAY_AUTHORIZATION_DENIED", {"denialReason": "fence_inactive_or_scope_mismatch"}
+
+    effective_ws = current_workspace_id if current_workspace_id is not None else fence.workspace_id
+    if record.workspace_id and effective_ws != record.workspace_id:
+        return False, "REPLAY_AUTHORIZATION_DENIED", {"denialReason": "workspace_mismatch"}
+
+    if _normalize_origin(current_origin) != _normalize_origin(record.origin):
+        return False, "REPLAY_AUTHORIZATION_DENIED", {"denialReason": "origin_mismatch"}
+
+    if authorize_origin is not None and not await authorize_origin(fence, record.origin):
+        return False, "REPLAY_AUTHORIZATION_DENIED", {"denialReason": "origin_policy_denied"}
+
+    if not record.steps:
+        return False, "REPLAY_AUTHORIZATION_DENIED", {"denialReason": "empty_steps"}
+
+    authorized_steps: list[str] = []
+    for step in record.steps:
+        step_act = step.action.strip().lower()
+        step_sec, policy_req_approval = classify_step_policy(
+            step_act,
+            selector=step.selector,
+            kind=step.kind,
+            role_name=step.role_name,
+            intent_hint=str(step.params.get("intentHint") or ""),
+        )
+        needs_approval = (
+            step.requires_approval
+            or policy_req_approval
+            or record.requires_approval
+            or step_act in FORBIDDEN_REPLAY_ACTIONS
+            or step_sec == ActionSideEffectClass.EXTERNAL_COMMIT.value
+        )
+        if needs_approval and (authorize_approval is None or not await authorize_approval(fence, step)):
+            return (
+                False,
+                "REPLAY_AUTHORIZATION_DENIED",
+                {"denialReason": "approval_required_or_revoked", "stepId": step.step_id, "action": step_act},
+            )
+        if not await authorize_step(fence, step):
+            return (
+                False,
+                "REPLAY_AUTHORIZATION_DENIED",
+                {"denialReason": "step_authorization_denied", "stepId": step.step_id},
+            )
+        authorized_steps.append(step.step_id)
+
+    return True, "authorized", {"stepsAuthorized": len(authorized_steps), "stepIds": authorized_steps}
 
 
 class LearnedBrowserActionEngine:
@@ -1103,8 +1335,9 @@ class LearnedBrowserActionEngine:
                 fallback_recommended=True,
             )
 
-        # 1. Re-verify active fence & tenant/owner scope (LBA-004)
-        if not fence.active or fence.tenant_id != rec.tenant_id or fence.owner_id != rec.owner_id:
+        # 1. Re-verify active fence & tenant/owner/workspace scope (LBA-004, CAMP-B R11)
+        ws_mismatch = bool(rec.workspace_id and fence.workspace_id is not None and fence.workspace_id != rec.workspace_id)
+        if not fence.active or fence.tenant_id != rec.tenant_id or fence.owner_id != rec.owner_id or ws_mismatch:
             return LearnedReplayResult(
                 status="denied",
                 reason="REPLAY_AUTHORIZATION_DENIED",

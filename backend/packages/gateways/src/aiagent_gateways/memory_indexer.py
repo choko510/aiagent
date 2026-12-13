@@ -8,7 +8,7 @@ import concurrent.futures
 import json
 import logging
 import os
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from datetime import UTC, datetime, timedelta
 from hashlib import sha256
 from typing import Any, Literal
@@ -524,8 +524,10 @@ class MemoryExtractionWorker:
         key_ring: KeyRing | None = None,
         poll_interval_s: float = 1.0,
         retention_hours: int = 24,
+        feedback_db: Database | None = None,
     ) -> None:
         self.db = db
+        self.feedback_db = feedback_db
         self.worker_id = worker_id
         self.complete_fn = complete_fn
         self.ingest_put_fn = ingest_put_fn
@@ -672,6 +674,88 @@ class MemoryExtractionWorker:
         with self.db.tx() as c:
             row = c.execute("SELECT agent.memory_extract_purge_expired_facts(%s) AS n", (limit,)).fetchone()
             return int(row["n"]) if row is not None else 0
+
+    def _load_active_feedback_entries(
+        self,
+        *,
+        tenant_id: str,
+        owner_user_id: str,
+        workspace_id: str,
+    ) -> dict[str, Any]:
+        """Load active, non-expired, non-revoked, non-tombstoned FeedbackEntry rows from PG for conflict detection (CAMP-B R6)."""
+        from aiagent_memory.feedback_learning import FeedbackScope, PostgresFeedbackLearningStore
+
+        target_db = self.feedback_db if self.feedback_db is not None else self.db
+        try:
+            with target_db.conn() as c:
+                store = PostgresFeedbackLearningStore(c)
+                return store.resolve_deterministic(
+                    tenant_id=tenant_id,
+                    owner_user_id=owner_user_id,
+                    workspace_id=workspace_id,
+                    scopes={
+                        FeedbackScope.USER: owner_user_id,
+                        FeedbackScope.WORKSPACE: workspace_id,
+                    },
+                )
+        except Exception as exc:
+            if exc.__class__.__name__ == "InsufficientPrivilege":
+                _LOG.warning("feedback_learning_entries_select_denied_for_role: %s", exc)
+                return {}
+            raise
+
+
+    def extract_and_stage_procedural_memories(
+        self,
+        *,
+        tenant_id: str,
+        owner_user_id: str,
+        workspace_id: str,
+        source_task_id: str,
+        verified_trace: Sequence[dict[str, Any]],
+        external_egress_consent: bool,
+        model_gateway_complete: Callable[[str, str], str],
+    ) -> Any:
+        """CAMP-B R6/REV-C-04: Gated production caller for procedural memory extraction.
+
+        Invokes ``extract_procedural_memories`` (which executes the pinned
+        ``PROCEDURAL_MEMORY_SYSTEM_PROMPT`` through ``model_gateway_complete``) and
+        stages proposed entries into ``PostgresManagedExtractApprovalStore`` for
+        human review rather than auto-committing.
+        """
+        from aiagent_memory.managed_mem0 import (
+            PostgresManagedExtractApprovalStore,
+            extract_procedural_memories,
+        )
+
+        if not external_egress_consent:
+            raise PermissionError("external_egress_consent is required for procedural memory extraction")
+        existing_entries = self._load_active_feedback_entries(
+            tenant_id=tenant_id,
+            owner_user_id=owner_user_id,
+            workspace_id=workspace_id,
+        )
+        candidates = extract_procedural_memories(
+            tenant_id=tenant_id,
+            owner_user_id=owner_user_id,
+            workspace_id=workspace_id,
+            source_task_id=source_task_id,
+            verified_trace=list(verified_trace),
+            model_gateway_complete=model_gateway_complete,
+            existing_entries=existing_entries,
+            consent_granted=external_egress_consent,
+        )
+        target_db = self._feedback_db or self._db
+        with target_db.tx(tenant_id) as conn:
+            approval_store = PostgresManagedExtractApprovalStore(conn)
+            return approval_store.submit_for_approval(
+                tenant_id=tenant_id,
+                owner_user_id=owner_user_id,
+                workspace_id=workspace_id,
+                source_task_id=source_task_id,
+                candidates=candidates,
+                external_egress_consent=external_egress_consent,
+            )
 
     def run_once(self) -> int:
         from aiagent_core.queue import QueuePort
@@ -851,6 +935,11 @@ class MemoryExtractionWorker:
                     raise
                 normalized = normalize_mem0_raw_output(raw_output)
                 # Filter secrets & rejected/NOOP candidates BEFORE encrypting and persisting!
+                existing_entries = self._load_active_feedback_entries(
+                    tenant_id=tenant_id,
+                    owner_user_id=owner_id,
+                    workspace_id=ws_id,
+                )
                 filtered_cands = (
                     ext.extract_candidates(
                         tenant_id=tenant_id,
@@ -863,7 +952,7 @@ class MemoryExtractionWorker:
                         consent_granted=True,
                         trusted_source=True,
                         raw_facts=normalized,
-                        existing_entries={},
+                        existing_entries=existing_entries,
                     )
                     if normalized
                     else []
@@ -933,6 +1022,15 @@ class MemoryExtractionWorker:
                 q.ack(job, "STALE_OR_REVOKED_BEFORE_COMMIT")
                 return 0
 
+            commit_existing_entries = (
+                self._load_active_feedback_entries(
+                    tenant_id=tenant_id,
+                    owner_user_id=owner_id,
+                    workspace_id=ws_id,
+                )
+                if sanitized_facts
+                else {}
+            )
             cands = (
                 ext.extract_candidates(
                     tenant_id=tenant_id,
@@ -945,7 +1043,7 @@ class MemoryExtractionWorker:
                     consent_granted=True,
                     trusted_source=True,
                     raw_facts=sanitized_facts,
-                    existing_entries={},
+                    existing_entries=commit_existing_entries,
                 )
                 if sanitized_facts
                 else []

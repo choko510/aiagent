@@ -1,0 +1,32 @@
+{
+  "campaign": "CAMP-B",
+  "stage": "R8-R10, R13",
+  "generated_at": "2026-12-13T06:35:00Z",
+  "hooks": {
+    "camp_a_protocol": "ManagedRuntimeHookExtension implements RuntimeHookExtension on MiddlewareChain",
+    "priority_floor": 30,
+    "redacted_isolated_context_copy": true,
+    "fail_closed_revocation_and_db_error": true,
+    "benchmark_100_iter_ms": {
+      "p50": 1.214,
+      "p95": 3.642,
+      "p99": 12.082
+    }
+  },
+  "recipes": {
+    "dag_validator": "Kahn topological sort with cycle rejection + server-authoritative registered_tools & allowed_capabilities",
+    "executor": "ToolGateway delegation, goal_revision/lease_epoch re-check, unknown_effect fail-closed, awaiting_approval pause, checkpoint/resume"
+  },
+  "plugins": {
+    "scanner": "PluginSecurityScanner (archive path traversal, zip bomb, symlink, executable magic, SSRF, builtin shadowing, plaintext secrets, Ed25519/HMAC-SHA256)",
+    "lifecycle": "quarantined -> review_pending -> approved -> installed_disabled -> enabled -> rolled_back/revoked",
+    "hardening": [
+      "unsigned_blocked_from_leaving_quarantine",
+      "submitter_cannot_self_approve",
+      "server_derived_operator_isolation",
+      "cas_revision_check",
+      "atomic_rollback_restores_previous_version"
+    ]
+  },
+  "test_results": "PASSED (packages/skills/tests/test_camp_b_r8_r10_hooks_recipes_plugins_pg.py + tests/test_camp_b_r13_product_e2e_pg.py)"
+}

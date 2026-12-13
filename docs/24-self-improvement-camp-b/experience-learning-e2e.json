@@ -1,0 +1,48 @@
+{
+  "campaign": "CAMP-B",
+  "stage": "R1-R5, R13",
+  "generated_at": "2026-12-13T06:35:00Z",
+  "database": "PostgreSQL 15.20 (real production roles: aiagent_api, aiagent_runtime, aiagent_ops; FORCE RLS)",
+  "scenarios": [
+    {
+      "id": "EXP-01",
+      "name": "Opt-in default OFF blocks capture with 0 extra LLM calls",
+      "status": "PASSED",
+      "latency_ms": 15.216
+    },
+    {
+      "id": "EXP-02",
+      "name": "VERIFIED_SUCCESS positive vs VERIFIED_FAILURE negative capture + Cookie/Secret redaction",
+      "status": "PASSED"
+    },
+    {
+      "id": "EXP-03",
+      "name": "Bare SUCCEEDED / LLM self-report rejected by DB CHECK + store validation",
+      "status": "PASSED"
+    },
+    {
+      "id": "EXP-04",
+      "name": "Negative experience blocked from candidate generation (HTTP 403)",
+      "status": "PASSED"
+    },
+    {
+      "id": "EXP-05",
+      "name": "Human-only digest-bound approval (content_digest + eval_code_digest + eval_data_digest verified)",
+      "status": "PASSED"
+    },
+    {
+      "id": "EXP-06",
+      "name": "Promotion into existing agent.skill_releases/skill_installations/skill_approvals/skill_audit_events",
+      "status": "PASSED"
+    },
+    {
+      "id": "EXP-07",
+      "name": "RuntimeWorker active skill selection + atomic rollback blocking revoked digest reuse",
+      "status": "PASSED"
+    }
+  ],
+  "test_commands": [
+    "uv run pytest -q packages/skills/tests/test_camp_b_r1_r5_self_improvement_pg.py",
+    "uv run pytest -q tests/test_camp_b_r13_product_e2e_pg.py::test_r13_01_full_self_improving_skill_api_runtime_e2e_and_rollback"
+  ]
+}

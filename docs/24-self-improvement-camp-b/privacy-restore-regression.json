@@ -1,0 +1,36 @@
+{
+  "campaign": "CAMP-B",
+  "stage": "R13",
+  "generated_at": "2026-12-13T06:35:00Z",
+  "schema_version": 75,
+  "privacy_inventory_total_stores": 26,
+  "registered_store": {
+    "store_id": "pg_camp_b_self_improvement_state",
+    "tables": [
+      "agent.learning_opt_in_policies",
+      "agent.task_experiences",
+      "agent.skill_candidates",
+      "agent.skill_candidate_evaluations",
+      "agent.managed_memory_extract_approvals",
+      "agent.feedback_application_receipts",
+      "agent.runtime_hook_registrations",
+      "agent.runtime_hook_audit_receipts",
+      "agent.agent_recipes",
+      "agent.agent_recipe_runs",
+      "agent.plugin_packages"
+    ],
+    "tombstone_table_registered": "agent.feedback_tombstones (in pg_privacy_erasure_tombstones, exportable=True)",
+    "subject_scopes_supported": [
+      "user",
+      "workspace",
+      "tenant"
+    ]
+  },
+  "verified_flows": [
+    "Backup A -> preview_erasure -> tombstone -> execute_erasure -> post-cutoff B survives -> no resurrection",
+    "Migration 0001..0075 up -> down -> up idempotency + FORCE RLS on all 12 new tables",
+    "DSAR inventory parity (test_k2_privacy_lifecycle.py)",
+    "Tenant-scoped predicate via PrivacyService._subject_predicate (REV-C-05)"
+  ],
+  "test_results": "PASSED (100/100 PG tests including test_db_migrations.py, test_combined_pg.py, test_r16_privacy_restore_regression.py, test_k2_privacy_lifecycle.py, test_camp_b_r13_product_e2e_pg.py)"
+}

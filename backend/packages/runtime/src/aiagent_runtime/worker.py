@@ -574,127 +574,152 @@ class RuntimeWorker:
         )
         return result
 
-    async def _run_post_task_memory_extraction(self, claim: control.Claim, *, final_text: str) -> int:
-        """Autonomous post-task Mem0 extraction via ModelGateway -> ManagedMem0Extractor -> PG (R5-2).
-
-        Fail-closed & default-OFF:
-        - Requires config.memory_extraction_availability_decision() == (True, ...).
-        - Requires server-verified canonical consent in agent.memory_consents ('managed_mem0').
-        - Uses pinned mem0ai==2.2.1 USER_MEMORY_EXTRACTION_PROMPT via ModelGateway stream='subagent:memory_extract'.
-        - Never breaks or fails the user's completed Task if extraction fails or is unavailable.
-        """
-        allowed, _reason = config.memory_extraction_availability_decision()
-        if not allowed or self.runtime is None or getattr(self.runtime, "gw", None) is None:
-            return 0
+    def restore_workspace_hooks(
+        self,
+        *,
+        tenant_id: str,
+        workspace_id: str,
+        handler_resolver: Any | None = None,
+    ) -> list[str]:
+        """Restore persisted CAMP-B runtime hooks from PG into self.middleware_chain (R8 Composition Root)."""
         try:
-            from aiagent_memory.feedback_learning import FeedbackScope, PostgresFeedbackLearningStore
-            from aiagent_memory.managed_mem0 import (
-                ManagedMem0Extractor,
-                MemoryPolicyMode,
-                load_pinned_mem0_prompts,
-                normalize_mem0_raw_output,
-            )
+            from aiagent_skills.hooks_lifecycle import restore_hooks_into_chain
         except ImportError:
-            return 0
+            return []
+        if handler_resolver is None:
+            from .middleware import MiddlewareDecision as _MwDecision
 
-        import json as _json
+            def _default_resolver(rec: Any) -> Any:
+                async def _audit_only(_phase: Any, _ctx: dict[str, Any]) -> _MwDecision:
+                    return _MwDecision(allow=True, middleware_name=f"hook:{rec.hook_id}")
 
-        def _load_context() -> tuple[bool, str, str, dict[str, Any]]:
-            with self.db.conn() as c:
-                consent_row = c.execute(
-                    "SELECT agent.memory_consent_granted(%s::uuid, %s::uuid, %s) AS ok",
-                    (claim.tenant_id, claim.owner_user_id, "managed_mem0"),
-                ).fetchone()
-                if consent_row is None or not bool(consent_row["ok"]):
-                    return False, "", "", {}
-                t_row = c.execute(
+                return _audit_only
+
+            handler_resolver = _default_resolver
+        regs = restore_hooks_into_chain(
+            self.db,
+            self.middleware_chain,
+            tenant_id=tenant_id,
+            workspace_id=workspace_id,
+            handler_resolver=handler_resolver,
+        )
+        return [reg.hook_id for reg in regs]
+
+    def resolve_runtime_learning_context(
+        self,
+        *,
+        tenant_id: str,
+        owner_user_id: str,
+        workspace_id: str,
+        task_id: str,
+        profile_name: str = "default",
+        project_id: str | None = None,
+        watch_id: str | None = None,
+        hard_constraints: tuple[str, ...] = (),
+    ) -> dict[str, Any]:
+        """Resolve active approved skill (R5) and effective typed feedback (R7) without overriding hard constraints."""
+        active_skill = None
+        effective_feedback: dict[str, Any] = {}
+        try:
+            from aiagent_skills.self_improvement import PostgresSelfImprovementStore
+
+            selected = PostgresSelfImprovementStore(self.db).select_active_skill(
+                tenant_id=tenant_id,
+                owner_user_id=owner_user_id,
+                workspace_id=workspace_id,
+                target_profile=profile_name,
+                hard_goal_constraints=frozenset(hard_constraints),
+            )
+            active_skill = selected[0] if isinstance(selected, list) and selected else (selected if not isinstance(selected, list) else None)
+        except Exception as exc:
+            log(logger, logging.WARNING, "active skill lookup skipped", task=task_id, exc=type(exc).__name__)
+        try:
+            from aiagent_memory.feedback_learning import PostgresFeedbackLearningStore
+
+            with self.db.tx(tenant=tenant_id) as conn:
+                resolved = PostgresFeedbackLearningStore(conn).resolve_effective_feedback(
+                    tenant_id=tenant_id,
+                    owner_user_id=owner_user_id,
+                    workspace_id=workspace_id,
+                    user_id=owner_user_id,
+                    project_id=project_id,
+                    watch_id=watch_id,
+                    task_id=task_id,
+                    consumer_task_id=task_id,
+                    consumer_kind="runtime",
+                    hard_constraints=hard_constraints,
+                )
+                effective_feedback = {k: {"value": v.value, "scope": v.scope.value, "version": v.version} for k, v in resolved.items()}
+        except Exception as exc:
+            log(logger, logging.WARNING, "feedback resolution skipped", task=task_id, exc=type(exc).__name__)
+        return {
+            "active_skill": (
+                {
+                    "candidate_id": active_skill.candidate_id,
+                    "skill_name": active_skill.skill_name,
+                    "candidate_version": active_skill.candidate_version,
+                    "content_digest": active_skill.content_digest,
+                }
+                if active_skill is not None
+                else None
+            ),
+            "effective_feedback": effective_feedback,
+        }
+
+    def _capture_verified_experience_post_task(
+        self,
+        claim: control.Claim,
+        *,
+        verifier_verdict: str,
+        summary: str,
+        failure_reason: str | None = None,
+    ) -> str | None:
+        """Opt-in, zero-LLM, idempotent post-task Verified Experience capture (CAMP-B R1).
+
+        Never raises or blocks task completion. Only captures when workspace opt-in policy has capture_enabled=True.
+        """
+        try:
+            from aiagent_skills.self_improvement import PostgresSelfImprovementStore
+
+            with self.db.conn(tenant=claim.tenant_id) as conn:
+                t_row = conn.execute(
                     "SELECT workspace_id::text FROM agent.tasks WHERE tenant_id = %s::uuid AND id = %s::uuid",
                     (claim.tenant_id, claim.task_id),
                 ).fetchone()
-                if t_row is None:
-                    return False, "", "", {}
-                ws_id = str(t_row["workspace_id"])
-                transcript_rows = control.transcript(c, claim.tenant_id, claim.run_id, "main")
-                lines: list[str] = []
-                for entry in transcript_rows[-12:]:
-                    kind = str(entry.get("kind", ""))
-                    content = str(entry.get("content") or "").strip()
-                    if kind in ("user", "assistant") and content:
-                        lines.append(f"{kind}: {content}")
-                if final_text.strip():
-                    lines.append(f"assistant: {final_text.strip()}")
-                existing = PostgresFeedbackLearningStore(c).resolve_deterministic(
-                    tenant_id=claim.tenant_id,
-                    owner_user_id=claim.owner_user_id,
-                    workspace_id=ws_id,
-                    scopes={FeedbackScope.USER: claim.owner_user_id, FeedbackScope.WORKSPACE: ws_id},
-                )
-                return True, ws_id, "\n".join(lines)[:8000], existing
-
-        try:
-            ok_consent, ws_id, conversation_text, existing = await asyncio.to_thread(_load_context)
-            if not ok_consent or not conversation_text.strip():
-                return 0
-            prompts = load_pinned_mem0_prompts(enabled=True)
-            system_prompt = prompts.get("user_extraction", "")
-            if not system_prompt:
-                return 0
-            body = {
-                "claim": claim.to_wire(),
-                "stream": "subagent:memory_extract",
-                "system": system_prompt,
-                "messages": [{"role": "user", "content": conversation_text}],
-                "tools": [],
-                "model": getattr(self.runtime, "model", "fake-gateway"),
-                "streamDeltas": False,
-            }
-            result_data: dict[str, Any] | None = None
-            async for kind, data in self.runtime.gw.model.stream("model.complete", body):
-                if kind == "result" and isinstance(data, dict):
-                    result_data = data
-            if not result_data:
-                return 0
-            msg = result_data.get("message")
-            raw_content = str(msg.get("content", "")) if isinstance(msg, dict) else ""
-            del _json
-            raw_facts = normalize_mem0_raw_output(raw_content)
-            if not raw_facts:
-                return 0
-
-            autosave_ok, _ = config.semantic_autosave_availability_decision()
-            mode = MemoryPolicyMode.CONSENTED_AUTOSAVE if autosave_ok else MemoryPolicyMode.EXTRACT_CANDIDATES
-            extractor = ManagedMem0Extractor(mode=mode)
-            candidates = extractor.extract_candidates(
+            if t_row is None:
+                return None
+            ws_id = str(t_row["workspace_id"])
+            store = PostgresSelfImprovementStore(self.db)
+            pol = store.get_opt_in_policy(
                 tenant_id=claim.tenant_id,
                 owner_user_id=claim.owner_user_id,
                 workspace_id=ws_id,
-                scope=FeedbackScope.USER,
-                scope_id=claim.owner_user_id,
-                source_ref=claim.task_id,
-                source_revision=max(1, claim.goal_revision),
-                consent_granted=True,
-                trusted_source=True,
-                raw_facts=[f for f in raw_facts if isinstance(f, dict)],
-                existing_entries=existing,
             )
-            if not candidates:
-                return 0
-
-            def _persist() -> int:
-                with self.db.tx() as c:
-                    saved = extractor.apply_consented_candidates_to_pg(conn=c, candidates=candidates)
-                    return len(saved)
-
-            return await asyncio.to_thread(_persist)
+            if not pol.capture_enabled:
+                return None
+            rec = store.capture_experience(
+                tenant_id=claim.tenant_id,
+                owner_user_id=claim.owner_user_id,
+                workspace_id=ws_id,
+                task_id=claim.task_id,
+                run_id=claim.run_id,
+                goal_revision=max(1, claim.goal_revision),
+                lease_epoch=max(1, claim.lease_epoch),
+                verifier_verdict=verifier_verdict,
+                summary=summary,
+                failure_reason=failure_reason,
+                idempotency_key=f"exp:{claim.task_id}:{claim.run_id}:{verifier_verdict}",
+            )
+            return rec.experience_id
         except Exception as exc:
             log(
                 logger,
                 logging.WARNING,
-                "post-task memory extraction skipped",
+                "post-task experience capture skipped",
                 run=claim.run_id,
                 exc=type(exc).__name__,
             )
-            return 0
+            return None
 
     def _stale_reason(self, p: Any) -> str | None:
         if datetime.fromisoformat(p.expires_at.replace("Z", "+00:00")) < datetime.now(UTC):
@@ -1347,6 +1372,12 @@ class RuntimeWorker:
                         claim, "FAILED", result_summary=o.text, error_message=verify_err
                     )
                     self._settle_bound_persistent_goal(claim, "FAILED")
+                    self._capture_verified_experience_post_task(
+                        claim,
+                        verifier_verdict="VERIFIED_FAILURE",
+                        summary=o.text or "",
+                        failure_reason=verify_err or "VERIFICATION_FAILED",
+                    )
                     return res
                 if target_status == "PARTIAL":
                     res = control.finish_segment(
@@ -1356,10 +1387,21 @@ class RuntimeWorker:
                         claim, "PARTIAL", result_summary=o.text, error_message=verify_err
                     )
                     self._settle_bound_persistent_goal(claim, "PARTIAL")
+                    self._capture_verified_experience_post_task(
+                        claim,
+                        verifier_verdict="VERIFIED_PARTIAL",
+                        summary=o.text or "",
+                        failure_reason=verify_err or "VERIFICATION_PARTIAL",
+                    )
                     return res
                 res = control.finish_segment(self.db, claim, "SUCCEEDED", result_text=o.text)
                 self._settle_child_delegation_if_any(claim, "SUCCEEDED", result_summary=o.text)
                 self._settle_bound_persistent_goal(claim, "SUCCEEDED")
+                self._capture_verified_experience_post_task(
+                    claim,
+                    verifier_verdict="VERIFIED_SUCCESS",
+                    summary=o.text or "",
+                )
                 return res
             if o.status == "WAITING_SUBAGENT":
                 control.release(self.db, claim)

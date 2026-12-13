@@ -1,0 +1,18 @@
+{
+  "campaign": "CAMP-B",
+  "stage": "R3",
+  "generated_at": "2026-12-13T06:35:00Z",
+  "evaluator": "aiagent_skills.self_improvement_eval.SkillCandidateEvaluator",
+  "guarantees": {
+    "isolated_dry_run_only": true,
+    "irreversible_tools_blocked_fail_closed": true,
+    "allowed_tools_enforced_per_case": true,
+    "immutable_64hex_eval_code_and_data_digests": true,
+    "eval_digests_verified_at_approve_and_promote": true,
+    "self_reported_scores_rejected": true,
+    "regression_below_baseline_rejected": true,
+    "security_lint_prompt_injection_and_capability_escalation": true
+  },
+  "benchmark_eval_latency_ms": 4.112,
+  "test_results": "PASSED (packages/skills/tests/test_camp_b_r1_r5_self_improvement_pg.py + tests/test_camp_b_r13_product_e2e_pg.py)"
+}

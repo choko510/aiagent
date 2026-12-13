@@ -1,4 +1,4 @@
-"""Managed Mem0 Intelligence Layer (R3-4 & R3-5).
+"""Managed Mem0 Intelligence Layer (R3-4, R3-5, CAMP-B R6).
 
 Leverages pinned `mem0ai==2.2.1` OSS extraction/update prompts & ranking while keeping ALL
 memory authority, tenant/owner/workspace ACL, consent, CAS versioning, revocation, budget,
@@ -8,16 +8,24 @@ and egress strictly inside aiagent-md.
 from __future__ import annotations
 
 import hashlib
+import json
 import math
 import os
 import re
+import uuid
 from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from enum import StrEnum
-from typing import Any
+from typing import Any, Literal
 
-from .feedback_learning import FeedbackEntry, FeedbackIntent, FeedbackScope, PostgresFeedbackLearningStore
+from .feedback_learning import (
+    FeedbackEntry,
+    FeedbackIntent,
+    FeedbackScope,
+    PostgresFeedbackLearningStore,
+    ScopeValidator,
+)
 from .lazy_runtime import BoundedMemoryCache, ExtractionDeduplicator, LazyResource
 
 _SECRET_OR_INJECTION_PATTERNS: tuple[re.Pattern[str], ...] = (
@@ -29,6 +37,26 @@ _SECRET_OR_INJECTION_PATTERNS: tuple[re.Pattern[str], ...] = (
 )
 
 _TOKEN_RE = re.compile(r"[a-z0-9_]+|[\u3040-\u30ff\u4e00-\u9fff]+", re.IGNORECASE)
+
+_UNTRUSTED_SOURCE_KINDS: frozenset[str] = frozenset(
+    {
+        "third_party_web",
+        "untrusted_web",
+        "web_page",
+        "web_scrape",
+        "external_untrusted",
+        "third_party",
+    }
+)
+
+_HARD_SECURITY_REJECTIONS: frozenset[str] = frozenset(
+    {
+        "untrusted_source_blocked_from_memory",
+        "untrusted_web_instruction_blocked_from_preference",
+        "unconfirmed_statement_blocked_from_preference",
+        "secret_or_prompt_injection_blocked",
+    }
+)
 
 
 class MemoryPolicyMode(StrEnum):
@@ -45,10 +73,25 @@ class MemoryKind(StrEnum):
     PROJECT_KNOWLEDGE = "project_knowledge"
     CORRECTION = "correction"
     CONSTRAINT = "constraint"
+    PROCEDURE = "procedure"
+    TASK_EXPERIENCE = "task_experience"
     PROCEDURAL_HINT = "procedural_hint"
     VERIFIED_APPROACH = "verified_approach"
     FAILURE_LESSON = "failure_lesson"
     REVIEW_PREFERENCE = "review_preference"
+
+
+_PREFERENCE_KINDS: frozenset[MemoryKind] = frozenset({MemoryKind.PREFERENCE, MemoryKind.REVIEW_PREFERENCE})
+
+_PROCEDURAL_KINDS: frozenset[MemoryKind] = frozenset(
+    {
+        MemoryKind.PROCEDURE,
+        MemoryKind.TASK_EXPERIENCE,
+        MemoryKind.PROCEDURAL_HINT,
+        MemoryKind.VERIFIED_APPROACH,
+        MemoryKind.FAILURE_LESSON,
+    }
+)
 
 
 class ProposedMemoryOp(StrEnum):
@@ -164,6 +207,36 @@ class ManagedMemoryCandidate:
     entities: tuple[str, ...] = ()
     content_hash: str = ""
     rejection_reason: str | None = None
+    ttl_seconds: int | None = None
+    expires_at: str | None = None
+    confirmed: bool = True
+    source_kind: str = "user_conversation"
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "tenant_id": self.tenant_id,
+            "owner_user_id": self.owner_user_id,
+            "workspace_id": self.workspace_id,
+            "scope": self.scope.value,
+            "scope_id": self.scope_id,
+            "key": self.key,
+            "kind": self.kind.value,
+            "value": self.value,
+            "proposed_op": self.proposed_op.value,
+            "source_ref": self.source_ref,
+            "source_revision": self.source_revision,
+            "confidence": self.confidence,
+            "observed_at": self.observed_at,
+            "consent_granted": self.consent_granted,
+            "sensitivity": self.sensitivity,
+            "entities": list(self.entities),
+            "content_hash": self.content_hash,
+            "rejection_reason": self.rejection_reason,
+            "ttl_seconds": self.ttl_seconds,
+            "expires_at": self.expires_at,
+            "confirmed": self.confirmed,
+            "source_kind": self.source_kind,
+        }
 
 
 @dataclass(frozen=True)
@@ -260,6 +333,8 @@ class ManagedMem0Extractor:
         raw_facts: list[dict[str, Any]],
         existing_entries: dict[str, FeedbackEntry],
         extraction_cost_micro_usd: int = 0,
+        source_kind: str = "user_conversation",
+        default_ttl_seconds: int | None = None,
     ) -> list[ManagedMemoryCandidate]:
         if self._mode in (MemoryPolicyMode.OFF, MemoryPolicyMode.RETRIEVAL_ONLY):
             return []
@@ -269,7 +344,8 @@ class ManagedMem0Extractor:
             )
         self._spent += max(0, extraction_cost_micro_usd)
 
-        now_iso = datetime.now(UTC).isoformat()
+        now_dt = datetime.now(UTC)
+        now_iso = now_dt.isoformat()
         out: list[ManagedMemoryCandidate] = []
         for item in raw_facts:
             key = str(item.get("key", "")).strip()
@@ -277,12 +353,28 @@ class ManagedMem0Extractor:
             kind = MemoryKind(str(item.get("kind", MemoryKind.PREFERENCE.value)))
             conf = float(item.get("confidence", 0.8))
             ents = tuple(str(e).lower() for e in item.get("entities", []) if str(e).strip())
+            item_confirmed = bool(item.get("confirmed", True))
+            item_source_kind = str(item.get("source_kind") or source_kind).strip().lower()
+            raw_ttl = item.get("ttl_seconds", default_ttl_seconds)
+            ttl_seconds = int(raw_ttl) if raw_ttl is not None and int(raw_ttl) > 0 else None
+            expires_at = (
+                str(item["expires_at"])
+                if item.get("expires_at")
+                else ((now_dt + timedelta(seconds=ttl_seconds)).isoformat() if ttl_seconds is not None else None)
+            )
             text_repr = f"{key}:{val}"
             c_hash = hashlib.sha256(text_repr.encode("utf-8")).hexdigest()[:24]
 
             rejection: str | None = None
-            if not trusted_source:
-                rejection = "untrusted_source_blocked_from_memory"
+            is_untrusted = (not trusted_source) or (item_source_kind in _UNTRUSTED_SOURCE_KINDS)
+            if is_untrusted:
+                rejection = (
+                    "untrusted_web_instruction_blocked_from_preference"
+                    if kind in _PREFERENCE_KINDS and item_source_kind in _UNTRUSTED_SOURCE_KINDS
+                    else "untrusted_source_blocked_from_memory"
+                )
+            elif not item_confirmed and kind in _PREFERENCE_KINDS:
+                rejection = "unconfirmed_statement_blocked_from_preference"
             elif contains_secret_or_injection(text_repr):
                 rejection = "secret_or_prompt_injection_blocked"
             elif not consent_granted and self._mode == MemoryPolicyMode.CONSENTED_AUTOSAVE:
@@ -319,6 +411,10 @@ class ManagedMem0Extractor:
                     entities=ents,
                     content_hash=c_hash,
                     rejection_reason=rejection,
+                    ttl_seconds=ttl_seconds,
+                    expires_at=expires_at,
+                    confirmed=item_confirmed,
+                    source_kind=item_source_kind,
                 )
             )
         return out
@@ -356,6 +452,7 @@ class ManagedMem0Extractor:
                 value=c.value,
                 source_task_id=c.source_ref,
                 reason=f"managed_mem0:{c.proposed_op.value}",
+                expires_at=c.expires_at,
             )
             saved.append(entry)
         return saved
@@ -519,10 +616,13 @@ ModelGatewayCompleteFn = Callable[[str, str], str]
 _PREF_MARKERS = ("prefer", "like", "dislike", "favorite", "always", "never", "好み", "優先", "苦手", "好き", "嫌い")
 
 
-def normalize_mem0_raw_output(raw_output: str, *, max_facts: int = 20) -> list[dict[str, Any]]:
+def normalize_mem0_raw_output(
+    raw_output: str,
+    *,
+    max_facts: int = 20,
+    default_kind: MemoryKind = MemoryKind.PERSONAL_FACT,
+) -> list[dict[str, Any]]:
     """Normalizes both official mem0ai==2.2.1 string-array {"facts": ["..."]} and typed dict outputs (R6-A A-03)."""
-    import json
-
     text = raw_output.strip()
     if text.startswith("```"):
         lines = text.splitlines()
@@ -545,7 +645,15 @@ def normalize_mem0_raw_output(raw_output: str, *, max_facts: int = 20) -> list[d
             return []
     if not isinstance(parsed, dict):
         return []
-    raw_facts = parsed.get("facts", [])
+    raw_facts = (
+        parsed.get("facts")
+        if isinstance(parsed.get("facts"), list)
+        else (
+            parsed.get("procedures")
+            if isinstance(parsed.get("procedures"), list)
+            else (parsed.get("memories") if isinstance(parsed.get("memories"), list) else [])
+        )
+    )
     if not isinstance(raw_facts, list):
         return []
     normalized: list[dict[str, Any]] = []
@@ -557,14 +665,19 @@ def normalize_mem0_raw_output(raw_output: str, *, max_facts: int = 20) -> list[d
                 continue
             digest = hashlib.sha256(val_str.casefold().encode("utf-8")).hexdigest()[:12]
             lowered = val_str.lower()
-            kind = (
-                MemoryKind.PREFERENCE.value
-                if any(m in lowered for m in _PREF_MARKERS)
-                else MemoryKind.PERSONAL_FACT.value
-            )
+            if default_kind in _PROCEDURAL_KINDS:
+                kind = default_kind.value
+                key_prefix = "mem0.proc"
+            else:
+                kind = (
+                    MemoryKind.PREFERENCE.value
+                    if any(m in lowered for m in _PREF_MARKERS)
+                    else default_kind.value
+                )
+                key_prefix = "mem0.fact"
             normalized.append(
                 {
-                    "key": f"mem0.fact.{digest}",
+                    "key": f"{key_prefix}.{digest}",
                     "value": val_str,
                     "kind": kind,
                     "confidence": 0.75,
@@ -572,22 +685,41 @@ def normalize_mem0_raw_output(raw_output: str, *, max_facts: int = 20) -> list[d
                 }
             )
         elif isinstance(item, dict):
-            val = item.get("value", item.get("fact", item.get("text", item.get("memory"))))
+            val = item.get("value", item.get("fact", item.get("text", item.get("memory", item.get("procedure")))))
             if val is None or (isinstance(val, str) and not val.strip()):
                 continue
             key = str(item.get("key") or "").strip()
             if not key:
                 digest = hashlib.sha256(str(val).casefold().encode("utf-8")).hexdigest()[:12]
-                key = f"mem0.fact.{digest}"
-            raw_kind = str(item.get("kind") or MemoryKind.PERSONAL_FACT.value).strip().lower()
-            kind = raw_kind if raw_kind in valid_kinds else MemoryKind.PERSONAL_FACT.value
+                key_prefix = "mem0.proc" if default_kind in _PROCEDURAL_KINDS else "mem0.fact"
+                key = f"{key_prefix}.{digest}"
+            raw_kind = str(item.get("kind") or default_kind.value).strip().lower()
+            kind = raw_kind if raw_kind in valid_kinds else default_kind.value
             try:
                 conf = max(0.0, min(1.0, float(item.get("confidence", 0.8))))
             except (TypeError, ValueError):
                 conf = 0.8
             ents = item.get("entities")
             ent_list = [str(e).strip().lower() for e in ents[:16] if str(e).strip()] if isinstance(ents, list) else []
-            normalized.append({"key": key, "value": val, "kind": kind, "confidence": conf, "entities": ent_list})
+            entry_dict: dict[str, Any] = {
+                "key": key,
+                "value": val,
+                "kind": kind,
+                "confidence": conf,
+                "entities": ent_list,
+            }
+            if "confirmed" in item:
+                entry_dict["confirmed"] = bool(item["confirmed"])
+            if "source_kind" in item and item["source_kind"] is not None:
+                entry_dict["source_kind"] = str(item["source_kind"])
+            if "ttl_seconds" in item and item["ttl_seconds"] is not None:
+                try:
+                    entry_dict["ttl_seconds"] = int(item["ttl_seconds"])
+                except (TypeError, ValueError):
+                    pass
+            if "expires_at" in item and item["expires_at"] is not None:
+                entry_dict["expires_at"] = str(item["expires_at"])
+            normalized.append(entry_dict)
     return normalized
 
 
@@ -609,6 +741,8 @@ def extract_from_conversation_via_gateway(
     extraction_cost_micro_usd: int = 0,
     deduplicate: bool = True,
     now: float | None = None,
+    source_kind: str = "user_conversation",
+    default_ttl_seconds: int | None = None,
 ) -> list[ManagedMemoryCandidate]:
     """Real Mem0 conversation extraction via Model Gateway using pinned mem0ai==2.2.1 prompts (R4-1/R6-A, R1-06)."""
     if deduplicate and not extractor.should_extract_turn(tenant_id, scope_id, conversation_text, now=now):
@@ -632,4 +766,263 @@ def extract_from_conversation_via_gateway(
         raw_facts=normalized,
         existing_entries=existing_entries,
         extraction_cost_micro_usd=extraction_cost_micro_usd,
+        source_kind=source_kind,
+        default_ttl_seconds=default_ttl_seconds,
     )
+
+
+def extract_procedural_memories(
+    *,
+    extractor: ManagedMem0Extractor,
+    task_trace_text: str,
+    model_gateway_complete: ModelGatewayCompleteFn,
+    tenant_id: str,
+    owner_user_id: str,
+    workspace_id: str,
+    scope: FeedbackScope,
+    scope_id: str,
+    source_ref: str,
+    source_revision: int,
+    server_verified_consent: bool,
+    server_verified_trusted_source: bool,
+    existing_entries: dict[str, FeedbackEntry],
+    source_kind: str = "verified_task_experience",
+    default_ttl_seconds: int = 90 * 86400,
+    extraction_cost_micro_usd: int = 0,
+    deduplicate: bool = True,
+    now: float | None = None,
+) -> list[ManagedMemoryCandidate]:
+    """Production procedural memory extractor using pinned mem0ai PROCEDURAL_MEMORY_SYSTEM_PROMPT (CAMP-B R6)."""
+    if deduplicate and not extractor.should_extract_turn(tenant_id, f"proc:{scope_id}", task_trace_text, now=now):
+        return []
+    prompts = load_pinned_mem0_prompts(enabled=True)
+    system_prompt = prompts["procedural"]
+    raw_output = model_gateway_complete(system_prompt, task_trace_text)
+    normalized = normalize_mem0_raw_output(raw_output, default_kind=MemoryKind.PROCEDURE)
+    if not normalized:
+        return []
+    return extractor.extract_candidates(
+        tenant_id=tenant_id,
+        owner_user_id=owner_user_id,
+        workspace_id=workspace_id,
+        scope=scope,
+        scope_id=scope_id,
+        source_ref=source_ref,
+        source_revision=source_revision,
+        consent_granted=server_verified_consent,
+        trusted_source=server_verified_trusted_source,
+        raw_facts=normalized,
+        existing_entries=existing_entries,
+        extraction_cost_micro_usd=extraction_cost_micro_usd,
+        source_kind=source_kind,
+        default_ttl_seconds=default_ttl_seconds,
+    )
+
+
+@dataclass(frozen=True)
+class ManagedExtractApprovalRecord:
+    approval_id: str
+    tenant_id: str
+    owner_user_id: str
+    workspace_id: str
+    source_task_id: str | None
+    proposed_entries: list[dict[str, Any]]
+    conflicts: list[dict[str, Any]]
+    external_egress_consent: bool
+    status: str
+    reviewed_by: str | None = None
+    reviewed_at: str | None = None
+    created_at: str | None = None
+
+
+class PostgresManagedExtractApprovalStore:
+    """PostgreSQL-backed human approval workflow for Managed Mem0 extractions (CAMP-B R6)."""
+
+    def __init__(self, conn: Any) -> None:
+        self._conn = conn
+
+    @staticmethod
+    def _row_to_record(row: dict[str, Any]) -> ManagedExtractApprovalRecord:
+        proposed = row.get("proposed_entries_json") or []
+        if isinstance(proposed, str):
+            proposed = json.loads(proposed)
+        conflicts = row.get("conflicts_json") or []
+        if isinstance(conflicts, str):
+            conflicts = json.loads(conflicts)
+        return ManagedExtractApprovalRecord(
+            approval_id=str(row["approval_id"]),
+            tenant_id=str(row["tenant_id"]),
+            owner_user_id=str(row["owner_user_id"]),
+            workspace_id=str(row["workspace_id"]),
+            source_task_id=str(row["source_task_id"]) if row.get("source_task_id") is not None else None,
+            proposed_entries=list(proposed),
+            conflicts=list(conflicts),
+            external_egress_consent=bool(row["external_egress_consent"]),
+            status=str(row["status"]),
+            reviewed_by=str(row["reviewed_by"]) if row.get("reviewed_by") is not None else None,
+            reviewed_at=str(row["reviewed_at"]) if row.get("reviewed_at") is not None else None,
+            created_at=str(row["created_at"]) if row.get("created_at") is not None else None,
+        )
+
+    def submit_for_approval(
+        self,
+        *,
+        tenant_id: str,
+        owner_user_id: str,
+        workspace_id: str,
+        candidates: list[ManagedMemoryCandidate],
+        existing_entries: dict[str, FeedbackEntry],
+        external_egress_consent: bool,
+        uses_managed_external_mem0: bool = True,
+        source_task_id: str | None = None,
+    ) -> ManagedExtractApprovalRecord:
+        """Stores proposed extracted entries and detected conflicts for human review; fails closed without egress consent."""
+        if uses_managed_external_mem0 and not external_egress_consent:
+            raise PermissionError("external_egress_consent=True is required when using managed external Mem0")
+
+        proposed_entries: list[dict[str, Any]] = []
+        conflicts: list[dict[str, Any]] = []
+        for cand in candidates:
+            if cand.proposed_op == ProposedMemoryOp.NOOP:
+                continue
+            if cand.rejection_reason in _HARD_SECURITY_REJECTIONS:
+                continue
+            proposed_entries.append(cand.to_dict())
+            if cand.key in existing_entries:
+                existing = existing_entries[cand.key]
+                if existing.value != cand.value:
+                    conflicts.append(
+                        {
+                            "key": cand.key,
+                            "existing_entry_id": existing.entry_id,
+                            "existing_version": existing.version,
+                            "existing_intent": existing.intent.value,
+                            "existing_value": existing.value,
+                            "proposed_value": cand.value,
+                            "proposed_kind": cand.kind.value,
+                            "reason": cand.rejection_reason or "value_conflict",
+                        }
+                    )
+
+        approval_id = str(uuid.uuid4())
+        row = self._conn.execute(
+            """
+            INSERT INTO agent.managed_memory_extract_approvals (
+              tenant_id, approval_id, owner_user_id, workspace_id, source_task_id,
+              proposed_entries_json, conflicts_json, external_egress_consent, status
+            ) VALUES (
+              %s::uuid, %s::uuid, %s::uuid, %s::uuid, %s,
+              %s::jsonb, %s::jsonb, %s, 'pending'
+            )
+            RETURNING
+              tenant_id::text AS tenant_id, approval_id::text AS approval_id,
+              owner_user_id::text AS owner_user_id, workspace_id::text AS workspace_id,
+              source_task_id, proposed_entries_json, conflicts_json,
+              external_egress_consent, status, reviewed_by, reviewed_at, created_at
+            """,
+            (
+                tenant_id,
+                approval_id,
+                owner_user_id,
+                workspace_id,
+                source_task_id,
+                json.dumps(proposed_entries),
+                json.dumps(conflicts),
+                bool(external_egress_consent),
+            ),
+        ).fetchone()
+        return self._row_to_record(dict(row))
+
+    def get_approval(self, *, tenant_id: str, approval_id: str) -> ManagedExtractApprovalRecord | None:
+        row = self._conn.execute(
+            """
+            SELECT tenant_id::text AS tenant_id, approval_id::text AS approval_id,
+                   owner_user_id::text AS owner_user_id, workspace_id::text AS workspace_id,
+                   source_task_id, proposed_entries_json, conflicts_json,
+                   external_egress_consent, status, reviewed_by, reviewed_at, created_at
+              FROM agent.managed_memory_extract_approvals
+             WHERE tenant_id = %s::uuid AND approval_id = %s::uuid
+            """,
+            (tenant_id, approval_id),
+        ).fetchone()
+        if row is None:
+            return None
+        return self._row_to_record(dict(row))
+
+    def review_approval(
+        self,
+        *,
+        tenant_id: str,
+        approval_id: str,
+        decision: Literal["approved", "rejected"],
+        reviewer_id: str,
+        reviewer_is_ai: bool = False,
+        owner_user_id: str | None = None,
+        scope_validator: ScopeValidator | None = None,
+    ) -> tuple[ManagedExtractApprovalRecord, list[FeedbackEntry]]:
+        """Human-only approval review; commits approved entries to PostgresFeedbackLearningStore only after approval."""
+        if reviewer_is_ai:
+            raise PermissionError("AI agents cannot self-approve managed memory extractions")
+        if not reviewer_id or not reviewer_id.strip():
+            raise ValueError("reviewer_id must be non-empty")
+        if decision not in ("approved", "rejected"):
+            raise ValueError(f"decision must be 'approved' or 'rejected', got {decision!r}")
+
+        existing = self.get_approval(tenant_id=tenant_id, approval_id=approval_id)
+        if existing is None:
+            raise ValueError(f"approval {approval_id!r} not found")
+        if owner_user_id is not None and existing.owner_user_id != owner_user_id:
+            raise PermissionError("cannot review another user's managed memory approval")
+        if existing.status != "pending":
+            raise ValueError(f"approval {approval_id!r} is already {existing.status!r}")
+        if decision == "approved" and not existing.external_egress_consent:
+            raise PermissionError("cannot approve managed memory extraction without external_egress_consent")
+
+        updated_row = self._conn.execute(
+            """
+            UPDATE agent.managed_memory_extract_approvals
+               SET status = %s, reviewed_by = %s, reviewed_at = now()
+             WHERE tenant_id = %s::uuid AND approval_id = %s::uuid AND status = 'pending'
+            RETURNING
+              tenant_id::text AS tenant_id, approval_id::text AS approval_id,
+              owner_user_id::text AS owner_user_id, workspace_id::text AS workspace_id,
+              source_task_id, proposed_entries_json, conflicts_json,
+              external_egress_consent, status, reviewed_by, reviewed_at, created_at
+            """,
+            (decision, reviewer_id.strip(), tenant_id, approval_id),
+        ).fetchone()
+        if updated_row is None:
+            raise ValueError(f"approval {approval_id!r} could not be transitioned from pending")
+
+        record = self._row_to_record(dict(updated_row))
+        if decision == "rejected":
+            return record, []
+
+        store = PostgresFeedbackLearningStore(self._conn, scope_validator=scope_validator)
+        committed: list[FeedbackEntry] = []
+        for item in record.proposed_entries:
+            rej = item.get("rejection_reason")
+            if rej in _HARD_SECURITY_REJECTIONS:
+                continue
+            raw_kind = str(item.get("kind") or MemoryKind.PREFERENCE.value)
+            intent = FeedbackIntent.CORRECTION if raw_kind == MemoryKind.CORRECTION.value else FeedbackIntent.PREFERENCE
+            scope = FeedbackScope(str(item.get("scope") or FeedbackScope.USER.value))
+            scope_id = str(item.get("scope_id") or record.owner_user_id)
+            key = str(item.get("key") or "").strip()
+            if not key:
+                continue
+            entry = store.record(
+                tenant_id=record.tenant_id,
+                owner_user_id=record.owner_user_id,
+                workspace_id=record.workspace_id,
+                key=key,
+                intent=intent,
+                scope=scope,
+                scope_id=scope_id,
+                value=item.get("value"),
+                source_task_id=str(item.get("source_ref") or record.source_task_id or "") or None,
+                reason=f"managed_mem0_approved:{approval_id}:by={reviewer_id.strip()}",
+                expires_at=item.get("expires_at"),
+            )
+            committed.append(entry)
+        return record, committed

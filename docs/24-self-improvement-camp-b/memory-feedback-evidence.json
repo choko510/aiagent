@@ -1,0 +1,26 @@
+{
+  "campaign": "CAMP-B",
+  "stage": "R6-R7, R11",
+  "generated_at": "2026-12-13T06:35:00Z",
+  "feedback_learning": {
+    "project_watch_scope_validation": "validate_scope_ownership checks agent.dev_projects, agent.automation_watches, agent.persistent_goals, agent.tasks",
+    "camp_c_and_runtime_port": "PostgresFeedbackLearningStore.resolve_effective_feedback writes durable agent.feedback_application_receipts",
+    "erasure_tombstones": "erase_feedback writes agent.feedback_tombstones preventing backup resurrection"
+  },
+  "managed_mem0_and_procedural": {
+    "existing_entries_empty_literals_removed": true,
+    "model_gateway_select_grants_added": "Migration 0075 grants SELECT on feedback_learning_entries & feedback_tombstones to aiagent_model_gateway",
+    "procedural_memory_real_caller": "MemoryExtractionWorker.extract_and_stage_procedural_memories -> extract_procedural_memories (PROCEDURAL_MEMORY_SYSTEM_PROMPT) -> PostgresManagedExtractApprovalStore",
+    "human_approval_owner_scoped": "review_approval enforces owner_user_id == s.user_id and external_egress_consent=True"
+  },
+  "learned_browser_actions": {
+    "sanitization": "sanitize_run_to_learned_action_candidate strips passwords/cookies/tokens/sensitive DOM attributes, sets requires_reauthorization=True",
+    "replay_authority": "verify_replay_authority verifies workspace, origin, RunSessionFence, per-step re-authorization",
+    "api_endpoints": [
+      "GET /v1/browser/learned-actions",
+      "POST /v1/browser/learned-actions/{action_id}/revoke"
+    ]
+  },
+  "orphaned_code_removed": "_run_post_task_memory_extraction completely removed from worker.py (0 references)",
+  "test_results": "PASSED (test_camp_b_r6_r7_memory_feedback_pg.py + test_camp_b_r11_lba_pg.py + test_camp_d_learned_actions.py + test_camp_b_r13_product_e2e_pg.py)"
+}
