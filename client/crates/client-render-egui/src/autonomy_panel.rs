@@ -130,7 +130,9 @@ impl AutonomyPanel {
                 }
                 ui.separator();
                 if ui.button("Refresh").clicked() {
-                    events.emitted_intents.push(AutonomyActionIntent::RefreshAll);
+                    events
+                        .emitted_intents
+                        .push(AutonomyActionIntent::RefreshAll);
                     events.refetch_requested = true;
                 }
                 let prev_opt_in = state.endless_run_enabled;
@@ -140,7 +142,8 @@ impl AutonomyPanel {
                 );
                 if state.endless_run_enabled != prev_opt_in {
                     events.endless_run_opt_in_toggled = Some(state.endless_run_enabled);
-                    if !state.endless_run_enabled && draft.new_goal_kind == GoalKindVm::UntilStopped {
+                    if !state.endless_run_enabled && draft.new_goal_kind == GoalKindVm::UntilStopped
+                    {
                         draft.new_goal_kind = GoalKindVm::OneShot;
                     }
                 }
@@ -167,8 +170,11 @@ impl AutonomyPanel {
                                     .strong()
                                     .color(Color32::from_rgb(254, 226, 226)),
                             );
-                            if banner.is_revision_conflict && ui.button("Refresh Latest").clicked() {
-                                events.emitted_intents.push(AutonomyActionIntent::RefreshAll);
+                            if banner.is_revision_conflict && ui.button("Refresh Latest").clicked()
+                            {
+                                events
+                                    .emitted_intents
+                                    .push(AutonomyActionIntent::RefreshAll);
                                 events.refetch_requested = true;
                             }
                             if ui.button("Dismiss").clicked() {
@@ -226,7 +232,9 @@ impl AutonomyPanel {
             });
             ui.horizontal_wrapped(|ui| {
                 ui.label("Timezone:");
-                ui.add(egui::TextEdit::singleline(&mut draft.new_goal_timezone).desired_width(110.0));
+                ui.add(
+                    egui::TextEdit::singleline(&mut draft.new_goal_timezone).desired_width(110.0),
+                );
                 ui.label("Total Budget (micro-USD):");
                 ui.add(
                     egui::TextEdit::singleline(&mut draft.new_goal_budget_micro_usd)
@@ -243,26 +251,46 @@ impl AutonomyPanel {
                         .desired_width(90.0),
                 );
                 ui.label("Max Cycles:");
-                ui.add(egui::TextEdit::singleline(&mut draft.new_goal_max_cycles).desired_width(50.0));
+                ui.add(
+                    egui::TextEdit::singleline(&mut draft.new_goal_max_cycles).desired_width(50.0),
+                );
             });
             let can_create = !draft.new_goal_objective.trim().is_empty()
-                && (draft.new_goal_kind != GoalKindVm::UntilStopped || state.can_start_endless_run());
-            if ui.add_enabled(can_create, egui::Button::new("Create Goal")).clicked() {
-                let budget = draft.new_goal_budget_micro_usd.trim().parse::<u64>().unwrap_or(1_000_000);
-                let daily = draft.new_goal_daily_budget_micro_usd.trim().parse::<u64>().ok();
-                let cycle = draft.new_goal_cycle_budget_micro_usd.trim().parse::<u64>().ok();
+                && (draft.new_goal_kind != GoalKindVm::UntilStopped
+                    || state.can_start_endless_run());
+            if ui
+                .add_enabled(can_create, egui::Button::new("Create Goal"))
+                .clicked()
+            {
+                let budget = draft
+                    .new_goal_budget_micro_usd
+                    .trim()
+                    .parse::<u64>()
+                    .unwrap_or(1_000_000);
+                let daily = draft
+                    .new_goal_daily_budget_micro_usd
+                    .trim()
+                    .parse::<u64>()
+                    .ok();
+                let cycle = draft
+                    .new_goal_cycle_budget_micro_usd
+                    .trim()
+                    .parse::<u64>()
+                    .ok();
                 let max_cycles = draft.new_goal_max_cycles.trim().parse::<u32>().ok();
-                events.emitted_intents.push(AutonomyActionIntent::CreateGoal {
-                    objective: draft.new_goal_objective.trim().to_string(),
-                    goal_kind: draft.new_goal_kind,
-                    endless_run_enabled: state.endless_run_enabled
-                        && draft.new_goal_kind == GoalKindVm::UntilStopped,
-                    timezone_id: draft.new_goal_timezone.trim().to_string(),
-                    budget_micro_usd: budget,
-                    daily_budget_micro_usd: daily,
-                    cycle_budget_micro_usd: cycle,
-                    max_cycles,
-                });
+                events
+                    .emitted_intents
+                    .push(AutonomyActionIntent::CreateGoal {
+                        objective: draft.new_goal_objective.trim().to_string(),
+                        goal_kind: draft.new_goal_kind,
+                        endless_run_enabled: state.endless_run_enabled
+                            && draft.new_goal_kind == GoalKindVm::UntilStopped,
+                        timezone_id: draft.new_goal_timezone.trim().to_string(),
+                        budget_micro_usd: budget,
+                        daily_budget_micro_usd: daily,
+                        cycle_budget_micro_usd: cycle,
+                        max_cycles,
+                    });
                 draft.new_goal_objective.clear();
             }
         });
@@ -285,7 +313,9 @@ impl AutonomyPanel {
                     ));
                 });
                 ui.label(goal.status_explanation());
-                ui.label(RichText::new(goal.budget_summary()).color(Color32::from_rgb(147, 197, 253)));
+                ui.label(
+                    RichText::new(goal.budget_summary()).color(Color32::from_rgb(147, 197, 253)),
+                );
 
                 let edit_buf = draft
                     .goal_edit_objectives
@@ -315,30 +345,38 @@ impl AutonomyPanel {
                     ui.label("Steer:");
                     ui.text_edit_singleline(steer_buf);
                     if ui.button("Send Steer").clicked() && !steer_buf.trim().is_empty() {
-                        events.emitted_intents.push(AutonomyActionIntent::SteerGoal {
-                            goal_id: goal.goal_id.clone(),
-                            expected_revision: goal.revision,
-                            steer_note: steer_buf.trim().to_string(),
-                        });
+                        events
+                            .emitted_intents
+                            .push(AutonomyActionIntent::SteerGoal {
+                                goal_id: goal.goal_id.clone(),
+                                expected_revision: goal.revision,
+                                steer_note: steer_buf.trim().to_string(),
+                            });
                         steer_buf.clear();
                     }
                 });
 
                 ui.horizontal(|ui| {
                     if ui.button("Pause").clicked() {
-                        events.emitted_intents.push(AutonomyActionIntent::PauseGoal {
-                            goal_id: goal.goal_id.clone(),
-                        });
+                        events
+                            .emitted_intents
+                            .push(AutonomyActionIntent::PauseGoal {
+                                goal_id: goal.goal_id.clone(),
+                            });
                     }
                     if ui.button("Resume").clicked() {
-                        events.emitted_intents.push(AutonomyActionIntent::ResumeGoal {
-                            goal_id: goal.goal_id.clone(),
-                        });
+                        events
+                            .emitted_intents
+                            .push(AutonomyActionIntent::ResumeGoal {
+                                goal_id: goal.goal_id.clone(),
+                            });
                     }
                     if ui.button("Cancel").clicked() {
-                        events.emitted_intents.push(AutonomyActionIntent::CancelGoal {
-                            goal_id: goal.goal_id.clone(),
-                        });
+                        events
+                            .emitted_intents
+                            .push(AutonomyActionIntent::CancelGoal {
+                                goal_id: goal.goal_id.clone(),
+                            });
                     }
                 });
             });
@@ -366,7 +404,9 @@ impl AutonomyPanel {
             });
             ui.horizontal_wrapped(|ui| {
                 ui.label("Cron:");
-                ui.add(egui::TextEdit::singleline(&mut draft.new_schedule_cron).desired_width(110.0));
+                ui.add(
+                    egui::TextEdit::singleline(&mut draft.new_schedule_cron).desired_width(110.0),
+                );
                 ui.label("Timezone:");
                 ui.add(
                     egui::TextEdit::singleline(&mut draft.new_schedule_timezone)
@@ -379,13 +419,18 @@ impl AutonomyPanel {
             });
             let can_create = !draft.new_schedule_goal.trim().is_empty()
                 && !draft.new_schedule_cron.trim().is_empty();
-            if ui.add_enabled(can_create, egui::Button::new("Create Schedule")).clicked() {
-                events.emitted_intents.push(AutonomyActionIntent::CreateSchedule {
-                    goal: draft.new_schedule_goal.trim().to_string(),
-                    cron_expr: draft.new_schedule_cron.trim().to_string(),
-                    timezone_id: draft.new_schedule_timezone.trim().to_string(),
-                    catchup_policy: draft.new_schedule_catchup.trim().to_string(),
-                });
+            if ui
+                .add_enabled(can_create, egui::Button::new("Create Schedule"))
+                .clicked()
+            {
+                events
+                    .emitted_intents
+                    .push(AutonomyActionIntent::CreateSchedule {
+                        goal: draft.new_schedule_goal.trim().to_string(),
+                        cron_expr: draft.new_schedule_cron.trim().to_string(),
+                        timezone_id: draft.new_schedule_timezone.trim().to_string(),
+                        catchup_policy: draft.new_schedule_catchup.trim().to_string(),
+                    });
                 draft.new_schedule_goal.clear();
             }
         });
@@ -399,11 +444,14 @@ impl AutonomyPanel {
         for sched in &state.schedules {
             ui.group(|ui| {
                 ui.horizontal_wrapped(|ui| {
-                    ui.label(RichText::new(if sched.goal.is_empty() {
-                        &sched.schedule_id
-                    } else {
-                        &sched.goal
-                    }).strong());
+                    ui.label(
+                        RichText::new(if sched.goal.is_empty() {
+                            &sched.schedule_id
+                        } else {
+                            &sched.goal
+                        })
+                        .strong(),
+                    );
                     ui.label(format!(
                         "[{} | {} | ver {} | rev {} | {}]",
                         sched.kind,
@@ -431,34 +479,43 @@ impl AutonomyPanel {
                     ui.label("Cron:");
                     ui.add(egui::TextEdit::singleline(cron_buf).desired_width(100.0));
                     if ui.button("Save Edit").clicked() {
-                        events.emitted_intents.push(AutonomyActionIntent::EditSchedule {
-                            schedule_id: sched.schedule_id.clone(),
-                            expected_record_version: sched.record_version,
-                            goal: Some(goal_buf.trim().to_string()).filter(|s| !s.is_empty()),
-                            cron_expr: Some(cron_buf.trim().to_string()).filter(|s| !s.is_empty()),
-                            timezone_id: None,
-                        });
+                        events
+                            .emitted_intents
+                            .push(AutonomyActionIntent::EditSchedule {
+                                schedule_id: sched.schedule_id.clone(),
+                                expected_record_version: sched.record_version,
+                                goal: Some(goal_buf.trim().to_string()).filter(|s| !s.is_empty()),
+                                cron_expr: Some(cron_buf.trim().to_string())
+                                    .filter(|s| !s.is_empty()),
+                                timezone_id: None,
+                            });
                     }
                 });
 
                 ui.horizontal(|ui| {
                     if ui.button("Pause").clicked() {
-                        events.emitted_intents.push(AutonomyActionIntent::PauseSchedule {
-                            schedule_id: sched.schedule_id.clone(),
-                            expected_record_version: sched.record_version,
-                        });
+                        events
+                            .emitted_intents
+                            .push(AutonomyActionIntent::PauseSchedule {
+                                schedule_id: sched.schedule_id.clone(),
+                                expected_record_version: sched.record_version,
+                            });
                     }
                     if ui.button("Resume").clicked() {
-                        events.emitted_intents.push(AutonomyActionIntent::ResumeSchedule {
-                            schedule_id: sched.schedule_id.clone(),
-                            expected_record_version: sched.record_version,
-                        });
+                        events
+                            .emitted_intents
+                            .push(AutonomyActionIntent::ResumeSchedule {
+                                schedule_id: sched.schedule_id.clone(),
+                                expected_record_version: sched.record_version,
+                            });
                     }
                     if ui.button("Disable").clicked() {
-                        events.emitted_intents.push(AutonomyActionIntent::DisableSchedule {
-                            schedule_id: sched.schedule_id.clone(),
-                            expected_record_version: sched.record_version,
-                        });
+                        events
+                            .emitted_intents
+                            .push(AutonomyActionIntent::DisableSchedule {
+                                schedule_id: sched.schedule_id.clone(),
+                                expected_record_version: sched.record_version,
+                            });
                     }
                 });
             });
@@ -528,25 +585,33 @@ impl AutonomyPanel {
                     ui.label(format!("[cv {}]", camp.control_version));
                 });
                 ui.label(camp.wait_summary());
-                ui.label(RichText::new(camp.budget_summary()).color(Color32::from_rgb(147, 197, 253)));
+                ui.label(
+                    RichText::new(camp.budget_summary()).color(Color32::from_rgb(147, 197, 253)),
+                );
                 ui.horizontal(|ui| {
                     if ui.button("Pause").clicked() {
-                        events.emitted_intents.push(AutonomyActionIntent::PauseCampaign {
-                            campaign_id: camp.campaign_id.clone(),
-                            expected_control_version: camp.control_version,
-                        });
+                        events
+                            .emitted_intents
+                            .push(AutonomyActionIntent::PauseCampaign {
+                                campaign_id: camp.campaign_id.clone(),
+                                expected_control_version: camp.control_version,
+                            });
                     }
                     if ui.button("Resume").clicked() {
-                        events.emitted_intents.push(AutonomyActionIntent::ResumeCampaign {
-                            campaign_id: camp.campaign_id.clone(),
-                            expected_control_version: camp.control_version,
-                        });
+                        events
+                            .emitted_intents
+                            .push(AutonomyActionIntent::ResumeCampaign {
+                                campaign_id: camp.campaign_id.clone(),
+                                expected_control_version: camp.control_version,
+                            });
                     }
                     if ui.button("Cancel").clicked() {
-                        events.emitted_intents.push(AutonomyActionIntent::CancelCampaign {
-                            campaign_id: camp.campaign_id.clone(),
-                            expected_control_version: camp.control_version,
-                        });
+                        events
+                            .emitted_intents
+                            .push(AutonomyActionIntent::CancelCampaign {
+                                campaign_id: camp.campaign_id.clone(),
+                                expected_control_version: camp.control_version,
+                            });
                     }
                 });
             });

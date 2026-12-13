@@ -550,8 +550,8 @@ impl WebAppController {
         }
         if is_logout_or_switch || self.state.session.scope.session_epoch != prev_session_epoch {
             self.privacy_state = client_view_model::PrivacyViewModelState::new();
-        self.autonomy_panel = client_view_model::autonomy::AutonomyPanelState::default();
-        self.pending_autonomy_intents.clear();
+            self.autonomy_panel = client_view_model::autonomy::AutonomyPanelState::default();
+            self.pending_autonomy_intents.clear();
             self.customization_v2.purge_on_logout();
         }
         // Enforce CUI-T18 invariant even if any external state attempted mutation.
@@ -8095,7 +8095,6 @@ mod wasm_entry {
     }
 }
 
-
 impl WebAppController {
     /// Dispatches a typed [`client_view_model::autonomy::AutonomyActionIntent`] in the Web shell,
     /// enforcing Endless Run default-off opt-in guards and queueing the intent for transport execution.
@@ -8133,9 +8132,9 @@ impl WebAppController {
         resource_id: &str,
         message: &str,
     ) -> client_view_model::autonomy::AutonomyActionIntent {
-        let follow_up = self
-            .autonomy_panel
-            .handle_revision_conflict(resource, resource_id, message);
+        let follow_up =
+            self.autonomy_panel
+                .handle_revision_conflict(resource, resource_id, message);
         self.pending_autonomy_intents.push(follow_up.clone());
         follow_up
     }
@@ -8243,14 +8242,15 @@ mod autonomy_web_wiring_tests {
     fn web_controller_wires_autonomy_panel_default_off_and_conflict_refetch() {
         let mut ctrl = WebAppController::new();
         assert!(!ctrl.autonomy_panel.endless_run_enabled);
-        assert!(ctrl
-            .dispatch_autonomy_intent(AutonomyActionIntent::CreateCampaign {
+        assert!(
+            ctrl.dispatch_autonomy_intent(AutonomyActionIntent::CreateCampaign {
                 goal_text: "Endless".to_owned(),
                 endless_run_enabled: false,
                 max_cycles: 5,
                 max_cost_micro_usd: 1_000_000,
             })
-            .is_err());
+            .is_err()
+        );
 
         ctrl.autonomy_panel.active_tab = AutonomyTab::Goals;
         let follow_up = ctrl.handle_autonomy_revision_conflict(

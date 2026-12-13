@@ -352,7 +352,10 @@ pub fn route_goal_action(goal_id: &str, action: &str) -> Result<String, &'static
 }
 
 pub fn route_schedule(schedule_id: &str) -> Result<String, &'static str> {
-    Ok(format!("{ROUTE_SCHEDULES}/{}", validate_segment(schedule_id)?))
+    Ok(format!(
+        "{ROUTE_SCHEDULES}/{}",
+        validate_segment(schedule_id)?
+    ))
 }
 
 pub fn route_schedule_action(schedule_id: &str, action: &str) -> Result<String, &'static str> {

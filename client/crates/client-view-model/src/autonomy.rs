@@ -145,7 +145,10 @@ impl PersistentGoalControlVm {
                 format_micro_usd(self.daily_spent_micro_usd),
                 format_micro_usd(cap)
             ),
-            None => format!("Daily: {} / uncapped", format_micro_usd(self.daily_spent_micro_usd)),
+            None => format!(
+                "Daily: {} / uncapped",
+                format_micro_usd(self.daily_spent_micro_usd)
+            ),
         };
         let cycle = match self.cycle_budget_micro_usd {
             Some(cap) => format!("Cycle cap: {}", format_micro_usd(cap)),
@@ -215,7 +218,10 @@ impl CampaignCycleStatusVm {
     pub fn wait_summary(&self) -> String {
         if self.state == "QUOTA_WAIT" {
             let until = self.retry_after_utc.as_deref().unwrap_or("unknown");
-            let reason = self.quota_wait_reason.as_deref().unwrap_or("provider quota");
+            let reason = self
+                .quota_wait_reason
+                .as_deref()
+                .unwrap_or("provider quota");
             format!("Waiting for quota ({reason}) until {until}; 0 LLM calls while parked")
         } else {
             format!(
@@ -483,8 +489,14 @@ impl AutonomyPanelState {
         });
         let (conflict_tab, intent) = match resource {
             "goal" => (AutonomyTab::Goals, AutonomyActionIntent::RefreshGoals),
-            "schedule" => (AutonomyTab::Schedules, AutonomyActionIntent::RefreshSchedules),
-            "campaign" => (AutonomyTab::Campaigns, AutonomyActionIntent::RefreshCampaigns),
+            "schedule" => (
+                AutonomyTab::Schedules,
+                AutonomyActionIntent::RefreshSchedules,
+            ),
+            "campaign" => (
+                AutonomyTab::Campaigns,
+                AutonomyActionIntent::RefreshCampaigns,
+            ),
             _ => (self.active_tab, AutonomyActionIntent::RefreshAll),
         };
         self.pending_refetch = Some(conflict_tab);

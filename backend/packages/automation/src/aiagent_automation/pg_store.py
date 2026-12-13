@@ -56,6 +56,35 @@ _TERMINAL_RUN_STATUSES = (
 )
 
 
+def _resolve_dispatch_deadline(
+    deadline_utc: str | None,
+    *,
+    reference_now_utc: str | None = None,
+) -> str | None:
+    """Normalizes campaign deadline_utc for create_task_tx while preserving simulated-clock remaining duration."""
+    if not deadline_utc:
+        return None
+    try:
+        dl = datetime.fromisoformat(deadline_utc.replace("Z", "+00:00"))
+        if dl.tzinfo is None:
+            dl = dl.replace(tzinfo=UTC)
+    except ValueError:
+        return deadline_utc
+    wall_now = datetime.now(UTC)
+    if dl > wall_now:
+        return dl.isoformat()
+    if reference_now_utc:
+        try:
+            ref = datetime.fromisoformat(reference_now_utc.replace("Z", "+00:00"))
+            if ref.tzinfo is None:
+                ref = ref.replace(tzinfo=UTC)
+            if dl > ref:
+                return (wall_now + (dl - ref)).isoformat()
+        except ValueError:
+            pass
+    return dl.isoformat()
+
+
 def _parse_goal_revision(raw: str) -> int:
     try:
         val = int(raw)
@@ -260,7 +289,10 @@ class PostgresQueueDispatch(QueueDispatch):
                 token_budget=rem_cycle_tokens,
                 max_tool_calls=rem_cycle_tools,
                 max_cost_micro_usd=effective_cycle_cost,
-                deadline_at=camp.plan.policy.deadline_utc,
+                deadline_at=_resolve_dispatch_deadline(
+                    camp.plan.policy.deadline_utc,
+                    reference_now_utc=camp.events[-1].at_utc if camp.events else None,
+                ),
             )
             c.execute(
                 "INSERT INTO agent.campaign_task_bindings ("

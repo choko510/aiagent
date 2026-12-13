@@ -20,12 +20,12 @@ use crate::navigation_view::{
 use crate::observe_panel::{ObservePanelAction, ObservePanelState, render_observe_panel};
 use crate::product_bridge::{
     AutonomyBridgeOutcome, BridgeCommand, BridgeEvent, PersistedDesktopUiState,
-    PrivacyBridgeOutcome, ProductBridge, execute_autonomy_intent,
-    core_to_dto_message, dto_to_core_activity, dto_to_core_channel, dto_to_core_chat,
-    dto_to_core_message, dto_to_core_note, dto_to_core_page_info, dto_to_core_space,
-    dto_to_core_thread, is_stale_epoch, load_persisted_ui_state, make_login_action,
-    privacy_data_category_str, privacy_job_kind_str, privacy_job_status_is_in_progress,
-    privacy_subject_type_str, save_persisted_ui_state,
+    PrivacyBridgeOutcome, ProductBridge, core_to_dto_message, dto_to_core_activity,
+    dto_to_core_channel, dto_to_core_chat, dto_to_core_message, dto_to_core_note,
+    dto_to_core_page_info, dto_to_core_space, dto_to_core_thread, execute_autonomy_intent,
+    is_stale_epoch, load_persisted_ui_state, make_login_action, privacy_data_category_str,
+    privacy_job_kind_str, privacy_job_status_is_in_progress, privacy_subject_type_str,
+    save_persisted_ui_state,
 };
 use crate::sample_data::{build_offline_dataset, sample_preview_surface};
 use crate::shell::{
@@ -1298,11 +1298,9 @@ impl DesktopAppState {
                 resource_id,
                 message,
             } => {
-                let follow_up = self.autonomy_panel.handle_revision_conflict(
-                    &resource,
-                    &resource_id,
-                    &message,
-                );
+                let follow_up =
+                    self.autonomy_panel
+                        .handle_revision_conflict(&resource, &resource_id, &message);
                 self.status_notice = format!(
                     "Revision conflict on {resource} '{resource_id}'; refreshing latest server state."
                 );
@@ -3585,7 +3583,6 @@ mod r15_artifact_workspace_tests {
     }
 }
 
-
 fn goal_dto_to_vm(dto: GoalDto) -> PersistentGoalControlVm {
     let goal_kind = GoalKindVm::from_api_str(&dto.goal_kind);
     PersistentGoalControlVm {
@@ -3663,7 +3660,6 @@ fn campaign_control_dto_to_vm(dto: CampaignControlResponseDto) -> CampaignCycleS
 #[cfg(test)]
 mod autonomy_wiring_tests {
     use super::*;
-    use client_view_model::autonomy::AutonomyTab;
 
     #[test]
     fn desktop_shell_renders_autonomy_center_view_with_endless_run_default_off() {
@@ -3747,7 +3743,9 @@ Connection: close
             }
         });
 
-        let origin = ProductOrigin::parse_allowing_loopback_http(&format!("http://127.0.0.1:{port}")).expect("origin");
+        let origin =
+            ProductOrigin::parse_allowing_loopback_http(&format!("http://127.0.0.1:{port}"))
+                .expect("origin");
         let client = ProductClient::new(ProductClientConfig::new(
             origin,
             AuthCredentials::bearer("test-token").expect("creds"),
@@ -3772,7 +3770,10 @@ Connection: close
                 max_cycles: Some(5),
             },
         );
-        assert!(matches!(create_out, AutonomyBridgeOutcome::GoalUpserted { .. }));
+        assert!(matches!(
+            create_out,
+            AutonomyBridgeOutcome::GoalUpserted { .. }
+        ));
         assert_eq!(app.autonomy_panel.goals.len(), 1);
         assert_eq!(app.autonomy_panel.goals[0].goal_id, "goal-1");
         assert_eq!(app.autonomy_panel.goals[0].revision, 1);

@@ -830,7 +830,63 @@ class RuntimeWorker:
         """Executable pre-execution / pre-tool / pre-finish authority check against DB persistent_goals (R16-02 / C-02)."""
         if not hasattr(self.db, "tx"):
             return True, None
-        from aiagent_automation.persistent_goal import DEFAULT_APPROVAL_BOUNDARY, evaluate_stop_conditions
+        try:
+            from aiagent_automation.persistent_goal import (
+                DEFAULT_APPROVAL_BOUNDARY,
+                evaluate_stop_conditions,
+            )
+        except ModuleNotFoundError:
+            DEFAULT_APPROVAL_BOUNDARY = {
+                "readOnly": True,
+                "requireApprovalFor": ["purchase", "external_send", "watch_mutation"],
+            }
+
+            def evaluate_stop_conditions(
+                stop_conditions: dict[str, Any] | None,
+                *,
+                spent_micro_usd: int,
+                completed_cycles: int,
+                consecutive_failures: int,
+                prior_outcome: dict[str, Any] | None = None,
+            ) -> str | None:
+                if not isinstance(stop_conditions, dict) or not stop_conditions:
+                    return None
+                if bool(stop_conditions.get("stop_now") or stop_conditions.get("stopNow")):
+                    return "stop_now"
+                raw_max_spend = stop_conditions.get("max_spent_micro_usd", stop_conditions.get("maxSpentMicroUsd"))
+                if (
+                    isinstance(raw_max_spend, int)
+                    and not isinstance(raw_max_spend, bool)
+                    and spent_micro_usd >= raw_max_spend
+                ):
+                    return "max_spent_micro_usd"
+                raw_max_cycles = stop_conditions.get("max_cycles", stop_conditions.get("maxCycles"))
+                if (
+                    isinstance(raw_max_cycles, int)
+                    and not isinstance(raw_max_cycles, bool)
+                    and completed_cycles >= raw_max_cycles
+                ):
+                    return "max_cycles"
+                raw_max_fail = stop_conditions.get(
+                    "max_consecutive_failures", stop_conditions.get("maxConsecutiveFailures")
+                )
+                if (
+                    isinstance(raw_max_fail, int)
+                    and not isinstance(raw_max_fail, bool)
+                    and consecutive_failures >= raw_max_fail
+                ):
+                    return "max_consecutive_failures"
+                raw_kw = stop_conditions.get("stop_on_keywords") or stop_conditions.get("stopOnKeywords")
+                if isinstance(raw_kw, list) and prior_outcome:
+                    import json as _json
+
+                    outcome_blob = _json.dumps(prior_outcome, sort_keys=True, default=str).lower()
+                    for kw in raw_kw:
+                        tok = str(kw).strip().lower()
+                        if tok and tok in outcome_blob:
+                            return f"stop_keyword:{tok[:32]}"
+                return None
+
         from aiagent_domain.tools import get_tool_registry
 
         spec_goal_id: str | None = None
@@ -1465,6 +1521,8 @@ class RuntimeWorker:
                 error_code=error_code,
                 auto_dispatch=False,
             )
+        except ModuleNotFoundError:
+            pass
         except Exception as exc:
             log(
                 logger,
@@ -1525,6 +1583,8 @@ class RuntimeWorker:
             reconciled += PostgresCampaignLifecycleCoordinator(self.db).reconcile_orphaned_campaign_tasks(
                 batch=50, auto_dispatch=False
             )
+        except ModuleNotFoundError:
+            pass
         except Exception as exc:
             log(
                 logger,

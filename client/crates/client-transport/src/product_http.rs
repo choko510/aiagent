@@ -18,6 +18,13 @@ use crate::auth::{
     AuthCredentials, ProductClientConfig, ProductOrigin, RedirectPolicy, SecretString,
     TlsTrustPolicy,
 };
+use crate::autonomy::{
+    CampaignControlRequestDto, CampaignControlResponseDto, CampaignDetailResponseDto,
+    CampaignsListResponseDto, CreateCampaignRequestDto, CreateGoalRequestDto,
+    CreateScheduleRequestDto, GoalCancelResponseDto, GoalDto, GoalPauseResponseDto,
+    GoalResumeResponseDto, GoalsListResponseDto, ReviseGoalRequestDto, ScheduleDto,
+    SchedulesListResponseDto, SteerGoalRequestDto, UpdateScheduleRequestDto,
+};
 use crate::dto::{
     ActivityResponseDto, ApprovalDecisionRequest, ApprovalDecisionResponse, AttachmentChunkAckDto,
     AttachmentUploadCompleteResponse, AttachmentUploadInitRequest, AttachmentUploadInitResponse,
@@ -31,13 +38,6 @@ use crate::dto::{
     StudioRollbackRequest, StudioStateDto, TaskControlRequest, ThreadDto, ThreadEnvelope,
     UpdateChannelRequest, UpdateNoteRequest, UpdatePersonalChatRequest, UpdateSpaceRequest,
     WatchDto,
-};
-use crate::autonomy::{
-    CampaignControlRequestDto, CampaignControlResponseDto, CampaignDetailResponseDto,
-    CampaignsListResponseDto, CreateCampaignRequestDto, CreateGoalRequestDto,
-    CreateScheduleRequestDto, GoalCancelResponseDto, GoalDto, GoalPauseResponseDto,
-    GoalResumeResponseDto, GoalsListResponseDto, ReviseGoalRequestDto, ScheduleDto,
-    SchedulesListResponseDto, SteerGoalRequestDto, UpdateScheduleRequestDto,
 };
 use crate::error::{TransportError, redact_secret_text};
 use crate::privacy::{
@@ -60,13 +60,12 @@ use crate::remote_devices::{
     DevicesListResponseDto, RemoteDeviceTaskSubmitRequestDto, RemoteDeviceTaskSubmitResponseDto,
 };
 use crate::routes::{
-    ROUTE_DEVICES, ROUTE_DEVICES_CAPABILITIES, ROUTE_DEVICES_PAIR_APPROVE,
-    ROUTE_DEVICES_PAIR_ATTACH, ROUTE_DEVICES_PAIR_START, ROUTE_PRIVACY_DSAR_EXPORT,
+    ROUTE_CAMPAIGNS, ROUTE_DEVICES, ROUTE_DEVICES_CAPABILITIES, ROUTE_DEVICES_PAIR_APPROVE,
+    ROUTE_DEVICES_PAIR_ATTACH, ROUTE_DEVICES_PAIR_START, ROUTE_GOALS, ROUTE_PRIVACY_DSAR_EXPORT,
     ROUTE_PRIVACY_ERASURE_PREVIEW, ROUTE_PRIVACY_INVENTORY, ROUTE_PRIVACY_JOBS,
     ROUTE_PRIVACY_LEGAL_HOLDS, ROUTE_PRIVACY_RETENTION_GC_RUN, ROUTE_PRIVACY_RETENTION_POLICIES,
-    ROUTE_CAMPAIGNS, ROUTE_GOALS, ROUTE_SCHEDULES, ROUTE_TASKS, ROUTE_WELL_KNOWN_DISCOVERY,
-    route_campaign, route_campaign_action, route_goal, route_goal_action, route_schedule,
-    route_schedule_action,
+    ROUTE_SCHEDULES, ROUTE_TASKS, ROUTE_WELL_KNOWN_DISCOVERY, route_campaign,
+    route_campaign_action, route_goal, route_goal_action, route_schedule, route_schedule_action,
 };
 use crate::secret_store::{
     SECRET_KEY_BEARER_TOKEN, SECRET_KEY_CSRF_TOKEN, SECRET_KEY_SESSION_COOKIE, SecretStore,
@@ -1743,7 +1742,8 @@ impl ProductClient {
     ) -> Result<GoalDto, TransportError> {
         validate_path_id(goal_id, "goal_id")?;
         self.post_json(
-            &route_goal_action(goal_id, "steer").map_err(|e| TransportError::InvalidPathSegment(e.to_string()))?,
+            &route_goal_action(goal_id, "steer")
+                .map_err(|e| TransportError::InvalidPathSegment(e.to_string()))?,
             req,
             None,
             "goals.steer",
@@ -1759,7 +1759,8 @@ impl ProductClient {
         validate_path_id(goal_id, "goal_id")?;
         let empty = serde_json::json!({});
         self.post_json(
-            &route_goal_action(goal_id, "pause").map_err(|e| TransportError::InvalidPathSegment(e.to_string()))?,
+            &route_goal_action(goal_id, "pause")
+                .map_err(|e| TransportError::InvalidPathSegment(e.to_string()))?,
             &empty,
             None,
             "goals.pause",
@@ -1772,7 +1773,8 @@ impl ProductClient {
         validate_path_id(goal_id, "goal_id")?;
         let empty = serde_json::json!({});
         self.post_json(
-            &route_goal_action(goal_id, "resume").map_err(|e| TransportError::InvalidPathSegment(e.to_string()))?,
+            &route_goal_action(goal_id, "resume")
+                .map_err(|e| TransportError::InvalidPathSegment(e.to_string()))?,
             &empty,
             None,
             "goals.resume",
@@ -1785,7 +1787,8 @@ impl ProductClient {
         validate_path_id(goal_id, "goal_id")?;
         let empty = serde_json::json!({});
         self.post_json(
-            &route_goal_action(goal_id, "cancel").map_err(|e| TransportError::InvalidPathSegment(e.to_string()))?,
+            &route_goal_action(goal_id, "cancel")
+                .map_err(|e| TransportError::InvalidPathSegment(e.to_string()))?,
             &empty,
             None,
             "goals.cancel",
@@ -1820,7 +1823,13 @@ impl ProductClient {
         req: &CreateScheduleRequestDto,
         idempotency_key: Option<&str>,
     ) -> Result<ScheduleDto, TransportError> {
-        self.post_json(ROUTE_SCHEDULES, req, idempotency_key, "schedules.create", true)
+        self.post_json(
+            ROUTE_SCHEDULES,
+            req,
+            idempotency_key,
+            "schedules.create",
+            true,
+        )
     }
 
     /// `PATCH /v1/schedules/{schedule_id}` with `If-Match: "<expected_record_version>"` CAS header.
@@ -1835,7 +1844,8 @@ impl ProductClient {
         let if_match = format!("\"{expected_record_version}\"");
         self.request_json_with_if_match(
             Method::PATCH,
-            &route_schedule(schedule_id).map_err(|e| TransportError::InvalidPathSegment(e.to_string()))?,
+            &route_schedule(schedule_id)
+                .map_err(|e| TransportError::InvalidPathSegment(e.to_string()))?,
             Some(req),
             None,
             Some(&if_match),
@@ -1858,7 +1868,8 @@ impl ProductClient {
         let empty = serde_json::json!({});
         self.request_json_with_if_match(
             Method::POST,
-            &route_schedule_action(schedule_id, "pause").map_err(|e| TransportError::InvalidPathSegment(e.to_string()))?,
+            &route_schedule_action(schedule_id, "pause")
+                .map_err(|e| TransportError::InvalidPathSegment(e.to_string()))?,
             Some(&empty),
             None,
             Some(&if_match),
@@ -1881,7 +1892,8 @@ impl ProductClient {
         let empty = serde_json::json!({});
         self.request_json_with_if_match(
             Method::POST,
-            &route_schedule_action(schedule_id, "resume").map_err(|e| TransportError::InvalidPathSegment(e.to_string()))?,
+            &route_schedule_action(schedule_id, "resume")
+                .map_err(|e| TransportError::InvalidPathSegment(e.to_string()))?,
             Some(&empty),
             None,
             Some(&if_match),
@@ -1904,7 +1916,8 @@ impl ProductClient {
         let empty = serde_json::json!({});
         self.request_json_with_if_match(
             Method::POST,
-            &route_schedule_action(schedule_id, "disable").map_err(|e| TransportError::InvalidPathSegment(e.to_string()))?,
+            &route_schedule_action(schedule_id, "disable")
+                .map_err(|e| TransportError::InvalidPathSegment(e.to_string()))?,
             Some(&empty),
             None,
             Some(&if_match),
@@ -2198,7 +2211,8 @@ impl ProductClient {
     ) -> Result<(HeaderMap, Vec<u8>), TransportError> {
         validate_product_endpoint_path(endpoint_and_query)?;
         let url = self.config.origin.url_for(endpoint_and_query);
-        let mut headers = self.build_request_headers(&method, "application/json", idempotency_key)?;
+        let mut headers =
+            self.build_request_headers(&method, "application/json", idempotency_key)?;
         if let Some(etag) = if_match {
             if etag.chars().any(|c| c == '\r' || c == '\n' || c == '\0') {
                 return Err(TransportError::Protocol(
