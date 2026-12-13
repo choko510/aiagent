@@ -947,6 +947,7 @@ class RuntimeWorker:
                 )
                 if failed_cycle and next_fail_count < max_fail_limit:
                     next_backoff_dt = now_utc + _td(seconds=min(3600, 60 * (2 ** max(0, next_fail_count - 1))))
+                    next_eval_dt = max(next_eval_dt, next_backoff_dt) if next_eval_dt is not None else next_backoff_dt
                 cycle_outcome_payload = {
                     "taskId": task_id,
                     "runId": run_id,

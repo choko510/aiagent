@@ -1508,31 +1508,8 @@ def evaluate_due_goals_tx(
             )
             continue
 
-        if g["backoff_until"] is not None and g["backoff_until"] > now:
-            conn.execute(
-                """
-                UPDATE agent.persistent_goals
-                   SET idle_tick_count = idle_tick_count + 1,
-                       last_heartbeat_at = %s,
-                       next_eval_at = GREATEST(backoff_until, %s + make_interval(secs => %s)),
-                       daily_spent_micro_usd = %s,
-                       daily_spent_date = %s,
-                       updated_at = now()
-                 WHERE tenant_id = %s AND id = %s
-                """,
-                (now, now, interval_s, daily_spent, today_local, g["tenant_id"], g["id"]),
-            )
-            results.append(
-                {
-                    "goal_id": gid,
-                    "tenant_id": tid,
-                    "action": HeartbeatAction.NOOP_IDLE.value,
-                    "task_id": None,
-                    "llm_calls": 0,
-                    "reason": "backoff active",
-                }
-            )
-            continue
+        # Normal exponential backoff is enforced via next_eval_at >= backoff_until in the SQL WHERE clause.
+        # If next_eval_at was explicitly moved <= now (e.g. manual/scheduled retry), clear the expired backoff window.
 
         if int(g["consecutive_failures"]) >= int(g["max_consecutive_failures"]):
             conn.execute(

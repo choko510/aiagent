@@ -58,7 +58,7 @@ class GoalCreateIn(BaseModel):
     budget_micro_usd: int = Field(default=1_000_000, ge=0, le=100_000_000_000)
     priority: int = Field(default=50, ge=0, le=100)
     deadline_iso: str | None = None
-    goal_kind: str = "one_shot"
+    goal_kind: str = "until_stopped"
     target_cycles: int | None = None
     eval_interval_seconds: int | None = Field(default=None, ge=10, le=86400 * 30)
     cron_expr: str | None = Field(default=None, min_length=9, max_length=128)

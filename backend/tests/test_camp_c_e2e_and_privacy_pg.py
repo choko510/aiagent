@@ -107,7 +107,7 @@ def test_camp_c_e2e_api_goals_steer_and_notification_flush(pg: PgEnv, tenant: di
         assert resp.status_code in (200, 201), resp.text
         created = resp.json()
         goal_id = created["id"]
-        assert created["goal_kind"] == "one_shot"
+        assert created["goal_kind"] == "until_stopped"
         assert created["timezone_id"] == "Asia/Tokyo"
         assert created["revision"] == 1
         assert created["approval_boundary_json"]["readOnly"] is True

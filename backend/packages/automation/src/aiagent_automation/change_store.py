@@ -878,12 +878,12 @@ class PostgresChangeStore:
 
         emitted: list[dict[str, Any]] = []
         if decision.should_notify and decision.semantic_event_key and not rebaseline:
+            priv_row = c.execute(
+                "SELECT has_table_privilege(current_user, 'agent.notification_bindings', 'SELECT') AS direct_priv"
+            ).fetchone()
+            direct_priv = bool(priv_row["direct_priv"]) if priv_row is not None else False
             target_bindings = list(binding_ids)
             if not target_bindings and all_consented_bindings:
-                priv_row = c.execute(
-                    "SELECT has_table_privilege(current_user, 'agent.notification_bindings', 'SELECT') AS direct_priv"
-                ).fetchone()
-                direct_priv = bool(priv_row["direct_priv"]) if priv_row is not None else True
                 if direct_priv:
                     brows = c.execute(
                         "SELECT id FROM agent.notification_bindings"
@@ -909,11 +909,15 @@ class PostgresChangeStore:
                         bind_tz = str(w.get("timezone_id") or "UTC")
                         bind_qs = 23
                         bind_qe = 7
-                        brow = c.execute(
-                            "SELECT quiet_start_hour, quiet_end_hour FROM agent.notification_bindings"
-                            " WHERE tenant_id = %s::uuid AND id = %s::uuid",
-                            (tenant_id, bid),
-                        ).fetchone()
+                        brow = (
+                            c.execute(
+                                "SELECT quiet_start_hour, quiet_end_hour FROM agent.notification_bindings"
+                                " WHERE tenant_id = %s::uuid AND id = %s::uuid",
+                                (tenant_id, bid),
+                            ).fetchone()
+                            if direct_priv
+                            else None
+                        )
                         if brow is not None:
                             if brow["quiet_start_hour"] is not None:
                                 bind_qs = int(brow["quiet_start_hour"])
