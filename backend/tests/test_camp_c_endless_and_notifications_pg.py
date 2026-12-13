@@ -602,16 +602,24 @@ def test_r10_durable_digest_grouping_flush_idempotency_and_invariants_pg(
             now_utc=quiet_now,
         )
 
-    # Flush BEFORE quiet window ends -> 0 items flushed
+    # Flush BEFORE quiet window ends -> 0 items flushed for this tenant
     with dbs["relay"].tx() as conn:
-        early = PostgresNotificationDigestStore.flush_due_digests_to_outbox(
-            conn, now_utc=datetime(2026, 12, 13, 18, 0, tzinfo=UTC)
-        )
+        early = [
+            g
+            for g in PostgresNotificationDigestStore.flush_due_digests_to_outbox(
+                conn, now_utc=datetime(2026, 12, 13, 18, 0, tzinfo=UTC)
+            )
+            if g["tenantId"] == tenant["tenantId"]
+        ]
         assert early == []
 
     # Flush AFTER quiet window ends -> groups compatible (ja: 2 items) separately from (en: 1 item), rejects unconsented
     with dbs["relay"].tx() as conn:
-        flushed = PostgresNotificationDigestStore.flush_due_digests_to_outbox(conn, now_utc=after_quiet)
+        flushed = [
+            g
+            for g in PostgresNotificationDigestStore.flush_due_digests_to_outbox(conn, now_utc=after_quiet)
+            if g["tenantId"] == tenant["tenantId"]
+        ]
 
     enqueued_groups = [g for g in flushed if g["status"] == "enqueued"]
     rejected_groups = [g for g in flushed if g["status"] == "rejected"]
@@ -623,7 +631,11 @@ def test_r10_durable_digest_grouping_flush_idempotency_and_invariants_pg(
 
     # Second flush is strictly idempotent -> returns [] and creates 0 duplicate notification_intents
     with dbs["relay"].tx() as conn:
-        second_flush = PostgresNotificationDigestStore.flush_due_digests_to_outbox(conn, now_utc=after_quiet)
+        second_flush = [
+            g
+            for g in PostgresNotificationDigestStore.flush_due_digests_to_outbox(conn, now_utc=after_quiet)
+            if g["tenantId"] == tenant["tenantId"]
+        ]
         assert second_flush == []
 
     # Verify exact rows in agent.notification_intents (2 immediate + 2 flushed digests = 4 total)

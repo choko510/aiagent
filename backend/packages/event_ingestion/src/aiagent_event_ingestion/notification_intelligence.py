@@ -145,9 +145,10 @@ def _enqueue_notification_safe_tx(
         " has_table_privilege(current_user, 'agent.notification_bindings', 'UPDATE') AS can_upd,"
         " has_table_privilege(current_user, 'agent.notification_intents', 'INSERT') AS can_ins"
     ).fetchone()
-    # PostgreSQL SELECT ... FOR SHARE requires UPDATE privilege; when a service role (e.g. aiagent_relay)
-    # has SELECT on notification_bindings without UPDATE, use the SECURITY DEFINER helpers from Migration 0045.
-    needs_definer = bool(priv is not None and priv["can_sel"] and priv["can_ins"] and not priv["can_upd"])
+    # PostgreSQL SELECT ... FOR SHARE requires UPDATE privilege, and aiagent_relay has no direct
+    # table privileges on notification_bindings/notification_intents (BE-P1-3). Fall back to the
+    # Migration 0045 SECURITY DEFINER helpers whenever any required direct privilege is absent.
+    needs_definer = bool(priv is not None and (not priv["can_sel"] or not priv["can_ins"] or not priv["can_upd"]))
     if not needs_definer:
         return notifications.enqueue_notification_tx(
             conn,

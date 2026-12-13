@@ -125,9 +125,7 @@ GRANT DELETE ON agent.persistent_goals, agent.persistent_goal_events, agent.noti
 GRANT SELECT, INSERT, UPDATE ON agent.schedules TO aiagent_api;
 GRANT SELECT ON agent.schedule_occurrences TO aiagent_api;
 
--- Allow relay to enqueue flushed digest notifications into notification_outbox
-GRANT SELECT, INSERT, UPDATE ON agent.notification_intents TO aiagent_relay;
-GRANT SELECT ON agent.notification_bindings TO aiagent_relay;
+-- Relay uses SECURITY DEFINER notification functions (BE-P1-3 isolation preserved).
 
 DO $$
 DECLARE t text;
