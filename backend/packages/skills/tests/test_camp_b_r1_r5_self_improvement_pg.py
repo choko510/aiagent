@@ -817,12 +817,7 @@ def test_r4_r5_human_approval_tamper_promotion_selection_and_rollback(
     assert len(audit) >= 1
 
     # R5: Selection respects auto_reuse_enabled=False
-    assert (
-        store.select_active_skill(
-            tenant_id=tid, owner_user_id=uid, workspace_id=wid, target_profile="analyst"
-        )
-        == []
-    )
+    assert store.select_active_skill(tenant_id=tid, owner_user_id=uid, workspace_id=wid, target_profile="analyst") == []
 
     # Enable auto_reuse_enabled -> v1 selected; hard goal constraint still wins
     store.upsert_opt_in_policy(
@@ -834,9 +829,7 @@ def test_r4_r5_human_approval_tamper_promotion_selection_and_rollback(
         auto_reuse_enabled=True,
         max_candidates_per_day=10,
     )
-    active = store.select_active_skill(
-        tenant_id=tid, owner_user_id=uid, workspace_id=wid, target_profile="analyst"
-    )
+    active = store.select_active_skill(tenant_id=tid, owner_user_id=uid, workspace_id=wid, target_profile="analyst")
     assert [c.candidate_id for c in active] == [v1_enabled.candidate_id]
 
     # Hard goal constraint forbids http.read -> skill not selected
@@ -936,9 +929,7 @@ def test_r4_r5_human_approval_tamper_promotion_selection_and_rollback(
         actor_user_id=uid,
     )
     assert v2_enabled.skill_installation_id == v1_enabled.skill_installation_id
-    active_v2 = store.select_active_skill(
-        tenant_id=tid, owner_user_id=uid, workspace_id=wid, target_profile="analyst"
-    )
+    active_v2 = store.select_active_skill(tenant_id=tid, owner_user_id=uid, workspace_id=wid, target_profile="analyst")
     assert [c.candidate_id for c in active_v2] == [v2_enabled.candidate_id]
 
     # Rollback v2 -> restores v1 release on installation and blocks v2 digest
@@ -989,9 +980,4 @@ def test_r4_r5_human_approval_tamper_promotion_selection_and_rollback(
     )
     assert rb_v1["restored_release_id"] is None
     assert rb_v1["installation_effective"] == "REVOKED"
-    assert (
-        store.select_active_skill(
-            tenant_id=tid, owner_user_id=uid, workspace_id=wid, target_profile="analyst"
-        )
-        == []
-    )
+    assert store.select_active_skill(tenant_id=tid, owner_user_id=uid, workspace_id=wid, target_profile="analyst") == []

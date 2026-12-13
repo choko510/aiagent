@@ -1447,7 +1447,9 @@ class PostgresSelfImprovementStore:
                     ),
                 ).fetchone()
                 if inst_upd is None:
-                    raise SkillGovernanceError("concurrent skill_installations modification during promotion (CAS failed)")
+                    raise SkillGovernanceError(
+                        "concurrent skill_installations modification during promotion (CAS failed)"
+                    )
             else:
                 installation_id = uuid7()
                 expected_inst_rev = 0

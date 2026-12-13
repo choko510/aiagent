@@ -705,9 +705,7 @@ class ManagedRuntimeHookExtension:
         max_recursion_depth: int = 2,
     ) -> None:
         if record.priority < MIN_HOOK_PRIORITY:
-            raise HookValidationError(
-                f"hook {record.hook_id!r} priority {record.priority} < {MIN_HOOK_PRIORITY}"
-            )
+            raise HookValidationError(f"hook {record.hook_id!r} priority {record.priority} < {MIN_HOOK_PRIORITY}")
         self._record = record
         self._handler = handler
         self._registry = registry
@@ -965,6 +963,7 @@ def restore_hooks_into_chain(
             resolved = handler_resolver(record)
             if resolved is None:
                 if record.fail_closed:
+
                     async def _missing_handler(
                         ctx: MiddlewareContext,
                         _redacted: dict[str, Any],

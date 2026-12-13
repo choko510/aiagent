@@ -1336,7 +1336,9 @@ class LearnedBrowserActionEngine:
             )
 
         # 1. Re-verify active fence & tenant/owner/workspace scope (LBA-004, CAMP-B R11)
-        ws_mismatch = bool(rec.workspace_id and fence.workspace_id is not None and fence.workspace_id != rec.workspace_id)
+        ws_mismatch = bool(
+            rec.workspace_id and fence.workspace_id is not None and fence.workspace_id != rec.workspace_id
+        )
         if not fence.active or fence.tenant_id != rec.tenant_id or fence.owner_id != rec.owner_id or ws_mismatch:
             return LearnedReplayResult(
                 status="denied",

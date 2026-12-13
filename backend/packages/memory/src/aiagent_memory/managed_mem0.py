@@ -669,11 +669,7 @@ def normalize_mem0_raw_output(
                 kind = default_kind.value
                 key_prefix = "mem0.proc"
             else:
-                kind = (
-                    MemoryKind.PREFERENCE.value
-                    if any(m in lowered for m in _PREF_MARKERS)
-                    else default_kind.value
-                )
+                kind = MemoryKind.PREFERENCE.value if any(m in lowered for m in _PREF_MARKERS) else default_kind.value
                 key_prefix = "mem0.fact"
             normalized.append(
                 {

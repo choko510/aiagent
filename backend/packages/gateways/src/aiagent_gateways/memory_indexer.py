@@ -704,7 +704,6 @@ class MemoryExtractionWorker:
                 return {}
             raise
 
-
     def extract_and_stage_procedural_memories(
         self,
         *,

@@ -2500,7 +2500,10 @@ class PrivacyService:
                 (tenant_id, *cb_args),
                 batch_size=batch_size,
             ):
-                yield "camp_b_self_improvement_state", [{"record_kind": cb_kind, **_scrub_secrets(dict(r))} for r in page]
+                yield (
+                    "camp_b_self_improvement_state",
+                    [{"record_kind": cb_kind, **_scrub_secrets(dict(r))} for r in page],
+                )
 
         # 4. UI Messages & UI Notes (RLS requires aiagent.owner_user_id)
         owner_ids = self._resolve_owner_user_ids(conn, tenant_id, subject_type, subject_id)
@@ -2865,7 +2868,10 @@ class PrivacyService:
                 (tenant_id, *fb_tomb_args),
                 batch_size=batch_size,
             ):
-                yield "privacy_erasure_tombstones", [{"record_kind": "feedback_tombstone", **_scrub_secrets(dict(r))} for r in page]
+                yield (
+                    "privacy_erasure_tombstones",
+                    [{"record_kind": "feedback_tombstone", **_scrub_secrets(dict(r))} for r in page],
+                )
 
         # 11. Persistent goals (pg_persistent_goals)
         if _can_query_table(conn, "agent.persistent_goals", "SELECT"):

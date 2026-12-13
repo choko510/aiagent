@@ -630,7 +630,11 @@ class RuntimeWorker:
                 target_profile=profile_name,
                 hard_goal_constraints=frozenset(hard_constraints),
             )
-            active_skill = selected[0] if isinstance(selected, list) and selected else (selected if not isinstance(selected, list) else None)
+            active_skill = (
+                selected[0]
+                if isinstance(selected, list) and selected
+                else (selected if not isinstance(selected, list) else None)
+            )
         except Exception as exc:
             log(logger, logging.WARNING, "active skill lookup skipped", task=task_id, exc=type(exc).__name__)
         try:
@@ -649,7 +653,9 @@ class RuntimeWorker:
                     consumer_kind="runtime",
                     hard_constraints=hard_constraints,
                 )
-                effective_feedback = {k: {"value": v.value, "scope": v.scope.value, "version": v.version} for k, v in resolved.items()}
+                effective_feedback = {
+                    k: {"value": v.value, "scope": v.scope.value, "version": v.version} for k, v in resolved.items()
+                }
         except Exception as exc:
             log(logger, logging.WARNING, "feedback resolution skipped", task=task_id, exc=type(exc).__name__)
         return {

@@ -442,7 +442,9 @@ class SkillCandidateEvaluator:
         try:
             parts.append(inspect.getsource(target_runner))
         except (OSError, TypeError):
-            parts.append(f"{getattr(target_runner, '__module__', '')}.{getattr(target_runner, '__qualname__', repr(target_runner))}")
+            parts.append(
+                f"{getattr(target_runner, '__module__', '')}.{getattr(target_runner, '__qualname__', repr(target_runner))}"
+            )
         return hashlib.sha256("\n".join(parts).encode("utf-8")).hexdigest()
 
     def compute_eval_data_digest(self, holdout_cases: Sequence[EvalCase], trials_per_case: int) -> str:

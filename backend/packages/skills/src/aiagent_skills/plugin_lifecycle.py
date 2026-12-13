@@ -333,7 +333,14 @@ def _check_ssrf_url(url: str) -> SecurityFinding | None:
         )
     try:
         ip = ipaddress.ip_address(host)
-        if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_multicast or ip.is_reserved or ip.is_unspecified:
+        if (
+            ip.is_private
+            or ip.is_loopback
+            or ip.is_link_local
+            or ip.is_multicast
+            or ip.is_reserved
+            or ip.is_unspecified
+        ):
             return SecurityFinding(
                 code="SSRF_SOURCE_URL",
                 severity="critical",
@@ -367,14 +374,18 @@ class PluginSecurityScanner:
         findings: list[SecurityFinding] = []
         if not _PLUGIN_ID_RE.match(manifest.plugin_id):
             findings.append(
-                SecurityFinding("MANIFEST_INVALID", "critical", f"invalid plugin_id {manifest.plugin_id!r}", "plugin_id")
+                SecurityFinding(
+                    "MANIFEST_INVALID", "critical", f"invalid plugin_id {manifest.plugin_id!r}", "plugin_id"
+                )
             )
         if not _VERSION_RE.match(manifest.version):
             findings.append(
                 SecurityFinding("MANIFEST_INVALID", "critical", f"invalid version {manifest.version!r}", "version")
             )
         if not manifest.publisher.strip() or len(manifest.publisher.strip()) > 128:
-            findings.append(SecurityFinding("MANIFEST_INVALID", "critical", "publisher must be 1..128 chars", "publisher"))
+            findings.append(
+                SecurityFinding("MANIFEST_INVALID", "critical", "publisher must be 1..128 chars", "publisher")
+            )
         if not manifest.license.strip() or len(manifest.license.strip()) > 128:
             findings.append(SecurityFinding("MANIFEST_INVALID", "high", "license must be 1..128 chars", "license"))
         if manifest.compat_min_schema < 1 or manifest.compat_max_schema < manifest.compat_min_schema:
@@ -1004,12 +1015,12 @@ class PostgresPluginStore:
             raise PluginLifecycleError(
                 f"plugin {plugin_id!r} v{version} must be quarantined before review (status={existing.status!r})"
             )
-        blocking = [f for f in existing.quarantine_findings if str(f.get("severity", "")).lower() in ("critical", "high")]
+        blocking = [
+            f for f in existing.quarantine_findings if str(f.get("severity", "")).lower() in ("critical", "high")
+        ]
         if blocking:
             codes = sorted({str(f.get("code", "UNKNOWN")) for f in blocking})
-            raise PluginLifecycleError(
-                f"plugin {plugin_id!r} v{version} has blocking quarantine findings: {codes}"
-            )
+            raise PluginLifecycleError(f"plugin {plugin_id!r} v{version} has blocking quarantine findings: {codes}")
         with self._tx(tenant_id) as conn:
             cur = conn.execute(
                 """
@@ -1069,7 +1080,11 @@ class PostgresPluginStore:
                 f"expected {existing.content_digest}, got {approval_digest}"
             )
         if approval_expires_at is not None:
-            exp = approval_expires_at if approval_expires_at.tzinfo is not None else approval_expires_at.replace(tzinfo=UTC)
+            exp = (
+                approval_expires_at
+                if approval_expires_at.tzinfo is not None
+                else approval_expires_at.replace(tzinfo=UTC)
+            )
             if exp <= datetime.now(UTC):
                 raise PluginLifecycleError("approval_expires_at must be in the future")
 
@@ -1306,20 +1321,18 @@ class PostgresPluginStore:
             raise PluginNotFoundError(f"plugin {plugin_id!r} v{current_version} not found")
         self._assert_actor_allowed(current, actor_is_operator=actor_is_operator)
         if not current.previous_version:
-            raise PluginLifecycleError(f"plugin {plugin_id!r} v{current_version} has no previous_version to roll back to")
+            raise PluginLifecycleError(
+                f"plugin {plugin_id!r} v{current_version} has no previous_version to roll back to"
+            )
         previous = self.get_package(tenant_id, plugin_id, current.previous_version)
         if previous is None:
             raise PluginNotFoundError(
                 f"previous version {current.previous_version!r} for plugin {plugin_id!r} not found"
             )
         if previous.status == "revoked":
-            raise PluginLifecycleError(
-                f"cannot roll back to revoked previous version {previous.version!r}"
-            )
+            raise PluginLifecycleError(f"cannot roll back to revoked previous version {previous.version!r}")
         if previous.approval_digest != previous.content_digest or not previous.approved_by:
-            raise PluginPermissionError(
-                f"previous version {previous.version!r} lacks valid digest-bound approval"
-            )
+            raise PluginPermissionError(f"previous version {previous.version!r} lacks valid digest-bound approval")
 
         with self._tx(tenant_id) as conn:
             cur1 = conn.execute(

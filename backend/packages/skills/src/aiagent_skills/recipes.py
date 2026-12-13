@@ -843,14 +843,10 @@ class RecipeExecutor:
         if run_rec is None:
             raise RecipeNotFoundError(f"recipe run {recipe_run_id!r} not found")
         if run_rec.status not in ("paused", "awaiting_approval"):
-            raise RecipeLifecycleError(
-                f"recipe run {recipe_run_id!r} cannot be resumed from status={run_rec.status!r}"
-            )
+            raise RecipeLifecycleError(f"recipe run {recipe_run_id!r} cannot be resumed from status={run_rec.status!r}")
         recipe = self._store.get_recipe(tenant_id, run_rec.recipe_id, run_rec.recipe_version)
         if recipe is None or recipe.status != "enabled":
-            raise RecipeGovernanceError(
-                f"recipe {run_rec.recipe_id!r} v{run_rec.recipe_version} is no longer enabled"
-            )
+            raise RecipeGovernanceError(f"recipe {run_rec.recipe_id!r} v{run_rec.recipe_version} is no longer enabled")
         return await self._drive_run(
             recipe=recipe,
             run_rec=run_rec,

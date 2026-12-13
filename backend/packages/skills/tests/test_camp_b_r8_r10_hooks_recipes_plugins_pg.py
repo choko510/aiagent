@@ -367,7 +367,9 @@ async def test_r8_managed_hook_circuit_breaker_concurrency_reentrancy_and_restor
     )
     for idx in range(3):
         dec = await flaky_ext.on_phase(
-            MiddlewareContext(run_id=f"run-cb-{idx}", tenant_id=tenant_id, phase=MiddlewarePhase.BEFORE_PLAN, lease_epoch=1)
+            MiddlewareContext(
+                run_id=f"run-cb-{idx}", tenant_id=tenant_id, phase=MiddlewarePhase.BEFORE_PLAN, lease_epoch=1
+            )
         )
         assert dec.allow is True  # fail_closed=False isolates failure
     assert flaky_calls == 2  # 3rd call short-circuited by open circuit breaker
@@ -820,7 +822,9 @@ def test_r10_plugin_security_scanner_negative_and_positive_cases() -> None:
     assert any(f.code == "ZIP_BOMB_DETECTED" for f in f_bomb)
 
     # Binary executables rejected (.sh, .exe, ELF magic)
-    bin_zip = _make_zip([("payload.dat", b"\x7fELF\x02\x01\x01\x00", 0o100644), ("run.sh", b"#!/bin/sh\nid\n", 0o100755)])
+    bin_zip = _make_zip(
+        [("payload.dat", b"\x7fELF\x02\x01\x01\x00", 0o100644), ("run.sh", b"#!/bin/sh\nid\n", 0o100755)]
+    )
     f_bin, _ = scanner.scan_archive(bin_zip)
     assert sum(1 for f in f_bin if f.code == "BINARY_EXECUTABLE_REJECTED") >= 2
 
@@ -1029,7 +1033,9 @@ def test_r10_plugin_store_state_machine_capability_diff_operator_isolation_and_r
     )
     # Regular workspace user cannot mutate or revoke operator-owned plugin
     with pytest.raises(PluginPermissionError, match="operator-owned"):
-        store.submit_for_review(tenant_id, op_pkg.plugin_id, op_pkg.version, expected_revision=1, actor_is_operator=False)
+        store.submit_for_review(
+            tenant_id, op_pkg.plugin_id, op_pkg.version, expected_revision=1, actor_is_operator=False
+        )
     with pytest.raises(PluginPermissionError, match="operator-owned"):
         store.revoke_plugin(tenant_id, op_pkg.plugin_id, op_pkg.version, expected_revision=1, actor_is_operator=False)
 

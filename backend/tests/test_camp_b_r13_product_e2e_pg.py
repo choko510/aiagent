@@ -151,7 +151,8 @@ def test_r13_01_full_self_improving_skill_api_runtime_e2e_and_rollback() -> None
                 "workspace_id": ws,
                 "skill_name": "report_summarizer",
                 "experience_ids": [neg_exp.experience_id],
-                "proposed_instructions": "Summarize cleanly with structured bullet points.", "idempotency_key": "gen-neg-1",
+                "proposed_instructions": "Summarize cleanly with structured bullet points.",
+                "idempotency_key": "gen-neg-1",
                 "requested_capabilities": ["read_docs"],
                 "baseline_capabilities": ["read_docs"],
             },
@@ -166,7 +167,7 @@ def test_r13_01_full_self_improving_skill_api_runtime_e2e_and_rollback() -> None
                 "skill_name": "report_summarizer",
                 "experience_ids": [pos_exp.experience_id],
                 "proposed_instructions": "Summarize quarterly report cleanly with key metrics and action items.",
-                    "idempotency_key": "gen-pos-1",
+                "idempotency_key": "gen-pos-1",
                 "proposed_recipe_steps": ["read_doc", "extract_metrics", "format_summary"],
                 "requested_capabilities": ["read_docs"],
                 "baseline_capabilities": ["read_docs"],
@@ -271,7 +272,7 @@ def test_r13_01_full_self_improving_skill_api_runtime_e2e_and_rollback() -> None
         )
         assert ctx_after["active_skill"] is None
     finally:
-        for _d in (locals().get('owner_db'), locals().get('api_db'), locals().get('rt_db'), locals().get('ops_db')):
+        for _d in (locals().get("owner_db"), locals().get("api_db"), locals().get("rt_db"), locals().get("ops_db")):
             if _d is not None:
                 _d.close()
         drop_database(env)
@@ -389,8 +390,18 @@ def test_r13_02_hooks_recipes_plugins_api_and_runtime_lifecycle() -> None:
         )
         assert rec.status_code == 201
         assert rec.json()["status"] == "quarantined"
-        assert client.post("/v1/extensions/recipes/daily-brief/approve", json={"version": 1, "expected_revision": 1}).status_code == 200
-        assert client.post("/v1/extensions/recipes/daily-brief/enable", json={"version": 1, "expected_revision": 2}).status_code == 200
+        assert (
+            client.post(
+                "/v1/extensions/recipes/daily-brief/approve", json={"version": 1, "expected_revision": 1}
+            ).status_code
+            == 200
+        )
+        assert (
+            client.post(
+                "/v1/extensions/recipes/daily-brief/enable", json={"version": 1, "expected_revision": 2}
+            ).status_code
+            == 200
+        )
 
         # 3. Plugins: real HMAC signature verification -> submitter self-approval blocked -> distinct reviewer approves -> install -> enable -> revoke
         secret = "camp-b-plugin-signing-key"
@@ -418,7 +429,12 @@ def test_r13_02_hooks_recipes_plugins_api_and_runtime_lifecycle() -> None:
         assert plg.json()["status"] == "quarantined"
         assert plg.json()["signature_verified"] is True
         # Cannot enable directly from quarantine
-        assert client.post("/v1/extensions/plugins/acme-helper/enable", json={"version": "1.0.0", "expected_revision": 1}).status_code == 400
+        assert (
+            client.post(
+                "/v1/extensions/plugins/acme-helper/enable", json={"version": "1.0.0", "expected_revision": 1}
+            ).status_code
+            == 400
+        )
         # Submitter cannot self-approve (REV-B-09)
         self_app = client.post(
             "/v1/extensions/plugins/acme-helper/approve",
@@ -439,14 +455,22 @@ def test_r13_02_hooks_recipes_plugins_api_and_runtime_lifecycle() -> None:
         )
         assert app_resp.status_code == 200
         rev = app_resp.json()["revision"]
-        inst_resp = client.post("/v1/extensions/plugins/acme-helper/install", json={"version": "1.0.0", "expected_revision": rev})
+        inst_resp = client.post(
+            "/v1/extensions/plugins/acme-helper/install", json={"version": "1.0.0", "expected_revision": rev}
+        )
         assert inst_resp.status_code == 200
-        en_resp = client.post("/v1/extensions/plugins/acme-helper/enable", json={"version": "1.0.0", "expected_revision": inst_resp.json()["revision"]})
+        en_resp = client.post(
+            "/v1/extensions/plugins/acme-helper/enable",
+            json={"version": "1.0.0", "expected_revision": inst_resp.json()["revision"]},
+        )
         assert en_resp.status_code == 200
-        rev_resp = client.post("/v1/extensions/plugins/acme-helper/revoke", json={"version": "1.0.0", "expected_revision": en_resp.json()["revision"]})
+        rev_resp = client.post(
+            "/v1/extensions/plugins/acme-helper/revoke",
+            json={"version": "1.0.0", "expected_revision": en_resp.json()["revision"]},
+        )
         assert rev_resp.status_code == 200
     finally:
-        for _d in (locals().get('owner_db'), locals().get('api_db'), locals().get('rt_db'), locals().get('ops_db')):
+        for _d in (locals().get("owner_db"), locals().get("api_db"), locals().get("rt_db"), locals().get("ops_db")):
             if _d is not None:
                 _d.close()
         drop_database(env)
@@ -478,17 +502,17 @@ def test_r13_03_privacy_backup_a_erase_insert_b_restore_reconciliation() -> None
             capture_enabled=True,
         )
         exp_a = si.capture_experience(
-                tenant_id=tid,
-                owner_user_id=uid,
-                workspace_id=ws,
-                task_id="task-a",
-                run_id="run-a",
-                goal_revision=1,
-                lease_epoch=1,
-                verifier_verdict="VERIFIED_SUCCESS",
-                summary="Experience A before erasure",
-                idempotency_key="exp:a",
-            )
+            tenant_id=tid,
+            owner_user_id=uid,
+            workspace_id=ws,
+            task_id="task-a",
+            run_id="run-a",
+            goal_revision=1,
+            lease_epoch=1,
+            verifier_verdict="VERIFIED_SUCCESS",
+            summary="Experience A before erasure",
+            idempotency_key="exp:a",
+        )
         with rt_db.tx(tenant=tid) as conn:
             fb = PostgresFeedbackLearningStore(conn)
             fb.record(
@@ -500,7 +524,8 @@ def test_r13_03_privacy_backup_a_erase_insert_b_restore_reconciliation() -> None
                 scope=FeedbackScope.USER,
                 scope_id=uid,
                 value="concise",
-                source_task_id="task-a", reason="user_pref",
+                source_task_id="task-a",
+                reason="user_pref",
             )
             fb.resolve_effective_feedback(
                 tenant_id=tid,
@@ -542,17 +567,17 @@ def test_r13_03_privacy_backup_a_erase_insert_b_restore_reconciliation() -> None
         # Insert post-erasure Subject B data (after cutoff_at)
         time.sleep(1.1)
         exp_b = si.capture_experience(
-                tenant_id=tid,
-                owner_user_id=uid,
-                workspace_id=ws,
-                task_id="task-b",
-                run_id="run-b",
-                goal_revision=1,
-                lease_epoch=1,
-                verifier_verdict="VERIFIED_SUCCESS",
-                summary="Experience B after erasure cutoff",
-                idempotency_key="exp:b",
-            )
+            tenant_id=tid,
+            owner_user_id=uid,
+            workspace_id=ws,
+            task_id="task-b",
+            run_id="run-b",
+            goal_revision=1,
+            lease_epoch=1,
+            verifier_verdict="VERIFIED_SUCCESS",
+            summary="Experience B after erasure cutoff",
+            idempotency_key="exp:b",
+        )
 
         # Simulate restore reconciliation with cutoff_at: only rows <= cutoff_at are purged; B survives!
         with ops_db.tx() as conn:
@@ -608,7 +633,7 @@ def test_r13_03_privacy_backup_a_erase_insert_b_restore_reconciliation() -> None
         rss_mb = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024.0
         assert rss_mb < 1500.0  # well below 2 GB core-2g ceiling
     finally:
-        for _d in (locals().get('owner_db'), locals().get('api_db'), locals().get('rt_db'), locals().get('ops_db')):
+        for _d in (locals().get("owner_db"), locals().get("api_db"), locals().get("rt_db"), locals().get("ops_db")):
             if _d is not None:
                 _d.close()
         drop_database(env)
