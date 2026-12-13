@@ -337,6 +337,9 @@ CREATE TABLE IF NOT EXISTS agent.plugin_packages (
     signature_alg text NOT NULL DEFAULT 'ed25519',
     signature_value text NOT NULL DEFAULT '',
     signature_verified boolean NOT NULL DEFAULT false,
+    signing_key_id uuid,
+    signing_digest char(64),
+    trust_level text NOT NULL DEFAULT 'unverified' CHECK (trust_level IN ('trusted_publisher', 'self_signed', 'unverified')),
     declared_capabilities_json jsonb NOT NULL DEFAULT '[]'::jsonb,
     dependencies_json jsonb NOT NULL DEFAULT '[]'::jsonb,
     status text NOT NULL DEFAULT 'quarantined' CHECK (status IN (
@@ -434,8 +437,12 @@ BEGIN
         CREATE POLICY learning_opt_in_policies_model_gateway_read ON agent.learning_opt_in_policies
             FOR SELECT TO aiagent_model_gateway USING (true);
         DROP POLICY IF EXISTS managed_memory_extract_approvals_model_gateway_rw ON agent.managed_memory_extract_approvals;
-        CREATE POLICY managed_memory_extract_approvals_model_gateway_rw ON agent.managed_memory_extract_approvals
-            FOR ALL TO aiagent_model_gateway USING (true) WITH CHECK (true);
+        DROP POLICY IF EXISTS managed_memory_extract_approvals_model_gateway_read ON agent.managed_memory_extract_approvals;
+        CREATE POLICY managed_memory_extract_approvals_model_gateway_read ON agent.managed_memory_extract_approvals
+            FOR SELECT TO aiagent_model_gateway USING (true);
+        DROP POLICY IF EXISTS managed_memory_extract_approvals_model_gateway_insert ON agent.managed_memory_extract_approvals;
+        CREATE POLICY managed_memory_extract_approvals_model_gateway_insert ON agent.managed_memory_extract_approvals
+            FOR INSERT TO aiagent_model_gateway WITH CHECK (true);
     END IF;
 END $$;
 
@@ -474,3 +481,261 @@ CREATE POLICY plugin_publisher_keys_service_all ON agent.plugin_publisher_keys
 REVOKE ALL ON agent.plugin_publisher_keys FROM PUBLIC;
 GRANT SELECT, INSERT, UPDATE, DELETE ON agent.plugin_publisher_keys TO aiagent_api, aiagent_runtime, aiagent_tool_gateway, aiagent_ops;
 GRANT SELECT ON agent.plugin_publisher_keys TO aiagent_sentinel;
+
+-- 14. Durable Run-Scoped Skill Learning Pins (R17-03 / B16-03)
+CREATE TABLE IF NOT EXISTS agent.run_learning_pins (
+  tenant_id             UUID NOT NULL,
+  run_id                UUID NOT NULL,
+  owner_user_id         UUID NOT NULL,
+  workspace_id          UUID NOT NULL,
+  candidate_id          UUID,
+  skill_name            TEXT,
+  skill_version         INTEGER,
+  content_digest        CHAR(64),
+  skill_release_id      UUID,
+  skill_installation_id UUID,
+  pin_json              JSONB NOT NULL DEFAULT '{}'::jsonb,
+  revoked               BOOLEAN NOT NULL DEFAULT false,
+  revocation_reason     TEXT,
+  created_at            TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at            TIMESTAMPTZ NOT NULL DEFAULT now(),
+  PRIMARY KEY (tenant_id, run_id)
+);
+CREATE INDEX IF NOT EXISTS ix_run_learning_pins_workspace
+  ON agent.run_learning_pins (tenant_id, workspace_id, updated_at DESC);
+ALTER TABLE agent.run_learning_pins ENABLE ROW LEVEL SECURITY;
+ALTER TABLE agent.run_learning_pins FORCE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS run_learning_pins_api_scope ON agent.run_learning_pins;
+CREATE POLICY run_learning_pins_api_scope ON agent.run_learning_pins TO aiagent_api
+  USING (tenant_id::text = current_setting('aiagent.tenant_id', true))
+  WITH CHECK (tenant_id::text = current_setting('aiagent.tenant_id', true));
+DROP POLICY IF EXISTS run_learning_pins_service_all ON agent.run_learning_pins;
+CREATE POLICY run_learning_pins_service_all ON agent.run_learning_pins
+  TO aiagent_runtime, aiagent_ops, aiagent_sentinel
+  USING (true) WITH CHECK (true);
+REVOKE ALL ON agent.run_learning_pins FROM PUBLIC;
+GRANT SELECT, INSERT, UPDATE, DELETE ON agent.run_learning_pins TO aiagent_runtime, aiagent_ops;
+GRANT SELECT ON agent.run_learning_pins TO aiagent_api, aiagent_sentinel;
+
+-- 15. Procedural Memory Extraction Crash-Safe Execution State (R17-06 / C-P1-1 & C-P1-2)
+-- Separate from semantic agent.memory_extraction_executions so semantic and procedural
+-- extraction jobs for the same (tenant_id, task_id, run_id, source_revision) never collide.
+CREATE TABLE IF NOT EXISTS agent.procedural_memory_extraction_executions (
+  tenant_id           UUID NOT NULL,
+  task_id             UUID NOT NULL,
+  run_id              UUID NOT NULL,
+  source_revision     BIGINT NOT NULL,
+  owner_user_id       UUID NOT NULL,
+  workspace_id        UUID NOT NULL,
+  status              TEXT NOT NULL CHECK (status IN ('IN_FLIGHT', 'DISPATCHED', 'COMPLETED', 'UNKNOWN')),
+  worker_id           TEXT,
+  lease_until         TIMESTAMPTZ,
+  attempt_id          UUID,
+  created_at          TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at          TIMESTAMPTZ NOT NULL DEFAULT now(),
+  PRIMARY KEY (tenant_id, task_id, run_id, source_revision)
+);
+CREATE INDEX IF NOT EXISTS ix_proc_mem_extract_exec_owner
+  ON agent.procedural_memory_extraction_executions (tenant_id, owner_user_id, updated_at DESC);
+ALTER TABLE agent.procedural_memory_extraction_executions ENABLE ROW LEVEL SECURITY;
+ALTER TABLE agent.procedural_memory_extraction_executions FORCE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS proc_mem_extract_exec_api_scope ON agent.procedural_memory_extraction_executions;
+CREATE POLICY proc_mem_extract_exec_api_scope ON agent.procedural_memory_extraction_executions TO aiagent_api
+  USING (tenant_id::text = current_setting('aiagent.tenant_id', true))
+  WITH CHECK (tenant_id::text = current_setting('aiagent.tenant_id', true));
+DROP POLICY IF EXISTS proc_mem_extract_exec_service_all ON agent.procedural_memory_extraction_executions;
+CREATE POLICY proc_mem_extract_exec_service_all ON agent.procedural_memory_extraction_executions
+  TO aiagent_runtime, aiagent_ops, aiagent_sentinel
+  USING (true) WITH CHECK (true);
+REVOKE ALL ON agent.procedural_memory_extraction_executions FROM PUBLIC;
+GRANT SELECT, INSERT, UPDATE, DELETE ON agent.procedural_memory_extraction_executions TO aiagent_ops;
+GRANT SELECT ON agent.procedural_memory_extraction_executions TO aiagent_api, aiagent_sentinel;
+
+CREATE OR REPLACE FUNCTION agent.procedural_memory_extract_acquire_execution(
+  p_tenant uuid,
+  p_owner uuid,
+  p_workspace uuid,
+  p_task uuid,
+  p_run uuid,
+  p_source_revision bigint,
+  p_expected_incarnation bigint,
+  p_worker_id text,
+  p_lease_seconds integer DEFAULT 120
+) RETURNS TABLE (
+  decision text,
+  restore_incarnation bigint
+)
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, agent AS $$
+DECLARE
+  cur_inc bigint;
+  cur_goal_rev bigint;
+  existing_rec agent.procedural_memory_extraction_executions%ROWTYPE;
+  bounded_lease integer := greatest(10, least(coalesce(p_lease_seconds, 120), 600));
+BEGIN
+  SELECT s.restore_incarnation INTO cur_inc FROM agent.schema_control s WHERE s.singleton;
+
+  PERFORM pg_advisory_xact_lock(
+    hashtextextended(
+      'proc_mem_extract_exec:' || p_tenant::text || ':' || p_task::text || ':' || p_run::text || ':' || p_source_revision::text,
+      0
+    )
+  );
+
+  IF NOT agent.scope_active(p_tenant, p_owner, p_workspace) THEN
+    RETURN QUERY SELECT 'DENIED_SCOPE'::text, cur_inc;
+    RETURN;
+  END IF;
+
+  IF NOT agent.memory_consent_granted(p_tenant, p_owner, 'managed_mem0') THEN
+    RETURN QUERY SELECT 'DENIED_CONSENT'::text, cur_inc;
+    RETURN;
+  END IF;
+
+  SELECT t.goal_revision INTO cur_goal_rev
+    FROM agent.tasks t
+    JOIN agent.runs r ON r.tenant_id = t.tenant_id AND r.task_id = t.id AND r.id = p_run
+   WHERE t.tenant_id = p_tenant
+     AND t.id = p_task
+     AND t.owner_user_id = p_owner
+     AND t.workspace_id = p_workspace
+     AND r.status_code = 'SUCCEEDED';
+
+  IF cur_goal_rev IS NULL THEN
+    RETURN QUERY SELECT 'DENIED_SCOPE'::text, cur_inc;
+    RETURN;
+  END IF;
+
+  IF cur_goal_rev <> p_source_revision THEN
+    RETURN QUERY SELECT 'STALE_REVISION'::text, cur_inc;
+    RETURN;
+  END IF;
+
+  IF p_expected_incarnation > 0 AND cur_inc <> p_expected_incarnation THEN
+    RETURN QUERY SELECT 'STALE_INCARNATION'::text, cur_inc;
+    RETURN;
+  END IF;
+
+  SELECT * INTO existing_rec
+    FROM agent.procedural_memory_extraction_executions e
+   WHERE e.tenant_id = p_tenant
+     AND e.task_id = p_task
+     AND e.run_id = p_run
+     AND e.source_revision = p_source_revision
+     FOR UPDATE;
+
+  IF FOUND THEN
+    IF existing_rec.status = 'COMPLETED' THEN
+      RETURN QUERY SELECT 'SKIP_COMPLETED'::text, cur_inc;
+      RETURN;
+    END IF;
+    IF existing_rec.status = 'UNKNOWN' THEN
+      RETURN QUERY SELECT 'PARK_UNKNOWN'::text, cur_inc;
+      RETURN;
+    END IF;
+    IF existing_rec.status = 'DISPATCHED' THEN
+      IF existing_rec.lease_until IS NOT NULL
+         AND existing_rec.lease_until > now()
+         AND existing_rec.worker_id IS DISTINCT FROM p_worker_id THEN
+        RETURN QUERY SELECT 'BUSY_IN_FLIGHT'::text, cur_inc;
+        RETURN;
+      END IF;
+      UPDATE agent.procedural_memory_extraction_executions
+         SET status = 'UNKNOWN',
+             lease_until = NULL,
+             updated_at = now()
+       WHERE tenant_id = p_tenant
+         AND task_id = p_task
+         AND run_id = p_run
+         AND source_revision = p_source_revision;
+      RETURN QUERY SELECT 'PARK_UNKNOWN'::text, cur_inc;
+      RETURN;
+    END IF;
+    IF existing_rec.status = 'IN_FLIGHT'
+       AND existing_rec.lease_until IS NOT NULL
+       AND existing_rec.lease_until > now()
+       AND existing_rec.worker_id IS DISTINCT FROM p_worker_id THEN
+      RETURN QUERY SELECT 'BUSY_IN_FLIGHT'::text, cur_inc;
+      RETURN;
+    END IF;
+    UPDATE agent.procedural_memory_extraction_executions
+       SET status = 'IN_FLIGHT',
+           worker_id = p_worker_id,
+           lease_until = now() + make_interval(secs => bounded_lease),
+           updated_at = now()
+     WHERE tenant_id = p_tenant
+       AND task_id = p_task
+       AND run_id = p_run
+       AND source_revision = p_source_revision;
+    RETURN QUERY SELECT 'PROCEED'::text, cur_inc;
+    RETURN;
+  END IF;
+
+  INSERT INTO agent.procedural_memory_extraction_executions (
+    tenant_id, task_id, run_id, source_revision, owner_user_id, workspace_id,
+    status, worker_id, lease_until
+  ) VALUES (
+    p_tenant, p_task, p_run, p_source_revision, p_owner, p_workspace,
+    'IN_FLIGHT', p_worker_id, now() + make_interval(secs => bounded_lease)
+  );
+  RETURN QUERY SELECT 'PROCEED'::text, cur_inc;
+END $$;
+
+CREATE OR REPLACE FUNCTION agent.procedural_memory_extract_record_state(
+  p_tenant uuid,
+  p_task uuid,
+  p_run uuid,
+  p_source_revision bigint,
+  p_action text,
+  p_attempt_id uuid DEFAULT NULL
+) RETURNS void
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, agent AS $$
+BEGIN
+  IF p_action = 'RELEASE' THEN
+    DELETE FROM agent.procedural_memory_extraction_executions
+     WHERE tenant_id = p_tenant
+       AND task_id = p_task
+       AND run_id = p_run
+       AND source_revision = p_source_revision
+       AND status = 'IN_FLIGHT';
+  ELSIF p_action = 'DISPATCHED' THEN
+    UPDATE agent.procedural_memory_extraction_executions
+       SET status = 'DISPATCHED',
+           attempt_id = COALESCE(p_attempt_id, attempt_id),
+           updated_at = now()
+     WHERE tenant_id = p_tenant
+       AND task_id = p_task
+       AND run_id = p_run
+       AND source_revision = p_source_revision
+       AND status IN ('IN_FLIGHT', 'DISPATCHED');
+  ELSIF p_action = 'COMPLETED' THEN
+    UPDATE agent.procedural_memory_extraction_executions
+       SET status = 'COMPLETED',
+           lease_until = NULL,
+           updated_at = now()
+     WHERE tenant_id = p_tenant
+       AND task_id = p_task
+       AND run_id = p_run
+       AND source_revision = p_source_revision;
+  ELSIF p_action = 'UNKNOWN' THEN
+    UPDATE agent.procedural_memory_extraction_executions
+       SET status = 'UNKNOWN',
+           lease_until = NULL,
+           attempt_id = COALESCE(p_attempt_id, attempt_id),
+           updated_at = now()
+     WHERE tenant_id = p_tenant
+       AND task_id = p_task
+       AND run_id = p_run
+       AND source_revision = p_source_revision;
+  END IF;
+END $$;
+
+DO $$
+BEGIN
+  IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'aiagent_model_gateway') THEN
+    REVOKE ALL ON FUNCTION agent.procedural_memory_extract_acquire_execution(uuid, uuid, uuid, uuid, uuid, bigint, bigint, text, integer) FROM PUBLIC;
+    GRANT EXECUTE ON FUNCTION agent.procedural_memory_extract_acquire_execution(uuid, uuid, uuid, uuid, uuid, bigint, bigint, text, integer) TO aiagent_model_gateway, aiagent_ops;
+    REVOKE ALL ON FUNCTION agent.procedural_memory_extract_record_state(uuid, uuid, uuid, bigint, text, uuid) FROM PUBLIC;
+    GRANT EXECUTE ON FUNCTION agent.procedural_memory_extract_record_state(uuid, uuid, uuid, bigint, text, uuid) TO aiagent_model_gateway, aiagent_ops;
+  END IF;
+END $$;
+

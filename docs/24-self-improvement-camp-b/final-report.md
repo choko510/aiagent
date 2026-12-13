@@ -29,3 +29,17 @@ All 11 independent-review findings (`B-01`..`B-11`) across `R16-01`..`R16-09` ha
 - **Requirements**: `46 / 46` `VERIFIED_PRODUCT_PATH`
 - **R16-09 3-Reviewer Adversarial Audit**: `6 P0 found / 6 fixed`, `11 P1 found / 11 fixed`, **`0` unresolved P0/P1**
 - **R14 Deferred P2 Reclassification**: `4` `FIXED_IN_R16` (`REV-A-10`, `REV-A-12`, `REV-B-11`, `REV-C-09`), `3` `DEFERRED_WAVE3_P2` (`REV-A-11`, `REV-B-12`, `REV-C-08`)
+
+
+## R17 Final Hotfix & Independent Audit Closure
+- **Final Verdict**: `CAMP_B_R17_CODE_ACCEPTED_PENDING_WAVE3_INTEGRATION`
+- **B16-01..B16-08 Closure**: All 8 findings resolved across R17-01..R17-07.
+- **R17-08 Independent 3-Reviewer Adversarial Audit**:
+  - Reviewer A (Eval/Pin/Experience/E2E): 0 P0, 3 P1 detected -> **all 3 P1 fixed**.
+  - Reviewer B (Recipe/Plugin Authority): 2 P0, 4 P1 detected -> **all 2 P0 + 4 P1 fixed**.
+  - Reviewer C (Procedural Memory/Migration/Privacy/Resources): 0 P0, 3 P1 detected -> **all 3 P1 fixed**.
+  - **Post-remediation status**: **0 unresolved P0, 0 unresolved P1**.
+- **Verification Summary**:
+  - Real PostgreSQL 15 full regression & E2E suite: **80/80 PASSED** (`test_camp_b_r17_final_hotfix_pg.py`, `test_camp_b_r16_product_closure_pg.py`, `test_camp_b_r13_product_e2e_pg.py`, `test_camp_b_r1_r5_self_improvement_pg.py`, `test_camp_b_r8_r10_hooks_recipes_plugins_pg.py`, `test_camp_b_r6_r7_memory_feedback_pg.py`, `test_db_migrations.py`, `test_k2_privacy_lifecycle.py`, `test_wave2_unified_product_e2e_pg.py`).
+  - Static checks: `mypy packages/*/src` (**0 issues in 428 files**), `ruff check` & `ruff format --check` (**0 errors**).
+  - Immutability checks: Migrations `0001..0074` untouched, `client/Cargo.lock` untouched, 0 new resident services/models/dependencies.

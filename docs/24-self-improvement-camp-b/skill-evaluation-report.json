@@ -30,5 +30,21 @@
       "Simulated zero-cost/zero-latency and self-reported scores rejected"
     ],
     "test_suite": "backend/tests/test_camp_b_r16_product_closure_pg.py::test_r16_02_isolated_fixture_replay_and_server_benchmark"
+  },
+  "campaign_round": "R17",
+  "updated_at": "2026-12-13T11:30:00Z",
+  "verdict": "CAMP_B_R17_CODE_ACCEPTED_PENDING_WAVE3_INTEGRATION",
+  "r17_02_hardening": {
+    "instruction_leak_removed": true,
+    "anti_gaming_and_trivial_rejected_in_evaluator": true,
+    "zero_candidate_pass_rate_rejected": true,
+    "empty_allowed_tools_fail_closed": true,
+    "cost_attribution_separated": [
+      "fixture_cost_micro_usd",
+      "llm_cost_micro_usd",
+      "cost_sources"
+    ],
+    "static_lint_promotion_blocked": true,
+    "e2e_test": "backend/tests/test_camp_b_r17_final_hotfix_pg.py::test_r17_02_independent_skill_eval_no_instruction_leak_and_anti_gaming"
   }
 }

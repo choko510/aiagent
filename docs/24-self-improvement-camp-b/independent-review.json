@@ -304,5 +304,92 @@
       }
     ],
     "verdict": "CAMP_B_R16_CODE_ACCEPTED_PENDING_WAVE3_INTEGRATION"
+  },
+  "campaign_round": "R17",
+  "updated_at": "2026-12-13T11:30:00Z",
+  "verdict": "CAMP_B_R17_CODE_ACCEPTED_PENDING_WAVE3_INTEGRATION",
+  "r17_remediation_of_b16": {
+    "B16-01": "CLOSED (R17-01): Deleted fake status='ok' fallback; routed RecipeExecutor via real ToolGateway + active agent_recipe_runs/agent_recipes/tasks admission + deterministic args_template equality + DB tool_intents/approval_records lookup.",
+    "B16-02": "CLOSED (R17-02): Removed candidate instruction leakage from fixture outputs; enforced _validate_candidate_instructions in SkillCandidateEvaluator.evaluate() (anti-gaming, anti-trivial, zero-pass-rate rejection); empty allowed_tools fail-closed; separated fixture_cost_micro_usd vs llm_cost_micro_usd.",
+    "B16-03": "CLOSED (R17-03): Persisted run-scoped skill pins durably to agent.run_learning_pins (OrderedDict bounded LRU cache only); enforced cross-tenant/workspace/owner scope check on all pins (including candidate_id=NULL) without mutating owner pin; live re-verification of auto_reuse_enabled, candidate status/digest, skill_installations.effective, skill_releases.state, hard_constraints.",
+    "B16-04": "CLOSED (R17-04): Scoped PluginRuntimeBinder, enable_plugin, and camp_b_routes unbind calls strictly by (tenant_id, workspace_id, plugin_id) with atomic version swap.",
+    "B16-05": "CLOSED (R17-04): Persisted signing_key_id, signing_digest, trust_level; verified live RunFence (control.check_current), workspace scope, approval_records for irreversible/approval-required plugins, HEAD idempotency (_record_head), signing_digest/approval_digest/approval_expires_at/capability, and publisher key status ('rotated' allowed, 'revoked' blocked, rotating revoked key rejected).",
+    "B16-06": "CLOSED (R17-05): Single-transaction capture (runs FOR SHARE, learning_opt_in_policies, run_verifications filtered by goal_revision, savepoint-isolated cost/tool receipts, task_experiences INSERT); rejects spoofed VERIFIED_SUCCESS and downgrades missing receipts to UNVERIFIED_INSUFFICIENT_EVIDENCE.",
+    "B16-07": "CLOSED (R17-06): Enqueued procedural memory_extract in finish_segment ONLY when capture_enabled AND managed_mem0_extraction_enabled; DB-authoritative APPROVAL_REQUIRED (rejects payload downgrade with 0 LLM calls); isolated procedural execution state table agent.procedural_memory_extraction_executions with crash-safe DISPATCHED/UNKNOWN fencing.",
+    "B16-08": "CLOSED (R17-07): Added tests/test_camp_b_r17_final_hotfix_pg.py (7/7 PG15 E2E tests) covering R17-01..R17-07; full 80/80 PG15 suite + mypy (428 files) + ruff PASS."
+  },
+  "r17_08_independent_audit": {
+    "reviewers": [
+      {
+        "reviewer": "Independent Reviewer A (Skill Eval, Durable Pin, Atomic Experience, E2E)",
+        "initial_findings": {
+          "P0": 0,
+          "P1": 3,
+          "P2": 5
+        },
+        "resolved_in_r17": [
+          "A-P1-1: Enforced _validate_candidate_instructions and zero_candidate_pass_rate rejection in SkillCandidateEvaluator.evaluate().",
+          "A-P1-2: Enforced scope check on all existing_pin rows (including candidate_id=NULL), guarded ON CONFLICT DO UPDATE by owner_user_id & workspace_id, prevented mid-run drift on pin-to-none.",
+          "A-P1-3: Filtered agent.run_verifications lookup by goal_revision = claim.goal_revision; mapped PARTIALLY_VERIFIED; guarded revoked pin attribution."
+        ],
+        "remaining_p0": 0,
+        "remaining_p1": 0
+      },
+      {
+        "reviewer": "Independent Reviewer B (Recipe Execution, Scoped Plugin Runtime Authority)",
+        "initial_findings": {
+          "P0": 2,
+          "P1": 4,
+          "P2": 5
+        },
+        "resolved_in_r17": [
+          "B-P0-1: Bound recipe__ admission in ToolGateway._submit_impl to active running agent.agent_recipe_runs + enabled agent.agent_recipes + workspace match + approval_digest=digest + deterministic args_template equality.",
+          "B-P0-2: Upgraded ToolGateway._submit_plugin_tool to use control.check_current, enforce agent.tool_intents/approval_records for approval-required/irreversible plugins, pass required_capability, and record HEAD (_record_head) for retry idempotency.",
+          "B-P1-1: Fixed _load_db_approved_recipe_steps to query agent.tool_intents.invocation_key LEFT JOIN agent.approval_records with goal_revision and expires_at.",
+          "B-P1-2: Hardened verify_plugin_execution_authority with direct workspace-scoped SQL (no LIMIT 100) and mandatory checks on signature_verified, signing_key_id, trust_level, approval_digest, and recomputed signing_digest.",
+          "B-P1-3: Blocked PostgresPublisherTrustStore.rotate_key from rotating non-active (revoked) keys.",
+          "B-P1-4: Scoped get_enabled_package, enable_plugin, and camp_b_routes disable/rollback/revoke unbind calls strictly by workspace_id."
+        ],
+        "remaining_p0": 0,
+        "remaining_p1": 0
+      },
+      {
+        "reviewer": "Independent Reviewer C (Procedural Memory Policy, Migration 0075, Privacy, CI/Resources)",
+        "initial_findings": {
+          "P0": 0,
+          "P1": 3,
+          "P2": 3
+        },
+        "resolved_in_r17": [
+          "C-P1-1: Isolated procedural extraction execution state in agent.procedural_memory_extraction_executions + acquire/record_state routines so semantic (AUTOSAVE=1) and procedural jobs never collide.",
+          "C-P1-2: Added crash-safe DISPATCHED/UNKNOWN fencing and clean PermissionError RELEASE/SKIP handling in MemoryExtractionWorker procedural path.",
+          "C-P1-3: Registered agent.run_learning_pins and agent.procedural_memory_extraction_executions in both privacy-data-inventory.json and aiagent_core/privacy.py (inventory, export, count, residual, DSAR erasure)."
+        ],
+        "remaining_p0": 0,
+        "remaining_p1": 0
+      }
+    ],
+    "unresolved_p0": 0,
+    "unresolved_p1": 0,
+    "deferred_p2": [
+      {
+        "id": "R17-P2-01",
+        "title": "Final Migration 0075 sequential numbering across Wave 3 branches",
+        "owner": "Wave 3 Integration Lead",
+        "acceptance_criteria": "Re-number tentative 0075_camp_b_* migration sequentially after merging CAMP-C/CAMP-F/CAMP-B into main and verify test_db_migrations.py up/down/idempotency PASS on PG15 and PG16."
+      },
+      {
+        "id": "R17-P2-02",
+        "title": "Optional live LLM evaluator mode under explicit opt-in evaluation budget",
+        "owner": "CAMP-B Maintainer (Post-Wave-3)",
+        "acceptance_criteria": "Add opt-in LLM-graded evaluation runner recording real llm_cost_micro_usd separately from fixture_cost_micro_usd while keeping learning-disabled LLM calls strictly 0."
+      },
+      {
+        "id": "R17-P2-03",
+        "title": "Stale in-memory plugin executor eviction on in-place version upgrade without re-supplied executor",
+        "owner": "CAMP-B / Runtime Maintainer",
+        "acceptance_criteria": "Include version in PluginRuntimeBinder executor key or evict prior callable when bind_enabled_plugin swaps versions without explicit tool_executors."
+      }
+    ]
   }
 }

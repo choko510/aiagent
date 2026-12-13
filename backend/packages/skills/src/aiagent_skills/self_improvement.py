@@ -709,12 +709,29 @@ class PostgresSelfImprovementStore:
         skill_version: int | None = None,
         user_feedback: dict[str, Any] | None = None,
         consent_scope: str = "workspace",
+        conn: Any | None = None,
     ) -> VerifiedExperienceRecord:
-        policy = self.get_opt_in_policy(
-            tenant_id=tenant_id,
-            owner_user_id=owner_user_id,
-            workspace_id=workspace_id,
-        )
+        if conn is not None:
+            pol_row = conn.execute(
+                "SELECT * FROM agent.learning_opt_in_policies "
+                "WHERE tenant_id = %s AND owner_user_id = %s AND workspace_id = %s",
+                (tenant_id, owner_user_id, workspace_id),
+            ).fetchone()
+            policy = (
+                self._policy_from_row(pol_row)
+                if pol_row is not None
+                else LearningOptInPolicy(
+                    tenant_id=tenant_id,
+                    owner_user_id=owner_user_id,
+                    workspace_id=workspace_id,
+                )
+            )
+        else:
+            policy = self.get_opt_in_policy(
+                tenant_id=tenant_id,
+                owner_user_id=owner_user_id,
+                workspace_id=workspace_id,
+            )
         if not policy.capture_enabled:
             raise SkillGovernanceError("experience capture is disabled by opt-in policy")
 
@@ -750,8 +767,11 @@ class PostgresSelfImprovementStore:
         retention_expires_at = datetime.now(UTC) + timedelta(days=policy.retention_days)
         experience_id = uuid7()
 
-        with self.db.tx(tenant_id) as conn:
-            row = conn.execute(
+        from contextlib import nullcontext
+
+        tx_cm = nullcontext(conn) if conn is not None else self.db.tx(tenant_id)
+        with tx_cm as active_conn:
+            row = active_conn.execute(
                 """INSERT INTO agent.task_experiences
                    (tenant_id, experience_id, owner_user_id, workspace_id, task_id, run_id,
                     goal_revision, lease_epoch, profile_name, verifier_verdict, verified_success,
@@ -792,7 +812,7 @@ class PostgresSelfImprovementStore:
                 ),
             ).fetchone()
             if row is None:
-                row = conn.execute(
+                row = active_conn.execute(
                     """SELECT * FROM agent.task_experiences
                        WHERE tenant_id = %s AND owner_user_id = %s AND workspace_id = %s AND idempotency_key = %s""",
                     (tenant_id, owner_user_id, workspace_id, idempotency_key),

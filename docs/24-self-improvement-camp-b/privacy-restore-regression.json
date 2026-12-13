@@ -42,5 +42,14 @@
       "Restore incarnation re-verification blocks stale procedural staging and post-restore replay",
       "test_k2_privacy_lifecycle.py 100% PASS (inventory parity verified against schema 0075)"
     ]
-  }
+  },
+  "campaign_round": "R17",
+  "updated_at": "2026-12-13T11:30:00Z",
+  "verdict": "CAMP_B_R17_CODE_ACCEPTED_PENDING_WAVE3_INTEGRATION",
+  "r17_added_tables_covered_by_dsar": [
+    "agent.run_learning_pins",
+    "agent.procedural_memory_extraction_executions"
+  ],
+  "privacy_inventory_synced_with_code": true,
+  "test_k2_privacy_lifecycle_passed": true
 }

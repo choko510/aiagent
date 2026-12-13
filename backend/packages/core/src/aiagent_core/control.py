@@ -933,4 +933,35 @@ def finish_segment(
                     inc_val,
                 ),
             )
+            # R17-06 (B16-07): When workspace DB opt-in enables procedural extraction, enqueue procedural job too (0 LLM when disabled).
+            try:
+                with c.transaction():
+                    pol_row = c.execute(
+                        "SELECT capture_enabled, managed_mem0_extraction_enabled "
+                        "FROM agent.learning_opt_in_policies "
+                        "WHERE tenant_id = %s::uuid AND owner_user_id = %s::uuid AND workspace_id = %s::uuid",
+                        (claim.tenant_id, str(task["owner_user_id"]), str(task["workspace_id"])),
+                    ).fetchone()
+                    if (
+                        pol_row is not None
+                        and bool(pol_row["capture_enabled"])
+                        and bool(pol_row["managed_mem0_extraction_enabled"])
+                    ):
+                        proc_body = {**ext_body, "extractionKind": "procedural"}
+                        c.execute(
+                            "INSERT INTO agent.outbox_messages(tenant_id, id, topic, dedupe_key, event_id, safe_payload_json,"
+                            " payload_sha256, restore_incarnation) VALUES (%s,%s,'memory_extract',%s,%s,%s,%s,%s)"
+                            " ON CONFLICT DO NOTHING",
+                            (
+                                claim.tenant_id,
+                                uuid7(),
+                                f"mem_extract_proc:{claim.task_id}:{claim.run_id}",
+                                result_event_id,
+                                _Jsonb(proc_body),
+                                _sha256_hex(proc_body),
+                                inc_val,
+                            ),
+                        )
+            except Exception:
+                pass
         return target

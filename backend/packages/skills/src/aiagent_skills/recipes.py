@@ -872,15 +872,28 @@ class RecipeExecutor:
         recipe_run_id: str,
         fence_checker: FenceCheckerCallback,
         approved_steps: frozenset[str] = frozenset(),
+        workspace_id: str | None = None,
+        run_id: str | None = None,
     ) -> RecipeRunRecord:
         run_rec = self._store.get_run(tenant_id, recipe_run_id)
         if run_rec is None:
             raise RecipeNotFoundError(f"recipe run {recipe_run_id!r} not found")
+        if workspace_id is not None and run_rec.workspace_id != workspace_id:
+            raise RecipeGovernanceError(f"recipe run {recipe_run_id!r} does not belong to workspace {workspace_id!r}")
+        if run_id is not None and run_rec.run_id != run_id:
+            raise RecipeGovernanceError(f"recipe run {recipe_run_id!r} does not belong to run {run_id!r}")
         if run_rec.status not in ("paused", "awaiting_approval"):
             raise RecipeLifecycleError(f"recipe run {recipe_run_id!r} cannot be resumed from status={run_rec.status!r}")
         recipe = self._store.get_recipe(tenant_id, run_rec.recipe_id, run_rec.recipe_version)
         if recipe is None or recipe.status != "enabled":
             raise RecipeGovernanceError(f"recipe {run_rec.recipe_id!r} v{run_rec.recipe_version} is no longer enabled")
+        run_rec = self._store.update_run(
+            tenant_id=tenant_id,
+            recipe_run_id=recipe_run_id,
+            status="running",
+            step_receipts=list(run_rec.step_receipts),
+            checkpoint=dict(run_rec.checkpoint),
+        )
         return await self._drive_run(
             recipe=recipe,
             run_rec=run_rec,

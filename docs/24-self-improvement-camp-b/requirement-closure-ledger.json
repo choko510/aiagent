@@ -575,5 +575,16 @@
     }
   ],
   "r16_reverified": true,
-  "r16_verdict": "CAMP_B_R16_CODE_ACCEPTED_PENDING_WAVE3_INTEGRATION"
+  "r16_verdict": "CAMP_B_R16_CODE_ACCEPTED_PENDING_WAVE3_INTEGRATION",
+  "campaign_round": "R17",
+  "updated_at": "2026-12-13T11:30:00Z",
+  "verdict": "CAMP_B_R17_CODE_ACCEPTED_PENDING_WAVE3_INTEGRATION",
+  "r17_verification_suite": {
+    "pg15_suite_passed": 80,
+    "pg15_suite_failed": 0,
+    "r17_hotfix_pg_tests": 7,
+    "mypy_files_checked": 428,
+    "mypy_errors": 0,
+    "ruff_errors": 0
+  }
 }

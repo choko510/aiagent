@@ -65,5 +65,23 @@
       "executable_binding": "PluginRuntimeBinder namespaces tools per tenant (plugin.<tenant_ns>.<plugin_id>.<tool>), unbinds prior versions on upgrade, syncs in RuntimeWorker, unbinds on disable/revoke",
       "test_suite": "backend/tests/test_camp_b_r16_product_closure_pg.py::test_r16_06_plugin_publisher_trust_store_and_executable_binding"
     }
+  },
+  "campaign_round": "R17",
+  "updated_at": "2026-12-13T11:30:00Z",
+  "verdict": "CAMP_B_R17_CODE_ACCEPTED_PENDING_WAVE3_INTEGRATION",
+  "r17_01_recipe_execution": {
+    "fake_ok_fallback_deleted": true,
+    "canonical_tool_gateway_connected": true,
+    "recipe_admission_bound_to_active_run_and_args_template": true,
+    "db_backed_tool_intents_approval_records_verified": true,
+    "e2e_test": "backend/tests/test_camp_b_r17_final_hotfix_pg.py::test_r17_01_actual_recipe_execution_via_tool_gateway_and_fail_closed"
+  },
+  "r17_04_plugin_authority": {
+    "workspace_scoped_binder_and_enable_plugin": true,
+    "durable_signing_key_id_digest_trust_level": true,
+    "key_rotation_vs_revocation_distinguished": true,
+    "revoked_key_rotation_blocked": true,
+    "tool_gateway_check_current_approval_head_idempotency": true,
+    "e2e_test": "backend/tests/test_camp_b_r17_final_hotfix_pg.py::test_r17_04_scoped_plugin_authority_rotation_vs_revocation_and_tool_gateway"
   }
 }

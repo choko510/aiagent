@@ -956,6 +956,7 @@ def build_camp_b_router(
             sig_verified = False
             trust_level = "unverified"
             matched_key_id: str | None = None
+            signing_digest: str | None = None
             sig_alg = body.signature_alg
             if body.signature_hex and archive_inspected:
                 signing_digest = compute_plugin_signing_payload(computed_digest, manifest)
@@ -987,6 +988,9 @@ def build_camp_b_router(
                 initial_status="quarantined",
                 operator_owned=_is_operator(s),
                 actor_is_operator=_is_operator(s),
+                signing_key_id=matched_key_id,
+                signing_digest=signing_digest,
+                trust_level=trust_level,
             )
             return {
                 "plugin_id": rec.plugin_id,
@@ -1125,7 +1129,10 @@ def build_camp_b_router(
                 actor_is_operator=_is_operator(s),
             )
             unbound = DEFAULT_PLUGIN_RUNTIME_BINDER.unbind_plugin(
-                tenant_id=s.tenant_id, plugin_id=plugin_id, hook_registry=DEFAULT_TRUSTED_HOOK_HANDLERS
+                tenant_id=s.tenant_id,
+                plugin_id=plugin_id,
+                workspace_id=rec.workspace_id,
+                hook_registry=DEFAULT_TRUSTED_HOOK_HANDLERS,
             )
             return {
                 "plugin_id": rec.plugin_id,
@@ -1159,7 +1166,10 @@ def build_camp_b_router(
                 actor_is_operator=_is_operator(s),
             )
             DEFAULT_PLUGIN_RUNTIME_BINDER.unbind_plugin(
-                tenant_id=s.tenant_id, plugin_id=plugin_id, hook_registry=DEFAULT_TRUSTED_HOOK_HANDLERS
+                tenant_id=s.tenant_id,
+                plugin_id=plugin_id,
+                workspace_id=rolled_back.workspace_id,
+                hook_registry=DEFAULT_TRUSTED_HOOK_HANDLERS,
             )
             if restored.status == "enabled":
                 DEFAULT_PLUGIN_RUNTIME_BINDER.bind_enabled_plugin(restored, hook_registry=DEFAULT_TRUSTED_HOOK_HANDLERS)
@@ -1196,7 +1206,10 @@ def build_camp_b_router(
                 actor_is_operator=_is_operator(s),
             )
             DEFAULT_PLUGIN_RUNTIME_BINDER.unbind_plugin(
-                tenant_id=s.tenant_id, plugin_id=plugin_id, hook_registry=DEFAULT_TRUSTED_HOOK_HANDLERS
+                tenant_id=s.tenant_id,
+                plugin_id=plugin_id,
+                workspace_id=rec.workspace_id,
+                hook_registry=DEFAULT_TRUSTED_HOOK_HANDLERS,
             )
             return {"plugin_id": rec.plugin_id, "version": rec.version, "status": rec.status, "revision": rec.revision}
         except Exception as exc:

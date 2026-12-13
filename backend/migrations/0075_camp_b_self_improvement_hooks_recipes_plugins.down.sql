@@ -8,6 +8,10 @@ END $$;
 
 REVOKE UPDATE, DELETE ON agent.feedback_learning_entries FROM aiagent_api, aiagent_runtime, aiagent_ops;
 
+DROP FUNCTION IF EXISTS agent.procedural_memory_extract_record_state(uuid, uuid, uuid, bigint, text, uuid);
+DROP FUNCTION IF EXISTS agent.procedural_memory_extract_acquire_execution(uuid, uuid, uuid, uuid, uuid, bigint, bigint, text, integer);
+DROP TABLE IF EXISTS agent.procedural_memory_extraction_executions;
+DROP TABLE IF EXISTS agent.run_learning_pins;
 DROP TABLE IF EXISTS agent.plugin_publisher_keys;
 DROP TABLE IF EXISTS agent.plugin_packages;
 DROP TABLE IF EXISTS agent.agent_recipe_runs;

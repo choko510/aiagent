@@ -28,3 +28,14 @@ Branch: `integration/self-improving-skills-memory-closure` (Draft PR `#190`)
 - `backend/packages/skills/tests/test_camp_b_r8_r10_hooks_recipes_plugins_pg.py`
 - `backend/packages/memory/tests/test_camp_b_r6_r7_memory_feedback_pg.py`
 - `backend/tests/test_k2_privacy_lifecycle.py` & `backend/tests/test_db_migrations.py`
+
+
+## R17 Final Wave 3 Integration Handoff
+- **Verdict**: `CAMP_B_R17_CODE_ACCEPTED_PENDING_WAVE3_INTEGRATION`
+- **Migration 0075**: Tentative `0075_camp_b_self_improvement_hooks_recipes_plugins.{up,down}.sql` includes `agent.run_learning_pins`, `agent.procedural_memory_extraction_executions`, and `agent.plugin_packages.{signing_key_id, signing_digest, trust_level}`. Final sequential numbering is delegated to the Wave 3 Integration Lead.
+- **Privacy Inventory**: Both `docs/19-production-foundation-camp-k/privacy-data-inventory.json` and `backend/packages/core/src/aiagent_core/privacy.py` are 100% synchronized across all 15 CAMP-B tables.
+- **CAMP-C Feedback Integration**: Preserved canonical `agent.feedback_learning_entries` / `feedback_tombstones` / `feedback_application_receipts` contracts without breaking CAMP-C shared schemas.
+- **Deferred P2s with Named Owners**:
+  1. `R17-P2-01` (Wave 3 Integration Lead): Final sequential migration numbering for tentative `0075` after branch convergence.
+  2. `R17-P2-02` (CAMP-B Maintainer): Optional opt-in LLM-graded evaluation runner preserving 0 LLM calls when learning disabled.
+  3. `R17-P2-03` (CAMP-B / Runtime Maintainer): Version-keyed or evicted in-memory plugin executor binding on in-place version upgrades.

@@ -107,7 +107,7 @@ def _r16_table_replay_runner() -> IsolatedFixtureReplayRunner:
                     "tool": "parse_table",
                     "output": (
                         "normalize numeric columns deterministically"
-                        if "normalize" in str(args.get("instructions", "")).lower()
+                        if args.get("prior_outputs")
                         else "raw unnormalized output"
                     ),
                 },
@@ -118,7 +118,9 @@ def _r16_table_replay_runner() -> IsolatedFixtureReplayRunner:
                 handler=lambda args: {
                     "tool": "verify",
                     "output": (
-                        "verify checksum passed" if "verify" in str(args.get("instructions", "")).lower() else "skipped"
+                        "verify checksum passed"
+                        if any("normalize" in str(o) for o in (args.get("prior_outputs") or ()))
+                        else "skipped"
                     ),
                 },
                 cost_micro_usd=200,
@@ -134,12 +136,14 @@ def _default_holdout_cases() -> list[EvalCase]:
             prompt="Normalize numeric CSV columns and verify totals",
             expected_keywords=("normalize", "numeric", "verify"),
             expected_steps=("fetch", "parse_table", "verify"),
+            allowed_tools=frozenset({"fetch", "parse_table", "verify"}),
         ),
         EvalCase(
             case_id="case-handle-missing",
             prompt="Handle empty cells deterministically during table parse",
             expected_keywords=("normalize", "deterministic"),
             expected_steps=("parse_table", "verify"),
+            allowed_tools=frozenset({"fetch", "parse_table", "verify"}),
         ),
     ]
 

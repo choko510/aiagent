@@ -367,5 +367,24 @@
       "status": "RESOLVED",
       "evidence": "PluginRuntimeBinder tenant-namespaced tool binding + RuntimeWorker sync + disable/revoke unbinding"
     }
+  },
+  "campaign_round": "R17",
+  "updated_at": "2026-12-13T11:30:00Z",
+  "verdict": "CAMP_B_R17_CODE_ACCEPTED_PENDING_WAVE3_INTEGRATION",
+  "b16_closure_status": {
+    "B16-01": "CLOSED_IN_R17",
+    "B16-02": "CLOSED_IN_R17",
+    "B16-03": "CLOSED_IN_R17",
+    "B16-04": "CLOSED_IN_R17",
+    "B16-05": "CLOSED_IN_R17",
+    "B16-06": "CLOSED_IN_R17",
+    "B16-07": "CLOSED_IN_R17",
+    "B16-08": "CLOSED_IN_R17"
+  },
+  "r17_08_audit_status": {
+    "unresolved_p0": 0,
+    "unresolved_p1": 0,
+    "total_p0_fixed": 2,
+    "total_p1_fixed": 10
   }
 }

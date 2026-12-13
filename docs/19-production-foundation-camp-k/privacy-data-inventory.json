@@ -809,7 +809,9 @@
         "agent.agent_recipes",
         "agent.agent_recipe_runs",
         "agent.plugin_packages",
-        "agent.plugin_publisher_keys"
+        "agent.plugin_publisher_keys",
+        "agent.run_learning_pins",
+        "agent.procedural_memory_extraction_executions"
       ],
       "secret_redaction_rule": "scrub_keys_and_tokens",
       "description": "CAMP-B Migration 0075 self-improvement, hooks, recipes, plugins, feedback audit, and managed memory approval tables.",
@@ -830,7 +832,8 @@
         "agent.agent_recipes",
         "agent.agent_recipe_runs",
         "agent.plugin_packages",
-        "agent.plugin_publisher_keys"
+        "agent.plugin_publisher_keys",
+        "agent.run_learning_pins"
       ]
     },
     {

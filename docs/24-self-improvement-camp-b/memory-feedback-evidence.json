@@ -36,5 +36,17 @@
     "feedback_principal_scoping": "PROJECT/WATCH/WORKSPACE/USER derived from authoritative Principal/Scope",
     "least_privilege_db_role": "aiagent_model_gateway granted SELECT on agent.learning_opt_in_policies and SELECT,INSERT on agent.managed_memory_extract_approvals with RLS",
     "test_suite": "backend/tests/test_camp_b_r16_product_closure_pg.py::test_r16_07_procedural_memory_and_managed_mem0_authority"
+  },
+  "campaign_round": "R17",
+  "updated_at": "2026-12-13T11:30:00Z",
+  "verdict": "CAMP_B_R17_CODE_ACCEPTED_PENDING_WAVE3_INTEGRATION",
+  "r17_06_procedural_policy_closure": {
+    "finish_segment_enqueue_gated_by_capture_and_managed_mem0_opt_in": true,
+    "db_authoritative_approval_required_downgrade_rejected": true,
+    "dual_live_authority_checks_pre_llm_and_pre_stage": true,
+    "isolated_procedural_execution_state_table": "agent.procedural_memory_extraction_executions",
+    "crash_safe_dispatched_unknown_fencing": true,
+    "learning_disabled_extra_llm_calls": 0,
+    "e2e_test": "backend/tests/test_camp_b_r17_final_hotfix_pg.py::test_r17_06_procedural_memory_policy_closure_and_task_enqueue"
   }
 }

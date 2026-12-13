@@ -46,3 +46,8 @@
   - Migrations `0001..0074` and `client/Cargo.lock` untouched; tentative Migration `0075` final numbering deferred to Wave 3 integration.
   - PR `#174` (`8dacdc11a69049af098524333dccd3bba6a4b715`) read-only; PR `#190` maintained in Draft; zero direct pushes/merges to `main`.
   - Zero new resident services, models, or extra dependencies; **0 extra LLM calls** when learning is disabled; `core-2g` budget preserved.
+
+
+## R17 Baseline Anchor
+- Reviewed HEAD before R17: `a7bb74f9509a15b530c00f9781da8a2c13111426` (PR `#190` Draft, branch `integration/self-improving-skills-memory-closure`)
+- Preserved immutable constraints: Migrations `0001..0074`, `client/Cargo.lock`, tentative Migration `0075`, 0 new resident services/models/dependencies, 0 extra LLM calls when learning disabled.

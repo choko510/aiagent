@@ -62,5 +62,13 @@
       "Zero extra LLM calls verified when learning_opt_in_policies disables capture/reuse"
     ],
     "test_suite": "backend/tests/test_camp_b_r16_product_closure_pg.py::test_r16_03_08_real_self_improvement_loop_and_experience_fencing"
+  },
+  "campaign_round": "R17",
+  "updated_at": "2026-12-13T11:30:00Z",
+  "verdict": "CAMP_B_R17_CODE_ACCEPTED_PENDING_WAVE3_INTEGRATION",
+  "r17_proofs": {
+    "durable_skill_pin_table": "agent.run_learning_pins",
+    "atomic_verified_experience_tx": "worker._capture_verified_experience_post_task (single PG tx: runs FOR SHARE + opt-in + run_verifications filtered by goal_revision + cost/tool receipts + task_experiences INSERT)",
+    "e2e_test": "backend/tests/test_camp_b_r17_final_hotfix_pg.py::test_r17_07_actual_learning_loop_product_e2e"
   }
 }

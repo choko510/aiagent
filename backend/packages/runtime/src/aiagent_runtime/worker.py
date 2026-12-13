@@ -749,6 +749,8 @@ class RuntimeWorker:
                 recipe_run_id=recipe_run_id,
                 fence_checker=_fence_checker,
                 approved_steps=approved_steps,
+                workspace_id=workspace_id,
+                run_id=claim.run_id,
             )
         return await executor.execute(
             tenant_id=claim.tenant_id,
@@ -765,6 +767,71 @@ class RuntimeWorker:
             approved_steps=approved_steps,
         )
 
+    @staticmethod
+    def _resolve_recipe_step_args(args_template: dict[str, Any], step_context: dict[str, Any]) -> dict[str, Any]:
+        """Resolve ${inputs.<k>} and ${steps.<sid>.output.<k>} placeholders deterministically (R17-01)."""
+        raw_inputs = step_context.get("inputs")
+        inputs: dict[str, Any] = raw_inputs if isinstance(raw_inputs, dict) else {}
+        raw_step_outputs = step_context.get("prior_outputs") or step_context.get("step_outputs")
+        step_outputs: dict[str, Any] = raw_step_outputs if isinstance(raw_step_outputs, dict) else {}
+
+        def _subst(val: Any) -> Any:
+            if isinstance(val, str) and val.startswith("${") and val.endswith("}"):
+                expr = val[2:-1].strip()
+                if expr.startswith("inputs."):
+                    key = expr[len("inputs.") :]
+                    return inputs.get(key, val)
+                if expr.startswith("steps."):
+                    parts = expr.split(".")
+                    if len(parts) >= 4 and parts[2] == "output":
+                        cur_v: Any = step_outputs.get(parts[1])
+                        for seg in parts[3:]:
+                            if isinstance(cur_v, dict) and seg in cur_v:
+                                cur_v = cur_v[seg]
+                            else:
+                                return val
+                        return cur_v
+                return val
+            if isinstance(val, dict):
+                return {k: _subst(v) for k, v in val.items()}
+            if isinstance(val, list):
+                return [_subst(v) for v in val]
+            return val
+
+        return {k: _subst(v) for k, v in args_template.items()}
+
+    def _load_db_approved_recipe_steps(self, claim: control.Claim, recipe_id: str) -> frozenset[str]:
+        """Load step approvals authoritatively from DB tool_intents + approval_records (never trust job payload; R17-01 / B-P1-1)."""
+        approved: set[str] = set()
+        try:
+            with self.db.tx(claim.tenant_id) as conn:
+                rows = conn.execute(
+                    "SELECT i.invocation_key "
+                    "FROM agent.tool_intents i "
+                    "LEFT JOIN agent.approval_records a "
+                    "  ON a.tenant_id = i.tenant_id AND a.tool_intent_id = i.id "
+                    "WHERE i.tenant_id = %s::uuid AND i.run_id = %s::uuid AND i.goal_revision = %s "
+                    "  AND (i.status_code IN ('DONE', 'CONFIRMED') "
+                    "       OR (a.decision_code = 'APPROVED' AND a.goal_revision = %s "
+                    "           AND (a.expires_at IS NULL OR a.expires_at > now())))",
+                    (claim.tenant_id, claim.run_id, claim.goal_revision, claim.goal_revision),
+                ).fetchall()
+                prefix = f"recipe__{recipe_id}__"
+                for r in rows:
+                    inv_key = str(r["invocation_key"] or "")
+                    if inv_key.startswith(prefix):
+                        approved.add(inv_key[len(prefix) :].split("__", 1)[0])
+        except Exception as exc:
+            log(
+                logger,
+                logging.WARNING,
+                "failed to load DB approved recipe steps",
+                run=claim.run_id,
+                recipe=recipe_id,
+                exc=type(exc).__name__,
+            )
+        return frozenset(approved)
+
     async def _execute_recipe_job_segment(
         self,
         *,
@@ -774,18 +841,20 @@ class RuntimeWorker:
         run_chain: MiddlewareChain,
         mk_mw_ctx: Any,
     ) -> SegmentOutcome:
-        """Run an enabled recipe DAG job inside _exec_segment with MiddlewareChain + RunFence."""
+        """Run an enabled recipe DAG job inside _exec_segment via canonical ToolGateway + MiddlewareChain + RunFence (R17-01 / B16-01)."""
         recipe_id = str(payload["recipe_id"])
         recipe_version = int(payload.get("recipe_version", 1))
         recipe_inputs = dict(payload.get("recipe_inputs") or {})
-        approved_steps = frozenset(str(s) for s in (payload.get("approved_steps") or ()))
+        # R17-01 (B16-01): Never authorize approved_steps from untrusted job payload; query DB approvals only.
+        approved_steps = self._load_db_approved_recipe_steps(claim, recipe_id)
         recipe_run_id = str(payload["recipe_run_id"]) if payload.get("recipe_run_id") else None
 
         from aiagent_domain.tools import get_tool_registry
         from aiagent_skills.recipes import StepExecutionOutcome
 
         async def _gateway_adapter(step: Any, step_context: dict[str, Any]) -> StepExecutionOutcome:
-            resolved_args = dict(step.args_template) if isinstance(getattr(step, "args_template", None), dict) else {}
+            raw_tpl = dict(step.args_template) if isinstance(getattr(step, "args_template", None), dict) else {}
+            resolved_args = self._resolve_recipe_step_args(raw_tpl, step_context)
             pre_dec = await run_chain.run(
                 MiddlewareContext(
                     run_id=claim.run_id,
@@ -803,9 +872,85 @@ class RuntimeWorker:
                     status="failed",
                     error=f"hook_blocked:{pre_dec.reason}",
                 )
+
+            # 1. Preferred canonical path: submit through real CAMP-A ToolGateway (RPC or direct)
+            tool_rpc = getattr(getattr(self.runtime, "gws", None), "tool", None)
+            direct_gw = getattr(self, "tool_gateway", None) or getattr(self.runtime, "tool_gateway", None)
             runner_gw = getattr(self.runtime, "execute_recipe_tool", None)
-            if callable(runner_gw):
-                raw_out = await runner_gw(step, step_context)
+            tc_id = f"recipe__{recipe_id}__{step.step_id}__g{claim.goal_revision}"[:64]
+
+            if tool_rpc is not None and callable(getattr(tool_rpc, "call", None)):
+                try:
+                    gw_out = await tool_rpc.call(
+                        "tool.submit",
+                        {
+                            "claim": claim.to_wire(),
+                            "toolCallId": tc_id,
+                            "tool": step.tool_name,
+                            "args": resolved_args,
+                        },
+                    )
+                except Exception as exc:
+                    return StepExecutionOutcome(status="failed", error=f"tool_gateway_error:{type(exc).__name__}:{exc}")
+                st = str(gw_out.get("status") or "FAILED").upper()
+                res_body = dict(gw_out.get("result") or {}) if isinstance(gw_out.get("result"), dict) else {}
+                if st in ("DONE", "CONFIRMED"):
+                    outcome = StepExecutionOutcome(
+                        status="ok",
+                        output=res_body,
+                        cost_micro_usd=max(0, int(res_body.get("cost_micro_usd", 0))),
+                        evidence_ref=str(gw_out.get("intentId") or tc_id),
+                    )
+                elif st == "PENDING_APPROVAL":
+                    outcome = StepExecutionOutcome(
+                        status="awaiting_approval",
+                        output=res_body,
+                        approval_request_id=str(gw_out.get("approvalId") or ""),
+                    )
+                elif st == "UNKNOWN":
+                    outcome = StepExecutionOutcome(status="unknown_effect", output=res_body, error="unknown_effect")
+                else:
+                    outcome = StepExecutionOutcome(
+                        status="failed",
+                        output=res_body,
+                        error=str(res_body.get("error") or f"tool_gateway_{st.lower()}"),
+                    )
+            elif direct_gw is not None and callable(getattr(direct_gw, "submit", None)):
+                try:
+                    gw_out = await direct_gw.submit(claim, tc_id, step.tool_name, resolved_args)
+                except Exception as exc:
+                    return StepExecutionOutcome(status="failed", error=f"tool_gateway_error:{type(exc).__name__}:{exc}")
+                st = str(gw_out.get("status") or "FAILED").upper()
+                res_body = dict(gw_out.get("result") or {}) if isinstance(gw_out.get("result"), dict) else {}
+                if st in ("DONE", "CONFIRMED"):
+                    outcome = StepExecutionOutcome(
+                        status="ok",
+                        output=res_body,
+                        cost_micro_usd=max(0, int(res_body.get("cost_micro_usd", 0))),
+                        evidence_ref=str(gw_out.get("intentId") or tc_id),
+                    )
+                elif st == "PENDING_APPROVAL":
+                    outcome = StepExecutionOutcome(
+                        status="awaiting_approval",
+                        output=res_body,
+                        approval_request_id=str(gw_out.get("approvalId") or ""),
+                    )
+                elif st == "UNKNOWN":
+                    outcome = StepExecutionOutcome(status="unknown_effect", output=res_body, error="unknown_effect")
+                else:
+                    outcome = StepExecutionOutcome(
+                        status="failed",
+                        output=res_body,
+                        error=str(res_body.get("error") or f"tool_gateway_{st.lower()}"),
+                    )
+            elif callable(runner_gw):
+                reg_manifest = get_tool_registry().resolve(step.tool_name, include_revoked=False)
+                if reg_manifest is None:
+                    return StepExecutionOutcome(
+                        status="failed",
+                        error=f"tool_unregistered_or_revoked:{step.tool_name}",
+                    )
+                raw_out = await runner_gw(step, {**step_context, "resolved_args": resolved_args})
                 if isinstance(raw_out, StepExecutionOutcome):
                     outcome = raw_out
                 else:
@@ -820,18 +965,13 @@ class RuntimeWorker:
                         approval_request_id=out_dict.get("approval_request_id"),
                     )
             else:
-                # Fail-closed against canonical ToolRegistry when no custom recipe tool executor is attached
-                reg_manifest = get_tool_registry().resolve(step.tool_name, include_revoked=False)
-                if reg_manifest is None:
-                    return StepExecutionOutcome(
-                        status="failed",
-                        error=f"tool_unregistered_or_revoked:{step.tool_name}",
-                    )
-                outcome = StepExecutionOutcome(
-                    status="ok",
-                    output={"tool": step.tool_name, "step_id": step.step_id, "args": resolved_args},
-                    cost_micro_usd=0,
+                # R17-01 (B16-01): Strict fail-closed when no real ToolGateway or executor is attached.
+                # NEVER return a simulated status="ok" based on ToolRegistry membership alone.
+                return StepExecutionOutcome(
+                    status="failed",
+                    error=f"tool_executor_unavailable:{step.tool_name}",
                 )
+
             await run_chain.run(
                 MiddlewareContext(
                     run_id=claim.run_id,
@@ -866,6 +1006,112 @@ class RuntimeWorker:
         halt_reason = (run_rec.checkpoint or {}).get("halt_reason") if isinstance(run_rec.checkpoint, dict) else None
         return SegmentOutcome("ERROR", detail=str(halt_reason or f"recipe_{run_rec.status}"))
 
+    def _load_durable_run_pin(self, *, tenant_id: str, run_id: str) -> dict[str, Any] | None:
+        """Load durable run-scoped learning pin from DB checkpoint (with bounded OrderedDict cache; R17-03)."""
+        cached = self._run_learning_pins.get(run_id)
+        if cached is not None and cached.get("tenant_id") == tenant_id:
+            self._run_learning_pins.move_to_end(run_id)
+            return cached
+        try:
+            with self.db.tx(tenant_id) as conn:
+                row = conn.execute(
+                    "SELECT tenant_id::text AS tenant_id, run_id::text AS run_id, "
+                    "       owner_user_id::text AS owner_user_id, workspace_id::text AS workspace_id, "
+                    "       candidate_id::text AS candidate_id, skill_name, skill_version, "
+                    "       content_digest, skill_release_id::text AS skill_release_id, "
+                    "       skill_installation_id::text AS skill_installation_id, "
+                    "       pin_json, revoked, revocation_reason "
+                    "FROM agent.run_learning_pins "
+                    "WHERE tenant_id = %s::uuid AND run_id = %s::uuid",
+                    (tenant_id, run_id),
+                ).fetchone()
+            if row is None:
+                return None
+            pin_data = dict(row.get("pin_json") or {}) if isinstance(row.get("pin_json"), dict) else {}
+            pin_data.update(
+                {
+                    "tenant_id": str(row["tenant_id"]),
+                    "run_id": str(row["run_id"]),
+                    "owner_user_id": str(row["owner_user_id"]),
+                    "workspace_id": str(row["workspace_id"]),
+                    "candidate_id": row["candidate_id"],
+                    "skill_name": row["skill_name"],
+                    "skill_version": row["skill_version"],
+                    "content_digest": row["content_digest"],
+                    "skill_release_id": row["skill_release_id"],
+                    "skill_installation_id": row["skill_installation_id"],
+                    "revoked": bool(row["revoked"]),
+                    "revocation_reason": row["revocation_reason"],
+                }
+            )
+            self._run_learning_pins[run_id] = pin_data
+            self._run_learning_pins.move_to_end(run_id)
+            while len(self._run_learning_pins) > 2048:
+                self._run_learning_pins.popitem(last=False)
+            return pin_data
+        except Exception:
+            return cached if cached is not None and cached.get("tenant_id") == tenant_id else None
+
+    def _persist_durable_run_pin(
+        self,
+        *,
+        tenant_id: str,
+        run_id: str,
+        owner_user_id: str,
+        workspace_id: str,
+        pin_payload: dict[str, Any],
+        revoked: bool = False,
+        revocation_reason: str | None = None,
+    ) -> None:
+        """Persist run-scoped learning pin durably into agent.run_learning_pins (R17-03 / B16-03)."""
+        self._run_learning_pins[run_id] = {
+            **pin_payload,
+            "tenant_id": tenant_id,
+            "run_id": run_id,
+            "owner_user_id": owner_user_id,
+            "workspace_id": workspace_id,
+            "revoked": revoked,
+            "revocation_reason": revocation_reason,
+        }
+        self._run_learning_pins.move_to_end(run_id)
+        while len(self._run_learning_pins) > 2048:
+            self._run_learning_pins.popitem(last=False)
+        try:
+            with self.db.tx(tenant_id) as conn:
+                conn.execute(
+                    "INSERT INTO agent.run_learning_pins ("
+                    "  tenant_id, run_id, owner_user_id, workspace_id, candidate_id, "
+                    "  skill_name, skill_version, content_digest, skill_release_id, "
+                    "  skill_installation_id, pin_json, revoked, revocation_reason"
+                    ") VALUES ("
+                    "  %s::uuid, %s::uuid, %s::uuid, %s::uuid, %s::uuid, "
+                    "  %s, %s, %s, %s::uuid, %s::uuid, %s::jsonb, %s, %s"
+                    ") ON CONFLICT (tenant_id, run_id) DO UPDATE SET "
+                    "  revoked = EXCLUDED.revoked, "
+                    "  revocation_reason = EXCLUDED.revocation_reason, "
+                    "  pin_json = EXCLUDED.pin_json, "
+                    "  updated_at = now() "
+                    "WHERE agent.run_learning_pins.owner_user_id = EXCLUDED.owner_user_id "
+                    "  AND agent.run_learning_pins.workspace_id = EXCLUDED.workspace_id",
+                    (
+                        tenant_id,
+                        run_id,
+                        owner_user_id,
+                        workspace_id,
+                        pin_payload.get("candidate_id"),
+                        pin_payload.get("skill_name"),
+                        pin_payload.get("skill_version"),
+                        pin_payload.get("content_digest"),
+                        pin_payload.get("skill_release_id"),
+                        pin_payload.get("skill_installation_id"),
+                        json.dumps(pin_payload, default=str),
+                        revoked,
+                        revocation_reason,
+                    ),
+                )
+        except Exception as exc:
+            log(logger, logging.WARNING, "durable run learning pin write skipped", run=run_id, exc=type(exc).__name__)
+
     def resolve_runtime_learning_context(
         self,
         *,
@@ -879,26 +1125,12 @@ class RuntimeWorker:
         hard_constraints: tuple[str, ...] = (),
         run_id: str | None = None,
     ) -> dict[str, Any]:
-        """Resolve active approved skill (R5) and effective typed feedback (R7) without overriding hard constraints."""
+        """Resolve active approved skill (R5) and effective typed feedback (R7) with durable checkpoint pinning & live re-verification (R17-03 / B16-03)."""
         active_skill = None
         effective_feedback: dict[str, Any] = {}
-        try:
-            from aiagent_skills.self_improvement import PostgresSelfImprovementStore
+        pin_revoked = False
+        pin_revocation_reason: str | None = None
 
-            selected = PostgresSelfImprovementStore(self.db).select_active_skill(
-                tenant_id=tenant_id,
-                owner_user_id=owner_user_id,
-                workspace_id=workspace_id,
-                target_profile=profile_name,
-                hard_goal_constraints=frozenset(hard_constraints),
-            )
-            active_skill = (
-                selected[0]
-                if isinstance(selected, list) and selected
-                else (selected if not isinstance(selected, list) else None)
-            )
-        except Exception as exc:
-            log(logger, logging.WARNING, "active skill lookup skipped", task=task_id, exc=type(exc).__name__)
         try:
             from aiagent_memory.feedback_learning import PostgresFeedbackLearningStore
 
@@ -920,21 +1152,138 @@ class RuntimeWorker:
                 }
         except Exception as exc:
             log(logger, logging.WARNING, "feedback resolution skipped", task=task_id, exc=type(exc).__name__)
-        # Preserve existing non-revoked pin on resume (R16-03 / B-03)
-        if run_id is not None and run_id in self._run_learning_pins:
-            existing_pin = self._run_learning_pins[run_id]
-            pinned_cid = existing_pin.get("candidate_id")
-            if pinned_cid:
-                try:
-                    from aiagent_skills.self_improvement import PostgresSelfImprovementStore
 
-                    pinned_rec = PostgresSelfImprovementStore(self.db).get_candidate(
-                        tenant_id=tenant_id, candidate_id=str(pinned_cid)
+        from aiagent_skills.self_improvement import PostgresSelfImprovementStore
+
+        si_store = PostgresSelfImprovementStore(self.db)
+        existing_pin = self._load_durable_run_pin(tenant_id=tenant_id, run_id=run_id) if run_id is not None else None
+
+        if existing_pin is not None:
+            # R17-03 (B16-03 / A-P1-2): Always reject cross-tenant / cross-workspace / cross-owner pin reuse,
+            # even when candidate_id is NULL, WITHOUT mutating the legitimate owner's durable pin or cache.
+            if (
+                existing_pin.get("tenant_id") != tenant_id
+                or existing_pin.get("workspace_id") != workspace_id
+                or existing_pin.get("owner_user_id") != owner_user_id
+            ):
+                return {
+                    "active_skill": None,
+                    "effective_feedback": effective_feedback,
+                    "pin_revoked": True,
+                    "pin_revocation_reason": "pin_scope_mismatch",
+                }
+            if bool(existing_pin.get("revoked")):
+                return {
+                    "active_skill": None,
+                    "effective_feedback": effective_feedback,
+                    "pin_revoked": True,
+                    "pin_revocation_reason": str(existing_pin.get("revocation_reason") or "pin_previously_revoked"),
+                }
+            if not existing_pin.get("candidate_id"):
+                # Run was durably pinned to no active skill; prevent mid-run drift
+                return {
+                    "active_skill": None,
+                    "effective_feedback": effective_feedback,
+                    "pin_revoked": False,
+                    "pin_revocation_reason": None,
+                }
+            else:
+                # Re-verify live opt-in policy, candidate status/digest, installation/release, and hard constraints
+                try:
+                    pol = si_store.get_opt_in_policy(
+                        tenant_id=tenant_id,
+                        owner_user_id=owner_user_id,
+                        workspace_id=workspace_id,
                     )
-                    if pinned_rec is not None and pinned_rec.status == "enabled":
-                        active_skill = pinned_rec
-                except Exception:
-                    pass
+                    if not pol.auto_reuse_enabled:
+                        pin_revoked = True
+                        pin_revocation_reason = "auto_reuse_disabled"
+                    else:
+                        pinned_rec = si_store.get_candidate(
+                            tenant_id=tenant_id, candidate_id=str(existing_pin["candidate_id"])
+                        )
+                        if (
+                            pinned_rec is None
+                            or pinned_rec.status != "enabled"
+                            or pinned_rec.workspace_id != workspace_id
+                            or pinned_rec.owner_user_id != owner_user_id
+                            or (
+                                existing_pin.get("content_digest")
+                                and pinned_rec.content_digest != existing_pin.get("content_digest")
+                            )
+                        ):
+                            pin_revoked = True
+                            pin_revocation_reason = "pinned_skill_revoked_or_modified"
+                        elif hard_constraints and PostgresSelfImprovementStore._violates_hard_constraints(
+                            pinned_rec,
+                            list(hard_constraints),
+                        ):
+                            pin_revoked = True
+                            pin_revocation_reason = "pinned_skill_violates_hard_constraints"
+                        else:
+                            # Re-verify canonical skill_releases & skill_installations when promoted
+                            inst_ok = True
+                            if pinned_rec.skill_installation_id or pinned_rec.skill_release_id:
+                                with self.db.tx(tenant_id) as conn:
+                                    if pinned_rec.skill_installation_id:
+                                        irow = conn.execute(
+                                            "SELECT effective FROM agent.skill_installations "
+                                            "WHERE tenant_id = %s::uuid AND id = %s::uuid",
+                                            (tenant_id, pinned_rec.skill_installation_id),
+                                        ).fetchone()
+                                        if irow is None or str(irow["effective"]) != "ENABLED":
+                                            inst_ok = False
+                                    if inst_ok and pinned_rec.skill_release_id:
+                                        rrow = conn.execute(
+                                            "SELECT state FROM agent.skill_releases "
+                                            "WHERE tenant_id = %s::uuid AND id = %s::uuid",
+                                            (tenant_id, pinned_rec.skill_release_id),
+                                        ).fetchone()
+                                        if rrow is None or str(rrow["state"]) != "VALIDATED":
+                                            inst_ok = False
+                            if not inst_ok:
+                                pin_revoked = True
+                                pin_revocation_reason = "skill_installation_or_release_revoked"
+                            else:
+                                active_skill = pinned_rec
+                except Exception as exc:
+                    pin_revoked = True
+                    pin_revocation_reason = f"pin_reverify_error:{type(exc).__name__}"
+
+            if pin_revoked:
+                if run_id is not None and pin_revocation_reason != "pin_scope_mismatch":
+                    self._persist_durable_run_pin(
+                        tenant_id=tenant_id,
+                        run_id=run_id,
+                        owner_user_id=owner_user_id,
+                        workspace_id=workspace_id,
+                        pin_payload={**existing_pin, "active_skill": None},
+                        revoked=True,
+                        revocation_reason=pin_revocation_reason,
+                    )
+                return {
+                    "active_skill": None,
+                    "effective_feedback": effective_feedback,
+                    "pin_revoked": True,
+                    "pin_revocation_reason": pin_revocation_reason,
+                }
+        else:
+            try:
+                selected = si_store.select_active_skill(
+                    tenant_id=tenant_id,
+                    owner_user_id=owner_user_id,
+                    workspace_id=workspace_id,
+                    target_profile=profile_name,
+                    hard_goal_constraints=frozenset(hard_constraints),
+                )
+                active_skill = (
+                    selected[0]
+                    if isinstance(selected, list) and selected
+                    else (selected if not isinstance(selected, list) else None)
+                )
+            except Exception as exc:
+                log(logger, logging.WARNING, "active skill lookup skipped", task=task_id, exc=type(exc).__name__)
+
         skill_dict = (
             {
                 "candidate_id": active_skill.candidate_id,
@@ -943,26 +1292,39 @@ class RuntimeWorker:
                 "content_digest": active_skill.content_digest,
                 "instructions": active_skill.instructions,
                 "recipe_steps": list(active_skill.recipe_steps),
+                "skill_release_id": active_skill.skill_release_id,
+                "skill_installation_id": active_skill.skill_installation_id,
             }
             if active_skill is not None
             else None
         )
         if run_id is not None:
-            self._run_learning_pins[run_id] = {
+            pin_payload = {
                 "workspace_id": workspace_id,
+                "owner_user_id": owner_user_id,
+                "tenant_id": tenant_id,
                 "active_skill": skill_dict,
                 "effective_feedback": effective_feedback,
                 "skill_name": active_skill.skill_name if active_skill is not None else None,
                 "skill_version": int(active_skill.candidate_version) if active_skill is not None else None,
                 "content_digest": active_skill.content_digest if active_skill is not None else None,
                 "candidate_id": active_skill.candidate_id if active_skill is not None else None,
+                "skill_release_id": active_skill.skill_release_id if active_skill is not None else None,
+                "skill_installation_id": active_skill.skill_installation_id if active_skill is not None else None,
             }
-            self._run_learning_pins.move_to_end(run_id)
-            while len(self._run_learning_pins) > 2048:
-                self._run_learning_pins.popitem(last=False)
+            self._persist_durable_run_pin(
+                tenant_id=tenant_id,
+                run_id=run_id,
+                owner_user_id=owner_user_id,
+                workspace_id=workspace_id,
+                pin_payload=pin_payload,
+                revoked=False,
+            )
         return {
             "active_skill": skill_dict,
             "effective_feedback": effective_feedback,
+            "pin_revoked": False,
+            "pin_revocation_reason": None,
         }
 
     def _capture_verified_experience_post_task(
@@ -974,12 +1336,15 @@ class RuntimeWorker:
         failure_reason: str | None = None,
         finish_result: str | None = None,
     ) -> str | None:
-        """Fenced, opt-in, zero-LLM, idempotent post-task Verified Experience capture (CAMP-B R1 / R16-08 B-09).
+        """Atomic, fenced, opt-in, zero-LLM, idempotent post-task Verified Experience capture (R17-05 / B16-06).
 
-        Only persists when control.finish_segment confirmed a terminal status AND DB canonical state
-        confirms matching goal_revision, lease_epoch, non-cancelled status, and active opt-in policy.
+        Performs fence check (runs/tasks FOR SHARE), authoritative DB run_verifications lookup,
+        opt-in policy check, canonical cost/tool-receipt verification, and experience INSERT
+        inside a SINGLE PostgreSQL transaction. Never trusts a caller-supplied false VERIFIED_SUCCESS
+        and never fabricates 0 cost / empty receipts on query failure or missing evidence.
         """
-        pin: dict[str, Any] = self._run_learning_pins.pop(claim.run_id, {})
+        pin: dict[str, Any] = self._load_durable_run_pin(tenant_id=claim.tenant_id, run_id=claim.run_id) or {}
+        self._run_learning_pins.pop(claim.run_id, None)
         if finish_result is not None and finish_result not in ("SUCCEEDED", "FAILED", "PARTIAL"):
             return None
         try:
@@ -992,23 +1357,74 @@ class RuntimeWorker:
                     "       r.created_at, r.updated_at "
                     "FROM agent.runs r "
                     "JOIN agent.tasks t ON t.tenant_id = r.tenant_id AND t.id = r.task_id "
-                    "WHERE r.tenant_id = %s::uuid AND r.id = %s::uuid",
+                    "WHERE r.tenant_id = %s::uuid AND r.id = %s::uuid "
+                    "FOR SHARE OF r",
                     (claim.tenant_id, claim.run_id),
                 ).fetchone()
                 if row is None:
                     return None
-                # R16-08 (B-09): Fence check against DB canonical state
+                # Fence check against DB canonical state
                 if bool(row["cancel_requested"]):
                     return None
-                if str(row["status_code"]) not in ("SUCCEEDED", "FAILED", "PARTIAL"):
+                run_status = str(row["status_code"])
+                if run_status not in ("SUCCEEDED", "FAILED", "PARTIAL"):
                     return None
                 if int(row["goal_revision"]) != claim.goal_revision:
                     return None
                 if int(row["lease_epoch"]) != claim.lease_epoch:
                     return None
                 ws_id = str(row["workspace_id"])
-                # R16-03 (B-10): Collect canonical cost & tool receipts from DB (CAMP-K / CAMP-A)
-                cost_micro = 0
+
+                # Atomic opt-in check inside the SAME transaction
+                pol_row = conn.execute(
+                    "SELECT capture_enabled FROM agent.learning_opt_in_policies "
+                    "WHERE tenant_id = %s::uuid AND owner_user_id = %s::uuid AND workspace_id = %s::uuid",
+                    (claim.tenant_id, claim.owner_user_id, ws_id),
+                ).fetchone()
+                if pol_row is None or not bool(pol_row["capture_enabled"]):
+                    return None
+
+                # Authoritative DB verifier receipt lookup (never blindly trust caller-claimed VERIFIED_SUCCESS)
+                db_verdict: str | None = None
+                vrow = conn.execute(
+                    "SELECT verdict FROM agent.run_verifications "
+                    "WHERE tenant_id = %s::uuid AND run_id = %s::uuid AND goal_revision = %s "
+                    "ORDER BY verification_seq DESC LIMIT 1",
+                    (claim.tenant_id, claim.run_id, claim.goal_revision),
+                ).fetchone()
+                if vrow is not None and vrow.get("verdict"):
+                    raw_v = str(vrow["verdict"]).strip().upper()
+                    verdict_map = {
+                        "VERIFIED": "VERIFIED_SUCCESS",
+                        "VERIFIED_SUCCESS": "VERIFIED_SUCCESS",
+                        "FAILED": "VERIFIED_FAILURE",
+                        "VERIFIED_FAILURE": "VERIFIED_FAILURE",
+                        "PARTIAL": "VERIFIED_PARTIAL",
+                        "PARTIALLY_VERIFIED": "VERIFIED_PARTIAL",
+                        "VERIFIED_PARTIAL": "VERIFIED_PARTIAL",
+                        "NEEDS_RETRY": "UNVERIFIED_INSUFFICIENT_EVIDENCE",
+                        "UNVERIFIED_INSUFFICIENT_EVIDENCE": "UNVERIFIED_INSUFFICIENT_EVIDENCE",
+                        "INCONCLUSIVE": "UNVERIFIED_INSUFFICIENT_EVIDENCE",
+                        "REJECTED_POLICY": "REJECTED_POLICY",
+                        "CANCELLED": "CANCELLED",
+                    }
+                    db_verdict = verdict_map.get(raw_v, "UNVERIFIED_INSUFFICIENT_EVIDENCE")
+
+                if db_verdict is not None:
+                    # Reject caller spoofing VERIFIED_SUCCESS when DB verifier says otherwise
+                    if verifier_verdict.upper() == "VERIFIED_SUCCESS" and db_verdict != "VERIFIED_SUCCESS":
+                        return None
+                    effective_verdict = db_verdict
+                # Without an authoritative DB verification receipt, never record VERIFIED_SUCCESS
+                elif verifier_verdict.upper() == "VERIFIED_SUCCESS":
+                    effective_verdict = "UNVERIFIED_INSUFFICIENT_EVIDENCE"
+                elif run_status == "FAILED":
+                    effective_verdict = "VERIFIED_FAILURE"
+                else:
+                    effective_verdict = "UNVERIFIED_INSUFFICIENT_EVIDENCE"
+
+                # Canonical cost & tool receipts (do NOT fabricate 0 / [] on query error)
+                cost_micro: int | None = None
                 try:
                     with conn.transaction():
                         c_row = conn.execute(
@@ -1018,8 +1434,9 @@ class RuntimeWorker:
                         if c_row is not None and c_row.get("spend_micro_usd") is not None:
                             cost_micro = max(0, int(c_row["spend_micro_usd"]))
                 except Exception:
-                    cost_micro = 0
-                tool_receipts: list[dict[str, Any]] = []
+                    cost_micro = None
+
+                tool_receipts: list[dict[str, Any]] | None = None
                 try:
                     with conn.transaction():
                         tc_rows = conn.execute(
@@ -1037,43 +1454,44 @@ class RuntimeWorker:
                             for r in tc_rows
                         ]
                 except Exception:
-                    tool_receipts = []
+                    tool_receipts = None
+
+                # If required evidence could not be loaded for a VERIFIED_SUCCESS, downgrade to INCONCLUSIVE
+                if effective_verdict == "VERIFIED_SUCCESS" and (cost_micro is None or tool_receipts is None):
+                    effective_verdict = "UNVERIFIED_INSUFFICIENT_EVIDENCE"
+
                 latency_ms = 0
                 if row.get("created_at") is not None and row.get("updated_at") is not None:
                     delta = row["updated_at"] - row["created_at"]
                     latency_ms = max(0, int(delta.total_seconds() * 1000))
 
-            store = PostgresSelfImprovementStore(self.db)
-            pol = store.get_opt_in_policy(
-                tenant_id=claim.tenant_id,
-                owner_user_id=claim.owner_user_id,
-                workspace_id=ws_id,
-            )
-            if not pol.capture_enabled:
-                return None
-
-            raw_active = pin.get("active_skill")
-            pinned_skill: dict[str, Any] = raw_active if isinstance(raw_active, dict) else pin
-            rec = store.capture_experience(
-                tenant_id=claim.tenant_id,
-                owner_user_id=claim.owner_user_id,
-                workspace_id=ws_id,
-                task_id=claim.task_id,
-                run_id=claim.run_id,
-                goal_revision=max(1, claim.goal_revision),
-                lease_epoch=max(1, claim.lease_epoch),
-                verifier_verdict=verifier_verdict,
-                summary=summary,
-                steps=tuple(r["tool_name"] for r in tool_receipts if r.get("tool_name")),
-                tool_receipts=tool_receipts,
-                cost_micro_usd=cost_micro,
-                latency_ms=latency_ms,
-                skill_name=pinned_skill.get("skill_name"),
-                skill_version=pinned_skill.get("candidate_version") or pinned_skill.get("skill_version"),
-                failure_reason=failure_reason,
-                idempotency_key=f"exp:{claim.task_id}:{claim.run_id}:g{claim.goal_revision}:e{claim.lease_epoch}:{verifier_verdict}",
-            )
-            return rec.experience_id
+                raw_active = pin.get("active_skill")
+                pinned_skill: dict[str, Any] = (
+                    {} if pin.get("revoked") else (raw_active if isinstance(raw_active, dict) else pin)
+                )
+                safe_receipts = tool_receipts if tool_receipts is not None else []
+                store = PostgresSelfImprovementStore(self.db)
+                rec = store.capture_experience(
+                    tenant_id=claim.tenant_id,
+                    owner_user_id=claim.owner_user_id,
+                    workspace_id=ws_id,
+                    task_id=claim.task_id,
+                    run_id=claim.run_id,
+                    goal_revision=max(1, claim.goal_revision),
+                    lease_epoch=max(1, claim.lease_epoch),
+                    verifier_verdict=effective_verdict,
+                    summary=summary,
+                    steps=tuple(r["tool_name"] for r in safe_receipts if r.get("tool_name")),
+                    tool_receipts=safe_receipts,
+                    cost_micro_usd=cost_micro if cost_micro is not None else 0,
+                    latency_ms=latency_ms,
+                    skill_name=pinned_skill.get("skill_name"),
+                    skill_version=pinned_skill.get("candidate_version") or pinned_skill.get("skill_version"),
+                    failure_reason=failure_reason,
+                    idempotency_key=f"exp:{claim.task_id}:{claim.run_id}:g{claim.goal_revision}:e{claim.lease_epoch}:{effective_verdict}",
+                    conn=conn,
+                )
+                return rec.experience_id
         except Exception as exc:
             log(
                 logger,

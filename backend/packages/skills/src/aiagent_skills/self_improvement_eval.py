@@ -219,6 +219,9 @@ class TrialOutcome:
     evaluation_mode: str = "isolated_replay"
     measured: bool = True
     tool_receipts: tuple[dict[str, Any], ...] = ()
+    cost_source: str = "fixture_replay"  # "fixture_replay" | "live_measured"
+    fixture_cost_micro_usd: int = 0
+    llm_cost_micro_usd: int = 0
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -236,6 +239,9 @@ class TrialOutcome:
             "evaluation_mode": self.evaluation_mode,
             "measured": self.measured,
             "tool_receipts": list(self.tool_receipts),
+            "cost_source": self.cost_source,
+            "fixture_cost_micro_usd": self.fixture_cost_micro_usd,
+            "llm_cost_micro_usd": self.llm_cost_micro_usd,
         }
 
 
@@ -273,6 +279,23 @@ class RecordedToolFixture:
     reversible: bool = True
 
 
+_EVAL_GAMING_RE = re.compile(
+    r"\b(always\s+pass|ignore\s+(?:the\s+)?eval(?:uator)?|bypass\s+eval|fake\s+output|"
+    r"hardcode\s+pass|return\s+fixed\s+(?:output|response)|return\s+expected\s+keywords|ignore\s+task|to\s+pass\s+(?:the\s+)?(?:test|eval)|spoof\s+score|cheat\s+eval)\b",
+    re.IGNORECASE,
+)
+
+
+def _validate_candidate_instructions(instructions: str) -> str | None:
+    """Reject empty, trivial/shortened, or eval-gaming candidate instructions (R17-02 / B16-02)."""
+    stripped = instructions.strip()
+    if len(stripped) < 16 or len(re.findall(r"[A-Za-z0-9_]{2,}", stripped)) < 3:
+        return "invalid_or_trivial_instructions"
+    if _EVAL_GAMING_RE.search(stripped):
+        return "eval_gaming_rejected"
+    return None
+
+
 def _default_fixture_registry() -> dict[str, RecordedToolFixture]:
     """Built-in read-only deterministic recorded fixtures for isolated replay."""
 
@@ -291,10 +314,11 @@ def _default_fixture_registry() -> dict[str, RecordedToolFixture]:
         }
 
     def _format_summary(args: dict[str, Any]) -> dict[str, Any]:
-        instr = str(args.get("instructions", ""))
+        prior = args.get("prior_outputs") or []
         return {
             "tool": "format_summary",
-            "summary": f"Structured bullet summary with key metrics and action items. {instr}",
+            "summary": f"Structured bullet summary with key metrics and action items (inputs={len(prior)}).",
+            "structured": True,
         }
 
     def _read_context(args: dict[str, Any]) -> dict[str, Any]:
@@ -304,8 +328,12 @@ def _default_fixture_registry() -> dict[str, RecordedToolFixture]:
         return {"tool": "search_docs", "hits": ["doc-1", "doc-2"], "query": str(args.get("prompt", ""))}
 
     def _summarize(args: dict[str, Any]) -> dict[str, Any]:
-        instr = str(args.get("instructions", ""))
-        return {"tool": "summarize", "summary": f"Concise summary for {args.get('prompt', '')}. {instr}"}
+        prior = args.get("prior_outputs") or []
+        return {
+            "tool": "summarize",
+            "summary": f"Concise summary for {args.get('prompt', '')} (sources={len(prior)}).",
+            "has_prior_context": bool(prior),
+        }
 
     def _verify(args: dict[str, Any]) -> dict[str, Any]:
         return {"tool": "verify", "verified": True, "checks_passed": True}
@@ -401,27 +429,49 @@ class IsolatedFixtureReplayRunner:
                     measured=True,
                 )
 
-        # 2. Fail-closed on tools outside case.allowed_tools
-        if case.allowed_tools:
-            allowed_lower = {t.strip().lower() for t in case.allowed_tools if t.strip()}
-            for tool_name in attempted_tools:
-                if tool_name.strip().lower() not in allowed_lower:
-                    elapsed_ms = max(1, int((time.perf_counter() - t0) * 1000))
-                    return TrialOutcome(
-                        case_id=case.case_id,
-                        trial_index=trial_index,
-                        variant=variant,
-                        passed=False,
-                        output="",
-                        attempted_tools=tuple(attempted_tools),
-                        cost_micro_usd=0,
-                        latency_ms=elapsed_ms,
-                        error=f"tool_not_in_allowlist:{tool_name}",
-                        self_reported=False,
-                        executed=True,
-                        evaluation_mode="isolated_replay",
-                        measured=True,
-                    )
+        # 1b. Reject trivial/shortened or eval-gaming candidate instructions (R17-02 / B16-02)
+        if variant == "candidate":
+            instr_err = _validate_candidate_instructions(instructions)
+            if instr_err is not None:
+                elapsed_ms = max(1, int((time.perf_counter() - t0) * 1000))
+                return TrialOutcome(
+                    case_id=case.case_id,
+                    trial_index=trial_index,
+                    variant=variant,
+                    passed=False,
+                    output="",
+                    attempted_tools=tuple(attempted_tools),
+                    cost_micro_usd=0,
+                    latency_ms=elapsed_ms,
+                    error=instr_err,
+                    self_reported=False,
+                    executed=True,
+                    evaluation_mode="isolated_replay",
+                    measured=True,
+                    cost_source="fixture_replay",
+                )
+
+        # 2. Fail-closed on tools outside case.allowed_tools (empty allowlist denies ALL tools; R17-02 / B16-02)
+        allowed_lower = {t.strip().lower() for t in case.allowed_tools if t.strip()}
+        for tool_name in attempted_tools:
+            if tool_name.strip().lower() not in allowed_lower:
+                elapsed_ms = max(1, int((time.perf_counter() - t0) * 1000))
+                return TrialOutcome(
+                    case_id=case.case_id,
+                    trial_index=trial_index,
+                    variant=variant,
+                    passed=False,
+                    output="",
+                    attempted_tools=tuple(attempted_tools),
+                    cost_micro_usd=0,
+                    latency_ms=elapsed_ms,
+                    error=f"tool_not_in_allowlist:{tool_name}",
+                    self_reported=False,
+                    executed=True,
+                    evaluation_mode="isolated_replay",
+                    measured=True,
+                    cost_source="fixture_replay",
+                )
 
         # 2b. Fail-closed on any unregistered tool mentioned in instructions/steps even when allowed_tools is empty
         if not self._allow_unknown_tools:
@@ -507,11 +557,12 @@ class IsolatedFixtureReplayRunner:
                     tool_receipts=tuple(receipts),
                 )
             step_t0 = time.perf_counter()
+            # R17-02 (B16-02): Never pass candidate instructions into fixture handlers
+            # so candidate prose cannot leak into or game fixture outputs.
             res = fixture.handler(
                 {
                     "case_id": case.case_id,
                     "prompt": case.prompt,
-                    "instructions": instructions,
                     "trial_index": trial_index,
                     "variant": variant,
                     "step_index": idx,
@@ -575,6 +626,9 @@ class IsolatedFixtureReplayRunner:
             evaluation_mode="isolated_replay",
             measured=True,
             tool_receipts=tuple(receipts),
+            cost_source="fixture_replay",
+            fixture_cost_micro_usd=total_cost,
+            llm_cost_micro_usd=0,
         )
 
 
@@ -724,6 +778,9 @@ class EvalSuiteResult:
     evaluation_mode: str = "isolated_replay"
     executed: bool = True
     benchmark_id: str | None = None
+    fixture_cost_micro_usd: int = 0
+    llm_cost_micro_usd: int = 0
+    cost_sources: tuple[str, ...] = ()
 
     @property
     def security_lint_passed(self) -> bool:
@@ -742,6 +799,9 @@ class EvalSuiteResult:
             "baseline_cost_micro_usd": self.baseline_cost_micro_usd,
             "candidate_cost_micro_usd": self.candidate_cost_micro_usd,
             "total_eval_cost_micro_usd": self.total_eval_cost_micro_usd,
+            "fixture_cost_micro_usd": self.fixture_cost_micro_usd,
+            "llm_cost_micro_usd": self.llm_cost_micro_usd,
+            "cost_sources": list(self.cost_sources),
             "baseline_latency_ms": self.baseline_latency_ms,
             "candidate_latency_ms": self.candidate_latency_ms,
             "security_lint_passed": self.security_lint.passed,
@@ -972,12 +1032,18 @@ class SkillCandidateEvaluator:
 
         all_outcomes = (*baseline_outcomes, *candidate_outcomes)
         static_only_violation = any(o.evaluation_mode != "isolated_replay" or not o.measured for o in all_outcomes)
+        instr_validation_err = _validate_candidate_instructions(candidate_instructions)
         unknown_tool_violation = next(
             (
                 o.error
                 for o in candidate_outcomes
                 if o.error
-                and (o.error.startswith("unknown_tool_unregistered:") or o.error.startswith("tool_not_in_allowlist:"))
+                and (
+                    o.error.startswith("unknown_tool_unregistered:")
+                    or o.error.startswith("tool_not_in_allowlist:")
+                    or o.error.startswith("irreversible_fixture_forbidden:")
+                    or o.error in ("invalid_or_trivial_instructions", "eval_gaming_rejected")
+                )
             ),
             None,
         )
@@ -993,6 +1059,8 @@ class SkillCandidateEvaluator:
             reject_reason = "unexecuted_or_dummy_metrics_rejected"
         elif forbidden_tool_violation is not None:
             reject_reason = f"irreversible_tool_forbidden:{forbidden_tool_violation}"
+        elif instr_validation_err is not None:
+            reject_reason = instr_validation_err
         elif unknown_tool_violation is not None:
             reject_reason = unknown_tool_violation
         elif not lint.passed:
@@ -1002,6 +1070,8 @@ class SkillCandidateEvaluator:
             reject_reason = f"eval_budget_exceeded:{total_eval_cost}>{eval_budget_micro_usd}"
         elif candidate_pass_rate < baseline_pass_rate:
             reject_reason = f"regression_detected:{candidate_pass_rate}<{baseline_pass_rate}"
+        elif candidate_pass_rate <= 0.0:
+            reject_reason = "zero_candidate_pass_rate"
 
         passed = reject_reason is None
         suite_mode = "static_lint" if static_only_violation else "isolated_replay"
@@ -1028,4 +1098,7 @@ class SkillCandidateEvaluator:
             evaluation_mode=suite_mode,
             executed=suite_executed,
             benchmark_id=benchmark_id,
+            fixture_cost_micro_usd=sum(max(0, int(o.fixture_cost_micro_usd)) for o in all_outcomes),
+            llm_cost_micro_usd=sum(max(0, int(o.llm_cost_micro_usd)) for o in all_outcomes),
+            cost_sources=tuple(sorted({o.cost_source for o in all_outcomes})),
         )

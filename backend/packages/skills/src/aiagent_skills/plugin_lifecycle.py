@@ -22,7 +22,7 @@ import posixpath
 import re
 import uuid
 import zipfile
-from collections.abc import Collection, Iterator
+from collections.abc import Callable, Collection, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -247,6 +247,9 @@ class PluginRecord:
     previous_version: str | None
     revision: int
     operator_owned: bool
+    signing_key_id: str | None = None
+    signing_digest: str | None = None
+    trust_level: str = "unverified"
     created_at: str | None = None
     updated_at: str | None = None
 
@@ -833,6 +836,9 @@ def _row_to_plugin_record(row: dict[str, Any]) -> PluginRecord:
         previous_version=str(row["previous_version"]) if row.get("previous_version") is not None else None,
         revision=int(row["revision"]),
         operator_owned=bool(row["operator_owned"]),
+        signing_key_id=str(row["signing_key_id"]) if row.get("signing_key_id") is not None else None,
+        signing_digest=str(row["signing_digest"]) if row.get("signing_digest") is not None else None,
+        trust_level=str(row.get("trust_level") or "unverified"),
         created_at=_ts_str(row.get("created_at")),
         updated_at=_ts_str(row.get("updated_at")),
     )
@@ -879,6 +885,9 @@ class PostgresPluginStore:
         previous_version: str | None = None,
         operator_owned: bool = False,
         actor_is_operator: bool = False,
+        signing_key_id: str | None = None,
+        signing_digest: str | None = None,
+        trust_level: str = "unverified",
     ) -> PluginRecord:
         if operator_owned and not actor_is_operator:
             raise PluginPermissionError("only operators may register operator-owned plugins")
@@ -896,7 +905,8 @@ class PostgresPluginStore:
                     tenant_id, plugin_id, version, owner_user_id, workspace_id,
                     publisher, license, compat_min_schema, compat_max_schema,
                     manifest_json, content_digest, signature_alg, signature_value,
-                    signature_verified, declared_capabilities_json, dependencies_json,
+                    signature_verified, signing_key_id, signing_digest, trust_level,
+                    declared_capabilities_json, dependencies_json,
                     status, quarantine_findings_json, previous_version,
                     revision, operator_owned
                 )
@@ -904,7 +914,8 @@ class PostgresPluginStore:
                     %s, %s, %s, %s, %s,
                     %s, %s, %s, %s,
                     %s::jsonb, %s, %s, %s,
-                    %s, %s::jsonb, %s::jsonb,
+                    %s, %s::uuid, %s, %s,
+                    %s::jsonb, %s::jsonb,
                     %s, %s::jsonb, %s,
                     1, %s
                 )
@@ -925,6 +936,9 @@ class PostgresPluginStore:
                     signature_alg,
                     signature_value,
                     bool(scan_report.signature_verified),
+                    signing_key_id,
+                    signing_digest,
+                    trust_level if trust_level in ("trusted_publisher", "self_signed", "unverified") else "unverified",
                     json.dumps(sorted(set(manifest.declared_capabilities))),
                     json.dumps(list(manifest.dependencies)),
                     initial_status,
@@ -976,17 +990,34 @@ class PostgresPluginStore:
                 )
             return [_row_to_plugin_record(_row_to_dict(r, cur)) for r in cur.fetchall()]
 
-    def get_enabled_package(self, tenant_id: str, plugin_id: str) -> PluginRecord | None:
+    def get_enabled_package(
+        self,
+        tenant_id: str,
+        plugin_id: str,
+        *,
+        workspace_id: str | None = None,
+    ) -> PluginRecord | None:
         with self._tx(tenant_id) as conn:
-            cur = conn.execute(
-                """
-                SELECT * FROM agent.plugin_packages
-                WHERE tenant_id = %s AND plugin_id = %s AND status = 'enabled'
-                ORDER BY updated_at DESC
-                LIMIT 1
-                """,
-                (tenant_id, plugin_id),
-            )
+            if workspace_id is not None:
+                cur = conn.execute(
+                    """
+                    SELECT * FROM agent.plugin_packages
+                    WHERE tenant_id = %s AND workspace_id = %s AND plugin_id = %s AND status = 'enabled'
+                    ORDER BY updated_at DESC
+                    LIMIT 1
+                    """,
+                    (tenant_id, workspace_id, plugin_id),
+                )
+            else:
+                cur = conn.execute(
+                    """
+                    SELECT * FROM agent.plugin_packages
+                    WHERE tenant_id = %s AND plugin_id = %s AND status = 'enabled'
+                    ORDER BY updated_at DESC
+                    LIMIT 1
+                    """,
+                    (tenant_id, plugin_id),
+                )
             row = cur.fetchone()
             return _row_to_plugin_record(_row_to_dict(row, cur)) if row is not None else None
 
@@ -1262,8 +1293,8 @@ class PostgresPluginStore:
         if exp is not None and exp <= datetime.now(UTC):
             raise PluginLifecycleError("plugin approval has expired; re-approval required")
 
-        # Check currently enabled version (if any) for capability diff / rollback pointer
-        currently_enabled = self.get_enabled_package(tenant_id, plugin_id)
+        # Check currently enabled version (if any) strictly within the SAME workspace (B-P1-4)
+        currently_enabled = self.get_enabled_package(tenant_id, plugin_id, workspace_id=existing.workspace_id)
         prev_ver = existing.previous_version
         if currently_enabled is not None and currently_enabled.version != version:
             diff = self.compute_capability_diff(
@@ -1286,9 +1317,9 @@ class PostgresPluginStore:
                     SET status = 'disabled',
                         revision = revision + 1,
                         updated_at = now()
-                    WHERE tenant_id = %s AND plugin_id = %s AND version = %s AND status = 'enabled'
+                    WHERE tenant_id = %s AND workspace_id = %s AND plugin_id = %s AND version = %s AND status = 'enabled'
                     """,
-                    (tenant_id, plugin_id, currently_enabled.version),
+                    (tenant_id, existing.workspace_id, plugin_id, currently_enabled.version),
                 )
             cur = conn.execute(
                 """
@@ -1656,20 +1687,26 @@ class PostgresPublisherTrustStore:
                 raise PermissionError("operator role required to rotate trusted_publisher keys")
             if workspace_id is not None and old.workspace_id != workspace_id and not actor_is_operator:
                 raise PermissionError("cannot rotate a publisher key belonging to another workspace")
+            if old.status != "active":
+                raise PluginLifecycleError(
+                    f"cannot rotate publisher key {old_key_id!r} with status={old.status!r}; only active keys can be rotated"
+                )
             resolved_fmt = new_key_format or old.key_format
             # Validate new key material BEFORE mutating old key (atomic rotation)
             _, resolved_fmt = _validate_public_key_material(old.key_alg, resolved_fmt, new_public_key_material)
-            conn.execute(
+            upd_cur = conn.execute(
                 """
                 UPDATE agent.plugin_publisher_keys
                    SET status = 'rotated',
                        revoked_by = %s,
                        revoked_at = now(),
                        updated_at = now()
-                 WHERE tenant_id = %s::uuid AND key_id = %s::uuid
+                 WHERE tenant_id = %s::uuid AND key_id = %s::uuid AND status = 'active'
                 """,
                 (rotated_by, tenant_id, old_key_id),
             )
+            if upd_cur.rowcount != 1:
+                raise PluginLifecycleError(f"concurrent key status change prevented rotating {old_key_id!r}")
             new_key_id = str(uuid.uuid4())
             ins_cur = conn.execute(
                 """
@@ -1760,15 +1797,114 @@ class PostgresPublisherTrustStore:
         return False, "unverified", None
 
 
-class PluginRuntimeBinder:
-    """Binds enabled plugin capabilities/tools/hooks into canonical ToolRegistry & HookRegistry (R16-06 / B-11).
+def verify_plugin_execution_authority(
+    db: Any,
+    *,
+    tenant_id: str,
+    workspace_id: str,
+    plugin_id: str,
+    expected_version: str | None = None,
+    expected_digest: str | None = None,
+    required_capability: str | None = None,
+) -> tuple[bool, str, PluginRecord | None]:
+    """Re-verify live DB plugin authority at execution time (R17-04 / B16-05).
 
-    Immediately revokes/unbinds all bound tools and hooks upon plugin disable, rollback, or revocation.
+    Checks:
+      1. Enabled package exists in (tenant_id, workspace_id, plugin_id)
+      2. Version and package content_digest match expected binding
+      3. Approval has not expired (approval_expires_at > now())
+      4. Required capability is declared
+      5. Signing publisher key is NOT security-revoked (status='rotated' continues; status='revoked' blocks!)
+    """
+    store = PostgresPluginStore(db)
+    with store._tx(tenant_id) as conn:
+        if expected_version is not None:
+            cur = conn.execute(
+                """
+                SELECT * FROM agent.plugin_packages
+                 WHERE tenant_id = %s::uuid AND workspace_id = %s::uuid
+                   AND plugin_id = %s AND version = %s AND status = 'enabled'
+                 LIMIT 1
+                """,
+                (tenant_id, workspace_id, plugin_id, expected_version),
+            )
+        else:
+            cur = conn.execute(
+                """
+                SELECT * FROM agent.plugin_packages
+                 WHERE tenant_id = %s::uuid AND workspace_id = %s::uuid
+                   AND plugin_id = %s AND status = 'enabled'
+                 ORDER BY updated_at DESC
+                 LIMIT 1
+                """,
+                (tenant_id, workspace_id, plugin_id),
+            )
+        row = cur.fetchone()
+        if row is None:
+            return False, f"plugin_not_enabled_in_workspace:{plugin_id}", None
+        rec = _row_to_plugin_record(_row_to_dict(row, cur))
+
+        if expected_digest is not None and rec.content_digest != expected_digest:
+            return False, f"plugin_digest_mismatch:{plugin_id}", rec
+        if not rec.signature_verified:
+            return False, f"plugin_signature_not_verified:{plugin_id}", rec
+        if rec.trust_level not in ("trusted_publisher", "self_signed"):
+            return False, f"plugin_untrusted_level:{rec.trust_level}", rec
+        if not rec.approval_digest or rec.approval_digest != rec.content_digest:
+            return False, f"plugin_approval_digest_mismatch:{plugin_id}", rec
+        if rec.signing_key_id is None:
+            return False, f"plugin_signing_key_unbound:{plugin_id}", rec
+        try:
+            manifest_obj = PluginManifest.from_dict(rec.manifest) if isinstance(rec.manifest, dict) else rec.manifest
+            expected_sig_digest = compute_plugin_signing_payload(rec.content_digest, manifest_obj)
+        except Exception:
+            return False, f"plugin_signing_payload_invalid:{plugin_id}", rec
+        if not rec.signing_digest or rec.signing_digest != expected_sig_digest:
+            return False, f"plugin_signing_digest_mismatch:{plugin_id}", rec
+        if rec.approval_expires_at is not None:
+            try:
+                exp_dt = datetime.fromisoformat(rec.approval_expires_at.replace("Z", "+00:00"))
+                if exp_dt <= datetime.now(UTC):
+                    return False, f"plugin_approval_expired:{plugin_id}", rec
+            except ValueError:
+                return False, f"plugin_approval_expiry_invalid:{plugin_id}", rec
+        if required_capability is not None and required_capability not in rec.declared_capabilities:
+            return False, f"plugin_capability_denied:{required_capability}", rec
+
+        krow = conn.execute(
+            "SELECT status, trust_level FROM agent.plugin_publisher_keys "
+            "WHERE tenant_id = %s::uuid AND key_id = %s::uuid",
+            (tenant_id, rec.signing_key_id),
+        ).fetchone()
+        if krow is None:
+            return False, f"plugin_signing_key_missing:{rec.signing_key_id}", rec
+        kstatus = str(krow["status"] if isinstance(krow, dict) else krow[0])
+        if kstatus == "revoked":
+            return False, f"plugin_signing_key_revoked:{rec.signing_key_id}", rec
+    return True, "ok", rec
+
+
+class PluginRuntimeBinder:
+    """Workspace-scoped, atomic runtime binder for enabled plugins (R16-06 / R17-04 B16-04 & B16-05).
+
+    - Keys all bindings strictly by (tenant_id, workspace_id, plugin_id) so syncing Workspace B
+      NEVER unbinds Workspace A's plugins.
+    - Performs atomic version swaps (registers new tools before revoking obsolete keys).
+    - Tracks real callable executors and fails closed if an executor is unavailable.
     """
 
     def __init__(self) -> None:
-        self._bound_tools: dict[tuple[str, str], list[str]] = {}
-        self._bound_hooks: dict[tuple[str, str], list[str]] = {}
+        self._bound_tools: dict[tuple[str, str, str], list[str]] = {}
+        self._bound_hooks: dict[tuple[str, str, str], list[str]] = {}
+        self._bound_meta: dict[tuple[str, str, str], dict[str, Any]] = {}
+        self._tool_meta: dict[str, dict[str, Any]] = {}
+        self._tool_executors: dict[str, Callable[[dict[str, Any]], Any]] = {}
+
+    @staticmethod
+    def tool_key_for(*, tenant_id: str, workspace_id: str, plugin_id: str, tool_name: str) -> str:
+        t_ns = tenant_id.replace("-", "")[:12]
+        w_ns = workspace_id.replace("-", "")[:12]
+        return f"plugin.{t_ns}.{w_ns}.{plugin_id}.{tool_name}"
 
     def bind_enabled_plugin(
         self,
@@ -1776,6 +1912,7 @@ class PluginRuntimeBinder:
         *,
         hook_registry: Any | None = None,
         hook_handlers: dict[str, Any] | None = None,
+        tool_executors: dict[str, Callable[[dict[str, Any]], Any]] | None = None,
     ) -> dict[str, list[str]]:
         if record.status != "enabled":
             raise PluginLifecycleError(
@@ -1791,18 +1928,22 @@ class PluginRuntimeBinder:
             version=record.version,
             owner_campaign="CAMP-B",
         )
-        key = (record.tenant_id, record.plugin_id)
-        # Unbind any stale tools/hooks from a prior version before rebinding
-        if key in self._bound_tools or key in self._bound_hooks:
-            self.unbind_plugin(tenant_id=record.tenant_id, plugin_id=record.plugin_id, hook_registry=hook_registry)
+        key = (record.tenant_id, record.workspace_id, record.plugin_id)
+        old_tools = list(self._bound_tools.get(key, []))
+        old_hooks = list(self._bound_hooks.get(key, []))
+
         bound_tool_keys: list[str] = []
         raw_tools = record.manifest.get("tools", ())
-        tenant_ns = record.tenant_id.replace("-", "")[:12]
         for t in raw_tools:
             t_name = str(t.get("name", "") if isinstance(t, dict) else t).strip()
             if not t_name:
                 continue
-            tool_key = f"plugin.{tenant_ns}.{record.plugin_id}.{t_name}"
+            tool_key = self.tool_key_for(
+                tenant_id=record.tenant_id,
+                workspace_id=record.workspace_id,
+                plugin_id=record.plugin_id,
+                tool_name=t_name,
+            )
             raw_risk = (t.get("risk_class") if isinstance(t, dict) else None) or "write_reversible"
             risk_class = (
                 raw_risk if raw_risk in ("read", "write_reversible", "external_irreversible") else "write_reversible"
@@ -1825,7 +1966,27 @@ class PluginRuntimeBinder:
             )
             if tool_reg.is_revoked(tool_key):
                 tool_reg.unrevoke(tool_key)
+            self._tool_meta[tool_key] = {
+                "tenant_id": record.tenant_id,
+                "workspace_id": record.workspace_id,
+                "plugin_id": record.plugin_id,
+                "version": record.version,
+                "content_digest": record.content_digest,
+                "tool_name": t_name,
+                "capabilities": tuple(record.declared_capabilities),
+                "signing_key_id": record.signing_key_id,
+                "trust_level": record.trust_level,
+            }
+            if tool_executors and t_name in tool_executors:
+                self._tool_executors[tool_key] = tool_executors[t_name]
             bound_tool_keys.append(tool_key)
+
+        new_tool_set = set(bound_tool_keys)
+        for old_tk in old_tools:
+            if old_tk not in new_tool_set:
+                tool_reg.revoke(old_tk, reason=f"plugin {record.plugin_id!r} upgraded to v{record.version}")
+                self._tool_meta.pop(old_tk, None)
+                self._tool_executors.pop(old_tk, None)
 
         bound_hook_ids: list[str] = []
         if hook_registry is not None and hook_handlers:
@@ -1837,37 +1998,127 @@ class PluginRuntimeBinder:
                     source_id=record.plugin_id,
                 )
                 bound_hook_ids.append(hid)
+        new_hook_set = set(bound_hook_ids)
+        if hook_registry is not None:
+            for old_hid in old_hooks:
+                if old_hid not in new_hook_set:
+                    hook_registry.unregister(hook_id=old_hid, source_kind="plugin", source_id=record.plugin_id)
 
-        key = (record.tenant_id, record.plugin_id)
         self._bound_tools[key] = bound_tool_keys
         self._bound_hooks[key] = bound_hook_ids
+        self._bound_meta[key] = {
+            "version": record.version,
+            "content_digest": record.content_digest,
+            "signing_key_id": record.signing_key_id,
+            "trust_level": record.trust_level,
+        }
         return {"tools": bound_tool_keys, "hooks": bound_hook_ids}
+
+    def register_tool_executor(
+        self,
+        *,
+        tenant_id: str,
+        workspace_id: str,
+        plugin_id: str,
+        tool_name: str,
+        executor: Callable[[dict[str, Any]], Any],
+    ) -> str:
+        tool_key = self.tool_key_for(
+            tenant_id=tenant_id, workspace_id=workspace_id, plugin_id=plugin_id, tool_name=tool_name
+        )
+        self._tool_executors[tool_key] = executor
+        return tool_key
+
+    def get_tool_meta(self, tool_key: str) -> dict[str, Any] | None:
+        meta = self._tool_meta.get(tool_key)
+        return dict(meta) if meta is not None else None
+
+    def get_tool_executor(self, tool_key: str) -> Callable[[dict[str, Any]], Any] | None:
+        return self._tool_executors.get(tool_key)
+
+    def execute_plugin_tool(
+        self,
+        db: Any,
+        *,
+        tenant_id: str,
+        workspace_id: str,
+        plugin_id: str,
+        tool_name: str,
+        args: dict[str, Any],
+        required_capability: str | None = None,
+    ) -> dict[str, Any]:
+        """Execute a bound plugin tool ONLY after live DB authority verification and real executor lookup."""
+        tool_key = self.tool_key_for(
+            tenant_id=tenant_id, workspace_id=workspace_id, plugin_id=plugin_id, tool_name=tool_name
+        )
+        meta = self._tool_meta.get(tool_key)
+        if meta is None:
+            raise PluginPermissionError(f"plugin_tool_not_bound:{tool_key}")
+        ok, reason, _rec = verify_plugin_execution_authority(
+            db,
+            tenant_id=tenant_id,
+            workspace_id=workspace_id,
+            plugin_id=plugin_id,
+            expected_version=str(meta["version"]),
+            expected_digest=str(meta["content_digest"]),
+            required_capability=required_capability,
+        )
+        if not ok:
+            raise PluginPermissionError(reason)
+        ex = self._tool_executors.get(tool_key)
+        if ex is None:
+            raise PluginLifecycleError(f"plugin_executor_unavailable:{tool_key}")
+        out = ex(dict(args))
+        return out if isinstance(out, dict) else {"result": out}
 
     def unbind_plugin(
         self,
         *,
         tenant_id: str,
         plugin_id: str,
+        workspace_id: str | None = None,
         hook_registry: Any | None = None,
     ) -> dict[str, list[str]]:
         from aiagent_domain.tools import get_tool_registry
 
         tool_reg = get_tool_registry()
-        key = (tenant_id, plugin_id)
-        revoked_tools = self._bound_tools.pop(key, [])
-        for tk in revoked_tools:
-            tool_reg.revoke(tk, reason=f"plugin {plugin_id!r} unbound/revoked")
-
-        removed_hooks = self._bound_hooks.pop(key, [])
-        if hook_registry is not None:
-            for hid in removed_hooks:
-                hook_registry.unregister(hook_id=hid, source_kind="plugin", source_id=plugin_id)
+        target_keys = [
+            k
+            for k in list(self._bound_tools.keys() | self._bound_hooks.keys())
+            if k[0] == tenant_id and k[2] == plugin_id and (workspace_id is None or k[1] == workspace_id)
+        ]
+        revoked_tools: list[str] = []
+        removed_hooks: list[str] = []
+        for key in target_keys:
+            for tk in self._bound_tools.pop(key, []):
+                tool_reg.revoke(tk, reason=f"plugin {plugin_id!r} unbound/revoked")
+                self._tool_meta.pop(tk, None)
+                self._tool_executors.pop(tk, None)
+                revoked_tools.append(tk)
+            for hid in self._bound_hooks.pop(key, []):
+                if hook_registry is not None:
+                    hook_registry.unregister(hook_id=hid, source_kind="plugin", source_id=plugin_id)
+                removed_hooks.append(hid)
+            self._bound_meta.pop(key, None)
 
         return {"revoked_tools": revoked_tools, "removed_hooks": removed_hooks}
 
-    def is_plugin_bound(self, *, tenant_id: str, plugin_id: str) -> bool:
-        key = (tenant_id, plugin_id)
-        return bool(self._bound_tools.get(key) or self._bound_hooks.get(key))
+    def is_plugin_bound(
+        self,
+        *,
+        tenant_id: str,
+        plugin_id: str,
+        workspace_id: str | None = None,
+    ) -> bool:
+        for k in self._bound_tools.keys() | self._bound_hooks.keys():
+            if (
+                k[0] == tenant_id
+                and k[2] == plugin_id
+                and (workspace_id is None or k[1] == workspace_id)
+                and (self._bound_tools.get(k) or self._bound_hooks.get(k))
+            ):
+                return True
+        return False
 
     def sync_workspace_plugins(
         self,
@@ -1877,21 +2128,37 @@ class PluginRuntimeBinder:
         workspace_id: str,
         hook_registry: Any | None = None,
     ) -> dict[str, list[str]]:
-        """Sync enabled/revoked plugin bindings for a workspace from PostgreSQL (worker composition)."""
+        """Sync enabled/revoked plugin bindings strictly for (tenant_id, workspace_id) without touching other workspaces."""
         store = PostgresPluginStore(db)
         pkgs = store.list_packages(tenant_id, workspace_id=workspace_id)
-        enabled_ids: set[str] = set()
+        enabled_by_id: dict[str, PluginRecord] = {}
         bound_all: list[str] = []
         unbound_all: list[str] = []
         for p in pkgs:
             if p.status == "enabled":
-                enabled_ids.add(p.plugin_id)
-                if not self.is_plugin_bound(tenant_id=tenant_id, plugin_id=p.plugin_id):
+                ok, _reason, _ = verify_plugin_execution_authority(
+                    db,
+                    tenant_id=tenant_id,
+                    workspace_id=workspace_id,
+                    plugin_id=p.plugin_id,
+                    expected_version=p.version,
+                    expected_digest=p.content_digest,
+                )
+                if not ok:
+                    continue
+                enabled_by_id[p.plugin_id] = p
+                key = (tenant_id, workspace_id, p.plugin_id)
+                cur_meta = self._bound_meta.get(key)
+                if (
+                    cur_meta is None
+                    or cur_meta.get("version") != p.version
+                    or cur_meta.get("content_digest") != p.content_digest
+                ):
                     res = self.bind_enabled_plugin(p, hook_registry=hook_registry)
                     bound_all.extend(res["tools"])
-        for tid, pid in list(self._bound_tools.keys()):
-            if tid == tenant_id and pid not in enabled_ids:
-                res_u = self.unbind_plugin(tenant_id=tid, plugin_id=pid, hook_registry=hook_registry)
+        for tid, wid, pid in list(self._bound_tools.keys()):
+            if tid == tenant_id and wid == workspace_id and pid not in enabled_by_id:
+                res_u = self.unbind_plugin(tenant_id=tid, workspace_id=wid, plugin_id=pid, hook_registry=hook_registry)
                 unbound_all.extend(res_u["revoked_tools"])
         return {"bound_tools": bound_all, "unbound_tools": unbound_all}
 

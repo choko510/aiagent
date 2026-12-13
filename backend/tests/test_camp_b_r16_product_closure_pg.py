@@ -307,6 +307,23 @@ def test_r16_03_08_real_task_a_to_b_learning_loop_and_fenced_capture() -> None:
             == "SUCCEEDED"
         )
 
+        from aiagent_runtime.outcome_check import (
+            VerificationReport,
+            VerificationVerdict,
+            persist_verification_report,
+        )
+
+        persist_verification_report(
+            rt_db,
+            claim_a.tenant_id,
+            claim_a.task_id,
+            claim_a.run_id,
+            claim_a.goal_revision,
+            VerificationReport(
+                verdict=VerificationVerdict.VERIFIED,
+                reasons=("Canonical outcome check passed",),
+            ),
+        )
         worker = RuntimeWorker(rt_db, runtime=None, worker_id="w-r16-loop")
         exp_a_id = worker._capture_verified_experience_post_task(
             claim_a,
@@ -900,7 +917,9 @@ def test_r16_06_plugin_trust_store_ed25519_rotation_revocation_and_tool_registry
         pkg_en = pstore.enable_plugin(
             tenant_id=tid, plugin_id="corp-calc", version="1.0.0", expected_revision=pkg_inst.revision
         )
-        expected_tk = f"plugin.{tid.replace('-', '')[:12]}.corp-calc.corp_calc_run"
+        expected_tk = PluginRuntimeBinder.tool_key_for(
+            tenant_id=tid, workspace_id=ws, plugin_id="corp-calc", tool_name="corp_calc_run"
+        )
         bound = binder.bind_enabled_plugin(pkg_en)
         assert expected_tk in bound["tools"]
         assert tool_registry.resolve(expected_tk) is not None
