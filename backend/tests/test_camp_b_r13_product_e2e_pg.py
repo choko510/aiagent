@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
-import hmac
 import resource
 import time
 import uuid
@@ -423,7 +422,8 @@ def test_r13_02_hooks_recipes_plugins_api_and_runtime_lifecycle() -> None:
         assert rec.json()["status"] == "quarantined"
         assert (
             client.post(
-                "/v1/extensions/recipes/daily-brief/approve", json={"version": 1, "expected_revision": 1}
+                "/v1/extensions/recipes/daily-brief/approve",
+                json={"version": 1, "expected_revision": 1, "expected_digest": rec.json()["content_digest"]},
             ).status_code
             == 200
         )
@@ -438,9 +438,10 @@ def test_r13_02_hooks_recipes_plugins_api_and_runtime_lifecycle() -> None:
         import base64
         import io
         import zipfile
+
+        from aiagent_skills.plugin_lifecycle import PluginManifest, compute_plugin_signing_payload
         from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
         from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
-        from aiagent_skills.plugin_lifecycle import PluginManifest, compute_plugin_signing_payload
 
         priv = Ed25519PrivateKey.generate()
         pub_hex = priv.public_key().public_bytes(Encoding.Raw, PublicFormat.Raw).hex()

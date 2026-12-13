@@ -1665,14 +1665,21 @@ class PostgresSelfImprovementStore:
         if not constraints:
             return False
         caps_lower = {c.lower() for c in cand.requested_capabilities}
+        step_tools_lower = {
+            s.strip().split(":", 1)[0].split("(", 1)[0].split()[0].lower() for s in cand.recipe_steps if s.strip()
+        }
+        cand_surface = caps_lower | step_tools_lower
         skill_lower = cand.skill_name.lower()
         for constraint in constraints:
-            if constraint in (f"no_skill:{skill_lower}", "disable_all_skills"):
+            c_norm = constraint.strip().lower()
+            if c_norm in (f"no_skill:{skill_lower}", "disable_all_skills"):
                 return True
-            if constraint.startswith("forbid:"):
-                forbidden_cap = constraint.split(":", 1)[1].strip()
-                if forbidden_cap in caps_lower:
+            if c_norm.startswith("forbid:"):
+                forbidden_tok = c_norm.split(":", 1)[1].strip()
+                if forbidden_tok in cand_surface:
                     return True
+            elif c_norm in cand_surface:
+                return True
         return False
 
     def rollback_or_revoke_candidate(

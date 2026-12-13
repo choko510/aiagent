@@ -425,9 +425,17 @@ BEGIN
     IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'aiagent_model_gateway') THEN
         GRANT SELECT ON agent.feedback_learning_entries TO aiagent_model_gateway;
         GRANT SELECT ON agent.feedback_tombstones TO aiagent_model_gateway;
+        GRANT SELECT ON agent.learning_opt_in_policies TO aiagent_model_gateway;
+        GRANT SELECT, INSERT ON agent.managed_memory_extract_approvals TO aiagent_model_gateway;
         DROP POLICY IF EXISTS feedback_tombstones_model_gateway_read ON agent.feedback_tombstones;
         CREATE POLICY feedback_tombstones_model_gateway_read ON agent.feedback_tombstones
             FOR SELECT TO aiagent_model_gateway USING (true);
+        DROP POLICY IF EXISTS learning_opt_in_policies_model_gateway_read ON agent.learning_opt_in_policies;
+        CREATE POLICY learning_opt_in_policies_model_gateway_read ON agent.learning_opt_in_policies
+            FOR SELECT TO aiagent_model_gateway USING (true);
+        DROP POLICY IF EXISTS managed_memory_extract_approvals_model_gateway_rw ON agent.managed_memory_extract_approvals;
+        CREATE POLICY managed_memory_extract_approvals_model_gateway_rw ON agent.managed_memory_extract_approvals
+            FOR ALL TO aiagent_model_gateway USING (true) WITH CHECK (true);
     END IF;
 END $$;
 

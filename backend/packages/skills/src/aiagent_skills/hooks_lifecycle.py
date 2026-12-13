@@ -801,11 +801,7 @@ class ManagedRuntimeHookExtension:
         # 0. Strict Tenant & Workspace isolation (R16-04 / B-04)
         if ctx.tenant_id != self._record.tenant_id:
             return MiddlewareDecision(allow=True, middleware_name=mw_name, reason="tenant_scope_skip")
-        if (
-            self._record.authority_scope == "workspace"
-            and ctx.workspace_id is not None
-            and ctx.workspace_id != self._record.workspace_id
-        ):
+        if self._record.authority_scope == "workspace" and ctx.workspace_id != self._record.workspace_id:
             return MiddlewareDecision(allow=True, middleware_name=mw_name, reason="workspace_scope_skip")
         redacted = redact_middleware_context(ctx)
         redacted_digest = str(redacted["redacted_context_digest"])

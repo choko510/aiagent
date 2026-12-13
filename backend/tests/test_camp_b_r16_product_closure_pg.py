@@ -42,7 +42,7 @@ from aiagent_domain.tools import get_tool_registry
 from aiagent_gateways.context_ingest import MemoryIngest
 from aiagent_gateways.context_keys import KeyRing
 from aiagent_gateways.memory_indexer import MemoryExtractionWorker
-from aiagent_memory.managed_mem0 import MemoryPolicyMode, PostgresManagedExtractApprovalStore
+from aiagent_memory.managed_mem0 import PostgresManagedExtractApprovalStore
 from aiagent_runtime.worker import RuntimeWorker
 from aiagent_skills.hooks_lifecycle import (
     DEFAULT_TRUSTED_HOOK_HANDLERS,
@@ -232,7 +232,10 @@ def test_r16_02_isolated_fixture_replay_vs_static_lint_and_fail_closed() -> None
             trials_per_case=1,
         )
         assert unknown_res.passed is False
-        assert unknown_res.reject_reason is not None and ("tool_not_in_allowlist" in unknown_res.reject_reason or "unknown_tool_unregistered" in unknown_res.reject_reason)
+        assert unknown_res.reject_reason is not None and (
+            "tool_not_in_allowlist" in unknown_res.reject_reason
+            or "unknown_tool_unregistered" in unknown_res.reject_reason
+        )
 
         # 4. API evaluation MUST ignore client-supplied holdout_cases tampering and use server benchmark
         client = _make_camp_b_client(api_db, tenant_id=tid, user_id=uid, workspace_id=ws)
@@ -299,7 +302,10 @@ def test_r16_03_08_real_task_a_to_b_learning_loop_and_fenced_capture() -> None:
         s = Scope(tenant_id=tid, user_id=uid, workspace_id=ws)
         task_a, run_a = _create_task(api_db, s, "Summarize Q3 Financial Report")
         claim_a = control.claim_run(rt_db, tid, run_a, "w-r16-loop", lease_s=60.0)
-        assert control.finish_segment(rt_db, claim_a, "SUCCEEDED", result_text="Executive summary with action items") == "SUCCEEDED"
+        assert (
+            control.finish_segment(rt_db, claim_a, "SUCCEEDED", result_text="Executive summary with action items")
+            == "SUCCEEDED"
+        )
 
         worker = RuntimeWorker(rt_db, runtime=None, worker_id="w-r16-loop")
         exp_a_id = worker._capture_verified_experience_post_task(
@@ -342,6 +348,7 @@ def test_r16_03_08_real_task_a_to_b_learning_loop_and_fenced_capture() -> None:
             workspace_id=ws,
             skill_name="q3-exec-summary",
             instructions="Read docs and produce a concise summary with action items and citations.",
+            recipe_steps=("read_doc", "summarize"),
             experience_ids=[exp_a_id],
             requested_capabilities=["read_docs"],
             baseline_capabilities=["read_docs"],
@@ -573,10 +580,13 @@ def test_r16_04_persistent_hook_restoration_isolation_lru_and_fail_closed() -> N
                             phase=MiddlewarePhase.BEFORE_TOOL,
                             tool_name="read_docs",
                             lease_epoch=1,
+                            metadata={"event_id": f"evt-{i}"},
                         )
                     )
                 )
-            assert len(ext._seen_events) <= 5
+            assert len(ext._seen_events) == 5
+            assert ("r-lru-0", "before_tool", "evt-0") not in ext._seen_events
+            assert ("r-lru-14", "before_tool", "evt-14") in ext._seen_events
         finally:
             DEFAULT_TRUSTED_HOOK_HANDLERS.unregister(hook_id="ws-a-guard", source_kind="skill", source_id="sk-a")
     finally:
@@ -615,7 +625,9 @@ def test_r16_05_recipe_dag_execution_in_worker_with_run_fence() -> None:
                 RecipeStepSpec(step_id="summarize", tool_name="summarize", depends_on=("fetch",)),
             ),
         )
-        validated = validate_recipe_dag(spec, registered_tools={"read_docs", "summarize"}, allowed_capabilities={"read_docs", "summarize"})
+        validated = validate_recipe_dag(
+            spec, registered_tools={"read_docs", "summarize"}, allowed_capabilities={"read_docs", "summarize"}
+        )
         rec = store.register_recipe(
             tenant_id=tid,
             owner_user_id=uid,
@@ -624,10 +636,16 @@ def test_r16_05_recipe_dag_execution_in_worker_with_run_fence() -> None:
         )
         executed_order: list[str] = []
 
-        async def _step_gateway(step: RecipeStepSpec, step_inputs: dict[str, Any], fence: Any) -> dict[str, Any]:
-            del step_inputs, fence
+        from aiagent_skills.recipes import StepExecutionOutcome
+
+        async def _step_gateway(step: RecipeStepSpec, step_context: dict[str, Any]) -> StepExecutionOutcome:
+            del step_context
             executed_order.append(step.tool_name)
-            return {"ok": True, "tool": step.tool_name, "cost_micro_usd": 50}
+            return StepExecutionOutcome(
+                status="ok",
+                output={"ok": True, "tool": step.tool_name},
+                cost_micro_usd=50,
+            )
 
         # Quarantined recipe MUST be blocked from execution
         worker = RuntimeWorker(rt_db, runtime=None, worker_id="w-recipe")
@@ -669,14 +687,14 @@ def test_r16_05_recipe_dag_execution_in_worker_with_run_fence() -> None:
                 step_gateway=_step_gateway,
             )
         )
-        assert res.status == "completed"
+        assert res.status == "succeeded"
         assert executed_order == ["read_docs", "summarize"]
 
         # Flip cancel_requested=TRUE in DB -> RunFence aborts execution fail-closed
         with owner_db.tx() as conn:
             conn.execute(
-                "UPDATE agent.tasks SET cancel_requested = TRUE WHERE tenant_id = %s::uuid AND id = %s::uuid",
-                (tid, task_id),
+                "UPDATE agent.runs SET cancel_requested = TRUE WHERE tenant_id = %s::uuid AND id = %s::uuid",
+                (tid, run_id),
             )
         aborted = asyncio.run(
             worker.execute_enabled_recipe(
@@ -803,6 +821,15 @@ def test_r16_06_plugin_trust_store_ed25519_rotation_revocation_and_tool_registry
         # 3. Rotate key -> new key verifies; revoke new key -> rejected
         priv2 = Ed25519PrivateKey.generate()
         pub2_hex = priv2.public_key().public_bytes(Encoding.Raw, PublicFormat.Raw).hex()
+        # Non-operator MUST be denied rotating or revoking a trusted_publisher key (403)
+        assert (
+            member_client.post(
+                f"/v1/extensions/plugins/publisher-keys/{key1_id}/rotate",
+                json={"workspace_id": ws, "new_key_format": "raw_hex", "new_public_key_material": pub2_hex},
+            ).status_code
+            == 403
+        )
+        assert member_client.post(f"/v1/extensions/plugins/publisher-keys/{key1_id}/revoke").status_code == 403
         rot = admin_client.post(
             f"/v1/extensions/plugins/publisher-keys/{key1_id}/rotate",
             json={
@@ -841,7 +868,10 @@ def test_r16_06_plugin_trust_store_ed25519_rotation_revocation_and_tool_registry
         scan_rep = PluginSecurityScanner().scan_package(
             manifest=manifest,
             archive_bytes=archive_bytes,
-            require_valid_signature=False,
+            signature_alg="ed25519",
+            signature_value=sig1_hex,
+            key_registry={"trusted-corp": priv1.public_key().public_bytes(Encoding.Raw, PublicFormat.Raw)},
+            require_valid_signature=True,
         )
         pkg = pstore.register_package(
             tenant_id=tid,
@@ -856,35 +886,37 @@ def test_r16_06_plugin_trust_store_ed25519_rotation_revocation_and_tool_registry
         pkg_rev = pstore.submit_for_review(
             tenant_id=tid, plugin_id="corp-calc", version="1.0.0", expected_revision=pkg.revision
         )
-        pkg_app = pstore.approve_package(
+        pkg_app = pstore.approve_plugin(
             tenant_id=tid,
             plugin_id="corp-calc",
             version="1.0.0",
             expected_revision=pkg_rev.revision,
-            approver_id=reviewer_uid,
-            expected_digest=archive_digest,
+            approved_by=reviewer_uid,
+            approval_digest=archive_digest,
         )
-        pkg_inst = pstore.install_package(
+        pkg_inst = pstore.install_plugin(
             tenant_id=tid, plugin_id="corp-calc", version="1.0.0", expected_revision=pkg_app.revision
         )
-        pkg_en = pstore.enable_package(
+        pkg_en = pstore.enable_plugin(
             tenant_id=tid, plugin_id="corp-calc", version="1.0.0", expected_revision=pkg_inst.revision
         )
+        expected_tk = f"plugin.{tid.replace('-', '')[:12]}.corp-calc.corp_calc_run"
         bound = binder.bind_enabled_plugin(pkg_en)
-        assert "plugin.corp-calc.corp_calc_run" in bound["tools"]
-        assert tool_registry.get("plugin.corp-calc.corp_calc_run") is not None
+        assert expected_tk in bound["tools"]
+        assert tool_registry.resolve(expected_tk) is not None
 
         # Revoke -> immediately unbound from canonical ToolRegistry
-        pstore.revoke_package(
+        pstore.revoke_plugin(
             tenant_id=tid,
             plugin_id="corp-calc",
             version="1.0.0",
             expected_revision=pkg_en.revision,
-            reason="security_revoke",
+            actor_is_operator=True,
         )
         unbound = binder.unbind_plugin(tenant_id=tid, plugin_id="corp-calc")
-        assert "plugin.corp-calc.corp_calc_run" in unbound["tools"]
-        assert tool_registry.is_revoked("plugin.corp-calc.corp_calc_run") is True
+        assert expected_tk in unbound["revoked_tools"]
+        assert tool_registry.resolve(expected_tk) is None
+        assert tool_registry.is_revoked(expected_tk) is True
     finally:
         for _d in (locals().get("owner_db"), locals().get("api_db")):
             if _d is not None:
@@ -980,18 +1012,17 @@ def test_r16_07_procedural_memory_and_managed_mem0_approval_worker_e2e(monkeypat
             complete_fn=_llm_extract,
             ingest_put_fn=_ingest_put,
             key_ring=ring,
-            feedback_db=api_db,
         )
-        for _ in range(5):
-            worker.run_once()
+        assert worker.run_once() == 1
+        assert worker.run_once() == 0
 
-        assert len(llm_calls) >= 1
+        assert len(llm_calls) == 1
         assert len(canonical_writes) == 0, "APPROVAL_REQUIRED must never write canonical memory before human approval"
         with api_db.tx(tid) as conn:
             staged = PostgresManagedExtractApprovalStore(conn).list_approvals(
                 tenant_id=tid, owner_user_id=uid, workspace_id=ws
             )
-        assert len(staged) >= 1
+        assert len(staged) == 1
     finally:
         for _d in (
             locals().get("owner_db"),

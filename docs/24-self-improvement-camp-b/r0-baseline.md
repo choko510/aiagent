@@ -36,3 +36,13 @@
 - **Agent 2 (R6–R7, R11)**: `aiagent_memory/feedback_learning.py`, `aiagent_memory/managed_mem0.py`, `aiagent_gateways/memory_indexer.py`, `aiagent_browser/learned_actions.py`, PG tests
 - **Agent 3 (R8–R10)**: `aiagent_skills/hooks_lifecycle.py`, `aiagent_skills/recipes.py`, `aiagent_skills/plugin_lifecycle.py`, `test_camp_b_r8_r10_hooks_recipes_plugins_pg.py`
 - **Orchestrator**: Shared `worker.py`, `privacy.py`, API routes (`skills.py`, `completion_routes.py`, `marketplace_routes.py`, `app.py`), Rust UI minimal wiring (R12), real E2E & core-2g benchmark (R13), 3 independent reviewers (R14), final closure & Draft PR (R15).
+
+
+## R16 Remediation Baseline Addendum (2026-12-13T09:39:20Z)
+
+- **Reviewed HEAD**: `15c4b923d4dac10e93f43c0e38803715c0abefc7` (Draft PR `#190`, branch `integration/self-improving-skills-memory-closure`)
+- **Remediated Findings**: `B-01` through `B-11` across stages `R16-01`..`R16-09`
+- **Hard Constraints Preserved**:
+  - Migrations `0001..0074` and `client/Cargo.lock` untouched; tentative Migration `0075` final numbering deferred to Wave 3 integration.
+  - PR `#174` (`8dacdc11a69049af098524333dccd3bba6a4b715`) read-only; PR `#190` maintained in Draft; zero direct pushes/merges to `main`.
+  - Zero new resident services, models, or extra dependencies; **0 extra LLM calls** when learning is disabled; `core-2g` budget preserved.

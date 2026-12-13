@@ -4,7 +4,7 @@
   "base_main_sha": "f7918f5f21ed9430e8892f77b889916c1a81e276",
   "audit_baseline_sha": "8dacdc11a69049af098524333dccd3bba6a4b715",
   "schema_version": 75,
-  "generated_at": "2026-12-13T06:35:00Z",
+  "generated_at": "2026-12-13T09:39:20Z",
   "summary": {
     "total_findings": 11,
     "verified_product_path": 11,
@@ -37,7 +37,8 @@
         ],
         "result": "PASSED (PG15, production roles, RLS enabled + forced)"
       },
-      "independent_reviewer": "Reviewer A (REV-A-03/04/06 remediated)"
+      "independent_reviewer": "Reviewer A (REV-A-03/04/06 remediated)",
+      "r16_reverified": true
     },
     {
       "finding_id": "SPEC-GAP-0024",
@@ -63,7 +64,8 @@
         ],
         "result": "PASSED (holdout multi-trial eval, irreversible tool fail-closed, allowed_tools enforced, immutable 64-hex eval_code_digest/eval_data_digest)"
       },
-      "independent_reviewer": "Reviewer A (REV-A-01/09 remediated)"
+      "independent_reviewer": "Reviewer A (REV-A-01/09 remediated)",
+      "r16_reverified": true
     },
     {
       "finding_id": "SPEC-GAP-0025",
@@ -92,7 +94,8 @@
         ],
         "result": "PASSED (human-only digest-bound approval with eval digest verification, reuse of agent.skill_releases/skill_installations/skill_approvals/skill_audit_events, atomic CAS rollback)"
       },
-      "independent_reviewer": "Reviewer A (REV-A-01/02/05/07/08 remediated)"
+      "independent_reviewer": "Reviewer A (REV-A-01/02/05/07/08 remediated)",
+      "r16_reverified": true
     },
     {
       "finding_id": "SPEC-GAP-0026",
@@ -122,7 +125,8 @@
         ],
         "result": "PASSED (priority>=30, redacted isolated ctx copy, timeout, concurrency cap, circuit breaker, re-entrancy guard, fail-closed revocation, p95=3.642ms)"
       },
-      "independent_reviewer": "Reviewer B (REV-B-05/06/07/08/10 remediated)"
+      "independent_reviewer": "Reviewer B (REV-B-05/06/07/08/10 remediated)",
+      "r16_reverified": true
     },
     {
       "finding_id": "SPEC-GAP-0027",
@@ -149,7 +153,8 @@
         ],
         "result": "PASSED (Kahn cycle rejection, server-authoritative tool & capability allowlists, ToolGateway delegation, goal_revision/lease_epoch re-check, unknown_effect fail-closed, checkpoint/resume)"
       },
-      "independent_reviewer": "Reviewer B (REV-B-04/05/08 remediated)"
+      "independent_reviewer": "Reviewer B (REV-B-04/05/08 remediated)",
+      "r16_reverified": true
     },
     {
       "finding_id": "SPEC-GAP-0028",
@@ -177,7 +182,8 @@
         ],
         "result": "PASSED (server-side signature/archive/SSRF/zip-bomb/symlink/builtin-shadowing scan, unsigned blocked, submitter self-approval blocked, CAS, capability diff re-approval, operator isolation, atomic rollback)"
       },
-      "independent_reviewer": "Reviewer B (REV-B-01/02/03/05/08/09 remediated)"
+      "independent_reviewer": "Reviewer B (REV-B-01/02/03/05/08/09 remediated)",
+      "r16_reverified": true
     },
     {
       "finding_id": "SPEC-GAP-0029",
@@ -204,7 +210,8 @@
         ],
         "result": "PASSED (DOM PII/secret scrubbing, requires_reauthorization=True, workspace/origin/fence/step re-auth, real PG list/revoke API)"
       },
-      "independent_reviewer": "Reviewer C (REV-C-01 remediated)"
+      "independent_reviewer": "Reviewer C (REV-C-01 remediated)",
+      "r16_reverified": true
     },
     {
       "finding_id": "SPEC-GAP-0030",
@@ -226,7 +233,8 @@
         ],
         "result": "PASSED (pinned PROCEDURAL_MEMORY_SYSTEM_PROMPT invoked via model_gateway_complete and staged into PostgresManagedExtractApprovalStore)"
       },
-      "independent_reviewer": "Reviewer C (REV-C-04 remediated)"
+      "independent_reviewer": "Reviewer C (REV-C-04 remediated)",
+      "r16_reverified": true
     },
     {
       "finding_id": "SPEC-GAP-0031",
@@ -250,7 +258,8 @@
         ],
         "result": "PASSED (real PG existing preference reconciliation, external_egress_consent, human-only owner-scoped approval, cross-user IDOR 403)"
       },
-      "independent_reviewer": "Reviewer C (REV-C-02/03 remediated)"
+      "independent_reviewer": "Reviewer C (REV-C-02/03 remediated)",
+      "r16_reverified": true
     },
     {
       "finding_id": "SPEC-GAP-0032",
@@ -275,7 +284,8 @@
         ],
         "result": "PASSED (PROJECT/WATCH existence+ownership validation, durable application receipts, expiry/revocation filtering, tombstone anti-resurrection)"
       },
-      "independent_reviewer": "Reviewer C (REV-C-06/07 remediated)"
+      "independent_reviewer": "Reviewer C (REV-C-06/07 remediated)",
+      "r16_reverified": true
     },
     {
       "finding_id": "SPEC-GAP-0033",
@@ -295,7 +305,67 @@
         ],
         "result": "PASSED (dead code completely removed)"
       },
-      "independent_reviewer": "Reviewer C (PASS)"
+      "independent_reviewer": "Reviewer C (PASS)",
+      "r16_reverified": true
     }
-  ]
+  ],
+  "r16_reviewed_head": "15c4b923d4dac10e93f43c0e38803715c0abefc7",
+  "r16_verdict": "CAMP_B_R16_CODE_ACCEPTED_PENDING_WAVE3_INTEGRATION",
+  "r16_b_findings": {
+    "B-01": {
+      "stage": "R16-01",
+      "status": "RESOLVED",
+      "evidence": "MiddlewarePhase/Context/Decision moved to aiagent_domain.middleware_contract; Clean Self-hosting Docker Smoke & Build All 8 Images PASS"
+    },
+    "B-02": {
+      "stage": "R16-02",
+      "status": "RESOLVED",
+      "evidence": "IsolatedFixtureReplayRunner + ServerEvalBenchmarkRegistry + static_lint separation + fail-closed unknown/zero-step"
+    },
+    "B-03": {
+      "stage": "R16-03",
+      "status": "RESOLVED",
+      "evidence": "RuntimeWorker._execute_run -> resolve_runtime_learning_context -> RunCtx.learning_context -> agent.py <approved_learning_context>"
+    },
+    "B-04": {
+      "stage": "R16-04",
+      "status": "RESOLVED",
+      "evidence": "RuntimeWorker._build_run_middleware_chain -> restore_workspace_hooks + TrustedHookHandlerRegistry + strict workspace guard + bounded LRU"
+    },
+    "B-05": {
+      "stage": "R16-06",
+      "status": "RESOLVED",
+      "evidence": "PostgresPublisherTrustStore (agent.plugin_publisher_keys) + bound signing payload + Ed25519 raw_hex/PEM + operator auth"
+    },
+    "B-06": {
+      "stage": "R16-05",
+      "status": "RESOLVED",
+      "evidence": "RuntimeWorker._execute_recipe_job_segment -> RecipeExecutor + MiddlewareChain + ToolRegistry + live DB RunFence"
+    },
+    "B-07": {
+      "stage": "R16-07",
+      "status": "RESOLVED",
+      "evidence": "MemoryExtractionWorker procedural extraction path gated on live DB learning_opt_in_policies + verified trace + consent/revision/incarnation"
+    },
+    "B-08": {
+      "stage": "R16-07",
+      "status": "RESOLVED",
+      "evidence": "APPROVAL_REQUIRED blocks canonical write pre-approval; action='COMPLETED' prevents retry loop; workspace ownership enforced"
+    },
+    "B-09": {
+      "stage": "R16-08",
+      "status": "RESOLVED",
+      "evidence": "_capture_verified_experience_post_task checks finish_segment outcome + live DB fence + canonical tool_intents"
+    },
+    "B-10": {
+      "stage": "R16-03",
+      "status": "RESOLVED",
+      "evidence": "Authoritative Principal/Scope feedback scoping + run-scoped skill pinning + 0 extra LLM calls when disabled"
+    },
+    "B-11": {
+      "stage": "R16-06",
+      "status": "RESOLVED",
+      "evidence": "PluginRuntimeBinder tenant-namespaced tool binding + RuntimeWorker sync + disable/revoke unbinding"
+    }
+  }
 }

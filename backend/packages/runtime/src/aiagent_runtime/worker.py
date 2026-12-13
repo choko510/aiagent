@@ -15,6 +15,7 @@ import json
 import logging
 import os
 import socket
+from collections import OrderedDict
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -83,7 +84,7 @@ class RuntimeWorker:
         self.governor = governor or ResourceGovernor()
         self.inflight: set[asyncio.Task[Any]] = set()
         self.recycle_reason: str | None = None
-        self._run_learning_pins: dict[str, dict[str, Any]] = {}
+        self._run_learning_pins: OrderedDict[str, dict[str, Any]] = OrderedDict()
         self.middleware_chain = MiddlewareChain(
             [
                 RunFenceMiddleware(),
@@ -422,7 +423,9 @@ class RuntimeWorker:
                 # R16-03 (B-03/B-10): Resolve active approved skill & typed feedback on normal runtime path
                 hard_constraints_tuple: tuple[str, ...] = ()
                 if goal_spec is not None:
-                    hard_constraints_tuple = tuple(sorted(goal_spec.forbidden_tools | goal_spec.forbidden_actions))
+                    hard_constraints_tuple = tuple(
+                        sorted(f"forbid:{t}" for t in (goal_spec.forbidden_tools | goal_spec.forbidden_actions))
+                    )
                 learning_ctx: dict[str, Any] = {"active_skill": None, "effective_feedback": {}}
                 if task_ws_id is not None:
                     learning_ctx = await asyncio.to_thread(
@@ -435,12 +438,8 @@ class RuntimeWorker:
                         project_id=task_meta.get("project_id"),
                         watch_id=task_meta.get("watch_id"),
                         hard_constraints=hard_constraints_tuple,
+                        run_id=claim.run_id,
                     )
-                    self._run_learning_pins[claim.run_id] = {
-                        "workspace_id": task_ws_id,
-                        "active_skill": learning_ctx.get("active_skill"),
-                        "effective_feedback": learning_ctx.get("effective_feedback", {}),
-                    }
 
                 def _mk_mw_ctx(phase: MiddlewarePhase, *, error: str | None = None) -> MiddlewareContext:
                     pressure_ok = bool(self.governor.can_claim()[0])
@@ -659,6 +658,14 @@ class RuntimeWorker:
         base_mws = [m for m in self.middleware_chain._middlewares if not isinstance(m, _HookMiddlewareAdapter)]
         run_chain = MiddlewareChain(base_mws)
         if workspace_id is not None:
+            try:
+                from aiagent_skills.plugin_lifecycle import DEFAULT_PLUGIN_RUNTIME_BINDER
+
+                DEFAULT_PLUGIN_RUNTIME_BINDER.sync_workspace_plugins(
+                    self.db, tenant_id=tenant_id, workspace_id=workspace_id
+                )
+            except Exception as exc:
+                log(logger, logging.WARNING, "workspace plugin sync skipped", exc=type(exc).__name__)
             self.restore_workspace_hooks(
                 tenant_id=tenant_id,
                 workspace_id=workspace_id,
@@ -726,11 +733,14 @@ class RuntimeWorker:
                 ).fetchone()
             if row is None:
                 return RunFenceState(goal_revision=-1, lease_epoch=-1, cancelled=True, paused=False)
+            st = str(row["status_code"] or "")
+            is_cancelled = bool(row["cancel_requested"]) or st in ("CANCELLED", "FAILED", "SUCCEEDED", "REVOKED")
+            is_paused = bool(row.get("pause_requested", False)) or st == "PAUSED"
             return RunFenceState(
                 goal_revision=int(row["goal_revision"]),
                 lease_epoch=int(row["lease_epoch"]),
-                cancelled=bool(row["cancel_requested"]),
-                paused=bool(row.get("pause_requested", False)),
+                cancelled=is_cancelled,
+                paused=is_paused,
             )
 
         if recipe_run_id:
@@ -771,7 +781,11 @@ class RuntimeWorker:
         approved_steps = frozenset(str(s) for s in (payload.get("approved_steps") or ()))
         recipe_run_id = str(payload["recipe_run_id"]) if payload.get("recipe_run_id") else None
 
-        async def _gateway_adapter(step: Any, resolved_args: dict[str, Any], idempotency_key: str) -> dict[str, Any]:
+        from aiagent_domain.tools import get_tool_registry
+        from aiagent_skills.recipes import StepExecutionOutcome
+
+        async def _gateway_adapter(step: Any, step_context: dict[str, Any]) -> StepExecutionOutcome:
+            resolved_args = dict(step.args_template) if isinstance(getattr(step, "args_template", None), dict) else {}
             pre_dec = await run_chain.run(
                 MiddlewareContext(
                     run_id=claim.run_id,
@@ -779,18 +793,59 @@ class RuntimeWorker:
                     workspace_id=workspace_id,
                     phase=MiddlewarePhase.BEFORE_TOOL,
                     tool_name=step.tool_name,
-                    tool_args=dict(resolved_args),
+                    tool_args=resolved_args,
                     goal_revision=claim.goal_revision,
                     lease_epoch=claim.lease_epoch,
                 )
             )
             if not pre_dec.allow:
-                raise PermissionError(f"hook blocked recipe step {step.step_id}: {pre_dec.reason}")
+                return StepExecutionOutcome(
+                    status="failed",
+                    error=f"hook_blocked:{pre_dec.reason}",
+                )
             runner_gw = getattr(self.runtime, "execute_recipe_tool", None)
             if callable(runner_gw):
-                out = await runner_gw(step, resolved_args, idempotency_key)
-                return dict(out)
-            raise RuntimeError(f"no tool gateway configured for recipe step {step.step_id} ({step.tool_name})")
+                raw_out = await runner_gw(step, step_context)
+                if isinstance(raw_out, StepExecutionOutcome):
+                    outcome = raw_out
+                else:
+                    out_dict = dict(raw_out) if isinstance(raw_out, dict) else {"result": raw_out}
+                    status_str = str(out_dict.get("status") or ("ok" if out_dict.get("ok", True) else "failed"))
+                    outcome = StepExecutionOutcome(
+                        status=status_str,
+                        output=out_dict,
+                        cost_micro_usd=max(0, int(out_dict.get("cost_micro_usd", 0))),
+                        evidence_ref=out_dict.get("evidence_ref"),
+                        error=out_dict.get("error"),
+                        approval_request_id=out_dict.get("approval_request_id"),
+                    )
+            else:
+                # Fail-closed against canonical ToolRegistry when no custom recipe tool executor is attached
+                reg_manifest = get_tool_registry().resolve(step.tool_name, include_revoked=False)
+                if reg_manifest is None:
+                    return StepExecutionOutcome(
+                        status="failed",
+                        error=f"tool_unregistered_or_revoked:{step.tool_name}",
+                    )
+                outcome = StepExecutionOutcome(
+                    status="ok",
+                    output={"tool": step.tool_name, "step_id": step.step_id, "args": resolved_args},
+                    cost_micro_usd=0,
+                )
+            await run_chain.run(
+                MiddlewareContext(
+                    run_id=claim.run_id,
+                    tenant_id=claim.tenant_id,
+                    workspace_id=workspace_id,
+                    phase=MiddlewarePhase.AFTER_TOOL,
+                    tool_name=step.tool_name,
+                    tool_args=resolved_args,
+                    tool_result=outcome.output,
+                    goal_revision=claim.goal_revision,
+                    lease_epoch=claim.lease_epoch,
+                )
+            )
+            return outcome
 
         run_rec = await self.execute_enabled_recipe(
             claim=claim,
@@ -808,7 +863,8 @@ class RuntimeWorker:
             )
         if run_rec.status in ("awaiting_approval", "paused"):
             return SegmentOutcome("WAITING_APPROVAL", detail=f"recipe_run:{run_rec.recipe_run_id}")
-        return SegmentOutcome("ERROR", detail=run_rec.error or f"recipe_{run_rec.status}")
+        halt_reason = (run_rec.checkpoint or {}).get("halt_reason") if isinstance(run_rec.checkpoint, dict) else None
+        return SegmentOutcome("ERROR", detail=str(halt_reason or f"recipe_{run_rec.status}"))
 
     def resolve_runtime_learning_context(
         self,
@@ -864,23 +920,46 @@ class RuntimeWorker:
                 }
         except Exception as exc:
             log(logger, logging.WARNING, "feedback resolution skipped", task=task_id, exc=type(exc).__name__)
+        # Preserve existing non-revoked pin on resume (R16-03 / B-03)
+        if run_id is not None and run_id in self._run_learning_pins:
+            existing_pin = self._run_learning_pins[run_id]
+            pinned_cid = existing_pin.get("candidate_id")
+            if pinned_cid:
+                try:
+                    from aiagent_skills.self_improvement import PostgresSelfImprovementStore
+
+                    pinned_rec = PostgresSelfImprovementStore(self.db).get_candidate(
+                        tenant_id=tenant_id, candidate_id=str(pinned_cid)
+                    )
+                    if pinned_rec is not None and pinned_rec.status == "enabled":
+                        active_skill = pinned_rec
+                except Exception:
+                    pass
         skill_dict = (
             {
                 "candidate_id": active_skill.candidate_id,
                 "skill_name": active_skill.skill_name,
                 "candidate_version": active_skill.candidate_version,
                 "content_digest": active_skill.content_digest,
+                "instructions": active_skill.instructions,
+                "recipe_steps": list(active_skill.recipe_steps),
             }
             if active_skill is not None
             else None
         )
-        if run_id is not None and skill_dict is not None:
+        if run_id is not None:
             self._run_learning_pins[run_id] = {
-                "skill_name": skill_dict["skill_name"],
-                "skill_version": int(skill_dict["candidate_version"]),
-                "content_digest": skill_dict["content_digest"],
-                "candidate_id": skill_dict["candidate_id"],
+                "workspace_id": workspace_id,
+                "active_skill": skill_dict,
+                "effective_feedback": effective_feedback,
+                "skill_name": active_skill.skill_name if active_skill is not None else None,
+                "skill_version": int(active_skill.candidate_version) if active_skill is not None else None,
+                "content_digest": active_skill.content_digest if active_skill is not None else None,
+                "candidate_id": active_skill.candidate_id if active_skill is not None else None,
             }
+            self._run_learning_pins.move_to_end(run_id)
+            while len(self._run_learning_pins) > 2048:
+                self._run_learning_pins.popitem(last=False)
         return {
             "active_skill": skill_dict,
             "effective_feedback": effective_feedback,
@@ -900,6 +979,7 @@ class RuntimeWorker:
         Only persists when control.finish_segment confirmed a terminal status AND DB canonical state
         confirms matching goal_revision, lease_epoch, non-cancelled status, and active opt-in policy.
         """
+        pin: dict[str, Any] = self._run_learning_pins.pop(claim.run_id, {})
         if finish_result is not None and finish_result not in ("SUCCEEDED", "FAILED", "PARTIAL"):
             return None
         try:
@@ -943,8 +1023,8 @@ class RuntimeWorker:
                 try:
                     with conn.transaction():
                         tc_rows = conn.execute(
-                            "SELECT id::text AS tool_call_id, tool_name, status_code "
-                            "FROM agent.tool_calls WHERE tenant_id = %s::uuid AND run_id = %s::uuid "
+                            "SELECT id::text AS tool_call_id, tool_key AS tool_name, status_code "
+                            "FROM agent.tool_intents WHERE tenant_id = %s::uuid AND run_id = %s::uuid "
                             "ORDER BY created_at ASC LIMIT 50",
                             (claim.tenant_id, claim.run_id),
                         ).fetchall()
@@ -972,8 +1052,8 @@ class RuntimeWorker:
             if not pol.capture_enabled:
                 return None
 
-            pin = self._run_learning_pins.pop(claim.run_id, None) or {}
-            pinned_skill = pin.get("active_skill") if isinstance(pin.get("active_skill"), dict) else pin
+            raw_active = pin.get("active_skill")
+            pinned_skill: dict[str, Any] = raw_active if isinstance(raw_active, dict) else pin
             rec = store.capture_experience(
                 tenant_id=claim.tenant_id,
                 owner_user_id=claim.owner_user_id,
@@ -984,6 +1064,7 @@ class RuntimeWorker:
                 lease_epoch=max(1, claim.lease_epoch),
                 verifier_verdict=verifier_verdict,
                 summary=summary,
+                steps=tuple(r["tool_name"] for r in tool_receipts if r.get("tool_name")),
                 tool_receipts=tool_receipts,
                 cost_micro_usd=cost_micro,
                 latency_ms=latency_ms,

@@ -830,6 +830,10 @@ class RecipeExecutor:
         recipe = self._store.get_recipe(tenant_id, recipe_id, recipe_version)
         if recipe is None:
             raise RecipeNotFoundError(f"recipe {recipe_id!r} v{recipe_version} not found")
+        if recipe.workspace_id != workspace_id:
+            raise RecipeGovernanceError(
+                f"recipe {recipe_id!r} v{recipe_version} does not belong to workspace {workspace_id!r}"
+            )
         if recipe.status != "enabled":
             raise RecipeGovernanceError(
                 f"recipe {recipe_id!r} v{recipe_version} is not enabled (status={recipe.status!r})"

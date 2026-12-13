@@ -808,7 +808,8 @@
         "agent.runtime_hook_audit_receipts",
         "agent.agent_recipes",
         "agent.agent_recipe_runs",
-        "agent.plugin_packages"
+        "agent.plugin_packages",
+        "agent.plugin_publisher_keys"
       ],
       "secret_redaction_rule": "scrub_keys_and_tokens",
       "description": "CAMP-B Migration 0075 self-improvement, hooks, recipes, plugins, feedback audit, and managed memory approval tables.",
@@ -828,7 +829,8 @@
         "agent.runtime_hook_audit_receipts",
         "agent.agent_recipes",
         "agent.agent_recipe_runs",
-        "agent.plugin_packages"
+        "agent.plugin_packages",
+        "agent.plugin_publisher_keys"
       ]
     },
     {

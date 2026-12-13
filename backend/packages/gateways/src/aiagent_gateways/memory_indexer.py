@@ -716,6 +716,7 @@ class MemoryExtractionWorker:
         model_gateway_complete: Callable[[str, str], str],
         source_revision: int = 1,
         policy_mode: str = "APPROVAL_REQUIRED",
+        pre_stage_check: Callable[[], bool] | None = None,
     ) -> Any:
         """CAMP-B R6/REV-C-04: Gated production caller for procedural memory extraction.
 
@@ -761,6 +762,8 @@ class MemoryExtractionWorker:
             server_verified_trusted_source=True,
             existing_entries=existing_entries,
         )
+        if pre_stage_check is not None and not pre_stage_check():
+            return None
         target_db = self.feedback_db or self.db
         with target_db.tx(tenant_id) as conn:
             approval_store = PostgresManagedExtractApprovalStore(conn)
@@ -896,21 +899,27 @@ class MemoryExtractionWorker:
 
             # R16-07 (B-07): Normal MemoryExtractionWorker path for procedural memory extraction
             if extraction_kind == "procedural":
-                # Check workspace opt-in policy before any LLM call (no unconditional procedural LLM calls)
-                proc_enabled = bool(payload.get("proceduralExtractionOptIn", False))
-                if not proc_enabled:
-                    try:
-                        from aiagent_skills.self_improvement import PostgresSelfImprovementStore
+                # Always verify authoritative DB learning_opt_in_policies before any LLM call
+                proc_enabled = False
+                try:
+                    from aiagent_skills.self_improvement import PostgresSelfImprovementStore
 
-                        pol = PostgresSelfImprovementStore(self.feedback_db or self.db).get_opt_in_policy(
-                            tenant_id=tenant_id,
-                            owner_user_id=owner_id,
-                            workspace_id=ws_id,
-                        )
-                        proc_enabled = bool(pol.managed_mem0_extraction_enabled and pol.capture_enabled)
-                    except Exception:
-                        proc_enabled = False
+                    pol = PostgresSelfImprovementStore(self.feedback_db or self.db).get_opt_in_policy(
+                        tenant_id=tenant_id,
+                        owner_user_id=owner_id,
+                        workspace_id=ws_id,
+                    )
+                    proc_enabled = bool(pol.managed_mem0_extraction_enabled and pol.capture_enabled)
+                except Exception:
+                    proc_enabled = False
                 if not proc_enabled:
+                    self._record_exec_state(
+                        tenant_id=tenant_id,
+                        task_id=task_id,
+                        run_id=run_id,
+                        source_revision=src_rev,
+                        action="RELEASE",
+                    )
                     q.ack(job, "SKIP_PROCEDURAL_OPT_IN_DISABLED")
                     return 0
 
@@ -927,6 +936,20 @@ class MemoryExtractionWorker:
                         on_dispatch=lambda _att: None,
                     )
 
+                def _recheck_before_stage() -> bool:
+                    with self.db.conn() as c:
+                        recheck_p = c.execute(
+                            "SELECT goal_revision, consent_ok, restore_incarnation"
+                            " FROM agent.memory_extract_fetch_run_context(%s::uuid, %s::uuid, %s::uuid, %s::uuid)",
+                            (tenant_id, owner_id, task_id, run_id),
+                        ).fetchone()
+                    return bool(
+                        recheck_p is not None
+                        and bool(recheck_p["consent_ok"])
+                        and max(1, int(recheck_p["goal_revision"])) == src_rev
+                        and int(recheck_p["restore_incarnation"]) == cur_inc
+                    )
+
                 verified_trace_items = [e for e in tx_items if isinstance(e, dict)]
                 if result_text:
                     verified_trace_items.append({"kind": "verified_result", "content": result_text})
@@ -940,22 +963,25 @@ class MemoryExtractionWorker:
                     model_gateway_complete=_complete_proc,
                     source_revision=src_rev,
                     policy_mode=policy_mode.value,
+                    pre_stage_check=_recheck_before_stage,
                 )
-                # Re-verify consent, goal_revision, and restore_incarnation after extraction (B-07/B-08)
-                with self.db.conn() as c:
-                    recheck_p = c.execute(
-                        "SELECT goal_revision, consent_ok, restore_incarnation"
-                        " FROM agent.memory_extract_fetch_run_context(%s::uuid, %s::uuid, %s::uuid, %s::uuid)",
-                        (tenant_id, owner_id, task_id, run_id),
-                    ).fetchone()
-                if (
-                    recheck_p is None
-                    or not bool(recheck_p["consent_ok"])
-                    or max(1, int(recheck_p["goal_revision"])) != src_rev
-                    or int(recheck_p["restore_incarnation"]) != cur_inc
-                ):
+                if staged is None:
+                    self._record_exec_state(
+                        tenant_id=tenant_id,
+                        task_id=task_id,
+                        run_id=run_id,
+                        source_revision=src_rev,
+                        action="RELEASE",
+                    )
                     q.ack(job, "STALE_OR_CONSENT_REVOKED_AFTER_PROCEDURAL_EXTRACT")
                     return 0
+                self._record_exec_state(
+                    tenant_id=tenant_id,
+                    task_id=task_id,
+                    run_id=run_id,
+                    source_revision=src_rev,
+                    action="COMPLETED",
+                )
                 q.ack(job, f"PROCEDURAL_STAGED:{staged.approval_id}")
                 return 1
 
@@ -1165,7 +1191,7 @@ class MemoryExtractionWorker:
                     task_id=task_id,
                     run_id=run_id,
                     source_revision=src_rev,
-                    action="COMPLETE",
+                    action="COMPLETED",
                 )
                 q.ack(job, f"STAGED_FOR_APPROVAL:{staged_sem.approval_id}")
                 return 1

@@ -47,6 +47,7 @@ from aiagent_skills.plugin_lifecycle import (
     PluginRevisionConflict,
     PluginSecurityScanner,
     PostgresPluginStore,
+    compute_plugin_signing_payload,
     export_ed25519_public_bytes,
     sign_digest_ed25519,
     sign_digest_hmac,
@@ -314,6 +315,7 @@ async def test_r8_managed_hook_circuit_breaker_concurrency_reentrancy_and_restor
                 MiddlewareContext(
                     run_id=f"run-conc-{i}",
                     tenant_id=tenant_id,
+                    workspace_id=ws_id,
                     phase=MiddlewarePhase.BEFORE_TOOL,
                     tool_name="search",
                     lease_epoch=1,
@@ -329,6 +331,7 @@ async def test_r8_managed_hook_circuit_breaker_concurrency_reentrancy_and_restor
     dup_ctx = MiddlewareContext(
         run_id="run-dup",
         tenant_id=tenant_id,
+        workspace_id=ws_id,
         phase=MiddlewarePhase.BEFORE_TOOL,
         tool_name="search",
         lease_epoch=1,
@@ -349,7 +352,13 @@ async def test_r8_managed_hook_circuit_breaker_concurrency_reentrancy_and_restor
     reentrant_ext = ManagedRuntimeHookExtension(active_rec, _reentrant_handler, registry=reg)
     reentrant_holder.append(reentrant_ext)
     re_dec = await reentrant_ext.on_phase(
-        MiddlewareContext(run_id="run-reent", tenant_id=tenant_id, phase=MiddlewarePhase.BEFORE_PLAN, lease_epoch=1)
+        MiddlewareContext(
+            run_id="run-reent",
+            tenant_id=tenant_id,
+            workspace_id=ws_id,
+            phase=MiddlewarePhase.BEFORE_PLAN,
+            lease_epoch=1,
+        )
     )
     assert re_dec.allow is False
     assert "re-entrant" in re_dec.reason
@@ -368,7 +377,11 @@ async def test_r8_managed_hook_circuit_breaker_concurrency_reentrancy_and_restor
     for idx in range(3):
         dec = await flaky_ext.on_phase(
             MiddlewareContext(
-                run_id=f"run-cb-{idx}", tenant_id=tenant_id, phase=MiddlewarePhase.BEFORE_PLAN, lease_epoch=1
+                run_id=f"run-cb-{idx}",
+                tenant_id=tenant_id,
+                workspace_id=ws_id,
+                phase=MiddlewarePhase.BEFORE_PLAN,
+                lease_epoch=1,
             )
         )
         assert dec.allow is True  # fail_closed=False isolates failure
@@ -413,6 +426,7 @@ async def test_r8_managed_hook_circuit_breaker_concurrency_reentrancy_and_restor
         MiddlewareContext(
             run_id="run-chain-1",
             tenant_id=tenant_id,
+            workspace_id=ws_id,
             phase=MiddlewarePhase.BEFORE_TOOL,
             tool_name="forbidden_shell",
             lease_epoch=1,
@@ -434,6 +448,7 @@ async def test_r8_managed_hook_circuit_breaker_concurrency_reentrancy_and_restor
             MiddlewareContext(
                 run_id="run-chain-ok",
                 tenant_id=tenant_id,
+                workspace_id=ws_id,
                 phase=ph,
                 tool_name="search" if ph in (MiddlewarePhase.BEFORE_TOOL, MiddlewarePhase.AFTER_TOOL) else None,
                 lease_epoch=1,
@@ -463,6 +478,7 @@ async def test_r8_managed_hook_circuit_breaker_concurrency_reentrancy_and_restor
         MiddlewareContext(
             run_id="run-chain-revoked",
             tenant_id=tenant_id,
+            workspace_id=ws_id,
             phase=MiddlewarePhase.BEFORE_FINALIZATION,
             lease_epoch=1,
         )
@@ -769,8 +785,9 @@ def test_r10_plugin_security_scanner_negative_and_positive_cases() -> None:
     clean_zip = _make_zip([("plugin.json", b'{"name":"weather"}', 0o100644), ("README.md", b"# Weather", 0o100644)])
     _, clean_digest = scanner.scan_archive(clean_zip)
 
-    # Valid Ed25519 signature passes
-    ed_sig = sign_digest_ed25519(clean_digest, priv)
+    bound_digest = compute_plugin_signing_payload(clean_digest, clean_manifest)
+    # Valid Ed25519 signature over bound payload passes
+    ed_sig = sign_digest_ed25519(bound_digest, priv)
     rep_ed = scanner.scan_package(
         manifest=clean_manifest,
         archive_bytes=clean_zip,
@@ -783,7 +800,7 @@ def test_r10_plugin_security_scanner_negative_and_positive_cases() -> None:
     assert rep_ed.findings == ()
 
     # Valid HMAC-SHA256 signature passes
-    hmac_sig = sign_digest_hmac(clean_digest, hmac_key)
+    hmac_sig = sign_digest_hmac(bound_digest, hmac_key)
     rep_hmac = scanner.scan_package(
         manifest=clean_manifest,
         archive_bytes=clean_zip,
@@ -873,7 +890,7 @@ def test_r10_plugin_store_state_machine_capability_diff_operator_isolation_and_r
     )
     z1 = _make_zip([("manifest.json", b'{"v":"1.0.0"}', 0o100644)])
     _, d1 = scanner.scan_archive(z1)
-    sig1 = sign_digest_ed25519(d1, priv)
+    sig1 = sign_digest_ed25519(compute_plugin_signing_payload(d1, m1), priv)
     rep1 = scanner.scan_package(
         manifest=m1, archive_bytes=z1, signature_alg="ed25519", signature_value=sig1, key_registry=keys
     )
@@ -952,7 +969,7 @@ def test_r10_plugin_store_state_machine_capability_diff_operator_isolation_and_r
     )
     z2 = _make_zip([("manifest.json", b'{"v":"2.0.0"}', 0o100644)])
     _, d2 = scanner.scan_archive(z2)
-    sig2 = sign_digest_ed25519(d2, priv)
+    sig2 = sign_digest_ed25519(compute_plugin_signing_payload(d2, m2), priv)
     rep2 = scanner.scan_package(
         manifest=m2, archive_bytes=z2, signature_alg="ed25519", signature_value=sig2, key_registry=keys
     )

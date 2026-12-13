@@ -3,7 +3,7 @@
   "branch": "integration/self-improving-skills-memory-closure",
   "base_main_sha": "f7918f5f21ed9430e8892f77b889916c1a81e276",
   "audit_baseline_sha": "8dacdc11a69049af098524333dccd3bba6a4b715",
-  "generated_at": "2026-12-13T06:35:00Z",
+  "generated_at": "2026-12-13T09:39:20Z",
   "counts": {
     "total": 46,
     "camp_b_official": 43,
@@ -573,5 +573,7 @@
       "authority": "Tenant/Workspace RLS (ENABLE+FORCE) + least-privilege PG roles (aiagent_api/aiagent_runtime/aiagent_ops)",
       "schema_version": 75
     }
-  ]
+  ],
+  "r16_reverified": true,
+  "r16_verdict": "CAMP_B_R16_CODE_ACCEPTED_PENDING_WAVE3_INTEGRATION"
 }

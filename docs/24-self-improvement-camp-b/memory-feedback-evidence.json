@@ -1,7 +1,7 @@
 {
   "campaign": "CAMP-B",
-  "stage": "R6-R7, R11",
-  "generated_at": "2026-12-13T06:35:00Z",
+  "stage": "R16-07",
+  "generated_at": "2026-12-13T09:39:20Z",
   "feedback_learning": {
     "project_watch_scope_validation": "validate_scope_ownership checks agent.dev_projects, agent.automation_watches, agent.persistent_goals, agent.tasks",
     "camp_c_and_runtime_port": "PostgresFeedbackLearningStore.resolve_effective_feedback writes durable agent.feedback_application_receipts",
@@ -22,5 +22,19 @@
     ]
   },
   "orphaned_code_removed": "_run_post_task_memory_extraction completely removed from worker.py (0 references)",
-  "test_results": "PASSED (test_camp_b_r6_r7_memory_feedback_pg.py + test_camp_b_r11_lba_pg.py + test_camp_d_learned_actions.py + test_camp_b_r13_product_e2e_pg.py)"
+  "test_results": "PASSED (test_camp_b_r6_r7_memory_feedback_pg.py + test_camp_b_r11_lba_pg.py + test_camp_d_learned_actions.py + test_camp_b_r13_product_e2e_pg.py)",
+  "r16_closure": {
+    "remediated_findings": [
+      "B-07",
+      "B-08",
+      "B-10"
+    ],
+    "worker_wiring": "MemoryExtractionWorker._process_job -> live DB learning_opt_in_policies -> pre_stage_check -> extract_and_stage_procedural_memories",
+    "infinite_retry_fixed": "action='COMPLETED' returned for APPROVAL_REQUIRED staging (eliminated duplicate staging loop)",
+    "approval_required_canonical_isolation": true,
+    "workspace_ownership_on_review_approval": true,
+    "feedback_principal_scoping": "PROJECT/WATCH/WORKSPACE/USER derived from authoritative Principal/Scope",
+    "least_privilege_db_role": "aiagent_model_gateway granted SELECT on agent.learning_opt_in_policies and SELECT,INSERT on agent.managed_memory_extract_approvals with RLS",
+    "test_suite": "backend/tests/test_camp_b_r16_product_closure_pg.py::test_r16_07_procedural_memory_and_managed_mem0_authority"
+  }
 }

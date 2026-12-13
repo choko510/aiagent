@@ -988,6 +988,7 @@ class PostgresManagedExtractApprovalStore:
         reviewer_id: str,
         reviewer_is_ai: bool = False,
         owner_user_id: str | None = None,
+        workspace_id: str | None = None,
         scope_validator: ScopeValidator | None = None,
     ) -> tuple[ManagedExtractApprovalRecord, list[FeedbackEntry]]:
         """Human-only approval review; commits approved entries to PostgresFeedbackLearningStore only after approval."""
@@ -1003,6 +1004,8 @@ class PostgresManagedExtractApprovalStore:
             raise ValueError(f"approval {approval_id!r} not found")
         if owner_user_id is not None and existing.owner_user_id != owner_user_id:
             raise PermissionError("cannot review another user's managed memory approval")
+        if workspace_id is not None and existing.workspace_id != workspace_id:
+            raise PermissionError("cannot review a managed memory approval belonging to another workspace")
         if existing.status != "pending":
             raise ValueError(f"approval {approval_id!r} is already {existing.status!r}")
         if decision == "approved" and not existing.external_egress_consent:

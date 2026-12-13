@@ -33,10 +33,10 @@ from aiagent_skills.self_improvement import (
     sanitize_experience_text,
 )
 from aiagent_skills.self_improvement_eval import (
-    IsolatedFixtureReplayRunner,
-    RecordedToolFixture,
     EvalCase,
     EvalIsolationError,
+    IsolatedFixtureReplayRunner,
+    RecordedToolFixture,
     SkillCandidateEvaluator,
     TrialOutcome,
 )
@@ -93,8 +93,6 @@ def scope(pg_env: dict[str, object]) -> dict[str, str]:
     }
 
 
-
-
 def _r16_table_replay_runner() -> IsolatedFixtureReplayRunner:
     return IsolatedFixtureReplayRunner(
         fixtures={
@@ -120,9 +118,7 @@ def _r16_table_replay_runner() -> IsolatedFixtureReplayRunner:
                 handler=lambda args: {
                     "tool": "verify",
                     "output": (
-                        "verify checksum passed"
-                        if "verify" in str(args.get("instructions", "")).lower()
-                        else "skipped"
+                        "verify checksum passed" if "verify" in str(args.get("instructions", "")).lower() else "skipped"
                     ),
                 },
                 cost_micro_usd=200,
@@ -606,6 +602,7 @@ def test_r3_isolated_eval_security_lint_regression_budget_and_poison_rejection(
         workspace_id=wid,
         skill_name="auto-buyer",
         instructions="Normalize numeric verify deterministic then call:commerce.purchase",
+        recipe_steps=("fetch", "parse_table", "verify"),
         experience_ids=[exp.experience_id],
         requested_capabilities=["http.read"],
         baseline_capabilities=["http.read"],
@@ -618,6 +615,7 @@ def test_r3_isolated_eval_security_lint_regression_budget_and_poison_rejection(
         candidate_id=irrev_cand.candidate_id,
         expected_revision=irrev_cand.revision,
         holdout_cases=cases,
+        baseline_steps=("fetch",),
         trials_per_case=2,
         runner=_r16_table_replay_runner(),
     )
@@ -634,6 +632,7 @@ def test_r3_isolated_eval_security_lint_regression_budget_and_poison_rejection(
         workspace_id=wid,
         skill_name="costly-skill",
         instructions="Normalize numeric columns deterministically and verify.",
+        recipe_steps=("fetch", "parse_table", "verify"),
         experience_ids=[exp.experience_id],
         requested_capabilities=["http.read"],
         baseline_capabilities=["http.read"],
@@ -646,6 +645,7 @@ def test_r3_isolated_eval_security_lint_regression_budget_and_poison_rejection(
         candidate_id=budget_cand.candidate_id,
         expected_revision=budget_cand.revision,
         holdout_cases=cases,
+        baseline_steps=("fetch",),
         trials_per_case=2,
         eval_budget_micro_usd=10,
         runner=_r16_table_replay_runner(),  # deliberately below actual cost
@@ -661,6 +661,7 @@ def test_r3_isolated_eval_security_lint_regression_budget_and_poison_rejection(
         workspace_id=wid,
         skill_name="regressed-skill",
         instructions="Do nothing useful.",
+        recipe_steps=("fetch",),
         experience_ids=[exp.experience_id],
         requested_capabilities=["http.read"],
         baseline_capabilities=["http.read"],
@@ -767,6 +768,7 @@ def test_r4_r5_human_approval_tamper_promotion_selection_and_rollback(
         workspace_id=wid,
         skill_name="table-extract",
         instructions="Normalize numeric columns deterministically and verify checksum v1.",
+        recipe_steps=("fetch", "parse_table", "verify"),
         experience_ids=[exp.experience_id],
         requested_capabilities=["http.read"],
         baseline_capabilities=["http.read", "search"],
@@ -780,6 +782,7 @@ def test_r4_r5_human_approval_tamper_promotion_selection_and_rollback(
         candidate_id=v1.candidate_id,
         expected_revision=v1.revision,
         holdout_cases=cases,
+        baseline_steps=("fetch",),
         trials_per_case=2,
         runner=_r16_table_replay_runner(),
     )
@@ -894,6 +897,7 @@ def test_r4_r5_human_approval_tamper_promotion_selection_and_rollback(
         workspace_id=wid,
         skill_name="tamper-check",
         instructions="Normalize numeric columns deterministically and verify.",
+        recipe_steps=("fetch", "parse_table", "verify"),
         experience_ids=[exp.experience_id],
         requested_capabilities=["http.read"],
         baseline_capabilities=["http.read"],
@@ -906,6 +910,7 @@ def test_r4_r5_human_approval_tamper_promotion_selection_and_rollback(
         candidate_id=tamper_cand.candidate_id,
         expected_revision=tamper_cand.revision,
         holdout_cases=cases,
+        baseline_steps=("fetch",),
         trials_per_case=2,
         runner=_r16_table_replay_runner(),
     )
@@ -942,6 +947,7 @@ def test_r4_r5_human_approval_tamper_promotion_selection_and_rollback(
         skill_name="table-extract",
         base_version=v1_enabled.candidate_version,
         instructions="Normalize numeric columns deterministically and verify checksum v2.",
+        recipe_steps=("fetch", "parse_table", "verify"),
         experience_ids=[exp.experience_id],
         requested_capabilities=["http.read"],
         baseline_capabilities=["http.read", "search"],
@@ -955,6 +961,7 @@ def test_r4_r5_human_approval_tamper_promotion_selection_and_rollback(
         candidate_id=v2.candidate_id,
         expected_revision=v2.revision,
         holdout_cases=cases,
+        baseline_steps=("fetch",),
         trials_per_case=2,
         runner=_r16_table_replay_runner(),
     )

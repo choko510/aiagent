@@ -1,7 +1,7 @@
 {
   "campaign": "CAMP-B",
-  "stage": "R3",
-  "generated_at": "2026-12-13T06:35:00Z",
+  "stage": "R16-02",
+  "generated_at": "2026-12-13T09:39:20Z",
   "evaluator": "aiagent_skills.self_improvement_eval.SkillCandidateEvaluator",
   "guarantees": {
     "isolated_dry_run_only": true,
@@ -14,5 +14,21 @@
     "security_lint_prompt_injection_and_capability_escalation": true
   },
   "benchmark_eval_latency_ms": 4.112,
-  "test_results": "PASSED (packages/skills/tests/test_camp_b_r1_r5_self_improvement_pg.py + tests/test_camp_b_r13_product_e2e_pg.py)"
+  "test_results": "PASSED (packages/skills/tests/test_camp_b_r1_r5_self_improvement_pg.py + tests/test_camp_b_r13_product_e2e_pg.py)",
+  "r16_closure": {
+    "remediated_findings": [
+      "B-02"
+    ],
+    "static_vs_replay_separated": true,
+    "server_managed_benchmark_registry": "ServerEvalBenchmarkRegistry (server:default:v1, server:analyst:v1, etc.)",
+    "fail_closed_guarantees": [
+      "default_isolated_dry_run_runner explicitly tagged evaluation_mode='static_lint' with executed=False and cannot promote",
+      "Zero-step candidates fail closed with no_executable_steps / executed=False",
+      "Unknown and unauthorized tools fail closed against IsolatedFixtureReplayRunner fixtures and allowed_tools",
+      "expected_keywords evaluated strictly against executed_outputs, never raw prompt prose",
+      "Unknown benchmark_id or profile mismatch raises ValueError (HTTP 400)",
+      "Simulated zero-cost/zero-latency and self-reported scores rejected"
+    ],
+    "test_suite": "backend/tests/test_camp_b_r16_product_closure_pg.py::test_r16_02_isolated_fixture_replay_and_server_benchmark"
+  }
 }

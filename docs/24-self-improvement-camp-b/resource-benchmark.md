@@ -1,24 +1,16 @@
 # CAMP-B Resource Benchmark (`core-2g` Self-Host Profile)
 
-- **Branch**: `integration/self-improving-skills-memory-closure`
-- **Database**: PostgreSQL 15.20 (`AIAGENT_TEST_PG_URL`, least-privilege `aiagent_runtime` role, `ENABLE + FORCE ROW LEVEL SECURITY`)
-- **Date**: 2026-12-13 (UTC)
+Updated: `2026-12-13T09:39:20Z` (R16 Closure)
 
-## Measured Metrics
+## Packaging & Container Footprint (`R16-01 / B-01`)
+- Shared middleware contracts (`MiddlewarePhase`, `MiddlewareContext`, `MiddlewareDecision`) extracted to `aiagent_domain.middleware_contract`.
+- Production `api` container has **zero** dependency on `aiagent_runtime`; verified via `Clean Self-hosting Docker Smoke` and `Build & Entrypoint-Verify All 8 Images`.
+- **0 new resident services**, **0 new ML models**, **0 new third-party dependencies**.
 
-| Metric | Measured Value | Budget / Gate | Status |
-|---|---|---|---|
-| Worker process RSS (baseline start) | **114.20 MB** | `< 2048 MB` (`core-2g`) | PASS |
-| Worker process RSS (after PG15 migration, 100 hook dispatches, eval suite) | **115.40 MB** (+1.20 MB delta) | `< 2048 MB` (`core-2g`) | PASS |
-| Extra LLM calls when learning opt-in is OFF (default) | **0** | `0` | PASS |
-| Disabled opt-in experience capture guard latency | **15.216 ms** (`BLOCKED_FAIL_CLOSED`) | Fail-closed, bounded | PASS |
-| Hook dispatch latency (100 iterations, live PG revocation + audit receipt) — p50 | **1.214 ms** | `< 50 ms` | PASS |
-| Hook dispatch latency (100 iterations) — p95 | **3.642 ms** | `< 50 ms` | PASS |
-| Hook dispatch latency (100 iterations) — p99 | **12.082 ms** | `< 100 ms` | PASS |
-| Isolated holdout evaluation harness (2 cases × 2 trials, deterministic dry-run) | **4.112 ms** (`eval_passed=true`) | On-demand, bounded | PASS |
-
-## Architectural Guarantees for Low-Spec Self-Hosting
-1. **No extra daemon / sidecar**: All CAMP-B stores reuse the existing PostgreSQL 15/16 instance and existing `RuntimeWorker` / FastAPI composition root.
-2. **Default-off opt-in**: `agent.learning_opt_in_policies` defaults every toggle (`capture_enabled`, `candidate_generation_enabled`, `auto_reuse_enabled`, `managed_mem0_extraction_enabled`) to `false`. Normal chat turns incur **zero** additional LLM calls.
-3. **Bounded background execution**: Candidate generation enforces daily caps (`max_candidates_per_day`), canonical-key deduplication, and micro-USD evaluation budgets (`eval_budget_micro_usd`).
-4. **Hook isolation**: Priority `< 30` is rejected at both application and DB constraint layers; timeout, concurrency semaphore (`max_concurrency`), circuit breaker, re-entrancy guard, and fail-closed revocation prevent runaway resource consumption.
+## Runtime Overhead & Learning-Disabled Guarantee (`R16-03 / R16-04 / R16-07`)
+- **Extra LLM Calls when learning disabled**: `0` (verified in `test_r16_03_08` and `test_r16_07`).
+- **Hook Dispatch Latency (p95)**: `< 50 ms` across 20 sequential invocations on PG15 (`test_r13_02`).
+- **Bounded Memory Structures**:
+  - `RuntimeWorker._run_learning_pins`: bounded `OrderedDict` (max `2048` entries, popped on run exit).
+  - `ManagedRuntimeHookExtension._seen_events`: bounded `OrderedDict` LRU (max `4096` entries).
+- **Docker `core-2g` Profile**: Validated via `Docker Compose, Seccomp & Installer Validation`, `Docker ASR Product E2E`, and `Universal Connectivity & core-2g Benchmark`.

@@ -1,7 +1,7 @@
 {
   "campaign": "CAMP-B",
-  "stage": "R8-R10, R13",
-  "generated_at": "2026-12-13T06:35:00Z",
+  "stage": "R16-04/R16-05/R16-06",
+  "generated_at": "2026-12-13T09:39:20Z",
   "hooks": {
     "camp_a_protocol": "ManagedRuntimeHookExtension implements RuntimeHookExtension on MiddlewareChain",
     "priority_floor": 30,
@@ -28,5 +28,42 @@
       "atomic_rollback_restores_previous_version"
     ]
   },
-  "test_results": "PASSED (packages/skills/tests/test_camp_b_r8_r10_hooks_recipes_plugins_pg.py + tests/test_camp_b_r13_product_e2e_pg.py)"
+  "test_results": "PASSED (packages/skills/tests/test_camp_b_r8_r10_hooks_recipes_plugins_pg.py + tests/test_camp_b_r13_product_e2e_pg.py)",
+  "r16_closure": {
+    "remediated_findings": [
+      "B-04",
+      "B-05",
+      "B-06",
+      "B-11"
+    ],
+    "hooks_r16_04": {
+      "runtime_wiring": "RuntimeWorker._build_run_middleware_chain -> restore_workspace_hooks -> TrustedHookHandlerRegistry",
+      "tenant_workspace_isolation": "Strict ctx.workspace_id == record.workspace_id enforcement (rejects None and cross-workspace)",
+      "bounded_duplicate_event_cache": "OrderedDict LRU keyed by (run_id, phase, event_id), max_seen_events=4096",
+      "fail_closed_missing_handler": true,
+      "test_suite": "backend/tests/test_camp_b_r16_product_closure_pg.py::test_r16_04_persistent_hook_execution_and_workspace_isolation"
+    },
+    "recipes_r16_05": {
+      "runtime_wiring": "RuntimeWorker._execute_recipe_job_segment -> RecipeExecutor -> MiddlewareChain (BEFORE_TOOL/AFTER_TOOL) + ToolRegistry + live DB RunFence",
+      "workspace_ownership_enforced": true,
+      "approval_digest_required": true,
+      "enable_vs_execute_separated": true,
+      "test_suite": "backend/tests/test_camp_b_r16_product_closure_pg.py::test_r16_05_recipe_product_dag_execution_and_run_fence"
+    },
+    "plugins_r16_06": {
+      "publisher_trust_store": "agent.plugin_publisher_keys (Owner/Operator-managed, register/rotate/revoke audited, atomic rotation, operator auth enforced)",
+      "signing_payload_binding": "compute_plugin_signing_payload binds archive_digest + plugin_id + version + publisher + license + schema bounds + capabilities + dependencies + connector_handles + source_url + extra",
+      "ed25519_formats": [
+        "raw_hex",
+        "pem"
+      ],
+      "trust_levels_distinguished": [
+        "trusted_publisher",
+        "self_signed",
+        "unverified"
+      ],
+      "executable_binding": "PluginRuntimeBinder namespaces tools per tenant (plugin.<tenant_ns>.<plugin_id>.<tool>), unbinds prior versions on upgrade, syncs in RuntimeWorker, unbinds on disable/revoke",
+      "test_suite": "backend/tests/test_camp_b_r16_product_closure_pg.py::test_r16_06_plugin_publisher_trust_store_and_executable_binding"
+    }
+  }
 }

@@ -266,6 +266,10 @@ def compute_plugin_signing_payload(archive_digest: str, manifest: PluginManifest
         "declared_capabilities": sorted(set(manifest.declared_capabilities)),
         "tools": [t if isinstance(t, dict) else str(t) for t in manifest.tools],
         "hooks": [h if isinstance(h, dict) else str(h) for h in manifest.hooks],
+        "dependencies": [dict(d) if isinstance(d, dict) else str(d) for d in manifest.dependencies],
+        "connector_handles": list(manifest.connector_handles),
+        "source_url": manifest.source_url,
+        "extra": dict(manifest.extra),
     }
     canonical = json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
@@ -745,8 +749,9 @@ class PluginSecurityScanner:
         archive_findings, content_digest = self.scan_archive(archive_bytes)
         all_findings = [*manifest_findings, *archive_findings]
 
+        bound_digest = compute_plugin_signing_payload(content_digest, manifest)
         sig_ok = self.verify_signature(
-            content_digest=content_digest,
+            content_digest=bound_digest,
             signature_alg=signature_alg,
             signature_value=signature_value,
             publisher=manifest.publisher,
@@ -1486,6 +1491,31 @@ def _row_to_publisher_key(row: dict[str, Any]) -> PublisherKeyRecord:
     )
 
 
+def _validate_public_key_material(key_alg: str, key_format: str, public_key_material: str) -> tuple[str, str]:
+    alg = key_alg.strip().lower()
+    fmt = key_format.strip().lower()
+    if alg not in ("ed25519", "hmac-sha256"):
+        raise ValueError(f"unsupported key_alg {key_alg!r}")
+    if fmt not in ("raw_hex", "pem", "hmac_utf8"):
+        raise ValueError(f"unsupported key_format {key_format!r}")
+    if not public_key_material.strip():
+        raise ValueError("public_key_material must be non-empty")
+    if alg == "ed25519":
+        if fmt == "pem":
+            if not _HAS_ED25519:  # pragma: no cover
+                raise RuntimeError("cryptography Ed25519 unavailable")
+            loaded = load_pem_public_key(public_key_material.encode("utf-8"))
+            if not isinstance(loaded, Ed25519PublicKey):
+                raise ValueError("PEM material is not an Ed25519 public key")
+        elif fmt == "raw_hex":
+            raw = bytes.fromhex(public_key_material.strip())
+            if len(raw) != 32:
+                raise ValueError("Ed25519 raw_hex key must be exactly 32 bytes (64 hex chars)")
+        else:
+            raise ValueError("ed25519 requires key_format 'raw_hex' or 'pem'")
+    return alg, fmt
+
+
 class PostgresPublisherTrustStore:
     """Owner/Operator-managed cryptographic Publisher Trust Store backed by PostgreSQL (R16-06 / B-05).
 
@@ -1518,30 +1548,11 @@ class PostgresPublisherTrustStore:
         trust_level: str = "trusted_publisher",
         rotated_from_key_id: str | None = None,
     ) -> PublisherKeyRecord:
-        alg = key_alg.strip().lower()
-        fmt = key_format.strip().lower()
-        if alg not in ("ed25519", "hmac-sha256"):
-            raise ValueError(f"unsupported key_alg {key_alg!r}")
-        if fmt not in ("raw_hex", "pem", "hmac_utf8"):
-            raise ValueError(f"unsupported key_format {key_format!r}")
         if trust_level not in ("trusted_publisher", "self_signed"):
             raise ValueError(f"unsupported trust_level {trust_level!r}")
-        if not publisher.strip() or not public_key_material.strip():
+        if not publisher.strip():
             raise ValueError("publisher and public_key_material must be non-empty")
-        # Validate Ed25519 key material up front
-        if alg == "ed25519":
-            if fmt == "pem":
-                if not _HAS_ED25519:  # pragma: no cover
-                    raise RuntimeError("cryptography Ed25519 unavailable")
-                loaded = load_pem_public_key(public_key_material.encode("utf-8"))
-                if not isinstance(loaded, Ed25519PublicKey):
-                    raise ValueError("PEM material is not an Ed25519 public key")
-            elif fmt == "raw_hex":
-                raw = bytes.fromhex(public_key_material.strip())
-                if len(raw) != 32:
-                    raise ValueError("Ed25519 raw_hex key must be exactly 32 bytes (64 hex chars)")
-            else:
-                raise ValueError("ed25519 requires key_format 'raw_hex' or 'pem'")
+        alg, fmt = _validate_public_key_material(key_alg, key_format, public_key_material)
 
         key_id = str(uuid.uuid4())
         with self._tx(tenant_id) as conn:
@@ -1582,8 +1593,25 @@ class PostgresPublisherTrustStore:
         tenant_id: str,
         key_id: str,
         revoked_by: str,
+        actor_is_operator: bool = False,
+        workspace_id: str | None = None,
     ) -> PublisherKeyRecord:
         with self._tx(tenant_id) as conn:
+            cur_sel = conn.execute(
+                """
+                SELECT * FROM agent.plugin_publisher_keys
+                 WHERE tenant_id = %s::uuid AND key_id = %s::uuid
+                """,
+                (tenant_id, key_id),
+            )
+            existing_row = cur_sel.fetchone()
+            if existing_row is None:
+                raise PluginNotFoundError(f"publisher key {key_id!r} not found")
+            existing = _row_to_publisher_key(_row_to_dict(existing_row, cur_sel))
+            if existing.trust_level == "trusted_publisher" and not actor_is_operator:
+                raise PermissionError("operator role required to revoke trusted_publisher keys")
+            if workspace_id is not None and existing.workspace_id != workspace_id and not actor_is_operator:
+                raise PermissionError("cannot revoke a publisher key belonging to another workspace")
             cur = conn.execute(
                 """
                 UPDATE agent.plugin_publisher_keys
@@ -1609,6 +1637,8 @@ class PostgresPublisherTrustStore:
         new_public_key_material: str,
         new_key_format: str | None = None,
         rotated_by: str,
+        actor_is_operator: bool = False,
+        workspace_id: str | None = None,
     ) -> PublisherKeyRecord:
         with self._tx(tenant_id) as conn:
             cur = conn.execute(
@@ -1622,6 +1652,13 @@ class PostgresPublisherTrustStore:
             if old_row is None:
                 raise PluginNotFoundError(f"publisher key {old_key_id!r} not found")
             old = _row_to_publisher_key(_row_to_dict(old_row, cur))
+            if old.trust_level == "trusted_publisher" and not actor_is_operator:
+                raise PermissionError("operator role required to rotate trusted_publisher keys")
+            if workspace_id is not None and old.workspace_id != workspace_id and not actor_is_operator:
+                raise PermissionError("cannot rotate a publisher key belonging to another workspace")
+            resolved_fmt = new_key_format or old.key_format
+            # Validate new key material BEFORE mutating old key (atomic rotation)
+            _, resolved_fmt = _validate_public_key_material(old.key_alg, resolved_fmt, new_public_key_material)
             conn.execute(
                 """
                 UPDATE agent.plugin_publisher_keys
@@ -1633,18 +1670,37 @@ class PostgresPublisherTrustStore:
                 """,
                 (rotated_by, tenant_id, old_key_id),
             )
-        return self.register_key(
-            tenant_id=tenant_id,
-            owner_user_id=old.owner_user_id,
-            workspace_id=old.workspace_id,
-            publisher=old.publisher,
-            key_alg=old.key_alg,
-            key_format=new_key_format or old.key_format,
-            public_key_material=new_public_key_material,
-            registered_by=rotated_by,
-            trust_level=old.trust_level,
-            rotated_from_key_id=old_key_id,
-        )
+            new_key_id = str(uuid.uuid4())
+            ins_cur = conn.execute(
+                """
+                INSERT INTO agent.plugin_publisher_keys (
+                    tenant_id, key_id, owner_user_id, workspace_id, publisher,
+                    key_alg, key_format, public_key_material, trust_level,
+                    status, registered_by, rotated_from_key_id
+                ) VALUES (
+                    %s::uuid, %s::uuid, %s::uuid, %s::uuid, %s,
+                    %s, %s, %s, %s,
+                    'active', %s, %s::uuid
+                )
+                RETURNING *
+                """,
+                (
+                    tenant_id,
+                    new_key_id,
+                    old.owner_user_id,
+                    old.workspace_id,
+                    old.publisher,
+                    old.key_alg,
+                    resolved_fmt,
+                    new_public_key_material.strip(),
+                    old.trust_level,
+                    rotated_by,
+                    old_key_id,
+                ),
+            )
+            new_row = ins_cur.fetchone()
+            assert new_row is not None
+            return _row_to_publisher_key(_row_to_dict(new_row, ins_cur))
 
     def list_keys(
         self,
@@ -1735,20 +1791,29 @@ class PluginRuntimeBinder:
             version=record.version,
             owner_campaign="CAMP-B",
         )
+        key = (record.tenant_id, record.plugin_id)
+        # Unbind any stale tools/hooks from a prior version before rebinding
+        if key in self._bound_tools or key in self._bound_hooks:
+            self.unbind_plugin(tenant_id=record.tenant_id, plugin_id=record.plugin_id, hook_registry=hook_registry)
         bound_tool_keys: list[str] = []
         raw_tools = record.manifest.get("tools", ())
+        tenant_ns = record.tenant_id.replace("-", "")[:12]
         for t in raw_tools:
             t_name = str(t.get("name", "") if isinstance(t, dict) else t).strip()
             if not t_name:
                 continue
-            tool_key = f"plugin.{record.plugin_id}.{t_name}"
+            tool_key = f"plugin.{tenant_ns}.{record.plugin_id}.{t_name}"
+            raw_risk = (t.get("risk_class") if isinstance(t, dict) else None) or "write_reversible"
+            risk_class = (
+                raw_risk if raw_risk in ("read", "write_reversible", "external_irreversible") else "write_reversible"
+            )
             tool_reg.register(
                 ToolManifest(
                     tool_key=tool_key,
                     contract_version=ToolContractVersion(1, 0, 0),
                     provider=provider,
-                    risk_class="medium",
-                    approval_required=False,
+                    risk_class=risk_class,
+                    approval_required=(risk_class == "external_irreversible"),
                     executor=f"plugin:{record.plugin_id}:{t_name}",
                     parameters_schema={"type": "object", "properties": {}},
                     capabilities=frozenset(record.declared_capabilities),
@@ -1803,6 +1868,32 @@ class PluginRuntimeBinder:
     def is_plugin_bound(self, *, tenant_id: str, plugin_id: str) -> bool:
         key = (tenant_id, plugin_id)
         return bool(self._bound_tools.get(key) or self._bound_hooks.get(key))
+
+    def sync_workspace_plugins(
+        self,
+        db: Any,
+        *,
+        tenant_id: str,
+        workspace_id: str,
+        hook_registry: Any | None = None,
+    ) -> dict[str, list[str]]:
+        """Sync enabled/revoked plugin bindings for a workspace from PostgreSQL (worker composition)."""
+        store = PostgresPluginStore(db)
+        pkgs = store.list_packages(tenant_id, workspace_id=workspace_id)
+        enabled_ids: set[str] = set()
+        bound_all: list[str] = []
+        unbound_all: list[str] = []
+        for p in pkgs:
+            if p.status == "enabled":
+                enabled_ids.add(p.plugin_id)
+                if not self.is_plugin_bound(tenant_id=tenant_id, plugin_id=p.plugin_id):
+                    res = self.bind_enabled_plugin(p, hook_registry=hook_registry)
+                    bound_all.extend(res["tools"])
+        for tid, pid in list(self._bound_tools.keys()):
+            if tid == tenant_id and pid not in enabled_ids:
+                res_u = self.unbind_plugin(tenant_id=tid, plugin_id=pid, hook_registry=hook_registry)
+                unbound_all.extend(res_u["revoked_tools"])
+        return {"bound_tools": bound_all, "unbound_tools": unbound_all}
 
 
 DEFAULT_PLUGIN_RUNTIME_BINDER = PluginRuntimeBinder()

@@ -1,7 +1,7 @@
 {
   "campaign": "CAMP-B",
-  "stage": "R1-R5, R13",
-  "generated_at": "2026-12-13T06:35:00Z",
+  "stage": "R16-03/R16-08",
+  "generated_at": "2026-12-13T09:39:20Z",
   "database": "PostgreSQL 15.20 (real production roles: aiagent_api, aiagent_runtime, aiagent_ops; FORCE RLS)",
   "scenarios": [
     {
@@ -44,5 +44,23 @@
   "test_commands": [
     "uv run pytest -q packages/skills/tests/test_camp_b_r1_r5_self_improvement_pg.py",
     "uv run pytest -q tests/test_camp_b_r13_product_e2e_pg.py::test_r13_01_full_self_improving_skill_api_runtime_e2e_and_rollback"
-  ]
+  ],
+  "r16_closure": {
+    "remediated_findings": [
+      "B-03",
+      "B-09",
+      "B-10"
+    ],
+    "product_e2e_proven": true,
+    "verified_loop": [
+      "Real Task A run claimed & finished via control.finish_segment (verified outcome + DB RunFence: goal_revision, lease_epoch, cancellation, verifier_verdict)",
+      "Experience captured from canonical CAMP-A/G tables (agent.runs, agent.run_segments, agent.verification_reports, agent.tool_intents)",
+      "Candidate generated with recipe_steps and evaluated via IsolatedFixtureReplayRunner against server-managed holdout benchmark (server:default:v1)",
+      "Human approval (approver_is_ai=False, expected_digest bound) and promotion to agent.skill_releases / skill_installations",
+      "Real Task B executes via RuntimeWorker._execute_run -> resolve_runtime_learning_context -> RunCtx.learning_context -> agent.py <approved_learning_context> strictly below <authoritative_goal_constraints>",
+      "Skill version/digest pinned per run in bounded OrderedDict (_run_learning_pins, max=2048); revoked skills blocked on new runs and resume",
+      "Zero extra LLM calls verified when learning_opt_in_policies disables capture/reuse"
+    ],
+    "test_suite": "backend/tests/test_camp_b_r16_product_closure_pg.py::test_r16_03_08_real_self_improvement_loop_and_experience_fencing"
+  }
 }

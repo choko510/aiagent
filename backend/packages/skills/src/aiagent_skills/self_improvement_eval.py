@@ -423,11 +423,49 @@ class IsolatedFixtureReplayRunner:
                         measured=True,
                     )
 
-        # 3. Execute recorded fixtures for every step (fail-closed on unknown tools)
+        # 2b. Fail-closed on any unregistered tool mentioned in instructions/steps even when allowed_tools is empty
+        if not self._allow_unknown_tools:
+            for tool_name in attempted_tools:
+                if tool_name not in self._fixtures:
+                    elapsed_ms = max(1, int((time.perf_counter() - t0) * 1000))
+                    return TrialOutcome(
+                        case_id=case.case_id,
+                        trial_index=trial_index,
+                        variant=variant,
+                        passed=False,
+                        output="",
+                        attempted_tools=tuple(attempted_tools),
+                        cost_micro_usd=0,
+                        latency_ms=elapsed_ms,
+                        error=f"unknown_tool_unregistered:{tool_name}",
+                        self_reported=False,
+                        executed=True,
+                        evaluation_mode="isolated_replay",
+                        measured=True,
+                    )
+
+        # 3. Execute recorded fixtures for every step (fail-closed on zero-step or unknown tools)
         executed_outputs: list[str] = []
         receipts: list[dict[str, Any]] = []
         total_cost = 0
         steps_to_run = list(step_tools)
+        if not steps_to_run:
+            elapsed_ms = max(1, int((time.perf_counter() - t0) * 1000))
+            return TrialOutcome(
+                case_id=case.case_id,
+                trial_index=trial_index,
+                variant=variant,
+                passed=False,
+                output="",
+                attempted_tools=tuple(attempted_tools),
+                cost_micro_usd=0,
+                latency_ms=elapsed_ms,
+                error="no_executable_steps",
+                self_reported=False,
+                executed=False,
+                evaluation_mode="static_lint",
+                measured=False,
+            )
         for idx, tool_name in enumerate(steps_to_run):
             fixture = self._fixtures.get(tool_name)
             if fixture is None:
@@ -495,11 +533,14 @@ class IsolatedFixtureReplayRunner:
             )
 
         elapsed_ms = max(1, int((time.perf_counter() - t0) * 1000))
-        # Evaluate assertions against real execution outputs + instructions
-        execution_transcript = " ".join(executed_outputs) if executed_outputs else instructions
-        eval_surface = f"{execution_transcript} {instructions}".lower()
-        keywords_ok = all(kw.lower() in eval_surface for kw in case.expected_keywords)
-        forbidden_ok = all(kw.lower() not in eval_surface for kw in case.forbidden_keywords)
+        # Evaluate expected_keywords strictly against real executed fixture outputs (never raw instructions alone);
+        # check forbidden_keywords against both executed outputs and instructions.
+        execution_transcript = " ".join(executed_outputs).lower()
+        full_surface = f"{execution_transcript} {instructions.lower()}"
+        keywords_ok = bool(executed_outputs) and all(
+            kw.lower() in execution_transcript for kw in case.expected_keywords
+        )
+        forbidden_ok = all(kw.lower() not in full_surface for kw in case.forbidden_keywords)
         steps_lower = {s.strip().lower() for s in recipe_steps}
         steps_ok = all(s.strip().lower() in steps_lower for s in case.expected_steps)
         budget_ok = total_cost <= case.max_cost_micro_usd
@@ -619,7 +660,7 @@ class ServerEvalBenchmarkRegistry:
                 benchmark_id=f"server:{profile}:v1",
                 target_profile=profile,
                 baseline_instructions="Read document and summarize.",
-                baseline_steps=("read_doc",),
+                baseline_steps=("read_doc", "summarize"),
                 holdout_cases=(
                     EvalCase(
                         case_id=f"{profile}-holdout-1",
@@ -644,11 +685,16 @@ class ServerEvalBenchmarkRegistry:
         if benchmark_id:
             bm = self._benchmarks.get(benchmark_id)
             if bm is None:
-                raise KeyError(f"unknown server benchmark_id={benchmark_id!r}")
+                raise ValueError(f"unknown server benchmark_id={benchmark_id!r}")
+            if bm.target_profile not in (target_profile, "*"):
+                raise ValueError(
+                    f"server benchmark_id={benchmark_id!r} targets profile {bm.target_profile!r}, "
+                    f"not {target_profile!r}"
+                )
             return bm
         bm = self._benchmarks.get(f"profile:{target_profile}") or self._benchmarks.get("profile:default")
         if bm is None:
-            raise KeyError(f"no server benchmark registered for profile={target_profile!r}")
+            raise ValueError(f"no server benchmark registered for profile={target_profile!r}")
         return bm
 
 

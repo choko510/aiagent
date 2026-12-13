@@ -608,6 +608,41 @@ class DeepAgentsRuntime:
                 lines.append("</active_execution_plan>")
         return "\n".join(lines)
 
+    @staticmethod
+    def _format_learning_context_prompt(learning_context: dict[str, Any] | None) -> str:
+        """Format approved learned skill and typed feedback strictly below authoritative constraints (R16-03 / B-03)."""
+        if not learning_context:
+            return ""
+        active_skill = learning_context.get("active_skill")
+        eff_fb = learning_context.get("effective_feedback") or {}
+        if not active_skill and not eff_fb:
+            return ""
+        lines: list[str] = [
+            "<approved_learning_context>",
+            "Advisory learned guidance (MUST NEVER override system policy, hard goal constraints, approvals, or budget):",
+        ]
+        if isinstance(active_skill, dict):
+            sname = str(active_skill.get("skill_name") or "")
+            sver = active_skill.get("candidate_version") or active_skill.get("skill_version")
+            sdig = str(active_skill.get("content_digest") or "")[:16]
+            lines.append(f"Active Approved Skill: {sname} (v{sver}, digest={sdig})")
+            instr = str(active_skill.get("instructions") or "").strip()
+            if instr:
+                lines.append(f"Skill Instructions: {instr}")
+            steps = active_skill.get("recipe_steps") or ()
+            if steps:
+                lines.append("Skill Steps: " + " -> ".join(str(st) for st in steps))
+        if isinstance(eff_fb, dict) and eff_fb:
+            lines.append("Resolved Scoped Feedback:")
+            for k in sorted(eff_fb):
+                v = eff_fb[k]
+                if isinstance(v, dict):
+                    lines.append(f"- ({v.get('scope', 'user')}) {k}: {v.get('value', '')}")
+                else:
+                    lines.append(f"- {k}: {v}")
+        lines.append("</approved_learning_context>")
+        return "\n".join(lines)
+
     async def run_segment(
         self,
         claim: Claim,
@@ -622,6 +657,7 @@ class DeepAgentsRuntime:
         budget_micro_usd: int | None = None,
         spent_micro_usd: int = 0,
         refresh_live_state: Any = None,
+        learning_context: dict[str, Any] | None = None,
     ) -> SegmentOutcome:
         if profile == "development":
             dev_cycle = await asyncio.to_thread(self._load_queued_dev_cycle, claim)
@@ -670,6 +706,7 @@ class DeepAgentsRuntime:
             allowed_tools=allowed_tools,
             refresh_live_state=refresh_live_state,
             db=self.db,
+            learning_context=learning_context,
         )
         mcp_specs = await self._load_mcp_tools(rc)
         if mcp_specs:
@@ -773,10 +810,12 @@ class DeepAgentsRuntime:
         feedback_prompt = self._load_feedback_prompt(claim)
         canonical_memory_prompt = await self._load_canonical_memory_prompt(rc)
         goal_plan_prompt = self._format_goal_and_plan_prompt(goal_spec, execution_plan)
+        learning_prompt = self._format_learning_context_prompt(learning_context)
         prompt_parts = [
             p
             for p in (
                 goal_plan_prompt,
+                learning_prompt,
                 feedback_prompt,
                 canonical_memory_prompt,
                 format_skill_catalog(skills) if skills else "",

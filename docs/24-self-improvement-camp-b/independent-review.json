@@ -1,7 +1,7 @@
 {
   "campaign": "CAMP-B",
-  "stage": "R14",
-  "generated_at": "2026-12-13T06:35:00Z",
+  "stage": "R16-09",
+  "generated_at": "2026-12-13T09:39:20Z",
   "reviewers": [
     {
       "id": "Reviewer A",
@@ -230,5 +230,79 @@
       "status": "DEFERRED_WITH_RATIONALE",
       "resolution": "Added test_r13_04 covering LBA, Managed Mem0 review, feedback erase, and unsigned plugin HTTP routes on PG15; full PrivacyService end-to-end orchestration is also covered by test_k2_privacy_lifecycle.py and test_r16_privacy_restore_regression.py."
     }
-  ]
+  ],
+  "r16_09_audit": {
+    "reviewers": [
+      {
+        "id": "Reviewer-A",
+        "scope": "Skill Evaluation, Learning Loop, RunFence",
+        "p0_found": 2,
+        "p0_fixed": 2,
+        "p1_found": 4,
+        "p1_fixed": 4
+      },
+      {
+        "id": "Reviewer-B",
+        "scope": "Hook, Recipe, Plugin Trust, Authority",
+        "p0_found": 3,
+        "p0_fixed": 3,
+        "p1_found": 5,
+        "p1_fixed": 5
+      },
+      {
+        "id": "Reviewer-C",
+        "scope": "Memory, Feedback, Privacy, Packaging, CI",
+        "p0_found": 1,
+        "p0_fixed": 1,
+        "p1_found": 2,
+        "p1_fixed": 2
+      }
+    ],
+    "totals": {
+      "P0_found": 6,
+      "P0_fixed": 6,
+      "P0_unresolved": 0,
+      "P1_found": 11,
+      "P1_fixed": 11,
+      "P1_unresolved": 0
+    },
+    "r14_deferred_p2_reclassification": [
+      {
+        "id": "REV-A-10",
+        "r16_status": "FIXED_IN_R16",
+        "note": "restore_workspace_hooks, resolve_runtime_learning_context, PluginRuntimeBinder, and RecipeExecutor wired directly into RuntimeWorker & agent.py"
+      },
+      {
+        "id": "REV-A-11",
+        "r16_status": "DEFERRED_WAVE3_P2",
+        "note": "Additional PII patterns (phone/card/PEM) tracked as incremental Wave-3 hardening; core secret/cookie/token/email/injection redaction active"
+      },
+      {
+        "id": "REV-A-12",
+        "r16_status": "FIXED_IN_R16",
+        "note": "_capture_verified_experience_post_task queries canonical tool_intents/runs/verification_reports and checks finish_segment + live DB fence"
+      },
+      {
+        "id": "REV-B-11",
+        "r16_status": "FIXED_IN_R16",
+        "note": "ManagedRuntimeHookExtension._seen_events bounded OrderedDict LRU (max=4096) keyed by (run_id, phase, event_id)"
+      },
+      {
+        "id": "REV-B-12",
+        "r16_status": "DEFERRED_WAVE3_P2",
+        "note": "Explicit asyncio.wait_for per-step wrapper and rollback TTL re-check tracked for Wave-3 hardening"
+      },
+      {
+        "id": "REV-C-08",
+        "r16_status": "DEFERRED_WAVE3_P2",
+        "note": "CAMP-D RunSessionFence compatibility when fence.workspace_id is None coordinated in Wave 3"
+      },
+      {
+        "id": "REV-C-09",
+        "r16_status": "FIXED_IN_R16",
+        "note": "Full MemoryExtractionWorker + ManagedMem0 + DSAR + Erasure + Restore E2E verified on PG15 with least-privilege aiagent_model_gateway role and privacy inventory parity"
+      }
+    ],
+    "verdict": "CAMP_B_R16_CODE_ACCEPTED_PENDING_WAVE3_INTEGRATION"
+  }
 }

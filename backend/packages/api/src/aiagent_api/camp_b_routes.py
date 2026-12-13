@@ -527,7 +527,11 @@ def build_camp_b_router(
                 "candidate_pass_rate": suite.candidate_pass_rate,
                 "eval_code_digest": suite.eval_code_digest,
                 "eval_data_digest": suite.eval_data_digest,
-                "failure_reasons": list(getattr(suite, "failure_reasons", ())),
+                "failure_reasons": (
+                    [suite.reject_reason]
+                    if getattr(suite, "reject_reason", None)
+                    else list(getattr(suite, "failure_reasons", ()))
+                ),
             }
         except Exception as exc:
             raise _translate_domain_error(exc) from exc
@@ -832,7 +836,11 @@ def build_camp_b_router(
                 body.version,
                 expected_revision=body.expected_revision,
                 approved_by=s.user_id,
-                approval_digest=body.expected_digest or existing.digest,
+                approval_digest=(
+                    body.expected_digest
+                    if body.expected_digest
+                    else (_ for _ in ()).throw(ValueError("expected_digest is required for recipe approval"))
+                ),
                 approver_is_ai=False,
             )
             return {"recipe_id": rec.recipe_id, "version": rec.version, "status": rec.status, "revision": rec.revision}
@@ -929,7 +937,7 @@ def build_camp_b_router(
                 declared_capabilities=tuple(body.manifest.declared_capabilities),
                 tools=tuple(body.manifest.declared_tools),
                 hooks=tuple(body.manifest.declared_hooks),
-                dependencies=tuple({"name": k, "version": v} for k, v in body.manifest.dependencies.items()),
+                dependencies=tuple({"plugin_id": k, "version_pin": v} for k, v in body.manifest.dependencies.items()),
             )
             scanner = PluginSecurityScanner(builtin_tools=_SERVER_BUILTIN_TOOLS)
             findings = list(scanner.validate_manifest(manifest))
@@ -1095,6 +1103,40 @@ def build_camp_b_router(
         except Exception as exc:
             raise _translate_domain_error(exc) from exc
 
+    @router.post("/v1/extensions/plugins/{plugin_id}/disable")
+    def disable_plugin_package(
+        plugin_id: str,
+        body: PluginActionIn,
+        s: Scope = scope_dep,
+    ) -> dict[str, Any]:
+        ws = _assert_workspace(s, body.workspace_id)
+        store = PostgresPluginStore(get_db())
+        try:
+            cur = store.get_package(s.tenant_id, plugin_id, body.version)
+            if cur is None:
+                raise PluginNotFoundError(f"plugin {plugin_id!r} v{body.version} not found")
+            if cur.workspace_id != ws and not _is_operator(s):
+                raise HTTPException(status_code=403, detail="plugin does not belong to authenticated workspace")
+            rec = store.disable_plugin(
+                s.tenant_id,
+                plugin_id,
+                body.version,
+                expected_revision=body.expected_revision,
+                actor_is_operator=_is_operator(s),
+            )
+            unbound = DEFAULT_PLUGIN_RUNTIME_BINDER.unbind_plugin(
+                tenant_id=s.tenant_id, plugin_id=plugin_id, hook_registry=DEFAULT_TRUSTED_HOOK_HANDLERS
+            )
+            return {
+                "plugin_id": rec.plugin_id,
+                "version": rec.version,
+                "status": rec.status,
+                "revision": rec.revision,
+                "unbound_tools": unbound["revoked_tools"],
+            }
+        except Exception as exc:
+            raise _translate_domain_error(exc) from exc
+
     @router.post("/v1/extensions/plugins/{plugin_id}/rollback")
     def rollback_plugin_package(
         plugin_id: str,
@@ -1228,13 +1270,21 @@ def build_camp_b_router(
     @router.post("/v1/extensions/plugins/publisher-keys/{key_id}/revoke")
     def revoke_publisher_key(
         key_id: str,
+        workspace_id: str | None = Query(default=None),
         s: Scope = scope_dep,
     ) -> dict[str, Any]:
         _assert_human_actor(s)
+        ws = _assert_workspace(s, workspace_id)
         kid = _parse_uuid(key_id, "key_id")
         try:
             ts = PostgresPublisherTrustStore(get_db())
-            rec = ts.revoke_key(tenant_id=s.tenant_id, key_id=kid, revoked_by=s.user_id)
+            rec = ts.revoke_key(
+                tenant_id=s.tenant_id,
+                key_id=kid,
+                revoked_by=s.user_id,
+                actor_is_operator=_is_operator(s),
+                workspace_id=ws,
+            )
             return {
                 "key_id": rec.key_id,
                 "publisher": rec.publisher,
@@ -1251,7 +1301,7 @@ def build_camp_b_router(
         s: Scope = scope_dep,
     ) -> dict[str, Any]:
         _assert_human_actor(s)
-        _assert_workspace(s, body.workspace_id)
+        ws = _assert_workspace(s, body.workspace_id)
         kid = _parse_uuid(key_id, "key_id")
         try:
             ts = PostgresPublisherTrustStore(get_db())
@@ -1261,6 +1311,8 @@ def build_camp_b_router(
                 new_public_key_material=body.new_public_key_material,
                 new_key_format=body.new_key_format,
                 rotated_by=s.user_id,
+                actor_is_operator=_is_operator(s),
+                workspace_id=ws,
             )
             return {
                 "key_id": rec.key_id,
@@ -1315,7 +1367,7 @@ def build_camp_b_router(
         s: Scope = scope_dep,
     ) -> dict[str, Any]:
         _assert_human_actor(s)
-        _assert_workspace(s, body.workspace_id)
+        ws = _assert_workspace(s, body.workspace_id)
         aid = _parse_uuid(approval_id, "approval_id")
         try:
             with get_db().tx(s.tenant_id) as conn:
@@ -1327,6 +1379,7 @@ def build_camp_b_router(
                     reviewer_id=s.user_id,
                     reviewer_is_ai=False,
                     owner_user_id=s.user_id,
+                    workspace_id=ws,
                 )
             return {
                 "approval_id": record.approval_id,
