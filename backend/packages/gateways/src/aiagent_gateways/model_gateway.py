@@ -31,11 +31,11 @@ from aiagent_core.resources import ResourceExhaustedError, ResourceGovernor
 from aiagent_domain import sha256_hex, uuid7
 from aiagent_domain.rpcwire import RpcError
 from aiagent_domain.tools import (
+    ALL_REGISTERED_TOOLS,
     INTERNAL_TOOL_SPECS,
     INTERNAL_TOOLS,
     NIHONGO_AUTHORITY_BOUNDARY,
     PROFILE_TOOLS,
-    TOOLS,
     ToolSpec,
     nihongo_full_for_goal,
     packaged_nihongo_full,
@@ -176,7 +176,7 @@ def _estimate_request_tokens(
     Exact tiktoken is used where available, otherwise a CJK-aware conservative approximation, plus a 10% margin.
     The provider's maximum output (`output_bound`) is always reserved.
     """
-    allowed = {k: TOOLS[k] for k in req.tools if k in TOOLS}
+    allowed = {k: ALL_REGISTERED_TOOLS[k] for k in req.tools if k in ALL_REGISTERED_TOOLS}
     allowed.update({k: INTERNAL_TOOL_SPECS[k] for k in req.tools if k in INTERNAL_TOOL_SPECS})
     if extra_specs and req.stream == "main":
         allowed.update({k: extra_specs[k] for k in req.tools if k in extra_specs})
@@ -864,19 +864,32 @@ class ModelGateway:
         return row.get(key) if isinstance(row, Mapping) else row[idx]
 
     @classmethod
+    def _fetchone_safe(cls, cur: Any) -> Any:
+        fn = getattr(cur, "fetchone", None)
+        if callable(fn):
+            return fn()
+        fa = getattr(cur, "fetchall", None)
+        if callable(fa):
+            rows = fa()
+            return rows[0] if rows else None
+        return None
+
+    @classmethod
     def _table_readable(cls, c: Any, qualified_name: str) -> bool:
-        row = c.execute(
+        cur = c.execute(
             "SELECT (to_regclass(%s) IS NOT NULL AND has_table_privilege(current_user, %s, 'SELECT')) AS ok",
             (qualified_name, qualified_name),
-        ).fetchone()
+        )
+        row = cls._fetchone_safe(cur)
         return bool(cls._row_val(row, "ok"))
 
     @classmethod
     def _runs_has_parent_run_id(cls, c: Any) -> bool:
-        row = c.execute(
+        cur = c.execute(
             "SELECT 1 AS ok FROM information_schema.columns"
             " WHERE table_schema = 'agent' AND table_name = 'runs' AND column_name = 'parent_run_id' LIMIT 1"
-        ).fetchone()
+        )
+        row = cls._fetchone_safe(cur)
         return bool(row)
 
     @classmethod
@@ -1303,7 +1316,7 @@ class ModelGateway:
                     for req_tool in req.tools:
                         if req_tool in surface:
                             continue
-                        spec = TOOLS.get(req_tool)
+                        spec = ALL_REGISTERED_TOOLS.get(req_tool)
                         if spec is None:
                             continue
                         reg_manifest = tool_registry.resolve(req_tool, include_revoked=False)
@@ -2408,7 +2421,7 @@ class ModelGateway:
     ) -> tuple[StreamPrivacyGate, int]:
         # Both normal tools and read-only framework-internal tools must be exposed to the provider
         # with trusted schemas; the runtime may request only names, never supply or broaden schemas.
-        allowed = {k: TOOLS[k] for k in req.tools if k in TOOLS}
+        allowed = {k: ALL_REGISTERED_TOOLS[k] for k in req.tools if k in ALL_REGISTERED_TOOLS}
         allowed.update({k: INTERNAL_TOOL_SPECS[k] for k in req.tools if k in INTERNAL_TOOL_SPECS})
         if extra_specs and req.stream == "main":
             allowed.update({k: extra_specs[k] for k in req.tools if k in extra_specs})

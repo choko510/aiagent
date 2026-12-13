@@ -39,7 +39,7 @@ from aiagent_core.evidence import (
 )
 from aiagent_core.privacy import PRIVACY_DATA_INVENTORY
 from aiagent_domain.tool_registry import build_default_tool_registry
-from aiagent_domain.tools import TOOLS
+from aiagent_domain.tools import ALL_REGISTERED_TOOLS as TOOLS
 from aiagent_gateways.executors import (
     CampDBrowserToolExecutor,
     CampGCanonicalEvidenceExecutor,

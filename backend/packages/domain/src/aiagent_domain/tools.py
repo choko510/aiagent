@@ -605,6 +605,81 @@ TOOLS: dict[str, ToolSpec] = {
         False,
         "camp_a_pipeline",
     ),
+    "browser_takeover_request": ToolSpec(
+        "browser_takeover_request",
+        "Pause run into WAITING_INPUT for Human Takeover (CAPTCHA/MFA/login).",
+        _obj(
+            {
+                **_browser_session_props(),
+                "reason": {"type": "string", "minLength": 1, "maxLength": 512},
+                "challengeKind": {"type": "string", "enum": ["captcha", "mfa", "login", "payment", "other"]},
+                "url": {"type": "string", "minLength": 1, "maxLength": 2048},
+            },
+            [],
+        ),
+        "write_reversible",
+        False,
+        "camp_d_browser",
+        ("web-fetch",),
+    ),
+    "browser_takeover_resume": ToolSpec(
+        "browser_takeover_resume",
+        "Resume managed browser session after verified Human Takeover completion.",
+        _obj(
+            {
+                **_browser_session_props(),
+                "leaseId": {"type": "string", "minLength": 1, "maxLength": 128},
+                "reason": {"type": "string", "minLength": 1, "maxLength": 512},
+            },
+            [],
+        ),
+        "read",
+        False,
+        "camp_d_browser",
+        ("web-fetch",),
+    ),
+    # ------------------------------------------------------------------
+    # W2-05: CAMP-G Artifact Revision & Canonical Evidence Query
+    # ------------------------------------------------------------------
+    "artifact_revision": ToolSpec(
+        "artifact_revision",
+        "Create a revised version of an owner-scoped artifact with lineage and digest verification.",
+        _obj(
+            {
+                "parentArtifactId": {"type": "string", "format": "uuid"},
+                "instructions": {"type": "string", "minLength": 1, "maxLength": 4000},
+                "idempotencyKey": {"type": "string", "minLength": 1, "maxLength": 200},
+                "fileName": {"type": "string", "minLength": 1, "maxLength": 160},
+                "plan": {"type": "object"},
+                "title": {"type": "string", "minLength": 1, "maxLength": 300},
+            },
+            ["parentArtifactId", "instructions"],
+        ),
+        "write_reversible",
+        False,
+        "camp_g_artifact",
+    ),
+    "canonical_evidence_query": ToolSpec(
+        "canonical_evidence_query",
+        "Query authoritative CAMP-G Canonical Evidence records scoped to tenant/owner/workspace.",
+        _obj(
+            {
+                "artifactId": {"type": "string", "format": "uuid"},
+                "evidenceIds": {"type": "array", "items": {"type": "string"}},
+                "claimKey": {"type": "string", "minLength": 1, "maxLength": 256},
+                "goalRevision": {"type": "integer", "minimum": 1},
+            },
+            [],
+        ),
+        "read",
+        False,
+        "camp_g_evidence",
+    ),
+}
+
+
+# W2-05: CAMP-D canonical dotted browser actions (kept separate from Step-3 TOOLS to preserve step4_gate invariant)
+CANONICAL_BROWSER_TOOLS: dict[str, ToolSpec] = {
     # ------------------------------------------------------------------
     # W2-05: CAMP-D Browser Engine Actions, Takeover & Learned Actions
     # ------------------------------------------------------------------
@@ -954,77 +1029,9 @@ TOOLS: dict[str, ToolSpec] = {
         "camp_d_browser",
         ("web-fetch",),
     ),
-    "browser_takeover_request": ToolSpec(
-        "browser_takeover_request",
-        "Pause run into WAITING_INPUT for Human Takeover (CAPTCHA/MFA/login).",
-        _obj(
-            {
-                **_browser_session_props(),
-                "reason": {"type": "string", "minLength": 1, "maxLength": 512},
-                "challengeKind": {"type": "string", "enum": ["captcha", "mfa", "login", "payment", "other"]},
-                "url": {"type": "string", "minLength": 1, "maxLength": 2048},
-            },
-            [],
-        ),
-        "write_reversible",
-        False,
-        "camp_d_browser",
-        ("web-fetch",),
-    ),
-    "browser_takeover_resume": ToolSpec(
-        "browser_takeover_resume",
-        "Resume managed browser session after verified Human Takeover completion.",
-        _obj(
-            {
-                **_browser_session_props(),
-                "leaseId": {"type": "string", "minLength": 1, "maxLength": 128},
-                "reason": {"type": "string", "minLength": 1, "maxLength": 512},
-            },
-            [],
-        ),
-        "read",
-        False,
-        "camp_d_browser",
-        ("web-fetch",),
-    ),
-    # ------------------------------------------------------------------
-    # W2-05: CAMP-G Artifact Revision & Canonical Evidence Query
-    # ------------------------------------------------------------------
-    "artifact_revision": ToolSpec(
-        "artifact_revision",
-        "Create a revised version of an owner-scoped artifact with lineage and digest verification.",
-        _obj(
-            {
-                "parentArtifactId": {"type": "string", "format": "uuid"},
-                "instructions": {"type": "string", "minLength": 1, "maxLength": 4000},
-                "idempotencyKey": {"type": "string", "minLength": 1, "maxLength": 200},
-                "fileName": {"type": "string", "minLength": 1, "maxLength": 160},
-                "plan": {"type": "object"},
-                "title": {"type": "string", "minLength": 1, "maxLength": 300},
-            },
-            ["parentArtifactId", "instructions"],
-        ),
-        "write_reversible",
-        False,
-        "camp_g_artifact",
-    ),
-    "canonical_evidence_query": ToolSpec(
-        "canonical_evidence_query",
-        "Query authoritative CAMP-G Canonical Evidence records scoped to tenant/owner/workspace.",
-        _obj(
-            {
-                "artifactId": {"type": "string", "format": "uuid"},
-                "evidenceIds": {"type": "array", "items": {"type": "string"}},
-                "claimKey": {"type": "string", "minLength": 1, "maxLength": 256},
-                "goalRevision": {"type": "integer", "minimum": 1},
-            },
-            [],
-        ),
-        "read",
-        False,
-        "camp_g_evidence",
-    ),
 }
+
+ALL_REGISTERED_TOOLS: dict[str, ToolSpec] = {**TOOLS, **CANONICAL_BROWSER_TOOLS}
 
 # Profile -> tools the model may see. Framework built-ins are NOT here and are removed by the runtime.
 PROFILE_TOOLS: dict[str, tuple[str, ...]] = {

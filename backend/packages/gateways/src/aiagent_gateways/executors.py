@@ -1278,7 +1278,8 @@ def from_env(db: Any = None, *, sentinel: Any = None) -> dict[str, Executor]:
         from .browser_executor import BrowserSessionExecutor
         from .extraction_executor import WebExtractionToolExecutor
 
-        web_exec = PersistingWebExtractionExecutor(WebExtractionToolExecutor(db), db=db)
+        inner_web_exec = WebExtractionToolExecutor(db)
+        web_exec = PersistingWebExtractionExecutor(inner_web_exec, db=db) if db is not None else inner_web_exec
         out["web_extraction"] = web_exec
         http_fetch = out.get("http_fetch")
         if isinstance(http_fetch, HttpFetchExecutor):

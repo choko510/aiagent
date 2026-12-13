@@ -13,6 +13,7 @@ services:
     image: "aiagent/all:${TAG:-dev}"
     environment:
       AIAGENT_PROFILE: development
+      AIAGENT_SEARCH_BACKEND: mock
       AIAGENT_BROWSER_ALLOWED_WEB_HOSTS: portal
       AIAGENT_WEB_FETCH_ALLOW_PRIVATE: "10.250.250.10"
       AIAGENT_RUST_WEB_DIST_DIR: ${AIAGENT_RUST_WEB_DIST_DIR:-/opt/aiagent/rust-web-dist}

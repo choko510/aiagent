@@ -24,6 +24,7 @@ from aiagent_core.control import Claim
 from aiagent_core.rpc import RpcClient
 from aiagent_domain.rpcwire import RpcError
 from aiagent_domain.tools import (
+    ALL_REGISTERED_TOOLS,
     NIHONGO_AUTHORITY_BOUNDARY,
     PROFILE_TOOLS,
     SKILLS_DIR,
@@ -1778,7 +1779,9 @@ class DurableSubagentMiddleware(AgentMiddleware):
         if isinstance(requested_tools, list):
             child_tools = frozenset(str(x) for x in requested_tools if str(x)) & parent_surface
         else:
-            child_tools = frozenset(t for t in parent_surface if t in TOOLS and TOOLS[t].risk_class == "read")
+            child_tools = frozenset(
+                t for t in parent_surface if t in ALL_REGISTERED_TOOLS and ALL_REGISTERED_TOOLS[t].risk_class == "read"
+            )
         child_tools = child_tools - forbidden - frozenset({"task"})
 
         # Budget reservation: default to min(remaining/2, 50_000) or explicit child budget

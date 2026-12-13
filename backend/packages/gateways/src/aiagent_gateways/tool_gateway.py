@@ -41,7 +41,7 @@ from aiagent_core.resources import ResourceClass, ResourceExhaustedError, Resour
 from aiagent_core.step4_gate import is_reserved_tool
 from aiagent_domain import canonical_json, is_uuid7, sha256_hex, uuid7
 from aiagent_domain.rpcwire import RpcError
-from aiagent_domain.tools import INTERNAL_TOOLS, PROFILE_TOOLS, TOOLS, ToolSpec
+from aiagent_domain.tools import ALL_REGISTERED_TOOLS, INTERNAL_TOOLS, PROFILE_TOOLS, TOOLS, ToolSpec
 from aiagent_mcp_adapter.canonical import digest
 from aiagent_mcp_adapter.contracts import RegistrySnapshot, ToolEntry, ToolRef
 from aiagent_mcp_adapter.errors import McpError
@@ -1281,7 +1281,9 @@ class ToolGateway:
             return await asyncio.to_thread(self._deny, claim, tool_call_id, tool, "DEVELOPMENT_ONLY", stream)
         # STEP 4 names must remain fail-closed even if a registry/profile changes
         # before the PostgreSQL, Run/Goal/fence, effect-ledger and Sentinel adapters exist.
-        if is_reserved_tool(tool) and not (tool in TOOLS and TOOLS[tool].executor == "camp_d_browser"):
+        if is_reserved_tool(tool) and not (
+            tool in ALL_REGISTERED_TOOLS and ALL_REGISTERED_TOOLS[tool].executor == "camp_d_browser"
+        ):
             return await asyncio.to_thread(self._deny, claim, tool_call_id, tool, "STEP4_NOT_INTEGRATED", stream)
         pending = await asyncio.to_thread(self._load_durable_mcp_pending, claim, tool_call_id)
         if pending is not None:
@@ -1344,7 +1346,7 @@ class ToolGateway:
 
         if get_tool_registry().is_revoked(tool):
             return await asyncio.to_thread(self._deny, claim, tool_call_id, tool, "TOOL_REVOKED", stream)
-        spec = TOOLS.get(tool)
+        spec = ALL_REGISTERED_TOOLS.get(tool)
         if spec is None:
             return self._deny(claim, tool_call_id, tool, "unknown tool", stream)
         if not Draft202012Validator(spec.parameters).is_valid(args):
@@ -1556,7 +1558,7 @@ class ToolGateway:
         spec: ToolSpec | None = None,
         mcp_context: McpCallContext | None = None,
     ) -> dict[str, Any]:
-        spec = spec or TOOLS[tool]
+        spec = spec or ALL_REGISTERED_TOOLS[tool]
         executor = self._executor_for(spec)
         bind_fn = getattr(executor, "bind_request", None) if executor is not None else None
         bound_form: dict[str, Any] | None = None
@@ -2125,7 +2127,7 @@ class ToolGateway:
         spec: ToolSpec | None = None,
         mcp_context: McpCallContext | None = None,
     ) -> dict[str, Any]:
-        spec = spec or TOOLS[tool]
+        spec = spec or ALL_REGISTERED_TOOLS[tool]
         effect_key = f"{claim.tenant_id}:{intent['id']}"
         with self.db.tx() as c:
             prev = c.execute(
@@ -3407,7 +3409,7 @@ class ToolGateway:
             raise RpcError("NOT_FOUND")
         if initial["status_code"] not in ("UNKNOWN", "SENDING"):
             return {"status": initial["status_code"]}
-        spec = TOOLS[initial["tool_key"]]
+        spec = ALL_REGISTERED_TOOLS[initial["tool_key"]]
         if spec.risk_class != "read" and initial.get("side_effect_outcome") not in ("SENDING", "UNKNOWN"):
             return {"status": initial["status_code"]}
         executor = self.executors.get(spec.executor)
