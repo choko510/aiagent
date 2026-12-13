@@ -92,9 +92,7 @@ def resolve_persistent_goal_policy(
             if isinstance(ab, dict):
                 approval_tools.update(
                     _normalize_str_set(
-                        ab.get("required_approvals")
-                        or ab.get("approval_required_tools")
-                        or ab.get("tools")
+                        ab.get("required_approvals") or ab.get("approval_required_tools") or ab.get("tools")
                     )
                 )
                 if bool(ab.get("require_approval") or ab.get("approval_required") or ab.get("require_all")):
@@ -110,9 +108,7 @@ def resolve_persistent_goal_policy(
                     allowed_providers = _normalize_str_set(raw_ap, lower=True)
                 approval_tools.update(
                     _normalize_str_set(
-                        cj.get("required_approvals")
-                        or cj.get("requiredApprovals")
-                        or cj.get("approval_required_tools")
+                        cj.get("required_approvals") or cj.get("requiredApprovals") or cj.get("approval_required_tools")
                     )
                 )
                 if bool(cj.get("require_approval") or cj.get("approval_required")):
@@ -250,7 +246,11 @@ def resolve_root_run_and_budget(
     ).fetchone()
     budget_cap: int | None = None
     if budget_row is not None:
-        caps = [int(v) for v in (budget_row["max_cost_micro_usd"], budget_row["spec_budget_micro_usd"]) if v is not None]
+        caps = [
+            int(v)
+            for v in (budget_row.get("max_cost_micro_usd"), budget_row.get("spec_budget_micro_usd"))
+            if v is not None
+        ]
         if caps:
             budget_cap = min(caps)
 

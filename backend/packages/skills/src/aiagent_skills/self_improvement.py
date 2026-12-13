@@ -749,9 +749,11 @@ class PostgresSelfImprovementStore:
         from contextlib import nullcontext
 
         tx_cm = nullcontext(conn) if conn is not None else self.db.tx(tenant_id)
+
         def _is_valid_uuid(val: str) -> bool:
             try:
                 import uuid as _uuid_mod
+
                 _uuid_mod.UUID(str(val))
                 return True
             except Exception:

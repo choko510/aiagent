@@ -433,8 +433,6 @@ def build_safe_http_fetch_fn(
     return _fetch
 
 
-
-
 def build_gateway_radar_fetch_fn(
     *,
     gateway_fetch: Callable[[str, str, str], Mapping[str, Any]],

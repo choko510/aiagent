@@ -492,7 +492,6 @@ pub const ROUTE_FEEDBACK_RECEIPTS: &str = "/v1/feedback-learning/receipts";
 pub const ROUTE_FEEDBACK_ERASE: &str = "/v1/feedback-learning/erase";
 pub const ROUTE_BROWSER_LEARNED_ACTIONS: &str = "/v1/browser/learned-actions";
 
-
 pub fn route_marketplace_item_detail(item_id: &str) -> Result<String, &'static str> {
     Ok(format!(
         "{ROUTE_MARKETPLACE_CATALOG}/{}",

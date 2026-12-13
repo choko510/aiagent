@@ -2429,7 +2429,13 @@ class ModelGateway:
         goal_policy = None
         req_tid = getattr(req, "tenant_id", None)
         req_task_id = getattr(req, "task_id", None)
-        if getattr(self, "db", None) is not None and isinstance(req_tid, str) and req_tid and isinstance(req_task_id, str) and req_task_id:
+        if (
+            getattr(self, "db", None) is not None
+            and isinstance(req_tid, str)
+            and req_tid
+            and isinstance(req_task_id, str)
+            and req_task_id
+        ):
             from .goal_authority import enforce_goal_policy, resolve_persistent_goal_policy
 
             def _load_mg_goal_policy() -> Any:
@@ -2442,11 +2448,7 @@ class ModelGateway:
             ok_state, state_reason = enforce_goal_policy(goal_policy)
             if not ok_state:
                 raise RpcError(state_reason)
-            allowed = {
-                k: v
-                for k, v in allowed.items()
-                if enforce_goal_policy(goal_policy, tool_name=k)[0]
-            }
+            allowed = {k: v for k, v in allowed.items() if enforce_goal_policy(goal_policy, tool_name=k)[0]}
         tool_schemas = [allowed[k].provider_schema() for k in req.tools if k in allowed]
         msg_chars = _estimate_request_chars(req)
         if req.stream == "verify":
@@ -2462,9 +2464,9 @@ class ModelGateway:
                 filtered_candidates = [
                     r
                     for r in candidates
-                    if enforce_goal_policy(
-                        goal_policy, provider_id=getattr(r, "provider", None), check_provider=True
-                    )[0]
+                    if enforce_goal_policy(goal_policy, provider_id=getattr(r, "provider", None), check_provider=True)[
+                        0
+                    ]
                 ]
                 if not filtered_candidates:
                     raise RpcError("GOAL_PROVIDER_NOT_ALLOWED")

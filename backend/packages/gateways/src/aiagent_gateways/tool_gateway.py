@@ -1324,7 +1324,10 @@ class ToolGateway:
                 )
                 intent_tool_key = f"plugin.{hashlib.sha256(tool.encode('utf-8')).hexdigest()[:32]}"
                 needs_approval = bool(
-                    (reg_manifest is not None and (reg_manifest.approval_required or reg_manifest.risk_class == "external_irreversible"))
+                    (
+                        reg_manifest is not None
+                        and (reg_manifest.approval_required or reg_manifest.risk_class == "external_irreversible")
+                    )
                     or resolved_meta.get("approval_required")
                     or goal_policy.require_all_approvals
                     or tool in goal_policy.approval_required_tools
@@ -1412,11 +1415,13 @@ class ToolGateway:
                 if callable(raw_ex):
                     ex_fn = raw_ex
                 elif hasattr(raw_ex, "invoke"):
+
                     def _invoke_exec(a: dict[str, Any], _e: Any = raw_ex, _t: str = tool) -> Any:
                         return _e.invoke(_t, a)
 
                     ex_fn = _invoke_exec
                 elif hasattr(raw_ex, "execute"):
+
                     def _exec_fn(a: dict[str, Any], _e: Any = raw_ex, _tc: str = tool_call_id) -> Any:
                         return _e.execute(_tc, a, None)
 

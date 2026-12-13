@@ -83,7 +83,9 @@ class _FakeClock:
         self._now = self._now + delta
 
 
-def _create_task(api_db: Database, scope: Scope, goal: str, *, budget_micro_usd: int | None = None, owner_db: Database | None = None) -> tuple[str, str]:
+def _create_task(
+    api_db: Database, scope: Scope, goal: str, *, budget_micro_usd: int | None = None, owner_db: Database | None = None
+) -> tuple[str, str]:
     with api_db.tx(scope.tenant_id) as conn:
         res = commands.create_task_tx(
             conn,
@@ -265,7 +267,9 @@ def test_w3_i02_and_b02_unified_worker_authority_and_experience_concurrency() ->
 
         # 2. Stale restore_incarnation MUST be rejected by RuntimeWorker._capture_verified_experience_post_task
         with owner_db.tx() as conn:
-            conn.execute("UPDATE agent.schema_control SET restore_incarnation = restore_incarnation + 1 WHERE singleton")
+            conn.execute(
+                "UPDATE agent.schema_control SET restore_incarnation = restore_incarnation + 1 WHERE singleton"
+            )
         worker = RuntimeWorker(rt_db, runtime=None, worker_id="w-w3-b02")
         assert (
             worker._capture_verified_experience_post_task(
@@ -356,7 +360,9 @@ def test_w3_b01_plugin_full_tool_gateway_authority_cross_process_and_restart() -
             trust_level="trusted_publisher",
             initial_status="quarantined",
         )
-        pkg = pstore.submit_for_review(tenant_id=tid, plugin_id="w3calc", version="1.0.0", expected_revision=pkg.revision)
+        pkg = pstore.submit_for_review(
+            tenant_id=tid, plugin_id="w3calc", version="1.0.0", expected_revision=pkg.revision
+        )
         pkg = pstore.approve_plugin(
             tenant_id=tid,
             plugin_id="w3calc",
@@ -370,7 +376,9 @@ def test_w3_b01_plugin_full_tool_gateway_authority_cross_process_and_restart() -
 
         tk = PluginRuntimeBinder.tool_key_for(tenant_id=tid, workspace_id=ws, plugin_id="w3calc", tool_name="eval_expr")
         scope = Scope(tid, uid, ws)
-        task_id, run_id = _create_task(api_db, scope, "Run plugin after gateway restart", budget_micro_usd=50_000, owner_db=owner_db)
+        task_id, run_id = _create_task(
+            api_db, scope, "Run plugin after gateway restart", budget_micro_usd=50_000, owner_db=owner_db
+        )
         claim = control.claim_run(rt_db, tid, run_id, "w-w3-b01", lease_s=60.0)
 
         def _propose(tc_id: str, args_d: dict[str, Any]) -> None:
@@ -398,7 +406,9 @@ def test_w3_b01_plugin_full_tool_gateway_authority_cross_process_and_restart() -
         _propose("tc-no-exec", {"q": "2+2"})
         res1 = asyncio.run(gw_no_exec.submit(claim, "tc-no-exec", tk, {"q": "2+2"}))
         assert res1["status"] == "DENIED"
-        assert "PLUGIN_EXECUTOR_UNAVAILABLE" in str((res1.get("result") or {}).get("error") or res1.get("errorCode") or "")
+        assert "PLUGIN_EXECUTOR_UNAVAILABLE" in str(
+            (res1.get("result") or {}).get("error") or res1.get("errorCode") or ""
+        )
 
         # 2. With real executor & NO in-memory binder -> hydrates from PostgreSQL and records durable tool_intent
         exec_obj = _RealPluginExec()
@@ -605,7 +615,13 @@ def test_w3_c01_c02_c03_radar_gateway_sentinel_goal_policy_and_tz_budget(monkeyp
             return f"permit:{url}"
 
         def _gateway_fetch(url: str, provider_id: str, permit: str) -> dict[str, Any]:
-            return {"status": 200, "body": f"fetched:{url}", "headers": {}, "permit": permit, "provider_id": provider_id}
+            return {
+                "status": 200,
+                "body": f"fetched:{url}",
+                "headers": {},
+                "permit": permit,
+                "provider_id": provider_id,
+            }
 
         gw_fetch = build_gateway_radar_fetch_fn(
             gateway_fetch=_gateway_fetch,
@@ -726,8 +742,12 @@ def test_w3_f01_f02_root_run_budget_and_mcp_write_effect_authority() -> None:
         owner_db = Database(env.owner)
 
         scope = Scope(tid, uid, ws)
-        parent_task, parent_run = _create_task(api_db, scope, "Parent root run", budget_micro_usd=10_000, owner_db=owner_db)
-        child_task, child_run = _create_task(api_db, scope, "Child delegated run", budget_micro_usd=50_000, owner_db=owner_db)
+        parent_task, parent_run = _create_task(
+            api_db, scope, "Parent root run", budget_micro_usd=10_000, owner_db=owner_db
+        )
+        child_task, child_run = _create_task(
+            api_db, scope, "Child delegated run", budget_micro_usd=50_000, owner_db=owner_db
+        )
 
         # Link child_run -> parent_run in agent.subagent_delegations
         with owner_db.tx() as conn:
@@ -834,7 +854,9 @@ def test_w3_i06_cross_campaign_feedback_notifications_privacy_and_rust_routes() 
                 consumer_task_id=goal["id"],
                 consumer_kind="camp_c_goal",
             )
-            assert "excluded_merchants" not in json.dumps(res_after.get("effective", res_after.get("entries", [])), default=str)
+            assert "excluded_merchants" not in json.dumps(
+                res_after.get("effective", res_after.get("entries", [])), default=str
+            )
 
         # 2. Scenario 8: Notification classification -> Quiet Hours -> Digest -> Outbox
         # 2026-12-13 14:30 UTC == 23:30 JST (inside Quiet Hours 22:00-07:00)

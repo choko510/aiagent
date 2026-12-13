@@ -511,7 +511,10 @@ class RuntimeWorker:
                     workspace_id=task_ws_id,
                 )
                 run_chain = MiddlewareChain(
-                    [*list(getattr(base_run_chain, "_middlewares", ())), _PersistentGoalAuthorityMiddleware(self, claim, goal_spec)]
+                    [
+                        *list(getattr(base_run_chain, "_middlewares", ())),
+                        _PersistentGoalAuthorityMiddleware(self, claim, goal_spec),
+                    ]
                 )
 
                 # R16-03 (B-03/B-10): Resolve active approved skill & typed feedback on normal runtime path
@@ -1478,10 +1481,9 @@ class RuntimeWorker:
                     return None
                 if int(row["lease_epoch"]) != claim.lease_epoch:
                     return None
-                if (
-                    int(row["run_restore_incarnation"]) != int(row["current_restore_incarnation"])
-                    or int(row["run_restore_incarnation"]) != int(claim.restore_incarnation)
-                ):
+                if int(row["run_restore_incarnation"]) != int(row["current_restore_incarnation"]) or int(
+                    row["run_restore_incarnation"]
+                ) != int(claim.restore_incarnation):
                     return None
                 ws_id = str(row["workspace_id"])
 

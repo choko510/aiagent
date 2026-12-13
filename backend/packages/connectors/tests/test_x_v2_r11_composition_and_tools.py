@@ -187,8 +187,55 @@ async def test_connector_tool_executor_discovers_and_executes_x_v2_search(monkey
         official_api_configured=True,
     )
 
+    from contextlib import contextmanager
+
+    class _FakeRunRowCursor:
+        def __init__(self, row: dict[str, object] | None) -> None:
+            self._row = row
+
+        def fetchone(self) -> dict[str, object] | None:
+            return self._row
+
+        def fetchall(self) -> list[dict[str, object]]:
+            return []
+
+    class _FakeRunConn:
+        def execute(self, sql: str, params: tuple[object, ...] = ()) -> _FakeRunRowCursor:
+            if "agent.schema_control" in sql:
+                return _FakeRunRowCursor(
+                    {
+                        "owner_user_id": "owner-r11",
+                        "workspace_id": "ws-r11",
+                        "goal_revision": 1,
+                        "active_run_id": "run-r11",
+                        "lease_epoch": 1,
+                        "lease_owner_ref": "worker-r11",
+                        "lease_valid": True,
+                        "restore_incarnation": 1,
+                        "cancel_requested": False,
+                        "pause_requested": False,
+                        "status_code": "RUNNING",
+                        "current_incarnation": 1,
+                    }
+                )
+            if "FROM agent.runs" in sql and "SELECT id" in sql:
+                return _FakeRunRowCursor({"id": str(params[1]) if len(params) > 1 else "run-r11"})
+            if "FROM agent.runs" in sql:
+                return _FakeRunRowCursor({"max_cost_micro_usd": 100_000, "spec_budget_micro_usd": None})
+            return _FakeRunRowCursor(None)
+
+        @contextmanager
+        def transaction(self):
+            yield self
+
+    class _FakeRunDB:
+        @contextmanager
+        def tx(self, tenant: str | None = None):
+            del tenant
+            yield _FakeRunConn()
+
     executor = ConnectorToolExecutor(
-        db=None,
+        db=_FakeRunDB(),  # type: ignore[arg-type]
         crypto=_test_crypto(),
         x_bundle=bundle,
     )

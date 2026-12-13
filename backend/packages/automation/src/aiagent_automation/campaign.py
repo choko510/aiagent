@@ -455,7 +455,10 @@ class CampaignController:
         from zoneinfo import ZoneInfo
 
         tz: tzinfo
-        tz_name = str(getattr(c, "timezone_id", None) or getattr(c.plan.policy, "timezone_id", None) or "UTC").strip() or "UTC"
+        tz_name = (
+            str(getattr(c, "timezone_id", None) or getattr(c.plan.policy, "timezone_id", None) or "UTC").strip()
+            or "UTC"
+        )
         try:
             tz = ZoneInfo(tz_name)
         except Exception:

@@ -417,16 +417,12 @@ class ConnectorToolExecutor:
             raise ExecutorFailed("ROOT_RUN_UNRESOLVED")
         with self.db.tx(tenant=claim.tenant_id) as c:
             try:
-                root_run_id, root_budget_cap, root_spent = resolve_root_run_and_budget(
-                    c, claim.tenant_id, claim.run_id
-                )
+                root_run_id, root_budget_cap, root_spent = resolve_root_run_and_budget(c, claim.tenant_id, claim.run_id)
             except RootRunUnresolvedError as exc:
                 raise ExecutorFailed(exc.code) from exc
             if root_budget_cap is not None and root_spent >= root_budget_cap:
                 raise ExecutorFailed("ROOT_RUN_BUDGET_EXHAUSTED")
-            goal_policy = resolve_persistent_goal_policy(
-                c, claim.tenant_id, claim.task_id, claim.goal_revision
-            )
+            goal_policy = resolve_persistent_goal_policy(c, claim.tenant_id, claim.task_id, claim.goal_revision)
             ok_goal, goal_reason = enforce_goal_policy(
                 goal_policy,
                 tool_name="connector_call",

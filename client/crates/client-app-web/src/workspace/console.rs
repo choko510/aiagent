@@ -2001,7 +2001,9 @@ pub fn apply_console_subtab_payload(ws: &mut ProductWorkspaceState, sub: Console
                     let enabled = v
                         .get("enabled")
                         .and_then(|x| x.as_bool())
-                        .unwrap_or_else(|| lifecycle_state == Some("published") || status == "active");
+                        .unwrap_or_else(|| {
+                            lifecycle_state == Some("published") || status == "active"
+                        });
                     let auth_mode = v
                         .get("auth_mode")
                         .or_else(|| v.get("authMode"))

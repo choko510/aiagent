@@ -2726,11 +2726,12 @@ pub fn parse_connector_oauth_start_response(
     raw: &str,
     fallback_provider_id: &str,
 ) -> Result<ConnectorOAuthStartResponse, ContractError> {
-    let val: Value = serde_json::from_str(raw).map_err(|e| ContractError::InvalidContractValue {
-        operation: "connector_oauth_start_response",
-        field: "body",
-        reason: e.to_string(),
-    })?;
+    let val: Value =
+        serde_json::from_str(raw).map_err(|e| ContractError::InvalidContractValue {
+            operation: "connector_oauth_start_response",
+            field: "body",
+            reason: e.to_string(),
+        })?;
     let auth_url = val
         .get("authorizationUrl")
         .and_then(|v| v.as_str())
@@ -2788,8 +2789,16 @@ pub fn validate_oauth_callback_post_message(
             reason: "unexpected postMessage type".to_owned(),
         });
     }
-    let pid = require_non_empty("connector_oauth_callback_message", "providerId", provider_id)?;
-    if pid.len() > 64 || !pid.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
+    let pid = require_non_empty(
+        "connector_oauth_callback_message",
+        "providerId",
+        provider_id,
+    )?;
+    if pid.len() > 64
+        || !pid
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    {
         return Err(ContractError::InvalidContractValue {
             operation: "connector_oauth_callback_message",
             field: "providerId",
@@ -3626,12 +3635,18 @@ mod tests {
         )
         .expect("valid start response");
         assert_eq!(parsed.provider_id, "github_readonly");
-        assert!(parsed.authorization_url.starts_with("https://idp.example.test/authorize"));
-        assert!(parse_connector_oauth_start_response(
-            r#"{"authorizationUrl":"javascript:alert(1)","state":"s1"}"#,
-            "github_readonly",
-        )
-        .is_err());
+        assert!(
+            parsed
+                .authorization_url
+                .starts_with("https://idp.example.test/authorize")
+        );
+        assert!(
+            parse_connector_oauth_start_response(
+                r#"{"authorizationUrl":"javascript:alert(1)","state":"s1"}"#,
+                "github_readonly",
+            )
+            .is_err()
+        );
 
         let (pid, body) = validate_oauth_callback_post_message(
             "https://app.example.test",
@@ -3645,16 +3660,18 @@ mod tests {
         .expect("same-origin callback accepted");
         assert_eq!(pid, "github_readonly");
         assert_eq!(body["code"], "code-xyz");
-        assert!(validate_oauth_callback_post_message(
-            "https://evil.example.test",
-            "https://app.example.test",
-            "aiagent:oauth_callback",
-            "github_readonly",
-            "code-xyz",
-            "state-xyz",
-            "https://app.example.test/v1/connectors/providers/github_readonly/oauth/callback",
-        )
-        .is_err());
+        assert!(
+            validate_oauth_callback_post_message(
+                "https://evil.example.test",
+                "https://app.example.test",
+                "aiagent:oauth_callback",
+                "github_readonly",
+                "code-xyz",
+                "state-xyz",
+                "https://app.example.test/v1/connectors/providers/github_readonly/oauth/callback",
+            )
+            .is_err()
+        );
     }
 
     #[test]
