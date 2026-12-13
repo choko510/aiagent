@@ -317,8 +317,33 @@ def test_r13_02_hooks_recipes_plugins_api_and_runtime_lifecycle() -> None:
         )
         assert ok_hook.status_code == 201
 
+        from aiagent_domain.middleware_contract import MiddlewareDecision
+
+        async def _trusted_allow_handler(ctx: MiddlewareContext, payload: dict[str, object]) -> MiddlewareDecision:
+            return MiddlewareDecision(allow=True, middleware_name="hook:audit-before-tool", reason="trusted_ok")
+
         worker = RuntimeWorker(rt_db, runtime=None, worker_id="w-hooks")
-        restored = worker.restore_workspace_hooks(tenant_id=tid, workspace_id=ws)
+        # Without a trusted handler, fail-closed hook denies execution (R16-04 / B-04)
+        worker.restore_workspace_hooks(tenant_id=tid, workspace_id=ws)
+        dec_missing = asyncio.run(
+            worker.middleware_chain.run(
+                MiddlewareContext(
+                    run_id="run-missing-handler",
+                    tenant_id=tid,
+                    workspace_id=ws,
+                    phase=MiddlewarePhase.BEFORE_TOOL,
+                    tool_name="read_docs",
+                    lease_epoch=1,
+                )
+            )
+        )
+        assert dec_missing.allow is False
+
+        restored = worker.restore_workspace_hooks(
+            tenant_id=tid,
+            workspace_id=ws,
+            handler_resolver=lambda rec: _trusted_allow_handler if rec.hook_id == "audit-before-tool" else None,
+        )
         assert "audit-before-tool" in restored
 
         # Benchmark hook dispatch p95 latency
@@ -330,6 +355,7 @@ def test_r13_02_hooks_recipes_plugins_api_and_runtime_lifecycle() -> None:
                     MiddlewareContext(
                         run_id=f"run-bench-{i}",
                         tenant_id=tid,
+                        workspace_id=ws,
                         phase=MiddlewarePhase.BEFORE_TOOL,
                         tool_name="read_docs",
                         lease_epoch=1,
@@ -345,12 +371,17 @@ def test_r13_02_hooks_recipes_plugins_api_and_runtime_lifecycle() -> None:
         # Revoke hook -> restored chain fails closed
         rev_hook = client.post("/v1/extensions/hooks/audit-before-tool/revoke", json={"expected_revision": 1})
         assert rev_hook.status_code == 200
-        worker.restore_workspace_hooks(tenant_id=tid, workspace_id=ws)
+        worker.restore_workspace_hooks(
+            tenant_id=tid,
+            workspace_id=ws,
+            handler_resolver=lambda rec: _trusted_allow_handler if rec.hook_id == "audit-before-tool" else None,
+        )
         dec_rev = asyncio.run(
             worker.middleware_chain.run(
                 MiddlewareContext(
                     run_id="run-after-revoke",
                     tenant_id=tid,
+                    workspace_id=ws,
                     phase=MiddlewarePhase.BEFORE_TOOL,
                     tool_name="read_docs",
                     lease_epoch=1,
@@ -403,10 +434,45 @@ def test_r13_02_hooks_recipes_plugins_api_and_runtime_lifecycle() -> None:
             == 200
         )
 
-        # 3. Plugins: real HMAC signature verification -> submitter self-approval blocked -> distinct reviewer approves -> install -> enable -> revoke
-        secret = "camp-b-plugin-signing-key"
-        digest = hashlib.sha256(b"plugin-bundle-v1").hexdigest()
-        sig_hex = hmac.new(secret.encode("utf-8"), digest.encode("utf-8"), hashlib.sha256).hexdigest()
+        # 3. Plugins: Publisher Trust Store Ed25519 verification + real ZIP archive -> distinct reviewer approves -> install -> enable -> revoke
+        import base64
+        import io
+        import zipfile
+        from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+        from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
+        from aiagent_skills.plugin_lifecycle import PluginManifest, compute_plugin_signing_payload
+
+        priv = Ed25519PrivateKey.generate()
+        pub_hex = priv.public_key().public_bytes(Encoding.Raw, PublicFormat.Raw).hex()
+        reg_key = client.post(
+            "/v1/extensions/plugins/publisher-keys",
+            json={
+                "workspace_id": ws,
+                "publisher": "acme",
+                "key_alg": "ed25519",
+                "key_format": "raw_hex",
+                "public_key_material": pub_hex,
+                "trust_level": "self_signed",
+            },
+        )
+        assert reg_key.status_code == 201
+
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as zf:
+            zf.writestr("plugin.json", '{"plugin_id": "acme-helper", "version": "1.0.0"}')
+        archive_bytes = buf.getvalue()
+        digest = hashlib.sha256(archive_bytes).hexdigest()
+        manifest_obj = PluginManifest(
+            plugin_id="acme-helper",
+            version="1.0.0",
+            publisher="acme",
+            license="MIT",
+            compat_min_schema=70,
+            compat_max_schema=80,
+            declared_capabilities=("read_docs",),
+        )
+        signing_payload = compute_plugin_signing_payload(digest, manifest_obj)
+        sig_hex = priv.sign(signing_payload.encode("utf-8")).hex()
         plg = client.post(
             "/v1/extensions/plugins/quarantine",
             json={
@@ -422,7 +488,7 @@ def test_r13_02_hooks_recipes_plugins_api_and_runtime_lifecycle() -> None:
                 },
                 "content_digest": digest,
                 "signature_hex": sig_hex,
-                "hmac_secret": secret,
+                "archive_b64": base64.b64encode(archive_bytes).decode("ascii"),
             },
         )
         assert plg.status_code == 201

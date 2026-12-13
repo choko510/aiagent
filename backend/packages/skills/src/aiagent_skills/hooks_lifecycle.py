@@ -18,6 +18,7 @@ import json
 import re
 import time
 import uuid
+from collections import OrderedDict
 from collections.abc import Awaitable, Callable, Collection, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -28,9 +29,9 @@ from typing import Any
 import psycopg
 from aiagent_core.db import Database
 from aiagent_domain.ids import utc_instant
-from aiagent_runtime.middleware import (
+from aiagent_domain.middleware_contract import (
     HookRegistration,
-    MiddlewareChain,
+    MiddlewareChainProtocol,
     MiddlewareContext,
     MiddlewareDecision,
     MiddlewarePhase,
@@ -703,6 +704,7 @@ class ManagedRuntimeHookExtension:
         circuit_breaker_threshold: int = 3,
         circuit_breaker_cooldown_s: float = 30.0,
         max_recursion_depth: int = 2,
+        max_seen_events: int = 1024,
     ) -> None:
         if record.priority < MIN_HOOK_PRIORITY:
             raise HookValidationError(f"hook {record.hook_id!r} priority {record.priority} < {MIN_HOOK_PRIORITY}")
@@ -715,7 +717,8 @@ class ManagedRuntimeHookExtension:
         self._semaphore = asyncio.Semaphore(record.max_concurrency)
         self._consecutive_failures = record.circuit_breaker_failures
         self._open_until: datetime | None = _parse_iso_dt(record.circuit_breaker_open_until)
-        self._seen_events: set[tuple[str, str, str]] = set()
+        self._max_seen_events = max(1, int(max_seen_events))
+        self._seen_events: OrderedDict[tuple[str, str, str], None] = OrderedDict()
         self._active_count = 0
         self.peak_concurrency = 0
 
@@ -795,6 +798,15 @@ class ManagedRuntimeHookExtension:
     async def on_phase(self, ctx: MiddlewareContext) -> MiddlewareDecision:
         started = time.monotonic()
         mw_name = f"hook:{self._record.hook_id}"
+        # 0. Strict Tenant & Workspace isolation (R16-04 / B-04)
+        if ctx.tenant_id != self._record.tenant_id:
+            return MiddlewareDecision(allow=True, middleware_name=mw_name, reason="tenant_scope_skip")
+        if (
+            self._record.authority_scope == "workspace"
+            and ctx.workspace_id is not None
+            and ctx.workspace_id != self._record.workspace_id
+        ):
+            return MiddlewareDecision(allow=True, middleware_name=mw_name, reason="workspace_scope_skip")
         redacted = redact_middleware_context(ctx)
         redacted_digest = str(redacted["redacted_context_digest"])
 
@@ -869,6 +881,7 @@ class ManagedRuntimeHookExtension:
         if event_id is not None:
             dedup_key = (ctx.run_id, ctx.phase.value, str(event_id))
             if dedup_key in self._seen_events:
+                self._seen_events.move_to_end(dedup_key)
                 decision = MiddlewareDecision(
                     allow=True,
                     middleware_name=mw_name,
@@ -876,7 +889,9 @@ class ManagedRuntimeHookExtension:
                 )
                 self._emit_receipt(ctx, redacted_digest, decision, int((time.monotonic() - started) * 1000))
                 return decision
-            self._seen_events.add(dedup_key)
+            self._seen_events[dedup_key] = None
+            while len(self._seen_events) > self._max_seen_events:
+                self._seen_events.popitem(last=False)
 
         # 5. Bounded concurrency semaphore + timeout + error isolation
         timeout_s = max(MIN_TIMEOUT_MS, live_record.timeout_ms) / 1000.0
@@ -939,7 +954,7 @@ async def _revoked_noop_handler(ctx: MiddlewareContext, redacted: dict[str, Any]
 
 def restore_hooks_into_chain(
     conn: Database | psycopg.Connection[Any],
-    chain: MiddlewareChain,
+    chain: MiddlewareChainProtocol,
     *,
     tenant_id: str,
     workspace_id: str,
@@ -1004,3 +1019,50 @@ def restore_hooks_into_chain(
         chain.register_hook(reg)
         restored.append(reg)
     return restored
+
+
+class TrustedHookHandlerRegistry:
+    """Trusted resolver mapping persisted HookRecords to approved executable handlers (R16-04 / B-04).
+
+    Never fabricates an allow=True audit-only stub for unknown hooks. Unregistered handlers
+    return None so fail-closed hooks deny execution rather than silently passing.
+    """
+
+    def __init__(self) -> None:
+        self._by_key: dict[tuple[str, str, str], HookCallback] = {}
+        self._by_hook_id: dict[str, HookCallback] = {}
+
+    def register(
+        self,
+        *,
+        hook_id: str,
+        handler: HookCallback,
+        source_kind: str | None = None,
+        source_id: str | None = None,
+    ) -> None:
+        if source_kind and source_id:
+            self._by_key[(source_kind, source_id, hook_id)] = handler
+        else:
+            self._by_hook_id[hook_id] = handler
+
+    def unregister(
+        self,
+        *,
+        hook_id: str,
+        source_kind: str | None = None,
+        source_id: str | None = None,
+    ) -> bool:
+        removed = False
+        if source_kind and source_id:
+            removed = self._by_key.pop((source_kind, source_id, hook_id), None) is not None or removed
+        removed = self._by_hook_id.pop(hook_id, None) is not None or removed
+        return removed
+
+    def resolve(self, record: HookRecord) -> HookCallback | None:
+        cb = self._by_key.get((record.source_kind, record.source_id, record.hook_id))
+        if cb is not None:
+            return cb
+        return self._by_hook_id.get(record.hook_id)
+
+
+DEFAULT_TRUSTED_HOOK_HANDLERS = TrustedHookHandlerRegistry()

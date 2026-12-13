@@ -16,9 +16,12 @@ from aiagent_core.db import Database, Row
 from aiagent_domain.ids import utc_instant, uuid7
 
 from .self_improvement_eval import (
+    DEFAULT_BENCHMARK_REGISTRY,
     EvalCase,
     EvalRunner,
     EvalSuiteResult,
+    IsolatedFixtureReplayRunner,
+    ServerEvalBenchmarkRegistry,
     SkillCandidateEvaluator,
 )
 
@@ -1057,12 +1060,14 @@ class PostgresSelfImprovementStore:
         workspace_id: str,
         candidate_id: str,
         expected_revision: int,
-        holdout_cases: Sequence[EvalCase],
-        baseline_instructions: str = "",
-        baseline_steps: Sequence[str] = (),
-        trials_per_case: int = 2,
+        holdout_cases: Sequence[EvalCase] | None = None,
+        baseline_instructions: str | None = None,
+        baseline_steps: Sequence[str] | None = None,
+        trials_per_case: int | None = None,
         runner: EvalRunner | None = None,
         eval_budget_micro_usd: int | None = None,
+        benchmark_id: str | None = None,
+        benchmark_registry: ServerEvalBenchmarkRegistry | None = None,
     ) -> tuple[DurableSkillCandidate, CandidateEvaluationRecord]:
         policy = self.get_opt_in_policy(
             tenant_id=tenant_id,
@@ -1081,21 +1086,42 @@ class PostgresSelfImprovementStore:
         if candidate.status not in (CandidateStatus.CANDIDATE.value, CandidateStatus.EVALUATED.value):
             raise SkillGovernanceError(f"candidate in status {candidate.status!r} cannot be evaluated")
 
+        resolved_benchmark_id: str | None = benchmark_id
+        effective_runner = runner
+        if holdout_cases is None or benchmark_id is not None:
+            reg = benchmark_registry or DEFAULT_BENCHMARK_REGISTRY
+            bm = reg.get(benchmark_id=benchmark_id, target_profile=candidate.target_profile)
+            resolved_benchmark_id = bm.benchmark_id
+            eff_cases: Sequence[EvalCase] = bm.holdout_cases
+            eff_base_instr = bm.baseline_instructions
+            eff_base_steps: Sequence[str] = bm.baseline_steps
+            eff_trials = trials_per_case if trials_per_case is not None else bm.trials_per_case
+            if effective_runner is None:
+                effective_runner = IsolatedFixtureReplayRunner(bm.fixtures)
+        else:
+            eff_cases = holdout_cases
+            eff_base_instr = baseline_instructions or ""
+            eff_base_steps = baseline_steps if baseline_steps is not None else ()
+            eff_trials = trials_per_case if trials_per_case is not None else 2
+            if effective_runner is None:
+                effective_runner = IsolatedFixtureReplayRunner()
+
         budget = eval_budget_micro_usd if eval_budget_micro_usd is not None else policy.eval_budget_micro_usd
         eval_result: EvalSuiteResult = self.evaluator.evaluate(
             candidate_digest=candidate.content_digest,
             candidate_instructions=candidate.instructions,
             candidate_steps=candidate.recipe_steps,
-            baseline_instructions=baseline_instructions,
-            baseline_steps=baseline_steps,
-            holdout_cases=holdout_cases,
+            baseline_instructions=eff_base_instr,
+            baseline_steps=eff_base_steps,
+            holdout_cases=eff_cases,
             baseline_skill_version=candidate.base_version,
-            trials_per_case=trials_per_case,
+            trials_per_case=eff_trials,
             eval_budget_micro_usd=budget,
             requested_capabilities=candidate.requested_capabilities,
             baseline_capabilities=candidate.baseline_capabilities,
-            runner=runner,
+            runner=effective_runner,
             isolated_dry_run=True,
+            benchmark_id=resolved_benchmark_id,
         )
 
         evaluation_id = uuid7()
@@ -1242,6 +1268,13 @@ class PostgresSelfImprovementStore:
                      AND eval_code_digest = %s
                      AND eval_data_digest = %s
                      AND passed = TRUE
+                     AND jsonb_array_length(case_results_json) >= 1
+                     AND NOT EXISTS (
+                         SELECT 1
+                         FROM jsonb_array_elements(case_results_json) AS elem
+                         WHERE COALESCE(elem->>'evaluation_mode', '') <> 'isolated_replay'
+                            OR COALESCE((elem->>'executed')::boolean, FALSE) <> TRUE
+                     )
                    LIMIT 1""",
                 (
                     tenant_id,
@@ -1334,6 +1367,13 @@ class PostgresSelfImprovementStore:
                      AND eval_code_digest = %s
                      AND eval_data_digest = %s
                      AND passed = TRUE
+                     AND jsonb_array_length(case_results_json) >= 1
+                     AND NOT EXISTS (
+                         SELECT 1
+                         FROM jsonb_array_elements(case_results_json) AS elem
+                         WHERE COALESCE(elem->>'evaluation_mode', '') <> 'isolated_replay'
+                            OR COALESCE((elem->>'executed')::boolean, FALSE) <> TRUE
+                     )
                    LIMIT 1""",
                 (
                     tenant_id,

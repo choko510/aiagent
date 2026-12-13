@@ -748,6 +748,7 @@ PRIVACY_DATA_INVENTORY: tuple[PrivacyStoreDescriptor, ...] = (
             "agent.agent_recipes",
             "agent.agent_recipe_runs",
             "agent.plugin_packages",
+            "agent.plugin_publisher_keys",
         ),
         secret_redaction_rule="scrub_keys_and_tokens",  # noqa: S106
         description="CAMP-B Migration 0075 self-improvement, hooks, recipes, plugins, feedback audit, and managed memory approval tables.",
@@ -2489,6 +2490,7 @@ class PrivacyService:
             ("agent.agent_recipes", "agent_recipe", "created_at"),
             ("agent.agent_recipe_runs", "agent_recipe_run", "created_at"),
             ("agent.plugin_packages", "plugin_package", "created_at"),
+            ("agent.plugin_publisher_keys", "plugin_publisher_key", "created_at"),
         )
         cb_pred, cb_args = self._subject_predicate(subject_type, subject_id)
         for cb_tbl, cb_kind, cb_ts in camp_b_export_specs:
@@ -3981,6 +3983,7 @@ class PrivacyService:
                 "agent.agent_recipes",
                 "agent.agent_recipe_runs",
                 "agent.plugin_packages",
+                "agent.plugin_publisher_keys",
             ):
                 if not _can_query_table(conn, cb_tbl, "SELECT"):
                     continue
@@ -4400,6 +4403,7 @@ class PrivacyService:
             ("agent.agent_recipes", "created_at"),
             ("agent.agent_recipe_runs", "created_at"),
             ("agent.plugin_packages", "created_at"),
+            ("agent.plugin_publisher_keys", "created_at"),
         ):
             if not _can_query_table(conn, cb_tbl, "SELECT"):
                 continue
@@ -5249,6 +5253,7 @@ class PrivacyService:
                 ("agent.agent_recipe_runs", "created_at"),
                 ("agent.agent_recipes", "created_at"),
                 ("agent.plugin_packages", "created_at"),
+                ("agent.plugin_publisher_keys", "created_at"),
             ):
                 if not _can_query_table(conn, cb_tbl, "DELETE"):
                     continue

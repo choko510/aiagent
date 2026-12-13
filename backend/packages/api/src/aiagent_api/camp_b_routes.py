@@ -19,20 +19,22 @@ from typing import Any
 import psycopg
 from aiagent_core.commands import Scope
 from aiagent_core.db import Database
+from aiagent_domain.middleware_contract import MiddlewarePhase
 from aiagent_memory.feedback_learning import (
     FeedbackScope,
     PostgresFeedbackLearningStore,
 )
 from aiagent_memory.managed_mem0 import PostgresManagedExtractApprovalStore
-from aiagent_runtime.middleware import MiddlewarePhase
 from aiagent_skills.errors import SkillError
 from aiagent_skills.hooks_lifecycle import (
+    DEFAULT_TRUSTED_HOOK_HANDLERS,
     HookNotFoundError,
     HookRevisionConflict,
     HookSecurityError,
     PostgresHookRegistry,
 )
 from aiagent_skills.plugin_lifecycle import (
+    DEFAULT_PLUGIN_RUNTIME_BINDER,
     PluginLifecycleError,
     PluginManifest,
     PluginNotFoundError,
@@ -41,6 +43,8 @@ from aiagent_skills.plugin_lifecycle import (
     PluginScanReport,
     PluginSecurityScanner,
     PostgresPluginStore,
+    PostgresPublisherTrustStore,
+    compute_plugin_signing_payload,
 )
 from aiagent_skills.recipes import (
     AgentRecipeSpec,
@@ -57,7 +61,7 @@ from aiagent_skills.self_improvement import (
     PostgresSelfImprovementStore,
     SkillGovernanceError,
 )
-from aiagent_skills.self_improvement_eval import EvalCase, EvalIsolationError
+from aiagent_skills.self_improvement_eval import EvalIsolationError
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
 
@@ -191,10 +195,8 @@ class EvalCaseIn(BaseModel):
 class CandidateEvaluateIn(BaseModel):
     workspace_id: str | None = None
     expected_revision: int = Field(ge=1)
-    baseline_instructions: str = Field(default="")
-    baseline_recipe_steps: list[str] = Field(default_factory=list)
-    holdout_cases: list[EvalCaseIn] = Field(min_length=1)
-    trials_per_case: int = Field(default=2, ge=1, le=5)
+    benchmark_id: str | None = Field(default=None, max_length=128)
+    trials_per_case: int | None = Field(default=None, ge=1, le=5)
 
 
 class CandidateApproveIn(BaseModel):
@@ -285,9 +287,23 @@ class PluginQuarantineIn(BaseModel):
     manifest: PluginManifestIn
     archive_b64: str | None = None
     content_digest: str | None = None
+    signature_alg: str = Field(default="ed25519", pattern="^(ed25519|hmac-sha256)$")
     signature_hex: str | None = None
-    hmac_secret: str | None = None
-    public_key_pem: str | None = None
+
+
+class PublisherKeyRegisterIn(BaseModel):
+    workspace_id: str | None = None
+    publisher: str = Field(min_length=1, max_length=128)
+    key_alg: str = Field(default="ed25519", pattern="^(ed25519|hmac-sha256)$")
+    key_format: str = Field(default="pem", pattern="^(raw_hex|pem|hmac_utf8)$")
+    public_key_material: str = Field(min_length=1, max_length=8192)
+    trust_level: str = Field(default="self_signed", pattern="^(trusted_publisher|self_signed)$")
+
+
+class PublisherKeyRotateIn(BaseModel):
+    workspace_id: str | None = None
+    new_public_key_material: str = Field(min_length=1, max_length=8192)
+    new_key_format: str | None = Field(default=None, pattern="^(raw_hex|pem|hmac_utf8)$")
 
 
 class PluginActionIn(BaseModel):
@@ -485,35 +501,28 @@ def build_camp_b_router(
         ws = _assert_workspace(s, body.workspace_id)
         cid = _parse_uuid(candidate_id, "candidate_id")
         store = PostgresSelfImprovementStore(get_db())
-        cases = [
-            EvalCase(
-                case_id=c.case_id,
-                prompt=c.prompt,
-                expected_keywords=tuple(c.expected_keywords),
-                forbidden_keywords=tuple(c.forbidden_keywords),
-                allowed_tools=frozenset(c.allowed_tools),
-                expected_steps=tuple(c.expected_steps),
-            )
-            for c in body.holdout_cases
-        ]
         try:
+            # Always evaluate against server-managed holdout benchmark & recorded fixtures (R16-02 / B-02)
             cand, suite = store.run_evaluation(
                 tenant_id=s.tenant_id,
                 owner_user_id=s.user_id,
                 workspace_id=ws,
                 candidate_id=cid,
                 expected_revision=body.expected_revision,
-                holdout_cases=cases,
-                baseline_instructions=body.baseline_instructions,
-                baseline_steps=body.baseline_recipe_steps,
+                holdout_cases=None,
+                benchmark_id=body.benchmark_id,
                 trials_per_case=body.trials_per_case,
             )
+            report = cand.eval_report if isinstance(cand.eval_report, dict) else {}
             return {
                 "candidate_id": cand.candidate_id,
                 "status": cand.status,
                 "revision": cand.revision,
                 "content_digest": cand.content_digest,
                 "eval_passed": suite.passed,
+                "evaluation_mode": report.get("evaluation_mode", "isolated_replay"),
+                "executed": bool(report.get("executed", False)),
+                "benchmark_id": report.get("benchmark_id"),
                 "baseline_pass_rate": suite.baseline_pass_rate,
                 "candidate_pass_rate": suite.candidate_pass_rate,
                 "eval_code_digest": suite.eval_code_digest,
@@ -924,33 +933,32 @@ def build_camp_b_router(
             )
             scanner = PluginSecurityScanner(builtin_tools=_SERVER_BUILTIN_TOOLS)
             findings = list(scanner.validate_manifest(manifest))
+            archive_inspected = False
             computed_digest = body.content_digest
             if body.archive_b64 is not None:
                 archive_bytes = base64.b64decode(body.archive_b64)
                 arch_findings, computed_digest = scanner.scan_archive(archive_bytes)
                 findings.extend(arch_findings)
+                archive_inspected = True
             if not computed_digest or len(computed_digest) != 64:
                 raise ValueError("archive_b64 or valid 64-hex content_digest is required")
 
-            # Server-side cryptographic signature verification (never client-supplied boolean, REV-B-03)
+            # Server-authoritative Publisher Trust Store verification (R16-06 / B-05).
+            # Never trust client-supplied keys and never mark signature_verified=True without real archive inspection.
             sig_verified = False
-            sig_alg = "hmac-sha256"
-            if body.signature_hex and body.hmac_secret:
-                sig_verified = scanner.verify_signature(
-                    content_digest=computed_digest,
-                    signature_alg="hmac-sha256",
-                    signature_value=body.signature_hex,
+            trust_level = "unverified"
+            matched_key_id: str | None = None
+            sig_alg = body.signature_alg
+            if body.signature_hex and archive_inspected:
+                signing_digest = compute_plugin_signing_payload(computed_digest, manifest)
+                trust_store = PostgresPublisherTrustStore(get_db())
+                sig_verified, trust_level, matched_key_id = trust_store.verify_package_signature(
+                    tenant_id=s.tenant_id,
                     publisher=manifest.publisher,
-                    key_registry={manifest.publisher: body.hmac_secret.encode("utf-8")},
-                )
-            elif body.signature_hex and body.public_key_pem:
-                sig_alg = "ed25519"
-                sig_verified = scanner.verify_signature(
-                    content_digest=computed_digest,
-                    signature_alg="ed25519",
+                    signing_digest=signing_digest,
+                    signature_alg=sig_alg,
                     signature_value=body.signature_hex,
-                    publisher=manifest.publisher,
-                    key_registry={manifest.publisher: body.public_key_pem.encode("utf-8")},
+                    scanner=scanner,
                 )
 
             scan_report = PluginScanReport(
@@ -979,6 +987,9 @@ def build_camp_b_router(
                 "revision": rec.revision,
                 "content_digest": rec.content_digest,
                 "signature_verified": rec.signature_verified,
+                "trust_level": trust_level,
+                "matched_key_id": matched_key_id,
+                "archive_inspected": archive_inspected,
                 "findings": list(rec.quarantine_findings),
             }
         except Exception as exc:
@@ -1072,7 +1083,15 @@ def build_camp_b_router(
                 expected_revision=body.expected_revision,
                 actor_is_operator=_is_operator(s),
             )
-            return {"plugin_id": rec.plugin_id, "version": rec.version, "status": rec.status, "revision": rec.revision}
+            bound = DEFAULT_PLUGIN_RUNTIME_BINDER.bind_enabled_plugin(rec, hook_registry=DEFAULT_TRUSTED_HOOK_HANDLERS)
+            return {
+                "plugin_id": rec.plugin_id,
+                "version": rec.version,
+                "status": rec.status,
+                "revision": rec.revision,
+                "bound_tools": bound["tools"],
+                "bound_hooks": bound["hooks"],
+            }
         except Exception as exc:
             raise _translate_domain_error(exc) from exc
 
@@ -1097,6 +1116,11 @@ def build_camp_b_router(
                 expected_revision=body.expected_revision,
                 actor_is_operator=_is_operator(s),
             )
+            DEFAULT_PLUGIN_RUNTIME_BINDER.unbind_plugin(
+                tenant_id=s.tenant_id, plugin_id=plugin_id, hook_registry=DEFAULT_TRUSTED_HOOK_HANDLERS
+            )
+            if restored.status == "enabled":
+                DEFAULT_PLUGIN_RUNTIME_BINDER.bind_enabled_plugin(restored, hook_registry=DEFAULT_TRUSTED_HOOK_HANDLERS)
             return {
                 "plugin_id": rolled_back.plugin_id,
                 "version": rolled_back.version,
@@ -1129,7 +1153,121 @@ def build_camp_b_router(
                 expected_revision=body.expected_revision,
                 actor_is_operator=_is_operator(s),
             )
+            DEFAULT_PLUGIN_RUNTIME_BINDER.unbind_plugin(
+                tenant_id=s.tenant_id, plugin_id=plugin_id, hook_registry=DEFAULT_TRUSTED_HOOK_HANDLERS
+            )
             return {"plugin_id": rec.plugin_id, "version": rec.version, "status": rec.status, "revision": rec.revision}
+        except Exception as exc:
+            raise _translate_domain_error(exc) from exc
+
+    @router.get("/v1/extensions/plugins/publisher-keys")
+    def list_publisher_keys(
+        publisher: str | None = Query(default=None),
+        active_only: bool = Query(default=True),
+        s: Scope = scope_dep,
+    ) -> dict[str, Any]:
+        try:
+            ts = PostgresPublisherTrustStore(get_db())
+            keys = ts.list_keys(tenant_id=s.tenant_id, publisher=publisher, active_only=active_only)
+            return {
+                "items": [
+                    {
+                        "key_id": k.key_id,
+                        "publisher": k.publisher,
+                        "key_alg": k.key_alg,
+                        "key_format": k.key_format,
+                        "trust_level": k.trust_level,
+                        "status": k.status,
+                        "registered_by": k.registered_by,
+                        "revoked_by": k.revoked_by,
+                        "rotated_from_key_id": k.rotated_from_key_id,
+                        "created_at": k.created_at,
+                    }
+                    for k in keys
+                ]
+            }
+        except Exception as exc:
+            raise _translate_domain_error(exc) from exc
+
+    @router.post("/v1/extensions/plugins/publisher-keys", status_code=201)
+    def register_publisher_key(
+        body: PublisherKeyRegisterIn,
+        s: Scope = scope_dep,
+    ) -> dict[str, Any]:
+        _assert_human_actor(s)
+        ws = _assert_workspace(s, body.workspace_id)
+        if body.trust_level == "trusted_publisher" and not _is_operator(s):
+            raise HTTPException(
+                status_code=403,
+                detail="trusted_publisher key registration requires operator privileges",
+            )
+        try:
+            ts = PostgresPublisherTrustStore(get_db())
+            rec = ts.register_key(
+                tenant_id=s.tenant_id,
+                owner_user_id=s.user_id,
+                workspace_id=ws,
+                publisher=body.publisher,
+                key_alg=body.key_alg,
+                key_format=body.key_format,
+                public_key_material=body.public_key_material,
+                registered_by=s.user_id,
+                trust_level=body.trust_level,
+            )
+            return {
+                "key_id": rec.key_id,
+                "publisher": rec.publisher,
+                "key_alg": rec.key_alg,
+                "key_format": rec.key_format,
+                "trust_level": rec.trust_level,
+                "status": rec.status,
+            }
+        except Exception as exc:
+            raise _translate_domain_error(exc) from exc
+
+    @router.post("/v1/extensions/plugins/publisher-keys/{key_id}/revoke")
+    def revoke_publisher_key(
+        key_id: str,
+        s: Scope = scope_dep,
+    ) -> dict[str, Any]:
+        _assert_human_actor(s)
+        kid = _parse_uuid(key_id, "key_id")
+        try:
+            ts = PostgresPublisherTrustStore(get_db())
+            rec = ts.revoke_key(tenant_id=s.tenant_id, key_id=kid, revoked_by=s.user_id)
+            return {
+                "key_id": rec.key_id,
+                "publisher": rec.publisher,
+                "status": rec.status,
+                "revoked_by": rec.revoked_by,
+            }
+        except Exception as exc:
+            raise _translate_domain_error(exc) from exc
+
+    @router.post("/v1/extensions/plugins/publisher-keys/{key_id}/rotate")
+    def rotate_publisher_key(
+        key_id: str,
+        body: PublisherKeyRotateIn,
+        s: Scope = scope_dep,
+    ) -> dict[str, Any]:
+        _assert_human_actor(s)
+        _assert_workspace(s, body.workspace_id)
+        kid = _parse_uuid(key_id, "key_id")
+        try:
+            ts = PostgresPublisherTrustStore(get_db())
+            rec = ts.rotate_key(
+                tenant_id=s.tenant_id,
+                old_key_id=kid,
+                new_public_key_material=body.new_public_key_material,
+                new_key_format=body.new_key_format,
+                rotated_by=s.user_id,
+            )
+            return {
+                "key_id": rec.key_id,
+                "publisher": rec.publisher,
+                "status": rec.status,
+                "rotated_from_key_id": rec.rotated_from_key_id,
+            }
         except Exception as exc:
             raise _translate_domain_error(exc) from exc
 

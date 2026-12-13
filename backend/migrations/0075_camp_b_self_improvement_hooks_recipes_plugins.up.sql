@@ -430,3 +430,39 @@ BEGIN
             FOR SELECT TO aiagent_model_gateway USING (true);
     END IF;
 END $$;
+
+-- 13. Owner/Operator-managed Publisher Trust Store (R16-06 / B-05)
+CREATE TABLE IF NOT EXISTS agent.plugin_publisher_keys (
+  tenant_id           UUID NOT NULL,
+  key_id              UUID NOT NULL,
+  owner_user_id       UUID NOT NULL,
+  workspace_id        UUID NOT NULL,
+  publisher           TEXT NOT NULL,
+  key_alg             TEXT NOT NULL CHECK (key_alg IN ('ed25519', 'hmac-sha256')),
+  key_format          TEXT NOT NULL CHECK (key_format IN ('raw_hex', 'pem', 'hmac_utf8')),
+  public_key_material TEXT NOT NULL,
+  trust_level         TEXT NOT NULL DEFAULT 'trusted_publisher' CHECK (trust_level IN ('trusted_publisher', 'self_signed')),
+  status              TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'rotated', 'revoked')),
+  registered_by       TEXT NOT NULL,
+  revoked_by          TEXT,
+  revoked_at          TIMESTAMPTZ,
+  rotated_from_key_id UUID,
+  created_at          TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at          TIMESTAMPTZ NOT NULL DEFAULT now(),
+  PRIMARY KEY (tenant_id, key_id)
+);
+CREATE INDEX IF NOT EXISTS ix_plugin_publisher_keys_lookup
+  ON agent.plugin_publisher_keys (tenant_id, publisher, status);
+ALTER TABLE agent.plugin_publisher_keys ENABLE ROW LEVEL SECURITY;
+ALTER TABLE agent.plugin_publisher_keys FORCE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS plugin_publisher_keys_api_scope ON agent.plugin_publisher_keys;
+CREATE POLICY plugin_publisher_keys_api_scope ON agent.plugin_publisher_keys TO aiagent_api
+  USING (tenant_id::text = current_setting('aiagent.tenant_id', true))
+  WITH CHECK (tenant_id::text = current_setting('aiagent.tenant_id', true));
+DROP POLICY IF EXISTS plugin_publisher_keys_service_all ON agent.plugin_publisher_keys;
+CREATE POLICY plugin_publisher_keys_service_all ON agent.plugin_publisher_keys
+  TO aiagent_runtime, aiagent_tool_gateway, aiagent_ops, aiagent_sentinel
+  USING (true) WITH CHECK (true);
+REVOKE ALL ON agent.plugin_publisher_keys FROM PUBLIC;
+GRANT SELECT, INSERT, UPDATE, DELETE ON agent.plugin_publisher_keys TO aiagent_api, aiagent_runtime, aiagent_tool_gateway, aiagent_ops;
+GRANT SELECT ON agent.plugin_publisher_keys TO aiagent_sentinel;

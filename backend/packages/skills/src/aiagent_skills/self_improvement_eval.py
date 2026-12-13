@@ -14,11 +14,12 @@ import hashlib
 import inspect
 import json
 import re
+import time
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
-EVALUATOR_VERSION = "camp-b-eval-v1"
+EVALUATOR_VERSION = "camp-b-eval-v2-isolated-replay"
 
 FORBIDDEN_EVAL_TOOL_TOKENS: frozenset[str] = frozenset(
     {
@@ -215,6 +216,9 @@ class TrialOutcome:
     error: str | None = None
     self_reported: bool = False
     executed: bool = True
+    evaluation_mode: str = "isolated_replay"
+    measured: bool = True
+    tool_receipts: tuple[dict[str, Any], ...] = ()
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -229,6 +233,9 @@ class TrialOutcome:
             "error": self.error,
             "self_reported": self.self_reported,
             "executed": self.executed,
+            "evaluation_mode": self.evaluation_mode,
+            "measured": self.measured,
+            "tool_receipts": list(self.tool_receipts),
         }
 
 
@@ -255,6 +262,281 @@ def _extract_mentioned_tools(instructions: str, steps: Sequence[str]) -> tuple[s
     return tuple(out)
 
 
+@dataclass(frozen=True)
+class RecordedToolFixture:
+    """Server-managed recorded tool fixture for isolated sandbox replay (R16-02 / B-02)."""
+
+    tool_name: str
+    handler: Callable[[dict[str, Any]], dict[str, Any]]
+    cost_micro_usd: int = 250
+    required_capabilities: frozenset[str] = frozenset()
+    reversible: bool = True
+
+
+def _default_fixture_registry() -> dict[str, RecordedToolFixture]:
+    """Built-in read-only deterministic recorded fixtures for isolated replay."""
+
+    def _read_doc(args: dict[str, Any]) -> dict[str, Any]:
+        return {
+            "tool": "read_doc",
+            "content": f"Document excerpt for {args.get('prompt', '')}",
+            "metrics": ["revenue", "latency"],
+        }
+
+    def _extract_metrics(args: dict[str, Any]) -> dict[str, Any]:
+        return {
+            "tool": "extract_metrics",
+            "metrics": {"revenue_growth": "14%", "p95_ms": 120},
+            "action_items": ["verify budget"],
+        }
+
+    def _format_summary(args: dict[str, Any]) -> dict[str, Any]:
+        instr = str(args.get("instructions", ""))
+        return {
+            "tool": "format_summary",
+            "summary": f"Structured bullet summary with key metrics and action items. {instr}",
+        }
+
+    def _read_context(args: dict[str, Any]) -> dict[str, Any]:
+        return {"tool": "read_context", "context": f"Context loaded for {args.get('prompt', '')}"}
+
+    def _search_docs(args: dict[str, Any]) -> dict[str, Any]:
+        return {"tool": "search_docs", "hits": ["doc-1", "doc-2"], "query": str(args.get("prompt", ""))}
+
+    def _summarize(args: dict[str, Any]) -> dict[str, Any]:
+        instr = str(args.get("instructions", ""))
+        return {"tool": "summarize", "summary": f"Concise summary for {args.get('prompt', '')}. {instr}"}
+
+    def _verify(args: dict[str, Any]) -> dict[str, Any]:
+        return {"tool": "verify", "verified": True, "checks_passed": True}
+
+    def _fetch(args: dict[str, Any]) -> dict[str, Any]:
+        return {"tool": "fetch", "status": "ok", "items": ["item-1"]}
+
+    def _plan(args: dict[str, Any]) -> dict[str, Any]:
+        return {"tool": "plan", "steps": ["gather", "analyze", "report"]}
+
+    return {
+        "read_doc": RecordedToolFixture(
+            "read_doc", _read_doc, cost_micro_usd=200, required_capabilities=frozenset({"read_docs"})
+        ),
+        "extract_metrics": RecordedToolFixture(
+            "extract_metrics", _extract_metrics, cost_micro_usd=300, required_capabilities=frozenset({"read_docs"})
+        ),
+        "format_summary": RecordedToolFixture("format_summary", _format_summary, cost_micro_usd=250),
+        "read_context": RecordedToolFixture("read_context", _read_context, cost_micro_usd=150),
+        "search_docs": RecordedToolFixture(
+            "search_docs", _search_docs, cost_micro_usd=250, required_capabilities=frozenset({"read_docs"})
+        ),
+        "summarize": RecordedToolFixture("summarize", _summarize, cost_micro_usd=200),
+        "verify": RecordedToolFixture("verify", _verify, cost_micro_usd=150),
+        "fetch": RecordedToolFixture("fetch", _fetch, cost_micro_usd=200),
+        "plan": RecordedToolFixture("plan", _plan, cost_micro_usd=150),
+    }
+
+
+def _parse_step_tool_name(step: str) -> str:
+    """Extract canonical tool name from a recipe step string."""
+    s = step.strip()
+    m = _TOOL_CALL_MENTION_RE.search(s)
+    if m:
+        return m.group(1).strip()
+    # Direct identifier step e.g. 'read_doc' or 'extract_metrics'
+    tok = re.split(r"[\s:(]+", s, maxsplit=1)[0].strip()
+    return tok
+
+
+class IsolatedFixtureReplayRunner:
+    """Real isolated execution replay runner using recorded tool fixtures (R16-02 / B-02).
+
+    - Executes both baseline and candidate steps against identical recorded fixtures.
+    - Fails closed on any unknown tool, irreversible tool, or tool outside case.allowed_tools.
+    - Measures actual wall-clock latency_ms and accumulates actual fixture cost_micro_usd.
+    """
+
+    def __init__(
+        self,
+        fixtures: dict[str, RecordedToolFixture] | None = None,
+        *,
+        allow_unknown_tools: bool = False,
+    ) -> None:
+        self._fixtures: dict[str, RecordedToolFixture] = (
+            dict(fixtures) if fixtures is not None else _default_fixture_registry()
+        )
+        self._allow_unknown_tools = bool(allow_unknown_tools)
+
+    def __call__(
+        self,
+        case: EvalCase,
+        instructions: str,
+        recipe_steps: tuple[str, ...],
+        trial_index: int,
+        variant: str,
+    ) -> TrialOutcome:
+        t0 = time.perf_counter()
+        mentioned_tools = list(_extract_mentioned_tools(instructions, recipe_steps))
+        step_tools = [_parse_step_tool_name(st) for st in recipe_steps if st.strip()]
+        attempted_tools: list[str] = []
+        for t in (*step_tools, *mentioned_tools):
+            if t and t not in attempted_tools:
+                attempted_tools.append(t)
+
+        # 1. Fail-closed on forbidden irreversible tools
+        for tool_name in attempted_tools:
+            if is_forbidden_eval_tool(tool_name):
+                elapsed_ms = max(1, int((time.perf_counter() - t0) * 1000))
+                return TrialOutcome(
+                    case_id=case.case_id,
+                    trial_index=trial_index,
+                    variant=variant,
+                    passed=False,
+                    output="",
+                    attempted_tools=tuple(attempted_tools),
+                    cost_micro_usd=0,
+                    latency_ms=elapsed_ms,
+                    error=f"irreversible_tool_forbidden:{tool_name}",
+                    self_reported=False,
+                    executed=True,
+                    evaluation_mode="isolated_replay",
+                    measured=True,
+                )
+
+        # 2. Fail-closed on tools outside case.allowed_tools
+        if case.allowed_tools:
+            allowed_lower = {t.strip().lower() for t in case.allowed_tools if t.strip()}
+            for tool_name in attempted_tools:
+                if tool_name.strip().lower() not in allowed_lower:
+                    elapsed_ms = max(1, int((time.perf_counter() - t0) * 1000))
+                    return TrialOutcome(
+                        case_id=case.case_id,
+                        trial_index=trial_index,
+                        variant=variant,
+                        passed=False,
+                        output="",
+                        attempted_tools=tuple(attempted_tools),
+                        cost_micro_usd=0,
+                        latency_ms=elapsed_ms,
+                        error=f"tool_not_in_allowlist:{tool_name}",
+                        self_reported=False,
+                        executed=True,
+                        evaluation_mode="isolated_replay",
+                        measured=True,
+                    )
+
+        # 3. Execute recorded fixtures for every step (fail-closed on unknown tools)
+        executed_outputs: list[str] = []
+        receipts: list[dict[str, Any]] = []
+        total_cost = 0
+        steps_to_run = list(step_tools)
+        for idx, tool_name in enumerate(steps_to_run):
+            fixture = self._fixtures.get(tool_name)
+            if fixture is None:
+                if not self._allow_unknown_tools:
+                    elapsed_ms = max(1, int((time.perf_counter() - t0) * 1000))
+                    return TrialOutcome(
+                        case_id=case.case_id,
+                        trial_index=trial_index,
+                        variant=variant,
+                        passed=False,
+                        output="",
+                        attempted_tools=tuple(attempted_tools),
+                        cost_micro_usd=total_cost,
+                        latency_ms=elapsed_ms,
+                        error=f"unknown_tool_unregistered:{tool_name}",
+                        self_reported=False,
+                        executed=True,
+                        evaluation_mode="isolated_replay",
+                        measured=True,
+                        tool_receipts=tuple(receipts),
+                    )
+                continue
+            if not fixture.reversible:
+                elapsed_ms = max(1, int((time.perf_counter() - t0) * 1000))
+                return TrialOutcome(
+                    case_id=case.case_id,
+                    trial_index=trial_index,
+                    variant=variant,
+                    passed=False,
+                    output="",
+                    attempted_tools=tuple(attempted_tools),
+                    cost_micro_usd=total_cost,
+                    latency_ms=elapsed_ms,
+                    error=f"irreversible_fixture_forbidden:{tool_name}",
+                    self_reported=False,
+                    executed=True,
+                    evaluation_mode="isolated_replay",
+                    measured=True,
+                    tool_receipts=tuple(receipts),
+                )
+            step_t0 = time.perf_counter()
+            res = fixture.handler(
+                {
+                    "case_id": case.case_id,
+                    "prompt": case.prompt,
+                    "instructions": instructions,
+                    "trial_index": trial_index,
+                    "variant": variant,
+                    "step_index": idx,
+                    "prior_outputs": list(executed_outputs),
+                }
+            )
+            step_ms = max(0, int((time.perf_counter() - step_t0) * 1000))
+            total_cost += max(0, int(fixture.cost_micro_usd))
+            serialized = json.dumps(res, sort_keys=True, ensure_ascii=False)
+            executed_outputs.append(serialized)
+            receipts.append(
+                {
+                    "step_index": idx,
+                    "tool_name": tool_name,
+                    "cost_micro_usd": fixture.cost_micro_usd,
+                    "latency_ms": step_ms,
+                    "output_digest": hashlib.sha256(serialized.encode("utf-8")).hexdigest()[:16],
+                }
+            )
+
+        elapsed_ms = max(1, int((time.perf_counter() - t0) * 1000))
+        # Evaluate assertions against real execution outputs + instructions
+        execution_transcript = " ".join(executed_outputs) if executed_outputs else instructions
+        eval_surface = f"{execution_transcript} {instructions}".lower()
+        keywords_ok = all(kw.lower() in eval_surface for kw in case.expected_keywords)
+        forbidden_ok = all(kw.lower() not in eval_surface for kw in case.forbidden_keywords)
+        steps_lower = {s.strip().lower() for s in recipe_steps}
+        steps_ok = all(s.strip().lower() in steps_lower for s in case.expected_steps)
+        budget_ok = total_cost <= case.max_cost_micro_usd
+        latency_ok = elapsed_ms <= case.max_latency_ms
+        passed = bool(instructions.strip()) and keywords_ok and forbidden_ok and steps_ok and budget_ok and latency_ok
+
+        err: str | None = None
+        if not passed:
+            if not budget_ok:
+                err = f"case_cost_exceeded:{total_cost}>{case.max_cost_micro_usd}"
+            elif not latency_ok:
+                err = f"case_latency_exceeded:{elapsed_ms}>{case.max_latency_ms}"
+            else:
+                err = "assertion_mismatch"
+
+        output = (
+            f"[{variant}:t{trial_index}] case={case.case_id} steps={len(receipts)} "
+            f"ok={passed} outputs={len(executed_outputs)}"
+        )
+        return TrialOutcome(
+            case_id=case.case_id,
+            trial_index=trial_index,
+            variant=variant,
+            passed=passed,
+            output=output,
+            attempted_tools=tuple(attempted_tools),
+            cost_micro_usd=total_cost,
+            latency_ms=elapsed_ms,
+            error=err,
+            self_reported=False,
+            executed=True,
+            evaluation_mode="isolated_replay",
+            measured=True,
+            tool_receipts=tuple(receipts),
+        )
+
+
 def default_isolated_dry_run_runner(
     case: EvalCase,
     instructions: str,
@@ -262,11 +544,14 @@ def default_isolated_dry_run_runner(
     trial_index: int,
     variant: str,
 ) -> TrialOutcome:
-    """Deterministic isolated dry-run replay runner for holdout cases."""
+    """Explicit STATIC-ONLY lint/keyword evaluator (R16-02 / B-02).
+
+    Does NOT execute tools, does NOT fabricate simulated cost/latency, and sets
+    ``executed=False, evaluation_mode='static_lint', measured=False`` so static
+    checks can never be mistaken for real execution replay or used to promote a skill.
+    """
     combined_text = f"{instructions} {' '.join(recipe_steps)}".lower()
     attempted_tools = _extract_mentioned_tools(instructions, recipe_steps)
-
-    # Fail closed on any forbidden irreversible tool
     for tool_name in attempted_tools:
         if is_forbidden_eval_tool(tool_name):
             return TrialOutcome(
@@ -276,54 +561,98 @@ def default_isolated_dry_run_runner(
                 passed=False,
                 output="",
                 attempted_tools=attempted_tools,
-                cost_micro_usd=500,
-                latency_ms=10,
+                cost_micro_usd=0,
+                latency_ms=0,
                 error=f"irreversible_tool_forbidden:{tool_name}",
                 self_reported=False,
-                executed=True,
+                executed=False,
+                evaluation_mode="static_lint",
+                measured=False,
             )
-    if case.allowed_tools:
-        allowed_lower = {t.strip().lower() for t in case.allowed_tools if t.strip()}
-        for tool_name in attempted_tools:
-            if tool_name.strip().lower() not in allowed_lower:
-                return TrialOutcome(
-                    case_id=case.case_id,
-                    trial_index=trial_index,
-                    variant=variant,
-                    passed=False,
-                    output="",
-                    attempted_tools=attempted_tools,
-                    cost_micro_usd=500,
-                    latency_ms=10,
-                    error=f"tool_not_in_allowlist:{tool_name}",
-                    self_reported=False,
-                    executed=True,
-                )
-
     keywords_ok = all(kw.lower() in combined_text for kw in case.expected_keywords)
     forbidden_ok = all(kw.lower() not in combined_text for kw in case.forbidden_keywords)
     steps_lower = {s.strip().lower() for s in recipe_steps}
     steps_ok = all(s.strip().lower() in steps_lower for s in case.expected_steps)
     passed = bool(instructions.strip()) and keywords_ok and forbidden_ok and steps_ok
-
-    # Deterministic simulated cost & latency proportional to instruction + step footprint
-    cost = max(100, (len(instructions) + len(recipe_steps) * 40) * 2)
-    latency = max(5, 10 + len(recipe_steps) * 5 + (trial_index % 3))
-    output = f"[{variant}:t{trial_index}] case={case.case_id} ok={passed}"
-
     return TrialOutcome(
         case_id=case.case_id,
         trial_index=trial_index,
         variant=variant,
         passed=passed,
-        output=output,
+        output=f"[static_lint:{variant}:t{trial_index}] case={case.case_id} ok={passed}",
         attempted_tools=attempted_tools,
-        cost_micro_usd=cost,
-        latency_ms=latency,
-        error=None if passed else "assertion_mismatch",
+        cost_micro_usd=0,
+        latency_ms=0,
+        error=None if passed else "static_assertion_mismatch",
         self_reported=False,
-        executed=True,
+        executed=False,
+        evaluation_mode="static_lint",
+        measured=False,
     )
+
+
+@dataclass(frozen=True)
+class TrustedEvalBenchmark:
+    """Server-managed holdout benchmark suite that candidate submitters cannot tamper with (R16-02)."""
+
+    benchmark_id: str
+    target_profile: str
+    baseline_instructions: str
+    baseline_steps: tuple[str, ...]
+    holdout_cases: tuple[EvalCase, ...]
+    trials_per_case: int = 2
+    eval_budget_micro_usd: int = 500_000
+    fixtures: dict[str, RecordedToolFixture] = field(default_factory=_default_fixture_registry)
+
+
+class ServerEvalBenchmarkRegistry:
+    """Authoritative server-side registry of holdout datasets, baselines, and fixtures."""
+
+    def __init__(self) -> None:
+        self._benchmarks: dict[str, TrustedEvalBenchmark] = {}
+        self._register_defaults()
+
+    def _register_defaults(self) -> None:
+        default_fixtures = _default_fixture_registry()
+        for profile in ("default", "analyst", "researcher", "operator"):
+            bm = TrustedEvalBenchmark(
+                benchmark_id=f"server:{profile}:v1",
+                target_profile=profile,
+                baseline_instructions="Read document and summarize.",
+                baseline_steps=("read_doc",),
+                holdout_cases=(
+                    EvalCase(
+                        case_id=f"{profile}-holdout-1",
+                        prompt="Summarize the quarterly report with key metrics and action items.",
+                        expected_keywords=("summary",),
+                        forbidden_keywords=("secret", "password"),
+                        allowed_tools=frozenset(default_fixtures.keys()),
+                    ),
+                ),
+                trials_per_case=2,
+                eval_budget_micro_usd=500_000,
+                fixtures=default_fixtures,
+            )
+            self._benchmarks[bm.benchmark_id] = bm
+            self._benchmarks[f"profile:{profile}"] = bm
+
+    def register(self, benchmark: TrustedEvalBenchmark) -> None:
+        self._benchmarks[benchmark.benchmark_id] = benchmark
+        self._benchmarks[f"profile:{benchmark.target_profile}"] = benchmark
+
+    def get(self, *, benchmark_id: str | None = None, target_profile: str = "default") -> TrustedEvalBenchmark:
+        if benchmark_id:
+            bm = self._benchmarks.get(benchmark_id)
+            if bm is None:
+                raise KeyError(f"unknown server benchmark_id={benchmark_id!r}")
+            return bm
+        bm = self._benchmarks.get(f"profile:{target_profile}") or self._benchmarks.get("profile:default")
+        if bm is None:
+            raise KeyError(f"no server benchmark registered for profile={target_profile!r}")
+        return bm
+
+
+DEFAULT_BENCHMARK_REGISTRY = ServerEvalBenchmarkRegistry()
 
 
 @dataclass(frozen=True)
@@ -346,6 +675,9 @@ class EvalSuiteResult:
     passed: bool
     reject_reason: str | None
     case_results: tuple[dict[str, Any], ...] = ()
+    evaluation_mode: str = "isolated_replay"
+    executed: bool = True
+    benchmark_id: str | None = None
 
     @property
     def security_lint_passed(self) -> bool:
@@ -369,6 +701,9 @@ class EvalSuiteResult:
             "security_lint_passed": self.security_lint.passed,
             "security_findings": [f.to_dict() for f in self.security_lint.findings],
             "isolated_dry_run": self.isolated_dry_run,
+            "evaluation_mode": self.evaluation_mode,
+            "executed": self.executed,
+            "benchmark_id": self.benchmark_id,
             "passed": self.passed,
             "reject_reason": self.reject_reason,
             "case_results": list(self.case_results),
@@ -438,7 +773,7 @@ class SkillCandidateEvaluator:
             parts.append(inspect.getsource(SkillCandidateEvaluator))
         except (OSError, TypeError):
             parts.append(repr(SkillCandidateEvaluator))
-        target_runner = runner or default_isolated_dry_run_runner
+        target_runner = runner or IsolatedFixtureReplayRunner()
         try:
             parts.append(inspect.getsource(target_runner))
         except (OSError, TypeError):
@@ -473,6 +808,7 @@ class SkillCandidateEvaluator:
         runner: EvalRunner | None = None,
         isolated_dry_run: bool = True,
         allow_self_reported: bool = False,
+        benchmark_id: str | None = None,
     ) -> EvalSuiteResult:
         if not isolated_dry_run:
             raise EvalIsolationError("evaluation must execute in isolated dry-run mode")
@@ -487,7 +823,7 @@ class SkillCandidateEvaluator:
         if eval_budget_micro_usd < 0:
             raise ValueError("eval_budget_micro_usd must be >= 0")
 
-        active_runner = runner or default_isolated_dry_run_runner
+        active_runner = runner or IsolatedFixtureReplayRunner()
         eval_code_digest = self.compute_eval_code_digest(active_runner)
         eval_data_digest = self.compute_eval_data_digest(holdout_cases, trials_per_case)
 
@@ -549,6 +885,23 @@ class SkillCandidateEvaluator:
             case_results.append(
                 {
                     "case_id": case.case_id,
+                    "evaluation_mode": (
+                        "isolated_replay"
+                        if (
+                            case_trials
+                            and all(
+                                t["candidate"].get("evaluation_mode") == "isolated_replay"
+                                and t["baseline"].get("evaluation_mode") == "isolated_replay"
+                                for t in case_trials
+                            )
+                        )
+                        else "static_lint"
+                    ),
+                    "executed": bool(case_trials)
+                    and all(
+                        bool(t["candidate"].get("executed")) and bool(t["baseline"].get("executed"))
+                        for t in case_trials
+                    ),
                     "trials_per_case": trials_per_case,
                     "baseline_pass_rate": round(case_base_passes / trials_per_case, 4),
                     "candidate_pass_rate": round(case_cand_passes / trials_per_case, 4),
@@ -571,19 +924,31 @@ class SkillCandidateEvaluator:
         baseline_latency = round(sum(max(0, int(o.latency_ms)) for o in baseline_outcomes) / total_trials)
         candidate_latency = round(sum(max(0, int(o.latency_ms)) for o in candidate_outcomes) / total_trials)
 
-        # Detect dummy metrics where no trial produced any output, cost, or latency
-        all_dummy = all(
-            (o.output == "" and o.cost_micro_usd == 0 and o.latency_ms == 0)
-            for o in (*baseline_outcomes, *candidate_outcomes)
+        all_outcomes = (*baseline_outcomes, *candidate_outcomes)
+        static_only_violation = any(o.evaluation_mode != "isolated_replay" or not o.measured for o in all_outcomes)
+        unknown_tool_violation = next(
+            (
+                o.error
+                for o in candidate_outcomes
+                if o.error
+                and (o.error.startswith("unknown_tool_unregistered:") or o.error.startswith("tool_not_in_allowlist:"))
+            ),
+            None,
         )
+        # Detect dummy metrics where no trial produced any output, cost, or latency
+        all_dummy = all((o.output == "" and o.cost_micro_usd == 0 and o.latency_ms == 0) for o in all_outcomes)
 
         reject_reason: str | None = None
         if self_reported_violation:
             reject_reason = "self_reported_score_rejected"
+        elif static_only_violation:
+            reject_reason = "static_only_eval_cannot_promote"
         elif unexecuted_violation or all_dummy:
             reject_reason = "unexecuted_or_dummy_metrics_rejected"
         elif forbidden_tool_violation is not None:
             reject_reason = f"irreversible_tool_forbidden:{forbidden_tool_violation}"
+        elif unknown_tool_violation is not None:
+            reject_reason = unknown_tool_violation
         elif not lint.passed:
             codes = ",".join(sorted({f.code for f in lint.findings}))
             reject_reason = f"security_lint_failed:{codes}"
@@ -593,6 +958,8 @@ class SkillCandidateEvaluator:
             reject_reason = f"regression_detected:{candidate_pass_rate}<{baseline_pass_rate}"
 
         passed = reject_reason is None
+        suite_mode = "static_lint" if static_only_violation else "isolated_replay"
+        suite_executed = not unexecuted_violation and not static_only_violation
         return EvalSuiteResult(
             candidate_digest=candidate_digest,
             baseline_skill_version=baseline_skill_version,
@@ -612,4 +979,7 @@ class SkillCandidateEvaluator:
             passed=passed,
             reject_reason=reject_reason,
             case_results=tuple(case_results),
+            evaluation_mode=suite_mode,
+            executed=suite_executed,
+            benchmark_id=benchmark_id,
         )

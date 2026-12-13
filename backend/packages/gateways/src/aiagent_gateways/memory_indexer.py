@@ -714,6 +714,8 @@ class MemoryExtractionWorker:
         verified_trace: Sequence[dict[str, Any]],
         external_egress_consent: bool,
         model_gateway_complete: Callable[[str, str], str],
+        source_revision: int = 1,
+        policy_mode: str = "APPROVAL_REQUIRED",
     ) -> Any:
         """CAMP-B R6/REV-C-04: Gated production caller for procedural memory extraction.
 
@@ -738,7 +740,12 @@ class MemoryExtractionWorker:
             workspace_id=workspace_id,
         )
         trace_text = json.dumps(list(verified_trace), ensure_ascii=False, sort_keys=True)
-        extractor = ManagedMem0Extractor(mode=MemoryPolicyMode.APPROVAL_REQUIRED)
+        resolved_mode = (
+            MemoryPolicyMode(policy_mode)
+            if policy_mode in {m.value for m in MemoryPolicyMode}
+            else MemoryPolicyMode.APPROVAL_REQUIRED
+        )
+        extractor = ManagedMem0Extractor(mode=resolved_mode)
         candidates = extract_procedural_memories(
             extractor=extractor,
             task_trace_text=trace_text,
@@ -749,7 +756,7 @@ class MemoryExtractionWorker:
             scope=FeedbackScope.WORKSPACE,
             scope_id=workspace_id,
             source_ref=source_task_id,
-            source_revision=1,
+            source_revision=max(1, int(source_revision)),
             server_verified_consent=external_egress_consent,
             server_verified_trusted_source=True,
             existing_entries=existing_entries,
@@ -872,7 +879,87 @@ class MemoryExtractionWorker:
                 q.nack(job, "BUSY_IN_FLIGHT", retryable=True)
                 return 0
 
-            ext = ManagedMem0Extractor(mode=MemoryPolicyMode.CONSENTED_AUTOSAVE)
+            extraction_kind = str(payload.get("extractionKind") or "semantic").strip().lower()
+            raw_mode = (
+                str(
+                    payload.get("memoryPolicyMode")
+                    or ("APPROVAL_REQUIRED" if extraction_kind == "procedural" else "CONSENTED_AUTOSAVE")
+                )
+                .strip()
+                .upper()
+            )
+            policy_mode = (
+                MemoryPolicyMode(raw_mode)
+                if raw_mode in {m.value for m in MemoryPolicyMode}
+                else MemoryPolicyMode.APPROVAL_REQUIRED
+            )
+
+            # R16-07 (B-07): Normal MemoryExtractionWorker path for procedural memory extraction
+            if extraction_kind == "procedural":
+                # Check workspace opt-in policy before any LLM call (no unconditional procedural LLM calls)
+                proc_enabled = bool(payload.get("proceduralExtractionOptIn", False))
+                if not proc_enabled:
+                    try:
+                        from aiagent_skills.self_improvement import PostgresSelfImprovementStore
+
+                        pol = PostgresSelfImprovementStore(self.feedback_db or self.db).get_opt_in_policy(
+                            tenant_id=tenant_id,
+                            owner_user_id=owner_id,
+                            workspace_id=ws_id,
+                        )
+                        proc_enabled = bool(pol.managed_mem0_extraction_enabled and pol.capture_enabled)
+                    except Exception:
+                        proc_enabled = False
+                if not proc_enabled:
+                    q.ack(job, "SKIP_PROCEDURAL_OPT_IN_DISABLED")
+                    return 0
+
+                def _complete_proc(sys_p: str, usr_p: str) -> str:
+                    return self._invoke_complete(
+                        sys_p,
+                        usr_p,
+                        tenant_id=tenant_id,
+                        owner_id=owner_id,
+                        workspace_id=ws_id,
+                        task_id=task_id,
+                        run_id=run_id,
+                        source_revision=src_rev,
+                        on_dispatch=lambda _att: None,
+                    )
+
+                verified_trace_items = [e for e in tx_items if isinstance(e, dict)]
+                if result_text:
+                    verified_trace_items.append({"kind": "verified_result", "content": result_text})
+                staged = self.extract_and_stage_procedural_memories(
+                    tenant_id=tenant_id,
+                    owner_user_id=owner_id,
+                    workspace_id=ws_id,
+                    source_task_id=task_id,
+                    verified_trace=verified_trace_items,
+                    external_egress_consent=True,
+                    model_gateway_complete=_complete_proc,
+                    source_revision=src_rev,
+                    policy_mode=policy_mode.value,
+                )
+                # Re-verify consent, goal_revision, and restore_incarnation after extraction (B-07/B-08)
+                with self.db.conn() as c:
+                    recheck_p = c.execute(
+                        "SELECT goal_revision, consent_ok, restore_incarnation"
+                        " FROM agent.memory_extract_fetch_run_context(%s::uuid, %s::uuid, %s::uuid, %s::uuid)",
+                        (tenant_id, owner_id, task_id, run_id),
+                    ).fetchone()
+                if (
+                    recheck_p is None
+                    or not bool(recheck_p["consent_ok"])
+                    or max(1, int(recheck_p["goal_revision"])) != src_rev
+                    or int(recheck_p["restore_incarnation"]) != cur_inc
+                ):
+                    q.ack(job, "STALE_OR_CONSENT_REVOKED_AFTER_PROCEDURAL_EXTRACT")
+                    return 0
+                q.ack(job, f"PROCEDURAL_STAGED:{staged.approval_id}")
+                return 1
+
+            ext = ManagedMem0Extractor(mode=policy_mode)
             sanitized_facts: list[dict[str, Any]]
             if decision == "REUSE_EXTRACTED":
                 sanitized_facts = self._decrypt_facts(
@@ -1058,6 +1145,30 @@ class MemoryExtractionWorker:
                 if sanitized_facts
                 else []
             )
+            # R16-07 (B-08): In APPROVAL_REQUIRED mode, forbid canonical memory commit before human approval
+            if policy_mode == MemoryPolicyMode.APPROVAL_REQUIRED:
+                from aiagent_memory.managed_mem0 import PostgresManagedExtractApprovalStore
+
+                target_db = self.feedback_db or self.db
+                with target_db.tx(tenant_id) as approval_conn:
+                    staged_sem = PostgresManagedExtractApprovalStore(approval_conn).submit_for_approval(
+                        tenant_id=tenant_id,
+                        owner_user_id=owner_id,
+                        workspace_id=ws_id,
+                        source_task_id=task_id,
+                        candidates=cands,
+                        existing_entries=commit_existing_entries,
+                        external_egress_consent=True,
+                    )
+                self._record_exec_state(
+                    tenant_id=tenant_id,
+                    task_id=task_id,
+                    run_id=run_id,
+                    source_revision=src_rev,
+                    action="COMPLETE",
+                )
+                q.ack(job, f"STAGED_FOR_APPROVAL:{staged_sem.approval_id}")
+                return 1
             saved_count = 0
             if cands and self.ingest_put_fn is not None:
                 _, model_version, _ = config.configured_embedding_provider_and_model()

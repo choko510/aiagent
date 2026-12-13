@@ -33,6 +33,8 @@ from aiagent_skills.self_improvement import (
     sanitize_experience_text,
 )
 from aiagent_skills.self_improvement_eval import (
+    IsolatedFixtureReplayRunner,
+    RecordedToolFixture,
     EvalCase,
     EvalIsolationError,
     SkillCandidateEvaluator,
@@ -89,6 +91,44 @@ def scope(pg_env: dict[str, object]) -> dict[str, str]:
         "owner_user_id": provisioned["userId"],
         "workspace_id": provisioned["workspaceId"],
     }
+
+
+
+
+def _r16_table_replay_runner() -> IsolatedFixtureReplayRunner:
+    return IsolatedFixtureReplayRunner(
+        fixtures={
+            "fetch": RecordedToolFixture(
+                tool_name="fetch",
+                handler=lambda _args: {"tool": "fetch", "output": "raw financial table rows loaded"},
+                cost_micro_usd=200,
+            ),
+            "parse_table": RecordedToolFixture(
+                tool_name="parse_table",
+                handler=lambda args: {
+                    "tool": "parse_table",
+                    "output": (
+                        "normalize numeric columns deterministically"
+                        if "normalize" in str(args.get("instructions", "")).lower()
+                        else "raw unnormalized output"
+                    ),
+                },
+                cost_micro_usd=300,
+            ),
+            "verify": RecordedToolFixture(
+                tool_name="verify",
+                handler=lambda args: {
+                    "tool": "verify",
+                    "output": (
+                        "verify checksum passed"
+                        if "verify" in str(args.get("instructions", "")).lower()
+                        else "skipped"
+                    ),
+                },
+                cost_micro_usd=200,
+            ),
+        }
+    )
 
 
 def _default_holdout_cases() -> list[EvalCase]:
@@ -579,6 +619,7 @@ def test_r3_isolated_eval_security_lint_regression_budget_and_poison_rejection(
         expected_revision=irrev_cand.revision,
         holdout_cases=cases,
         trials_per_case=2,
+        runner=_r16_table_replay_runner(),
     )
     assert irrev_eval.passed is False
     assert irrev_eval.reject_reason is not None and "irreversible_tool_forbidden" in irrev_eval.reject_reason
@@ -606,7 +647,8 @@ def test_r3_isolated_eval_security_lint_regression_budget_and_poison_rejection(
         expected_revision=budget_cand.revision,
         holdout_cases=cases,
         trials_per_case=2,
-        eval_budget_micro_usd=10,  # deliberately below actual cost
+        eval_budget_micro_usd=10,
+        runner=_r16_table_replay_runner(),  # deliberately below actual cost
     )
     assert budget_eval.passed is False
     assert budget_eval.reject_reason is not None and "eval_budget_exceeded" in budget_eval.reject_reason
@@ -634,6 +676,7 @@ def test_r3_isolated_eval_security_lint_regression_budget_and_poison_rejection(
         baseline_instructions="Normalize numeric columns deterministically and verify.",
         baseline_steps=("fetch", "parse_table", "verify"),
         trials_per_case=2,
+        runner=_r16_table_replay_runner(),
     )
     assert reg_eval.baseline_pass_rate == 1.0
     assert reg_eval.candidate_pass_rate == 0.0
@@ -663,6 +706,7 @@ def test_r3_isolated_eval_security_lint_regression_budget_and_poison_rejection(
         baseline_instructions="Basic parse",
         baseline_steps=("fetch",),
         trials_per_case=3,
+        runner=_r16_table_replay_runner(),
     )
     assert good_eval.passed is True
     assert good_eval.candidate_pass_rate == 1.0
@@ -737,6 +781,7 @@ def test_r4_r5_human_approval_tamper_promotion_selection_and_rollback(
         expected_revision=v1.revision,
         holdout_cases=cases,
         trials_per_case=2,
+        runner=_r16_table_replay_runner(),
     )
     assert v1_evaled.status == CandidateStatus.REVIEW_PENDING.value
 
@@ -862,6 +907,7 @@ def test_r4_r5_human_approval_tamper_promotion_selection_and_rollback(
         expected_revision=tamper_cand.revision,
         holdout_cases=cases,
         trials_per_case=2,
+        runner=_r16_table_replay_runner(),
     )
     tamper_approved = store.approve_candidate(
         tenant_id=tid,
@@ -910,6 +956,7 @@ def test_r4_r5_human_approval_tamper_promotion_selection_and_rollback(
         expected_revision=v2.revision,
         holdout_cases=cases,
         trials_per_case=2,
+        runner=_r16_table_replay_runner(),
     )
     v2_approved = store.approve_candidate(
         tenant_id=tid,

@@ -8,6 +8,7 @@ END $$;
 
 REVOKE UPDATE, DELETE ON agent.feedback_learning_entries FROM aiagent_api, aiagent_runtime, aiagent_ops;
 
+DROP TABLE IF EXISTS agent.plugin_publisher_keys;
 DROP TABLE IF EXISTS agent.plugin_packages;
 DROP TABLE IF EXISTS agent.agent_recipe_runs;
 DROP TABLE IF EXISTS agent.agent_recipes;
