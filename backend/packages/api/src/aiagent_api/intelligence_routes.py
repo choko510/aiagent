@@ -5,6 +5,7 @@ scope from request payloads and fails closed when disabled or unattested in prod
 """
 
 import threading
+import uuid
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from typing import Annotated, Any, Literal
@@ -31,7 +32,7 @@ from aiagent_intelligence.x_research import (
     XExternalVerificationSource,
     XResearchBudget,
 )
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field
 from starlette.concurrency import run_in_threadpool
 
@@ -84,6 +85,25 @@ class RadarSlotInput(_Strict):
     ] = Field(default="product", alias="entityKind")
     is_exploration: bool = Field(default=False, alias="isExploration")
     admission: Literal["ALLOWED", "PENDING_REVIEW", "BLOCKED", "EXPIRED", "UNKNOWN"] = "ALLOWED"
+
+
+class AutonomousRadarRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    goal_id: str | None = Field(default=None, max_length=128)
+    plan_id: str | None = Field(default=None, max_length=128)
+    goal_revision: int | None = Field(default=None, ge=1)
+    objective: str = Field(min_length=1, max_length=2000)
+    seed_queries: list[str] = Field(default_factory=list, max_length=20)
+    regions: list[str] = Field(default_factory=lambda: ["JP"], min_length=1, max_length=16)
+    allowed_providers: list[str] = Field(default_factory=list, max_length=32)
+    allowed_domains: list[str] = Field(default_factory=list, max_length=64)
+    excluded_sources: list[str] = Field(default_factory=list, max_length=64)
+    excluded_categories: list[str] = Field(default_factory=list, max_length=64)
+    target_currency: str = Field(default="JPY", min_length=3, max_length=3)
+    budget_micro_usd: int = Field(default=500_000, ge=0, le=100_000_000_000)
+    max_requests: int = Field(default=10, ge=1, le=50)
+    max_candidates: int = Field(default=50, ge=1, le=200)
+    deadline_seconds: int = Field(default=120, ge=10, le=3600)
 
 
 class RadarPlanRequest(_Strict):
@@ -190,6 +210,11 @@ def build_intelligence_router(
     web_artifact_store: Any = None,
     mmi_store: Any = None,
     x_router: XProviderRouter | None = None,
+    radar_adapter: Any | None = None,
+    radar_search_fn: Callable[..., Any] | None = None,
+    radar_fetch_fn: Callable[..., Any] | None = None,
+    radar_allowed_providers: frozenset[str] | None = None,
+    radar_allowed_domains: frozenset[str] | None = None,
 ) -> APIRouter:
     router = APIRouter(prefix="/v1/intelligence", tags=["intelligence"])
     lock = threading.Lock()
@@ -203,7 +228,10 @@ def build_intelligence_router(
             return service_factory()
         with lock:
             if "svc" not in holder:
-                holder["svc"] = IntelligenceService(store=PostgresIntelligenceStore(get_db()))
+                holder["svc"] = IntelligenceService(
+                    store=PostgresIntelligenceStore(get_db()),
+                    radar_adapter=radar_adapter,
+                )
             return holder["svc"]
 
     def _evidence_resolver() -> CanonicalEvidenceResolver:
@@ -357,6 +385,25 @@ def build_intelligence_router(
         except IntelligenceError as exc:
             raise _to_http(exc) from None
 
+    @router.get("/radar/frontiers")
+    async def list_radar_frontiers(
+        principal: P,
+        goal_id: str,
+        limit: int = 20,
+    ) -> dict[str, Any]:
+        try:
+            uuid.UUID(goal_id)
+        except ValueError:
+            raise HTTPException(status_code=422, detail="INVALID_GOAL_ID") from None
+        svc = _service()
+        rows = await run_in_threadpool(
+            svc.frontier_store.list_frontiers_for_goal,
+            principal,
+            goal_id,
+            limit=max(1, min(limit, 100)),
+        )
+        return {"frontiers": [r.to_dict() for r in rows]}
+
     @router.get("/radar/{plan_id}")
     async def get_radar(plan_id: str, principal: P) -> dict[str, Any]:
         svc = _service()
@@ -416,5 +463,135 @@ def build_intelligence_router(
         except IntelligenceError as exc:
             raise _to_http(exc) from None
         return report.model_dump(mode="json")
+
+    @router.post("/radar/autonomous")
+    async def run_autonomous_radar(
+        body: AutonomousRadarRequest,
+        principal: P,
+        request: Request,
+    ) -> dict[str, Any]:
+        svc = _service()
+        wired_adapter = (
+            radar_adapter
+            if radar_adapter is not None
+            else (
+                getattr(request.app.state, "radar_adapter", None)
+                if getattr(request.app.state, "radar_adapter", None) is not None
+                else getattr(svc, "radar_adapter", None)
+            )
+        )
+        if wired_adapter is None and radar_search_fn is None and radar_fetch_fn is None:
+            raise HTTPException(
+                status_code=503,
+                detail={
+                    "error": "RADAR_COMPOSITION_UNWIRED",
+                    "message": "live radar composition is not wired",
+                },
+            )
+        if wired_adapter is not None and getattr(wired_adapter, "provider_credentials_missing", False):
+            raise HTTPException(
+                status_code=503,
+                detail={
+                    "error": "RADAR_PROVIDER_CREDENTIALS_MISSING",
+                    "message": "radar search provider credentials are not configured",
+                },
+            )
+
+        raw_server_providers = (
+            radar_allowed_providers
+            if radar_allowed_providers is not None
+            else getattr(wired_adapter, "allowed_providers", None)
+        )
+        raw_server_domains = (
+            radar_allowed_domains
+            if radar_allowed_domains is not None
+            else getattr(wired_adapter, "allowed_domains", None)
+        )
+        server_providers = frozenset(p.strip().lower() for p in (raw_server_providers or ()) if p.strip())
+        server_domains = frozenset(d.strip().lower().rstrip(".") for d in (raw_server_domains or ()) if d.strip())
+        # R16-01: Server-side Allowlist Authority — never trust client-supplied allowlists when server allowlist is unset/empty.
+        if not server_providers or not server_domains:
+            raise HTTPException(
+                status_code=503,
+                detail={
+                    "error": "RADAR_SERVER_ALLOWLIST_UNCONFIGURED",
+                    "message": "server-side radar allowed_providers and allowed_domains must be configured",
+                },
+            )
+
+        req_providers = frozenset(p.strip().lower() for p in body.allowed_providers if p.strip())
+        eff_providers = (req_providers & server_providers) if req_providers else server_providers
+        if not eff_providers:
+            raise HTTPException(
+                status_code=403,
+                detail={
+                    "error": "PROVIDER_NOT_ALLOWED",
+                    "message": "requested providers are not in server allowlist",
+                },
+            )
+        req_domains = frozenset(d.strip().lower().rstrip(".") for d in body.allowed_domains if d.strip())
+        eff_domains = (req_domains & server_domains) if req_domains else server_domains
+        if not eff_domains:
+            raise HTTPException(
+                status_code=403,
+                detail={
+                    "error": "DOMAIN_NOT_ALLOWED",
+                    "message": "requested domains are not in server allowlist",
+                },
+            )
+
+        validated_goal_id: str | None = None
+        if body.goal_id is not None:
+            try:
+                validated_goal_id = str(uuid.UUID(body.goal_id))
+            except ValueError:
+                raise HTTPException(status_code=422, detail="INVALID_GOAL_ID") from None
+
+        from aiagent_intelligence.opportunity_radar import LiveToolGatewayRadarAdapter
+
+        if wired_adapter is not None and hasattr(wired_adapter, "with_request_scope"):
+            adapter = wired_adapter.with_request_scope(
+                allowed_providers=eff_providers,
+                allowed_domains=eff_domains,
+                budget_micro_usd=body.budget_micro_usd,
+                max_requests=body.max_requests,
+                budget_authority=svc.budget_authority,
+                goal_id=validated_goal_id,
+            )
+        elif wired_adapter is not None:
+            adapter = wired_adapter
+        else:
+            adapter = LiveToolGatewayRadarAdapter(
+                search_fn=radar_search_fn,
+                fetch_fn=radar_fetch_fn,
+                allowed_providers=eff_providers,
+                allowed_domains=eff_domains,
+                budget_micro_usd=body.budget_micro_usd,
+                max_requests=body.max_requests,
+                budget_authority=svc.budget_authority,
+                goal_id=validated_goal_id,
+            )
+
+        try:
+            result = await run_in_threadpool(
+                svc.run_autonomous_radar,
+                principal,
+                plan_id=body.plan_id or f"auto:{uuid7()}",
+                goal_id=validated_goal_id,
+                goal_revision=body.goal_revision,
+                adapter=adapter,
+                seed_queries=tuple(body.seed_queries) or (body.objective,),
+                providers=tuple(sorted(eff_providers)),
+                regions=tuple(body.regions),
+                target_currency=body.target_currency,
+                max_requests=body.max_requests,
+                max_candidates=body.max_candidates,
+                deadline_at=datetime.now(UTC) + timedelta(seconds=body.deadline_seconds),
+                excluded_sources=tuple(body.excluded_sources),
+                excluded_categories=tuple(body.excluded_categories),
+            )
+        except IntelligenceError as exc:
+            raise _to_http(exc) from None
+        return dict(result)
 
     return router

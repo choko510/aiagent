@@ -19,12 +19,13 @@ use crate::navigation_view::{
 };
 use crate::observe_panel::{ObservePanelAction, ObservePanelState, render_observe_panel};
 use crate::product_bridge::{
-    BridgeCommand, BridgeEvent, PersistedDesktopUiState, PrivacyBridgeOutcome, ProductBridge,
-    core_to_dto_message, dto_to_core_activity, dto_to_core_channel, dto_to_core_chat,
-    dto_to_core_message, dto_to_core_note, dto_to_core_page_info, dto_to_core_space,
-    dto_to_core_thread, is_stale_epoch, load_persisted_ui_state, make_login_action,
-    privacy_data_category_str, privacy_job_kind_str, privacy_job_status_is_in_progress,
-    privacy_subject_type_str, save_persisted_ui_state,
+    AutonomyBridgeOutcome, BridgeCommand, BridgeEvent, PersistedDesktopUiState,
+    PrivacyBridgeOutcome, ProductBridge, core_to_dto_message, dto_to_core_activity,
+    dto_to_core_channel, dto_to_core_chat, dto_to_core_message, dto_to_core_note,
+    dto_to_core_page_info, dto_to_core_space, dto_to_core_thread, execute_autonomy_intent,
+    is_stale_epoch, load_persisted_ui_state, make_login_action, privacy_data_category_str,
+    privacy_job_kind_str, privacy_job_status_is_in_progress, privacy_subject_type_str,
+    save_persisted_ui_state,
 };
 use crate::sample_data::{build_offline_dataset, sample_preview_surface};
 use crate::shell::{
@@ -41,21 +42,29 @@ use client_core::{
     reduce,
 };
 use client_render_egui::{
-    AuthStatus, PendingApprovalBanner, RenderOutput, SettingsPrivacyDraft, SettingsPrivacyEvents,
-    SettingsPrivacyPanel, SurfaceRenderState, SurfaceRenderer, TrustedShellState,
-    apply_theme_to_egui, render_settings_section_bar, to_color32,
+    AuthStatus, AutonomyPanel, AutonomyPanelDraft, AutonomyPanelEvents, PendingApprovalBanner,
+    RenderOutput, SettingsPrivacyDraft, SettingsPrivacyEvents, SettingsPrivacyPanel,
+    SurfaceRenderState, SurfaceRenderer, TrustedShellState, apply_theme_to_egui,
+    render_settings_section_bar, to_color32,
 };
 use client_theme::{
     ProtectedShellInvariants, SafeStartController, SafeStartOutcome, SafeStartSource,
     ThemeSnapshot, builtin_snapshots,
 };
+use client_transport::autonomy::{
+    CampaignControlResponseDto, CampaignSummaryDto, GoalDto, ScheduleDto,
+};
 use client_transport::{
     ActivityResponseDto, ChannelDto, MessageDto, OriginConfig, OverflowPolicy, PersonalChatDto,
-    SpaceDto, SseCoalescingQueue, StudioStateDto,
+    ProductClient, SpaceDto, SseCoalescingQueue, StudioStateDto,
 };
 use client_ui_model::{
     ActionIntentV1, CanonicalUiSurfaceV1, SettingsSectionId, ValidationResult,
     validate_surface_value,
+};
+use client_view_model::autonomy::{
+    AutonomyActionIntent, AutonomyPanelState, CampaignCycleStatusVm, GoalKindVm,
+    PersistentGoalControlVm, ScheduleControlVm,
 };
 use client_view_model::{
     ErasurePreviewInput, LegalHoldItemViewModel, PrivacyActionIntent, PrivacyBadgeTone,
@@ -69,6 +78,7 @@ use std::time::Instant;
 pub enum CenterView {
     Messages,
     Activity,
+    Autonomy,
     Observe,
     Artifacts,
     Studio,
@@ -135,6 +145,9 @@ pub struct DesktopAppState {
     pub privacy_state: PrivacyViewModelState,
     pub privacy_draft: SettingsPrivacyDraft,
     pub last_privacy_events: SettingsPrivacyEvents,
+    pub autonomy_panel: AutonomyPanelState,
+    pub autonomy_draft: AutonomyPanelDraft,
+    pub last_autonomy_events: AutonomyPanelEvents,
     bridge: ProductBridge,
     live_sync_pending: bool,
     state_dir: PathBuf,
@@ -348,6 +361,9 @@ impl DesktopAppState {
             privacy_state: PrivacyViewModelState::new(),
             privacy_draft: SettingsPrivacyDraft::default(),
             last_privacy_events: SettingsPrivacyEvents::default(),
+            autonomy_panel: AutonomyPanelState::default(),
+            autonomy_draft: AutonomyPanelDraft::default(),
+            last_autonomy_events: AutonomyPanelEvents::default(),
             bridge,
             live_sync_pending,
             state_dir: theme_dir,
@@ -1087,16 +1103,219 @@ impl DesktopAppState {
             BridgeEvent::PrivacyOutcome { outcome, .. } => {
                 self.apply_privacy_bridge_outcome(outcome);
             }
+            BridgeEvent::AutonomyOutcome { outcome, .. } => {
+                let _ = self.apply_autonomy_bridge_outcome(outcome);
+            }
             BridgeEvent::LoggedOut { .. } => {
                 self.privacy_state = PrivacyViewModelState::new();
                 self.privacy_draft = SettingsPrivacyDraft::default();
                 self.last_privacy_events = SettingsPrivacyEvents::default();
+                self.autonomy_panel = AutonomyPanelState::default();
+                self.autonomy_draft = AutonomyPanelDraft::default();
+                self.last_autonomy_events = AutonomyPanelEvents::default();
                 self.studio_v2.purge_on_logout();
                 self.device_panel.purge_on_logout();
                 self.platform_v2_shell.form_store.clear();
                 self.platform_v2_shell.scoped_surface_states.clear();
                 self.platform_v2_shell.message_scoped_bindings.clear();
                 self.status_notice = "Signed out.".to_string();
+            }
+        }
+    }
+
+    /// Opens the Desktop Autonomy Controls view (`C-P1 #5`).
+    pub fn open_autonomy_panel(&mut self) {
+        self.center_view = CenterView::Autonomy;
+    }
+
+    /// Routes an emitted [`AutonomyActionIntent`] to the live [`ProductBridge`] when connected,
+    /// or surfaces a clear offline notice when running without `--server`.
+    pub fn handle_autonomy_intent(&mut self, intent: AutonomyActionIntent) {
+        if self.is_live_mode {
+            self.bridge.send(BridgeCommand::ExecuteAutonomy {
+                session_epoch: self.core.session.scope.session_epoch,
+                intent,
+            });
+            self.status_notice = "Dispatched autonomy request to backend...".to_string();
+        } else {
+            self.autonomy_panel.handle_error(
+                "OFFLINE",
+                "Autonomy commands require a live backend connection (--server).",
+            );
+            self.status_notice =
+                "Autonomy commands require a live backend connection (--server).".to_string();
+        }
+    }
+
+    /// Executes an [`AutonomyActionIntent`] synchronously against [`ProductClient`], applies the
+    /// outcome to `self.autonomy_panel`, and automatically runs the follow-up refetch intent when
+    /// HTTP 409 [`TransportError::RevisionConflict`] occurs.
+    pub fn execute_autonomy_intent_sync(
+        &mut self,
+        client: &ProductClient,
+        intent: AutonomyActionIntent,
+    ) -> AutonomyBridgeOutcome {
+        let outcome = execute_autonomy_intent(client, intent);
+        if let Some(follow_up) = self.apply_autonomy_bridge_outcome(outcome.clone()) {
+            let refetch_outcome = execute_autonomy_intent(client, follow_up);
+            let _ = self.apply_autonomy_bridge_outcome(refetch_outcome);
+        }
+        outcome
+    }
+
+    /// Applies an [`AutonomyBridgeOutcome`] returned by the transport worker onto `self.autonomy_panel`.
+    /// Returns `Some(follow_up_intent)` when a 409 `RevisionConflict` triggers an automatic refetch.
+    pub fn apply_autonomy_bridge_outcome(
+        &mut self,
+        outcome: AutonomyBridgeOutcome,
+    ) -> Option<AutonomyActionIntent> {
+        match outcome {
+            AutonomyBridgeOutcome::RefreshedAll {
+                goals,
+                schedules,
+                campaigns,
+            } => {
+                self.autonomy_panel.goals = goals.into_iter().map(goal_dto_to_vm).collect();
+                self.autonomy_panel.schedules =
+                    schedules.into_iter().map(schedule_dto_to_vm).collect();
+                self.autonomy_panel.campaigns = campaigns
+                    .into_iter()
+                    .map(campaign_summary_dto_to_vm)
+                    .collect();
+                self.autonomy_panel.complete_refetch();
+                self.autonomy_panel.status_message = Some("Autonomy state refreshed.".to_string());
+                self.status_notice = "Autonomy state refreshed.".to_string();
+                None
+            }
+            AutonomyBridgeOutcome::GoalsRefreshed(goals) => {
+                self.autonomy_panel.goals = goals.into_iter().map(goal_dto_to_vm).collect();
+                self.autonomy_panel.complete_refetch();
+                self.autonomy_panel.status_message =
+                    Some("Persistent goals refreshed.".to_string());
+                self.status_notice = "Persistent goals refreshed.".to_string();
+                None
+            }
+            AutonomyBridgeOutcome::SchedulesRefreshed(schedules) => {
+                self.autonomy_panel.schedules =
+                    schedules.into_iter().map(schedule_dto_to_vm).collect();
+                self.autonomy_panel.complete_refetch();
+                self.autonomy_panel.status_message = Some("Schedules refreshed.".to_string());
+                self.status_notice = "Schedules refreshed.".to_string();
+                None
+            }
+            AutonomyBridgeOutcome::CampaignsRefreshed(campaigns) => {
+                self.autonomy_panel.campaigns = campaigns
+                    .into_iter()
+                    .map(campaign_summary_dto_to_vm)
+                    .collect();
+                self.autonomy_panel.complete_refetch();
+                self.autonomy_panel.status_message = Some("Campaigns refreshed.".to_string());
+                self.status_notice = "Campaigns refreshed.".to_string();
+                None
+            }
+            AutonomyBridgeOutcome::GoalUpserted {
+                goal,
+                status_message,
+            } => {
+                let vm = goal_dto_to_vm(goal);
+                if let Some(existing) = self
+                    .autonomy_panel
+                    .goals
+                    .iter_mut()
+                    .find(|g| g.goal_id == vm.goal_id)
+                {
+                    *existing = vm;
+                } else {
+                    self.autonomy_panel.goals.push(vm);
+                }
+                self.autonomy_panel.clear_error();
+                self.autonomy_panel.status_message = Some(status_message.clone());
+                self.status_notice = status_message;
+                None
+            }
+            AutonomyBridgeOutcome::GoalLifecycleUpdated {
+                goal_id,
+                new_state,
+                status_message,
+            } => {
+                if let Some(existing) = self
+                    .autonomy_panel
+                    .goals
+                    .iter_mut()
+                    .find(|g| g.goal_id == goal_id)
+                {
+                    existing.state = new_state;
+                }
+                self.autonomy_panel.clear_error();
+                self.autonomy_panel.status_message = Some(status_message.clone());
+                self.status_notice = status_message;
+                None
+            }
+            AutonomyBridgeOutcome::ScheduleUpserted {
+                schedule,
+                status_message,
+            } => {
+                let vm = schedule_dto_to_vm(schedule);
+                if let Some(existing) = self
+                    .autonomy_panel
+                    .schedules
+                    .iter_mut()
+                    .find(|s| s.schedule_id == vm.schedule_id)
+                {
+                    *existing = vm;
+                } else {
+                    self.autonomy_panel.schedules.push(vm);
+                }
+                self.autonomy_panel.clear_error();
+                self.autonomy_panel.status_message = Some(status_message.clone());
+                self.status_notice = status_message;
+                None
+            }
+            AutonomyBridgeOutcome::CampaignUpdated {
+                campaign,
+                status_message,
+            } => {
+                let vm = campaign_control_dto_to_vm(campaign);
+                if let Some(existing) = self
+                    .autonomy_panel
+                    .campaigns
+                    .iter_mut()
+                    .find(|c| c.campaign_id == vm.campaign_id)
+                {
+                    existing.state = vm.state;
+                    existing.control_version = vm.control_version;
+                    existing.goal_revision = vm.goal_revision;
+                } else {
+                    self.autonomy_panel.campaigns.push(vm);
+                }
+                self.autonomy_panel.clear_error();
+                self.autonomy_panel.status_message = Some(status_message.clone());
+                self.status_notice = status_message;
+                None
+            }
+            AutonomyBridgeOutcome::RevisionConflict {
+                resource,
+                resource_id,
+                message,
+            } => {
+                let follow_up =
+                    self.autonomy_panel
+                        .handle_revision_conflict(&resource, &resource_id, &message);
+                self.status_notice = format!(
+                    "Revision conflict on {resource} '{resource_id}'; refreshing latest server state."
+                );
+                if self.is_live_mode {
+                    self.bridge.send(BridgeCommand::ExecuteAutonomy {
+                        session_epoch: self.core.session.scope.session_epoch,
+                        intent: follow_up.clone(),
+                    });
+                }
+                Some(follow_up)
+            }
+            AutonomyBridgeOutcome::Failed { code, message } => {
+                self.autonomy_panel.handle_error(code, message.clone());
+                self.status_notice = format!("Autonomy request failed: {message}");
+                None
             }
         }
     }
@@ -1663,6 +1882,9 @@ impl DesktopAppState {
         self.privacy_state = PrivacyViewModelState::new();
         self.privacy_draft = SettingsPrivacyDraft::default();
         self.last_privacy_events = SettingsPrivacyEvents::default();
+        self.autonomy_panel = AutonomyPanelState::default();
+        self.autonomy_draft = AutonomyPanelDraft::default();
+        self.last_autonomy_events = AutonomyPanelEvents::default();
         self.studio_v2.purge_on_logout();
         self.device_panel.purge_on_logout();
         self.platform_v2_shell.form_store.clear();
@@ -1958,6 +2180,7 @@ impl DesktopAppState {
                     for (label, target) in [
                         ("Chat", CenterView::Messages),
                         ("Activity", CenterView::Activity),
+                        ("Autonomy", CenterView::Autonomy),
                         ("Observe", CenterView::Observe),
                         ("Artifacts", CenterView::Artifacts),
                         ("Studio", CenterView::Studio),
@@ -2152,6 +2375,19 @@ impl DesktopAppState {
                                 }
                                 ActivityPanelAction::SelectRun { .. } => {}
                             }
+                        }
+                    }
+                    CenterView::Autonomy => {
+                        let ev = AutonomyPanel::render(
+                            ui,
+                            &mut self.autonomy_panel,
+                            &mut self.autonomy_draft,
+                            &self.invariants,
+                        );
+                        let emitted = ev.emitted_intents.clone();
+                        self.last_autonomy_events = ev;
+                        for intent in emitted {
+                            self.handle_autonomy_intent(intent);
                         }
                     }
                     CenterView::Observe => {
@@ -3344,5 +3580,267 @@ mod r15_artifact_workspace_tests {
             job_id: Some("job-1".into()),
         });
         assert!(app.artifact_workspace_panel.job_progress.is_none());
+    }
+}
+
+fn goal_dto_to_vm(dto: GoalDto) -> PersistentGoalControlVm {
+    let goal_kind = GoalKindVm::from_api_str(&dto.goal_kind);
+    PersistentGoalControlVm {
+        goal_id: dto.id,
+        objective: dto.objective,
+        goal_kind,
+        infinite_run_enabled: goal_kind == GoalKindVm::UntilStopped,
+        read_only_default: true,
+        timezone_id: dto.timezone_id,
+        state: dto.state,
+        pause_reason: dto.pause_reason,
+        last_wake_reason: dto.last_wake_reason,
+        next_eval_at: dto.next_eval_at,
+        budget_micro_usd: dto.budget_micro_usd,
+        spent_micro_usd: dto.spent_micro_usd,
+        reserved_micro_usd: dto.reserved_micro_usd,
+        daily_budget_micro_usd: dto.daily_budget_micro_usd,
+        daily_spent_micro_usd: dto.daily_spent_micro_usd,
+        cycle_budget_micro_usd: dto.cycle_budget_micro_usd,
+        completed_cycles: dto.completed_cycles,
+        max_cycles: dto.max_cycles,
+        consecutive_failures: dto.consecutive_failures,
+        idle_tick_count: dto.idle_tick_count,
+        revision: dto.revision,
+    }
+}
+
+fn schedule_dto_to_vm(dto: ScheduleDto) -> ScheduleControlVm {
+    ScheduleControlVm {
+        schedule_id: dto.schedule_id,
+        goal: dto.goal,
+        kind: dto.kind,
+        cron_expr: dto.cron_expr,
+        timezone_id: dto.timezone_id,
+        catchup_policy: dto.catchup_policy,
+        next_fire_at: dto.next_fire_at,
+        enabled: dto.enabled,
+        record_version: dto.record_version,
+        definition_revision: dto.definition_revision,
+    }
+}
+
+fn campaign_summary_dto_to_vm(dto: CampaignSummaryDto) -> CampaignCycleStatusVm {
+    CampaignCycleStatusVm {
+        campaign_id: dto.id,
+        state: dto.state,
+        quota_wait_reason: None,
+        retry_after_utc: None,
+        completed_cycles: 0,
+        max_cycles: 0,
+        verified_successes: 0,
+        total_cost_micro_usd: 0,
+        max_cost_micro_usd: 0,
+        control_version: dto.control_version,
+        goal_revision: dto.goal_revision,
+    }
+}
+
+fn campaign_control_dto_to_vm(dto: CampaignControlResponseDto) -> CampaignCycleStatusVm {
+    CampaignCycleStatusVm {
+        campaign_id: dto.campaign_id,
+        state: dto.state,
+        quota_wait_reason: None,
+        retry_after_utc: None,
+        completed_cycles: dto.dispatched,
+        max_cycles: 0,
+        verified_successes: 0,
+        total_cost_micro_usd: 0,
+        max_cost_micro_usd: 0,
+        control_version: dto.control_version,
+        goal_revision: dto.goal_revision,
+    }
+}
+
+#[cfg(test)]
+mod autonomy_wiring_tests {
+    use super::*;
+
+    #[test]
+    fn desktop_shell_renders_autonomy_center_view_with_endless_run_default_off() {
+        let ctx = egui::Context::default();
+        let cli = CliConfig::default();
+        let mut app = DesktopAppState::new(&cli, &ctx, LoadedFontInfo::default());
+        app.open_autonomy_panel();
+        assert_eq!(app.center_view, CenterView::Autonomy);
+        assert!(!app.autonomy_panel.endless_run_enabled);
+        assert!(!app.autonomy_panel.can_start_endless_run());
+
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let _ = app.render_ui(ui);
+        });
+        out.textures_delta.clear();
+        assert!(!app.last_autonomy_events.rendered_error_banner);
+    }
+
+    #[cfg(feature = "allow-loopback-http")]
+    #[test]
+    fn desktop_autonomy_intent_executor_wires_create_pause_and_409_conflict_auto_refetch() {
+        use client_transport::{AuthCredentials, ProductClientConfig, ProductOrigin};
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+        use std::sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering},
+        };
+
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+        let port = listener.local_addr().unwrap().port();
+        let requests_seen = Arc::new(AtomicUsize::new(0));
+        let requests_seen_bg = Arc::clone(&requests_seen);
+
+        let server = std::thread::spawn(move || {
+            // Serve 4 sequential requests:
+            // 1) POST /v1/goals (CreateGoal) -> 200 GoalDto rev 1
+            // 2) POST /v1/goals/goal-1/pause (PauseGoal) -> 200 paused=true
+            // 3) PATCH /v1/goals/goal-1 (EditGoal rev 1) -> 409 REVISION_CONFLICT
+            // 4) GET /v1/goals (automatic follow-up RefreshGoals) -> 200 GoalDto rev 2
+            for _ in 0..4 {
+                let (mut stream, _) = listener.accept().expect("accept");
+                let mut buf = [0u8; 8192];
+                let n = stream.read(&mut buf).unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]);
+                let first_line = req.lines().next().unwrap_or("");
+                requests_seen_bg.fetch_add(1, Ordering::SeqCst);
+
+                let (status, body) = if first_line.starts_with("POST /v1/goals ") {
+                    (
+                        "200 OK",
+                        r#"{"id":"goal-1","objective":"Track RTX 5090","goal_kind":"one_shot","state":"active","revision":1,"timezone_id":"UTC","budget_micro_usd":1000000,"spent_micro_usd":0}"#,
+                    )
+                } else if first_line.starts_with("POST /v1/goals/goal-1/pause ") {
+                    ("200 OK", r#"{"paused":true,"goalId":"goal-1"}"#)
+                } else if first_line.starts_with("PATCH /v1/goals/goal-1 ") {
+                    (
+                        "409 Conflict",
+                        r#"{"detail":"revision conflict: expected 1, current 2"}"#,
+                    )
+                } else if first_line.starts_with("GET /v1/goals ") {
+                    (
+                        "200 OK",
+                        r#"{"goals":[{"id":"goal-1","objective":"Track RTX 5090 (Server Rev 2)","goal_kind":"one_shot","state":"paused","revision":2,"timezone_id":"UTC","budget_micro_usd":1000000,"spent_micro_usd":0}]}"#,
+                    )
+                } else {
+                    ("404 Not Found", r#"{"detail":"unexpected route"}"#)
+                };
+
+                let resp = format!(
+                    "HTTP/1.1 {status}
+Content-Type: application/json
+Content-Length: {}
+Connection: close
+
+{body}",
+                    body.len()
+                );
+                let _ = stream.write_all(resp.as_bytes());
+                let _ = stream.flush();
+            }
+        });
+
+        let origin =
+            ProductOrigin::parse_allowing_loopback_http(&format!("http://127.0.0.1:{port}"))
+                .expect("origin");
+        let client = ProductClient::new(ProductClientConfig::new(
+            origin,
+            AuthCredentials::bearer("test-token").expect("creds"),
+        ))
+        .expect("client");
+
+        let ctx = egui::Context::default();
+        let cli = CliConfig::default();
+        let mut app = DesktopAppState::new(&cli, &ctx, LoadedFontInfo::default());
+
+        // 1. CreateGoal
+        let create_out = app.execute_autonomy_intent_sync(
+            &client,
+            AutonomyActionIntent::CreateGoal {
+                objective: "Track RTX 5090".to_string(),
+                goal_kind: GoalKindVm::OneShot,
+                endless_run_enabled: false,
+                timezone_id: "UTC".to_string(),
+                budget_micro_usd: 1_000_000,
+                daily_budget_micro_usd: None,
+                cycle_budget_micro_usd: None,
+                max_cycles: Some(5),
+            },
+        );
+        assert!(matches!(
+            create_out,
+            AutonomyBridgeOutcome::GoalUpserted { .. }
+        ));
+        assert_eq!(app.autonomy_panel.goals.len(), 1);
+        assert_eq!(app.autonomy_panel.goals[0].goal_id, "goal-1");
+        assert_eq!(app.autonomy_panel.goals[0].revision, 1);
+
+        // 2. PauseGoal
+        let pause_out = app.execute_autonomy_intent_sync(
+            &client,
+            AutonomyActionIntent::PauseGoal {
+                goal_id: "goal-1".to_string(),
+            },
+        );
+        assert!(matches!(
+            pause_out,
+            AutonomyBridgeOutcome::GoalLifecycleUpdated { .. }
+        ));
+        assert_eq!(app.autonomy_panel.goals[0].state, "paused");
+
+        // 3. EditGoal with stale revision 1 -> 409 RevisionConflict -> automatic RefreshGoals refetch -> rev 2!
+        // Switch active_tab to Schedules first to also prove C-P2 #8 tracks conflicted tab (Goals) not active_tab!
+        app.autonomy_panel.active_tab = client_view_model::autonomy::AutonomyTab::Schedules;
+        let conflict_out = app.execute_autonomy_intent_sync(
+            &client,
+            AutonomyActionIntent::EditGoal {
+                goal_id: "goal-1".to_string(),
+                expected_revision: 1,
+                objective: Some("Stale edit".to_string()),
+                budget_micro_usd: None,
+                daily_budget_micro_usd: None,
+                cycle_budget_micro_usd: None,
+                max_cycles: None,
+            },
+        );
+        assert!(matches!(
+            conflict_out,
+            AutonomyBridgeOutcome::RevisionConflict { .. }
+        ));
+        let banner = app
+            .autonomy_panel
+            .error_banner
+            .as_ref()
+            .expect("revision conflict banner must be set");
+        assert!(banner.is_revision_conflict);
+        assert!(banner.refetch_triggered);
+        assert_eq!(app.autonomy_panel.refetch_count, 1);
+        assert_eq!(app.autonomy_panel.pending_refetch, None);
+        assert_eq!(app.autonomy_panel.goals[0].revision, 2);
+        assert_eq!(
+            app.autonomy_panel.goals[0].objective,
+            "Track RTX 5090 (Server Rev 2)"
+        );
+
+        // 4. Endless Run default-off guard blocks CreateCampaign when endless_run_enabled=false without network call
+        let blocked = app.execute_autonomy_intent_sync(
+            &client,
+            AutonomyActionIntent::CreateCampaign {
+                goal_text: "Endless search".to_string(),
+                endless_run_enabled: false,
+                max_cycles: 5,
+                max_cost_micro_usd: 1_000_000,
+            },
+        );
+        assert!(matches!(
+            blocked,
+            AutonomyBridgeOutcome::Failed { ref code, .. } if code == "ENDLESS_RUN_OPT_IN_REQUIRED"
+        ));
+
+        server.join().expect("server thread");
+        assert_eq!(requests_seen.load(Ordering::SeqCst), 4);
     }
 }

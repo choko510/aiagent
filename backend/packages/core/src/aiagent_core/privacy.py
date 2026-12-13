@@ -365,6 +365,7 @@ PRIVACY_DATA_INVENTORY: tuple[PrivacyStoreDescriptor, ...] = (
             "agent.persistent_goals",
             "agent.persistent_goal_events",
             "agent.persistent_goal_settlements",
+            "agent.discovery_frontiers",
         ),
         secret_redaction_rule="scrub_keys_and_tokens",  # noqa: S106
         description="Persistent autonomous goal definitions, dispatch events, and cost settlement records.",
@@ -581,6 +582,7 @@ PRIVACY_DATA_INVENTORY: tuple[PrivacyStoreDescriptor, ...] = (
             "agent.watch_change_baselines",
             "agent.watch_change_decisions",
             "agent.automation_campaigns",
+            "agent.campaign_task_bindings",
         ),
         secret_redaction_rule="scrub_keys_and_tokens",  # noqa: S106
         description="Event subscriptions, scheduled watches, change baselines, and automation campaign definitions.",
@@ -2897,6 +2899,21 @@ class PrivacyService:
                 batch_size=batch_size,
             ):
                 yield "persistent_goals", [_scrub_secrets(dict(r)) for r in page]
+        if _can_query_table(conn, "agent.discovery_frontiers", "SELECT"):
+            for page in _iter_paged(
+                conn,
+                f"""
+                SELECT id::text, goal_id::text, plan_id, cycle_number, status,
+                       coverage_ratio, population_known, actual_cost_micro_usd,
+                       created_at::text
+                FROM agent.discovery_frontiers
+                WHERE tenant_id = %s{art_pred}
+                ORDER BY created_at ASC, id ASC
+                """,
+                (tenant_id, *art_extra),
+                batch_size=batch_size,
+            ):
+                yield "discovery_frontiers", [_scrub_secrets(dict(r)) for r in page]
 
         # 12. Intelligence assessments & evidence (pg_intel_evidence)
         if _can_query_table(conn, "agent.intel_assessments", "SELECT"):
@@ -2955,6 +2972,26 @@ class PrivacyService:
                 yield (
                     "event_subscriptions_and_watches",
                     [_scrub_secrets({"record_kind": "automation_watch", **dict(r)}) for r in page],
+                )
+
+        if _can_query_table(conn, "agent.campaign_task_bindings", "SELECT"):
+            for page in _iter_paged(
+                conn,
+                f"""
+                SELECT tenant_id::text, task_id::text, owner_user_id::text, workspace_id::text,
+                       campaign_id, cycle_id, logical_work_item_id, control_version,
+                       goal_revision, dispatched_at::text, settled_at::text,
+                       settlement_status, verified_success, actual_cost_micro_usd
+                FROM agent.campaign_task_bindings
+                WHERE tenant_id = %s{art_pred}
+                ORDER BY dispatched_at ASC, task_id ASC
+                """,
+                (tenant_id, *art_extra),
+                batch_size=batch_size,
+            ):
+                yield (
+                    "event_subscriptions_and_watches",
+                    [_scrub_secrets({"record_kind": "campaign_task_binding", **dict(r)}) for r in page],
                 )
 
         # 14. Connector credentials metadata (pg_connector_credentials; metadata-only, NEVER secrets)

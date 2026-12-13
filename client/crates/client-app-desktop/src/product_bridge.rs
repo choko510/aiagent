@@ -22,6 +22,11 @@ use client_runtime::{
     perform_full_sync,
 };
 use client_transport::ProductClientConfig;
+use client_transport::autonomy::{
+    CampaignControlResponseDto, CampaignSummaryDto, CreateCampaignRequestDto, CreateGoalRequestDto,
+    CreateScheduleRequestDto, GoalDto, ReviseGoalRequestDto, ScheduleDto, SteerGoalRequestDto,
+    UpdateScheduleRequestDto,
+};
 use client_transport::customization_v2::CustomizationV2HttpClient;
 use client_transport::privacy::{
     CreateLegalHoldRequest, DsarCancelResponse, DsarDownloadResponse, DsarExportRequest,
@@ -44,6 +49,7 @@ use client_transport::{
     UpdatePersonalChatRequest, UpdateSpaceRequest, WatchDto,
 };
 use client_view_model::PrivacyActionIntent;
+use client_view_model::autonomy::{AutonomyActionIntent, GoalKindVm};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 use std::sync::{
@@ -333,6 +339,10 @@ pub enum BridgeCommand {
     ExecutePrivacy {
         session_epoch: u64,
         intent: PrivacyActionIntent,
+    },
+    ExecuteAutonomy {
+        session_epoch: u64,
+        intent: AutonomyActionIntent,
     },
     FetchRemoteDevices {
         session_epoch: u64,
@@ -626,6 +636,10 @@ pub enum BridgeEvent {
         session_epoch: u64,
         outcome: PrivacyBridgeOutcome,
     },
+    AutonomyOutcome {
+        session_epoch: u64,
+        outcome: AutonomyBridgeOutcome,
+    },
     LoggedOut {
         session_epoch: u64,
     },
@@ -678,6 +692,7 @@ impl BridgeEvent {
             | Self::RemoteDeviceOperationOutcomeUnknown { session_epoch, .. }
             | Self::RemoteDeviceRequestFailed { session_epoch, .. }
             | Self::PrivacyOutcome { session_epoch, .. }
+            | Self::AutonomyOutcome { session_epoch, .. }
             | Self::LoggedOut { session_epoch, .. } => *session_epoch,
         }
     }
@@ -1702,6 +1717,27 @@ fn run_worker_loop(
                         session_epoch,
                         outcome: PrivacyBridgeOutcome::Failed {
                             context: "privacy".to_string(),
+                            message: "not connected to backend server".to_string(),
+                        },
+                    });
+                }
+                ctx.request_repaint();
+            }
+            BridgeCommand::ExecuteAutonomy {
+                session_epoch,
+                intent,
+            } => {
+                if let Some(c) = &client {
+                    let outcome = execute_autonomy_intent(c.as_ref(), intent);
+                    let _ = event_tx.send(BridgeEvent::AutonomyOutcome {
+                        session_epoch,
+                        outcome,
+                    });
+                } else {
+                    let _ = event_tx.send(BridgeEvent::AutonomyOutcome {
+                        session_epoch,
+                        outcome: AutonomyBridgeOutcome::Failed {
+                            code: "OFFLINE".to_string(),
                             message: "not connected to backend server".to_string(),
                         },
                     });
@@ -2787,6 +2823,352 @@ fn execute_privacy_intent(
                 },
             }
         }
+    }
+}
+
+/// Result of executing an [`AutonomyActionIntent`] against [`ProductClient`] (C-P1 #5).
+#[derive(Debug, Clone)]
+pub enum AutonomyBridgeOutcome {
+    RefreshedAll {
+        goals: Vec<GoalDto>,
+        schedules: Vec<ScheduleDto>,
+        campaigns: Vec<CampaignSummaryDto>,
+    },
+    GoalsRefreshed(Vec<GoalDto>),
+    SchedulesRefreshed(Vec<ScheduleDto>),
+    CampaignsRefreshed(Vec<CampaignSummaryDto>),
+    GoalUpserted {
+        goal: GoalDto,
+        status_message: String,
+    },
+    GoalLifecycleUpdated {
+        goal_id: String,
+        new_state: String,
+        status_message: String,
+    },
+    ScheduleUpserted {
+        schedule: ScheduleDto,
+        status_message: String,
+    },
+    CampaignUpdated {
+        campaign: CampaignControlResponseDto,
+        status_message: String,
+    },
+    RevisionConflict {
+        resource: String,
+        resource_id: String,
+        message: String,
+    },
+    Failed {
+        code: String,
+        message: String,
+    },
+}
+
+fn map_autonomy_transport_error(err: TransportError, fallback_code: &str) -> AutonomyBridgeOutcome {
+    match err {
+        TransportError::RevisionConflict {
+            resource,
+            resource_id,
+            message,
+            ..
+        } => AutonomyBridgeOutcome::RevisionConflict {
+            resource,
+            resource_id,
+            message,
+        },
+        other => AutonomyBridgeOutcome::Failed {
+            code: fallback_code.to_string(),
+            message: other.to_string(),
+        },
+    }
+}
+
+/// Dispatches an [`AutonomyActionIntent`] to the corresponding [`ProductClient`] HTTP API method,
+/// preserving Endless Run default-off guards and mapping HTTP 409 [`TransportError::RevisionConflict`].
+pub fn execute_autonomy_intent(
+    client: &ProductClient,
+    intent: AutonomyActionIntent,
+) -> AutonomyBridgeOutcome {
+    match intent {
+        AutonomyActionIntent::RefreshAll => {
+            let goals = match client.list_goals(None, None) {
+                Ok(resp) => resp.goals,
+                Err(err) => return map_autonomy_transport_error(err, "GOALS_REFRESH_FAILED"),
+            };
+            let schedules = match client.list_schedules(None, None) {
+                Ok(resp) => resp.schedules,
+                Err(err) => return map_autonomy_transport_error(err, "SCHEDULES_REFRESH_FAILED"),
+            };
+            let campaigns = match client.list_campaigns(None) {
+                Ok(resp) => resp.items,
+                Err(err) => return map_autonomy_transport_error(err, "CAMPAIGNS_REFRESH_FAILED"),
+            };
+            AutonomyBridgeOutcome::RefreshedAll {
+                goals,
+                schedules,
+                campaigns,
+            }
+        }
+        AutonomyActionIntent::RefreshGoals => match client.list_goals(None, None) {
+            Ok(resp) => AutonomyBridgeOutcome::GoalsRefreshed(resp.goals),
+            Err(err) => map_autonomy_transport_error(err, "GOALS_REFRESH_FAILED"),
+        },
+        AutonomyActionIntent::RefreshSchedules => match client.list_schedules(None, None) {
+            Ok(resp) => AutonomyBridgeOutcome::SchedulesRefreshed(resp.schedules),
+            Err(err) => map_autonomy_transport_error(err, "SCHEDULES_REFRESH_FAILED"),
+        },
+        AutonomyActionIntent::RefreshCampaigns => match client.list_campaigns(None) {
+            Ok(resp) => AutonomyBridgeOutcome::CampaignsRefreshed(resp.items),
+            Err(err) => map_autonomy_transport_error(err, "CAMPAIGNS_REFRESH_FAILED"),
+        },
+        AutonomyActionIntent::CreateGoal {
+            objective,
+            goal_kind,
+            endless_run_enabled,
+            timezone_id,
+            budget_micro_usd,
+            daily_budget_micro_usd,
+            cycle_budget_micro_usd,
+            max_cycles,
+        } => {
+            if goal_kind == GoalKindVm::UntilStopped && !endless_run_enabled {
+                return AutonomyBridgeOutcome::Failed {
+                    code: "ENDLESS_RUN_OPT_IN_REQUIRED".to_string(),
+                    message: "Endless Run is OFF by default; explicit opt-in is required."
+                        .to_string(),
+                };
+            }
+            let req = CreateGoalRequestDto {
+                objective,
+                goal_kind: goal_kind.as_api_str().to_string(),
+                budget_micro_usd,
+                timezone_id,
+                daily_budget_micro_usd,
+                cycle_budget_micro_usd,
+                max_cycles,
+                ..CreateGoalRequestDto::default()
+            };
+            match client.create_goal(&req) {
+                Ok(goal) => AutonomyBridgeOutcome::GoalUpserted {
+                    status_message: format!("Created goal '{}' (rev {}).", goal.id, goal.revision),
+                    goal,
+                },
+                Err(err) => map_autonomy_transport_error(err, "GOAL_CREATE_FAILED"),
+            }
+        }
+        AutonomyActionIntent::EditGoal {
+            goal_id,
+            expected_revision,
+            objective,
+            budget_micro_usd,
+            daily_budget_micro_usd,
+            cycle_budget_micro_usd,
+            max_cycles,
+        } => {
+            let req = ReviseGoalRequestDto {
+                expected_revision,
+                objective,
+                budget_micro_usd,
+                constraints: None,
+                timezone_id: None,
+                daily_budget_micro_usd,
+                cycle_budget_micro_usd,
+                max_cycles,
+                max_consecutive_failures: None,
+            };
+            match client.revise_goal(&goal_id, &req) {
+                Ok(goal) => AutonomyBridgeOutcome::GoalUpserted {
+                    status_message: format!("Updated goal '{}' to rev {}.", goal.id, goal.revision),
+                    goal,
+                },
+                Err(err) => map_autonomy_transport_error(err, "GOAL_EDIT_FAILED"),
+            }
+        }
+        AutonomyActionIntent::SteerGoal {
+            goal_id,
+            expected_revision,
+            steer_note,
+        } => {
+            let req = SteerGoalRequestDto {
+                expected_revision,
+                objective: None,
+                constraints: None,
+                steer_note,
+            };
+            match client.steer_goal(&goal_id, &req) {
+                Ok(goal) => AutonomyBridgeOutcome::GoalUpserted {
+                    status_message: format!("Steered goal '{}' to rev {}.", goal.id, goal.revision),
+                    goal,
+                },
+                Err(err) => map_autonomy_transport_error(err, "GOAL_STEER_FAILED"),
+            }
+        }
+        AutonomyActionIntent::PauseGoal { goal_id } => match client.pause_goal(&goal_id) {
+            Ok(resp) => AutonomyBridgeOutcome::GoalLifecycleUpdated {
+                status_message: format!("Paused goal '{}'.", resp.goal_id),
+                goal_id: resp.goal_id,
+                new_state: "paused".to_string(),
+            },
+            Err(err) => map_autonomy_transport_error(err, "GOAL_PAUSE_FAILED"),
+        },
+        AutonomyActionIntent::ResumeGoal { goal_id } => match client.resume_goal(&goal_id) {
+            Ok(resp) => AutonomyBridgeOutcome::GoalLifecycleUpdated {
+                status_message: format!("Resumed goal '{}'.", resp.goal_id),
+                goal_id: resp.goal_id,
+                new_state: "active".to_string(),
+            },
+            Err(err) => map_autonomy_transport_error(err, "GOAL_RESUME_FAILED"),
+        },
+        AutonomyActionIntent::CancelGoal { goal_id } => match client.cancel_goal(&goal_id) {
+            Ok(resp) => AutonomyBridgeOutcome::GoalLifecycleUpdated {
+                status_message: format!("Cancelled goal '{}'.", resp.goal_id),
+                goal_id: resp.goal_id,
+                new_state: "cancelled".to_string(),
+            },
+            Err(err) => map_autonomy_transport_error(err, "GOAL_CANCEL_FAILED"),
+        },
+        AutonomyActionIntent::CreateSchedule {
+            goal,
+            cron_expr,
+            timezone_id,
+            catchup_policy,
+        } => {
+            let req = CreateScheduleRequestDto {
+                goal,
+                cron_expr: Some(cron_expr),
+                run_at: None,
+                timezone_id,
+                catchup_policy,
+                max_catchup: 3,
+                profile_code: "default".to_string(),
+            };
+            match client.create_schedule(&req, None) {
+                Ok(schedule) => AutonomyBridgeOutcome::ScheduleUpserted {
+                    status_message: format!("Created schedule '{}'.", schedule.schedule_id),
+                    schedule,
+                },
+                Err(err) => map_autonomy_transport_error(err, "SCHEDULE_CREATE_FAILED"),
+            }
+        }
+        AutonomyActionIntent::EditSchedule {
+            schedule_id,
+            expected_record_version,
+            goal,
+            cron_expr,
+            timezone_id,
+        } => {
+            let req = UpdateScheduleRequestDto {
+                expected_record_version: Some(expected_record_version),
+                goal,
+                cron_expr,
+                run_at: None,
+                timezone_id,
+                catchup_policy: None,
+                max_catchup: None,
+            };
+            match client.patch_schedule(&schedule_id, expected_record_version, &req) {
+                Ok(schedule) => AutonomyBridgeOutcome::ScheduleUpserted {
+                    status_message: format!(
+                        "Updated schedule '{}' (ver {}).",
+                        schedule.schedule_id, schedule.record_version
+                    ),
+                    schedule,
+                },
+                Err(err) => map_autonomy_transport_error(err, "SCHEDULE_EDIT_FAILED"),
+            }
+        }
+        AutonomyActionIntent::PauseSchedule {
+            schedule_id,
+            expected_record_version,
+        } => match client.pause_schedule(&schedule_id, expected_record_version) {
+            Ok(schedule) => AutonomyBridgeOutcome::ScheduleUpserted {
+                status_message: format!("Paused schedule '{}'.", schedule.schedule_id),
+                schedule,
+            },
+            Err(err) => map_autonomy_transport_error(err, "SCHEDULE_PAUSE_FAILED"),
+        },
+        AutonomyActionIntent::ResumeSchedule {
+            schedule_id,
+            expected_record_version,
+        } => match client.resume_schedule(&schedule_id, expected_record_version) {
+            Ok(schedule) => AutonomyBridgeOutcome::ScheduleUpserted {
+                status_message: format!("Resumed schedule '{}'.", schedule.schedule_id),
+                schedule,
+            },
+            Err(err) => map_autonomy_transport_error(err, "SCHEDULE_RESUME_FAILED"),
+        },
+        AutonomyActionIntent::DisableSchedule {
+            schedule_id,
+            expected_record_version,
+        } => match client.disable_schedule(&schedule_id, expected_record_version) {
+            Ok(schedule) => AutonomyBridgeOutcome::ScheduleUpserted {
+                status_message: format!("Disabled schedule '{}'.", schedule.schedule_id),
+                schedule,
+            },
+            Err(err) => map_autonomy_transport_error(err, "SCHEDULE_DISABLE_FAILED"),
+        },
+        AutonomyActionIntent::CreateCampaign {
+            goal_text,
+            endless_run_enabled,
+            max_cycles,
+            max_cost_micro_usd,
+        } => {
+            if !endless_run_enabled {
+                return AutonomyBridgeOutcome::Failed {
+                    code: "ENDLESS_RUN_OPT_IN_REQUIRED".to_string(),
+                    message: "Endless Run is OFF by default; explicit opt-in is required."
+                        .to_string(),
+                };
+            }
+            let req = CreateCampaignRequestDto {
+                goal_text,
+                max_cycles,
+                deadline_hours: 24,
+                max_cost_micro_usd,
+                profile: "default".to_string(),
+            };
+            match client.create_campaign(&req) {
+                Ok(campaign) => AutonomyBridgeOutcome::CampaignUpdated {
+                    status_message: format!(
+                        "Started campaign '{}' (state {}).",
+                        campaign.campaign_id, campaign.state
+                    ),
+                    campaign,
+                },
+                Err(err) => map_autonomy_transport_error(err, "CAMPAIGN_CREATE_FAILED"),
+            }
+        }
+        AutonomyActionIntent::PauseCampaign {
+            campaign_id,
+            expected_control_version,
+        } => match client.pause_campaign(&campaign_id, expected_control_version) {
+            Ok(campaign) => AutonomyBridgeOutcome::CampaignUpdated {
+                status_message: format!("Paused campaign '{}'.", campaign.campaign_id),
+                campaign,
+            },
+            Err(err) => map_autonomy_transport_error(err, "CAMPAIGN_PAUSE_FAILED"),
+        },
+        AutonomyActionIntent::ResumeCampaign {
+            campaign_id,
+            expected_control_version,
+        } => match client.resume_campaign(&campaign_id, expected_control_version) {
+            Ok(campaign) => AutonomyBridgeOutcome::CampaignUpdated {
+                status_message: format!("Resumed campaign '{}'.", campaign.campaign_id),
+                campaign,
+            },
+            Err(err) => map_autonomy_transport_error(err, "CAMPAIGN_RESUME_FAILED"),
+        },
+        AutonomyActionIntent::CancelCampaign {
+            campaign_id,
+            expected_control_version,
+        } => match client.cancel_campaign(&campaign_id, expected_control_version) {
+            Ok(campaign) => AutonomyBridgeOutcome::CampaignUpdated {
+                status_message: format!("Cancelled campaign '{}'.", campaign.campaign_id),
+                campaign,
+            },
+            Err(err) => map_autonomy_transport_error(err, "CAMPAIGN_CANCEL_FAILED"),
+        },
     }
 }
 

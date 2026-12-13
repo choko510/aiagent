@@ -18,6 +18,13 @@ use crate::auth::{
     AuthCredentials, ProductClientConfig, ProductOrigin, RedirectPolicy, SecretString,
     TlsTrustPolicy,
 };
+use crate::autonomy::{
+    CampaignControlRequestDto, CampaignControlResponseDto, CampaignDetailResponseDto,
+    CampaignsListResponseDto, CreateCampaignRequestDto, CreateGoalRequestDto,
+    CreateScheduleRequestDto, GoalCancelResponseDto, GoalDto, GoalPauseResponseDto,
+    GoalResumeResponseDto, GoalsListResponseDto, ReviseGoalRequestDto, ScheduleDto,
+    SchedulesListResponseDto, SteerGoalRequestDto, UpdateScheduleRequestDto,
+};
 use crate::dto::{
     ActivityResponseDto, ApprovalDecisionRequest, ApprovalDecisionResponse, AttachmentChunkAckDto,
     AttachmentUploadCompleteResponse, AttachmentUploadInitRequest, AttachmentUploadInitResponse,
@@ -53,11 +60,12 @@ use crate::remote_devices::{
     DevicesListResponseDto, RemoteDeviceTaskSubmitRequestDto, RemoteDeviceTaskSubmitResponseDto,
 };
 use crate::routes::{
-    ROUTE_DEVICES, ROUTE_DEVICES_CAPABILITIES, ROUTE_DEVICES_PAIR_APPROVE,
-    ROUTE_DEVICES_PAIR_ATTACH, ROUTE_DEVICES_PAIR_START, ROUTE_PRIVACY_DSAR_EXPORT,
+    ROUTE_CAMPAIGNS, ROUTE_DEVICES, ROUTE_DEVICES_CAPABILITIES, ROUTE_DEVICES_PAIR_APPROVE,
+    ROUTE_DEVICES_PAIR_ATTACH, ROUTE_DEVICES_PAIR_START, ROUTE_GOALS, ROUTE_PRIVACY_DSAR_EXPORT,
     ROUTE_PRIVACY_ERASURE_PREVIEW, ROUTE_PRIVACY_INVENTORY, ROUTE_PRIVACY_JOBS,
     ROUTE_PRIVACY_LEGAL_HOLDS, ROUTE_PRIVACY_RETENTION_GC_RUN, ROUTE_PRIVACY_RETENTION_POLICIES,
-    ROUTE_TASKS, ROUTE_WELL_KNOWN_DISCOVERY,
+    ROUTE_SCHEDULES, ROUTE_TASKS, ROUTE_WELL_KNOWN_DISCOVERY, route_campaign,
+    route_campaign_action, route_goal, route_goal_action, route_schedule, route_schedule_action,
 };
 use crate::secret_store::{
     SECRET_KEY_BEARER_TOKEN, SECRET_KEY_CSRF_TOKEN, SECRET_KEY_SESSION_COOKIE, SecretStore,
@@ -1674,6 +1682,352 @@ impl ProductClient {
     }
 
     // -----------------------------------------------------------------------
+    // CAMP-C R16-08 Autonomy APIs: Persistent Goals, Schedules, Campaigns
+    // -----------------------------------------------------------------------
+
+    /// `GET /v1/goals`
+    pub fn list_goals(
+        &self,
+        state: Option<&str>,
+        limit: Option<u32>,
+    ) -> Result<GoalsListResponseDto, TransportError> {
+        let mut params: Vec<String> = Vec::new();
+        if let Some(st) = state.filter(|s| !s.is_empty()) {
+            validate_path_id(st, "state")?;
+            params.push(format!("state={st}"));
+        }
+        if let Some(lim) = limit {
+            params.push(format!("limit={}", lim.clamp(1, 200)));
+        }
+        let endpoint = if params.is_empty() {
+            ROUTE_GOALS.to_string()
+        } else {
+            format!("{ROUTE_GOALS}?{}", params.join("&"))
+        };
+        self.get_json(&endpoint)
+    }
+
+    /// `POST /v1/goals`
+    pub fn create_goal(&self, req: &CreateGoalRequestDto) -> Result<GoalDto, TransportError> {
+        self.post_json(ROUTE_GOALS, req, None, "goals.create", true)
+    }
+
+    /// `PATCH /v1/goals/{goal_id}` with optimistic concurrency (`expected_revision`).
+    /// Maps HTTP 409 Conflict to [`TransportError::RevisionConflict`].
+    pub fn revise_goal(
+        &self,
+        goal_id: &str,
+        req: &ReviseGoalRequestDto,
+    ) -> Result<GoalDto, TransportError> {
+        validate_path_id(goal_id, "goal_id")?;
+        self.request_json(
+            Method::PATCH,
+            &route_goal(goal_id).map_err(|e| TransportError::InvalidPathSegment(e.to_string()))?,
+            Some(req),
+            None,
+            "goals.revise",
+            true,
+        )
+        .map_err(|err| {
+            map_revision_conflict(err, "goal", goal_id, Some(u64::from(req.expected_revision)))
+        })
+    }
+
+    /// `POST /v1/goals/{goal_id}/steer` with optimistic concurrency (`expected_revision`).
+    /// Maps HTTP 409 Conflict to [`TransportError::RevisionConflict`].
+    pub fn steer_goal(
+        &self,
+        goal_id: &str,
+        req: &SteerGoalRequestDto,
+    ) -> Result<GoalDto, TransportError> {
+        validate_path_id(goal_id, "goal_id")?;
+        self.post_json(
+            &route_goal_action(goal_id, "steer")
+                .map_err(|e| TransportError::InvalidPathSegment(e.to_string()))?,
+            req,
+            None,
+            "goals.steer",
+            true,
+        )
+        .map_err(|err| {
+            map_revision_conflict(err, "goal", goal_id, Some(u64::from(req.expected_revision)))
+        })
+    }
+
+    /// `POST /v1/goals/{goal_id}/pause`
+    pub fn pause_goal(&self, goal_id: &str) -> Result<GoalPauseResponseDto, TransportError> {
+        validate_path_id(goal_id, "goal_id")?;
+        let empty = serde_json::json!({});
+        self.post_json(
+            &route_goal_action(goal_id, "pause")
+                .map_err(|e| TransportError::InvalidPathSegment(e.to_string()))?,
+            &empty,
+            None,
+            "goals.pause",
+            true,
+        )
+    }
+
+    /// `POST /v1/goals/{goal_id}/resume`
+    pub fn resume_goal(&self, goal_id: &str) -> Result<GoalResumeResponseDto, TransportError> {
+        validate_path_id(goal_id, "goal_id")?;
+        let empty = serde_json::json!({});
+        self.post_json(
+            &route_goal_action(goal_id, "resume")
+                .map_err(|e| TransportError::InvalidPathSegment(e.to_string()))?,
+            &empty,
+            None,
+            "goals.resume",
+            true,
+        )
+    }
+
+    /// `POST /v1/goals/{goal_id}/cancel`
+    pub fn cancel_goal(&self, goal_id: &str) -> Result<GoalCancelResponseDto, TransportError> {
+        validate_path_id(goal_id, "goal_id")?;
+        let empty = serde_json::json!({});
+        self.post_json(
+            &route_goal_action(goal_id, "cancel")
+                .map_err(|e| TransportError::InvalidPathSegment(e.to_string()))?,
+            &empty,
+            None,
+            "goals.cancel",
+            true,
+        )
+    }
+
+    /// `GET /v1/schedules`
+    pub fn list_schedules(
+        &self,
+        enabled: Option<bool>,
+        limit: Option<u32>,
+    ) -> Result<SchedulesListResponseDto, TransportError> {
+        let mut params: Vec<String> = Vec::new();
+        if let Some(en) = enabled {
+            params.push(format!("enabled={en}"));
+        }
+        if let Some(lim) = limit {
+            params.push(format!("limit={}", lim.clamp(1, 200)));
+        }
+        let endpoint = if params.is_empty() {
+            ROUTE_SCHEDULES.to_string()
+        } else {
+            format!("{ROUTE_SCHEDULES}?{}", params.join("&"))
+        };
+        self.get_json(&endpoint)
+    }
+
+    /// `POST /v1/schedules`
+    pub fn create_schedule(
+        &self,
+        req: &CreateScheduleRequestDto,
+        idempotency_key: Option<&str>,
+    ) -> Result<ScheduleDto, TransportError> {
+        self.post_json(
+            ROUTE_SCHEDULES,
+            req,
+            idempotency_key,
+            "schedules.create",
+            true,
+        )
+    }
+
+    /// `PATCH /v1/schedules/{schedule_id}` with `If-Match: "<expected_record_version>"` CAS header.
+    /// Maps HTTP 409 Conflict to [`TransportError::RevisionConflict`].
+    pub fn patch_schedule(
+        &self,
+        schedule_id: &str,
+        expected_record_version: u64,
+        req: &UpdateScheduleRequestDto,
+    ) -> Result<ScheduleDto, TransportError> {
+        validate_path_id(schedule_id, "schedule_id")?;
+        let if_match = format!("\"{expected_record_version}\"");
+        self.request_json_with_if_match(
+            Method::PATCH,
+            &route_schedule(schedule_id)
+                .map_err(|e| TransportError::InvalidPathSegment(e.to_string()))?,
+            Some(req),
+            None,
+            Some(&if_match),
+            "schedules.patch",
+            true,
+        )
+        .map_err(|err| {
+            map_revision_conflict(err, "schedule", schedule_id, Some(expected_record_version))
+        })
+    }
+
+    /// `POST /v1/schedules/{schedule_id}/pause` with `If-Match` CAS header.
+    pub fn pause_schedule(
+        &self,
+        schedule_id: &str,
+        expected_record_version: u64,
+    ) -> Result<ScheduleDto, TransportError> {
+        validate_path_id(schedule_id, "schedule_id")?;
+        let if_match = format!("\"{expected_record_version}\"");
+        let empty = serde_json::json!({});
+        self.request_json_with_if_match(
+            Method::POST,
+            &route_schedule_action(schedule_id, "pause")
+                .map_err(|e| TransportError::InvalidPathSegment(e.to_string()))?,
+            Some(&empty),
+            None,
+            Some(&if_match),
+            "schedules.pause",
+            true,
+        )
+        .map_err(|err| {
+            map_revision_conflict(err, "schedule", schedule_id, Some(expected_record_version))
+        })
+    }
+
+    /// `POST /v1/schedules/{schedule_id}/resume` with `If-Match` CAS header.
+    pub fn resume_schedule(
+        &self,
+        schedule_id: &str,
+        expected_record_version: u64,
+    ) -> Result<ScheduleDto, TransportError> {
+        validate_path_id(schedule_id, "schedule_id")?;
+        let if_match = format!("\"{expected_record_version}\"");
+        let empty = serde_json::json!({});
+        self.request_json_with_if_match(
+            Method::POST,
+            &route_schedule_action(schedule_id, "resume")
+                .map_err(|e| TransportError::InvalidPathSegment(e.to_string()))?,
+            Some(&empty),
+            None,
+            Some(&if_match),
+            "schedules.resume",
+            true,
+        )
+        .map_err(|err| {
+            map_revision_conflict(err, "schedule", schedule_id, Some(expected_record_version))
+        })
+    }
+
+    /// `POST /v1/schedules/{schedule_id}/disable` with `If-Match` CAS header.
+    pub fn disable_schedule(
+        &self,
+        schedule_id: &str,
+        expected_record_version: u64,
+    ) -> Result<ScheduleDto, TransportError> {
+        validate_path_id(schedule_id, "schedule_id")?;
+        let if_match = format!("\"{expected_record_version}\"");
+        let empty = serde_json::json!({});
+        self.request_json_with_if_match(
+            Method::POST,
+            &route_schedule_action(schedule_id, "disable")
+                .map_err(|e| TransportError::InvalidPathSegment(e.to_string()))?,
+            Some(&empty),
+            None,
+            Some(&if_match),
+            "schedules.disable",
+            true,
+        )
+        .map_err(|err| {
+            map_revision_conflict(err, "schedule", schedule_id, Some(expected_record_version))
+        })
+    }
+
+    /// `GET /v1/campaigns`
+    pub fn list_campaigns(
+        &self,
+        limit: Option<u32>,
+    ) -> Result<CampaignsListResponseDto, TransportError> {
+        let endpoint = match limit {
+            Some(lim) => format!("{ROUTE_CAMPAIGNS}?limit={}", lim.clamp(1, 200)),
+            None => ROUTE_CAMPAIGNS.to_string(),
+        };
+        self.get_json(&endpoint)
+    }
+
+    /// `GET /v1/campaigns/{campaign_id}`
+    pub fn get_campaign(
+        &self,
+        campaign_id: &str,
+    ) -> Result<CampaignDetailResponseDto, TransportError> {
+        validate_path_id(campaign_id, "campaign_id")?;
+        self.get_json(&route_campaign(campaign_id))
+    }
+
+    /// `POST /v1/campaigns`
+    pub fn create_campaign(
+        &self,
+        req: &CreateCampaignRequestDto,
+    ) -> Result<CampaignControlResponseDto, TransportError> {
+        self.post_json(ROUTE_CAMPAIGNS, req, None, "campaigns.create", true)
+    }
+
+    /// `POST /v1/campaigns/{campaign_id}/pause`
+    pub fn pause_campaign(
+        &self,
+        campaign_id: &str,
+        expected_control_version: u64,
+    ) -> Result<CampaignControlResponseDto, TransportError> {
+        validate_path_id(campaign_id, "campaign_id")?;
+        let body = CampaignControlRequestDto {
+            expected_control_version,
+            command_id: None,
+        };
+        self.post_json(
+            &route_campaign_action(campaign_id, "pause"),
+            &body,
+            None,
+            "campaigns.pause",
+            true,
+        )
+        .map_err(|err| {
+            map_revision_conflict(err, "campaign", campaign_id, Some(expected_control_version))
+        })
+    }
+
+    /// `POST /v1/campaigns/{campaign_id}/resume`
+    pub fn resume_campaign(
+        &self,
+        campaign_id: &str,
+        expected_control_version: u64,
+    ) -> Result<CampaignControlResponseDto, TransportError> {
+        validate_path_id(campaign_id, "campaign_id")?;
+        let body = CampaignControlRequestDto {
+            expected_control_version,
+            command_id: None,
+        };
+        self.post_json(
+            &route_campaign_action(campaign_id, "resume"),
+            &body,
+            None,
+            "campaigns.resume",
+            true,
+        )
+        .map_err(|err| {
+            map_revision_conflict(err, "campaign", campaign_id, Some(expected_control_version))
+        })
+    }
+
+    /// `POST /v1/campaigns/{campaign_id}/stop` (cancels/stops campaign execution)
+    pub fn cancel_campaign(
+        &self,
+        campaign_id: &str,
+        expected_control_version: u64,
+    ) -> Result<CampaignControlResponseDto, TransportError> {
+        validate_path_id(campaign_id, "campaign_id")?;
+        let body = CampaignControlRequestDto {
+            expected_control_version,
+            command_id: None,
+        };
+        self.post_json(
+            &route_campaign_action(campaign_id, "stop"),
+            &body,
+            None,
+            "campaigns.cancel",
+            true,
+        )
+        .map_err(|err| {
+            map_revision_conflict(err, "campaign", campaign_id, Some(expected_control_version))
+        })
+    }
+
+    // -----------------------------------------------------------------------
     // Durable SSE Stream (`/v1/ui/channels/{channel_id}/stream`)
     // -----------------------------------------------------------------------
 
@@ -1789,11 +2143,34 @@ impl ProductClient {
         operation: &str,
         side_effectful: bool,
     ) -> Result<T, TransportError> {
-        let (_, resp_bytes) = self.send_json_raw(
+        self.request_json_with_if_match(
             method,
             endpoint_and_query,
             body,
             idempotency_key,
+            None,
+            operation,
+            side_effectful,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn request_json_with_if_match<B: Serialize, T: DeserializeOwned>(
+        &self,
+        method: Method,
+        endpoint_and_query: &str,
+        body: Option<&B>,
+        idempotency_key: Option<&str>,
+        if_match: Option<&str>,
+        operation: &str,
+        side_effectful: bool,
+    ) -> Result<T, TransportError> {
+        let (_, resp_bytes) = self.send_json_raw_with_if_match(
+            method,
+            endpoint_and_query,
+            body,
+            idempotency_key,
+            if_match,
             operation,
             side_effectful,
         )?;
@@ -1810,9 +2187,44 @@ impl ProductClient {
         operation: &str,
         side_effectful: bool,
     ) -> Result<(HeaderMap, Vec<u8>), TransportError> {
+        self.send_json_raw_with_if_match(
+            method,
+            endpoint_and_query,
+            body,
+            idempotency_key,
+            None,
+            operation,
+            side_effectful,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn send_json_raw_with_if_match<B: Serialize>(
+        &self,
+        method: Method,
+        endpoint_and_query: &str,
+        body: Option<&B>,
+        idempotency_key: Option<&str>,
+        if_match: Option<&str>,
+        operation: &str,
+        side_effectful: bool,
+    ) -> Result<(HeaderMap, Vec<u8>), TransportError> {
         validate_product_endpoint_path(endpoint_and_query)?;
         let url = self.config.origin.url_for(endpoint_and_query);
-        let headers = self.build_request_headers(&method, "application/json", idempotency_key)?;
+        let mut headers =
+            self.build_request_headers(&method, "application/json", idempotency_key)?;
+        if let Some(etag) = if_match {
+            if etag.chars().any(|c| c == '\r' || c == '\n' || c == '\0') {
+                return Err(TransportError::Protocol(
+                    "If-Match header contains invalid control characters".to_string(),
+                ));
+            }
+            headers.insert(
+                HeaderName::from_static("if-match"),
+                HeaderValue::from_str(etag)
+                    .map_err(|_| TransportError::Protocol("invalid If-Match header".to_string()))?,
+            );
+        }
 
         let mut builder = self.http.request(method, &url).headers(headers);
         if let Some(payload) = body {
@@ -2282,4 +2694,66 @@ pub fn validate_product_endpoint_path(path: &str) -> Result<(), TransportError> 
         }
     }
     Ok(())
+}
+
+fn map_revision_conflict(
+    err: TransportError,
+    resource: &str,
+    resource_id: &str,
+    expected_revision: Option<u64>,
+) -> TransportError {
+    match err {
+        TransportError::HttpStatus {
+            status: 409,
+            message,
+            ..
+        } => TransportError::RevisionConflict {
+            resource: resource.to_string(),
+            resource_id: resource_id.to_string(),
+            expected_revision,
+            message,
+        },
+        other => other,
+    }
+}
+
+#[cfg(test)]
+mod autonomy_conflict_tests {
+    use super::*;
+
+    #[test]
+    fn map_revision_conflict_converts_http_409_to_typed_error() {
+        let err = TransportError::HttpStatus {
+            status: 409,
+            code: Some("REVISION_CONFLICT".to_string()),
+            message: "record_version conflict: expected 2, current 3".to_string(),
+        };
+        let mapped = map_revision_conflict(err, "schedule", "sched-1", Some(2));
+        assert!(mapped.is_revision_conflict());
+        match mapped {
+            TransportError::RevisionConflict {
+                resource,
+                resource_id,
+                expected_revision,
+                message,
+            } => {
+                assert_eq!(resource, "schedule");
+                assert_eq!(resource_id, "sched-1");
+                assert_eq!(expected_revision, Some(2));
+                assert!(message.contains("record_version conflict"));
+            }
+            other => panic!("expected RevisionConflict, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn map_revision_conflict_preserves_non_409_errors() {
+        let err = TransportError::HttpStatus {
+            status: 422,
+            code: None,
+            message: "invalid cron".to_string(),
+        };
+        let mapped = map_revision_conflict(err, "schedule", "sched-1", Some(2));
+        assert!(!mapped.is_revision_conflict());
+    }
 }

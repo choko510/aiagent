@@ -64,6 +64,87 @@ logger = logging.getLogger("aiagent.worker")
 MAX_REBUILDS = 2
 
 
+_MUTATING_TOOL_TOKENS = frozenset(
+    {
+        "purchase",
+        "external_send",
+        "watch_mutation",
+        "write",
+        "delete",
+        "remove",
+        "send",
+        "mutate",
+        "create",
+        "update",
+        "post",
+        "put",
+        "patch",
+        "exec",
+        "shell",
+        "commit",
+        "push",
+        "deploy",
+        "pay",
+        "transfer",
+    }
+)
+
+
+class _PersistentGoalAuthorityMiddleware:
+    """Per-segment middleware enforcing persistent goal authority on BEFORE_TOOL / BEFORE_MODEL (R16-02 / C-02)."""
+
+    def __init__(
+        self,
+        worker: RuntimeWorker,
+        claim: control.Claim,
+        goal_spec: GoalSpec | None,
+    ) -> None:
+        self._worker = worker
+        self._claim = claim
+        self._goal_spec = goal_spec
+
+    @property
+    def name(self) -> str:
+        return "persistent_goal_authority"
+
+    @property
+    def priority(self) -> int:
+        return 15
+
+    async def handle(self, ctx: MiddlewareContext) -> Any:
+        from .middleware import MiddlewareDecision
+
+        if ctx.phase == MiddlewarePhase.BEFORE_TOOL:
+            ok, reason = await asyncio.to_thread(
+                self._worker._verify_persistent_goal_authority,
+                self._claim,
+                goal_spec=self._goal_spec,
+                tool_name=ctx.tool_name,
+                tool_args=ctx.tool_args,
+                approval_granted=ctx.approval_granted,
+            )
+            if not ok:
+                return MiddlewareDecision(
+                    allow=False,
+                    reason=reason or "PERSISTENT_GOAL_AUTHORITY_DENIED",
+                    middleware_name=self.name,
+                )
+        elif ctx.phase == MiddlewarePhase.BEFORE_MODEL:
+            ok, reason = await asyncio.to_thread(
+                self._worker._verify_persistent_goal_authority,
+                self._claim,
+                goal_spec=self._goal_spec,
+                provider_name=ctx.model_name or "",
+            )
+            if not ok:
+                return MiddlewareDecision(
+                    allow=False,
+                    reason=reason or "PERSISTENT_GOAL_AUTHORITY_DENIED",
+                    middleware_name=self.name,
+                )
+        return MiddlewareDecision(allow=True, middleware_name=self.name)
+
+
 class RuntimeWorker:
     def __init__(
         self,
@@ -394,6 +475,16 @@ class RuntimeWorker:
                 run_budget_micro, run_spent_micro, goal_spec = await asyncio.to_thread(
                     self._load_run_budget_and_goal, claim
                 )
+                pg_ok, pg_reason = await asyncio.to_thread(
+                    self._verify_persistent_goal_authority, claim, goal_spec=goal_spec
+                )
+                if not pg_ok:
+                    pg_code = (pg_reason or "PERSISTENT_GOAL_AUTHORITY_DENIED")[:60]
+                    if pg_code == "PERSISTENT_GOAL_CANCELLED":
+                        return SegmentOutcome("CANCELLED", detail=pg_code)
+                    if pg_code == "PERSISTENT_GOAL_PAUSED":
+                        return SegmentOutcome("PAUSED", detail=pg_code)
+                    return SegmentOutcome("REVOKED", detail=pg_code)
                 from aiagent_domain.tools import INTERNAL_TOOLS, get_tool_registry
 
                 reg_profile_tools = frozenset(
@@ -508,7 +599,11 @@ class RuntimeWorker:
                 if has_varkw or "execution_plan" in sig.parameters:
                     run_kwargs["execution_plan"] = exec_plan
                 if has_varkw or "middleware_chain" in sig.parameters:
-                    run_kwargs["middleware_chain"] = run_chain
+                    base_mws = list(getattr(run_chain, "_middlewares", ()))
+                    seg_mw_chain = MiddlewareChain(
+                        [*base_mws, _PersistentGoalAuthorityMiddleware(self, claim, goal_spec)]
+                    )
+                    run_kwargs["middleware_chain"] = seg_mw_chain
                 if has_varkw or "learning_context" in sig.parameters:
                     run_kwargs["learning_context"] = learning_ctx
                 if has_varkw or "loop_guard" in sig.parameters:
@@ -1528,6 +1623,236 @@ class RuntimeWorker:
         assert row is not None
         return str(row["profile_code"])
 
+    def _verify_persistent_goal_authority(
+        self,
+        claim: control.Claim,
+        *,
+        goal_spec: GoalSpec | None = None,
+        tool_name: str | None = None,
+        tool_args: dict[str, Any] | None = None,
+        provider_name: str | None = None,
+        approval_granted: bool = False,
+    ) -> tuple[bool, str | None]:
+        """Executable pre-execution / pre-tool / pre-finish authority check against DB persistent_goals (R16-02 / C-02)."""
+        if not hasattr(self.db, "tx"):
+            return True, None
+        try:
+            from aiagent_automation.persistent_goal import (
+                DEFAULT_APPROVAL_BOUNDARY,
+                evaluate_stop_conditions,
+            )
+        except ModuleNotFoundError:
+            DEFAULT_APPROVAL_BOUNDARY = {
+                "readOnly": True,
+                "requireApprovalFor": ["purchase", "external_send", "watch_mutation"],
+            }
+
+            def evaluate_stop_conditions(
+                stop_conditions: dict[str, Any] | None,
+                *,
+                spent_micro_usd: int,
+                completed_cycles: int,
+                consecutive_failures: int,
+                prior_outcome: dict[str, Any] | None = None,
+            ) -> str | None:
+                if not isinstance(stop_conditions, dict) or not stop_conditions:
+                    return None
+                if bool(stop_conditions.get("stop_now") or stop_conditions.get("stopNow")):
+                    return "stop_now"
+                raw_max_spend = stop_conditions.get("max_spent_micro_usd", stop_conditions.get("maxSpentMicroUsd"))
+                if (
+                    isinstance(raw_max_spend, int)
+                    and not isinstance(raw_max_spend, bool)
+                    and spent_micro_usd >= raw_max_spend
+                ):
+                    return "max_spent_micro_usd"
+                raw_max_cycles = stop_conditions.get("max_cycles", stop_conditions.get("maxCycles"))
+                if (
+                    isinstance(raw_max_cycles, int)
+                    and not isinstance(raw_max_cycles, bool)
+                    and completed_cycles >= raw_max_cycles
+                ):
+                    return "max_cycles"
+                raw_max_fail = stop_conditions.get(
+                    "max_consecutive_failures", stop_conditions.get("maxConsecutiveFailures")
+                )
+                if (
+                    isinstance(raw_max_fail, int)
+                    and not isinstance(raw_max_fail, bool)
+                    and consecutive_failures >= raw_max_fail
+                ):
+                    return "max_consecutive_failures"
+                raw_kw = stop_conditions.get("stop_on_keywords") or stop_conditions.get("stopOnKeywords")
+                if isinstance(raw_kw, list) and prior_outcome:
+                    import json as _json
+
+                    outcome_blob = _json.dumps(prior_outcome, sort_keys=True, default=str).lower()
+                    for kw in raw_kw:
+                        tok = str(kw).strip().lower()
+                        if tok and tok in outcome_blob:
+                            return f"stop_keyword:{tok[:32]}"
+                return None
+
+        from aiagent_domain.tools import get_tool_registry
+
+        spec_goal_id: str | None = None
+        spec_bound_rev: int | None = None
+        if (
+            goal_spec is not None
+            and isinstance(goal_spec.goal_id, str)
+            and goal_spec.goal_id.startswith("persistent_goal:")
+        ):
+            parts = goal_spec.goal_id.split(":")
+            if len(parts) >= 3:
+                spec_goal_id = parts[1]
+                rev_tok = parts[2]
+                if rev_tok.startswith("r") and rev_tok[1:].isdigit():
+                    spec_bound_rev = int(rev_tok[1:])
+
+        with self.db.tx(tenant=claim.tenant_id) as c:
+            g = c.execute(
+                """
+                SELECT id::text, owner_user_id::text, workspace_id::text, state, revision,
+                       active_task_id, active_goal_revision, deadline_at, max_cycles,
+                       completed_cycles, spent_micro_usd, consecutive_failures,
+                       allowed_tools_json, allowed_providers_json, approval_boundary_json,
+                       stop_conditions_json, last_cycle_outcome_json
+                  FROM agent.persistent_goals
+                 WHERE tenant_id = %s::uuid AND active_task_id = %s
+                """,
+                (claim.tenant_id, claim.task_id),
+            ).fetchone()
+            if g is None and spec_goal_id is not None:
+                g = c.execute(
+                    """
+                    SELECT id::text, owner_user_id::text, workspace_id::text, state, revision,
+                           active_task_id, active_goal_revision, deadline_at, max_cycles,
+                           completed_cycles, spent_micro_usd, consecutive_failures,
+                           allowed_tools_json, allowed_providers_json, approval_boundary_json,
+                           stop_conditions_json, last_cycle_outcome_json
+                      FROM agent.persistent_goals
+                     WHERE tenant_id = %s::uuid AND id = %s::uuid
+                    """,
+                    (claim.tenant_id, spec_goal_id),
+                ).fetchone()
+                if g is None:
+                    return False, "PERSISTENT_GOAL_NOT_FOUND"
+            if g is None:
+                return True, None
+
+            owner_uid = str(g["owner_user_id"])
+            ws_id = str(g["workspace_id"])
+            if not control.scope_active(c, claim.tenant_id, owner_uid, ws_id):
+                return False, "SCOPE_REVOKED"
+
+            state = str(g["state"])
+            if state != "active":
+                return False, f"PERSISTENT_GOAL_{state.upper()}"
+
+            bound_rev = int(g["active_goal_revision"]) if g["active_goal_revision"] is not None else spec_bound_rev
+            if bound_rev is not None and int(g["revision"]) != bound_rev:
+                return False, "PERSISTENT_GOAL_REVISION_MISMATCH"
+            if spec_goal_id is not None and str(g["active_task_id"] or "") != claim.task_id:
+                return False, "PERSISTENT_GOAL_SUPERSEDED"
+            if g["active_task_id"] is not None and str(g["active_task_id"]) != claim.task_id:
+                return False, "PERSISTENT_GOAL_STALE_TASK"
+
+            now_utc = datetime.now(UTC)
+            if g["deadline_at"] is not None and g["deadline_at"] <= now_utc:
+                return False, "PERSISTENT_GOAL_DEADLINE_EXPIRED"
+            if g["max_cycles"] is not None and int(g["completed_cycles"]) >= int(g["max_cycles"]):
+                return False, "PERSISTENT_GOAL_MAX_CYCLES"
+
+            stop_conds = g["stop_conditions_json"] if isinstance(g["stop_conditions_json"], dict) else {}
+            prior_out = g["last_cycle_outcome_json"] if isinstance(g["last_cycle_outcome_json"], dict) else {}
+            stop_reason = evaluate_stop_conditions(
+                stop_conds,
+                spent_micro_usd=int(g["spent_micro_usd"]),
+                completed_cycles=int(g["completed_cycles"]),
+                consecutive_failures=int(g["consecutive_failures"]),
+                prior_outcome=prior_out,
+            )
+            if stop_reason is not None:
+                return False, f"PERSISTENT_GOAL_STOP_CONDITION:{stop_reason}"
+
+            allowed_tools_raw = g["allowed_tools_json"] if isinstance(g["allowed_tools_json"], list) else []
+            allowed_tools = {str(x).strip() for x in allowed_tools_raw if str(x).strip()}
+            allowed_providers_raw = g["allowed_providers_json"] if isinstance(g["allowed_providers_json"], list) else []
+            allowed_providers = {str(x).strip().lower() for x in allowed_providers_raw if str(x).strip()}
+
+            if tool_name is not None:
+                t_clean = tool_name.strip()
+                if allowed_tools and t_clean not in allowed_tools:
+                    return False, f"PERSISTENT_GOAL_TOOL_NOT_ALLOWED:{t_clean}"
+
+                inferred_provider: str | None = None
+                if provider_name and provider_name.strip():
+                    inferred_provider = provider_name.strip().lower()
+                elif isinstance(tool_args, dict) and isinstance(tool_args.get("provider"), str):
+                    inferred_provider = str(tool_args["provider"]).strip().lower()
+                elif "." in t_clean:
+                    inferred_provider = t_clean.split(".", 1)[0].strip().lower()
+                if allowed_providers and inferred_provider and inferred_provider not in allowed_providers:
+                    return False, f"PERSISTENT_GOAL_PROVIDER_NOT_ALLOWED:{inferred_provider}"
+
+                boundary = (
+                    g["approval_boundary_json"]
+                    if isinstance(g["approval_boundary_json"], dict) and g["approval_boundary_json"]
+                    else dict(DEFAULT_APPROVAL_BOUNDARY)
+                )
+                read_only = bool(boundary.get("readOnly", True))
+                req_for = {str(x).strip().lower() for x in (boundary.get("requireApprovalFor") or []) if str(x).strip()}
+                tl = t_clean.lower()
+                reg_meta = get_tool_registry().resolve(t_clean, include_revoked=True)
+                is_reg_mutation = reg_meta is not None and str(getattr(reg_meta, "risk_class", "read")) != "read"
+                matches_req_for = any(tok in tl for tok in req_for)
+                matches_mut_token = any(tok in tl for tok in _MUTATING_TOOL_TOKENS)
+                needs_approval = matches_req_for or (read_only and (is_reg_mutation or matches_mut_token))
+                if needs_approval and not approval_granted:
+                    import hashlib as _hashlib
+                    import json as _json
+
+                    norm_args = tool_args if isinstance(tool_args, dict) else {}
+                    gw_sha = _hashlib.sha256(
+                        _json.dumps(
+                            {"tool": t_clean, "args": norm_args},
+                            sort_keys=True,
+                            separators=(",", ":"),
+                            default=str,
+                        ).encode("utf-8")
+                    ).hexdigest()
+                    tuple_sha = _hashlib.sha256(
+                        _json.dumps(
+                            [t_clean, norm_args],
+                            sort_keys=True,
+                            separators=(",", ":"),
+                            default=str,
+                        ).encode("utf-8")
+                    ).hexdigest()
+                    appr = c.execute(
+                        """
+                        SELECT request_sha256
+                          FROM agent.approval_records
+                         WHERE tenant_id = %s::uuid
+                           AND run_id = %s::uuid
+                           AND tool_key = %s
+                           AND decision_code = 'APPROVED'
+                           AND (expires_at IS NULL OR expires_at > now())
+                           AND (request_sha256 IS NULL OR request_sha256 IN (%s, %s))
+                         LIMIT 1
+                        """,
+                        (claim.tenant_id, claim.run_id, t_clean, gw_sha, tuple_sha),
+                    ).fetchone()
+                    if appr is None:
+                        return False, f"PERSISTENT_GOAL_APPROVAL_REQUIRED:{t_clean}"
+            elif provider_name is not None and allowed_providers:
+                prov = provider_name.strip().lower()
+                prov_prefix = prov.split("/", 1)[0] if "/" in prov else prov.split(":", 1)[0]
+                if not prov or (prov not in allowed_providers and prov_prefix not in allowed_providers):
+                    return False, f"PERSISTENT_GOAL_PROVIDER_NOT_ALLOWED:{prov or 'unknown'}"
+
+        return True, None
+
     def _settle_persistent_goal_verified(
         self,
         *,
@@ -1536,15 +1861,20 @@ class RuntimeWorker:
         task_id: str,
         run_id: str,
         skip_locked: bool = False,
+        expected_lease_epoch: int | None = None,
+        expected_restore_incarnation: int | None = None,
     ) -> str:
         """DB-verified persistent goal settlement (R6-B: zero fake_claim, 5-state cost summary, atomic reservation release)."""
         try:
             with self.db.tx() as c:
                 run_row = c.execute(
                     """
-                    SELECT status_code, result_text
-                      FROM agent.runs
-                     WHERE tenant_id = %s::uuid AND id = %s::uuid AND task_id = %s::uuid
+                    SELECT r.status_code, r.result_text, r.tokens_used, r.lease_epoch,
+                           r.restore_incarnation AS run_restore_incarnation,
+                           s.restore_incarnation AS current_restore_incarnation
+                      FROM agent.runs r
+                     CROSS JOIN agent.schema_control s
+                     WHERE r.tenant_id = %s::uuid AND r.id = %s::uuid AND r.task_id = %s::uuid
                     """,
                     (tenant_id, run_id, task_id),
                 ).fetchone()
@@ -1565,7 +1895,8 @@ class RuntimeWorker:
                         SELECT id::text, owner_user_id::text, state, goal_kind, target_cycles, completed_cycles,
                                lease_token, reserved_micro_usd, spent_micro_usd, budget_micro_usd,
                                active_task_id, active_reservation_id::text, active_reservation_micro_usd,
-                               active_goal_revision, revision, eval_interval_seconds, cron_expr, achievement_criteria_json
+                               active_goal_revision, revision, eval_interval_seconds, cron_expr, achievement_criteria_json,
+                               consecutive_failures, max_consecutive_failures, max_cycles, timezone_id, daily_spent_micro_usd, daily_spent_date
                           FROM agent.persistent_goals
                          WHERE tenant_id = %s::uuid AND id = %s::uuid
                          {lock_clause}
@@ -1578,7 +1909,8 @@ class RuntimeWorker:
                         SELECT id::text, owner_user_id::text, state, goal_kind, target_cycles, completed_cycles,
                                lease_token, reserved_micro_usd, spent_micro_usd, budget_micro_usd,
                                active_task_id, active_reservation_id::text, active_reservation_micro_usd,
-                               active_goal_revision, revision, eval_interval_seconds, cron_expr, achievement_criteria_json
+                               active_goal_revision, revision, eval_interval_seconds, cron_expr, achievement_criteria_json,
+                               consecutive_failures, max_consecutive_failures, max_cycles, timezone_id, daily_spent_micro_usd, daily_spent_date
                           FROM agent.persistent_goals
                          WHERE tenant_id = %s::uuid AND active_task_id = %s
                          {lock_clause}
@@ -1589,6 +1921,59 @@ class RuntimeWorker:
                     return "SKIPPED"
                 gid = str(g["id"])
                 if str(g["active_task_id"] or "") != task_id:
+                    summary = c.execute(
+                        "SELECT settlement_status, spend_micro_usd FROM agent.run_cost_settlement_summary(%s::uuid, %s::uuid)",
+                        (tenant_id, run_id),
+                    ).fetchone()
+                    stale_cost_status = str(summary["settlement_status"]) if summary is not None else "ZERO_COST"
+                    actual_spend = max(0, int(summary["spend_micro_usd"])) if summary is not None else 0
+                    if stale_cost_status not in ("UNKNOWN", "PENDING") and actual_spend > 0:
+                        stale_settlement_key = f"run:{run_id}:STALE_TASK_BINDING"
+                        ins_stale = c.execute(
+                            """
+                            INSERT INTO agent.persistent_goal_settlements (
+                              tenant_id, goal_id, settlement_key, task_id, lease_token,
+                              reservation_id, released_reservation_micro_usd, actual_spend_micro_usd, settlement_status
+                            ) VALUES (%s::uuid, %s::uuid, %s, %s, %s, NULL, 0, %s, %s)
+                            ON CONFLICT (tenant_id, goal_id, settlement_key) DO NOTHING
+                            RETURNING settlement_key
+                            """,
+                            (
+                                tenant_id,
+                                gid,
+                                stale_settlement_key,
+                                task_id,
+                                max(1, int(g["lease_token"])),
+                                actual_spend,
+                                stale_cost_status,
+                            ),
+                        ).fetchone()
+                        if ins_stale is not None:
+                            from zoneinfo import ZoneInfo
+
+                            now_utc = datetime.now(UTC)
+                            goal_tz_name = str(g.get("timezone_id") or "UTC")
+                            try:
+                                goal_tz = ZoneInfo(goal_tz_name)
+                            except Exception:
+                                goal_tz = ZoneInfo("UTC")
+                            today_local = now_utc.astimezone(goal_tz).date()
+                            prev_daily = int(g.get("daily_spent_micro_usd") or 0)
+                            if g.get("daily_spent_date") != today_local:
+                                prev_daily = 0
+                            new_daily_spent = prev_daily + actual_spend
+                            new_spent = int(g["spent_micro_usd"]) + actual_spend
+                            c.execute(
+                                """
+                                UPDATE agent.persistent_goals
+                                   SET spent_micro_usd = %s,
+                                       daily_spent_micro_usd = %s,
+                                       daily_spent_date = %s,
+                                       updated_at = now()
+                                 WHERE tenant_id = %s::uuid AND id = %s::uuid
+                                """,
+                                (new_spent, new_daily_spent, today_local, tenant_id, gid),
+                            )
                     c.execute(
                         """
                         UPDATE agent.persistent_goal_pending_settlements
@@ -1660,12 +2045,36 @@ class RuntimeWorker:
                     )
                     return "ALREADY_SETTLED"
 
+                db_tokens_used = max(0, int(run_row["tokens_used"] or 0))
+                db_tools_used = 0
+                tool_priv = c.execute(
+                    "SELECT has_table_privilege(current_user, 'agent.tool_intents', 'SELECT') AS ok"
+                ).fetchone()
+                if tool_priv is not None and bool(tool_priv["ok"]):
+                    t_cnt = c.execute(
+                        "SELECT COUNT(*) AS cnt FROM agent.tool_intents"
+                        " WHERE tenant_id = %s::uuid AND run_id = %s::uuid"
+                        "   AND status_code NOT IN ('DENIED', 'STALE_GOAL', 'REVOKED')",
+                        (tenant_id, run_id),
+                    ).fetchone()
+                    if t_cnt is not None:
+                        db_tools_used = max(0, int(t_cnt["cnt"] or 0))
+
                 was_cancelled = str(g["state"]) == "cancelled"
-                stale_rev = g["active_goal_revision"] is not None and int(g["active_goal_revision"]) < int(
+                stale_rev = g["active_goal_revision"] is not None and int(g["active_goal_revision"]) != int(
                     g["revision"]
                 )
+                stale_fence = (
+                    int(run_row["run_restore_incarnation"]) != int(run_row["current_restore_incarnation"])
+                    or (
+                        expected_restore_incarnation is not None
+                        and int(run_row["run_restore_incarnation"]) != int(expected_restore_incarnation)
+                    )
+                    or (expected_lease_epoch is not None and int(run_row["lease_epoch"]) != int(expected_lease_epoch))
+                )
+                is_stale = stale_rev or stale_fence
                 kind = str(g["goal_kind"])
-                ok_cycle = db_terminal_status == "SUCCEEDED" and not was_cancelled and not stale_rev
+                ok_cycle = db_terminal_status == "SUCCEEDED" and not was_cancelled and not is_stale
                 next_cycles = int(g["completed_cycles"]) + (1 if ok_cycle else 0)
                 target_cycles = int(g["target_cycles"]) if g["target_cycles"] is not None else None
                 achieved = False
@@ -1693,10 +2102,24 @@ class RuntimeWorker:
                         achieved = True
                 new_spent = int(g["spent_micro_usd"]) + max(0, actual_spend)
                 new_reserved = max(0, int(g["reserved_micro_usd"]) - rel_res)
+                max_cycles_cap = int(g["max_cycles"]) if g.get("max_cycles") is not None else None
+                if ok_cycle and max_cycles_cap is not None and next_cycles >= max_cycles_cap:
+                    achieved = True
+                failed_cycle = (
+                    db_terminal_status in ("FAILED", "ERROR", "EXPIRED") and not was_cancelled and not is_stale
+                )
+                prev_fail_count = int(g.get("consecutive_failures") or 0)
+                max_fail_limit = max(1, int(g.get("max_consecutive_failures") or 3))
+                next_fail_count = (prev_fail_count + 1) if failed_cycle else (0 if ok_cycle else prev_fail_count)
+                next_pause_reason: str | None = None
+                next_backoff_dt: datetime | None = None
                 if was_cancelled:
                     next_state = "cancelled"
                 elif achieved:
                     next_state = "completed"
+                elif failed_cycle and next_fail_count >= max_fail_limit:
+                    next_state = "paused"
+                    next_pause_reason = "consecutive_failures_exceeded"
                 elif new_spent + new_reserved >= int(g["budget_micro_usd"]):
                     next_state = "sleeping_budget"
                 else:
@@ -1706,6 +2129,7 @@ class RuntimeWorker:
                     if achieved
                     else (min(1.0, next_cycles / float(target_cycles)) if (target_cycles and ok_cycle) else 0.0)
                 )
+                import json as _json
                 from datetime import timedelta as _td
 
                 from aiagent_core.scheduler import next_after as _next_after
@@ -1715,12 +2139,39 @@ class RuntimeWorker:
                     if g["eval_interval_seconds"] is not None
                     else (300 if kind == "periodic" else 60)
                 )
+                from zoneinfo import ZoneInfo
+
                 now_utc = datetime.now(UTC)
+                goal_tz_name = str(g.get("timezone_id") or "UTC")
+                try:
+                    goal_tz = ZoneInfo(goal_tz_name)
+                except Exception:
+                    goal_tz_name = "UTC"
+                    goal_tz = ZoneInfo("UTC")
+                today_local = now_utc.astimezone(goal_tz).date()
+                prev_daily = int(g.get("daily_spent_micro_usd") or 0)
+                if g.get("daily_spent_date") != today_local:
+                    prev_daily = 0
+                new_daily_spent = prev_daily + max(0, actual_spend)
                 next_eval_dt = (
-                    _next_after(str(g["cron_expr"]), "UTC", now_utc)
+                    _next_after(str(g["cron_expr"]), goal_tz_name, now_utc)
                     if g.get("cron_expr")
                     else (now_utc + _td(seconds=interval_s))
                 )
+                if failed_cycle and next_fail_count < max_fail_limit:
+                    next_backoff_dt = now_utc + _td(seconds=min(3600, 60 * (2 ** max(0, next_fail_count - 1))))
+                    next_eval_dt = max(next_eval_dt, next_backoff_dt) if next_eval_dt is not None else next_backoff_dt
+                cycle_outcome_payload = {
+                    "taskId": task_id,
+                    "runId": run_id,
+                    "status": db_terminal_status,
+                    "spentMicroUsd": max(0, actual_spend),
+                    "tokensUsed": db_tokens_used,
+                    "toolsUsed": db_tools_used,
+                    "staleFenced": is_stale,
+                    "completedCycles": next_cycles,
+                    "settledAt": now_utc.isoformat(),
+                }
                 c.execute(
                     """
                     UPDATE agent.persistent_goals
@@ -1731,8 +2182,14 @@ class RuntimeWorker:
                            lease_expires_at = NULL,
                            reserved_micro_usd = %s,
                            spent_micro_usd = %s,
+                           daily_spent_micro_usd = %s,
+                           daily_spent_date = %s,
                            progress = CASE WHEN %s THEN progress ELSE GREATEST(progress, %s) END,
                            completed_cycles = %s,
+                           consecutive_failures = %s,
+                           pause_reason = COALESCE(%s, pause_reason),
+                           backoff_until = %s,
+                           last_cycle_outcome_json = %s::jsonb,
                            state = %s,
                            next_eval_at = %s,
                            updated_at = now()
@@ -1741,9 +2198,15 @@ class RuntimeWorker:
                     (
                         new_reserved,
                         new_spent,
-                        was_cancelled or stale_rev,
+                        new_daily_spent,
+                        today_local,
+                        was_cancelled or is_stale,
                         next_progress,
                         next_cycles,
+                        next_fail_count,
+                        next_pause_reason,
+                        next_backoff_dt,
+                        _json.dumps(cycle_outcome_payload),
                         next_state,
                         next_eval_dt,
                         tenant_id,
@@ -1770,7 +2233,7 @@ class RuntimeWorker:
             return "DEFERRED"
 
     def _settle_bound_persistent_goal(self, claim: control.Claim, terminal_status: str) -> None:
-        """Thin wrapper delegating to DB-verified settlement (R6-B)."""
+        """Thin wrapper delegating to DB-verified settlement with RunFence verification (R6-B / R16-04)."""
         del terminal_status
         self._settle_persistent_goal_verified(
             tenant_id=claim.tenant_id,
@@ -1778,7 +2241,102 @@ class RuntimeWorker:
             task_id=claim.task_id,
             run_id=claim.run_id,
             skip_locked=False,
+            expected_lease_epoch=claim.lease_epoch,
+            expected_restore_incarnation=claim.restore_incarnation,
         )
+
+    def _settle_bound_campaign_task(
+        self,
+        claim: control.Claim,
+        terminal_status: str,
+        *,
+        verified_success: bool = False,
+        effect_state: str = "VERIFIED",
+        error_code: str | None = None,
+        quota_retry_after_utc: str | None = None,
+    ) -> None:
+        """Settles Endless Run Campaign child tasks with DB-verified status, real spend/tokens/tools, and RunFence (R16-03/R16-04)."""
+        if not hasattr(self.db, "tx"):
+            return
+        try:
+            from aiagent_automation.pg_store import PostgresCampaignLifecycleCoordinator
+
+            del terminal_status
+            with self.db.tx(tenant=claim.tenant_id) as c:
+                run_row = c.execute(
+                    """
+                    SELECT r.status_code, r.tokens_used, r.lease_epoch,
+                           r.restore_incarnation AS run_restore_incarnation,
+                           s.restore_incarnation AS current_restore_incarnation
+                      FROM agent.runs r
+                     CROSS JOIN agent.schema_control s
+                     WHERE r.tenant_id = %s::uuid AND r.id = %s::uuid AND r.task_id = %s::uuid
+                    """,
+                    (claim.tenant_id, claim.run_id, claim.task_id),
+                ).fetchone()
+                if run_row is None:
+                    return
+                db_status = str(run_row["status_code"])
+                is_unknown = effect_state.upper() in ("UNKNOWN", "UNKNOWN_EFFECT")
+                allowed_statuses = (
+                    ("WAITING_RECONCILIATION", "PARTIAL", "FAILED", "CANCELLED")
+                    if is_unknown
+                    else ("SUCCEEDED", "PARTIAL", "FAILED", "CANCELLED", "EXPIRED", "BUDGET_EXHAUSTED")
+                )
+                if db_status not in allowed_statuses:
+                    return
+
+                db_tokens = max(0, int(run_row["tokens_used"] or 0))
+                cost_row = c.execute(
+                    "SELECT spend_micro_usd FROM agent.run_cost_settlement_summary(%s::uuid, %s::uuid)",
+                    (claim.tenant_id, claim.run_id),
+                ).fetchone()
+                db_cost = max(0, int(cost_row["spend_micro_usd"] or 0)) if cost_row is not None else 0
+
+                db_tools = 0
+                tool_priv = c.execute(
+                    "SELECT has_table_privilege(current_user, 'agent.tool_intents', 'SELECT') AS ok"
+                ).fetchone()
+                if tool_priv is not None and bool(tool_priv["ok"]):
+                    t_cnt = c.execute(
+                        "SELECT COUNT(*) AS cnt FROM agent.tool_intents"
+                        " WHERE tenant_id = %s::uuid AND task_id = %s::uuid"
+                        "   AND status_code NOT IN ('DENIED', 'STALE_GOAL', 'REVOKED')",
+                        (claim.tenant_id, claim.task_id),
+                    ).fetchone()
+                    if t_cnt is not None:
+                        db_tools = max(0, int(t_cnt["cnt"] or 0))
+
+                if int(run_row["lease_epoch"]) != int(claim.lease_epoch):
+                    return
+                stale_fence = int(run_row["run_restore_incarnation"]) != int(
+                    run_row["current_restore_incarnation"]
+                ) or int(run_row["run_restore_incarnation"]) != int(claim.restore_incarnation)
+
+            eff_verified = bool(verified_success and db_status == "SUCCEEDED" and not stale_fence)
+            PostgresCampaignLifecycleCoordinator(self.db).settle_bound_task(
+                claim.tenant_id,
+                claim.task_id,
+                terminal_status=db_status,
+                verified_success=eff_verified,
+                actual_cost_micro_usd=db_cost,
+                tokens_used=db_tokens,
+                tools_used=db_tools,
+                effect_state=effect_state,
+                quota_retry_after_utc=quota_retry_after_utc,
+                error_code=error_code,
+                auto_dispatch=False,
+            )
+        except ModuleNotFoundError:
+            pass
+        except Exception as exc:
+            log(
+                logger,
+                logging.WARNING,
+                "bound campaign task settlement error",
+                task_id=claim.task_id,
+                exc=type(exc).__name__,
+            )
 
     def reconcile_pending_goal_settlements(self) -> int:
         """Reconciles durable pending & SIGKILL-orphaned terminal goal settlements without fake_claim (R6-B B-01)."""
@@ -1825,6 +2383,21 @@ class RuntimeWorker:
             )
             if outcome == "SETTLED":
                 reconciled += 1
+        try:
+            from aiagent_automation.pg_store import PostgresCampaignLifecycleCoordinator
+
+            reconciled += PostgresCampaignLifecycleCoordinator(self.db).reconcile_orphaned_campaign_tasks(
+                batch=50, auto_dispatch=False
+            )
+        except ModuleNotFoundError:
+            pass
+        except Exception as exc:
+            log(
+                logger,
+                logging.WARNING,
+                "reconcile orphaned campaign tasks failed",
+                exc=type(exc).__name__,
+            )
         return reconciled
 
     def _load_run_budget_and_goal(self, claim: control.Claim) -> tuple[int | None, int, GoalSpec | None]:
@@ -2135,6 +2708,28 @@ class RuntimeWorker:
         fault("worker_before_finish")
         try:
             if o.status == "FINAL":
+                goal_spec = (
+                    load_goal_spec(self.db, claim.tenant_id, claim.task_id, claim.goal_revision)
+                    if hasattr(self.db, "tx")
+                    else None
+                )
+                pg_ok, pg_reason = self._verify_persistent_goal_authority(claim, goal_spec=goal_spec)
+                if not pg_ok:
+                    pg_code = (pg_reason or "PERSISTENT_GOAL_AUTHORITY_DENIED")[:60]
+                    if pg_code == "SCOPE_REVOKED":
+                        state = control.settle_stopped(self.db, claim.tenant_id, claim.run_id, revoked=True)
+                        if state != "SCOPE_RESTORED":
+                            self._settle_child_delegation_if_any(claim, "FAILED", error_message="SCOPE_REVOKED")
+                            self._settle_bound_persistent_goal(claim, "CANCELLED")
+                            self._settle_bound_campaign_task(
+                                claim, "CANCELLED", verified_success=False, error_code="SCOPE_REVOKED"
+                            )
+                        return "RETRY" if state == "SCOPE_RESTORED" else state
+                    res = control.finish_segment(self.db, claim, "CANCELLED", result_text=o.text, error_code=pg_code)
+                    self._settle_child_delegation_if_any(claim, "CANCELLED", error_message=pg_code)
+                    self._settle_bound_persistent_goal(claim, "CANCELLED")
+                    self._settle_bound_campaign_task(claim, "CANCELLED", verified_success=False, error_code=pg_code)
+                    return res
                 target_status, verify_err = self._verify_final_outcome(claim, o.text or "")
                 if target_status == "STALE_GOAL":
                     control.release(self.db, claim)
@@ -2153,6 +2748,9 @@ class RuntimeWorker:
                         claim, "FAILED", result_summary=o.text, error_message=verify_err
                     )
                     self._settle_bound_persistent_goal(claim, "FAILED")
+                    self._settle_bound_campaign_task(
+                        claim, "FAILED", verified_success=False, error_code=verify_err or "VERIFICATION_FAILED"
+                    )
                     self._capture_verified_experience_post_task(
                         claim,
                         verifier_verdict="VERIFIED_FAILURE",
@@ -2169,6 +2767,9 @@ class RuntimeWorker:
                         claim, "PARTIAL", result_summary=o.text, error_message=verify_err
                     )
                     self._settle_bound_persistent_goal(claim, "PARTIAL")
+                    self._settle_bound_campaign_task(
+                        claim, "PARTIAL", verified_success=False, error_code=verify_err or "VERIFICATION_PARTIAL"
+                    )
                     self._capture_verified_experience_post_task(
                         claim,
                         verifier_verdict="VERIFIED_PARTIAL",
@@ -2180,6 +2781,7 @@ class RuntimeWorker:
                 res = control.finish_segment(self.db, claim, "SUCCEEDED", result_text=o.text)
                 self._settle_child_delegation_if_any(claim, "SUCCEEDED", result_summary=o.text)
                 self._settle_bound_persistent_goal(claim, "SUCCEEDED")
+                self._settle_bound_campaign_task(claim, "SUCCEEDED", verified_success=True)
                 self._capture_verified_experience_post_task(
                     claim,
                     verifier_verdict="VERIFIED_SUCCESS",
@@ -2243,19 +2845,39 @@ class RuntimeWorker:
             if o.status == "WAITING_INPUT":
                 return control.finish_segment(self.db, claim, "WAITING_INPUT")
             if o.status == "UNKNOWN_EFFECT":
-                return control.finish_segment(self.db, claim, "WAITING_RECONCILIATION", error_code="UNKNOWN_EFFECT")
+                res = control.finish_segment(self.db, claim, "WAITING_RECONCILIATION", error_code="UNKNOWN_EFFECT")
+                self._settle_bound_campaign_task(
+                    claim,
+                    "WAITING_RECONCILIATION",
+                    verified_success=False,
+                    effect_state="UNKNOWN",
+                    error_code="UNKNOWN_EFFECT",
+                )
+                return res
             if o.status == "CANCELLED":
                 res = control.finish_segment(self.db, claim, "CANCELLED")
                 self._settle_child_delegation_if_any(claim, "CANCELLED", error_message=o.detail or "CANCELLED")
                 self._settle_bound_persistent_goal(claim, "CANCELLED")
+                self._settle_bound_campaign_task(claim, "CANCELLED", verified_success=False, error_code="CANCELLED")
                 return res
             if o.status == "PAUSED":
                 return control.finish_segment(self.db, claim, "PAUSED")
             if o.status == "REVOKED":
-                state = control.settle_stopped(self.db, claim.tenant_id, claim.run_id, revoked=True)
-                if state != "SCOPE_RESTORED":
-                    self._settle_child_delegation_if_any(claim, "FAILED", error_message="SCOPE_REVOKED")
-                return "RETRY" if state == "SCOPE_RESTORED" else state
+                err_code = (o.detail or "SCOPE_REVOKED")[:60]
+                if err_code == "SCOPE_REVOKED":
+                    state = control.settle_stopped(self.db, claim.tenant_id, claim.run_id, revoked=True)
+                    if state != "SCOPE_RESTORED":
+                        self._settle_child_delegation_if_any(claim, "FAILED", error_message="SCOPE_REVOKED")
+                        self._settle_bound_persistent_goal(claim, "CANCELLED")
+                        self._settle_bound_campaign_task(
+                            claim, "CANCELLED", verified_success=False, error_code="SCOPE_REVOKED"
+                        )
+                    return "RETRY" if state == "SCOPE_RESTORED" else state
+                res = control.finish_segment(self.db, claim, "CANCELLED", error_code=err_code)
+                self._settle_child_delegation_if_any(claim, "CANCELLED", error_message=err_code)
+                self._settle_bound_persistent_goal(claim, "CANCELLED")
+                self._settle_bound_campaign_task(claim, "CANCELLED", verified_success=False, error_code=err_code)
+                return res
             if o.status == "PARTIAL":
                 err_code = (o.detail or "PARTIAL")[:60]
                 res = control.finish_segment(self.db, claim, "PARTIAL", result_text=o.text, error_code=err_code)
@@ -2263,11 +2885,15 @@ class RuntimeWorker:
                     claim, "PARTIAL", result_summary=o.text, error_message=o.detail or "PARTIAL"
                 )
                 self._settle_bound_persistent_goal(claim, "PARTIAL")
+                self._settle_bound_campaign_task(claim, "PARTIAL", verified_success=False, error_code=err_code)
                 return res
             if o.status == "BUDGET":
                 res = control.finish_segment(self.db, claim, "BUDGET_EXHAUSTED", error_code="BUDGET_EXHAUSTED")
                 self._settle_child_delegation_if_any(claim, "BUDGET_EXHAUSTED", error_message="BUDGET_EXHAUSTED")
                 self._settle_bound_persistent_goal(claim, "BUDGET_EXHAUSTED")
+                self._settle_bound_campaign_task(
+                    claim, "BUDGET_EXHAUSTED", verified_success=False, error_code="BUDGET_EXHAUSTED"
+                )
                 return res
             if o.status == "STALEGOAL":
                 control.release(self.db, claim)
@@ -2278,6 +2904,9 @@ class RuntimeWorker:
                 res = control.finish_segment(self.db, claim, "FAILED", error_code=(o.detail or "ERROR")[:60])
                 self._settle_child_delegation_if_any(claim, "FAILED", error_message=(o.detail or "ERROR")[:60])
                 self._settle_bound_persistent_goal(claim, "FAILED")
+                self._settle_bound_campaign_task(
+                    claim, "FAILED", verified_success=False, error_code=(o.detail or "ERROR")[:60]
+                )
                 return res
             control.release(self.db, claim)
             return "RETRY"  # ERROR / REBUILD exhausted: queue retry with backoff
@@ -2288,7 +2917,10 @@ class RuntimeWorker:
             return control.finish_segment(self.db, claim, "PAUSED")
         except control.ScopeRevoked:
             res = control.settle_stopped(self.db, claim.tenant_id, claim.run_id, revoked=True)
-            self._settle_child_delegation_if_any(claim, "CANCELLED", error_message="SCOPE_REVOKED")
+            if res != "SCOPE_RESTORED":
+                self._settle_child_delegation_if_any(claim, "CANCELLED", error_message="SCOPE_REVOKED")
+                self._settle_bound_persistent_goal(claim, "CANCELLED")
+                self._settle_bound_campaign_task(claim, "CANCELLED", verified_success=False, error_code="SCOPE_REVOKED")
             return res
         except (control.FencedOut, control.RunTerminal):
             return "FENCED"

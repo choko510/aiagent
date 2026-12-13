@@ -116,6 +116,7 @@ def test_combined_upgrade_from_v28_to_v52_and_role_grants(pg: PgEnv) -> None:
                 (73, "camp_g_canonical_evidence"),
                 (74, "camp_d_durable_takeover_authority"),
                 (75, "camp_b_self_improvement_hooks_recipes_plugins"),
+                (76, "camp_c_autonomy_closure"),
             ]
         # Verify least-privilege role connections succeed against the migrated schema.
         for role in ("api", "tool_gateway", "model_gateway", "runtime", "ops"):
