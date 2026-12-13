@@ -1,0 +1,41 @@
+{
+  "testSuites": [
+    "backend/tests/test_r16_privacy_restore_regression.py",
+    "backend/tests/test_wave3_unified_product_e2e_pg.py::test_w3_i08_adversarial_p0_p1_remediation_closure_pg",
+    "backend/tests/test_k2_privacy_lifecycle.py"
+  ],
+  "dsarAndErasureCoverage": {
+    "campB": [
+      "learning_opt_in_policies",
+      "feedback_learning_entries",
+      "feedback_tombstones",
+      "verified_experiences",
+      "skill_candidates",
+      "recipes",
+      "hooks",
+      "plugins",
+      "run_learning_pins"
+    ],
+    "campC": [
+      "persistent_goals",
+      "goal_budget_reservations",
+      "discovery_frontiers",
+      "radar_opportunities",
+      "notification_bindings"
+    ],
+    "campF": [
+      "connector_quota_reservations",
+      "oauth_connections",
+      "mcp_write_effects"
+    ]
+  },
+  "restoreIncarnationFencing": {
+    "verifiedIn": [
+      "control.finish_segment",
+      "worker._refresh_live_middleware_state",
+      "test_camp_a_r16_closure_pg.py",
+      "test_wave3_unified_product_e2e_pg.py"
+    ],
+    "status": "PASS"
+  }
+}

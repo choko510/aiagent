@@ -1,0 +1,39 @@
+{
+  "appSchemaVersion": 77,
+  "migrations": [
+    {
+      "version": 75,
+      "campaign": "CAMP-B",
+      "file": "backend/migrations/0075_camp_b_self_improvement_hooks_recipes_plugins.up.sql"
+    },
+    {
+      "version": 76,
+      "campaign": "CAMP-C",
+      "file": "backend/migrations/0076_camp_c_autonomous_discovery_persistent_goals.up.sql"
+    },
+    {
+      "version": 77,
+      "campaign": "CAMP-F",
+      "file": "backend/migrations/0077_camp_f_connector_quota_authority.up.sql"
+    }
+  ],
+  "localPg15Verification": {
+    "pgVersion": "PostgreSQL 15.20",
+    "testSuites": [
+      "tests/test_db_migrations.py",
+      "tests/test_wave3_unified_product_e2e_pg.py",
+      "tests/test_r16_privacy_restore_regression.py"
+    ],
+    "batchResult": "47 passed in 28.25s",
+    "verifiedPaths": [
+      "fresh_to_v77",
+      "v74_to_v77_upgrade",
+      "v77_to_v74_downgrade_and_reupgrade",
+      "force_rls_and_role_grants"
+    ]
+  },
+  "w3I08MigrationFixes": [
+    "0075.up.sql: REVOKE ALL ON TABLE agent.run_learning_pins FROM PUBLIC (W3-I08 B-P1-1 / least privilege)",
+    "0077.up.sql: REVOKE ALL ON TABLE agent.connector_quota_reservations FROM PUBLIC and scoped grants"
+  ]
+}

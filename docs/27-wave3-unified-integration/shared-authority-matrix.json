@@ -1,0 +1,91 @@
+{
+  "authorities": [
+    {
+      "domain": "RunFence & Segment Settlement",
+      "canonicalSource": "aiagent_core.control (finish_segment, scope_active, RestoreFenced)",
+      "enforcedIn": [
+        "worker.py (_finish, _refresh_live_middleware_state, _capture_verified_experience_post_task)"
+      ],
+      "closedFindings": [
+        "A-P1-1",
+        "A-P1-4"
+      ]
+    },
+    {
+      "domain": "Persistent Goal Authority",
+      "canonicalSource": "aiagent_gateways.goal_authority (GoalAuthorityGuard)",
+      "enforcedIn": [
+        "model_gateway.py",
+        "tool_gateway.py",
+        "connector_executor.py",
+        "mcp_executor.py",
+        "worker.py"
+      ],
+      "closedFindings": [
+        "A-P1-3",
+        "W3-C-02"
+      ]
+    },
+    {
+      "domain": "Root Run Budget Authority",
+      "canonicalSource": "aiagent_gateways.budget_authority (RootRunBudgetAuthority)",
+      "enforcedIn": [
+        "model_gateway.py",
+        "tool_gateway.py",
+        "connector_executor.py",
+        "opportunity_radar.py"
+      ],
+      "closedFindings": [
+        "W3-C-03",
+        "W3-F-01"
+      ]
+    },
+    {
+      "domain": "MCP Write Effect & Rollout Authority",
+      "canonicalSource": "aiagent_gateways.mcp_executor & mcp_rollout",
+      "enforcedIn": [
+        "tool_gateway.py",
+        "mcp_executor.py",
+        "mcp_rollout.py"
+      ],
+      "closedFindings": [
+        "W3-F-02"
+      ]
+    },
+    {
+      "domain": "Plugin Execution Authority",
+      "canonicalSource": "aiagent_gateways.tool_gateway (_submit_plugin_tool)",
+      "enforcedIn": [
+        "tool_gateway.py"
+      ],
+      "closedFindings": [
+        "W3-B-01"
+      ]
+    },
+    {
+      "domain": "Radar Web Fetch & Sentinel Egress Authority",
+      "canonicalSource": "aiagent_intelligence.opportunity_radar (build_production_radar_adapter) + Sentinel",
+      "enforcedIn": [
+        "opportunity_radar.py",
+        "app.py"
+      ],
+      "closedFindings": [
+        "B-P0-2",
+        "W3-C-01"
+      ]
+    },
+    {
+      "domain": "Verified Experience Capture Authority",
+      "canonicalSource": "aiagent_skills.self_improvement (capture_experience) + agent.run_verifications",
+      "enforcedIn": [
+        "self_improvement.py",
+        "worker.py"
+      ],
+      "closedFindings": [
+        "B-P1-3",
+        "W3-B-02",
+        "W3-B-03"
+      ]
+    }
+  ]
+}
