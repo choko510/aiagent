@@ -17,5 +17,5 @@
 
 ## Posture & Invariant Verification
 - **Docker-first / `core-2g` preserved**: Peak container memory on `core-2g` remained `938.8 MiB` (well within the 2 GiB envelope) with `0` OOM kills, `0` restarts, `taskSuccessRate = 1.0`, and `postIdleChromiumReclaimed = True`.
-- **Optional Dev Cell Toolchain isolated**: `Verify default core-2g cell image stays lean (zero SCIP/ntlint bloat)` verified that `aiagent/cell:ci` contains zero `/usr/local/lib/scip-python`, `/usr/local/lib/scip-typescript`, `/usr/local/lib/aiagent-ntlint`, or `/usr/local/bin/rust-analyzer` bloat; those live strictly in opt-in `deploy/docker/Dockerfile.cell-dev-toolchain`.
+- **Optional Dev Cell Toolchain isolated**: `Verify default core-2g cell image stays lean (zero SCIP/ntlint bloat)` verified that `aiagent/cell:ci` contains zero SCIP indexers, `noul-testlint`, or `rust-analyzer` bloat; those live strictly in opt-in `deploy/docker/Dockerfile.cell-dev-toolchain`.
 - **Idle & Learning-Disabled Posture**: Zero unsolicited idle LLM calls and zero extra calls when learning is disabled.

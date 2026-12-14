@@ -751,11 +751,11 @@ jobs:
             /usr/local/bin/rust-analyzer --version
             mkdir -p /tmp/scip-smoke/py /tmp/scip-smoke/ts /tmp/scip-smoke/nt
             printf "def greet(name: str) -> str:\n    return f\"hi {name}\"\n" > /tmp/scip-smoke/py/app.py
-            (cd /tmp/scip-smoke/py && /usr/local/bin/node /usr/local/lib/scip-python/index.js index --project-name smoke --output /tmp/scip-smoke/py/index.scip)
+            (cd /tmp/scip-smoke/py && /usr/local/bin/node /usr/local/lib/scip-python/index.js index --project-name smoke --project-version 0.1.0 --output /tmp/scip-smoke/py/index.scip)
             test -s /tmp/scip-smoke/py/index.scip
             printf "{\"compilerOptions\":{\"target\":\"ES2020\",\"module\":\"CommonJS\"}}\n" > /tmp/scip-smoke/ts/tsconfig.json
             printf "export function add(a: number, b: number): number { return a + b; }\n" > /tmp/scip-smoke/ts/index.ts
-            (cd /tmp/scip-smoke/ts && /usr/local/bin/node /usr/local/lib/scip-typescript/index.js index --output /tmp/scip-smoke/ts/index.scip)
+            (cd /tmp/scip-smoke/ts && /usr/local/bin/node /usr/local/lib/scip-typescript/node_modules/@sourcegraph/scip-typescript/dist/src/main.js index --output /tmp/scip-smoke/ts/index.scip)
             test -s /tmp/scip-smoke/ts/index.scip
             printf "def test_ok():\n    assert 1 + 1 == 2\n" > /tmp/scip-smoke/nt/test_sample.py
             /usr/local/bin/node /usr/local/lib/aiagent-ntlint/node_modules/noul-testlint/dist/main.mjs --help >/dev/null
