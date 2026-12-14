@@ -81,6 +81,9 @@ class EventWorkerSupervisor:
         batch_size: int = 10,
         poll_interval_seconds: float = 0.25,
         connector_pollers: Mapping[str, ConnectorPollPort] | None = None,
+        connector_pollers_factory: Callable[[], Mapping[str, ConnectorPollPort]] | None = None,
+        max_concurrent_polls: int = 4,
+        poll_lease_seconds: int = 60,
         availability_fn: Callable[[], tuple[bool, str]] | None = None,
         governor: Any | None = None,
         x_monitor_service_getter: Callable[[], Any | None] | None = None,
@@ -95,6 +98,10 @@ class EventWorkerSupervisor:
         self.batch_size = max(1, min(int(batch_size), 100))
         self.poll_interval_seconds = max(0.05, min(float(poll_interval_seconds), 30.0))
         self.connector_pollers: dict[str, ConnectorPollPort] = dict(connector_pollers or {})
+        self._connector_pollers_factory = connector_pollers_factory
+        self._pollers_initialized = bool(self.connector_pollers)
+        self.max_concurrent_polls = max(1, min(int(max_concurrent_polls), 20))
+        self.poll_lease_seconds = max(10, min(int(poll_lease_seconds), 600))
         self._availability_fn = availability_fn or (
             lambda: event_ingestion_availability_decision(profile=config.profile())
         )
@@ -253,31 +260,65 @@ class EventWorkerSupervisor:
             dup += int(st.get("duplicateCount", 0))
         return max_lag, pending, retry, dlq, dup
 
+    def _resolve_connector_pollers(self) -> dict[str, ConnectorPollPort]:
+        if not self._pollers_initialized and self._connector_pollers_factory is not None:
+            try:
+                built = self._connector_pollers_factory() or {}
+                self.connector_pollers.update(built)
+            except Exception as exc:
+                _LOG.warning("connector_pollers_factory_failed err=%s", type(exc).__name__)
+            finally:
+                self._pollers_initialized = True
+        return self.connector_pollers
+
     def _poll_connectors_for_tenant(self, tenant_id: str, *, now: datetime) -> None:
-        if not self.connector_pollers or self._db is None:
+        pollers = self._resolve_connector_pollers()
+        if not pollers or self._db is None:
             return
         with self._db.tx(tenant=tenant_id) as c:
             sub_rows = c.execute(
                 "SELECT id, owner_user_id FROM agent.event_subscriptions"
                 " WHERE tenant_id=%s AND status='enabled' AND transport='connector_poll'"
-                " ORDER BY updated_at ASC LIMIT 20",
-                (tenant_id,),
+                " ORDER BY updated_at ASC LIMIT %s",
+                (tenant_id, self.max_concurrent_polls),
             ).fetchall()
         svc = EventIngestionService(self.store, worker=self.worker)
         coord = PollCoordinator(svc)
+        claim_fn = getattr(self.store, "claim_poll_lease", None)
+        release_fn = getattr(self.store, "release_poll_lease", None)
+        polled_count = 0
         for row in sub_rows:
-            if self.stop_event.is_set():
+            if self.stop_event.is_set() or polled_count >= self.max_concurrent_polls:
                 break
-            sub = self.store.get_subscription(tenant_id, str(row["owner_user_id"]), str(row["id"]))
-            if sub is None or sub.provider not in self.connector_pollers:
+            sub_id = str(row["id"])
+            owner_uid = str(row["owner_user_id"])
+            sub = self.store.get_subscription(tenant_id, owner_uid, sub_id)
+            if sub is None or sub.provider not in pollers:
                 continue
-            coord.poll_subscription(
-                tenant_id=tenant_id,
-                owner_user_id=str(row["owner_user_id"]),
-                subscription_id=str(row["id"]),
-                adapter=self.connector_pollers[sub.provider],
-                now=now,
-            )
+            lease_epoch: int | None = None
+            if callable(claim_fn):
+                lease_epoch = claim_fn(
+                    tenant_id,
+                    sub_id,
+                    owner=self.worker_id,
+                    lease_seconds=self.poll_lease_seconds,
+                    now=now,
+                )
+                if lease_epoch is None:
+                    continue
+            try:
+                coord.poll_subscription(
+                    tenant_id=tenant_id,
+                    owner_user_id=owner_uid,
+                    subscription_id=sub_id,
+                    adapter=pollers[sub.provider],
+                    now=now,
+                )
+                polled_count += 1
+            finally:
+                if lease_epoch is not None and callable(release_fn):
+                    with contextlib.suppress(Exception):
+                        release_fn(tenant_id, sub_id, owner=self.worker_id, lease_epoch=lease_epoch)
 
     def _poll_x_monitors_for_tenant(self, x_mon: Any, tenant_id: str, *, now: datetime) -> int:
         """Poll due X Connector 2.0 autonomous monitor subscriptions for a tenant under worker lease."""
@@ -308,6 +349,7 @@ class EventWorkerSupervisor:
                 user_consent_attested=True,
                 read_scope_granted=True,
                 write_scope_granted=False,
+                root_run_id=f"x-mon:{sub.subscription_id}:g{int(getattr(sub, 'generation', 1))}",
                 run_fence_checker=fence_checker,
             )
             outcome = asyncio.run(
@@ -328,6 +370,16 @@ class EventWorkerSupervisor:
             return {"processed": 0, "stopped": True}
 
         eval_now = (now or datetime.now(UTC)).astimezone(UTC)
+        admit = config.check_untrusted_admission_allowed(self.process_role)
+        if not admit.allowed:
+            att_reason = admit.revoked_reason or admit.failure_reason or "ATTESTATION_DENIED"
+            with self._lock:
+                self._mode = "stopped"
+                self._last_error = att_reason
+                self._last_heartbeat_at = eval_now
+            self._persist_health_db(self.health())
+            return {"processed": 0, "skippedReason": att_reason}
+
         ok, reason = self._availability_fn()
         if not ok:
             with self._lock:

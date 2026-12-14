@@ -856,11 +856,36 @@ class IntelligenceService:
         current_goal_revision: int | None = None,
         now: datetime | None = None,
     ) -> dict[str, Any]:
-        self.event_ordering.accept(
-            stream_id=plan.plan_id,
-            event_id=f"{plan.plan_id}:r{plan.goal_revision}",
-            sequence=int(plan.goal_revision),
-        )
+        store_db = getattr(self.store, "_db", None) or getattr(self.store, "db", None)
+        event_key = f"{plan.plan_id}:r{plan.goal_revision}"
+        if store_db is not None and hasattr(store_db, "tx"):
+            from .autonomous_radar import PostgresEventOrderingAuthority
+
+            ord_ok, ord_reason = PostgresEventOrderingAuthority(store_db).claim_ordered(
+                tenant_id=principal.tenant_id,
+                owner_user_id=principal.owner_user_id,
+                workspace_id=principal.workspace_id,
+                stream_kind="radar_plan",
+                stream_key=plan.plan_id,
+                event_key=event_key,
+                revision=int(plan.goal_revision),
+                goal_id=getattr(plan, "goal_id", None),
+                now=now,
+            )
+        else:
+            ord_ok = self.event_ordering.accept(
+                stream_id=plan.plan_id,
+                event_id=event_key,
+                sequence=int(plan.goal_revision),
+                scope_key=(principal.tenant_id, principal.owner_user_id, principal.workspace_id),
+            )
+            ord_reason = "ACCEPTED" if ord_ok else "OUT_OF_ORDER_OR_DUPLICATE"
+        if not ord_ok:
+            raise IntelligenceError(
+                "STALE_OR_DUPLICATE_RADAR_REVISION",
+                f"radar execution rejected by durable ordering authority: {ord_reason}",
+                http_status=409,
+            )
         eff_adapter = adapter or SearchFetchRadarAdapter()
         outcome: DiscoveryOutcome = execute_discovery_plan(
             plan,

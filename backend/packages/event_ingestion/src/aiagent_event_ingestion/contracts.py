@@ -100,16 +100,17 @@ def event_ingestion_availability_decision(
     profile: str | None = None,
     enabled: bool | None = None,
     allow_production: bool | None = None,
+    env: dict[str, str] | None = None,
 ) -> tuple[bool, str]:
-    """Single fail-closed availability policy: default-off and production hard-off."""
-    del allow_production  # bare env self-assertion must never unlock production
-    is_enabled = event_ingestion_enabled() if enabled is None else enabled
-    if not is_enabled:
-        return False, "EVENT_INGESTION_DISABLED"
-    eff_profile = (profile if profile is not None else os.environ.get("AIAGENT_PROFILE", "production")).strip().lower()
-    if eff_profile == "production":
-        return False, "EVENT_INGESTION_PRODUCTION_DISABLED"
-    return True, "OK"
+    """Granular fail-closed availability policy with server-verified production preconditions (SPEC-GAP-0057)."""
+    from aiagent_core import config as core_config
+
+    return core_config.event_ingestion_availability_decision(
+        profile=profile,
+        enabled=enabled,
+        allow_production=allow_production,
+        env=env,
+    )
 
 
 def _validate_safe_re2_pattern(pattern: str) -> re.Pattern[str]:
@@ -282,6 +283,8 @@ class Subscription(_StrictModel):
     budget_cap: BudgetCap = Field(default_factory=BudgetCap)
     purpose: str = Field(default="", max_length=512)
     consent_ref: str | None = Field(default=None, max_length=128)
+    notification_binding_id: str | None = Field(default=None, max_length=64)
+    notification_policy: dict[str, Any] = Field(default_factory=dict)
     status: SubscriptionStatus = "disabled"
     eligibility_state: EligibilityState = "ok"
     secret_version: int = Field(default=1, ge=1)
@@ -327,6 +330,8 @@ class Subscription(_StrictModel):
             "budgetCap": self.budget_cap.model_dump(mode="json"),
             "purpose": self.purpose,
             "consentRef": self.consent_ref,
+            "notificationBindingId": self.notification_binding_id,
+            "notificationPolicy": dict(self.notification_policy),
             "status": self.status,
             "eligibilityState": self.eligibility_state,
             "secretVersion": self.secret_version,

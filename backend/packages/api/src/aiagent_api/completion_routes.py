@@ -3,6 +3,7 @@ and durable PostgreSQL Telegram pairing & replay defense (R2-03, R2-04, R2-C, R2
 
 import hashlib
 import hmac
+import json
 import os
 import secrets
 from collections.abc import Callable
@@ -28,7 +29,7 @@ from aiagent_memory.managed_mem0 import (
     MemoryPolicyMode,
     RetrievalItem,
 )
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, Header, HTTPException, Request
 from pydantic import BaseModel, Field
 
 
@@ -123,6 +124,21 @@ class TelegramPairIn(BaseModel):
     chat_id: int
     nonce: str = Field(min_length=8, max_length=128)
     token: str = Field(min_length=16, max_length=128)
+    bot_ref: str = Field(default="default", min_length=1, max_length=64)
+    telegram_user_id: int | None = None
+    chat_type: str = Field(default="private", pattern="^(private|group|supergroup)$")
+
+
+class TelegramBotConfigureIn(BaseModel):
+    bot_ref: str = Field(default="default", min_length=1, max_length=64, pattern="^[a-zA-Z0-9._-]+$")
+    mode: str = Field(default="webhook", pattern="^(webhook|polling)$")
+    bot_token: str = Field(min_length=8, max_length=256)
+    webhook_secret: str | None = Field(default=None, min_length=16, max_length=256)
+    api_base_url: str | None = Field(default=None, max_length=512)
+
+
+class TelegramRevokeIn(BaseModel):
+    chat_id: int
 
 
 class ManagedMemoryExtractIn(BaseModel):
@@ -554,6 +570,27 @@ def build_completion_router(
             )
         return TelegramChallengeOut(nonce=nonce, token=token)
 
+    def _tg_service() -> Any:
+        from aiagent_connectors.telegram_service import TelegramChannelService
+
+        return TelegramChannelService(get_db())
+
+    @router.post("/v1/channels/telegram/bot/configure")
+    async def telegram_bot_configure(body: TelegramBotConfigureIn, sc: S) -> dict[str, Any]:
+        from aiagent_connectors.telegram_service import TelegramChannelError
+
+        try:
+            return _tg_service().configure_bot(
+                sc,
+                bot_ref=body.bot_ref,
+                mode=body.mode,
+                bot_token=body.bot_token,
+                webhook_secret=body.webhook_secret,
+                api_base_url=body.api_base_url,
+            )
+        except TelegramChannelError as exc:
+            raise HTTPException(status_code=exc.http_status, detail=exc.code) from exc
+
     @router.post("/v1/channels/telegram/pairing/complete")
     async def telegram_pairing_complete(body: TelegramPairIn, sc: S) -> dict[str, Any]:
         secret = _telegram_secret()
@@ -576,64 +613,93 @@ def build_completion_router(
                 raise HTTPException(status_code=403, detail="pairing challenge expired, unknown, or already consumed")
             conn.execute(
                 """
-                INSERT INTO agent.telegram_pairings (tenant_id, chat_id, owner_user_id, workspace_id, active, paired_at, revoked_at)
-                VALUES (%s::uuid, %s, %s::uuid, %s::uuid, true, now(), NULL)
+                INSERT INTO agent.telegram_pairings (
+                  tenant_id, chat_id, owner_user_id, workspace_id,
+                  bot_ref, telegram_user_id, chat_type, active, paired_at, revoked_at
+                )
+                VALUES (%s::uuid, %s, %s::uuid, %s::uuid, %s, %s, %s, true, now(), NULL)
                 ON CONFLICT (tenant_id, chat_id) DO UPDATE
                    SET owner_user_id = EXCLUDED.owner_user_id,
                        workspace_id = EXCLUDED.workspace_id,
+                       bot_ref = EXCLUDED.bot_ref,
+                       telegram_user_id = EXCLUDED.telegram_user_id,
+                       chat_type = EXCLUDED.chat_type,
                        active = true,
                        revoked_at = NULL
                 """,
-                (str(sc.tenant_id), body.chat_id, str(sc.user_id), str(sc.workspace_id)),
+                (
+                    str(sc.tenant_id),
+                    body.chat_id,
+                    str(sc.user_id),
+                    str(sc.workspace_id),
+                    body.bot_ref,
+                    body.telegram_user_id,
+                    body.chat_type,
+                ),
             )
-        return {"paired": True, "chatId": body.chat_id}
+        return {
+            "paired": True,
+            "chatId": body.chat_id,
+            "botRef": body.bot_ref,
+            "telegramUserId": body.telegram_user_id,
+        }
+
+    @router.post("/v1/channels/telegram/pairing/revoke")
+    async def telegram_pairing_revoke(body: TelegramRevokeIn, sc: S) -> dict[str, Any]:
+        from aiagent_connectors.telegram_service import TelegramChannelError
+
+        try:
+            return _tg_service().revoke_pairing(sc, chat_id=body.chat_id)
+        except TelegramChannelError as exc:
+            raise HTTPException(status_code=exc.http_status, detail=exc.code) from exc
+
+    @router.get("/v1/channels/telegram/status")
+    async def telegram_status(sc: S) -> dict[str, Any]:
+        return _tg_service().get_status(sc)
+
+    @router.post("/api/channels/telegram/{bot_ref}/webhook")
+    async def telegram_bot_webhook(
+        bot_ref: str,
+        request: Request,
+        x_telegram_bot_api_secret_token: str | None = Header(default=None, alias="X-Telegram-Bot-Api-Secret-Token"),
+    ) -> dict[str, Any]:
+        from aiagent_connectors.telegram_service import TelegramChannelError
+
+        raw = await request.body()
+        if len(raw) > 256 * 1024:
+            raise HTTPException(status_code=413, detail="TELEGRAM_PAYLOAD_TOO_LARGE")
+        try:
+            update = json.loads(raw.decode("utf-8")) if raw else {}
+        except ValueError:
+            raise HTTPException(status_code=422, detail="INVALID_JSON") from None
+        if not isinstance(update, dict):
+            raise HTTPException(status_code=422, detail="INVALID_UPDATE_OBJECT")
+        try:
+            return _tg_service().verify_webhook_and_process(
+                bot_ref=bot_ref,
+                secret_token_header=x_telegram_bot_api_secret_token,
+                update=update,
+            )
+        except TelegramChannelError as exc:
+            raise HTTPException(status_code=exc.http_status, detail=exc.code) from exc
 
     @router.post("/v1/channels/telegram/inbound")
     async def telegram_inbound(body: TelegramInboundIn, sc: S) -> dict[str, Any]:
-        with get_db().tx(tenant=sc.tenant_id) as conn:
-            pairing = conn.execute(
-                """
-                SELECT owner_user_id::text, workspace_id::text, active
-                  FROM agent.telegram_pairings
-                 WHERE tenant_id = %s::uuid AND chat_id = %s
-                   AND owner_user_id = %s::uuid AND workspace_id = %s::uuid
-                """,
-                (str(sc.tenant_id), body.chat_id, str(sc.user_id), str(sc.workspace_id)),
-            ).fetchone()
-            if pairing is None or not bool(pairing["active"]):
-                raise HTTPException(status_code=403, detail="telegram chat not paired or revoked")
-            ins = conn.execute(
-                """
-                INSERT INTO agent.telegram_seen_updates (tenant_id, chat_id, update_id)
-                VALUES (%s::uuid, %s, %s)
-                ON CONFLICT DO NOTHING
-                RETURNING update_id
-                """,
-                (str(sc.tenant_id), body.chat_id, body.update_id),
-            ).fetchone()
-            if ins is None:
-                raise HTTPException(status_code=409, detail="duplicate telegram update_id")
+        from aiagent_connectors.telegram_service import TelegramChannelError
 
-        parts = body.text.strip().split(maxsplit=1)
-        head = parts[0].lower()
-        rest = parts[1].strip() if len(parts) > 1 else ""
-
-        if head == "/task":
-            if not rest:
-                raise HTTPException(status_code=400, detail="/task requires goal text")
-            created = commands.submit_task(
-                get_db(), sc, goal=rest, idempotency_key=f"tg:{body.chat_id}:{body.update_id}"
+        try:
+            return _tg_service().execute_paired_command(
+                tenant_id=str(sc.tenant_id),
+                bot_ref=body.bot_ref,
+                chat_id=body.chat_id,
+                telegram_user_id=body.telegram_user_id,
+                update_id=body.update_id,
+                text=body.text,
+                expected_scope=sc,
+                send_bot_reply=True,
             )
-            return {"executed": True, "kind": "task", "taskId": created["taskId"], "runId": created["runId"]}
-        if head == "/cancel":
-            if not rest:
-                raise HTTPException(status_code=400, detail="/cancel requires task_id")
-            try:
-                res = commands.cancel(get_db(), sc, rest.split()[0])
-            except CommandError as exc:
-                raise HTTPException(status_code=exc.http, detail=exc.code) from exc
-            return {"executed": True, "kind": "cancel", "result": res}
-        raise HTTPException(status_code=400, detail="unsupported telegram command")
+        except TelegramChannelError as exc:
+            raise HTTPException(status_code=exc.http_status, detail=exc.code) from exc
 
     @router.post("/v1/memory/managed/extract")
     async def managed_memory_extract(body: ManagedMemoryExtractIn, sc: S) -> dict[str, Any]:

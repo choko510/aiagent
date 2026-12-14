@@ -894,6 +894,7 @@ class XAutonomousMonitorService:
         default_lease_ttl_s: float = DEFAULT_POLL_LEASE_TTL_S,
         delay_gap_multiplier: float = DEFAULT_DELAY_GAP_MULTIPLIER,
         clock: Callable[[], datetime] = _utc_now,
+        quota_port: Any | None = None,
     ) -> None:
         self._router = router
         self._store: XMonitorStateStore = store if store is not None else InMemoryXMonitorStateStore(clock=clock)
@@ -905,6 +906,7 @@ class XAutonomousMonitorService:
         self._delay_gap_multiplier = delay_gap_multiplier
         self._clock = clock
         self._stop_events: list[MonitoringStopEvent] = []
+        self._quota_port = quota_port
 
     @property
     def store(self) -> XMonitorStateStore:
@@ -1410,6 +1412,36 @@ class XAutonomousMonitorService:
                 skipped_reason=f"SUBSCRIPTION_NOT_ACTIVE:{sub.status}",
                 cursor=cursor,
             )
+
+        # Read-only monitor compliance check (R4): monitor polling must never run with write scope.
+        if ctx.write_scope_granted:
+            raise XProviderError(
+                XErrorCode.BLOCKED_POLICY,
+                "X monitor polling is strictly read-only; write_scope_granted must be False",
+                provider_id=sub.provider_id,
+            )
+
+        # CAMP-F durable quota check when configured (R4).
+        if self._quota_port is not None:
+            q_ok, _retry_s = self._quota_port.check_and_consume(
+                tenant_id=sub.tenant_id,
+                owner_user_id=sub.owner_id,
+                provider=str(sub.provider_id or "x_research"),
+                units=1,
+            )
+            if not q_ok:
+                return XMonitorPollOutcome(
+                    subscription_id=sub.subscription_id,
+                    monitor_kind=sub.monitor_kind,
+                    transport=sub.transport,
+                    provider_id=sub.provider_id,
+                    worker_id=worker_id,
+                    generation=sub.generation,
+                    polled=False,
+                    acquired_lease=False,
+                    skipped_reason="CAMP_F_QUOTA_EXCEEDED",
+                    cursor=cursor,
+                )
 
         # Pre-flight RunFence check.
         pre_fence = self._check_dispatch_fence(

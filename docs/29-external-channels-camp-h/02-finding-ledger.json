@@ -1,0 +1,66 @@
+{
+  "campaign": "CAMP-H",
+  "audit_sha": "8dacdc11a69049af098524333dccd3bba6a4b715",
+  "findings": [
+    {
+      "id": "SPEC-GAP-0004",
+      "requirement": "R4",
+      "status": "EQUIVALENT_VERIFIED_WITH_EXTERNAL_GATES",
+      "evidence": "Merged #172 X Connector 2.0 (TwiFork/twscrape/Official X API), reconciled with CAMP-F quota, read-only enforcement, and canonical root_run_id in x_v2_monitor.py + service_worker.py; verified by test_r4_x_connector_reconciliation_quota_readonly_and_pause_fence_pg and 50 package tests. Live X API/account credentials remain external gates."
+    },
+    {
+      "id": "SPEC-GAP-0051",
+      "requirement": "R2",
+      "status": "CLOSED_WITH_EXTERNAL_GATES",
+      "evidence": "GatewayGmailReadClient + VaultGmailCredentialResolver + GmailConnectorPollAdapter + build_default_connector_pollers; historyId pagination, message dedup, 404 bounded resync, 401/403/429/5xx backoff + quota, revocation stop, parallel lease verified on PG15 + local HTTP fixture. Live Google OAuth remains external gate."
+    },
+    {
+      "id": "SPEC-GAP-0052",
+      "requirement": "R3",
+      "status": "CLOSED_WITH_EXTERNAL_GATES",
+      "evidence": "TelegramChannelService + TelegramPollingWorker + completion_routes.py + Rust client-transport/src/telegram.rs; constant-time webhook secret OR mutually exclusive fenced getUpdates polling, numeric (bot_ref, tenant_id, chat_id, telegram_user_id) binding, idempotent update_id, /task /approve /reject /cancel /pause /resume CAS with digest & revision/expiry validation, immediate unpair/revoke, redacted sendMessage replies. Live Telegram Bot token remains external gate."
+    },
+    {
+      "id": "SPEC-GAP-0053",
+      "requirement": "R4",
+      "status": "EQUIVALENT_VERIFIED_WITH_EXTERNAL_GATES",
+      "evidence": "Stable numeric target_user_id monitoring, browser handoff bridge, cursor persistence, pause/stop/generation/revocation fencing verified in merged #172 + CAMP-H PG15 reconciliation tests."
+    },
+    {
+      "id": "SPEC-GAP-0057",
+      "requirement": "R1",
+      "status": "CLOSED",
+      "evidence": "Granular fail-closed production capability gates in config.py (event_ingestion, watch_auto_dispatch, change_intelligence, notification_auto_worker), ops.py evaluate_features, relay_main.py, app.py; core-2g blocked unless explicitly overridden; attestation/keyring preconditions enforced; BE-P1-3 relay isolation preserved."
+    },
+    {
+      "id": "SPEC-GAP-0058",
+      "requirement": "R4",
+      "status": "EQUIVALENT_VERIFIED_WITH_EXTERNAL_GATES",
+      "evidence": "XAutonomousMonitorService wired into EventWorkerSupervisor with canonical root_run_id, CAMP-F quota_port, read-only write_scope_granted fail-closed check, and zero password/cookie collection."
+    },
+    {
+      "id": "SPEC-GAP-0059",
+      "requirement": "R1/R2",
+      "status": "CLOSED_WITH_EXTERNAL_GATES",
+      "evidence": "Lazy connector_pollers_factory in relay_main.py and app.py populates real Gmail poller without eager heavy imports; durable poll lease (claim_poll_lease/release_poll_lease) and bounded max_concurrent_polls in EventWorkerSupervisor."
+    },
+    {
+      "id": "SPEC-GAP-0061",
+      "requirement": "R5",
+      "status": "CLOSED",
+      "evidence": "notify_event_task_terminal in notification_intelligence.py hooked into RuntimeWorker._finish; routes atomically via CAMP-C route_notification_tx/outbox/digest (no parallel ledger), respects quiet hours/IANA TZ, never suppresses REQUIRED_ALERT/ACTION_APPROVAL, verified E2E through NotificationDeliveryWorker to local HTTP webhook fixture."
+    },
+    {
+      "id": "SPEC-GAP-0064",
+      "requirement": "R6",
+      "status": "CLOSED",
+      "evidence": "PostgresEventOrderingAuthority (agent.event_ordering_watermarks + agent.event_ordering_seen_keys) replaces in-memory guard with DB CAS, persistent_goals revision/state authority check, bounded retention purge, privacy erasure/DSAR, and RLS."
+    },
+    {
+      "id": "SPEC-GAP-0098",
+      "requirement": "R1/J-Handoff",
+      "status": "WORKER_SEMANTICS_READY_FOR_CAMP_J",
+      "evidence": "Exact production opt-in env flags, core-2g feasibility gate, ops.evaluate_features READY_PROD reporting, and lazy factory contract delivered for CAMP-J deployment verification."
+    }
+  ]
+}

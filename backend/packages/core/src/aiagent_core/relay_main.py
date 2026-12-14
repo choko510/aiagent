@@ -34,13 +34,11 @@ def _build_optional_runners(
     watch_runner: Any | None = None
     event_supervisor: Any | None = None
 
-    if (
-        os.environ.get("AIAGENT_RESOURCE_PROFILE", "").strip() == "development-core-2g"
-        and os.environ.get("AIAGENT_ALLOW_OPTIONAL_WORKERS", "0").strip().lower() not in _TRUTHY
-    ):
+    prof_ok, _prof_reason = config.optional_workers_profile_feasible()
+    if not prof_ok:
         return None, None
 
-    if prof != "production":
+    if True:
         if os.environ.get("AIAGENT_WATCH_AUTO_DISPATCH_ENABLED", "0").strip().lower() in _TRUTHY:
             from aiagent_automation.watch_runner import (
                 WatchRunner,
@@ -114,12 +112,20 @@ def _build_optional_runners(
                         )
                         return None
 
+                def _build_relay_connector_pollers() -> dict[str, Any]:
+                    from aiagent_event_ingestion.gmail_client import build_default_connector_pollers
+
+                    return build_default_connector_pollers(
+                        egress_proxy_url=os.environ.get("AIAGENT_EGRESS_PROXY"),
+                    )
+
                 event_supervisor = EventWorkerSupervisor(
                     store,
                     db=db,
                     worker_id=f"event-relay:{owner}",
                     process_role="relay",
                     governor=governor,
+                    connector_pollers_factory=_build_relay_connector_pollers,
                     x_monitor_service_getter=_get_relay_x_monitor,
                 )
     return watch_runner, event_supervisor

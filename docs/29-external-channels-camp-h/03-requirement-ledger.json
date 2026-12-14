@@ -1,0 +1,45 @@
+{
+  "campaign": "CAMP-H",
+  "requirements": [
+    {
+      "req": "R0",
+      "status": "PASS",
+      "summary": "Pinned Wave 4 baseline 3931af88, 0001..0077 immutable, provisional 0078 up/down verified 12/12 on PG15, single Draft PR, no main merge."
+    },
+    {
+      "req": "R1",
+      "status": "PASS",
+      "summary": "Granular production capability gates, lazy connector_pollers_factory, durable poll lease, max_concurrent_polls, BE-P1-3 preserved, J handoff contract documented."
+    },
+    {
+      "req": "R2",
+      "status": "PASS_WITH_EXTERNAL_GATES",
+      "summary": "Gmail history read client + Vault/Sentinel resolver + pagination/dedup/404 resync/backoff/quota/revocation verified via EventWorkerSupervisor + local HTTP fixture + PG15."
+    },
+    {
+      "req": "R3",
+      "status": "PASS_WITH_EXTERNAL_GATES",
+      "summary": "Telegram bidirectional webhook + mutually exclusive polling, numeric binding, idempotent update_id, command/approval CAS, immediate revoke, redacted replies, Rust client-transport surface verified."
+    },
+    {
+      "req": "R4",
+      "status": "PASS_WITH_EXTERNAL_GATES",
+      "summary": "Merged #172 X Connector reconciled with CAMP-F quota, read-only compliance, canonical root_run_id, pause/stop fencing; no second X Connector."
+    },
+    {
+      "req": "R5",
+      "status": "PASS",
+      "summary": "Event->Task->RuntimeWorker._finish->notify_event_task_terminal->CAMP-C outbox/digest->NotificationDeliveryWorker E2E verified on PG15 with quiet hours and dedup."
+    },
+    {
+      "req": "R6",
+      "status": "PASS",
+      "summary": "PostgresEventOrderingAuthority durable CAS + persistent_goals revision/state check + bounded retention + privacy erasure + RLS verified on PG15."
+    },
+    {
+      "req": "R7",
+      "status": "PASS",
+      "summary": "PG15 E2E suite (6/6), core regression suites PASS, package suites (50/50), Rust client-transport (46/46), ruff check PASS, resource benchmark PASS, 12 artifacts complete."
+    }
+  ]
+}

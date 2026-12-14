@@ -510,11 +510,19 @@ class GmailConnectorPollAdapter(ConnectorPollPort):
             next_c = _compute_backoff_cursor(cursor, now=now, reason="AUTH_REQUIRED", retry_after_seconds=300)
             return PollResult(events=[], next_cursor=next_c, coverage="unknown", error_code="AUTH_REQUIRED")
 
-        resp = self._client.fetch_history(
-            subscription.provider_stable_identity,
-            history_id=cursor.since_id,
-            page_token=cursor.next_token,
-        )
+        fetch_sub = getattr(self._client, "fetch_history_for_subscription", None)
+        if callable(fetch_sub):
+            resp = fetch_sub(
+                subscription,
+                history_id=cursor.since_id,
+                page_token=cursor.next_token,
+            )
+        else:
+            resp = self._client.fetch_history(
+                subscription.provider_stable_identity,
+                history_id=cursor.since_id,
+                page_token=cursor.next_token,
+            )
         status = int(getattr(resp, "http_status", 200))
         if status in (401, 403):
             next_c = _compute_backoff_cursor(cursor, now=now, reason="AUTH_REQUIRED", retry_after_seconds=300)
@@ -542,12 +550,14 @@ class GmailConnectorPollAdapter(ConnectorPollPort):
         coverage: Literal["complete", "partial", "unknown"] = getattr(resp, "coverage", "complete")
         raw_items = list(getattr(resp, "items", []) or [])
         events: list[NormalizedExternalEvent] = []
+        seen_msg_ids: set[str] = set()
         for item in raw_items:
             if not isinstance(item, dict):
                 continue
             msg_id = str(item.get("message_id") or item.get("id") or "").strip()
-            if not msg_id:
+            if not msg_id or msg_id in seen_msg_ids:
                 continue
+            seen_msg_ids.add(msg_id)
             account_id = str(item.get("account_id") or subscription.provider_stable_identity).strip()
             subject = _bounded_str(item.get("subject") or "Email received", max_len=256)
             snippet = sanitize_text_excerpt(
@@ -577,12 +587,13 @@ class GmailConnectorPollAdapter(ConnectorPollPort):
             )
 
         if coverage == "complete":
+            resp_gap_reason = getattr(resp, "gap_reason", None)
             next_c = CursorState(
                 since_id=getattr(resp, "next_since_id", None) or cursor.since_id,
                 next_token=None,
                 last_complete_poll_at=now,
-                gap_start_at=None,
-                gap_reason=None,
+                gap_start_at=now if resp_gap_reason else None,
+                gap_reason=str(resp_gap_reason)[:128] if resp_gap_reason else None,
                 coverage="complete",
                 consecutive_failures=0,
                 backoff_until=None,

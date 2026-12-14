@@ -89,7 +89,7 @@ class SecretEncryptionRing:
         nonce: bytes,
         ciphertext: bytes,
         key_id: str,
-        expected_sha256: str,
+        expected_sha256: str | None = None,
         tenant_id: str,
         subscription_id: str,
         secret_version: int,
@@ -99,7 +99,7 @@ class SecretEncryptionRing:
             raise EventUnavailableError("EVENT_SECRET_KEY_UNAVAILABLE")
         aad = self._aad(tenant_id, subscription_id, secret_version)
         plain = AESGCM(key_bytes).decrypt(nonce, ciphertext, aad)
-        if hashlib.sha256(plain).hexdigest() != expected_sha256:
+        if expected_sha256 is not None and hashlib.sha256(plain).hexdigest() != expected_sha256:
             raise EventUnavailableError("EVENT_SECRET_INTEGRITY_MISMATCH")
         return plain.decode("utf-8")
 

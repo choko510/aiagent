@@ -1,0 +1,6 @@
+# R3 — Telegram Bidirectional Channel & Rust Client Surface (`0052`)
+
+- **Backend**: `aiagent_connectors/telegram_service.py` (`TelegramChannelService`, `TelegramPollingWorker`), `aiagent_api/completion_routes.py`, migration `0078` (`telegram_bot_configs`, `telegram_approval_callbacks`, `resolve_telegram_bot_webhook`, extended `telegram_pairings` & `telegram_seen_updates`).
+- **Security**: Constant-time `X-Telegram-Bot-Api-Secret-Token` verification OR mutually exclusive fenced `getUpdates` polling; numeric `(bot_ref, tenant_id, chat_id, telegram_user_id)` binding (never trusting usernames or caller principals); idempotent `update_id` dedup; replay/forged callback rejection; `/task`, `/approve`, `/reject`, `/cancel`, `/pause`, `/resume` wired through `commands` CAS with `request_sha256` digest, `record_version`, `goal_revision`, and expiry validation; immediate unpair/revoke; redacted `sendMessage` replies.
+- **Rust Client Surface**: `client/crates/client-transport/src/telegram.rs` (`configure_telegram_bot`, `complete_telegram_pairing`, `revoke_telegram_pairing`, `get_telegram_status`), verified by `cargo test -p client-transport` (46/46 PASS).
+- **External Gate**: Live Telegram Bot API token and public HTTPS webhook endpoint remain external gates.

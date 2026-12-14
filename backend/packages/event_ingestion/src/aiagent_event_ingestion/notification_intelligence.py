@@ -1061,3 +1061,132 @@ def route_notification_tx(
         "deduplicated": bool(res.get("deduplicated", False)),
         "delivered": False,
     }
+
+
+def notify_event_task_terminal(
+    db: Any,
+    *,
+    tenant_id: str,
+    task_id: str,
+    run_id: str,
+    terminal_status: str,
+    summary_text: str = "",
+    error_code: str | None = None,
+    now_utc: datetime | None = None,
+) -> dict[str, Any] | None:
+    """Atomically route a terminal notification for an event-triggered Task through CAMP-C unified outbox (R5 / SPEC-GAP-0061).
+
+    Uses durable event_dispatch_receipts provenance + latest event_subscriptions policy + SECURITY DEFINER
+    binding verification (BE-P1-3 safe). Zero parallel notification ledger; idempotent across retries/restarts.
+    """
+    if not hasattr(db, "tx"):
+        return None
+    eff_now = (now_utc or datetime.now(UTC)).astimezone(UTC)
+    with db.tx(tenant=tenant_id) as conn:
+        row = conn.execute(
+            """
+            SELECT d.subscription_id::text,
+                   d.subscription_generation,
+                   d.provider,
+                   d.delivery_id,
+                   d.restore_incarnation,
+                   s.owner_user_id::text,
+                   s.workspace_id::text,
+                   s.status AS sub_status,
+                   s.display_hint,
+                   s.notification_binding_id::text,
+                   s.notification_policy_json
+              FROM agent.event_dispatch_receipts d
+              JOIN agent.event_subscriptions s
+                ON s.tenant_id = d.tenant_id AND s.id = d.subscription_id
+             WHERE d.tenant_id = %s::uuid
+               AND d.task_id = %s::uuid
+               AND d.decision = 'dispatch'
+             LIMIT 1
+            """,
+            (tenant_id, task_id),
+        ).fetchone()
+        if row is None:
+            return None
+
+        sub_status = str(row["sub_status"] or "")
+        if sub_status == "revoked":
+            return {"routed": False, "skippedReason": "SUBSCRIPTION_REVOKED"}
+
+        owner_user_id = str(row["owner_user_id"])
+        workspace_id = str(row["workspace_id"])
+        binding_id = str(row["notification_binding_id"]) if row.get("notification_binding_id") else None
+        if not binding_id:
+            conn.execute("SELECT set_config('aiagent.tenant_id', %s, true)", (tenant_id,))
+            b_row = conn.execute(
+                "SELECT id::text FROM agent.list_consented_notification_binding_ids(%s::uuid, %s::uuid, %s::uuid) LIMIT 1",
+                (tenant_id, owner_user_id, workspace_id),
+            ).fetchone()
+            if b_row is not None:
+                binding_id = str(b_row["id"])
+        if not binding_id:
+            return {"routed": False, "skippedReason": "NO_CONSENTED_BINDING"}
+
+        policy = dict(row.get("notification_policy_json") or {})
+        tz_id = str(policy.get("timezoneId") or "UTC")
+        quiet_start = int(policy.get("quietStartHour", 23))
+        quiet_end = int(policy.get("quietEndHour", 7))
+        locale = str(policy.get("locale") or "en")
+        purpose = str(policy.get("purpose") or "event_task_terminal")
+        policy_version = max(1, int(policy.get("policyVersion", 1)))
+        user_required = bool(policy.get("userRequired", False))
+        raw_intent = str(policy.get("intent") or "").strip().lower()
+        if raw_intent in {"required_alert", "action_approval", "opportunity", "digest_update", "low_priority"}:
+            intent_str = raw_intent
+        elif user_required or terminal_status in ("FAILED", "PARTIAL", "BUDGET_EXHAUSTED"):
+            intent_str = NotificationIntent.REQUIRED_ALERT.value
+        else:
+            intent_str = NotificationIntent.DIGEST_UPDATE.value
+
+        sub_id = str(row["subscription_id"])
+        sub_gen = int(row["subscription_generation"])
+        provider = str(row["provider"])
+        delivery_id = str(row["delivery_id"])
+        dedup_key = f"event-task-terminal:{sub_id}:g{sub_gen}:{provider}:{delivery_id}:{task_id}:{terminal_status}"
+        label = str(row.get("display_hint") or provider)
+        title = f"[{provider}] Event task {terminal_status.lower()}: {label}"[:200]
+        from aiagent_core.logging import redact as redact_secrets
+
+        safe_summary = redact_secrets(summary_text or error_code or f"Task {task_id} finished with {terminal_status}")[
+            :800
+        ]
+        body = f"Source: {provider} ({delivery_id}) | Task: {task_id} | Run: {run_id} | Status: {terminal_status}. {safe_summary}"[
+            :1000
+        ]
+
+        routed = route_notification_tx(
+            conn,
+            tenant_id=tenant_id,
+            owner_user_id=owner_user_id,
+            workspace_id=workspace_id,
+            binding_id=binding_id,
+            destination_id=binding_id,
+            dedup_key=dedup_key,
+            intent=intent_str,
+            title=title,
+            body=body,
+            timezone_id=tz_id,
+            quiet_start_hour=quiet_start,
+            quiet_end_hour=quiet_end,
+            user_required=user_required,
+            locale=locale,
+            purpose=purpose,
+            policy_version=policy_version,
+            source_kind="event",
+            source_ref=f"{provider}:{delivery_id}:{task_id}"[:256],
+            now_utc=eff_now,
+            require_binding=True,
+        )
+        return {
+            "routed": True,
+            "dedupKey": dedup_key,
+            "subscriptionId": sub_id,
+            "provider": provider,
+            "deliveryId": delivery_id,
+            **routed,
+        }

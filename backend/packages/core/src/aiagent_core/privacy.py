@@ -586,6 +586,13 @@ PRIVACY_DATA_INVENTORY: tuple[PrivacyStoreDescriptor, ...] = (
             "agent.watch_change_decisions",
             "agent.automation_campaigns",
             "agent.campaign_task_bindings",
+            "agent.event_ordering_watermarks",
+            "agent.event_ordering_seen_keys",
+            "agent.telegram_bot_configs",
+            "agent.telegram_pairings",
+            "agent.telegram_pairing_challenges",
+            "agent.telegram_approval_callbacks",
+            "agent.telegram_seen_updates",
         ),
         secret_redaction_rule="scrub_keys_and_tokens",  # noqa: S106
         description="Event subscriptions, scheduled watches, change baselines, and automation campaign definitions.",
@@ -2959,6 +2966,41 @@ class PrivacyService:
                 yield (
                     "event_subscriptions_and_watches",
                     [_scrub_secrets({"record_kind": "event_subscription", **dict(r)}) for r in page],
+                )
+        if _can_query_table(conn, "agent.telegram_pairings", "SELECT"):
+            for page in _iter_paged(
+                conn,
+                f"""
+                SELECT tenant_id::text, chat_id, bot_ref, telegram_user_id, chat_type,
+                       owner_user_id::text, workspace_id::text, active, paired_at::text, revoked_at::text
+                FROM agent.telegram_pairings
+                WHERE tenant_id = %s{art_pred}
+                ORDER BY paired_at ASC, chat_id ASC
+                """,
+                (tenant_id, *art_extra),
+                batch_size=batch_size,
+            ):
+                yield (
+                    "event_subscriptions_and_watches",
+                    [_scrub_secrets({"record_kind": "telegram_pairing", **dict(r)}) for r in page],
+                )
+        if _can_query_table(conn, "agent.event_ordering_watermarks", "SELECT"):
+            for page in _iter_paged(
+                conn,
+                f"""
+                SELECT tenant_id::text, owner_user_id::text, workspace_id::text,
+                       stream_kind, stream_key, last_revision, last_event_id,
+                       goal_id::text, goal_revision, updated_at::text, expires_at::text
+                FROM agent.event_ordering_watermarks
+                WHERE tenant_id = %s{art_pred}
+                ORDER BY updated_at ASC, stream_key ASC
+                """,
+                (tenant_id, *art_extra),
+                batch_size=batch_size,
+            ):
+                yield (
+                    "event_subscriptions_and_watches",
+                    [_scrub_secrets({"record_kind": "event_ordering_watermark", **dict(r)}) for r in page],
                 )
 
         if _can_query_table(conn, "agent.automation_watches", "SELECT"):
@@ -7970,3 +8012,60 @@ def reapply_erasure_tombstones(
     finally:
         if owns_db:
             db_inst.close()
+
+
+def erase_external_channel_and_ordering_data(
+    conn: Any,
+    *,
+    tenant_id: str,
+    owner_user_id: str,
+) -> dict[str, int]:
+    """Erase Telegram channel & durable ordering records for a user when no legal hold is active (R6/R7)."""
+    counts: dict[str, int] = {}
+    if _can_query_table(conn, "agent.telegram_approval_callbacks", "DELETE"):
+        r = conn.execute(
+            "DELETE FROM agent.telegram_approval_callbacks WHERE tenant_id=%s::uuid AND owner_user_id=%s::uuid",
+            (tenant_id, owner_user_id),
+        )
+        counts["telegram_approval_callbacks"] = int(r.rowcount or 0)
+    if _can_query_table(conn, "agent.telegram_seen_updates", "DELETE") and _can_query_table(
+        conn, "agent.telegram_pairings", "SELECT"
+    ):
+        r = conn.execute(
+            "DELETE FROM agent.telegram_seen_updates s USING agent.telegram_pairings p"
+            " WHERE s.tenant_id = p.tenant_id AND s.chat_id = p.chat_id"
+            " AND p.tenant_id = %s::uuid AND p.owner_user_id = %s::uuid",
+            (tenant_id, owner_user_id),
+        )
+        counts["telegram_seen_updates"] = int(r.rowcount or 0)
+    if _can_query_table(conn, "agent.telegram_pairings", "DELETE"):
+        r = conn.execute(
+            "DELETE FROM agent.telegram_pairings WHERE tenant_id=%s::uuid AND owner_user_id=%s::uuid",
+            (tenant_id, owner_user_id),
+        )
+        counts["telegram_pairings"] = int(r.rowcount or 0)
+    if _can_query_table(conn, "agent.telegram_pairing_challenges", "DELETE"):
+        r = conn.execute(
+            "DELETE FROM agent.telegram_pairing_challenges WHERE tenant_id=%s::uuid AND owner_user_id=%s::uuid",
+            (tenant_id, owner_user_id),
+        )
+        counts["telegram_pairing_challenges"] = int(r.rowcount or 0)
+    if _can_query_table(conn, "agent.telegram_bot_configs", "DELETE"):
+        r = conn.execute(
+            "DELETE FROM agent.telegram_bot_configs WHERE tenant_id=%s::uuid AND owner_user_id=%s::uuid",
+            (tenant_id, owner_user_id),
+        )
+        counts["telegram_bot_configs"] = int(r.rowcount or 0)
+    if _can_query_table(conn, "agent.event_ordering_seen_keys", "DELETE"):
+        r = conn.execute(
+            "DELETE FROM agent.event_ordering_seen_keys WHERE tenant_id=%s::uuid AND owner_user_id=%s::uuid",
+            (tenant_id, owner_user_id),
+        )
+        counts["event_ordering_seen_keys"] = int(r.rowcount or 0)
+    if _can_query_table(conn, "agent.event_ordering_watermarks", "DELETE"):
+        r = conn.execute(
+            "DELETE FROM agent.event_ordering_watermarks WHERE tenant_id=%s::uuid AND owner_user_id=%s::uuid",
+            (tenant_id, owner_user_id),
+        )
+        counts["event_ordering_watermarks"] = int(r.rowcount or 0)
+    return counts

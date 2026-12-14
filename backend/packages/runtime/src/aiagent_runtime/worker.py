@@ -2776,6 +2776,32 @@ class RuntimeWorker:
                         event_id=ev,
                     )
 
+    def _notify_event_task_terminal(
+        self,
+        claim: control.Claim,
+        *,
+        terminal_status: str,
+        summary_text: str = "",
+        error_code: str | None = None,
+    ) -> None:
+        """Route terminal notification for event-triggered Tasks through CAMP-C unified outbox (R5 / SPEC-GAP-0061)."""
+        if terminal_status not in control.TERMINAL or not hasattr(self.db, "tx"):
+            return
+        try:
+            from aiagent_event_ingestion.notification_intelligence import notify_event_task_terminal
+
+            notify_event_task_terminal(
+                self.db,
+                tenant_id=claim.tenant_id,
+                task_id=claim.task_id,
+                run_id=claim.run_id,
+                terminal_status=terminal_status,
+                summary_text=summary_text,
+                error_code=error_code,
+            )
+        except Exception as exc:
+            log(logger, logging.WARNING, "event_task_terminal_notify_skipped", exc=type(exc).__name__)
+
     def _finish(self, claim: control.Claim, o: SegmentOutcome, last_attempt: bool = False) -> str:
         fault("worker_before_finish")
         try:
@@ -2801,6 +2827,7 @@ class RuntimeWorker:
                     self._settle_child_delegation_if_any(claim, res, error_message=pg_code)
                     self._settle_bound_persistent_goal(claim, res)
                     self._settle_bound_campaign_task(claim, res, verified_success=False, error_code=pg_code)
+                    self._notify_event_task_terminal(claim, terminal_status=res, summary_text=o.text or "", error_code=pg_code)
                     return res
                 target_status, verify_err = self._verify_final_outcome(claim, o.text or "")
                 if target_status == "STALE_GOAL":
@@ -2838,6 +2865,7 @@ class RuntimeWorker:
                         summary=o.text or "",
                         failure_reason=verify_err or "VERIFICATION_FAILED",
                     )
+                    self._notify_event_task_terminal(claim, terminal_status=res, summary_text=o.text or "", error_code=verify_err or "VERIFICATION_FAILED")
                     return res
                 if target_status == "PARTIAL":
                     res = control.finish_segment(
@@ -2855,6 +2883,7 @@ class RuntimeWorker:
                         summary=o.text or "",
                         failure_reason=verify_err or "VERIFICATION_PARTIAL",
                     )
+                    self._notify_event_task_terminal(claim, terminal_status=res, summary_text=o.text or "", error_code=verify_err or "VERIFICATION_PARTIAL")
                     return res
                 res = control.finish_segment(self.db, claim, "SUCCEEDED", result_text=o.text)
                 self._settle_child_delegation_if_any(claim, res, result_summary=o.text)
@@ -2866,6 +2895,7 @@ class RuntimeWorker:
                     finish_result=res,
                     summary=o.text or "",
                 )
+                self._notify_event_task_terminal(claim, terminal_status=res, summary_text=o.text or "")
                 return res
             if o.status == "WAITING_SUBAGENT":
                 control.release(self.db, claim)

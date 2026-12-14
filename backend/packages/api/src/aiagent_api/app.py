@@ -640,12 +640,20 @@ def create_app(
                     sup_db = (
                         state["db"] if isinstance(event_ingestion_service.store, PostgresEventIngestionStore) else None
                     )
+                    def _build_api_connector_pollers() -> dict[str, Any]:
+                        from aiagent_event_ingestion.gmail_client import build_default_connector_pollers
+
+                        return build_default_connector_pollers(
+                            egress_proxy_url=os.environ.get("AIAGENT_EGRESS_PROXY"),
+                        )
+
                     event_supervisor = EventWorkerSupervisor(
                         event_ingestion_service.store,
                         db=sup_db,
                         worker=event_ingestion_service.worker,
                         process_role="api",
                         governor=governor,
+                        connector_pollers_factory=_build_api_connector_pollers,
                         x_monitor_service_getter=(
                             (lambda: getattr(getattr(app.state, "x_connector_bundle", None), "monitor_service", None))
                             if sup_db is not None
@@ -655,11 +663,19 @@ def create_app(
                 else:
                     ring = load_secret_ring_from_env(profile=config.profile())
                     pg_store = PostgresEventIngestionStore(state["db"], key_ring=ring)
+                    def _build_api_connector_pollers_pg() -> dict[str, Any]:
+                        from aiagent_event_ingestion.gmail_client import build_default_connector_pollers
+
+                        return build_default_connector_pollers(
+                            egress_proxy_url=os.environ.get("AIAGENT_EGRESS_PROXY"),
+                        )
+
                     event_supervisor = EventWorkerSupervisor(
                         pg_store,
                         db=state["db"],
                         process_role="api",
                         governor=governor,
+                        connector_pollers_factory=_build_api_connector_pollers_pg,
                         x_monitor_service_getter=lambda: getattr(
                             getattr(app.state, "x_connector_bundle", None), "monitor_service", None
                         ),
@@ -667,11 +683,7 @@ def create_app(
                 supervisor_box["event"] = event_supervisor
                 auto_worker_task = asyncio.create_task(event_supervisor.run_loop_async())
 
-        if (
-            config.profile() != "production"
-            and not core_2g_suppressed
-            and os.environ.get("AIAGENT_NOTIFICATION_AUTO_WORKER", "0").strip().lower() in {"1", "true", "yes", "on"}
-        ):
+        if not core_2g_suppressed and config.notification_auto_worker_availability_decision(profile=config.profile())[0]:
 
             async def _notify_loop() -> None:
                 worker = _notify_worker()

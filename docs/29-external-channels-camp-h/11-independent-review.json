@@ -1,0 +1,54 @@
+{
+  "campaign": "CAMP-H",
+  "p0_count": 0,
+  "p1_count": 0,
+  "p2_count": 2,
+  "passes": [
+    {
+      "reviewer": "Identity & Channel Security Audit",
+      "scope": "Telegram webhook/polling, numeric binding, approval CAS, Gmail OAuth/revocation, attestation, BE-P1-3",
+      "p0": [],
+      "p1": [],
+      "p2": [
+        {
+          "id": "CAMP-H-P2-01",
+          "owner": "Wave 5 UI / CAMP-J",
+          "summary": "Broader desktop/mobile UI flows for Telegram pairing wizard deferred to Wave 5; Rust client-transport API surface is complete and tested."
+        }
+      ],
+      "remediated_during_verification": [
+        "Fixed missing import json in aiagent_core/config.py causing _has_valid_keyring_env false negative.",
+        "Fixed ops.py evaluate_features variable name typo (prof -> profile).",
+        "Fixed telegram_service.py approval lookup column (status_code -> decision_code) and SecretEncryptionRing.decrypt_secret optional expected_sha256."
+      ],
+      "verdict": "PASS"
+    },
+    {
+      "reviewer": "Event Ordering, Quota, Notification & Effect Audit",
+      "scope": "R4 X reconciliation, R5 Event->Task->Notification, R6 durable ordering CAS, quiet hours, dedup",
+      "p0": [],
+      "p1": [],
+      "p2": [
+        {
+          "id": "CAMP-H-P2-02",
+          "owner": "Wave 4 Integrator",
+          "summary": "Pre-existing test_watch_event_live_pg.py uses datetime.now(UTC) without fixed clock, causing quiet-hours deferral when executed during 23:00-07:00 UTC; unaffected by CAMP-H changes."
+        }
+      ],
+      "remediated_during_verification": [
+        "Fixed autonomous_radar.py persistent_goals column name (status -> state).",
+        "Fixed x_v2_monitor.py XErrorCode.BLOCKED_POLICY and self._quota_port initialization in XAutonomousMonitorService (removed stray line in InMemoryXMonitorStateStore).",
+        "Fixed notification_intelligence.py NotificationIntent enum mapping (DIGEST_UPDATE / REQUIRED_ALERT)."
+      ],
+      "verdict": "PASS"
+    },
+    {
+      "reviewer": "Privacy, RLS, Packaging & Rust UI Audit",
+      "scope": "0078 up/down migration, RLS policies, privacy erasure/DSAR/inventory, ops/J handoff contract, Rust client-transport",
+      "p0": [],
+      "p1": [],
+      "p2": [],
+      "verdict": "PASS"
+    }
+  ]
+}

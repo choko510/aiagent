@@ -1763,3 +1763,127 @@ class AutonomousDiscoveryPlanner:
     def authorize_watch_modification(*, approved_by_human: bool) -> bool:
         """Explicit Watch condition modifications require human approval."""
         return approved_by_human
+
+
+class PostgresEventOrderingAuthority:
+    """Durable PostgreSQL CAS event ordering, deduplication, and Goal revision authority (R6 / SPEC-GAP-0064).
+
+    Survives restarts and multi-worker races via atomic ON CONFLICT ... WHERE last_revision < EXCLUDED.last_revision
+    on agent.event_ordering_watermarks + agent.event_ordering_seen_keys, with bounded retention and privacy erasure.
+    """
+
+    def __init__(self, db: Database) -> None:
+        self._db = db
+
+    def claim_ordered(
+        self,
+        *,
+        tenant_id: str,
+        owner_user_id: str,
+        workspace_id: str,
+        stream_kind: str,
+        stream_key: str,
+        event_key: str,
+        revision: int,
+        goal_id: str | None = None,
+        ttl_days: int = 90,
+        now: datetime | None = None,
+    ) -> tuple[bool, str]:
+        if revision < 0:
+            return False, "INVALID_REVISION"
+        eval_now = (now or datetime.now(UTC)).astimezone(UTC)
+        exp = eval_now + timedelta(days=max(1, min(int(ttl_days), 365)))
+        with self._db.tx(tenant=tenant_id) as conn:
+            if goal_id is not None:
+                grow = conn.execute(
+                    """
+                    SELECT revision, state
+                      FROM agent.persistent_goals
+                     WHERE tenant_id = %s::uuid
+                       AND id = %s::uuid
+                       AND owner_user_id = %s::uuid
+                       AND workspace_id = %s::uuid
+                    """,
+                    (tenant_id, goal_id, owner_user_id, workspace_id),
+                ).fetchone()
+                if grow is None:
+                    return False, "GOAL_NOT_FOUND"
+                if str(grow["state"] or "").upper() in ("CANCELLED", "COMPLETED", "FAILED"):
+                    return False, "GOAL_TERMINAL"
+                if int(revision) < int(grow["revision"]):
+                    return False, "STALE_GOAL_REVISION"
+
+            existing_seen = conn.execute(
+                """
+                SELECT 1 FROM agent.event_ordering_seen_keys
+                 WHERE tenant_id = %s::uuid AND stream_kind = %s AND stream_key = %s AND event_key = %s
+                """,
+                (tenant_id, stream_kind[:64], stream_key[:256], event_key[:256]),
+            ).fetchone()
+            if existing_seen is not None:
+                return False, "DUPLICATE_EVENT_KEY"
+
+            wm = conn.execute(
+                """
+                INSERT INTO agent.event_ordering_watermarks(
+                  tenant_id, owner_user_id, workspace_id, stream_kind, stream_key,
+                  last_revision, last_event_id, goal_id, goal_revision, updated_at, expires_at
+                )
+                VALUES (%s::uuid, %s::uuid, %s::uuid, %s, %s, %s, %s, %s::uuid, %s, %s, %s)
+                ON CONFLICT (tenant_id, stream_kind, stream_key) DO UPDATE
+                   SET last_revision = EXCLUDED.last_revision,
+                       last_event_id = EXCLUDED.last_event_id,
+                       goal_id = COALESCE(EXCLUDED.goal_id, agent.event_ordering_watermarks.goal_id),
+                       goal_revision = COALESCE(EXCLUDED.goal_revision, agent.event_ordering_watermarks.goal_revision),
+                       updated_at = EXCLUDED.updated_at,
+                       expires_at = EXCLUDED.expires_at
+                 WHERE agent.event_ordering_watermarks.last_revision < EXCLUDED.last_revision
+                RETURNING last_revision
+                """,
+                (
+                    tenant_id,
+                    owner_user_id,
+                    workspace_id,
+                    stream_kind[:64],
+                    stream_key[:256],
+                    int(revision),
+                    event_key[:256],
+                    goal_id,
+                    int(revision) if goal_id else None,
+                    eval_now,
+                    exp,
+                ),
+            ).fetchone()
+            if wm is None:
+                return False, "OUT_OF_ORDER_REVISION"
+
+            seen = conn.execute(
+                """
+                INSERT INTO agent.event_ordering_seen_keys(
+                  tenant_id, owner_user_id, workspace_id, stream_kind, stream_key, event_key, revision, expires_at
+                )
+                VALUES (%s::uuid, %s::uuid, %s::uuid, %s, %s, %s, %s, %s)
+                ON CONFLICT DO NOTHING
+                RETURNING event_key
+                """,
+                (
+                    tenant_id,
+                    owner_user_id,
+                    workspace_id,
+                    stream_kind[:64],
+                    stream_key[:256],
+                    event_key[:256],
+                    int(revision),
+                    exp,
+                ),
+            ).fetchone()
+            if seen is None:
+                return False, "DUPLICATE_EVENT_KEY"
+        return True, "ACCEPTED"
+
+    def purge_expired(self, *, now: datetime | None = None) -> tuple[int, int]:
+        eval_now = (now or datetime.now(UTC)).astimezone(UTC)
+        with self._db.tx() as conn:
+            r1 = conn.execute("DELETE FROM agent.event_ordering_seen_keys WHERE expires_at <= %s", (eval_now,))
+            r2 = conn.execute("DELETE FROM agent.event_ordering_watermarks WHERE expires_at <= %s", (eval_now,))
+        return int(r1.rowcount or 0), int(r2.rowcount or 0)

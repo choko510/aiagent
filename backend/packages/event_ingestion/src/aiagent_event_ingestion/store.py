@@ -943,6 +943,8 @@ def _row_to_subscription(row: Row) -> Subscription:
         budget_cap=BudgetCap.model_validate(dict(row.get("budget_cap_json") or {})),
         purpose=str(row.get("purpose") or ""),
         consent_ref=row.get("consent_ref"),
+        notification_binding_id=str(row["notification_binding_id"]) if row.get("notification_binding_id") is not None else None,
+        notification_policy=dict(row.get("notification_policy_json") or {}),
         status=row["status"],
         eligibility_state=row["eligibility_state"],
         secret_version=int(row["secret_version"]),
@@ -1014,7 +1016,7 @@ def _row_to_dispatch(row: Row) -> DispatchReceipt:
 _SUBSCRIPTION_PUBLIC_COLS = (
     "tenant_id, id, owner_user_id, workspace_id, subscription_ref, provider, transport,"
     " provider_stable_identity, display_hint, event_types_json, filter_rules_json,"
-    " goal_template, profile_code, budget_cap_json, purpose, consent_ref,"
+    " goal_template, profile_code, budget_cap_json, purpose, consent_ref, notification_binding_id, notification_policy_json,"
     " status, eligibility_state, revision, generation, secret_version, prev_secret_expires_at,"
     " cursor_json, last_delivery_at, last_dispatch_at, last_error_code,"
     " created_at, updated_at, revoked_at"
@@ -1058,9 +1060,10 @@ class PostgresEventIngestionStore:
                 "INSERT INTO agent.event_subscriptions(tenant_id, id, owner_user_id, workspace_id,"
                 " subscription_ref, provider, transport, provider_stable_identity, display_hint,"
                 " event_types_json, filter_rules_json, goal_template, profile_code, budget_cap_json,"
-                " purpose, consent_ref, status, eligibility_state, revision, generation, secret_version,"
+                " purpose, consent_ref, notification_binding_id, notification_policy_json,"
+                " status, eligibility_state, revision, generation, secret_version,"
                 " secret_nonce, secret_ciphertext, secret_key_id, secret_sha256)"
-                " VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,'disabled','ok',1,1,1,%s,%s,%s,%s)"
+                " VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,'disabled','ok',1,1,1,%s,%s,%s,%s)"
                 " RETURNING *",
                 (
                     sub.tenant_id,
@@ -1079,6 +1082,8 @@ class PostgresEventIngestionStore:
                     Jsonb(sub.budget_cap.model_dump(mode="json")),
                     sub.purpose,
                     sub.consent_ref,
+                    sub.notification_binding_id,
+                    Jsonb(dict(sub.notification_policy)),
                     nonce,
                     ct,
                     kid,
@@ -1372,6 +1377,46 @@ class PostgresEventIngestionStore:
                 ).fetchone()
         assert updated is not None
         return _row_to_subscription(updated)
+
+
+    def claim_poll_lease(
+        self,
+        tenant_id: str,
+        subscription_id: str,
+        *,
+        owner: str,
+        lease_seconds: int = 60,
+        now: datetime | None = None,
+    ) -> int | None:
+        """Atomically claim a bounded durable poll lease for a connector_poll subscription (R1/R2)."""
+        eval_now = (now or datetime.now(UTC)).astimezone(UTC)
+        exp = eval_now + timedelta(seconds=max(5, min(int(lease_seconds), 600)))
+        with self._db.tx(tenant=tenant_id) as c:
+            row = c.execute(
+                "UPDATE agent.event_subscriptions"
+                " SET poll_lease_owner=%s, poll_lease_expires_at=%s, poll_lease_epoch=poll_lease_epoch+1, updated_at=now()"
+                " WHERE tenant_id=%s AND id=%s AND status='enabled' AND transport='connector_poll'"
+                " AND (poll_lease_expires_at IS NULL OR poll_lease_expires_at <= %s OR poll_lease_owner=%s)"
+                " RETURNING poll_lease_epoch",
+                (owner[:128], exp, tenant_id, subscription_id, eval_now, owner[:128]),
+            ).fetchone()
+        return int(row["poll_lease_epoch"]) if row is not None else None
+
+    def release_poll_lease(
+        self,
+        tenant_id: str,
+        subscription_id: str,
+        *,
+        owner: str,
+        lease_epoch: int,
+    ) -> None:
+        with self._db.tx(tenant=tenant_id) as c:
+            c.execute(
+                "UPDATE agent.event_subscriptions"
+                " SET poll_lease_owner=NULL, poll_lease_expires_at=NULL, updated_at=now()"
+                " WHERE tenant_id=%s AND id=%s AND poll_lease_owner=%s AND poll_lease_epoch=%s",
+                (tenant_id, subscription_id, owner[:128], lease_epoch),
+            )
 
     def update_cursor_state(
         self,
