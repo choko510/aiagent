@@ -705,3 +705,58 @@ jobs:
             -f deploy/docker/Dockerfile.device-gateway \
             --output type=cacheonly \
             .
+
+  docker-first-cell-dev-toolchain-smoke:
+    name: Optional Dev Cell Image Smoke (SCIP Py/TS/Rust + noul-testlint 0.1.1)
+    needs: docker-first-build-images
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - name: Restore base aiagent/cell:ci image from GHA Cache
+        uses: docker/bake-action@v6
+        env:
+          DOCKER_BUILD_SUMMARY: "false"
+          TAG: ci
+          AIAGENT_IMAGE_PREFIX: aiagent
+        with:
+          source: .
+          files: .github/ci/docker-first-images.hcl
+          targets: cell
+          set: "*.cache-to="
+          load: true
+          push: false
+      - name: Verify default core-2g cell image stays lean (zero SCIP/ntlint bloat)
+        run: |
+          docker run --rm --network none --entrypoint sh aiagent/cell:ci -c '
+            test ! -e /usr/local/lib/aiagent-ntlint
+            test ! -e /usr/local/lib/scip-python
+            test ! -e /usr/local/lib/scip-typescript
+            test ! -e /usr/local/bin/rust-analyzer
+          '
+      - name: Build optional cell-dev-toolchain image
+        run: |
+          docker build \
+            -f deploy/docker/Dockerfile.cell-dev-toolchain \
+            --build-arg CELL_RUNTIME_IMAGE=aiagent/cell:ci \
+            -t aiagent/cell-dev-toolchain:ci \
+            .
+      - name: Smoke-test SCIP Python/TypeScript/Rust & noul-testlint 0.1.1 inside cell-dev-toolchain
+        run: |
+          docker run --rm --network none --entrypoint sh aiagent/cell-dev-toolchain:ci -c '
+            set -eux
+            python3 -c "import json; m=json.load(open(\"/usr/local/lib/aiagent-dev-toolchain-manifest.json\")); assert m[\"profile\"]==\"cell-dev-toolchain\"; assert m[\"versions\"][\"noul-testlint\"]==\"0.1.1\"; assert len(m[\"digests\"])==6; print(json.dumps(m))"
+            /usr/local/bin/node --version
+            /usr/local/bin/rust-analyzer --version
+            mkdir -p /tmp/scip-smoke/py /tmp/scip-smoke/ts /tmp/scip-smoke/nt
+            printf "def greet(name: str) -> str:\n    return f\"hi {name}\"\n" > /tmp/scip-smoke/py/app.py
+            /usr/local/bin/node /usr/local/lib/scip-python/index.js index --project-name smoke --output /tmp/scip-smoke/py/index.scip /tmp/scip-smoke/py
+            test -s /tmp/scip-smoke/py/index.scip
+            printf "{\"compilerOptions\":{\"target\":\"ES2020\",\"module\":\"CommonJS\"}}\n" > /tmp/scip-smoke/ts/tsconfig.json
+            printf "export function add(a: number, b: number): number { return a + b; }\n" > /tmp/scip-smoke/ts/index.ts
+            (cd /tmp/scip-smoke/ts && /usr/local/bin/node /usr/local/lib/scip-typescript/index.js index --output /tmp/scip-smoke/ts/index.scip)
+            test -s /tmp/scip-smoke/ts/index.scip
+            printf "def test_ok():\n    assert 1 + 1 == 2\n" > /tmp/scip-smoke/nt/test_sample.py
+            /usr/local/bin/node /usr/local/lib/aiagent-ntlint/node_modules/noul-testlint/dist/main.mjs --help >/dev/null
+          '
