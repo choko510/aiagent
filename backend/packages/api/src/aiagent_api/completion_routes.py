@@ -576,7 +576,7 @@ def build_completion_router(
             )
         return TelegramChallengeOut(nonce=nonce, token=token)
 
-    def _tg_service() -> TelegramChannelService:
+    def _tg_service() -> "TelegramChannelService":
         from aiagent_connectors.telegram_service import TelegramChannelService
 
         return TelegramChannelService(get_db())
