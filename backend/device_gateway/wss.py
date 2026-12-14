@@ -621,7 +621,7 @@ class DeviceWss:
                                 )
                             )
                         if accepted:
-                            persist_fn = getattr(self._store, "persist_capabilities", None)
+                            persist_fn = getattr(self._service, "persist_capabilities", None)
                             if callable(persist_fn):
                                 with contextlib.suppress(Exception):
                                     await asyncio.to_thread(
