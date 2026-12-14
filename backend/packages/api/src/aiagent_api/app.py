@@ -511,6 +511,9 @@ def _resolve_rust_web_dist_dir(
         return Path(env_rust)
     if legacy_web_dist_dir is not None:
         return Path(legacy_web_dist_dir)
+    container_dist = Path("/opt/aiagent/rust-web-dist")
+    if (container_dist / "index.html").is_file():
+        return container_dist
     default_repo_dist = Path(__file__).resolve().parents[5] / "client" / "dist" / "rust-web"
     if (default_repo_dist / "index.html").is_file():
         return default_repo_dist
@@ -3945,8 +3948,12 @@ def create_app(
             if (rust_dist_root / "index.html").is_file():
                 html_headers = {**_RUST_WEB_SECURITY_HEADERS, "Cache-Control": "no-cache"}
                 asset_headers = {**_RUST_WEB_SECURITY_HEADERS, "Cache-Control": "public, max-age=3600"}
+                immutable_pkg_headers = {
+                    **_RUST_WEB_SECURITY_HEADERS,
+                    "Cache-Control": "public, max-age=3600, immutable",
+                }
 
-                def _serve_rust_asset(rel_path: str) -> FileResponse:
+                def _serve_rust_asset(rel_path: str, *, immutable: bool = False) -> FileResponse:
                     if not rel_path or "\x00" in rel_path or ".." in Path(rel_path).parts:
                         raise HTTPException(404)
                     candidate = (rust_dist_root / rel_path).resolve()
@@ -3956,7 +3963,7 @@ def create_app(
                     return FileResponse(
                         candidate,
                         media_type=media_type,
-                        headers=asset_headers,
+                        headers=immutable_pkg_headers if immutable else asset_headers,
                     )
 
                 @app.get("/", include_in_schema=False)
@@ -3979,9 +3986,15 @@ def create_app(
                 async def rust_web_root_nomodule() -> FileResponse:
                     return _serve_rust_asset("fallback-nomodule.js")
 
+                @app.get("/asset-manifest.json", include_in_schema=False)
+                async def rust_web_asset_manifest() -> FileResponse:
+                    resp = _serve_rust_asset("asset-manifest.json", immutable=False)
+                    resp.headers["Cache-Control"] = "no-store"
+                    return resp
+
                 @app.get("/pkg/{asset_path:path}", include_in_schema=False)
                 async def rust_web_root_pkg(asset_path: str) -> FileResponse:
-                    return _serve_rust_asset(f"pkg/{asset_path}")
+                    return _serve_rust_asset(f"pkg/{asset_path}", immutable=True)
 
                 @app.get("/rust-web", include_in_schema=False)
                 @app.get("/rust-web/", include_in_schema=False)

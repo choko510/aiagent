@@ -607,21 +607,51 @@ class DeviceWss:
                                 },
                             )
                     elif kind == "CAPABILITY_UPDATE":
-                        accepted = True
-                        update_caps_fn = getattr(self._dispatcher, "update_capabilities", None)
-                        if callable(update_caps_fn):
-                            accepted = bool(
-                                await update_caps_fn(
+                        persisted = True
+                        persist_fn = getattr(self._service, "persist_capabilities", None)
+                        if callable(persist_fn):
+                            try:
+                                res_persist = await asyncio.to_thread(
+                                    persist_fn,
                                     tenant,
                                     owner,
                                     device_id_str,
                                     revision=int(frame["revision"]),
                                     capabilities=list(frame["capabilities"]),
-                                    sender=wss_channel,
+                                    connection_generation=session.generation,
                                 )
-                            )
-                        if accepted:
-                            await wss_channel.send_capability_ack(str(frame["revision"]))
+                                persisted = bool(res_persist) if res_persist is not None else True
+                            except TypeError:
+                                try:
+                                    res_persist = await asyncio.to_thread(
+                                        persist_fn,
+                                        tenant,
+                                        owner,
+                                        device_id_str,
+                                        revision=int(frame["revision"]),
+                                        capabilities=list(frame["capabilities"]),
+                                    )
+                                    persisted = bool(res_persist) if res_persist is not None else True
+                                except Exception:
+                                    persisted = False
+                            except Exception:
+                                persisted = False
+                        if persisted:
+                            accepted = True
+                            update_caps_fn = getattr(self._dispatcher, "update_capabilities", None)
+                            if callable(update_caps_fn):
+                                accepted = bool(
+                                    await update_caps_fn(
+                                        tenant,
+                                        owner,
+                                        device_id_str,
+                                        revision=int(frame["revision"]),
+                                        capabilities=list(frame["capabilities"]),
+                                        sender=wss_channel,
+                                    )
+                                )
+                            if accepted:
+                                await wss_channel.send_capability_ack(str(frame["revision"]))
                     elif kind == "CONTROL":
                         action = str(frame["action"])
                         ctrl_fn = getattr(self._dispatcher, "handle_device_control", None)

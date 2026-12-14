@@ -1194,16 +1194,39 @@ def evaluate_features(
         )
 
     dev_enabled = _truthy(eff_env, "AIAGENT_DEVICE_ENABLED")
-    add(
-        "device_relay",
-        enabled=dev_enabled and not is_prod,
-        state="DISABLED" if (not dev_enabled or is_prod) else "READY_DEV",
-        reason="DEVICE_PRODUCTION_DISABLED"
-        if (dev_enabled and is_prod)
-        else ("OK" if dev_enabled else "DEVICE_DISABLED"),
-        production_allowed=False,
-        env_flag="AIAGENT_DEVICE_ENABLED",
-    )
+    dev_real = _truthy(eff_env, "AIAGENT_DEVICE_REAL_DRIVERS_ENABLED")
+    if is_prod:
+        dev_prod_ok = False
+        dev_reason = "DEVICE_PRODUCTION_DISABLED" if (dev_enabled or dev_real) else "DEVICE_DISABLED"
+        if dev_enabled and dev_real:
+            try:
+                from aiagent_gateways.device_gates import evaluate_device_production_gates
+
+                gate_status = evaluate_device_production_gates(profile=profile, env=eff_env, service_role="all")
+                dev_prod_ok = bool(gate_status.allowed)
+                dev_reason = (
+                    "OK" if dev_prod_ok else f"DEVICE_PRODUCTION_GATES_UNMET:{','.join(gate_status.remaining_gates)}"
+                )
+            except Exception:
+                dev_prod_ok = False
+        add(
+            "device_relay",
+            enabled=dev_prod_ok,
+            state="READY_FOR_ACTIVATION" if dev_prod_ok else "DISABLED",
+            reason=dev_reason,
+            production_allowed=True,
+            env_flag="AIAGENT_DEVICE_REAL_DRIVERS_ENABLED",
+        )
+    else:
+        dev_any = dev_enabled or dev_real
+        add(
+            "device_relay",
+            enabled=dev_any,
+            state="READY_DEV" if dev_any else "DISABLED",
+            reason="OK" if dev_any else "DEVICE_DISABLED",
+            production_allowed=True,
+            env_flag="AIAGENT_DEVICE_REAL_DRIVERS_ENABLED",
+        )
 
     if paths is not None:
         web_ready = (paths.web_dist_dir / "index.html").is_file()
@@ -3201,7 +3224,10 @@ def start_services(
             notif_ok, _ = config.notification_auto_worker_availability_decision(profile=profile, env=eff_env)
             if not notif_ok:
                 eff_env["AIAGENT_NOTIFICATION_AUTO_WORKER"] = "0"
-            eff_env["AIAGENT_DEVICE_ENABLED"] = "0"
+            feat_check = {f["feature"]: f for f in evaluate_features(prof, eff_env, paths=paths)}
+            if not feat_check.get("device_relay", {}).get("enabled", False):
+                eff_env["AIAGENT_DEVICE_ENABLED"] = "0"
+                eff_env["AIAGENT_DEVICE_REAL_DRIVERS_ENABLED"] = "0"
 
         vol_name = eff_env.get("AIAGENT_MEMORY_TOMBSTONE_VOLUME", "aiagent-memory-tombstones")
         _run_cmd(builder.volume_create(vol_name), env=eff_env, timeout=30)

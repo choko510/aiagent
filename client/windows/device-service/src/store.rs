@@ -159,6 +159,84 @@ pub struct PersistedControlState {
     pub revoked: bool,
 }
 
+/// Persisted pinned executable (absolute path + 64-hex lowercase SHA-256).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PersistedPinnedBinary {
+    pub path: String,
+    pub expected_sha256: String,
+}
+
+/// R9-05: Durable per-scope configuration for all 5 native Windows host drivers.
+/// Unconfigured or unconsented drivers remain disabled and are never advertised.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PersistedNativeDriverConfig {
+    // 1. Desktop Capture & Input Consent
+    #[serde(default)]
+    pub desktop_allow_enumerate: bool,
+    #[serde(default)]
+    pub desktop_allow_capture_roi: bool,
+    #[serde(default)]
+    pub desktop_allow_ocr: bool,
+    #[serde(default)]
+    pub desktop_allow_save: bool,
+    #[serde(default)]
+    pub desktop_allow_cloud_send: bool,
+    #[serde(default)]
+    pub desktop_allow_input: bool,
+    #[serde(default)]
+    pub desktop_allowed_window_generations: Vec<String>,
+
+    // 2. CUA Binary Pin & Policy
+    #[serde(default)]
+    pub cua_binary: Option<PersistedPinnedBinary>,
+    #[serde(default)]
+    pub cua_allowed_process_names: Vec<String>,
+    #[serde(default)]
+    pub cua_allow_screenshot_in_inspect: bool,
+    #[serde(default)]
+    pub cua_allow_foreground_escalation: bool,
+
+    // 3. Chrome Native Host Pin & Origin/Extension Policy
+    #[serde(default)]
+    pub chrome_host_binary: Option<PersistedPinnedBinary>,
+    #[serde(default)]
+    pub chrome_allowed_extension_ids: Vec<String>,
+    #[serde(default)]
+    pub chrome_allowed_origins: Vec<String>,
+    #[serde(default)]
+    pub chrome_user_cancelled: bool,
+
+    // 4. Build Toolchain Pins & Workspace Trust
+    #[serde(default)]
+    pub workspace_trusted_for_build: bool,
+    #[serde(default)]
+    pub build_cargo_pin: Option<PersistedPinnedBinary>,
+    #[serde(default)]
+    pub build_gradle_pin: Option<PersistedPinnedBinary>,
+    #[serde(default)]
+    pub build_git_pin: Option<PersistedPinnedBinary>,
+
+    // 5. Android ADB Host Driver Pin & Device/Package Consent
+    #[serde(default)]
+    pub adb_binary: Option<PersistedPinnedBinary>,
+    #[serde(default)]
+    pub adb_allowed_serials: Vec<String>,
+    #[serde(default)]
+    pub adb_allowed_packages: Vec<String>,
+    #[serde(default)]
+    pub adb_approved_apk_digests: BTreeMap<String, String>,
+    #[serde(default)]
+    pub adb_allow_list: bool,
+    #[serde(default)]
+    pub adb_allow_install: bool,
+    #[serde(default)]
+    pub adb_allow_launch: bool,
+    #[serde(default)]
+    pub adb_allow_logcat: bool,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ScopedPersistedState {
@@ -166,6 +244,8 @@ pub struct ScopedPersistedState {
     pub local_policy: PersistedLocalPolicy,
     #[serde(default)]
     pub native_exec: PersistedNativeExecConfig,
+    #[serde(default)]
+    pub native_drivers: PersistedNativeDriverConfig,
     pub control: PersistedControlState,
     #[serde(default)]
     pub startup_prefs: StartupPreferences,
@@ -179,6 +259,8 @@ pub struct PersistedServiceState {
     pub local_policy: PersistedLocalPolicy,
     #[serde(default)]
     pub native_exec: PersistedNativeExecConfig,
+    #[serde(default)]
+    pub native_drivers: PersistedNativeDriverConfig,
     pub control: PersistedControlState,
     #[serde(default)]
     pub startup_prefs: StartupPreferences,
@@ -195,6 +277,7 @@ impl Default for PersistedServiceState {
             connection: PersistedConnectionConfig::default(),
             local_policy: PersistedLocalPolicy::default(),
             native_exec: PersistedNativeExecConfig::default(),
+            native_drivers: PersistedNativeDriverConfig::default(),
             control: PersistedControlState::default(),
             startup_prefs: StartupPreferences::default(),
             active_scope: None,

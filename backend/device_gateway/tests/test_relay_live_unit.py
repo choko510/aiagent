@@ -210,6 +210,35 @@ class _FakeAgentConn:
             sess = self._db.sessions.get((str(tid), str(iid)))
             return _FakePgResult([{"ok": 1}]) if (sess and sess["valid"]) else _FakePgResult([])
 
+        if "FROM agent.device_identities di WHERE di.tenant_id=%s AND di.owner_user_id=%s AND di.device_id=%s" in q:
+            tid, uid, did = params
+            for (k_tid, k_uid, _k_iid), ident in self._db.identities.items():
+                if k_tid == str(tid) and k_uid == str(uid) and str(ident.get("device_id")) == str(did):
+                    row = {
+                        "id": ident.get("id", _k_iid),
+                        "revoked": ident.get("revoked", False),
+                        "emergency_stopped": ident.get("emergency_stopped", False),
+                        "capability_revision": ident.get("capability_revision", 0),
+                        "capability_digest": ident.get("capability_digest"),
+                        "connection_generation": ident.get("connection_generation", 0),
+                        "device_claim_epoch": ident.get("device_claim_epoch", 1),
+                        "revocation_generation": ident.get("revocation_generation", 0),
+                        "authority_incarnation": ident.get("authority_incarnation", 0),
+                    }
+                    return _FakePgResult([row])
+            return _FakePgResult([])
+
+        if "UPDATE agent.device_identities SET advertised_capabilities=%s" in q:
+            caps, rev, cap_digest, _ttl, tid, uid, did = params
+            for (k_tid, k_uid, _k_iid), ident in self._db.identities.items():
+                if k_tid == str(tid) and k_uid == str(uid) and str(ident.get("device_id")) == str(did):
+                    ident["advertised_capabilities"] = list(caps)
+                    ident["capability_revision"] = int(rev)
+                    ident["capability_digest"] = cap_digest
+                    ident["online"] = True
+                    ident["last_seen_at"] = dt.datetime.now(tz=dt.UTC)
+            return _FakePgResult([])
+
         raise AssertionError(f"unexpected SQL: {q}")
 
 

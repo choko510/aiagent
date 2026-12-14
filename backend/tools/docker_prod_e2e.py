@@ -1030,7 +1030,36 @@ class ProdComposeE2EHarness:
         r_json = json.loads(r_body.decode("utf-8"))
         if r_json.get("ready") is not True:
             raise RuntimeError(f"/readyz payload not ready: {r_json}")
-        return {"healthzStatus": h_code, "healthz": h_json, "readyzStatus": r_code, "readyz": r_json}
+        # CAMP-J R4 (SPEC-GAP-0097): verify compiled Rust/WASM bundle is served directly by production api
+        idx_code, idx_hdrs, idx_body = _http_request(f"{self.base_url}/")
+        if idx_code != 200 or b"rust-v8-root" not in idx_body:
+            raise RuntimeError(f"GET / did not serve Rust/WASM shell (HTTP {idx_code})")
+        if b"react" in idx_body.lower():
+            raise RuntimeError("GET / unexpectedly referenced React in production Rust/WASM shell")
+        idx_hdrs_l = {k.lower(): v for k, v in idx_hdrs.items()}
+        if "no-cache" not in idx_hdrs_l.get("cache-control", "").lower():
+            raise RuntimeError(f"GET / missing no-cache Cache-Control: {idx_hdrs_l.get('cache-control')}")
+        if "wasm-unsafe-eval" not in idx_hdrs_l.get("content-security-policy", ""):
+            raise RuntimeError(f"GET / missing strict CSP: {idx_hdrs_l.get('content-security-policy')}")
+        wasm_code, wasm_hdrs, wasm_body = _http_request(f"{self.base_url}/pkg/client_app_web_bg.wasm")
+        if wasm_code != 200 or not wasm_body.startswith(b"\x00asm"):
+            raise RuntimeError(f"GET /pkg/client_app_web_bg.wasm invalid (HTTP {wasm_code}, len={len(wasm_body)})")
+        wasm_hdrs_l = {k.lower(): v for k, v in wasm_hdrs.items()}
+        if "immutable" not in wasm_hdrs_l.get("cache-control", "").lower():
+            raise RuntimeError(f"WASM asset missing immutable Cache-Control: {wasm_hdrs_l.get('cache-control')}")
+        rec_code, rec_hdrs, _ = _http_request(f"{self.base_url}/recovery")
+        rec_hdrs_l = {k.lower(): v for k, v in rec_hdrs.items()}
+        if rec_code != 200 or "no-store" not in rec_hdrs_l.get("cache-control", "").lower():
+            raise RuntimeError(f"GET /recovery invalid (HTTP {rec_code})")
+        return {
+            "healthzStatus": h_code,
+            "healthz": h_json,
+            "readyzStatus": r_code,
+            "readyz": r_json,
+            "rustWebIndexStatus": idx_code,
+            "rustWebWasmBytes": len(wasm_body),
+            "rustWebRecoveryStatus": rec_code,
+        }
 
     def step_10_owner_registration_and_auth(self) -> dict[str, Any]:
         # Unauthenticated request must return 401.

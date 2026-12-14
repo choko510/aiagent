@@ -617,7 +617,8 @@
         "agent.device_consents",
         "agent.device_pairing_requests",
         "agent.device_connection_sessions",
-        "agent.device_dispatches"
+        "agent.device_dispatches",
+        "agent.device_task_handoffs"
       ],
       "secret_redaction_rule": "omit_pairing_tokens_and_session_digests",
       "description": "Paired device identities, capability consents, pairing requests, and dispatch records.",
@@ -631,7 +632,8 @@
         "agent.device_consents",
         "agent.device_pairing_requests",
         "agent.device_connection_sessions",
-        "agent.device_dispatches"
+        "agent.device_dispatches",
+        "agent.device_task_handoffs"
       ]
     },
     {

@@ -116,6 +116,7 @@ impl LocalPolicy {
 pub enum ConnectionPhase {
     Unpaired,
     PairedOffline,
+    Online,
     OnlineMock,
     Stale,
     Revoked,

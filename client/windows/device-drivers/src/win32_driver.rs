@@ -117,6 +117,75 @@ pub struct WindowInfo {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct DesktopInputConsent {
+    pub allow_input: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum DesktopInputAction {
+    Click { x: i32, y: i32 },
+    TypeText { text: String },
+    KeyPress { key: String },
+}
+
+impl DesktopInputAction {
+    pub fn kind_name(&self) -> &'static str {
+        match self {
+            Self::Click { .. } => "click",
+            Self::TypeText { .. } => "type_text",
+            Self::KeyPress { .. } => "key_press",
+        }
+    }
+
+    pub fn validate(&self) -> Result<(), Win32DriverError> {
+        match self {
+            Self::Click { x, y } => {
+                if *x < 0 || *y < 0 || *x > 32768 || *y > 32768 {
+                    return Err(Win32DriverError::InvalidRoi(
+                        "INPUT_COORDINATES_OUT_OF_RANGE",
+                    ));
+                }
+                Ok(())
+            }
+            Self::TypeText { text } => {
+                if text.is_empty() || text.len() > 256 || text.chars().any(|c| c.is_control()) {
+                    return Err(Win32DriverError::InvalidRoi("INPUT_TEXT_INVALID"));
+                }
+                Ok(())
+            }
+            Self::KeyPress { key } => {
+                let ok = matches!(
+                    key.as_str(),
+                    "Enter"
+                        | "Tab"
+                        | "Escape"
+                        | "Backspace"
+                        | "Space"
+                        | "ArrowUp"
+                        | "ArrowDown"
+                        | "ArrowLeft"
+                        | "ArrowRight"
+                );
+                if !ok {
+                    return Err(Win32DriverError::InvalidRoi("INPUT_KEY_NOT_ALLOWLISTED"));
+                }
+                Ok(())
+            }
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DesktopInputReceipt {
+    pub window_generation: String,
+    pub action_kind: String,
+    pub foreground_verified: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct CaptureConsent {
     pub allow_enumerate: bool,
     pub allow_capture_roi: bool,
@@ -165,7 +234,14 @@ pub enum Win32DriverError {
     BlockedTarget(&'static str),
     InvalidRoi(&'static str),
     TargetChangedDuringCapture,
+    EffectUnknown(&'static str),
     OsError(String),
+}
+
+impl Win32DriverError {
+    pub fn is_unknown(&self) -> bool {
+        matches!(self, Self::EffectUnknown(_))
+    }
 }
 
 impl std::fmt::Display for Win32DriverError {
@@ -175,7 +251,8 @@ impl std::fmt::Display for Win32DriverError {
             Self::NonInteractiveSession(c)
             | Self::ConsentRequired(c)
             | Self::BlockedTarget(c)
-            | Self::InvalidRoi(c) => write!(f, "{c}"),
+            | Self::InvalidRoi(c)
+            | Self::EffectUnknown(c) => write!(f, "{c}"),
             Self::TargetChangedDuringCapture => write!(f, "TARGET_CHANGED_DURING_CAPTURE"),
             Self::OsError(e) => write!(f, "WIN32_OS_ERROR: {e}"),
         }
@@ -362,6 +439,218 @@ pub fn gate_cloud_send(
     })
 }
 
+/// Cross-platform deterministic verifier for Win32 DesktopInput pre-send vs post-send
+/// effect safety (R8-06): distinguishes pre-send fail-closed denials from post-send UNKNOWN.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DesktopInputSafetySnapshot {
+    pub desktop_name: String,
+    pub target_window: WindowInfo,
+    pub foreground_hwnd: u64,
+    pub point_owner_root_hwnd: Option<u64>,
+}
+
+pub fn verify_input_preconditions(
+    target_generation: &str,
+    action: &DesktopInputAction,
+    permitted: &Win32PermittedTargets,
+    consent: &DesktopInputConsent,
+    snap: &DesktopInputSafetySnapshot,
+) -> Result<(), Win32DriverError> {
+    if !consent.allow_input {
+        return Err(Win32DriverError::ConsentRequired(
+            "DESKTOP_INPUT_CONSENT_REQUIRED",
+        ));
+    }
+    action.validate()?;
+    if !snap.desktop_name.eq_ignore_ascii_case("default") {
+        return Err(Win32DriverError::NonInteractiveSession(
+            "SECURE_OR_LOCKED_DESKTOP",
+        ));
+    }
+    let sensitivity = classify_window(&snap.target_window, permitted);
+    if sensitivity != WindowSensitivity::Permitted {
+        return Err(Win32DriverError::BlockedTarget(
+            "TARGET_WINDOW_SENSITIVE_OR_BLOCKED",
+        ));
+    }
+    if snap.target_window.window_generation != target_generation {
+        return Err(Win32DriverError::BlockedTarget(
+            "TARGET_WINDOW_GENERATION_MISMATCH",
+        ));
+    }
+    if snap.target_window.is_minimized || !snap.target_window.is_visible {
+        return Err(Win32DriverError::BlockedTarget(
+            "TARGET_WINDOW_BLOCKED_OR_NOT_VISIBLE",
+        ));
+    }
+    if snap.foreground_hwnd != snap.target_window.hwnd {
+        return Err(Win32DriverError::BlockedTarget(
+            "TARGET_WINDOW_NOT_FOREGROUND",
+        ));
+    }
+    if let DesktopInputAction::Click { x, y } = action {
+        if *x >= snap.target_window.rect.width() || *y >= snap.target_window.rect.height() {
+            return Err(Win32DriverError::InvalidRoi("INPUT_CLICK_OUTSIDE_WINDOW"));
+        }
+        match snap.point_owner_root_hwnd {
+            Some(owner_hwnd) if owner_hwnd == snap.target_window.hwnd => {}
+            _ => return Err(Win32DriverError::BlockedTarget("TARGET_WINDOW_OCCLUDED")),
+        }
+    }
+    Ok(())
+}
+
+pub fn verify_input_post_send(
+    expected_count: usize,
+    sent_count: usize,
+    before: &WindowInfo,
+    after_desktop_name: &str,
+    after_window: &WindowInfo,
+    after_foreground_hwnd: u64,
+    permitted: &Win32PermittedTargets,
+) -> Result<(), Win32DriverError> {
+    if expected_count > 0 && sent_count == 0 {
+        return Err(Win32DriverError::OsError("SEND_INPUT_ZERO_SENT".into()));
+    }
+    if sent_count < expected_count {
+        return Err(Win32DriverError::EffectUnknown("PARTIAL_SEND_INPUT"));
+    }
+    if !after_desktop_name.eq_ignore_ascii_case("default") {
+        return Err(Win32DriverError::EffectUnknown(
+            "DESKTOP_CHANGED_AFTER_INPUT",
+        ));
+    }
+    let after_sens = classify_window(after_window, permitted);
+    if after_foreground_hwnd != before.hwnd
+        || after_window.window_generation != before.window_generation
+        || after_sens != WindowSensitivity::Permitted
+    {
+        return Err(Win32DriverError::EffectUnknown(
+            "TARGET_CHANGED_AFTER_INPUT",
+        ));
+    }
+    Ok(())
+}
+
+fn crc32_ieee(bytes: &[u8]) -> u32 {
+    let mut crc: u32 = 0xFFFF_FFFF;
+    for &b in bytes {
+        crc ^= b as u32;
+        for _ in 0..8 {
+            if (crc & 1) != 0 {
+                crc = (crc >> 1) ^ 0xEDB8_8320;
+            } else {
+                crc >>= 1;
+            }
+        }
+    }
+    !crc
+}
+
+fn adler32(bytes: &[u8]) -> u32 {
+    const MOD: u32 = 65521;
+    let mut s1: u32 = 1;
+    let mut s2: u32 = 0;
+    for &b in bytes {
+        s1 = (s1 + b as u32) % MOD;
+        s2 = (s2 + s1) % MOD;
+    }
+    (s2 << 16) | s1
+}
+
+fn push_png_chunk(out: &mut Vec<u8>, chunk_type: &[u8; 4], data: &[u8]) {
+    out.extend_from_slice(&(data.len() as u32).to_be_bytes());
+    out.extend_from_slice(chunk_type);
+    out.extend_from_slice(data);
+    let mut crc_input = Vec::with_capacity(4 + data.len());
+    crc_input.extend_from_slice(chunk_type);
+    crc_input.extend_from_slice(data);
+    out.extend_from_slice(&crc32_ieee(&crc_input).to_be_bytes());
+}
+
+/// Pure-Rust PNG encoder (uncompressed zlib stored blocks, zero extra Cargo deps)
+/// converting BGRA ROI pixels into a valid `image/png` payload for AI vision consumption (R8-07).
+pub fn encode_bgra_to_png(
+    width: u32,
+    height: u32,
+    bgra: &[u8],
+) -> Result<Vec<u8>, Win32DriverError> {
+    let expected = (width as usize)
+        .checked_mul(height as usize)
+        .and_then(|n| n.checked_mul(4))
+        .ok_or(Win32DriverError::InvalidRoi("PNG_SIZE_OVERFLOW"))?;
+    if width == 0 || height == 0 || bgra.len() != expected {
+        return Err(Win32DriverError::InvalidRoi("INVALID_BGRA_BUFFER"));
+    }
+    let row_bytes = (width as usize) * 4;
+    let mut raw = Vec::with_capacity((row_bytes + 1) * (height as usize));
+    for y in 0..(height as usize) {
+        raw.push(0u8);
+        let row = &bgra[y * row_bytes..(y + 1) * row_bytes];
+        #[allow(clippy::chunks_exact_to_as_chunks)]
+        for px in row.chunks_exact(4) {
+            raw.push(px[2]);
+            raw.push(px[1]);
+            raw.push(px[0]);
+            raw.push(px[3]);
+        }
+    }
+    let mut zlib = Vec::with_capacity(raw.len() + 6 + (raw.len() / 65535 + 1) * 5);
+    zlib.push(0x78);
+    zlib.push(0x01);
+    let mut pos = 0usize;
+    while pos < raw.len() {
+        let chunk_len = (raw.len() - pos).min(65535);
+        let is_final = pos + chunk_len >= raw.len();
+        zlib.push(if is_final { 0x01 } else { 0x00 });
+        let len16 = chunk_len as u16;
+        zlib.extend_from_slice(&len16.to_le_bytes());
+        zlib.extend_from_slice(&(!len16).to_le_bytes());
+        zlib.extend_from_slice(&raw[pos..pos + chunk_len]);
+        pos += chunk_len;
+    }
+    zlib.extend_from_slice(&adler32(&raw).to_be_bytes());
+
+    let mut png = Vec::with_capacity(64 + zlib.len());
+    png.extend_from_slice(&[137, 80, 78, 71, 13, 10, 26, 10]);
+    let mut ihdr = Vec::with_capacity(13);
+    ihdr.extend_from_slice(&width.to_be_bytes());
+    ihdr.extend_from_slice(&height.to_be_bytes());
+    ihdr.push(8);
+    ihdr.push(6);
+    ihdr.push(0);
+    ihdr.push(0);
+    ihdr.push(0);
+    push_png_chunk(&mut png, b"IHDR", &ihdr);
+    push_png_chunk(&mut png, b"IDAT", &zlib);
+    push_png_chunk(&mut png, b"IEND", &[]);
+    Ok(png)
+}
+
+pub fn base64_encode(input: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
+    for chunk in input.chunks(3) {
+        let b0 = chunk[0] as u32;
+        let b1 = if chunk.len() > 1 { chunk[1] as u32 } else { 0 };
+        let b2 = if chunk.len() > 2 { chunk[2] as u32 } else { 0 };
+        let n = (b0 << 16) | (b1 << 8) | b2;
+        out.push(TABLE[((n >> 18) & 63) as usize] as char);
+        out.push(TABLE[((n >> 12) & 63) as usize] as char);
+        if chunk.len() > 1 {
+            out.push(TABLE[((n >> 6) & 63) as usize] as char);
+        } else {
+            out.push('=');
+        }
+        if chunk.len() > 2 {
+            out.push(TABLE[(n & 63) as usize] as char);
+        } else {
+            out.push('=');
+        }
+    }
+    out
+}
+
 #[cfg(windows)]
 mod platform {
     use super::*;
@@ -451,6 +740,61 @@ mod platform {
         fn GetDC(hwnd: *mut c_void) -> *mut c_void;
         fn ReleaseDC(hwnd: *mut c_void, hdc: *mut c_void) -> i32;
         fn PrintWindow(hwnd: *mut c_void, hdc_blt: *mut c_void, n_flags: u32) -> i32;
+        fn SetCursorPos(x: i32, y: i32) -> i32;
+        fn SendInput(c_inputs: u32, p_inputs: *const RawInput, cb_size: i32) -> u32;
+        fn WindowFromPoint(point: Point) -> *mut c_void;
+        fn GetAncestor(hwnd: *mut c_void, ga_flags: u32) -> *mut c_void;
+    }
+
+    const GA_ROOT: u32 = 2;
+
+    #[repr(C)]
+    #[derive(Clone, Copy, Default)]
+    struct Point {
+        x: i32,
+        y: i32,
+    }
+
+    const INPUT_MOUSE: u32 = 0;
+    const INPUT_KEYBOARD: u32 = 1;
+    const MOUSEEVENTF_LEFTDOWN: u32 = 0x0002;
+    const MOUSEEVENTF_LEFTUP: u32 = 0x0004;
+    const KEYEVENTF_KEYUP: u32 = 0x0002;
+    const KEYEVENTF_UNICODE: u32 = 0x0004;
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct MouseInput {
+        dx: i32,
+        dy: i32,
+        mouse_data: u32,
+        dw_flags: u32,
+        time: u32,
+        dw_extra_info: usize,
+    }
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct KeybdInput {
+        w_vk: u16,
+        w_scan: u16,
+        dw_flags: u32,
+        time: u32,
+        dw_extra_info: usize,
+    }
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    union RawInputUnion {
+        mi: MouseInput,
+        ki: KeybdInput,
+    }
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct RawInput {
+        r#type: u32,
+        u: RawInputUnion,
     }
 
     #[link(name = "kernel32")]
@@ -911,6 +1255,197 @@ mod platform {
             bgra_pixels: out,
         })
     }
+
+    fn key_to_vk(key: &str) -> Option<u16> {
+        match key {
+            "Enter" => Some(0x0D),
+            "Tab" => Some(0x09),
+            "Escape" => Some(0x1B),
+            "Backspace" => Some(0x08),
+            "Space" => Some(0x20),
+            "ArrowLeft" => Some(0x25),
+            "ArrowUp" => Some(0x26),
+            "ArrowRight" => Some(0x27),
+            "ArrowDown" => Some(0x28),
+            _ => None,
+        }
+    }
+
+    pub fn send_scoped_window_input(
+        target_generation: &str,
+        action: &DesktopInputAction,
+        permitted: &Win32PermittedTargets,
+        consent: &DesktopInputConsent,
+    ) -> Result<DesktopInputReceipt, Win32DriverError> {
+        if !consent.allow_input {
+            return Err(Win32DriverError::ConsentRequired(
+                "DESKTOP_INPUT_CONSENT_REQUIRED",
+            ));
+        }
+        action.validate()?;
+        ensure_interactive_desktop()?;
+        let enum_consent = CaptureConsent {
+            allow_enumerate: true,
+            ..CaptureConsent::default()
+        };
+        let windows = enumerate_permitted_windows(permitted, &enum_consent)?;
+        let before = windows
+            .into_iter()
+            .find(|w| w.window_generation == target_generation)
+            .ok_or(Win32DriverError::BlockedTarget("TARGET_WINDOW_NOT_FOUND"))?;
+        if before.sensitivity != WindowSensitivity::Permitted
+            || before.is_minimized
+            || !before.is_visible
+        {
+            return Err(Win32DriverError::BlockedTarget(
+                "TARGET_WINDOW_BLOCKED_OR_NOT_VISIBLE",
+            ));
+        }
+        let fg = unsafe { GetForegroundWindow() } as u64;
+        if fg != before.hwnd {
+            return Err(Win32DriverError::TargetChangedDuringCapture);
+        }
+
+        let mut inputs: Vec<RawInput> = Vec::new();
+        match action {
+            DesktopInputAction::Click { x, y } => {
+                if *x >= before.rect.width() || *y >= before.rect.height() {
+                    return Err(Win32DriverError::InvalidRoi("INPUT_CLICK_OUTSIDE_WINDOW"));
+                }
+                let abs_x = before.rect.left.saturating_add(*x);
+                let abs_y = before.rect.top.saturating_add(*y);
+                let hit_hwnd = unsafe { WindowFromPoint(Point { x: abs_x, y: abs_y }) };
+                let hit_root = if hit_hwnd.is_null() {
+                    core::ptr::null_mut()
+                } else {
+                    let anc = unsafe { GetAncestor(hit_hwnd, GA_ROOT) };
+                    if anc.is_null() {
+                        hit_hwnd
+                    } else {
+                        anc
+                    }
+                };
+                if (hit_root as usize as u64) != before.hwnd {
+                    return Err(Win32DriverError::BlockedTarget("TARGET_WINDOW_OCCLUDED"));
+                }
+                if unsafe { SetCursorPos(abs_x, abs_y) } == 0 {
+                    return Err(Win32DriverError::OsError("SET_CURSOR_POS_FAILED".into()));
+                }
+                for flags in [MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP] {
+                    inputs.push(RawInput {
+                        r#type: INPUT_MOUSE,
+                        u: RawInputUnion {
+                            mi: MouseInput {
+                                dx: 0,
+                                dy: 0,
+                                mouse_data: 0,
+                                dw_flags: flags,
+                                time: 0,
+                                dw_extra_info: 0,
+                            },
+                        },
+                    });
+                }
+            }
+            DesktopInputAction::TypeText { text } => {
+                for unit in text.encode_utf16() {
+                    inputs.push(RawInput {
+                        r#type: INPUT_KEYBOARD,
+                        u: RawInputUnion {
+                            ki: KeybdInput {
+                                w_vk: 0,
+                                w_scan: unit,
+                                dw_flags: KEYEVENTF_UNICODE,
+                                time: 0,
+                                dw_extra_info: 0,
+                            },
+                        },
+                    });
+                    inputs.push(RawInput {
+                        r#type: INPUT_KEYBOARD,
+                        u: RawInputUnion {
+                            ki: KeybdInput {
+                                w_vk: 0,
+                                w_scan: unit,
+                                dw_flags: KEYEVENTF_UNICODE | KEYEVENTF_KEYUP,
+                                time: 0,
+                                dw_extra_info: 0,
+                            },
+                        },
+                    });
+                }
+            }
+            DesktopInputAction::KeyPress { key } => {
+                let vk = key_to_vk(key)
+                    .ok_or(Win32DriverError::InvalidRoi("INPUT_KEY_NOT_ALLOWLISTED"))?;
+                for flags in [0u32, KEYEVENTF_KEYUP] {
+                    inputs.push(RawInput {
+                        r#type: INPUT_KEYBOARD,
+                        u: RawInputUnion {
+                            ki: KeybdInput {
+                                w_vk: vk,
+                                w_scan: 0,
+                                dw_flags: flags,
+                                time: 0,
+                                dw_extra_info: 0,
+                            },
+                        },
+                    });
+                }
+            }
+        }
+
+        ensure_interactive_desktop()?;
+        let fg_pre = unsafe { GetForegroundWindow() };
+        let pre_check = inspect_hwnd(before.hwnd as usize as *mut c_void, fg_pre);
+        if (fg_pre as usize as u64) != before.hwnd
+            || pre_check.window_generation != before.window_generation
+            || classify_window(&pre_check, permitted) != WindowSensitivity::Permitted
+            || pre_check.is_minimized
+            || !pre_check.is_visible
+        {
+            return Err(Win32DriverError::BlockedTarget(
+                "TARGET_CHANGED_BEFORE_INPUT",
+            ));
+        }
+
+        if !inputs.is_empty() {
+            let sent = unsafe {
+                SendInput(
+                    inputs.len() as u32,
+                    inputs.as_ptr(),
+                    std::mem::size_of::<RawInput>() as i32,
+                )
+            };
+            if sent == 0 {
+                return Err(Win32DriverError::OsError("SEND_INPUT_ZERO_SENT".into()));
+            }
+            if (sent as usize) < inputs.len() {
+                return Err(Win32DriverError::EffectUnknown("PARTIAL_SEND_INPUT"));
+            }
+        }
+
+        if ensure_interactive_desktop().is_err() {
+            return Err(Win32DriverError::EffectUnknown(
+                "DESKTOP_CHANGED_AFTER_INPUT",
+            ));
+        }
+        let fg_after = unsafe { GetForegroundWindow() };
+        let after_check = inspect_hwnd(before.hwnd as usize as *mut c_void, fg_after);
+        if (fg_after as usize as u64) != before.hwnd
+            || after_check.window_generation != before.window_generation
+            || classify_window(&after_check, permitted) != WindowSensitivity::Permitted
+        {
+            return Err(Win32DriverError::EffectUnknown(
+                "TARGET_CHANGED_AFTER_INPUT",
+            ));
+        }
+        Ok(DesktopInputReceipt {
+            window_generation: before.window_generation,
+            action_kind: action.kind_name().to_owned(),
+            foreground_verified: true,
+        })
+    }
 }
 
 #[cfg(not(windows))]
@@ -946,9 +1481,27 @@ mod platform {
         }
         Err(Win32DriverError::UnsupportedPlatform)
     }
+
+    pub fn send_scoped_window_input(
+        _target_generation: &str,
+        action: &DesktopInputAction,
+        _permitted: &Win32PermittedTargets,
+        consent: &DesktopInputConsent,
+    ) -> Result<DesktopInputReceipt, Win32DriverError> {
+        if !consent.allow_input {
+            return Err(Win32DriverError::ConsentRequired(
+                "DESKTOP_INPUT_CONSENT_REQUIRED",
+            ));
+        }
+        action.validate()?;
+        Err(Win32DriverError::UnsupportedPlatform)
+    }
 }
 
-pub use platform::{capture_window_roi, ensure_interactive_desktop, enumerate_permitted_windows};
+pub use platform::{
+    capture_window_roi, ensure_interactive_desktop, enumerate_permitted_windows,
+    send_scoped_window_input,
+};
 
 #[cfg(test)]
 mod tests {

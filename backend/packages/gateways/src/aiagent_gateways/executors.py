@@ -1246,6 +1246,7 @@ def from_env(db: Any = None, *, sentinel: Any = None) -> dict[str, Executor]:
         out["multimodal"] = mmi_exec
     from .device_dispatch import DeviceAuthoritySigner, RpcDeviceDispatcher
     from .device_executor import (
+        CanonicalCloudFallbackHandler,
         DeviceExecutor,
         device_real_drivers_enabled,
         resolve_control_signing_key,
@@ -1268,6 +1269,7 @@ def from_env(db: Any = None, *, sentinel: Any = None) -> dict[str, Executor]:
             db,
             dispatcher=RpcDeviceDispatcher(dev_endpoint, dev_rpc_key, caller="tool_gateway"),
             signer=signer,
+            cloud_fallback_handler=CanonicalCloudFallbackHandler(out),
         )
 
     from aiagent_web_extraction.service import web_extraction_availability_decision

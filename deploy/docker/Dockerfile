@@ -15,6 +15,7 @@
 #   - runtime, sentinel, and migrate do NOT include aiagent-multimodal or aiagent-artifact-generation
 #     and therefore stay lean without OCR, Poppler, or CJK font packages.
 ARG PYTHON_IMAGE=python:3.13-slim@sha256:e48f59cdba69a3cbd9ed2cf0f348d90d45a8d350d98134cf1070bc106ee9ed90
+ARG RUST_IMAGE=rust:1-slim-bookworm@sha256:e7e97f5b70b6b2ddad4aa07a235d2cf56863618ea254483aebf9e93fbac6f3bc
 
 FROM ${PYTHON_IMAGE} AS build
 ENV UV_COMPILE_BYTECODE=1 UV_LINK_MODE=copy UV_PYTHON_DOWNLOADS=never
@@ -71,4 +72,44 @@ RUN if /opt/venv/bin/python -c "import importlib.util, sys; sys.exit(0 if (impor
         fonts-ipafont-gothic && \
       rm -rf /var/lib/apt/lists/* /tmp/*; \
     fi
+USER 10001:10001
+
+# Multi-stage React-free Rust/WASM Web Client builder (R10 / CAMP-J R4 0097).
+# Built ONLY when targeting api-runtime (BuildKit skips this stage for runtime/gateways/sentinel/migrate).
+FROM ${RUST_IMAGE} AS rust-web-builder
+ARG WASM_BINDGEN_VERSION=0.2.130
+ARG TARGETARCH
+RUN apt-get update && apt-get install -y --no-install-recommends \
+      ca-certificates curl \
+    && rm -rf /var/lib/apt/lists/* \
+    && rustup target add wasm32-unknown-unknown \
+    && ARCH="${TARGETARCH:-$(dpkg --print-architecture)}" \
+    && if [ "${ARCH}" = "amd64" ]; then \
+         WB_TARGET="x86_64-unknown-linux-musl"; \
+         WB_SHA256="9687f3bb551b9f66f37ed32a40d7913a00f7962db653054e56857bc306c3227f"; \
+       elif [ "${ARCH}" = "arm64" ]; then \
+         WB_TARGET="aarch64-unknown-linux-musl"; \
+         WB_SHA256="99ffc93ce80081b91632e2b539b782821a8f3439ab0fddc645287462b2f55d3d"; \
+       else \
+         WB_TARGET=""; \
+         WB_SHA256=""; \
+       fi \
+    && if [ -n "${WB_TARGET}" ]; then \
+         curl -fsSL -o /tmp/wasm-bindgen.tar.gz "https://github.com/wasm-bindgen/wasm-bindgen/releases/download/${WASM_BINDGEN_VERSION}/wasm-bindgen-${WASM_BINDGEN_VERSION}-${WB_TARGET}.tar.gz" \
+         && echo "${WB_SHA256}  /tmp/wasm-bindgen.tar.gz" | sha256sum -c - \
+         && tar -xzf /tmp/wasm-bindgen.tar.gz -C /usr/local/bin --strip-components=1 "wasm-bindgen-${WASM_BINDGEN_VERSION}-${WB_TARGET}/wasm-bindgen" \
+         && rm -f /tmp/wasm-bindgen.tar.gz; \
+       else \
+         cargo install --locked wasm-bindgen-cli --version "${WASM_BINDGEN_VERSION}" --root /usr/local; \
+       fi \
+    && wasm-bindgen --version
+WORKDIR /src
+COPY client /src/client
+RUN bash /src/client/scripts/build-web-wasm.sh --out-dir /opt/aiagent/rust-web-dist
+
+FROM runtime-base AS api-runtime
+USER root
+COPY --from=rust-web-builder --chown=10001:10001 /opt/aiagent/rust-web-dist /opt/aiagent/rust-web-dist
+RUN chmod -R a+rX /opt/aiagent/rust-web-dist
+ENV AIAGENT_RUST_WEB_DIST_DIR=/opt/aiagent/rust-web-dist
 USER 10001:10001

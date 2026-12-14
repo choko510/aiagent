@@ -2,7 +2,10 @@
 
 > Owner CHAT_10 | `docs/10-infrastructure/docker-deployment.md` | Draft / PROVISIONAL CHAT_00/04/09/10-05 | Rev 0.1 | 2026-10-30 JST | main `b45d4e989998663a00ef09673e69ae1f4191f00d`. No containers launched or security controls tested.
 
-## 0. 採用構成
+> **ADR-043 Supersession Notice (Wave 4 / CAMP-J, 2026-12-13)**:
+> Sections 0–0.2 and Section 5 below preserve the historical 2026-10-30 / 2026-11-07 2VM KVM specification. Under **ADR-043 (Docker-First Standard Self-Hosting)**, single-host hardened Docker Compose (`deploy/compose/compose.yaml`, `AIAGENT_DEPLOYMENT_MODE=docker`, signed Ed25519 attestation under `/run/aiagent/attestation` via `aiagent-ops docker-attest`) is the **production default**; 2VM KVM (`deploy/compose/compose.kvm-legacy.yaml`, `AIAGENT_DEPLOYMENT_MODE=kvm`) is retained as an optional **Legacy Isolation Profile**. React UI (ADR-036) is retired and replaced by the compiled Rust/WASM Web UI bundled into the `api` image (`/opt/aiagent/rust-web-dist`). Local Device Agent execution is **Windows-only** (opt-in via `AIAGENT_DEVICE_ENABLED=1` + `AIAGENT_DEVICE_REAL_DRIVERS_ENABLED=1` + `--profile device`). See `deploy/README.md` for current operator procedures.
+
+## 0. 採用構成（Historical KVM Baseline — Superseded as Default by ADR-043）
 
 本番は**Ubuntu物理ホスト→KVM/QEMUの**Trusted Control VM + 別ゲストカーネルのUntrusted Execution VM****を前提とする。Docker Composeは**Trusted Control VM側のみ**の保護サービスの配置/再起動管理候補として使用し、LLMへホストShell/SSH/Docker socketを絶対に与えない。外部公開は認証とTLSの入口だけ。`api`/`scheduler-relay`/`browser-broker`/`python-extraction-sidecar`/`postgres`/`artifact-store`/`sentinel-egress`/`credential-broker`/`privsep-connectors`/`telemetry-collector`を**Cell外のProtected Servicesとして別プロセス権限・ネットワーク**へ分ける。**Agent Loop/OrchestratorはTrusted Control VM**、Shell/CLI/Node/Python/生成コードのみUntrusted Execution VM内で実行する。BrowserWorkerだけがChromium context/pageを所有し、CDPをホストにpublishしない。Postgres DB schema `agent`はCHAT_10-01、Job Queue（`QueuePort`、ADR-039で選定するPython基盤。旧案: `pgboss`）は10-02、認可/egress policyはCHAT_09。**ComposeはSSRF防止機構ではない**。DNS/redirect/IP/networkアクセスをアプリTool Gatewayと強制egress層で制御する。
 
@@ -48,7 +51,7 @@ The Compose YAML below is an illustrative **legacy service topology skeleton onl
 ```mermaid
 flowchart LR
   Public["Client"] -->|"HTTPS only"| Proxy["TLS proxy"]
-  Proxy --> API["React static UI + FastAPI/ASGI API (Auth) — ADR-036"]
+  Proxy --> API["Rust/WASM static UI + FastAPI/ASGI API (Auth) — ADR-043"]
   API -->|"scoped DB"| PG[(Postgres)]
   API -->|"outbox"| PG
   Worker["Trusted Agent Orchestrator (not generated code)"] --> PG

@@ -305,6 +305,9 @@ class _FakeConn:
                     row["updated_at"] = now
             return _FakeResult([])
 
+        if "to_regclass('agent.device_task_handoffs')" in q:
+            return _FakeResult([{"reg": None}])
+
         if "INSERT INTO agent.device_dispatches" in q:
             (
                 tid,
@@ -323,6 +326,7 @@ class _FakeConn:
                 pnonce,
                 win_id,
                 win_gen,
+                _handoff_rev,
                 exp,
             ) = params
             self._db.dispatches.append(

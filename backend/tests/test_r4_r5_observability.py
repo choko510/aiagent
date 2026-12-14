@@ -853,10 +853,11 @@ def test_r16_07_real_end_to_end_otlp_receiver_and_prometheus_scrape(
                 return self._row
 
             def fetchall(self) -> list[dict[str, Any]]:
-                return []
+                return [self._row] if self._row is not None else []
 
         class _StubConn:
-            def execute(self, sql: str, *args: Any, **kwargs: Any) -> _StubCursor:
+            def execute(self, *args: Any, **kwargs: Any) -> _StubCursor:
+                sql = str(args[0]) if args else ""
                 if "to_regclass" in sql:
                     return _StubCursor({"exists_ok": True, "priv_ok": True})
                 if "spec_budget_micro_usd" in sql:
@@ -869,8 +870,8 @@ def test_r16_07_real_end_to_end_otlp_receiver_and_prometheus_scrape(
                 yield _StubConn()
 
             @contextmanager
-            def tx(self, tenant: str | None = None) -> Any:
-                del tenant
+            def tx(self, *args: Any, **kwargs: Any) -> Any:
+                del args, kwargs
                 yield _StubConn()
 
         mgw = ModelGateway(
