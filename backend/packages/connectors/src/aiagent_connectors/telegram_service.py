@@ -1,10 +1,20 @@
-"""Production bidirectional Telegram Bot API channel service (R3 / SPEC-GAP-0052).
+"""Production bidirectional Telegram Bot API channel service (R3 / R8-01 / R8-03 / R8-04 / R8-05).
 
-Supports mutually exclusive Bot API webhook (constant-time X-Telegram-Bot-Api-Secret-Token verification)
-or fenced getUpdates long polling, strict numeric (bot_ref, tenant_id, chat_id, telegram_user_id) binding
-(never trusting @usernames or caller-supplied principals), idempotent update_id deduplication,
-replay/forged callback rejection, full /task /approve /reject /cancel /pause /resume CAS dispatch via
-aiagent_core.commands, immediate unpair/revoke, and redacted Bot API sendMessage replies.
+Security & durability invariants:
+- ALL outbound Telegram Bot API calls route through CanonicalChannelEgress (Sentinel Permit +
+  ForwardProxyConnectorTransport) with fixed production origin https://api.telegram.org.
+- Real Telegram Bot Update one-time challenge verification (/pair <nonce> <token> or /start <nonce>:<token>)
+  proves actual Telegram account ownership; client-supplied telegram_user_id alone is never trusted.
+- Strict numeric binding: (bot_ref, tenant_id, owner_user_id, workspace_id, chat_id, telegram_user_id,
+  pairing_generation, bot_config_generation). Blocks cross-owner/workspace overwrite on both bot configs
+  and pairings. Legacy NULL telegram_user_id pairings fail closed with TELEGRAM_PAIRING_REAUTH_REQUIRED on
+  Bot API ingress and in production.
+- Durable update inbox lifecycle (RECEIVED / CLAIMED / EXECUTED / REJECTED / RETRY / UNKNOWN) closes the
+  crash window between update dedup and command execution. Persists EXECUTED result before Bot API reply;
+  reply failure or UNKNOWN egress never double-executes commands or unconditionally resends.
+- TelegramPollingWorker connects directly into EventWorkerSupervisor (no extra daemon), enforces webhook/polling
+  mutual exclusion, durable lease + generation fencing, contiguous offset advancement (never skipping retryable
+  updates), bounded backoff, and immediate stop on pause/revoke/mode change/attestation revocation.
 """
 
 from __future__ import annotations
@@ -15,9 +25,6 @@ import json
 import logging
 import os
 import secrets
-import urllib.error
-import urllib.parse
-import urllib.request
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -27,19 +34,31 @@ from aiagent_core import commands, config
 from aiagent_core.commands import CommandError, Scope
 from aiagent_core.db import Database
 from aiagent_core.logging import redact as redact_secrets
+from aiagent_core.logging import register_secret
+from psycopg.types.json import Jsonb
+
+from .channel_egress import (
+    CANONICAL_CHANNEL_ORIGINS,
+    CanonicalChannelEgress,
+    ChannelEgressError,
+    ChannelPermitIssuer,
+    validate_channel_base_url,
+)
 
 _LOG = logging.getLogger("aiagent.connectors.telegram_service")
 
-DEFAULT_TELEGRAM_API_BASE = "https://api.telegram.org"
+DEFAULT_TELEGRAM_API_BASE = CANONICAL_CHANNEL_ORIGINS["telegram_bot"]
 _VALID_MODES = frozenset({"webhook", "polling"})
+_STALE_CLAIM_SECONDS = 30
 
 
 class TelegramChannelError(Exception):
-    def __init__(self, code: str, *, http_status: int = 400, detail: str = "") -> None:
+    def __init__(self, code: str, *, http_status: int = 400, detail: str = "", retryable: bool = False) -> None:
         super().__init__(f"{code}: {detail}" if detail else code)
         self.code = code
         self.http_status = http_status
         self.detail = detail
+        self.retryable = retryable
 
 
 @dataclass(frozen=True, slots=True)
@@ -48,34 +67,28 @@ class TelegramReplyResult:
     delivered: bool
     http_status: int | None = None
     error_code: str | None = None
+    outcome_unknown: bool = False
 
 
 def _sha256_str(val: str) -> str:
     return hashlib.sha256(val.encode("utf-8")).hexdigest()
 
 
-def _is_loopback_url(url: str) -> bool:
-    host = (urllib.parse.urlsplit(url).hostname or "").lower()
-    return host in {"127.0.0.1", "localhost", "::1"}
+def _telegram_pairing_secret() -> bytes:
+    raw = os.environ.get("AIAGENT_TELEGRAM_PAIRING_SECRET", "").strip()
+    if raw:
+        return raw.encode("utf-8")
+    if config.profile() == "production":
+        raise TelegramChannelError("TELEGRAM_PAIRING_SECRET_UNCONFIGURED", http_status=503)
+    return b"dev-telegram-pairing-secret"
 
 
-def _validate_api_base(api_base_url: str | None, *, allow_local_http: bool = False) -> str:
-    raw = (api_base_url or DEFAULT_TELEGRAM_API_BASE).strip().rstrip("/")
-    parsed = urllib.parse.urlsplit(raw)
-    if parsed.scheme not in ("https", "http") or not parsed.hostname:
-        raise TelegramChannelError("INVALID_API_BASE_URL", http_status=422)
-    if parsed.username is not None or parsed.password is not None:
-        raise TelegramChannelError("INVALID_API_BASE_URL", http_status=422)
-    if parsed.scheme == "http":
-        env_local = os.environ.get("AIAGENT_TELEGRAM_ALLOW_LOCAL_FIXTURE", "0").strip().lower() in {
-            "1",
-            "true",
-            "yes",
-            "on",
-        }
-        if not ((allow_local_http or env_local) and _is_loopback_url(raw)):
-            raise TelegramChannelError("INSECURE_API_BASE_URL", http_status=422)
-    return raw
+def _compute_pairing_hmac(tenant_id: str, user_id: str, workspace_id: str, nonce: str) -> str:
+    return hmac.new(
+        _telegram_pairing_secret(),
+        f"{tenant_id}|{user_id}|{workspace_id}|{nonce}".encode(),
+        hashlib.sha256,
+    ).hexdigest()
 
 
 def _get_bot_token_ring(*, profile: str | None = None) -> Any:
@@ -85,6 +98,7 @@ def _get_bot_token_ring(*, profile: str | None = None) -> Any:
 
 
 def _encrypt_bot_token(token: str, *, tenant_id: str, bot_ref: str) -> tuple[bytes, bytes, str]:
+    register_secret(token)
     ring = _get_bot_token_ring()
     nonce, ct, kid, _ = ring.encrypt_secret(
         token, tenant_id=tenant_id, subscription_id=f"tgbot:{bot_ref}", secret_version=1
@@ -103,7 +117,7 @@ def _decrypt_bot_token(
     if not nonce or not ciphertext or not key_id:
         return None
     ring = _get_bot_token_ring()
-    return str(
+    tok = str(
         ring.decrypt_secret(
             nonce=bytes(nonce),
             ciphertext=bytes(ciphertext),
@@ -113,6 +127,9 @@ def _decrypt_bot_token(
             secret_version=1,
         )
     )
+    if tok:
+        register_secret(tok)
+    return tok
 
 
 def _redact_reply(text: str, *, bot_token: str | None = None) -> str:
@@ -135,67 +152,121 @@ def _parse_kv_args(tokens: list[str]) -> tuple[list[str], dict[str, str]]:
 
 
 class TelegramChannelService:
-    """Durable bidirectional Telegram Bot API service backed by PostgreSQL."""
+    """Durable bidirectional Telegram Bot API service backed by PostgreSQL & CanonicalChannelEgress."""
 
     def __init__(
         self,
         db: Database,
         *,
         egress_proxy_url: str | None = None,
+        permit_issuer: ChannelPermitIssuer | None = None,
+        transport: Any | None = None,
+        quota_port: Any | None = None,
+        profile: str | None = None,
+        process_role: str = "api",
         allow_local_http: bool = False,
         http_requester: Callable[[str, str, dict[str, str], bytes | None, float], tuple[int, bytes]] | None = None,
     ) -> None:
         self._db = db
-        self._egress_proxy_url = egress_proxy_url or os.environ.get("AIAGENT_EGRESS_PROXY")
-        self._allow_local_http = allow_local_http
-        self._http_requester = http_requester
+        self._profile = (profile if profile is not None else config.profile()).strip().lower()
+        self._allow_local_http = allow_local_http and (self._profile != "production")
+        self._quota_port = quota_port
+
+        dev_fn = None
+        if http_requester is not None and self._profile != "production":
+
+            def _wrapped_req(
+                method: str, url: str, headers: dict[str, str], body: bytes | None, timeout: float
+            ) -> tuple[int, dict[str, str], bytes]:
+                st, raw = http_requester(method, url, headers, body, timeout)
+                return st, {}, raw
+
+            dev_fn = _wrapped_req
+
+        self._egress = CanonicalChannelEgress(
+            provider_id="telegram_bot",
+            control_operation="telegram_channel_api",
+            process_role=process_role,
+            profile=self._profile,
+            egress_proxy_url=egress_proxy_url,
+            transport=transport,
+            permit_issuer=permit_issuer,
+            allow_local_fixture=self._allow_local_http,
+            dev_test_http_fn=dev_fn,
+        )
 
     def _bot_api_call(
         self,
         *,
+        tenant_id: str,
+        owner_user_id: str,
+        workspace_id: str,
         api_base_url: str,
         bot_token: str,
         method_name: str,
         payload: dict[str, Any] | None = None,
         http_method: str = "POST",
         timeout_s: float = 10.0,
-    ) -> tuple[int, dict[str, Any]]:
-        url = f"{api_base_url}/bot{bot_token}/{method_name}"
+    ) -> tuple[int, dict[str, Any], bool]:
+        """Execute a Telegram Bot API call via CanonicalChannelEgress.
+
+        Returns `(http_status, parsed_json, outcome_unknown)`.
+        """
+        register_secret(bot_token)
+        if self._quota_port is not None:
+            check_fn = getattr(self._quota_port, "check_and_consume", None)
+            if callable(check_fn):
+                ok_q, _ = check_fn(
+                    tenant_id=tenant_id,
+                    owner_user_id=owner_user_id,
+                    provider="telegram_bot",
+                    units=1,
+                    workspace_id=workspace_id,
+                    operation_id=f"telegram.{method_name}",
+                )
+                if not ok_q:
+                    return 429, {"ok": False, "error": "RATE_LIMITED"}, False
+
+        path = f"/bot{bot_token}/{method_name}"
         headers = {"Accept": "application/json", "User-Agent": "aiagent-telegram-channel/1.0"}
         body_bytes: bytes | None = None
         if payload is not None:
             headers["Content-Type"] = "application/json"
             body_bytes = json.dumps(payload, separators=(",", ":")).encode("utf-8")
 
-        if self._http_requester is not None:
-            status, raw = self._http_requester(http_method, url, headers, body_bytes, timeout_s)
-        else:
-            req = urllib.request.Request(url, data=body_bytes, headers=headers, method=http_method)  # noqa: S310
-            handlers: list[Any] = []
-            if self._egress_proxy_url and not _is_loopback_url(url):
-                handlers.append(
-                    urllib.request.ProxyHandler({"http": self._egress_proxy_url, "https": self._egress_proxy_url})
-                )
-            opener = urllib.request.build_opener(*handlers)
-            try:
-                with opener.open(req, timeout=timeout_s) as resp:
-                    status = int(getattr(resp, "status", 200))
-                    raw = resp.read(512 * 1024)
-            except urllib.error.HTTPError as exc:
-                status = int(exc.code)
-                raw = exc.read(64 * 1024) if exc.fp is not None else b""
-            except Exception as exc:
-                _LOG.warning("telegram_egress_error method=%s err=%s", method_name, type(exc).__name__)
-                return 503, {"ok": False, "error": "transport_error"}
+        try:
+            resp = self._egress.send(
+                tenant_id=tenant_id,
+                owner_user_id=owner_user_id,
+                workspace_id=workspace_id,
+                base_url=api_base_url,
+                method=http_method,
+                path_and_query=path,
+                headers=headers,
+                body=body_bytes,
+                timeout_s=timeout_s,
+                max_response_bytes=512 * 1024,
+                secret_values=(bot_token,),
+            )
+        except ChannelEgressError as exc:
+            _LOG.warning("telegram_egress_blocked method=%s code=%s", method_name, redact_secrets(exc.code))
+            return int(exc.http_status or 403), {"ok": False, "error": exc.code}, False
+        except Exception as exc:
+            _LOG.warning("telegram_egress_error method=%s err=%s", method_name, type(exc).__name__)
+            return 503, {"ok": False, "error": "transport_error"}, True
+
+        if resp.outcome_unknown:
+            return int(resp.status or 504), {"ok": False, "error": "transport_unknown"}, True
+
         parsed: dict[str, Any] = {}
-        if raw:
+        if resp.body:
             try:
-                val = json.loads(raw.decode("utf-8", errors="replace"))
+                val = json.loads(resp.body.decode("utf-8", errors="replace"))
                 if isinstance(val, dict):
                     parsed = val
             except ValueError:
                 parsed = {}
-        return status, parsed
+        return int(resp.status), parsed, False
 
     def send_reply(
         self,
@@ -207,7 +278,8 @@ class TelegramChannelService:
     ) -> TelegramReplyResult:
         with self._db.tx(tenant=tenant_id) as c:
             row = c.execute(
-                "SELECT bot_token_nonce, bot_token_ciphertext, bot_token_key_id, api_base_url, active"
+                "SELECT owner_user_id::text, workspace_id::text,"
+                "       bot_token_nonce, bot_token_ciphertext, bot_token_key_id, api_base_url, active"
                 " FROM agent.telegram_bot_configs WHERE tenant_id=%s::uuid AND bot_ref=%s",
                 (tenant_id, bot_ref),
             ).fetchone()
@@ -223,18 +295,30 @@ class TelegramChannelService:
         if not token:
             return TelegramReplyResult(attempted=False, delivered=False, error_code="BOT_TOKEN_MISSING")
         safe_text = _redact_reply(text, bot_token=token)
-        status, resp = self._bot_api_call(
+        status, resp, unknown = self._bot_api_call(
+            tenant_id=tenant_id,
+            owner_user_id=str(row["owner_user_id"]),
+            workspace_id=str(row["workspace_id"]),
             api_base_url=str(row["api_base_url"] or DEFAULT_TELEGRAM_API_BASE),
             bot_token=token,
             method_name="sendMessage",
             payload={"chat_id": chat_id, "text": safe_text},
         )
+        if unknown:
+            return TelegramReplyResult(
+                attempted=True,
+                delivered=False,
+                http_status=status,
+                error_code="TELEGRAM_DELIVERY_UNKNOWN",
+                outcome_unknown=True,
+            )
         ok = status == 200 and bool(resp.get("ok", True))
         return TelegramReplyResult(
             attempted=True,
             delivered=ok,
             http_status=status,
             error_code=None if ok else f"TELEGRAM_HTTP_{status}",
+            outcome_unknown=False,
         )
 
     def configure_bot(
@@ -246,7 +330,9 @@ class TelegramChannelService:
         bot_token: str,
         webhook_secret: str | None = None,
         api_base_url: str | None = None,
+        revoke_existing_pairings_on_reconfig: bool = True,
     ) -> dict[str, Any]:
+        """Configure or update a Telegram bot with strict owner/workspace ownership fencing & generation bump."""
         if mode not in _VALID_MODES:
             raise TelegramChannelError("INVALID_BOT_MODE", http_status=422, detail="mode must be webhook or polling")
         if mode == "webhook" and (not webhook_secret or len(webhook_secret) < 16):
@@ -257,30 +343,66 @@ class TelegramChannelService:
             )
         if not bot_token or len(bot_token.strip()) < 8:
             raise TelegramChannelError("INVALID_BOT_TOKEN", http_status=422)
-        base_url = _validate_api_base(api_base_url, allow_local_http=self._allow_local_http)
+        try:
+            base_url, _ = validate_channel_base_url(
+                "telegram_bot",
+                api_base_url,
+                profile=self._profile,
+                allow_local_fixture=self._allow_local_http,
+            )
+        except ChannelEgressError as exc:
+            raise TelegramChannelError(exc.code, http_status=422, detail=str(exc)) from exc
+
         nonce, ct, kid = _encrypt_bot_token(bot_token.strip(), tenant_id=str(sc.tenant_id), bot_ref=bot_ref)
         secret_hash = _sha256_str(webhook_secret) if (mode == "webhook" and webhook_secret) else None
+
         with self._db.tx(tenant=sc.tenant_id) as c:
-            c.execute(
+            existing = c.execute(
+                """
+                SELECT owner_user_id::text, workspace_id::text, config_generation
+                  FROM agent.telegram_bot_configs
+                 WHERE tenant_id = %s::uuid AND bot_ref = %s
+                 FOR UPDATE
+                """,
+                (str(sc.tenant_id), bot_ref),
+            ).fetchone()
+            if existing is not None and (
+                str(existing["owner_user_id"]) != str(sc.user_id)
+                or str(existing["workspace_id"]) != str(sc.workspace_id)
+            ):
+                raise TelegramChannelError(
+                    "BOT_CONFIG_OWNERSHIP_CONFLICT",
+                    http_status=403,
+                    detail="cannot overwrite another owner or workspace bot configuration",
+                )
+
+            row = c.execute(
                 """
                 INSERT INTO agent.telegram_bot_configs(
-                  tenant_id, bot_ref, owner_user_id, workspace_id, mode, active,
+                  tenant_id, bot_ref, owner_user_id, workspace_id, mode, active, config_generation,
                   bot_token_nonce, bot_token_ciphertext, bot_token_key_id,
-                  webhook_secret_sha256, api_base_url, revoked_at, updated_at
+                  webhook_secret_sha256, api_base_url, poll_lease_owner, poll_lease_expires_at,
+                  consecutive_poll_failures, poll_backoff_until, revoked_at, updated_at
                 )
-                VALUES (%s::uuid, %s, %s::uuid, %s::uuid, %s, true, %s, %s, %s, %s, %s, NULL, now())
+                VALUES (%s::uuid, %s, %s::uuid, %s::uuid, %s, true, 1, %s, %s, %s, %s, %s, NULL, NULL, 0, NULL, NULL, now())
                 ON CONFLICT (tenant_id, bot_ref) DO UPDATE SET
-                  owner_user_id = EXCLUDED.owner_user_id,
-                  workspace_id = EXCLUDED.workspace_id,
                   mode = EXCLUDED.mode,
                   active = true,
+                  config_generation = agent.telegram_bot_configs.config_generation + 1,
                   bot_token_nonce = EXCLUDED.bot_token_nonce,
                   bot_token_ciphertext = EXCLUDED.bot_token_ciphertext,
                   bot_token_key_id = EXCLUDED.bot_token_key_id,
                   webhook_secret_sha256 = EXCLUDED.webhook_secret_sha256,
                   api_base_url = EXCLUDED.api_base_url,
+                  poll_lease_owner = NULL,
+                  poll_lease_expires_at = NULL,
+                  consecutive_poll_failures = 0,
+                  poll_backoff_until = NULL,
                   revoked_at = NULL,
                   updated_at = now()
+                WHERE agent.telegram_bot_configs.owner_user_id = EXCLUDED.owner_user_id
+                  AND agent.telegram_bot_configs.workspace_id = EXCLUDED.workspace_id
+                RETURNING config_generation
                 """,
                 (
                     str(sc.tenant_id),
@@ -294,8 +416,138 @@ class TelegramChannelService:
                     secret_hash,
                     base_url,
                 ),
+            ).fetchone()
+            if row is None:
+                raise TelegramChannelError("BOT_CONFIG_OWNERSHIP_CONFLICT", http_status=403)
+            new_gen = int(row["config_generation"])
+
+            # R8-03: On reconfig (generation > 1), invalidate all pending approval callbacks and revoke old pairings.
+            if existing is not None:
+                c.execute(
+                    """
+                    UPDATE agent.telegram_approval_callbacks
+                       SET consumed_at = now()
+                     WHERE tenant_id = %s::uuid AND bot_ref = %s AND consumed_at IS NULL
+                    """,
+                    (str(sc.tenant_id), bot_ref),
+                )
+                if revoke_existing_pairings_on_reconfig:
+                    c.execute(
+                        """
+                        UPDATE agent.telegram_pairings
+                           SET active = false, revoked_at = now(), reauth_required = true
+                         WHERE tenant_id = %s::uuid AND bot_ref = %s AND active = true
+                           AND bot_config_generation < %s
+                        """,
+                        (str(sc.tenant_id), bot_ref, new_gen),
+                    )
+        return {
+            "configured": True,
+            "botRef": bot_ref,
+            "mode": mode,
+            "active": True,
+            "configGeneration": new_gen,
+        }
+
+    def register_webhook(
+        self,
+        sc: Scope,
+        *,
+        bot_ref: str,
+        webhook_url: str,
+        webhook_secret: str,
+    ) -> dict[str, Any]:
+        """Register webhook URL with Telegram Bot API setWebhook via CanonicalChannelEgress (R8-05)."""
+        if not webhook_url.startswith("https://") and self._profile == "production":
+            raise TelegramChannelError("INVALID_WEBHOOK_URL", http_status=422, detail="webhook URL must be https://")
+        with self._db.tx(tenant=sc.tenant_id) as c:
+            row = c.execute(
+                """
+                SELECT mode, active, bot_token_nonce, bot_token_ciphertext, bot_token_key_id,
+                       api_base_url, webhook_secret_sha256
+                  FROM agent.telegram_bot_configs
+                 WHERE tenant_id = %s::uuid AND bot_ref = %s
+                   AND owner_user_id = %s::uuid AND workspace_id = %s::uuid
+                """,
+                (str(sc.tenant_id), bot_ref, str(sc.user_id), str(sc.workspace_id)),
+            ).fetchone()
+        if row is None or not bool(row["active"]):
+            raise TelegramChannelError("TELEGRAM_BOT_NOT_FOUND", http_status=404)
+        if str(row["mode"]) != "webhook":
+            raise TelegramChannelError("TELEGRAM_WEBHOOK_MODE_CONFLICT", http_status=409)
+        if not hmac.compare_digest(_sha256_str(webhook_secret), str(row["webhook_secret_sha256"] or "")):
+            raise TelegramChannelError("TELEGRAM_WEBHOOK_SECRET_MISMATCH", http_status=403)
+        token = _decrypt_bot_token(
+            nonce=row["bot_token_nonce"],
+            ciphertext=row["bot_token_ciphertext"],
+            key_id=row["bot_token_key_id"],
+            tenant_id=str(sc.tenant_id),
+            bot_ref=bot_ref,
+        )
+        if not token:
+            raise TelegramChannelError("BOT_TOKEN_MISSING", http_status=500)
+
+        status, resp, unknown = self._bot_api_call(
+            tenant_id=str(sc.tenant_id),
+            owner_user_id=str(sc.user_id),
+            workspace_id=str(sc.workspace_id),
+            api_base_url=str(row["api_base_url"] or DEFAULT_TELEGRAM_API_BASE),
+            bot_token=token,
+            method_name="setWebhook",
+            payload={"url": webhook_url, "secret_token": webhook_secret},
+        )
+        if unknown or status != 200 or not bool(resp.get("ok", False)):
+            raise TelegramChannelError(
+                "TELEGRAM_SET_WEBHOOK_FAILED",
+                http_status=502,
+                detail=f"status={status}",
             )
-        return {"configured": True, "botRef": bot_ref, "mode": mode, "active": True}
+        with self._db.tx(tenant=sc.tenant_id) as c:
+            c.execute(
+                """
+                UPDATE agent.telegram_bot_configs
+                   SET webhook_url = %s, webhook_registered_at = now(), updated_at = now()
+                 WHERE tenant_id = %s::uuid AND bot_ref = %s
+                """,
+                (webhook_url[:512], str(sc.tenant_id), bot_ref),
+            )
+        return {"registered": True, "botRef": bot_ref, "webhookUrl": webhook_url}
+
+    def revoke_bot(self, sc: Scope, *, bot_ref: str) -> dict[str, Any]:
+        """Deactivate a bot config, invalidate pending callbacks, and revoke active pairings (R8-03/R8-05)."""
+        with self._db.tx(tenant=sc.tenant_id) as c:
+            row = c.execute(
+                """
+                UPDATE agent.telegram_bot_configs
+                   SET active = false, revoked_at = now(),
+                       config_generation = config_generation + 1,
+                       poll_lease_owner = NULL, poll_lease_expires_at = NULL,
+                       updated_at = now()
+                 WHERE tenant_id = %s::uuid AND bot_ref = %s
+                   AND owner_user_id = %s::uuid AND workspace_id = %s::uuid
+                RETURNING bot_ref, config_generation
+                """,
+                (str(sc.tenant_id), bot_ref, str(sc.user_id), str(sc.workspace_id)),
+            ).fetchone()
+            if row is None:
+                raise TelegramChannelError("TELEGRAM_BOT_NOT_FOUND", http_status=404)
+            c.execute(
+                """
+                UPDATE agent.telegram_pairings
+                   SET active = false, revoked_at = now(), reauth_required = true
+                 WHERE tenant_id = %s::uuid AND bot_ref = %s AND active = true
+                """,
+                (str(sc.tenant_id), bot_ref),
+            )
+            c.execute(
+                """
+                UPDATE agent.telegram_approval_callbacks
+                   SET consumed_at = now()
+                 WHERE tenant_id = %s::uuid AND bot_ref = %s AND consumed_at IS NULL
+                """,
+                (str(sc.tenant_id), bot_ref),
+            )
+        return {"revoked": True, "botRef": bot_ref, "configGeneration": int(row["config_generation"])}
 
     def revoke_pairing(self, sc: Scope, *, chat_id: int) -> dict[str, Any]:
         with self._db.tx(tenant=sc.tenant_id) as c:
@@ -306,11 +558,10 @@ class TelegramChannelService:
                  WHERE tenant_id = %s::uuid AND chat_id = %s
                    AND owner_user_id = %s::uuid AND workspace_id = %s::uuid
                    AND active = true
-                RETURNING chat_id, bot_ref
+                RETURNING chat_id, bot_ref, pairing_generation
                 """,
                 (str(sc.tenant_id), chat_id, str(sc.user_id), str(sc.workspace_id)),
             ).fetchone()
-            # Also immediately invalidate any pending approval callbacks for this chat.
             c.execute(
                 """
                 UPDATE agent.telegram_approval_callbacks
@@ -322,13 +573,19 @@ class TelegramChannelService:
             )
         if row is None:
             raise TelegramChannelError("PAIRING_NOT_FOUND", http_status=404)
-        return {"revoked": True, "chatId": int(row["chat_id"]), "botRef": str(row["bot_ref"])}
+        return {
+            "revoked": True,
+            "chatId": int(row["chat_id"]),
+            "botRef": str(row["bot_ref"]),
+            "pairingGeneration": int(row["pairing_generation"]),
+        }
 
     def get_status(self, sc: Scope) -> dict[str, Any]:
         with self._db.tx(tenant=sc.tenant_id) as c:
             bots = c.execute(
                 """
-                SELECT bot_ref, mode, active, last_update_id, updated_at, revoked_at
+                SELECT bot_ref, mode, active, config_generation, last_update_id,
+                       webhook_url, webhook_registered_at, updated_at, revoked_at
                   FROM agent.telegram_bot_configs
                  WHERE tenant_id = %s::uuid AND owner_user_id = %s::uuid AND workspace_id = %s::uuid
                  ORDER BY bot_ref ASC
@@ -337,7 +594,9 @@ class TelegramChannelService:
             ).fetchall()
             pairings = c.execute(
                 """
-                SELECT chat_id, bot_ref, telegram_user_id, chat_type, active, paired_at, revoked_at, last_command_at
+                SELECT chat_id, bot_ref, telegram_user_id, chat_type, active,
+                       pairing_generation, bot_config_generation, verified_via_bot_update,
+                       reauth_required, paired_at, revoked_at, last_command_at
                   FROM agent.telegram_pairings
                  WHERE tenant_id = %s::uuid AND owner_user_id = %s::uuid AND workspace_id = %s::uuid
                  ORDER BY paired_at DESC
@@ -350,7 +609,9 @@ class TelegramChannelService:
                     "botRef": str(b["bot_ref"]),
                     "mode": str(b["mode"]),
                     "active": bool(b["active"]),
+                    "configGeneration": int(b["config_generation"]),
                     "lastUpdateId": int(b["last_update_id"]),
+                    "webhookRegistered": b["webhook_registered_at"] is not None,
                     "updatedAt": b["updated_at"].isoformat() if b["updated_at"] else None,
                     "revokedAt": b["revoked_at"].isoformat() if b["revoked_at"] else None,
                 }
@@ -363,6 +624,10 @@ class TelegramChannelService:
                     "telegramUserId": int(p["telegram_user_id"]) if p["telegram_user_id"] is not None else None,
                     "chatType": str(p["chat_type"]),
                     "active": bool(p["active"]),
+                    "pairingGeneration": int(p["pairing_generation"]),
+                    "botConfigGeneration": int(p["bot_config_generation"]),
+                    "verifiedViaBotUpdate": bool(p["verified_via_bot_update"]),
+                    "reauthRequired": bool(p["reauth_required"]) or (p["telegram_user_id"] is None),
                     "pairedAt": p["paired_at"].isoformat() if p["paired_at"] else None,
                     "revokedAt": p["revoked_at"].isoformat() if p["revoked_at"] else None,
                     "lastCommandAt": p["last_command_at"].isoformat() if p["last_command_at"] else None,
@@ -377,24 +642,34 @@ class TelegramChannelService:
         *,
         bot_ref: str,
         chat_id: int,
-        telegram_user_id: int | None,
+        telegram_user_id: int,
         approval_id: str,
         intent_digest: str,
         goal_revision: int = 1,
         ttl_seconds: int = 600,
     ) -> str:
-        """Mint a single-use opaque callback token bound to (bot, chat, user, approval, intent_digest, goal_revision)."""
+        """Mint a single-use opaque callback token bound to (bot, config_gen, chat, user, pairing_gen, approval, digest, rev)."""
         token = f"apv:{secrets.token_urlsafe(24)}"
         tok_hash = _sha256_str(token)
         exp = datetime.now(UTC) + timedelta(seconds=max(30, min(int(ttl_seconds), 3600)))
         with self._db.tx(tenant=sc.tenant_id) as c:
+            pairing = self._load_active_pairing(
+                c,
+                tenant_id=str(sc.tenant_id),
+                bot_ref=bot_ref,
+                chat_id=chat_id,
+                telegram_user_id=telegram_user_id,
+                expected_scope=sc,
+                require_verified_user_id=True,
+            )
             c.execute(
                 """
                 INSERT INTO agent.telegram_approval_callbacks(
                   tenant_id, callback_token_sha256, bot_ref, chat_id, telegram_user_id,
-                  owner_user_id, workspace_id, approval_id, intent_digest, goal_revision, expires_at
+                  owner_user_id, workspace_id, approval_id, intent_digest, goal_revision,
+                  pairing_generation, bot_config_generation, expires_at
                 )
-                VALUES (%s::uuid, %s, %s, %s, %s, %s::uuid, %s::uuid, %s::uuid, %s, %s, %s)
+                VALUES (%s::uuid, %s, %s, %s, %s, %s::uuid, %s::uuid, %s::uuid, %s, %s, %s, %s, %s)
                 """,
                 (
                     str(sc.tenant_id),
@@ -407,6 +682,8 @@ class TelegramChannelService:
                     approval_id,
                     intent_digest,
                     max(1, int(goal_revision)),
+                    int(pairing["pairing_generation"]),
+                    int(pairing["bot_config_generation"]),
                     exp,
                 ),
             )
@@ -444,7 +721,144 @@ class TelegramChannelService:
             tenant_id=str(bot["tenant_id"]),
             bot_ref=str(bot["bot_ref"]),
             update=update,
+            expected_config_generation=int(bot["config_generation"]),
         )
+
+    def _handle_pair_update(
+        self,
+        *,
+        tenant_id: str,
+        bot_ref: str,
+        update_id: int,
+        chat_id: int,
+        tg_user_id: int,
+        chat_type: str,
+        text: str,
+    ) -> dict[str, Any]:
+        """Bind a one-time pairing challenge to a REAL Telegram Bot Update (R8-03)."""
+        raw_parts = text.strip().split()
+        head = raw_parts[0].split("@", 1)[0].lower()
+        nonce = ""
+        token = ""
+        if head == "/pair" and len(raw_parts) >= 3:
+            nonce, token = raw_parts[1].strip(), raw_parts[2].strip()
+        elif head == "/start" and len(raw_parts) >= 2 and ":" in raw_parts[1]:
+            nonce, token = raw_parts[1].split(":", 1)
+            nonce, token = nonce.strip(), token.strip()
+        if not nonce or not token:
+            raise TelegramChannelError("INVALID_PAIR_COMMAND", http_status=400)
+
+        eff_chat_type = chat_type if chat_type in ("private", "group", "supergroup") else "private"
+        with self._db.tx(tenant=tenant_id) as c:
+            bot_row = c.execute(
+                """
+                SELECT owner_user_id::text, workspace_id::text, active, config_generation
+                  FROM agent.telegram_bot_configs
+                 WHERE tenant_id = %s::uuid AND bot_ref = %s
+                """,
+                (tenant_id, bot_ref),
+            ).fetchone()
+            if bot_row is None or not bool(bot_row["active"]):
+                raise TelegramChannelError("TELEGRAM_BOT_NOT_FOUND", http_status=404)
+            bot_gen = int(bot_row["config_generation"])
+
+            ch = c.execute(
+                """
+                SELECT owner_user_id::text, workspace_id::text, bot_ref, expires_at < now() AS expired, consumed_at
+                  FROM agent.telegram_pairing_challenges
+                 WHERE tenant_id = %s::uuid AND nonce = %s
+                 FOR UPDATE
+                """,
+                (tenant_id, nonce),
+            ).fetchone()
+            if ch is None or ch["consumed_at"] is not None or bool(ch["expired"]):
+                raise TelegramChannelError("PAIRING_CHALLENGE_INVALID_OR_EXPIRED", http_status=403)
+            if str(ch["bot_ref"]) != bot_ref:
+                raise TelegramChannelError("PAIRING_BOT_MISMATCH", http_status=403)
+            owner_uid = str(ch["owner_user_id"])
+            ws_id = str(ch["workspace_id"])
+            if owner_uid != str(bot_row["owner_user_id"]) or ws_id != str(bot_row["workspace_id"]):
+                raise TelegramChannelError("PAIRING_CROSS_OWNER_DENIED", http_status=403)
+
+            expected_tok = _compute_pairing_hmac(tenant_id, owner_uid, ws_id, nonce)
+            if not hmac.compare_digest(expected_tok, token):
+                raise TelegramChannelError("PAIRING_TOKEN_INVALID", http_status=403)
+
+            # Block cross-owner / cross-workspace overwrite of an existing active pairing for the same chat_id.
+            existing_pair = c.execute(
+                """
+                SELECT owner_user_id::text, workspace_id::text, active
+                  FROM agent.telegram_pairings
+                 WHERE tenant_id = %s::uuid AND chat_id = %s
+                 FOR UPDATE
+                """,
+                (tenant_id, chat_id),
+            ).fetchone()
+            if (
+                existing_pair is not None
+                and bool(existing_pair["active"])
+                and (str(existing_pair["owner_user_id"]) != owner_uid or str(existing_pair["workspace_id"]) != ws_id)
+            ):
+                raise TelegramChannelError("PAIRING_OWNERSHIP_CONFLICT", http_status=403)
+
+            c.execute(
+                """
+                UPDATE agent.telegram_pairing_challenges
+                   SET consumed_at = now(),
+                       verified_chat_id = %s,
+                       verified_telegram_user_id = %s,
+                       verified_chat_type = %s,
+                       verified_update_id = %s,
+                       verified_at = now()
+                 WHERE tenant_id = %s::uuid AND nonce = %s
+                """,
+                (chat_id, tg_user_id, eff_chat_type, update_id, tenant_id, nonce),
+            )
+            p_row = c.execute(
+                """
+                INSERT INTO agent.telegram_pairings (
+                  tenant_id, chat_id, owner_user_id, workspace_id,
+                  bot_ref, telegram_user_id, chat_type, active,
+                  pairing_generation, bot_config_generation,
+                  verified_via_bot_update, reauth_required, paired_at, revoked_at
+                )
+                VALUES (%s::uuid, %s, %s::uuid, %s::uuid, %s, %s, %s, true, 1, %s, true, false, now(), NULL)
+                ON CONFLICT (tenant_id, chat_id) DO UPDATE
+                   SET owner_user_id = EXCLUDED.owner_user_id,
+                       workspace_id = EXCLUDED.workspace_id,
+                       bot_ref = EXCLUDED.bot_ref,
+                       telegram_user_id = EXCLUDED.telegram_user_id,
+                       chat_type = EXCLUDED.chat_type,
+                       active = true,
+                       pairing_generation = agent.telegram_pairings.pairing_generation + 1,
+                       bot_config_generation = EXCLUDED.bot_config_generation,
+                       verified_via_bot_update = true,
+                       reauth_required = false,
+                       paired_at = now(),
+                       revoked_at = NULL
+                RETURNING pairing_generation
+                """,
+                (tenant_id, chat_id, owner_uid, ws_id, bot_ref, tg_user_id, eff_chat_type, bot_gen),
+            ).fetchone()
+            assert p_row is not None
+            pair_gen = int(p_row["pairing_generation"])
+
+        reply = self.send_reply(
+            tenant_id=tenant_id,
+            bot_ref=bot_ref,
+            chat_id=chat_id,
+            text=f"Paired successfully (bot={bot_ref}, generation={pair_gen}).",
+        )
+        return {
+            "paired": True,
+            "verifiedViaBotUpdate": True,
+            "botRef": bot_ref,
+            "chatId": chat_id,
+            "telegramUserId": tg_user_id,
+            "pairingGeneration": pair_gen,
+            "botConfigGeneration": bot_gen,
+            "replyDelivered": reply.delivered,
+        }
 
     def process_bot_update(
         self,
@@ -452,15 +866,24 @@ class TelegramChannelService:
         tenant_id: str,
         bot_ref: str,
         update: dict[str, Any],
+        expected_config_generation: int | None = None,
+        worker_id: str = "webhook",
     ) -> dict[str, Any]:
-        """Process a raw Telegram Bot API Update (message command or callback_query) with strict numeric binding."""
+        """Process a raw Telegram Bot API Update (pair, message command, or callback_query) with strict numeric binding."""
         raw_uid = update.get("update_id")
         if not isinstance(raw_uid, int) or raw_uid < 0:
             raise TelegramChannelError("INVALID_UPDATE_ID", http_status=422)
 
         cb = update.get("callback_query")
         if isinstance(cb, dict):
-            return self._handle_callback_query(tenant_id=tenant_id, bot_ref=bot_ref, update_id=raw_uid, cb=cb)
+            return self._handle_callback_query(
+                tenant_id=tenant_id,
+                bot_ref=bot_ref,
+                update_id=raw_uid,
+                cb=cb,
+                expected_config_generation=expected_config_generation,
+                worker_id=worker_id,
+            )
 
         msg = update.get("message") or update.get("edited_message")
         if not isinstance(msg, dict):
@@ -469,11 +892,24 @@ class TelegramChannelService:
         sender = msg.get("from") or {}
         chat_id = chat.get("id")
         tg_user_id = sender.get("id")
+        chat_type = str(chat.get("type") or "private").lower()
         text = str(msg.get("text") or "").strip()
         if not isinstance(chat_id, int) or not isinstance(tg_user_id, int):
             raise TelegramChannelError("MISSING_NUMERIC_IDENTITY", http_status=403)
         if not text:
             return {"executed": False, "ignored": True, "reason": "EMPTY_MESSAGE"}
+
+        head = text.split(maxsplit=1)[0].split("@", 1)[0].lower()
+        if head in ("/pair", "/start") and (head == "/pair" or (len(text.split()) >= 2 and ":" in text.split()[1])):
+            return self._handle_pair_update(
+                tenant_id=tenant_id,
+                bot_ref=bot_ref,
+                update_id=raw_uid,
+                chat_id=chat_id,
+                tg_user_id=tg_user_id,
+                chat_type=chat_type,
+                text=text,
+            )
 
         return self.execute_paired_command(
             tenant_id=tenant_id,
@@ -483,7 +919,129 @@ class TelegramChannelService:
             update_id=raw_uid,
             text=text,
             send_bot_reply=True,
+            require_verified_user_id=True,
+            expected_config_generation=expected_config_generation,
+            worker_id=worker_id,
+            raise_on_duplicate=False,
         )
+
+    def _claim_update_inbox(
+        self,
+        conn: Any,
+        *,
+        tenant_id: str,
+        bot_ref: str,
+        chat_id: int,
+        update_id: int,
+        worker_id: str,
+        pairing_generation: int,
+        bot_config_generation: int,
+        raise_on_duplicate: bool,
+    ) -> tuple[str, dict[str, Any] | None]:
+        """Atomically claim a Telegram update in durable inbox (R8-04).
+
+        Returns `("CLAIMED", None)` if caller should execute, or `("REPLAY", cached_result)` if already executed.
+        """
+        ins = conn.execute(
+            """
+            INSERT INTO agent.telegram_seen_updates (
+              tenant_id, chat_id, update_id, bot_ref, status, claimed_by, claimed_at,
+              attempt_count, pairing_generation, bot_config_generation, updated_at
+            )
+            VALUES (%s::uuid, %s, %s, %s, 'CLAIMED', %s, now(), 1, %s, %s, now())
+            ON CONFLICT (tenant_id, chat_id, update_id) DO NOTHING
+            RETURNING update_id
+            """,
+            (tenant_id, chat_id, update_id, bot_ref, worker_id[:128], pairing_generation, bot_config_generation),
+        ).fetchone()
+        if ins is not None:
+            return "CLAIMED", None
+
+        # Existing row: lock & inspect durable lifecycle state (crash recovery / replay / in-flight fence).
+        cur = conn.execute(
+            """
+            SELECT status, claimed_at, result_json, last_error_code, reply_status
+              FROM agent.telegram_seen_updates
+             WHERE tenant_id = %s::uuid AND chat_id = %s AND update_id = %s
+             FOR UPDATE
+            """,
+            (tenant_id, chat_id, update_id),
+        ).fetchone()
+        if cur is None:
+            raise TelegramChannelError("DUPLICATE_UPDATE_ID", http_status=409)
+        st = str(cur["status"] or "EXECUTED")
+        if st == "EXECUTED":
+            if raise_on_duplicate:
+                raise TelegramChannelError("DUPLICATE_UPDATE_ID", http_status=409)
+            cached = dict(cur["result_json"] or {})
+            cached["duplicate"] = True
+            cached["replyStatus"] = str(cur["reply_status"] or "SENT")
+            return "REPLAY", cached
+        if st == "UNKNOWN":
+            if raise_on_duplicate:
+                raise TelegramChannelError("UPDATE_OUTCOME_UNKNOWN", http_status=409)
+            return "REPLAY", {"executed": False, "status": "UNKNOWN", "duplicate": True}
+        if st == "REJECTED":
+            raise TelegramChannelError(str(cur["last_error_code"] or "DUPLICATE_UPDATE_ID"), http_status=409)
+
+        # RETRY or stale CLAIMED (worker crashed mid-execution) -> safely reclaim!
+        claimed_at = cur["claimed_at"]
+        stale = st in {"RETRY", "RECEIVED"} or (
+            st == "CLAIMED"
+            and claimed_at is not None
+            and (datetime.now(UTC) - claimed_at.astimezone(UTC)).total_seconds() >= _STALE_CLAIM_SECONDS
+        )
+        if not stale:
+            raise TelegramChannelError("UPDATE_IN_FLIGHT", http_status=409, retryable=True)
+
+        conn.execute(
+            """
+            UPDATE agent.telegram_seen_updates
+               SET status = 'CLAIMED',
+                   claimed_by = %s,
+                   claimed_at = now(),
+                   attempt_count = attempt_count + 1,
+                   pairing_generation = %s,
+                   bot_config_generation = %s,
+                   updated_at = now()
+             WHERE tenant_id = %s::uuid AND chat_id = %s AND update_id = %s
+            """,
+            (worker_id[:128], pairing_generation, bot_config_generation, tenant_id, chat_id, update_id),
+        )
+        return "CLAIMED", None
+
+    def _finalize_update_inbox(
+        self,
+        *,
+        tenant_id: str,
+        chat_id: int,
+        update_id: int,
+        status: str,
+        result_json: dict[str, Any] | None = None,
+        error_code: str | None = None,
+        reply_status: str | None = None,
+    ) -> None:
+        with self._db.tx(tenant=tenant_id) as c:
+            c.execute(
+                """
+                UPDATE agent.telegram_seen_updates
+                   SET status = %s,
+                       result_json = COALESCE(%s, result_json),
+                       last_error_code = COALESCE(%s, last_error_code),
+                       reply_status = COALESCE(%s, reply_status),
+                       updated_at = now()
+                 WHERE tenant_id = %s::uuid AND chat_id = %s AND update_id = %s
+                """,
+                (
+                    status,
+                    Jsonb(result_json) if result_json is not None else None,
+                    error_code[:128] if error_code else None,
+                    reply_status,
+                    tenant_id,
+                    chat_id,
+                    update_id,
+                ),
+            )
 
     def _handle_callback_query(
         self,
@@ -492,6 +1050,8 @@ class TelegramChannelService:
         bot_ref: str,
         update_id: int,
         cb: dict[str, Any],
+        expected_config_generation: int | None = None,
+        worker_id: str = "webhook",
     ) -> dict[str, Any]:
         sender = cb.get("from") or {}
         msg = cb.get("message") or {}
@@ -502,7 +1062,6 @@ class TelegramChannelService:
         if not isinstance(chat_id, int) or not isinstance(tg_user_id, int):
             raise TelegramChannelError("MISSING_NUMERIC_IDENTITY", http_status=403)
 
-        # Format: "<approve|reject>:<opaque_token>"
         if ":" not in data:
             raise TelegramChannelError("FORGED_CALLBACK_PAYLOAD", http_status=403)
         action_raw, token = data.split(":", 1)
@@ -513,34 +1072,43 @@ class TelegramChannelService:
         tok_hash = _sha256_str(token.strip())
         with self._db.tx(tenant=tenant_id) as c:
             pairing = self._load_active_pairing(
-                c, tenant_id=tenant_id, bot_ref=bot_ref, chat_id=chat_id, telegram_user_id=tg_user_id
+                c,
+                tenant_id=tenant_id,
+                bot_ref=bot_ref,
+                chat_id=chat_id,
+                telegram_user_id=tg_user_id,
+                require_verified_user_id=True,
+                expected_config_generation=expected_config_generation,
             )
-            ins = c.execute(
-                """
-                INSERT INTO agent.telegram_seen_updates (tenant_id, chat_id, update_id, bot_ref)
-                VALUES (%s::uuid, %s, %s, %s)
-                ON CONFLICT DO NOTHING
-                RETURNING update_id
-                """,
-                (tenant_id, chat_id, update_id, bot_ref),
-            ).fetchone()
-            if ins is None:
-                raise TelegramChannelError("DUPLICATE_UPDATE_ID", http_status=409)
+            claim_state, cached = self._claim_update_inbox(
+                c,
+                tenant_id=tenant_id,
+                bot_ref=bot_ref,
+                chat_id=chat_id,
+                update_id=update_id,
+                worker_id=worker_id,
+                pairing_generation=int(pairing["pairing_generation"]),
+                bot_config_generation=int(pairing["bot_config_generation"]),
+                raise_on_duplicate=False,
+            )
+            if claim_state == "REPLAY":
+                assert cached is not None
+                return cached
 
             cb_row = c.execute(
                 """
-                UPDATE agent.telegram_approval_callbacks
-                   SET consumed_at = now()
+                SELECT approval_id::text, intent_digest, goal_revision,
+                       pairing_generation, bot_config_generation,
+                       consumed_at, decision_applied_at, expires_at < now() AS expired
+                  FROM agent.telegram_approval_callbacks
                  WHERE tenant_id = %s::uuid
                    AND callback_token_sha256 = %s
                    AND bot_ref = %s
                    AND chat_id = %s
-                   AND (telegram_user_id IS NULL OR telegram_user_id = %s)
+                   AND telegram_user_id = %s
                    AND owner_user_id = %s::uuid
                    AND workspace_id = %s::uuid
-                   AND consumed_at IS NULL
-                   AND expires_at > now()
-                RETURNING approval_id::text, intent_digest, goal_revision
+                 FOR UPDATE
                 """,
                 (
                     tenant_id,
@@ -552,7 +1120,18 @@ class TelegramChannelService:
                     str(pairing["workspace_id"]),
                 ),
             ).fetchone()
-            if cb_row is None:
+            if (
+                cb_row is None
+                or bool(cb_row["expired"])
+                or cb_row["consumed_at"] is not None
+                or int(cb_row["pairing_generation"]) != int(pairing["pairing_generation"])
+                or int(cb_row["bot_config_generation"]) != int(pairing["bot_config_generation"])
+            ):
+                c.execute(
+                    "UPDATE agent.telegram_seen_updates SET status='REJECTED', last_error_code='FORGED_OR_EXPIRED_CALLBACK', updated_at=now()"
+                    " WHERE tenant_id=%s::uuid AND chat_id=%s AND update_id=%s",
+                    (tenant_id, chat_id, update_id),
+                )
                 raise TelegramChannelError("FORGED_OR_EXPIRED_CALLBACK", http_status=403)
 
         sc = Scope(
@@ -560,17 +1139,66 @@ class TelegramChannelService:
             user_id=str(pairing["owner_user_id"]),
             workspace_id=str(pairing["workspace_id"]),
         )
-        res = self._execute_approval_cas(
-            sc=sc,
-            approval_id=str(cb_row["approval_id"]),
-            decision="APPROVED" if action == "approve" else "REJECTED",
-            expected_digest=str(cb_row["intent_digest"]),
-            expected_goal_revision=int(cb_row["goal_revision"]),
-            idempotency_key=f"tg-cb:{bot_ref}:{chat_id}:{update_id}",
-        )
+        try:
+            # Re-verify pairing & bot config generation right before applying approval CAS (revocation race fence).
+            self._assert_pairing_still_current(
+                tenant_id=tenant_id,
+                bot_ref=bot_ref,
+                chat_id=chat_id,
+                telegram_user_id=tg_user_id,
+                expected_pairing_generation=int(pairing["pairing_generation"]),
+                expected_bot_config_generation=int(pairing["bot_config_generation"]),
+            )
+            res = self._execute_approval_cas(
+                sc=sc,
+                approval_id=str(cb_row["approval_id"]),
+                decision="APPROVED" if action == "approve" else "REJECTED",
+                expected_digest=str(cb_row["intent_digest"]),
+                expected_goal_revision=int(cb_row["goal_revision"]),
+                idempotency_key=f"tg-cb:{bot_ref}:{chat_id}:{update_id}",
+            )
+        except TelegramChannelError as exc:
+            self._finalize_update_inbox(
+                tenant_id=tenant_id,
+                chat_id=chat_id,
+                update_id=update_id,
+                status="RETRY" if exc.retryable else "REJECTED",
+                error_code=exc.code,
+                reply_status="SKIPPED",
+            )
+            raise
+
+        # Atomically mark callback consumed+applied AND inbox EXECUTED BEFORE sending Bot API reply!
+        result_payload = {"executed": True, "kind": action, "result": res}
+        with self._db.tx(tenant=tenant_id) as c:
+            c.execute(
+                """
+                UPDATE agent.telegram_approval_callbacks
+                   SET consumed_at = now(), decision_applied_at = now()
+                 WHERE tenant_id = %s::uuid AND callback_token_sha256 = %s
+                """,
+                (tenant_id, tok_hash),
+            )
+            c.execute(
+                """
+                UPDATE agent.telegram_seen_updates
+                   SET status = 'EXECUTED', result_json = %s, updated_at = now()
+                 WHERE tenant_id = %s::uuid AND chat_id = %s AND update_id = %s
+                """,
+                (Jsonb(result_payload), tenant_id, chat_id, update_id),
+            )
+
         reply_text = f"Approval {cb_row['approval_id']}: {res.get('status', action.upper())}"
         reply = self.send_reply(tenant_id=tenant_id, bot_ref=bot_ref, chat_id=chat_id, text=reply_text)
-        return {"executed": True, "kind": action, "result": res, "replyDelivered": reply.delivered}
+        rep_state = "SENT" if reply.delivered else ("UNKNOWN" if reply.outcome_unknown else "FAILED")
+        self._finalize_update_inbox(
+            tenant_id=tenant_id,
+            chat_id=chat_id,
+            update_id=update_id,
+            status="EXECUTED",
+            reply_status=rep_state,
+        )
+        return {**result_payload, "replyDelivered": reply.delivered, "replyStatus": rep_state}
 
     def _load_active_pairing(
         self,
@@ -581,10 +1209,14 @@ class TelegramChannelService:
         chat_id: int,
         telegram_user_id: int | None,
         expected_scope: Scope | None = None,
+        require_verified_user_id: bool = False,
+        expected_config_generation: int | None = None,
     ) -> dict[str, Any]:
         row = conn.execute(
             """
-            SELECT owner_user_id::text, workspace_id::text, bot_ref, telegram_user_id, active
+            SELECT owner_user_id::text, workspace_id::text, bot_ref, telegram_user_id,
+                   chat_type, active, pairing_generation, bot_config_generation,
+                   verified_via_bot_update, reauth_required
               FROM agent.telegram_pairings
              WHERE tenant_id = %s::uuid AND chat_id = %s
             """,
@@ -594,17 +1226,67 @@ class TelegramChannelService:
             raise TelegramChannelError("TELEGRAM_NOT_PAIRED_OR_REVOKED", http_status=403)
         if str(row["bot_ref"]) != bot_ref:
             raise TelegramChannelError("TELEGRAM_BOT_MISMATCH", http_status=403)
+
+        # R8-03: Legacy NULL telegram_user_id or flagged reauth_required fails closed on Bot API ingress & production.
         bound_uid = row["telegram_user_id"]
+        if bool(row.get("reauth_required")):
+            raise TelegramChannelError("TELEGRAM_PAIRING_REAUTH_REQUIRED", http_status=403)
+        if bound_uid is None and (require_verified_user_id or self._profile == "production"):
+            raise TelegramChannelError("TELEGRAM_PAIRING_REAUTH_REQUIRED", http_status=403)
         if bound_uid is not None and telegram_user_id is not None and int(bound_uid) != int(telegram_user_id):
             raise TelegramChannelError("TELEGRAM_USER_IDENTITY_MISMATCH", http_status=403)
         if bound_uid is not None and telegram_user_id is None:
             raise TelegramChannelError("TELEGRAM_USER_IDENTITY_REQUIRED", http_status=403)
+
         if expected_scope is not None and (
             str(row["owner_user_id"]) != str(expected_scope.user_id)
             or str(row["workspace_id"]) != str(expected_scope.workspace_id)
         ):
             raise TelegramChannelError("TELEGRAM_CROSS_WORKSPACE_DENIED", http_status=403)
+
+        # If a bot config exists for bot_ref, enforce active bot + matching config_generation!
+        bot_row = conn.execute(
+            """
+            SELECT active, config_generation
+              FROM agent.telegram_bot_configs
+             WHERE tenant_id = %s::uuid AND bot_ref = %s
+            """,
+            (tenant_id, bot_ref),
+        ).fetchone()
+        if bot_row is not None:
+            if not bool(bot_row["active"]):
+                raise TelegramChannelError("TELEGRAM_BOT_REVOKED", http_status=403)
+            cur_gen = int(bot_row["config_generation"])
+            if expected_config_generation is not None and cur_gen != int(expected_config_generation):
+                raise TelegramChannelError("TELEGRAM_BOT_CONFIG_STALE", http_status=409)
+            if int(row["bot_config_generation"]) != cur_gen:
+                raise TelegramChannelError("TELEGRAM_PAIRING_REAUTH_REQUIRED", http_status=403)
+
         return dict(row)
+
+    def _assert_pairing_still_current(
+        self,
+        *,
+        tenant_id: str,
+        bot_ref: str,
+        chat_id: int,
+        telegram_user_id: int | None,
+        expected_pairing_generation: int,
+        expected_bot_config_generation: int,
+    ) -> None:
+        with self._db.tx(tenant=tenant_id) as c:
+            cur = self._load_active_pairing(
+                c,
+                tenant_id=tenant_id,
+                bot_ref=bot_ref,
+                chat_id=chat_id,
+                telegram_user_id=telegram_user_id,
+                require_verified_user_id=(telegram_user_id is not None),
+            )
+            if int(cur["pairing_generation"]) != int(expected_pairing_generation):
+                raise TelegramChannelError("TELEGRAM_PAIRING_GENERATION_STALE", http_status=409)
+            if int(cur["bot_config_generation"]) != int(expected_bot_config_generation):
+                raise TelegramChannelError("TELEGRAM_BOT_CONFIG_STALE", http_status=409)
 
     def _execute_approval_cas(
         self,
@@ -663,8 +1345,12 @@ class TelegramChannelService:
         text: str,
         expected_scope: Scope | None = None,
         send_bot_reply: bool = True,
+        require_verified_user_id: bool = False,
+        expected_config_generation: int | None = None,
+        worker_id: str = "api",
+        raise_on_duplicate: bool = True,
     ) -> dict[str, Any]:
-        """Validate pairing + idempotent update_id, execute /task|/approve|/reject|/cancel|/pause|/resume CAS, and send redacted reply."""
+        """Validate pairing + durable inbox claim, execute /task|/approve|/reject|/cancel|/pause|/resume CAS, and reply."""
         with self._db.tx(tenant=tenant_id) as c:
             pairing = self._load_active_pairing(
                 c,
@@ -673,18 +1359,23 @@ class TelegramChannelService:
                 chat_id=chat_id,
                 telegram_user_id=telegram_user_id,
                 expected_scope=expected_scope,
+                require_verified_user_id=require_verified_user_id,
+                expected_config_generation=expected_config_generation,
             )
-            ins = c.execute(
-                """
-                INSERT INTO agent.telegram_seen_updates (tenant_id, chat_id, update_id, bot_ref)
-                VALUES (%s::uuid, %s, %s, %s)
-                ON CONFLICT DO NOTHING
-                RETURNING update_id
-                """,
-                (tenant_id, chat_id, update_id, bot_ref),
-            ).fetchone()
-            if ins is None:
-                raise TelegramChannelError("DUPLICATE_UPDATE_ID", http_status=409)
+            claim_state, cached = self._claim_update_inbox(
+                c,
+                tenant_id=tenant_id,
+                bot_ref=bot_ref,
+                chat_id=chat_id,
+                update_id=update_id,
+                worker_id=worker_id,
+                pairing_generation=int(pairing["pairing_generation"]),
+                bot_config_generation=int(pairing["bot_config_generation"]),
+                raise_on_duplicate=raise_on_duplicate,
+            )
+            if claim_state == "REPLAY":
+                assert cached is not None
+                return cached
             c.execute(
                 "UPDATE agent.telegram_pairings SET last_command_at = now()"
                 " WHERE tenant_id = %s::uuid AND chat_id = %s",
@@ -698,6 +1389,9 @@ class TelegramChannelService:
         )
         parts = text.strip().split(maxsplit=1)
         if not parts:
+            self._finalize_update_inbox(
+                tenant_id=tenant_id, chat_id=chat_id, update_id=update_id, status="REJECTED", error_code="EMPTY_COMMAND"
+            )
             raise TelegramChannelError("EMPTY_COMMAND", http_status=400)
         head = parts[0].split("@", 1)[0].lower()
         rest = parts[1].strip() if len(parts) > 1 else ""
@@ -706,80 +1400,144 @@ class TelegramChannelService:
         result_payload: dict[str, Any]
         reply_text: str
 
-        if head == "/task":
-            if not rest:
-                raise TelegramChannelError("MISSING_GOAL_TEXT", http_status=400)
-            created = commands.submit_task(self._db, sc, goal=rest, idempotency_key=idem)
-            result_payload = {"executed": True, "kind": "task", "taskId": created["taskId"], "runId": created["runId"]}
-            reply_text = f"Task queued: {created['taskId']}"
-        elif head == "/cancel":
-            if not rest:
-                raise TelegramChannelError("MISSING_TASK_ID", http_status=400)
-            task_id = rest.split()[0]
-            try:
-                res = commands.cancel(self._db, sc, task_id, idempotency_key=idem)
-            except CommandError as exc:
-                raise TelegramChannelError(exc.code, http_status=exc.http) from exc
-            result_payload = {"executed": True, "kind": "cancel", "result": res}
-            reply_text = f"Task {task_id}: cancel requested"
-        elif head == "/pause":
-            if not rest:
-                raise TelegramChannelError("MISSING_TASK_ID", http_status=400)
-            task_id = rest.split()[0]
-            try:
-                res = commands.pause(self._db, sc, task_id, idempotency_key=idem)
-            except CommandError as exc:
-                raise TelegramChannelError(exc.code, http_status=exc.http) from exc
-            result_payload = {"executed": True, "kind": "pause", "result": res}
-            reply_text = f"Task {task_id}: pause requested"
-        elif head == "/resume":
-            if not rest:
-                raise TelegramChannelError("MISSING_TASK_ID", http_status=400)
-            task_id = rest.split()[0]
-            try:
-                res = commands.resume(self._db, sc, task_id, idempotency_key=idem)
-            except CommandError as exc:
-                raise TelegramChannelError(exc.code, http_status=exc.http) from exc
-            result_payload = {"executed": True, "kind": "resume", "result": res}
-            reply_text = f"Task {task_id}: resumed"
-        elif head in ("/approve", "/reject"):
-            pos, kv = _parse_kv_args(rest.split())
-            if not pos:
-                raise TelegramChannelError("MISSING_APPROVAL_ID", http_status=400)
-            approval_id = pos[0]
-            expected_digest = kv.get("digest") or (pos[1] if len(pos) > 1 and not pos[1].isdigit() else None)
-            expected_rev_raw = kv.get("rev") or kv.get("revision")
-            expected_rev = int(expected_rev_raw) if (expected_rev_raw and expected_rev_raw.isdigit()) else None
-            # For /approve, digest binding is strictly required to prevent blind approval of mutated intents.
-            if head == "/approve" and not expected_digest:
-                raise TelegramChannelError(
-                    "APPROVAL_DIGEST_REQUIRED",
-                    http_status=422,
-                    detail="/approve requires digest=<request_sha256>",
-                )
-            res = self._execute_approval_cas(
-                sc=sc,
-                approval_id=approval_id,
-                decision="APPROVED" if head == "/approve" else "REJECTED",
-                expected_digest=expected_digest,
-                expected_goal_revision=expected_rev,
-                idempotency_key=idem,
+        try:
+            # R8-03: In group/supergroup chats, approvals strictly require verified numeric owner identity.
+            if str(pairing.get("chat_type") or "private") in ("group", "supergroup") and head in (
+                "/approve",
+                "/reject",
+            ):
+                if pairing.get("telegram_user_id") is None or telegram_user_id is None:
+                    raise TelegramChannelError("GROUP_APPROVAL_IDENTITY_REQUIRED", http_status=403)
+                if int(pairing["telegram_user_id"]) != int(telegram_user_id):
+                    raise TelegramChannelError("GROUP_APPROVAL_OWNER_MISMATCH", http_status=403)
+
+            # R8-04: Re-verify pairing & bot generation right before command dispatch (revocation race fence).
+            self._assert_pairing_still_current(
+                tenant_id=tenant_id,
+                bot_ref=bot_ref,
+                chat_id=chat_id,
+                telegram_user_id=telegram_user_id,
+                expected_pairing_generation=int(pairing["pairing_generation"]),
+                expected_bot_config_generation=int(pairing["bot_config_generation"]),
             )
-            kind = "approve" if head == "/approve" else "reject"
-            result_payload = {"executed": True, "kind": kind, "result": res}
-            reply_text = f"Approval {approval_id}: {kind}d"
-        else:
-            raise TelegramChannelError("UNSUPPORTED_TELEGRAM_COMMAND", http_status=400)
+
+            if head == "/task":
+                if not rest:
+                    raise TelegramChannelError("MISSING_GOAL_TEXT", http_status=400)
+                created = commands.submit_task(self._db, sc, goal=rest, idempotency_key=idem)
+                result_payload = {
+                    "executed": True,
+                    "kind": "task",
+                    "taskId": created["taskId"],
+                    "runId": created["runId"],
+                }
+                reply_text = f"Task queued: {created['taskId']}"
+            elif head == "/cancel":
+                if not rest:
+                    raise TelegramChannelError("MISSING_TASK_ID", http_status=400)
+                task_id = rest.split()[0]
+                try:
+                    res = commands.cancel(self._db, sc, task_id, idempotency_key=idem)
+                except CommandError as exc:
+                    raise TelegramChannelError(exc.code, http_status=exc.http) from exc
+                result_payload = {"executed": True, "kind": "cancel", "result": res}
+                reply_text = f"Task {task_id}: cancel requested"
+            elif head == "/pause":
+                if not rest:
+                    raise TelegramChannelError("MISSING_TASK_ID", http_status=400)
+                task_id = rest.split()[0]
+                try:
+                    res = commands.pause(self._db, sc, task_id, idempotency_key=idem)
+                except CommandError as exc:
+                    raise TelegramChannelError(exc.code, http_status=exc.http) from exc
+                result_payload = {"executed": True, "kind": "pause", "result": res}
+                reply_text = f"Task {task_id}: pause requested"
+            elif head == "/resume":
+                if not rest:
+                    raise TelegramChannelError("MISSING_TASK_ID", http_status=400)
+                task_id = rest.split()[0]
+                try:
+                    res = commands.resume(self._db, sc, task_id, idempotency_key=idem)
+                except CommandError as exc:
+                    raise TelegramChannelError(exc.code, http_status=exc.http) from exc
+                result_payload = {"executed": True, "kind": "resume", "result": res}
+                reply_text = f"Task {task_id}: resumed"
+            elif head in ("/approve", "/reject"):
+                pos, kv = _parse_kv_args(rest.split())
+                if not pos:
+                    raise TelegramChannelError("MISSING_APPROVAL_ID", http_status=400)
+                approval_id = pos[0]
+                expected_digest = kv.get("digest") or (pos[1] if len(pos) > 1 and not pos[1].isdigit() else None)
+                expected_rev_raw = kv.get("rev") or kv.get("revision")
+                expected_rev = int(expected_rev_raw) if (expected_rev_raw and expected_rev_raw.isdigit()) else None
+                if head == "/approve" and not expected_digest:
+                    raise TelegramChannelError(
+                        "APPROVAL_DIGEST_REQUIRED",
+                        http_status=422,
+                        detail="/approve requires digest=<request_sha256>",
+                    )
+                res = self._execute_approval_cas(
+                    sc=sc,
+                    approval_id=approval_id,
+                    decision="APPROVED" if head == "/approve" else "REJECTED",
+                    expected_digest=expected_digest,
+                    expected_goal_revision=expected_rev,
+                    idempotency_key=idem,
+                )
+                kind = "approve" if head == "/approve" else "reject"
+                result_payload = {"executed": True, "kind": kind, "result": res}
+                reply_text = f"Approval {approval_id}: {kind}d"
+            else:
+                raise TelegramChannelError("UNSUPPORTED_TELEGRAM_COMMAND", http_status=400)
+        except TelegramChannelError as exc:
+            self._finalize_update_inbox(
+                tenant_id=tenant_id,
+                chat_id=chat_id,
+                update_id=update_id,
+                status="RETRY" if exc.retryable else "REJECTED",
+                error_code=exc.code,
+                reply_status="SKIPPED",
+            )
+            raise
+        except Exception as exc:
+            self._finalize_update_inbox(
+                tenant_id=tenant_id,
+                chat_id=chat_id,
+                update_id=update_id,
+                status="RETRY",
+                error_code=type(exc).__name__,
+                reply_status="SKIPPED",
+            )
+            raise TelegramChannelError("COMMAND_EXECUTION_RETRYABLE", http_status=503, retryable=True) from exc
+
+        # R8-04: Durably persist EXECUTED BEFORE sending Bot API reply so reply failure never double-executes!
+        self._finalize_update_inbox(
+            tenant_id=tenant_id,
+            chat_id=chat_id,
+            update_id=update_id,
+            status="EXECUTED",
+            result_json=result_payload,
+            reply_status="PENDING" if send_bot_reply else "SKIPPED",
+        )
 
         if send_bot_reply:
             reply = self.send_reply(tenant_id=tenant_id, bot_ref=bot_ref, chat_id=chat_id, text=reply_text)
+            rep_state = "SENT" if reply.delivered else ("UNKNOWN" if reply.outcome_unknown else "FAILED")
+            self._finalize_update_inbox(
+                tenant_id=tenant_id,
+                chat_id=chat_id,
+                update_id=update_id,
+                status="EXECUTED",
+                reply_status=rep_state,
+            )
             result_payload["replyAttempted"] = reply.attempted
             result_payload["replyDelivered"] = reply.delivered
+            result_payload["replyStatus"] = rep_state
         return result_payload
 
 
 class TelegramPollingWorker:
-    """Fenced getUpdates long-polling worker (mutually exclusive with webhook mode)."""
+    """Fenced getUpdates long-polling worker wired into EventWorkerSupervisor (R8-05)."""
 
     def __init__(
         self,
@@ -787,15 +1545,98 @@ class TelegramPollingWorker:
         service: TelegramChannelService,
         *,
         worker_id: str = "telegram-poller",
+        process_role: str = "api",
         lease_seconds: int = 30,
+        governor: Any | None = None,
     ) -> None:
         self._db = db
         self._service = service
         self._worker_id = worker_id[:128]
+        self._process_role = process_role
         self._lease_seconds = max(10, min(int(lease_seconds), 300))
+        self._governor = governor
+
+    def poll_active_bots_for_tenant(
+        self,
+        *,
+        tenant_id: str,
+        max_bots: int = 4,
+        now: datetime | None = None,
+    ) -> dict[str, Any]:
+        """Discover and poll active mode='polling' bots for a tenant under durable lease + attestation + governor."""
+        eval_now = (now or datetime.now(UTC)).astimezone(UTC)
+        admit = config.check_untrusted_admission_allowed(self._process_role)
+        if not admit.allowed:
+            return {"polledBots": 0, "processed": 0, "skippedReason": admit.revoked_reason or "ATTESTATION_DENIED"}
+        if self._governor is not None:
+            can_claim, reason = self._governor.can_claim()
+            if not can_claim:
+                return {"polledBots": 0, "processed": 0, "skippedReason": reason}
+
+        with self._db.tx(tenant=tenant_id) as c:
+            rows = c.execute(
+                """
+                SELECT bot_ref
+                  FROM agent.telegram_bot_configs
+                 WHERE tenant_id = %s::uuid
+                   AND mode = 'polling'
+                   AND active = true
+                   AND (poll_backoff_until IS NULL OR poll_backoff_until <= %s)
+                 ORDER BY updated_at ASC
+                 LIMIT %s
+                """,
+                (tenant_id, eval_now, max(1, min(int(max_bots), 20))),
+            ).fetchall()
+
+        polled_bots = 0
+        total_processed = 0
+        for row in rows:
+            res = self.poll_bot_once(tenant_id=tenant_id, bot_ref=str(row["bot_ref"]), now=eval_now)
+            if res.get("polled"):
+                polled_bots += 1
+            total_processed += int(res.get("processed", 0))
+        return {"polledBots": polled_bots, "processed": total_processed}
+
+    def _verify_lease_and_bot_active(
+        self,
+        *,
+        tenant_id: str,
+        bot_ref: str,
+        lease_epoch: int,
+        config_generation: int,
+        now: datetime,
+    ) -> bool:
+        admit = config.check_untrusted_admission_allowed(self._process_role)
+        if not admit.allowed:
+            return False
+        with self._db.tx(tenant=tenant_id) as c:
+            row = c.execute(
+                """
+                SELECT 1
+                  FROM agent.telegram_bot_configs
+                 WHERE tenant_id = %s::uuid
+                   AND bot_ref = %s
+                   AND mode = 'polling'
+                   AND active = true
+                   AND config_generation = %s
+                   AND poll_lease_owner = %s
+                   AND poll_lease_epoch = %s
+                   AND poll_lease_expires_at > %s
+                """,
+                (tenant_id, bot_ref, config_generation, self._worker_id, lease_epoch, now),
+            ).fetchone()
+        return row is not None
 
     def poll_bot_once(self, *, tenant_id: str, bot_ref: str, now: datetime | None = None) -> dict[str, Any]:
         eval_now = (now or datetime.now(UTC)).astimezone(UTC)
+        admit = config.check_untrusted_admission_allowed(self._process_role)
+        if not admit.allowed:
+            return {"polled": False, "reason": admit.revoked_reason or "ATTESTATION_DENIED", "processed": 0}
+        if self._governor is not None:
+            can_claim, reason = self._governor.can_claim()
+            if not can_claim:
+                return {"polled": False, "reason": reason, "processed": 0}
+
         exp = eval_now + timedelta(seconds=self._lease_seconds)
         with self._db.tx(tenant=tenant_id) as c:
             row = c.execute(
@@ -809,17 +1650,21 @@ class TelegramPollingWorker:
                    AND bot_ref = %s
                    AND mode = 'polling'
                    AND active = true
+                   AND (poll_backoff_until IS NULL OR poll_backoff_until <= %s)
                    AND (poll_lease_expires_at IS NULL OR poll_lease_expires_at <= %s OR poll_lease_owner = %s)
-                RETURNING bot_token_nonce, bot_token_ciphertext, bot_token_key_id,
-                          api_base_url, last_update_id, poll_lease_epoch
+                RETURNING owner_user_id::text, workspace_id::text, config_generation,
+                          bot_token_nonce, bot_token_ciphertext, bot_token_key_id,
+                          api_base_url, last_update_id, poll_lease_epoch, consecutive_poll_failures
                 """,
-                (self._worker_id, exp, tenant_id, bot_ref, eval_now, self._worker_id),
+                (self._worker_id, exp, tenant_id, bot_ref, eval_now, eval_now, self._worker_id),
             ).fetchone()
         if row is None:
             return {"polled": False, "reason": "NOT_POLLING_OR_LEASE_HELD", "processed": 0}
 
         lease_epoch = int(row["poll_lease_epoch"])
+        config_gen = int(row["config_generation"])
         last_update_id = int(row["last_update_id"])
+        prev_failures = int(row["consecutive_poll_failures"] or 0)
         try:
             token = _decrypt_bot_token(
                 nonce=row["bot_token_nonce"],
@@ -831,43 +1676,121 @@ class TelegramPollingWorker:
             if not token:
                 return {"polled": False, "reason": "BOT_TOKEN_MISSING", "processed": 0}
 
-            status, body = self._service._bot_api_call(
+            status, body, unknown = self._service._bot_api_call(
+                tenant_id=tenant_id,
+                owner_user_id=str(row["owner_user_id"]),
+                workspace_id=str(row["workspace_id"]),
                 api_base_url=str(row["api_base_url"] or DEFAULT_TELEGRAM_API_BASE),
                 bot_token=token,
                 method_name="getUpdates",
                 payload={"offset": last_update_id + 1, "limit": 25, "timeout": 0},
             )
-            if status != 200 or not bool(body.get("ok", False)):
-                return {"polled": True, "processed": 0, "errorCode": f"TELEGRAM_HTTP_{status}"}
-
-            updates = list(body.get("result") or [])
-            processed = 0
-            max_uid = last_update_id
-            errors: list[str] = []
-            for upd in updates:
-                if not isinstance(upd, dict):
-                    continue
-                uid = upd.get("update_id")
-                if isinstance(uid, int) and uid > max_uid:
-                    max_uid = uid
-                try:
-                    self._service.process_bot_update(tenant_id=tenant_id, bot_ref=bot_ref, update=upd)
-                    processed += 1
-                except TelegramChannelError as exc:
-                    errors.append(exc.code)
-
-            if max_uid > last_update_id:
+            if unknown or status != 200 or not bool(body.get("ok", False)):
+                next_fail = prev_failures + 1
+                backoff_s = min(300, 5 * (2 ** min(next_fail - 1, 6)))
                 with self._db.tx(tenant=tenant_id) as c:
                     c.execute(
                         """
                         UPDATE agent.telegram_bot_configs
-                           SET last_update_id = GREATEST(last_update_id, %s), updated_at = now()
+                           SET consecutive_poll_failures = %s,
+                               poll_backoff_until = %s,
+                               updated_at = now()
                          WHERE tenant_id = %s::uuid AND bot_ref = %s
                            AND poll_lease_owner = %s AND poll_lease_epoch = %s
                         """,
-                        (max_uid, tenant_id, bot_ref, self._worker_id, lease_epoch),
+                        (
+                            next_fail,
+                            eval_now + timedelta(seconds=backoff_s),
+                            tenant_id,
+                            bot_ref,
+                            self._worker_id,
+                            lease_epoch,
+                        ),
                     )
-            return {"polled": True, "processed": processed, "lastUpdateId": max_uid, "errors": errors}
+                return {
+                    "polled": True,
+                    "processed": 0,
+                    "errorCode": "TELEGRAM_TRANSPORT_UNKNOWN" if unknown else f"TELEGRAM_HTTP_{status}",
+                    "backoffSeconds": backoff_s,
+                }
+
+            updates = [u for u in list(body.get("result") or []) if isinstance(u, dict)]
+            updates.sort(key=lambda u: int(u.get("update_id") or 0))
+            processed = 0
+            contiguous_acked_uid = last_update_id
+            blocked_retryable = False
+            errors: list[str] = []
+
+            for upd in updates:
+                # R8-05: Immediately stop if lease expired, mode changed, paused/revoked, or attestation revoked.
+                if not self._verify_lease_and_bot_active(
+                    tenant_id=tenant_id,
+                    bot_ref=bot_ref,
+                    lease_epoch=lease_epoch,
+                    config_generation=config_gen,
+                    now=datetime.now(UTC),
+                ):
+                    errors.append("POLL_LEASE_OR_BOT_STALE")
+                    blocked_retryable = True
+                    break
+
+                uid = upd.get("update_id")
+                try:
+                    self._service.process_bot_update(
+                        tenant_id=tenant_id,
+                        bot_ref=bot_ref,
+                        update=upd,
+                        expected_config_generation=config_gen,
+                        worker_id=self._worker_id,
+                    )
+                    processed += 1
+                    if not blocked_retryable and isinstance(uid, int) and uid > contiguous_acked_uid:
+                        contiguous_acked_uid = uid
+                except TelegramChannelError as exc:
+                    errors.append(exc.code)
+                    if exc.retryable:
+                        # R8-05: Never skip retryable updates; stop advancing offset before this update_id!
+                        blocked_retryable = True
+                        break
+                    if not blocked_retryable and isinstance(uid, int) and uid > contiguous_acked_uid:
+                        contiguous_acked_uid = uid
+
+            with self._db.tx(tenant=tenant_id) as c:
+                if contiguous_acked_uid > last_update_id:
+                    upd_row = c.execute(
+                        """
+                        UPDATE agent.telegram_bot_configs
+                           SET last_update_id = GREATEST(last_update_id, %s),
+                               consecutive_poll_failures = 0,
+                               poll_backoff_until = NULL,
+                               updated_at = now()
+                         WHERE tenant_id = %s::uuid AND bot_ref = %s
+                           AND mode = 'polling' AND active = true AND config_generation = %s
+                           AND poll_lease_owner = %s AND poll_lease_epoch = %s
+                           AND poll_lease_expires_at > now()
+                        RETURNING last_update_id
+                        """,
+                        (contiguous_acked_uid, tenant_id, bot_ref, config_gen, self._worker_id, lease_epoch),
+                    ).fetchone()
+                    if upd_row is None:
+                        errors.append("OFFSET_CAS_FENCED")
+                elif not blocked_retryable:
+                    c.execute(
+                        """
+                        UPDATE agent.telegram_bot_configs
+                           SET consecutive_poll_failures = 0, poll_backoff_until = NULL, updated_at = now()
+                         WHERE tenant_id = %s::uuid AND bot_ref = %s
+                           AND poll_lease_owner = %s AND poll_lease_epoch = %s
+                        """,
+                        (tenant_id, bot_ref, self._worker_id, lease_epoch),
+                    )
+            return {
+                "polled": True,
+                "processed": processed,
+                "lastUpdateId": contiguous_acked_uid,
+                "blockedRetryable": blocked_retryable,
+                "errors": errors,
+            }
         finally:
             with self._db.tx(tenant=tenant_id) as c:
                 c.execute(

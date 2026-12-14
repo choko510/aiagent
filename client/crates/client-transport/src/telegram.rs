@@ -8,6 +8,8 @@ use serde::{Deserialize, Serialize};
 
 pub const ROUTE_TELEGRAM_STATUS: &str = "/v1/channels/telegram/status";
 pub const ROUTE_TELEGRAM_BOT_CONFIGURE: &str = "/v1/channels/telegram/bot/configure";
+pub const ROUTE_TELEGRAM_BOT_WEBHOOK_REGISTER: &str = "/v1/channels/telegram/bot/webhook/register";
+pub const ROUTE_TELEGRAM_BOT_REVOKE: &str = "/v1/channels/telegram/bot/revoke";
 pub const ROUTE_TELEGRAM_PAIRING_CHALLENGE: &str = "/v1/channels/telegram/pairing/challenge";
 pub const ROUTE_TELEGRAM_PAIRING_COMPLETE: &str = "/v1/channels/telegram/pairing/complete";
 pub const ROUTE_TELEGRAM_PAIRING_REVOKE: &str = "/v1/channels/telegram/pairing/revoke";
@@ -72,6 +74,10 @@ pub struct TelegramBotStatusDto {
     pub active: bool,
     pub last_update_id: i64,
     #[serde(default)]
+    pub config_generation: Option<i64>,
+    #[serde(default)]
+    pub webhook_registered_at: Option<String>,
+    #[serde(default)]
     pub updated_at: Option<String>,
     #[serde(default)]
     pub revoked_at: Option<String>,
@@ -86,6 +92,12 @@ pub struct TelegramPairingStatusDto {
     pub telegram_user_id: Option<i64>,
     pub chat_type: String,
     pub active: bool,
+    #[serde(default)]
+    pub pairing_generation: Option<i64>,
+    #[serde(default)]
+    pub verified_via_bot_update: Option<bool>,
+    #[serde(default)]
+    pub reauth_required: Option<bool>,
     #[serde(default)]
     pub paired_at: Option<String>,
     #[serde(default)]

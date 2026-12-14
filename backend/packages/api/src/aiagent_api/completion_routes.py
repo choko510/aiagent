@@ -141,6 +141,20 @@ class TelegramBotConfigureIn(BaseModel):
     api_base_url: str | None = Field(default=None, max_length=512)
 
 
+class TelegramChallengeIn(BaseModel):
+    bot_ref: str = Field(default="default", min_length=1, max_length=64, pattern="^[a-zA-Z0-9._-]+$")
+
+
+class TelegramWebhookRegisterIn(BaseModel):
+    bot_ref: str = Field(default="default", min_length=1, max_length=64, pattern="^[a-zA-Z0-9._-]+$")
+    webhook_url: str = Field(min_length=8, max_length=512)
+    webhook_secret: str = Field(min_length=16, max_length=256)
+
+
+class TelegramBotRevokeIn(BaseModel):
+    bot_ref: str = Field(default="default", min_length=1, max_length=64, pattern="^[a-zA-Z0-9._-]+$")
+
+
 class TelegramRevokeIn(BaseModel):
     chat_id: int
 
@@ -173,16 +187,12 @@ class TelegramInboundIn(BaseModel):
 
 
 def _telegram_secret() -> bytes:
-    raw = os.environ.get("AIAGENT_TELEGRAM_PAIRING_SECRET", "").strip()
-    if len(raw) >= 16:
-        return raw.encode("utf-8")
-    if config.profile() == "production":
-        raise HTTPException(status_code=503, detail="telegram pairing secret not configured")
-    # Non-production ephemeral per-process fallback (never hardcoded in production)
-    return _DEV_EPHEMERAL_TG_SECRET
+    from aiagent_connectors.telegram_service import TelegramChannelError, _telegram_pairing_secret
 
-
-_DEV_EPHEMERAL_TG_SECRET = secrets.token_bytes(32)
+    try:
+        return _telegram_pairing_secret()
+    except TelegramChannelError as exc:
+        raise HTTPException(status_code=exc.http_status, detail=exc.code) from exc
 
 
 def _sign_tg_challenge(secret: bytes, tenant_id: str, user_id: str, workspace_id: str, nonce: str) -> str:
@@ -562,24 +572,45 @@ def build_completion_router(
         return {"flushed": flushed, "count": len(flushed)}
 
     @router.post("/v1/channels/telegram/pairing/challenge", response_model=TelegramChallengeOut)
-    async def telegram_pairing_challenge(sc: S) -> TelegramChallengeOut:
+    async def telegram_pairing_challenge(sc: S, body: TelegramChallengeIn | None = None) -> TelegramChallengeOut:
         secret = _telegram_secret()
         nonce = secrets.token_hex(16)
+        bot_ref = body.bot_ref if body is not None else "default"
         token = _sign_tg_challenge(secret, str(sc.tenant_id), str(sc.user_id), str(sc.workspace_id), nonce)
         with get_db().tx(tenant=sc.tenant_id) as conn:
             conn.execute(
                 """
-                INSERT INTO agent.telegram_pairing_challenges (tenant_id, nonce, owner_user_id, workspace_id, expires_at)
-                VALUES (%s::uuid, %s, %s::uuid, %s::uuid, now() + interval '10 minutes')
+                INSERT INTO agent.telegram_pairing_challenges (
+                  tenant_id, nonce, owner_user_id, workspace_id, bot_ref, expires_at
+                )
+                VALUES (%s::uuid, %s, %s::uuid, %s::uuid, %s, now() + interval '10 minutes')
                 """,
-                (str(sc.tenant_id), nonce, str(sc.user_id), str(sc.workspace_id)),
+                (str(sc.tenant_id), nonce, str(sc.user_id), str(sc.workspace_id), bot_ref),
             )
         return TelegramChallengeOut(nonce=nonce, token=token)
 
     def _tg_service() -> "TelegramChannelService":
+        from aiagent_connectors.channel_egress import make_sentinel_channel_permit_issuer
+        from aiagent_connectors.quota import CampFQuotaPort, PostgresConnectorQuotaLedger
         from aiagent_connectors.telegram_service import TelegramChannelService
 
-        return TelegramChannelService(get_db())
+        db = get_db()
+        permit_issuer = None
+        ep = os.environ.get("AIAGENT_SENTINEL_ENDPOINT", "").strip()
+        key = config.secret("AIAGENT_API_SENTINEL_RPC_KEY", required=False)
+        if ep and key is not None:
+            from aiagent_core.rpc import RpcClient
+            from aiagent_gateways.sentinel_port import RpcSentinel
+
+            permit_issuer = make_sentinel_channel_permit_issuer(
+                RpcSentinel(RpcClient(ep, "api", bytes.fromhex(key.reveal())))
+            )
+        return TelegramChannelService(
+            db,
+            permit_issuer=permit_issuer,
+            quota_port=CampFQuotaPort(PostgresConnectorQuotaLedger(db)),
+            process_role="api",
+        )
 
     @router.post("/v1/channels/telegram/bot/configure")
     async def telegram_bot_configure(body: TelegramBotConfigureIn, sc: S) -> dict[str, Any]:
@@ -597,33 +628,124 @@ def build_completion_router(
         except TelegramChannelError as exc:
             raise HTTPException(status_code=exc.http_status, detail=exc.code) from exc
 
+    @router.post("/v1/channels/telegram/bot/webhook/register")
+    async def telegram_bot_webhook_register(body: TelegramWebhookRegisterIn, sc: S) -> dict[str, Any]:
+        from aiagent_connectors.telegram_service import TelegramChannelError
+
+        try:
+            return _tg_service().register_webhook(
+                sc,
+                bot_ref=body.bot_ref,
+                webhook_url=body.webhook_url,
+                webhook_secret=body.webhook_secret,
+            )
+        except TelegramChannelError as exc:
+            raise HTTPException(status_code=exc.http_status, detail=exc.code) from exc
+
+    @router.post("/v1/channels/telegram/bot/revoke")
+    async def telegram_bot_revoke(body: TelegramBotRevokeIn, sc: S) -> dict[str, Any]:
+        from aiagent_connectors.telegram_service import TelegramChannelError
+
+        try:
+            return _tg_service().revoke_bot(sc, bot_ref=body.bot_ref)
+        except TelegramChannelError as exc:
+            raise HTTPException(status_code=exc.http_status, detail=exc.code) from exc
+
     @router.post("/v1/channels/telegram/pairing/complete")
     async def telegram_pairing_complete(body: TelegramPairIn, sc: S) -> dict[str, Any]:
         secret = _telegram_secret()
         expected = _sign_tg_challenge(secret, str(sc.tenant_id), str(sc.user_id), str(sc.workspace_id), body.nonce)
         if not hmac.compare_digest(expected, body.token):
             raise HTTPException(status_code=403, detail="invalid pairing token")
+        eff_profile = config.profile()
         with get_db().tx(tenant=sc.tenant_id) as conn:
+            bot_row = conn.execute(
+                """
+                SELECT active, config_generation
+                  FROM agent.telegram_bot_configs
+                 WHERE tenant_id = %s::uuid AND bot_ref = %s
+                """,
+                (str(sc.tenant_id), body.bot_ref),
+            ).fetchone()
+            require_bot_proof = (eff_profile == "production") or (bot_row is not None)
+
             ch = conn.execute(
+                """
+                SELECT nonce, bot_ref, verified_chat_id, verified_telegram_user_id,
+                       verified_chat_type, verified_at, consumed_at, expires_at < now() AS expired
+                  FROM agent.telegram_pairing_challenges
+                 WHERE tenant_id = %s::uuid AND nonce = %s
+                   AND owner_user_id = %s::uuid AND workspace_id = %s::uuid
+                 FOR UPDATE
+                """,
+                (str(sc.tenant_id), body.nonce, str(sc.user_id), str(sc.workspace_id)),
+            ).fetchone()
+            if ch is None or bool(ch["expired"]):
+                raise HTTPException(status_code=403, detail="pairing challenge expired, unknown, or already consumed")
+
+            # R8-03: Never trust client-supplied telegram_user_id alone when a bot is configured or in production.
+            if require_bot_proof:
+                if (
+                    ch["verified_at"] is None
+                    or ch["verified_chat_id"] is None
+                    or ch["verified_telegram_user_id"] is None
+                    or int(ch["verified_chat_id"]) != int(body.chat_id)
+                ):
+                    raise HTTPException(
+                        status_code=403,
+                        detail="TELEGRAM_BOT_UPDATE_VERIFICATION_REQUIRED",
+                    )
+                if body.telegram_user_id is not None and int(body.telegram_user_id) != int(
+                    ch["verified_telegram_user_id"]
+                ):
+                    raise HTTPException(status_code=403, detail="TELEGRAM_USER_IDENTITY_MISMATCH")
+                return {
+                    "paired": True,
+                    "verifiedViaBotUpdate": True,
+                    "chatId": int(ch["verified_chat_id"]),
+                    "botRef": str(ch["bot_ref"]),
+                    "telegramUserId": int(ch["verified_telegram_user_id"]),
+                }
+
+            if ch["consumed_at"] is not None:
+                raise HTTPException(status_code=403, detail="pairing challenge expired, unknown, or already consumed")
+
+            # Block cross-owner/workspace overwrite even in legacy test-only path.
+            existing_pair = conn.execute(
+                """
+                SELECT owner_user_id::text, workspace_id::text, active
+                  FROM agent.telegram_pairings
+                 WHERE tenant_id = %s::uuid AND chat_id = %s
+                 FOR UPDATE
+                """,
+                (str(sc.tenant_id), body.chat_id),
+            ).fetchone()
+            if (
+                existing_pair is not None
+                and bool(existing_pair["active"])
+                and (
+                    str(existing_pair["owner_user_id"]) != str(sc.user_id)
+                    or str(existing_pair["workspace_id"]) != str(sc.workspace_id)
+                )
+            ):
+                raise HTTPException(status_code=403, detail="PAIRING_OWNERSHIP_CONFLICT")
+
+            conn.execute(
                 """
                 UPDATE agent.telegram_pairing_challenges
                    SET consumed_at = now()
                  WHERE tenant_id = %s::uuid AND nonce = %s
-                   AND owner_user_id = %s::uuid AND workspace_id = %s::uuid
-                   AND consumed_at IS NULL AND expires_at > now()
-                RETURNING nonce
                 """,
-                (str(sc.tenant_id), body.nonce, str(sc.user_id), str(sc.workspace_id)),
-            ).fetchone()
-            if ch is None:
-                raise HTTPException(status_code=403, detail="pairing challenge expired, unknown, or already consumed")
+                (str(sc.tenant_id), body.nonce),
+            )
             conn.execute(
                 """
                 INSERT INTO agent.telegram_pairings (
                   tenant_id, chat_id, owner_user_id, workspace_id,
-                  bot_ref, telegram_user_id, chat_type, active, paired_at, revoked_at
+                  bot_ref, telegram_user_id, chat_type, active,
+                  pairing_generation, bot_config_generation, verified_via_bot_update, paired_at, revoked_at
                 )
-                VALUES (%s::uuid, %s, %s::uuid, %s::uuid, %s, %s, %s, true, now(), NULL)
+                VALUES (%s::uuid, %s, %s::uuid, %s::uuid, %s, %s, %s, true, 1, 1, false, now(), NULL)
                 ON CONFLICT (tenant_id, chat_id) DO UPDATE
                    SET owner_user_id = EXCLUDED.owner_user_id,
                        workspace_id = EXCLUDED.workspace_id,
@@ -631,6 +753,8 @@ def build_completion_router(
                        telegram_user_id = EXCLUDED.telegram_user_id,
                        chat_type = EXCLUDED.chat_type,
                        active = true,
+                       pairing_generation = agent.telegram_pairings.pairing_generation + 1,
+                       verified_via_bot_update = false,
                        revoked_at = NULL
                 """,
                 (
@@ -645,6 +769,7 @@ def build_completion_router(
             )
         return {
             "paired": True,
+            "verifiedViaBotUpdate": False,
             "chatId": body.chat_id,
             "botRef": body.bot_ref,
             "telegramUserId": body.telegram_user_id,

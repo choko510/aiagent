@@ -623,6 +623,10 @@ class PollCoordinator:
         owner_user_id: str,
         subscription_id: str,
         adapter: ConnectorPollPort,
+        lease_owner: str | None = None,
+        lease_epoch: int | None = None,
+        expected_generation: int | None = None,
+        expected_restore_incarnation: int | None = None,
         now: datetime | None = None,
     ) -> dict[str, Any]:
         eval_now = (now or datetime.now(UTC)).astimezone(UTC)
@@ -631,6 +635,24 @@ class PollCoordinator:
         )
         if sub.status != "enabled":
             return {"polled": False, "reason": "SUBSCRIPTION_NOT_ENABLED", "enqueued": 0}
+        eff_gen = expected_generation if expected_generation is not None else int(sub.generation)
+        verify_fn = getattr(self._service.store, "verify_poll_lease_active", None)
+        fenced = any(
+            x is not None for x in (lease_owner, lease_epoch, expected_generation, expected_restore_incarnation)
+        )
+        if fenced and callable(verify_fn):
+            ok_lease, lease_reason = verify_fn(
+                tenant_id,
+                subscription_id,
+                expected_generation=eff_gen,
+                expected_lease_owner=lease_owner,
+                expected_lease_epoch=lease_epoch,
+                expected_restore_incarnation=expected_restore_incarnation,
+                now=eval_now,
+            )
+            if not ok_lease:
+                return {"polled": False, "fenced": True, "reason": lease_reason, "enqueued": 0}
+
         cursor = sub.cursor_state or CursorState()
         if cursor.backoff_until is not None and eval_now < cursor.backoff_until.astimezone(UTC):
             return {"polled": False, "reason": "BACKOFF_ACTIVE", "enqueued": 0}
@@ -639,27 +661,72 @@ class PollCoordinator:
         enqueued = 0
         duplicates = 0
         for ev in result.events:
+            # R8-07: Re-verify lease, subscription generation, active status, and restore incarnation before accepting.
+            if fenced and callable(verify_fn):
+                ok_lease, lease_reason = verify_fn(
+                    tenant_id,
+                    subscription_id,
+                    expected_generation=eff_gen,
+                    expected_lease_owner=lease_owner,
+                    expected_lease_epoch=lease_epoch,
+                    expected_restore_incarnation=expected_restore_incarnation,
+                    now=eval_now,
+                )
+                if not ok_lease:
+                    return {
+                        "polled": False,
+                        "fenced": True,
+                        "reason": lease_reason,
+                        "enqueued": enqueued,
+                        "duplicates": duplicates,
+                        "cursorAdvanced": False,
+                    }
+            # R8-02 / R8-07: If event persistence raises, never advance cursor.
             outcome = self._service.ingest_normalized_event(sub, ev, now=eval_now)
             if outcome == "accepted":
                 enqueued += 1
             elif outcome == "duplicate":
                 duplicates += 1
+            elif outcome not in ("accepted", "duplicate"):
+                return {
+                    "polled": True,
+                    "coverage": "partial",
+                    "errorCode": f"EVENT_ACCEPT_REJECTED:{outcome}",
+                    "enqueued": enqueued,
+                    "duplicates": duplicates,
+                    "cursorAdvanced": False,
+                }
 
         elig: Literal["ok", "auth_required", "blocked_eligibility"] = (
             "auth_required" if result.error_code == "AUTH_REQUIRED" else "ok"
         )
-        self._service.store.update_cursor_state(
+        updated = self._service.store.update_cursor_state(
             tenant_id,
             subscription_id,
             cursor=result.next_cursor,
             eligibility_state=elig,
             last_error_code=result.error_code,
+            expected_generation=eff_gen if fenced else None,
+            expected_lease_owner=lease_owner,
+            expected_lease_epoch=lease_epoch,
+            expected_restore_incarnation=expected_restore_incarnation,
+            now=eval_now,
         )
+        if updated is False:
+            return {
+                "polled": False,
+                "fenced": True,
+                "reason": "CURSOR_CAS_FENCED",
+                "enqueued": enqueued,
+                "duplicates": duplicates,
+                "cursorAdvanced": False,
+            }
         return {
             "polled": True,
             "coverage": result.coverage,
             "errorCode": result.error_code,
             "enqueued": enqueued,
             "duplicates": duplicates,
+            "cursorAdvanced": True,
             "cursor": result.next_cursor.model_dump(mode="json"),
         }

@@ -502,8 +502,44 @@ def test_r3_telegram_bidirectional_webhook_polling_commands_approval_and_revoke_
             )
             assert r_cfg.status_code == 200, r_cfg.text
 
-            # 2. Pair chat_id=555001 with numeric telegram_user_id=777001
-            ch = client.post("/v1/channels/telegram/pairing/challenge", headers=hdr_a).json()
+            # 2. Pair chat_id=555001 with numeric telegram_user_id=777001 via real Bot Update proof (R8-03)
+            ch = client.post(
+                "/v1/channels/telegram/pairing/challenge",
+                headers=hdr_a,
+                json={"bot_ref": "bot-alpha"},
+            ).json()
+            # Direct /pairing/complete before Bot Update MUST fail closed!
+            r_unverified = client.post(
+                "/v1/channels/telegram/pairing/complete",
+                headers=hdr_a,
+                json={
+                    "chat_id": 555001,
+                    "nonce": ch["nonce"],
+                    "token": ch["token"],
+                    "bot_ref": "bot-alpha",
+                    "telegram_user_id": 777001,
+                },
+            )
+            assert r_unverified.status_code == 403
+            assert r_unverified.json()["detail"] == "TELEGRAM_BOT_UPDATE_VERIFICATION_REQUIRED"
+
+            # Real Telegram Bot Update /pair verifies ownership of chat_id=555001 & user=777001
+            r_bot_pair = client.post(
+                "/api/channels/telegram/bot-alpha/webhook",
+                headers={"X-Telegram-Bot-Api-Secret-Token": bot_secret},
+                json={
+                    "update_id": 99,
+                    "message": {
+                        "chat": {"id": 555001, "type": "private"},
+                        "from": {"id": 777001},
+                        "text": f"/pair {ch['nonce']} {ch['token']}",
+                    },
+                },
+            )
+            assert r_bot_pair.status_code == 200, r_bot_pair.text
+            assert r_bot_pair.json().get("paired") is True
+
+            # Completing via API after Bot Update is idempotent and returns paired=True
             r_pair = client.post(
                 "/v1/channels/telegram/pairing/complete",
                 headers=hdr_a,
@@ -568,7 +604,7 @@ def test_r3_telegram_bidirectional_webhook_polling_commands_approval_and_revoke_
                     "message": {"chat": {"id": 555001}, "from": {"id": 777001}, "text": "/task Duplicate"},
                 },
             )
-            assert r_dup.status_code == 409
+            assert r_dup.status_code == 200 and r_dup.json().get("duplicate") is True
 
             # 7. /pause -> /resume -> /cancel via webhook
             r_pause = client.post(
@@ -752,27 +788,34 @@ def test_r3_telegram_bidirectional_webhook_polling_commands_approval_and_revoke_
             )
             assert r_wh_conflict.status_code == 409
 
-            ch2 = client.post("/v1/channels/telegram/pairing/challenge", headers=hdr_a).json()
-            client.post(
-                "/v1/channels/telegram/pairing/complete",
+            ch2 = client.post(
+                "/v1/channels/telegram/pairing/challenge",
                 headers=hdr_a,
-                json={
-                    "chat_id": 555002,
-                    "nonce": ch2["nonce"],
-                    "token": ch2["token"],
-                    "bot_ref": "bot-poll",
-                    "telegram_user_id": 777002,
-                },
-            )
-            polled_updates.append(
-                {
-                    "update_id": 301,
-                    "message": {"chat": {"id": 555002}, "from": {"id": 777002}, "text": "/task Polled task"},
-                }
+                json={"bot_ref": "bot-poll"},
+            ).json()
+            polled_updates.extend(
+                [
+                    {
+                        "update_id": 300,
+                        "message": {
+                            "chat": {"id": 555002, "type": "private"},
+                            "from": {"id": 777002},
+                            "text": f"/pair {ch2['nonce']} {ch2['token']}",
+                        },
+                    },
+                    {
+                        "update_id": 301,
+                        "message": {
+                            "chat": {"id": 555002, "type": "private"},
+                            "from": {"id": 777002},
+                            "text": "/task Polled task",
+                        },
+                    },
+                ]
             )
             poller = TelegramPollingWorker(dbs["api"], tg_svc, worker_id="tg-poll-1")
             p_res = poller.poll_bot_once(tenant_id=ctx_a["tenant_id"], bot_ref="bot-poll")
-            assert p_res["polled"] is True and p_res["processed"] == 1 and p_res["lastUpdateId"] == 301
+            assert p_res["polled"] is True and p_res["processed"] == 2 and p_res["lastUpdateId"] == 301
 
         # Cross-tenant RLS isolation on telegram_bot_configs
         with dbs["api"].tx(tenant=ctx_b["tenant_id"]) as c:
@@ -989,7 +1032,13 @@ def test_r5_event_task_notification_e2e_quiet_hours_and_dedup_pg(
 
         # 7. Quiet hours check: 01:00 JST (16:00 UTC) defers NORMAL_UPDATE to digest queue,
         #    while REQUIRED_ALERT is NEVER suppressed!
+        #    (Reset terminal_notified_at between scenarios to simulate distinct event tasks.)
         quiet_utc = datetime(2026, 12, 14, 16, 0, 0, tzinfo=UTC)
+        with dbs["api"].tx(tenant=ctx["tenant_id"]) as c:
+            c.execute(
+                "UPDATE agent.event_dispatch_receipts SET terminal_notified_at = NULL WHERE tenant_id=%s AND task_id=%s",
+                (ctx["tenant_id"], processed.task_id),
+            )
         r_quiet = notify_event_task_terminal(
             dbs["runtime"],
             tenant_id=ctx["tenant_id"],
@@ -1000,6 +1049,11 @@ def test_r5_event_task_notification_e2e_quiet_hours_and_dedup_pg(
             now_utc=quiet_utc,
         )
         assert r_quiet is not None and r_quiet["deliveryStatus"] == "DEFERRED_DIGEST"
+        with dbs["api"].tx(tenant=ctx["tenant_id"]) as c:
+            c.execute(
+                "UPDATE agent.event_dispatch_receipts SET terminal_notified_at = NULL WHERE tenant_id=%s AND task_id=%s",
+                (ctx["tenant_id"], processed.task_id),
+            )
 
         with dbs["api"].tx(tenant=ctx["tenant_id"]) as c:
             c.execute(
@@ -1083,6 +1137,12 @@ def test_r6_r7_durable_ordering_goal_authority_retention_privacy_erasure_and_rls
         goal_id=goal_id,
     )
     assert ok_2 is True and reason_2 == "ACCEPTED"
+    auth1.mark_succeeded(
+        tenant_id=ctx_a["tenant_id"],
+        stream_kind="radar_plan",
+        stream_key="plan-1",
+        event_key="plan-1:r2",
+    )
 
     # 3. Simulated restart (brand-new instance on relay role): duplicate r2 & out-of-order r1 rejected!
     auth2 = PostgresEventOrderingAuthority(dbs["relay"])
@@ -1107,6 +1167,7 @@ def test_r6_r7_durable_ordering_goal_authority_retention_privacy_erasure_and_rls
         event_key="plan-1:r2-alt",
         revision=2,
         goal_id=goal_id,
+        allow_same_revision_distinct_events=False,
     )
     assert ok_ooo is False and reason_ooo == "OUT_OF_ORDER_REVISION"
 
@@ -1136,5 +1197,747 @@ def test_r6_r7_durable_ordering_goal_authority_retention_privacy_erasure_and_rls
         now=past_now,
     )
     assert ok_exp is True
+    # Default purge_expired preserves watermarks (R8-08) while deleting expired seen_keys!
     purged_seen, purged_wm = PostgresEventOrderingAuthority(dbs["ops"]).purge_expired()
-    assert purged_seen >= 1 and purged_wm >= 1
+    assert purged_seen >= 1 and purged_wm == 0
+
+
+# =============================================================================
+# R8-01 — Canonical Channel Egress Authority (Production Fail-Closed)
+# =============================================================================
+
+
+def test_r8_01_canonical_channel_egress_fail_closed_production(monkeypatch: Any) -> None:
+    import pytest
+    from aiagent_connectors.channel_egress import (
+        CanonicalChannelEgress,
+        ChannelEgressError,
+        validate_channel_base_url,
+    )
+
+    # 1. Production rejects arbitrary origin, private IP, non-HTTPS, and loopback
+    with pytest.raises(ChannelEgressError) as exc1:
+        validate_channel_base_url("google_gmail", "https://evil.example.com", profile="production")
+    assert exc1.value.code == "PRODUCTION_ORIGIN_MISMATCH"
+
+    from aiagent_connectors.contracts import ManifestValidationError
+
+    with pytest.raises(ManifestValidationError):
+        validate_channel_base_url("telegram_bot", "http://127.0.0.1:9999", profile="production")
+
+    with pytest.raises(ManifestValidationError) as exc2:
+        validate_channel_base_url("telegram_bot", "https://127.0.0.1:9999", profile="production")
+    assert exc2.value.code == "PRIVATE_ORIGIN_FORBIDDEN"
+
+    with pytest.raises(ManifestValidationError) as exc3:
+        validate_channel_base_url("google_gmail", "https://169.254.169.254", profile="production")
+    assert exc3.value.code == "PRIVATE_ORIGIN_FORBIDDEN"
+
+    # 2. Production without proxy fails closed (NO direct urllib fallback!)
+    egress_no_proxy = CanonicalChannelEgress(
+        provider_id="google_gmail",
+        control_operation="gmail_channel_read",
+        profile="production",
+        egress_proxy_url="",
+        permit_issuer=lambda _op, _t, _w, _u: "permit-tok",
+    )
+    with pytest.raises(ChannelEgressError) as exc_np:
+        egress_no_proxy.send(
+            tenant_id=uuid7(),
+            owner_user_id=uuid7(),
+            workspace_id=uuid7(),
+            base_url=None,
+            method="GET",
+            path_and_query="/gmail/v1/users/me/profile",
+            headers={},
+        )
+    assert exc_np.value.code == "EGRESS_PROXY_UNCONFIGURED"
+
+    # 3. Production without Sentinel permit issuer fails closed
+    egress_no_permit = CanonicalChannelEgress(
+        provider_id="telegram_bot",
+        control_operation="telegram_channel_api",
+        profile="production",
+        egress_proxy_url="http://egress-proxy:3128",
+        permit_issuer=None,
+    )
+    with pytest.raises(ChannelEgressError) as exc_perm:
+        egress_no_permit.send(
+            tenant_id=uuid7(),
+            owner_user_id=uuid7(),
+            workspace_id=uuid7(),
+            base_url=None,
+            method="POST",
+            path_and_query="/bot123456:SECRET/getMe",
+            headers={},
+        )
+    assert exc_perm.value.code == "SENTINEL_PERMIT_REQUIRED"
+
+    # 4. Revoked attestation fails closed before any network call
+    from types import SimpleNamespace
+
+    from aiagent_core import config as core_config
+
+    monkeypatch.setattr(
+        core_config,
+        "check_untrusted_admission_allowed",
+        lambda _role: SimpleNamespace(allowed=False, revoked_reason="ATTESTATION_REVOKED", failure_reason="REVOKED"),
+    )
+    egress_revoked = CanonicalChannelEgress(
+        provider_id="google_gmail",
+        control_operation="gmail_channel_read",
+        profile="production",
+        egress_proxy_url="http://egress-proxy:3128",
+        permit_issuer=lambda _op, _t, _w, _u: "permit-tok",
+    )
+    with pytest.raises(ChannelEgressError) as exc_att:
+        egress_revoked.send(
+            tenant_id=uuid7(),
+            owner_user_id=uuid7(),
+            workspace_id=uuid7(),
+            base_url=None,
+            method="GET",
+            path_and_query="/gmail/v1/users/me/profile",
+            headers={},
+        )
+    assert exc_att.value.code == "ATTESTATION_DENIED"
+
+
+# =============================================================================
+# R8-02 — Gmail Real Production Composition (Lazy Init, Bounded Retry, CAMP-F Quota, Cursor CAS)
+# =============================================================================
+
+
+def test_r8_02_gmail_supervisor_lazy_factory_retry_quota_and_cursor_fencing_pg(
+    dbs: dict[str, Database], monkeypatch: Any
+) -> None:
+    monkeypatch.setenv("AIAGENT_PROFILE", "test")
+    monkeypatch.setenv("AIAGENT_EVENT_INGESTION_ENABLED", "1")
+    from urllib.parse import urlparse
+
+    from aiagent_connectors.quota import CampFQuotaPort, PostgresConnectorQuotaLedger
+
+    ctx = _setup_tenant_user_ws(dbs)
+    api_store = PostgresEventIngestionStore(dbs["api"])
+    relay_store = PostgresEventIngestionStore(dbs["relay"])
+    svc_ing = EventIngestionService(api_store)
+    sub, _ = svc_ing.create_subscription(
+        tenant_id=ctx["tenant_id"],
+        owner_user_id=ctx["user_id"],
+        workspace_id=ctx["workspace_id"],
+        provider="gmail",
+        transport="connector_poll",
+        provider_stable_identity="gmail-r8-lazy-001",
+        event_types=["email_received"],
+        goal_template="Triage R8 lazy email",
+        purpose="gmail_event_monitoring",
+        consent_ref="consent-r8-gmail",
+        display_hint="R8 Lazy Gmail",
+    )
+    sub = svc_ing.transition_status(
+        tenant_id=ctx["tenant_id"],
+        owner_user_id=ctx["user_id"],
+        subscription_id=sub.subscription_id,
+        action="enable",
+        expected_revision=sub.revision,
+    )
+
+    class _R8GmailHandler(BaseHTTPRequestHandler):
+        def log_message(self, fmt: str, *args: Any) -> None:
+            return
+
+        def do_GET(self) -> None:
+            parsed = urlparse(self.path)
+            if parsed.path.endswith("/profile"):
+                body = json.dumps({"historyId": "500"}).encode()
+            elif parsed.path.endswith("/messages"):
+                body = json.dumps({"messages": [{"id": "m-r8-1"}]}).encode()
+            elif parsed.path.endswith("/history"):
+                body = json.dumps(
+                    {"history": [{"messagesAdded": [{"message": {"id": "m-r8-2"}}]}], "historyId": "501"}
+                ).encode()
+            elif "/messages/" in parsed.path:
+                mid = parsed.path.rsplit("/", 1)[-1]
+                body = json.dumps(
+                    {
+                        "id": mid,
+                        "threadId": f"th-{mid}",
+                        "labelIds": ["INBOX"],
+                        "snippet": "R8 lazy factory test",
+                        "payload": {"headers": [{"name": "Subject", "value": f"R8 Subject {mid}"}]},
+                    }
+                ).encode()
+            else:
+                self.send_response(404)
+                self.end_headers()
+                return
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(body)
+
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), _R8GmailHandler)
+    t = threading.Thread(target=srv.serve_forever, daemon=True)
+    t.start()
+    try:
+        gmail_base = f"http://127.0.0.1:{srv.server_port}"
+        quota_port = CampFQuotaPort(PostgresConnectorQuotaLedger(dbs["api"]))
+        cred_resolver = _StaticGmailCredResolver(GmailAuthGrant(access_token="ya29.r8-lazy-tok"))
+        factory_attempts = {"n": 0}
+
+        def _flaky_factory() -> dict[str, Any]:
+            factory_attempts["n"] += 1
+            if factory_attempts["n"] == 1:
+                raise RuntimeError("transient_vault_init_error")
+            return build_default_connector_pollers(
+                gmail_credential_resolver=cred_resolver,
+                gmail_api_base_url=gmail_base,
+                allow_local_http=True,
+                quota_port=quota_port,
+            )
+
+        # H-02 fix: connector_pollers is EMPTY, only factory is provided!
+        sup = EventWorkerSupervisor(
+            relay_store,
+            db=dbs["relay"],
+            worker_id="r8-lazy-worker",
+            process_role="relay",
+            connector_pollers={},
+            connector_pollers_factory=_flaky_factory,
+        )
+
+        # Cycle 1: factory fails -> bounded backoff recorded, 0 crash
+        sup.run_poll_cycle()
+        assert factory_attempts["n"] == 1
+        assert sup._poller_init_failures == 1
+        assert sup._poller_init_next_retry_at is not None
+
+        # Cycle 2 immediately: within backoff window -> skipped (bounded retry)
+        sup.run_poll_cycle()
+        assert factory_attempts["n"] == 1
+
+        # Advance past backoff -> Cycle 3 succeeds, lazily populates poller, fetches Gmail bootstrap + message!
+        sup._poller_init_next_retry_at = datetime.now(UTC) - timedelta(seconds=1)
+        sup.run_poll_cycle()
+        assert factory_attempts["n"] == 2
+        assert sup._pollers_initialized is True
+
+        # Verify CAMP-F PostgresConnectorQuotaLedger recorded real provider operations!
+        with dbs["api"].tx(tenant=ctx["tenant_id"]) as c:
+            q_ops = [
+                str(r["operation_id"])
+                for r in c.execute(
+                    "SELECT operation_id FROM agent.connector_quota_reservations"
+                    " WHERE tenant_id = %s::uuid AND provider_id = 'google_gmail'",
+                    (ctx["tenant_id"],),
+                ).fetchall()
+            ]
+        sub_check = api_store.get_subscription(ctx["tenant_id"], ctx["user_id"], sub.subscription_id)
+        assert "gmail.profile.get" in q_ops, f"q_ops={q_ops} sub={sub_check}"
+        assert "gmail.messages.get" in q_ops, f"q_ops={q_ops} sub={sub_check}"
+
+        # Verify cursor CAS fencing rejects stale lease epoch
+        from aiagent_event_ingestion.contracts import CursorState
+
+        ok_stale = relay_store.update_cursor_state(
+            ctx["tenant_id"],
+            sub.subscription_id,
+            cursor=CursorState(since_id="999"),
+            expected_lease_owner="wrong-owner",
+            expected_lease_epoch=9999,
+        )
+        assert ok_stale is False
+    finally:
+        srv.shutdown()
+
+
+# =============================================================================
+# R8-03/04/05 — Telegram Durable Inbox Crash Recovery, Cross-Owner & Polling Worker
+# =============================================================================
+
+
+def test_r8_03_04_05_telegram_durable_inbox_cross_owner_and_polling_worker_pg(
+    dbs: dict[str, Database], monkeypatch: Any
+) -> None:
+    monkeypatch.setenv("AIAGENT_PROFILE", "test")
+    monkeypatch.setenv("AIAGENT_EVENT_INGESTION_ENABLED", "1")
+    monkeypatch.setenv("AIAGENT_TELEGRAM_ALLOW_LOCAL_FIXTURE", "1")
+    import pytest
+    from aiagent_connectors.telegram_service import TelegramChannelError, TelegramChannelService, TelegramPollingWorker
+
+    ctx_a = _setup_tenant_user_ws(dbs)
+    # Create second owner in SAME tenant
+    user_b = uuid7()
+    ws_b = uuid7()
+    with dbs["owner"].tx() as c:
+        c.execute("INSERT INTO agent.users(id) VALUES (%s)", (user_b,))
+        c.execute(
+            "INSERT INTO agent.tenant_memberships(tenant_id, user_id, role_code) VALUES (%s,%s,'member')",
+            (ctx_a["tenant_id"], user_b),
+        )
+        c.execute(
+            "INSERT INTO agent.workspaces(tenant_id, id, owner_user_id) VALUES (%s,%s,%s)",
+            (ctx_a["tenant_id"], ws_b, user_b),
+        )
+
+    tg_state: dict[str, Any] = {"sent": [], "updates": []}
+
+    class _R8TgHandler(BaseHTTPRequestHandler):
+        def log_message(self, fmt: str, *args: Any) -> None:
+            return
+
+        def do_POST(self) -> None:
+            length = int(self.headers.get("Content-Length", "0"))
+            raw = self.rfile.read(length) if length > 0 else b"{}"
+            payload = json.loads(raw.decode("utf-8")) if raw else {}
+            if self.path.endswith("/sendMessage"):
+                tg_state["sent"].append(payload)
+                resp = {"ok": True, "result": {"message_id": len(tg_state["sent"])}}
+            elif self.path.endswith("/getUpdates"):
+                offset = int(payload.get("offset", 0))
+                batch = [u for u in tg_state["updates"] if int(u["update_id"]) >= offset]
+                resp = {"ok": True, "result": batch}
+            else:
+                resp = {"ok": True, "result": True}
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(json.dumps(resp).encode("utf-8"))
+
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), _R8TgHandler)
+    t = threading.Thread(target=srv.serve_forever, daemon=True)
+    t.start()
+    try:
+        tg_base = f"http://127.0.0.1:{srv.server_port}"
+        svc = TelegramChannelService(dbs["api"], profile="test", allow_local_http=True)
+        svc.configure_bot(
+            ctx_a["scope"],
+            bot_ref="bot-r8",
+            bot_token="123456:R8_POLL_TOKEN",
+            webhook_secret="",
+            mode="polling",
+            api_base_url=tg_base,
+        )
+
+        # Cross-owner overwrite in SAME tenant MUST fail with 403!
+        with pytest.raises(TelegramChannelError) as exc_co:
+            svc.configure_bot(
+                Scope(tenant_id=ctx_a["tenant_id"], user_id=user_b, workspace_id=ws_b),
+                bot_ref="bot-r8",
+                bot_token="999:HIJACK",
+                webhook_secret="",
+                mode="polling",
+                api_base_url=tg_base,
+            )
+        assert exc_co.value.http_status == 403
+
+        # Create pairing challenge in DB and pair via real /pair update delivered through TelegramPollingWorker inside EventWorkerSupervisor!
+        from aiagent_connectors.telegram_service import _compute_pairing_hmac
+
+        nonce = secrets.token_hex(16)
+        tok = _compute_pairing_hmac(ctx_a["tenant_id"], ctx_a["user_id"], ctx_a["workspace_id"], nonce)
+        with dbs["api"].tx(tenant=ctx_a["tenant_id"]) as c:
+            c.execute(
+                """
+                INSERT INTO agent.telegram_pairing_challenges(
+                  tenant_id, nonce, owner_user_id, workspace_id, bot_ref, expires_at
+                )
+                VALUES (%s::uuid, %s, %s::uuid, %s::uuid, 'bot-r8', now() + interval '10 minutes')
+                """,
+                (ctx_a["tenant_id"], nonce, ctx_a["user_id"], ctx_a["workspace_id"]),
+            )
+        tg_state["updates"] = [
+            {
+                "update_id": 700,
+                "message": {
+                    "chat": {"id": 888001, "type": "private"},
+                    "from": {"id": 666001},
+                    "text": f"/pair {nonce} {tok}",
+                },
+            },
+            {
+                "update_id": 701,
+                "message": {
+                    "chat": {"id": 888001, "type": "private"},
+                    "from": {"id": 666001},
+                    "text": "/task R8 polling task",
+                },
+            },
+        ]
+
+        api_store = PostgresEventIngestionStore(dbs["api"])
+        poller = TelegramPollingWorker(dbs["api"], svc, worker_id="r8-tg-poll-1")
+        sup = EventWorkerSupervisor(
+            api_store,
+            db=dbs["api"],
+            worker_id="r8-tg-sup",
+            process_role="api",
+            connector_pollers={},
+            telegram_poller_getter=lambda: poller,
+        )
+        res_poll = sup.run_poll_cycle()
+        assert res_poll["telegramUpdates"] == 2
+
+        # Verify durable inbox recorded EXECUTED for update 701 and replaying 701 does NOT create a second task!
+        with dbs["api"].tx(tenant=ctx_a["tenant_id"]) as c:
+            row_701 = c.execute(
+                "SELECT status, reply_status FROM agent.telegram_seen_updates"
+                " WHERE tenant_id = %s::uuid AND bot_ref = 'bot-r8' AND update_id = 701",
+                (ctx_a["tenant_id"],),
+            ).fetchone()
+            assert row_701 is not None and row_701["status"] == "EXECUTED"
+            t_cnt_before = int(
+                c.execute(
+                    "SELECT COUNT(*) AS n FROM agent.tasks WHERE tenant_id = %s::uuid",
+                    (ctx_a["tenant_id"],),
+                ).fetchone()["n"]
+            )
+
+        dup = svc.process_bot_update(
+            tenant_id=ctx_a["tenant_id"],
+            bot_ref="bot-r8",
+            update=tg_state["updates"][1],
+        )
+        assert dup["duplicate"] is True
+        with dbs["api"].tx(tenant=ctx_a["tenant_id"]) as c:
+            t_cnt_after = int(
+                c.execute(
+                    "SELECT COUNT(*) AS n FROM agent.tasks WHERE tenant_id = %s::uuid",
+                    (ctx_a["tenant_id"],),
+                ).fetchone()["n"]
+            )
+        assert t_cnt_after == t_cnt_before
+
+        # Legacy NULL telegram_user_id pairing fails closed with TELEGRAM_PAIRING_REAUTH_REQUIRED
+        with dbs["api"].tx(tenant=ctx_a["tenant_id"]) as c:
+            c.execute(
+                "UPDATE agent.telegram_pairings SET telegram_user_id = NULL WHERE tenant_id = %s::uuid AND chat_id = 888001",
+                (ctx_a["tenant_id"],),
+            )
+        with pytest.raises(TelegramChannelError) as exc_leg:
+            svc.process_bot_update(
+                tenant_id=ctx_a["tenant_id"],
+                bot_ref="bot-r8",
+                update={
+                    "update_id": 702,
+                    "message": {
+                        "chat": {"id": 888001, "type": "private"},
+                        "from": {"id": 666001},
+                        "text": "/task should fail legacy",
+                    },
+                },
+            )
+        assert exc_leg.value.code == "TELEGRAM_PAIRING_REAUTH_REQUIRED"
+
+        # Revoke bot invalidates config_generation
+        rev = svc.revoke_bot(
+            ctx_a["scope"],
+            bot_ref="bot-r8",
+        )
+        assert rev["revoked"] is True
+    finally:
+        srv.shutdown()
+
+
+# =============================================================================
+# R8-06 — Atomic Terminal Notification & Crash Reconciliation (BE-P1-3 Safe)
+# =============================================================================
+
+
+def test_r8_06_atomic_terminal_notification_and_crash_reconciliation_pg(dbs: dict[str, Database]) -> None:
+
+    from aiagent_core import notifications
+    from aiagent_event_ingestion.notification_intelligence import reconcile_unnotified_event_tasks
+
+    ctx = _setup_tenant_user_ws(dbs)
+    n_ring = KeyRing.from_json(_keyring_json("r8n"))
+
+    b = notifications.create_binding(
+        dbs["api"],
+        n_ring,
+        tenant_id=ctx["tenant_id"],
+        user_id=ctx["user_id"],
+        workspace_id=ctx["workspace_id"],
+        channel="webhook",
+        label="R8 Reconcile Hook",
+        destination={"url": "http://127.0.0.1:9999/hook"},
+        consent_granted=True,
+        timezone_id="UTC",
+        quiet_start_hour=23,
+        quiet_end_hour=7,
+    )
+    ring = SecretEncryptionRing("k1", {"k1": b"E" * 32})
+    store = PostgresEventIngestionStore(dbs["api"], key_ring=ring)
+    service = EventIngestionService(store)
+    sub, wh_secret = service.create_subscription(
+        tenant_id=ctx["tenant_id"],
+        owner_user_id=ctx["user_id"],
+        workspace_id=ctx["workspace_id"],
+        provider="webhook",
+        transport="signed_webhook",
+        provider_stable_identity="hooks.r8.example.test",
+        event_types=["deploy_alert"],
+        goal_template="Investigate R8 crash alert",
+        purpose="event_to_notification_e2e",
+        consent_ref="consent-r8-notif",
+        display_hint="R8 Reconcile",
+        notification_binding_id=b["id"],
+        notification_policy={"timezoneId": "UTC", "quietStartHour": 0, "quietEndHour": 0},
+    )
+    sub = service.transition_status(
+        tenant_id=ctx["tenant_id"],
+        owner_user_id=ctx["user_id"],
+        subscription_id=sub.subscription_id,
+        action="enable",
+        expected_revision=sub.revision,
+    )
+    from aiagent_event_ingestion.contracts import NormalizedExternalEvent
+
+    ev = NormalizedExternalEvent(
+        subscription_id=sub.subscription_id,
+        subscription_generation=sub.generation,
+        provider="webhook",
+        transport="signed_webhook",
+        native_event_id="r8-crash-deliv-1",
+        event_type="deploy_alert",
+        post_kind="resource_changed",
+        actor_stable_id="hooks.r8.example.test",
+        fetched_at=datetime.now(UTC),
+        received_at=datetime.now(UTC),
+        title="R8 Crash Alert",
+        content_excerpt="Crash test secret email alice@secret.test bot123456:ABCDEF1234567890",
+    )
+    assert service.ingest_normalized_event(sub, ev) == "accepted"
+    processed = service.worker.process_one(tenant_id=ctx["tenant_id"])
+    assert processed is not None and processed.task_id is not None
+
+    # Simulate task finishing SUCCEEDED while worker crashed BEFORE calling notify_event_task_terminal!
+    with dbs["runtime"].tx(tenant=ctx["tenant_id"]) as c:
+        c.execute(
+            "UPDATE agent.tasks SET status_code = 'SUCCEEDED' WHERE tenant_id = %s::uuid AND id = %s::uuid",
+            (ctx["tenant_id"], processed.task_id),
+        )
+        c.execute(
+            "UPDATE agent.runs SET status_code = 'SUCCEEDED',"
+            " result_text = 'Finished for alice@secret.test token=bot123456:SECRET_TOKEN_XYZ'"
+            " WHERE tenant_id = %s::uuid AND task_id = %s::uuid",
+            (ctx["tenant_id"], processed.task_id),
+        )
+
+    # Reconcile via aiagent_relay role (BE-P1-3 safe narrow SECURITY DEFINER helper!)
+    rec1 = reconcile_unnotified_event_tasks(dbs["relay"], batch=25)
+    assert rec1["scanned"] >= 1 and rec1["routed"] >= 1 and rec1["errors"] == 0
+
+    # Verify secret/email redaction in enqueued notification_intents AND terminal_notified_at stamped!
+    with dbs["api"].tx(tenant=ctx["tenant_id"]) as c:
+        drow = c.execute(
+            "SELECT terminal_notified_at, terminal_status, terminal_notification_intent_id::text"
+            " FROM agent.event_dispatch_receipts WHERE tenant_id = %s::uuid AND task_id = %s::uuid",
+            (ctx["tenant_id"], processed.task_id),
+        ).fetchone()
+        assert drow is not None and drow["terminal_notified_at"] is not None
+        assert drow["terminal_status"] == "SUCCEEDED"
+        irow = c.execute(
+            "SELECT summary_text FROM agent.notification_intents WHERE tenant_id = %s::uuid AND id = %s::uuid",
+            (ctx["tenant_id"], drow["terminal_notification_intent_id"]),
+        ).fetchone()
+        assert irow is not None
+        assert "alice@secret.test" not in str(irow["summary_text"])
+        assert "SECRET_TOKEN_XYZ" not in str(irow["summary_text"])
+
+    # Second reconciliation sweep is a clean 0-op no-op (no duplicate notification!)
+    rec2 = reconcile_unnotified_event_tasks(dbs["relay"], batch=25)
+    assert rec2["scanned"] == 0 and rec2["routed"] == 0
+
+
+# =============================================================================
+# R8-08 — Durable Ordering Integrated with AutonomousDiscoveryLoop (CAMP-C Frontier + Goal)
+# =============================================================================
+
+
+def test_r8_08_durable_ordering_integrated_with_autonomous_discovery_loop_pg(dbs: dict[str, Database]) -> None:
+    from aiagent_intelligence.autonomous_radar import (
+        AuthorizedEventWakeEnvelope,
+        AutonomousDiscoveryLoop,
+        PostgresDiscoveryFrontierStore,
+        PostgresEventOrderingAuthority,
+    )
+    from aiagent_intelligence.contracts import Principal, SourceRecord
+    from aiagent_intelligence.opportunity_radar import DiscoverySlot as RadarDiscoverySlot
+
+    ctx = _setup_tenant_user_ws(dbs)
+    principal = Principal(
+        tenant_id=ctx["tenant_id"],
+        owner_user_id=ctx["user_id"],
+        workspace_id=ctx["workspace_id"],
+    )
+    goal_id = uuid7()
+    with dbs["api"].tx(tenant=ctx["tenant_id"]) as c:
+        c.execute(
+            """
+            INSERT INTO agent.persistent_goals(
+              tenant_id, id, owner_user_id, workspace_id, objective, state, revision, budget_micro_usd
+            )
+            VALUES (%s,%s,%s,%s,'Monitor deals','active',2,1000000)
+            """,
+            (ctx["tenant_id"], goal_id, ctx["user_id"], ctx["workspace_id"]),
+        )
+
+    class _StubAdapter:
+        total_cost_micro_usd = 0
+        held_unknown_cost_micro_usd = 0
+
+        def fetch_slot(
+            self, slot: RadarDiscoverySlot, *, principal: Principal, max_items: int = 10, now: datetime | None = None
+        ) -> list[SourceRecord]:
+            return []
+
+    frontier_store = PostgresDiscoveryFrontierStore(dbs["api"])
+    loop = AutonomousDiscoveryLoop(frontier_store=frontier_store, adapter=_StubAdapter())
+    # Automatically wired to PostgresEventOrderingAuthority when using PostgresDiscoveryFrontierStore!
+    assert isinstance(loop.durable_ordering, PostgresEventOrderingAuthority)
+
+    now = datetime.now(UTC)
+    # 1. Stale goal_revision (1 != DB 2) is rejected fail-closed!
+    stale_wake = AuthorizedEventWakeEnvelope(
+        event_id="ev-stale-1",
+        stream_id="gmail-stream-1",
+        provider="gmail",
+        tenant_id=ctx["tenant_id"],
+        owner_user_id=ctx["user_id"],
+        workspace_id=ctx["workspace_id"],
+        goal_id=goal_id,
+        sequence=1,
+        occurred_at=now,
+        payload_digest="dig1",
+    )
+    res_stale = loop.run_cycle(
+        principal=principal,
+        goal_id=goal_id,
+        plan_id="plan-r8",
+        goal_revision=1,
+        seed_queries=("camera",),
+        providers=("stub",),
+        wake_envelope=stale_wake,
+        now=now,
+    )
+    assert res_stale.next_action == "IDLE"
+    assert res_stale.skipped_reason == "DURABLE_ORDERING_STALE_GOAL_REVISION"
+
+    # 2. Valid goal_revision=2, two distinct events on the SAME sequence=2 both accepted!
+    wake_a = AuthorizedEventWakeEnvelope(
+        event_id="ev-same-rev-a",
+        stream_id="gmail-stream-1",
+        provider="gmail",
+        tenant_id=ctx["tenant_id"],
+        owner_user_id=ctx["user_id"],
+        workspace_id=ctx["workspace_id"],
+        goal_id=goal_id,
+        sequence=2,
+        occurred_at=now,
+        payload_digest="digA",
+    )
+    res_a = loop.run_cycle(
+        principal=principal,
+        goal_id=goal_id,
+        plan_id="plan-r8",
+        goal_revision=2,
+        seed_queries=("camera",),
+        providers=("stub",),
+        wake_envelope=wake_a,
+        now=now,
+    )
+    assert res_a.skipped_reason is None
+
+    # Replay of wake_a MUST be rejected as SUCCEEDED duplicate
+    res_a_dup = loop.run_cycle(
+        principal=principal,
+        goal_id=goal_id,
+        plan_id="plan-r8",
+        goal_revision=2,
+        seed_queries=("camera",),
+        providers=("stub",),
+        wake_envelope=wake_a,
+        now=now,
+    )
+    assert res_a_dup.skipped_reason == "DURABLE_ORDERING_DUPLICATE_EVENT_KEY"
+
+    # Distinct event wake_b on SAME goal_revision=2 & sequence=2 is accepted!
+    wake_b = AuthorizedEventWakeEnvelope(
+        event_id="ev-same-rev-b",
+        stream_id="gmail-stream-1",
+        provider="gmail",
+        tenant_id=ctx["tenant_id"],
+        owner_user_id=ctx["user_id"],
+        workspace_id=ctx["workspace_id"],
+        goal_id=goal_id,
+        sequence=2,
+        occurred_at=now,
+        payload_digest="digB",
+    )
+    res_b = loop.run_cycle(
+        principal=principal,
+        goal_id=goal_id,
+        plan_id="plan-r8",
+        goal_revision=2,
+        seed_queries=("lens",),
+        providers=("stub",),
+        wake_envelope=wake_b,
+        now=now,
+    )
+    assert res_b.skipped_reason is None
+
+    # 3. RETRYABLE_FAILURE allows safe retry; UNKNOWN rejects blind re-execution!
+    auth = loop.durable_ordering
+    ok_r, _ = auth.claim_ordered(
+        tenant_id=ctx["tenant_id"],
+        owner_user_id=ctx["user_id"],
+        workspace_id=ctx["workspace_id"],
+        stream_kind="radar:gmail",
+        stream_key="plan-r8:retry",
+        event_key="ev-retry-1",
+        revision=2,
+        goal_id=goal_id,
+        expected_goal_revision=2,
+        plan_id="plan-r8",
+    )
+    assert ok_r is True
+    auth.mark_retryable_failure(
+        tenant_id=ctx["tenant_id"],
+        stream_kind="radar:gmail",
+        stream_key="plan-r8:retry",
+        event_key="ev-retry-1",
+    )
+    ok_retry, reason_retry = auth.claim_ordered(
+        tenant_id=ctx["tenant_id"],
+        owner_user_id=ctx["user_id"],
+        workspace_id=ctx["workspace_id"],
+        stream_kind="radar:gmail",
+        stream_key="plan-r8:retry",
+        event_key="ev-retry-1",
+        revision=2,
+        goal_id=goal_id,
+        expected_goal_revision=2,
+        plan_id="plan-r8",
+    )
+    assert ok_retry is True and reason_retry == "RETRY_CLAIMED"
+
+    auth.mark_unknown(
+        tenant_id=ctx["tenant_id"],
+        stream_kind="radar:gmail",
+        stream_key="plan-r8:retry",
+        event_key="ev-retry-1",
+    )
+    ok_unk, reason_unk = auth.claim_ordered(
+        tenant_id=ctx["tenant_id"],
+        owner_user_id=ctx["user_id"],
+        workspace_id=ctx["workspace_id"],
+        stream_kind="radar:gmail",
+        stream_key="plan-r8:retry",
+        event_key="ev-retry-1",
+        revision=2,
+        goal_id=goal_id,
+        expected_goal_revision=2,
+        plan_id="plan-r8",
+    )
+    assert ok_unk is False and reason_unk == "EVENT_EFFECT_UNKNOWN"

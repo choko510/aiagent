@@ -11,7 +11,7 @@ import threading
 import uuid
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any, Literal
 
 from aiagent_core import config
@@ -87,6 +87,7 @@ class EventWorkerSupervisor:
         availability_fn: Callable[[], tuple[bool, str]] | None = None,
         governor: Any | None = None,
         x_monitor_service_getter: Callable[[], Any | None] | None = None,
+        telegram_poller_getter: Callable[[], Any | None] | None = None,
     ) -> None:
         self.store = store
         self._db = db
@@ -100,6 +101,8 @@ class EventWorkerSupervisor:
         self.connector_pollers: dict[str, ConnectorPollPort] = dict(connector_pollers or {})
         self._connector_pollers_factory = connector_pollers_factory
         self._pollers_initialized = bool(self.connector_pollers)
+        self._poller_init_failures = 0
+        self._poller_init_next_retry_at: datetime | None = None
         self.max_concurrent_polls = max(1, min(int(max_concurrent_polls), 20))
         self.poll_lease_seconds = max(10, min(int(poll_lease_seconds), 600))
         self._availability_fn = availability_fn or (
@@ -107,6 +110,7 @@ class EventWorkerSupervisor:
         )
         self._governor = governor
         self._x_monitor_service_getter = x_monitor_service_getter
+        self._telegram_poller_getter = telegram_poller_getter
 
         self.stop_event = threading.Event()
         self._loop: asyncio.AbstractEventLoop | None = None
@@ -260,19 +264,31 @@ class EventWorkerSupervisor:
             dup += int(st.get("duplicateCount", 0))
         return max_lag, pending, retry, dlq, dup
 
-    def _resolve_connector_pollers(self) -> dict[str, ConnectorPollPort]:
+    def _resolve_connector_pollers(self, *, now: datetime | None = None) -> dict[str, ConnectorPollPort]:
+        eval_now = (now or datetime.now(UTC)).astimezone(UTC)
         if not self._pollers_initialized and self._connector_pollers_factory is not None:
+            if self._poller_init_next_retry_at is not None and eval_now < self._poller_init_next_retry_at:
+                return self.connector_pollers
             try:
                 built = self._connector_pollers_factory() or {}
                 self.connector_pollers.update(built)
-            except Exception as exc:
-                _LOG.warning("connector_pollers_factory_failed err=%s", type(exc).__name__)
-            finally:
                 self._pollers_initialized = True
+                self._poller_init_failures = 0
+                self._poller_init_next_retry_at = None
+            except Exception as exc:
+                self._poller_init_failures += 1
+                delay_s = min(300, 5 * (2 ** min(self._poller_init_failures - 1, 6)))
+                self._poller_init_next_retry_at = eval_now + timedelta(seconds=delay_s)
+                _LOG.warning(
+                    "connector_pollers_factory_failed attempt=%d retry_in_s=%d err=%s",
+                    self._poller_init_failures,
+                    delay_s,
+                    type(exc).__name__,
+                )
         return self.connector_pollers
 
     def _poll_connectors_for_tenant(self, tenant_id: str, *, now: datetime) -> None:
-        pollers = self._resolve_connector_pollers()
+        pollers = self._resolve_connector_pollers(now=now)
         if not pollers or self._db is None:
             return
         with self._db.tx(tenant=tenant_id) as c:
@@ -286,6 +302,8 @@ class EventWorkerSupervisor:
         coord = PollCoordinator(svc)
         claim_fn = getattr(self.store, "claim_poll_lease", None)
         release_fn = getattr(self.store, "release_poll_lease", None)
+        inc_fn = getattr(self.store, "get_restore_incarnation", None)
+        restore_inc: int | None = inc_fn() if callable(inc_fn) else None
         polled_count = 0
         for row in sub_rows:
             if self.stop_event.is_set() or polled_count >= self.max_concurrent_polls:
@@ -312,6 +330,10 @@ class EventWorkerSupervisor:
                     owner_user_id=owner_uid,
                     subscription_id=sub_id,
                     adapter=pollers[sub.provider],
+                    lease_owner=self.worker_id if lease_epoch is not None else None,
+                    lease_epoch=lease_epoch,
+                    expected_generation=int(sub.generation),
+                    expected_restore_incarnation=restore_inc,
                     now=now,
                 )
                 polled_count += 1
@@ -319,6 +341,15 @@ class EventWorkerSupervisor:
                 if lease_epoch is not None and callable(release_fn):
                     with contextlib.suppress(Exception):
                         release_fn(tenant_id, sub_id, owner=self.worker_id, lease_epoch=lease_epoch)
+
+    def _poll_telegram_bots_for_tenant(self, tg_poller: Any, tenant_id: str, *, now: datetime) -> int:
+        if self._db is None:
+            return 0
+        poll_all_fn = getattr(tg_poller, "poll_active_bots_for_tenant", None)
+        if callable(poll_all_fn):
+            res = poll_all_fn(tenant_id=tenant_id, max_bots=self.max_concurrent_polls, now=now)
+            return int(res.get("processed", 0)) if isinstance(res, dict) else 0
+        return 0
 
     def _poll_x_monitors_for_tenant(self, x_mon: Any, tenant_id: str, *, now: datetime) -> int:
         """Poll due X Connector 2.0 autonomous monitor subscriptions for a tenant under worker lease."""
@@ -399,6 +430,7 @@ class EventWorkerSupervisor:
                 return {"processed": 0, "skippedReason": claim_reason, "pressureBlocked": True}
 
         processed_this_cycle = 0
+        tg_updates_this_cycle = 0
         cycle_errors: list[str] = []
 
         try:
@@ -421,16 +453,35 @@ class EventWorkerSupervisor:
                 ordered = tenants[start_idx:] + tenants[:start_idx]
                 self._rr_cursor = (start_idx + 1) % len(tenants)
 
-            if self.connector_pollers:
-                for tid in ordered:
-                    if self.stop_event.is_set() or tid is None:
-                        continue
-                    try:
-                        self._poll_connectors_for_tenant(tid, now=eval_now)
-                    except Exception as exc:
-                        err_msg = f"poll tenant={tid}: {type(exc).__name__}: {redact_secrets(str(exc))[:180]}"
-                        _LOG.warning("connector poll failed: %s", err_msg)
-                        cycle_errors.append(err_msg)
+            if self.connector_pollers or self._connector_pollers_factory is not None:
+                resolved_pollers = self._resolve_connector_pollers(now=eval_now)
+                if resolved_pollers:
+                    for tid in ordered:
+                        if self.stop_event.is_set() or tid is None:
+                            continue
+                        try:
+                            self._poll_connectors_for_tenant(tid, now=eval_now)
+                        except Exception as exc:
+                            err_msg = f"poll tenant={tid}: {type(exc).__name__}: {redact_secrets(str(exc))[:180]}"
+                            _LOG.warning("connector poll failed: %s", err_msg)
+                            cycle_errors.append(err_msg)
+
+            if self._telegram_poller_getter is not None:
+                tg_poller = self._telegram_poller_getter()
+                if tg_poller is not None:
+                    for tid in ordered:
+                        if self.stop_event.is_set() or tid is None:
+                            continue
+                        try:
+                            tg_updates_this_cycle += int(
+                                self._poll_telegram_bots_for_tenant(tg_poller, tid, now=eval_now) or 0
+                            )
+                        except Exception as exc:
+                            err_msg = (
+                                f"telegram_poll tenant={tid}: {type(exc).__name__}: {redact_secrets(str(exc))[:180]}"
+                            )
+                            _LOG.warning("telegram poll failed: %s", err_msg)
+                            cycle_errors.append(err_msg)
 
             if self._x_monitor_service_getter is not None:
                 x_mon = self._x_monitor_service_getter()
@@ -464,6 +515,14 @@ class EventWorkerSupervisor:
                         next_round.append(tid)
                 active_tenants = next_round
 
+        if self._db is not None and not self.stop_event.is_set():
+            try:
+                from .notification_intelligence import reconcile_unnotified_event_tasks
+
+                reconcile_unnotified_event_tasks(self._db, batch=25, now_utc=eval_now)
+            except Exception as exc:
+                _LOG.warning("event_task_terminal_reconcile_failed err=%s", type(exc).__name__)
+
         lag, pending, retry, dlq, dup = 0.0, 0, 0, 0, 0
         try:
             lag, pending, retry, dlq, dup = self._collect_queue_stats(tenants, now=eval_now)
@@ -493,6 +552,7 @@ class EventWorkerSupervisor:
         self._persist_health_db(self.health())
         return {
             "processed": processed_this_cycle,
+            "telegramUpdates": tg_updates_this_cycle,
             "lagSeconds": lag,
             "pendingCount": pending,
             "deadLetterCount": dlq,

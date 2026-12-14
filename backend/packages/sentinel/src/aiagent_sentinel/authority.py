@@ -56,7 +56,15 @@ _CONNECTOR_CONTROL_OPS: dict[str, frozenset[str]] = {
     "oauth_refresh": frozenset({"POST"}),
     "connection_test": frozenset({"GET", "POST"}),
     "x_connector_runtime": frozenset({"GET", "POST"}),
+    "gmail_channel_read": frozenset({"GET"}),
+    "telegram_channel_api": frozenset({"GET", "POST"}),
 }
+_GMAIL_CHANNEL_ALLOWED_HOSTS: frozenset[str] = frozenset({"gmail.googleapis.com"})
+_GMAIL_CHANNEL_READ_PATH_RE = re.compile(r"^/gmail/v1/users/me/(?:profile|history|messages(?:/[A-Za-z0-9_.-]+)?)$")
+_TELEGRAM_CHANNEL_ALLOWED_HOSTS: frozenset[str] = frozenset({"api.telegram.org"})
+_TELEGRAM_BOT_API_PATH_RE = re.compile(
+    r"^/bot[0-9A-Za-z:_-]+/(?:getUpdates|sendMessage|setWebhook|deleteWebhook|getWebhookInfo|answerCallbackQuery|getMe)$"
+)
 _X_CONNECTOR_RUNTIME_HOSTS: frozenset[str] = frozenset(
     {
         "api.x.com",
@@ -1261,6 +1269,52 @@ class Sentinel:
         scope_err: Exception,
         auth_err: Exception,
     ) -> None:
+        if operation == "gmail_channel_read":
+            if scheme != "https" or port != 443 or provider_id != "google_gmail":
+                raise auth_err
+            if host not in _GMAIL_CHANNEL_ALLOWED_HOSTS:
+                raise auth_err
+            base_path = target_path.split("?", 1)[0]
+            if not _GMAIL_CHANNEL_READ_PATH_RE.fullmatch(base_path):
+                raise auth_err
+            if owner_user_id in ("", "system") or workspace_id in ("", "default"):
+                raise scope_err
+            active = c.execute(
+                "SELECT 1 FROM agent.tenants tn"
+                " JOIN agent.tenant_memberships m ON m.tenant_id=tn.id AND m.user_id=%s"
+                " JOIN agent.users u ON u.id=m.user_id"
+                " JOIN agent.workspaces w ON w.tenant_id=tn.id AND w.id=%s AND w.owner_user_id=%s"
+                " WHERE tn.id=%s AND tn.disabled_at IS NULL AND m.disabled_at IS NULL"
+                " AND u.disabled_at IS NULL AND w.disabled_at IS NULL",
+                (owner_user_id, workspace_id, owner_user_id, tenant_id),
+            ).fetchone()
+            if active is None:
+                raise scope_err
+            return
+
+        if operation == "telegram_channel_api":
+            if scheme != "https" or port != 443 or provider_id != "telegram_bot":
+                raise auth_err
+            if host not in _TELEGRAM_CHANNEL_ALLOWED_HOSTS:
+                raise auth_err
+            base_path = target_path.split("?", 1)[0]
+            if not _TELEGRAM_BOT_API_PATH_RE.fullmatch(base_path):
+                raise auth_err
+            if owner_user_id in ("", "system") or workspace_id in ("", "default"):
+                raise scope_err
+            active = c.execute(
+                "SELECT 1 FROM agent.tenants tn"
+                " JOIN agent.tenant_memberships m ON m.tenant_id=tn.id AND m.user_id=%s"
+                " JOIN agent.users u ON u.id=m.user_id"
+                " JOIN agent.workspaces w ON w.tenant_id=tn.id AND w.id=%s AND w.owner_user_id=%s"
+                " WHERE tn.id=%s AND tn.disabled_at IS NULL AND m.disabled_at IS NULL"
+                " AND u.disabled_at IS NULL AND w.disabled_at IS NULL",
+                (owner_user_id, workspace_id, owner_user_id, tenant_id),
+            ).fetchone()
+            if active is None:
+                raise scope_err
+            return
+
         if operation == "x_connector_runtime":
             if scheme != "https" or port != 443 or provider_id not in _X_CONNECTOR_PROVIDERS:
                 raise auth_err

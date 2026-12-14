@@ -1,66 +1,91 @@
 {
-  "campaign": "CAMP-H",
+  "campaign": "CAMP-H-R8",
   "audit_sha": "8dacdc11a69049af098524333dccd3bba6a4b715",
+  "pre_r8_reviewed_head": "a7ec63e6a7cbde8bf6ec5f6ac47f097a80733bd9",
   "findings": [
     {
       "id": "SPEC-GAP-0004",
-      "requirement": "R4",
-      "status": "EQUIVALENT_VERIFIED_WITH_EXTERNAL_GATES",
-      "evidence": "Merged #172 X Connector 2.0 (TwiFork/twscrape/Official X API), reconciled with CAMP-F quota, read-only enforcement, and canonical root_run_id in x_v2_monitor.py + service_worker.py; verified by test_r4_x_connector_reconciliation_quota_readonly_and_pause_fence_pg and 50 package tests. Live X API/account credentials remain external gates."
+      "requirement": "R4 / R8-07",
+      "classification": "FIXTURE_VERIFIED",
+      "external_gates": [
+        "Live X API/account credentials and provider runtime contracts"
+      ],
+      "evidence": "Merged #172 X Connector 2.0 reconciled in place with CampFQuotaPort in x_v2/composition.py and x_v2_monitor.py, read-only write_scope_granted fail-closed check, and canonical root_run_id in service_worker.py; verified via PG15 tests (test_r4 + package suites)."
     },
     {
       "id": "SPEC-GAP-0051",
-      "requirement": "R2",
-      "status": "CLOSED_WITH_EXTERNAL_GATES",
-      "evidence": "GatewayGmailReadClient + VaultGmailCredentialResolver + GmailConnectorPollAdapter + build_default_connector_pollers; historyId pagination, message dedup, 404 bounded resync, 401/403/429/5xx backoff + quota, revocation stop, parallel lease verified on PG15 + local HTTP fixture. Live Google OAuth remains external gate."
+      "requirement": "R2 / R8-01 / R8-02",
+      "classification": "FIXTURE_VERIFIED",
+      "external_gates": [
+        "Live Google OAuth client/refresh credentials"
+      ],
+      "evidence": "Direct urllib eliminated in production via CanonicalChannelEgress (Sentinel permit + proxy + origin lock + attestation fail-closed). VaultGmailCredentialResolver wired to PostgresConnectorStore.get_sealed_credential + AEAD unseal + OAuth refresh through CanonicalChannelEgress + CampFQuotaPort (gmail.profile.get, gmail.messages.get, gmail.history.list, gmail.oauth.refresh). Cursor CAS fencing and EventWorkerSupervisor lazy factory init + bounded retry verified on PG15 + local HTTP fixture."
     },
     {
       "id": "SPEC-GAP-0052",
-      "requirement": "R3",
-      "status": "CLOSED_WITH_EXTERNAL_GATES",
-      "evidence": "TelegramChannelService + TelegramPollingWorker + completion_routes.py + Rust client-transport/src/telegram.rs; constant-time webhook secret OR mutually exclusive fenced getUpdates polling, numeric (bot_ref, tenant_id, chat_id, telegram_user_id) binding, idempotent update_id, /task /approve /reject /cancel /pause /resume CAS with digest & revision/expiry validation, immediate unpair/revoke, redacted sendMessage replies. Live Telegram Bot token remains external gate."
+      "requirement": "R3 / R8-01 / R8-03 / R8-04 / R8-05",
+      "classification": "FIXTURE_VERIFIED",
+      "external_gates": [
+        "Live Telegram Bot API token and public HTTPS webhook endpoint"
+      ],
+      "evidence": "CanonicalChannelEgress enforced for Bot API; unified HMAC pairing challenge requires real Bot Update /pair <nonce> <token> ownership proof binding (bot_ref, tenant_id, owner_user_id, workspace_id, chat_id, telegram_user_id, pairing_generation, bot_config_generation); cross-owner overwrite 403; legacy NULL user_id fail-closed reauth; durable telegram_seen_updates lifecycle (RECEIVED/CLAIMED/EXECUTED/REJECTED/RETRY/UNKNOWN); TelegramPollingWorker wired into EventWorkerSupervisor; webhook register/revoke routes and Rust client-transport DTOs updated."
     },
     {
       "id": "SPEC-GAP-0053",
-      "requirement": "R4",
-      "status": "EQUIVALENT_VERIFIED_WITH_EXTERNAL_GATES",
-      "evidence": "Stable numeric target_user_id monitoring, browser handoff bridge, cursor persistence, pause/stop/generation/revocation fencing verified in merged #172 + CAMP-H PG15 reconciliation tests."
+      "requirement": "R4 / R8-07",
+      "classification": "FIXTURE_VERIFIED",
+      "external_gates": [
+        "Live X account/session credentials"
+      ],
+      "evidence": "Stable numeric target_user_id monitoring, browser handoff bridge, cursor persistence, pause/stop/generation/revocation fencing, and CampFQuotaPort wiring verified in merged #172 + PG15 reconciliation tests."
     },
     {
       "id": "SPEC-GAP-0057",
-      "requirement": "R1",
-      "status": "CLOSED",
-      "evidence": "Granular fail-closed production capability gates in config.py (event_ingestion, watch_auto_dispatch, change_intelligence, notification_auto_worker), ops.py evaluate_features, relay_main.py, app.py; core-2g blocked unless explicitly overridden; attestation/keyring preconditions enforced; BE-P1-3 relay isolation preserved."
+      "requirement": "R1 / R8-02 / R8-05",
+      "classification": "VERIFIED_PRODUCT_PATH",
+      "external_gates": [],
+      "evidence": "Granular fail-closed production capability gates in config.py, ops.py, app.py, relay_main.py; EventWorkerSupervisor.run_poll_cycle lazy factory initialization fixed with bounded retry backoff; TelegramPollingWorker wired into optional event worker; BE-P1-3 relay isolation preserved."
     },
     {
       "id": "SPEC-GAP-0058",
-      "requirement": "R4",
-      "status": "EQUIVALENT_VERIFIED_WITH_EXTERNAL_GATES",
-      "evidence": "XAutonomousMonitorService wired into EventWorkerSupervisor with canonical root_run_id, CAMP-F quota_port, read-only write_scope_granted fail-closed check, and zero password/cookie collection."
+      "requirement": "R4 / R8-07",
+      "classification": "FIXTURE_VERIFIED",
+      "external_gates": [
+        "Live X provider credentials"
+      ],
+      "evidence": "XAutonomousMonitorService wired into EventWorkerSupervisor with canonical root_run_id, CampFQuotaPort, read-only compliance enforcement, and zero password/cookie collection."
     },
     {
       "id": "SPEC-GAP-0059",
-      "requirement": "R1/R2",
-      "status": "CLOSED_WITH_EXTERNAL_GATES",
-      "evidence": "Lazy connector_pollers_factory in relay_main.py and app.py populates real Gmail poller without eager heavy imports; durable poll lease (claim_poll_lease/release_poll_lease) and bounded max_concurrent_polls in EventWorkerSupervisor."
+      "requirement": "R1 / R2 / R8-02",
+      "classification": "VERIFIED_PRODUCT_PATH",
+      "external_gates": [
+        "Live Google OAuth credentials for real Gmail traffic"
+      ],
+      "evidence": "Lazy connector_pollers_factory in relay_main.py and app.py now initializes on first run_poll_cycle even when connector_pollers is initially empty, with bounded retry on transient init errors, durable poll lease, and zero eager heavy imports."
     },
     {
       "id": "SPEC-GAP-0061",
-      "requirement": "R5",
-      "status": "CLOSED",
-      "evidence": "notify_event_task_terminal in notification_intelligence.py hooked into RuntimeWorker._finish; routes atomically via CAMP-C route_notification_tx/outbox/digest (no parallel ledger), respects quiet hours/IANA TZ, never suppresses REQUIRED_ALERT/ACTION_APPROVAL, verified E2E through NotificationDeliveryWorker to local HTTP webhook fixture."
+      "requirement": "R5 / R8-06",
+      "classification": "VERIFIED_PRODUCT_PATH",
+      "external_gates": [],
+      "evidence": "notify_event_task_terminal uses FOR UPDATE OF d + atomic terminal_notified_at stamp, subscription generation & restore_incarnation fencing, secret/email summary minimization, and BE-P1-3-safe reconciliation via SECURITY DEFINER agent.list_unnotified_terminal_event_tasks; wired into all terminal branches of RuntimeWorker._finish and verified E2E on PG15."
     },
     {
       "id": "SPEC-GAP-0064",
-      "requirement": "R6",
-      "status": "CLOSED",
-      "evidence": "PostgresEventOrderingAuthority (agent.event_ordering_watermarks + agent.event_ordering_seen_keys) replaces in-memory guard with DB CAS, persistent_goals revision/state authority check, bounded retention purge, privacy erasure/DSAR, and RLS."
+      "requirement": "R6 / R8-08",
+      "classification": "VERIFIED_PRODUCT_PATH",
+      "external_gates": [],
+      "evidence": "PostgresEventOrderingAuthority enforces DB persistent_goals revision & PAUSED/TERMINAL authority, restore_incarnation fence, same-revision distinct event acceptance, durable lifecycle states (CLAIMED/IN_FLIGHT/SUCCEEDED/RETRYABLE_FAILURE/UNKNOWN), safe retry from RETRYABLE_FAILURE, watermark-preserving purge_expired(), and auto-wiring into AutonomousDiscoveryLoop."
     },
     {
       "id": "SPEC-GAP-0098",
-      "requirement": "R1/J-Handoff",
-      "status": "WORKER_SEMANTICS_READY_FOR_CAMP_J",
-      "evidence": "Exact production opt-in env flags, core-2g feasibility gate, ops.evaluate_features READY_PROD reporting, and lazy factory contract delivered for CAMP-J deployment verification."
+      "requirement": "R1 / J-Handoff",
+      "classification": "INTERNAL_DEPENDENCY_PENDING",
+      "external_gates": [
+        "CAMP-J deployment verification and Wave 4 final migration numbering"
+      ],
+      "evidence": "Production opt-in env flags, core-2g feasibility gate, ops.evaluate_features READY_PROD contract, and lazy factory/polling worker composition ready for CAMP-J deployment verification."
     }
   ]
 }

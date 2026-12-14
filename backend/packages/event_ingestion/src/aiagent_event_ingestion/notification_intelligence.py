@@ -1063,6 +1063,25 @@ def route_notification_tx(
     }
 
 
+def _minimize_external_notification_summary(text: str, *, max_len: int = 400) -> str:
+    """Redact credentials, bearer tokens, emails, and query strings before external notification egress (R8-06)."""
+    import re
+
+    from aiagent_core.logging import redact as redact_secrets
+
+    cleaned = redact_secrets(text or "")
+    cleaned = re.sub(r"bot\d{5,}:[A-Za-z0-9_-]{10,}", "bot[REDACTED]", cleaned)
+    cleaned = re.sub(
+        r"([?&](?:token|key|secret|access_token|refresh_token|api_key|sig|signature)=)[^&\s]+",
+        r"\1[REDACTED]",
+        cleaned,
+        flags=re.IGNORECASE,
+    )
+    cleaned = re.sub(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b", "[REDACTED_EMAIL]", cleaned)
+    cleaned = " ".join(cleaned.split())
+    return cleaned[:max_len]
+
+
 def notify_event_task_terminal(
     db: Any,
     *,
@@ -1074,10 +1093,11 @@ def notify_event_task_terminal(
     error_code: str | None = None,
     now_utc: datetime | None = None,
 ) -> dict[str, Any] | None:
-    """Atomically route a terminal notification for an event-triggered Task through CAMP-C unified outbox (R5 / SPEC-GAP-0061).
+    """Atomically route a terminal notification for an event-triggered Task through CAMP-C unified outbox (R5/R8-06).
 
-    Uses durable event_dispatch_receipts provenance + latest event_subscriptions policy + SECURITY DEFINER
-    binding verification (BE-P1-3 safe). Zero parallel notification ledger; idempotent across retries/restarts.
+    Verifies subscription status, subscription generation, and restore_incarnation under FOR UPDATE row lock,
+    routes into the unified CAMP-C outbox, and atomically stamps event_dispatch_receipts.terminal_notified_at
+    in the same transaction so restarts or reconcile sweeps never emit duplicates.
     """
     if not hasattr(db, "tx"):
         return None
@@ -1085,14 +1105,19 @@ def notify_event_task_terminal(
     with db.tx(tenant=tenant_id) as conn:
         row = conn.execute(
             """
-            SELECT d.subscription_id::text,
+            SELECT d.id::text AS receipt_id,
+                   d.subscription_id::text,
                    d.subscription_generation,
                    d.provider,
                    d.delivery_id,
                    d.restore_incarnation,
+                   d.terminal_notified_at,
+                   d.terminal_status AS recorded_terminal_status,
+                   d.terminal_notification_intent_id::text AS recorded_intent_id,
                    s.owner_user_id::text,
                    s.workspace_id::text,
                    s.status AS sub_status,
+                   s.generation AS sub_generation,
                    s.display_hint,
                    s.notification_binding_id::text,
                    s.notification_policy_json
@@ -1103,15 +1128,63 @@ def notify_event_task_terminal(
                AND d.task_id = %s::uuid
                AND d.decision = 'dispatch'
              LIMIT 1
+               FOR UPDATE OF d
             """,
             (tenant_id, task_id),
         ).fetchone()
         if row is None:
             return None
 
+        receipt_id = str(row["receipt_id"])
+        if row.get("terminal_notified_at") is not None:
+            return {
+                "routed": True,
+                "deduplicated": True,
+                "alreadyNotified": True,
+                "terminalStatus": row.get("recorded_terminal_status"),
+                "enqueuedNotificationId": row.get("recorded_intent_id"),
+            }
+
         sub_status = str(row["sub_status"] or "")
         if sub_status == "revoked":
+            conn.execute(
+                """
+                UPDATE agent.event_dispatch_receipts
+                   SET terminal_notified_at = %s,
+                       terminal_status = 'SKIPPED_SUBSCRIPTION_REVOKED'
+                 WHERE tenant_id = %s::uuid AND id = %s::uuid
+                """,
+                (eff_now, tenant_id, receipt_id),
+            )
             return {"routed": False, "skippedReason": "SUBSCRIPTION_REVOKED"}
+
+        sub_gen = int(row["subscription_generation"])
+        cur_sub_gen = int(row["sub_generation"])
+        if cur_sub_gen != sub_gen:
+            conn.execute(
+                """
+                UPDATE agent.event_dispatch_receipts
+                   SET terminal_notified_at = %s,
+                       terminal_status = 'SKIPPED_STALE_GENERATION'
+                 WHERE tenant_id = %s::uuid AND id = %s::uuid
+                """,
+                (eff_now, tenant_id, receipt_id),
+            )
+            return {"routed": False, "skippedReason": "SUBSCRIPTION_GENERATION_MISMATCH"}
+
+        inc_row = conn.execute("SELECT restore_incarnation FROM agent.schema_control").fetchone()
+        cur_incarnation = int(inc_row["restore_incarnation"]) if inc_row is not None else 1
+        if int(row["restore_incarnation"]) != cur_incarnation:
+            conn.execute(
+                """
+                UPDATE agent.event_dispatch_receipts
+                   SET terminal_notified_at = %s,
+                       terminal_status = 'SKIPPED_RESTORE_INCARNATION'
+                 WHERE tenant_id = %s::uuid AND id = %s::uuid
+                """,
+                (eff_now, tenant_id, receipt_id),
+            )
+            return {"routed": False, "skippedReason": "RESTORE_INCARNATION_MISMATCH"}
 
         owner_user_id = str(row["owner_user_id"])
         workspace_id = str(row["workspace_id"])
@@ -1125,6 +1198,15 @@ def notify_event_task_terminal(
             if b_row is not None:
                 binding_id = str(b_row["id"])
         if not binding_id:
+            conn.execute(
+                """
+                UPDATE agent.event_dispatch_receipts
+                   SET terminal_notified_at = %s,
+                       terminal_status = 'SKIPPED_NO_BINDING'
+                 WHERE tenant_id = %s::uuid AND id = %s::uuid
+                """,
+                (eff_now, tenant_id, receipt_id),
+            )
             return {"routed": False, "skippedReason": "NO_CONSENTED_BINDING"}
 
         policy = dict(row.get("notification_policy_json") or {})
@@ -1144,20 +1226,16 @@ def notify_event_task_terminal(
             intent_str = NotificationIntent.DIGEST_UPDATE.value
 
         sub_id = str(row["subscription_id"])
-        sub_gen = int(row["subscription_generation"])
         provider = str(row["provider"])
         delivery_id = str(row["delivery_id"])
-        dedup_key = f"event-task-terminal:{sub_id}:g{sub_gen}:{provider}:{delivery_id}:{task_id}:{terminal_status}"
-        label = str(row.get("display_hint") or provider)
+        dedup_key = f"event-task-terminal:{sub_id}:g{sub_gen}:i{cur_incarnation}:{provider}:{delivery_id}:{task_id}:{terminal_status}"
+        label = _minimize_external_notification_summary(str(row.get("display_hint") or provider), max_len=80)
         title = f"[{provider}] Event task {terminal_status.lower()}: {label}"[:200]
-        from aiagent_core.logging import redact as redact_secrets
-
-        safe_summary = redact_secrets(summary_text or error_code or f"Task {task_id} finished with {terminal_status}")[
-            :800
-        ]
-        body = f"Source: {provider} ({delivery_id}) | Task: {task_id} | Run: {run_id} | Status: {terminal_status}. {safe_summary}"[
-            :1000
-        ]
+        safe_summary = _minimize_external_notification_summary(
+            summary_text or error_code or f"Task {task_id} finished with {terminal_status}",
+            max_len=400,
+        )
+        body = f"Source: {provider} | Task: {task_id} | Status: {terminal_status}. {safe_summary}"[:600]
 
         routed = route_notification_tx(
             conn,
@@ -1182,6 +1260,17 @@ def notify_event_task_terminal(
             now_utc=eff_now,
             require_binding=True,
         )
+        intent_uuid = routed.get("enqueuedNotificationId")
+        conn.execute(
+            """
+            UPDATE agent.event_dispatch_receipts
+               SET terminal_notified_at = %s,
+                   terminal_status = %s,
+                   terminal_notification_intent_id = %s::uuid
+             WHERE tenant_id = %s::uuid AND id = %s::uuid
+            """,
+            (eff_now, terminal_status[:64], intent_uuid, tenant_id, receipt_id),
+        )
         return {
             "routed": True,
             "dedupKey": dedup_key,
@@ -1190,3 +1279,48 @@ def notify_event_task_terminal(
             "deliveryId": delivery_id,
             **routed,
         }
+
+
+def reconcile_unnotified_event_tasks(
+    db: Any,
+    *,
+    batch: int = 50,
+    now_utc: datetime | None = None,
+) -> dict[str, int]:
+    """Reconcile terminal event-triggered tasks whose worker crashed before emitting notification (R8-06).
+
+    Uses narrow SECURITY DEFINER helper agent.list_unnotified_terminal_event_tasks (BE-P1-3 safe) and
+    atomically routes + stamps each receipt via notify_event_task_terminal.
+    """
+    if not hasattr(db, "tx"):
+        return {"scanned": 0, "routed": 0, "skipped": 0, "errors": 0}
+    eff_now = (now_utc or datetime.now(UTC)).astimezone(UTC)
+    with db.tx() as conn:
+        rows = conn.execute(
+            "SELECT tenant_id::text, task_id::text, run_id::text, terminal_status, result_summary, error_code"
+            " FROM agent.list_unnotified_terminal_event_tasks(%s)",
+            (max(1, min(int(batch), 200)),),
+        ).fetchall()
+    scanned = len(rows)
+    routed_cnt = 0
+    skipped_cnt = 0
+    errors_cnt = 0
+    for r in rows:
+        try:
+            res = notify_event_task_terminal(
+                db,
+                tenant_id=str(r["tenant_id"]),
+                task_id=str(r["task_id"]),
+                run_id=str(r.get("run_id") or r["task_id"]),
+                terminal_status=str(r["terminal_status"]),
+                summary_text=str(r.get("result_summary") or ""),
+                error_code=str(r["error_code"]) if r.get("error_code") else None,
+                now_utc=eff_now,
+            )
+            if res and res.get("routed"):
+                routed_cnt += 1
+            else:
+                skipped_cnt += 1
+        except Exception:
+            errors_cnt += 1
+    return {"scanned": scanned, "routed": routed_cnt, "skipped": skipped_cnt, "errors": errors_cnt}

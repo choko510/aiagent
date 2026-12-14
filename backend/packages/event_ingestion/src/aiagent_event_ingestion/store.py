@@ -111,8 +111,12 @@ class EventIngestionStore(Protocol):
         cursor: CursorState,
         eligibility_state: EligibilityState | None = None,
         last_error_code: str | None = None,
+        expected_generation: int | None = None,
+        expected_lease_owner: str | None = None,
+        expected_lease_epoch: int | None = None,
+        expected_restore_incarnation: int | None = None,
         now: datetime | None = None,
-    ) -> None: ...
+    ) -> bool: ...
 
     def record_ingress_receipt(
         self,
@@ -505,14 +509,23 @@ class InMemoryEventIngestionStore:
         cursor: CursorState,
         eligibility_state: EligibilityState | None = None,
         last_error_code: str | None = None,
+        expected_generation: int | None = None,
+        expected_lease_owner: str | None = None,
+        expected_lease_epoch: int | None = None,
+        expected_restore_incarnation: int | None = None,
         now: datetime | None = None,
-    ) -> None:
+    ) -> bool:
+        del expected_lease_owner, expected_lease_epoch, expected_restore_incarnation
         eval_now = _utc(now)
         with self._lock:
             key = (tenant_id, subscription_id)
             sub = self._subs.get(key)
             if sub is None:
-                return
+                return False
+            if expected_generation is not None and (
+                sub.status != "enabled" or int(sub.generation) != int(expected_generation)
+            ):
+                return False
             updates: dict[str, Any] = {
                 "cursor_state": cursor,
                 "updated_at": eval_now,
@@ -521,6 +534,7 @@ class InMemoryEventIngestionStore:
             if eligibility_state is not None:
                 updates["eligibility_state"] = eligibility_state
             self._subs[key] = sub.model_copy(update=updates)
+            return True
 
     def record_ingress_receipt(
         self,
@@ -1403,6 +1417,72 @@ class PostgresEventIngestionStore:
             ).fetchone()
         return int(row["poll_lease_epoch"]) if row is not None else None
 
+    def get_restore_incarnation(self) -> int:
+        with self._db.conn() as c:
+            row = c.execute("SELECT restore_incarnation FROM agent.schema_control WHERE singleton").fetchone()
+        return int(row["restore_incarnation"]) if row is not None else 0
+
+    def renew_poll_lease(
+        self,
+        tenant_id: str,
+        subscription_id: str,
+        *,
+        owner: str,
+        lease_epoch: int,
+        lease_seconds: int = 60,
+        now: datetime | None = None,
+    ) -> bool:
+        eval_now = (now or datetime.now(UTC)).astimezone(UTC)
+        exp = eval_now + timedelta(seconds=max(5, min(int(lease_seconds), 600)))
+        with self._db.tx(tenant=tenant_id) as c:
+            row = c.execute(
+                "UPDATE agent.event_subscriptions"
+                " SET poll_lease_expires_at=%s, updated_at=now()"
+                " WHERE tenant_id=%s AND id=%s AND status='enabled'"
+                " AND poll_lease_owner=%s AND poll_lease_epoch=%s"
+                " RETURNING poll_lease_epoch",
+                (exp, tenant_id, subscription_id, owner[:128], lease_epoch),
+            ).fetchone()
+        return row is not None
+
+    def verify_poll_lease_active(
+        self,
+        tenant_id: str,
+        subscription_id: str,
+        *,
+        expected_generation: int | None = None,
+        expected_lease_owner: str | None = None,
+        expected_lease_epoch: int | None = None,
+        expected_restore_incarnation: int | None = None,
+        now: datetime | None = None,
+    ) -> tuple[bool, str]:
+        eval_now = (now or datetime.now(UTC)).astimezone(UTC)
+        with self._db.tx(tenant=tenant_id) as c:
+            if expected_restore_incarnation is not None:
+                inc_row = c.execute("SELECT restore_incarnation FROM agent.schema_control WHERE singleton").fetchone()
+                cur_inc = int(inc_row["restore_incarnation"]) if inc_row is not None else 0
+                if cur_inc != int(expected_restore_incarnation):
+                    return False, "RESTORE_INCARNATION_MISMATCH"
+            row = c.execute(
+                "SELECT status, generation, poll_lease_owner, poll_lease_expires_at, poll_lease_epoch"
+                " FROM agent.event_subscriptions WHERE tenant_id=%s AND id=%s",
+                (tenant_id, subscription_id),
+            ).fetchone()
+        if row is None:
+            return False, "SUBSCRIPTION_NOT_FOUND"
+        if str(row["status"]) != "enabled":
+            return False, f"SUBSCRIPTION_{str(row['status']).upper()}"
+        if expected_generation is not None and int(row["generation"]) != int(expected_generation):
+            return False, "SUBSCRIPTION_GENERATION_MISMATCH"
+        if expected_lease_owner is not None and str(row.get("poll_lease_owner") or "") != expected_lease_owner[:128]:
+            return False, "POLL_LEASE_OWNER_MISMATCH"
+        if expected_lease_epoch is not None and int(row.get("poll_lease_epoch") or 0) != int(expected_lease_epoch):
+            return False, "POLL_LEASE_EPOCH_MISMATCH"
+        exp = row.get("poll_lease_expires_at")
+        if expected_lease_owner is not None and exp is not None and exp.astimezone(UTC) <= eval_now:
+            return False, "POLL_LEASE_EXPIRED"
+        return True, "OK"
+
     def release_poll_lease(
         self,
         tenant_id: str,
@@ -1427,28 +1507,52 @@ class PostgresEventIngestionStore:
         cursor: CursorState,
         eligibility_state: EligibilityState | None = None,
         last_error_code: str | None = None,
+        expected_generation: int | None = None,
+        expected_lease_owner: str | None = None,
+        expected_lease_epoch: int | None = None,
+        expected_restore_incarnation: int | None = None,
         now: datetime | None = None,
-    ) -> None:
-        del now
+    ) -> bool:
+        eval_now = (now or datetime.now(UTC)).astimezone(UTC)
         with self._db.tx(tenant=tenant_id) as c:
+            if expected_restore_incarnation is not None:
+                inc_row = c.execute("SELECT restore_incarnation FROM agent.schema_control WHERE singleton").fetchone()
+                cur_inc = int(inc_row["restore_incarnation"]) if inc_row is not None else 0
+                if cur_inc != int(expected_restore_incarnation):
+                    return False
+
+            clauses = ["tenant_id=%s", "id=%s"]
+            params: list[Any] = [Jsonb(cursor.model_dump(mode="json"))]
+            set_sql = "cursor_json=%s, last_error_code=%s, updated_at=now()"
             if eligibility_state is not None:
-                c.execute(
-                    "UPDATE agent.event_subscriptions SET cursor_json=%s, eligibility_state=%s, last_error_code=%s,"
-                    " updated_at=now() WHERE tenant_id=%s AND id=%s",
-                    (
-                        Jsonb(cursor.model_dump(mode="json")),
-                        eligibility_state,
-                        last_error_code,
-                        tenant_id,
-                        subscription_id,
-                    ),
-                )
-            else:
-                c.execute(
-                    "UPDATE agent.event_subscriptions SET cursor_json=%s, last_error_code=%s, updated_at=now()"
-                    " WHERE tenant_id=%s AND id=%s",
-                    (Jsonb(cursor.model_dump(mode="json")), last_error_code, tenant_id, subscription_id),
-                )
+                set_sql = "cursor_json=%s, eligibility_state=%s, last_error_code=%s, updated_at=now()"
+                params.append(eligibility_state)
+            params.append(last_error_code)
+            params.extend([tenant_id, subscription_id])
+
+            fenced = any(
+                x is not None
+                for x in (expected_generation, expected_lease_owner, expected_lease_epoch, expected_restore_incarnation)
+            )
+            if fenced:
+                clauses.append("status='enabled'")
+            if expected_generation is not None:
+                clauses.append("generation=%s")
+                params.append(int(expected_generation))
+            if expected_lease_owner is not None:
+                clauses.append("poll_lease_owner=%s")
+                params.append(expected_lease_owner[:128])
+                clauses.append("(poll_lease_expires_at IS NULL OR poll_lease_expires_at > %s)")
+                params.append(eval_now)
+            if expected_lease_epoch is not None:
+                clauses.append("poll_lease_epoch=%s")
+                params.append(int(expected_lease_epoch))
+
+            row = c.execute(
+                f"UPDATE agent.event_subscriptions SET {set_sql} WHERE {' AND '.join(clauses)} RETURNING id",
+                tuple(params),
+            ).fetchone()
+        return row is not None
 
     def record_ingress_receipt(
         self,

@@ -1,3 +1,4 @@
+DROP FUNCTION IF EXISTS agent.list_unnotified_terminal_event_tasks(integer);
 -- Revert 0078_camp_h_external_channels_closure
 
 DROP TABLE IF EXISTS agent.event_ordering_seen_keys;
@@ -8,14 +9,39 @@ DROP TABLE IF EXISTS agent.telegram_approval_callbacks;
 DROP TABLE IF EXISTS agent.telegram_bot_configs;
 
 REVOKE DELETE ON agent.telegram_pairing_challenges, agent.telegram_pairings, agent.telegram_seen_updates FROM aiagent_ops;
+REVOKE SELECT, INSERT, UPDATE ON agent.telegram_pairing_challenges, agent.telegram_pairings FROM aiagent_relay;
+REVOKE SELECT, INSERT, UPDATE ON agent.telegram_seen_updates FROM aiagent_relay;
+REVOKE UPDATE ON agent.telegram_seen_updates FROM aiagent_api, aiagent_runtime;
 
 ALTER TABLE agent.telegram_seen_updates
+  DROP COLUMN IF EXISTS updated_at,
+  DROP COLUMN IF EXISTS bot_config_generation,
+  DROP COLUMN IF EXISTS pairing_generation,
+  DROP COLUMN IF EXISTS reply_status,
+  DROP COLUMN IF EXISTS result_json,
+  DROP COLUMN IF EXISTS last_error_code,
+  DROP COLUMN IF EXISTS attempt_count,
+  DROP COLUMN IF EXISTS claimed_at,
+  DROP COLUMN IF EXISTS claimed_by,
+  DROP COLUMN IF EXISTS status,
   DROP COLUMN IF EXISTS bot_ref;
 
 ALTER TABLE agent.telegram_pairings
+  DROP COLUMN IF EXISTS reauth_required,
+  DROP COLUMN IF EXISTS verified_via_bot_update,
+  DROP COLUMN IF EXISTS bot_config_generation,
+  DROP COLUMN IF EXISTS pairing_generation,
   DROP COLUMN IF EXISTS last_command_at,
   DROP COLUMN IF EXISTS chat_type,
   DROP COLUMN IF EXISTS telegram_user_id,
+  DROP COLUMN IF EXISTS bot_ref;
+
+ALTER TABLE agent.telegram_pairing_challenges
+  DROP COLUMN IF EXISTS verified_at,
+  DROP COLUMN IF EXISTS verified_update_id,
+  DROP COLUMN IF EXISTS verified_chat_type,
+  DROP COLUMN IF EXISTS verified_telegram_user_id,
+  DROP COLUMN IF EXISTS verified_chat_id,
   DROP COLUMN IF EXISTS bot_ref;
 
 REVOKE EXECUTE ON FUNCTION agent.insert_notification_intent_tx(
@@ -25,8 +51,19 @@ REVOKE EXECUTE ON FUNCTION agent.insert_notification_intent_tx(
 REVOKE EXECUTE ON FUNCTION agent.verify_notification_binding_for_enqueue(uuid, uuid, uuid, uuid) FROM aiagent_runtime;
 REVOKE EXECUTE ON FUNCTION agent.list_consented_notification_binding_ids(uuid, uuid, uuid) FROM aiagent_runtime;
 
+REVOKE SELECT, UPDATE (terminal_notified_at, terminal_status, terminal_notification_intent_id)
+  ON agent.event_dispatch_receipts FROM aiagent_runtime, aiagent_relay, aiagent_api;
+DROP INDEX IF EXISTS agent.event_dispatch_receipts_unnotified_idx;
+ALTER TABLE agent.event_dispatch_receipts
+  DROP COLUMN IF EXISTS terminal_notification_intent_id,
+  DROP COLUMN IF EXISTS terminal_status,
+  DROP COLUMN IF EXISTS terminal_notified_at;
+
 REVOKE INSERT ON agent.event_ingress_receipts FROM aiagent_relay;
-REVOKE UPDATE (poll_lease_owner, poll_lease_expires_at, poll_lease_epoch) ON agent.event_subscriptions FROM aiagent_relay;
+REVOKE UPDATE (
+  cursor_json, last_error_code, updated_at,
+  poll_lease_owner, poll_lease_expires_at, poll_lease_epoch
+) ON agent.event_subscriptions FROM aiagent_relay;
 REVOKE SELECT (
   notification_binding_id, notification_policy_json,
   poll_lease_owner, poll_lease_expires_at, poll_lease_epoch

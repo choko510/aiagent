@@ -1,12 +1,16 @@
 -- 0078_camp_h_external_channels_closure (Wave 4 provisional 0078; final numbering assigned by integrator)
--- Adds durable schema support for CAMP-H:
---  1. Event subscription notification binding + policy + durable poll lease/claim columns & relay grants (R1, R2, R5)
---  2. Runtime SECURITY DEFINER notification helper grants (BE-P1-3 preserved, R5)
---  3. Telegram bidirectional bot configs (webhook/polling mutual exclusion), pairing identity binding,
---     callback nonce/digest replay defense, and narrow SECURITY DEFINER webhook resolver (R3)
---  4. Durable event ordering watermarks & seen keys with CAS + bounded retention + privacy erasure (R6)
+-- Adds durable schema support for CAMP-H / R8:
+--  1. Event subscription notification binding + policy + durable poll lease/claim columns & relay grants (R1, R2, R5, R8-07)
+--  2. Event dispatch receipts terminal notification reconciliation columns & narrow grants (R5, R8-06)
+--  3. Runtime SECURITY DEFINER notification helper grants (BE-P1-3 preserved, R5, R8-06)
+--  4. Telegram bidirectional bot configs (webhook/polling mutual exclusion, generation, backoff),
+--     real Bot Update challenge verification, pairing identity/generation binding, durable update inbox
+--     lifecycle (RECEIVED/CLAIMED/EXECUTED/REJECTED/RETRY/UNKNOWN), callback nonce/digest/generation
+--     replay defense, and narrow SECURITY DEFINER webhook resolver (R3, R8-03, R8-04, R8-05)
+--  5. Durable event ordering watermarks & seen keys with CAS, lifecycle states, restore incarnation,
+--     bounded retention, and privacy erasure (R6, R8-08)
 
--- 1. Event subscriptions: notification binding, policy, and durable poll lease columns (R1, R2, R5)
+-- 1. Event subscriptions: notification binding, policy, and durable poll lease columns
 ALTER TABLE agent.event_subscriptions
   ADD COLUMN IF NOT EXISTS notification_binding_id uuid,
   ADD COLUMN IF NOT EXISTS notification_policy_json jsonb NOT NULL DEFAULT '{}'::jsonb
@@ -22,11 +26,26 @@ GRANT SELECT (
   poll_lease_owner, poll_lease_expires_at, poll_lease_epoch
 ) ON agent.event_subscriptions TO aiagent_relay;
 GRANT UPDATE (
+  cursor_json, last_error_code, updated_at,
   poll_lease_owner, poll_lease_expires_at, poll_lease_epoch
 ) ON agent.event_subscriptions TO aiagent_relay;
 GRANT INSERT ON agent.event_ingress_receipts TO aiagent_relay;
 
--- 2. Allow aiagent_runtime to invoke narrow SECURITY DEFINER notification helpers (R5, BE-P1-3 preserved)
+-- 2. Durable terminal notification reconciliation columns on event_dispatch_receipts (R8-06)
+ALTER TABLE agent.event_dispatch_receipts
+  ADD COLUMN IF NOT EXISTS terminal_notified_at timestamptz,
+  ADD COLUMN IF NOT EXISTS terminal_status text
+    CHECK (terminal_status IS NULL OR length(terminal_status) BETWEEN 1 AND 64),
+  ADD COLUMN IF NOT EXISTS terminal_notification_intent_id uuid;
+
+CREATE INDEX IF NOT EXISTS event_dispatch_receipts_unnotified_idx
+  ON agent.event_dispatch_receipts (tenant_id, task_id)
+  WHERE decision = 'dispatch' AND terminal_notified_at IS NULL;
+
+GRANT SELECT, UPDATE (terminal_notified_at, terminal_status, terminal_notification_intent_id)
+  ON agent.event_dispatch_receipts TO aiagent_runtime, aiagent_relay, aiagent_api;
+
+-- 3. Allow aiagent_runtime to invoke narrow SECURITY DEFINER notification helpers (R5, BE-P1-3 preserved)
 GRANT EXECUTE ON FUNCTION agent.list_consented_notification_binding_ids(uuid, uuid, uuid)
   TO aiagent_runtime;
 GRANT EXECUTE ON FUNCTION agent.verify_notification_binding_for_enqueue(uuid, uuid, uuid, uuid)
@@ -36,16 +55,41 @@ GRANT EXECUTE ON FUNCTION agent.insert_notification_intent_tx(
   timestamptz, text, text, text, text, timestamptz, timestamptz, bigint
 ) TO aiagent_runtime;
 
--- 3. Telegram bidirectional channel durability (R3 / SPEC-GAP-0052)
+-- 4. Telegram bidirectional channel durability (R3 / R8-03 / R8-04 / R8-05)
+ALTER TABLE agent.telegram_pairing_challenges
+  ADD COLUMN IF NOT EXISTS bot_ref text NOT NULL DEFAULT 'default' CHECK (length(bot_ref) BETWEEN 1 AND 64),
+  ADD COLUMN IF NOT EXISTS verified_chat_id bigint,
+  ADD COLUMN IF NOT EXISTS verified_telegram_user_id bigint,
+  ADD COLUMN IF NOT EXISTS verified_chat_type text
+    CHECK (verified_chat_type IS NULL OR verified_chat_type IN ('private', 'group', 'supergroup')),
+  ADD COLUMN IF NOT EXISTS verified_update_id bigint,
+  ADD COLUMN IF NOT EXISTS verified_at timestamptz;
+
 ALTER TABLE agent.telegram_pairings
   ADD COLUMN IF NOT EXISTS bot_ref text NOT NULL DEFAULT 'default' CHECK (length(bot_ref) BETWEEN 1 AND 64),
   ADD COLUMN IF NOT EXISTS telegram_user_id bigint,
   ADD COLUMN IF NOT EXISTS chat_type text NOT NULL DEFAULT 'private'
     CHECK (chat_type IN ('private', 'group', 'supergroup')),
-  ADD COLUMN IF NOT EXISTS last_command_at timestamptz;
+  ADD COLUMN IF NOT EXISTS last_command_at timestamptz,
+  ADD COLUMN IF NOT EXISTS pairing_generation bigint NOT NULL DEFAULT 1 CHECK (pairing_generation >= 1),
+  ADD COLUMN IF NOT EXISTS bot_config_generation bigint NOT NULL DEFAULT 1 CHECK (bot_config_generation >= 1),
+  ADD COLUMN IF NOT EXISTS verified_via_bot_update boolean NOT NULL DEFAULT false,
+  ADD COLUMN IF NOT EXISTS reauth_required boolean NOT NULL DEFAULT false;
 
 ALTER TABLE agent.telegram_seen_updates
-  ADD COLUMN IF NOT EXISTS bot_ref text NOT NULL DEFAULT 'default' CHECK (length(bot_ref) BETWEEN 1 AND 64);
+  ADD COLUMN IF NOT EXISTS bot_ref text NOT NULL DEFAULT 'default' CHECK (length(bot_ref) BETWEEN 1 AND 64),
+  ADD COLUMN IF NOT EXISTS status text NOT NULL DEFAULT 'RECEIVED'
+    CHECK (status IN ('RECEIVED', 'CLAIMED', 'EXECUTED', 'REJECTED', 'RETRY', 'UNKNOWN')),
+  ADD COLUMN IF NOT EXISTS claimed_by text CHECK (claimed_by IS NULL OR length(claimed_by) BETWEEN 1 AND 128),
+  ADD COLUMN IF NOT EXISTS claimed_at timestamptz,
+  ADD COLUMN IF NOT EXISTS attempt_count int NOT NULL DEFAULT 0 CHECK (attempt_count >= 0),
+  ADD COLUMN IF NOT EXISTS last_error_code text CHECK (last_error_code IS NULL OR length(last_error_code) <= 128),
+  ADD COLUMN IF NOT EXISTS result_json jsonb,
+  ADD COLUMN IF NOT EXISTS reply_status text NOT NULL DEFAULT 'PENDING'
+    CHECK (reply_status IN ('PENDING', 'SENT', 'FAILED', 'UNKNOWN', 'SKIPPED')),
+  ADD COLUMN IF NOT EXISTS pairing_generation bigint,
+  ADD COLUMN IF NOT EXISTS bot_config_generation bigint,
+  ADD COLUMN IF NOT EXISTS updated_at timestamptz NOT NULL DEFAULT now();
 
 CREATE TABLE agent.telegram_bot_configs (
   tenant_id uuid NOT NULL,
@@ -54,15 +98,20 @@ CREATE TABLE agent.telegram_bot_configs (
   workspace_id uuid NOT NULL,
   mode text NOT NULL DEFAULT 'webhook' CHECK (mode IN ('webhook', 'polling')),
   active boolean NOT NULL DEFAULT true,
+  config_generation bigint NOT NULL DEFAULT 1 CHECK (config_generation >= 1),
   bot_token_nonce bytea,
   bot_token_ciphertext bytea,
   bot_token_key_id text,
   webhook_secret_sha256 char(64) CHECK (webhook_secret_sha256 IS NULL OR webhook_secret_sha256 ~ '^[0-9a-f]{64}$'),
+  webhook_url text CHECK (webhook_url IS NULL OR length(webhook_url) BETWEEN 8 AND 512),
+  webhook_registered_at timestamptz,
   api_base_url text NOT NULL DEFAULT 'https://api.telegram.org' CHECK (length(api_base_url) BETWEEN 8 AND 512),
   last_update_id bigint NOT NULL DEFAULT 0 CHECK (last_update_id >= 0),
   poll_lease_owner text CHECK (poll_lease_owner IS NULL OR length(poll_lease_owner) BETWEEN 1 AND 128),
   poll_lease_expires_at timestamptz,
   poll_lease_epoch bigint NOT NULL DEFAULT 0 CHECK (poll_lease_epoch >= 0),
+  consecutive_poll_failures int NOT NULL DEFAULT 0 CHECK (consecutive_poll_failures >= 0),
+  poll_backoff_until timestamptz,
   created_at timestamptz NOT NULL DEFAULT now(),
   updated_at timestamptz NOT NULL DEFAULT now(),
   revoked_at timestamptz,
@@ -83,8 +132,11 @@ CREATE TABLE agent.telegram_approval_callbacks (
   approval_id uuid NOT NULL,
   intent_digest text NOT NULL CHECK (length(intent_digest) BETWEEN 1 AND 128),
   goal_revision bigint NOT NULL DEFAULT 1 CHECK (goal_revision >= 1),
+  pairing_generation bigint NOT NULL DEFAULT 1 CHECK (pairing_generation >= 1),
+  bot_config_generation bigint NOT NULL DEFAULT 1 CHECK (bot_config_generation >= 1),
   expires_at timestamptz NOT NULL,
   consumed_at timestamptz,
+  decision_applied_at timestamptz,
   created_at timestamptz NOT NULL DEFAULT now(),
   PRIMARY KEY (tenant_id, callback_token_sha256)
 );
@@ -94,6 +146,47 @@ CREATE INDEX telegram_approval_callbacks_exp_idx
 
 -- Narrow SECURITY DEFINER resolver for unauthenticated Telegram Bot API webhooks.
 -- Never returns encrypted bot tokens; only returns verification metadata when scope is active.
+
+-- Narrow SECURITY DEFINER helper for R8-06 terminal event-task notification reconciliation without exposing agent.tasks/runs SELECT to aiagent_relay (BE-P1-3).
+CREATE FUNCTION agent.list_unnotified_terminal_event_tasks(p_limit integer DEFAULT 50)
+RETURNS TABLE(
+  tenant_id uuid,
+  task_id uuid,
+  run_id uuid,
+  terminal_status text,
+  result_summary text,
+  error_code text
+)
+LANGUAGE sql
+SECURITY DEFINER
+SET search_path = agent, pg_temp
+AS $$
+  SELECT d.tenant_id,
+         d.task_id,
+         COALESCE(r.id, t.active_run_id) AS run_id,
+         t.status_code AS terminal_status,
+         LEFT(COALESCE(r.result_text, ''), 400) AS result_summary,
+         r.error_code
+    FROM agent.event_dispatch_receipts d
+    JOIN agent.tasks t
+      ON t.tenant_id = d.tenant_id AND t.id = d.task_id
+    LEFT JOIN LATERAL (
+      SELECT r0.id, r0.result_text, r0.error_code
+        FROM agent.runs r0
+       WHERE r0.tenant_id = d.tenant_id AND r0.task_id = d.task_id
+       ORDER BY r0.attempt_no DESC
+       LIMIT 1
+    ) r ON true
+   WHERE d.decision = 'dispatch'
+     AND d.task_id IS NOT NULL
+     AND d.terminal_notified_at IS NULL
+     AND t.status_code IN ('SUCCEEDED', 'PARTIAL', 'FAILED', 'CANCELLED', 'EXPIRED', 'BUDGET_EXHAUSTED')
+   ORDER BY t.updated_at ASC
+   LIMIT GREATEST(1, LEAST(COALESCE(p_limit, 50), 200));
+$$;
+REVOKE ALL ON FUNCTION agent.list_unnotified_terminal_event_tasks(integer) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION agent.list_unnotified_terminal_event_tasks(integer) TO aiagent_api, aiagent_runtime, aiagent_relay, aiagent_ops;
+
 CREATE FUNCTION agent.resolve_telegram_bot_webhook(p_bot_ref text)
 RETURNS TABLE(
   tenant_id uuid,
@@ -102,12 +195,13 @@ RETURNS TABLE(
   workspace_id uuid,
   mode text,
   active boolean,
+  config_generation bigint,
   webhook_secret_sha256 char(64),
   api_base_url text
 )
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, agent AS $$
   SELECT b.tenant_id, b.bot_ref, b.owner_user_id, b.workspace_id,
-         b.mode, b.active, b.webhook_secret_sha256, b.api_base_url
+         b.mode, b.active, b.config_generation, b.webhook_secret_sha256, b.api_base_url
     FROM agent.telegram_bot_configs b
     JOIN agent.tenants t ON t.id = b.tenant_id
     JOIN agent.tenant_memberships m ON m.tenant_id = b.tenant_id AND m.user_id = b.owner_user_id
@@ -121,9 +215,9 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, agent AS $$
    LIMIT 1
 $$;
 REVOKE ALL ON FUNCTION agent.resolve_telegram_bot_webhook(text) FROM PUBLIC;
-GRANT EXECUTE ON FUNCTION agent.resolve_telegram_bot_webhook(text) TO aiagent_api, aiagent_runtime, aiagent_ops;
+GRANT EXECUTE ON FUNCTION agent.resolve_telegram_bot_webhook(text) TO aiagent_api, aiagent_runtime, aiagent_relay, aiagent_ops;
 
--- 4. Durable event ordering watermarks & seen keys (R6 / SPEC-GAP-0064)
+-- 5. Durable event ordering watermarks & seen keys (R6 / R8-08 / SPEC-GAP-0064)
 CREATE TABLE agent.event_ordering_watermarks (
   tenant_id uuid NOT NULL,
   owner_user_id uuid NOT NULL,
@@ -134,6 +228,7 @@ CREATE TABLE agent.event_ordering_watermarks (
   last_event_id text NOT NULL CHECK (length(last_event_id) BETWEEN 1 AND 256),
   goal_id uuid,
   goal_revision bigint CHECK (goal_revision IS NULL OR goal_revision >= 1),
+  restore_incarnation bigint NOT NULL DEFAULT 0 CHECK (restore_incarnation >= 0),
   updated_at timestamptz NOT NULL DEFAULT now(),
   expires_at timestamptz NOT NULL DEFAULT (now() + interval '90 days'),
   PRIMARY KEY (tenant_id, stream_kind, stream_key)
@@ -149,19 +244,29 @@ CREATE TABLE agent.event_ordering_seen_keys (
   stream_key text NOT NULL CHECK (length(stream_key) BETWEEN 1 AND 256),
   event_key text NOT NULL CHECK (length(event_key) BETWEEN 1 AND 256),
   revision bigint NOT NULL CHECK (revision >= 0),
+  state text NOT NULL DEFAULT 'CLAIMED'
+    CHECK (state IN ('CLAIMED', 'IN_FLIGHT', 'SUCCEEDED', 'RETRYABLE_FAILURE', 'UNKNOWN')),
+  plan_id text CHECK (plan_id IS NULL OR length(plan_id) BETWEEN 1 AND 256),
+  goal_id uuid,
+  goal_revision bigint CHECK (goal_revision IS NULL OR goal_revision >= 1),
+  restore_incarnation bigint NOT NULL DEFAULT 0 CHECK (restore_incarnation >= 0),
+  attempt_count int NOT NULL DEFAULT 1 CHECK (attempt_count >= 1),
   created_at timestamptz NOT NULL DEFAULT now(),
+  updated_at timestamptz NOT NULL DEFAULT now(),
   expires_at timestamptz NOT NULL DEFAULT (now() + interval '90 days'),
   PRIMARY KEY (tenant_id, stream_kind, stream_key, event_key)
 );
 CREATE INDEX event_ordering_seen_keys_exp_idx
   ON agent.event_ordering_seen_keys (expires_at);
 
--- 5. RLS & least-privilege GRANTs for all new tables + privacy erasure DELETE grants for aiagent_ops
+-- 6. RLS & least-privilege GRANTs for all new tables + privacy erasure DELETE grants for aiagent_ops
 REVOKE ALL ON agent.telegram_bot_configs, agent.telegram_approval_callbacks,
   agent.event_ordering_watermarks, agent.event_ordering_seen_keys FROM PUBLIC;
 
 GRANT SELECT, INSERT, UPDATE ON agent.telegram_bot_configs, agent.telegram_approval_callbacks
-  TO aiagent_api, aiagent_runtime;
+  TO aiagent_api, aiagent_runtime, aiagent_relay;
+GRANT SELECT, INSERT, UPDATE ON agent.telegram_seen_updates TO aiagent_api, aiagent_runtime, aiagent_relay;
+GRANT SELECT, INSERT, UPDATE ON agent.telegram_pairing_challenges, agent.telegram_pairings TO aiagent_relay;
 GRANT SELECT, DELETE ON agent.telegram_bot_configs, agent.telegram_approval_callbacks TO aiagent_ops;
 GRANT DELETE ON agent.telegram_pairing_challenges, agent.telegram_pairings, agent.telegram_seen_updates TO aiagent_ops;
 

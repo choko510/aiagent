@@ -112,12 +112,67 @@ def _build_optional_runners(
                         )
                         return None
 
+                def _build_relay_sentinel_channel_permit_issuer() -> Any:
+                    _ep = os.environ.get("AIAGENT_SENTINEL_ENDPOINT", "").strip()
+                    _key = config.secret("AIAGENT_RELAY_SENTINEL_RPC_KEY", required=False) or config.secret(
+                        "AIAGENT_API_SENTINEL_RPC_KEY", required=False
+                    )
+                    if not (_ep and _key is not None):
+                        return None
+                    from aiagent_connectors.channel_egress import make_sentinel_channel_permit_issuer
+                    from aiagent_gateways.sentinel_port import RpcSentinel
+
+                    from aiagent_core.rpc import RpcClient
+
+                    return make_sentinel_channel_permit_issuer(
+                        RpcSentinel(RpcClient(_ep, "relay", bytes.fromhex(_key.reveal())))
+                    )
+
                 def _build_relay_connector_pollers() -> dict[str, Any]:
                     from aiagent_event_ingestion.gmail_client import build_default_connector_pollers
 
                     return build_default_connector_pollers(
+                        db=db,
                         egress_proxy_url=os.environ.get("AIAGENT_EGRESS_PROXY"),
+                        permit_issuer=_build_relay_sentinel_channel_permit_issuer(),
+                        profile=prof,
+                        process_role="relay",
                     )
+
+                _relay_tg_poller_box: list[Any] = []
+
+                def _get_relay_telegram_poller() -> Any:
+                    if _relay_tg_poller_box:
+                        return _relay_tg_poller_box[0]
+                    try:
+                        from aiagent_connectors.quota import CampFQuotaPort, PostgresConnectorQuotaLedger
+                        from aiagent_connectors.telegram_service import TelegramChannelService, TelegramPollingWorker
+
+                        tg_svc = TelegramChannelService(
+                            db,
+                            egress_proxy_url=os.environ.get("AIAGENT_EGRESS_PROXY"),
+                            permit_issuer=_build_relay_sentinel_channel_permit_issuer(),
+                            quota_port=CampFQuotaPort(PostgresConnectorQuotaLedger(db)),
+                            profile=prof,
+                            process_role="relay",
+                        )
+                        poller = TelegramPollingWorker(
+                            db,
+                            tg_svc,
+                            worker_id=f"tg-relay:{owner}",
+                            process_role="relay",
+                            governor=governor,
+                        )
+                        _relay_tg_poller_box.append(poller)
+                        return poller
+                    except Exception as exc:
+                        log(
+                            logging.getLogger("aiagent.relay"),
+                            logging.WARNING,
+                            "relay_telegram_poller_init_failed",
+                            error_type=type(exc).__name__,
+                        )
+                        return None
 
                 event_supervisor = EventWorkerSupervisor(
                     store,
@@ -127,6 +182,7 @@ def _build_optional_runners(
                     governor=governor,
                     connector_pollers_factory=_build_relay_connector_pollers,
                     x_monitor_service_getter=_get_relay_x_monitor,
+                    telegram_poller_getter=_get_relay_telegram_poller,
                 )
     return watch_runner, event_supervisor
 
@@ -147,11 +203,15 @@ def _tick_camp_c_housekeeping(db: Database) -> tuple[int, int, int]:
     except Exception as exc:
         log(logger, logging.WARNING, "camp_c_campaign_reconcile_failed", exc=type(exc).__name__)
     try:
-        from aiagent_event_ingestion.notification_intelligence import PostgresNotificationDigestStore
+        from aiagent_event_ingestion.notification_intelligence import (
+            PostgresNotificationDigestStore,
+            reconcile_unnotified_event_tasks,
+        )
 
         with db.tx() as conn:
             flushed = PostgresNotificationDigestStore.flush_due_digests_to_outbox(conn, batch=50)
             flushed_digests = len(flushed)
+        reconcile_unnotified_event_tasks(db, batch=50)
     except Exception as exc:
         log(logger, logging.WARNING, "camp_c_digest_flush_failed", exc=type(exc).__name__)
     return resumed_campaigns, reconciled_campaigns, flushed_digests

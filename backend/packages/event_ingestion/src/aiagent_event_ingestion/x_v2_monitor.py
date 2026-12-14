@@ -1421,27 +1421,73 @@ class XAutonomousMonitorService:
                 provider_id=sub.provider_id,
             )
 
-        # CAMP-F durable quota check when configured (R4).
+        # CAMP-F durable quota accounting per actual X provider operation (R4 / R8-07).
+        _q_res_id: str | None = None
+        _q_provider = str(sub.provider_id or "x_research")
+        _q_op = f"x_monitor.{sub.monitor_kind}"
+        _q_cost_micro_usd = 5000 if _q_provider == "official_x_api" else 0
         if self._quota_port is not None:
-            q_ok, _retry_s = self._quota_port.check_and_consume(
-                tenant_id=sub.tenant_id,
-                owner_user_id=sub.owner_id,
-                provider=str(sub.provider_id or "x_research"),
-                units=1,
-            )
-            if not q_ok:
-                return XMonitorPollOutcome(
-                    subscription_id=sub.subscription_id,
-                    monitor_kind=sub.monitor_kind,
-                    transport=sub.transport,
-                    provider_id=sub.provider_id,
-                    worker_id=worker_id,
-                    generation=sub.generation,
-                    polled=False,
-                    acquired_lease=False,
-                    skipped_reason="CAMP_F_QUOTA_EXCEEDED",
-                    cursor=cursor,
+            reserve_fn = getattr(self._quota_port, "reserve_operation", None)
+            if callable(reserve_fn):
+                from aiagent_connectors.quota import QuotaError
+
+                try:
+                    _q_res = reserve_fn(
+                        tenant_id=sub.tenant_id,
+                        owner_user_id=sub.owner_id,
+                        workspace_id=sub.workspace_id,
+                        provider_id=_q_provider,
+                        operation_id=_q_op,
+                        units=1,
+                        cost_micro_usd=_q_cost_micro_usd,
+                        root_run_id=ctx.root_run_id,
+                        credential_scope_key=str(ctx.credential_ref or sub.subscription_id),
+                        now=now,
+                    )
+                    _q_res_id = str(_q_res.reservation_id)
+                except QuotaError:
+                    return XMonitorPollOutcome(
+                        subscription_id=sub.subscription_id,
+                        monitor_kind=sub.monitor_kind,
+                        transport=sub.transport,
+                        provider_id=sub.provider_id,
+                        worker_id=worker_id,
+                        generation=sub.generation,
+                        polled=False,
+                        acquired_lease=False,
+                        skipped_reason="CAMP_F_QUOTA_EXCEEDED",
+                        cursor=cursor,
+                    )
+            else:
+                q_ok, _retry_s = self._quota_port.check_and_consume(
+                    tenant_id=sub.tenant_id,
+                    owner_user_id=sub.owner_id,
+                    provider=_q_provider,
+                    units=1,
                 )
+                if not q_ok:
+                    return XMonitorPollOutcome(
+                        subscription_id=sub.subscription_id,
+                        monitor_kind=sub.monitor_kind,
+                        transport=sub.transport,
+                        provider_id=sub.provider_id,
+                        worker_id=worker_id,
+                        generation=sub.generation,
+                        polled=False,
+                        acquired_lease=False,
+                        skipped_reason="CAMP_F_QUOTA_EXCEEDED",
+                        cursor=cursor,
+                    )
+            if _q_res_id is not None:
+                settle_fn = getattr(self._quota_port, "settle", None)
+                if callable(settle_fn):
+                    settle_fn(
+                        _q_res_id,
+                        tenant_id=sub.tenant_id,
+                        actual_units=1,
+                        actual_cost_micro_usd=_q_cost_micro_usd,
+                        now=now,
+                    )
 
         # Pre-flight RunFence check.
         pre_fence = self._check_dispatch_fence(

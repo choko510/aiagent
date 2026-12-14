@@ -1,12 +1,16 @@
-# R1 — Production Event Worker Composition & CAMP-J Handoff (`0057`, `0059`, `0098`)
+# R1 / R8-01 / R8-02 / R8-05 — Production Event Worker & Canonical Egress (`0057`, `0059`, `0098`)
 
-## Granular Capability Gates (`aiagent_core.config`)
-- `event_ingestion_availability_decision`: requires `AIAGENT_EVENT_INGESTION_ENABLED=1` + (in production) `AIAGENT_EVENT_INGESTION_PRODUCTION_OPT_IN=1`, non-`core-2g` profile (or `AIAGENT_ALLOW_OPTIONAL_WORKERS=1`), valid `AIAGENT_EVENT_INGESTION_SECRET_KEYS`, and active attestation.
-- `watch_auto_dispatch_availability_decision`: requires `AIAGENT_WATCH_AUTO_DISPATCH_ENABLED=1` + production opt-in + profile feasibility + attestation.
-- `change_intelligence_availability_decision`: requires `AIAGENT_CHANGE_INTELLIGENCE_ENABLED=1` + production opt-in + profile feasibility + attestation.
-- `notification_auto_worker_availability_decision`: requires `AIAGENT_NOTIFICATION_AUTO_WORKER=1` + `AIAGENT_NOTIFICATION_PRODUCTION_OPT_IN=1` + profile feasibility + valid `AIAGENT_NOTIFICATION_SECRET_KEYS` + attestation.
+## Canonical Connector Egress Authority (R8-01 / H-01 / P0)
+- `aiagent_connectors/channel_egress.py` (`CanonicalChannelEgress`) eliminates direct `urllib` calls from production Gmail and Telegram paths.
+- Enforces fail-closed invariants in production:
+  - Sentinel control-plane permit required (`gmail_channel_read`, `telegram_channel_api` in `aiagent_sentinel/authority.py`) -> `SENTINEL_PERMIT_REQUIRED`.
+  - Configured egress proxy required; zero direct HTTP fallback -> `EGRESS_PROXY_UNCONFIGURED`.
+  - Canonical origin locked to official provider contracts (`https://gmail.googleapis.com`, `https://oauth2.googleapis.com`, `https://api.telegram.org`); rejects client-supplied arbitrary origins (`PRODUCTION_ORIGIN_MISMATCH`), non-HTTPS (`HTTPS_REQUIRED`), private/link-local targets (`PRIVATE_ORIGIN_FORBIDDEN`), and unapproved redirects.
+  - Active runtime attestation required -> `ATTESTATION_DENIED`.
+  - Registers and redacts OAuth/Bot tokens before logging or error emission.
+- Local HTTP fixtures are strictly confined to explicit dev/test mode (`allow_local_fixture=True` rejected in production).
 
-## Lazy Poller Wiring & Relay Isolation (BE-P1-3)
-- `relay_main.py` and `app.py` pass a lazy `connector_pollers_factory` to `EventWorkerSupervisor` so zero heavy provider modules load at startup or when disabled.
-- `EventWorkerSupervisor` enforces durable DB leases (`claim_poll_lease`/`release_poll_lease`), bounded `max_concurrent_polls`, and runtime attestation checks.
-- BE-P1-3 preserved: `aiagent_relay` has column-restricted grants on `event_subscriptions` (no `secret_*` columns) and zero direct `SELECT` on `notification_bindings`, `notification_intents`, or `notification_attempts` (verified in `test_r1` and `test_phase6_integration.py`).
+## Lazy Poller Initialization & Telegram Polling Composition (R8-02 / R8-05)
+- Fixed `EventWorkerSupervisor.run_poll_cycle` so empty `connector_pollers` triggers configured `connector_pollers_factory` on demand with bounded retry backoff (`_poller_init_failures`, `_poller_init_next_retry_at`).
+- `relay_main.py` and `app.py` wire `VaultGmailCredentialResolver`, `CampFQuotaPort`, `CanonicalChannelEgress`, `XAutonomousMonitorService`, and `TelegramPollingWorker` lazily without eager heavy imports.
+- BE-P1-3 relay isolation preserved: `aiagent_relay` has zero direct `SELECT` on `agent.tasks`, `agent.runs`, `agent.notification_*`, or secret columns; terminal reconciliation uses narrow `SECURITY DEFINER` function `agent.list_unnotified_terminal_event_tasks(integer)`.

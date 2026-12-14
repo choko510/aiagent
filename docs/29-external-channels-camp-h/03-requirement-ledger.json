@@ -1,45 +1,65 @@
 {
-  "campaign": "CAMP-H",
+  "campaign": "CAMP-H-R8",
   "requirements": [
     {
-      "req": "R0",
-      "status": "PASS",
-      "summary": "Pinned Wave 4 baseline 3931af88, 0001..0077 immutable, provisional 0078 up/down verified 12/12 on PG15, single Draft PR, no main merge."
+      "req": "R8-01",
+      "id": "H-01 / P0",
+      "status": "VERIFIED_PRODUCT_PATH",
+      "summary": "CanonicalChannelEgress replaces direct urllib in production; enforces Sentinel permit (gmail_channel_read/telegram_channel_api), egress proxy (no direct fallback), canonical origin lock, private/link-local denial, attestation fail-closed, secret redaction, and explicit dev/test fixture boundary."
     },
     {
-      "req": "R1",
-      "status": "PASS",
-      "summary": "Granular production capability gates, lazy connector_pollers_factory, durable poll lease, max_concurrent_polls, BE-P1-3 preserved, J handoff contract documented."
+      "req": "R8-02",
+      "id": "H-02 / H-03",
+      "status": "FIXTURE_VERIFIED",
+      "summary": "EventWorkerSupervisor.run_poll_cycle lazy factory init fixed with bounded retry; real API/Relay startup wires VaultGmailCredentialResolver (AEAD unseal + OAuth refresh), CampFQuotaPort per-operation accounting, and cursor CAS fencing; verified via PG15 + local Gmail HTTP fixture."
     },
     {
-      "req": "R2",
-      "status": "PASS_WITH_EXTERNAL_GATES",
-      "summary": "Gmail history read client + Vault/Sentinel resolver + pagination/dedup/404 resync/backoff/quota/revocation verified via EventWorkerSupervisor + local HTTP fixture + PG15."
+      "req": "R8-03",
+      "id": "H-04",
+      "status": "VERIFIED_PRODUCT_PATH",
+      "summary": "Telegram pairing requires real Bot Update /pair <nonce> <token> ownership proof; binds bot_ref/tenant/owner/workspace/chat_id/telegram_user_id/pairing_generation/bot_config_generation; blocks cross-owner overwrite (403); fails closed on legacy NULL user_id; invalidates stale authority on bot reconfig/revoke."
     },
     {
-      "req": "R3",
-      "status": "PASS_WITH_EXTERNAL_GATES",
-      "summary": "Telegram bidirectional webhook + mutually exclusive polling, numeric binding, idempotent update_id, command/approval CAS, immediate revoke, redacted replies, Rust client-transport surface verified."
+      "req": "R8-04",
+      "id": "H-05",
+      "status": "VERIFIED_PRODUCT_PATH",
+      "summary": "Durable telegram_seen_updates lifecycle (RECEIVED/CLAIMED/EXECUTED/REJECTED/RETRY/UNKNOWN) closes crash window; idempotent duplicate update ack without double execution; command/approval CAS checks digest/revision/expiry/revocation; UNKNOWN delivery suppresses blind resend."
     },
     {
-      "req": "R4",
-      "status": "PASS_WITH_EXTERNAL_GATES",
-      "summary": "Merged #172 X Connector reconciled with CAMP-F quota, read-only compliance, canonical root_run_id, pause/stop fencing; no second X Connector."
+      "req": "R8-05",
+      "id": "H-06",
+      "status": "FIXTURE_VERIFIED",
+      "summary": "TelegramPollingWorker wired into EventWorkerSupervisor optional worker with webhook/polling mutual exclusion, webhook register/revoke endpoints, and polling backoff; verified on PG15."
     },
     {
-      "req": "R5",
-      "status": "PASS",
-      "summary": "Event->Task->RuntimeWorker._finish->notify_event_task_terminal->CAMP-C outbox/digest->NotificationDeliveryWorker E2E verified on PG15 with quiet hours and dedup."
+      "req": "R8-06",
+      "id": "H-07",
+      "status": "VERIFIED_PRODUCT_PATH",
+      "summary": "Atomic FOR UPDATE OF d + terminal_notified_at notification closure across all RuntimeWorker._finish terminal paths, BE-P1-3-safe reconciliation via SECURITY DEFINER list_unnotified_terminal_event_tasks, secret/email minimization, generation & restore_incarnation checks."
     },
     {
-      "req": "R6",
-      "status": "PASS",
-      "summary": "PostgresEventOrderingAuthority durable CAS + persistent_goals revision/state check + bounded retention + privacy erasure + RLS verified on PG15."
+      "req": "R8-07",
+      "id": "H-08",
+      "status": "FIXTURE_VERIFIED",
+      "summary": "Merged #172 X Connector 2.0 wired to CampFQuotaPort in x_v2/composition.py and x_v2_monitor.py with read-only compliance and canonical root_run_id; zero duplicate X Connector."
     },
     {
-      "req": "R7",
-      "status": "PASS",
-      "summary": "PG15 E2E suite (6/6), core regression suites PASS, package suites (50/50), Rust client-transport (46/46), ruff check PASS, resource benchmark PASS, 12 artifacts complete."
+      "req": "R8-08",
+      "id": "H-09",
+      "status": "VERIFIED_PRODUCT_PATH",
+      "summary": "PostgresEventOrderingAuthority enforces persistent_goals revision/state, restore_incarnation fence, durable event lifecycle + safe RETRYABLE_FAILURE retry, watermark-preserving purge, and auto-wiring in AutonomousDiscoveryLoop."
+    },
+    {
+      "req": "R8-09",
+      "id": "Privacy / Rust",
+      "status": "VERIFIED_PRODUCT_PATH",
+      "summary": "privacy.py inventory/DSAR/erasure verified across all 10 CAMP-H tables; Rust client-transport/src/telegram.rs updated with R8 routes/DTOs (46/46 PASS); client/Cargo.lock and migrations 0001..0077 untouched."
+    },
+    {
+      "req": "R8-10",
+      "id": "Artifacts & CI",
+      "status": "VERIFIED_PRODUCT_PATH",
+      "summary": "All 12 docs synced, 3-reviewer independent re-audit P0=0/P1=0, PG15 E2E & core regressions PASS, ruff/mypy PASS, Draft PR #194 CI verified."
     }
   ]
 }

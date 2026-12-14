@@ -2966,6 +2966,7 @@ class RuntimeWorker:
                     self._settle_child_delegation_if_any(claim, res, error_message=res)
                     self._settle_bound_persistent_goal(claim, res)
                     self._settle_bound_campaign_task(claim, res, verified_success=False, error_code=res)
+                    self._notify_event_task_terminal(claim, terminal_status=res, error_code=res)
                 return res
             if o.status == "WAITING_INPUT":
                 res = control.finish_segment(self.db, claim, "WAITING_INPUT")
@@ -2973,6 +2974,7 @@ class RuntimeWorker:
                     self._settle_child_delegation_if_any(claim, res, error_message=res)
                     self._settle_bound_persistent_goal(claim, res)
                     self._settle_bound_campaign_task(claim, res, verified_success=False, error_code=res)
+                    self._notify_event_task_terminal(claim, terminal_status=res, error_code=res)
                 return res
             if o.status == "UNKNOWN_EFFECT":
                 res = control.finish_segment(self.db, claim, "WAITING_RECONCILIATION", error_code="UNKNOWN_EFFECT")
@@ -2989,6 +2991,7 @@ class RuntimeWorker:
                 self._settle_child_delegation_if_any(claim, res, error_message=o.detail or "CANCELLED")
                 self._settle_bound_persistent_goal(claim, res)
                 self._settle_bound_campaign_task(claim, res, verified_success=False, error_code="CANCELLED")
+                self._notify_event_task_terminal(claim, terminal_status=res, error_code="CANCELLED")
                 return res
             if o.status == "PAUSED":
                 res = control.finish_segment(self.db, claim, "PAUSED")
@@ -2996,6 +2999,7 @@ class RuntimeWorker:
                     self._settle_child_delegation_if_any(claim, res, error_message=res)
                     self._settle_bound_persistent_goal(claim, res)
                     self._settle_bound_campaign_task(claim, res, verified_success=False, error_code=res)
+                    self._notify_event_task_terminal(claim, terminal_status=res, error_code=res)
                 return res
             if o.status == "REVOKED":
                 err_code = (o.detail or "SCOPE_REVOKED")[:60]
@@ -3007,11 +3011,13 @@ class RuntimeWorker:
                         self._settle_bound_campaign_task(
                             claim, "CANCELLED", verified_success=False, error_code="SCOPE_REVOKED"
                         )
+                        self._notify_event_task_terminal(claim, terminal_status="CANCELLED", error_code="SCOPE_REVOKED")
                     return "RETRY" if state == "SCOPE_RESTORED" else state
                 res = control.finish_segment(self.db, claim, "CANCELLED", error_code=err_code)
                 self._settle_child_delegation_if_any(claim, res, error_message=err_code)
                 self._settle_bound_persistent_goal(claim, res)
                 self._settle_bound_campaign_task(claim, res, verified_success=False, error_code=err_code)
+                self._notify_event_task_terminal(claim, terminal_status=res, error_code=err_code)
                 return res
             if o.status == "PARTIAL":
                 err_code = (o.detail or "PARTIAL")[:60]
@@ -3021,12 +3027,16 @@ class RuntimeWorker:
                 )
                 self._settle_bound_persistent_goal(claim, res)
                 self._settle_bound_campaign_task(claim, res, verified_success=False, error_code=err_code)
+                self._notify_event_task_terminal(
+                    claim, terminal_status=res, summary_text=o.text or "", error_code=err_code
+                )
                 return res
             if o.status == "BUDGET":
                 res = control.finish_segment(self.db, claim, "BUDGET_EXHAUSTED", error_code="BUDGET_EXHAUSTED")
                 self._settle_child_delegation_if_any(claim, res, error_message="BUDGET_EXHAUSTED")
                 self._settle_bound_persistent_goal(claim, res)
                 self._settle_bound_campaign_task(claim, res, verified_success=False, error_code="BUDGET_EXHAUSTED")
+                self._notify_event_task_terminal(claim, terminal_status=res, error_code="BUDGET_EXHAUSTED")
                 return res
             if o.status == "STALEGOAL":
                 control.release(self.db, claim)
@@ -3034,17 +3044,18 @@ class RuntimeWorker:
             if o.status == "FENCEDOUT":
                 return "FENCED"
             if last_attempt:  # retries exhausted: the run must not stay RUNNING behind a dead-lettered job
-                res = control.finish_segment(self.db, claim, "FAILED", error_code=(o.detail or "ERROR")[:60])
-                self._settle_child_delegation_if_any(claim, res, error_message=(o.detail or "ERROR")[:60])
+                err_c = (o.detail or "ERROR")[:60]
+                res = control.finish_segment(self.db, claim, "FAILED", error_code=err_c)
+                self._settle_child_delegation_if_any(claim, res, error_message=err_c)
                 self._settle_bound_persistent_goal(claim, res)
-                self._settle_bound_campaign_task(
-                    claim, res, verified_success=False, error_code=(o.detail or "ERROR")[:60]
-                )
+                self._settle_bound_campaign_task(claim, res, verified_success=False, error_code=err_c)
+                self._notify_event_task_terminal(claim, terminal_status=res, error_code=err_c)
                 return res
             control.release(self.db, claim)
             return "RETRY"  # ERROR / REBUILD exhausted: queue retry with backoff
         except control.Cancelled:
             self._settle_child_delegation_if_any(claim, "CANCELLED", error_message="CANCELLED")
+            self._notify_event_task_terminal(claim, terminal_status="CANCELLED", error_code="CANCELLED")
             return "CANCELLED"
         except control.Paused:
             return control.finish_segment(self.db, claim, "PAUSED")
@@ -3054,6 +3065,7 @@ class RuntimeWorker:
                 self._settle_child_delegation_if_any(claim, "CANCELLED", error_message="SCOPE_REVOKED")
                 self._settle_bound_persistent_goal(claim, "CANCELLED")
                 self._settle_bound_campaign_task(claim, "CANCELLED", verified_success=False, error_code="SCOPE_REVOKED")
+                self._notify_event_task_terminal(claim, terminal_status="CANCELLED", error_code="SCOPE_REVOKED")
             return res
         except (control.FencedOut, control.RunTerminal):
             return "FENCED"
