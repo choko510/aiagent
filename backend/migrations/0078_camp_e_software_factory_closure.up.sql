@@ -80,10 +80,16 @@ CREATE TABLE IF NOT EXISTS agent.dev_cross_repo_deliveries (
     dag_order integer NOT NULL CHECK (dag_order >= 0),
     base_sha text NOT NULL CHECK (base_sha ~ '^[a-f0-9]{40,64}$'),
     target_sha text CHECK (target_sha IS NULL OR target_sha ~ '^[a-f0-9]{40,64}$'),
+    binding_id text CHECK (binding_id IS NULL OR length(binding_id) BETWEEN 1 AND 128),
+    binding_generation integer NOT NULL DEFAULT 0 CHECK (binding_generation >= 0),
+    effect_key text CHECK (effect_key IS NULL OR length(effect_key) BETWEEN 8 AND 128),
+    approval_record_id uuid,
     approval_ref text CHECK (approval_ref IS NULL OR length(approval_ref) BETWEEN 1 AND 128),
     approved boolean NOT NULL DEFAULT false,
+    claim_worker_ref text CHECK (claim_worker_ref IS NULL OR length(claim_worker_ref) BETWEEN 1 AND 128),
+    claim_acquired_at timestamptz,
     status text NOT NULL DEFAULT 'PENDING' CHECK (
-        status IN ('PENDING', 'APPROVED', 'DELIVERED', 'FAILED', 'CANCELLED', 'REVOKED', 'UNKNOWN')
+        status IN ('PENDING', 'APPROVED', 'DISPATCHING', 'DELIVERED', 'FAILED', 'CANCELLED', 'REVOKED', 'UNKNOWN')
     ),
     pr_id text CHECK (pr_id IS NULL OR length(pr_id) BETWEEN 1 AND 128),
     pr_url text CHECK (pr_url IS NULL OR length(pr_url) BETWEEN 1 AND 512),
@@ -138,11 +144,23 @@ CREATE TABLE IF NOT EXISTS agent.dev_env_templates (
     runtime_version text NOT NULL CHECK (length(runtime_version) BETWEEN 1 AND 64),
     os_arch text NOT NULL CHECK (length(os_arch) BETWEEN 1 AND 64),
     policy_digest text NOT NULL CHECK (policy_digest ~ '^[a-f0-9]{64}$'),
+    toolchain_digest text NOT NULL DEFAULT repeat('0', 64) CHECK (toolchain_digest ~ '^[a-f0-9]{64}$'),
+    snapshot_kind text NOT NULL DEFAULT 'MANIFEST_ARCHIVE' CHECK (
+        snapshot_kind IN ('MANIFEST_ARCHIVE', 'BUILT_ENVIRONMENT')
+    ),
+    sharing_policy text NOT NULL DEFAULT 'OWNER_ONLY' CHECK (
+        sharing_policy IN ('OWNER_ONLY', 'WORKSPACE_SHARED')
+    ),
+    artifact_id text CHECK (artifact_id IS NULL OR length(artifact_id) BETWEEN 1 AND 128),
+    legal_hold boolean NOT NULL DEFAULT false,
+    retention_expires_at timestamptz,
     build_recipe_json jsonb NOT NULL,
     snapshot_digest text NOT NULL CHECK (snapshot_digest ~ '^[a-f0-9]{64}$'),
     snapshot_path text NOT NULL CHECK (length(snapshot_path) BETWEEN 1 AND 512),
     snapshot_bytes bigint NOT NULL DEFAULT 0 CHECK (snapshot_bytes >= 0),
-    status text NOT NULL DEFAULT 'ACTIVE' CHECK (status IN ('ACTIVE', 'REVOKED', 'GC_DELETED')),
+    status text NOT NULL DEFAULT 'ACTIVE' CHECK (status IN ('ACTIVE', 'REVOKED', 'GC_PENDING', 'GC_DELETED')),
+    gc_attempts integer NOT NULL DEFAULT 0 CHECK (gc_attempts >= 0),
+    gc_last_error text CHECK (gc_last_error IS NULL OR length(gc_last_error) <= 256),
     revoked_at timestamptz,
     gc_deleted_at timestamptz,
     created_at timestamptz NOT NULL DEFAULT now(),
@@ -213,3 +231,44 @@ GRANT SELECT, INSERT, UPDATE, DELETE ON
     agent.dev_review_preferences,
     agent.dev_env_templates
 TO aiagent_api, aiagent_runtime, aiagent_tool_gateway, aiagent_ops;
+
+-- Narrow SECURITY DEFINER lookup for active operator-provisioned repository bindings
+-- without granting raw SELECT on agent.repository_bindings to least-privilege API/runtime roles (R10-02/R10-03).
+CREATE OR REPLACE FUNCTION agent.lookup_active_repo_binding(
+  p_tenant uuid,
+  p_owner uuid,
+  p_workspace uuid,
+  p_repository text,
+  p_branch text DEFAULT NULL
+) RETURNS TABLE(
+  binding_id uuid,
+  binding_generation bigint,
+  approved_commit text,
+  approved_branch text,
+  repository_ref text
+)
+LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = pg_catalog, agent AS $$
+BEGIN
+  IF current_user <> 'aiagent_ops' AND (
+    nullif(current_setting('aiagent.tenant_id', true), '')::uuid IS DISTINCT FROM p_tenant
+  ) THEN
+    RETURN;
+  END IF;
+  IF NOT agent.scope_active(p_tenant, p_owner, p_workspace) THEN
+    RETURN;
+  END IF;
+  RETURN QUERY
+  SELECT b.id, b.generation, b.approved_commit, b.approved_branch, b.repository_ref
+    FROM agent.repository_bindings b
+   WHERE b.tenant_id = p_tenant
+     AND b.owner_user_id = p_owner
+     AND b.workspace_id = p_workspace
+     AND b.repository_ref = p_repository
+     AND b.active = true
+     AND (p_branch IS NULL OR b.approved_branch IS NULL OR b.approved_branch = p_branch)
+   ORDER BY b.generation DESC
+   LIMIT 1;
+END $$;
+REVOKE ALL ON FUNCTION agent.lookup_active_repo_binding(uuid, uuid, uuid, text, text) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION agent.lookup_active_repo_binding(uuid, uuid, uuid, text, text)
+  TO aiagent_api, aiagent_runtime, aiagent_tool_gateway, aiagent_sentinel, aiagent_ops;

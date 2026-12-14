@@ -1,16 +1,19 @@
 {
-  "requirement": "R2 (SPEC-GAP-0073)",
-  "implementation": [
-    "PerformanceRegressionGuard.evaluate_paired_series in advanced_factory.py",
-    "run_paired_perf_benchmark in production_boundary.py",
-    "PostgresPerfBenchmarkStore in factory_pg_stores.py (table agent.dev_perf_benchmarks)"
-  ],
-  "guarantees_verified": [
-    "Interleaved independent baseline (base_sha) and candidate (commit_sha) detached worktree execution",
-    "Per-child process CPU and max_rss_bytes measured via os.wait4(proc.pid, 0) (no cross-child high-water-mark leakage)",
-    "Same-SHA, same-series, reused sample receipts, and forged series_receipt_sha256 rejected with InvalidEvidence",
-    "Real slow candidate blocked before PUSH_PREFLIGHT_READY (Phase.BLOCKED -> SegmentOutcome ERROR)",
-    "Missing benchmark evidence when require_perf_guard=True blocked (PERF_BENCHMARK_EVIDENCE_MISSING)",
-    "Zero-to-nonzero resource jump (bm <= 0, cm > 0) flagged as regression"
+  "session": "CAMP-E-R10",
+  "classification": "VERIFIED_PRODUCT_PATH",
+  "requirement": "R10-04 (E-04 / E-08 / SPEC-GAP-0073)",
+  "guarantees": {
+    "policy_source": "Canonical project/goal policy in DB (fail-closed on missing benchmark policy or DB lookup error -> EffectUnknown)",
+    "execution_boundary": "Attested Cell via SandboxExecutionPort with distinct snapshot_revision (base vs candidate) and mandatory duration_ms > 0 (no 0.01s fabrication)",
+    "budget_authority": "RootRunBudgetLedger (CAMP-A / Wave 3 run budget) with pre-execution reserve, actual settlement, zero character-count heuristic canonical spend, and reservation held on UNKNOWN/timeout",
+    "negative_cases_verified": [
+      "Artificial candidate slowdown blocked before PUSH_PREFLIGHT_READY",
+      "Missing/zero benchmark duration raises InvalidEvidence(BENCHMARK_DURATION_MISSING)",
+      "Concurrent budget exhaustion and UNKNOWN model cost fail closed"
+    ]
+  },
+  "verified_tests": [
+    "backend/tests/test_camp_e_r10_product_closure_pg.py::test_r10_04_and_08_budget_ledger_and_full_diff_chunking_pg",
+    "backend/tests/test_camp_e_software_factory_e2e_pg.py::test_r2_dev19_perf_guard_blocks_real_slowdown_and_persists_receipt_pg"
   ]
 }

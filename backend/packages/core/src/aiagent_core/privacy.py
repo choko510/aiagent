@@ -2098,7 +2098,30 @@ class PrivacyService:
             """,
             (tenant_id, effective_now, subject_type, subject_id, tenant_id, subject_type, tenant_id, subject_id),
         ).fetchall()
-        return [_serialize_hold(r, now=effective_now) for r in rows]
+        out = [_serialize_hold(r, now=effective_now) for r in rows]
+        if _can_query_table(conn, "agent.dev_env_templates", "SELECT"):
+            ce_pred, ce_args = self._subject_predicate(subject_type, subject_id)
+            tpl_holds = conn.execute(
+                f"SELECT template_id, created_at FROM agent.dev_env_templates"
+                f" WHERE tenant_id = %s{ce_pred} AND legal_hold = true AND status <> 'GC_DELETED'",
+                (tenant_id, *ce_args),
+            ).fetchall()
+            for th in tpl_holds:
+                out.append(
+                    {
+                        "id": f"dev-env-template:{th['template_id']}",
+                        "tenantId": tenant_id,
+                        "subjectType": subject_type,
+                        "subjectId": subject_id,
+                        "reason": "DEV_ENV_TEMPLATE_LEGAL_HOLD",
+                        "scopePropagation": "direct",
+                        "placedAt": th["created_at"].isoformat()
+                        if hasattr(th["created_at"], "isoformat")
+                        else str(th["created_at"]),
+                        "active": True,
+                    }
+                )
+        return out
 
     def _subject_predicate(
         self,
@@ -5473,13 +5496,14 @@ class PrivacyService:
                     os.environ.get("AIAGENT_ENV_TEMPLATE_ROOT")
                     or (Path(tempfile.gettempdir()) / "aiagent-env-templates")
                 ).resolve()
+                pending_tpl_unlinks: list[Path] = getattr(self, "_pending_post_commit_env_tpl_unlinks", [])
                 for tr in tpl_rows:
                     sp_raw = tr.get("snapshot_path")
                     if isinstance(sp_raw, str) and sp_raw:
                         sp_path = Path(sp_raw).resolve()
-                        if sp_path.is_relative_to(tpl_root) and sp_path.is_file():
-                            os.chmod(sp_path, 0o600)
-                            sp_path.unlink(missing_ok=True)
+                        if sp_path.is_relative_to(tpl_root):
+                            pending_tpl_unlinks.append(sp_path)
+                self._pending_post_commit_env_tpl_unlinks = pending_tpl_unlinks
             for ce_tbl, ce_ts in (
                 ("agent.dev_cross_repo_deliveries", "created_at"),
                 ("agent.dev_cross_repo_plans", "created_at"),
@@ -5606,6 +5630,13 @@ class PrivacyService:
         effective_now = _ensure_utc(now)
         unlink_op: Callable[[Path], None] = blob_unlink_fn or (lambda p: p.unlink(missing_ok=True))
         can_skip_missing_blob_root = bool(allow_missing_blob_root and not _is_production_profile())
+
+        # 0. Flush any post-commit dev_env_templates snapshot unlinks queued by DB erasure
+        for _sp in list(getattr(self, "_pending_post_commit_env_tpl_unlinks", [])):
+            if _sp.is_file():
+                os.chmod(_sp, 0o600)
+                _sp.unlink(missing_ok=True)
+        self._pending_post_commit_env_tpl_unlinks = []
 
         # 1. Load job, check mid-erasure legal holds, re-run any retryable DB steps, and atomically claim blob step
         pending_rel_blobs: list[str] = []

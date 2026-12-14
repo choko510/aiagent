@@ -1,82 +1,82 @@
 {
-  "session": "CAMP-E",
+  "session": "CAMP-E-R10",
   "baseline_sha": "3931af88c080f41b1b244a11d3a5df08ca23b42c",
-  "audit_pr": 174,
-  "audit_sha": "8dacdc11a69049af098524333dccd3bba6a4b715",
+  "prior_reviewed_head": "784e45e71ac1e17b2820f239d353392011c0a31c",
+  "audit_pr": 193,
   "total_findings": 12,
   "resolved_count": 12,
   "findings": [
     {
-      "finding_id": "SPEC-GAP-0008",
-      "requirement": "R3",
-      "status": "RESOLVED_IN_CODE",
-      "evidence": "Optional pinned read-only SCIP toolchain in deploy/docker/Dockerfile.cell-dev-toolchain (scip-python@0.6.8, scip-typescript@0.4.0, rust-analyzer@2025-02-03); core Dockerfile.cell untouched."
+      "finding_id": "E-01 / SPEC-GAP-0074",
+      "requirement": "R10-01",
+      "status": "VERIFIED_PRODUCT_PATH",
+      "evidence": "Removed production subprocess fallback from production_boundary.py; production requires ToolGatewaySandboxAdapter + _RpcReceiptReaderFactory (sandbox.preflight/read_receipt) + attested Cell; Fixture executor isolated to dev/test."
     },
     {
-      "finding_id": "SPEC-GAP-0009",
-      "requirement": "R4",
-      "status": "RESOLVED_IN_CODE",
-      "evidence": "Reconciled pinned noul-testlint@0.1.1 offline scan + advisory NtlintReport wiring into MultiReviewerRunner; never bypasses mandatory tests or P0/P1 gates."
+      "finding_id": "E-02 / SPEC-GAP-0074",
+      "requirement": "R10-02",
+      "status": "VERIFIED_PRODUCT_PATH",
+      "evidence": "POST /v1/development/cycles uses default-off capability gate; real API role -> OutboxRelay -> queue.jobs -> RuntimeWorker.run_once() -> DeepAgentsRuntime -> DevelopmentCycleRunner -> ModelGateway -> ToolGateway/Cell -> Git -> Triple Review -> CODE_READY verified on PG15."
     },
     {
-      "finding_id": "SPEC-GAP-0073",
-      "requirement": "R2",
-      "status": "RESOLVED_IN_CODE",
-      "evidence": "DEV-19 PerformanceRegressionGuard.evaluate_paired_series + run_paired_perf_benchmark (interleaved base/candidate SHAs, per-child os.wait4 RSS/CPU, series receipt digest verification, blocks PUSH_PREFLIGHT_READY on slowdown or missing evidence)."
+      "finding_id": "E-03 / SPEC-GAP-0074",
+      "requirement": "R10-03",
+      "status": "VERIFIED_PRODUCT_PATH",
+      "evidence": "Canonical agent.lookup_active_repo_binding checked BEFORE writes (with session tenant guard in 0078); production refuses uninjected LocalGitFixtureWorker; protected branch, symlink/path escape, hook scrub, dirty worktree, and crash recovery verified."
     },
     {
-      "finding_id": "SPEC-GAP-0074",
-      "requirement": "R1",
-      "status": "RESOLVED_IN_CODE",
-      "evidence": "Real DevelopmentCycleRunner + build_production_boundary_factory_from_env + ToolGatewaySandboxAdapter/IsolatedCellCommandExecutor + LocalGitFixtureWorker (PG-backed commit/recover_commit) + signed FULL_RUNTIME_VERIFIED Docker attestation opt-in."
+      "finding_id": "E-04 / SPEC-GAP-0073",
+      "requirement": "R10-04",
+      "status": "VERIFIED_PRODUCT_PATH",
+      "evidence": "DEV-19 Performance policy loaded from canonical project/goal DB policy (fail-closed on missing/error); baseline/candidate executed in Attested Cell with distinct snapshot_revision and mandatory duration_ms > 0."
     },
     {
-      "finding_id": "SPEC-GAP-0075",
-      "requirement": "R5",
-      "status": "RESOLVED_IN_CODE",
-      "evidence": "DEV-15 RealPatchTournamentRunner with 2-3 detached git worktrees, capped shared budget, security/test oracles, CAS head check, clean-worktree + non-protected branch checks, mandatory post-integration re-test/triple-review, crash cleanup."
+      "finding_id": "E-05 / SPEC-GAP-0008,0079",
+      "requirement": "R10-05",
+      "status": "FIXTURE_VERIFIED",
+      "evidence": "Real SCIP indexer recipes + Cell execution path (execute_scip_indexer_via_cell) with digest/evidence validation; Dockerfile.cell-dev-toolchain root supervisor + CommonJS scip-python + environment.json + manifest hashes handed off to CAMP-J."
     },
     {
-      "finding_id": "SPEC-GAP-0076",
-      "requirement": "R6",
-      "status": "RESOLVED_IN_CODE",
-      "evidence": "DEV-16 PostgresCrossRepoStore + CrossRepoExecutionEngine with per-repo binding verification, DAG ordering, per-repo remote approval (forced approved=False on plan creation), PARTIALLY_DELIVERED durability, restart PR reconciliation, fail-closed on UNKNOWN/REVOKED/CANCELLED."
+      "finding_id": "E-06 / SPEC-GAP-0075,0076",
+      "requirement": "R10-06",
+      "status": "VERIFIED_PRODUCT_PATH",
+      "evidence": "Patch Tournament opt-in wired (production fails closed HTTP 409 until attested worktree cell); Cross-Repo requires canonical agent.approval_records + non-reuse + binding + CAS claim + strict DELIVERED/UNKNOWN separation."
     },
     {
-      "finding_id": "SPEC-GAP-0077",
-      "requirement": "R7",
-      "status": "RESOLVED_IN_CODE",
-      "evidence": "DEV-17 PostgresReviewPreferenceStore with repo-scoped maintainer-approved rules, provenance, TTL/revocation, mandatory gate override rejection, and injection into MultiReviewerRunner."
+      "finding_id": "E-07 / SPEC-GAP-0078",
+      "requirement": "R10-07",
+      "status": "VERIFIED_PRODUCT_PATH",
+      "evidence": "Manifest Archive vs BUILT_ENVIRONMENT distinguished with composite digest including snapshot_kind + built_artifacts; full-stream secret scan + symlink/path validation; single-flight + retention + legal_hold + post-commit erasure unlink."
     },
     {
-      "finding_id": "SPEC-GAP-0078",
-      "requirement": "R7",
-      "status": "RESOLVED_IN_CODE",
-      "evidence": "DEV-18 PostgresEnvTemplateStore with sanitized tarball snapshots (secret/symlink/traversal exclusion), complete composite digest (lockfile+runtime+arch+policy+build_recipe), tenant+owner ACL preventing identical-lockfile cross-tenant overwrite, GC and privacy erasure disk cleanup."
+      "finding_id": "E-08 / SPEC-GAP-0073,0081",
+      "requirement": "R10-04",
+      "status": "VERIFIED_PRODUCT_PATH",
+      "evidence": "RootRunBudgetLedger connects Proposal/Build/Repair/Review/Expert Advisor to CAMP-A/Wave 3 run budget; pre-call reserve + actual settlement; zero character-count spend; reservation held on UNKNOWN/timeout."
     },
     {
-      "finding_id": "SPEC-GAP-0079",
-      "requirement": "R3",
-      "status": "RESOLVED_IN_CODE",
-      "evidence": "BoundedScipIndexCache + ScipService validating source snapshot, repo scope, digest, bounded capacity, and stale index rejection across Python/TypeScript/Rust recipes."
+      "finding_id": "E-09 / SPEC-GAP-0081,0082",
+      "requirement": "R10-06",
+      "status": "VERIFIED_PRODUCT_PATH",
+      "evidence": "Bugfix ReproductionProof pre-FAIL/post-PASS receipts enforced; AdaptiveTestingGate never replaces full test suite; FeatureFactoryCoordinator uses CAMP-C persistent_goals with owner check, budget clamp, and FOR UPDATE lease."
     },
     {
-      "finding_id": "SPEC-GAP-0080",
-      "requirement": "R4",
-      "status": "RESOLVED_IN_CODE",
-      "evidence": "Isolated advisory ntlint scan endpoint (/ntlint/scan) with project/cycle ownership check, cycle commit sourceSha binding, 256-file / 2 MiB caps, offline-by-default mode, and bounded optional LLM consent/budget gates."
+      "finding_id": "E-10 / SPEC-GAP-0078",
+      "requirement": "R10-07",
+      "status": "VERIFIED_PRODUCT_PATH",
+      "evidence": "PrivacyService checks agent.dev_env_templates.legal_hold = true and defers snapshot tarball unlink to post-commit flush; 26/26 K2 privacy lifecycle PG15 tests pass."
     },
     {
-      "finding_id": "SPEC-GAP-0081",
-      "requirement": "R8",
-      "status": "RESOLVED_IN_CODE",
-      "evidence": "Full ReproductionProof contract enforcement for bugfix cycles (verified, non-flaky, exact base/commit SHA, pre FAIL / post PASS), AdaptiveTestingGate fast-feedback-only guard, and bounded optional Expert Advisor under root cost ledger and explicit consent."
+      "finding_id": "E-11 / SPEC-GAP-0077",
+      "requirement": "R10-08",
+      "status": "VERIFIED_PRODUCT_PATH",
+      "evidence": "MultiReviewerRunner chunks diffs > 8,000 chars, persists review_coverage manifest and reviewed_sha, never silently PASSes truncated diffs; Review Preferences strictly advisory."
     },
     {
-      "finding_id": "SPEC-GAP-0082",
-      "requirement": "R8",
-      "status": "RESOLVED_IN_CODE",
-      "evidence": "FeatureFactoryCoordinator + PostgresDevelopmentIntegrationVerifier requiring both commit_sha in quality_gate_ref and receipt_ref in evidence_refs, deduplicating reused cycle/receipt refs, bounded concurrency, and parking remaining items on STOP/QUOTA/UNKNOWN."
+      "finding_id": "E-12 / SPEC-GAP-0009,0080",
+      "requirement": "R10-05",
+      "status": "FIXTURE_VERIFIED",
+      "evidence": "Canonical noul-testlint 0.1.1 executed via ToolGateway/Cell (run_ntlint_cell_scan) with --openssl-config=/dev/null, path validation, budget reserve/settle/release, and persisted report wired into MultiReviewerRunner; Python heuristic separated as advisory."
     }
   ]
 }

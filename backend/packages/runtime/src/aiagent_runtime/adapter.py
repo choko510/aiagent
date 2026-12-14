@@ -551,7 +551,7 @@ class DeepAgentsRuntime:
             row = c.execute(
                 "SELECT id, project_id, workspace_id, task_id, run_id, version, phase, cycle_json"
                 " FROM agent.dev_cycles"
-                " WHERE tenant_id=%s AND task_id=%s AND run_id=%s AND phase='REQUESTED'"
+                " WHERE tenant_id=%s AND task_id=%s AND run_id=%s"
                 " ORDER BY created_at ASC LIMIT 1",
                 (claim.tenant_id, claim.task_id, claim.run_id),
             ).fetchone()
@@ -662,8 +662,15 @@ class DeepAgentsRuntime:
         if profile == "development":
             dev_cycle = await asyncio.to_thread(self._load_queued_dev_cycle, claim)
             if dev_cycle is not None:
-                if config.profile() == "production":
+                if not config.development_production_allowed():
                     return SegmentOutcome("CANCELLED", detail="PRODUCTION_DEVELOPMENT_DISABLED")
+                phase = str(dev_cycle.get("phase") or "")
+                if phase in ("UNKNOWN_EXTERNAL_EFFECT", "COMMIT_PENDING"):
+                    return SegmentOutcome("UNKNOWN_EFFECT", detail=f"DEV_CYCLE_REQUIRES_RECONCILIATION:{phase}")
+                if phase in ("CODE_READY", "PUSH_PREFLIGHT_READY"):
+                    return SegmentOutcome("FINAL", text=f"Development cycle {dev_cycle['id']} already at {phase}")
+                if phase in ("BLOCKED", "FAILED", "CANCELLED"):
+                    return SegmentOutcome("CANCELLED", detail=f"DEV_CYCLE_TERMINAL:{phase}")
                 if self.dev_runner is None:
                     return SegmentOutcome("ERROR", detail="DEVELOPMENT_RUNNER_UNWIRED")
                 seg: SegmentOutcome = await self.dev_runner.run_cycle_segment(claim, dev_cycle)

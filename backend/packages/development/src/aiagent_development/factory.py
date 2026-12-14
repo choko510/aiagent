@@ -127,8 +127,26 @@ class ToolGatewaySandboxAdapter(SandboxExecutionPort):
                 )
             elif existing[0].get("name") != "sandbox_exec" or existing[0].get("args") != args:
                 raise InvalidEvidence("sandbox intent conflicts with committed proposal")
+
+        async def _submit_gateway() -> dict[str, Any]:
+            if hasattr(self._gateway, "submit"):
+                return dict(await self._gateway.submit(claim, call_id, "sandbox_exec", args))
+            if hasattr(self._gateway, "call"):
+                return dict(
+                    await self._gateway.call(
+                        "tool.submit",
+                        {
+                            "claim": claim.to_wire(),
+                            "toolCallId": call_id,
+                            "tool": "sandbox_exec",
+                            "args": args,
+                        },
+                    )
+                )
+            raise RuntimeError("TOOL_GATEWAY_UNWIRED")
+
         try:
-            result = asyncio.run(self._gateway.submit(claim, call_id, "sandbox_exec", args))
+            result = asyncio.run(_submit_gateway())
         except Exception as exc:
             raise EffectUnknown("sandbox command dispatch requires reconciliation") from exc
         if result.get("status") == "UNKNOWN":

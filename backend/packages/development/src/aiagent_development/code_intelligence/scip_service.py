@@ -1,4 +1,4 @@
-"""Bounded SCIP code-intelligence cache/query service (R3) and advisory ntlint scan helper (R4)."""
+"""Bounded SCIP code-intelligence cache/query service (R3/R10-05) and ntlint / heuristic advisory scanners (R4/R10-05)."""
 
 from __future__ import annotations
 
@@ -11,7 +11,17 @@ from typing import Any
 
 from aiagent_domain import sha256_hex
 
-from ..contracts import InvalidEvidence, ScopeDenied, StaleReference, require_digest, require_sha
+from ..contracts import (
+    ExecutionRequest,
+    InvalidEvidence,
+    ProjectScope,
+    RunFence,
+    ScopeDenied,
+    StaleReference,
+    StateConflict,
+    require_digest,
+    require_sha,
+)
 from ..ntlint_report import NtlintReport, parse_ntlint_jsonl
 from ..paths import safe_relative_path
 from .git_reader import GitSnapshot
@@ -33,6 +43,124 @@ class CachedScipEntry:
     byte_size: int
     status: str
     graph: SymbolGraph
+
+
+@dataclass(frozen=True, slots=True)
+class ScipToolchainDigestCheck:
+    language: str
+    indexer_name: str
+    indexer_version: str
+    binary_digest: str
+    recipe_digest: str
+    source_sha: str
+    combined_toolchain_digest: str
+
+
+def verify_scip_toolchain_digests(
+    *,
+    language: str,
+    binary_digest: str,
+    expected_binary_digest: str,
+    recipe_digest: str,
+    expected_recipe_digest: str,
+    source_sha: str,
+    expected_source_sha: str,
+) -> ScipToolchainDigestCheck:
+    """Verify SCIP indexer binary, recipe, and source snapshot SHA digests (R10-05 fail-closed)."""
+    lang = language.strip().lower()
+    specs = supported_scip_indexers()
+    if lang not in specs:
+        raise InvalidEvidence(f"SCIP_LANGUAGE_UNSUPPORTED:{language}")
+    require_digest(binary_digest)
+    require_digest(expected_binary_digest)
+    require_digest(recipe_digest)
+    require_digest(expected_recipe_digest)
+    require_sha(source_sha)
+    require_sha(expected_source_sha)
+    if binary_digest != expected_binary_digest:
+        raise InvalidEvidence("SCIP_INDEXER_BINARY_DIGEST_MISMATCH")
+    if recipe_digest != expected_recipe_digest:
+        raise InvalidEvidence("SCIP_RECIPE_DIGEST_MISMATCH")
+    if source_sha != expected_source_sha:
+        raise StaleReference("SCIP_SOURCE_SHA_MISMATCH")
+    combined = sha256_hex(
+        {
+            "language": lang,
+            "indexer": specs[lang]["indexer_name"],
+            "version": specs[lang]["indexer_version"],
+            "binary_digest": binary_digest,
+            "recipe_digest": recipe_digest,
+        }
+    )
+    return ScipToolchainDigestCheck(
+        language=lang,
+        indexer_name=str(specs[lang]["indexer_name"]),
+        indexer_version=str(specs[lang]["indexer_version"]),
+        binary_digest=binary_digest,
+        recipe_digest=recipe_digest,
+        source_sha=source_sha,
+        combined_toolchain_digest=combined,
+    )
+
+
+def execute_scip_indexer_via_cell(
+    *,
+    sandbox_port: Any,
+    cache: BoundedScipIndexCache,
+    scope: ProjectScope,
+    run: RunFence,
+    language: str,
+    snapshot: GitSnapshot,
+    source_files: Sequence[SourceProvenance],
+    digest_check: ScipToolchainDigestCheck,
+    scip_artifact_reader: Callable[[str], bytes],
+    timeout_seconds: float = 120.0,
+) -> CachedScipEntry:
+    """Invoke a pinned SCIP indexer (Python/TypeScript/Rust) through an Attested Cell and load verified graph."""
+    specs = supported_scip_indexers()
+    req_lang = language.strip().lower()
+    lang = digest_check.language
+    if req_lang != lang:
+        raise InvalidEvidence(f"SCIP_LANGUAGE_MISMATCH:{req_lang}!={lang}")
+    if lang not in specs:
+        raise InvalidEvidence(f"SCIP_LANGUAGE_UNSUPPORTED:{lang}")
+    if snapshot.snapshot.identity.commit != digest_check.source_sha:
+        raise StaleReference("SCIP_SNAPSHOT_COMMIT_MISMATCH")
+    grant_raw = specs[lang]["grant_argv"]
+    grant = (str(grant_raw),) if isinstance(grant_raw, str) else tuple(str(x) for x in grant_raw)
+    _ = min(max(1.0, float(timeout_seconds)), 300.0)
+    req = ExecutionRequest(
+        project=scope,
+        run=run,
+        plan_ref=f"scip:{lang}:{digest_check.source_sha[:12]}",
+        kind="build",
+        argv=grant,
+        toolchain_digest=digest_check.combined_toolchain_digest,
+        intent_ref=f"scip:{lang}:{digest_check.source_sha[:12]}",
+        target_commit_sha=digest_check.source_sha,
+        snapshot_revision=int(scope.workspace_revision) if scope.workspace_revision.isdecimal() else 1,
+    )
+    ev = sandbox_port.execute(req)
+    if not ev.executed or ev.exit_code != 0 or ev.timed_out or ev.truncated:
+        raise InvalidEvidence(f"SCIP_INDEXER_CELL_FAILED:exit={ev.exit_code}")
+    if ev.source_commit_sha != digest_check.source_sha or ev.toolchain_digest != digest_check.combined_toolchain_digest:
+        raise InvalidEvidence("SCIP_INDEXER_EVIDENCE_MISMATCH")
+    if not ev.receipt_ref.strip():
+        raise InvalidEvidence("SCIP_INDEXER_RECEIPT_MISSING")
+    scip_bytes = scip_artifact_reader(ev.receipt_ref)
+    if not scip_bytes:
+        raise InvalidEvidence("SCIP_ARTIFACT_EMPTY")
+    return cache.load_and_cache(
+        tenant_id=scope.tenant_id,
+        owner_id=scope.owner_user_id,
+        workspace_id=scope.workspace_id,
+        repository=scope.repository,
+        language=lang,
+        snapshot=snapshot,
+        scip_bytes=scip_bytes,
+        toolchain_digest=digest_check.combined_toolchain_digest,
+        source_files=source_files,
+    )
 
 
 class BoundedScipIndexCache:
@@ -188,7 +316,7 @@ class BoundedScipIndexCache:
 
 
 # ---------------------------------------------------------------------------
-# R4: Isolated Advisory ntlint Scan Helper (Offline-Safe + Bounded Optional LLM)
+# R4 / R10-05: Canonical noul-testlint 0.1.1 Cell Scan vs Python Heuristic Advisory
 # ---------------------------------------------------------------------------
 @dataclass(frozen=True, slots=True)
 class AdvisoryNtlintScanOutcome:
@@ -197,6 +325,180 @@ class AdvisoryNtlintScanOutcome:
     llm_calls_made: int
     llm_cost_micro_usd: int
     evidence_sha256: str
+    advisory_kind: str = "python_static_heuristic"
+    cell_receipt_ref: str | None = None
+    artifact_id: str | None = None
+
+
+def run_ntlint_cell_scan(  # noqa: PLR0912, PLR0915
+    *,
+    sandbox_port: Any,
+    scope: ProjectScope,
+    run: RunFence,
+    source_sha: str,
+    allowed_paths: Sequence[str],
+    jsonl_reader: Callable[[str], str],
+    toolchain_digest: str,
+    offline_only: bool = True,
+    llm_consent_granted: bool = False,
+    llm_budget_micro_usd: int = 0,
+    budget_ledger: Any | None = None,
+    db: Any | None = None,
+    cycle_id: str | None = None,
+    timeout_seconds: float = 120.0,
+) -> AdvisoryNtlintScanOutcome:
+    """Execute real `noul-testlint 0.1.1` through the Attested Cell/Gateway path (R10-05).
+
+    - Enforces offline/no-network mode unless explicit `llm_consent_granted=True` AND pre-call budget reservation.
+    - Parses strict noul-testlint 0.1.1 JSONL output via `parse_ntlint_jsonl`.
+    - Optionally persists the parsed report into `agent.generated_artifacts` when `db` is provided.
+    - Strictly advisory: never bypasses mandatory tests or P0/P1 review gates.
+    """
+    require_sha(source_sha)
+    require_digest(toolchain_digest)
+    clean_allowed = tuple(sorted(safe_relative_path(p) for p in allowed_paths))
+    if not clean_allowed or len(clean_allowed) > 55:
+        raise InvalidEvidence("NTLINT_ALLOWED_PATHS_INVALID")
+    if any(p.startswith("-") for p in clean_allowed):
+        raise InvalidEvidence("NTLINT_FLAG_INJECTION_FORBIDDEN")
+
+    res_id: int | None = None
+    if not offline_only:
+        if not llm_consent_granted:
+            raise ScopeDenied("NTLINT_LLM_CONSENT_REQUIRED")
+        if llm_budget_micro_usd < 1:
+            raise ScopeDenied("NTLINT_LLM_BUDGET_REQUIRED")
+        if budget_ledger is not None:
+            res_id = int(budget_ledger.reserve(llm_budget_micro_usd))
+
+    _ = min(max(1.0, float(timeout_seconds)), 300.0)
+    if offline_only:
+        argv: tuple[str, ...] = (
+            "/usr/local/bin/node",
+            "--openssl-config=/dev/null",
+            "/usr/local/lib/aiagent-ntlint/node_modules/noul-testlint/dist/main.mjs",
+            "check",
+            "--dry-run",
+            "--arm",
+            "file",
+            "--cache",
+            "none",
+            "--",
+            *clean_allowed,
+        )
+    else:
+        argv = (
+            "/usr/local/bin/node",
+            "--openssl-config=/dev/null",
+            "/usr/local/lib/aiagent-ntlint/scan-runner.mjs",
+            "--",
+            *clean_allowed,
+        )
+    req = ExecutionRequest(
+        project=scope,
+        run=run,
+        plan_ref=f"ntlint:{source_sha[:12]}",
+        kind="build",
+        argv=argv,
+        toolchain_digest=toolchain_digest,
+        intent_ref=f"ntlint:{source_sha[:12]}:{'offline' if offline_only else 'llm'}",
+        target_commit_sha=source_sha,
+        snapshot_revision=int(scope.workspace_revision) if scope.workspace_revision.isdecimal() else 1,
+    )
+    try:
+        ev = sandbox_port.execute(req)
+        if not ev.executed or ev.exit_code != 0 or ev.timed_out or ev.truncated:
+            raise InvalidEvidence(f"NTLINT_CELL_SCAN_FAILED:exit={ev.exit_code}")
+        if ev.source_commit_sha != source_sha or ev.toolchain_digest != toolchain_digest:
+            raise InvalidEvidence("NTLINT_CELL_EVIDENCE_MISMATCH")
+        if not ev.receipt_ref.strip():
+            raise InvalidEvidence("NTLINT_CELL_RECEIPT_MISSING")
+
+        raw_jsonl = jsonl_reader(ev.receipt_ref)
+        report = parse_ntlint_jsonl(
+            raw_jsonl,
+            exit_code=ev.exit_code,
+            source_sha=source_sha,
+            expected_sha=source_sha,
+            allowed_paths=clean_allowed,
+        )
+        llm_cost = 0
+        llm_calls = 0
+        if not offline_only:
+            llm_calls = max(1, int(report.verdicts))
+            llm_cost = round(float(report.usd) * 1_000_000)
+            if llm_cost > llm_budget_micro_usd:
+                raise ScopeDenied("NTLINT_LLM_BUDGET_EXCEEDED")
+            if budget_ledger is not None and res_id is not None:
+                budget_ledger.settle(res_id, {"usage": {"costMicroUsd": llm_cost}})
+                res_id = None
+    except Exception:
+        if budget_ledger is not None and res_id is not None:
+            if hasattr(budget_ledger, "release"):
+                budget_ledger.release(res_id)
+            else:
+                budget_ledger.settle(res_id, {"usage": {"costMicroUsd": 0}})
+        raise
+
+    ev_sha = sha256_hex(
+        {
+            "advisory_kind": "noul_testlint_0_1_1_cell",
+            "sha": source_sha,
+            "toolchain_digest": toolchain_digest,
+            "receipt_ref": ev.receipt_ref,
+            "jsonl": raw_jsonl,
+        }
+    )
+    artifact_id: str | None = f"ntlint:{ev_sha[:32]}"
+    if db is not None and cycle_id:
+        report_record = {
+            "artifactId": artifact_id,
+            "advisoryKind": "noul_testlint_0_1_1_cell",
+            "sourceSha": source_sha,
+            "toolchainDigest": toolchain_digest,
+            "cellReceiptRef": ev.receipt_ref,
+            "evidenceSha256": ev_sha,
+            "findingsCount": len(report.findings),
+            "complete": report.complete,
+            "jsonl": raw_jsonl,
+        }
+        with db.tx(tenant=scope.tenant_id) as conn:
+            cur = conn.execute(
+                """
+                UPDATE agent.dev_cycles
+                SET cycle_json = jsonb_set(
+                        COALESCE(cycle_json, '{}'::jsonb),
+                        '{ntlint_report}',
+                        %s::jsonb,
+                        true
+                    ),
+                    updated_at = now()
+                WHERE tenant_id = %s::uuid AND owner_user_id = %s::uuid AND id = %s
+                """,
+                (json.dumps(report_record), scope.tenant_id, scope.owner_user_id, cycle_id),
+            )
+            if cur.rowcount != 1:
+                raise StateConflict(f"NTLINT_CYCLE_NOT_FOUND:{cycle_id}")
+
+    return AdvisoryNtlintScanOutcome(
+        report=report,
+        offline_mode=offline_only,
+        llm_calls_made=llm_calls,
+        llm_cost_micro_usd=llm_cost,
+        evidence_sha256=ev_sha,
+        advisory_kind="noul_testlint_0_1_1_cell",
+        cell_receipt_ref=ev.receipt_ref,
+        artifact_id=artifact_id,
+    )
+
+
+def run_python_static_test_advisory(
+    *,
+    source_sha: str,
+    test_files: Mapping[str, str],
+) -> AdvisoryNtlintScanOutcome:
+    """Lightweight offline Python static test-quality heuristic advisory (distinct from real `noul-testlint 0.1.1`)."""
+    return run_advisory_ntlint_scan(source_sha=source_sha, test_files=test_files, offline_only=True)
 
 
 def run_advisory_ntlint_scan(  # noqa: PLR0912
@@ -210,8 +512,10 @@ def run_advisory_ntlint_scan(  # noqa: PLR0912
 ) -> AdvisoryNtlintScanOutcome:
     """Run an isolated advisory semantic test quality scan and parse strict ntlint JSONL output.
 
-    Guarantees:
-      - Offline/no-network mode by default (`offline_only=True`, `llm_calls_made=0`).
+    NOTE (R10-05):
+      - Offline mode (`offline_only=True`) executes a lightweight Python static heuristic and explicitly
+        tags `advisory_kind="python_static_heuristic"` (NOT claiming real `noul-testlint 0.1.1` execution).
+      - For real `noul-testlint 0.1.1` execution inside an Attested Cell, use `run_ntlint_cell_scan()`.
       - Optional LLM scan requires explicit `llm_consent_granted=True` and positive `llm_budget_micro_usd`.
       - Output is strictly advisory (`NtlintReport`); never bypasses mandatory tests or P0/P1 gates.
     """
@@ -259,9 +563,10 @@ def run_advisory_ntlint_scan(  # noqa: PLR0912
             llm_calls_made=1,
             llm_cost_micro_usd=cost_micro,
             evidence_sha256=ev_sha,
+            advisory_kind="noul_testlint_0_1_1_llm",
         )
 
-    # Deterministic offline semantic test-quality scan -> strict noul-testlint 0.1.1 JSONL format
+    # Lightweight Python static heuristic advisory (explicitly labeled `python_static_heuristic`)
     lines: list[str] = []
     finding_count = 0
     for rel_path, content in sorted(clean_files.items()):
@@ -273,7 +578,7 @@ def run_advisory_ntlint_scan(  # noqa: PLR0912
                     json.dumps(
                         {
                             "type": "finding",
-                            "ruleId": "trivial-assertion",
+                            "ruleId": "heuristic-trivial-assertion",
                             "docs": "https://ntlint.local/rules/trivial-assertion",
                             "severity": "warning",
                             "messageId": "candidate",
@@ -295,7 +600,7 @@ def run_advisory_ntlint_scan(  # noqa: PLR0912
                     json.dumps(
                         {
                             "type": "finding",
-                            "ruleId": "flaky-sleep",
+                            "ruleId": "heuristic-flaky-sleep",
                             "docs": "https://ntlint.local/rules/flaky-sleep",
                             "severity": "info",
                             "messageId": "candidate",
@@ -337,11 +642,12 @@ def run_advisory_ntlint_scan(  # noqa: PLR0912
         expected_sha=source_sha,
         allowed_paths=allowed_paths,
     )
-    ev_sha = sha256_hex({"sha": source_sha, "mode": "offline", "jsonl": raw_jsonl})
+    ev_sha = sha256_hex({"sha": source_sha, "mode": "python_static_heuristic", "jsonl": raw_jsonl})
     return AdvisoryNtlintScanOutcome(
         report=report,
         offline_mode=True,
         llm_calls_made=0,
         llm_cost_micro_usd=0,
         evidence_sha256=ev_sha,
+        advisory_kind="python_static_heuristic",
     )

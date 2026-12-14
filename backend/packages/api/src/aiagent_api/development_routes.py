@@ -638,7 +638,7 @@ def register_development_routes(
     # ------------------------------------------------------------------ Cycles & Reviews
     @app.post("/v1/development/cycles", status_code=201)
     async def start_dev_cycle(request: Request, s: Scope = Depends(scope_dep)) -> dict[str, Any]:  # noqa: B008
-        if config.profile() == "production":
+        if not config.development_production_allowed():
             raise HTTPException(503, detail={"error": "PRODUCTION_DEVELOPMENT_DISABLED"})
         body = await _parse_json_obj(request)
         project_id = str(body.get("projectId") or "").strip()
@@ -672,10 +672,36 @@ def register_development_routes(
         if isinstance(raw_cost, bool) or not isinstance(raw_cost, int) or raw_cost < 1:
             raise HTTPException(422, detail={"error": "INVALID_MAX_COST"})
 
+        cycle_kind = str(body.get("cycleKind") or "feature").strip().lower()
+        if cycle_kind not in ("feature", "bugfix"):
+            raise HTTPException(422, detail={"error": "INVALID_CYCLE_KIND"})
+        tournament_enabled = bool(body.get("tournamentEnabled", False))
+        if tournament_enabled and config.profile() == "production":
+            raise HTTPException(409, detail={"error": "PRODUCTION_TOURNAMENT_REQUIRES_ATTESTED_CELL"})
+        raw_t_cands = body.get("tournamentCandidates", 2)
+        if isinstance(raw_t_cands, bool) or not isinstance(raw_t_cands, int) or not 2 <= raw_t_cands <= 3:
+            raise HTTPException(422, detail={"error": "INVALID_TOURNAMENT_CANDIDATES"})
+        repro_cmd = body.get("reproductionCommand")
+        if repro_cmd is not None and (
+            not isinstance(repro_cmd, list) or not all(isinstance(x, str) and x for x in repro_cmd)
+        ):
+            raise HTTPException(422, detail={"error": "INVALID_REPRODUCTION_COMMAND"})
+        expert_enabled = bool(body.get("expertAdvisorEnabled", False))
+        expert_consent = bool(body.get("expertAdvisorConsent", False))
+        env_template_id = str(body.get("envTemplateId") or "").strip() or None
+
         def _enqueue_atomic() -> tuple[str, str, str]:
             # Single atomic transaction on the API DB role (never Runtime/Owner DB credentials):
-            # creates durable Task/Run + QueuePort 'run' job + queued REQUESTED dev_cycles row.
+            # verifies canonical repo binding in production, creates durable Task/Run with canonical
+            # max_cost_micro_usd + QueuePort 'run' job + queued REQUESTED dev_cycles row.
             with get_db().tx(tenant=s.tenant_id) as c:
+                if config.profile() == "production":
+                    bind_row = c.execute(
+                        "SELECT binding_id FROM agent.lookup_active_repo_binding(%s::uuid, %s::uuid, %s::uuid, %s, %s)",
+                        (s.tenant_id, s.user_id, s.workspace_id, str(proj["repository"]), branch),
+                    ).fetchone()
+                    if bind_row is None:
+                        raise ScopeDenied("CANONICAL_REPO_BINDING_REQUIRED")
                 created = commands.create_task_tx(
                     c,
                     tenant_id=s.tenant_id,
@@ -684,12 +710,32 @@ def register_development_routes(
                     goal=goal,
                     profile="development",
                     actor=s.actor,
+                    max_cost_micro_usd=raw_cost,
                     allowed_models=[model],
                 )
                 task_id = str(created["taskId"])
                 run_id = str(created["runId"])
                 cycle_id = uuid7()
                 change_ref = f"task:{task_id}:{sha256_hex(goal)[:12]}"
+                dispatch_meta: dict[str, Any] = {
+                    "queued": True,
+                    "goal": goal,
+                    "model": model,
+                    "max_repairs": raw_repairs,
+                    "max_cost_micro_usd": raw_cost,
+                    "branch": branch,
+                    "base_sha": base_sha,
+                    "repository": str(proj["repository"]),
+                    "cycle_kind": cycle_kind,
+                    "tournament_enabled": tournament_enabled,
+                    "tournament_candidates": raw_t_cands,
+                    "expert_advisor_enabled": expert_enabled,
+                    "expert_advisor_consent": expert_consent,
+                }
+                if repro_cmd is not None:
+                    dispatch_meta["reproduction_argv"] = list(repro_cmd)
+                if env_template_id is not None:
+                    dispatch_meta["env_template_id"] = env_template_id
                 initial_json: dict[str, Any] = {
                     "cycle_id": cycle_id,
                     "phase": "REQUESTED",
@@ -711,16 +757,7 @@ def register_development_routes(
                         "run_id": run_id,
                         "goal_revision": 1,
                     },
-                    "dispatch": {
-                        "queued": True,
-                        "goal": goal,
-                        "model": model,
-                        "max_repairs": raw_repairs,
-                        "max_cost_micro_usd": raw_cost,
-                        "branch": branch,
-                        "base_sha": base_sha,
-                        "repository": str(proj["repository"]),
-                    },
+                    "dispatch": dispatch_meta,
                 }
                 c.execute(
                     "INSERT INTO agent.dev_cycles(tenant_id, id, owner_user_id, project_id, workspace_id,"

@@ -1003,9 +1003,11 @@ def verify_development_production_preconditions(
     if not decision.allowed:
         reasons.append(f"ISOLATION_ATTESTATION_INVALID:{decision.failure_reason}")
     has_sandbox = bool(e.get("AIAGENT_SANDBOX_ENDPOINT", "").strip())
-    has_fixture = bool(e.get("AIAGENT_DEV_GIT_FIXTURE_ROOT", "").strip())
-    if not (has_sandbox or has_fixture):
-        reasons.append("DEVELOPMENT_EXECUTION_BOUNDARY_UNCONFIGURED")
+    has_tool_gw = bool(e.get("AIAGENT_TOOL_GATEWAY_ENDPOINT", "").strip())
+    if not has_sandbox:
+        reasons.append("ATTESTED_CELL_ENDPOINT_REQUIRED")
+    if not has_tool_gw:
+        reasons.append("TOOL_GATEWAY_ENDPOINT_REQUIRED")
     return (len(reasons) == 0, tuple(reasons))
 
 

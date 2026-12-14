@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import subprocess
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -179,6 +180,7 @@ def _seed_tenant_workspace_project_run(
             "UPDATE agent.tasks SET active_run_id = %s::uuid WHERE tenant_id = %s::uuid AND id = %s::uuid",
             (run_id, tenant_id, task_id),
         )
+
         c.execute(
             """
             INSERT INTO agent.dev_projects(
@@ -186,6 +188,21 @@ def _seed_tenant_workspace_project_run(
             ) VALUES (%s::uuid, %s, %s::uuid, %s::uuid, %s, %s, 'main')
             """,
             (tenant_id, project_id, owner_id, workspace_id, repository, repository),
+        )
+    owner_db_seed = Database(env_db.owner)
+    with owner_db_seed.tx(tenant=tenant_id) as oc:
+        oc.execute(
+            """
+            INSERT INTO agent.repository_bindings (
+                tenant_id, id, owner_user_id, workspace_id,
+                repository_ref, approved_branch, approved_commit, workspace_revision,
+                generation, approval_ref, active
+            ) VALUES (
+                %s::uuid, %s::uuid, %s::uuid, %s::uuid,
+                %s, %s, %s, 1, 1, 'apr-seed-canonical', true
+            )
+            """,
+            (tenant_id, uuid7(), owner_id, workspace_id, repository, branch, base_sha),
         )
     return {
         "tenant_id": tenant_id,
@@ -311,19 +328,143 @@ def test_r1_production_opt_in_and_real_dev_cycle_e2e_pg(tmp_path: Path, monkeypa
     assert build_development_runner_from_env(db, object()) is None
     assert build_production_boundary_factory_from_env(db, object()) is None
 
-    # 2. Opt-in + signed isolation attestation + authorized local Git fixture
+    # 2a. Fixture root alone WITHOUT Attested Cell + Tool Gateway MUST fail closed in production (R10-01)
     att_env = _write_signed_attestation(tmp_path)
     for k, v in att_env.items():
         monkeypatch.setenv(k, v)
     monkeypatch.setenv("AIAGENT_DEV_PRODUCTION_OPT_IN", "1")
     monkeypatch.setenv("AIAGENT_DEV_GIT_FIXTURE_ROOT", str(repo))
+    monkeypatch.delenv("AIAGENT_SANDBOX_ENDPOINT", raising=False)
+    monkeypatch.delenv("AIAGENT_TOOL_GATEWAY_ENDPOINT", raising=False)
     config.clear_attestation_cache()
+    ok_no_cell, reasons_no_cell = config.verify_development_production_preconditions()
+    assert ok_no_cell is False
+    assert "ATTESTED_CELL_ENDPOINT_REQUIRED" in reasons_no_cell
+    assert "TOOL_GATEWAY_ENDPOINT_REQUIRED" in reasons_no_cell
+    assert build_production_boundary_factory_from_env(db, object()) is None
 
+    # 2b. Full production authority: Attested Cell + Tool Gateway + Receipt Reader + canonical repo binding
+    monkeypatch.setenv("AIAGENT_SANDBOX_ENDPOINT", "http://cell-sandbox.local:8085")
+    monkeypatch.setenv("AIAGENT_TOOL_GATEWAY_ENDPOINT", "http://tool-gateway.local:8084")
+    (repo / ".aiagent-repo-id").write_text(seeded["repository"], encoding="utf-8")
+    (repo / ".git" / "info" / "exclude").write_text(".aiagent-repo-id\n", encoding="utf-8")
+    owner_db = Database(env_db.owner)
+    config.clear_attestation_cache()
     ok, reasons = config.verify_development_production_preconditions()
     assert ok is True, f"expected valid attested production preconditions, got {reasons}"
     assert config.development_production_allowed() is True
 
-    # 3. Build DevelopmentCycleRunner from env (NO test-only BoundaryFactory injection!)
+    # 3. Build DevelopmentCycleRunner from env with real ToolGateway + ReceiptReader (NO subprocess fallback!)
+    from aiagent_development.contracts import ExecutionRequest, RunFence
+    from aiagent_development.production_boundary import DevFixtureCommandExecutor
+
+    class _AttestedCellToolGateway:
+        def __init__(self, workdir: Path) -> None:
+            self._exec = DevFixtureCommandExecutor(workdir)
+            self.receipts: dict[tuple[str, str], tuple[dict[str, Any], str]] = {}
+            self.last_commit: str = base_sha
+            self.last_revision: int = 1
+
+        def preflight(self, workspace_id: str, revision: int, target_commit_sha: str) -> None:
+            assert workspace_id == seeded["workspace_id"]
+            assert revision >= 1
+            self.last_commit = target_commit_sha
+            self.last_revision = revision
+
+        async def submit(
+            self, claim_arg: control.Claim, call_id: str, tool_name: str, args: dict[str, Any]
+        ) -> dict[str, Any]:
+            assert tool_name == "sandbox_exec"
+            argv = tuple(str(a) for a in args["argv"])
+            is_test = any("unittest" in a or "pytest" in a for a in argv)
+            kind = "test" if is_test else "build"
+            test_id = "unit-tests" if is_test else None
+            dummy_run = RunFence(
+                run_id=claim_arg.run_id,
+                task_id=claim_arg.task_id,
+                goal_revision=claim_arg.goal_revision,
+                lease_epoch=claim_arg.lease_epoch,
+                restore_incarnation=claim_arg.restore_incarnation,
+                worker_ref=claim_arg.worker_ref,
+            )
+            toolchain_digest = sha256_hex(
+                {
+                    "build": ["python3", "-m", "py_compile", "src/calc.py"],
+                    "test": ["python3", "-B", "-m", "unittest", "discover", "-s", "tests"],
+                }
+            )
+            dummy_scope = ProjectScope(
+                tenant_id=claim_arg.tenant_id,
+                owner_user_id=claim_arg.owner_user_id,
+                project_id=seeded["project_id"],
+                workspace_id=seeded["workspace_id"],
+                repository=seeded["repository"],
+                branch="feat/camp-e",
+                base_sha=base_sha,
+                workspace_revision="1",
+            )
+            req = ExecutionRequest(
+                project=dummy_scope,
+                run=dummy_run,
+                plan_ref="plan:r1",
+                kind=kind,
+                argv=argv,
+                toolchain_digest=toolchain_digest,
+                intent_ref=f"cell:{call_id}",
+                test_id=test_id,
+                target_commit_sha=self.last_commit,
+                snapshot_revision=self.last_revision,
+            )
+            # Execute inside the mock Cell service (Runtime itself NEVER runs subprocess!)
+            prev_prof = os.environ.get("AIAGENT_PROFILE")
+            os.environ["AIAGENT_PROFILE"] = "development"
+            try:
+                ev = self._exec.execute(req)
+            finally:
+                if prev_prof is not None:
+                    os.environ["AIAGENT_PROFILE"] = prev_prof
+            eid = f"cell-exec-{uuid7()[:12]}"
+            rid = f"rcpt-{uuid7()[:12]}"
+            att_id = f"att-{uuid7()[:8]}"
+            payload = {
+                "tenant": claim_arg.tenant_id,
+                "owner": claim_arg.owner_user_id,
+                "task": claim_arg.task_id,
+                "run": claim_arg.run_id,
+                "goal": claim_arg.goal_revision,
+                "lease": claim_arg.lease_epoch,
+                "workspace": seeded["workspace_id"],
+                "workspace_revision": self.last_revision,
+                "execution": eid,
+                "attempt": att_id,
+                "kind": kind,
+                "test_id": test_id,
+                "toolchain_sha256": toolchain_digest,
+                "source_commit": self.last_commit,
+                "exit_code": ev.exit_code,
+                "timed_out": ev.timed_out,
+                "truncated": ev.truncated,
+                "duration_ms": ev.duration_ms or 12.5,
+                "cpu_ms": ev.cpu_ms or 8.0,
+                "max_rss_bytes": ev.max_rss_bytes or 16_777_216,
+                "output_bytes": ev.output_bytes or 64,
+            }
+            digest = sha256_hex(payload)
+            self.receipts[(eid, rid)] = (payload, digest)
+            return {
+                "status": "CONFIRMED",
+                "result": {
+                    "executionId": eid,
+                    "receiptId": rid,
+                    "toolAttemptId": att_id,
+                    "bodySha256": digest,
+                },
+            }
+
+        def __call__(self, execution_id: str, receipt_id: str) -> tuple[dict[str, Any], str]:
+            return self.receipts[(execution_id, receipt_id)]
+
+    cell_tool_gw = _AttestedCellToolGateway(repo)
     gw = _DeterministicModelGateway(
         patch_files={
             "src/calc.py": "def add(a: int, b: int) -> int:\n    return a + b\n\ndef mul(a: int, b: int) -> int:\n    return a * b\n",
@@ -337,8 +478,18 @@ def test_r1_production_opt_in_and_real_dev_cycle_e2e_pg(tmp_path: Path, monkeypa
             ),
         }
     )
-    owner_db = Database(env_db.owner)
-    runner = build_development_runner_from_env(owner_db, gw, model="deterministic-test")
+    gw.tool = cell_tool_gw
+    gw.sandbox_receipt_reader = cell_tool_gw
+    boundary_factory = build_production_boundary_factory_from_env(
+        owner_db,
+        gw,
+        git_provider_factory=lambda repo_dir, scope: LocalGitFixtureWorker(
+            repo_dir, db=owner_db, expected_repository=scope.repository, auto_bind_fixture=False
+        ),
+    )
+    runner = build_development_runner_from_env(
+        owner_db, gw, model="deterministic-test", boundary_factory=boundary_factory
+    )
     assert runner is not None
 
     claim = control.Claim(
@@ -752,6 +903,17 @@ def test_r5_r6_r7_r8_r9_tournament_cross_repo_prefs_templates_feature_factory_an
                 "acme/api-svc",
             ),
         )
+    with Database(env_db.owner).tx(tenant=seeded_a["tenant_id"]) as c_own:
+        c_own.execute(
+            """
+            INSERT INTO agent.repository_bindings(
+                tenant_id, id, owner_user_id, workspace_id,
+                repository_ref, approved_branch, approved_commit, workspace_revision,
+                generation, approval_ref, active
+            ) VALUES (%s::uuid, %s::uuid, %s::uuid, %s::uuid, 'acme/api-svc', 'feat/camp-e', %s, 1, 1, 'apr-b', true)
+            """,
+            (seeded_a["tenant_id"], uuid7(), seeded_a["owner_id"], seeded_a["workspace_id"], base_sha),
+        )
     xstore = PostgresCrossRepoStore(db)
     xengine = CrossRepoExecutionEngine(xstore)
 
@@ -797,6 +959,22 @@ def test_r5_r6_r7_r8_r9_tournament_cross_repo_prefs_templates_feature_factory_an
         },
     )
     assert plan.ordered_repos == ("acme/core-lib", "acme/api-svc")
+    xstore.approve_repo_delivery(
+        tenant_id=seeded_a["tenant_id"],
+        owner_user_id=seeded_a["owner_id"],
+        plan_id=plan.plan_id,
+        repository="acme/core-lib",
+        approval_ref="apr-1",
+        require_canonical_approval=False,
+    )
+    xstore.approve_repo_delivery(
+        tenant_id=seeded_a["tenant_id"],
+        owner_user_id=seeded_a["owner_id"],
+        plan_id=plan.plan_id,
+        repository="acme/api-svc",
+        approval_ref="apr-2",
+        require_canonical_approval=False,
+    )
 
     pr_calls: list[str] = []
 
@@ -816,11 +994,30 @@ def test_r5_r6_r7_r8_r9_tournament_cross_repo_prefs_templates_feature_factory_an
     assert partial.status == "PARTIALLY_DELIVERED"
     assert pr_calls == ["acme/core-lib", "acme/api-svc"]
 
-    # Restart & reconcile: Repo A PR-101 MUST NOT be duplicated!
+    # Restart BEFORE reconciliation: UNKNOWN delivery MUST fail closed (never blindly duplicate!)
     def _deliver_resume(repo_name: str, _idem: str, _sha: str) -> tuple[str, str, str]:
         pr_calls.append(repo_name)
         return ("DELIVERED", "PR-202", "https://fixture.local/acme/api-svc/pull/202")
 
+    still_partial = xengine.execute_deliveries(
+        tenant_id=seeded_a["tenant_id"],
+        owner_user_id=seeded_a["owner_id"],
+        plan_id=plan.plan_id,
+        run_compatibility_tests=lambda _p: sha256_hex("compat-ok"),
+        deliver_repo_pr=_deliver_resume,
+    )
+    assert still_partial.status == "PARTIALLY_DELIVERED"
+    assert pr_calls == ["acme/core-lib", "acme/api-svc"]  # Zero blind retry on UNKNOWN!
+
+    # Explicitly reconcile UNKNOWN -> FAILED (confirmed absent on remote), then resume safely
+    xstore.update_delivery_outcome(
+        tenant_id=seeded_a["tenant_id"],
+        owner_user_id=seeded_a["owner_id"],
+        plan_id=plan.plan_id,
+        repository="acme/api-svc",
+        status="FAILED",
+        error_code="CONFIRMED_ABSENT_ON_REMOTE",
+    )
     resumed = xengine.execute_deliveries(
         tenant_id=seeded_a["tenant_id"],
         owner_user_id=seeded_a["owner_id"],

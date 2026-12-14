@@ -3083,14 +3083,65 @@ def _build_dev_runner(
 def build_from_env(*, dev_boundary_factory: Any = None) -> tuple[RuntimeWorker, Database, DeepAgentsRuntime]:
     gov = ResourceGovernor()
     keys = {k: bytes.fromhex(config.require_secret(f"AIAGENT_RUNTIME_{k.upper()}_RPC_KEY")) for k in ("model", "tool")}
-    gws = Gateways(
-        RpcClient(config.env("AIAGENT_MODEL_GATEWAY_ENDPOINT"), "runtime", keys["model"]),
-        RpcClient(config.env("AIAGENT_TOOL_GATEWAY_ENDPOINT"), "runtime", keys["tool"]),
-    )
     db = Database(
         config.require_secret("AIAGENT_RUNTIME_DSN"),
         max_size=resources.db_pool_max_size("runtime", default=16),
         name="runtime",
+    )
+    tool_rpc = RpcClient(config.env("AIAGENT_TOOL_GATEWAY_ENDPOINT"), "runtime", keys["tool"])
+    sandbox_receipt_reader: Any = None
+    sandbox_ep = (os.environ.get("AIAGENT_SANDBOX_ENDPOINT") or "").strip()
+    if sandbox_ep:
+        # Thin ToolGateway RPC-backed receipt reader: keeps DB/HMAC authority inside ToolGateway.
+        class _RpcReceiptReaderFactory:
+            def __init__(self, rpc: RpcClient) -> None:
+                self._rpc = rpc
+
+            def for_claim(self, claim: control.Claim) -> Any:
+                rpc = self._rpc
+
+                class _BoundRpcReceiptReader:
+                    def preflight(self, workspace_id: str, revision: int, target_commit_sha: str) -> None:
+                        res = asyncio.run(
+                            rpc.call(
+                                "sandbox.preflight",
+                                {
+                                    "claim": claim.to_wire(),
+                                    "workspaceId": workspace_id,
+                                    "revision": revision,
+                                    "targetCommitSha": target_commit_sha,
+                                },
+                            )
+                        )
+                        if not isinstance(res, dict) or not res.get("ok"):
+                            raise RuntimeError("SANDBOX_PREFLIGHT_REJECTED")
+
+                    def __call__(self, execution_id: str, receipt_id: str) -> tuple[dict[str, Any], str]:
+                        res = asyncio.run(
+                            rpc.call(
+                                "sandbox.read_receipt",
+                                {
+                                    "claim": claim.to_wire(),
+                                    "executionId": execution_id,
+                                    "receiptId": receipt_id,
+                                },
+                            )
+                        )
+                        if (
+                            not isinstance(res, dict)
+                            or not isinstance(res.get("payload"), dict)
+                            or not isinstance(res.get("digest"), str)
+                        ):
+                            raise RuntimeError("SANDBOX_RECEIPT_UNAVAILABLE")
+                        return dict(res["payload"]), str(res["digest"])
+
+                return _BoundRpcReceiptReader()
+
+        sandbox_receipt_reader = _RpcReceiptReaderFactory(tool_rpc)
+    gws = Gateways(
+        RpcClient(config.env("AIAGENT_MODEL_GATEWAY_ENDPOINT"), "runtime", keys["model"]),
+        tool_rpc,
+        sandbox_receipt_reader=sandbox_receipt_reader,
     )
     default_model = os.environ.get("AIAGENT_MODEL", "fake-gateway")
     dev_runner = _build_dev_runner(

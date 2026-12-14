@@ -1,23 +1,19 @@
 {
-  "requirements": [
-    "R7 (SPEC-GAP-0077, SPEC-GAP-0078)"
-  ],
-  "dev17_review_preferences": {
-    "store": "PostgresReviewPreferenceStore (agent.dev_review_preferences)",
-    "verified": [
-      "Repo-scoped maintainer-approved rules with provenance, TTL, and revocation",
-      "Attempts to weaken/skip mandatory security, test, mypy, ruff, or independent review gates rejected",
-      "Active preferences injected into MultiReviewerRunner as advisory context only"
-    ]
+  "session": "CAMP-E-R10",
+  "classification": "VERIFIED_PRODUCT_PATH",
+  "requirement": "R10-07 & R10-08 (E-07 / E-10 / E-11 / SPEC-GAP-0077, 0078)",
+  "env_templates": {
+    "snapshot_separation": "Explicit distinction between MANIFEST_ARCHIVE and BUILT_ENVIRONMENT (composite digest binds lockfile, runtime, arch, policy, build_recipe, snapshot_kind, and built_artifacts digests).",
+    "security_and_sanitization": "Shared _validate_snapshot_member_path across extra_files, built_artifacts, and archive verification; rejects symlinks/non-regular members; full-stream 256 KiB overlapping secret scan.",
+    "acl_and_retention": "Tenant/owner/workspace ACL (WORKSPACE_SHARED verifies agent.scope_active); retention_expires_at enforced in resolve() and build_or_reuse(); single-flight build deduplication; safe retry after GC failure."
   },
-  "dev18_env_templates": {
-    "store": "PostgresEnvTemplateStore (agent.dev_env_templates)",
-    "verified": [
-      "Sanitized tarball snapshots exclude absolute paths, traversal, symlinks, .env/.env.*, *.pem, *.key, .pypirc, credentials",
-      "Composite digest binds lockfile + runtime_version + os_arch + policy_digest + build_recipe + extra_files",
-      "Tenant+owner ACL ensures identical lockfiles across tenants never collide or overwrite",
-      "resolve() verifies on-disk snapshot existence and SHA-256 digest; stale ACTIVE rows with missing disk files marked GC_DELETED",
-      "revoke_and_gc() updates DB status before unlinking snapshot tarball; zero always-on environment service"
-    ]
-  }
+  "review_evidence_completeness": {
+    "full_diff_chunking": "MultiReviewerRunner splits diffs > 8,000 chars into bounded chunks, persists review_coverage manifest and reviewed_sha, and never silently PASSes truncated diffs.",
+    "preferences_advisory_only": "Review preferences are strictly advisory and cannot relax mandatory tests, P0/P1 findings, or safety gates."
+  },
+  "verified_tests": [
+    "backend/tests/test_camp_e_r10_product_closure_pg.py::test_r10_04_and_08_budget_ledger_and_full_diff_chunking_pg",
+    "backend/tests/test_camp_e_r10_product_closure_pg.py::test_r10_06_and_07_cross_repo_cas_feature_factory_camp_c_and_env_templates_pg",
+    "backend/tests/test_camp_e_software_factory_e2e_pg.py::test_r5_r6_r7_r8_r9_tournament_cross_repo_prefs_templates_feature_factory_and_privacy_pg"
+  ]
 }

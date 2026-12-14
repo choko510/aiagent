@@ -1,20 +1,12 @@
 {
-  "requirement": "R9 Privacy & Restore Regression",
-  "migration_0078_tables_covered": [
-    "agent.dev_perf_benchmarks",
-    "agent.dev_cross_repo_plans",
-    "agent.dev_cross_repo_deliveries",
-    "agent.dev_review_preferences",
-    "agent.dev_env_templates"
+  "session": "CAMP-E-R10",
+  "classification": "VERIFIED_PRODUCT_PATH",
+  "requirement": "R10-07 & R10-09 (Migration 0078 RLS, Legal Hold, Erasure, Restore)",
+  "rls_hardening": "SECURITY DEFINER agent.lookup_active_repo_binding verifies current_user <> aiagent_ops -> session aiagent.tenant_id matches p_tenant (blocks cross-tenant disclosure).",
+  "legal_hold_and_erasure": "PrivacyService._find_active_legal_holds checks agent.dev_env_templates.legal_hold = true (using template_id); dev_env_templates snapshot disk unlink deferred to post-commit flush in _finish_erasure_steps.",
+  "verified_tests": [
+    "backend/tests/test_k2_privacy_lifecycle.py (26/26 passed on PG15)",
+    "backend/tests/test_camp_e_software_factory_e2e_pg.py (RLS + erasure + template cleanup)"
   ],
-  "privacy_service_updates": [
-    "All 5 Migration 0078 tables registered in aiagent_core.privacy inventory, DSAR export, and erasure",
-    "Erasure safely unlinks agent.dev_env_templates.snapshot_path tarballs under AIAGENT_ENV_TEMPLATE_ROOT before deleting DB rows",
-    "docs/19-production-foundation-camp-k/privacy-data-inventory.json regenerated directly from get_privacy_inventory()"
-  ],
-  "regression_tests": {
-    "test_r16_privacy_restore_regression.py": "PASSED",
-    "test_db_migrations.py": "PASSED (0001..0078 up/down/re-up verified on PG15.20)",
-    "test_camp_e_software_factory_e2e_pg.py": "PASSED (DSAR export + erasure + disk tarball unlink verified)"
-  }
+  "migrations_immutable": "0001..0077 untouched; only provisional 0078 modified"
 }

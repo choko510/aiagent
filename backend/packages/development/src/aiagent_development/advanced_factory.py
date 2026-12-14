@@ -177,6 +177,10 @@ class RealPatchTournamentRunner:
         run_post_integration_triple_review: Callable[[Path, str], bool],
         expected_integration_head: str | None = None,
     ) -> TournamentOutcome:
+        from aiagent_core import config as _cfg_t  # noqa: PLC0415
+
+        if _cfg_t.profile() == "production":
+            raise ScopeDenied("PRODUCTION_TOURNAMENT_DIRECT_COMMIT_FORBIDDEN")
         require_sha(base_sha)
         if not 2 <= len(candidate_ids) <= self._max_candidates:
             raise InvalidEvidence(f"tournament requires 2..{self._max_candidates} candidates")
@@ -362,6 +366,110 @@ class RealPatchTournamentRunner:
                 _remove_worktree(str(wt))
             raise
 
+    def evaluate_candidates_only(  # noqa: PLR0912, PLR0915
+        self,
+        *,
+        repo_root: Path,
+        worktree_parent: Path,
+        base_sha: str,
+        candidate_ids: Sequence[str],
+        shared_budget_micro_usd: int,
+        generate_candidate_files: Callable[[str, Path], tuple[Mapping[str, str], int]],
+        run_test_oracle: Callable[[Path], tuple[bool, float]],
+        run_security_oracle: Callable[[Path, str], tuple[bool, float]],
+    ) -> TournamentOutcome:
+        """Evaluate 2-3 isolated worktree candidates and dispose all worktrees (winner integrated by DevelopmentWorkflow)."""
+        from aiagent_core import config as _cfg_te  # noqa: PLC0415
+
+        if _cfg_te.profile() == "production":
+            raise ScopeDenied("PRODUCTION_TOURNAMENT_REQUIRES_ATTESTED_CELL")
+        require_sha(base_sha)
+        if not 2 <= len(candidate_ids) <= self._max_candidates:
+            raise InvalidEvidence(f"tournament requires 2..{self._max_candidates} candidates")
+        seen_cids: set[str] = set()
+        for cid in candidate_ids:
+            if not isinstance(cid, str) or not _CANDIDATE_ID_RE.fullmatch(cid) or cid in seen_cids:
+                raise InvalidEvidence(f"invalid or duplicate candidate_id: {cid!r}")
+            seen_cids.add(cid)
+        if shared_budget_micro_usd < 1:
+            raise InvalidEvidence("shared_budget_micro_usd must be positive")
+        worktree_parent.mkdir(parents=True, exist_ok=True)
+        parent_resolved = worktree_parent.resolve()
+        created_worktrees: list[Path] = []
+        candidates: list[PatchCandidate] = []
+        spent = 0
+
+        def _remove_worktree(wt_path_str: str) -> None:
+            wt = Path(wt_path_str)
+            _git(repo_root, "worktree", "remove", "--force", str(wt), check=False)
+            if wt.exists():
+                shutil.rmtree(wt, ignore_errors=True)
+            _git(repo_root, "worktree", "prune", check=False)
+
+        try:
+            for cid in candidate_ids:
+                if spent >= shared_budget_micro_usd:
+                    raise ScopeDenied("TOURNAMENT_BUDGET_EXHAUSTED")
+                wt_path = worktree_parent / f"wt-{cid}-{base_sha[:8]}"
+                if not wt_path.resolve().is_relative_to(parent_resolved):
+                    raise ScopeDenied("TOURNAMENT_WORKTREE_PATH_ESCAPE")
+                if wt_path.exists():
+                    _remove_worktree(str(wt_path))
+                _git(repo_root, "worktree", "add", "--detach", str(wt_path), base_sha)
+                created_worktrees.append(wt_path)
+                files, cand_cost = generate_candidate_files(cid, wt_path)
+                if int(cand_cost) < 0:
+                    raise InvalidEvidence("negative candidate cost")
+                spent += int(cand_cost)
+                if spent > shared_budget_micro_usd:
+                    raise ScopeDenied("TOURNAMENT_BUDGET_EXHAUSTED")
+                wt_root_resolved = wt_path.resolve()
+                for raw_rel, content in sorted(files.items()):
+                    clean_rel = safe_relative_path(raw_rel)
+                    raw_target = wt_path / clean_rel
+                    probe = raw_target
+                    while probe not in (wt_path, probe.parent):
+                        if probe.is_symlink():
+                            raise ScopeDenied("TOURNAMENT_SYMLINK_FORBIDDEN")
+                        probe = probe.parent
+                    target = raw_target.resolve()
+                    if not target.is_relative_to(wt_root_resolved) or target == wt_root_resolved:
+                        raise ScopeDenied("TOURNAMENT_PATH_ESCAPE")
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    target.write_text(content, encoding="utf-8")
+                _git(wt_path, "add", "-A")
+                diff_text = _git(wt_path, "diff", "--cached").stdout
+                tests_ok, perf_score = run_test_oracle(wt_path)
+                sec_ok, maint_score = run_security_oracle(wt_path, diff_text)
+                candidates.append(
+                    PatchCandidate(
+                        candidate_id=cid,
+                        base_sha=base_sha,
+                        worktree_path=str(wt_path),
+                        tests_passed=bool(tests_ok),
+                        security_passed=bool(sec_ok),
+                        performance_score=float(perf_score),
+                        maintainability_score=float(maint_score),
+                        patch_diff=diff_text,
+                        cost_micro_usd=cand_cost,
+                    )
+                )
+            outcome = self._scorer.run(base_sha=base_sha, candidates=candidates, cleanup_worktree=_remove_worktree)
+            for wt in created_worktrees:
+                _remove_worktree(str(wt))
+            return TournamentOutcome(
+                base_sha=outcome.base_sha,
+                winner_id=outcome.winner_id,
+                all_failed=outcome.all_failed,
+                cleaned_worktrees=tuple(str(w) for w in created_worktrees),
+                scores=outcome.scores,
+                total_cost_micro_usd=spent,
+            )
+        except Exception:
+            for wt in created_worktrees:
+                _remove_worktree(str(wt))
+            raise
+
 
 # ---------------------------------------------------------------------------
 # DEV-16 (BE-46): Cross-Repo Development
@@ -464,17 +572,18 @@ class CrossRepoExecutionEngine:
         is_cancelled: Callable[[], bool] | None = None,
         is_revoked: Callable[[str], bool] | None = None,
         workspace_id: str | None = None,
+        worker_ref: str = "dev-worker-1",
     ) -> CrossRepoPlanRecord:
-        """Execute DAG deliveries in topological order; reconcile existing PR IDs so delivered PRs never duplicate."""
+        """Execute DAG deliveries in topological order with durable CAS claims and zero duplicate PRs."""
         plan = self._store.get_plan(
             tenant_id=tenant_id,
             owner_user_id=owner_user_id,
             plan_id=plan_id,
             workspace_id=workspace_id,
         )
-        # Fail closed if any delivery is in an unresolved UNKNOWN / REVOKED / CANCELLED state
+        # Fail closed if any delivery is in an unresolved DISPATCHING / UNKNOWN / REVOKED / CANCELLED state
         for existing in plan.deliveries:
-            if existing.status in ("UNKNOWN", "REVOKED", "CANCELLED"):
+            if existing.status in ("DISPATCHING", "UNKNOWN", "REVOKED", "CANCELLED"):
                 return plan
         if plan.compatibility_receipt_sha256 is None:
             compat_sha = run_compatibility_tests(plan)
@@ -538,19 +647,33 @@ class CrossRepoExecutionEngine:
                 )
                 break
             try:
-                status_out, pr_id, pr_url = deliver_repo_pr(
-                    delivery.repository,
-                    delivery.idempotency_key,
-                    delivery.target_sha or delivery.base_sha,
+                claimed = self._store.claim_delivery_for_dispatch(
+                    tenant_id=tenant_id,
+                    owner_user_id=owner_user_id,
+                    plan_id=plan_id,
+                    repository=delivery.repository,
+                    worker_ref=worker_ref,
                 )
-                if status_out == "UNKNOWN":
+            except StateConflict:
+                # Another concurrent worker already claimed or delivered this repo!
+                plan = self._store.get_plan(
+                    tenant_id=tenant_id, owner_user_id=owner_user_id, plan_id=plan_id, workspace_id=workspace_id
+                )
+                break
+            try:
+                status_out, pr_id, pr_url = deliver_repo_pr(
+                    claimed.repository,
+                    claimed.effect_key or claimed.idempotency_key,
+                    claimed.target_sha or claimed.base_sha,
+                )
+                if status_out != "DELIVERED" or not (pr_id and str(pr_id).strip()):
                     plan = self._store.update_delivery_outcome(
                         tenant_id=tenant_id,
                         owner_user_id=owner_user_id,
                         plan_id=plan_id,
                         repository=delivery.repository,
                         status="UNKNOWN",
-                        error_code="UNKNOWN_EXTERNAL_DELIVERY",
+                        error_code=f"UNKNOWN_EXTERNAL_DELIVERY:{status_out}",
                     )
                     break
                 plan = self._store.update_delivery_outcome(
@@ -559,7 +682,7 @@ class CrossRepoExecutionEngine:
                     plan_id=plan_id,
                     repository=delivery.repository,
                     status="DELIVERED",
-                    pr_id=pr_id,
+                    pr_id=str(pr_id).strip(),
                     pr_url=pr_url,
                 )
             except Exception as exc:  # noqa: BLE001
@@ -568,8 +691,8 @@ class CrossRepoExecutionEngine:
                     owner_user_id=owner_user_id,
                     plan_id=plan_id,
                     repository=delivery.repository,
-                    status="FAILED",
-                    error_code=type(exc).__name__[:120],
+                    status="UNKNOWN",
+                    error_code=f"UNKNOWN_EXCEPTION:{type(exc).__name__}"[:120],
                 )
                 break
         return plan

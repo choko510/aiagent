@@ -1,28 +1,25 @@
 {
-  "requirements": [
-    "R5 (SPEC-GAP-0075)",
-    "R6 (SPEC-GAP-0076)"
-  ],
-  "dev15_patch_tournament": {
-    "runner": "RealPatchTournamentRunner",
-    "verified": [
-      "2-3 detached git worktrees from exact base_sha (zero branch pollution)",
-      "candidate_ids validated against ^[A-Za-z0-9._-]{1,64}$ and deduplicated",
-      "Scrubbed git env + -c core.hooksPath=/dev/null on all git invocations",
-      "Symlink check on target and every intermediate parent before .resolve()",
-      "Security oracle rejects unsafe eval(); test oracle rejects failing candidate; winner applied with CAS HEAD check",
-      "Refuses protected branches (main/master) and dirty integration worktrees",
-      "Mandatory post-integration test suite + triple independent review; losing & crash worktrees force-removed and pruned"
-    ]
+  "session": "CAMP-E-R10",
+  "classification": "VERIFIED_PRODUCT_PATH",
+  "requirement": "R10-06 (E-06 / E-09 / SPEC-GAP-0075, 0076, 0081, 0082)",
+  "patch_tournament": {
+    "status": "VERIFIED_PRODUCT_PATH (dev/test) + FAIL_CLOSED_IN_PRODUCTION_UNTIL_ATTESTED_WORKTREE_CELL",
+    "details": "POST /v1/development/cycles rejects tournamentEnabled=True in production with HTTP 409; RealPatchTournamentRunner.execute() and evaluate_candidates_only() fail closed in production; dev/test runs 2-3 isolated worktrees, shared budget, security/test oracles, post-integration re-test and triple review."
   },
-  "dev16_cross_repo_dag": {
-    "engine": "CrossRepoExecutionEngine + PostgresCrossRepoStore (agent.dev_cross_repo_plans, agent.dev_cross_repo_deliveries)",
-    "verified": [
-      "Independent per-repo binding authorization (tenant + owner + workspace + repository) at plan creation and right before every delivery",
-      "API POST /v1/development/cross-repo/plans forces approved=False and approval_ref=None (no client-side approval bypass)",
-      "Topological DAG ordering + compatibility receipt persistence",
-      "Durable PARTIALLY_DELIVERED state and restart PR reconciliation (already-delivered PR IDs never duplicated)",
-      "Fail-closed on UNKNOWN, REVOKED, or CANCELLED deliveries"
-    ]
-  }
+  "cross_repo": {
+    "status": "VERIFIED_PRODUCT_PATH",
+    "details": "Canonical agent.approval_records verification required (non-empty approval_ref alone rejected; approval_record_id cannot be reused across repos); canonical agent.lookup_active_repo_binding verified; durable CAS claim prevents concurrent worker dispatch; DELIVERED requires explicit status=DELIVERED and non-empty pr_id else UNKNOWN; restart reconciliation blocks blind retry."
+  },
+  "feature_factory": {
+    "status": "VERIFIED_PRODUCT_PATH",
+    "details": "Backed by CAMP-C persistent_goals authority (owner_user_id enforced, budget clamped to DB goal budget, FOR UPDATE lease acquisition/verification), duplicate work-item completion blocked, STOP/QUOTA/UNKNOWN parking verified."
+  },
+  "reproduction_adaptive_expert": {
+    "status": "VERIFIED_PRODUCT_PATH",
+    "details": "Bugfix cycles enforce verified ReproductionProof (pre-fix FAIL / post-fix PASS receipts); AdaptiveTestingGate never replaces mandatory full test suite; Expert Advisor gated on stall condition, explicit consent, and RootRunBudgetLedger."
+  },
+  "verified_tests": [
+    "backend/tests/test_camp_e_r10_product_closure_pg.py::test_r10_06_and_07_cross_repo_cas_feature_factory_camp_c_and_env_templates_pg",
+    "backend/tests/test_camp_e_software_factory_e2e_pg.py::test_r5_r6_r7_r8_r9_tournament_cross_repo_prefs_templates_feature_factory_and_privacy_pg"
+  ]
 }

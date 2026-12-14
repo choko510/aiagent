@@ -211,6 +211,11 @@ class CrossRepoDeliveryRecord:
     pr_url: str | None
     idempotency_key: str
     error_code: str | None
+    binding_id: str | None = None
+    binding_generation: int = 0
+    effect_key: str | None = None
+    approval_record_id: str | None = None
+    claim_worker_ref: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -264,7 +269,17 @@ class PostgresCrossRepoStore:
                 ).fetchone()
                 if row is None:
                     raise ScopeDenied(f"CROSS_REPO_UNAUTHORIZED_BINDING:{repo}")
-                authorized[repo] = dict(row)
+                brow = conn.execute(
+                    "SELECT binding_id, binding_generation FROM agent.lookup_active_repo_binding"
+                    "(%s::uuid, %s::uuid, %s::uuid, %s, NULL)",
+                    (tenant_id, owner_user_id, workspace_id, repo),
+                ).fetchone()
+                if brow is None:
+                    raise ScopeDenied(f"CROSS_REPO_ACTIVE_REPO_BINDING_REQUIRED:{repo}")
+                item_dict = dict(row)
+                item_dict["binding_id"] = str(brow["binding_id"])
+                item_dict["binding_generation"] = int(brow["binding_generation"])
+                authorized[repo] = item_dict
         return authorized
 
     def create_plan(
@@ -322,8 +337,6 @@ class PostgresCrossRepoStore:
                 target_sha = str(spec["target_sha"]) if spec.get("target_sha") else None
                 if target_sha is not None:
                     require_sha(target_sha)
-                approved = bool(spec.get("approved", False))
-                approval_ref = str(spec["approval_ref"]) if spec.get("approval_ref") else None
                 delivery_id = f"xdel-{uuid7()}"
                 idem_key = sha256_hex({"plan": plan_id, "repo": repo, "base": base_sha})[:40]
                 conn.execute(
@@ -335,7 +348,7 @@ class PostgresCrossRepoStore:
                     ) VALUES (
                         %s, %s, %s::uuid, %s::uuid, %s::uuid,
                         %s, %s, %s, %s, %s,
-                        %s, %s, %s, %s
+                        NULL, false, 'PENDING', %s
                     )
                     """,
                     (
@@ -349,9 +362,6 @@ class PostgresCrossRepoStore:
                         idx,
                         base_sha,
                         target_sha,
-                        approval_ref,
-                        approved,
-                        "APPROVED" if approved else "PENDING",
                         idem_key,
                     ),
                 )
@@ -377,7 +387,8 @@ class PostgresCrossRepoStore:
                 """
                 SELECT delivery_id, plan_id, project_id, repository, dag_order, base_sha,
                        target_sha, approval_ref, approved, status, pr_id, pr_url,
-                       idempotency_key, error_code
+                       idempotency_key, error_code, binding_id, binding_generation,
+                       effect_key, approval_record_id, claim_worker_ref
                 FROM agent.dev_cross_repo_deliveries
                 WHERE tenant_id = %s::uuid AND owner_user_id = %s::uuid AND plan_id = %s
                 ORDER BY dag_order ASC
@@ -411,6 +422,11 @@ class PostgresCrossRepoStore:
                     pr_url=str(r["pr_url"]) if r["pr_url"] else None,
                     idempotency_key=str(r["idempotency_key"]),
                     error_code=str(r["error_code"]) if r["error_code"] else None,
+                    binding_id=str(r["binding_id"]) if r.get("binding_id") else None,
+                    binding_generation=int(r.get("binding_generation") or 0),
+                    effect_key=str(r["effect_key"]) if r.get("effect_key") else None,
+                    approval_record_id=str(r["approval_record_id"]) if r.get("approval_record_id") else None,
+                    claim_worker_ref=str(r["claim_worker_ref"]) if r.get("claim_worker_ref") else None,
                 )
                 for r in del_rows
             ),
@@ -424,25 +440,166 @@ class PostgresCrossRepoStore:
         plan_id: str,
         repository: str,
         approval_ref: str,
+        approval_record_id: str | None = None,
+        target_sha: str | None = None,
+        require_canonical_approval: bool = True,
     ) -> CrossRepoPlanRecord:
+        """Approve a single repo delivery by verifying canonical DB owner approval + binding generation + effect key."""
         if not approval_ref.strip():
             raise InvalidEvidence("approval_ref is required")
+        if target_sha is not None:
+            require_sha(target_sha)
+        if require_canonical_approval and not (approval_record_id and approval_record_id.strip()):
+            raise ScopeDenied("CANONICAL_APPROVAL_RECORD_REQUIRED")
         with self._db.tx(tenant=tenant_id) as conn:
-            cur = conn.execute(
+            drow = conn.execute(
+                """
+                SELECT delivery_id, workspace_id, base_sha, target_sha
+                FROM agent.dev_cross_repo_deliveries
+                WHERE tenant_id = %s::uuid AND owner_user_id = %s::uuid
+                  AND plan_id = %s AND repository = %s
+                FOR UPDATE
+                """,
+                (tenant_id, owner_user_id, plan_id, repository),
+            ).fetchone()
+            if drow is None:
+                raise ScopeDenied("CROSS_REPO_DELIVERY_NOT_FOUND")
+            eff_target_sha = target_sha or (str(drow["target_sha"]) if drow["target_sha"] else str(drow["base_sha"]))
+            if approval_record_id:
+                arow = conn.execute(
+                    """
+                    SELECT id, decision_code, expires_at
+                    FROM agent.approval_records
+                    WHERE tenant_id = %s::uuid
+                      AND id = %s::uuid
+                      AND owner_user_id = %s::uuid
+                      AND decision_code = 'APPROVED'
+                      AND (expires_at IS NULL OR expires_at > now())
+                    """,
+                    (tenant_id, approval_record_id.strip(), owner_user_id),
+                ).fetchone()
+                if arow is None:
+                    raise ScopeDenied("CANONICAL_APPROVAL_RECORD_INVALID_OR_EXPIRED")
+                reused = conn.execute(
+                    """
+                    SELECT repository FROM agent.dev_cross_repo_deliveries
+                    WHERE tenant_id = %s::uuid
+                      AND approval_record_id = %s::uuid
+                      AND NOT (plan_id = %s AND repository = %s)
+                    LIMIT 1
+                    """,
+                    (tenant_id, approval_record_id.strip(), plan_id, repository),
+                ).fetchone()
+                if reused is not None:
+                    raise ScopeDenied("CANONICAL_APPROVAL_RECORD_ALREADY_USED_FOR_OTHER_REPO")
+            brow = conn.execute(
+                """
+                SELECT binding_id, binding_generation
+                FROM agent.lookup_active_repo_binding(%s::uuid, %s::uuid, %s::uuid, %s, NULL)
+                """,
+                (tenant_id, owner_user_id, str(drow["workspace_id"]), repository),
+            ).fetchone()
+            if brow is None:
+                raise ScopeDenied(f"CROSS_REPO_ACTIVE_REPO_BINDING_REQUIRED:{repository}")
+            binding_id = str(brow["binding_id"])
+            binding_gen = int(brow["binding_generation"])
+            effect_key = sha256_hex(
+                {
+                    "plan": plan_id,
+                    "repo": repository,
+                    "bindingId": binding_id or "",
+                    "bindingGen": binding_gen,
+                    "targetSha": eff_target_sha,
+                    "approvalRecordId": approval_record_id or approval_ref.strip(),
+                }
+            )[:48]
+            conn.execute(
                 """
                 UPDATE agent.dev_cross_repo_deliveries
                 SET approved = true,
                     approval_ref = %s,
+                    approval_record_id = %s::uuid,
+                    binding_id = COALESCE(%s, binding_id),
+                    binding_generation = %s,
+                    target_sha = %s,
+                    effect_key = %s,
                     status = CASE WHEN status = 'PENDING' THEN 'APPROVED' ELSE status END,
                     updated_at = now()
                 WHERE tenant_id = %s::uuid AND owner_user_id = %s::uuid
                   AND plan_id = %s AND repository = %s
                 """,
-                (approval_ref.strip(), tenant_id, owner_user_id, plan_id, repository),
+                (
+                    approval_ref.strip(),
+                    approval_record_id.strip() if approval_record_id else None,
+                    binding_id,
+                    binding_gen,
+                    eff_target_sha,
+                    effect_key,
+                    tenant_id,
+                    owner_user_id,
+                    plan_id,
+                    repository,
+                ),
             )
-            if (cur.rowcount or 0) == 0:
-                raise ScopeDenied("CROSS_REPO_DELIVERY_NOT_FOUND")
         return self.get_plan(tenant_id=tenant_id, owner_user_id=owner_user_id, plan_id=plan_id)
+
+    def claim_delivery_for_dispatch(
+        self,
+        *,
+        tenant_id: str,
+        owner_user_id: str,
+        plan_id: str,
+        repository: str,
+        worker_ref: str,
+    ) -> CrossRepoDeliveryRecord:
+        """Durable atomic CAS claim (`APPROVED` -> `DISPATCHING`) preventing concurrent worker double-send."""
+        if not worker_ref.strip():
+            raise InvalidEvidence("worker_ref is required")
+        with self._db.tx(tenant=tenant_id) as conn:
+            row = conn.execute(
+                """
+                UPDATE agent.dev_cross_repo_deliveries
+                SET status = 'DISPATCHING',
+                    claim_worker_ref = %s,
+                    claim_acquired_at = now(),
+                    updated_at = now()
+                WHERE tenant_id = %s::uuid
+                  AND owner_user_id = %s::uuid
+                  AND plan_id = %s
+                  AND repository = %s
+                  AND status IN ('APPROVED', 'FAILED')
+                  AND approved = true
+                  AND binding_id IS NOT NULL
+                RETURNING delivery_id, plan_id, project_id, repository, dag_order, base_sha,
+                          target_sha, approval_ref, approved, status, pr_id, pr_url,
+                          idempotency_key, error_code, binding_id, binding_generation,
+                          effect_key, approval_record_id, claim_worker_ref
+                """,
+                (worker_ref.strip(), tenant_id, owner_user_id, plan_id, repository),
+            ).fetchone()
+            if row is None:
+                raise StateConflict(f"CROSS_REPO_DELIVERY_CLAIM_CONFLICT:{repository}")
+            return CrossRepoDeliveryRecord(
+                delivery_id=str(row["delivery_id"]),
+                plan_id=str(row["plan_id"]),
+                project_id=str(row["project_id"]),
+                repository=str(row["repository"]),
+                dag_order=int(row["dag_order"]),
+                base_sha=str(row["base_sha"]),
+                target_sha=str(row["target_sha"]) if row["target_sha"] else None,
+                approval_ref=str(row["approval_ref"]) if row["approval_ref"] else None,
+                approved=bool(row["approved"]),
+                status=str(row["status"]),
+                pr_id=str(row["pr_id"]) if row["pr_id"] else None,
+                pr_url=str(row["pr_url"]) if row["pr_url"] else None,
+                idempotency_key=str(row["idempotency_key"]),
+                error_code=str(row["error_code"]) if row["error_code"] else None,
+                binding_id=str(row["binding_id"]) if row.get("binding_id") else None,
+                binding_generation=int(row.get("binding_generation") or 0),
+                effect_key=str(row["effect_key"]) if row.get("effect_key") else None,
+                approval_record_id=str(row["approval_record_id"]) if row.get("approval_record_id") else None,
+                claim_worker_ref=str(row["claim_worker_ref"]) if row.get("claim_worker_ref") else None,
+            )
 
     def record_compatibility_receipt(
         self,
@@ -481,7 +638,16 @@ class PostgresCrossRepoStore:
         target_sha: str | None = None,
         error_code: str | None = None,
     ) -> CrossRepoPlanRecord:
-        if status not in ("PENDING", "APPROVED", "DELIVERED", "FAILED", "CANCELLED", "REVOKED", "UNKNOWN"):
+        if status not in (
+            "PENDING",
+            "APPROVED",
+            "DISPATCHING",
+            "DELIVERED",
+            "FAILED",
+            "CANCELLED",
+            "REVOKED",
+            "UNKNOWN",
+        ):
             raise InvalidEvidence(f"invalid delivery status: {status}")
         if target_sha is not None:
             require_sha(target_sha)
@@ -786,6 +952,30 @@ class PersistedEnvTemplate:
     snapshot_path: str
     snapshot_bytes: int
     status: str
+    toolchain_digest: str = "0" * 64
+    snapshot_kind: str = "MANIFEST_ARCHIVE"
+    sharing_policy: str = "OWNER_ONLY"
+    artifact_id: str | None = None
+    legal_hold: bool = False
+    gc_attempts: int = 0
+
+
+def _validate_snapshot_member_path(rel_name: str, *, err_prefix: str = "ENV_SNAPSHOT_FORBIDDEN_FILE") -> None:
+    rel_p = Path(rel_name)
+    base_name = rel_p.name
+    low_name = base_name.lower()
+    if (
+        rel_p.is_absolute()
+        or rel_name.startswith(("/", "\\"))
+        or ".." in rel_p.parts
+        or base_name in _SECRET_FILENAMES
+        or low_name in _SECRET_FILENAMES
+        or low_name.startswith(".env.")
+        or low_name.endswith((".pem", ".key", ".p12", ".pfx"))
+        or low_name == ".pypirc"
+        or _is_secret_key(rel_name)
+    ):
+        raise ScopeDenied(f"{err_prefix}:{rel_name}")
 
 
 def compute_env_composite_digest(
@@ -794,27 +984,62 @@ def compute_env_composite_digest(
     runtime_version: str,
     os_arch: str,
     policy_digest: str,
+    toolchain_digest: str | None = None,
     build_recipe: Sequence[str] = (),
     extra_files: Mapping[str, bytes] | None = None,
+    snapshot_kind: str = "MANIFEST_ARCHIVE",
+    built_artifacts: Mapping[str, bytes] | None = None,
 ) -> tuple[str, str]:
-    """Return `(dependency_digest, composite_digest)` binding lockfile + runtime + arch + policy + recipe + files."""
+    """Return `(dependency_digest, composite_digest)` binding lockfile + runtime + arch + policy + toolchain + kind + recipe."""
     require_digest(policy_digest)
+    eff_tc = toolchain_digest or ("0" * 64)
+    require_digest(eff_tc)
     if not runtime_version.strip() or not os_arch.strip():
         raise InvalidEvidence("runtime_version and os_arch are required")
     dep_digest = hashlib.sha256(dependency_lock_bytes).hexdigest()
     extra_digests = {k: hashlib.sha256(v).hexdigest() for k, v in sorted((extra_files or {}).items())}
+    built_digests = {k: hashlib.sha256(v).hexdigest() for k, v in sorted((built_artifacts or {}).items())}
     comp_digest = sha256_hex(
         {
-            "version": "dev18-env-template-v2",
+            "version": "dev18-env-template-v4",
+            "snapshotKind": snapshot_kind,
             "dependencyDigest": dep_digest,
             "runtimeVersion": runtime_version.strip(),
             "osArch": os_arch.strip(),
             "policyDigest": policy_digest,
+            "toolchainDigest": eff_tc,
             "buildRecipe": list(build_recipe),
             "extraFiles": extra_digests,
+            "builtArtifacts": built_digests,
         }
     )
     return dep_digest, comp_digest
+
+
+def verify_snapshot_archive_sanitized(archive_path: Path, expected_digest: str) -> None:
+    """Verify snapshot archive SHA-256 digest and inspect all members for zero secrets, symlinks, or traversal."""
+    if not archive_path.is_file():
+        raise InvalidEvidence(f"ENV_SNAPSHOT_MISSING_ON_DISK:{archive_path.name}")
+    raw = archive_path.read_bytes()
+    if hashlib.sha256(raw).hexdigest() != expected_digest:
+        raise InvalidEvidence("ENV_SNAPSHOT_DIGEST_MISMATCH")
+    with tarfile.open(fileobj=io.BytesIO(raw), mode="r:gz") as tf:
+        for member in tf.getmembers():
+            if not (member.isfile() or member.isdir()):
+                raise ScopeDenied(f"ENV_SNAPSHOT_UNSAFE_MEMBER:{member.name}")
+            _validate_snapshot_member_path(member.name, err_prefix="ENV_SNAPSHOT_UNSAFE_MEMBER")
+            if member.isfile():
+                extracted = tf.extractfile(member)
+                if extracted is not None:
+                    tail = ""
+                    while True:
+                        chunk = extracted.read(256 * 1024)
+                        if not chunk:
+                            break
+                        text = tail + chunk.decode("utf-8", errors="ignore")
+                        if _contains_secret_material(text):
+                            raise ScopeDenied(f"ENV_SNAPSHOT_SECRET_DETECTED:{member.name}")
+                        tail = text[-512:]
 
 
 def build_sanitized_env_snapshot(
@@ -829,8 +1054,20 @@ def build_sanitized_env_snapshot(
     policy_digest: str,
     build_recipe: Sequence[str],
     extra_files: Mapping[str, bytes] | None = None,
+    built_artifacts: Mapping[str, bytes] | None = None,
+    cell_receipt_ref: str | None = None,
+    requested_kind: str | None = None,
 ) -> tuple[Path, str, int]:
-    """Build a real sanitized immutable tar.gz snapshot with zero secrets and tenant+owner path isolation."""
+    """Build a sanitized immutable tar.gz snapshot.
+
+    Distinguishes `MANIFEST_ARCHIVE` vs `BUILT_ENVIRONMENT`:
+      - `BUILT_ENVIRONMENT` is ONLY permitted when real dependency `built_artifacts` AND a verified
+        Attested Cell `cell_receipt_ref` are supplied.
+    """
+    if requested_kind == "BUILT_ENVIRONMENT" and (
+        not built_artifacts or not (cell_receipt_ref and cell_receipt_ref.strip())
+    ):
+        raise InvalidEvidence("BUILT_ENVIRONMENT_REQUIRES_CELL_BUILT_ARTIFACTS_AND_RECEIPT")
     # Reject secrets in lockfile, recipe, or extra files
     lock_text = dependency_lock_bytes.decode("utf-8", errors="ignore")
     if _contains_secret_material(lock_text):
@@ -840,33 +1077,33 @@ def build_sanitized_env_snapshot(
             raise ScopeDenied("ENV_SNAPSHOT_SECRET_IN_RECIPE")
     if extra_files:
         for rel_name, content in extra_files.items():
-            rel_p = Path(rel_name)
-            base_name = rel_p.name
-            low_name = base_name.lower()
-            if (
-                rel_p.is_absolute()
-                or rel_name.startswith(("/", "\\"))
-                or ".." in rel_p.parts
-                or base_name in _SECRET_FILENAMES
-                or low_name.startswith(".env.")
-                or low_name.endswith((".pem", ".key", ".p12", ".pfx"))
-                or low_name == ".pypirc"
-                or _is_secret_key(rel_name)
-            ):
-                raise ScopeDenied(f"ENV_SNAPSHOT_FORBIDDEN_FILE:{rel_name}")
+            _validate_snapshot_member_path(rel_name, err_prefix="ENV_SNAPSHOT_FORBIDDEN_FILE")
             if _contains_secret_material(content.decode("utf-8", errors="ignore")):
                 raise ScopeDenied(f"ENV_SNAPSHOT_SECRET_IN_FILE:{rel_name}")
 
     tenant_dir = snapshot_root / hashlib.sha256(f"{tenant_id}:{owner_user_id}".encode()).hexdigest()[:24]
     tenant_dir.mkdir(parents=True, exist_ok=True)
     archive_path = tenant_dir / f"{template_id}.tar.gz"
+    if built_artifacts:
+        for rel_name, content in built_artifacts.items():
+            _validate_snapshot_member_path(rel_name, err_prefix="ENV_SNAPSHOT_FORBIDDEN_BUILT_ARTIFACT")
+            if _contains_secret_material(content.decode("utf-8", errors="ignore")):
+                raise ScopeDenied(f"ENV_SNAPSHOT_SECRET_IN_BUILT_ARTIFACT:{rel_name}")
+    eff_kind = (
+        "BUILT_ENVIRONMENT"
+        if (built_artifacts and cell_receipt_ref and cell_receipt_ref.strip())
+        else "MANIFEST_ARCHIVE"
+    )
     manifest_bytes = json.dumps(
         {
             "templateId": template_id,
+            "snapshotKind": eff_kind,
+            "cellReceiptRef": cell_receipt_ref,
             "runtimeVersion": runtime_version,
             "osArch": os_arch,
             "policyDigest": policy_digest,
             "buildRecipe": list(build_recipe),
+            "builtArtifactCount": len(built_artifacts or {}),
             "sanitized": True,
         },
         sort_keys=True,
@@ -877,6 +1114,7 @@ def build_sanitized_env_snapshot(
             ("manifest.json", manifest_bytes),
             ("dependency.lock", dependency_lock_bytes),
             *((k, v) for k, v in sorted((extra_files or {}).items())),
+            *((f"env/{k}", v) for k, v in sorted((built_artifacts or {}).items())),
         ]:
             info = tarfile.TarInfo(name=arcname)
             info.size = len(data)
@@ -892,7 +1130,7 @@ def build_sanitized_env_snapshot(
 
 
 class PostgresEnvTemplateStore:
-    """Tenant+owner isolated environment template store with real snapshot creation & GC."""
+    """Tenant+owner isolated environment template store with single-flight build, ACL/sharing, Legal Hold & GC retry."""
 
     def __init__(self, db: Database, *, snapshot_root: Path, max_templates_per_tenant: int = 10) -> None:
         self._db = db
@@ -910,34 +1148,64 @@ class PostgresEnvTemplateStore:
         os_arch: str,
         policy_digest: str,
         build_recipe: Sequence[str],
+        toolchain_digest: str | None = None,
         extra_files: Mapping[str, bytes] | None = None,
+        built_artifacts: Mapping[str, bytes] | None = None,
+        cell_receipt_ref: str | None = None,
+        requested_kind: str | None = None,
+        sharing_policy: str = "OWNER_ONLY",
+        artifact_id: str | None = None,
+        retention_days: int | None = None,
     ) -> tuple[PersistedEnvTemplate, bool]:
-        """Return `(template, cache_hit)`. Identical lockfiles across tenants never collide or overwrite."""
+        """Return `(template, cache_hit)`. Single-flight serialized per `(tenant, owner, composite_digest)`."""
+        if sharing_policy not in ("OWNER_ONLY", "WORKSPACE_SHARED"):
+            raise InvalidEvidence(f"invalid sharing_policy: {sharing_policy}")
+        eff_tc = toolchain_digest or ("0" * 64)
+        eff_kind = (
+            "BUILT_ENVIRONMENT"
+            if (built_artifacts and cell_receipt_ref and cell_receipt_ref.strip())
+            else "MANIFEST_ARCHIVE"
+        )
+        if requested_kind == "BUILT_ENVIRONMENT" and eff_kind != "BUILT_ENVIRONMENT":
+            raise InvalidEvidence("BUILT_ENVIRONMENT_REQUIRES_CELL_BUILT_ARTIFACTS_AND_RECEIPT")
         dep_digest, comp_digest = compute_env_composite_digest(
             dependency_lock_bytes=dependency_lock_bytes,
             runtime_version=runtime_version,
             os_arch=os_arch,
             policy_digest=policy_digest,
+            toolchain_digest=eff_tc,
             build_recipe=build_recipe,
             extra_files=extra_files,
+            snapshot_kind=eff_kind,
+            built_artifacts=built_artifacts,
         )
+        ret_exp = (datetime.now(UTC) + timedelta(days=retention_days)) if retention_days is not None else None
         with self._db.tx(tenant=tenant_id) as conn:
+            # Single-flight advisory lock prevents duplicate concurrent builds for the exact same digest
+            conn.execute(
+                "SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))",
+                (f"envtpl:{tenant_id}:{owner_user_id}:{comp_digest}",),
+            )
             existing = conn.execute(
                 """
                 SELECT template_id, tenant_id, owner_user_id, workspace_id, composite_digest,
-                       dependency_digest, runtime_version, os_arch, policy_digest,
+                       dependency_digest, runtime_version, os_arch, policy_digest, toolchain_digest,
+                       snapshot_kind, sharing_policy, artifact_id, legal_hold, gc_attempts,
                        build_recipe_json, snapshot_digest, snapshot_path, snapshot_bytes, status
                 FROM agent.dev_env_templates
                 WHERE tenant_id = %s::uuid
                   AND owner_user_id = %s::uuid
                   AND composite_digest = %s
                   AND status = 'ACTIVE'
+                  AND (retention_expires_at IS NULL OR retention_expires_at > now())
                 """,
                 (tenant_id, owner_user_id, comp_digest),
             ).fetchone()
             if existing is not None:
                 snap = Path(str(existing["snapshot_path"]))
                 if snap.is_file() and hashlib.sha256(snap.read_bytes()).hexdigest() == str(existing["snapshot_digest"]):
+                    if requested_kind == "BUILT_ENVIRONMENT" and str(existing["snapshot_kind"]) != "BUILT_ENVIRONMENT":
+                        raise InvalidEvidence("CACHED_TEMPLATE_IS_MANIFEST_ARCHIVE_NOT_BUILT_ENVIRONMENT")
                     return (self._row_to_tpl(existing), True)
                 conn.execute(
                     """
@@ -958,7 +1226,6 @@ class PostgresEnvTemplateStore:
             if int(cnt_row["cnt"] if cnt_row else 0) >= self._max_per_tenant:
                 raise ValueError(f"tenant {tenant_id!r} template quota exceeded ({self._max_per_tenant})")
 
-            # Tenant+owner-scoped unique ID prevents cross-tenant overwrite!
             scoped_hash = sha256_hex({"t": tenant_id, "o": owner_user_id, "d": comp_digest})[:12]
             template_id = f"envtpl-{scoped_hash}-{uuid7()[:8]}"
             archive_path, snap_digest, snap_bytes = build_sanitized_env_snapshot(
@@ -972,18 +1239,26 @@ class PostgresEnvTemplateStore:
                 policy_digest=policy_digest,
                 build_recipe=build_recipe,
                 extra_files=extra_files,
+                built_artifacts=built_artifacts,
+                cell_receipt_ref=cell_receipt_ref,
+                requested_kind=requested_kind,
             )
+            verify_snapshot_archive_sanitized(archive_path, snap_digest)
             conn.execute(
                 """
                 INSERT INTO agent.dev_env_templates (
                     template_id, tenant_id, owner_user_id, workspace_id,
                     composite_digest, dependency_digest, runtime_version, os_arch,
-                    policy_digest, build_recipe_json, snapshot_digest, snapshot_path,
+                    policy_digest, toolchain_digest, snapshot_kind, sharing_policy,
+                    artifact_id, retention_expires_at,
+                    build_recipe_json, snapshot_digest, snapshot_path,
                     snapshot_bytes, status
                 ) VALUES (
                     %s, %s::uuid, %s::uuid, %s::uuid,
                     %s, %s, %s, %s,
-                    %s, %s::jsonb, %s, %s,
+                    %s, %s, %s, %s,
+                    %s, %s,
+                    %s::jsonb, %s, %s,
                     %s, 'ACTIVE'
                 )
                 """,
@@ -997,68 +1272,150 @@ class PostgresEnvTemplateStore:
                     runtime_version.strip(),
                     os_arch.strip(),
                     policy_digest,
+                    eff_tc,
+                    eff_kind,
+                    sharing_policy,
+                    artifact_id,
+                    ret_exp,
                     json.dumps(list(build_recipe)),
                     snap_digest,
                     str(archive_path),
                     snap_bytes,
                 ),
             )
-        return (self.resolve(tenant_id=tenant_id, owner_user_id=owner_user_id, template_id=template_id), False)
+        return (
+            self.resolve(
+                tenant_id=tenant_id,
+                owner_user_id=owner_user_id,
+                template_id=template_id,
+                workspace_id=workspace_id,
+            ),
+            False,
+        )
 
-    def resolve(self, *, tenant_id: str, owner_user_id: str, template_id: str) -> PersistedEnvTemplate:
+    def resolve(
+        self,
+        *,
+        tenant_id: str,
+        owner_user_id: str,
+        template_id: str,
+        workspace_id: str | None = None,
+        require_built: bool = False,
+    ) -> PersistedEnvTemplate:
         with self._db.tx(tenant=tenant_id) as conn:
             row = conn.execute(
                 """
                 SELECT template_id, tenant_id, owner_user_id, workspace_id, composite_digest,
-                       dependency_digest, runtime_version, os_arch, policy_digest,
+                       dependency_digest, runtime_version, os_arch, policy_digest, toolchain_digest,
+                       snapshot_kind, sharing_policy, artifact_id, legal_hold, gc_attempts,
                        build_recipe_json, snapshot_digest, snapshot_path, snapshot_bytes, status
                 FROM agent.dev_env_templates
                 WHERE tenant_id = %s::uuid
-                  AND owner_user_id = %s::uuid
                   AND template_id = %s
                   AND status = 'ACTIVE'
+                  AND (retention_expires_at IS NULL OR retention_expires_at > now())
+                  AND (
+                    owner_user_id = %s::uuid
+                    OR (
+                      sharing_policy = 'WORKSPACE_SHARED'
+                      AND %s::uuid IS NOT NULL
+                      AND workspace_id = %s::uuid
+                      AND agent.scope_active(tenant_id, %s::uuid, workspace_id)
+                    )
+                  )
                 """,
-                (tenant_id, owner_user_id, template_id),
+                (tenant_id, template_id, owner_user_id, workspace_id, workspace_id, owner_user_id),
             ).fetchone()
         if row is None:
             raise PermissionError(f"template {template_id!r} unavailable or unauthorized")
         tpl = self._row_to_tpl(row)
-        snap = Path(tpl.snapshot_path)
-        if not snap.is_file():
-            raise InvalidEvidence(f"ENV_SNAPSHOT_MISSING_ON_DISK:{template_id}")
-        if hashlib.sha256(snap.read_bytes()).hexdigest() != tpl.snapshot_digest:
-            raise InvalidEvidence(f"ENV_SNAPSHOT_DIGEST_MISMATCH:{template_id}")
+        if require_built and tpl.snapshot_kind != "BUILT_ENVIRONMENT":
+            raise InvalidEvidence(f"ENV_TEMPLATE_NOT_BUILT_ENVIRONMENT:{template_id}")
+        verify_snapshot_archive_sanitized(Path(tpl.snapshot_path), tpl.snapshot_digest)
         return tpl
 
-    def revoke_and_gc(self, *, tenant_id: str, owner_user_id: str, template_id: str) -> bool:
+    def set_legal_hold(self, *, tenant_id: str, owner_user_id: str, template_id: str, held: bool) -> None:
+        with self._db.tx(tenant=tenant_id) as conn:
+            cur = conn.execute(
+                """
+                UPDATE agent.dev_env_templates
+                SET legal_hold = %s, updated_at = now()
+                WHERE tenant_id = %s::uuid AND owner_user_id = %s::uuid AND template_id = %s
+                """,
+                (bool(held), tenant_id, owner_user_id, template_id),
+            )
+            if (cur.rowcount or 0) == 0:
+                raise PermissionError(f"template {template_id!r} unavailable or unauthorized")
+
+    def revoke_and_gc(
+        self,
+        *,
+        tenant_id: str,
+        owner_user_id: str,
+        template_id: str,
+        unlink_fn: Any = None,
+    ) -> bool:
+        """Revoke and GC snapshot safely: respects legal_hold and leaves GC_PENDING for safe retry on I/O failure."""
         with self._db.tx(tenant=tenant_id) as conn:
             row = conn.execute(
                 """
-                SELECT snapshot_path FROM agent.dev_env_templates
+                SELECT snapshot_path, legal_hold, status FROM agent.dev_env_templates
                 WHERE tenant_id = %s::uuid
                   AND owner_user_id = %s::uuid
                   AND template_id = %s
-                  AND status IN ('ACTIVE', 'REVOKED')
+                  AND status IN ('ACTIVE', 'REVOKED', 'GC_PENDING')
                 FOR UPDATE
                 """,
                 (tenant_id, owner_user_id, template_id),
             ).fetchone()
             if row is None:
                 raise PermissionError(f"template {template_id!r} unavailable or unauthorized")
+            if bool(row["legal_hold"]):
+                raise ScopeDenied(f"ENV_TEMPLATE_LEGAL_HOLD_ACTIVE:{template_id}")
             snap = Path(str(row["snapshot_path"]))
+            # Mark GC_PENDING first so template is immediately unusable even if unlink fails
             conn.execute(
                 """
                 UPDATE agent.dev_env_templates
-                SET status = 'GC_DELETED', revoked_at = COALESCE(revoked_at, now()), gc_deleted_at = now(), updated_at = now()
+                SET status = 'GC_PENDING',
+                    revoked_at = COALESCE(revoked_at, now()),
+                    gc_attempts = gc_attempts + 1,
+                    updated_at = now()
                 WHERE tenant_id = %s::uuid AND owner_user_id = %s::uuid AND template_id = %s
                 """,
                 (tenant_id, owner_user_id, template_id),
             )
+
         deleted_file = False
-        if snap.is_file():
-            os.chmod(snap, 0o600)
-            snap.unlink()
-            deleted_file = True
+        try:
+            if snap.is_file():
+                if callable(unlink_fn):
+                    unlink_fn(snap)
+                else:
+                    os.chmod(snap, 0o600)
+                    snap.unlink()
+                deleted_file = True
+        except Exception as exc:
+            with self._db.tx(tenant=tenant_id) as conn:
+                conn.execute(
+                    """
+                    UPDATE agent.dev_env_templates
+                    SET gc_last_error = %s, updated_at = now()
+                    WHERE tenant_id = %s::uuid AND owner_user_id = %s::uuid AND template_id = %s
+                    """,
+                    (f"{type(exc).__name__}:{exc}"[:250], tenant_id, owner_user_id, template_id),
+                )
+            raise
+
+        with self._db.tx(tenant=tenant_id) as conn:
+            conn.execute(
+                """
+                UPDATE agent.dev_env_templates
+                SET status = 'GC_DELETED', gc_deleted_at = now(), gc_last_error = NULL, updated_at = now()
+                WHERE tenant_id = %s::uuid AND owner_user_id = %s::uuid AND template_id = %s
+                """,
+                (tenant_id, owner_user_id, template_id),
+            )
         return deleted_file
 
     @staticmethod
@@ -1078,4 +1435,10 @@ class PostgresEnvTemplateStore:
             snapshot_path=str(row["snapshot_path"]),
             snapshot_bytes=int(row["snapshot_bytes"]),
             status=str(row["status"]),
+            toolchain_digest=str(row.get("toolchain_digest") or ("0" * 64)),
+            snapshot_kind=str(row.get("snapshot_kind") or "MANIFEST_ARCHIVE"),
+            sharing_policy=str(row.get("sharing_policy") or "OWNER_ONLY"),
+            artifact_id=str(row["artifact_id"]) if row.get("artifact_id") else None,
+            legal_hold=bool(row.get("legal_hold", False)),
+            gc_attempts=int(row.get("gc_attempts") or 0),
         )

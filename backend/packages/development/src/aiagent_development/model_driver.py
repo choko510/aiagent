@@ -15,8 +15,10 @@ Security boundaries enforced here:
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import re
+import threading
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -36,6 +38,7 @@ from .contracts import (
     Cycle,
     EffectUnknown,
     ExecutionRequest,
+    InvalidEvidence,
     InvalidPath,
     PatchArtifact,
     Phase,
@@ -95,7 +98,186 @@ class DevelopmentExecutionBoundary:
 BoundaryFactory = Callable[["control.Claim", ProjectScope, dict[str, Any]], DevelopmentExecutionBoundary]
 
 
-def _invoke_model_gateway_sync(
+class RootRunBudgetLedger:
+    """Unified CAMP-A/Wave 3 Root Run Budget ledger with pre-call reservation and actual settlement.
+
+    - Queries DB-authoritative root run cap (`agent.runs.max_cost_micro_usd`, `agent.task_goal_specs`)
+      and settled spend (`agent.run_cost_settlement_summary`) when `db` is attached.
+    - Reserves estimated micro-USD BEFORE every LLM call under a lock so concurrent stages cannot overspend.
+    - Settles ONLY measured gateway cost (NEVER fabricates canonical spend from character length).
+    - Fails closed with `EffectUnknown` on UNKNOWN settlement/cost status.
+    """
+
+    def __init__(
+        self,
+        *,
+        db: Database | None,
+        tenant_id: str,
+        run_id: str,
+        limit_micro_usd: int | None,
+        default_reserve_micro_usd: int = 100,
+    ) -> None:
+        self._db = db
+        self._tenant_id = tenant_id
+        self._run_id = run_id
+        self._limit = limit_micro_usd
+        self._default_reserve = max(1, int(default_reserve_micro_usd))
+        self._lock = threading.Lock()
+        self._reserved: dict[int, int] = {}
+        self._next_res_id = 1
+        self._local_settled = 0
+        self._unknown_cost = False
+        self.calls_made = 0
+
+    def _query_db_budget_state(self) -> tuple[int | None, int, bool]:  # noqa: PLR0912
+        """Return `(effective_cap, db_spent_micro_usd, has_unknown_settlement)`."""
+        if self._db is None:
+            return (self._limit, 0, False)
+        try:
+            with self._db.tx(tenant=self._tenant_id) as conn:
+                # Walk delegation tree upward to root_run_id (bounded depth 16)
+                root_id = self._run_id
+                visited: set[str] = {root_id}
+                for _ in range(16):
+                    prow = conn.execute(
+                        "SELECT parent_run_id::text AS parent_run_id FROM agent.subagent_delegations"
+                        " WHERE tenant_id = %s::uuid AND child_run_id = %s::uuid LIMIT 1",
+                        (self._tenant_id, root_id),
+                    ).fetchone()
+                    if prow is None or not prow.get("parent_run_id"):
+                        break
+                    pid = str(prow["parent_run_id"])
+                    if pid in visited:
+                        break
+                    visited.add(pid)
+                    root_id = pid
+
+                rrow = conn.execute(
+                    "SELECT r.max_cost_micro_usd,"
+                    "       tgs.budget_micro_usd AS spec_budget_micro_usd"
+                    "  FROM agent.runs r"
+                    "  LEFT JOIN LATERAL ("
+                    "    SELECT budget_micro_usd FROM agent.task_goal_specs s"
+                    "     WHERE s.tenant_id = r.tenant_id AND s.task_id = r.task_id"
+                    "     ORDER BY s.goal_revision DESC LIMIT 1"
+                    "  ) tgs ON TRUE"
+                    " WHERE r.tenant_id = %s::uuid AND r.id = %s::uuid",
+                    (self._tenant_id, root_id),
+                ).fetchone()
+                caps: list[int] = []
+                if self._limit is not None:
+                    caps.append(self._limit)
+                if rrow is not None:
+                    for col in ("max_cost_micro_usd", "spec_budget_micro_usd"):
+                        val = rrow.get(col)
+                        if isinstance(val, int) and not isinstance(val, bool) and val >= 0:
+                            caps.append(val)
+                eff_cap = min(caps) if caps else None
+
+                # Sum settled spend across root + delegated children via canonical SQL function
+                tree_ids: list[str] = [root_id]
+                frontier: list[str] = [root_id]
+                seen: set[str] = {root_id}
+                for _ in range(16):
+                    if not frontier:
+                        break
+                    nxt: list[str] = []
+                    for pid in frontier:
+                        crows = conn.execute(
+                            "SELECT child_run_id::text AS child_run_id FROM agent.subagent_delegations"
+                            " WHERE tenant_id = %s::uuid AND parent_run_id = %s::uuid",
+                            (self._tenant_id, pid),
+                        ).fetchall()
+                        for cr in crows:
+                            cid = str(cr.get("child_run_id") or "")
+                            if cid and cid not in seen:
+                                seen.add(cid)
+                                tree_ids.append(cid)
+                                nxt.append(cid)
+                    frontier = nxt
+
+                db_spent = 0
+                has_unknown = False
+                for rid in tree_ids:
+                    srow = conn.execute(
+                        "SELECT settlement_status, spend_micro_usd"
+                        "  FROM agent.run_cost_settlement_summary(%s::uuid, %s::uuid)",
+                        (self._tenant_id, rid),
+                    ).fetchone()
+                    if srow is not None:
+                        if str(srow.get("settlement_status") or "").upper() == "UNKNOWN":
+                            has_unknown = True
+                        raw_sp = srow.get("spend_micro_usd")
+                        if isinstance(raw_sp, int) and not isinstance(raw_sp, bool) and raw_sp > 0:
+                            db_spent += raw_sp
+                return (eff_cap, db_spent, has_unknown)
+        except Exception as exc:
+            raise EffectUnknown("ROOT_RUN_BUDGET_LOOKUP_FAILED") from exc
+
+    def current_spent(self) -> int:
+        with self._lock:
+            _cap, db_spent, _unk = self._query_db_budget_state()
+            return max(db_spent, self._local_settled) + sum(self._reserved.values())
+
+    def reserve(self, estimated_micro_usd: int | None = None) -> int:
+        req = self._default_reserve if estimated_micro_usd is None else max(0, int(estimated_micro_usd))
+        with self._lock:
+            if self._unknown_cost:
+                raise EffectUnknown("ROOT_RUN_BUDGET_SETTLEMENT_UNKNOWN")
+            eff_cap, db_spent, has_unknown = self._query_db_budget_state()
+            if has_unknown:
+                self._unknown_cost = True
+                raise EffectUnknown("ROOT_RUN_BUDGET_SETTLEMENT_UNKNOWN")
+            committed = max(db_spent, self._local_settled) + sum(self._reserved.values())
+            if eff_cap is not None and committed + req > eff_cap:
+                raise ScopeDenied("RUN_BUDGET_EXCEEDED")
+            rid = self._next_res_id
+            self._next_res_id += 1
+            self._reserved[rid] = req
+            return rid
+
+    def release(self, reservation_id: int) -> None:
+        with self._lock:
+            self._reserved.pop(reservation_id, None)
+
+    def settle(self, reservation_id: int, gateway_result: Mapping[str, Any]) -> int:
+        raw_usage = gateway_result.get("usage")
+        usage: Mapping[str, Any] = raw_usage if isinstance(raw_usage, Mapping) else {}
+        if bool(gateway_result.get("costUnknown")) or str(usage.get("settlementStatus") or "").upper() == "UNKNOWN":
+            with self._lock:
+                self._unknown_cost = True
+                # Keep reservation held until reconciliation resolves UNKNOWN cost
+            raise EffectUnknown("MODEL_COST_UNKNOWN")
+
+        raw_cost = gateway_result.get(
+            "costMicroUsd",
+            usage.get("costMicroUsd", usage.get("cost_micro_usd", usage.get("estimatedCostMicroUsd"))),
+        )
+        if raw_cost is not None:
+            if isinstance(raw_cost, bool) or not isinstance(raw_cost, int) or raw_cost < 0:
+                with self._lock:
+                    self._unknown_cost = True
+                raise EffectUnknown("MODEL_COST_INVALID")
+            actual_cost = raw_cost
+        else:
+            # Never fabricate canonical spend from character length; record 0 local delta and rely on DB settlement.
+            actual_cost = 0
+
+        with self._lock:
+            self._reserved.pop(reservation_id, None)
+            self._local_settled += actual_cost
+            self.calls_made += 1
+            eff_cap, db_spent, has_unknown = self._query_db_budget_state()
+            if has_unknown:
+                self._unknown_cost = True
+                raise EffectUnknown("ROOT_RUN_BUDGET_SETTLEMENT_UNKNOWN")
+            total = max(db_spent, self._local_settled) + sum(self._reserved.values())
+            if eff_cap is not None and total > eff_cap:
+                raise ScopeDenied("RUN_BUDGET_EXCEEDED")
+            return actual_cost
+
+
+def _invoke_model_gateway_sync(  # noqa: PLR0912, PLR0915
     model_gateway: Any,
     claim: control.Claim,
     *,
@@ -103,13 +285,17 @@ def _invoke_model_gateway_sync(
     system: str,
     user_prompt: str,
     stream: str = "main",
-    cost_ledger: dict[str, int] | None = None,
+    cost_ledger: RootRunBudgetLedger | dict[str, int] | None = None,
 ) -> str:
-    if cost_ledger is not None:
+    """Invoke ModelGateway via authenticated RPC (`model.complete` stream) or in-process `complete`."""
+    res_id: int | None = None
+    if isinstance(cost_ledger, RootRunBudgetLedger):
+        res_id = cost_ledger.reserve()
+    elif isinstance(cost_ledger, dict):
         limit = cost_ledger.get("limit")
         if limit is not None and cost_ledger.get("spent", 0) >= limit:
             raise ScopeDenied("RUN_BUDGET_EXCEEDED")
-    """Invoke ModelGateway via authenticated RPC (`model.complete` stream) or in-process `complete`."""
+
     wire_payload: dict[str, Any] = {
         "claim": claim.to_wire(),
         "stream": stream,
@@ -139,7 +325,23 @@ def _invoke_model_gateway_sync(
             return dict(res)
         raise RuntimeError("MODEL_GATEWAY_UNWIRED")
 
-    result = asyncio.run(_call())
+    try:
+        result = asyncio.run(_call())
+    except Exception as exc:
+        err_code = str(getattr(exc, "code", "") or "").upper()
+        is_unknown = isinstance(exc, TimeoutError) or err_code in (
+            "MODEL_OUTCOME_UNKNOWN",
+            "PROVIDER_OUTCOME_UNKNOWN",
+            "PROVIDER_INCOMPLETE_STREAM",
+        )
+        if is_unknown:
+            if isinstance(cost_ledger, RootRunBudgetLedger):
+                cost_ledger._unknown_cost = True
+            raise EffectUnknown(err_code or "MODEL_OUTCOME_UNKNOWN") from exc
+        if isinstance(cost_ledger, RootRunBudgetLedger) and res_id is not None:
+            cost_ledger.release(res_id)
+        raise
+
     msg = result.get("message")
     if isinstance(msg, dict) and isinstance(msg.get("content"), str):
         out_text = str(msg["content"])
@@ -149,17 +351,19 @@ def _invoke_model_gateway_sync(
         out_text = str(result["content"])
     else:
         out_text = json.dumps(result, ensure_ascii=False)
-    if cost_ledger is not None:
+
+    if isinstance(cost_ledger, RootRunBudgetLedger) and res_id is not None:
+        cost_ledger.settle(res_id, result)
+    elif isinstance(cost_ledger, dict):
         raw_usage = result.get("usage")
         usage: dict[str, Any] = raw_usage if isinstance(raw_usage, dict) else {}
-        raw_cost = result.get("costMicroUsd", usage.get("cost_micro_usd"))
+        if bool(result.get("costUnknown")) or str(usage.get("settlementStatus") or "").upper() == "UNKNOWN":
+            raise EffectUnknown("MODEL_COST_UNKNOWN")
+        raw_cost = result.get("costMicroUsd", usage.get("cost_micro_usd", usage.get("estimatedCostMicroUsd")))
         if isinstance(raw_cost, int) and not isinstance(raw_cost, bool) and raw_cost >= 0:
-            call_cost = raw_cost
-        else:
-            call_cost = max(100, (len(user_prompt) + len(out_text)) // 4)
-        cost_ledger["spent"] = cost_ledger.get("spent", 0) + call_cost
+            cost_ledger["spent"] = cost_ledger.get("spent", 0) + raw_cost
         limit = cost_ledger.get("limit")
-        if limit is not None and cost_ledger["spent"] > limit:
+        if limit is not None and cost_ledger.get("spent", 0) > limit:
             raise ScopeDenied("RUN_BUDGET_EXCEEDED")
     return out_text
 
@@ -215,7 +419,7 @@ def generate_proposals_via_model_gateway(
     goal: str,
     repository: str,
     branch: str,
-    cost_ledger: dict[str, int] | None = None,
+    cost_ledger: RootRunBudgetLedger | dict[str, int] | None = None,
 ) -> tuple[ProposalRecord, ProposalRecord, ProposalRecord]:
     """Generate 3 independent development proposals through ModelGateway."""
     from .orchestrator import ProposalRecord  # noqa: PLC0415
@@ -266,7 +470,7 @@ def generate_patch_via_model_gateway(
     cycle: Cycle,
     is_repair: bool,
     patch_preparer: PatchPreparer,
-    cost_ledger: dict[str, int] | None = None,
+    cost_ledger: RootRunBudgetLedger | dict[str, int] | None = None,
 ) -> PatchArtifact:
     """Invoke ModelGateway as Builder/Repairer and stage the patch ONLY through `patch_preparer`.
 
@@ -334,7 +538,7 @@ def invoke_expert_advisor_via_model_gateway(
     goal: str,
     domain: str = "software_engineering",
     consent_granted: bool = False,
-    cost_ledger: dict[str, int] | None = None,
+    cost_ledger: RootRunBudgetLedger | dict[str, int] | None = None,
 ) -> Any:
     """Optional bounded Expert Advisor route under root budget & explicit consent (0 LLM calls when disabled)."""
     from .orchestrator import ExpertAdvisorAdvice  # noqa: PLC0415
@@ -364,7 +568,39 @@ def invoke_expert_advisor_via_model_gateway(
     )
 
 
-def build_model_gateway_reviewers(
+@dataclass(frozen=True, slots=True)
+class ReviewCoverageManifest:
+    """Auditable coverage proof that an independent reviewer inspected the full diff for `reviewed_sha`."""
+
+    reviewer_role: str
+    reviewed_sha: str
+    total_bytes: int
+    covered_bytes: int
+    chunk_count: int
+    chunk_digests: tuple[str, ...]
+    complete: bool
+    manifest_sha256: str
+
+
+def _chunk_diff_bounded(diff_text: str, *, chunk_size: int = 7500, max_chunks: int = 24) -> tuple[list[str], bool]:
+    """Split `diff_text` into bounded review chunks. Returns `(chunks, complete)`."""
+    if not diff_text:
+        return ([], False)
+    chunks: list[str] = []
+    pos = 0
+    total = len(diff_text)
+    while pos < total and len(chunks) < max_chunks:
+        end = min(total, pos + chunk_size)
+        if end < total:
+            nl = diff_text.rfind("\n", pos, end)
+            if nl > pos + (chunk_size // 2):
+                end = nl + 1
+        chunks.append(diff_text[pos:end])
+        pos = end
+    return (chunks, pos >= total)
+
+
+def build_model_gateway_reviewers(  # noqa: PLR0915
     *,
     model_gateway: Any,
     claim: control.Claim,
@@ -372,6 +608,10 @@ def build_model_gateway_reviewers(
     diff_reader: DiffReader,
     required_tests: Sequence[str],
     review_preferences: Sequence[str] = (),
+    cost_ledger: RootRunBudgetLedger | dict[str, int] | None = None,
+    coverage_sink: list[ReviewCoverageManifest] | None = None,
+    chunk_size: int = 7500,
+    max_chunks: int = 24,
 ) -> tuple[ReviewerCheckSpec, ...]:
     """Build 3 independent Reviewers backed by ModelGateway + authorized diff_reader + test evidence.
 
@@ -389,10 +629,10 @@ def build_model_gateway_reviewers(
     for role in _REVIEW_ROLES:
         reviewer_task_id = f"rev-{role}-{claim.task_id[:12]}"
 
-        def _make_evaluator(
+        def _make_evaluator(  # noqa: PLR0915
             rev_role: str, rev_tid: str
         ) -> tuple[Callable[[Cycle], ReviewVerdict], Callable[[Cycle, Any], ReviewVerdict]]:
-            def _evaluate_impl(cycle: Cycle, ntlint_report: Any = None) -> ReviewVerdict:  # noqa: PLR0912
+            def _evaluate_impl(cycle: Cycle, ntlint_report: Any = None) -> ReviewVerdict:  # noqa: PLR0912, PLR0915
                 commit_sha = cycle.commit.commit_sha if cycle.commit is not None else cycle.scope.base_sha
                 if cycle.commit is None:
                     return ReviewVerdict(
@@ -469,70 +709,110 @@ def build_model_gateway_reviewers(
                                     )
                                 )
 
-                # Independent ModelGateway review grounded in the actual diff & test results:
-                raw = _invoke_model_gateway_sync(
-                    model_gateway,
-                    claim,
-                    model=model,
-                    system=(
-                        f"You are an independent {rev_role} code reviewer. "
-                        "Inspect the actual git diff and test evidence. "
-                        'Return JSON: {"findings": [{"finding_id": "...", "severity": "P0|P1|P2"}]} '
-                        'or {"findings": []}.'
-                    ),
-                    user_prompt=json.dumps(
-                        {
-                            "stage": "review",
-                            "role": rev_role,
-                            "commitSha": commit_sha,
-                            "round": cycle.round_number,
-                            "diff": diff_text[:8000],
-                            "tests": [
-                                {"id": t.test_id, "exitCode": t.exit_code, "sha": t.source_commit_sha}
-                                for t in tests_for_sha
-                            ],
-                            "advisoryStylePreferences": [str(p).strip() for p in review_preferences if str(p).strip()],
-                            "advisoryNtlintSummary": (
-                                {
-                                    "totalFindings": len(getattr(ntlint_report, "findings", ())),
-                                    "complete": bool(getattr(ntlint_report, "complete", False)),
-                                }
-                                if ntlint_report is not None
-                                else None
-                            ),
-                        },
-                        ensure_ascii=False,
-                    ),
-                )
-                obj = _extract_json_object(raw)
-                if obj is None or not isinstance(obj.get("findings"), list):
-                    findings.append(
-                        ReviewFinding(
-                            finding_id=f"{rev_role}-malformed-review-{commit_sha[:8]}",
-                            severity="P1",
-                            status="OPEN",
-                        )
+                # Full-diff bounded chunk review (R10-08): NEVER silently truncate or pass unreviewed chunks!
+                chunks, diff_complete = _chunk_diff_bounded(diff_text, chunk_size=chunk_size, max_chunks=max_chunks)
+                chunk_digests: list[str] = []
+                covered_bytes = 0
+                total_bytes = len(diff_text.encode("utf-8"))
+                existing_ids = {f.finding_id for f in findings}
+
+                for chunk_idx, chunk_text in enumerate(chunks, start=1):
+                    chunk_bytes = chunk_text.encode("utf-8")
+                    covered_bytes += len(chunk_bytes)
+                    chunk_digests.append(hashlib.sha256(chunk_bytes).hexdigest())
+                    raw = _invoke_model_gateway_sync(
+                        model_gateway,
+                        claim,
+                        model=model,
+                        system=(
+                            f"You are an independent {rev_role} code reviewer. "
+                            "Inspect the actual git diff chunk and test evidence. "
+                            "Advisory preferences are style hints only; NEVER relax mandatory tests, P0/P1 findings, "
+                            "or security rules. "
+                            'Return JSON: {"findings": [{"finding_id": "...", "severity": "P0|P1|P2"}]} '
+                            'or {"findings": []}.'
+                        ),
+                        user_prompt=json.dumps(
+                            {
+                                "stage": "review",
+                                "role": rev_role,
+                                "commitSha": commit_sha,
+                                "round": cycle.round_number,
+                                "chunkIndex": chunk_idx,
+                                "chunkTotal": len(chunks),
+                                "diff": chunk_text,
+                                "tests": [
+                                    {"id": t.test_id, "exitCode": t.exit_code, "sha": t.source_commit_sha}
+                                    for t in tests_for_sha
+                                ],
+                                "advisoryStylePreferences": [
+                                    str(p).strip() for p in review_preferences if str(p).strip()
+                                ],
+                                "advisoryNtlintSummary": (
+                                    {
+                                        "totalFindings": len(getattr(ntlint_report, "findings", ())),
+                                        "complete": bool(getattr(ntlint_report, "complete", False)),
+                                    }
+                                    if ntlint_report is not None
+                                    else None
+                                ),
+                            },
+                            ensure_ascii=False,
+                        ),
+                        cost_ledger=cost_ledger,
                     )
-                else:
-                    existing_ids = {f.finding_id for f in findings}
+                    obj = _extract_json_object(raw)
+                    if obj is None or not isinstance(obj.get("findings"), list):
+                        fid_mal = f"{rev_role}-malformed-review-{commit_sha[:8]}-c{chunk_idx}"
+                        if fid_mal not in existing_ids:
+                            existing_ids.add(fid_mal)
+                            findings.append(ReviewFinding(finding_id=fid_mal, severity="P1", status="OPEN"))
+                        continue
                     for idx, item in enumerate(obj["findings"]):
                         if not isinstance(item, dict):
-                            findings.append(
-                                ReviewFinding(
-                                    finding_id=f"{rev_role}-malformed-finding-{commit_sha[:8]}-{idx}",
-                                    severity="P1",
-                                    status="OPEN",
-                                )
-                            )
+                            fid_m = f"{rev_role}-malformed-finding-{commit_sha[:8]}-c{chunk_idx}-{idx}"
+                            if fid_m not in existing_ids:
+                                existing_ids.add(fid_m)
+                                findings.append(ReviewFinding(finding_id=fid_m, severity="P1", status="OPEN"))
                             continue
                         sev = str(item.get("severity") or "P2").upper()
                         if sev not in ("P0", "P1", "P2", "P3"):
                             sev = "P2"
-                        fid = str(item.get("finding_id") or f"{rev_role}-mgw-{commit_sha[:8]}-{idx}")
+                        fid = str(item.get("finding_id") or f"{rev_role}-mgw-{commit_sha[:8]}-c{chunk_idx}-{idx}")
                         if fid in existing_ids:
                             continue
                         existing_ids.add(fid)
                         findings.append(ReviewFinding(finding_id=fid, severity=sev, status="OPEN"))
+
+                if not diff_complete or covered_bytes != total_bytes:
+                    fid_inc = f"{rev_role}-diff-incomplete-coverage-{commit_sha[:8]}"
+                    if fid_inc not in existing_ids:
+                        existing_ids.add(fid_inc)
+                        findings.append(ReviewFinding(finding_id=fid_inc, severity="P1", status="OPEN"))
+
+                manifest_sha = sha256_hex(
+                    {
+                        "role": rev_role,
+                        "reviewedSha": commit_sha,
+                        "totalBytes": total_bytes,
+                        "coveredBytes": covered_bytes,
+                        "chunkCount": len(chunks),
+                        "chunkDigests": chunk_digests,
+                        "complete": diff_complete and covered_bytes == total_bytes,
+                    }
+                )
+                cov_manifest = ReviewCoverageManifest(
+                    reviewer_role=rev_role,
+                    reviewed_sha=commit_sha,
+                    total_bytes=total_bytes,
+                    covered_bytes=covered_bytes,
+                    chunk_count=len(chunks),
+                    chunk_digests=tuple(chunk_digests),
+                    complete=bool(diff_complete and covered_bytes == total_bytes),
+                    manifest_sha256=manifest_sha,
+                )
+                if coverage_sink is not None:
+                    coverage_sink.append(cov_manifest)
 
                 has_blocking = any(f.severity in ("P0", "P1") and f.status in ("OPEN", "UNVERIFIED") for f in findings)
                 return ReviewVerdict(
@@ -540,7 +820,7 @@ def build_model_gateway_reviewers(
                     reviewer_role=rev_role,
                     target_sha=commit_sha,
                     passed=not has_blocking,
-                    evidence_ref=f"review:{rev_role}:{commit_sha[:12]}:r{cycle.round_number}",
+                    evidence_ref=f"review:{rev_role}:{commit_sha[:12]}:r{cycle.round_number}:cov:{manifest_sha[:12]}",
                     findings=tuple(findings),
                 )
 
@@ -615,7 +895,7 @@ class DevelopmentCycleRunner:
         self._boundary_factory = boundary_factory
         self.last_outcome: Any = None
 
-    def _execute_sync(self, claim: control.Claim, dev_cycle: dict[str, Any]) -> DevelopmentRunOutcome:  # noqa: PLR0915
+    def _execute_sync(self, claim: control.Claim, dev_cycle: dict[str, Any]) -> DevelopmentRunOutcome:  # noqa: PLR0912, PLR0915
         from aiagent_core import config  # noqa: PLC0415
 
         from .orchestrator import AutonomousDevelopmentOrchestrator, DevelopmentRunConfig  # noqa: PLC0415
@@ -706,7 +986,13 @@ class DevelopmentCycleRunner:
         except Exception:  # noqa: BLE001 - optional style preferences never block mandatory review
             active_pref_rules = []
 
-        cost_ledger: dict[str, int] = {"spent": 0, "limit": max_cost_micro_usd}
+        cost_ledger = RootRunBudgetLedger(
+            db=store_db,
+            tenant_id=scope.tenant_id,
+            run_id=claim.run_id,
+            limit_micro_usd=max_cost_micro_usd,
+        )
+        coverage_manifests: list[ReviewCoverageManifest] = []
         reviewers = build_model_gateway_reviewers(
             model_gateway=model_gw,
             claim=claim,
@@ -714,6 +1000,8 @@ class DevelopmentCycleRunner:
             diff_reader=boundary.diff_reader,
             required_tests=boundary.required_tests,
             review_preferences=active_pref_rules,
+            cost_ledger=cost_ledger,
+            coverage_sink=coverage_manifests,
         )
         orchestrator = AutonomousDevelopmentOrchestrator(
             workflow=workflow,
@@ -797,24 +1085,284 @@ class DevelopmentCycleRunner:
                 cost_ledger=cost_ledger,
             )
 
+        # R10-04: Resolve canonical Project/Goal Performance Policy from DB (fail-closed if required benchmark missing)
+        project_perf_policy: dict[str, Any] = {}
+        try:
+            with store_db.tx(tenant=scope.tenant_id) as pconn:
+                prow = pconn.execute(
+                    "SELECT preferences_json FROM agent.dev_projects"
+                    " WHERE tenant_id=%s::uuid AND id=%s AND owner_user_id=%s::uuid AND workspace_id=%s::uuid",
+                    (scope.tenant_id, scope.project_id, scope.owner_user_id, scope.workspace_id),
+                ).fetchone()
+                if prow is not None and isinstance(prow.get("preferences_json"), dict):
+                    raw_pp = prow["preferences_json"].get("performancePolicy") or prow["preferences_json"].get(
+                        "performance_policy"
+                    )
+                    if isinstance(raw_pp, dict):
+                        project_perf_policy = dict(raw_pp)
+        except Exception as exc:
+            raise EffectUnknown("PERF_POLICY_LOOKUP_FAILED") from exc
+
+        require_perf_guard = bool(
+            project_perf_policy.get("required", False) or dispatch.get("require_perf_guard", False)
+        )
+        raw_bench_argv = project_perf_policy.get("benchmark_argv") or project_perf_policy.get("benchmarkArgv")
+        if not raw_bench_argv:
+            raw_bench_argv = dispatch.get("benchmark_argv")
+        if require_perf_guard and (not isinstance(raw_bench_argv, list) or not raw_bench_argv):
+            raise InvalidEvidence("REQUIRED_BENCHMARK_POLICY_UNCONFIGURED")
+
         perf_runner = None
-        require_perf_guard = bool(dispatch.get("require_perf_guard", False))
-        raw_bench_argv = dispatch.get("benchmark_argv")
         if isinstance(raw_bench_argv, list) and raw_bench_argv:
-            from .production_boundary import run_paired_perf_benchmark  # noqa: PLC0415
+            from .production_boundary import DevFixtureCommandExecutor, run_paired_perf_benchmark  # noqa: PLC0415
 
             bench_argv = tuple(str(x) for x in raw_bench_argv)
+            use_cell_sandbox = not isinstance(boundary.sandbox_port, DevFixtureCommandExecutor)
+            warmup_runs = int(project_perf_policy.get("warmup_runs") or dispatch.get("perf_warmup_runs") or 1)
+            repetitions = int(project_perf_policy.get("repetitions") or dispatch.get("perf_repetitions") or 3)
             perf_runner = lambda _sc, b_sha, c_sha: run_paired_perf_benchmark(  # noqa: E731
                 repo_root=boundary.repo_root,
                 base_sha=b_sha,
                 candidate_sha=c_sha,
                 benchmark_argv=bench_argv,
                 toolchain_digest=tc_digest,
-                warmup_runs=int(dispatch.get("perf_warmup_runs", 1)),
-                repetitions=int(dispatch.get("perf_repetitions", 3)),
+                warmup_runs=warmup_runs,
+                repetitions=repetitions,
+                sandbox_port=boundary.sandbox_port if use_cell_sandbox else None,
+                scope=scope,
+                run_fence=run_fence,
+                plan_ref=f"perf:{cycle_id}",
             )
 
-        return orchestrator.run_cycle(
+        # R10-07: Optional Environment Template verification before execution
+        env_tpl_id = str(dispatch.get("env_template_id") or "").strip()
+        if env_tpl_id:
+            from .factory_pg_stores import PostgresEnvTemplateStore  # noqa: PLC0415
+
+            snap_root_raw = str(dispatch.get("env_snapshot_root") or "").strip()
+            if not snap_root_raw:
+                import os as _os  # noqa: PLC0415
+
+                snap_root_raw = _os.environ.get("AIAGENT_DEV_ENV_SNAPSHOT_ROOT", "").strip()
+            if not snap_root_raw:
+                raise ScopeDenied("ENV_TEMPLATE_SNAPSHOT_ROOT_UNCONFIGURED")
+            env_store = PostgresEnvTemplateStore(store_db, snapshot_root=Path(snap_root_raw))
+            env_store.resolve(
+                tenant_id=scope.tenant_id,
+                owner_user_id=scope.owner_user_id,
+                template_id=env_tpl_id,
+                workspace_id=scope.workspace_id,
+            )
+
+        # R10-06: Automatic pre-fix ReproductionProof capture for bugfix cycles
+        cycle_kind = str(dispatch.get("cycle_kind") or "feature").strip().lower()
+        repro_verifier = None
+        if cycle_kind == "bugfix":
+            raw_repro_argv = dispatch.get("reproduction_argv")
+            repro_argv = (
+                tuple(str(x) for x in raw_repro_argv)
+                if isinstance(raw_repro_argv, list) and raw_repro_argv
+                else test_cmd
+            )
+            repro_test_id = str(dispatch.get("reproduction_test_id") or "reproduction-test")
+            pre_fix_ev = boundary.sandbox_port.execute(
+                ExecutionRequest(
+                    project=scope,
+                    run=run_fence,
+                    plan_ref=f"repro:{cycle_id}",
+                    kind="test",
+                    argv=repro_argv,
+                    toolchain_digest=tc_digest,
+                    intent_ref=f"repro:{cycle_id}:pre:{scope.base_sha[:12]}",
+                    test_id=repro_test_id,
+                    target_commit_sha=scope.base_sha,
+                    snapshot_revision=1,
+                )
+            )
+
+            def _verify_repro_proof(c: Cycle) -> Any:
+                from .reproduction import ReproductionProof  # noqa: PLC0415
+
+                if c.commit is None:
+                    raise InvalidEvidence("REPRODUCTION_POST_FIX_COMMIT_MISSING")
+                post_fix_ev = boundary.sandbox_port.execute(
+                    ExecutionRequest(
+                        project=scope,
+                        run=run_fence,
+                        plan_ref=c.plan.plan_ref if c.plan else f"repro:{cycle_id}",
+                        kind="test",
+                        argv=repro_argv,
+                        toolchain_digest=tc_digest,
+                        intent_ref=f"repro:{cycle_id}:post:{c.commit.commit_sha[:12]}",
+                        test_id=repro_test_id,
+                        target_commit_sha=c.commit.commit_sha,
+                        snapshot_revision=1 + max(1, c.round_number),
+                    )
+                )
+                distinct_receipts = (
+                    bool(pre_fix_ev.receipt_ref)
+                    and bool(post_fix_ev.receipt_ref)
+                    and pre_fix_ev.receipt_ref != post_fix_ev.receipt_ref
+                )
+                pre_failed = (
+                    pre_fix_ev.executed
+                    and not pre_fix_ev.timed_out
+                    and not pre_fix_ev.truncated
+                    and pre_fix_ev.exit_code != 0
+                )
+                post_passed = (
+                    post_fix_ev.executed
+                    and not post_fix_ev.timed_out
+                    and not post_fix_ev.truncated
+                    and post_fix_ev.exit_code == 0
+                )
+                verified = bool(
+                    distinct_receipts
+                    and pre_failed
+                    and post_passed
+                    and pre_fix_ev.source_commit_sha == scope.base_sha
+                    and post_fix_ev.source_commit_sha == c.commit.commit_sha
+                )
+                return ReproductionProof(
+                    test_id=repro_test_id,
+                    pre_fix_commit=scope.base_sha,
+                    post_fix_commit=c.commit.commit_sha,
+                    before_fail_digest=pre_fix_ev.artifact_sha256 if pre_failed else None,
+                    after_pass_digest=post_fix_ev.artifact_sha256 if post_passed else None,
+                    flaky=False,
+                    verified=verified,
+                    reason="verified" if verified else "reproduction_criteria_not_met",
+                    pre_evidences=(pre_fix_ev,),
+                    post_evidences=(post_fix_ev,),
+                )
+
+            repro_verifier = _verify_repro_proof
+
+        # R10-06: Opt-in Patch Tournament inside DevelopmentCycleRunner (2-3 isolated worktrees, shared budget)
+        def _build_patch_fn(c: Cycle) -> PatchArtifact:
+            if not bool(dispatch.get("tournament_enabled", False)):
+                return generate_patch_via_model_gateway(
+                    model_gateway=model_gw,
+                    claim=claim,
+                    model=model,
+                    goal=goal,
+                    repo_root=boundary.repo_root,
+                    cycle=c,
+                    is_repair=False,
+                    patch_preparer=boundary.patch_preparer,
+                    cost_ledger=cost_ledger,
+                )
+            import tempfile as _tf  # noqa: PLC0415
+
+            from .advanced_factory import RealPatchTournamentRunner  # noqa: PLC0415
+
+            n_cands = max(2, min(3, int(dispatch.get("tournament_candidates", 2))))
+            cand_ids = tuple(f"cand-{i}" for i in range(1, n_cands + 1))
+            cand_files_map: dict[str, dict[str, str]] = {}
+
+            def _gen_cand(cid: str, _wt: Path) -> tuple[Mapping[str, str], int]:
+                before = cost_ledger.current_spent()
+                raw = _invoke_model_gateway_sync(
+                    model_gateway=model_gw,
+                    claim=claim,
+                    model=model,
+                    system=(
+                        f"You are Patch Tournament candidate {cid}. "
+                        'Return JSON: {"files": {"relative/path.py": "content"}, "summary": "..."}.'
+                    ),
+                    user_prompt=json.dumps(
+                        {"stage": "build", "tournamentCandidate": cid, "round": c.round_number, "goal": goal},
+                        ensure_ascii=False,
+                    ),
+                    cost_ledger=cost_ledger,
+                )
+                obj = _extract_json_object(raw)
+                if obj is None or not isinstance(obj.get("files"), dict) or not obj["files"]:
+                    raise ValueError(f"TOURNAMENT_CANDIDATE_INVALID_JSON:{cid}")
+                cleaned: dict[str, str] = {}
+                for rp, ct in sorted(obj["files"].items()):
+                    cleaned[safe_relative_path(str(rp))] = str(ct)
+                cand_files_map[cid] = cleaned
+                delta = max(0, cost_ledger.current_spent() - before)
+                return (cleaned, delta)
+
+            if config.profile() == "production":
+                raise ScopeDenied("PRODUCTION_TOURNAMENT_REQUIRES_ATTESTED_CELL")
+
+            def _test_oracle(wt: Path) -> tuple[bool, float]:
+                # Execute candidate test oracle inside the candidate worktree (dev/test fixture mode only)
+                wt_exec = DevFixtureCommandExecutor(wt)
+                ev = wt_exec.execute(
+                    ExecutionRequest(
+                        project=scope,
+                        run=run_fence,
+                        plan_ref=c.plan.plan_ref if c.plan else f"tournament:{cycle_id}",
+                        kind="test",
+                        argv=test_cmd,
+                        toolchain_digest=tc_digest,
+                        intent_ref=f"tournament:{cycle_id}:{wt.name}:test",
+                        test_id=req_tests[0] if req_tests else "unit-tests",
+                        target_commit_sha=scope.base_sha,
+                        snapshot_revision=1,
+                    )
+                )
+                ok = ev.executed and ev.exit_code == 0 and not ev.timed_out and not ev.truncated
+                score = 1.0 / max(0.01, float(ev.duration_ms or 10.0))
+                return (ok, score)
+
+            def _sec_oracle(_wt: Path, diff_txt: str) -> tuple[bool, float]:
+                for _fp, _ln, line_txt in _added_lines_from_diff(diff_txt):
+                    for _pname, pat in _UNSAFE_SECURITY_PATTERNS:
+                        if pat.search(line_txt):
+                            return (False, 0.0)
+                return (True, 1.0)
+
+            with _tf.TemporaryDirectory(prefix="aiagent_tourney_") as wt_parent:
+                runner_t = RealPatchTournamentRunner(max_candidates=n_cands)
+                # Evaluate candidates in isolated worktrees without mutating main integration repo yet
+                # (DevelopmentWorkflow.commit will apply & commit the winning PatchArtifact with CAS + re-test + triple review!)
+                t_out = runner_t.evaluate_candidates_only(
+                    repo_root=boundary.repo_root,
+                    worktree_parent=Path(wt_parent),
+                    base_sha=scope.base_sha,
+                    candidate_ids=cand_ids,
+                    shared_budget_micro_usd=max_cost_micro_usd,
+                    generate_candidate_files=_gen_cand,
+                    run_test_oracle=_test_oracle,
+                    run_security_oracle=_sec_oracle,
+                )
+            if t_out.all_failed or t_out.winner_id is None or t_out.winner_id not in cand_files_map:
+                raise InvalidEvidence("TOURNAMENT_ALL_CANDIDATES_FAILED")
+            parent_sha = c.commit.commit_sha if c.commit is not None else c.scope.base_sha
+            return boundary.patch_preparer(c.scope, c.run, parent_sha, cand_files_map[t_out.winner_id])
+
+        def _repair_patch_fn(c: Cycle) -> PatchArtifact:
+            nonlocal expert_advice
+            if bool(dispatch.get("expert_advisor_on_stall", False)) and c.round_number >= 2 and expert_advice is None:
+                expert_advice = invoke_expert_advisor_via_model_gateway(
+                    model_gateway=model_gw,
+                    claim=claim,
+                    model=str(dispatch.get("expert_advisor_model") or model),
+                    goal=goal,
+                    consent_granted=bool(dispatch.get("expert_advisor_consent", False)),
+                    cost_ledger=cost_ledger,
+                )
+            eff_goal = goal
+            if expert_advice is not None and expert_advice.recommendations:
+                eff_goal = goal + "\nExpert advisor recommendations: " + "; ".join(expert_advice.recommendations)
+            return generate_patch_via_model_gateway(
+                model_gateway=model_gw,
+                claim=claim,
+                model=model,
+                goal=eff_goal,
+                repo_root=boundary.repo_root,
+                cycle=c,
+                is_repair=True,
+                patch_preparer=boundary.patch_preparer,
+                cost_ledger=cost_ledger,
+            )
+
+        outcome = orchestrator.run_cycle(
             cycle_id=cycle_id,
             config_spec=run_cfg,
             scope=scope,
@@ -827,36 +1375,49 @@ class DevelopmentCycleRunner:
             required_tests=req_tests,
             repo_root=boundary.repo_root,
             build_requests=_build_requests,
-            build_patch=lambda c: generate_patch_via_model_gateway(
-                model_gateway=model_gw,
-                claim=claim,
-                model=model,
-                goal=goal,
-                repo_root=boundary.repo_root,
-                cycle=c,
-                is_repair=False,
-                patch_preparer=boundary.patch_preparer,
-                cost_ledger=cost_ledger,
-            ),
+            build_patch=_build_patch_fn,
             test_requests=_test_requests,
-            repair_patch=lambda c: generate_patch_via_model_gateway(
-                model_gateway=model_gw,
-                claim=claim,
-                model=model,
-                goal=goal,
-                repo_root=boundary.repo_root,
-                cycle=c,
-                is_repair=True,
-                patch_preparer=boundary.patch_preparer,
-                cost_ledger=cost_ledger,
-            ),
+            repair_patch=_repair_patch_fn,
             advisor=expert_advice,
-            cost_tracker=lambda: cost_ledger["spent"],
+            cost_tracker=cost_ledger.current_spent,
             stop_requested=lambda: _run_stop_requested(self._db, claim, cycle_id),
             perf_benchmark_runner=perf_runner,
             require_perf_guard=require_perf_guard,
-            cycle_kind=str(dispatch.get("cycle_kind") or "feature"),
+            cycle_kind=cycle_kind,
+            reproduction_verifier=repro_verifier,
         )
+        # Persist review coverage manifests into dev_cycles.cycle_json for auditability (R10-08)
+        if coverage_manifests:
+            try:
+                from psycopg.types.json import Jsonb  # noqa: PLC0415
+
+                cov_payload = [
+                    {
+                        "reviewer_role": m.reviewer_role,
+                        "reviewed_sha": m.reviewed_sha,
+                        "total_bytes": m.total_bytes,
+                        "covered_bytes": m.covered_bytes,
+                        "chunk_count": m.chunk_count,
+                        "chunk_digests": list(m.chunk_digests),
+                        "complete": m.complete,
+                        "manifest_sha256": m.manifest_sha256,
+                    }
+                    for m in coverage_manifests
+                ]
+                with store_db.tx(tenant=scope.tenant_id) as cconn:
+                    cconn.execute(
+                        "UPDATE agent.dev_cycles"
+                        "   SET cycle_json = jsonb_set(cycle_json, '{review_coverage}', %s::jsonb, true)"
+                        " WHERE tenant_id = %s::uuid AND id = %s",
+                        (Jsonb(cov_payload), scope.tenant_id, cycle_id),
+                    )
+            except Exception:
+                import logging  # noqa: PLC0415
+
+                logging.getLogger("aiagent.development.model_driver").warning(
+                    "review_coverage persistence failed", exc_info=True
+                )
+        return outcome
 
     async def run_cycle_segment(self, claim: control.Claim, dev_cycle: dict[str, Any]) -> Any:  # noqa: PLR0911, PLR0912
         """Execute a claimed development cycle inside RuntimeWorker and return a SegmentOutcome."""
@@ -921,7 +1482,7 @@ def build_development_runner_from_env(
 ) -> DevelopmentCycleRunner | None:
     """Normal startup factory for RuntimeWorker's DevelopmentCycleRunner.
 
-    Returns None in `production` (hard-off). Never falls back to untrusted subprocesses or
+    Returns None when development_production_allowed() is False (default-off in `production` unless attested cell/gateway gates are met). Never falls back to untrusted subprocesses or
     fixture credentials when an authorized Execution Cell / Git Provider boundary is absent.
     """
     from aiagent_core import config  # noqa: PLC0415

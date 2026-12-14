@@ -36,6 +36,7 @@ if TYPE_CHECKING:
 from .advanced_factory import BenchmarkSample, BenchmarkSeries
 from .contracts import (
     CommitEvidence,
+    EffectUnknown,
     ExecutionEvidence,
     ExecutionRequest,
     InvalidEvidence,
@@ -86,12 +87,21 @@ def _git_cmd(repo_root: Path, *args: str, check: bool = True) -> subprocess.Comp
 class LocalGitFixtureWorker(GitProviderPort):
     """Authorized local Git worker for fixture repositories (CAS commit, diff reader, patch staging)."""
 
-    def __init__(self, repo_root: Path, *, db: Database | None = None) -> None:
+    def __init__(
+        self,
+        repo_root: Path,
+        *,
+        db: Database | None = None,
+        expected_repository: str | None = None,
+        auto_bind_fixture: bool = False,
+    ) -> None:
         resolved = repo_root.resolve()
         if not (resolved / ".git").exists():
             raise ScopeDenied(f"GIT_FIXTURE_REPO_INVALID:{resolved}")
         self._repo_root = resolved
         self._db = db
+        self._expected_repository = expected_repository
+        self._auto_bind_fixture = auto_bind_fixture
         self._binding_id: str | None = None
         self._binding_generation = 0
         self._staged_files: dict[str, dict[str, str]] = {}
@@ -138,7 +148,7 @@ class LocalGitFixtureWorker(GitProviderPort):
         res = _git_cmd(self._repo_root, "diff", f"{parent_sha}..{commit_sha}")
         return res.stdout
 
-    def commit_patch(  # noqa: PLR0915
+    def commit_patch(  # noqa: PLR0912, PLR0915
         self,
         scope: ProjectScope,
         patch: PatchArtifact,
@@ -146,8 +156,25 @@ class LocalGitFixtureWorker(GitProviderPort):
         intent_ref: str,
         message: str,
     ) -> CommitEvidence:
+        if self._expected_repository is not None and scope.repository != self._expected_repository:
+            raise ScopeDenied(f"GIT_REPOSITORY_MISMATCH:{scope.repository}!={self._expected_repository}")
         if scope.branch in _PROTECTED_BRANCHES:
             raise ScopeDenied("PROTECTED_BRANCH_COMMIT_FORBIDDEN")
+        live_branch = _git_cmd(self._repo_root, "rev-parse", "--abbrev-ref", "HEAD").stdout.strip()
+        if live_branch in _PROTECTED_BRANCHES or live_branch == "HEAD":
+            raise ScopeDenied(f"GIT_CHECKOUT_BRANCH_FORBIDDEN:{live_branch}")
+        if live_branch != scope.branch:
+            raise ScopeDenied(f"GIT_CHECKOUT_BRANCH_MISMATCH:{live_branch}!={scope.branch}")
+        porcelain = _git_cmd(self._repo_root, "status", "--porcelain").stdout.splitlines()
+        allowed_dirty = set(patch.paths)
+        for line in porcelain:
+            if not line.strip():
+                continue
+            rel_entry = line[3:].strip().split(" -> ")[-1].strip('"')
+            if rel_entry not in allowed_dirty and not (
+                rel_entry.startswith("__pycache__") or "/__pycache__/" in rel_entry or rel_entry.endswith(".pyc")
+            ):
+                raise StateConflict(f"GIT_WORKTREE_DIRTY:{rel_entry}")
         require_sha(expected_head_sha)
         live_head = self.head(scope)
         if live_head != expected_head_sha:
@@ -157,6 +184,38 @@ class LocalGitFixtureWorker(GitProviderPort):
             raise InvalidEvidence("STAGED_PATCH_UNAVAILABLE")
 
         validate_manifest_paths(self._repo_root, patch.paths)
+        # Authorize canonical repo binding BEFORE mutating working tree or Git HEAD (R10-03).
+        if self._db is not None:
+            from aiagent_core import config as _cfg_pre  # noqa: PLC0415
+
+            with self._db.tx(tenant=scope.tenant_id) as _bc:
+                _brow = _bc.execute(
+                    "SELECT binding_id, binding_generation FROM agent.lookup_active_repo_binding"
+                    "(%s::uuid, %s::uuid, %s::uuid, %s, %s)",
+                    (scope.tenant_id, scope.owner_user_id, scope.workspace_id, scope.repository, scope.branch),
+                ).fetchone()
+                if _brow is not None:
+                    self._binding_id = str(_brow["binding_id"])
+                    self._binding_generation = int(_brow["binding_generation"])
+                elif self._auto_bind_fixture and _cfg_pre.profile() != "production":
+                    self._binding_id = uuid7()
+                    self._binding_generation = 1
+                    _bc.execute(
+                        "INSERT INTO agent.repository_bindings(tenant_id, id, owner_user_id, workspace_id,"
+                        " repository_ref, approved_commit, workspace_revision, generation, approval_ref)"
+                        " VALUES (%s,%s,%s,%s,%s,%s,%s,1,'dev-fixture-binding')",
+                        (
+                            scope.tenant_id,
+                            self._binding_id,
+                            scope.owner_user_id,
+                            scope.workspace_id,
+                            scope.repository,
+                            expected_head_sha,
+                            int(scope.workspace_revision) if scope.workspace_revision.isdecimal() else 1,
+                        ),
+                    )
+                else:
+                    raise ScopeDenied(f"CANONICAL_REPO_BINDING_REQUIRED:{scope.repository}:{scope.branch}")
         for rel, content in sorted(staged.items()):
             raw_target = self._repo_root / rel
             probe = raw_target
@@ -216,32 +275,35 @@ class LocalGitFixtureWorker(GitProviderPort):
                 ).fetchone()
                 cycle_id = str(cyc_row["id"]) if cyc_row else uuid7()
                 plan_ref = str(cyc_row["plan_ref"]) if cyc_row and cyc_row["plan_ref"] else "plan:prod"
-                if self._binding_id is None:
+                from aiagent_core import config as _cfg  # noqa: PLC0415
+
+                bind_row = c.execute(
+                    "SELECT binding_id, binding_generation FROM agent.lookup_active_repo_binding"
+                    "(%s::uuid, %s::uuid, %s::uuid, %s, %s)",
+                    (scope.tenant_id, scope.owner_user_id, scope.workspace_id, scope.repository, scope.branch),
+                ).fetchone()
+                if bind_row is not None:
+                    self._binding_id = str(bind_row["binding_id"])
+                    self._binding_generation = int(bind_row["binding_generation"])
+                elif self._auto_bind_fixture and _cfg.profile() != "production":
                     self._binding_id = uuid7()
                     self._binding_generation = 1
                     c.execute(
                         "INSERT INTO agent.repository_bindings(tenant_id, id, owner_user_id, workspace_id,"
-                        " repository_ref, approved_branch, approved_commit, workspace_revision, generation, approval_ref)"
-                        " VALUES (%s,%s,%s,%s,%s,%s,%s,%s,1,'camp-e-git-approval')",
+                        " repository_ref, approved_commit, workspace_revision, generation, approval_ref)"
+                        " VALUES (%s,%s,%s,%s,%s,%s,%s,1,'dev-fixture-binding')",
                         (
                             scope.tenant_id,
                             self._binding_id,
                             scope.owner_user_id,
                             scope.workspace_id,
                             scope.repository,
-                            scope.branch,
                             expected_head_sha,
                             int(scope.workspace_revision) if scope.workspace_revision.isdecimal() else 1,
                         ),
                     )
                 else:
-                    self._binding_generation += 1
-                    c.execute(
-                        "UPDATE agent.repository_bindings"
-                        " SET approved_commit=%s, workspace_revision=workspace_revision+1, generation=generation+1"
-                        " WHERE tenant_id=%s AND id=%s",
-                        (expected_head_sha, scope.tenant_id, self._binding_id),
-                    )
+                    raise ScopeDenied(f"CANONICAL_REPO_BINDING_REQUIRED:{scope.repository}:{scope.branch}")
                 c.execute(
                     "INSERT INTO agent.git_patch_artifacts(tenant_id, id, owner_user_id, workspace_id, binding_id,"
                     " binding_generation, cycle_id, task_id, run_id, parent_sha, diff_sha256, paths, byte_length,"
@@ -382,6 +444,11 @@ class LocalGitFixtureWorker(GitProviderPort):
                     )
                     self._commit_receipts[intent_ref] = recovered
                     return recovered
+        live_head = self.head(scope)
+        if live_head != patch.parent_sha:
+            raise EffectUnknown(
+                f"GIT_COMMIT_UNPERSISTED_RECEIPT_REQUIRES_RECONCILE:head={live_head}:parent={patch.parent_sha}"
+            )
         raise StateConflict("COMMIT_RECEIPT_NOT_FOUND")
 
     def push(self, scope: ProjectScope, expected_head_sha: str, intent_ref: str) -> str:
@@ -395,8 +462,8 @@ class LocalGitFixtureWorker(GitProviderPort):
         raise ScopeDenied("REMOTE_PR_REQUIRES_EXPLICIT_HUMAN_APPROVAL")
 
 
-class IsolatedCellCommandExecutor(SandboxExecutionPort):
-    """Bounded isolated command executor with scrubbed env, RLIMITs, and authenticated resource telemetry."""
+class DevFixtureCommandExecutor(SandboxExecutionPort):
+    """Dev/test-only fixture command executor. NEVER permitted in production (RLIMIT/env scrub != Cell isolation)."""
 
     def __init__(
         self,
@@ -414,8 +481,8 @@ class IsolatedCellCommandExecutor(SandboxExecutionPort):
     def execute(self, request: ExecutionRequest) -> ExecutionEvidence:
         from aiagent_core import config  # noqa: PLC0415
 
-        if not config.development_production_allowed():
-            raise ScopeDenied("PRODUCTION_DEVELOPMENT_DISABLED")
+        if config.profile() == "production":
+            raise ScopeDenied("PRODUCTION_DIRECT_SUBPROCESS_FORBIDDEN")
         if not request.argv or Path(request.argv[0]).name not in _ALLOWED_EXECUTABLES:
             raise ScopeDenied("UNRESTRICTED_SHELL_EXECUTION_FORBIDDEN")
 
@@ -507,7 +574,11 @@ class IsolatedCellCommandExecutor(SandboxExecutionPort):
         )
 
 
-def run_paired_perf_benchmark(  # noqa: PLR0915
+# Explicit non-production dev/test alias (hard-refuses production profile)
+IsolatedCellCommandExecutor = DevFixtureCommandExecutor
+
+
+def run_paired_perf_benchmark(  # noqa: PLR0912, PLR0915
     *,
     repo_root: Path,
     base_sha: str,
@@ -518,18 +589,134 @@ def run_paired_perf_benchmark(  # noqa: PLR0915
     warmup_runs: int = 1,
     repetitions: int = 3,
     timeout_seconds: float = 20.0,
+    max_total_seconds: float = 120.0,
+    max_output_bytes: int = 1_048_576,
+    sandbox_port: SandboxExecutionPort | None = None,
+    scope: ProjectScope | None = None,
+    run_fence: RunFence | None = None,
+    plan_ref: str = "perf-guard",
 ) -> tuple[BenchmarkSeries, BenchmarkSeries]:
-    """Run independent interleaved baseline (base_sha) and candidate (candidate_sha) benchmark series."""
+    """Run independent interleaved baseline (base_sha) and candidate (candidate_sha) benchmark series.
+
+    In `production`, execution MUST run through `sandbox_port` (ToolGatewaySandboxAdapter + Attested Cell)
+    with canonical Execution Receipts; direct subprocess execution in Runtime is forbidden.
+    """
+    from aiagent_core import config  # noqa: PLC0415
+
     require_sha(base_sha)
     require_sha(candidate_sha)
     if base_sha == candidate_sha:
         raise InvalidEvidence("SAME_SHA_BENCHMARK_FORBIDDEN")
-    if repetitions < 2 or warmup_runs < 0:
-        raise InvalidEvidence("invalid benchmark warmup/repetitions")
+    if not (0 <= warmup_runs <= 10) or not (2 <= repetitions <= 25):
+        raise InvalidEvidence("benchmark warmup_runs (0..10) or repetitions (2..25) out of bounds")
+    if not (0.1 <= timeout_seconds <= 60.0) or not (1.0 <= max_total_seconds <= 300.0):
+        raise InvalidEvidence("benchmark timeout_seconds or max_total_seconds out of bounds")
+    if not (1024 <= max_output_bytes <= 10 * 1024 * 1024):
+        raise InvalidEvidence("benchmark max_output_bytes out of bounds")
     if not benchmark_argv or Path(benchmark_argv[0]).name not in _ALLOWED_EXECUTABLES:
         raise ScopeDenied("BENCHMARK_ARGV_FORBIDDEN")
 
     arch = f"{platform.system().lower()}-{platform.machine().lower()}"
+    started_mono = time.monotonic()
+
+    # Canonical Attested Cell execution path (mandatory in production)
+    if sandbox_port is not None:
+        if scope is None or run_fence is None:
+            raise InvalidEvidence("Attested Cell benchmark requires ProjectScope and RunFence")
+
+        def _measure_via_cell(sha: str, label: str, rep_idx: int) -> BenchmarkSample:
+            if (time.monotonic() - started_mono) > max_total_seconds:
+                raise InvalidEvidence("BENCHMARK_TOTAL_TIME_EXCEEDED")
+            base_rev = int(scope.workspace_revision) if scope.workspace_revision.isdecimal() else 1
+            snap_rev = base_rev if label == "baseline" else (base_rev + 1 if sha != base_sha else base_rev)
+            req = ExecutionRequest(
+                project=scope,
+                run=run_fence,
+                plan_ref=plan_ref,
+                kind="benchmark",
+                argv=tuple(benchmark_argv),
+                toolchain_digest=toolchain_digest,
+                intent_ref=f"perf:{label}:{sha[:12]}:{rep_idx}",
+                target_commit_sha=sha,
+                snapshot_revision=snap_rev,
+            )
+            ev = sandbox_port.execute(req)
+            if not ev.executed or ev.exit_code != 0 or ev.timed_out or ev.truncated:
+                raise InvalidEvidence(f"BENCHMARK_CELL_EXEC_FAILED:{label}:{ev.exit_code}")
+            if ev.source_commit_sha != sha or ev.toolchain_digest != toolchain_digest:
+                raise InvalidEvidence("BENCHMARK_RECEIPT_SHA_OR_TOOLCHAIN_MISMATCH")
+            if not ev.receipt_ref:
+                raise InvalidEvidence("BENCHMARK_AUTHENTICATED_RECEIPT_REQUIRED")
+            if ev.duration_ms is None or ev.duration_ms <= 0:
+                raise InvalidEvidence("BENCHMARK_DURATION_MISSING")
+            lat_ms = float(ev.duration_ms)
+            cpu_ms = float(ev.cpu_ms) if ev.cpu_ms is not None and ev.cpu_ms >= 0 else 0.0
+            max_rss = int(ev.max_rss_bytes) if ev.max_rss_bytes is not None and ev.max_rss_bytes >= 0 else 0
+            out_bytes = int(ev.output_bytes) if ev.output_bytes is not None and ev.output_bytes >= 0 else 0
+            if out_bytes > max_output_bytes:
+                raise InvalidEvidence("BENCHMARK_OUTPUT_STORAGE_EXCEEDED")
+            sample_receipt = sha256_hex(
+                {
+                    "sha": sha,
+                    "rep": rep_idx,
+                    "cellReceiptRef": ev.receipt_ref,
+                    "artifactSha256": ev.artifact_sha256,
+                    "toolchainDigest": ev.toolchain_digest,
+                    "lat_ms": round(lat_ms, 4),
+                    "cpu_ms": round(cpu_ms, 4),
+                    "rss": max_rss,
+                    "out": out_bytes,
+                }
+            )
+            return BenchmarkSample(
+                latency_ms=round(lat_ms, 3),
+                cpu_ms=round(cpu_ms, 3),
+                max_rss_bytes=max_rss,
+                output_bytes=out_bytes,
+                receipt_sha256=sample_receipt,
+            )
+
+        for w in range(warmup_runs):
+            _measure_via_cell(base_sha, "warmup_base", -1 - w)
+            _measure_via_cell(candidate_sha, "warmup_cand", -1 - w)
+        base_samples_c: list[BenchmarkSample] = []
+        cand_samples_c: list[BenchmarkSample] = []
+        for i in range(repetitions):
+            if i % 2 == 0:
+                base_samples_c.append(_measure_via_cell(base_sha, "baseline", i))
+                cand_samples_c.append(_measure_via_cell(candidate_sha, "candidate", i))
+            else:
+                cand_samples_c.append(_measure_via_cell(candidate_sha, "candidate", i))
+                base_samples_c.append(_measure_via_cell(base_sha, "baseline", i))
+        return (
+            BenchmarkSeries(
+                sha=base_sha,
+                label="baseline",
+                toolchain_digest=toolchain_digest,
+                profile_code=profile_code,
+                arch=arch,
+                warmup_runs=warmup_runs,
+                samples=tuple(base_samples_c),
+                series_receipt_sha256=sha256_hex(
+                    {"label": "baseline", "sha": base_sha, "receipts": [s.receipt_sha256 for s in base_samples_c]}
+                ),
+            ),
+            BenchmarkSeries(
+                sha=candidate_sha,
+                label="candidate",
+                toolchain_digest=toolchain_digest,
+                profile_code=profile_code,
+                arch=arch,
+                warmup_runs=warmup_runs,
+                samples=tuple(cand_samples_c),
+                series_receipt_sha256=sha256_hex(
+                    {"label": "candidate", "sha": candidate_sha, "receipts": [s.receipt_sha256 for s in cand_samples_c]}
+                ),
+            ),
+        )
+
+    if config.profile() == "production":
+        raise ScopeDenied("PRODUCTION_BENCHMARK_REQUIRES_ATTESTED_CELL")
     tmp_dir = Path(tempfile.mkdtemp(prefix="aiagent_perf_"))
     base_wt = tmp_dir / "base"
     cand_wt = tmp_dir / "cand"
@@ -702,12 +889,27 @@ def build_production_boundary_factory_from_env(
     gateways: Any,
     *,
     env: Mapping[str, str] | None = None,
+    git_provider_factory: Callable[[Path, ProjectScope], Any] | None = None,
 ) -> BoundaryFactory | None:
-    """Build a real BoundaryFactory from environment configuration (fail-closed when absent/unattested)."""
+    """Build a real BoundaryFactory from environment configuration (fail-closed when absent/unattested).
+
+    In `production`:
+      - Requires `config.development_production_allowed(e)` (opt-in + signed attestation + Cell + ToolGateway).
+      - Requires `gateways.tool` AND `gateways.sandbox_receipt_reader` (canonical Cell execution receipt authority).
+      - NEVER falls back to Runtime direct subprocesses (`DevFixtureCommandExecutor`).
+    """
     from aiagent_core import config  # noqa: PLC0415
 
     e = env if env is not None else os.environ
     if not config.development_production_allowed(e):
+        return None
+    is_prod = config.profile(e) == "production"
+    tool_gw_pre = getattr(gateways, "tool", None)
+    receipt_reader_pre = getattr(gateways, "sandbox_receipt_reader", None)
+    has_cell_authority = bool(
+        e.get("AIAGENT_SANDBOX_ENDPOINT", "").strip() and tool_gw_pre is not None and receipt_reader_pre is not None
+    )
+    if is_prod and not has_cell_authority:
         return None
     fixture_root_raw = e.get("AIAGENT_DEV_GIT_FIXTURE_ROOT", "").strip()
     if not fixture_root_raw:
@@ -719,24 +921,43 @@ def build_production_boundary_factory_from_env(
     def _factory(claim: control.Claim, scope: ProjectScope, dev_cycle: dict[str, Any]) -> DevelopmentExecutionBoundary:
         if not config.development_production_allowed(e):
             raise ScopeDenied("PRODUCTION_DEVELOPMENT_DISABLED")
-        # Resolve repo directory inside fixture root strictly without traversal
+        # Resolve repo directory strictly without traversal or cross-repo fallback!
         repo_slug = scope.repository.replace("/", "__")
         candidate_dir = (base_fixture_root / repo_slug).resolve()
         if not candidate_dir.exists() and (base_fixture_root / ".git").exists():
-            candidate_dir = base_fixture_root
+            # Allow root fixture ONLY when an explicit `.aiagent-repo-id` binds it to this exact repository.
+            marker = base_fixture_root / ".aiagent-repo-id"
+            if marker.is_file() and marker.read_text(encoding="utf-8").strip() == scope.repository:
+                candidate_dir = base_fixture_root
         if not candidate_dir.is_relative_to(base_fixture_root) or not (candidate_dir / ".git").exists():
             raise ScopeDenied(f"AUTHORIZED_REPO_FIXTURE_NOT_FOUND:{scope.repository}")
 
-        git_worker = LocalGitFixtureWorker(candidate_dir, db=db)
+        if git_provider_factory is not None:
+            git_worker = git_provider_factory(candidate_dir, scope)
+        elif is_prod:
+            raise ScopeDenied("PRODUCTION_GIT_PROVIDER_REQUIRED")
+        else:
+            git_worker = LocalGitFixtureWorker(
+                candidate_dir,
+                db=db,
+                expected_repository=scope.repository,
+                auto_bind_fixture=True,
+            )
         sandbox_exec: SandboxExecutionPort
         tool_gw = getattr(gateways, "tool", None)
-        receipt_reader = getattr(gateways, "sandbox_receipt_reader", None)
+        raw_reader = getattr(gateways, "sandbox_receipt_reader", None)
+        for_claim = getattr(raw_reader, "for_claim", None)
+        receipt_reader = for_claim(claim) if callable(for_claim) else raw_reader
         if e.get("AIAGENT_SANDBOX_ENDPOINT", "").strip() and tool_gw is not None and receipt_reader is not None:
             from .factory import ToolGatewaySandboxAdapter  # noqa: PLC0415
 
             sandbox_exec = ToolGatewaySandboxAdapter(db, tool_gw, claim, receipt_reader=receipt_reader)
+        elif is_prod:
+            raise ScopeDenied("ATTESTED_CELL_AUTHORITY_REQUIRED")
         else:
-            sandbox_exec = IsolatedCellCommandExecutor(candidate_dir)
+            if e.get("AIAGENT_DEV_ALLOW_FIXTURE_EXECUTOR", "1").strip().lower() in ("0", "false", "no"):
+                raise ScopeDenied("DEV_FIXTURE_EXECUTOR_DISABLED")
+            sandbox_exec = DevFixtureCommandExecutor(candidate_dir)
         dispatch = dict((dev_cycle.get("cycle_json") or {}).get("dispatch") or {})
         req_tests = tuple(str(t) for t in (dispatch.get("required_tests") or ("unit-tests",)))
         build_argv = tuple(str(a) for a in (dispatch.get("build_argv") or ("python3", "-m", "py_compile")))
@@ -822,7 +1043,7 @@ class FeatureFactoryOutcome:
 
 
 class FeatureFactoryCoordinator:
-    """Connects CampaignController + BoundedWorkScheduler to development cycles with zero duplicate counting."""
+    """Connects CAMP-C PersistentGoal + BoundedWorkScheduler to development cycles with zero duplicate counting."""
 
     def __init__(
         self,
@@ -832,6 +1053,11 @@ class FeatureFactoryCoordinator:
         max_concurrent: int = 2,
         target_count: int = 10,
         max_budget_micro_usd: int = 5_000_000,
+        db: Database | None = None,
+        tenant_id: str | None = None,
+        owner_user_id: str | None = None,
+        persistent_goal_id: str | None = None,
+        lease_owner: str | None = None,
     ) -> None:
         self._campaign_id = campaign_id
         self._verifier = verifier
@@ -840,6 +1066,138 @@ class FeatureFactoryCoordinator:
         self._scheduler = BoundedWorkScheduler(max_concurrent=max_concurrent)
         self._target_count = min(max(1, target_count), 10)
         self._max_budget = max_budget_micro_usd
+        self._db = db
+        self._tenant_id = tenant_id
+        self._owner_user_id = owner_user_id
+        self._persistent_goal_id = persistent_goal_id
+        self._lease_owner = lease_owner or f"ff:{campaign_id}"
+
+    def _load_persistent_goal_state(self) -> tuple[str | None, int, set[str], set[str]]:
+        """Read CAMP-C persistent_goals state, clamp DB budget, acquire lease, and load dedup keys on restart."""
+        if self._db is None or not self._tenant_id or not self._persistent_goal_id:
+            return (None, 0, set(), set())
+        with self._db.tx(tenant=self._tenant_id) as conn:
+            if self._owner_user_id:
+                row = conn.execute(
+                    """
+                    SELECT state, spent_micro_usd, budget_micro_usd, lease_owner, lease_expires_at
+                    FROM agent.persistent_goals
+                    WHERE tenant_id = %s::uuid AND id = %s::uuid AND owner_user_id = %s::uuid
+                    FOR UPDATE
+                    """,
+                    (self._tenant_id, self._persistent_goal_id, self._owner_user_id),
+                ).fetchone()
+            else:
+                row = conn.execute(
+                    """
+                    SELECT state, spent_micro_usd, budget_micro_usd, lease_owner, lease_expires_at
+                    FROM agent.persistent_goals
+                    WHERE tenant_id = %s::uuid AND id = %s::uuid
+                    FOR UPDATE
+                    """,
+                    (self._tenant_id, self._persistent_goal_id),
+                ).fetchone()
+            if row is None:
+                raise ScopeDenied(f"PERSISTENT_GOAL_NOT_FOUND:{self._persistent_goal_id}")
+            if row.get("budget_micro_usd") is not None:
+                self._max_budget = min(self._max_budget, int(row["budget_micro_usd"]))
+            cur_lease_owner = row.get("lease_owner")
+            cur_lease_exp = row.get("lease_expires_at")
+            if cur_lease_owner and cur_lease_owner != self._lease_owner and cur_lease_exp is not None:
+                now_row = conn.execute("SELECT now() AS ts").fetchone()
+                if now_row is not None and cur_lease_exp > now_row["ts"]:
+                    raise StateConflict(f"PERSISTENT_GOAL_LEASE_HELD:{cur_lease_owner}")
+            conn.execute(
+                """
+                UPDATE agent.persistent_goals
+                SET lease_owner = %s, lease_expires_at = now() + interval '5 minutes', updated_at = now()
+                WHERE tenant_id = %s::uuid AND id = %s::uuid
+                """,
+                (self._lease_owner, self._tenant_id, self._persistent_goal_id),
+            )
+            ev_rows = conn.execute(
+                """
+                SELECT logical_event_key, task_id
+                FROM agent.persistent_goal_events
+                WHERE tenant_id = %s::uuid AND goal_id = %s::uuid
+                """,
+                (self._tenant_id, self._persistent_goal_id),
+            ).fetchall()
+        prefix = f"ff:{self._campaign_id}:"
+        seen_items: set[str] = set()
+        seen_cycles: set[str] = set()
+        for r in ev_rows:
+            k = str(r["logical_event_key"])
+            if k.startswith(prefix):
+                seen_items.add(k[len(prefix) :])
+                seen_cycles.add(str(r["task_id"]))
+        return (str(row["state"]), int(row["spent_micro_usd"]), seen_items, seen_cycles)
+
+    def _checkpoint_persistent_goal(
+        self,
+        *,
+        item_id: str | None = None,
+        cycle_id: str | None = None,
+        spent_micro_usd: int,
+        integrated_count: int,
+        next_state: str | None = None,
+    ) -> bool:
+        """Persist logical work item dedup key + progress into CAMP-C persistent_goals."""
+        if self._db is None or not self._tenant_id or not self._persistent_goal_id:
+            return True
+        progress = min(1.0, float(integrated_count) / float(max(1, self._target_count)))
+        with self._db.tx(tenant=self._tenant_id) as conn:
+            inserted = True
+            if item_id is not None and cycle_id is not None:
+                res = conn.execute(
+                    """
+                    INSERT INTO agent.persistent_goal_events (tenant_id, goal_id, logical_event_key, task_id)
+                    VALUES (%s::uuid, %s::uuid, %s, %s)
+                    ON CONFLICT (tenant_id, goal_id, logical_event_key) DO NOTHING
+                    RETURNING logical_event_key
+                    """,
+                    (self._tenant_id, self._persistent_goal_id, f"ff:{self._campaign_id}:{item_id}", cycle_id),
+                ).fetchone()
+                inserted = res is not None
+            if next_state is not None:
+                conn.execute(
+                    """
+                    UPDATE agent.persistent_goals
+                    SET spent_micro_usd = GREATEST(spent_micro_usd, %s),
+                        completed_cycles = GREATEST(completed_cycles, %s),
+                        progress = GREATEST(progress, %s),
+                        state = %s,
+                        updated_at = now()
+                    WHERE tenant_id = %s::uuid AND id = %s::uuid
+                    """,
+                    (
+                        spent_micro_usd,
+                        integrated_count,
+                        progress,
+                        next_state,
+                        self._tenant_id,
+                        self._persistent_goal_id,
+                    ),
+                )
+            else:
+                conn.execute(
+                    """
+                    UPDATE agent.persistent_goals
+                    SET spent_micro_usd = GREATEST(spent_micro_usd, %s),
+                        completed_cycles = GREATEST(completed_cycles, %s),
+                        progress = GREATEST(progress, %s),
+                        updated_at = now()
+                    WHERE tenant_id = %s::uuid AND id = %s::uuid
+                    """,
+                    (
+                        spent_micro_usd,
+                        integrated_count,
+                        progress,
+                        self._tenant_id,
+                        self._persistent_goal_id,
+                    ),
+                )
+        return inserted
 
     def run_campaign(  # noqa: PLR0912, PLR0915
         self,
@@ -848,35 +1206,58 @@ class FeatureFactoryCoordinator:
         execute_work_item: Callable[[FeatureFactoryWorkItem], tuple[str, str, list[str], str, int]],
         stop_requested: Callable[[], bool] | None = None,
     ) -> FeatureFactoryOutcome:
-        """Execute approved logical work items with bounded concurrency and distinct current integrated receipts.
+        """Execute approved logical work items with bounded concurrency, CAMP-C persistence, and zero duplicate counting.
 
         `execute_work_item` returns `(status, cycle_id, evidence_refs, quality_gate_ref, cost_micro_usd)`
         where `status` is one of `INTEGRATED`, `UNKNOWN`, `FAILED`, `STOPPED`.
         """
-        by_id: dict[str, FeatureFactoryWorkItem] = {}
-        for item in items:
-            if item.logical_work_item_id in by_id:
-                continue  # Deduplicate duplicate submissions up front
-            by_id[item.logical_work_item_id] = item
-            self._scheduler.submit(item.logical_work_item_id, depends_on=item.depends_on)
-
-        integrated: dict[str, str] = {}
-        seen_cycle_ids: set[str] = set()
+        goal_state, prior_spent, prior_items, prior_cycles = self._load_persistent_goal_state()
+        integrated: dict[str, str] = {it: f"prior:{it}" for it in sorted(prior_items)}
+        seen_cycle_ids: set[str] = set(prior_cycles)
         seen_receipt_refs: set[str] = set()
         unknown_ids: list[str] = []
         failed_ids: list[str] = []
-        spent = 0
+        spent = prior_spent
         stopped_reason: str | None = None
 
-        while True:
+        if goal_state in ("paused", "cancelled"):
+            stopped_reason = "STOP_REQUESTED"
+        elif goal_state == "sleeping_budget":
+            stopped_reason = "QUOTA_EXHAUSTED"
+        elif goal_state == "completed":
+            stopped_reason = "TARGET_REACHED"
+
+        by_id: dict[str, FeatureFactoryWorkItem] = {}
+        for item in items:
+            if item.logical_work_item_id in by_id or item.logical_work_item_id in integrated:
+                continue  # Deduplicate duplicate or already-persisted submissions across restarts
+            by_id[item.logical_work_item_id] = item
+            # Strip already-integrated dependencies so downstream work items can proceed after restart
+            rem_deps = tuple(d for d in item.depends_on if d not in integrated)
+            self._scheduler.submit(item.logical_work_item_id, depends_on=rem_deps)
+
+        while stopped_reason is None:
             if stop_requested is not None and stop_requested():
+                stopped_reason = "STOP_REQUESTED"
+                self._checkpoint_persistent_goal(
+                    spent_micro_usd=spent, integrated_count=len(integrated), next_state="paused"
+                )
+                break
+            live_state, _, _, _ = self._load_persistent_goal_state()
+            if live_state in ("paused", "cancelled"):
                 stopped_reason = "STOP_REQUESTED"
                 break
             if len(integrated) >= self._target_count:
                 stopped_reason = "TARGET_REACHED"
+                self._checkpoint_persistent_goal(
+                    spent_micro_usd=spent, integrated_count=len(integrated), next_state="completed"
+                )
                 break
             if spent >= self._max_budget:
                 stopped_reason = "QUOTA_EXHAUSTED"
+                self._checkpoint_persistent_goal(
+                    spent_micro_usd=spent, integrated_count=len(integrated), next_state="sleeping_budget"
+                )
                 break
 
             ready = self._scheduler.claim_next_ready()
@@ -893,6 +1274,14 @@ class FeatureFactoryCoordinator:
                 if stopped_reason is not None:
                     for rem_id in ready[idx:]:
                         self._scheduler.park(rem_id, reason=stopped_reason)
+                    next_st = (
+                        "completed"
+                        if stopped_reason == "TARGET_REACHED"
+                        else ("sleeping_budget" if stopped_reason == "QUOTA_EXHAUSTED" else "paused")
+                    )
+                    self._checkpoint_persistent_goal(
+                        spent_micro_usd=spent, integrated_count=len(integrated), next_state=next_st
+                    )
                     break
 
                 status, cycle_id, ev_refs, gate_ref, cost = execute_work_item(by_id[item_id])
@@ -902,6 +1291,9 @@ class FeatureFactoryCoordinator:
                     stopped_reason = "UNKNOWN_EXTERNAL_EFFECT"
                     for rem_id in ready[idx:]:
                         self._scheduler.park(rem_id, reason=stopped_reason)
+                    self._checkpoint_persistent_goal(
+                        spent_micro_usd=spent, integrated_count=len(integrated), next_state="paused"
+                    )
                     break
                 if status == "INTEGRATED":
                     verified = self._verifier.passes(
@@ -917,10 +1309,20 @@ class FeatureFactoryCoordinator:
                         and not (receipt_set & seen_receipt_refs)
                     )
                     if verified and is_distinct:
-                        integrated[item_id] = cycle_id
-                        seen_cycle_ids.add(cycle_id)
-                        seen_receipt_refs.update(receipt_set)
-                        self._scheduler.complete(item_id)
+                        persisted_new = self._checkpoint_persistent_goal(
+                            item_id=item_id,
+                            cycle_id=cycle_id,
+                            spent_micro_usd=spent,
+                            integrated_count=len(integrated) + 1,
+                        )
+                        if persisted_new:
+                            integrated[item_id] = cycle_id
+                            seen_cycle_ids.add(cycle_id)
+                            seen_receipt_refs.update(receipt_set)
+                            self._scheduler.complete(item_id)
+                        else:
+                            failed_ids.append(item_id)
+                            self._scheduler.park(item_id, reason="DUPLICATE_PERSISTENT_GOAL_EVENT")
                     else:
                         failed_ids.append(item_id)
                         self._scheduler.park(item_id, reason="VERIFICATION_OR_DUPLICATE_RECEIPT_FAILED")
@@ -930,6 +1332,12 @@ class FeatureFactoryCoordinator:
 
             if stopped_reason is not None:
                 break
+
+        if stopped_reason is None and len(integrated) >= self._target_count:
+            stopped_reason = "TARGET_REACHED"
+            self._checkpoint_persistent_goal(
+                spent_micro_usd=spent, integrated_count=len(integrated), next_state="completed"
+            )
 
         return FeatureFactoryOutcome(
             campaign_id=self._campaign_id,
