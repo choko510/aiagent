@@ -53,9 +53,11 @@ resolve_rpc_keys = _GATES.resolve_rpc_keys
 _CAPABILITY_BY_OP: dict[str, str] = {
     "desktop_enumerate_windows": "desktop_enumerate",
     "desktop_capture_roi": "desktop_capture_roi",
-    "cua_get_window_state": "cua_action",
-    "chrome_tab_inspect": "chrome_action",
-    "project_discover": "build_recipe",
+    "cua_inspect": "cua_inspect",
+    "cua_get_window_state": "cua_inspect",
+    "chrome_inspect": "chrome_inspect",
+    "chrome_tab_inspect": "chrome_inspect",
+    "project_discover": "project_discover",
     "android_list_devices": "android_adb",
     "android_logcat_readonly": "android_adb",
     "desktop_input": "desktop_input",
@@ -98,11 +100,47 @@ _NATIVE_WORKSPACE_READONLY_OPS = frozenset(
 _WINDOW_BOUND_OPS = frozenset(
     {
         "desktop_capture_roi",
+        "cua_inspect",
         "cua_get_window_state",
         "desktop_input",
         "cua_action",
     }
 )
+
+_CUA_READONLY_INNER_OPS = frozenset({"list_windows", "get_window_state"})
+_POLICY_STRICTNESS: dict[RoutingPolicy, int] = {
+    RoutingPolicy.LOCAL_ONLY: 3,
+    RoutingPolicy.PREFER_LOCAL_ASK_CLOUD: 2,
+    RoutingPolicy.PREFER_LOCAL_ALLOW_CLOUD: 1,
+    RoutingPolicy.CLOUD_ONLY: 0,
+}
+
+
+def _validate_typed_operation_payload(operation: str, args: Mapping[str, Any]) -> None:
+    """R8-01: Strictly enforce read-only outer operation vs inner typed payload authority pre-send."""
+    if operation in ("cua_inspect", "cua_get_window_state") and "call" in args and args.get("call") is not None:
+        call = args.get("call")
+        if not isinstance(call, Mapping):
+            raise ExecutorFailed("CUA_READONLY_OP_CANNOT_EXECUTE_WRITE_CALL")
+        inner_op = str(call.get("op") or "").strip().lower()
+        if inner_op not in _CUA_READONLY_INNER_OPS:
+            raise ExecutorFailed("CUA_READONLY_OP_CANNOT_EXECUTE_WRITE_CALL")
+    if (
+        operation in ("chrome_inspect", "chrome_tab_inspect")
+        and "chromeOp" in args
+        and args.get("chromeOp") is not None
+    ):
+        chrome_op = args.get("chromeOp")
+        if not isinstance(chrome_op, Mapping):
+            raise ExecutorFailed("CHROME_INSPECT_MUST_BE_READONLY")
+        raw_op = chrome_op.get("op")
+        raw_kind = chrome_op.get("kind")
+        if raw_op is not None and str(raw_op).strip().lower() != "read":
+            raise ExecutorFailed("CHROME_INSPECT_MUST_BE_READONLY")
+        if raw_kind is not None and str(raw_kind).strip().lower() != "read":
+            raise ExecutorFailed("CHROME_INSPECT_MUST_BE_READONLY")
+        if raw_op is None and raw_kind is None:
+            raise ExecutorFailed("CHROME_INSPECT_MUST_BE_READONLY")
 
 
 def _valid_trusted_proxy_cidrs(raw: str | None) -> bool:
@@ -179,6 +217,7 @@ class DeviceExecutor:
         *,
         dispatcher: DeviceDispatcher | None = None,
         signer: DeviceAuthoritySigner | None = None,
+        cloud_fallback_handler: Any = None,
     ) -> None:
         self.db = db
         self.dispatcher_wired: bool = dispatcher is not None
@@ -206,6 +245,7 @@ class DeviceExecutor:
             else:
                 self.signer = DeviceAuthoritySigner()
         self.context: dict[str, dict[str, Any]] = {}
+        self.cloud_fallback_handler = cloud_fallback_handler
 
     def destination(self) -> Destination | None:
         return None  # Device actions flow over the authenticated device WSS channel, not HTTP proxy egress.
@@ -218,13 +258,70 @@ class DeviceExecutor:
         operation = str(args.get("operation") or "")
         if operation not in _CAPABILITY_BY_OP:
             raise ExecutorFailed("INVALID_DEVICE_OPERATION")
+        _validate_typed_operation_payload(operation, args)
         if device_id in ("", "auto") and bool(args.get("autoRoute") or device_id == "auto"):
             cap_kind = _CAPABILITY_BY_OP[operation]
-            raw_policy = str(args.get("routingPolicy") or "local_only").strip().lower()
-            try:
-                routing_policy = RoutingPolicy(raw_policy)
-            except ValueError as exc:
-                raise ExecutorFailed("INVALID_ROUTING_POLICY") from exc
+            # R8-05: Resolve canonical workspace & user-approved routing policy from DB (LLM args cannot relax policy).
+            with self.db.tx(tenant=claim.tenant_id) as c:
+                task_row = c.execute(
+                    "SELECT workspace_id FROM agent.tasks WHERE tenant_id=%s AND id=%s AND owner_user_id=%s",
+                    (claim.tenant_id, claim.task_id, claim.owner_user_id),
+                ).fetchone()
+                if task_row is None:
+                    raise ExecutorFailed("SCOPE_REVOKED")
+                canonical_ws_id = str(task_row["workspace_id"])
+                ho_row = c.execute(
+                    "SELECT routing_policy, status, transfer_state FROM agent.device_task_handoffs"
+                    " WHERE tenant_id=%s AND owner_user_id=%s AND task_id=%s",
+                    (claim.tenant_id, claim.owner_user_id, claim.task_id),
+                ).fetchone()
+                has_unresolved = (
+                    (
+                        ho_row is not None
+                        and (
+                            str(ho_row.get("status") or "") == "RECONCILIATION_REQUIRED"
+                            or str(ho_row.get("transfer_state") or "") == "UNKNOWN"
+                        )
+                    )
+                    or c.execute(
+                        "SELECT 1 FROM agent.device_dispatches d"
+                        " JOIN agent.tool_intents ti ON ti.tenant_id=d.tenant_id AND ti.id=d.tool_intent_id"
+                        " WHERE d.tenant_id=%s AND ti.task_id=%s AND d.status IN ('UNKNOWN','DISPATCHED') LIMIT 1",
+                        (claim.tenant_id, claim.task_id),
+                    ).fetchone()
+                    is not None
+                    or c.execute(
+                        "SELECT 1 FROM agent.tool_intents"
+                        " WHERE tenant_id=%s AND task_id=%s AND status_code IN ('UNKNOWN','SENDING') LIMIT 1",
+                        (claim.tenant_id, claim.task_id),
+                    ).fetchone()
+                    is not None
+                )
+            db_policy = (
+                RoutingPolicy(str(ho_row["routing_policy"]))
+                if ho_row is not None and ho_row.get("routing_policy")
+                else RoutingPolicy.LOCAL_ONLY
+            )
+            # LLM args may only request an equally strict or stricter policy, never relax DB policy.
+            raw_arg_policy = str(args.get("routingPolicy") or "").strip().lower()
+            if raw_arg_policy:
+                try:
+                    arg_policy = RoutingPolicy(raw_arg_policy)
+                except ValueError as exc:
+                    raise ExecutorFailed("INVALID_ROUTING_POLICY") from exc
+                routing_policy = (
+                    arg_policy if _POLICY_STRICTNESS[arg_policy] >= _POLICY_STRICTNESS[db_policy] else db_policy
+                )
+            else:
+                routing_policy = db_policy
+            allow_cloud = routing_policy in (
+                RoutingPolicy.PREFER_LOCAL_ALLOW_CLOUD,
+                RoutingPolicy.CLOUD_ONLY,
+            )
+            changes_privacy_or_billing = bool(
+                args.get("changesPrivacyOrBillingOnCloud", False)
+                or routing_policy in (RoutingPolicy.LOCAL_ONLY, RoutingPolicy.PREFER_LOCAL_ASK_CLOUD)
+            )
             routing_store = PostgresDeviceRoutingStore(self.db, router=LocalCloudRouter())
             decision = routing_store.route_for_task(
                 req=ExecutionRequirement(
@@ -236,17 +333,37 @@ class DeviceExecutor:
                     requires_gpu=bool(args.get("requiresGpu", False)),
                     requires_usb=bool(args.get("requiresUsb", False)),
                     min_ram_mb=int(args.get("minRamMb", 512)),
-                    allow_cloud_fallback=bool(args.get("allowCloudFallback", False)),
-                    workspace_id=str(args["workspaceId"]) if args.get("workspaceId") else None,
+                    allow_cloud_fallback=allow_cloud and not has_unresolved,
+                    workspace_id=canonical_ws_id,
                     routing_policy=routing_policy,
-                    changes_privacy_or_billing_on_cloud=bool(args.get("changesPrivacyOrBillingOnCloud", False)),
+                    changes_privacy_or_billing_on_cloud=changes_privacy_or_billing,
                 ),
                 task_id=claim.task_id,
             )
+            if has_unresolved and decision.target != RouteTarget.LOCAL_DEVICE:
+                raise ExecutorFailed("UNRESOLVED_UNKNOWN_EFFECT_BLOCKS_CLOUD_FALLBACK")
+            if routing_policy == RoutingPolicy.LOCAL_ONLY and decision.target != RouteTarget.LOCAL_DEVICE:
+                raise ExecutorFailed("NO_ELIGIBLE_DEVICE")
             if decision.target == RouteTarget.PAUSE_ASK_USER:
-                raise ExecutorFailed("DEVICE_ROUTING_PAUSE_ASK_USER")
+                return {
+                    "tool": tool,
+                    "deviceId": "cloud_pending_approval",
+                    "operation": operation,
+                    "workspaceId": canonical_ws_id,
+                    "routingTarget": "pause_ask_user",
+                    "routingRequiresApproval": True,
+                    "routingReason": decision.reason,
+                }
             if decision.target == RouteTarget.CLOUD_FALLBACK:
-                raise ExecutorFailed("DEVICE_ROUTING_CLOUD_FALLBACK")
+                return {
+                    "tool": tool,
+                    "deviceId": "cloud_fallback",
+                    "operation": operation,
+                    "workspaceId": canonical_ws_id,
+                    "routingTarget": "cloud_fallback",
+                    "routingRequiresApproval": False,
+                    "routingReason": decision.reason,
+                }
             if decision.target != RouteTarget.LOCAL_DEVICE or not decision.selected_device_id:
                 raise ExecutorFailed("NO_ELIGIBLE_DEVICE")
             device_id = decision.selected_device_id
@@ -371,6 +488,7 @@ class DeviceExecutor:
         cap_kind = _CAPABILITY_BY_OP.get(operation)
         if cap_kind is None:
             raise ExecutorFailed("UNKNOWN_DEVICE_OPERATION")
+        _validate_typed_operation_payload(operation, args)
 
         now_ms = int(time.time() * 1000)
         raw_exp = args.get("expiresAtMs")
@@ -409,8 +527,38 @@ class DeviceExecutor:
             if not control.scope_active(c, claim.tenant_id, claim.owner_user_id, workspace_id):
                 raise ExecutorFailed("SCOPE_REVOKED")
 
+            # R8-02: Canonical lock order (device_task_handoffs FOR SHARE -> device_identities FOR SHARE)
+            handoff_revision: int | None = None
+            has_ho_tbl = c.execute("SELECT to_regclass('agent.device_task_handoffs') AS reg", ()).fetchone()
+            if has_ho_tbl and has_ho_tbl["reg"] is not None:
+                ho = c.execute(
+                    "SELECT active_device_id, handoff_revision, status, transfer_state"
+                    " FROM agent.device_task_handoffs"
+                    " WHERE tenant_id=%s AND task_id=%s FOR SHARE",
+                    (claim.tenant_id, claim.task_id),
+                ).fetchone()
+                if ho is not None:
+                    if str(ho["status"]) == "RECONCILIATION_REQUIRED" or str(
+                        ho.get("transfer_state") or "COMMITTED"
+                    ) in (
+                        "PREPARING",
+                        "TRANSFERRED",
+                        "VERIFIED",
+                        "UNKNOWN",
+                    ):
+                        raise ExecutorFailed("HANDOFF_IN_PROGRESS_OR_RECONCILIATION_REQUIRED")
+                    if ho["active_device_id"] is not None and str(ho["active_device_id"]) != device_id:
+                        raise ExecutorFailed("STALE_HANDOFF_DEVICE")
+                    handoff_revision = int(ho["handoff_revision"])
+
+            # R8-04: Production NEVER treats NULL presence_lease_expires_at as valid.
+            lease_sql = (
+                "(presence_lease_expires_at IS NOT NULL AND presence_lease_expires_at > clock_timestamp()) AS lease_valid"
+                if config.profile() == "production"
+                else "(presence_lease_expires_at IS NULL OR presence_lease_expires_at > clock_timestamp()) AS lease_valid"
+            )
             dev = c.execute(
-                "SELECT *, (presence_lease_expires_at IS NULL OR presence_lease_expires_at > clock_timestamp()) AS lease_valid"
+                f"SELECT *, {lease_sql}"
                 " FROM agent.device_identities"
                 " WHERE tenant_id=%s AND owner_user_id=%s AND workspace_id=%s AND device_id=%s FOR SHARE",
                 (claim.tenant_id, claim.owner_user_id, workspace_id, device_id),
@@ -425,6 +573,15 @@ class DeviceExecutor:
                 raise ExecutorFailed("DEVICE_PAUSED")
             if not dev["online"] or not dev.get("lease_valid", True):
                 raise ExecutorFailed("DEVICE_OFFLINE")
+            # R8-04: Re-verify Cloud Consent ∩ Local Capability immediately before dispatch admission.
+            adv_caps = set(dev.get("advertised_capabilities") or [])
+            cap_rev = int(dev.get("capability_revision") or 0)
+            if (
+                (config.profile() == "production" or cap_rev > 0)
+                and cap_kind not in adv_caps
+                and operation not in adv_caps
+            ):
+                raise ExecutorFailed("DEVICE_CAPABILITY_NOT_ADVERTISED")
 
             bound_form = ctx.get("bound_form")
             if isinstance(bound_form, dict) and int(bound_form.get("deviceClaimEpoch", 0)) != int(
@@ -471,6 +628,7 @@ class DeviceExecutor:
                 connection_generation=int(dev["connection_generation"]),
                 revocation_generation=int(dev["revocation_generation"]),
                 now_ms=now_ms,
+                handoff_revision=handoff_revision,
             )
 
             dispatch_id = uuid7()
@@ -479,8 +637,8 @@ class DeviceExecutor:
                 "INSERT INTO agent.device_dispatches"
                 " (tenant_id, id, owner_user_id, workspace_id, device_id, tool_intent_id, run_id, attempt_id,"
                 "  device_claim_epoch, lease_epoch, operation, target_fingerprint, args_sha256, permit_nonce,"
-                "  window_identity, window_generation, status, expires_at)"
-                " VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,'PERMITTED',%s)",
+                "  window_identity, window_generation, handoff_revision, status, expires_at)"
+                " VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,'PERMITTED',%s)",
                 (
                     claim.tenant_id,
                     dispatch_id,
@@ -498,6 +656,7 @@ class DeviceExecutor:
                     permit_nonce,
                     args.get("windowIdentity"),
                     args.get("windowGeneration"),
+                    handoff_revision,
                     expires_at,
                 ),
             )
@@ -516,6 +675,7 @@ class DeviceExecutor:
             "arguments": args,
             "grant": grant_env,
             "startPermit": permit_env,
+            **({"handoffRevision": handoff_revision} if handoff_revision is not None else {}),
         }
         return claim.tenant_id, claim.owner_user_id, dispatch_id, envelope, device_pubkey
 
@@ -551,6 +711,68 @@ class DeviceExecutor:
         ctx = self.context.get(effect_key)
         if ctx is None:
             raise ExecutorFailed("NO_ADMISSION_CONTEXT")
+
+        # R8-05: Execute approved CLOUD_FALLBACK / post-approval PAUSE_ASK_USER without treating as ExecutorFailed
+        bound_form = ctx.get("bound_form")
+        if isinstance(bound_form, dict) and bound_form.get("routingTarget") in ("cloud_fallback", "pause_ask_user"):
+            if args.get("requiresUsb"):
+                raise ExecutorFailed("USB_OPERATION_CANNOT_RUN_ON_CLOUD")
+            if self.cloud_fallback_handler is None:
+                raise ExecutorFailed("CLOUD_FALLBACK_HANDLER_UNCONFIGURED")
+            claim = Claim(
+                tenant_id=str(ctx["tenant_id"]),
+                owner_user_id=str(ctx["owner_user_id"]),
+                task_id=str(ctx["task_id"]),
+                run_id=str(ctx["run_id"]),
+                lease_epoch=int(ctx["lease_epoch"]),
+                goal_revision=int(ctx["goal_revision"]),
+                worker_ref=str(ctx["worker_ref"]),
+                restore_incarnation=int(ctx["restore_incarnation"]),
+            )
+            with self.db.tx(tenant=claim.tenant_id) as c:
+                try:
+                    control.check_current(c, claim)
+                except control.ControlError as exc:
+                    raise ExecutorFailed(exc.code) from exc
+                ho_chk = c.execute(
+                    "SELECT routing_policy, status, transfer_state FROM agent.device_task_handoffs"
+                    " WHERE tenant_id=%s AND owner_user_id=%s AND task_id=%s",
+                    (claim.tenant_id, claim.owner_user_id, claim.task_id),
+                ).fetchone()
+                if ho_chk is not None:
+                    if str(ho_chk.get("routing_policy") or "") == RoutingPolicy.LOCAL_ONLY.value:
+                        raise ExecutorFailed("LOCAL_ONLY_POLICY_FORBIDS_CLOUD_FALLBACK")
+                    if (
+                        str(ho_chk.get("status") or "") == "RECONCILIATION_REQUIRED"
+                        or str(ho_chk.get("transfer_state") or "") == "UNKNOWN"
+                    ):
+                        raise ExecutorFailed("UNRESOLVED_UNKNOWN_EFFECT_BLOCKS_CLOUD_FALLBACK")
+                if (
+                    c.execute(
+                        "SELECT 1 FROM agent.device_dispatches d"
+                        " JOIN agent.tool_intents ti ON ti.tenant_id=d.tenant_id AND ti.id=d.tool_intent_id"
+                        " WHERE d.tenant_id=%s AND ti.task_id=%s AND d.status IN ('UNKNOWN','DISPATCHED') LIMIT 1",
+                        (claim.tenant_id, claim.task_id),
+                    ).fetchone()
+                    is not None
+                    or c.execute(
+                        "SELECT 1 FROM agent.tool_intents"
+                        " WHERE tenant_id=%s AND task_id=%s AND status_code IN ('UNKNOWN','SENDING')"
+                        " AND id <> %s LIMIT 1",
+                        (claim.tenant_id, claim.task_id, str(ctx["intent_id"])),
+                    ).fetchone()
+                    is not None
+                ):
+                    raise ExecutorFailed("UNRESOLVED_UNKNOWN_EFFECT_BLOCKS_CLOUD_FALLBACK")
+            cloud_res = self.cloud_fallback_handler(effect_key, args, ctx)
+            if asyncio.iscoroutine(cloud_res):
+                cloud_res = await cloud_res
+            return {
+                "receipt": f"cloud-fallback:{effect_key}"[:120],
+                "routedTarget": "cloud_fallback",
+                "routingReason": str(bound_form.get("routingReason") or ""),
+                "result": cloud_res,
+            }
 
         tenant_id, owner_user_id, dispatch_id, envelope, device_pubkey = await asyncio.to_thread(
             self._admit_and_mint_tx, ctx, args
@@ -590,6 +812,9 @@ class DeviceExecutor:
                     expected_dispatch_id=dispatch_id,
                     expected_operation=str(envelope["operation"]),
                     expected_args_sha256=str(envelope["argsSha256"]),
+                    expected_handoff_revision=(
+                        int(envelope["handoffRevision"]) if envelope.get("handoffRevision") is not None else None
+                    ),
                 )
                 sig_verified = True
         except DeviceDispatchError as exc:

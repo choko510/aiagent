@@ -2287,7 +2287,11 @@ class ToolGateway:
                         error="tool_budget_exceeded",
                     )
                 intent_id = uuid7()
-                status = "PENDING_APPROVAL" if spec.approval_required else "SENDING"
+                needs_approval = bool(
+                    spec.approval_required
+                    or (isinstance(bound_form, dict) and bound_form.get("routingRequiresApproval"))
+                )
+                status = "PENDING_APPROVAL" if needs_approval else "SENDING"
                 c.execute(
                     "INSERT INTO agent.tool_intents(tenant_id, id, task_id, run_id, tool_key, invocation_key,"
                     " request_sha256, safe_arguments_json, risk_class, goal_revision, status_code, stream)"
@@ -2308,7 +2312,7 @@ class ToolGateway:
                     ),
                 )
                 self._event(c, claim, "tool.intent_recorded", intent_id, {"tool": tool, "risk": spec.risk_class})
-                if spec.approval_required:
+                if needs_approval:
                     apr = uuid7()
                     if bound_form is not None and "method" in bound_form:
                         summary = (

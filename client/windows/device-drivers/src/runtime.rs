@@ -366,6 +366,85 @@ impl RealDriverContext {
         }
     }
 
+    /// Dynamically derives currently usable capability names from opt-in flags,
+    /// binary pin/digest verification, workspace scope, local consent, and readiness.
+    /// Unavailable or unconsented capabilities are never advertised.
+    pub fn advertised_capabilities(&self) -> Vec<&'static str> {
+        let mut caps = Vec::new();
+        if !self.config.is_active() || self.cancel_token.is_cancelled() {
+            return caps;
+        }
+        if self.build_workspace.is_some() {
+            caps.push("project_discover");
+            if self.config.native_exec.enabled {
+                caps.push("workspace_read_native");
+            }
+        }
+        if cfg!(windows) {
+            if self.capture_consent.allow_enumerate {
+                caps.push("desktop_enumerate");
+            }
+            if self.capture_consent.allow_capture_roi {
+                caps.push("desktop_capture_roi");
+            }
+            if self.desktop_input_consent.allow_input {
+                caps.push("desktop_input");
+            }
+        }
+        if self
+            .cua_binary
+            .as_ref()
+            .is_some_and(|pin| pin.verify().is_ok())
+        {
+            caps.push("cua_inspect");
+            if !self
+                .cua_policy
+                .desktop_targets
+                .allowed_process_names
+                .is_empty()
+            {
+                caps.push("cua_action");
+            }
+        }
+        if !self.chrome_policy.user_cancelled
+            && self
+                .chrome_binary
+                .as_ref()
+                .is_some_and(|pin| pin.verify().is_ok())
+        {
+            caps.push("chrome_inspect");
+            if !self.chrome_policy.allowed_origins.is_empty()
+                && !self.chrome_policy.allowed_tabs.is_empty()
+            {
+                caps.push("chrome_action");
+            }
+        }
+        if self
+            .build_workspace
+            .as_ref()
+            .is_some_and(|ws| ws.trusted_for_build)
+        {
+            caps.push("build_recipe");
+        }
+        if self
+            .adb_adapter
+            .as_ref()
+            .is_some_and(|adb| adb.adb_pin.verify().is_ok())
+        {
+            if self.adb_consent.allow_list || self.adb_consent.allow_logcat {
+                caps.push("android_adb");
+                caps.push("android_adb_read");
+            }
+            if self.adb_consent.allow_install || self.adb_consent.allow_launch {
+                if !caps.contains(&"android_adb") {
+                    caps.push("android_adb");
+                }
+                caps.push("android_adb_write");
+            }
+        }
+        caps
+    }
+
     /// Immediately cancels in-flight native operations/batches and purges all cached workspace entries.
     /// Must be invoked on Local Stop, Emergency Stop, or Revoke.
     pub fn trigger_local_stop(&self) {
@@ -683,6 +762,15 @@ impl RealDriverContext {
         target: &CuaTargetWindow,
         call: &CuaTypedCall,
     ) -> Result<DriverExecutionOutcome<Value>, GateError> {
+        if matches!(
+            dispatch.intent.operation,
+            DriverOperation::CuaInspect | DriverOperation::CuaGetWindowState
+        ) && !call.is_read_only()
+        {
+            return Err(GateError::ScopeMismatch(
+                "TYPED_OPERATION_AUTHORITY_MISMATCH: read-only CUA op cannot invoke write CuaTypedCall",
+            ));
+        }
         if !self.config.is_active() || !dispatch.status.real_drivers_enabled {
             return Err(GateError::Disabled("REAL_DRIVERS_DISABLED"));
         }
@@ -740,6 +828,15 @@ impl RealDriverContext {
         op: &ChromeTypedOp,
         timeout: Duration,
     ) -> Result<DriverExecutionOutcome<Value>, GateError> {
+        if matches!(
+            dispatch.intent.operation,
+            DriverOperation::ChromeInspect | DriverOperation::ChromeTabInspect
+        ) && !matches!(op, ChromeTypedOp::Read { .. })
+        {
+            return Err(GateError::ScopeMismatch(
+                "TYPED_OPERATION_AUTHORITY_MISMATCH: read-only Chrome op cannot invoke write ChromeTypedOp",
+            ));
+        }
         if !self.config.is_active() || !dispatch.status.real_drivers_enabled {
             return Err(GateError::Disabled("REAL_DRIVERS_DISABLED"));
         }
@@ -1054,6 +1151,7 @@ mod tests {
             expires_at_ms: Epoch(61_000),
             grant_nonce: "a".repeat(64),
             permit_nonce: None,
+            handoff_revision: None,
         };
         let permit_payload = DriverAuthorityPayload {
             kind: "START_PERMIT".into(),
@@ -1187,6 +1285,7 @@ mod tests {
                 expires_at_ms: Epoch(61_000),
                 grant_nonce: nonce.repeat(64),
                 permit_nonce: None,
+                handoff_revision: None,
             };
             let permit_pl = DriverAuthorityPayload {
                 kind: "START_PERMIT".into(),

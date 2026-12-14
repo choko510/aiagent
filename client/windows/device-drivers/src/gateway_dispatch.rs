@@ -17,8 +17,9 @@ use crate::project_adb::{
 };
 use crate::runtime::{NativeExecSnapshot, RealDriverContext};
 use crate::win32_driver::{
-    capture_window_roi, send_scoped_window_input, CaptureConsent, DesktopInputAction,
-    DesktopInputConsent, RoiRect, Win32PermittedTargets,
+    base64_encode, capture_window_roi, encode_bgra_to_png, send_scoped_window_input,
+    CaptureConsent, DesktopInputAction, DesktopInputConsent, RoiRect, Win32DriverError,
+    Win32PermittedTargets,
 };
 use crate::RealDriverConfig;
 use aiagent_device_core::identity::DeviceIdentity;
@@ -361,6 +362,7 @@ pub struct PreparedDispatch {
     dispatch_id: String,
     tool_intent_id: String,
     session_generation: u64,
+    handoff_revision: Option<u64>,
     intent: DriverActionIntent,
     snapshot: DispatchExecSnapshot,
     #[cfg(all(feature = "integration-fixture", debug_assertions))]
@@ -572,7 +574,6 @@ impl<E: EffectFencePort> GatewayDispatchHandler<E> {
     /// authorization/control state, permitted workspace, and active execution engine.
     /// Unavailable capabilities are never advertised.
     pub fn advertised_capabilities(&self) -> Vec<&'static str> {
-        let mut caps = Vec::new();
         let runtime_ready = self.status.real_drivers_enabled
             && self.status.online
             && !self.status.paused
@@ -582,13 +583,10 @@ impl<E: EffectFencePort> GatewayDispatchHandler<E> {
             && self.control.is_online_and_active()
             && !self.context.cancel_token.is_cancelled()
             && self.context.config.is_active();
-        if runtime_ready
-            && self.context.config.native_exec.enabled
-            && self.context.build_workspace.is_some()
-        {
-            caps.push("workspace_read_native");
+        if !runtime_ready {
+            return Vec::new();
         }
-        caps
+        self.context.advertised_capabilities()
     }
 
     /// Convenience JSON-string entrypoint for callers (such as `src-tauri`) that do not depend
@@ -658,6 +656,7 @@ impl<E: EffectFencePort> GatewayDispatchHandler<E> {
         identity: &I,
         dispatch_id: &str,
         intent: &DriverActionIntent,
+        handoff_revision: Option<u64>,
         result_json: Value,
     ) -> Result<Value, GateError> {
         let encoded_res = serde_json::to_vec(&result_json)
@@ -681,6 +680,7 @@ impl<E: EffectFencePort> GatewayDispatchHandler<E> {
             status: "COMPLETED".to_owned(),
             receipt: receipt_id.clone(),
             result_sha256: hex_digest(&Sha256::digest(&encoded_res)),
+            handoff_revision,
         };
         let payload_json = serde_json::to_string(&receipt_payload)
             .map_err(|_| GateError::Invalid("RECEIPT_SERIALIZE_FAILED"))?;
@@ -879,6 +879,7 @@ impl<E: EffectFencePort> GatewayDispatchHandler<E> {
                     identity,
                     dispatch_id,
                     &intent,
+                    grant_decoded.handoff_revision,
                     json!({"replayed": true}),
                 )?;
                 Ok(DispatchPrepOutcome::Immediate(res))
@@ -890,6 +891,7 @@ impl<E: EffectFencePort> GatewayDispatchHandler<E> {
                     dispatch_id: dispatch_id.to_owned(),
                     tool_intent_id: intent.tool_intent_id.clone(),
                     session_generation: self.status.active_scope.connection_generation.0,
+                    handoff_revision: grant_decoded.handoff_revision,
                     intent,
                     snapshot,
                     #[cfg(all(feature = "integration-fixture", debug_assertions))]
@@ -937,6 +939,7 @@ impl<E: EffectFencePort> GatewayDispatchHandler<E> {
                     identity,
                     &prepared.dispatch_id,
                     &prepared.intent,
+                    prepared.handoff_revision,
                     result_json,
                 ) {
                     Ok(val) => val,
@@ -1114,12 +1117,25 @@ fn execute_readonly_or_scoped_snapshot(
             let captured =
                 capture_window_roi(target_gen, roi, &snap.win32_targets, &snap.capture_consent)
                     .map_err(|e| GateError::DriverFailed(e.to_string()))?;
+            let png_bytes = encode_bgra_to_png(roi.width, roi.height, &captured.bgra_pixels)
+                .map_err(|e| GateError::DriverFailed(e.to_string()))?;
+            if png_bytes.len() > 4 * 1024 * 1024 {
+                return Err(GateError::DriverFailed("ROI_PNG_EXCEEDS_MAX_BYTES".into()));
+            }
+            let image_sha256 = hex_digest(&Sha256::digest(&png_bytes));
+            let image_png_base64 = base64_encode(&png_bytes);
             Ok(json!({
                 "readOnly": true,
                 "windowGeneration": captured.window_generation,
                 "dpi": captured.dpi,
+                "width": roi.width,
+                "height": roi.height,
                 "frameSha256": captured.frame_sha256,
                 "byteLen": captured.bgra_pixels.len(),
+                "imageMediaType": "image/png",
+                "imageSha256": image_sha256,
+                "imageByteLen": png_bytes.len(),
+                "imagePngBase64": image_png_base64,
             }))
         }
         DriverOperation::DesktopInput => {
@@ -1133,13 +1149,21 @@ fn execute_readonly_or_scoped_snapshot(
             let action_val = parsed_args.get("inputAction").unwrap_or(&parsed_args);
             let action: DesktopInputAction = serde_json::from_value(action_val.clone())
                 .map_err(|_| GateError::Invalid("INVALID_DESKTOP_INPUT_ACTION"))?;
+            if snap.cancel_token.is_cancelled() {
+                return Err(GateError::DriverUnknown(
+                    "EXECUTION_CANCELLED_IN_FLIGHT".into(),
+                ));
+            }
             let receipt = send_scoped_window_input(
                 target_gen,
                 &action,
                 &snap.win32_targets,
                 &snap.desktop_input_consent,
             )
-            .map_err(|e| GateError::DriverFailed(e.to_string()))?;
+            .map_err(|e| match e {
+                Win32DriverError::EffectUnknown(code) => GateError::DriverUnknown(code.to_owned()),
+                other => GateError::DriverFailed(other.to_string()),
+            })?;
             Ok(json!({
                 "windowGeneration": receipt.window_generation,
                 "actionKind": receipt.action_kind,
@@ -1168,6 +1192,15 @@ fn execute_readonly_or_scoped_snapshot(
                     .ok_or(GateError::Invalid("CUA_CALL_REQUIRED"))?,
             )
             .map_err(|_| GateError::Invalid("INVALID_CUA_CALL"))?;
+            if matches!(
+                intent.operation,
+                DriverOperation::CuaInspect | DriverOperation::CuaGetWindowState
+            ) && !call.is_read_only()
+            {
+                return Err(GateError::Invalid(
+                    "CUA_READONLY_OP_CANNOT_EXECUTE_WRITE_CALL",
+                ));
+            }
             if let Some(wb) = &intent.window_binding {
                 if wb.window_generation != target.window_generation {
                     return Err(GateError::WindowMismatch("CUA_WINDOW_GENERATION_MISMATCH"));
@@ -1516,6 +1549,7 @@ mod tests {
             expires_at_ms: Epoch(40_000),
             grant_nonce: "1".repeat(64),
             permit_nonce: None,
+            handoff_revision: None,
         };
         let permit_pl = DriverAuthorityPayload {
             kind: "START_PERMIT".to_owned(),
@@ -1772,6 +1806,7 @@ mod r9_worker_consistency_tests {
             expires_at_ms: Epoch(now_ms + 10_000),
             grant_nonce: hex_digest(&Sha256::digest(format!("gn-{dispatch_id}").as_bytes())),
             permit_nonce: None,
+            handoff_revision: None,
         };
         let mut permit_pl = grant_pl.clone();
         permit_pl.kind = "START_PERMIT".into();
@@ -2095,5 +2130,430 @@ mod r9_worker_consistency_tests {
         }
 
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+}
+
+#[cfg(test)]
+mod r8_authority_and_safety_tests {
+    use super::*;
+    use crate::authority_gate::{
+        canonical_json_bytes, verify_dispatch_receipt, DriverAuthorityPayload,
+        InMemoryJournalFence, SignedDispatchReceipt,
+    };
+    use crate::win32_driver::{
+        encode_bgra_to_png, verify_input_post_send, verify_input_preconditions,
+        DesktopInputSafetySnapshot, Win32DriverError,
+    };
+    use ed25519_dalek::{Signer, SigningKey};
+    use tempfile::tempdir;
+
+    struct R8Signer {
+        key: SigningKey,
+        device_id: String,
+    }
+
+    impl DispatchIdentity for R8Signer {
+        fn device_id(&self) -> &str {
+            &self.device_id
+        }
+        fn owner_user_id(&self) -> &str {
+            "user-r8"
+        }
+        fn tenant_id(&self) -> &str {
+            "tenant-r8"
+        }
+        fn device_identity_id(&self) -> &str {
+            "ident-r8"
+        }
+        fn os_user_sid(&self) -> &str {
+            "sid-r8"
+        }
+        fn revocation_generation(&self) -> u64 {
+            0
+        }
+        fn sign_receipt_bytes(&self, payload: &[u8]) -> [u8; 64] {
+            let mut msg = Vec::with_capacity(26 + payload.len());
+            msg.extend_from_slice(b"aiagent-device-receipt-v1\0");
+            msg.extend_from_slice(payload);
+            self.key.sign(&msg).to_bytes()
+        }
+    }
+
+    fn mk_r8_env(
+        server_key: &SigningKey,
+        signer: &R8Signer,
+        op: DriverOperation,
+        op_str: &str,
+        args: &Value,
+        grant_handoff_rev: Option<u64>,
+        permit_handoff_rev: Option<u64>,
+        intent_id: &str,
+    ) -> Value {
+        let args_bytes = canonical_json_bytes(args).unwrap();
+        let args_sha = hex_digest(&Sha256::digest(&args_bytes));
+        let grant_pl = DriverAuthorityPayload {
+            kind: "CLOUD_GRANT".into(),
+            device_id: signer.device_id.clone(),
+            user_id: signer.owner_user_id().into(),
+            tenant_id: signer.tenant_id().into(),
+            workspace_id: "ws-r8".into(),
+            run_id: "run-r8".into(),
+            attempt_id: "att-r8".into(),
+            tool_intent_id: intent_id.into(),
+            operation: op,
+            args_digest: args_sha.clone(),
+            window_identity: String::new(),
+            window_generation: String::new(),
+            device_claim_epoch: Epoch(1),
+            lease_epoch: Epoch(1),
+            goal_revision: Epoch(1),
+            restore_incarnation: Epoch(0),
+            connection_generation: Epoch(1),
+            policy_revision: Epoch(1),
+            revocation_generation: Epoch(0),
+            issued_at_ms: Epoch(10_000),
+            expires_at_ms: Epoch(50_000),
+            grant_nonce: hex_digest(&Sha256::digest(format!("gn-{intent_id}").as_bytes())),
+            permit_nonce: None,
+            handoff_revision: grant_handoff_rev,
+        };
+        let mut permit_pl = grant_pl.clone();
+        permit_pl.kind = "START_PERMIT".into();
+        permit_pl.permit_nonce = Some(hex_digest(&Sha256::digest(
+            format!("pn-{intent_id}").as_bytes(),
+        )));
+        permit_pl.expires_at_ms = Epoch(20_000);
+        permit_pl.handoff_revision = permit_handoff_rev;
+        let grant_env = SignedDriverEnvelope::sign_for_tests(server_key, &grant_pl).unwrap();
+        let permit_env = SignedDriverEnvelope::sign_for_tests(server_key, &permit_pl).unwrap();
+        json!({
+            "schemaVersion": "device-action/1",
+            "dispatchId": format!("disp-{intent_id}"),
+            "deviceId": signer.device_id,
+            "toolIntentId": intent_id,
+            "attemptId": "att-r8",
+            "operation": op_str,
+            "arguments": args,
+            "argsSha256": args_sha,
+            "grant": {
+                "payload": String::from_utf8(grant_env.raw_payload).unwrap(),
+                "signatureHex": hex_digest(&grant_env.signature),
+            },
+            "startPermit": {
+                "payload": String::from_utf8(permit_env.raw_payload).unwrap(),
+                "signatureHex": hex_digest(&permit_env.signature),
+            },
+        })
+    }
+
+    #[test]
+    fn r8_01_cua_readonly_operations_reject_write_payloads_pre_send_without_journal_effect() {
+        let server_key = SigningKey::from_bytes(&[71u8; 32]);
+        let signer = R8Signer {
+            key: SigningKey::from_bytes(&[72u8; 32]),
+            device_id: "dev-r8-1".into(),
+        };
+        let scope = DriverScopeBinding {
+            device_id: signer.device_id.clone(),
+            user_id: signer.owner_user_id().into(),
+            tenant_id: signer.tenant_id().into(),
+            workspace_id: "ws-r8".into(),
+            device_identity_id: signer.device_identity_id().into(),
+            os_user: signer.os_user_sid().into(),
+            run_id: "run-r8".into(),
+            task_id: "task-r8".into(),
+            attempt_id: "att-r8".into(),
+            device_claim_epoch: Epoch(1),
+            lease_epoch: Epoch(1),
+            goal_revision: Epoch(1),
+            restore_incarnation: Epoch(0),
+            connection_generation: Epoch(1),
+            policy_revision: Epoch(1),
+            revocation_generation: Epoch(0),
+        };
+        let status = DriverRuntimeStatus {
+            real_drivers_enabled: true,
+            online: true,
+            paused: false,
+            stopped: false,
+            emergency_stopped: false,
+            revoked: false,
+            server_verifying_key: server_key.verifying_key().to_bytes(),
+            active_scope: scope,
+        };
+        let mut ctx = RealDriverContext::default();
+        ctx.config.enabled = true;
+        let mut handler = GatewayDispatchHandler::new(status, ctx, InMemoryJournalFence::default());
+
+        let write_calls = [
+            json!({"op": "click", "window_generation": "wg-1", "element_ref": "btn-ok"}),
+            json!({"op": "type_text", "window_generation": "wg-1", "element_ref": "input-1", "text": "hello"}),
+            json!({"op": "scroll", "window_generation": "wg-1", "delta_y": -120}),
+            json!({"op": "press_key", "window_generation": "wg-1", "key": "Enter"}),
+        ];
+        for (idx, call) in write_calls.iter().enumerate() {
+            let args = json!({
+                "target": {
+                    "appId": "notepad",
+                    "processName": "notepad.exe",
+                    "windowGeneration": "wg-1",
+                    "browserLike": false,
+                    "deliveryMode": "native"
+                },
+                "call": call,
+            });
+            for (op, op_str) in [
+                (DriverOperation::CuaInspect, "cua_inspect"),
+                (DriverOperation::CuaGetWindowState, "cua_get_window_state"),
+            ] {
+                let intent_id = format!("intent-cua-ro-{op_str}-{idx}");
+                let env = mk_r8_env(
+                    &server_key,
+                    &signer,
+                    op,
+                    op_str,
+                    &args,
+                    Some(1),
+                    Some(1),
+                    &intent_id,
+                );
+                let res = handler.handle_dispatch(&signer, &env, 12_000);
+                assert_eq!(res["status"], "REJECTED_PRE_SEND", "res={res}");
+                assert!(
+                    res["error"]
+                        .as_str()
+                        .unwrap_or("")
+                        .contains("CUA_READONLY_OP_CANNOT_EXECUTE_WRITE_CALL"),
+                    "unexpected error: {res}"
+                );
+                assert_eq!(handler.fence.state(&intent_id).unwrap(), None);
+            }
+        }
+    }
+
+    #[test]
+    fn r8_02_handoff_revision_propagates_to_receipt_and_rejects_mismatch() {
+        let dir = tempdir().unwrap();
+        std::fs::write(dir.path().join("note.txt"), "handoff-ok\n").unwrap();
+        let server_key = SigningKey::from_bytes(&[73u8; 32]);
+        let signer = R8Signer {
+            key: SigningKey::from_bytes(&[74u8; 32]),
+            device_id: "dev-r8-2".into(),
+        };
+        let scope = DriverScopeBinding {
+            device_id: signer.device_id.clone(),
+            user_id: signer.owner_user_id().into(),
+            tenant_id: signer.tenant_id().into(),
+            workspace_id: "ws-r8".into(),
+            device_identity_id: signer.device_identity_id().into(),
+            os_user: signer.os_user_sid().into(),
+            run_id: "run-r8".into(),
+            task_id: "task-r8".into(),
+            attempt_id: "att-r8".into(),
+            device_claim_epoch: Epoch(1),
+            lease_epoch: Epoch(1),
+            goal_revision: Epoch(1),
+            restore_incarnation: Epoch(0),
+            connection_generation: Epoch(1),
+            policy_revision: Epoch(1),
+            revocation_generation: Epoch(0),
+        };
+        let status = DriverRuntimeStatus {
+            real_drivers_enabled: true,
+            online: true,
+            paused: false,
+            stopped: false,
+            emergency_stopped: false,
+            revoked: false,
+            server_verifying_key: server_key.verifying_key().to_bytes(),
+            active_scope: scope,
+        };
+        let mut ctx = RealDriverContext::default();
+        ctx.config.enabled = true;
+        ctx.config.native_exec.enabled = true;
+        ctx.build_workspace =
+            Some(TrustedProjectRoot::open_permitted("ws-r8".into(), dir.path(), false).unwrap());
+        let mut handler = GatewayDispatchHandler::new(status, ctx, InMemoryJournalFence::default());
+
+        let args = json!({
+            "workspaceId": "ws-r8",
+            "nativePayload": {"op": "read_file", "path": "note.txt"},
+        });
+        // Mismatched handoff_revision between CLOUD_GRANT and START_PERMIT -> rejected pre-send
+        let bad_env = mk_r8_env(
+            &server_key,
+            &signer,
+            DriverOperation::NativeReadFile,
+            "native_read_file",
+            &args,
+            Some(3),
+            Some(2),
+            "intent-ho-mismatch",
+        );
+        let bad = handler.handle_dispatch(&signer, &bad_env, 12_000);
+        assert_eq!(bad["status"], "REJECTED_PRE_SEND", "bad={bad}");
+
+        // Matching handoff_revision=3 -> propagated into signed receipt
+        let ok_env = mk_r8_env(
+            &server_key,
+            &signer,
+            DriverOperation::NativeReadFile,
+            "native_read_file",
+            &args,
+            Some(3),
+            Some(3),
+            "intent-ho-ok",
+        );
+        let ok = handler.handle_dispatch(&signer, &ok_env, 12_000);
+        assert_eq!(ok["status"], "COMPLETED", "ok={ok}");
+        let verified = verify_dispatch_receipt(
+            signer.key.verifying_key().to_bytes(),
+            &SignedDispatchReceipt {
+                receipt_id: ok["receipt"].as_str().unwrap().to_owned(),
+                payload_json: ok["receiptPayload"].as_str().unwrap().to_owned(),
+                signature_hex: ok["receiptSignatureHex"].as_str().unwrap().to_owned(),
+            },
+        )
+        .unwrap();
+        assert_eq!(verified.handoff_revision, Some(3));
+    }
+
+    #[test]
+    fn r8_06_win32_input_preconditions_and_partial_or_changed_target_unknown() {
+        use crate::win32_driver::{WindowInfo, WindowRect, WindowSensitivity};
+
+        let mut permitted = Win32PermittedTargets::default();
+        permitted.allow_process("notepad.exe").unwrap();
+        let consent = DesktopInputConsent { allow_input: true };
+        let base_win = WindowInfo {
+            hwnd: 1001,
+            pid: 4242,
+            tid: 1,
+            process_name: "notepad.exe".into(),
+            executable_path: Some("C:\\Windows\\System32\\notepad.exe".into()),
+            class_name: "Notepad".into(),
+            title: "notes.txt - Notepad".into(),
+            rect: WindowRect {
+                left: 0,
+                top: 0,
+                right: 800,
+                bottom: 600,
+            },
+            dpi: 96,
+            monitor_id: "monitor-1".into(),
+            is_foreground: true,
+            is_visible: true,
+            is_minimized: false,
+            display_affinity: 0,
+            process_start_time_100ns: 100,
+            window_generation: "gen-notepad-1".into(),
+            sensitivity: WindowSensitivity::Permitted,
+        };
+        let click = DesktopInputAction::Click { x: 100, y: 100 };
+        let healthy = DesktopInputSafetySnapshot {
+            desktop_name: "Default".into(),
+            target_window: base_win.clone(),
+            foreground_hwnd: 1001,
+            point_owner_root_hwnd: Some(1001),
+        };
+        assert!(verify_input_preconditions(
+            "gen-notepad-1",
+            &click,
+            &permitted,
+            &consent,
+            &healthy
+        )
+        .is_ok());
+
+        // Secure desktop / UAC / Lock screen -> rejected fail-closed
+        let mut secure = healthy.clone();
+        secure.desktop_name = "Winlogon".into();
+        assert!(matches!(
+            verify_input_preconditions("gen-notepad-1", &click, &permitted, &consent, &secure),
+            Err(Win32DriverError::NonInteractiveSession(
+                "SECURE_OR_LOCKED_DESKTOP"
+            ))
+        ));
+
+        // Sensitive window (e.g. password manager / elevated) -> rejected fail-closed
+        let mut sensitive = healthy.clone();
+        sensitive.target_window.process_name = "1password.exe".into();
+        assert!(matches!(
+            verify_input_preconditions("gen-notepad-1", &click, &permitted, &consent, &sensitive),
+            Err(Win32DriverError::BlockedTarget(
+                "TARGET_WINDOW_SENSITIVE_OR_BLOCKED"
+            ))
+        ));
+
+        // Occluded by another top-level window -> rejected fail-closed
+        let mut occluded = healthy.clone();
+        occluded.point_owner_root_hwnd = Some(9999);
+        assert!(matches!(
+            verify_input_preconditions("gen-notepad-1", &click, &permitted, &consent, &occluded),
+            Err(Win32DriverError::BlockedTarget("TARGET_WINDOW_OCCLUDED"))
+        ));
+
+        // Partial SendInput -> EffectUnknown (distinct from Failed)
+        let partial =
+            verify_input_post_send(4, 2, &base_win, "Default", &base_win, 1001, &permitted)
+                .unwrap_err();
+        assert!(partial.is_unknown());
+        assert_eq!(
+            partial,
+            Win32DriverError::EffectUnknown("PARTIAL_SEND_INPUT")
+        );
+
+        // Post-send foreground/target change -> EffectUnknown
+        let changed =
+            verify_input_post_send(4, 4, &base_win, "Default", &base_win, 2002, &permitted)
+                .unwrap_err();
+        assert!(changed.is_unknown());
+        assert_eq!(
+            changed,
+            Win32DriverError::EffectUnknown("TARGET_CHANGED_AFTER_INPUT")
+        );
+
+        // Post-send desktop switch (e.g. UAC appeared) -> EffectUnknown
+        let desktop_changed =
+            verify_input_post_send(4, 4, &base_win, "Winlogon", &base_win, 1001, &permitted)
+                .unwrap_err();
+        assert!(desktop_changed.is_unknown());
+        assert_eq!(
+            desktop_changed,
+            Win32DriverError::EffectUnknown("DESKTOP_CHANGED_AFTER_INPUT")
+        );
+    }
+
+    #[test]
+    fn r8_07_png_encoder_and_dynamic_capability_advertisement() {
+        // 2x2 BGRA image -> valid PNG signature + IHDR + IEND
+        let bgra = vec![
+            0, 0, 255, 255, 0, 255, 0, 255, 255, 0, 0, 255, 255, 255, 255, 255,
+        ];
+        let png = encode_bgra_to_png(2, 2, &bgra).unwrap();
+        assert_eq!(&png[0..8], b"\x89PNG\r\n\x1a\n");
+        assert_eq!(&png[12..16], b"IHDR");
+
+        let dir = tempdir().unwrap();
+        let mut ctx = RealDriverContext::default();
+        assert!(ctx.advertised_capabilities().is_empty());
+
+        ctx.config.enabled = true;
+        ctx.build_workspace =
+            Some(TrustedProjectRoot::open_permitted("ws-cap".into(), dir.path(), true).unwrap());
+        assert!(ctx.advertised_capabilities().contains(&"build_recipe"));
+
+        // Untrusted workspace drops build_recipe immediately
+        ctx.build_workspace =
+            Some(TrustedProjectRoot::open_permitted("ws-cap".into(), dir.path(), false).unwrap());
+        assert!(!ctx.advertised_capabilities().contains(&"build_recipe"));
+
+        // Stop/cancel drops all capabilities
+        ctx.config.native_exec.enabled = true;
+        assert!(ctx
+            .advertised_capabilities()
+            .contains(&"workspace_read_native"));
+        ctx.trigger_local_stop();
+        assert!(ctx.advertised_capabilities().is_empty());
     }
 }

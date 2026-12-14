@@ -1095,6 +1095,8 @@ def build_device_router(
                 free_ram_mb=body.freeRamMb,
                 healthy=body.healthy,
                 lease_ttl_s=body.leaseTtlSeconds,
+                allow_mark_online=False,
+                workspace_id=s.workspace_id,
             )
         except HandoffError as exc:
             msg = str(exc)
@@ -1169,7 +1171,9 @@ def build_device_router(
     def get_task_handoff(task_id: str, s: S) -> dict[str, Any]:
         _require_non_production_management()
         store = PostgresDeviceRoutingStore(get_db(), router=LocalCloudRouter())
-        rec = store.get_task_handoff(tenant_id=s.tenant_id, owner_user_id=s.user_id, task_id=task_id)
+        rec = store.get_task_handoff(
+            tenant_id=s.tenant_id, owner_user_id=s.user_id, task_id=task_id, workspace_id=s.workspace_id
+        )
         if rec is None:
             raise HTTPException(404, detail={"error": "HANDOFF_NOT_FOUND"})
         return {"handoff": _serialize_handoff(rec)}
@@ -1191,6 +1195,7 @@ def build_device_router(
                 artifact_refs=body.artifactRefs,
                 transfer_payload=body.transferPayload,
                 grant_expires_at_ms=body.grantExpiresAtMs,
+                workspace_id=s.workspace_id,
             )
         except HandoffError as exc:
             msg = str(exc)

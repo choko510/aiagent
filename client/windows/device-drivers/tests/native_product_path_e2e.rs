@@ -64,6 +64,7 @@ fn make_signed_dispatch(
         expires_at_ms: Epoch(61_000),
         grant_nonce: nonce_ch.repeat(64),
         permit_nonce: None,
+        handoff_revision: None,
     };
     let permit_pl = DriverAuthorityPayload {
         kind: "START_PERMIT".to_owned(),
@@ -615,7 +616,7 @@ fn r7_gateway_dispatch_handler_live_capabilities_concurrent_revoke_and_disconnec
     );
     assert_eq!(
         handler.advertised_capabilities(),
-        vec!["workspace_read_native"]
+        vec!["project_discover", "workspace_read_native"]
     );
 
     // Pause drops capability, resume restores it
@@ -624,7 +625,7 @@ fn r7_gateway_dispatch_handler_live_capabilities_concurrent_revoke_and_disconnec
     handler.set_paused(false);
     assert_eq!(
         handler.advertised_capabilities(),
-        vec!["workspace_read_native"]
+        vec!["project_discover", "workspace_read_native"]
     );
 
     // 1. Tampered arguments rejected pre-send via handle_dispatch_json_str
@@ -840,7 +841,7 @@ fn r7_gateway_dispatch_handler_live_capabilities_concurrent_revoke_and_disconnec
         GatewayDispatchHandler::new(status_disc, ctx_disc, LocalJournalFence::new(journal_disc));
     assert_eq!(
         disc_handler.advertised_capabilities(),
-        vec!["workspace_read_native"]
+        vec!["project_discover", "workspace_read_native"]
     );
     disc_handler.control_handle().trigger_disconnect();
     assert!(disc_handler.advertised_capabilities().is_empty());

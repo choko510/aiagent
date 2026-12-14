@@ -3879,6 +3879,12 @@ def create_app(
                 async def rust_web_root_nomodule() -> FileResponse:
                     return _serve_rust_asset("fallback-nomodule.js")
 
+                @app.get("/asset-manifest.json", include_in_schema=False)
+                async def rust_web_asset_manifest() -> FileResponse:
+                    resp = _serve_rust_asset("asset-manifest.json", immutable=False)
+                    resp.headers["Cache-Control"] = "no-store"
+                    return resp
+
                 @app.get("/pkg/{asset_path:path}", include_in_schema=False)
                 async def rust_web_root_pkg(asset_path: str) -> FileResponse:
                     return _serve_rust_asset(f"pkg/{asset_path}", immutable=True)

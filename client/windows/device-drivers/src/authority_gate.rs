@@ -231,6 +231,8 @@ pub struct DriverAuthorityPayload {
     pub expires_at_ms: Epoch,
     pub grant_nonce: String,
     pub permit_nonce: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub handoff_revision: Option<u64>,
 }
 
 impl DriverAuthorityPayload {
@@ -728,6 +730,52 @@ pub(crate) enum AdmitOutcome {
     AlreadyCompletedLocal,
 }
 
+/// Pre-send authority check ensuring outer read-only `DriverOperation`s can never
+/// carry inner write payloads (`CuaTypedCall::Click`/`TypeText`/`Scroll`/`PressKey`
+/// or non-`Read` `ChromeTypedOp`), eliminating any possibility of side effects.
+pub fn validate_typed_operation_payload(
+    operation: DriverOperation,
+    args_bytes: &[u8],
+) -> Result<(), GateError> {
+    if !matches!(
+        operation,
+        DriverOperation::CuaInspect
+            | DriverOperation::CuaGetWindowState
+            | DriverOperation::ChromeInspect
+            | DriverOperation::ChromeTabInspect
+    ) {
+        return Ok(());
+    }
+    let parsed: serde_json::Value = serde_json::from_slice(args_bytes)
+        .map_err(|_| GateError::Invalid("INVALID_ARGUMENTS_JSON"))?;
+    match operation {
+        DriverOperation::CuaInspect | DriverOperation::CuaGetWindowState => {
+            if let Some(call_val) = parsed.get("call") {
+                let call: crate::cua_driver::CuaTypedCall =
+                    serde_json::from_value(call_val.clone())
+                        .map_err(|_| GateError::Invalid("INVALID_CUA_CALL"))?;
+                if !call.is_read_only() {
+                    return Err(GateError::Invalid(
+                        "CUA_READONLY_OP_CANNOT_EXECUTE_WRITE_CALL",
+                    ));
+                }
+            }
+        }
+        DriverOperation::ChromeInspect | DriverOperation::ChromeTabInspect => {
+            if let Some(op_val) = parsed.get("chromeOp") {
+                let op: crate::chrome_driver::ChromeTypedOp =
+                    serde_json::from_value(op_val.clone())
+                        .map_err(|_| GateError::Invalid("INVALID_CHROME_OP"))?;
+                if !matches!(op, crate::chrome_driver::ChromeTypedOp::Read { .. }) {
+                    return Err(GateError::Invalid("CHROME_INSPECT_MUST_BE_READONLY"));
+                }
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
 pub(crate) fn admit_and_begin<E: EffectFencePort>(
     status: &DriverRuntimeStatus,
     fence: &mut E,
@@ -759,6 +807,7 @@ pub(crate) fn admit_and_begin<E: EffectFencePort>(
     if computed_args_digest != intent.args_digest {
         return Err(GateError::Invalid("ARGS_DIGEST_MISMATCH"));
     }
+    validate_typed_operation_payload(intent.operation, &intent.args_bytes)?;
     if intent.operation.requires_window_binding() {
         let Some(wb) = &intent.window_binding else {
             return Err(GateError::WindowMismatch("WINDOW_BINDING_REQUIRED"));
@@ -916,6 +965,9 @@ fn grant_env_and_permit(
     if permit.grant_nonce != grant.grant_nonce {
         return Err(GateError::ScopeMismatch("PERMIT_GRANT_NONCE_MISMATCH"));
     }
+    if permit.handoff_revision != grant.handoff_revision {
+        return Err(GateError::ScopeMismatch("HANDOFF_REVISION_MISMATCH"));
+    }
 
     let intent_win_id = intent
         .window_binding
@@ -997,6 +1049,8 @@ pub struct DispatchReceiptPayload {
     pub status: String,
     pub receipt: String,
     pub result_sha256: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub handoff_revision: Option<u64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -1014,6 +1068,26 @@ pub fn sign_dispatch_receipt(
     status: &str,
     receipt_id: &str,
     result_bytes: &[u8],
+) -> Result<SignedDispatchReceipt, GateError> {
+    sign_dispatch_receipt_with_handoff(
+        signing_key,
+        dispatch_id,
+        intent,
+        status,
+        receipt_id,
+        result_bytes,
+        None,
+    )
+}
+
+pub fn sign_dispatch_receipt_with_handoff(
+    signing_key: &SigningKey,
+    dispatch_id: &str,
+    intent: &DriverActionIntent,
+    status: &str,
+    receipt_id: &str,
+    result_bytes: &[u8],
+    handoff_revision: Option<u64>,
 ) -> Result<SignedDispatchReceipt, GateError> {
     if !valid_non_empty(dispatch_id, 128)
         || !valid_non_empty(receipt_id, 120)
@@ -1039,6 +1113,7 @@ pub fn sign_dispatch_receipt(
         status: status.to_owned(),
         receipt: receipt_id.to_owned(),
         result_sha256: hex_digest(&Sha256::digest(result_bytes)),
+        handoff_revision,
     };
     let payload_json = serde_json::to_string(&payload)
         .map_err(|_| GateError::Invalid("RECEIPT_SERIALIZE_FAILED"))?;
@@ -1163,6 +1238,7 @@ mod tests {
             expires_at_ms: Epoch(expires_ms),
             grant_nonce: grant_nonce.into(),
             permit_nonce: permit_nonce.map(str::to_owned),
+            handoff_revision: None,
         }
     }
 

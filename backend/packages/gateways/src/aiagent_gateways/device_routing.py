@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import time
@@ -9,6 +10,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from enum import StrEnum
+from pathlib import Path
 from typing import Any
 
 from aiagent_core.db import Database
@@ -267,6 +269,10 @@ class TaskHandoffRecord:
     checkpoint_sha256: str = ""
     artifact_refs: tuple[dict[str, Any], ...] = ()
     status: str = "ACTIVE"
+    transfer_state: str = "COMMITTED"
+    pending_target_device_id: str | None = None
+    handoff_grant_digest: str | None = None
+    restored_workspace_digest: str | None = None
 
 
 class CrossDeviceHandoffManager:
@@ -347,6 +353,8 @@ class PostgresDeviceRoutingStore:
         free_ram_mb: int = 2048,
         healthy: bool = True,
         lease_ttl_s: int = 120,
+        allow_mark_online: bool = True,
+        workspace_id: str | None = None,
     ) -> dict[str, Any]:
         if capability_revision < 0:
             raise ValueError("capability_revision must be >= 0")
@@ -358,15 +366,38 @@ class PostgresDeviceRoutingStore:
         caps = sorted({str(c).strip() for c in advertised_capabilities if str(c).strip()})
         sdks = sorted({str(s).strip() for s in sdk_tags if str(s).strip()})
         usbs = sorted({str(u).strip() for u in usb_devices if str(u).strip()})
+        cap_digest = hashlib.sha256(
+            json.dumps(
+                {
+                    "capabilities": caps,
+                    "osName": clean_os,
+                    "sdkTags": sdks,
+                    "hasGpu": bool(has_gpu),
+                    "usbDevices": usbs,
+                    "freeRamMb": int(free_ram_mb),
+                    "healthy": bool(healthy),
+                },
+                sort_keys=True,
+                separators=(",", ":"),
+            ).encode("utf-8")
+        ).hexdigest()
         lease_until = datetime.now(UTC) + timedelta(seconds=lease_ttl_s)
 
         with self.db.tx(tenant=tenant_id) as c:
-            dev = c.execute(
-                "SELECT id, revoked, emergency_stopped, paused, capability_revision"
-                " FROM agent.device_identities"
-                " WHERE tenant_id=%s AND owner_user_id=%s AND device_id=%s FOR UPDATE",
-                (tenant_id, owner_user_id, device_id),
-            ).fetchone()
+            if workspace_id is not None:
+                dev = c.execute(
+                    "SELECT id, revoked, emergency_stopped, paused, online, capability_revision, capability_digest"
+                    " FROM agent.device_identities"
+                    " WHERE tenant_id=%s AND owner_user_id=%s AND workspace_id=%s AND device_id=%s FOR UPDATE",
+                    (tenant_id, owner_user_id, workspace_id, device_id),
+                ).fetchone()
+            else:
+                dev = c.execute(
+                    "SELECT id, revoked, emergency_stopped, paused, online, capability_revision, capability_digest"
+                    " FROM agent.device_identities"
+                    " WHERE tenant_id=%s AND owner_user_id=%s AND device_id=%s FOR UPDATE",
+                    (tenant_id, owner_user_id, device_id),
+                ).fetchone()
             if dev is None:
                 raise HandoffError("DEVICE_NOT_FOUND")
             if dev["revoked"]:
@@ -376,19 +407,25 @@ class PostgresDeviceRoutingStore:
             cur_rev = int(dev["capability_revision"])
             if capability_revision < cur_rev:
                 raise HandoffError(f"STALE_CAPABILITY_REVISION:{capability_revision}<{cur_rev}")
+            if capability_revision == cur_rev:
+                existing_digest = dev.get("capability_digest")
+                if existing_digest is not None and str(existing_digest) != cap_digest:
+                    raise HandoffError(f"CAPABILITY_REVISION_CONFLICT:{capability_revision}")
+            next_online = True if allow_mark_online else bool(dev["online"])
             row = c.execute(
                 """
                 UPDATE agent.device_identities
                    SET advertised_capabilities = %s,
                        capability_revision = %s,
+                       capability_digest = %s,
                        os_name = %s,
                        sdk_tags = %s,
                        has_gpu = %s,
                        usb_devices = %s,
                        free_ram_mb = %s,
                        healthy = %s,
-                       presence_lease_expires_at = %s,
-                       online = true,
+                       presence_lease_expires_at = CASE WHEN %s THEN %s ELSE presence_lease_expires_at END,
+                       online = %s,
                        last_seen_at = now(),
                        updated_at = now()
                  WHERE tenant_id = %s AND owner_user_id = %s AND device_id = %s
@@ -399,13 +436,16 @@ class PostgresDeviceRoutingStore:
                 (
                     caps,
                     capability_revision,
+                    cap_digest,
                     clean_os,
                     sdks,
                     bool(has_gpu),
                     usbs,
                     int(free_ram_mb),
                     bool(healthy),
+                    bool(allow_mark_online),
                     lease_until,
+                    next_online,
                     tenant_id,
                     owner_user_id,
                     device_id,
@@ -447,7 +487,7 @@ class PostgresDeviceRoutingStore:
                 SELECT device_id, workspace_id, os_name, sdk_tags, has_gpu, usb_devices,
                        free_ram_mb, online, healthy, paused, emergency_stopped, revoked,
                        advertised_capabilities, capability_revision,
-                       (presence_lease_expires_at IS NULL OR presence_lease_expires_at > clock_timestamp()) AS lease_valid
+                       (presence_lease_expires_at IS NOT NULL AND presence_lease_expires_at > clock_timestamp()) AS lease_valid
                   FROM agent.device_identities
                  WHERE tenant_id = %s AND owner_user_id = %s{ws_clause}
                  ORDER BY device_id ASC
@@ -475,9 +515,8 @@ class PostgresDeviceRoutingStore:
             did = str(d["device_id"])
             granted = granted_by_dev.get(did, set())
             advertised = set(d["advertised_capabilities"] or [])
-            # Live advertised capabilities intersect with granted consents; if device has advertised caps,
-            # only mutually advertised & granted capabilities are routable.
-            effective_caps = (granted & advertised) if advertised else granted
+            # R8-04: Empty advertisement means NO capabilities; require Cloud Consent ∩ Local Capability.
+            effective_caps = granted & advertised
             is_stopped = bool(d["revoked"]) or bool(d["emergency_stopped"]) or bool(d["paused"])
             if bool(d["emergency_stopped"]):
                 self.router.emergency_stop(did)
@@ -568,6 +607,16 @@ class PostgresDeviceRoutingStore:
             checkpoint_sha256=str(row["checkpoint_sha256"]),
             artifact_refs=refs,
             status=str(row["status"]),
+            transfer_state=str(row.get("transfer_state") or "COMMITTED"),
+            pending_target_device_id=(
+                str(row["pending_target_device_id"]) if row.get("pending_target_device_id") is not None else None
+            ),
+            handoff_grant_digest=(
+                str(row["handoff_grant_digest"]) if row.get("handoff_grant_digest") is not None else None
+            ),
+            restored_workspace_digest=(
+                str(row["restored_workspace_digest"]) if row.get("restored_workspace_digest") is not None else None
+            ),
         )
 
     def register_task_handoff(
@@ -596,6 +645,13 @@ class PostgresDeviceRoutingStore:
             ).fetchone()
             if task is None or str(task["owner_user_id"]) != owner_user_id or str(task["workspace_id"]) != workspace_id:
                 raise HandoffError("TASK_SCOPE_MISMATCH")
+            if run_id is not None:
+                run_row = c.execute(
+                    "SELECT id FROM agent.runs WHERE tenant_id=%s AND id=%s AND task_id=%s",
+                    (tenant_id, run_id, task_id),
+                ).fetchone()
+                if run_row is None:
+                    raise HandoffError("RUN_SCOPE_MISMATCH")
             if active_device_id is not None:
                 dev = c.execute(
                     "SELECT revoked, emergency_stopped, paused FROM agent.device_identities"
@@ -640,15 +696,440 @@ class PostgresDeviceRoutingStore:
         tenant_id: str,
         owner_user_id: str,
         task_id: str,
+        workspace_id: str | None = None,
     ) -> TaskHandoffRecord | None:
         with self.db.tx(tenant=tenant_id) as c:
-            row = c.execute(
-                "SELECT * FROM agent.device_task_handoffs WHERE tenant_id=%s AND owner_user_id=%s AND task_id=%s",
-                (tenant_id, owner_user_id, task_id),
-            ).fetchone()
+            if workspace_id is not None:
+                row = c.execute(
+                    "SELECT * FROM agent.device_task_handoffs"
+                    " WHERE tenant_id=%s AND owner_user_id=%s AND workspace_id=%s AND task_id=%s",
+                    (tenant_id, owner_user_id, workspace_id, task_id),
+                ).fetchone()
+            else:
+                row = c.execute(
+                    "SELECT * FROM agent.device_task_handoffs WHERE tenant_id=%s AND owner_user_id=%s AND task_id=%s",
+                    (tenant_id, owner_user_id, task_id),
+                ).fetchone()
         if row is None:
             return None
         return self._row_to_record(row)
+
+    def _verify_canonical_artifacts_tx(
+        self,
+        c: Any,
+        *,
+        tenant_id: str,
+        owner_user_id: str,
+        workspace_id: str,
+        task_id: str,
+        run_id: str | None,
+        artifact_refs: Sequence[Mapping[str, Any]],
+    ) -> None:
+        if not artifact_refs:
+            return
+        has_gen_tbl = c.execute("SELECT to_regclass('agent.generated_artifacts') AS reg", ()).fetchone()
+        if not has_gen_tbl or has_gen_tbl["reg"] is None:
+            return
+        for ref in artifact_refs:
+            art_id = str(ref.get("artifactId") or "")
+            art_sha = str(ref.get("sha256") or "").lower()
+            if not is_uuid7(art_id):
+                continue
+            row = c.execute(
+                "SELECT tenant_id, owner_user_id, workspace_id, task_id, run_id,"
+                " content_sha256, status, revoked_at, (expires_at > now()) AS not_expired"
+                " FROM agent.generated_artifacts WHERE tenant_id=%s AND id=%s",
+                (tenant_id, art_id),
+            ).fetchone()
+            if row is None:
+                raise HandoffError(f"ARTIFACT_NOT_FOUND:{art_id}")
+            if str(row["owner_user_id"]) != owner_user_id:
+                raise HandoffError("ARTIFACT_OWNER_MISMATCH")
+            if str(row["workspace_id"]) != workspace_id:
+                raise HandoffError("ARTIFACT_WORKSPACE_MISMATCH")
+            if row.get("task_id") is not None and str(row["task_id"]) != task_id:
+                raise HandoffError("ARTIFACT_TASK_MISMATCH")
+            if run_id is not None and row.get("run_id") is not None and str(row["run_id"]) != run_id:
+                raise HandoffError("ARTIFACT_RUN_MISMATCH")
+            if str(row.get("status") or "") == "revoked" or row.get("revoked_at") is not None:
+                raise HandoffError("ARTIFACT_REVOKED")
+            if not bool(row.get("not_expired", True)):
+                raise HandoffError("ARTIFACT_EXPIRED")
+            if str(row["content_sha256"]).lower() != art_sha:
+                raise HandoffError("ARTIFACT_DIGEST_MISMATCH")
+
+    def _verify_canonical_checkpoint_tx(
+        self,
+        c: Any,
+        *,
+        tenant_id: str,
+        task_id: str,
+        run_id: str | None,
+        checkpoint_id: str,
+        checkpoint_sha256: str,
+    ) -> None:
+        if not is_uuid7(checkpoint_id):
+            return
+        has_cp_tbl = c.execute("SELECT to_regclass('agent.run_checkpoints') AS reg", ()).fetchone()
+        if not has_cp_tbl or has_cp_tbl["reg"] is None:
+            return
+        row = c.execute(
+            "SELECT task_id, run_id, snapshot_sha256 FROM agent.run_checkpoints WHERE tenant_id=%s AND id=%s",
+            (tenant_id, checkpoint_id),
+        ).fetchone()
+        if row is None:
+            raise HandoffError(f"CHECKPOINT_NOT_FOUND:{checkpoint_id}")
+        if str(row["task_id"]) != task_id:
+            raise HandoffError("CHECKPOINT_TASK_MISMATCH")
+        if run_id is not None and str(row["run_id"]) != run_id:
+            raise HandoffError("CHECKPOINT_RUN_MISMATCH")
+        if str(row["snapshot_sha256"]).lower() != checkpoint_sha256.lower():
+            raise HandoffError("CHECKPOINT_DIGEST_MISMATCH")
+
+    def _has_unresolved_effects_tx(self, c: Any, *, tenant_id: str, task_id: str) -> bool:
+        unresolved_dispatch = c.execute(
+            """
+            SELECT d.id
+              FROM agent.device_dispatches d
+              JOIN agent.tool_intents ti
+                ON ti.tenant_id = d.tenant_id AND ti.id = d.tool_intent_id
+             WHERE d.tenant_id = %s
+               AND ti.task_id = %s
+               AND d.status IN ('UNKNOWN', 'DISPATCHED')
+             LIMIT 1
+            """,
+            (tenant_id, task_id),
+        ).fetchone()
+        unresolved_intent = c.execute(
+            """
+            SELECT id
+              FROM agent.tool_intents
+             WHERE tenant_id = %s
+               AND task_id = %s
+               AND status_code IN ('UNKNOWN', 'SENDING')
+             LIMIT 1
+            """,
+            (tenant_id, task_id),
+        ).fetchone()
+        return unresolved_dispatch is not None or unresolved_intent is not None
+
+    def _validate_target_device_tx(
+        self,
+        c: Any,
+        *,
+        tenant_id: str,
+        owner_user_id: str,
+        workspace_id: str,
+        to_device_id: str,
+    ) -> None:
+        target_dev = c.execute(
+            """
+            SELECT online, healthy, paused, emergency_stopped, revoked,
+                   (presence_lease_expires_at IS NOT NULL AND presence_lease_expires_at > clock_timestamp()) AS lease_valid
+              FROM agent.device_identities
+             WHERE tenant_id = %s AND owner_user_id = %s AND workspace_id = %s AND device_id = %s
+             FOR SHARE
+            """,
+            (tenant_id, owner_user_id, workspace_id, to_device_id),
+        ).fetchone()
+        if target_dev is None:
+            raise HandoffError("TARGET_DEVICE_NOT_FOUND_OR_SCOPE_MISMATCH")
+        if target_dev["revoked"]:
+            raise HandoffError("TARGET_DEVICE_REVOKED")
+        if target_dev["emergency_stopped"]:
+            raise HandoffError("TARGET_DEVICE_EMERGENCY_STOPPED")
+        if target_dev["paused"]:
+            raise HandoffError("TARGET_DEVICE_PAUSED")
+        if not target_dev["online"] or not target_dev["healthy"] or not target_dev["lease_valid"]:
+            raise HandoffError("TARGET_DEVICE_OFFLINE_OR_UNHEALTHY")
+
+    def begin_handoff_transfer(
+        self,
+        *,
+        tenant_id: str,
+        owner_user_id: str,
+        task_id: str,
+        from_device_id: str,
+        to_device_id: str,
+        expected_revision: int,
+        new_checkpoint_id: str,
+        new_checkpoint_sha256: str,
+        workspace_id: str | None = None,
+        artifact_refs: Sequence[Mapping[str, Any]] | None = None,
+        transfer_payload: Mapping[str, Any] | None = None,
+        handoff_grant: Mapping[str, Any] | None = None,
+        grant_verifying_key: bytes | None = None,
+    ) -> TaskHandoffRecord:
+        """Durable lifecycle step 1 (PREPARING): lock handoff, verify authority/grant/artifacts, fence dispatches."""
+        cp_sha = new_checkpoint_sha256.strip().lower()
+        if not _HEX64_RE.match(cp_sha):
+            raise HandoffError("new_checkpoint_sha256 must be a valid 64-hex SHA-256 digest")
+        if transfer_payload is not None:
+            _validate_no_forbidden_keys(transfer_payload)
+
+        reconcile_needed = False
+        updated: Any = None
+        with self.db.tx(tenant=tenant_id) as c:
+            rec = c.execute(
+                "SELECT * FROM agent.device_task_handoffs WHERE tenant_id=%s AND task_id=%s FOR UPDATE",
+                (tenant_id, task_id),
+            ).fetchone()
+            if rec is None:
+                raise HandoffError(f"task {task_id!r} not found")
+            if str(rec["owner_user_id"]) != owner_user_id:
+                raise HandoffError("OWNER_MISMATCH_ON_HANDOFF")
+            rec_ws = str(rec["workspace_id"])
+            if workspace_id is not None and rec_ws != workspace_id:
+                raise HandoffError("WORKSPACE_SCOPE_MISMATCH")
+            if (
+                str(rec["status"]) == "RECONCILIATION_REQUIRED"
+                or str(rec.get("transfer_state") or "COMMITTED") == "UNKNOWN"
+            ):
+                raise HandoffError("HANDOFF_RECONCILIATION_REQUIRED")
+            if str(rec.get("transfer_state") or "COMMITTED") in ("PREPARING", "TRANSFERRED", "VERIFIED"):
+                raise HandoffError("HANDOFF_ALREADY_IN_PROGRESS")
+            if str(rec["active_device_id"] or "") != from_device_id:
+                raise HandoffError(
+                    f"stale device {from_device_id!r}; active owner is {str(rec['active_device_id'] or '')!r}"
+                )
+            if int(rec["handoff_revision"]) != int(expected_revision):
+                raise HandoffError(
+                    f"CAS revision mismatch: expected {expected_revision}, got {int(rec['handoff_revision'])}"
+                )
+            validated_refs = (
+                _validate_artifact_refs(artifact_refs, expected_workspace_id=rec_ws)
+                if artifact_refs is not None
+                else list(rec["artifact_refs_json"] or [])
+            )
+            rec_run_id = str(rec["run_id"]) if rec.get("run_id") is not None else None
+            self._verify_canonical_checkpoint_tx(
+                c,
+                tenant_id=tenant_id,
+                task_id=task_id,
+                run_id=rec_run_id,
+                checkpoint_id=new_checkpoint_id,
+                checkpoint_sha256=cp_sha,
+            )
+            self._verify_canonical_artifacts_tx(
+                c,
+                tenant_id=tenant_id,
+                owner_user_id=owner_user_id,
+                workspace_id=rec_ws,
+                task_id=task_id,
+                run_id=rec_run_id,
+                artifact_refs=validated_refs,
+            )
+            if self._has_unresolved_effects_tx(c, tenant_id=tenant_id, task_id=task_id):
+                c.execute(
+                    "UPDATE agent.device_task_handoffs SET status='RECONCILIATION_REQUIRED', updated_at=now()"
+                    " WHERE tenant_id=%s AND task_id=%s",
+                    (tenant_id, task_id),
+                )
+                reconcile_needed = True
+            else:
+                grant_digest: str | None = None
+                grant_exp: datetime | None = None
+                if handoff_grant is not None:
+                    from .device_dispatch import verify_signed_handoff_grant
+
+                    refs_sha = hashlib.sha256(
+                        json.dumps(validated_refs, sort_keys=True, separators=(",", ":")).encode("utf-8")
+                    ).hexdigest()
+                    if grant_verifying_key is None:
+                        raise HandoffError("HANDOFF_GRANT_KEY_MISSING")
+                    try:
+                        verified = verify_signed_handoff_grant(
+                            grant_verifying_key,
+                            dict(handoff_grant),
+                            expected_tenant_id=tenant_id,
+                            expected_owner_user_id=owner_user_id,
+                            expected_workspace_id=rec_ws,
+                            expected_task_id=task_id,
+                            expected_from_device_id=from_device_id,
+                            expected_to_device_id=to_device_id,
+                            expected_revision=expected_revision,
+                            expected_checkpoint_id=new_checkpoint_id,
+                            expected_checkpoint_sha256=cp_sha,
+                            expected_artifact_refs_sha256=refs_sha,
+                            expected_run_id=rec_run_id,
+                        )
+                    except ValueError as exc:
+                        raise HandoffError(str(exc)) from exc
+                    grant_digest = str(verified["digest"])
+                    grant_exp = datetime.fromtimestamp(int(verified["expiresAtMs"]) / 1000.0, tz=UTC)
+                self._validate_target_device_tx(
+                    c,
+                    tenant_id=tenant_id,
+                    owner_user_id=owner_user_id,
+                    workspace_id=rec_ws,
+                    to_device_id=to_device_id,
+                )
+                updated = c.execute(
+                    """
+                    UPDATE agent.device_task_handoffs
+                       SET transfer_state = 'PREPARING',
+                           pending_target_device_id = %s,
+                           pending_checkpoint_id = %s,
+                           pending_checkpoint_sha256 = %s,
+                           handoff_grant_digest = %s,
+                           handoff_grant_expires_at = %s,
+                           artifact_refs_json = %s::jsonb,
+                           updated_at = now()
+                     WHERE tenant_id = %s AND task_id = %s AND handoff_revision = %s
+                    RETURNING *
+                    """,
+                    (
+                        to_device_id,
+                        new_checkpoint_id,
+                        cp_sha,
+                        grant_digest,
+                        grant_exp,
+                        json.dumps(validated_refs),
+                        tenant_id,
+                        task_id,
+                        expected_revision,
+                    ),
+                ).fetchone()
+        if reconcile_needed:
+            raise HandoffError("UNRESOLVED_UNKNOWN_EFFECT: reconcile before handoff")
+        if updated is None:
+            raise HandoffError("CAS_CONFLICT")
+        return self._row_to_record(updated)
+
+    def mark_handoff_transferred(
+        self,
+        *,
+        tenant_id: str,
+        owner_user_id: str,
+        task_id: str,
+        expected_revision: int,
+    ) -> TaskHandoffRecord:
+        """Durable lifecycle step 2 (PREPARING -> TRANSFERRED)."""
+        with self.db.tx(tenant=tenant_id) as c:
+            updated = c.execute(
+                """
+                UPDATE agent.device_task_handoffs
+                   SET transfer_state = 'TRANSFERRED', updated_at = now()
+                 WHERE tenant_id = %s AND owner_user_id = %s AND task_id = %s
+                   AND handoff_revision = %s AND transfer_state = 'PREPARING'
+                RETURNING *
+                """,
+                (tenant_id, owner_user_id, task_id, expected_revision),
+            ).fetchone()
+            if updated is None:
+                raise HandoffError("INVALID_HANDOFF_TRANSFER_STATE")
+        return self._row_to_record(updated)
+
+    def verify_and_commit_handoff(
+        self,
+        *,
+        tenant_id: str,
+        owner_user_id: str,
+        task_id: str,
+        expected_revision: int,
+        new_checkpoint_id: str,
+        new_checkpoint_sha256: str,
+        restored_workspace_digest: str,
+        workspace_id: str | None = None,
+    ) -> TaskHandoffRecord:
+        """Durable lifecycle steps 3-4 (TRANSFERRED -> VERIFIED -> COMMITTED) with CAS revision bump."""
+        cp_sha = new_checkpoint_sha256.strip().lower()
+        ws_sha = restored_workspace_digest.strip().lower()
+        if not _HEX64_RE.match(cp_sha) or not _HEX64_RE.match(ws_sha):
+            raise HandoffError("INVALID_DIGEST")
+        with self.db.tx(tenant=tenant_id) as c:
+            rec = c.execute(
+                "SELECT * FROM agent.device_task_handoffs"
+                " WHERE tenant_id=%s AND owner_user_id=%s AND task_id=%s FOR UPDATE",
+                (tenant_id, owner_user_id, task_id),
+            ).fetchone()
+            if rec is None:
+                raise HandoffError(f"task {task_id!r} not found")
+            if workspace_id is not None and str(rec["workspace_id"]) != workspace_id:
+                raise HandoffError("WORKSPACE_SCOPE_MISMATCH")
+            if int(rec["handoff_revision"]) != int(expected_revision) or str(rec["transfer_state"]) != "TRANSFERRED":
+                raise HandoffError("INVALID_HANDOFF_TRANSFER_STATE")
+            if rec.get("pending_checkpoint_id") is not None and str(rec["pending_checkpoint_id"]) != new_checkpoint_id:
+                raise HandoffError("CHECKPOINT_ID_MISMATCH")
+            if (
+                rec.get("pending_checkpoint_sha256") is not None
+                and str(rec["pending_checkpoint_sha256"]).lower() != cp_sha
+            ):
+                raise HandoffError("CHECKPOINT_DIGEST_MISMATCH")
+            self._verify_canonical_checkpoint_tx(
+                c,
+                tenant_id=tenant_id,
+                task_id=task_id,
+                run_id=str(rec["run_id"]) if rec.get("run_id") is not None else None,
+                checkpoint_id=new_checkpoint_id,
+                checkpoint_sha256=cp_sha,
+            )
+            if rec.get("handoff_grant_expires_at") is not None and rec["handoff_grant_expires_at"] <= datetime.now(UTC):
+                c.execute(
+                    "UPDATE agent.device_task_handoffs SET transfer_state='UNKNOWN', status='RECONCILIATION_REQUIRED', updated_at=now()"
+                    " WHERE tenant_id=%s AND task_id=%s",
+                    (tenant_id, task_id),
+                )
+                expired = True
+            else:
+                expired = False
+                target_id = str(rec["pending_target_device_id"] or "")
+                self._validate_target_device_tx(
+                    c,
+                    tenant_id=tenant_id,
+                    owner_user_id=owner_user_id,
+                    workspace_id=str(rec["workspace_id"]),
+                    to_device_id=target_id,
+                )
+                # Transition VERIFIED -> COMMITTED atomically with CAS revision bump
+                updated = c.execute(
+                    """
+                    UPDATE agent.device_task_handoffs
+                       SET active_device_id = pending_target_device_id,
+                           pending_target_device_id = NULL,
+                           pending_checkpoint_id = NULL,
+                           pending_checkpoint_sha256 = NULL,
+                           handoff_revision = handoff_revision + 1,
+                           checkpoint_id = %s,
+                           checkpoint_sha256 = %s,
+                           restored_workspace_digest = %s,
+                           transfer_state = 'COMMITTED',
+                           status = 'ACTIVE',
+                           updated_at = now()
+                     WHERE tenant_id = %s AND task_id = %s AND handoff_revision = %s AND transfer_state = 'TRANSFERRED'
+                    RETURNING *
+                    """,
+                    (new_checkpoint_id, cp_sha, ws_sha, tenant_id, task_id, expected_revision),
+                ).fetchone()
+        if expired:
+            raise HandoffError("EXPIRED_GRANT")
+        if updated is None:
+            raise HandoffError("CAS_CONFLICT")
+        return self._row_to_record(updated)
+
+    def mark_handoff_unknown(
+        self,
+        *,
+        tenant_id: str,
+        owner_user_id: str,
+        task_id: str,
+    ) -> TaskHandoffRecord:
+        """Persist UNKNOWN transfer state + RECONCILIATION_REQUIRED on mid-transfer crash or digest mismatch."""
+        with self.db.tx(tenant=tenant_id) as c:
+            updated = c.execute(
+                """
+                UPDATE agent.device_task_handoffs
+                   SET transfer_state = 'UNKNOWN',
+                       status = 'RECONCILIATION_REQUIRED',
+                       updated_at = now()
+                 WHERE tenant_id = %s AND owner_user_id = %s AND task_id = %s
+                RETURNING *
+                """,
+                (tenant_id, owner_user_id, task_id),
+            ).fetchone()
+            if updated is None:
+                raise HandoffError(f"task {task_id!r} not found")
+        return self._row_to_record(updated)
 
     def handoff_task(
         self,
@@ -664,6 +1145,10 @@ class PostgresDeviceRoutingStore:
         artifact_refs: Sequence[Mapping[str, Any]] | None = None,
         transfer_payload: Mapping[str, Any] | None = None,
         grant_expires_at_ms: int | None = None,
+        workspace_id: str | None = None,
+        handoff_grant: Mapping[str, Any] | None = None,
+        grant_verifying_key: bytes | None = None,
+        restored_workspace_digest: str | None = None,
     ) -> TaskHandoffRecord:
         if grant_expires_at_ms is not None and int(grant_expires_at_ms) <= int(time.time() * 1000):
             raise HandoffError("EXPIRED_GRANT")
@@ -673,6 +1158,8 @@ class PostgresDeviceRoutingStore:
         if transfer_payload is not None:
             _validate_no_forbidden_keys(transfer_payload)
 
+        reconcile_needed = False
+        updated: Any = None
         with self.db.tx(tenant=tenant_id) as c:
             rec = c.execute(
                 "SELECT * FROM agent.device_task_handoffs WHERE tenant_id=%s AND task_id=%s FOR UPDATE",
@@ -682,6 +1169,16 @@ class PostgresDeviceRoutingStore:
                 raise HandoffError(f"task {task_id!r} not found")
             if str(rec["owner_user_id"]) != owner_user_id:
                 raise HandoffError("OWNER_MISMATCH_ON_HANDOFF")
+            rec_ws = str(rec["workspace_id"])
+            if workspace_id is not None and rec_ws != workspace_id:
+                raise HandoffError("WORKSPACE_SCOPE_MISMATCH")
+            if (
+                str(rec["status"]) == "RECONCILIATION_REQUIRED"
+                or str(rec.get("transfer_state") or "COMMITTED") == "UNKNOWN"
+            ):
+                raise HandoffError("HANDOFF_RECONCILIATION_REQUIRED")
+            if str(rec.get("transfer_state") or "COMMITTED") in ("PREPARING", "TRANSFERRED", "VERIFIED"):
+                raise HandoffError("HANDOFF_ALREADY_IN_PROGRESS")
             if str(rec["active_device_id"] or "") != from_device_id:
                 raise HandoffError(
                     f"stale device {from_device_id!r}; active owner is {str(rec['active_device_id'] or '')!r}"
@@ -691,93 +1188,115 @@ class PostgresDeviceRoutingStore:
                     f"CAS revision mismatch: expected {expected_revision}, got {int(rec['handoff_revision'])}"
                 )
 
-            workspace_id = str(rec["workspace_id"])
             validated_refs = (
-                _validate_artifact_refs(artifact_refs, expected_workspace_id=workspace_id)
+                _validate_artifact_refs(artifact_refs, expected_workspace_id=rec_ws)
                 if artifact_refs is not None
                 else list(rec["artifact_refs_json"] or [])
             )
+            rec_run_id = str(rec["run_id"]) if rec.get("run_id") is not None else None
+            self._verify_canonical_checkpoint_tx(
+                c,
+                tenant_id=tenant_id,
+                task_id=task_id,
+                run_id=rec_run_id,
+                checkpoint_id=new_checkpoint_id,
+                checkpoint_sha256=cp_sha,
+            )
+            self._verify_canonical_artifacts_tx(
+                c,
+                tenant_id=tenant_id,
+                owner_user_id=owner_user_id,
+                workspace_id=rec_ws,
+                task_id=task_id,
+                run_id=rec_run_id,
+                artifact_refs=validated_refs,
+            )
 
             # Check canonical Effect/Dispatch authority for any unresolved UNKNOWN / SENDING / DISPATCHED effects.
-            unresolved_dispatch = c.execute(
-                """
-                SELECT d.id, d.status
-                  FROM agent.device_dispatches d
-                  JOIN agent.tool_intents ti
-                    ON ti.tenant_id = d.tenant_id AND ti.id = d.tool_intent_id
-                 WHERE d.tenant_id = %s
-                   AND ti.task_id = %s
-                   AND d.status IN ('UNKNOWN', 'DISPATCHED')
-                 LIMIT 1
-                """,
-                (tenant_id, task_id),
-            ).fetchone()
-            unresolved_intent = c.execute(
-                """
-                SELECT id, status_code
-                  FROM agent.tool_intents
-                 WHERE tenant_id = %s
-                   AND task_id = %s
-                   AND status_code IN ('UNKNOWN', 'SENDING')
-                 LIMIT 1
-                """,
-                (tenant_id, task_id),
-            ).fetchone()
-            if unresolved_dispatch is not None or unresolved_intent is not None:
+            if self._has_unresolved_effects_tx(c, tenant_id=tenant_id, task_id=task_id):
                 c.execute(
                     "UPDATE agent.device_task_handoffs SET status='RECONCILIATION_REQUIRED', updated_at=now()"
                     " WHERE tenant_id=%s AND task_id=%s",
                     (tenant_id, task_id),
                 )
-                raise HandoffError("UNRESOLVED_UNKNOWN_EFFECT: reconcile before handoff")
+                reconcile_needed = True
+            else:
+                grant_digest: str | None = None
+                grant_exp: datetime | None = None
+                if handoff_grant is not None:
+                    from .device_dispatch import verify_signed_handoff_grant
 
-            # Verify target device authority, owner/workspace binding, health, online, and presence lease.
-            target_dev = c.execute(
-                """
-                SELECT online, healthy, paused, emergency_stopped, revoked,
-                       (presence_lease_expires_at IS NULL OR presence_lease_expires_at > clock_timestamp()) AS lease_valid
-                  FROM agent.device_identities
-                 WHERE tenant_id = %s AND owner_user_id = %s AND workspace_id = %s AND device_id = %s
-                 FOR SHARE
-                """,
-                (tenant_id, owner_user_id, workspace_id, to_device_id),
-            ).fetchone()
-            if target_dev is None:
-                raise HandoffError("TARGET_DEVICE_NOT_FOUND_OR_SCOPE_MISMATCH")
-            if target_dev["revoked"]:
-                raise HandoffError("TARGET_DEVICE_REVOKED")
-            if target_dev["emergency_stopped"]:
-                raise HandoffError("TARGET_DEVICE_EMERGENCY_STOPPED")
-            if target_dev["paused"]:
-                raise HandoffError("TARGET_DEVICE_PAUSED")
-            if not target_dev["online"] or not target_dev["healthy"] or not target_dev["lease_valid"]:
-                raise HandoffError("TARGET_DEVICE_OFFLINE_OR_UNHEALTHY")
+                    refs_sha = hashlib.sha256(
+                        json.dumps(validated_refs, sort_keys=True, separators=(",", ":")).encode("utf-8")
+                    ).hexdigest()
+                    if grant_verifying_key is None:
+                        raise HandoffError("HANDOFF_GRANT_KEY_MISSING")
+                    try:
+                        verified = verify_signed_handoff_grant(
+                            grant_verifying_key,
+                            dict(handoff_grant),
+                            expected_tenant_id=tenant_id,
+                            expected_owner_user_id=owner_user_id,
+                            expected_workspace_id=rec_ws,
+                            expected_task_id=task_id,
+                            expected_from_device_id=from_device_id,
+                            expected_to_device_id=to_device_id,
+                            expected_revision=expected_revision,
+                            expected_checkpoint_id=new_checkpoint_id,
+                            expected_checkpoint_sha256=cp_sha,
+                            expected_artifact_refs_sha256=refs_sha,
+                            expected_run_id=rec_run_id,
+                        )
+                    except ValueError as exc:
+                        raise HandoffError(str(exc)) from exc
+                    grant_digest = str(verified["digest"])
+                    grant_exp = datetime.fromtimestamp(int(verified["expiresAtMs"]) / 1000.0, tz=UTC)
 
-            updated = c.execute(
-                """
-                UPDATE agent.device_task_handoffs
-                   SET active_device_id = %s,
-                       handoff_revision = handoff_revision + 1,
-                       checkpoint_id = %s,
-                       checkpoint_sha256 = %s,
-                       artifact_refs_json = %s::jsonb,
-                       status = 'ACTIVE',
-                       updated_at = now()
-                 WHERE tenant_id = %s AND task_id = %s AND handoff_revision = %s
-                RETURNING *
-                """,
-                (
-                    to_device_id,
-                    new_checkpoint_id,
-                    cp_sha,
-                    json.dumps(validated_refs),
-                    tenant_id,
-                    task_id,
-                    expected_revision,
-                ),
-            ).fetchone()
-            if updated is None:
-                raise HandoffError("CAS_CONFLICT")
+                self._validate_target_device_tx(
+                    c,
+                    tenant_id=tenant_id,
+                    owner_user_id=owner_user_id,
+                    workspace_id=rec_ws,
+                    to_device_id=to_device_id,
+                )
+
+                updated = c.execute(
+                    """
+                    UPDATE agent.device_task_handoffs
+                       SET active_device_id = %s,
+                           pending_target_device_id = NULL,
+                           handoff_revision = handoff_revision + 1,
+                           checkpoint_id = %s,
+                           checkpoint_sha256 = %s,
+                           artifact_refs_json = %s::jsonb,
+                           transfer_state = 'COMMITTED',
+                           handoff_grant_digest = COALESCE(%s, handoff_grant_digest),
+                           handoff_grant_expires_at = COALESCE(%s, handoff_grant_expires_at),
+                           restored_workspace_digest = COALESCE(%s, restored_workspace_digest),
+                           status = 'ACTIVE',
+                           updated_at = now()
+                     WHERE tenant_id = %s AND task_id = %s AND handoff_revision = %s
+                    RETURNING *
+                    """,
+                    (
+                        to_device_id,
+                        new_checkpoint_id,
+                        cp_sha,
+                        json.dumps(validated_refs),
+                        grant_digest,
+                        grant_exp,
+                        restored_workspace_digest,
+                        tenant_id,
+                        task_id,
+                        expected_revision,
+                    ),
+                ).fetchone()
+                if updated is None:
+                    raise HandoffError("CAS_CONFLICT")
+        # R8-02: Raise AFTER transaction commits so RECONCILIATION_REQUIRED is durably persisted!
+        if reconcile_needed:
+            raise HandoffError("UNRESOLVED_UNKNOWN_EFFECT: reconcile before handoff")
+        assert updated is not None
         return self._row_to_record(updated)
 
 
@@ -795,3 +1314,132 @@ class ScreenshotRoiRequest:
     def __post_init__(self) -> None:
         if self.x < 0 or self.y < 0 or self.width <= 0 or self.height <= 0:
             raise ValueError("invalid ROI coordinates")
+
+
+_FORBIDDEN_SECRET_PATTERNS = (
+    ".env",
+    ".pem",
+    ".key",
+    ".pfx",
+    ".p12",
+    "id_rsa",
+    "id_ed25519",
+    "credentials",
+    "secret",
+    "token",
+    "dpapi",
+)
+
+
+def _is_forbidden_secret_relpath(rel: str) -> bool:
+    low = rel.lower()
+    parts = [p for p in low.replace("\\", "/").split("/") if p]
+    for p in parts:
+        for pat in _FORBIDDEN_SECRET_PATTERNS:
+            if p == pat or p.endswith(pat) or pat in p:
+                return True
+    return False
+
+
+def export_safe_workspace_bundle(
+    source_root: str | Path,
+    *,
+    checkpoint_id: str,
+    checkpoint_state: Mapping[str, Any],
+    allowed_relative_paths: Sequence[str],
+) -> dict[str, Any]:
+    """Export allowlisted non-secret workspace files + checkpoint state with SHA-256 digests."""
+    _validate_no_forbidden_keys(checkpoint_state)
+    root = Path(source_root).resolve()
+    files: list[dict[str, Any]] = []
+    for rel in sorted(set(allowed_relative_paths)):
+        if ".." in Path(rel).parts or Path(rel).is_absolute():
+            raise HandoffError(f"INVALID_BUNDLE_PATH:{rel}")
+        if _is_forbidden_secret_relpath(rel):
+            raise HandoffError(f"FORBIDDEN_SECRET_FILE:{rel}")
+        full = (root / rel).resolve()
+        if root not in full.parents or not full.is_file():
+            raise HandoffError(f"BUNDLE_FILE_NOT_FOUND:{rel}")
+        raw = full.read_bytes()
+        files.append(
+            {
+                "path": rel.replace("\\", "/"),
+                "sha256": hashlib.sha256(raw).hexdigest(),
+                "contentUtf8": raw.decode("utf-8"),
+            }
+        )
+    cp_bytes = json.dumps(dict(checkpoint_state), sort_keys=True, separators=(",", ":")).encode("utf-8")
+    cp_sha = hashlib.sha256(cp_bytes).hexdigest()
+    bundle_body = {
+        "checkpointId": checkpoint_id,
+        "checkpointSha256": cp_sha,
+        "checkpointState": dict(checkpoint_state),
+        "files": files,
+    }
+    bundle_sha = hashlib.sha256(
+        json.dumps(bundle_body, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    ).hexdigest()
+    return {**bundle_body, "bundleSha256": bundle_sha}
+
+
+def restore_safe_workspace_bundle(
+    target_root: str | Path,
+    bundle: Mapping[str, Any],
+    *,
+    expected_checkpoint_sha256: str,
+    expected_bundle_sha256: str | None = None,
+) -> dict[str, Any]:
+    """Verify SHA-256 digests and safely restore workspace files + checkpoint on target device."""
+    cp_state = bundle.get("checkpointState")
+    if not isinstance(cp_state, Mapping):
+        raise HandoffError("INVALID_CHECKPOINT_STATE")
+    _validate_no_forbidden_keys(cp_state)
+    cp_bytes = json.dumps(dict(cp_state), sort_keys=True, separators=(",", ":")).encode("utf-8")
+    actual_cp_sha = hashlib.sha256(cp_bytes).hexdigest()
+    if actual_cp_sha != expected_checkpoint_sha256.strip().lower():
+        raise HandoffError("CHECKPOINT_DIGEST_MISMATCH")
+
+    files = bundle.get("files")
+    if not isinstance(files, list):
+        raise HandoffError("INVALID_BUNDLE_FILES")
+    body_for_hash = {
+        "checkpointId": bundle.get("checkpointId"),
+        "checkpointSha256": actual_cp_sha,
+        "checkpointState": dict(cp_state),
+        "files": files,
+    }
+    actual_bundle_sha = hashlib.sha256(
+        json.dumps(body_for_hash, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    ).hexdigest()
+    if expected_bundle_sha256 is not None and actual_bundle_sha != expected_bundle_sha256.strip().lower():
+        raise HandoffError("BUNDLE_DIGEST_MISMATCH")
+
+    root = Path(target_root).resolve()
+    root.mkdir(parents=True, exist_ok=True)
+    restored_paths: list[str] = []
+    for item in files:
+        if not isinstance(item, Mapping):
+            raise HandoffError("INVALID_BUNDLE_FILE_ENTRY")
+        rel = str(item.get("path") or "")
+        if ".." in Path(rel).parts or Path(rel).is_absolute():
+            raise HandoffError(f"INVALID_BUNDLE_PATH:{rel}")
+        if _is_forbidden_secret_relpath(rel):
+            raise HandoffError(f"FORBIDDEN_SECRET_FILE:{rel}")
+        raw = str(item.get("contentUtf8") or "").encode("utf-8")
+        if hashlib.sha256(raw).hexdigest() != str(item.get("sha256") or "").lower():
+            raise HandoffError(f"FILE_DIGEST_MISMATCH:{rel}")
+        dest = (root / rel).resolve()
+        if root not in dest.parents:
+            raise HandoffError(f"INVALID_BUNDLE_PATH:{rel}")
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_bytes(raw)
+        restored_paths.append(rel)
+
+    cp_file = root / ".aiagent-checkpoint.json"
+    cp_file.write_bytes(cp_bytes)
+    return {
+        "checkpointId": str(bundle.get("checkpointId") or ""),
+        "checkpointSha256": actual_cp_sha,
+        "restoredWorkspaceDigest": actual_bundle_sha,
+        "restoredFiles": restored_paths,
+    }

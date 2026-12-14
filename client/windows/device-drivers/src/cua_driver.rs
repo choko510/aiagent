@@ -111,6 +111,10 @@ pub enum CuaTypedCall {
 }
 
 impl CuaTypedCall {
+    pub fn is_read_only(&self) -> bool {
+        matches!(self, Self::ListWindows | Self::GetWindowState { .. })
+    }
+
     pub fn tool_name(&self) -> &'static str {
         match self {
             Self::ListWindows => "list_windows",

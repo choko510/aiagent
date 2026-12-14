@@ -22,6 +22,8 @@ from .device_routing import CrossDeviceHandoffManager, LocalCloudRouter
 
 DRIVER_AUTHORITY_DOMAIN = b"aiagent-device-driver-authority-v1\0"
 DEVICE_RECEIPT_DOMAIN = b"aiagent-device-receipt-v1\0"
+HANDOFF_GRANT_DOMAIN = b"aiagent-handoff-grant-v1\0"
+MAX_HANDOFF_GRANT_TTL_MS = 300_000
 MAX_GRANT_TTL_MS = 120_000
 MAX_PERMIT_TTL_MS = 15_000
 
@@ -80,6 +82,7 @@ class DeviceAuthorityPayload:
     expires_at_ms: int
     grant_nonce: str
     permit_nonce: str | None = None
+    handoff_revision: int | None = None
 
     def to_wire(self) -> dict[str, Any]:
         return {
@@ -106,6 +109,7 @@ class DeviceAuthorityPayload:
             "expiresAtMs": str(self.expires_at_ms),
             "grantNonce": self.grant_nonce,
             "permitNonce": self.permit_nonce,
+            **({"handoffRevision": int(self.handoff_revision)} if self.handoff_revision is not None else {}),
         }
 
     def canonical_bytes(self) -> bytes:
@@ -165,6 +169,7 @@ def build_signed_grant_and_permit(
     now_ms: int | None = None,
     grant_ttl_ms: int = 30_000,
     permit_ttl_ms: int = 10_000,
+    handoff_revision: int | None = None,
 ) -> tuple[dict[str, Any], dict[str, Any], str]:
     """Mint a short-lived signed CLOUD_GRANT and single-use START_PERMIT."""
     if not 1 <= grant_ttl_ms <= MAX_GRANT_TTL_MS:
@@ -199,6 +204,7 @@ def build_signed_grant_and_permit(
         expires_at_ms=now + grant_ttl_ms,
         grant_nonce=grant_nonce,
         permit_nonce=None,
+        handoff_revision=handoff_revision,
     )
     permit = DeviceAuthorityPayload(
         kind="START_PERMIT",
@@ -224,6 +230,7 @@ def build_signed_grant_and_permit(
         expires_at_ms=now + permit_ttl_ms,
         grant_nonce=grant_nonce,
         permit_nonce=permit_nonce,
+        handoff_revision=handoff_revision,
     )
     grant_raw, grant_sig = signer.sign(grant)
     permit_raw, permit_sig = signer.sign(permit)
@@ -379,6 +386,7 @@ def verify_device_signed_receipt(
     expected_dispatch_id: str,
     expected_operation: str | None = None,
     expected_args_sha256: str | None = None,
+    expected_handoff_revision: int | None = None,
 ) -> None:
     """Verify Ed25519 signature and strict payload binding on a device dispatch receipt."""
     if not isinstance(public_key_bytes, (bytes, bytearray, memoryview)) or len(public_key_bytes) != 32:
@@ -416,6 +424,121 @@ def verify_device_signed_receipt(
         not isinstance(parsed.get("argsSha256"), str) or parsed["argsSha256"] != expected_args_sha256
     ):
         raise DeviceOutcomeUnknown("DEVICE_RECEIPT_MISMATCH")
+    if expected_handoff_revision is not None:
+        raw_hr = parsed.get("handoffRevision")
+        if raw_hr is None or int(raw_hr) != int(expected_handoff_revision):
+            raise DeviceOutcomeUnknown("DEVICE_RECEIPT_HANDOFF_REVISION_MISMATCH")
+
+
+def build_signed_handoff_grant(
+    signer: DeviceAuthoritySigner,
+    *,
+    tenant_id: str,
+    owner_user_id: str,
+    workspace_id: str,
+    task_id: str,
+    run_id: str | None,
+    from_device_id: str,
+    to_device_id: str,
+    expected_revision: int,
+    checkpoint_id: str,
+    checkpoint_sha256: str,
+    artifact_refs_sha256: str,
+    now_ms: int | None = None,
+    ttl_ms: int = 60_000,
+) -> dict[str, str]:
+    """Mint an Ed25519-signed cross-device HANDOFF_GRANT with server-enforced TTL cap."""
+    if not 1 <= ttl_ms <= MAX_HANDOFF_GRANT_TTL_MS:
+        raise ValueError("handoff grant TTL out of bounds")
+    now = int(time.time() * 1000) if now_ms is None else int(now_ms)
+    payload = {
+        "kind": "HANDOFF_GRANT",
+        "tenantId": tenant_id,
+        "ownerUserId": owner_user_id,
+        "workspaceId": workspace_id,
+        "taskId": task_id,
+        "runId": run_id or "",
+        "fromDeviceId": from_device_id,
+        "toDeviceId": to_device_id,
+        "expectedRevision": int(expected_revision),
+        "checkpointId": checkpoint_id,
+        "checkpointSha256": checkpoint_sha256.strip().lower(),
+        "artifactRefsSha256": artifact_refs_sha256.strip().lower(),
+        "issuedAtMs": now,
+        "expiresAtMs": now + ttl_ms,
+        "nonce": secrets.token_hex(32),
+    }
+    raw = json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+    sig = signer._private.sign(HANDOFF_GRANT_DOMAIN + raw)
+    return {
+        "payload": raw.decode("utf-8"),
+        "signatureHex": sig.hex(),
+        "digest": hashlib.sha256(raw).hexdigest(),
+    }
+
+
+def verify_signed_handoff_grant(
+    public_key_bytes: bytes,
+    grant: dict[str, Any],
+    *,
+    expected_tenant_id: str,
+    expected_owner_user_id: str,
+    expected_workspace_id: str,
+    expected_task_id: str,
+    expected_from_device_id: str,
+    expected_to_device_id: str,
+    expected_revision: int,
+    expected_checkpoint_id: str,
+    expected_checkpoint_sha256: str,
+    expected_artifact_refs_sha256: str,
+    expected_run_id: str | None = None,
+    now_ms: int | None = None,
+) -> dict[str, Any]:
+    """Verify Ed25519 signature, server TTL cap, and canonical scope bindings on a HANDOFF_GRANT."""
+    if not isinstance(public_key_bytes, (bytes, bytearray, memoryview)) or len(public_key_bytes) != 32:
+        raise ValueError("HANDOFF_GRANT_KEY_MISSING")
+    if not isinstance(grant, dict):
+        raise ValueError("HANDOFF_GRANT_REQUIRED")
+    raw_str = grant.get("payload")
+    sig_hex = grant.get("signatureHex")
+    if not isinstance(raw_str, str) or not isinstance(sig_hex, str) or len(sig_hex) != 128:
+        raise ValueError("HANDOFF_GRANT_MALFORMED")
+    raw_bytes = raw_str.encode("utf-8")
+    try:
+        key = Ed25519PublicKey.from_public_bytes(bytes(public_key_bytes))
+        key.verify(bytes.fromhex(sig_hex), HANDOFF_GRANT_DOMAIN + raw_bytes)
+        parsed = _strict_json_loads(raw_str)
+    except (ValueError, InvalidSignature, RecursionError) as exc:
+        raise ValueError("HANDOFF_GRANT_SIGNATURE_INVALID") from exc
+    if not isinstance(parsed, dict) or parsed.get("kind") != "HANDOFF_GRANT":
+        raise ValueError("HANDOFF_GRANT_KIND_INVALID")
+    now = int(time.time() * 1000) if now_ms is None else int(now_ms)
+    issued = int(parsed.get("issuedAtMs", 0))
+    expires = int(parsed.get("expiresAtMs", 0))
+    if issued <= 0 or expires <= issued or (expires - issued) > MAX_HANDOFF_GRANT_TTL_MS:
+        raise ValueError("HANDOFF_GRANT_TTL_INVALID")
+    if now >= expires:
+        raise ValueError("EXPIRED_GRANT")
+    if (
+        parsed.get("tenantId") != expected_tenant_id
+        or parsed.get("ownerUserId") != expected_owner_user_id
+        or parsed.get("workspaceId") != expected_workspace_id
+        or parsed.get("taskId") != expected_task_id
+        or parsed.get("fromDeviceId") != expected_from_device_id
+        or parsed.get("toDeviceId") != expected_to_device_id
+        or int(parsed.get("expectedRevision", -1)) != int(expected_revision)
+        or parsed.get("checkpointId") != expected_checkpoint_id
+        or str(parsed.get("checkpointSha256", "")).lower() != expected_checkpoint_sha256.strip().lower()
+        or str(parsed.get("artifactRefsSha256", "")).lower() != expected_artifact_refs_sha256.strip().lower()
+    ):
+        raise ValueError("HANDOFF_GRANT_SCOPE_MISMATCH")
+    if expected_run_id is not None and str(parsed.get("runId") or "") != expected_run_id:
+        raise ValueError("HANDOFF_GRANT_RUN_MISMATCH")
+    return {
+        "parsed": parsed,
+        "digest": hashlib.sha256(raw_bytes).hexdigest(),
+        "expiresAtMs": expires,
+    }
 
 
 class RpcDeviceDispatcher:
