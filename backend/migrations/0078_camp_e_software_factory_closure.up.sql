@@ -483,7 +483,7 @@ BEGIN
         RAISE EXCEPTION 'RUN_NOT_FOUND';
     END IF;
     IF v_run.task_id <> p_task_id
-       OR v_run.status_code <> 'RUNNING'
+       OR v_run.status_code NOT IN ('CLAIMED', 'RUNNING')
        OR v_run.cancel_requested
        OR v_run.pause_requested
        OR v_run.input_goal_revision <> p_goal_revision
@@ -498,7 +498,7 @@ BEGIN
     v_branch := coalesce(p_args_json->>'branch', '');
     IF NOT EXISTS (
         SELECT 1
-          FROM agent.dev_repo_bindings b
+          FROM agent.repository_bindings b
          WHERE b.tenant_id = p_tenant_id
            AND b.id = v_binding_id
            AND b.generation = v_binding_gen
@@ -551,7 +551,8 @@ BEGIN
     );
 
     UPDATE agent.runs
-       SET current_checkpoint_id = p_checkpoint_id,
+       SET head_revision = v_next_rev,
+           current_checkpoint_id = p_checkpoint_id,
            updated_at = now()
      WHERE tenant_id = p_tenant_id AND id = p_run_id;
 

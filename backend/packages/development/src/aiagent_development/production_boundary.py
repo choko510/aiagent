@@ -14,7 +14,6 @@ import asyncio
 import contextlib
 import hashlib
 import json
-import uuid
 import os
 import platform
 import re
@@ -25,6 +24,7 @@ import subprocess
 import tempfile
 import threading
 import time
+import uuid
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -1002,38 +1002,50 @@ class GatewayGitAuthorityAdapter(GitProviderPort):
                 "files": cleaned,
             }
         )
-        patch_uuid = str(uuid.uuid5(uuid.NAMESPACE_URL, f"aiagent-dev-patch:{scope.tenant_id}:{run.run_id}:{patch_digest}"))
         paths_list = sorted(cleaned.keys())
-        # Durably persist patch payload + diff so crash/restart never relies on in-memory dicts.
+        # Durably persist patch payload + diff with canonical UUIDv7 patch_id (required by admit_git_operation)
+        # while staying idempotent for identical (tenant_id, run_id, diff_sha256).
         with self._db.tx(tenant=scope.tenant_id) as conn:
-            conn.execute(
+            existing = conn.execute(
                 """
-                INSERT INTO agent.dev_git_patches (
-                    patch_id, tenant_id, owner_user_id, workspace_id, run_id, cycle_id,
-                    repository, branch, base_sha, diff_sha256, paths_json, files_json, diff_text
-                ) VALUES (
-                    %s::uuid, %s::uuid, %s::uuid, %s::uuid, %s::uuid, %s,
-                    %s, %s, %s, %s, %s::jsonb, %s::jsonb, %s
-                )
-                ON CONFLICT (patch_id) DO UPDATE SET
-                    updated_at = now()
+                SELECT patch_id FROM agent.dev_git_patches
+                 WHERE tenant_id = %s::uuid AND run_id = %s::uuid AND diff_sha256 = %s
+                 LIMIT 1
                 """,
-                (
-                    patch_uuid,
-                    scope.tenant_id,
-                    scope.owner_user_id,
-                    scope.workspace_id,
-                    run.run_id,
-                    self._cycle_id,
-                    scope.repository,
-                    scope.branch,
-                    base_sha,
-                    patch_digest,
-                    json.dumps(paths_list),
-                    json.dumps(cleaned),
-                    diff_text,
-                ),
-            )
+                (scope.tenant_id, run.run_id, patch_digest),
+            ).fetchone()
+            if existing is not None:
+                patch_uuid = str(existing["patch_id"])
+            else:
+                patch_uuid = uuid7()
+                conn.execute(
+                    """
+                    INSERT INTO agent.dev_git_patches (
+                        patch_id, tenant_id, owner_user_id, workspace_id, run_id, cycle_id,
+                        repository, branch, base_sha, diff_sha256, paths_json, files_json, diff_text
+                    ) VALUES (
+                        %s::uuid, %s::uuid, %s::uuid, %s::uuid, %s::uuid, %s,
+                        %s, %s, %s, %s, %s::jsonb, %s::jsonb, %s
+                    )
+                    ON CONFLICT (patch_id) DO UPDATE SET
+                        updated_at = now()
+                    """,
+                    (
+                        patch_uuid,
+                        scope.tenant_id,
+                        scope.owner_user_id,
+                        scope.workspace_id,
+                        run.run_id,
+                        self._cycle_id,
+                        scope.repository,
+                        scope.branch,
+                        base_sha,
+                        patch_digest,
+                        json.dumps(paths_list),
+                        json.dumps(cleaned),
+                        diff_text,
+                    ),
+                )
         self._patches[patch_uuid] = (base_sha, cleaned, diff_text)
         return PatchArtifact(
             artifact_ref=patch_uuid,

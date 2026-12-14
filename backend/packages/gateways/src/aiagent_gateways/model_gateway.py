@@ -1133,6 +1133,7 @@ class ModelGateway:
             # from canonical `agent.unified_root_budget_state` under the shared `run_budget:` lock.
             unified_dev_settled = 0
             unified_extra_non_model = 0
+            unified_has_unknown = False
             try:
                 fn_ok = c.execute(
                     "SELECT to_regprocedure('agent.unified_root_budget_state(uuid,uuid)') IS NOT NULL AS ok"
@@ -1148,16 +1149,19 @@ class ModelGateway:
                         dev_unk = int(self._row_val(urow, "dev_unknown_count", 2) or 0)
                         conn_unk = int(self._row_val(urow, "connector_unknown_count", 5) or 0)
                         if dev_unk > 0 or conn_unk > 0:
-                            core_metrics.record_cost_guard_decision(ps_label, "deny_unknown_reservation")
-                            return COST_RUN_LIMIT_EXCEEDED
-                        unified_dev_settled = max(0, int(self._row_val(urow, "dev_settled_micro_usd", 1) or 0))
-                        unified_extra_non_model = (
-                            max(0, int(self._row_val(urow, "dev_reserved_micro_usd", 0) or 0))
-                            + max(0, int(self._row_val(urow, "connector_reserved_micro_usd", 3) or 0))
-                            + max(0, int(self._row_val(urow, "connector_settled_micro_usd", 4) or 0))
-                        )
+                            unified_has_unknown = True
+                        else:
+                            unified_dev_settled = max(0, int(self._row_val(urow, "dev_settled_micro_usd", 1) or 0))
+                            unified_extra_non_model = (
+                                max(0, int(self._row_val(urow, "dev_reserved_micro_usd", 0) or 0))
+                                + max(0, int(self._row_val(urow, "connector_reserved_micro_usd", 3) or 0))
+                                + max(0, int(self._row_val(urow, "connector_settled_micro_usd", 4) or 0))
+                            )
             except Exception:
                 pass
+            if unified_has_unknown:
+                core_metrics.record_cost_guard_decision(ps_label, "deny_unknown_reservation")
+                return "BUDGET_EXHAUSTED"
 
             actual_by_run: dict[str, int] = {
                 rid: max(
