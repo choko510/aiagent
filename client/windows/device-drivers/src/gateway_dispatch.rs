@@ -2179,6 +2179,7 @@ mod r8_authority_and_safety_tests {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn mk_r8_env(
         server_key: &SigningKey,
         signer: &R8Signer,

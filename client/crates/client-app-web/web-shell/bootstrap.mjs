@@ -1,5 +1,5 @@
 // Minimal bootstrap glue for client-app-web (strictly <= 120 lines, zero business logic).
-// Loads ONLY the pre-built static trusted application WASM package (CUI-T18 compliant).
+// Loads ONLY the pre-built static trusted application WASM package (./pkg/client_app_web.js or versioned ./pkg/* via asset-manifest.json; CUI-T18 compliant).
 // Zero React fallback: failures route to the static React-free Recovery panel (/recovery).
 
 const MANIFEST_PATH = "./asset-manifest.json";

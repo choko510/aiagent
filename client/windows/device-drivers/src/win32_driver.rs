@@ -462,7 +462,7 @@ pub fn verify_input_preconditions(
         ));
     }
     action.validate()?;
-    if snap.desktop_name.to_ascii_lowercase() != "default" {
+    if !snap.desktop_name.eq_ignore_ascii_case("default") {
         return Err(Win32DriverError::NonInteractiveSession(
             "SECURE_OR_LOCKED_DESKTOP",
         ));
@@ -515,7 +515,7 @@ pub fn verify_input_post_send(
     if sent_count < expected_count {
         return Err(Win32DriverError::EffectUnknown("PARTIAL_SEND_INPUT"));
     }
-    if after_desktop_name.to_ascii_lowercase() != "default" {
+    if !after_desktop_name.eq_ignore_ascii_case("default") {
         return Err(Win32DriverError::EffectUnknown(
             "DESKTOP_CHANGED_AFTER_INPUT",
         ));
@@ -587,6 +587,7 @@ pub fn encode_bgra_to_png(
     for y in 0..(height as usize) {
         raw.push(0u8);
         let row = &bgra[y * row_bytes..(y + 1) * row_bytes];
+        #[allow(clippy::chunks_exact_to_as_chunks)]
         for px in row.chunks_exact(4) {
             raw.push(px[2]);
             raw.push(px[1]);
