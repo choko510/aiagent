@@ -72,7 +72,7 @@ manifest = {
 }
 print(json.dumps(manifest, indent=2, sort_keys=True))
 PY
-    chmod 0444 /usr/local/lib/aiagent-dev-toolchain-manifest.json; \
+RUN chmod 0444 /usr/local/lib/aiagent-dev-toolchain-manifest.json && \
     chmod -R a-w /usr/local/lib/scip-python /usr/local/lib/scip-typescript /usr/local/lib/aiagent-ntlint
 
 ENV AIAGENT_DEV_TOOLCHAIN_PROFILE="cell-dev-toolchain" \

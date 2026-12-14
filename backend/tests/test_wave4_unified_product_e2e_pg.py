@@ -223,7 +223,18 @@ def _seed_artifact(db: Database, *, sc: Scope, task_id: str, run_id: str, sha256
             " VALUES (%s,%s,%s,%s,%s,%s,%s,1,'pdf','application/pdf','handoff.pdf',128,%s,"
             "  %s,'handoff','1.0','n/a','verified','{}'::jsonb,'{}'::jsonb,'{}'::jsonb,"
             "  now() + interval '1 day',false,%s)",
-            (sc.tenant_id, art_id, sc.user_id, sc.workspace_id, task_id, run_id, uuid7(), sha256_hex, f"{sc.user_id}/{art_id}.bin", sha256_hex),
+            (
+                sc.tenant_id,
+                art_id,
+                sc.user_id,
+                sc.workspace_id,
+                task_id,
+                run_id,
+                uuid7(),
+                sha256_hex,
+                f"{sc.user_id}/{art_id}.bin",
+                sha256_hex,
+            ),
         )
     return art_id
 
@@ -277,9 +288,7 @@ def test_scenario_a_gmail_relay_event_dev_git_and_telegram_outbox(
             client_id="gmail-client-w4",
             _client_secret="gmail-secret-w4",
         )
-        aad = crypto.aad_for_credential(
-            cscope, cred_ref, "google_gmail", "https://gmail.googleapis.com", "vk1", 1
-        )
+        aad = crypto.aad_for_credential(cscope, cred_ref, "google_gmail", "https://gmail.googleapis.com", "vk1", 1)
         kv, nonce, ct = crypto.seal(mat.to_sealed_json(), aad)
         now_iso = datetime.now(UTC).isoformat()
         cstore.put_sealed_credential(
@@ -916,6 +925,7 @@ def test_scenario_d_handoff_lifecycle_and_screenshot_artifact_transport(
     monkeypatch.setenv("AIAGENT_ARTIFACT_GEN_BLOB_ROOT", str(blob_root))
     monkeypatch.setenv("AIAGENT_ARTIFACT_GEN_KEY_FILE", str(art_key_file))
     from aiagent_core import config as core_config
+
     monkeypatch.setattr(core_config, "require_untrusted_admission", lambda *a, **kw: None)
 
     dev_a = uuid7()

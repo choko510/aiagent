@@ -1435,7 +1435,15 @@ class TelegramChannelService:
                 skipped += 1
                 continue
 
-            reply = self.send_reply(tenant_id=tenant_id, bot_ref=b_ref, chat_id=cid, text=txt, idempotency_key=f"upd:{uid}:reply", claim_owner=f"reconciler:{os.getpid()}", pairing_generation=int(pg) if pg is not None else None)
+            reply = self.send_reply(
+                tenant_id=tenant_id,
+                bot_ref=b_ref,
+                chat_id=cid,
+                text=txt,
+                idempotency_key=f"upd:{uid}:reply",
+                claim_owner=f"reconciler:{os.getpid()}",
+                pairing_generation=int(pg) if pg is not None else None,
+            )
             rep_state = "SENT" if reply.delivered else ("UNKNOWN" if reply.outcome_unknown else "FAILED")
             self._update_reply_status_cas(
                 tenant_id=tenant_id,
@@ -1662,7 +1670,14 @@ class TelegramChannelService:
                 )
             raise
 
-        reply = self.send_reply(tenant_id=tenant_id, bot_ref=bot_ref, chat_id=chat_id, text=reply_text, idempotency_key=f"upd:{update_id}:reply", claim_owner=worker_id)
+        reply = self.send_reply(
+            tenant_id=tenant_id,
+            bot_ref=bot_ref,
+            chat_id=chat_id,
+            text=reply_text,
+            idempotency_key=f"upd:{update_id}:reply",
+            claim_owner=worker_id,
+        )
         rep_state = "SENT" if reply.delivered else ("UNKNOWN" if reply.outcome_unknown else "FAILED")
         self._update_reply_status_cas(
             tenant_id=tenant_id,
@@ -2079,7 +2094,14 @@ class TelegramChannelService:
             raise TelegramChannelError("COMMAND_EXECUTION_RETRYABLE", http_status=503, retryable=True) from exc
 
         if send_bot_reply:
-            reply = self.send_reply(tenant_id=tenant_id, bot_ref=bot_ref, chat_id=chat_id, text=reply_text, idempotency_key=f"upd:{update_id}:reply", claim_owner=worker_id)
+            reply = self.send_reply(
+                tenant_id=tenant_id,
+                bot_ref=bot_ref,
+                chat_id=chat_id,
+                text=reply_text,
+                idempotency_key=f"upd:{update_id}:reply",
+                claim_owner=worker_id,
+            )
             rep_state = "SENT" if reply.delivered else ("UNKNOWN" if reply.outcome_unknown else "FAILED")
             self._update_reply_status_cas(
                 tenant_id=tenant_id,

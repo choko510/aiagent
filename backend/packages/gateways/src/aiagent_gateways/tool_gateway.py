@@ -2118,7 +2118,9 @@ class ToolGateway:
 
         ok_goal, goal_reason = await asyncio.to_thread(_check_dev_git_goal)
         if not ok_goal:
-            return await asyncio.to_thread(self._deny, claim, tool_call_id, "git.commit", goal_reason, rows[0]["stream"])
+            return await asyncio.to_thread(
+                self._deny, claim, tool_call_id, "git.commit", goal_reason, rows[0]["stream"]
+            )
         if hit is not None:
             import json
 

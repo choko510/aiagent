@@ -1146,8 +1146,16 @@ class GatewayGitAuthorityAdapter(GitProviderPort):
         # Record canonical proposal in `agent.run_checkpoints` with `writer_ref='development_git_adapter'`
         # under full RunFence + active repo-binding validation so ToolGateway's strict NOT_IN_HEAD check passes.
         request_key = sha256_hex({"tool": "git.commit", "call_id": call_id, "args": git_args})
-        checkpoint_id = str(uuid.uuid5(uuid.NAMESPACE_URL, f"aiagent-git-cp:{scope.tenant_id}:{patch.run.run_id}:{call_id}"))
-        snapshot_sha = sha256_hex({"kind": "assistant", "content": "", "tool_calls": [{"id": call_id, "name": "git.commit", "args": git_args}]})
+        checkpoint_id = str(
+            uuid.uuid5(uuid.NAMESPACE_URL, f"aiagent-git-cp:{scope.tenant_id}:{patch.run.run_id}:{call_id}")
+        )
+        snapshot_sha = sha256_hex(
+            {
+                "kind": "assistant",
+                "content": "",
+                "tool_calls": [{"id": call_id, "name": "git.commit", "args": git_args}],
+            }
+        )
         with self._db.tx(tenant=scope.tenant_id) as conn:
             conn.execute(
                 """
@@ -1271,6 +1279,7 @@ class GatewayGitAuthorityAdapter(GitProviderPort):
         self._verify_active_binding(scope)
         require_sha(head_sha)
         raise ScopeDenied("REMOTE_PR_REQUIRES_EXPLICIT_HUMAN_APPROVAL")
+
 
 def build_production_boundary_factory_from_env(  # noqa: PLR0915
     db: Database,

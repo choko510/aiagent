@@ -1153,7 +1153,7 @@ class PostgresVaultGmailCredentialResolver(GmailCredentialResolver):
                     register_secret(rot_tok)
                     return "OK", rot_tok, rot_exp
                 return "FAILED", None, None
-            slot_claimed = True
+            slot_claimed = not relay_rpc_mode
         except CredentialAccessError as exc:
             if exc.code == "AUTH_REVOKED":
                 return "REVOKED", None, None

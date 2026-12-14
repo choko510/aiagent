@@ -1456,7 +1456,7 @@ class PostgresConnectorQuotaLedger:
 
         eff_root_run_id = _normalize_optional_str(root_run_id) or clean_run_id
         with self._tx(tenant) as conn:
-            if eff_root_run_id is not None and _normalize_optional_str(root_run_id) is None:
+            if eff_root_run_id is not None and not _normalize_optional_str(root_run_id):
                 cur_rid = eff_root_run_id
                 seen_rids = {cur_rid}
                 for _ in range(16):
