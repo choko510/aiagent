@@ -1011,6 +1011,8 @@ class PostgresVaultGmailCredentialResolver(GmailCredentialResolver):
                 if conn_account and account_id and str(conn_account) != str(account_id):
                     return None
                 conn_scopes = tuple(conn_rec.granted_scopes)
+            if meta is None or nonce is None or ciphertext is None:
+                return None
             scopes = tuple(set(meta.granted_scopes) & set(conn_scopes))
             if GMAIL_READONLY_SCOPE not in set(scopes):
                 return GmailAuthGrant(

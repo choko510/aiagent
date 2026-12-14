@@ -22,7 +22,7 @@
     "excluded_binary": 1,
     "excluded_compliance_log": 1,
     "excluded_derived_index": 1,
-    "excluded_operational": 1,
+    "excluded_compliance_log": 1,
     "metadata_redacted": 4,
     "stream_jsonl": 20
   },
@@ -911,7 +911,7 @@
       "retention_class": "operational_audit_ledger",
       "exportable": false,
       "erasable": false,
-      "export_mode": "excluded_operational",
+      "export_mode": "excluded_compliance_log",
       "erasure_mode": "retain_with_justification",
       "retention_supported": false,
       "legal_hold_supported": true,
