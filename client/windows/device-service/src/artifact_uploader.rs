@@ -45,6 +45,8 @@ fn encode_base64(input: &[u8]) -> String {
     out
 }
 
+type ReceiptSigner = Arc<dyn Fn(&[u8]) -> [u8; 64] + Send + Sync>;
+
 /// Product HTTP uploader calling `POST /v1/devices/{device_id}/artifacts/screenshot`.
 #[derive(Clone)]
 pub struct HttpScreenshotArtifactUploader {
@@ -52,7 +54,7 @@ pub struct HttpScreenshotArtifactUploader {
     bearer_token: String,
     retention_seconds: u64,
     timeout: Duration,
-    receipt_signer: Option<Arc<dyn Fn(&[u8]) -> [u8; 64] + Send + Sync>>,
+    receipt_signer: Option<ReceiptSigner>,
     goal_revision: i64,
     lease_epoch: i64,
     restore_incarnation: i64,
@@ -103,7 +105,7 @@ impl HttpScreenshotArtifactUploader {
     }
 
     #[cfg(test)]
-    fn with_receipt_signer(mut self, signer: Arc<dyn Fn(&[u8]) -> [u8; 64] + Send + Sync>) -> Self {
+    fn with_receipt_signer(mut self, signer: ReceiptSigner) -> Self {
         self.receipt_signer = Some(signer);
         self
     }
@@ -368,7 +370,7 @@ mod tests {
 
         let captured_payload: Arc<Mutex<Vec<u8>>> = Arc::new(Mutex::new(Vec::new()));
         let captured_clone = Arc::clone(&captured_payload);
-        let signer: Arc<dyn Fn(&[u8]) -> [u8; 64] + Send + Sync> = Arc::new(move |payload| {
+        let signer: ReceiptSigner = Arc::new(move |payload| {
             *captured_clone.lock().unwrap() = payload.to_vec();
             let mut sig = [0u8; 64];
             let h = Sha256::digest(payload);
