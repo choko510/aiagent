@@ -7,7 +7,7 @@ import json
 import os
 import secrets
 from collections.abc import Callable
-from typing import Annotated, Any
+from typing import TYPE_CHECKING, Annotated, Any
 
 from aiagent_automation.persistent_goal import PostgresPersistentGoalStore
 from aiagent_core import commands, config
@@ -29,6 +29,10 @@ from aiagent_memory.managed_mem0 import (
     MemoryPolicyMode,
     RetrievalItem,
 )
+
+if TYPE_CHECKING:
+    from aiagent_connectors.telegram_service import TelegramChannelService
+
 from fastapi import APIRouter, Depends, Header, HTTPException, Request
 from pydantic import BaseModel, Field
 
@@ -164,6 +168,8 @@ class TelegramInboundIn(BaseModel):
     update_id: int
     chat_id: int
     text: str = Field(min_length=1, max_length=4000)
+    bot_ref: str = Field(default="default", min_length=1, max_length=64)
+    telegram_user_id: int | None = None
 
 
 def _telegram_secret() -> bytes:
@@ -570,7 +576,7 @@ def build_completion_router(
             )
         return TelegramChallengeOut(nonce=nonce, token=token)
 
-    def _tg_service() -> Any:
+    def _tg_service() -> TelegramChannelService:
         from aiagent_connectors.telegram_service import TelegramChannelService
 
         return TelegramChannelService(get_db())
