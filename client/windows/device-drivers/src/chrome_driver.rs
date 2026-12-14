@@ -7,6 +7,7 @@
 
 use crate::job_object::ChildJobGuard;
 use crate::project_adb::PinnedBinary;
+use aiagent_device_exec::CancelToken;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::HashSet;
@@ -24,7 +25,15 @@ pub enum ChromeDriverError {
     ForbiddenCapability(&'static str),
     MessageTooLarge,
     InvalidFrame,
+    Cancelled(&'static str),
+    EffectUnknown(&'static str),
     HostError(String),
+}
+
+impl ChromeDriverError {
+    pub fn is_unknown(&self) -> bool {
+        matches!(self, Self::Cancelled(_) | Self::EffectUnknown(_))
+    }
 }
 
 impl std::fmt::Display for ChromeDriverError {
@@ -36,6 +45,7 @@ impl std::fmt::Display for ChromeDriverError {
             Self::ForbiddenCapability(c) => write!(f, "CHROME_FORBIDDEN_CAPABILITY: {c}"),
             Self::MessageTooLarge => write!(f, "CHROME_NATIVE_MSG_TOO_LARGE"),
             Self::InvalidFrame => write!(f, "CHROME_NATIVE_MSG_INVALID_FRAME"),
+            Self::Cancelled(c) | Self::EffectUnknown(c) => write!(f, "{c}"),
             Self::HostError(m) => write!(f, "CHROME_HOST_ERROR: {m}"),
         }
     }
@@ -281,6 +291,21 @@ impl ChromeNativeHost {
         op: &ChromeTypedOp,
         timeout: Duration,
     ) -> Result<Value, ChromeDriverError> {
+        self.invoke_typed_cancellable(policy, binding, op, timeout, None)
+    }
+
+    pub fn invoke_typed_cancellable(
+        &self,
+        policy: &ChromeNativePolicy,
+        binding: &ChromeTabBinding,
+        op: &ChromeTypedOp,
+        timeout: Duration,
+        cancel: Option<&CancelToken>,
+    ) -> Result<Value, ChromeDriverError> {
+        if cancel.is_some_and(CancelToken::is_cancelled) {
+            return Err(ChromeDriverError::Cancelled("CHROME_CANCELLED_PRE_SEND"));
+        }
+        let is_write = !matches!(op, ChromeTypedOp::Read { .. });
         let req = build_native_request(policy, binding, op)?;
         let framed = encode_native_message(&req)?;
         let bin = self
@@ -319,7 +344,13 @@ impl ChromeNativeHost {
         stdin
             .write_all(&framed)
             .and_then(|()| stdin.flush())
-            .map_err(|e| ChromeDriverError::HostError(e.to_string()))?;
+            .map_err(|e| {
+                if is_write {
+                    ChromeDriverError::EffectUnknown("CHROME_WRITE_LOST_ACK")
+                } else {
+                    ChromeDriverError::HostError(e.to_string())
+                }
+            })?;
         drop(stdin);
 
         // RSK-06: Drain bounded stdout concurrently with wait_bounded(timeout) so a host
@@ -327,13 +358,37 @@ impl ChromeNativeHost {
         // deadlock waiting on the parent to read before exiting.
         let reader = std::thread::spawn(move || read_native_message(&mut stdout));
         let wait_res = guard
-            .wait_bounded(timeout)
-            .map_err(|e| ChromeDriverError::HostError(e.to_string()));
-        let read_res = reader
-            .join()
-            .map_err(|_| ChromeDriverError::HostError("stdout reader thread panicked".into()))?;
+            .wait_bounded_cancellable(timeout, cancel)
+            .map_err(|e| match e.code {
+                "CHILD_CANCELLED" => {
+                    if is_write {
+                        ChromeDriverError::EffectUnknown("CHROME_WRITE_CANCELLED_IN_FLIGHT")
+                    } else {
+                        ChromeDriverError::Cancelled("CHROME_CANCELLED_IN_FLIGHT")
+                    }
+                }
+                "CHILD_TIMEOUT" => {
+                    if is_write {
+                        ChromeDriverError::EffectUnknown("CHROME_WRITE_TIMEOUT_IN_FLIGHT")
+                    } else {
+                        ChromeDriverError::HostError(e.to_string())
+                    }
+                }
+                _ => ChromeDriverError::HostError(e.to_string()),
+            });
+        let read_res = reader.join().map_err(|_| {
+            if is_write {
+                ChromeDriverError::EffectUnknown("CHROME_WRITE_LOST_ACK")
+            } else {
+                ChromeDriverError::HostError("stdout reader thread panicked".into())
+            }
+        })?;
         wait_res?;
-        read_res
+        match read_res {
+            Ok(val) => Ok(val),
+            Err(_) if is_write => Err(ChromeDriverError::EffectUnknown("CHROME_WRITE_LOST_ACK")),
+            Err(err) => Err(err),
+        }
     }
 }
 

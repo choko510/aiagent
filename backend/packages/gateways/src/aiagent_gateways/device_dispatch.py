@@ -23,6 +23,7 @@ from .device_routing import CrossDeviceHandoffManager, LocalCloudRouter
 DRIVER_AUTHORITY_DOMAIN = b"aiagent-device-driver-authority-v1\0"
 DEVICE_RECEIPT_DOMAIN = b"aiagent-device-receipt-v1\0"
 HANDOFF_GRANT_DOMAIN = b"aiagent-handoff-grant-v1\0"
+HANDOFF_RESTORE_RECEIPT_DOMAIN = b"aiagent-handoff-restore-receipt-v1\0"
 MAX_HANDOFF_GRANT_TTL_MS = 300_000
 MAX_GRANT_TTL_MS = 120_000
 MAX_PERMIT_TTL_MS = 15_000
@@ -444,14 +445,18 @@ def build_signed_handoff_grant(
     checkpoint_id: str,
     checkpoint_sha256: str,
     artifact_refs_sha256: str,
+    goal_revision: int | None = None,
+    lease_epoch: int | None = None,
+    restore_incarnation: int | None = None,
+    expected_workspace_digest: str | None = None,
     now_ms: int | None = None,
     ttl_ms: int = 60_000,
 ) -> dict[str, str]:
-    """Mint an Ed25519-signed cross-device HANDOFF_GRANT with server-enforced TTL cap."""
+    """Mint an Ed25519-signed cross-device HANDOFF_GRANT with server-enforced TTL cap and RunFence bindings."""
     if not 1 <= ttl_ms <= MAX_HANDOFF_GRANT_TTL_MS:
         raise ValueError("handoff grant TTL out of bounds")
     now = int(time.time() * 1000) if now_ms is None else int(now_ms)
-    payload = {
+    payload: dict[str, Any] = {
         "kind": "HANDOFF_GRANT",
         "tenantId": tenant_id,
         "ownerUserId": owner_user_id,
@@ -468,6 +473,14 @@ def build_signed_handoff_grant(
         "expiresAtMs": now + ttl_ms,
         "nonce": secrets.token_hex(32),
     }
+    if goal_revision is not None:
+        payload["goalRevision"] = int(goal_revision)
+    if lease_epoch is not None:
+        payload["leaseEpoch"] = int(lease_epoch)
+    if restore_incarnation is not None:
+        payload["restoreIncarnation"] = int(restore_incarnation)
+    if expected_workspace_digest is not None:
+        payload["expectedWorkspaceDigest"] = expected_workspace_digest.strip().lower()
     raw = json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
     sig = signer._private.sign(HANDOFF_GRANT_DOMAIN + raw)
     return {
@@ -492,6 +505,10 @@ def verify_signed_handoff_grant(
     expected_checkpoint_sha256: str,
     expected_artifact_refs_sha256: str,
     expected_run_id: str | None = None,
+    expected_goal_revision: int | None = None,
+    expected_lease_epoch: int | None = None,
+    expected_restore_incarnation: int | None = None,
+    expected_workspace_digest: str | None = None,
     now_ms: int | None = None,
 ) -> dict[str, Any]:
     """Verify Ed25519 signature, server TTL cap, and canonical scope bindings on a HANDOFF_GRANT."""
@@ -534,10 +551,162 @@ def verify_signed_handoff_grant(
         raise ValueError("HANDOFF_GRANT_SCOPE_MISMATCH")
     if expected_run_id is not None and str(parsed.get("runId") or "") != expected_run_id:
         raise ValueError("HANDOFF_GRANT_RUN_MISMATCH")
+    if expected_goal_revision is not None:
+        raw_gr = parsed.get("goalRevision")
+        if raw_gr is None or int(raw_gr) != int(expected_goal_revision):
+            raise ValueError("HANDOFF_GRANT_GOAL_REVISION_MISMATCH")
+    if expected_lease_epoch is not None:
+        raw_le = parsed.get("leaseEpoch")
+        if raw_le is None or int(raw_le) != int(expected_lease_epoch):
+            raise ValueError("HANDOFF_GRANT_LEASE_EPOCH_MISMATCH")
+    if expected_restore_incarnation is not None:
+        raw_ri = parsed.get("restoreIncarnation")
+        if raw_ri is None or int(raw_ri) != int(expected_restore_incarnation):
+            raise ValueError("HANDOFF_GRANT_RESTORE_INCARNATION_MISMATCH")
+    if expected_workspace_digest is not None:
+        raw_wd = parsed.get("expectedWorkspaceDigest")
+        if raw_wd is None or str(raw_wd).strip().lower() != expected_workspace_digest.strip().lower():
+            raise ValueError("HANDOFF_GRANT_WORKSPACE_DIGEST_MISMATCH")
     return {
         "parsed": parsed,
         "digest": hashlib.sha256(raw_bytes).hexdigest(),
         "expiresAtMs": expires,
+    }
+
+
+def build_signed_handoff_restore_receipt(
+    device_private_key: Ed25519PrivateKey,
+    *,
+    tenant_id: str,
+    owner_user_id: str,
+    workspace_id: str,
+    task_id: str,
+    run_id: str | None,
+    to_device_id: str,
+    handoff_revision: int,
+    checkpoint_id: str,
+    checkpoint_sha256: str,
+    restored_workspace_digest: str,
+    handoff_grant_digest: str,
+    goal_revision: int | None = None,
+    lease_epoch: int | None = None,
+    restore_incarnation: int | None = None,
+    now_ms: int | None = None,
+) -> dict[str, str]:
+    """Sign a target-device HANDOFF_RESTORE_RECEIPT with the target device's Ed25519 identity key."""
+    now = int(time.time() * 1000) if now_ms is None else int(now_ms)
+    payload: dict[str, Any] = {
+        "kind": "HANDOFF_RESTORE_RECEIPT",
+        "version": "1.0",
+        "tenantId": tenant_id,
+        "ownerUserId": owner_user_id,
+        "workspaceId": workspace_id,
+        "taskId": task_id,
+        "runId": run_id or "",
+        "toDeviceId": to_device_id,
+        "handoffRevision": int(handoff_revision),
+        "checkpointId": checkpoint_id,
+        "checkpointSha256": checkpoint_sha256.strip().lower(),
+        "restoredWorkspaceDigest": restored_workspace_digest.strip().lower(),
+        "handoffGrantDigest": handoff_grant_digest.strip().lower(),
+        "issuedAtMs": now,
+    }
+    if goal_revision is not None:
+        payload["goalRevision"] = int(goal_revision)
+    if lease_epoch is not None:
+        payload["leaseEpoch"] = int(lease_epoch)
+    if restore_incarnation is not None:
+        payload["restoreIncarnation"] = int(restore_incarnation)
+    raw = json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+    sig = device_private_key.sign(HANDOFF_RESTORE_RECEIPT_DOMAIN + raw)
+    return {
+        "payload": raw.decode("utf-8"),
+        "signatureHex": sig.hex(),
+        "digest": hashlib.sha256(raw).hexdigest(),
+    }
+
+
+def verify_signed_handoff_restore_receipt(
+    target_device_public_key: bytes,
+    receipt: dict[str, Any],
+    *,
+    expected_tenant_id: str,
+    expected_owner_user_id: str,
+    expected_workspace_id: str,
+    expected_task_id: str,
+    expected_to_device_id: str,
+    expected_handoff_revision: int,
+    expected_checkpoint_id: str,
+    expected_checkpoint_sha256: str,
+    expected_workspace_digest: str,
+    expected_handoff_grant_digest: str | None = None,
+    expected_run_id: str | None = None,
+    expected_goal_revision: int | None = None,
+    expected_lease_epoch: int | None = None,
+    expected_restore_incarnation: int | None = None,
+) -> dict[str, Any]:
+    """Verify Ed25519 signature and canonical scope/RunFence bindings on a target-device HANDOFF_RESTORE_RECEIPT."""
+    if not isinstance(target_device_public_key, (bytes, bytearray, memoryview)) or len(target_device_public_key) != 32:
+        raise ValueError("TARGET_DEVICE_PUBLIC_KEY_MISSING")
+    if not isinstance(receipt, dict):
+        raise ValueError("HANDOFF_RESTORE_RECEIPT_REQUIRED")
+    if "publicKey" in receipt or "publicKeyHex" in receipt:
+        raise ValueError("SELF_ASSERTED_DEVICE_KEY_REJECTED")
+    raw_str = receipt.get("payload")
+    sig_hex = receipt.get("signatureHex")
+    if not isinstance(raw_str, str) or not isinstance(sig_hex, str) or len(sig_hex) != 128:
+        raise ValueError("HANDOFF_RESTORE_RECEIPT_MALFORMED")
+    raw_bytes = raw_str.encode("utf-8")
+    try:
+        key = Ed25519PublicKey.from_public_bytes(bytes(target_device_public_key))
+        key.verify(bytes.fromhex(sig_hex), HANDOFF_RESTORE_RECEIPT_DOMAIN + raw_bytes)
+        parsed = _strict_json_loads(raw_str)
+    except (ValueError, InvalidSignature, RecursionError) as exc:
+        raise ValueError("HANDOFF_RESTORE_RECEIPT_SIGNATURE_INVALID") from exc
+    if (
+        not isinstance(parsed, dict)
+        or parsed.get("kind") != "HANDOFF_RESTORE_RECEIPT"
+        or parsed.get("version") != "1.0"
+    ):
+        raise ValueError("HANDOFF_RESTORE_RECEIPT_KIND_INVALID")
+    if (
+        parsed.get("tenantId") != expected_tenant_id
+        or parsed.get("ownerUserId") != expected_owner_user_id
+        or parsed.get("workspaceId") != expected_workspace_id
+        or parsed.get("taskId") != expected_task_id
+        or parsed.get("toDeviceId") != expected_to_device_id
+        or int(parsed.get("handoffRevision", -1)) != int(expected_handoff_revision)
+        or parsed.get("checkpointId") != expected_checkpoint_id
+        or str(parsed.get("checkpointSha256", "")).lower() != expected_checkpoint_sha256.strip().lower()
+        or str(parsed.get("restoredWorkspaceDigest", "")).lower() != expected_workspace_digest.strip().lower()
+    ):
+        raise ValueError("HANDOFF_RESTORE_RECEIPT_MISMATCH")
+    if (
+        expected_handoff_grant_digest is not None
+        and str(parsed.get("handoffGrantDigest", "")).lower() != expected_handoff_grant_digest.strip().lower()
+    ):
+        raise ValueError("HANDOFF_RESTORE_RECEIPT_GRANT_MISMATCH")
+    if expected_run_id is not None and str(parsed.get("runId") or "") != expected_run_id:
+        raise ValueError("HANDOFF_RESTORE_RECEIPT_RUN_MISMATCH")
+    if expected_goal_revision is not None:
+        raw_gr = parsed.get("goalRevision")
+        if raw_gr is None or int(raw_gr) != int(expected_goal_revision):
+            raise ValueError("HANDOFF_RESTORE_RECEIPT_GOAL_REVISION_MISMATCH")
+    if expected_lease_epoch is not None:
+        raw_le = parsed.get("leaseEpoch")
+        if raw_le is None or int(raw_le) != int(expected_lease_epoch):
+            raise ValueError("HANDOFF_RESTORE_RECEIPT_LEASE_EPOCH_MISMATCH")
+    if expected_restore_incarnation is not None:
+        raw_ri = parsed.get("restoreIncarnation")
+        if raw_ri is None or int(raw_ri) != int(expected_restore_incarnation):
+            raise ValueError("HANDOFF_RESTORE_RECEIPT_RESTORE_INCARNATION_MISMATCH")
+    issued_ms = parsed.get("issuedAtMs")
+    now_ms = int(time.time() * 1000)
+    if not isinstance(issued_ms, int) or isinstance(issued_ms, bool) or issued_ms <= 0 or issued_ms > now_ms + 60_000:
+        raise ValueError("HANDOFF_RESTORE_RECEIPT_ISSUED_AT_INVALID")
+    return {
+        "parsed": parsed,
+        "digest": hashlib.sha256(raw_bytes).hexdigest(),
     }
 
 

@@ -8,8 +8,8 @@
 use aiagent_device_core::discovery::{GitHead, ProjectCandidate, WorkspaceRoot};
 use aiagent_device_core::protocol::hex_digest;
 use aiagent_device_exec::{
-    decode_bytes_truncated, EncodingMode, PinnedExecutable, ProcessError, ProcessRunner,
-    ProcessSpec,
+    decode_bytes_truncated, CancelToken, EncodingMode, PinnedExecutable, ProcessError,
+    ProcessRunner, ProcessSpec,
 };
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
@@ -33,6 +33,17 @@ pub enum ProjectAdbError {
     ApkDigestMismatch,
     ExecutionFailed(String),
     Timeout,
+    Cancelled,
+    EffectUnknown(&'static str),
+}
+
+impl ProjectAdbError {
+    pub fn is_unknown(&self) -> bool {
+        matches!(
+            self,
+            Self::Timeout | Self::Cancelled | Self::EffectUnknown(_)
+        )
+    }
 }
 
 impl std::fmt::Display for ProjectAdbError {
@@ -41,12 +52,14 @@ impl std::fmt::Display for ProjectAdbError {
             Self::InvalidPath(c)
             | Self::SensitivePathDenied(c)
             | Self::RecipeDenied(c)
-            | Self::AdbConsentRequired(c) => write!(f, "{c}"),
+            | Self::AdbConsentRequired(c)
+            | Self::EffectUnknown(c) => write!(f, "{c}"),
             Self::ReparseOrSymlinkDetected(p) => write!(f, "REPARSE_OR_SYMLINK_DETECTED: {p}"),
             Self::BinaryVerificationFailed(m) => write!(f, "BINARY_VERIFICATION_FAILED: {m}"),
             Self::ApkDigestMismatch => write!(f, "APK_DIGEST_MISMATCH"),
             Self::ExecutionFailed(m) => write!(f, "EXECUTION_FAILED: {m}"),
             Self::Timeout => write!(f, "EXECUTION_TIMEOUT"),
+            Self::Cancelled => write!(f, "EXECUTION_CANCELLED"),
         }
     }
 }
@@ -272,6 +285,16 @@ pub fn run_fixed_build_recipe(
     recipe: BuildRecipeKind,
     timeout: Duration,
 ) -> Result<BuildOutput, ProjectAdbError> {
+    run_fixed_build_recipe_cancellable(root, pins, recipe, timeout, None)
+}
+
+pub fn run_fixed_build_recipe_cancellable(
+    root: &TrustedProjectRoot,
+    pins: &BuildToolchainPins,
+    recipe: BuildRecipeKind,
+    timeout: Duration,
+    cancel: Option<&CancelToken>,
+) -> Result<BuildOutput, ProjectAdbError> {
     if !root.trusted_for_build {
         return Err(ProjectAdbError::RecipeDenied(
             "WORKSPACE_NOT_TRUSTED_FOR_BUILD",
@@ -354,7 +377,7 @@ pub fn run_fixed_build_recipe(
         }
     };
 
-    spawn_bounded_command(pin, &fixed_args, &cwd, &extra_env, timeout)
+    spawn_bounded_command(pin, &fixed_args, &cwd, &extra_env, timeout, cancel)
 }
 
 #[derive(Clone, Debug, Default)]
@@ -423,6 +446,16 @@ impl AdbAdapter {
         cwd: &Path,
         timeout: Duration,
     ) -> Result<Vec<String>, ProjectAdbError> {
+        self.list_permitted_devices_cancellable(consent, cwd, timeout, None)
+    }
+
+    pub fn list_permitted_devices_cancellable(
+        &self,
+        consent: &AdbConsent,
+        cwd: &Path,
+        timeout: Duration,
+        cancel: Option<&CancelToken>,
+    ) -> Result<Vec<String>, ProjectAdbError> {
         if !consent.allow_list {
             return Err(ProjectAdbError::AdbConsentRequired(
                 "ADB_LIST_CONSENT_REQUIRED",
@@ -430,7 +463,7 @@ impl AdbAdapter {
         }
         let _ = self.adb_pin.verify()?;
         let cwd = verify_no_reparse_ancestors(cwd)?;
-        let out = spawn_bounded_command(&self.adb_pin, &["devices"], &cwd, &[], timeout)?;
+        let out = spawn_bounded_command(&self.adb_pin, &["devices"], &cwd, &[], timeout, cancel)?;
         let mut visible = Vec::new();
         for line in out.stdout.lines() {
             let trimmed = line.trim();
@@ -451,6 +484,16 @@ impl AdbAdapter {
         consent: &AdbConsent,
         permitted_root: &TrustedProjectRoot,
         req: &ApkInstallRequest<'_>,
+    ) -> Result<BuildOutput, ProjectAdbError> {
+        self.install_verified_apk_cancellable(consent, permitted_root, req, None)
+    }
+
+    pub fn install_verified_apk_cancellable(
+        &self,
+        consent: &AdbConsent,
+        permitted_root: &TrustedProjectRoot,
+        req: &ApkInstallRequest<'_>,
+        cancel: Option<&CancelToken>,
     ) -> Result<BuildOutput, ProjectAdbError> {
         if !consent.allow_install {
             return Err(ProjectAdbError::AdbConsentRequired(
@@ -498,7 +541,17 @@ impl AdbAdapter {
             &root_verified,
             &[],
             req.timeout,
+            cancel,
         )
+        .map_err(|e| match e {
+            ProjectAdbError::Cancelled => {
+                ProjectAdbError::EffectUnknown("ADB_INSTALL_CANCELLED_IN_FLIGHT")
+            }
+            ProjectAdbError::Timeout => {
+                ProjectAdbError::EffectUnknown("ADB_INSTALL_TIMEOUT_IN_FLIGHT")
+            }
+            other => other,
+        })
     }
 
     pub fn launch_permitted_activity(
@@ -509,6 +562,28 @@ impl AdbAdapter {
         package_id: &str,
         activity_name: &str,
         timeout: Duration,
+    ) -> Result<BuildOutput, ProjectAdbError> {
+        self.launch_permitted_activity_cancellable(
+            consent,
+            cwd,
+            serial,
+            package_id,
+            activity_name,
+            timeout,
+            None,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn launch_permitted_activity_cancellable(
+        &self,
+        consent: &AdbConsent,
+        cwd: &Path,
+        serial: &str,
+        package_id: &str,
+        activity_name: &str,
+        timeout: Duration,
+        cancel: Option<&CancelToken>,
     ) -> Result<BuildOutput, ProjectAdbError> {
         if !consent.allow_launch {
             return Err(ProjectAdbError::AdbConsentRequired(
@@ -539,7 +614,17 @@ impl AdbAdapter {
             &cwd,
             &[],
             timeout,
+            cancel,
         )
+        .map_err(|e| match e {
+            ProjectAdbError::Cancelled => {
+                ProjectAdbError::EffectUnknown("ADB_LAUNCH_CANCELLED_IN_FLIGHT")
+            }
+            ProjectAdbError::Timeout => {
+                ProjectAdbError::EffectUnknown("ADB_LAUNCH_TIMEOUT_IN_FLIGHT")
+            }
+            other => other,
+        })
     }
 
     pub fn read_bounded_logcat(
@@ -549,6 +634,18 @@ impl AdbAdapter {
         serial: &str,
         package_id: &str,
         timeout: Duration,
+    ) -> Result<BuildOutput, ProjectAdbError> {
+        self.read_bounded_logcat_cancellable(consent, cwd, serial, package_id, timeout, None)
+    }
+
+    pub fn read_bounded_logcat_cancellable(
+        &self,
+        consent: &AdbConsent,
+        cwd: &Path,
+        serial: &str,
+        package_id: &str,
+        timeout: Duration,
+        cancel: Option<&CancelToken>,
     ) -> Result<BuildOutput, ProjectAdbError> {
         if !consent.allow_logcat {
             return Err(ProjectAdbError::AdbConsentRequired(
@@ -573,6 +670,7 @@ impl AdbAdapter {
             &cwd,
             &[],
             timeout,
+            cancel,
         )?;
         out.stdout = redact_sensitive_lines(&out.stdout);
         out.stderr = redact_sensitive_lines(&out.stderr);
@@ -605,7 +703,11 @@ fn spawn_bounded_command(
     cwd: &Path,
     extra_env: &[(&str, &str)],
     timeout: Duration,
+    cancel: Option<&CancelToken>,
 ) -> Result<BuildOutput, ProjectAdbError> {
+    if cancel.is_some_and(CancelToken::is_cancelled) {
+        return Err(ProjectAdbError::Cancelled);
+    }
     let mut spec = ProcessSpec::pinned(
         PinnedExecutable::new(pin.path.clone(), pin.expected_sha256.clone()),
         cwd.to_path_buf(),
@@ -613,14 +715,24 @@ fn spawn_bounded_command(
     .args(args)
     .timeout(timeout)
     .max_output_bytes(MAX_OUTPUT_BYTES);
+    if let Some(tok) = cancel {
+        spec = spec.cancel_token(tok.clone());
+    }
     for (k, v) in extra_env {
         spec = spec.env(k, v);
     }
     let out = ProcessRunner::run(&spec).map_err(|err| match err {
         ProcessError::Timeout => ProjectAdbError::Timeout,
+        ProcessError::Cancelled => ProjectAdbError::Cancelled,
         ProcessError::Security(e) => ProjectAdbError::BinaryVerificationFailed(e.to_string()),
         other => ProjectAdbError::ExecutionFailed(other.to_string()),
     })?;
+    if out.cancelled {
+        return Err(ProjectAdbError::Cancelled);
+    }
+    if out.timed_out {
+        return Err(ProjectAdbError::Timeout);
+    }
     let stdout =
         decode_bytes_truncated(&out.stdout, EncodingMode::Auto, None, out.stdout_truncated).text;
     let stderr =

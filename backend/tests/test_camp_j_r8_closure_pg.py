@@ -661,11 +661,32 @@ def test_r8_04_and_05_capability_presence_authority_and_routing_policy(
         restore_incarnation=1,
     )
     cloud_calls: list[dict[str, Any]] = []
+
+    class _RecordingSandboxExec:
+        def __init__(self) -> None:
+            self.context: dict[str, Any] = {}
+
+        async def execute(self, effect_key: str, cloud_args: dict[str, Any], permit: str | None) -> dict[str, Any]:
+            del permit
+            cloud_calls.append(dict(cloud_args))
+            ctx = self.context[effect_key]
+            return {
+                "toolAttemptId": str(ctx["attempt_id"]),
+                "exitCode": 0,
+                "timedOut": False,
+                "truncated": False,
+                "outcome": "EXITED_ZERO",
+                "stdout": "cloud-read-ok",
+                "stderr": "",
+            }
+
+    from aiagent_gateways.device_executor import CanonicalCloudFallbackHandler
+
     executor = DeviceExecutor(
         pg_db,
         dispatcher=ActiveDeviceRegistry(),
         signer=DeviceAuthoritySigner(),
-        cloud_fallback_handler=lambda eff, a, ctx: cloud_calls.append(a) or {"executedOn": "cloud"},
+        cloud_fallback_handler=CanonicalCloudFallbackHandler({"sandbox_cell": _RecordingSandboxExec()}),
     )
     # 1) DB policy LOCAL_ONLY: LLM args trying to relax to prefer_local_allow_cloud MUST be DENIED
     with pytest.raises(ExecutorFailed, match="NO_ELIGIBLE_DEVICE"):

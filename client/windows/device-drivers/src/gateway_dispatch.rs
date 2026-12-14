@@ -12,10 +12,13 @@ use crate::cua_driver::{
     DEFAULT_CUA_DEADLINE,
 };
 use crate::project_adb::{
-    run_fixed_build_recipe, AdbAdapter, AdbConsent, ApkInstallRequest, BuildRecipeKind,
+    run_fixed_build_recipe_cancellable, AdbAdapter, AdbConsent, ApkInstallRequest, BuildRecipeKind,
     BuildToolchainPins, PinnedBinary, TrustedProjectRoot,
 };
-use crate::runtime::{NativeExecSnapshot, RealDriverContext};
+use crate::runtime::{
+    NativeExecSnapshot, RealDriverContext, ScreenshotArtifactUploadRequest,
+    ScreenshotArtifactUploader,
+};
 use crate::win32_driver::{
     base64_encode, capture_window_roi, encode_bgra_to_png, send_scoped_window_input,
     CaptureConsent, DesktopInputAction, DesktopInputConsent, RoiRect, Win32DriverError,
@@ -328,6 +331,7 @@ struct DispatchExecSnapshot {
     adb_consent: AdbConsent,
     native_snapshot: NativeExecSnapshot,
     cancel_token: CancelToken,
+    screenshot_uploader: Option<Arc<dyn ScreenshotArtifactUploader>>,
 }
 
 impl DispatchExecSnapshot {
@@ -352,6 +356,7 @@ impl DispatchExecSnapshot {
             adb_consent: ctx.adb_consent.clone(),
             native_snapshot: ctx.native_exec_snapshot(cancel_token.clone()),
             cancel_token,
+            screenshot_uploader: ctx.screenshot_uploader.clone(),
         }
     }
 }
@@ -1114,6 +1119,11 @@ fn execute_readonly_or_scoped_snapshot(
                     .ok_or(GateError::Invalid("ROI_DIMENSIONS_REQUIRED"))?
                     as u32,
             };
+            if !snap.capture_consent.allow_save || !snap.capture_consent.allow_cloud_send {
+                return Err(GateError::DriverFailed(
+                    "CAPTURE_SAVE_AND_SEND_CONSENT_REQUIRED".into(),
+                ));
+            }
             let captured =
                 capture_window_roi(target_gen, roi, &snap.win32_targets, &snap.capture_consent)
                     .map_err(|e| GateError::DriverFailed(e.to_string()))?;
@@ -1123,6 +1133,71 @@ fn execute_readonly_or_scoped_snapshot(
                 return Err(GateError::DriverFailed("ROI_PNG_EXCEEDS_MAX_BYTES".into()));
             }
             let image_sha256 = hex_digest(&Sha256::digest(&png_bytes));
+            if let Some(uploader) = &snap.screenshot_uploader {
+                if snap.cancel_token.is_cancelled() {
+                    return Err(GateError::DriverUnknown(
+                        "CAPTURE_CANCELLED_BEFORE_UPLOAD".into(),
+                    ));
+                }
+                let upload_req = ScreenshotArtifactUploadRequest {
+                    tenant_id: intent.scope.tenant_id.clone(),
+                    owner_user_id: intent.scope.user_id.clone(),
+                    workspace_id: intent.scope.workspace_id.clone(),
+                    task_id: intent.scope.task_id.clone(),
+                    run_id: intent.scope.run_id.clone(),
+                    device_id: intent.scope.device_id.clone(),
+                    tool_intent_id: intent.tool_intent_id.clone(),
+                    window_generation: captured.window_generation.clone(),
+                    width: roi.width,
+                    height: roi.height,
+                    media_type: "image/png".to_owned(),
+                    sha256: image_sha256.clone(),
+                    png_bytes: png_bytes.clone(),
+                };
+                let artifact_ref = uploader.upload_screenshot(&upload_req).map_err(|e| {
+                    GateError::DriverFailed(format!("SCREENSHOT_ARTIFACT_UPLOAD_FAILED: {e}"))
+                })?;
+                if artifact_ref.artifact_id.trim().is_empty()
+                    || !artifact_ref.sha256.eq_ignore_ascii_case(&image_sha256)
+                    || artifact_ref.byte_length != png_bytes.len()
+                    || artifact_ref.media_type != "image/png"
+                {
+                    return Err(GateError::DriverFailed(
+                        "SCREENSHOT_ARTIFACT_REF_INTEGRITY_MISMATCH".into(),
+                    ));
+                }
+                let result_val = json!({
+                    "readOnly": true,
+                    "windowGeneration": captured.window_generation,
+                    "dpi": captured.dpi,
+                    "width": roi.width,
+                    "height": roi.height,
+                    "frameSha256": captured.frame_sha256,
+                    "byteLen": captured.bgra_pixels.len(),
+                    "artifactId": artifact_ref.artifact_id,
+                    "sha256": artifact_ref.sha256,
+                    "mediaType": artifact_ref.media_type,
+                    "byteLength": artifact_ref.byte_length,
+                    "scope": artifact_ref.scope,
+                    "receipt": artifact_ref.receipt,
+                });
+                let encoded_len = serde_json::to_vec(&result_val)
+                    .map(|v| v.len())
+                    .unwrap_or(usize::MAX);
+                if encoded_len >= 64 * 1024 {
+                    return Err(GateError::DriverFailed(
+                        "SCREENSHOT_ARTIFACT_REF_EXCEEDS_WSS_LIMIT".into(),
+                    ));
+                }
+                return Ok(result_val);
+            }
+            // Never stuff large PNGs (> 24 KiB raw / > 32 KiB base64) into a 64 KiB WSS frame.
+            const MAX_INLINE_ROI_PNG_BYTES: usize = 24 * 1024;
+            if png_bytes.len() > MAX_INLINE_ROI_PNG_BYTES {
+                return Err(GateError::DriverFailed(
+                    "SCREENSHOT_ARTIFACT_TRANSPORT_REQUIRED".into(),
+                ));
+            }
             let image_png_base64 = base64_encode(&png_bytes);
             Ok(json!({
                 "readOnly": true,
@@ -1208,11 +1283,28 @@ fn execute_readonly_or_scoped_snapshot(
             }
             validate_cua_target_and_call(&snap.cua_policy, &target, &call)
                 .map_err(|e| GateError::DriverFailed(e.to_string()))?;
-            let mut session = CuaMcpSession::spawn_pinned(pin, &["mcp"], DEFAULT_CUA_DEADLINE)
-                .map_err(|e| GateError::DriverFailed(e.to_string()))?;
+            let mut session = CuaMcpSession::spawn_pinned_cancellable(
+                pin,
+                &["mcp"],
+                DEFAULT_CUA_DEADLINE,
+                Some(snap.cancel_token.clone()),
+            )
+            .map_err(|e| {
+                if e.is_unknown() {
+                    GateError::DriverUnknown(e.to_string())
+                } else {
+                    GateError::DriverFailed(e.to_string())
+                }
+            })?;
             let output = session
                 .execute_typed(&snap.cua_policy, &target, &call)
-                .map_err(|e| GateError::DriverFailed(e.to_string()))?;
+                .map_err(|e| {
+                    if e.is_unknown() {
+                        GateError::DriverUnknown(e.to_string())
+                    } else {
+                        GateError::DriverFailed(e.to_string())
+                    }
+                })?;
             Ok(json!({
                 "driver": "cua_mcp",
                 "tool": call.tool_name(),
@@ -1250,13 +1342,20 @@ fn execute_readonly_or_scoped_snapshot(
             }
             let host = ChromeNativeHost::new(pin);
             let output = host
-                .invoke_typed(
+                .invoke_typed_cancellable(
                     &snap.chrome_policy,
                     &binding,
                     &op,
                     std::time::Duration::from_secs(10),
+                    Some(&snap.cancel_token),
                 )
-                .map_err(|e| GateError::DriverFailed(e.to_string()))?;
+                .map_err(|e| {
+                    if e.is_unknown() {
+                        GateError::DriverUnknown(e.to_string())
+                    } else {
+                        GateError::DriverFailed(e.to_string())
+                    }
+                })?;
             Ok(json!({
                 "driver": "chrome_native",
                 "origin": binding.origin,
@@ -1300,13 +1399,20 @@ fn execute_readonly_or_scoped_snapshot(
                 snap.workspace_trusted_for_build,
             )
             .map_err(|e| GateError::DriverFailed(e.to_string()))?;
-            let out = run_fixed_build_recipe(
+            let out = run_fixed_build_recipe_cancellable(
                 &root,
                 &snap.build_pins,
                 recipe,
                 std::time::Duration::from_secs(60),
+                Some(&snap.cancel_token),
             )
-            .map_err(|e| GateError::DriverFailed(e.to_string()))?;
+            .map_err(|e| {
+                if e.is_unknown() {
+                    GateError::DriverUnknown(e.to_string())
+                } else {
+                    GateError::DriverFailed(e.to_string())
+                }
+            })?;
             Ok(json!({
                 "workspaceId": configured_id,
                 "recipe": recipe_str,
@@ -1327,12 +1433,19 @@ fn execute_readonly_or_scoped_snapshot(
                 .ok_or_else(|| GateError::DriverFailed("BUILD_WORKSPACE_UNCONFIGURED".into()))?;
             let adb = AdbAdapter { adb_pin };
             let serials = adb
-                .list_permitted_devices(
+                .list_permitted_devices_cancellable(
                     &snap.adb_consent,
                     root_path,
                     std::time::Duration::from_secs(5),
+                    Some(&snap.cancel_token),
                 )
-                .map_err(|e| GateError::DriverFailed(e.to_string()))?;
+                .map_err(|e| {
+                    if e.is_unknown() {
+                        GateError::DriverUnknown(e.to_string())
+                    } else {
+                        GateError::DriverFailed(e.to_string())
+                    }
+                })?;
             Ok(json!({
                 "readOnly": true,
                 "serials": serials,
@@ -1353,14 +1466,21 @@ fn execute_readonly_or_scoped_snapshot(
             let package_id = non_empty_str(&parsed_args, "packageId")?;
             let adb = AdbAdapter { adb_pin };
             let out = adb
-                .read_bounded_logcat(
+                .read_bounded_logcat_cancellable(
                     &snap.adb_consent,
                     root_path,
                     serial,
                     package_id,
                     std::time::Duration::from_secs(10),
+                    Some(&snap.cancel_token),
                 )
-                .map_err(|e| GateError::DriverFailed(e.to_string()))?;
+                .map_err(|e| {
+                    if e.is_unknown() {
+                        GateError::DriverUnknown(e.to_string())
+                    } else {
+                        GateError::DriverFailed(e.to_string())
+                    }
+                })?;
             Ok(json!({
                 "readOnly": true,
                 "serial": serial,
@@ -1404,8 +1524,19 @@ fn execute_readonly_or_scoped_snapshot(
                 timeout: std::time::Duration::from_secs(60),
             };
             let out = adb
-                .install_verified_apk(&snap.adb_consent, &root, &req)
-                .map_err(|e| GateError::DriverFailed(e.to_string()))?;
+                .install_verified_apk_cancellable(
+                    &snap.adb_consent,
+                    &root,
+                    &req,
+                    Some(&snap.cancel_token),
+                )
+                .map_err(|e| {
+                    if e.is_unknown() {
+                        GateError::DriverUnknown(e.to_string())
+                    } else {
+                        GateError::DriverFailed(e.to_string())
+                    }
+                })?;
             Ok(json!({
                 "serial": serial,
                 "packageId": package_id,
@@ -1431,15 +1562,22 @@ fn execute_readonly_or_scoped_snapshot(
             let activity = non_empty_str(&parsed_args, "activity")?;
             let adb = AdbAdapter { adb_pin };
             let out = adb
-                .launch_permitted_activity(
+                .launch_permitted_activity_cancellable(
                     &snap.adb_consent,
                     root_path,
                     serial,
                     package_id,
                     activity,
                     std::time::Duration::from_secs(15),
+                    Some(&snap.cancel_token),
                 )
-                .map_err(|e| GateError::DriverFailed(e.to_string()))?;
+                .map_err(|e| {
+                    if e.is_unknown() {
+                        GateError::DriverUnknown(e.to_string())
+                    } else {
+                        GateError::DriverFailed(e.to_string())
+                    }
+                })?;
             Ok(json!({
                 "serial": serial,
                 "packageId": package_id,
@@ -2542,6 +2680,15 @@ mod r8_authority_and_safety_tests {
         ctx.config.enabled = true;
         ctx.build_workspace =
             Some(TrustedProjectRoot::open_permitted("ws-cap".into(), dir.path(), true).unwrap());
+        // Unconfigured toolchain pin must not advertise build_recipe (R9-05)
+        assert!(!ctx.advertised_capabilities().contains(&"build_recipe"));
+        let fake_git = dir.path().join("git_bin");
+        std::fs::write(&fake_git, b"git-placeholder-binary").unwrap();
+        let git_sha = crate::project_adb::sha256_file_bounded(&fake_git, 1024).unwrap();
+        ctx.build_pins.git = Some(PinnedBinary {
+            path: fake_git,
+            expected_sha256: git_sha,
+        });
         assert!(ctx.advertised_capabilities().contains(&"build_recipe"));
 
         // Untrusted workspace drops build_recipe immediately

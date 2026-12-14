@@ -8,6 +8,7 @@ always fail closed with 404. Real device driver execution remains default-OFF un
 """
 
 import asyncio
+import base64
 import concurrent.futures
 import hashlib
 import hmac
@@ -23,12 +24,17 @@ from aiagent_core import config
 from aiagent_core.audit import record_audit
 from aiagent_core.commands import Scope
 from aiagent_domain import uuid7
+from aiagent_gateways.device_dispatch import (
+    DeviceAuthoritySigner,
+    build_signed_handoff_grant,
+)
 from aiagent_gateways.device_executor import (
     RpcKeyConfigError,
     device_gateway_wired,
     device_real_drivers_enabled,
     evaluate_device_production_gates,
     is_valid_gateway_endpoint,
+    resolve_control_signing_key,
     resolve_rpc_key_for_caller,
 )
 from aiagent_gateways.device_routing import (
@@ -40,7 +46,7 @@ from aiagent_gateways.device_routing import (
 )
 from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Response
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 ALLOWED_CAPABILITY_KINDS = frozenset(
@@ -408,6 +414,44 @@ class RegisterHandoffBody(BaseModel):
     routingPolicy: str = Field(default="local_only")
 
 
+class PrepareHandoffBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    fromDeviceId: str = Field(min_length=1, max_length=128)
+    toDeviceId: str = Field(min_length=1, max_length=128)
+    expectedRevision: int = Field(ge=1)
+    newCheckpointId: str = Field(min_length=1, max_length=128)
+    newCheckpointSha256: str = Field(min_length=64, max_length=64)
+    artifactRefs: list[dict[str, Any]] | None = None
+    transferPayload: dict[str, Any] | None = None
+    handoffGrant: dict[str, Any] | None = None
+    grantTtlMs: int = Field(default=60_000, ge=1_000, le=300_000)
+    goalRevision: int | None = None
+    leaseEpoch: int | None = None
+    restoreIncarnation: int | None = None
+    expectedWorkspaceDigest: str | None = Field(default=None, min_length=64, max_length=64)
+
+
+class TransferredHandoffBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    expectedRevision: int = Field(ge=1)
+
+
+class CommitHandoffBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    expectedRevision: int = Field(ge=1)
+    newCheckpointId: str = Field(min_length=1, max_length=128)
+    newCheckpointSha256: str = Field(min_length=64, max_length=64)
+    restoredWorkspaceDigest: str = Field(min_length=64, max_length=64)
+    expectedWorkspaceDigest: str | None = Field(default=None, min_length=64, max_length=64)
+    restoreReceipt: dict[str, Any] | None = None
+    goalRevision: int | None = None
+    leaseEpoch: int | None = None
+    restoreIncarnation: int | None = None
+
+
 class TransferHandoffBody(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -419,6 +463,42 @@ class TransferHandoffBody(BaseModel):
     artifactRefs: list[dict[str, Any]] | None = None
     transferPayload: dict[str, Any] | None = None
     grantExpiresAtMs: int | None = None
+    handoffGrant: dict[str, Any] | None = None
+    restoreReceipt: dict[str, Any] | None = None
+    restoredWorkspaceDigest: str | None = Field(default=None, min_length=64, max_length=64)
+    expectedWorkspaceDigest: str | None = Field(default=None, min_length=64, max_length=64)
+    goalRevision: int | None = None
+    leaseEpoch: int | None = None
+    restoreIncarnation: int | None = None
+
+
+class ScreenshotArtifactUploadBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    pngBase64: str = Field(min_length=16, max_length=14_500_000)
+    taskId: str | None = None
+    runId: str | None = None
+    dispatchId: str | None = None
+    toolIntentId: str | None = None
+    windowIdentity: str = Field(default="", max_length=256)
+    windowGeneration: str = Field(default="", max_length=128)
+    roi: dict[str, int] = Field(default_factory=dict)
+    retentionSeconds: int = Field(default=3600, ge=60, le=604800)
+    deviceReceipt: str | None = Field(default=None, max_length=120)
+
+
+_NONPROD_FALLBACK_SIGNER: DeviceAuthoritySigner | None = None
+
+
+def _resolve_handoff_signer() -> DeviceAuthoritySigner:
+    global _NONPROD_FALLBACK_SIGNER
+    prof = config.profile()
+    resolved = resolve_control_signing_key(required=(prof == "production"))
+    if resolved is not None:
+        return DeviceAuthoritySigner(resolved.to_ed25519_private_key())
+    if _NONPROD_FALLBACK_SIGNER is None:
+        _NONPROD_FALLBACK_SIGNER = DeviceAuthoritySigner()
+    return _NONPROD_FALLBACK_SIGNER
 
 
 def _serialize_handoff(rec: Any) -> dict[str, Any]:
@@ -427,12 +507,16 @@ def _serialize_handoff(rec: Any) -> dict[str, Any]:
         "workspaceId": rec.workspace_id,
         "runId": rec.run_id,
         "activeDeviceId": rec.active_device_id or None,
+        "pendingTargetDeviceId": rec.pending_target_device_id,
         "routingPolicy": rec.routing_policy.value,
         "workspaceRevision": rec.workspace_revision,
         "handoffRevision": rec.handoff_revision,
         "checkpointId": rec.checkpoint_id,
         "checkpointSha256": rec.checkpoint_sha256,
         "artifactRefs": list(rec.artifact_refs),
+        "transferState": rec.transfer_state,
+        "handoffGrantDigest": rec.handoff_grant_digest,
+        "restoredWorkspaceDigest": rec.restored_workspace_digest,
         "status": rec.status,
         "hasUnknownEffect": rec.has_unknown_effect,
     }
@@ -1178,9 +1262,200 @@ def build_device_router(
             raise HTTPException(404, detail={"error": "HANDOFF_NOT_FOUND"})
         return {"handoff": _serialize_handoff(rec)}
 
+    def _mint_or_use_handoff_grant(
+        store: PostgresDeviceRoutingStore,
+        s: S,
+        *,
+        task_id: str,
+        from_device_id: str,
+        to_device_id: str,
+        expected_revision: int,
+        new_checkpoint_id: str,
+        new_checkpoint_sha256: str,
+        artifact_refs: list[dict[str, Any]] | None,
+        provided_grant: dict[str, Any] | None,
+        grant_ttl_ms: int = 60_000,
+        goal_revision: int | None = None,
+        lease_epoch: int | None = None,
+        restore_incarnation: int | None = None,
+        expected_workspace_digest: str | None = None,
+    ) -> tuple[dict[str, Any], bytes]:
+        signer = _resolve_handoff_signer()
+        if provided_grant is not None:
+            return provided_grant, signer.public_key_bytes()
+        existing = store.get_task_handoff(
+            tenant_id=s.tenant_id,
+            owner_user_id=s.user_id,
+            task_id=task_id,
+            workspace_id=s.workspace_id,
+        )
+        if existing is None:
+            raise HTTPException(404, detail={"error": "HANDOFF_NOT_FOUND"})
+        eff_refs = artifact_refs if artifact_refs is not None else list(existing.artifact_refs)
+        # Resolve canonical RunFence from DB if caller omitted them so grant binds live fence.
+        with get_db().tx(tenant=s.tenant_id) as c:
+            task_row = c.execute(
+                "SELECT t.goal_revision, s.restore_incarnation AS current_incarnation"
+                " FROM agent.tasks t CROSS JOIN agent.schema_control s"
+                " WHERE t.tenant_id=%s AND t.id=%s AND t.owner_user_id=%s AND t.workspace_id=%s",
+                (s.tenant_id, task_id, s.user_id, s.workspace_id),
+            ).fetchone()
+            if task_row is None:
+                raise HTTPException(404, detail={"error": "TASK_SCOPE_MISMATCH"})
+            eff_goal = int(goal_revision) if goal_revision is not None else int(task_row["goal_revision"])
+            eff_inc = (
+                int(restore_incarnation) if restore_incarnation is not None else int(task_row["current_incarnation"])
+            )
+            eff_lease = lease_epoch
+            if eff_lease is None and existing.run_id is not None:
+                rrow = c.execute(
+                    "SELECT lease_epoch FROM agent.runs WHERE tenant_id=%s AND id=%s AND task_id=%s",
+                    (s.tenant_id, existing.run_id, task_id),
+                ).fetchone()
+                if rrow is not None:
+                    eff_lease = int(rrow["lease_epoch"])
+        refs_sha = hashlib.sha256(
+            json.dumps(eff_refs, sort_keys=True, separators=(",", ":")).encode("utf-8")
+        ).hexdigest()
+        minted = build_signed_handoff_grant(
+            signer,
+            tenant_id=s.tenant_id,
+            owner_user_id=s.user_id,
+            workspace_id=s.workspace_id,
+            task_id=task_id,
+            run_id=existing.run_id,
+            from_device_id=from_device_id,
+            to_device_id=to_device_id,
+            expected_revision=expected_revision,
+            checkpoint_id=new_checkpoint_id,
+            checkpoint_sha256=new_checkpoint_sha256,
+            artifact_refs_sha256=refs_sha,
+            goal_revision=eff_goal,
+            lease_epoch=eff_lease,
+            restore_incarnation=eff_inc,
+            expected_workspace_digest=expected_workspace_digest,
+            ttl_ms=grant_ttl_ms,
+        )
+        return minted, signer.public_key_bytes()
+
+    @router.post("/handoffs/{task_id}/prepare")
+    def prepare_task_handoff(task_id: str, body: PrepareHandoffBody, s: S) -> dict[str, Any]:
+        _require_non_production_management()
+        store = PostgresDeviceRoutingStore(get_db(), router=LocalCloudRouter())
+        try:
+            grant, verify_key = _mint_or_use_handoff_grant(
+                store,
+                s,
+                task_id=task_id,
+                from_device_id=body.fromDeviceId,
+                to_device_id=body.toDeviceId,
+                expected_revision=body.expectedRevision,
+                new_checkpoint_id=body.newCheckpointId,
+                new_checkpoint_sha256=body.newCheckpointSha256,
+                artifact_refs=body.artifactRefs,
+                provided_grant=body.handoffGrant,
+                grant_ttl_ms=body.grantTtlMs,
+                goal_revision=body.goalRevision,
+                lease_epoch=body.leaseEpoch,
+                restore_incarnation=body.restoreIncarnation,
+                expected_workspace_digest=body.expectedWorkspaceDigest,
+            )
+            rec = store.begin_handoff_transfer(
+                tenant_id=s.tenant_id,
+                owner_user_id=s.user_id,
+                task_id=task_id,
+                from_device_id=body.fromDeviceId,
+                to_device_id=body.toDeviceId,
+                expected_revision=body.expectedRevision,
+                new_checkpoint_id=body.newCheckpointId,
+                new_checkpoint_sha256=body.newCheckpointSha256,
+                workspace_id=s.workspace_id,
+                artifact_refs=body.artifactRefs,
+                transfer_payload=body.transferPayload,
+                handoff_grant=grant,
+                grant_verifying_key=verify_key,
+                goal_revision=body.goalRevision,
+                lease_epoch=body.leaseEpoch,
+                restore_incarnation=body.restoreIncarnation,
+                expected_workspace_digest=body.expectedWorkspaceDigest,
+            )
+        except HandoffError as exc:
+            msg = str(exc)
+            code = 404 if "not found" in msg.lower() else 409
+            raise HTTPException(code, detail={"error": msg}) from exc
+        except ValueError as exc:
+            raise HTTPException(400, detail={"error": str(exc)}) from exc
+        return {"handoff": _serialize_handoff(rec), "handoffGrant": grant}
+
+    @router.post("/handoffs/{task_id}/transferred")
+    def mark_task_handoff_transferred(task_id: str, body: TransferredHandoffBody, s: S) -> dict[str, Any]:
+        _require_non_production_management()
+        store = PostgresDeviceRoutingStore(get_db(), router=LocalCloudRouter())
+        try:
+            rec = store.mark_handoff_transferred(
+                tenant_id=s.tenant_id,
+                owner_user_id=s.user_id,
+                task_id=task_id,
+                expected_revision=body.expectedRevision,
+                workspace_id=s.workspace_id,
+            )
+        except HandoffError as exc:
+            msg = str(exc)
+            code = 404 if "not found" in msg.lower() else 409
+            raise HTTPException(code, detail={"error": msg}) from exc
+        return {"handoff": _serialize_handoff(rec)}
+
+    @router.post("/handoffs/{task_id}/commit")
+    def commit_task_handoff(task_id: str, body: CommitHandoffBody, s: S) -> dict[str, Any]:
+        _require_non_production_management()
+        store = PostgresDeviceRoutingStore(get_db(), router=LocalCloudRouter())
+        try:
+            rec = store.verify_and_commit_handoff(
+                tenant_id=s.tenant_id,
+                owner_user_id=s.user_id,
+                task_id=task_id,
+                expected_revision=body.expectedRevision,
+                new_checkpoint_id=body.newCheckpointId,
+                new_checkpoint_sha256=body.newCheckpointSha256,
+                restored_workspace_digest=body.restoredWorkspaceDigest,
+                workspace_id=s.workspace_id,
+                expected_workspace_digest=body.expectedWorkspaceDigest,
+                restore_receipt=body.restoreReceipt,
+                goal_revision=body.goalRevision,
+                lease_epoch=body.leaseEpoch,
+                restore_incarnation=body.restoreIncarnation,
+            )
+        except HandoffError as exc:
+            msg = str(exc)
+            code = 404 if "not found" in msg.lower() else 409
+            raise HTTPException(code, detail={"error": msg}) from exc
+        return {"handoff": _serialize_handoff(rec)}
+
+    @router.post("/handoffs/{task_id}/unknown")
+    def mark_task_handoff_unknown(task_id: str, s: S) -> dict[str, Any]:
+        _require_non_production_management()
+        store = PostgresDeviceRoutingStore(get_db(), router=LocalCloudRouter())
+        try:
+            rec = store.mark_handoff_unknown(
+                tenant_id=s.tenant_id,
+                owner_user_id=s.user_id,
+                task_id=task_id,
+                workspace_id=s.workspace_id,
+            )
+        except HandoffError as exc:
+            msg = str(exc)
+            code = 404 if "not found" in msg.lower() else 409
+            raise HTTPException(code, detail={"error": msg}) from exc
+        return {"handoff": _serialize_handoff(rec)}
+
     @router.post("/handoffs/{task_id}/transfer")
     def transfer_task_handoff(task_id: str, body: TransferHandoffBody, s: S) -> dict[str, Any]:
         _require_non_production_management()
+        if config.profile() == "production":
+            raise HTTPException(
+                409,
+                detail={"error": "DIRECT_HANDOFF_COMMIT_FORBIDDEN_IN_PRODUCTION"},
+            )
         store = PostgresDeviceRoutingStore(get_db(), router=LocalCloudRouter())
         try:
             rec = store.handoff_task(
@@ -1202,5 +1477,230 @@ def build_device_router(
             code = 404 if "not found" in msg.lower() else 409
             raise HTTPException(code, detail={"error": msg}) from exc
         return {"handoff": _serialize_handoff(rec)}
+
+    def _screenshot_blob_store() -> Any:
+        from aiagent_artifact_generation.store import ArtifactGenBlobStore, load_artgen_key_ring_from_env
+
+        from aiagent_api.artifact_gen_routes import resolve_artifact_gen_blob_root
+
+        prof = config.profile()
+        root = resolve_artifact_gen_blob_root(profile=prof)
+        keyring = load_artgen_key_ring_from_env(profile=prof)
+        return ArtifactGenBlobStore(
+            root,
+            max_file_bytes=10 * 1024 * 1024,
+            encryption_keys=keyring[0] if keyring is not None else None,
+            active_key_id=keyring[1] if keyring is not None else None,
+            require_encryption=(prof == "production"),
+        )
+
+    @router.post("/{device_id}/artifacts/screenshot")
+    def upload_device_screenshot_artifact(device_id: str, body: ScreenshotArtifactUploadBody, s: S) -> dict[str, Any]:
+        """R9-04: Canonical Screenshot PNG transport into `agent.generated_artifacts` + encrypted blob store."""
+        _require_non_production_management()
+        try:
+            raw_png = base64.b64decode(body.pngBase64, validate=True)
+        except Exception as exc:
+            raise HTTPException(422, detail={"error": "INVALID_PNG_BASE64"}) from exc
+        if len(raw_png) < 8 or len(raw_png) > 10 * 1024 * 1024 or not raw_png.startswith(b"\x89PNG\r\n\x1a\n"):
+            raise HTTPException(422, detail={"error": "INVALID_PNG_PAYLOAD"})
+
+        task_uuid = _validate_uuid(body.taskId, field_name="taskId") if body.taskId is not None else None
+        run_uuid = _validate_uuid(body.runId, field_name="runId") if body.runId is not None else None
+        sha256_hex = hashlib.sha256(raw_png).hexdigest()
+        artifact_id = uuid7()
+        version_group_id = uuid7()
+        from aiagent_artifact_generation.store import Principal
+
+        principal = Principal(tenant_id=s.tenant_id, owner_user_id=s.user_id, workspace_id=s.workspace_id)
+        expires_at = datetime.now(tz=UTC) + timedelta(seconds=body.retentionSeconds)
+        blobs = _screenshot_blob_store()
+
+        with get_db().tx(tenant=s.tenant_id) as c:
+            dev = _require_owned_device(c, s, device_id, for_update=False)
+            if dev["revoked"] or dev["emergency_stopped"] or dev["paused"]:
+                raise HTTPException(409, detail={"error": "DEVICE_STOPPED_OR_REVOKED"})
+            # Enforce Capture + Save + Cloud Send consents on this device.
+            required_consents = ("desktop_capture_roi", "desktop_save", "desktop_cloud_send")
+            consent_rows = c.execute(
+                "SELECT capability_kind FROM agent.device_consents"
+                " WHERE tenant_id=%s AND owner_user_id=%s AND device_id=%s"
+                "   AND capability_kind = ANY(%s)"
+                "   AND granted = true AND revoked_at IS NULL"
+                "   AND (expires_at IS NULL OR expires_at > clock_timestamp())",
+                (s.tenant_id, s.user_id, dev["device_id"], list(required_consents)),
+            ).fetchall()
+            granted_set = {str(r["capability_kind"]) for r in consent_rows}
+            missing = [cap for cap in required_consents if cap not in granted_set]
+            if missing:
+                raise HTTPException(
+                    403,
+                    detail={"error": "SCREENSHOT_CONSENT_REQUIRED", "missingConsents": missing},
+                )
+            if task_uuid is not None:
+                trow = c.execute(
+                    "SELECT id FROM agent.tasks WHERE tenant_id=%s AND id=%s AND owner_user_id=%s AND workspace_id=%s",
+                    (s.tenant_id, task_uuid, s.user_id, s.workspace_id),
+                ).fetchone()
+                if trow is None:
+                    raise HTTPException(404, detail={"error": "TASK_SCOPE_MISMATCH"})
+            if run_uuid is not None:
+                rrow = c.execute(
+                    "SELECT r.id FROM agent.runs r"
+                    " JOIN agent.tasks t ON t.tenant_id=r.tenant_id AND t.id=r.task_id"
+                    " WHERE r.tenant_id=%s AND r.id=%s AND t.owner_user_id=%s AND t.workspace_id=%s"
+                    + (" AND r.task_id=%s" if task_uuid is not None else ""),
+                    (
+                        (s.tenant_id, run_uuid, s.user_id, s.workspace_id, task_uuid)
+                        if task_uuid is not None
+                        else (s.tenant_id, run_uuid, s.user_id, s.workspace_id)
+                    ),
+                ).fetchone()
+                if rrow is None:
+                    raise HTTPException(404, detail={"error": "RUN_SCOPE_MISMATCH"})
+            inc_row = c.execute("SELECT restore_incarnation FROM agent.schema_control LIMIT 1").fetchone()
+            restore_inc = int(inc_row["restore_incarnation"]) if inc_row is not None else 0
+
+            # Write encrypted blob before inserting metadata row.
+            storage_key, sha256_hex, _ = blobs.put_blob(principal, artifact_id, raw_png)
+            receipt_ref = body.deviceReceipt or f"screenshot-artifact:{artifact_id}"
+            manifest = {
+                "kind": "device_screenshot_roi",
+                "deviceId": str(dev["device_id"]),
+                "dispatchId": body.dispatchId,
+                "toolIntentId": body.toolIntentId,
+                "windowIdentity": body.windowIdentity,
+                "windowGeneration": body.windowGeneration,
+                "roi": dict(body.roi),
+                "restoreIncarnation": restore_inc,
+                "receipt": receipt_ref,
+                "scope": f"tenant={s.tenant_id};workspace={s.workspace_id};device={dev['device_id']}",
+            }
+            c.execute(
+                "INSERT INTO agent.generated_artifacts"
+                " (tenant_id, id, owner_user_id, workspace_id, task_id, run_id,"
+                "  version_group_id, version_number, format, mime_type, file_name,"
+                "  byte_length, content_sha256, storage_key, renderer, renderer_version,"
+                "  font_status, status, manifest_json, inspection_json, plan_json, expires_at)"
+                " VALUES (%s,%s,%s,%s,%s,%s,%s,1,'png','image/png',%s,%s,%s,%s,"
+                "         'windows-device-roi','1.0','n/a','verified',%s::jsonb,'{}'::jsonb,'{}'::jsonb,%s)",
+                (
+                    s.tenant_id,
+                    artifact_id,
+                    s.user_id,
+                    s.workspace_id,
+                    task_uuid,
+                    run_uuid,
+                    version_group_id,
+                    f"roi-{artifact_id}.png",
+                    len(raw_png),
+                    sha256_hex,
+                    storage_key,
+                    json.dumps(manifest, separators=(",", ":")),
+                    expires_at,
+                ),
+            )
+            record_audit(
+                c,
+                tenant_id=s.tenant_id,
+                action_code="DEVICE_SCREENSHOT_ARTIFACT_STORED",
+                target_type="artifact",
+                subject_ref=s.user_id,
+                target_ref=artifact_id,
+                detail={"deviceId": str(dev["device_id"]), "byteLength": len(raw_png), "sha256": sha256_hex},
+            )
+        return {
+            "artifactId": artifact_id,
+            "sha256": sha256_hex,
+            "mediaType": "image/png",
+            "byteLength": len(raw_png),
+            "scope": f"tenant={s.tenant_id};workspace={s.workspace_id};device={dev['device_id']}",
+            "receipt": receipt_ref,
+            "expiresAt": expires_at.isoformat(),
+        }
+
+    @router.get("/artifacts/{artifact_id}")
+    def get_device_screenshot_artifact(artifact_id: str, s: S) -> Response:
+        """R9-04: Retrieve screenshot PNG enforcing Owner/Workspace/Retention/Privacy Erasure/Revoke/Restore ACL."""
+        _require_non_production_management()
+        art_uuid = _validate_uuid(artifact_id, field_name="artifact_id")
+        with get_db().tx(tenant=s.tenant_id) as c:
+            row = c.execute(
+                "SELECT id, owner_user_id, workspace_id, content_sha256, storage_key, mime_type,"
+                " status, revoked_at, manifest_json, (expires_at <= clock_timestamp()) AS expired"
+                " FROM agent.generated_artifacts"
+                " WHERE tenant_id=%s AND id=%s AND owner_user_id=%s AND workspace_id=%s"
+                "   AND manifest_json->>'kind' = 'device_screenshot_roi'",
+                (s.tenant_id, art_uuid, s.user_id, s.workspace_id),
+            ).fetchone()
+            if row is None:
+                raise HTTPException(404, detail={"error": "ARTIFACT_NOT_FOUND"})
+            if str(row["status"]) == "revoked" or row["revoked_at"] is not None:
+                raise HTTPException(410, detail={"error": "ARTIFACT_REVOKED_OR_ERASED"})
+            if bool(row["expired"]):
+                raise HTTPException(410, detail={"error": "ARTIFACT_EXPIRED"})
+            manifest = dict(row["manifest_json"] or {})
+            inc_row = c.execute("SELECT restore_incarnation FROM agent.schema_control LIMIT 1").fetchone()
+            current_inc = int(inc_row["restore_incarnation"]) if inc_row is not None else 0
+            captured_inc = manifest.get("restoreIncarnation")
+            if captured_inc is not None and int(captured_inc) != current_inc:
+                raise HTTPException(410, detail={"error": "ARTIFACT_RESTORE_FENCED"})
+            src_dev_id = manifest.get("deviceId")
+            if isinstance(src_dev_id, str) and src_dev_id:
+                drow = c.execute(
+                    "SELECT revoked FROM agent.device_identities"
+                    " WHERE tenant_id=%s AND owner_user_id=%s AND workspace_id=%s AND device_id=%s",
+                    (s.tenant_id, s.user_id, s.workspace_id, src_dev_id),
+                ).fetchone()
+                if drow is None or bool(drow["revoked"]):
+                    raise HTTPException(410, detail={"error": "ARTIFACT_SOURCE_DEVICE_REVOKED"})
+            storage_key = str(row["storage_key"])
+            expected_sha = str(row["content_sha256"]).lower()
+            mime_type = str(row["mime_type"])
+        from aiagent_artifact_generation.store import Principal
+
+        principal = Principal(tenant_id=s.tenant_id, owner_user_id=s.user_id, workspace_id=s.workspace_id)
+        blobs = _screenshot_blob_store()
+        try:
+            raw = blobs.read_blob(principal, art_uuid, storage_key, expected_sha)
+        except Exception as exc:
+            raise HTTPException(410, detail={"error": "ARTIFACT_BLOB_UNAVAILABLE"}) from exc
+        return Response(
+            content=raw,
+            media_type=mime_type,
+            headers={"X-Artifact-Sha256": expected_sha, "X-Artifact-Id": art_uuid},
+        )
+
+    @router.post("/artifacts/{artifact_id}/revoke")
+    def revoke_device_screenshot_artifact(artifact_id: str, s: S) -> dict[str, Any]:
+        """R9-04: Revoke screenshot artifact metadata and delete its encrypted blob."""
+        _require_non_production_management()
+        art_uuid = _validate_uuid(artifact_id, field_name="artifact_id")
+        with get_db().tx(tenant=s.tenant_id) as c:
+            row = c.execute(
+                "UPDATE agent.generated_artifacts"
+                " SET status='revoked', revoked_at=COALESCE(revoked_at, now())"
+                " WHERE tenant_id=%s AND id=%s AND owner_user_id=%s AND workspace_id=%s"
+                " RETURNING storage_key",
+                (s.tenant_id, art_uuid, s.user_id, s.workspace_id),
+            ).fetchone()
+            if row is None:
+                raise HTTPException(404, detail={"error": "ARTIFACT_NOT_FOUND"})
+            storage_key = str(row["storage_key"])
+            record_audit(
+                c,
+                tenant_id=s.tenant_id,
+                action_code="DEVICE_SCREENSHOT_ARTIFACT_REVOKED",
+                target_type="artifact",
+                subject_ref=s.user_id,
+                target_ref=art_uuid,
+                detail={"workspaceId": s.workspace_id},
+            )
+        from aiagent_artifact_generation.store import Principal
+
+        principal = Principal(tenant_id=s.tenant_id, owner_user_id=s.user_id, workspace_id=s.workspace_id)
+        blobs = _screenshot_blob_store()
+        blobs.delete_blob(principal, storage_key)
+        return {"artifactId": art_uuid, "status": "revoked"}
 
     return router

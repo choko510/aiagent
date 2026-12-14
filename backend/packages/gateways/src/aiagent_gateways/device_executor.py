@@ -15,6 +15,7 @@ import os
 import time
 from collections.abc import Mapping
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from typing import Any
 
 from aiagent_core import config, control
@@ -115,6 +116,20 @@ _POLICY_STRICTNESS: dict[RoutingPolicy, int] = {
     RoutingPolicy.CLOUD_ONLY: 0,
 }
 
+# R9-02: Explicit local -> cloud capability convertibility table.
+# USB/ADB (android_*) and local Windows GUI / authenticated local browser writes (desktop_*, cua_*, chrome_action)
+# are intentionally excluded and MUST fail closed if cloud fallback is attempted.
+_CLOUD_CONVERTIBLE_OPS: dict[str, str] = {
+    "build_recipe": "sandbox_cell",
+    "project_discover": "sandbox_cell",
+    "native_read_file": "sandbox_cell",
+    "native_read_file_range": "sandbox_cell",
+    "native_list_directory": "sandbox_cell",
+}
+
+# R9-04: Maximum allowed inline screenshot base64 size in WSS result (large PNGs must use artifact transport).
+_MAX_INLINE_SCREENSHOT_B64_BYTES = 32 * 1024
+
 
 def _validate_typed_operation_payload(operation: str, args: Mapping[str, Any]) -> None:
     """R8-01: Strictly enforce read-only outer operation vs inner typed payload authority pre-send."""
@@ -208,6 +223,80 @@ def device_tool_surface_allowed(
     return True, "ok"
 
 
+class CanonicalCloudFallbackHandler:
+    """Production Cloud Fallback handler reusing existing Cloud Sandbox Cell / Browser executors (R9-02).
+
+    Never fabricates synthetic receipts from `effect_key`; delegates to the canonical cloud executor
+    in the production composition map and returns its real execution receipt and output.
+    """
+
+    def __init__(self, executors_map: dict[str, Any]) -> None:
+        self._executors = executors_map
+
+    @staticmethod
+    def _build_sandbox_args(operation: str, args: dict[str, Any]) -> dict[str, Any]:
+        cwd = str(args.get("cwdRelative") or ".")
+        if cwd.startswith("/") or ".." in Path(cwd).parts:
+            raise ExecutorFailed("INVALID_CLOUD_FALLBACK_CWD")
+        if operation == "build_recipe":
+            recipe = str(args.get("recipe") or "").strip().lower()
+            recipe_argv: dict[str, list[str]] = {
+                "cargo_test": ["cargo", "test", "--no-fail-fast"],
+                "cargo_check": ["cargo", "check"],
+                "pytest": ["pytest", "-q"],
+                "npm_test": ["npm", "test"],
+            }
+            if recipe not in recipe_argv:
+                raise ExecutorFailed("UNSUPPORTED_CLOUD_BUILD_RECIPE")
+            return {"argv": recipe_argv[recipe], "cwdRelative": cwd}
+        if operation == "project_discover":
+            return {"argv": ["ls", "-la"], "cwdRelative": cwd}
+        if operation in _NATIVE_WORKSPACE_READONLY_OPS:
+            payload = args.get("nativePayload")
+            rel_path = str(payload.get("path") or ".") if isinstance(payload, dict) else "."
+            if rel_path.startswith("/") or ".." in Path(rel_path).parts:
+                raise ExecutorFailed("INVALID_CLOUD_FALLBACK_PATH")
+            if operation in ("native_read_file", "native_read_file_range"):
+                return {"argv": ["cat", "--", rel_path], "cwdRelative": cwd}
+            if operation == "native_list_directory":
+                return {"argv": ["ls", "-la", "--", rel_path], "cwdRelative": cwd}
+            raise ExecutorFailed("OPERATION_NOT_CLOUD_CONVERTIBLE")
+        raise ExecutorFailed("OPERATION_NOT_CLOUD_CONVERTIBLE")
+
+    async def __call__(self, effect_key: str, args: dict[str, Any], ctx: dict[str, Any]) -> dict[str, Any]:
+        operation = str(args.get("operation") or "")
+        target_name = _CLOUD_CONVERTIBLE_OPS.get(operation)
+        if target_name is None:
+            raise ExecutorFailed("OPERATION_NOT_CLOUD_CONVERTIBLE")
+        target_exec = self._executors.get(target_name)
+        if target_exec is None:
+            if target_name == "sandbox_cell":
+                raise ExecutorFailed("INTERNAL_DEPENDENCY_PENDING:CAMP_E_SANDBOX_CELL_UNCONFIGURED")
+            raise ExecutorFailed(f"CLOUD_FALLBACK_EXECUTOR_UNCONFIGURED:{target_name}")
+
+        has_ctx = hasattr(target_exec, "context") and isinstance(target_exec.context, dict)
+        if has_ctx:
+            target_exec.context[effect_key] = dict(ctx)
+        try:
+            if target_name == "sandbox_cell":
+                cloud_args = self._build_sandbox_args(operation, args)
+                res = await target_exec.execute(effect_key, cloud_args, None)
+                if not isinstance(res, dict) or not res.get("toolAttemptId") or not res.get("outcome"):
+                    raise ExecutorFailed("CLOUD_FALLBACK_MISSING_CANONICAL_RECEIPT")
+                out_digest = sha256_hex(res)[:24]
+                return {
+                    "receipt": f"sandbox-cell:{res['toolAttemptId']}:{out_digest}"[:120],
+                    "cloudExecutor": "sandbox_cell",
+                    "toolAttemptId": str(res["toolAttemptId"]),
+                    "outcome": str(res["outcome"]),
+                    "result": res,
+                }
+            raise ExecutorFailed("OPERATION_NOT_CLOUD_CONVERTIBLE")
+        finally:
+            if has_ctx:
+                target_exec.context.pop(effect_key, None)
+
+
 class DeviceExecutor:
     """Executes admitted `device_inspect_readonly` and `device_action` intents via `DeviceDispatcher`."""
 
@@ -275,6 +364,12 @@ class DeviceExecutor:
                     " WHERE tenant_id=%s AND owner_user_id=%s AND task_id=%s",
                     (claim.tenant_id, claim.owner_user_id, claim.task_id),
                 ).fetchone()
+                handoff_in_progress = ho_row is not None and str(ho_row.get("transfer_state") or "COMMITTED") in (
+                    "PREPARING",
+                    "TRANSFERRED",
+                    "VERIFIED",
+                    "UNKNOWN",
+                )
                 has_unresolved = (
                     (
                         ho_row is not None
@@ -342,25 +437,32 @@ class DeviceExecutor:
             )
             if has_unresolved and decision.target != RouteTarget.LOCAL_DEVICE:
                 raise ExecutorFailed("UNRESOLVED_UNKNOWN_EFFECT_BLOCKS_CLOUD_FALLBACK")
+            if handoff_in_progress and decision.target != RouteTarget.LOCAL_DEVICE:
+                raise ExecutorFailed("HANDOFF_IN_PROGRESS_BLOCKS_CLOUD_FALLBACK")
             if routing_policy == RoutingPolicy.LOCAL_ONLY and decision.target != RouteTarget.LOCAL_DEVICE:
                 raise ExecutorFailed("NO_ELIGIBLE_DEVICE")
-            if decision.target == RouteTarget.PAUSE_ASK_USER:
-                return {
-                    "tool": tool,
-                    "deviceId": "cloud_pending_approval",
-                    "operation": operation,
-                    "workspaceId": canonical_ws_id,
-                    "routingTarget": "pause_ask_user",
-                    "routingRequiresApproval": True,
-                    "routingReason": decision.reason,
-                }
-            if decision.target == RouteTarget.CLOUD_FALLBACK:
+            if decision.target in (RouteTarget.PAUSE_ASK_USER, RouteTarget.CLOUD_FALLBACK):
+                cloud_exec_kind = _CLOUD_CONVERTIBLE_OPS.get(operation)
+                if cloud_exec_kind is None or bool(args.get("requiresUsb", False)):
+                    raise ExecutorFailed("OPERATION_NOT_CLOUD_CONVERTIBLE")
+                if decision.target == RouteTarget.PAUSE_ASK_USER:
+                    return {
+                        "tool": tool,
+                        "deviceId": "cloud_pending_approval",
+                        "operation": operation,
+                        "workspaceId": canonical_ws_id,
+                        "routingTarget": "pause_ask_user",
+                        "cloudTargetExecutor": cloud_exec_kind,
+                        "routingRequiresApproval": True,
+                        "routingReason": decision.reason,
+                    }
                 return {
                     "tool": tool,
                     "deviceId": "cloud_fallback",
                     "operation": operation,
                     "workspaceId": canonical_ws_id,
                     "routingTarget": "cloud_fallback",
+                    "cloudTargetExecutor": cloud_exec_kind,
                     "routingRequiresApproval": False,
                     "routingReason": decision.reason,
                 }
@@ -712,11 +814,12 @@ class DeviceExecutor:
         if ctx is None:
             raise ExecutorFailed("NO_ADMISSION_CONTEXT")
 
-        # R8-05: Execute approved CLOUD_FALLBACK / post-approval PAUSE_ASK_USER without treating as ExecutorFailed
+        # R9-02: Execute approved CLOUD_FALLBACK / post-approval PAUSE_ASK_USER via real cloud executor + Root Run Budget
         bound_form = ctx.get("bound_form")
         if isinstance(bound_form, dict) and bound_form.get("routingTarget") in ("cloud_fallback", "pause_ask_user"):
-            if args.get("requiresUsb"):
-                raise ExecutorFailed("USB_OPERATION_CANNOT_RUN_ON_CLOUD")
+            op_name = str(args.get("operation") or "")
+            if args.get("requiresUsb") or op_name not in _CLOUD_CONVERTIBLE_OPS:
+                raise ExecutorFailed("OPERATION_NOT_CLOUD_CONVERTIBLE")
             if self.cloud_fallback_handler is None:
                 raise ExecutorFailed("CLOUD_FALLBACK_HANDLER_UNCONFIGURED")
             claim = Claim(
@@ -731,22 +834,37 @@ class DeviceExecutor:
             )
             with self.db.tx(tenant=claim.tenant_id) as c:
                 try:
-                    control.check_current(c, claim)
+                    run_row = control.check_current(c, claim)
                 except control.ControlError as exc:
                     raise ExecutorFailed(exc.code) from exc
+                # R9-02: Enforce Root Run Budget before cloud fallback execution.
+                max_tool_calls = run_row.get("max_tool_calls")
+                if max_tool_calls is not None:
+                    used_calls_row = c.execute(
+                        "SELECT count(*) AS cnt FROM agent.tool_intents WHERE tenant_id=%s AND run_id=%s AND id <> %s",
+                        (claim.tenant_id, claim.run_id, str(ctx["intent_id"])),
+                    ).fetchone()
+                    if used_calls_row is not None and int(used_calls_row["cnt"]) >= int(max_tool_calls):
+                        raise ExecutorFailed("RUN_TOOL_BUDGET_EXCEEDED")
+                tok_budget = run_row.get("token_budget")
+                if tok_budget is not None:
+                    tok_used = int(run_row.get("tokens_used") or 0) + int(run_row.get("tokens_reserved") or 0)
+                    if tok_used > int(tok_budget):
+                        raise ExecutorFailed("RUN_TOKEN_BUDGET_EXCEEDED")
                 ho_chk = c.execute(
                     "SELECT routing_policy, status, transfer_state FROM agent.device_task_handoffs"
                     " WHERE tenant_id=%s AND owner_user_id=%s AND task_id=%s",
                     (claim.tenant_id, claim.owner_user_id, claim.task_id),
                 ).fetchone()
-                if ho_chk is not None:
-                    if str(ho_chk.get("routing_policy") or "") == RoutingPolicy.LOCAL_ONLY.value:
-                        raise ExecutorFailed("LOCAL_ONLY_POLICY_FORBIDS_CLOUD_FALLBACK")
-                    if (
-                        str(ho_chk.get("status") or "") == "RECONCILIATION_REQUIRED"
-                        or str(ho_chk.get("transfer_state") or "") == "UNKNOWN"
-                    ):
-                        raise ExecutorFailed("UNRESOLVED_UNKNOWN_EFFECT_BLOCKS_CLOUD_FALLBACK")
+                if ho_chk is None or str(ho_chk.get("routing_policy") or "") == RoutingPolicy.LOCAL_ONLY.value:
+                    raise ExecutorFailed("LOCAL_ONLY_POLICY_FORBIDS_CLOUD_FALLBACK")
+                if (
+                    str(ho_chk.get("status") or "") == "RECONCILIATION_REQUIRED"
+                    or str(ho_chk.get("transfer_state") or "") == "UNKNOWN"
+                ):
+                    raise ExecutorFailed("UNRESOLVED_UNKNOWN_EFFECT_BLOCKS_CLOUD_FALLBACK")
+                if str(ho_chk.get("transfer_state") or "COMMITTED") in ("PREPARING", "TRANSFERRED", "VERIFIED"):
+                    raise ExecutorFailed("HANDOFF_IN_PROGRESS_BLOCKS_CLOUD_FALLBACK")
                 if (
                     c.execute(
                         "SELECT 1 FROM agent.device_dispatches d"
@@ -767,11 +885,22 @@ class DeviceExecutor:
             cloud_res = self.cloud_fallback_handler(effect_key, args, ctx)
             if asyncio.iscoroutine(cloud_res):
                 cloud_res = await cloud_res
+            if not isinstance(cloud_res, dict):
+                raise ExecutorFailed("CLOUD_FALLBACK_MISSING_CANONICAL_RECEIPT")
+            real_receipt = cloud_res.get("receipt")
+            if (
+                not isinstance(real_receipt, str)
+                or not real_receipt.strip()
+                or real_receipt.startswith("cloud-fallback:")
+                or real_receipt == effect_key
+            ):
+                raise ExecutorFailed("CLOUD_FALLBACK_MISSING_CANONICAL_RECEIPT")
             return {
-                "receipt": f"cloud-fallback:{effect_key}"[:120],
+                "receipt": real_receipt.strip()[:120],
                 "routedTarget": "cloud_fallback",
+                "cloudExecutor": str(cloud_res.get("cloudExecutor") or _CLOUD_CONVERTIBLE_OPS[op_name]),
                 "routingReason": str(bound_form.get("routingReason") or ""),
-                "result": cloud_res,
+                "result": cloud_res.get("result", cloud_res),
             }
 
         tenant_id, owner_user_id, dispatch_id, envelope, device_pubkey = await asyncio.to_thread(
@@ -855,12 +984,24 @@ class DeviceExecutor:
             raise ExecutorUnknown("DEVICE_GATEWAY_UNREACHABLE") from exc
 
         receipt = str(res["receipt"])[:120]
+        raw_result = res.get("result") if isinstance(res.get("result"), dict) else {}
+        if str(args["operation"]) == "desktop_capture_roi":
+            inline_b64 = raw_result.get("imagePngBase64")
+            if isinstance(inline_b64, str) and len(inline_b64.encode("utf-8")) > _MAX_INLINE_SCREENSHOT_B64_BYTES:
+                await asyncio.to_thread(
+                    self._mark_dispatch_status,
+                    tenant_id,
+                    dispatch_id,
+                    "UNKNOWN",
+                    result_json={"note": "SCREENSHOT_INLINE_PAYLOAD_FORBIDDEN"},
+                )
+                raise ExecutorUnknown("SCREENSHOT_INLINE_PAYLOAD_FORBIDDEN")
         output: dict[str, Any] = {
             "receipt": receipt,
             "deviceId": device_id,
             "operation": str(args["operation"]),
             "untrustedDeviceData": True,
-            "result": res.get("result") if isinstance(res.get("result"), dict) else {},
+            "result": raw_result,
         }
         persisted_result = dict(output)
         persisted_result["dispatchId"] = dispatch_id

@@ -13,6 +13,7 @@ from enum import StrEnum
 from pathlib import Path
 from typing import Any
 
+from aiagent_core import config
 from aiagent_core.db import Database
 from aiagent_domain import is_uuid7
 
@@ -724,16 +725,22 @@ class PostgresDeviceRoutingStore:
         task_id: str,
         run_id: str | None,
         artifact_refs: Sequence[Mapping[str, Any]],
+        strict: bool = False,
     ) -> None:
         if not artifact_refs:
             return
+        eff_strict = strict or config.profile() == "production"
         has_gen_tbl = c.execute("SELECT to_regclass('agent.generated_artifacts') AS reg", ()).fetchone()
         if not has_gen_tbl or has_gen_tbl["reg"] is None:
+            if eff_strict:
+                raise HandoffError("ARTIFACT_SCHEMA_MISSING")
             return
         for ref in artifact_refs:
             art_id = str(ref.get("artifactId") or "")
             art_sha = str(ref.get("sha256") or "").lower()
             if not is_uuid7(art_id):
+                if eff_strict:
+                    raise HandoffError(f"INVALID_ARTIFACT_ID:{art_id}")
                 continue
             row = c.execute(
                 "SELECT tenant_id, owner_user_id, workspace_id, task_id, run_id,"
@@ -767,11 +774,17 @@ class PostgresDeviceRoutingStore:
         run_id: str | None,
         checkpoint_id: str,
         checkpoint_sha256: str,
+        strict: bool = False,
     ) -> None:
+        eff_strict = strict or config.profile() == "production"
         if not is_uuid7(checkpoint_id):
+            if eff_strict:
+                raise HandoffError(f"INVALID_CHECKPOINT_ID:{checkpoint_id}")
             return
         has_cp_tbl = c.execute("SELECT to_regclass('agent.run_checkpoints') AS reg", ()).fetchone()
         if not has_cp_tbl or has_cp_tbl["reg"] is None:
+            if eff_strict:
+                raise HandoffError("CHECKPOINT_SCHEMA_MISSING")
             return
         row = c.execute(
             "SELECT task_id, run_id, snapshot_sha256 FROM agent.run_checkpoints WHERE tenant_id=%s AND id=%s",
@@ -785,6 +798,62 @@ class PostgresDeviceRoutingStore:
             raise HandoffError("CHECKPOINT_RUN_MISMATCH")
         if str(row["snapshot_sha256"]).lower() != checkpoint_sha256.lower():
             raise HandoffError("CHECKPOINT_DIGEST_MISMATCH")
+
+    def _verify_run_fence_tx(
+        self,
+        c: Any,
+        *,
+        tenant_id: str,
+        owner_user_id: str,
+        workspace_id: str,
+        task_id: str,
+        run_id: str | None,
+        expected_goal_revision: int | None = None,
+        expected_lease_epoch: int | None = None,
+        expected_restore_incarnation: int | None = None,
+        strict: bool = False,
+    ) -> tuple[int, int | None, int]:
+        """Verify canonical Task/Run RunFence (goal_revision, lease_epoch, restore_incarnation)."""
+        eff_strict = strict or config.profile() == "production"
+        task_row = c.execute(
+            "SELECT t.goal_revision, t.owner_user_id, t.workspace_id, t.active_run_id,"
+            " s.restore_incarnation AS current_incarnation"
+            " FROM agent.tasks t CROSS JOIN agent.schema_control s"
+            " WHERE t.tenant_id=%s AND t.id=%s",
+            (tenant_id, task_id),
+        ).fetchone()
+        if (
+            task_row is None
+            or str(task_row["owner_user_id"]) != owner_user_id
+            or str(task_row["workspace_id"]) != workspace_id
+        ):
+            raise HandoffError("TASK_SCOPE_MISMATCH")
+        actual_goal_rev = int(task_row["goal_revision"])
+        actual_incarnation = int(task_row["current_incarnation"])
+        if expected_goal_revision is not None and int(expected_goal_revision) != actual_goal_rev:
+            raise HandoffError("RUN_FENCE_GOAL_REVISION_MISMATCH")
+        if expected_restore_incarnation is not None and int(expected_restore_incarnation) != actual_incarnation:
+            raise HandoffError("RUN_FENCE_RESTORE_INCARNATION_MISMATCH")
+
+        actual_lease_epoch: int | None = None
+        if run_id is not None:
+            run_row = c.execute(
+                "SELECT lease_epoch, restore_incarnation, status_code, cancel_requested"
+                " FROM agent.runs WHERE tenant_id=%s AND id=%s AND task_id=%s",
+                (tenant_id, run_id, task_id),
+            ).fetchone()
+            if run_row is None:
+                raise HandoffError("RUN_SCOPE_MISMATCH")
+            if str(run_row["status_code"]) in ("COMPLETED", "FAILED", "CANCELLED") or bool(run_row["cancel_requested"]):
+                raise HandoffError("RUN_TERMINAL_OR_CANCELLED")
+            if int(run_row["restore_incarnation"]) != actual_incarnation:
+                raise HandoffError("RUN_FENCE_RESTORE_INCARNATION_MISMATCH")
+            actual_lease_epoch = int(run_row["lease_epoch"])
+            if expected_lease_epoch is not None and int(expected_lease_epoch) != actual_lease_epoch:
+                raise HandoffError("RUN_FENCE_LEASE_EPOCH_MISMATCH")
+        elif eff_strict and expected_lease_epoch is not None:
+            raise HandoffError("RUN_ID_REQUIRED_FOR_LEASE_FENCE")
+        return actual_goal_rev, actual_lease_epoch, actual_incarnation
 
     def _has_unresolved_effects_tx(self, c: Any, *, tenant_id: str, task_id: str) -> bool:
         unresolved_dispatch = c.execute(
@@ -821,10 +890,11 @@ class PostgresDeviceRoutingStore:
         owner_user_id: str,
         workspace_id: str,
         to_device_id: str,
-    ) -> None:
+        strict: bool = False,
+    ) -> dict[str, Any]:
         target_dev = c.execute(
             """
-            SELECT online, healthy, paused, emergency_stopped, revoked,
+            SELECT online, healthy, paused, emergency_stopped, revoked, public_key,
                    (presence_lease_expires_at IS NOT NULL AND presence_lease_expires_at > clock_timestamp()) AS lease_valid
               FROM agent.device_identities
              WHERE tenant_id = %s AND owner_user_id = %s AND workspace_id = %s AND device_id = %s
@@ -842,6 +912,11 @@ class PostgresDeviceRoutingStore:
             raise HandoffError("TARGET_DEVICE_PAUSED")
         if not target_dev["online"] or not target_dev["healthy"] or not target_dev["lease_valid"]:
             raise HandoffError("TARGET_DEVICE_OFFLINE_OR_UNHEALTHY")
+        raw_pk = target_dev.get("public_key")
+        pk_bytes = bytes(raw_pk) if isinstance(raw_pk, (bytes, bytearray, memoryview)) else None
+        if (strict or config.profile() == "production") and (pk_bytes is None or len(pk_bytes) != 32):
+            raise HandoffError("TARGET_DEVICE_PUBLIC_KEY_MISSING")
+        return {"public_key": pk_bytes}
 
     def begin_handoff_transfer(
         self,
@@ -859,11 +934,24 @@ class PostgresDeviceRoutingStore:
         transfer_payload: Mapping[str, Any] | None = None,
         handoff_grant: Mapping[str, Any] | None = None,
         grant_verifying_key: bytes | None = None,
+        goal_revision: int | None = None,
+        lease_epoch: int | None = None,
+        restore_incarnation: int | None = None,
+        expected_workspace_digest: str | None = None,
+        strict: bool | None = None,
     ) -> TaskHandoffRecord:
-        """Durable lifecycle step 1 (PREPARING): lock handoff, verify authority/grant/artifacts, fence dispatches."""
+        """Durable lifecycle step 1 (PREPARING): lock handoff, verify authority/grant/RunFence/artifacts, fence dispatches."""
+        eff_strict = (config.profile() == "production") if strict is None else bool(strict)
         cp_sha = new_checkpoint_sha256.strip().lower()
         if not _HEX64_RE.match(cp_sha):
             raise HandoffError("new_checkpoint_sha256 must be a valid 64-hex SHA-256 digest")
+        exp_ws_norm: str | None = None
+        if expected_workspace_digest is not None:
+            exp_ws_norm = expected_workspace_digest.strip().lower()
+            if not _HEX64_RE.match(exp_ws_norm):
+                raise HandoffError("INVALID_EXPECTED_WORKSPACE_DIGEST")
+        elif eff_strict:
+            raise HandoffError("EXPECTED_WORKSPACE_DIGEST_REQUIRED")
         if transfer_payload is not None:
             _validate_no_forbidden_keys(transfer_payload)
 
@@ -902,6 +990,18 @@ class PostgresDeviceRoutingStore:
                 else list(rec["artifact_refs_json"] or [])
             )
             rec_run_id = str(rec["run_id"]) if rec.get("run_id") is not None else None
+            actual_goal_rev, actual_lease_epoch, actual_incarnation = self._verify_run_fence_tx(
+                c,
+                tenant_id=tenant_id,
+                owner_user_id=owner_user_id,
+                workspace_id=rec_ws,
+                task_id=task_id,
+                run_id=rec_run_id,
+                expected_goal_revision=goal_revision,
+                expected_lease_epoch=lease_epoch,
+                expected_restore_incarnation=restore_incarnation,
+                strict=eff_strict,
+            )
             self._verify_canonical_checkpoint_tx(
                 c,
                 tenant_id=tenant_id,
@@ -909,6 +1009,7 @@ class PostgresDeviceRoutingStore:
                 run_id=rec_run_id,
                 checkpoint_id=new_checkpoint_id,
                 checkpoint_sha256=cp_sha,
+                strict=eff_strict,
             )
             self._verify_canonical_artifacts_tx(
                 c,
@@ -918,6 +1019,7 @@ class PostgresDeviceRoutingStore:
                 task_id=task_id,
                 run_id=rec_run_id,
                 artifact_refs=validated_refs,
+                strict=eff_strict,
             )
             if self._has_unresolved_effects_tx(c, tenant_id=tenant_id, task_id=task_id):
                 c.execute(
@@ -929,6 +1031,8 @@ class PostgresDeviceRoutingStore:
             else:
                 grant_digest: str | None = None
                 grant_exp: datetime | None = None
+                if eff_strict and handoff_grant is None:
+                    raise HandoffError("HANDOFF_GRANT_REQUIRED")
                 if handoff_grant is not None:
                     from .device_dispatch import verify_signed_handoff_grant
 
@@ -952,6 +1056,12 @@ class PostgresDeviceRoutingStore:
                             expected_checkpoint_sha256=cp_sha,
                             expected_artifact_refs_sha256=refs_sha,
                             expected_run_id=rec_run_id,
+                            expected_goal_revision=actual_goal_rev if eff_strict or goal_revision is not None else None,
+                            expected_lease_epoch=actual_lease_epoch if eff_strict or lease_epoch is not None else None,
+                            expected_restore_incarnation=(
+                                actual_incarnation if eff_strict or restore_incarnation is not None else None
+                            ),
+                            expected_workspace_digest=expected_workspace_digest,
                         )
                     except ValueError as exc:
                         raise HandoffError(str(exc)) from exc
@@ -963,7 +1073,13 @@ class PostgresDeviceRoutingStore:
                     owner_user_id=owner_user_id,
                     workspace_id=rec_ws,
                     to_device_id=to_device_id,
+                    strict=eff_strict,
                 )
+                prev_decision = dict(rec["last_routing_decision_json"] or {})
+                if exp_ws_norm is not None:
+                    prev_decision["pendingExpectedWorkspaceDigest"] = exp_ws_norm
+                else:
+                    prev_decision.pop("pendingExpectedWorkspaceDigest", None)
                 updated = c.execute(
                     """
                     UPDATE agent.device_task_handoffs
@@ -974,6 +1090,7 @@ class PostgresDeviceRoutingStore:
                            handoff_grant_digest = %s,
                            handoff_grant_expires_at = %s,
                            artifact_refs_json = %s::jsonb,
+                           last_routing_decision_json = %s::jsonb,
                            updated_at = now()
                      WHERE tenant_id = %s AND task_id = %s AND handoff_revision = %s
                     RETURNING *
@@ -985,6 +1102,7 @@ class PostgresDeviceRoutingStore:
                         grant_digest,
                         grant_exp,
                         json.dumps(validated_refs),
+                        json.dumps(prev_decision),
                         tenant_id,
                         task_id,
                         expected_revision,
@@ -1003,19 +1121,32 @@ class PostgresDeviceRoutingStore:
         owner_user_id: str,
         task_id: str,
         expected_revision: int,
+        workspace_id: str | None = None,
     ) -> TaskHandoffRecord:
         """Durable lifecycle step 2 (PREPARING -> TRANSFERRED)."""
         with self.db.tx(tenant=tenant_id) as c:
-            updated = c.execute(
-                """
-                UPDATE agent.device_task_handoffs
-                   SET transfer_state = 'TRANSFERRED', updated_at = now()
-                 WHERE tenant_id = %s AND owner_user_id = %s AND task_id = %s
-                   AND handoff_revision = %s AND transfer_state = 'PREPARING'
-                RETURNING *
-                """,
-                (tenant_id, owner_user_id, task_id, expected_revision),
-            ).fetchone()
+            if workspace_id is not None:
+                updated = c.execute(
+                    """
+                    UPDATE agent.device_task_handoffs
+                       SET transfer_state = 'TRANSFERRED', updated_at = now()
+                     WHERE tenant_id = %s AND owner_user_id = %s AND workspace_id = %s
+                       AND task_id = %s AND handoff_revision = %s AND transfer_state = 'PREPARING'
+                    RETURNING *
+                    """,
+                    (tenant_id, owner_user_id, workspace_id, task_id, expected_revision),
+                ).fetchone()
+            else:
+                updated = c.execute(
+                    """
+                    UPDATE agent.device_task_handoffs
+                       SET transfer_state = 'TRANSFERRED', updated_at = now()
+                     WHERE tenant_id = %s AND owner_user_id = %s AND task_id = %s
+                       AND handoff_revision = %s AND transfer_state = 'PREPARING'
+                    RETURNING *
+                    """,
+                    (tenant_id, owner_user_id, task_id, expected_revision),
+                ).fetchone()
             if updated is None:
                 raise HandoffError("INVALID_HANDOFF_TRANSFER_STATE")
         return self._row_to_record(updated)
@@ -1031,12 +1162,30 @@ class PostgresDeviceRoutingStore:
         new_checkpoint_sha256: str,
         restored_workspace_digest: str,
         workspace_id: str | None = None,
+        expected_workspace_digest: str | None = None,
+        restore_receipt: Mapping[str, Any] | None = None,
+        goal_revision: int | None = None,
+        lease_epoch: int | None = None,
+        restore_incarnation: int | None = None,
+        strict: bool | None = None,
     ) -> TaskHandoffRecord:
-        """Durable lifecycle steps 3-4 (TRANSFERRED -> VERIFIED -> COMMITTED) with CAS revision bump."""
+        """Durable lifecycle steps 3-4 (TRANSFERRED -> VERIFIED -> COMMITTED) with signed restore receipt & CAS bump."""
+        eff_strict = (config.profile() == "production") if strict is None else bool(strict)
         cp_sha = new_checkpoint_sha256.strip().lower()
         ws_sha = restored_workspace_digest.strip().lower()
         if not _HEX64_RE.match(cp_sha) or not _HEX64_RE.match(ws_sha):
             raise HandoffError("INVALID_DIGEST")
+        if expected_workspace_digest is not None:
+            exp_ws = expected_workspace_digest.strip().lower()
+            if not _HEX64_RE.match(exp_ws):
+                raise HandoffError("INVALID_EXPECTED_WORKSPACE_DIGEST")
+            if ws_sha != exp_ws:
+                raise HandoffError("WORKSPACE_DIGEST_MISMATCH")
+        elif eff_strict:
+            raise HandoffError("EXPECTED_WORKSPACE_DIGEST_REQUIRED")
+
+        fail_reason: str | None = None
+        updated: Any = None
         with self.db.tx(tenant=tenant_id) as c:
             rec = c.execute(
                 "SELECT * FROM agent.device_task_handoffs"
@@ -1045,7 +1194,8 @@ class PostgresDeviceRoutingStore:
             ).fetchone()
             if rec is None:
                 raise HandoffError(f"task {task_id!r} not found")
-            if workspace_id is not None and str(rec["workspace_id"]) != workspace_id:
+            rec_ws = str(rec["workspace_id"])
+            if workspace_id is not None and rec_ws != workspace_id:
                 raise HandoffError("WORKSPACE_SCOPE_MISMATCH")
             if int(rec["handoff_revision"]) != int(expected_revision) or str(rec["transfer_state"]) != "TRANSFERRED":
                 raise HandoffError("INVALID_HANDOFF_TRANSFER_STATE")
@@ -1056,32 +1206,108 @@ class PostgresDeviceRoutingStore:
                 and str(rec["pending_checkpoint_sha256"]).lower() != cp_sha
             ):
                 raise HandoffError("CHECKPOINT_DIGEST_MISMATCH")
+            decision_meta = dict(rec["last_routing_decision_json"] or {})
+            persisted_exp_ws = decision_meta.get("pendingExpectedWorkspaceDigest")
+            if isinstance(persisted_exp_ws, str) and persisted_exp_ws:
+                persisted_exp_ws_norm = persisted_exp_ws.strip().lower()
+                if ws_sha != persisted_exp_ws_norm:
+                    raise HandoffError("WORKSPACE_DIGEST_MISMATCH")
+                if (
+                    expected_workspace_digest is not None
+                    and expected_workspace_digest.strip().lower() != persisted_exp_ws_norm
+                ):
+                    raise HandoffError("WORKSPACE_DIGEST_MISMATCH")
+            elif eff_strict:
+                raise HandoffError("EXPECTED_WORKSPACE_DIGEST_REQUIRED")
+            rec_run_id = str(rec["run_id"]) if rec.get("run_id") is not None else None
+            actual_goal_rev, actual_lease_epoch, actual_incarnation = self._verify_run_fence_tx(
+                c,
+                tenant_id=tenant_id,
+                owner_user_id=owner_user_id,
+                workspace_id=rec_ws,
+                task_id=task_id,
+                run_id=rec_run_id,
+                expected_goal_revision=goal_revision,
+                expected_lease_epoch=lease_epoch,
+                expected_restore_incarnation=restore_incarnation,
+                strict=eff_strict,
+            )
             self._verify_canonical_checkpoint_tx(
                 c,
                 tenant_id=tenant_id,
                 task_id=task_id,
-                run_id=str(rec["run_id"]) if rec.get("run_id") is not None else None,
+                run_id=rec_run_id,
                 checkpoint_id=new_checkpoint_id,
                 checkpoint_sha256=cp_sha,
+                strict=eff_strict,
             )
-            if rec.get("handoff_grant_expires_at") is not None and rec["handoff_grant_expires_at"] <= datetime.now(UTC):
+            if self._has_unresolved_effects_tx(c, tenant_id=tenant_id, task_id=task_id):
                 c.execute(
                     "UPDATE agent.device_task_handoffs SET transfer_state='UNKNOWN', status='RECONCILIATION_REQUIRED', updated_at=now()"
                     " WHERE tenant_id=%s AND task_id=%s",
                     (tenant_id, task_id),
                 )
-                expired = True
+                fail_reason = "UNRESOLVED_UNKNOWN_EFFECT: reconcile before handoff"
+            elif eff_strict and (
+                rec.get("handoff_grant_digest") is None or rec.get("handoff_grant_expires_at") is None
+            ):
+                raise HandoffError("HANDOFF_GRANT_REQUIRED")
+            elif rec.get("handoff_grant_expires_at") is not None and rec["handoff_grant_expires_at"] <= datetime.now(
+                UTC
+            ):
+                c.execute(
+                    "UPDATE agent.device_task_handoffs SET transfer_state='UNKNOWN', status='RECONCILIATION_REQUIRED', updated_at=now()"
+                    " WHERE tenant_id=%s AND task_id=%s",
+                    (tenant_id, task_id),
+                )
+                fail_reason = "EXPIRED_GRANT"
             else:
-                expired = False
                 target_id = str(rec["pending_target_device_id"] or "")
-                self._validate_target_device_tx(
+                target_info = self._validate_target_device_tx(
                     c,
                     tenant_id=tenant_id,
                     owner_user_id=owner_user_id,
-                    workspace_id=str(rec["workspace_id"]),
+                    workspace_id=rec_ws,
                     to_device_id=target_id,
+                    strict=eff_strict,
                 )
+                if eff_strict or restore_receipt is not None:
+                    from .device_dispatch import verify_signed_handoff_restore_receipt
+
+                    if restore_receipt is None:
+                        raise HandoffError("HANDOFF_RESTORE_RECEIPT_REQUIRED")
+                    target_pk = target_info.get("public_key")
+                    if target_pk is None or len(target_pk) != 32:
+                        raise HandoffError("TARGET_DEVICE_PUBLIC_KEY_MISSING")
+                    try:
+                        verify_signed_handoff_restore_receipt(
+                            target_pk,
+                            dict(restore_receipt),
+                            expected_tenant_id=tenant_id,
+                            expected_owner_user_id=owner_user_id,
+                            expected_workspace_id=rec_ws,
+                            expected_task_id=task_id,
+                            expected_to_device_id=target_id,
+                            expected_handoff_revision=expected_revision,
+                            expected_checkpoint_id=new_checkpoint_id,
+                            expected_checkpoint_sha256=cp_sha,
+                            expected_workspace_digest=ws_sha,
+                            expected_handoff_grant_digest=(
+                                str(rec["handoff_grant_digest"])
+                                if rec.get("handoff_grant_digest") is not None
+                                else None
+                            ),
+                            expected_run_id=rec_run_id,
+                            expected_goal_revision=actual_goal_rev if eff_strict or goal_revision is not None else None,
+                            expected_lease_epoch=actual_lease_epoch if eff_strict or lease_epoch is not None else None,
+                            expected_restore_incarnation=(
+                                actual_incarnation if eff_strict or restore_incarnation is not None else None
+                            ),
+                        )
+                    except ValueError as exc:
+                        raise HandoffError(str(exc)) from exc
                 # Transition VERIFIED -> COMMITTED atomically with CAS revision bump
+                decision_meta.pop("pendingExpectedWorkspaceDigest", None)
                 updated = c.execute(
                     """
                     UPDATE agent.device_task_handoffs
@@ -1089,6 +1315,9 @@ class PostgresDeviceRoutingStore:
                            pending_target_device_id = NULL,
                            pending_checkpoint_id = NULL,
                            pending_checkpoint_sha256 = NULL,
+                           handoff_grant_digest = NULL,
+                           handoff_grant_expires_at = NULL,
+                           last_routing_decision_json = %s::jsonb,
                            handoff_revision = handoff_revision + 1,
                            checkpoint_id = %s,
                            checkpoint_sha256 = %s,
@@ -1099,10 +1328,18 @@ class PostgresDeviceRoutingStore:
                      WHERE tenant_id = %s AND task_id = %s AND handoff_revision = %s AND transfer_state = 'TRANSFERRED'
                     RETURNING *
                     """,
-                    (new_checkpoint_id, cp_sha, ws_sha, tenant_id, task_id, expected_revision),
+                    (
+                        json.dumps(decision_meta),
+                        new_checkpoint_id,
+                        cp_sha,
+                        ws_sha,
+                        tenant_id,
+                        task_id,
+                        expected_revision,
+                    ),
                 ).fetchone()
-        if expired:
-            raise HandoffError("EXPIRED_GRANT")
+        if fail_reason is not None:
+            raise HandoffError(fail_reason)
         if updated is None:
             raise HandoffError("CAS_CONFLICT")
         return self._row_to_record(updated)
@@ -1113,20 +1350,34 @@ class PostgresDeviceRoutingStore:
         tenant_id: str,
         owner_user_id: str,
         task_id: str,
+        workspace_id: str | None = None,
     ) -> TaskHandoffRecord:
         """Persist UNKNOWN transfer state + RECONCILIATION_REQUIRED on mid-transfer crash or digest mismatch."""
         with self.db.tx(tenant=tenant_id) as c:
-            updated = c.execute(
-                """
-                UPDATE agent.device_task_handoffs
-                   SET transfer_state = 'UNKNOWN',
-                       status = 'RECONCILIATION_REQUIRED',
-                       updated_at = now()
-                 WHERE tenant_id = %s AND owner_user_id = %s AND task_id = %s
-                RETURNING *
-                """,
-                (tenant_id, owner_user_id, task_id),
-            ).fetchone()
+            if workspace_id is not None:
+                updated = c.execute(
+                    """
+                    UPDATE agent.device_task_handoffs
+                       SET transfer_state = 'UNKNOWN',
+                           status = 'RECONCILIATION_REQUIRED',
+                           updated_at = now()
+                     WHERE tenant_id = %s AND owner_user_id = %s AND workspace_id = %s AND task_id = %s
+                    RETURNING *
+                    """,
+                    (tenant_id, owner_user_id, workspace_id, task_id),
+                ).fetchone()
+            else:
+                updated = c.execute(
+                    """
+                    UPDATE agent.device_task_handoffs
+                       SET transfer_state = 'UNKNOWN',
+                           status = 'RECONCILIATION_REQUIRED',
+                           updated_at = now()
+                     WHERE tenant_id = %s AND owner_user_id = %s AND task_id = %s
+                    RETURNING *
+                    """,
+                    (tenant_id, owner_user_id, task_id),
+                ).fetchone()
             if updated is None:
                 raise HandoffError(f"task {task_id!r} not found")
         return self._row_to_record(updated)
@@ -1150,6 +1401,8 @@ class PostgresDeviceRoutingStore:
         grant_verifying_key: bytes | None = None,
         restored_workspace_digest: str | None = None,
     ) -> TaskHandoffRecord:
+        if config.profile() == "production":
+            raise HandoffError("DIRECT_HANDOFF_COMMIT_FORBIDDEN_IN_PRODUCTION")
         if grant_expires_at_ms is not None and int(grant_expires_at_ms) <= int(time.time() * 1000):
             raise HandoffError("EXPIRED_GRANT")
         cp_sha = new_checkpoint_sha256.strip().lower()

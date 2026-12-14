@@ -101,6 +101,46 @@ pub struct VerifiedNativeBatchArgs {
     pub expires_at_ms: Option<Value>,
 }
 
+/// Request passed to `ScreenshotArtifactUploader` to store a captured ROI PNG in the
+/// canonical Artifact/Evidence Authority without bloating 64 KiB WSS frames.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ScreenshotArtifactUploadRequest {
+    pub tenant_id: String,
+    pub owner_user_id: String,
+    pub workspace_id: String,
+    pub task_id: String,
+    pub run_id: String,
+    pub device_id: String,
+    pub tool_intent_id: String,
+    pub window_generation: String,
+    pub width: u32,
+    pub height: u32,
+    pub media_type: String,
+    pub sha256: String,
+    pub png_bytes: Vec<u8>,
+}
+
+/// Compact canonical artifact reference returned over WSS `DISPATCH_RESULT` instead of
+/// inline Base64 PNG payloads.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScreenshotArtifactRef {
+    pub artifact_id: String,
+    pub sha256: String,
+    pub media_type: String,
+    pub byte_length: usize,
+    pub scope: Value,
+    pub receipt: String,
+}
+
+/// Pluggable canonical screenshot artifact uploader (HTTP/REST in production, in-memory/mock in tests).
+pub trait ScreenshotArtifactUploader: Send + Sync {
+    fn upload_screenshot(
+        &self,
+        req: &ScreenshotArtifactUploadRequest,
+    ) -> Result<ScreenshotArtifactRef, String>;
+}
+
 pub struct RealDriverContext {
     pub config: RealDriverConfig,
     pub win32_targets: Win32PermittedTargets,
@@ -116,6 +156,7 @@ pub struct RealDriverContext {
     pub adb_consent: AdbConsent,
     pub workspace_cache: Arc<ScopedWorkspaceCache>,
     pub cancel_token: CancelToken,
+    pub screenshot_uploader: Option<Arc<dyn ScreenshotArtifactUploader>>,
 }
 
 impl Default for RealDriverContext {
@@ -140,6 +181,7 @@ impl Default for RealDriverContext {
             adb_consent: AdbConsent::default(),
             workspace_cache: cache,
             cancel_token: CancelToken::new(),
+            screenshot_uploader: None,
         }
     }
 }
@@ -395,34 +437,48 @@ impl RealDriverContext {
             .cua_binary
             .as_ref()
             .is_some_and(|pin| pin.verify().is_ok())
-        {
-            caps.push("cua_inspect");
-            if !self
+            && !self
                 .cua_policy
                 .desktop_targets
                 .allowed_process_names
                 .is_empty()
-            {
-                caps.push("cua_action");
-            }
+        {
+            caps.push("cua_inspect");
+            caps.push("cua_action");
         }
         if !self.chrome_policy.user_cancelled
             && self
                 .chrome_binary
                 .as_ref()
                 .is_some_and(|pin| pin.verify().is_ok())
+            && !self.chrome_policy.allowed_extension_ids.is_empty()
+            && !self.chrome_policy.allowed_origins.is_empty()
         {
             caps.push("chrome_inspect");
-            if !self.chrome_policy.allowed_origins.is_empty()
-                && !self.chrome_policy.allowed_tabs.is_empty()
-            {
+            if !self.chrome_policy.allowed_tabs.is_empty() {
                 caps.push("chrome_action");
             }
         }
+        let has_verified_build_pin = self
+            .build_pins
+            .cargo
+            .as_ref()
+            .is_some_and(|p| p.verify().is_ok())
+            || self
+                .build_pins
+                .gradle
+                .as_ref()
+                .is_some_and(|p| p.verify().is_ok())
+            || self
+                .build_pins
+                .git
+                .as_ref()
+                .is_some_and(|p| p.verify().is_ok());
         if self
             .build_workspace
             .as_ref()
             .is_some_and(|ws| ws.trusted_for_build)
+            && has_verified_build_pin
         {
             caps.push("build_recipe");
         }
@@ -787,11 +843,28 @@ impl RealDriverContext {
             |_| {
                 validate_cua_target_and_call(&self.cua_policy, target, call)
                     .map_err(|e| GateError::DriverFailed(e.to_string()))?;
-                let mut session = CuaMcpSession::spawn_pinned(pin, &["mcp"], DEFAULT_CUA_DEADLINE)
-                    .map_err(|e| GateError::DriverFailed(e.to_string()))?;
+                let mut session = CuaMcpSession::spawn_pinned_cancellable(
+                    pin,
+                    &["mcp"],
+                    DEFAULT_CUA_DEADLINE,
+                    Some(self.cancel_token.clone()),
+                )
+                .map_err(|e| {
+                    if e.is_unknown() {
+                        GateError::DriverUnknown(e.to_string())
+                    } else {
+                        GateError::DriverFailed(e.to_string())
+                    }
+                })?;
                 session
                     .execute_typed(&self.cua_policy, target, call)
-                    .map_err(|e| GateError::DriverFailed(e.to_string()))
+                    .map_err(|e| {
+                        if e.is_unknown() {
+                            GateError::DriverUnknown(e.to_string())
+                        } else {
+                            GateError::DriverFailed(e.to_string())
+                        }
+                    })
             },
         )
     }
@@ -852,8 +925,20 @@ impl RealDriverContext {
             dispatch.now_ms,
             |_| {
                 let host = ChromeNativeHost::new(pin);
-                host.invoke_typed(&self.chrome_policy, binding, op, timeout)
-                    .map_err(|e| GateError::DriverFailed(e.to_string()))
+                host.invoke_typed_cancellable(
+                    &self.chrome_policy,
+                    binding,
+                    op,
+                    timeout,
+                    Some(&self.cancel_token),
+                )
+                .map_err(|e| {
+                    if e.is_unknown() {
+                        GateError::DriverUnknown(e.to_string())
+                    } else {
+                        GateError::DriverFailed(e.to_string())
+                    }
+                })
             },
         )
     }
@@ -886,8 +971,20 @@ impl RealDriverContext {
             dispatch.permit,
             dispatch.now_ms,
             |_| {
-                crate::project_adb::run_fixed_build_recipe(root, &self.build_pins, recipe, timeout)
-                    .map_err(|e| GateError::DriverFailed(e.to_string()))
+                crate::project_adb::run_fixed_build_recipe_cancellable(
+                    root,
+                    &self.build_pins,
+                    recipe,
+                    timeout,
+                    Some(&self.cancel_token),
+                )
+                .map_err(|e| {
+                    if e.is_unknown() {
+                        GateError::DriverUnknown(e.to_string())
+                    } else {
+                        GateError::DriverFailed(e.to_string())
+                    }
+                })
             },
         )
     }
@@ -916,8 +1013,19 @@ impl RealDriverContext {
             dispatch.permit,
             dispatch.now_ms,
             |_| {
-                adb.list_permitted_devices(&self.adb_consent, cwd, timeout)
-                    .map_err(|e| GateError::DriverFailed(e.to_string()))
+                adb.list_permitted_devices_cancellable(
+                    &self.adb_consent,
+                    cwd,
+                    timeout,
+                    Some(&self.cancel_token),
+                )
+                .map_err(|e| {
+                    if e.is_unknown() {
+                        GateError::DriverUnknown(e.to_string())
+                    } else {
+                        GateError::DriverFailed(e.to_string())
+                    }
+                })
             },
         )
     }
@@ -948,8 +1056,19 @@ impl RealDriverContext {
             dispatch.permit,
             dispatch.now_ms,
             |_| {
-                adb.install_verified_apk(&self.adb_consent, root, req)
-                    .map_err(|e| GateError::DriverFailed(e.to_string()))
+                adb.install_verified_apk_cancellable(
+                    &self.adb_consent,
+                    root,
+                    req,
+                    Some(&self.cancel_token),
+                )
+                .map_err(|e| {
+                    if e.is_unknown() {
+                        GateError::DriverUnknown(e.to_string())
+                    } else {
+                        GateError::DriverFailed(e.to_string())
+                    }
+                })
             },
         )
     }
