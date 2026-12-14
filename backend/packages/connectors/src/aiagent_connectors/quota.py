@@ -1252,6 +1252,43 @@ class PostgresConnectorQuotaLedger:
             (tenant_id, root_run_id),
         ).fetchone()
         spent = int(_row_val(spend_row, "spent", 0) or 0)
+        # W4-I02 / E-FINAL-02: Consult canonical unified_root_budget_state so Dev, Model, and
+        # Connector reservations and UNKNOWN states are enforced under the same root run cap.
+        try:
+            fn_ok = conn.execute(
+                "SELECT to_regprocedure('agent.unified_root_budget_state(uuid,uuid)') IS NOT NULL AS ok"
+            ).fetchone()
+            if fn_ok is not None and bool(_row_val(fn_ok, "ok", 0)):
+                urow = conn.execute(
+                    "SELECT dev_reserved_micro_usd, dev_settled_micro_usd, dev_unknown_count,"
+                    "       connector_reserved_micro_usd, connector_settled_micro_usd, connector_unknown_count,"
+                    "       model_unknown_count, cost_usage_settled_micro_usd"
+                    "  FROM agent.unified_root_budget_state(%s::uuid, %s::uuid)",
+                    (tenant_id, root_run_id),
+                ).fetchone()
+                if urow is not None:
+                    if (
+                        int(_row_val(urow, "dev_unknown_count", 2) or 0) > 0
+                        or int(_row_val(urow, "connector_unknown_count", 5) or 0) > 0
+                        or int(_row_val(urow, "model_unknown_count", 6) or 0) > 0
+                    ):
+                        raise QuotaExceededError(
+                            "RUN_BUDGET_UNKNOWN_SETTLEMENT",
+                            "root run has active UNKNOWN budget settlement; new paid connector calls blocked",
+                        )
+                    dev_res = max(0, int(_row_val(urow, "dev_reserved_micro_usd", 0) or 0))
+                    dev_set = max(0, int(_row_val(urow, "dev_settled_micro_usd", 1) or 0))
+                    conn_res = max(0, int(_row_val(urow, "connector_reserved_micro_usd", 3) or 0))
+                    conn_set = max(0, int(_row_val(urow, "connector_settled_micro_usd", 4) or 0))
+                    cost_set = max(0, int(_row_val(urow, "cost_usage_settled_micro_usd", 7) or 0))
+                    unified_committed = max(cost_set, dev_set + conn_set, spent) + dev_res + (
+                        0 if spent >= conn_res + conn_set else conn_res
+                    )
+                    spent = max(spent, unified_committed)
+        except QuotaExceededError:
+            raise
+        except Exception:
+            pass
         if spent + requested_cost_micro_usd > cap:
             raise QuotaExceededError(
                 "RUN_BUDGET_EXCEEDED",

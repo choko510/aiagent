@@ -268,7 +268,34 @@ class RootRunBudgetLedger:
         dev_settled = int(res_row["dev_settled"] or 0) if res_row is not None else 0
         if res_row is not None and bool(res_row.get("has_unknown_res")):
             has_unknown = True
-        committed = max(gw_spent, dev_settled) + active_reserved
+
+        # W4-I02 / E-FINAL-02: Include unified Root Budget state across ModelGateway & ConnectorQuota.
+        conn_reserved = 0
+        conn_settled = 0
+        unified_cost_settled = 0
+        try:
+            urow = conn.execute(
+                "SELECT dev_reserved_micro_usd, dev_settled_micro_usd, dev_unknown_count,"
+                "       connector_reserved_micro_usd, connector_settled_micro_usd, connector_unknown_count,"
+                "       model_active_attempts, model_unknown_count, cost_usage_settled_micro_usd"
+                "  FROM agent.unified_root_budget_state(%s::uuid, %s::uuid)",
+                (self._tenant_id, root_id),
+            ).fetchone()
+            if urow is not None:
+                conn_reserved = int(urow.get("connector_reserved_micro_usd") or 0)
+                conn_settled = int(urow.get("connector_settled_micro_usd") or 0)
+                unified_cost_settled = int(urow.get("cost_usage_settled_micro_usd") or 0)
+                if (
+                    int(urow.get("dev_unknown_count") or 0) > 0
+                    or int(urow.get("connector_unknown_count") or 0) > 0
+                    or int(urow.get("model_unknown_count") or 0) > 0
+                ):
+                    has_unknown = True
+        except Exception:
+            pass
+
+        settled_total = max(gw_spent, unified_cost_settled, dev_settled + conn_settled)
+        committed = settled_total + active_reserved + conn_reserved
         return (root_id, eff_cap, committed, has_unknown)
 
     def current_spent(self) -> int:

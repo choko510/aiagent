@@ -782,6 +782,7 @@ PRIVACY_DATA_INVENTORY: tuple[PrivacyStoreDescriptor, ...] = (
         legal_hold_supported=True,
         restore_reappearance_prevention=True,
         implemented_tables=(
+            "agent.dev_git_patches",
             "agent.dev_perf_benchmarks",
             "agent.dev_cross_repo_plans",
             "agent.dev_cross_repo_deliveries",

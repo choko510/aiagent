@@ -1129,10 +1129,37 @@ class ModelGateway:
                     if rid:
                         bg_res_by_run[rid] = max(0, int(self._row_val(br, "bg_spent", 1) or 0))
 
+            # W4-I02 / E-FINAL-02: Include active Dev & Connector reservations + UNKNOWN fencing
+            # from canonical `agent.unified_root_budget_state` under the shared `run_budget:` lock.
+            unified_extra_reserved = 0
+            try:
+                fn_ok = c.execute(
+                    "SELECT to_regprocedure('agent.unified_root_budget_state(uuid,uuid)') IS NOT NULL AS ok"
+                ).fetchone()
+                if fn_ok is not None and bool(self._row_val(fn_ok, "ok", 0)):
+                    urow = c.execute(
+                        "SELECT dev_reserved_micro_usd, dev_unknown_count,"
+                        "       connector_reserved_micro_usd, connector_unknown_count"
+                        "  FROM agent.unified_root_budget_state(%s::uuid, %s::uuid)",
+                        (req.claim.tenant_id, root_run_id),
+                    ).fetchone()
+                    if urow is not None:
+                        dev_unk = int(self._row_val(urow, "dev_unknown_count", 1) or 0)
+                        conn_unk = int(self._row_val(urow, "connector_unknown_count", 3) or 0)
+                        if dev_unk > 0 or conn_unk > 0:
+                            core_metrics.record_cost_guard_decision(ps_label, "deny_unknown_reservation")
+                            return COST_RUN_LIMIT_EXCEEDED
+                        unified_extra_reserved = max(0, int(self._row_val(urow, "dev_reserved_micro_usd", 0) or 0)) + max(
+                            0, int(self._row_val(urow, "connector_reserved_micro_usd", 2) or 0)
+                        )
+            except Exception:
+                pass
+
             actual_by_run: dict[str, int] = {
                 rid: max(attempts_by_run.get(rid, 0), model_usage_by_run.get(rid, 0))
                 + other_usage_by_run.get(rid, 0)
                 + bg_res_by_run.get(rid, 0)
+                + (unified_extra_reserved if rid == root_run_id else 0)
                 for rid in tree_ids
             }
 

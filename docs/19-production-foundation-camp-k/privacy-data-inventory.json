@@ -877,6 +877,7 @@
       "legal_hold_supported": true,
       "restore_reappearance_prevention": true,
       "implemented_tables": [
+        "agent.dev_git_patches",
         "agent.dev_perf_benchmarks",
         "agent.dev_cross_repo_plans",
         "agent.dev_cross_repo_deliveries",
@@ -891,6 +892,7 @@
       "legalHoldSupported": true,
       "restoreReappearancePrevention": true,
       "implementedTables": [
+        "agent.dev_git_patches",
         "agent.dev_perf_benchmarks",
         "agent.dev_cross_repo_plans",
         "agent.dev_cross_repo_deliveries",

@@ -383,3 +383,282 @@ END $$;
 REVOKE ALL ON FUNCTION agent.verify_cell_execution_instance(uuid, uuid, uuid, uuid, text) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION agent.verify_cell_execution_instance(uuid, uuid, uuid, uuid, text)
   TO aiagent_api, aiagent_runtime, aiagent_tool_gateway, aiagent_sentinel, aiagent_ops;
+-- ---------------------------------------------------------------------------
+-- W4-I02 / E-FINAL-01: Durable Development Git Patch & Proposal Authority
+-- ---------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS agent.dev_git_patches (
+    patch_id uuid PRIMARY KEY,
+    tenant_id uuid NOT NULL,
+    owner_user_id uuid NOT NULL,
+    workspace_id uuid NOT NULL,
+    run_id uuid NOT NULL,
+    cycle_id text NOT NULL CHECK (length(cycle_id) BETWEEN 1 AND 200),
+    repository text NOT NULL CHECK (length(repository) BETWEEN 1 AND 256),
+    branch text NOT NULL CHECK (length(branch) BETWEEN 1 AND 200),
+    base_sha text NOT NULL CHECK (base_sha ~ '^[a-f0-9]{40}$|^[a-f0-9]{64}$'),
+    diff_sha256 char(64) NOT NULL CHECK (diff_sha256 ~ '^[a-f0-9]{64}$'),
+    paths_json jsonb NOT NULL DEFAULT '[]'::jsonb,
+    files_json jsonb NOT NULL DEFAULT '{}'::jsonb,
+    diff_text text NOT NULL,
+    commit_sha text CHECK (commit_sha IS NULL OR commit_sha ~ '^[a-f0-9]{40}$|^[a-f0-9]{64}$'),
+    receipt_ref text,
+    created_at timestamptz NOT NULL DEFAULT now(),
+    updated_at timestamptz NOT NULL DEFAULT now(),
+    FOREIGN KEY (tenant_id, owner_user_id, workspace_id)
+        REFERENCES agent.workspaces(tenant_id, owner_user_id, id) ON DELETE CASCADE,
+    FOREIGN KEY (tenant_id, run_id)
+        REFERENCES agent.runs(tenant_id, id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_dev_git_patches_run
+    ON agent.dev_git_patches (tenant_id, run_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_dev_git_patches_commit
+    ON agent.dev_git_patches (tenant_id, commit_sha) WHERE commit_sha IS NOT NULL;
+
+ALTER TABLE agent.dev_git_patches ENABLE ROW LEVEL SECURITY;
+ALTER TABLE agent.dev_git_patches FORCE ROW LEVEL SECURITY;
+
+DROP POLICY IF EXISTS p_dev_git_patches_tenant ON agent.dev_git_patches;
+CREATE POLICY p_dev_git_patches_tenant ON agent.dev_git_patches
+    FOR ALL
+    TO aiagent_api, aiagent_runtime, aiagent_tool_gateway, aiagent_ops
+    USING (
+        current_user = 'aiagent_ops'
+        OR tenant_id = nullif(current_setting('aiagent.tenant_id', true), '')::uuid
+    )
+    WITH CHECK (
+        current_user = 'aiagent_ops'
+        OR tenant_id = nullif(current_setting('aiagent.tenant_id', true), '')::uuid
+    );
+
+GRANT SELECT, INSERT, UPDATE, DELETE ON agent.dev_git_patches
+    TO aiagent_api, aiagent_runtime, aiagent_tool_gateway, aiagent_ops;
+
+-- Narrow SECURITY DEFINER helper to record a canonical `git.commit` proposal in
+-- `agent.run_checkpoints` with `writer_ref = 'development_git_adapter'` under full RunFence
+-- and active repo-binding validation, without granting broad INSERT on `agent.run_checkpoints`
+-- to `aiagent_runtime`.
+CREATE OR REPLACE FUNCTION agent.record_development_git_proposal(
+    p_tenant_id uuid,
+    p_task_id uuid,
+    p_run_id uuid,
+    p_owner_user_id uuid,
+    p_workspace_id uuid,
+    p_goal_revision bigint,
+    p_lease_epoch bigint,
+    p_restore_incarnation bigint,
+    p_checkpoint_id uuid,
+    p_tool_call_id text,
+    p_request_key text,
+    p_args_json jsonb,
+    p_snapshot_sha256 char(64)
+) RETURNS bigint
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, agent AS $$
+DECLARE
+    v_run RECORD;
+    v_existing_rev bigint;
+    v_next_rev bigint;
+    v_binding_id uuid;
+    v_binding_gen integer;
+    v_branch text;
+    v_payload jsonb;
+BEGIN
+    IF current_user <> 'aiagent_ops' AND (
+        nullif(current_setting('aiagent.tenant_id', true), '')::uuid IS DISTINCT FROM p_tenant_id
+    ) THEN
+        RAISE EXCEPTION 'TENANT_CONTEXT_MISMATCH';
+    END IF;
+    IF NOT agent.scope_active(p_tenant_id, p_owner_user_id, p_workspace_id) THEN
+        RAISE EXCEPTION 'SCOPE_INACTIVE';
+    END IF;
+
+    SELECT id, task_id, status_code, cancel_requested, pause_requested,
+           input_goal_revision, lease_epoch, restore_incarnation
+      INTO v_run
+      FROM agent.runs
+     WHERE tenant_id = p_tenant_id AND id = p_run_id
+     FOR UPDATE;
+
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'RUN_NOT_FOUND';
+    END IF;
+    IF v_run.task_id <> p_task_id
+       OR v_run.status_code <> 'RUNNING'
+       OR v_run.cancel_requested
+       OR v_run.pause_requested
+       OR v_run.input_goal_revision <> p_goal_revision
+       OR v_run.lease_epoch <> p_lease_epoch
+       OR v_run.restore_incarnation <> p_restore_incarnation THEN
+        RAISE EXCEPTION 'RUN_FENCE_MISMATCH';
+    END IF;
+
+    -- Verify active repository binding matches bindingId + bindingGeneration
+    v_binding_id := (p_args_json->>'bindingId')::uuid;
+    v_binding_gen := (p_args_json->>'bindingGeneration')::integer;
+    v_branch := coalesce(p_args_json->>'branch', '');
+    IF NOT EXISTS (
+        SELECT 1
+          FROM agent.dev_repo_bindings b
+         WHERE b.tenant_id = p_tenant_id
+           AND b.id = v_binding_id
+           AND b.generation = v_binding_gen
+           AND b.owner_user_id = p_owner_user_id
+           AND b.workspace_id = p_workspace_id
+           AND b.active = true
+           AND (b.approved_branch IS NULL OR b.approved_branch = v_branch)
+    ) THEN
+        RAISE EXCEPTION 'REPO_BINDING_MISMATCH';
+    END IF;
+
+    -- Idempotent check: if proposal already exists for (run_id, stream='main', request_key)
+    SELECT checkpoint_revision
+      INTO v_existing_rev
+      FROM agent.run_checkpoints
+     WHERE tenant_id = p_tenant_id
+       AND run_id = p_run_id
+       AND stream = 'main'
+       AND entry_kind = 'assistant'
+       AND request_key = p_request_key;
+    IF FOUND THEN
+        RETURN v_existing_rev;
+    END IF;
+
+    SELECT coalesce(max(checkpoint_revision), 0) + 1
+      INTO v_next_rev
+      FROM agent.run_checkpoints
+     WHERE tenant_id = p_tenant_id AND run_id = p_run_id;
+
+    v_payload := jsonb_build_object(
+        'kind', 'assistant',
+        'content', '',
+        'tool_calls', jsonb_build_array(
+            jsonb_build_object(
+                'id', p_tool_call_id,
+                'name', 'git.commit',
+                'args', p_args_json
+            )
+        )
+    );
+
+    INSERT INTO agent.run_checkpoints (
+        tenant_id, id, task_id, run_id, checkpoint_revision, stream,
+        entry_kind, request_key, writer_ref, writer_lease_epoch,
+        applied_goal_revision, checkpoint_json, snapshot_sha256
+    ) VALUES (
+        p_tenant_id, p_checkpoint_id, p_task_id, p_run_id, v_next_rev, 'main',
+        'assistant', p_request_key, 'development_git_adapter', p_lease_epoch,
+        p_goal_revision, v_payload, p_snapshot_sha256
+    );
+
+    UPDATE agent.runs
+       SET current_checkpoint_id = p_checkpoint_id,
+           updated_at = now()
+     WHERE tenant_id = p_tenant_id AND id = p_run_id;
+
+    RETURN v_next_rev;
+END $$;
+REVOKE ALL ON FUNCTION agent.record_development_git_proposal(
+    uuid, uuid, uuid, uuid, uuid, bigint, bigint, bigint, uuid, text, text, jsonb, char
+) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION agent.record_development_git_proposal(
+    uuid, uuid, uuid, uuid, uuid, bigint, bigint, bigint, uuid, text, text, jsonb, char
+) TO aiagent_api, aiagent_runtime, aiagent_model_gateway, aiagent_ops;
+
+-- ---------------------------------------------------------------------------
+-- W4-I02 / E-FINAL-02: Unified Root Budget State Authority (Dev + Model + Connector)
+-- ---------------------------------------------------------------------------
+CREATE OR REPLACE FUNCTION agent.unified_root_budget_state(
+    p_tenant_id uuid,
+    p_root_run_id uuid
+) RETURNS TABLE(
+    dev_reserved_micro_usd bigint,
+    dev_settled_micro_usd bigint,
+    dev_unknown_count bigint,
+    connector_reserved_micro_usd bigint,
+    connector_settled_micro_usd bigint,
+    connector_unknown_count bigint,
+    model_active_attempts bigint,
+    model_unknown_count bigint,
+    cost_usage_settled_micro_usd bigint
+)
+LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = pg_catalog, agent AS $$
+DECLARE
+    v_tree uuid[];
+BEGIN
+    IF current_user <> 'aiagent_ops' AND (
+        nullif(current_setting('aiagent.tenant_id', true), '')::uuid IS DISTINCT FROM p_tenant_id
+    ) THEN
+        RETURN;
+    END IF;
+
+    -- Collect root_run_id and all descendant child runs via parent_run_id and subagent_delegations
+    WITH RECURSIVE tree(rid) AS (
+        SELECT p_root_run_id
+        UNION
+        SELECT d.child_run_id
+          FROM agent.subagent_delegations d
+          JOIN tree t ON d.parent_run_id = t.rid
+         WHERE d.tenant_id = p_tenant_id AND d.child_run_id IS NOT NULL
+    )
+    SELECT array_agg(DISTINCT rid) INTO v_tree FROM tree;
+
+    IF v_tree IS NULL OR array_length(v_tree, 1) IS NULL THEN
+        v_tree := ARRAY[p_root_run_id];
+    END IF;
+
+    RETURN QUERY
+    SELECT
+        coalesce((
+            SELECT sum(CASE WHEN status = 'RESERVED' THEN reserved_micro_usd ELSE 0 END)::bigint
+              FROM agent.dev_budget_reservations
+             WHERE tenant_id = p_tenant_id AND (root_run_id = p_root_run_id OR run_id = ANY(v_tree))
+        ), 0::bigint) AS dev_reserved_micro_usd,
+        coalesce((
+            SELECT sum(CASE WHEN status = 'SETTLED' THEN coalesce(settled_micro_usd, 0) ELSE 0 END)::bigint
+              FROM agent.dev_budget_reservations
+             WHERE tenant_id = p_tenant_id AND (root_run_id = p_root_run_id OR run_id = ANY(v_tree))
+        ), 0::bigint) AS dev_settled_micro_usd,
+        coalesce((
+            SELECT count(*)::bigint
+              FROM agent.dev_budget_reservations
+             WHERE tenant_id = p_tenant_id
+               AND (root_run_id = p_root_run_id OR run_id = ANY(v_tree))
+               AND status = 'UNKNOWN'
+        ), 0::bigint) AS dev_unknown_count,
+        coalesce((
+            SELECT sum(CASE WHEN state = 'RESERVED' THEN reserved_cost_micro_usd ELSE 0 END)::bigint
+              FROM agent.connector_quota_reservations
+             WHERE tenant_id = p_tenant_id AND run_id = ANY(v_tree)
+        ), 0::bigint) AS connector_reserved_micro_usd,
+        coalesce((
+            SELECT sum(CASE WHEN state = 'SETTLED' THEN coalesce(settled_cost_micro_usd, 0) ELSE 0 END)::bigint
+              FROM agent.connector_quota_reservations
+             WHERE tenant_id = p_tenant_id AND run_id = ANY(v_tree)
+        ), 0::bigint) AS connector_settled_micro_usd,
+        coalesce((
+            SELECT count(*)::bigint
+              FROM agent.connector_quota_reservations
+             WHERE tenant_id = p_tenant_id AND run_id = ANY(v_tree) AND state = 'UNKNOWN_CONSUMED'
+        ), 0::bigint) AS connector_unknown_count,
+        coalesce((
+            SELECT count(*)::bigint
+              FROM agent.model_attempts
+             WHERE tenant_id = p_tenant_id AND run_id = ANY(v_tree) AND status_code IN ('RESERVED', 'STREAMING')
+        ), 0::bigint) AS model_active_attempts,
+        coalesce((
+            SELECT count(*)::bigint
+              FROM agent.model_attempts
+             WHERE tenant_id = p_tenant_id
+               AND run_id = ANY(v_tree)
+               AND status_code = 'FAILED'
+               AND usage_quality = 'UNKNOWN'
+        ), 0::bigint) AS model_unknown_count,
+        coalesce((
+            SELECT sum(coalesce(estimated_cost_micro_usd, 0))::bigint
+              FROM agent.cost_usage_records
+             WHERE tenant_id = p_tenant_id AND run_id = ANY(v_tree)
+        ), 0::bigint) AS cost_usage_settled_micro_usd;
+END $$;
+REVOKE ALL ON FUNCTION agent.unified_root_budget_state(uuid, uuid) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION agent.unified_root_budget_state(uuid, uuid)
+    TO aiagent_api, aiagent_runtime, aiagent_model_gateway, aiagent_tool_gateway, aiagent_relay, aiagent_ops;

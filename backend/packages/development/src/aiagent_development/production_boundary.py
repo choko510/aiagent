@@ -14,6 +14,7 @@ import asyncio
 import contextlib
 import hashlib
 import json
+import uuid
 import os
 import platform
 import re
@@ -915,9 +916,12 @@ class PostgresGatewayAuthorization(GatewayAuthorizationPort):
 
 
 class GatewayGitAuthorityAdapter(GitProviderPort):
-    """Canonical Production GitPort reusing Repository Binding, ToolGateway RPC, and Effect Ledger (R11-01).
+    """Canonical Production GitPort reusing Repository Binding, Durable Patch Storage,
+    Canonical `run_checkpoints` Proposals (`writer_ref='development_git_adapter'`),
+    ToolGateway RPC (`submit_development_git`), and Effect Ledger (R11-01 / W4-I02 E-FINAL-01).
 
-    Never spawns subprocesses in Runtime and never requires `AIAGENT_DEV_GIT_FIXTURE_ROOT`.
+    Never spawns subprocesses in Runtime, never requires `AIAGENT_DEV_GIT_FIXTURE_ROOT`,
+    and never depends on in-memory patch/diff dicts across crash/restart.
     """
 
     def __init__(
@@ -928,12 +932,16 @@ class GatewayGitAuthorityAdapter(GitProviderPort):
         claim: control.Claim,
         scope: ProjectScope,
         dev_git_rpc: Any = None,
+        cycle_id: str | None = None,
+        plan_ref: str | None = None,
     ) -> None:
         self._db = db
         self._tool_gateway = tool_gateway
         self._claim = claim
         self._scope = scope
         self._dev_git_rpc = dev_git_rpc
+        self._cycle_id = cycle_id or f"cycle-{claim.run_id}"
+        self._plan_ref = plan_ref or f"plan-{claim.task_id}"
         self._patches: dict[str, tuple[str, dict[str, str], str]] = {}
         self._committed_diffs: dict[str, str] = {}
         self._head_sha: str = scope.base_sha
@@ -994,16 +1002,67 @@ class GatewayGitAuthorityAdapter(GitProviderPort):
                 "files": cleaned,
             }
         )
-        artifact_ref = f"gw-patch:{patch_digest[:24]}"
-        self._patches[artifact_ref] = (base_sha, cleaned, diff_text)
+        patch_uuid = str(uuid.uuid5(uuid.NAMESPACE_URL, f"aiagent-dev-patch:{scope.tenant_id}:{run.run_id}:{patch_digest}"))
+        paths_list = sorted(cleaned.keys())
+        # Durably persist patch payload + diff so crash/restart never relies on in-memory dicts.
+        with self._db.tx(tenant=scope.tenant_id) as conn:
+            conn.execute(
+                """
+                INSERT INTO agent.dev_git_patches (
+                    patch_id, tenant_id, owner_user_id, workspace_id, run_id, cycle_id,
+                    repository, branch, base_sha, diff_sha256, paths_json, files_json, diff_text
+                ) VALUES (
+                    %s::uuid, %s::uuid, %s::uuid, %s::uuid, %s::uuid, %s,
+                    %s, %s, %s, %s, %s::jsonb, %s::jsonb, %s
+                )
+                ON CONFLICT (patch_id) DO UPDATE SET
+                    updated_at = now()
+                """,
+                (
+                    patch_uuid,
+                    scope.tenant_id,
+                    scope.owner_user_id,
+                    scope.workspace_id,
+                    run.run_id,
+                    self._cycle_id,
+                    scope.repository,
+                    scope.branch,
+                    base_sha,
+                    patch_digest,
+                    json.dumps(paths_list),
+                    json.dumps(cleaned),
+                    diff_text,
+                ),
+            )
+        self._patches[patch_uuid] = (base_sha, cleaned, diff_text)
         return PatchArtifact(
-            artifact_ref=artifact_ref,
+            artifact_ref=patch_uuid,
             diff_sha256=patch_digest,
-            paths=tuple(sorted(cleaned.keys())),
+            paths=tuple(paths_list),
             parent_sha=base_sha,
             workspace_revision=scope.workspace_revision,
             run=run,
         )
+
+    def _load_persisted_patch(self, scope: ProjectScope, patch: PatchArtifact) -> tuple[str, dict[str, str], str]:
+        if patch.artifact_ref in self._patches:
+            return self._patches[patch.artifact_ref]
+        with self._db.tx(tenant=scope.tenant_id) as conn:
+            row = conn.execute(
+                """
+                SELECT base_sha, files_json, diff_text, diff_sha256
+                  FROM agent.dev_git_patches
+                 WHERE tenant_id = %s::uuid AND patch_id = %s::uuid
+                   AND owner_user_id = %s::uuid AND workspace_id = %s::uuid
+                """,
+                (scope.tenant_id, patch.artifact_ref, scope.owner_user_id, scope.workspace_id),
+            ).fetchone()
+        if row is None:
+            raise InvalidEvidence(f"PERSISTED_PATCH_NOT_FOUND:{patch.artifact_ref}")
+        if str(row["diff_sha256"]) != patch.diff_sha256:
+            raise InvalidEvidence("PERSISTED_PATCH_DIGEST_MISMATCH")
+        files_obj = row["files_json"] if isinstance(row["files_json"], dict) else {}
+        return (str(row["base_sha"]), {str(k): str(v) for k, v in files_obj.items()}, str(row["diff_text"]))
 
     def read_diff(self, scope: ProjectScope, parent_sha: str, commit_sha: str) -> str:
         self._verify_active_binding(scope)
@@ -1011,6 +1070,21 @@ class GatewayGitAuthorityAdapter(GitProviderPort):
         require_sha(commit_sha)
         if commit_sha in self._committed_diffs:
             return self._committed_diffs[commit_sha]
+        with self._db.tx(tenant=scope.tenant_id) as conn:
+            row = conn.execute(
+                """
+                SELECT diff_text
+                  FROM agent.dev_git_patches
+                 WHERE tenant_id = %s::uuid AND commit_sha = %s
+                   AND owner_user_id = %s::uuid AND workspace_id = %s::uuid
+                 ORDER BY updated_at DESC LIMIT 1
+                """,
+                (scope.tenant_id, commit_sha, scope.owner_user_id, scope.workspace_id),
+            ).fetchone()
+        if row is not None and row.get("diff_text"):
+            diff_text = str(row["diff_text"])
+            self._committed_diffs[commit_sha] = diff_text
+            return diff_text
         raise InvalidEvidence(f"COMMIT_DIFF_UNAVAILABLE:{commit_sha}")
 
     def commit_patch(
@@ -1033,32 +1107,60 @@ class GatewayGitAuthorityAdapter(GitProviderPort):
         require_sha(expected_head_sha)
         if patch.parent_sha != expected_head_sha:
             raise StaleReference("PATCH_BASE_SHA_MISMATCH")
-        files: dict[str, str] = {}
-        diff_text = ""
-        if patch.artifact_ref in self._patches:
-            base_sha, files, diff_text = self._patches[patch.artifact_ref]
-            if base_sha != expected_head_sha:
-                raise StaleReference("PATCH_BASE_SHA_MISMATCH")
+
+        base_sha, _files, diff_text = self._load_persisted_patch(scope, patch)
+        if base_sha != expected_head_sha:
+            raise StaleReference("PATCH_BASE_SHA_MISMATCH")
 
         rpc_target = self._dev_git_rpc or self._tool_gateway
         if rpc_target is None:
             raise ScopeDenied("PRODUCTION_GIT_GATEWAY_UNAVAILABLE")
 
         call_id = "git_" + sha256_hex({"run": patch.run.run_id, "intent": intent_ref, "patch": patch.diff_sha256})[:32]
-        git_args = {
-            "repository": scope.repository,
-            "branch": scope.branch,
-            "baseSha": expected_head_sha,
-            "artifactRef": patch.artifact_ref,
-            "diffSha256": patch.diff_sha256,
-            "paths": list(patch.paths),
+        # Canonical `TOOLS["git.commit"].parameters` schema (matches ToolGateway.submit_development_git).
+        git_args: dict[str, Any] = {
             "bindingId": str(binding["binding_id"]),
             "bindingGeneration": int(binding["binding_generation"]),
-            "workspaceRevision": scope.workspace_revision,
-            "files": files,
+            "patchId": patch.artifact_ref,
+            "cycleId": self._cycle_id,
+            "planRef": self._plan_ref,
+            "branch": scope.branch,
+            "parent": expected_head_sha,
+            "patchSha256": patch.diff_sha256,
+            "paths": list(patch.paths),
             "message": message,
-            "intentRef": intent_ref,
         }
+
+        # Record canonical proposal in `agent.run_checkpoints` with `writer_ref='development_git_adapter'`
+        # under full RunFence + active repo-binding validation so ToolGateway's strict NOT_IN_HEAD check passes.
+        request_key = sha256_hex({"tool": "git.commit", "call_id": call_id, "args": git_args})
+        checkpoint_id = str(uuid.uuid5(uuid.NAMESPACE_URL, f"aiagent-git-cp:{scope.tenant_id}:{patch.run.run_id}:{call_id}"))
+        snapshot_sha = sha256_hex({"kind": "assistant", "content": "", "tool_calls": [{"id": call_id, "name": "git.commit", "args": git_args}]})
+        with self._db.tx(tenant=scope.tenant_id) as conn:
+            conn.execute(
+                """
+                SELECT agent.record_development_git_proposal(
+                    %s::uuid, %s::uuid, %s::uuid, %s::uuid, %s::uuid,
+                    %s::bigint, %s::bigint, %s::bigint,
+                    %s::uuid, %s, %s, %s::jsonb, %s
+                )
+                """,
+                (
+                    scope.tenant_id,
+                    self._claim.task_id,
+                    self._claim.run_id,
+                    scope.owner_user_id,
+                    scope.workspace_id,
+                    int(self._claim.goal_revision),
+                    int(self._claim.lease_epoch),
+                    int(self._claim.restore_incarnation),
+                    checkpoint_id,
+                    call_id,
+                    request_key,
+                    json.dumps(git_args, sort_keys=True),
+                    snapshot_sha,
+                ),
+            )
 
         async def _dispatch_git() -> dict[str, Any]:
             if hasattr(rpc_target, "submit_development_git"):
@@ -1098,6 +1200,16 @@ class GatewayGitAuthorityAdapter(GitProviderPort):
         self._head_sha = commit_sha
         if diff_text:
             self._committed_diffs[commit_sha] = diff_text
+        # Persist commit_sha + receipt_ref back to durable patch record for crash/restart read_diff.
+        with self._db.tx(tenant=scope.tenant_id) as conn:
+            conn.execute(
+                """
+                UPDATE agent.dev_git_patches
+                   SET commit_sha = %s, receipt_ref = %s, updated_at = now()
+                 WHERE tenant_id = %s::uuid AND patch_id = %s::uuid
+                """,
+                (commit_sha, receipt_ref, scope.tenant_id, patch.artifact_ref),
+            )
         return CommitEvidence(
             parent_sha=expected_head_sha,
             commit_sha=commit_sha,
@@ -1147,7 +1259,6 @@ class GatewayGitAuthorityAdapter(GitProviderPort):
         self._verify_active_binding(scope)
         require_sha(head_sha)
         raise ScopeDenied("REMOTE_PR_REQUIRES_EXPLICIT_HUMAN_APPROVAL")
-
 
 def build_production_boundary_factory_from_env(  # noqa: PLR0915
     db: Database,

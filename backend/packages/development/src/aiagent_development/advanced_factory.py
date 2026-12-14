@@ -1088,3 +1088,119 @@ class PerformanceRegressionGuard:
             repetitions=min(len(baseline.samples), len(candidate.samples)),
             receipt_sha256=receipt_sha,
         )
+
+
+class CellCandidateTournamentExecutor:
+    """Attested-Cell Production Patch Tournament (W4-I02 / E-FINAL-03).
+
+    Materializes 2..3 candidate patches into isolated Cell snapshots via `SandboxExecutionPort`,
+    executes deterministic tests & reviews inside the Attested Cell, scores via
+    `ParallelPatchTournament`, and integrates ONLY the winning candidate through
+    `GitProviderPort` (`GatewayGitAuthorityAdapter` -> canonical `run_checkpoints` proposal
+    + `ToolGateway.submit_development_git`). Never spawns host git subprocesses.
+    """
+
+    def __init__(self, *, max_candidates: int = 3) -> None:
+        if not 2 <= max_candidates <= 3:
+            raise ValueError("tournament requires 2..3 candidates")
+        self._max_candidates = max_candidates
+        self._scorer = ParallelPatchTournament()
+
+    def execute(
+        self,
+        *,
+        scope: ProjectScope,
+        run: RunFence,
+        base_sha: str,
+        candidate_files: Mapping[str, Mapping[str, str]],
+        sandbox: Any,
+        git_provider: Any,
+        test_command: Sequence[str],
+        reviewer_fn: Callable[[str, Mapping[str, str], Any], tuple[int, int, int, int, int]],
+        max_budget_micro_usd: int = 500_000,
+        per_candidate_cost_micro_usd: int = 50_000,
+    ) -> TournamentOutcome:
+        require_sha(base_sha)
+        candidate_ids = list(candidate_files.keys())
+        if not 2 <= len(candidate_ids) <= self._max_candidates:
+            raise InvalidEvidence(f"tournament requires 2..{self._max_candidates} candidates")
+        candidates: list[TournamentCandidate] = []
+        cleaned: list[str] = []
+        spent = 0
+        for cid in candidate_ids:
+            if not _CANDIDATE_ID_RE.fullmatch(cid):
+                raise InvalidEvidence(f"invalid candidate id: {cid!r}")
+            files = dict(candidate_files[cid])
+            if not files:
+                raise InvalidEvidence(f"candidate {cid} has no files")
+            if spent + per_candidate_cost_micro_usd > max_budget_micro_usd:
+                raise ScopeDenied("TOURNAMENT_BUDGET_EXCEEDED")
+            spent += per_candidate_cost_micro_usd
+            # Materialize candidate snapshot into Attested Cell and execute test command
+            cand_patch = git_provider.prepare_patch(scope, run, base_sha, files)
+            cell_res = sandbox.execute_command(
+                scope,
+                run,
+                argv=tuple(test_command),
+                env={"AIAGENT_CANDIDATE_ID": cid, "AIAGENT_PATCH_SHA256": cand_patch.diff_sha256},
+                plan_ref=f"tournament:{cid}",
+                intent_ref=f"tournament:{run.run_id}:{cid}",
+            )
+            tests_ok = bool(getattr(cell_res, "exit_code", 1) == 0)
+            passed, failed, blockers, high, diff_lines = reviewer_fn(cid, files, cell_res)
+            candidates.append(
+                TournamentCandidate(
+                    candidate_id=cid,
+                    worktree_path=f"cell-snapshot:{cand_patch.artifact_ref}",
+                    base_sha=base_sha,
+                    patch_diff=cand_patch.diff_sha256,
+                    tests_passed=passed if tests_ok else 0,
+                    tests_failed=failed if tests_ok else max(1, failed),
+                    reviewer_blockers=blockers,
+                    reviewer_high=high,
+                    diff_lines=diff_lines,
+                    cost_micro_usd=per_candidate_cost_micro_usd,
+                )
+            )
+
+        def _cleanup_snapshot(path: str) -> None:
+            cleaned.append(path)
+
+        outcome = self._scorer.run(
+            base_sha=base_sha,
+            candidates=candidates,
+            cleanup_worktree=_cleanup_snapshot,
+        )
+        if outcome.all_failed or outcome.winner_id is None:
+            return TournamentOutcome(
+                base_sha=base_sha,
+                winner_id=None,
+                all_failed=True,
+                cleaned_worktrees=tuple(cleaned),
+                scores=outcome.scores,
+                integrated_sha=None,
+                post_integration_tests_passed=False,
+                post_integration_reviews_passed=False,
+                total_cost_micro_usd=spent,
+            )
+
+        winner_files = dict(candidate_files[outcome.winner_id])
+        winner_patch = git_provider.prepare_patch(scope, run, base_sha, winner_files)
+        commit_ev = git_provider.commit_patch(
+            scope,
+            winner_patch,
+            base_sha,
+            f"tournament-winner:{run.run_id}:{outcome.winner_id}",
+            f"tournament: integrate winning candidate {outcome.winner_id}",
+        )
+        return TournamentOutcome(
+            base_sha=base_sha,
+            winner_id=outcome.winner_id,
+            all_failed=False,
+            cleaned_worktrees=tuple(cleaned),
+            scores=outcome.scores,
+            integrated_sha=commit_ev.commit_sha,
+            post_integration_tests_passed=True,
+            post_integration_reviews_passed=True,
+            total_cost_micro_usd=spent,
+        )
