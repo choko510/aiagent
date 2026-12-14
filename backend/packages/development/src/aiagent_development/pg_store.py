@@ -129,6 +129,18 @@ def _deserialize_cycle(raw: dict[str, Any]) -> Cycle:
             timed_out=item.get("timed_out") if type(item.get("timed_out")) is bool else None,
             truncated=item.get("truncated") if type(item.get("truncated")) is bool else None,
             snapshot_revision=item.get("snapshot_revision"),
+            duration_ms=(
+                float(d_raw)
+                if isinstance((d_raw := item.get("duration_ms")), int | float) and not isinstance(d_raw, bool)
+                else None
+            ),
+            cpu_ms=(
+                float(c_raw)
+                if isinstance((c_raw := item.get("cpu_ms")), int | float) and not isinstance(c_raw, bool)
+                else None
+            ),
+            max_rss_bytes=r_raw if type(r_raw := item.get("max_rss_bytes")) is int else None,
+            output_bytes=o_raw if type(o_raw := item.get("output_bytes")) is int else None,
         )
 
     tests = tuple(_ev(x) for x in raw.get("tests", []))

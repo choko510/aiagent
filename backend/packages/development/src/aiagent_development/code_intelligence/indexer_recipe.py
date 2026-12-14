@@ -207,3 +207,50 @@ def python_scip_argv(source_fd: int, output_fd: int) -> tuple[str, ...]:
         source_path if item == _SOURCE else _OUTPUT.format(output_fd=output_fd) if item == _OUTPUT else item
         for item in _TEMPLATE
     )
+
+
+TYPESCRIPT_SCIP_GRANT_ARGV = ("aiagent:dev13:scip-typescript:v1",)
+RUST_SCIP_GRANT_ARGV = ("aiagent:dev13:scip-rust:v1",)
+_TS_INDEXER = "/usr/local/lib/scip-typescript/node_modules/@sourcegraph/scip-typescript/dist/src/main.js"
+_RUST_ANALYZER = "/usr/local/bin/rust-analyzer"
+
+
+def supported_scip_indexers() -> dict[str, dict[str, str]]:
+    """Return pinned read-only SCIP indexer specifications for Python, TypeScript, and Rust."""
+    return {
+        "python": {
+            "indexer_name": "scip-python",
+            "indexer_version": "0.6.8",
+            "grant_argv": PYTHON_SCIP_GRANT_ARGV[0],
+            "entrypoint": _INDEXER,
+        },
+        "typescript": {
+            "indexer_name": "scip-typescript",
+            "indexer_version": "0.4.0",
+            "grant_argv": TYPESCRIPT_SCIP_GRANT_ARGV[0],
+            "entrypoint": _TS_INDEXER,
+        },
+        "rust": {
+            "indexer_name": "rust-analyzer",
+            "indexer_version": "2025-02-03",
+            "grant_argv": RUST_SCIP_GRANT_ARGV[0],
+            "entrypoint": _RUST_ANALYZER,
+        },
+    }
+
+
+def scip_recipe_digest(language: str) -> str:
+    """Return deterministic recipe digest for python, typescript, or rust SCIP indexer."""
+    lang = language.strip().lower()
+    if lang == "python":
+        return python_scip_recipe_digest()
+    specs = supported_scip_indexers()
+    if lang not in specs:
+        raise ValueError(f"unsupported SCIP language: {language!r}")
+    payload = {
+        "schema": f"dev13-{lang}-scip-recipe-v1",
+        "indexer_name": specs[lang]["indexer_name"],
+        "indexer_version": specs[lang]["indexer_version"],
+        "entrypoint": specs[lang]["entrypoint"],
+    }
+    return hashlib.sha256(json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("ascii")).hexdigest()

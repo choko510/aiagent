@@ -1,0 +1,28 @@
+{
+  "requirements": [
+    "R5 (SPEC-GAP-0075)",
+    "R6 (SPEC-GAP-0076)"
+  ],
+  "dev15_patch_tournament": {
+    "runner": "RealPatchTournamentRunner",
+    "verified": [
+      "2-3 detached git worktrees from exact base_sha (zero branch pollution)",
+      "candidate_ids validated against ^[A-Za-z0-9._-]{1,64}$ and deduplicated",
+      "Scrubbed git env + -c core.hooksPath=/dev/null on all git invocations",
+      "Symlink check on target and every intermediate parent before .resolve()",
+      "Security oracle rejects unsafe eval(); test oracle rejects failing candidate; winner applied with CAS HEAD check",
+      "Refuses protected branches (main/master) and dirty integration worktrees",
+      "Mandatory post-integration test suite + triple independent review; losing & crash worktrees force-removed and pruned"
+    ]
+  },
+  "dev16_cross_repo_dag": {
+    "engine": "CrossRepoExecutionEngine + PostgresCrossRepoStore (agent.dev_cross_repo_plans, agent.dev_cross_repo_deliveries)",
+    "verified": [
+      "Independent per-repo binding authorization (tenant + owner + workspace + repository) at plan creation and right before every delivery",
+      "API POST /v1/development/cross-repo/plans forces approved=False and approval_ref=None (no client-side approval bypass)",
+      "Topological DAG ordering + compatibility receipt persistence",
+      "Durable PARTIALLY_DELIVERED state and restart PR reconciliation (already-delivered PR IDs never duplicated)",
+      "Fail-closed on UNKNOWN, REVOKED, or CANCELLED deliveries"
+    ]
+  }
+}

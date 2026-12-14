@@ -1,0 +1,207 @@
+{
+  "session": "CAMP-E",
+  "review_protocol": "3 independent adversarial reviewers across execution/performance, git/toolchains/authority, and privacy/packaging/CI",
+  "post_remediation_status": "ALL_P0_P1_RESOLVED",
+  "reviewers": [
+    {
+      "reviewer_id": "reviewer-1-execution-perf",
+      "focus": "Execution lifecycle, DEV-19 performance guard, R8 ReproductionProof / Expert Advisor / Feature Factory",
+      "initial_verdict": "BLOCKED_P0_P1",
+      "p0_findings": [
+        {
+          "id": "R1-01",
+          "summary": "verify_development_production_preconditions lacked require_full_runtime=True",
+          "status": "RESOLVED",
+          "fix_ref": "backend/packages/core/src/aiagent_core/config.py"
+        },
+        {
+          "id": "R1-02",
+          "summary": "Production boundary bypassed ToolGatewaySandboxAdapter and lacked executable allowlist",
+          "status": "RESOLVED",
+          "fix_ref": "backend/packages/development/src/aiagent_development/production_boundary.py"
+        }
+      ],
+      "p1_findings": [
+        {
+          "id": "R1-03",
+          "summary": "LocalGitFixtureWorker.recover_commit was in-memory only (not restart-safe)",
+          "status": "RESOLVED",
+          "fix_ref": "backend/packages/development/src/aiagent_development/production_boundary.py"
+        },
+        {
+          "id": "R1-04",
+          "summary": "run_cycle_segment mapped BLOCKED to FINAL instead of ERROR/CANCELLED/BUDGET",
+          "status": "RESOLVED",
+          "fix_ref": "backend/packages/development/src/aiagent_development/model_driver.py"
+        },
+        {
+          "id": "R2-01",
+          "summary": "run_paired_perf_benchmark used cumulative RUSAGE_CHILDREN maxrss",
+          "status": "RESOLVED",
+          "fix_ref": "backend/packages/development/src/aiagent_development/production_boundary.py (os.wait4 per-child)"
+        },
+        {
+          "id": "R2-02",
+          "summary": "evaluate_paired_series did not verify series_receipt_sha256 or handle bm <= 0",
+          "status": "RESOLVED",
+          "fix_ref": "backend/packages/development/src/aiagent_development/advanced_factory.py"
+        },
+        {
+          "id": "R8-01",
+          "summary": "Bugfix ReproductionProof check only verified truthy .verified attribute",
+          "status": "RESOLVED",
+          "fix_ref": "backend/packages/development/src/aiagent_development/orchestrator.py"
+        },
+        {
+          "id": "R8-02",
+          "summary": "ModelGateway calls lacked cumulative root cost_ledger enforcement",
+          "status": "RESOLVED",
+          "fix_ref": "backend/packages/development/src/aiagent_development/model_driver.py"
+        },
+        {
+          "id": "R8-03",
+          "summary": "FeatureFactory verifier used OR instead of AND; coordinator did not deduplicate reused receipts or park remaining items",
+          "status": "RESOLVED",
+          "fix_ref": "backend/packages/development/src/aiagent_development/production_boundary.py"
+        }
+      ],
+      "p2_findings": [
+        {
+          "id": "R1-05",
+          "summary": "E2E test attestation fixture should sign full Docker FULL_RUNTIME_VERIFIED",
+          "status": "RESOLVED",
+          "owner": "CAMP-E"
+        },
+        {
+          "id": "R8-04",
+          "summary": "Reject bool in telemetry deserialization and remove unreachable adaptive test branch",
+          "status": "RESOLVED",
+          "owner": "CAMP-E"
+        }
+      ]
+    },
+    {
+      "reviewer_id": "reviewer-2-git-toolchains-authority",
+      "focus": "Git worktrees, isolated SCIP/ntlint toolchains, cross-repo authority",
+      "initial_verdict": "BLOCKED_P0_P1",
+      "p0_findings": [
+        {
+          "id": "R3-P0-01",
+          "summary": "Toolchain Dockerfile needed real node binary, --ignore-scripts, pinned rust-analyzer, and aligned scip-python/scan-runner paths",
+          "status": "RESOLVED",
+          "fix_ref": "deploy/docker/Dockerfile.cell-dev-toolchain + indexer_recipe.py"
+        },
+        {
+          "id": "R4-P0-01",
+          "summary": "/ntlint/scan endpoint lacked project+cycle ownership check, cycle commit SHA binding, and size caps",
+          "status": "RESOLVED",
+          "fix_ref": "backend/packages/api/src/aiagent_api/development_routes.py"
+        },
+        {
+          "id": "R6-P0-01",
+          "summary": "POST /cross-repo/plans trusted client-supplied approved/approval_ref flags",
+          "status": "RESOLVED",
+          "fix_ref": "backend/packages/api/src/aiagent_api/development_routes.py"
+        }
+      ],
+      "p1_findings": [
+        {
+          "id": "R4-P1-01",
+          "summary": "run_advisory_ntlint_scan needed safe_relative_path validation, file/byte caps, and non-negative cost validation",
+          "status": "RESOLVED",
+          "fix_ref": "backend/packages/development/src/aiagent_development/code_intelligence/scip_service.py"
+        },
+        {
+          "id": "R5-P1-01",
+          "summary": "Tournament candidate_ids validation, is_relative_to containment, and pre-resolve symlink checks",
+          "status": "RESOLVED",
+          "fix_ref": "backend/packages/development/src/aiagent_development/advanced_factory.py"
+        },
+        {
+          "id": "R5-P1-02",
+          "summary": "Tournament git calls needed scrubbed env, -c core.hooksPath=/dev/null, protected-branch and clean-worktree guards",
+          "status": "RESOLVED",
+          "fix_ref": "backend/packages/development/src/aiagent_development/advanced_factory.py"
+        },
+        {
+          "id": "R6-P1-01",
+          "summary": "CrossRepoExecutionEngine needed fail-closed UNKNOWN/REVOKED/CANCELLED handling, workspace_id filtering, and per-delivery binding re-check",
+          "status": "RESOLVED",
+          "fix_ref": "backend/packages/development/src/aiagent_development/advanced_factory.py + factory_pg_stores.py"
+        }
+      ],
+      "p2_findings": [
+        {
+          "id": "R3-P2-01",
+          "summary": "Add live Docker build smoke test of Dockerfile.cell-dev-toolchain in Wave 4 packaging CI",
+          "status": "TRACKED_P2",
+          "owner": "CAMP-J / Wave 4 Integration Owner"
+        },
+        {
+          "id": "R4-P2-01",
+          "summary": "Use Path.is_relative_to and core.hooksPath=/dev/null in LocalGitFixtureWorker",
+          "status": "RESOLVED",
+          "owner": "CAMP-E"
+        }
+      ]
+    },
+    {
+      "reviewer_id": "reviewer-3-privacy-packaging-ci",
+      "focus": "Privacy DSAR/erasure, env template isolation, Dockerfile packaging, CI compliance",
+      "initial_verdict": "BLOCKED_P0_P1",
+      "p0_findings": [],
+      "p1_findings": [
+        {
+          "id": "R3-P1-1",
+          "summary": "Modifying Dockerfile.cell risked bloating default CI cell image",
+          "status": "RESOLVED",
+          "fix_ref": "Restored deploy/docker/Dockerfile.cell to baseline; isolated optional profile in deploy/docker/Dockerfile.cell-dev-toolchain"
+        },
+        {
+          "id": "R3-P1-2",
+          "summary": "privacy-data-inventory.json drift from get_privacy_inventory()",
+          "status": "RESOLVED",
+          "fix_ref": "Regenerated docs/19-production-foundation-camp-k/privacy-data-inventory.json directly from get_privacy_inventory()"
+        },
+        {
+          "id": "R3-P1-3",
+          "summary": "Privacy erasure deleted DB rows without unlinking env template snapshot tarballs on disk",
+          "status": "RESOLVED",
+          "fix_ref": "backend/packages/core/src/aiagent_core/privacy.py"
+        },
+        {
+          "id": "R3-P1-4",
+          "summary": "Env template digest omitted build_recipe/extra_files; resolve() lacked disk/digest check; snapshot builder needed .env.*/.pem/.key/.pypirc filters",
+          "status": "RESOLVED",
+          "fix_ref": "backend/packages/development/src/aiagent_development/factory_pg_stores.py"
+        }
+      ],
+      "p2_findings": [
+        {
+          "id": "R3-P2-1",
+          "summary": "DB status update before file unlink in revoke_and_gc",
+          "status": "RESOLVED",
+          "owner": "CAMP-E"
+        },
+        {
+          "id": "R3-P2-2",
+          "summary": "Coordinate Migration 0078 numbering with Wave 4 Integration Owner if another camp also claims 0078",
+          "status": "TRACKED_P2",
+          "owner": "Wave 4 Integration Owner"
+        },
+        {
+          "id": "R3-P2-3",
+          "summary": "Wire optional Dockerfile.cell-dev-toolchain into CAMP-J release build matrix",
+          "status": "TRACKED_P2",
+          "owner": "CAMP-J"
+        },
+        {
+          "id": "R3-P2-4",
+          "summary": "Live GitHub App / cloud LLM E2E verification remains an external credential gate",
+          "status": "TRACKED_P2",
+          "owner": "Release Engineering / External Gate"
+        }
+      ]
+    }
+  ]
+}

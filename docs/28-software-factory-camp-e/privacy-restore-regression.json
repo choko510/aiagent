@@ -1,0 +1,20 @@
+{
+  "requirement": "R9 Privacy & Restore Regression",
+  "migration_0078_tables_covered": [
+    "agent.dev_perf_benchmarks",
+    "agent.dev_cross_repo_plans",
+    "agent.dev_cross_repo_deliveries",
+    "agent.dev_review_preferences",
+    "agent.dev_env_templates"
+  ],
+  "privacy_service_updates": [
+    "All 5 Migration 0078 tables registered in aiagent_core.privacy inventory, DSAR export, and erasure",
+    "Erasure safely unlinks agent.dev_env_templates.snapshot_path tarballs under AIAGENT_ENV_TEMPLATE_ROOT before deleting DB rows",
+    "docs/19-production-foundation-camp-k/privacy-data-inventory.json regenerated directly from get_privacy_inventory()"
+  ],
+  "regression_tests": {
+    "test_r16_privacy_restore_regression.py": "PASSED",
+    "test_db_migrations.py": "PASSED (0001..0078 up/down/re-up verified on PG15.20)",
+    "test_camp_e_software_factory_e2e_pg.py": "PASSED (DSAR export + erasure + disk tarball unlink verified)"
+  }
+}

@@ -1,0 +1,16 @@
+{
+  "requirement": "R2 (SPEC-GAP-0073)",
+  "implementation": [
+    "PerformanceRegressionGuard.evaluate_paired_series in advanced_factory.py",
+    "run_paired_perf_benchmark in production_boundary.py",
+    "PostgresPerfBenchmarkStore in factory_pg_stores.py (table agent.dev_perf_benchmarks)"
+  ],
+  "guarantees_verified": [
+    "Interleaved independent baseline (base_sha) and candidate (commit_sha) detached worktree execution",
+    "Per-child process CPU and max_rss_bytes measured via os.wait4(proc.pid, 0) (no cross-child high-water-mark leakage)",
+    "Same-SHA, same-series, reused sample receipts, and forged series_receipt_sha256 rejected with InvalidEvidence",
+    "Real slow candidate blocked before PUSH_PREFLIGHT_READY (Phase.BLOCKED -> SegmentOutcome ERROR)",
+    "Missing benchmark evidence when require_perf_guard=True blocked (PERF_BENCHMARK_EVIDENCE_MISSING)",
+    "Zero-to-nonzero resource jump (bm <= 0, cm > 0) flagged as regression"
+  ]
+}

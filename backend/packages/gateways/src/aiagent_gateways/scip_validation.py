@@ -28,18 +28,25 @@ class SnapshotScipVerifier:
         prepared: PreparedExecution,
         manifest: ProjectionManifest,
         snapshot_factory: Callable[[], GitSnapshot],
+        *,
+        indexer_name: str = "scip-python",
+        indexer_version: str = "0.6.8",
     ) -> None:
-        if config.profile() == "production":
+        if not config.development_production_allowed():
             raise ExecutionArtifactError("SCIP_VALIDATION_ISOLATION_REQUIRED")
+        if indexer_name not in ("scip-python", "scip-typescript", "rust-analyzer"):
+            raise ExecutionArtifactError("SCIP_INDEXER_UNSUPPORTED")
         self._claim, self._prepared, self._manifest, self._snapshot_factory = (
             claim,
             prepared,
             manifest,
             snapshot_factory,
         )
+        self._indexer_name = indexer_name
+        self._indexer_version = indexer_version
 
     def verify(self, claim: control.Claim, execution_id: str, content: bytes) -> str:
-        if config.profile() == "production":
+        if not config.development_production_allowed():
             raise ExecutionArtifactError("SCIP_VALIDATION_ISOLATION_REQUIRED")
         if (
             claim != self._claim
@@ -59,8 +66,8 @@ class SnapshotScipVerifier:
             self._manifest.identity,
             self._manifest.tree,
             hashlib.sha256(content).hexdigest(),
-            "scip-python",
-            "0.6.8",
+            self._indexer_name,
+            self._indexer_version,
             0,
             tuple(SourceProvenance(f.path, f.blob_id, f.sha256) for f in self._manifest.files),
             toolchain_digest=self._prepared.toolchain_sha256,

@@ -982,3 +982,37 @@ def server_identity_id(env: Mapping[str, str] | None = None) -> str:
         material = f"aiagent-md:v1|host:{socket.gethostname()}"
     digest = hashlib.sha256(material.encode("utf-8")).hexdigest()[:24]
     return f"aiagent-{digest}"
+
+
+def verify_development_production_preconditions(
+    env: Mapping[str, str] | None = None,
+) -> tuple[bool, tuple[str, ...]]:
+    """Verify explicit opt-in, signed isolation attestation, and boundary configuration for CAMP-E in production.
+
+    Returns `(True, ())` only when ALL preconditions hold:
+      1. `AIAGENT_DEV_PRODUCTION_OPT_IN` is explicitly truthy (`1`/`true`/`yes`/`on`).
+      2. `check_untrusted_admission_allowed(env)` passes (valid signed isolation attestation; never self-declared).
+      3. At least one authorized execution boundary is configured (`AIAGENT_SANDBOX_ENDPOINT` or
+         `AIAGENT_DEV_GIT_FIXTURE_ROOT` for local fixture testing).
+    """
+    e = env if env is not None else os.environ
+    reasons: list[str] = []
+    if e.get("AIAGENT_DEV_PRODUCTION_OPT_IN", "0").strip().lower() not in _TRUTHY:
+        reasons.append("AIAGENT_DEV_PRODUCTION_OPT_IN_REQUIRED")
+    decision = check_untrusted_admission_allowed("development", env=e, require_full_runtime=True)
+    if not decision.allowed:
+        reasons.append(f"ISOLATION_ATTESTATION_INVALID:{decision.failure_reason}")
+    has_sandbox = bool(e.get("AIAGENT_SANDBOX_ENDPOINT", "").strip())
+    has_fixture = bool(e.get("AIAGENT_DEV_GIT_FIXTURE_ROOT", "").strip())
+    if not (has_sandbox or has_fixture):
+        reasons.append("DEVELOPMENT_EXECUTION_BOUNDARY_UNCONFIGURED")
+    return (len(reasons) == 0, tuple(reasons))
+
+
+def development_production_allowed(env: Mapping[str, str] | None = None) -> bool:
+    """Return True if development execution is allowed in the active profile (non-prod or opted-in attested prod)."""
+    e = env if env is not None else os.environ
+    if profile(e) != "production":
+        return True
+    ok, _ = verify_development_production_preconditions(e)
+    return ok

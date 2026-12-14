@@ -1,0 +1,34 @@
+{
+  "requirements": [
+    "R3 (SPEC-GAP-0008, SPEC-GAP-0079)",
+    "R4 (SPEC-GAP-0009, SPEC-GAP-0080)"
+  ],
+  "packaging_contract_shared_with_camp_j": {
+    "core_image": "deploy/docker/Dockerfile.cell (untouched from baseline 3931af88c080f41b1b244a11d3a5df08ca23b42c; zero Node/SCIP/ntlint bloat)",
+    "optional_dev_toolchain_image": "deploy/docker/Dockerfile.cell-dev-toolchain",
+    "pinned_versions": {
+      "scip-python": "0.6.8",
+      "scip-typescript": "0.4.0",
+      "noul-testlint": "0.1.1",
+      "rust-analyzer": "2025-02-03"
+    },
+    "hardening": [
+      "Real node binary copied (no dangling symlink)",
+      "npm install --ignore-scripts with .bin symlinks removed",
+      "npm_config_offline=true and NODE_OPTIONS=--disable-proto=throw",
+      "Read-only permissions (chmod 0555 binaries, chmod -R a-w lib dirs)",
+      "Non-root USER 65532:65532"
+    ]
+  },
+  "scip_verification": [
+    "Multi-language recipes verified for python, typescript, rust with distinct recipe digests",
+    "BoundedScipIndexCache validates source snapshot SHA, repo scope, digest, bounded capacity, and stale index rejection"
+  ],
+  "ntlint_verification": [
+    "Offline-only default (llm_calls_made=0) producing strict noul-testlint 0.1.1 JSONL",
+    "Path sanitization via safe_relative_path, <= 256 files and <= 2 MiB payload limits",
+    "API /ntlint/scan enforces project+cycle ownership and cycle commit sourceSha binding",
+    "Advisory input only to MultiReviewerRunner; never bypasses mandatory tests or P0/P1 gates",
+    "Optional LLM scan requires explicit consent and positive budget; negative cost or budget overrun rejected"
+  ]
+}

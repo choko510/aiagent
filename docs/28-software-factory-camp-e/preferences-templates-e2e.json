@@ -1,0 +1,23 @@
+{
+  "requirements": [
+    "R7 (SPEC-GAP-0077, SPEC-GAP-0078)"
+  ],
+  "dev17_review_preferences": {
+    "store": "PostgresReviewPreferenceStore (agent.dev_review_preferences)",
+    "verified": [
+      "Repo-scoped maintainer-approved rules with provenance, TTL, and revocation",
+      "Attempts to weaken/skip mandatory security, test, mypy, ruff, or independent review gates rejected",
+      "Active preferences injected into MultiReviewerRunner as advisory context only"
+    ]
+  },
+  "dev18_env_templates": {
+    "store": "PostgresEnvTemplateStore (agent.dev_env_templates)",
+    "verified": [
+      "Sanitized tarball snapshots exclude absolute paths, traversal, symlinks, .env/.env.*, *.pem, *.key, .pypirc, credentials",
+      "Composite digest binds lockfile + runtime_version + os_arch + policy_digest + build_recipe + extra_files",
+      "Tenant+owner ACL ensures identical lockfiles across tenants never collide or overwrite",
+      "resolve() verifies on-disk snapshot existence and SHA-256 digest; stale ACTIVE rows with missing disk files marked GC_DELETED",
+      "revoke_and_gc() updates DB status before unlinking snapshot tarball; zero always-on environment service"
+    ]
+  }
+}

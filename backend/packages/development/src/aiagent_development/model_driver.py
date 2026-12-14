@@ -103,7 +103,12 @@ def _invoke_model_gateway_sync(
     system: str,
     user_prompt: str,
     stream: str = "main",
+    cost_ledger: dict[str, int] | None = None,
 ) -> str:
+    if cost_ledger is not None:
+        limit = cost_ledger.get("limit")
+        if limit is not None and cost_ledger.get("spent", 0) >= limit:
+            raise ScopeDenied("RUN_BUDGET_EXCEEDED")
     """Invoke ModelGateway via authenticated RPC (`model.complete` stream) or in-process `complete`."""
     wire_payload: dict[str, Any] = {
         "claim": claim.to_wire(),
@@ -137,14 +142,26 @@ def _invoke_model_gateway_sync(
     result = asyncio.run(_call())
     msg = result.get("message")
     if isinstance(msg, dict) and isinstance(msg.get("content"), str):
-        return str(msg["content"])
-    text = result.get("text")
-    if isinstance(text, str):
-        return text
-    content = result.get("content")
-    if isinstance(content, str):
-        return content
-    return json.dumps(result, ensure_ascii=False)
+        out_text = str(msg["content"])
+    elif isinstance(result.get("text"), str):
+        out_text = str(result["text"])
+    elif isinstance(result.get("content"), str):
+        out_text = str(result["content"])
+    else:
+        out_text = json.dumps(result, ensure_ascii=False)
+    if cost_ledger is not None:
+        raw_usage = result.get("usage")
+        usage: dict[str, Any] = raw_usage if isinstance(raw_usage, dict) else {}
+        raw_cost = result.get("costMicroUsd", usage.get("cost_micro_usd"))
+        if isinstance(raw_cost, int) and not isinstance(raw_cost, bool) and raw_cost >= 0:
+            call_cost = raw_cost
+        else:
+            call_cost = max(100, (len(user_prompt) + len(out_text)) // 4)
+        cost_ledger["spent"] = cost_ledger.get("spent", 0) + call_cost
+        limit = cost_ledger.get("limit")
+        if limit is not None and cost_ledger["spent"] > limit:
+            raise ScopeDenied("RUN_BUDGET_EXCEEDED")
+    return out_text
 
 
 def _extract_json_object(raw: str) -> dict[str, Any] | None:
@@ -198,6 +215,7 @@ def generate_proposals_via_model_gateway(
     goal: str,
     repository: str,
     branch: str,
+    cost_ledger: dict[str, int] | None = None,
 ) -> tuple[ProposalRecord, ProposalRecord, ProposalRecord]:
     """Generate 3 independent development proposals through ModelGateway."""
     from .orchestrator import ProposalRecord  # noqa: PLC0415
@@ -213,6 +231,7 @@ def generate_proposals_via_model_gateway(
                 {"stage": "proposal", "role": role, "repository": repository, "branch": branch, "goal": goal},
                 ensure_ascii=False,
             ),
+            cost_ledger=cost_ledger,
         )
         obj = _extract_json_object(raw)
         if obj is None:
@@ -247,6 +266,7 @@ def generate_patch_via_model_gateway(
     cycle: Cycle,
     is_repair: bool,
     patch_preparer: PatchPreparer,
+    cost_ledger: dict[str, int] | None = None,
 ) -> PatchArtifact:
     """Invoke ModelGateway as Builder/Repairer and stage the patch ONLY through `patch_preparer`.
 
@@ -283,6 +303,7 @@ def generate_patch_via_model_gateway(
             'Return JSON: {"files": {"relative/path.py": "file content"}, "summary": "..."}.'
         ),
         user_prompt=json.dumps(payload, ensure_ascii=False),
+        cost_ledger=cost_ledger,
     )
     obj = _extract_json_object(raw)
     if obj is None or not isinstance(obj.get("files"), dict) or not obj["files"]:
@@ -305,6 +326,44 @@ def generate_patch_via_model_gateway(
     return patch_preparer(cycle.scope, cycle.run, parent_sha, validated_files)
 
 
+def invoke_expert_advisor_via_model_gateway(
+    *,
+    model_gateway: Any,
+    claim: control.Claim,
+    model: str,
+    goal: str,
+    domain: str = "software_engineering",
+    consent_granted: bool = False,
+    cost_ledger: dict[str, int] | None = None,
+) -> Any:
+    """Optional bounded Expert Advisor route under root budget & explicit consent (0 LLM calls when disabled)."""
+    from .orchestrator import ExpertAdvisorAdvice  # noqa: PLC0415
+
+    if not consent_granted:
+        raise ScopeDenied("EXPERT_ADVISOR_CONSENT_REQUIRED")
+    raw = _invoke_model_gateway_sync(
+        model_gateway,
+        claim,
+        model=model,
+        system=(
+            "You are a bounded Expert Advisor. Provide concise architectural/risk advice only. "
+            'Return JSON: {"recommendations": ["..."], "warnings": ["..."]}.'
+        ),
+        user_prompt=json.dumps({"stage": "expert_advisor", "domain": domain, "goal": goal}, ensure_ascii=False),
+        cost_ledger=cost_ledger,
+    )
+    obj = _extract_json_object(raw) or {}
+    recs = tuple(str(x).strip() for x in (obj.get("recommendations") or []) if str(x).strip())
+    warns = tuple(str(x).strip() for x in (obj.get("warnings") or []) if str(x).strip())
+    return ExpertAdvisorAdvice(
+        advisor_id=f"expert-{claim.task_id[:12]}",
+        domain=domain,
+        recommendations=recs or ("Verify edge cases and preserve mandatory quality gates.",),
+        warnings=warns,
+        grants_authority=False,
+    )
+
+
 def build_model_gateway_reviewers(
     *,
     model_gateway: Any,
@@ -312,6 +371,7 @@ def build_model_gateway_reviewers(
     model: str,
     diff_reader: DiffReader,
     required_tests: Sequence[str],
+    review_preferences: Sequence[str] = (),
 ) -> tuple[ReviewerCheckSpec, ...]:
     """Build 3 independent Reviewers backed by ModelGateway + authorized diff_reader + test evidence.
 
@@ -329,8 +389,10 @@ def build_model_gateway_reviewers(
     for role in _REVIEW_ROLES:
         reviewer_task_id = f"rev-{role}-{claim.task_id[:12]}"
 
-        def _make_evaluator(rev_role: str, rev_tid: str) -> Callable[[Cycle], ReviewVerdict]:
-            def _evaluate(cycle: Cycle) -> ReviewVerdict:  # noqa: PLR0912
+        def _make_evaluator(
+            rev_role: str, rev_tid: str
+        ) -> tuple[Callable[[Cycle], ReviewVerdict], Callable[[Cycle, Any], ReviewVerdict]]:
+            def _evaluate_impl(cycle: Cycle, ntlint_report: Any = None) -> ReviewVerdict:  # noqa: PLR0912
                 commit_sha = cycle.commit.commit_sha if cycle.commit is not None else cycle.scope.base_sha
                 if cycle.commit is None:
                     return ReviewVerdict(
@@ -429,6 +491,15 @@ def build_model_gateway_reviewers(
                                 {"id": t.test_id, "exitCode": t.exit_code, "sha": t.source_commit_sha}
                                 for t in tests_for_sha
                             ],
+                            "advisoryStylePreferences": [str(p).strip() for p in review_preferences if str(p).strip()],
+                            "advisoryNtlintSummary": (
+                                {
+                                    "totalFindings": len(getattr(ntlint_report, "findings", ())),
+                                    "complete": bool(getattr(ntlint_report, "complete", False)),
+                                }
+                                if ntlint_report is not None
+                                else None
+                            ),
                         },
                         ensure_ascii=False,
                     ),
@@ -473,13 +544,21 @@ def build_model_gateway_reviewers(
                     findings=tuple(findings),
                 )
 
-            return _evaluate
+            def _evaluate(cycle: Cycle) -> ReviewVerdict:
+                return _evaluate_impl(cycle, None)
 
+            def _evaluate_with_ntlint(cycle: Cycle, report: Any) -> ReviewVerdict:
+                return _evaluate_impl(cycle, report)
+
+            return _evaluate, _evaluate_with_ntlint
+
+        ev_fn, ev_ntlint_fn = _make_evaluator(role, reviewer_task_id)
         specs.append(
             ReviewerCheckSpec(
                 role=role,
                 reviewer_task_id=reviewer_task_id,
-                evaluator=_make_evaluator(role, reviewer_task_id),
+                evaluator=ev_fn,
+                evaluator_with_ntlint=ev_ntlint_fn,
             )
         )
     return tuple(specs)
@@ -489,7 +568,7 @@ def _run_stop_requested(db: Database, claim: control.Claim, cycle_id: str) -> bo
     """Check canonical Run cancel/pause flags and dev_cycles BLOCKED state."""
     from aiagent_core import control  # noqa: PLC0415
 
-    with db.conn() as c:
+    with db.tx(tenant=claim.tenant_id) as c:
         run_row = c.execute(
             "SELECT cancel_requested, pause_requested, status_code FROM agent.runs WHERE tenant_id=%s AND id=%s",
             (claim.tenant_id, claim.run_id),
@@ -536,13 +615,13 @@ class DevelopmentCycleRunner:
         self._boundary_factory = boundary_factory
         self.last_outcome: Any = None
 
-    def _execute_sync(self, claim: control.Claim, dev_cycle: dict[str, Any]) -> DevelopmentRunOutcome:
+    def _execute_sync(self, claim: control.Claim, dev_cycle: dict[str, Any]) -> DevelopmentRunOutcome:  # noqa: PLR0915
         from aiagent_core import config  # noqa: PLC0415
 
         from .orchestrator import AutonomousDevelopmentOrchestrator, DevelopmentRunConfig  # noqa: PLC0415
         from .pg_store import PostgresCycleStore, PostgresRunAuthority, PostgresWorkspacePort  # noqa: PLC0415
 
-        if config.profile() == "production":
+        if not config.development_production_allowed():
             raise ScopeDenied("PRODUCTION_DEVELOPMENT_DISABLED")
         if self._boundary_factory is None:
             raise ScopeDenied("DEVELOPMENT_EXECUTION_BOUNDARY_UNAVAILABLE")
@@ -611,17 +690,36 @@ class DevelopmentCycleRunner:
             store=PostgresCycleStore(store_db),
         )
         model_gw = getattr(self._gateways, "model", self._gateways)
+        from .factory_pg_stores import PostgresPerfBenchmarkStore, PostgresReviewPreferenceStore  # noqa: PLC0415
+
+        active_pref_rules: list[str] = []
+        try:
+            pref_store = PostgresReviewPreferenceStore(store_db)
+            active_pref_rules = [
+                p.rule_text
+                for p in pref_store.active_for_repo(
+                    tenant_id=scope.tenant_id,
+                    owner_user_id=scope.owner_user_id,
+                    repo_binding_id=scope.project_id,
+                )
+            ]
+        except Exception:  # noqa: BLE001 - optional style preferences never block mandatory review
+            active_pref_rules = []
+
+        cost_ledger: dict[str, int] = {"spent": 0, "limit": max_cost_micro_usd}
         reviewers = build_model_gateway_reviewers(
             model_gateway=model_gw,
             claim=claim,
             model=model,
             diff_reader=boundary.diff_reader,
             required_tests=boundary.required_tests,
+            review_preferences=active_pref_rules,
         )
         orchestrator = AutonomousDevelopmentOrchestrator(
             workflow=workflow,
             reviewer_specs=reviewers,
             resource_governor=self._governor,
+            perf_store=PostgresPerfBenchmarkStore(store_db),
         )
         proposals = generate_proposals_via_model_gateway(
             model_gateway=model_gw,
@@ -630,6 +728,7 @@ class DevelopmentCycleRunner:
             goal=goal,
             repository=scope.repository,
             branch=scope.branch,
+            cost_ledger=cost_ledger,
         )
 
         deadline_utc = (
@@ -687,6 +786,34 @@ class DevelopmentCycleRunner:
                 for tid in req_tests
             )
 
+        expert_advice = None
+        if bool(dispatch.get("expert_advisor_enabled", False)):
+            expert_advice = invoke_expert_advisor_via_model_gateway(
+                model_gateway=model_gw,
+                claim=claim,
+                model=str(dispatch.get("expert_advisor_model") or model),
+                goal=goal,
+                consent_granted=bool(dispatch.get("expert_advisor_consent", False)),
+                cost_ledger=cost_ledger,
+            )
+
+        perf_runner = None
+        require_perf_guard = bool(dispatch.get("require_perf_guard", False))
+        raw_bench_argv = dispatch.get("benchmark_argv")
+        if isinstance(raw_bench_argv, list) and raw_bench_argv:
+            from .production_boundary import run_paired_perf_benchmark  # noqa: PLC0415
+
+            bench_argv = tuple(str(x) for x in raw_bench_argv)
+            perf_runner = lambda _sc, b_sha, c_sha: run_paired_perf_benchmark(  # noqa: E731
+                repo_root=boundary.repo_root,
+                base_sha=b_sha,
+                candidate_sha=c_sha,
+                benchmark_argv=bench_argv,
+                toolchain_digest=tc_digest,
+                warmup_runs=int(dispatch.get("perf_warmup_runs", 1)),
+                repetitions=int(dispatch.get("perf_repetitions", 3)),
+            )
+
         return orchestrator.run_cycle(
             cycle_id=cycle_id,
             config_spec=run_cfg,
@@ -709,6 +836,7 @@ class DevelopmentCycleRunner:
                 cycle=c,
                 is_repair=False,
                 patch_preparer=boundary.patch_preparer,
+                cost_ledger=cost_ledger,
             ),
             test_requests=_test_requests,
             repair_patch=lambda c: generate_patch_via_model_gateway(
@@ -720,8 +848,14 @@ class DevelopmentCycleRunner:
                 cycle=c,
                 is_repair=True,
                 patch_preparer=boundary.patch_preparer,
+                cost_ledger=cost_ledger,
             ),
+            advisor=expert_advice,
+            cost_tracker=lambda: cost_ledger["spent"],
             stop_requested=lambda: _run_stop_requested(self._db, claim, cycle_id),
+            perf_benchmark_runner=perf_runner,
+            require_perf_guard=require_perf_guard,
+            cycle_kind=str(dispatch.get("cycle_kind") or "feature"),
         )
 
     async def run_cycle_segment(self, claim: control.Claim, dev_cycle: dict[str, Any]) -> Any:  # noqa: PLR0911, PLR0912
@@ -729,7 +863,7 @@ class DevelopmentCycleRunner:
         from aiagent_core import config, control  # noqa: PLC0415
         from aiagent_runtime.adapter import SegmentOutcome  # noqa: PLC0415
 
-        if config.profile() == "production":
+        if not config.development_production_allowed():
             return SegmentOutcome("CANCELLED", detail="PRODUCTION_DEVELOPMENT_DISABLED")
         try:
             outcome = await asyncio.to_thread(self._execute_sync, claim, dev_cycle)
@@ -767,6 +901,13 @@ class DevelopmentCycleRunner:
             return SegmentOutcome("BUDGET", detail="BUDGET_EXHAUSTED")
         if outcome.cycle.phase == Phase.UNKNOWN_EXTERNAL_EFFECT:
             return SegmentOutcome("UNKNOWN_EFFECT", detail="UNKNOWN_EXTERNAL_EFFECT")
+        if outcome.cycle.phase == Phase.BLOCKED or outcome.final_status == "BLOCKED":
+            event_kinds = {ev.kind for ev in outcome.events}
+            if "PERF_GATE_BLOCKED" in event_kinds or "PERF_GATE_ERROR" in event_kinds:
+                return SegmentOutcome("ERROR", detail="PERF_GATE_BLOCKED")
+            if "REPRODUCTION_PROOF_MISSING" in event_kinds or "REPRODUCTION_PROOF_FAILED" in event_kinds:
+                return SegmentOutcome("ERROR", detail="REPRODUCTION_PROOF_REQUIRED")
+            return SegmentOutcome("ERROR", detail=f"{outcome.cycle.phase}:{outcome.final_status}")
         return SegmentOutcome("FINAL", text=f"{outcome.cycle.phase}:{outcome.final_status}")
 
 
@@ -785,12 +926,17 @@ def build_development_runner_from_env(
     """
     from aiagent_core import config  # noqa: PLC0415
 
-    if config.profile() == "production":
+    if not config.development_production_allowed():
         return None
+    eff_boundary_factory = boundary_factory
+    if eff_boundary_factory is None:
+        from .production_boundary import build_production_boundary_factory_from_env  # noqa: PLC0415
+
+        eff_boundary_factory = build_production_boundary_factory_from_env(db, gateways)
     return DevelopmentCycleRunner(
         db,
         gateways,
         model=model,
         governor=governor,
-        boundary_factory=boundary_factory,
+        boundary_factory=eff_boundary_factory,
     )

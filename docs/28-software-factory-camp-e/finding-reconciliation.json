@@ -1,0 +1,82 @@
+{
+  "session": "CAMP-E",
+  "baseline_sha": "3931af88c080f41b1b244a11d3a5df08ca23b42c",
+  "audit_pr": 174,
+  "audit_sha": "8dacdc11a69049af098524333dccd3bba6a4b715",
+  "total_findings": 12,
+  "resolved_count": 12,
+  "findings": [
+    {
+      "finding_id": "SPEC-GAP-0008",
+      "requirement": "R3",
+      "status": "RESOLVED_IN_CODE",
+      "evidence": "Optional pinned read-only SCIP toolchain in deploy/docker/Dockerfile.cell-dev-toolchain (scip-python@0.6.8, scip-typescript@0.4.0, rust-analyzer@2025-02-03); core Dockerfile.cell untouched."
+    },
+    {
+      "finding_id": "SPEC-GAP-0009",
+      "requirement": "R4",
+      "status": "RESOLVED_IN_CODE",
+      "evidence": "Reconciled pinned noul-testlint@0.1.1 offline scan + advisory NtlintReport wiring into MultiReviewerRunner; never bypasses mandatory tests or P0/P1 gates."
+    },
+    {
+      "finding_id": "SPEC-GAP-0073",
+      "requirement": "R2",
+      "status": "RESOLVED_IN_CODE",
+      "evidence": "DEV-19 PerformanceRegressionGuard.evaluate_paired_series + run_paired_perf_benchmark (interleaved base/candidate SHAs, per-child os.wait4 RSS/CPU, series receipt digest verification, blocks PUSH_PREFLIGHT_READY on slowdown or missing evidence)."
+    },
+    {
+      "finding_id": "SPEC-GAP-0074",
+      "requirement": "R1",
+      "status": "RESOLVED_IN_CODE",
+      "evidence": "Real DevelopmentCycleRunner + build_production_boundary_factory_from_env + ToolGatewaySandboxAdapter/IsolatedCellCommandExecutor + LocalGitFixtureWorker (PG-backed commit/recover_commit) + signed FULL_RUNTIME_VERIFIED Docker attestation opt-in."
+    },
+    {
+      "finding_id": "SPEC-GAP-0075",
+      "requirement": "R5",
+      "status": "RESOLVED_IN_CODE",
+      "evidence": "DEV-15 RealPatchTournamentRunner with 2-3 detached git worktrees, capped shared budget, security/test oracles, CAS head check, clean-worktree + non-protected branch checks, mandatory post-integration re-test/triple-review, crash cleanup."
+    },
+    {
+      "finding_id": "SPEC-GAP-0076",
+      "requirement": "R6",
+      "status": "RESOLVED_IN_CODE",
+      "evidence": "DEV-16 PostgresCrossRepoStore + CrossRepoExecutionEngine with per-repo binding verification, DAG ordering, per-repo remote approval (forced approved=False on plan creation), PARTIALLY_DELIVERED durability, restart PR reconciliation, fail-closed on UNKNOWN/REVOKED/CANCELLED."
+    },
+    {
+      "finding_id": "SPEC-GAP-0077",
+      "requirement": "R7",
+      "status": "RESOLVED_IN_CODE",
+      "evidence": "DEV-17 PostgresReviewPreferenceStore with repo-scoped maintainer-approved rules, provenance, TTL/revocation, mandatory gate override rejection, and injection into MultiReviewerRunner."
+    },
+    {
+      "finding_id": "SPEC-GAP-0078",
+      "requirement": "R7",
+      "status": "RESOLVED_IN_CODE",
+      "evidence": "DEV-18 PostgresEnvTemplateStore with sanitized tarball snapshots (secret/symlink/traversal exclusion), complete composite digest (lockfile+runtime+arch+policy+build_recipe), tenant+owner ACL preventing identical-lockfile cross-tenant overwrite, GC and privacy erasure disk cleanup."
+    },
+    {
+      "finding_id": "SPEC-GAP-0079",
+      "requirement": "R3",
+      "status": "RESOLVED_IN_CODE",
+      "evidence": "BoundedScipIndexCache + ScipService validating source snapshot, repo scope, digest, bounded capacity, and stale index rejection across Python/TypeScript/Rust recipes."
+    },
+    {
+      "finding_id": "SPEC-GAP-0080",
+      "requirement": "R4",
+      "status": "RESOLVED_IN_CODE",
+      "evidence": "Isolated advisory ntlint scan endpoint (/ntlint/scan) with project/cycle ownership check, cycle commit sourceSha binding, 256-file / 2 MiB caps, offline-by-default mode, and bounded optional LLM consent/budget gates."
+    },
+    {
+      "finding_id": "SPEC-GAP-0081",
+      "requirement": "R8",
+      "status": "RESOLVED_IN_CODE",
+      "evidence": "Full ReproductionProof contract enforcement for bugfix cycles (verified, non-flaky, exact base/commit SHA, pre FAIL / post PASS), AdaptiveTestingGate fast-feedback-only guard, and bounded optional Expert Advisor under root cost ledger and explicit consent."
+    },
+    {
+      "finding_id": "SPEC-GAP-0082",
+      "requirement": "R8",
+      "status": "RESOLVED_IN_CODE",
+      "evidence": "FeatureFactoryCoordinator + PostgresDevelopmentIntegrationVerifier requiring both commit_sha in quality_gate_ref and receipt_ref in evidence_refs, deduplicating reused cycle/receipt refs, bounded concurrency, and parking remaining items on STOP/QUOTA/UNKNOWN."
+    }
+  ]
+}

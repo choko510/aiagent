@@ -761,6 +761,29 @@ PRIVACY_DATA_INVENTORY: tuple[PrivacyStoreDescriptor, ...] = (
         description="CAMP-B Migration 0075 self-improvement, hooks, recipes, plugins, feedback audit, and managed memory approval tables.",
     ),
     PrivacyStoreDescriptor(
+        store_id="pg_camp_e_software_factory_state",
+        storage_kind="postgres",
+        location="agent.dev_perf_benchmarks,agent.dev_cross_repo_plans,agent.dev_cross_repo_deliveries,agent.dev_review_preferences,agent.dev_env_templates",
+        category="software_factory_state",
+        retention_class="operational_development",
+        exportable=True,
+        erasable=True,
+        export_mode="stream_jsonl",
+        erasure_mode="delete",
+        retention_supported=False,
+        legal_hold_supported=True,
+        restore_reappearance_prevention=True,
+        implemented_tables=(
+            "agent.dev_perf_benchmarks",
+            "agent.dev_cross_repo_plans",
+            "agent.dev_cross_repo_deliveries",
+            "agent.dev_review_preferences",
+            "agent.dev_env_templates",
+        ),
+        secret_redaction_rule="scrub_keys_and_tokens",  # noqa: S106
+        description="CAMP-E Migration 0078 software factory performance benchmarks, cross-repo DAG plans/deliveries, review preferences, and environment templates.",
+    ),
+    PrivacyStoreDescriptor(
         store_id="pg_privacy_jobs",
         storage_kind="postgres",
         location="agent.privacy_jobs",
@@ -810,6 +833,7 @@ DSAR_EXPORT_STORE_KEYS: dict[str, str] = {
     "pg_privacy_jobs": "privacy_jobs",
     "pg_camp_a_runtime_state": "camp_a_runtime_state",
     "pg_camp_b_self_improvement_state": "camp_b_self_improvement_state",
+    "pg_camp_e_software_factory_state": "camp_e_software_factory_state",
 }
 
 ERASABLE_STORE_IDS: frozenset[str] = frozenset(
@@ -823,6 +847,7 @@ ERASABLE_STORE_IDS: frozenset[str] = frozenset(
         "pg_memory_semantic_vectors",
         "pg_camp_a_runtime_state",
         "pg_camp_b_self_improvement_state",
+        "pg_camp_e_software_factory_state",
         "blob_store_artifacts",
     }
 )
@@ -836,6 +861,7 @@ DB_ERASABLE_STORE_IDS: tuple[str, ...] = (
     "pg_memory_semantic_vectors",
     "pg_camp_a_runtime_state",
     "pg_camp_b_self_improvement_state",
+    "pg_camp_e_software_factory_state",
 )
 RETAINED_WITH_JUSTIFICATION_STORE_IDS: tuple[str, ...] = tuple(
     entry.store_id for entry in PRIVACY_DATA_INVENTORY if entry.erasure_mode == "retain_with_justification"
@@ -2515,6 +2541,27 @@ class PrivacyService:
                     "camp_b_self_improvement_state",
                     [{"record_kind": cb_kind, **_scrub_secrets(dict(r))} for r in page],
                 )
+        # 3d. CAMP-E Migration 0078 software factory state
+        camp_e_export_specs: tuple[tuple[str, str, str], ...] = (
+            ("agent.dev_perf_benchmarks", "dev_perf_benchmark", "created_at"),
+            ("agent.dev_cross_repo_plans", "dev_cross_repo_plan", "created_at"),
+            ("agent.dev_cross_repo_deliveries", "dev_cross_repo_delivery", "created_at"),
+            ("agent.dev_review_preferences", "dev_review_preference", "created_at"),
+            ("agent.dev_env_templates", "dev_env_template", "created_at"),
+        )
+        for ce_tbl, ce_kind, ce_ts in camp_e_export_specs:
+            if not _can_query_table(conn, ce_tbl, "SELECT"):
+                continue
+            for page in _iter_paged(
+                conn,
+                f"SELECT * FROM {ce_tbl} WHERE tenant_id = %s{cb_pred} ORDER BY {ce_ts} ASC",
+                (tenant_id, *cb_args),
+                batch_size=batch_size,
+            ):
+                yield (
+                    "camp_e_software_factory_state",
+                    [{"record_kind": ce_kind, **_scrub_secrets(dict(r))} for r in page],
+                )
 
         # 4. UI Messages & UI Notes (RLS requires aiagent.owner_user_id)
         owner_ids = self._resolve_owner_user_ids(conn, tenant_id, subject_type, subject_id)
@@ -3853,6 +3900,7 @@ class PrivacyService:
                 "memory_semantic_vectors": 0,
                 "pg_camp_a_runtime_state": 0,
                 "pg_camp_b_self_improvement_state": 0,
+                "pg_camp_e_software_factory_state": 0,
             }
             storage_keys: list[str] = []
 
@@ -4062,6 +4110,20 @@ class PrivacyService:
                     (tid, *cb_args),
                 ).fetchone()
                 counts["pg_camp_b_self_improvement_state"] += int(c_row["cnt"]) if c_row else 0
+            for ce_tbl in (
+                "agent.dev_perf_benchmarks",
+                "agent.dev_cross_repo_plans",
+                "agent.dev_cross_repo_deliveries",
+                "agent.dev_review_preferences",
+                "agent.dev_env_templates",
+            ):
+                if not _can_query_table(conn, ce_tbl, "SELECT"):
+                    continue
+                c_row = conn.execute(
+                    f"SELECT count(*) AS cnt FROM {ce_tbl} WHERE tenant_id = %s{cb_pred}",
+                    (tid, *cb_args),
+                ).fetchone()
+                counts["pg_camp_e_software_factory_state"] += int(c_row["cnt"]) if c_row else 0
 
             blob_files = _discover_subject_blobs(blob_root, tid, stype, sid, storage_keys)
             blob_count = len(blob_files)
@@ -4490,6 +4552,27 @@ class PrivacyService:
                     (tenant_id, *cb_args),
                 ).fetchone()
             residual["pg_camp_b_self_improvement_state"] += int(r_cnt["cnt"]) if r_cnt else 0
+        residual["pg_camp_e_software_factory_state"] = 0
+        for ce_tbl, ce_ts in (
+            ("agent.dev_perf_benchmarks", "created_at"),
+            ("agent.dev_cross_repo_plans", "created_at"),
+            ("agent.dev_cross_repo_deliveries", "created_at"),
+            ("agent.dev_review_preferences", "created_at"),
+            ("agent.dev_env_templates", "created_at"),
+        ):
+            if not _can_query_table(conn, ce_tbl, "SELECT"):
+                continue
+            if eff_cutoff is not None:
+                r_cnt = conn.execute(
+                    f"SELECT count(*) AS cnt FROM {ce_tbl} WHERE tenant_id = %s{cb_pred} AND {ce_ts} <= %s",
+                    (tenant_id, *cb_args, eff_cutoff),
+                ).fetchone()
+            else:
+                r_cnt = conn.execute(
+                    f"SELECT count(*) AS cnt FROM {ce_tbl} WHERE tenant_id = %s{cb_pred}",
+                    (tenant_id, *cb_args),
+                ).fetchone()
+            residual["pg_camp_e_software_factory_state"] += int(r_cnt["cnt"]) if r_cnt else 0
         return residual
 
     def _collect_subject_storage_keys(
@@ -5368,6 +5451,66 @@ class PrivacyService:
                 camp_b_rem += int(rem_row["cnt"]) if rem_row else 0
             conn.execute("SELECT set_config('aiagent.privacy_erasure', '0', true)")
             _upsert_db_step("pg_camp_b_self_improvement_state", camp_b_del, camp_b_rem)
+
+        if "pg_camp_e_software_factory_state" in targets:
+            camp_e_del = 0
+            camp_e_rem = 0
+            ce_pred, ce_args = self._subject_predicate(subject_type, subject_id)
+            eff_cutoff = _ensure_utc(cutoff_at) if cutoff_at is not None else None
+            conn.execute("SELECT set_config('aiagent.privacy_erasure', '1', true)")
+            if _can_query_table(conn, "agent.dev_env_templates", "SELECT"):
+                if eff_cutoff is not None:
+                    tpl_rows = conn.execute(
+                        f"SELECT snapshot_path FROM agent.dev_env_templates WHERE tenant_id = %s{ce_pred} AND created_at <= %s",
+                        (tenant_id, *ce_args, eff_cutoff),
+                    ).fetchall()
+                else:
+                    tpl_rows = conn.execute(
+                        f"SELECT snapshot_path FROM agent.dev_env_templates WHERE tenant_id = %s{ce_pred}",
+                        (tenant_id, *ce_args),
+                    ).fetchall()
+                tpl_root = Path(
+                    os.environ.get("AIAGENT_ENV_TEMPLATE_ROOT")
+                    or (Path(tempfile.gettempdir()) / "aiagent-env-templates")
+                ).resolve()
+                for tr in tpl_rows:
+                    sp_raw = tr.get("snapshot_path")
+                    if isinstance(sp_raw, str) and sp_raw:
+                        sp_path = Path(sp_raw).resolve()
+                        if sp_path.is_relative_to(tpl_root) and sp_path.is_file():
+                            os.chmod(sp_path, 0o600)
+                            sp_path.unlink(missing_ok=True)
+            for ce_tbl, ce_ts in (
+                ("agent.dev_cross_repo_deliveries", "created_at"),
+                ("agent.dev_cross_repo_plans", "created_at"),
+                ("agent.dev_perf_benchmarks", "created_at"),
+                ("agent.dev_review_preferences", "created_at"),
+                ("agent.dev_env_templates", "created_at"),
+            ):
+                if not _can_query_table(conn, ce_tbl, "DELETE"):
+                    continue
+                if eff_cutoff is not None:
+                    cur = conn.execute(
+                        f"DELETE FROM {ce_tbl} WHERE tenant_id = %s{ce_pred} AND {ce_ts} <= %s",
+                        (tenant_id, *ce_args, eff_cutoff),
+                    )
+                    rem_row = conn.execute(
+                        f"SELECT count(*) AS cnt FROM {ce_tbl} WHERE tenant_id = %s{ce_pred} AND {ce_ts} <= %s",
+                        (tenant_id, *ce_args, eff_cutoff),
+                    ).fetchone()
+                else:
+                    cur = conn.execute(
+                        f"DELETE FROM {ce_tbl} WHERE tenant_id = %s{ce_pred}",
+                        (tenant_id, *ce_args),
+                    )
+                    rem_row = conn.execute(
+                        f"SELECT count(*) AS cnt FROM {ce_tbl} WHERE tenant_id = %s{ce_pred}",
+                        (tenant_id, *ce_args),
+                    ).fetchone()
+                camp_e_del += max(0, int(cur.rowcount or 0))
+                camp_e_rem += int(rem_row["cnt"]) if rem_row else 0
+            conn.execute("SELECT set_config('aiagent.privacy_erasure', '0', true)")
+            _upsert_db_step("pg_camp_e_software_factory_state", camp_e_del, camp_e_rem)
 
         return deleted_by_store, remaining_by_store, storage_keys
 

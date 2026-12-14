@@ -1,0 +1,17 @@
+{
+  "requirement": "R1 (SPEC-GAP-0074)",
+  "database": "PostgreSQL 15.20 (live local instance on 127.0.0.1:5433)",
+  "attestation_mode": "HMAC-signed Docker FULL_RUNTIME_VERIFIED (require_full_runtime=True)",
+  "git_mode": "Authorized local Git fixture (live GitHub credentials NOT claimed tested)",
+  "model_mode": "Deterministic local test ModelGateway (live cloud LLM credentials NOT claimed tested)",
+  "verified_flows": [
+    "Default production profile fails closed with development_production_allowed() == False and 0 overhead",
+    "Opt-in + signed FULL_RUNTIME_VERIFIED Docker attestation + repo binding enables real DevelopmentCycleRunner",
+    "API/PG cycle -> 3 proposals -> patch -> build -> test -> 3 independent reviews -> CAS git commit -> PUSH_PREFLIGHT_READY",
+    "Protected branch commit/push/PR blocked (ScopeDenied)",
+    "Human approval required before remote push/PR; never auto-pushes or merges main",
+    "LocalGitFixtureWorker.recover_commit reconstructs CommitEvidence from PostgreSQL git_operations + git_operation_receipts across restart",
+    "Cumulative root cost_ledger tracks proposals, optional Expert Advisor, patch, and repair against max_cost_micro_usd"
+  ],
+  "pytest_result": "381 passed in 29.63s"
+}

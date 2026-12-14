@@ -3065,7 +3065,7 @@ def _build_dev_runner(
     governor: ResourceGovernor,
     boundary_factory: Any = None,
 ) -> Any:
-    if config.profile() == "production":
+    if not config.development_production_allowed():
         return None
     try:
         from aiagent_development.model_driver import build_development_runner_from_env

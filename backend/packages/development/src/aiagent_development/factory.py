@@ -68,7 +68,7 @@ class ToolGatewaySandboxAdapter(SandboxExecutionPort):
         self._receipt_reader = receipt_reader
 
     def execute(self, request: ExecutionRequest) -> ExecutionEvidence:  # noqa: PLR0912, PLR0915
-        if self._receipt_reader is None or config.profile() == "production":
+        if self._receipt_reader is None or not config.development_production_allowed():
             raise InvalidEvidence("sandbox execution requires verified workspace and test identity contracts")
         try:
             asyncio.get_running_loop()
@@ -191,6 +191,14 @@ class ToolGatewaySandboxAdapter(SandboxExecutionPort):
                 cast(bool, payload["timed_out"]),
                 cast(bool, payload["truncated"]),
                 revision,
+                float(dur_raw)
+                if isinstance((dur_raw := payload.get("duration_ms")), int | float) and not isinstance(dur_raw, bool)
+                else None,
+                float(cpu_raw)
+                if isinstance((cpu_raw := payload.get("cpu_ms")), int | float) and not isinstance(cpu_raw, bool)
+                else None,
+                rss_raw if type(rss_raw := payload.get("max_rss_bytes")) is int else None,
+                out_raw if type(out_raw := payload.get("output_bytes")) is int else None,
             )
         except InvalidEvidence as exc:
             raise EffectUnknown("sandbox command receipt mismatch") from exc

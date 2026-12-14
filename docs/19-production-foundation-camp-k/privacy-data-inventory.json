@@ -6,16 +6,16 @@
   "hardeningScope": "R16-01..R16-05",
   "sourceSymbol": "aiagent_core.privacy.PRIVACY_DATA_INVENTORY",
   "generatedAtUtc": "2026-12-12T16:34:46Z",
-  "totalStores": 26,
+  "totalStores": 27,
   "countsByStorageKind": {
     "audit_log": 1,
     "blob_store": 1,
-    "postgres": 22,
+    "postgres": 23,
     "tombstone_log": 2
   },
   "countsByErasureMode": {
     "anonymize": 3,
-    "delete": 7,
+    "delete": 8,
     "retain_with_justification": 16
   },
   "countsByExportMode": {
@@ -23,12 +23,12 @@
     "excluded_compliance_log": 1,
     "excluded_derived_index": 1,
     "metadata_redacted": 4,
-    "stream_jsonl": 19
+    "stream_jsonl": 20
   },
-  "exportableStoreCount": 23,
-  "erasableStoreCount": 10,
+  "exportableStoreCount": 24,
+  "erasableStoreCount": 11,
   "retentionSupportedCount": 6,
-  "restoreReappearancePreventionCount": 16,
+  "restoreReappearancePreventionCount": 17,
   "stores": [
     {
       "store_id": "pg_workspaces",
@@ -487,9 +487,9 @@
         "agent.connector_oauth_states",
         "agent.connector_manifests",
         "agent.connector_control_nonces",
+        "agent.connector_quota_reservations",
         "agent.connector_quota_cooldowns",
-        "agent.connector_quota_erasure_ledger",
-        "agent.connector_quota_reservations"
+        "agent.connector_quota_erasure_ledger"
       ],
       "secret_redaction_rule": "metadata_only_never_export_secrets_or_nonces",
       "description": "Connector connection and X-connector credential reference metadata (secrets never exported; revoked out-of-band).",
@@ -504,9 +504,9 @@
         "agent.connector_oauth_states",
         "agent.connector_manifests",
         "agent.connector_control_nonces",
+        "agent.connector_quota_reservations",
         "agent.connector_quota_cooldowns",
-        "agent.connector_quota_erasure_ledger",
-        "agent.connector_quota_reservations"
+        "agent.connector_quota_erasure_ledger"
       ]
     },
     {
@@ -845,6 +845,41 @@
         "agent.plugin_publisher_keys",
         "agent.run_learning_pins",
         "agent.procedural_memory_extraction_executions"
+      ]
+    },
+    {
+      "store_id": "pg_camp_e_software_factory_state",
+      "storage_kind": "postgres",
+      "location": "agent.dev_perf_benchmarks,agent.dev_cross_repo_plans,agent.dev_cross_repo_deliveries,agent.dev_review_preferences,agent.dev_env_templates",
+      "category": "software_factory_state",
+      "retention_class": "operational_development",
+      "exportable": true,
+      "erasable": true,
+      "export_mode": "stream_jsonl",
+      "erasure_mode": "delete",
+      "retention_supported": false,
+      "legal_hold_supported": true,
+      "restore_reappearance_prevention": true,
+      "implemented_tables": [
+        "agent.dev_perf_benchmarks",
+        "agent.dev_cross_repo_plans",
+        "agent.dev_cross_repo_deliveries",
+        "agent.dev_review_preferences",
+        "agent.dev_env_templates"
+      ],
+      "secret_redaction_rule": "scrub_keys_and_tokens",
+      "description": "CAMP-E Migration 0078 software factory performance benchmarks, cross-repo DAG plans/deliveries, review preferences, and environment templates.",
+      "exportMode": "stream_jsonl",
+      "erasureMode": "delete",
+      "retentionSupported": false,
+      "legalHoldSupported": true,
+      "restoreReappearancePrevention": true,
+      "implementedTables": [
+        "agent.dev_perf_benchmarks",
+        "agent.dev_cross_repo_plans",
+        "agent.dev_cross_repo_deliveries",
+        "agent.dev_review_preferences",
+        "agent.dev_env_templates"
       ]
     },
     {

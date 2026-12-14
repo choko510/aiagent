@@ -1,0 +1,152 @@
+{
+  "session": "CAMP-E",
+  "total_requirements": 29,
+  "status": "CLOSED_PENDING_WAVE4_INTEGRATION",
+  "requirements": [
+    {
+      "requirement_id": "AUD-DEV-001",
+      "status": "VERIFIED_LOCAL_PG15",
+      "test_suite": "backend/tests/test_camp_e_software_factory_e2e_pg.py + packages/development/tests/"
+    },
+    {
+      "requirement_id": "AUD-RT-001",
+      "status": "VERIFIED_LOCAL_PG15",
+      "test_suite": "backend/tests/test_camp_e_software_factory_e2e_pg.py + packages/development/tests/"
+    },
+    {
+      "requirement_id": "DEP-020",
+      "status": "VERIFIED_LOCAL_PG15",
+      "test_suite": "backend/tests/test_camp_e_software_factory_e2e_pg.py + packages/development/tests/"
+    },
+    {
+      "requirement_id": "DEV-REQ-02",
+      "status": "VERIFIED_LOCAL_PG15",
+      "test_suite": "backend/tests/test_camp_e_software_factory_e2e_pg.py + packages/development/tests/"
+    },
+    {
+      "requirement_id": "DEV-REQ-05",
+      "status": "VERIFIED_LOCAL_PG15",
+      "test_suite": "backend/tests/test_camp_e_software_factory_e2e_pg.py + packages/development/tests/"
+    },
+    {
+      "requirement_id": "DEV-REQ-07",
+      "status": "VERIFIED_LOCAL_PG15",
+      "test_suite": "backend/tests/test_camp_e_software_factory_e2e_pg.py + packages/development/tests/"
+    },
+    {
+      "requirement_id": "DEV-REQ-08",
+      "status": "VERIFIED_LOCAL_PG15",
+      "test_suite": "backend/tests/test_camp_e_software_factory_e2e_pg.py + packages/development/tests/"
+    },
+    {
+      "requirement_id": "DEV-REQ-09",
+      "status": "VERIFIED_LOCAL_PG15",
+      "test_suite": "backend/tests/test_camp_e_software_factory_e2e_pg.py + packages/development/tests/"
+    },
+    {
+      "requirement_id": "DEV-REQ-10",
+      "status": "VERIFIED_LOCAL_PG15",
+      "test_suite": "backend/tests/test_camp_e_software_factory_e2e_pg.py + packages/development/tests/"
+    },
+    {
+      "requirement_id": "DEV-REQ-11",
+      "status": "VERIFIED_LOCAL_PG15",
+      "test_suite": "backend/tests/test_camp_e_software_factory_e2e_pg.py + packages/development/tests/"
+    },
+    {
+      "requirement_id": "DEV-REQ-15",
+      "status": "VERIFIED_LOCAL_PG15",
+      "test_suite": "backend/tests/test_camp_e_software_factory_e2e_pg.py + packages/development/tests/"
+    },
+    {
+      "requirement_id": "DEV-REQ-16",
+      "status": "VERIFIED_LOCAL_PG15",
+      "test_suite": "backend/tests/test_camp_e_software_factory_e2e_pg.py + packages/development/tests/"
+    },
+    {
+      "requirement_id": "DEV-REQ-20",
+      "status": "VERIFIED_LOCAL_PG15",
+      "test_suite": "backend/tests/test_camp_e_software_factory_e2e_pg.py + packages/development/tests/"
+    },
+    {
+      "requirement_id": "DEV-REQ-21",
+      "status": "VERIFIED_LOCAL_PG15",
+      "test_suite": "backend/tests/test_camp_e_software_factory_e2e_pg.py + packages/development/tests/"
+    },
+    {
+      "requirement_id": "DEV-REQ-22",
+      "status": "VERIFIED_LOCAL_PG15",
+      "test_suite": "backend/tests/test_camp_e_software_factory_e2e_pg.py + packages/development/tests/"
+    },
+    {
+      "requirement_id": "DEV-REQ-23",
+      "status": "VERIFIED_LOCAL_PG15",
+      "test_suite": "backend/tests/test_camp_e_software_factory_e2e_pg.py + packages/development/tests/"
+    },
+    {
+      "requirement_id": "DEV-REQ-24",
+      "status": "VERIFIED_LOCAL_PG15",
+      "test_suite": "backend/tests/test_camp_e_software_factory_e2e_pg.py + packages/development/tests/"
+    },
+    {
+      "requirement_id": "DEV-REQ-25",
+      "status": "VERIFIED_LOCAL_PG15",
+      "test_suite": "backend/tests/test_camp_e_software_factory_e2e_pg.py + packages/development/tests/"
+    },
+    {
+      "requirement_id": "DEV-REQ-26",
+      "status": "VERIFIED_LOCAL_PG15",
+      "test_suite": "backend/tests/test_camp_e_software_factory_e2e_pg.py + packages/development/tests/"
+    },
+    {
+      "requirement_id": "DEV-REQ-27",
+      "status": "VERIFIED_LOCAL_PG15",
+      "test_suite": "backend/tests/test_camp_e_software_factory_e2e_pg.py + packages/development/tests/"
+    },
+    {
+      "requirement_id": "PRD-020",
+      "status": "VERIFIED_LOCAL_PG15",
+      "test_suite": "backend/tests/test_camp_e_software_factory_e2e_pg.py + packages/development/tests/"
+    },
+    {
+      "requirement_id": "PRD-026",
+      "status": "VERIFIED_LOCAL_PG15",
+      "test_suite": "backend/tests/test_camp_e_software_factory_e2e_pg.py + packages/development/tests/"
+    },
+    {
+      "requirement_id": "PRD-028",
+      "status": "VERIFIED_LOCAL_PG15",
+      "test_suite": "backend/tests/test_camp_e_software_factory_e2e_pg.py + packages/development/tests/"
+    },
+    {
+      "requirement_id": "PRD-029",
+      "status": "VERIFIED_LOCAL_PG15",
+      "test_suite": "backend/tests/test_camp_e_software_factory_e2e_pg.py + packages/development/tests/"
+    },
+    {
+      "requirement_id": "PRD-032",
+      "status": "VERIFIED_LOCAL_PG15",
+      "test_suite": "backend/tests/test_camp_e_software_factory_e2e_pg.py + packages/development/tests/"
+    },
+    {
+      "requirement_id": "PRD-034",
+      "status": "VERIFIED_LOCAL_PG15",
+      "test_suite": "backend/tests/test_camp_e_software_factory_e2e_pg.py + packages/development/tests/"
+    },
+    {
+      "requirement_id": "PRD-035",
+      "status": "VERIFIED_LOCAL_PG15",
+      "test_suite": "backend/tests/test_camp_e_software_factory_e2e_pg.py + packages/development/tests/"
+    },
+    {
+      "requirement_id": "PRD-036",
+      "status": "VERIFIED_LOCAL_PG15",
+      "test_suite": "backend/tests/test_camp_e_software_factory_e2e_pg.py + packages/development/tests/"
+    },
+    {
+      "requirement_id": "PRD-037",
+      "status": "VERIFIED_LOCAL_PG15",
+      "test_suite": "backend/tests/test_camp_e_software_factory_e2e_pg.py + packages/development/tests/"
+    }
+  ]
+}
