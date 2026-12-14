@@ -354,6 +354,7 @@ CREATE INDEX IF NOT EXISTS idx_telegram_reply_outbox_status
     ON agent.telegram_reply_outbox (tenant_id, bot_ref, status, created_at DESC);
 
 ALTER TABLE agent.telegram_reply_outbox ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON agent.telegram_reply_outbox FROM PUBLIC;
 ALTER TABLE agent.telegram_reply_outbox FORCE ROW LEVEL SECURITY;
 
 DROP POLICY IF EXISTS p_telegram_reply_outbox_tenant ON agent.telegram_reply_outbox;

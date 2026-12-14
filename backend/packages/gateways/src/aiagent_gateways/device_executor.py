@@ -263,9 +263,12 @@ class CanonicalCloudFallbackHandler:
                 p_dict = payload if isinstance(payload, dict) else {}
                 max_range_bytes = 1_048_576
                 if "startLine" in p_dict or "endLine" in p_dict:
-                    start_line = int(p_dict.get("startLine", 1))
-                    end_line = int(p_dict.get("endLine", start_line + 200))
-                    if start_line < 1 or end_line < start_line or (end_line - start_line) > 5000:
+                    try:
+                        start_line = int(p_dict.get("startLine", 1))
+                        end_line = int(p_dict.get("endLine", start_line + 200))
+                    except (TypeError, ValueError) as exc:
+                        raise ExecutorFailed("INVALID_CLOUD_FALLBACK_RANGE") from exc
+                    if start_line < 1 or end_line < start_line or (end_line - start_line + 1) > 5000:
                         raise ExecutorFailed("INVALID_CLOUD_FALLBACK_RANGE")
                     script = (
                         "import itertools, sys; "
@@ -277,8 +280,11 @@ class CanonicalCloudFallbackHandler:
                         "argv": ["python3", "-c", script, rel_path, str(start_line), str(end_line)],
                         "cwdRelative": cwd,
                     }
-                offset = int(p_dict.get("offset", 0))
-                limit = int(p_dict.get("limit", 65536))
+                try:
+                    offset = int(p_dict.get("offset", 0))
+                    limit = int(p_dict.get("limit", 65536))
+                except (TypeError, ValueError) as exc:
+                    raise ExecutorFailed("INVALID_CLOUD_FALLBACK_RANGE") from exc
                 if offset < 0 or limit <= 0 or limit > max_range_bytes:
                     raise ExecutorFailed("INVALID_CLOUD_FALLBACK_RANGE")
                 script = (

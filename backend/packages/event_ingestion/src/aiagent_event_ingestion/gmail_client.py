@@ -135,6 +135,12 @@ class GatewayGmailReadClient(GmailReadClient):
         http_getter: Callable[[str, dict[str, str], float], tuple[int, dict[str, str], bytes]] | None = None,
     ) -> None:
         self._profile = (profile if profile is not None else config.profile()).strip().lower()
+        if (
+            self._profile == "production"
+            and credential_resolver is not None
+            and not isinstance(credential_resolver, PostgresVaultGmailCredentialResolver)
+        ):
+            raise ValueError("PRODUCTION_REQUIRES_VAULT_GMAIL_CREDENTIAL_RESOLVER")
         self._cred_resolver = credential_resolver
         raw_base = api_base_url or os.environ.get("AIAGENT_GMAIL_API_BASE_URL", DEFAULT_GMAIL_API_BASE)
         self._base_url = raw_base.strip().rstrip("/")
@@ -1045,6 +1051,7 @@ class PostgresVaultGmailCredentialResolver(GmailCredentialResolver):
                     mat=mat,
                     required_scope=GMAIL_READONLY_SCOPE,
                     account_id=account_id,
+                    relay_rpc_mode=used_narrow_rpc,
                 )
                 if ref_status == "REVOKED":
                     return GmailAuthGrant(
@@ -1087,6 +1094,7 @@ class PostgresVaultGmailCredentialResolver(GmailCredentialResolver):
         mat: Any,
         required_scope: str,
         account_id: str,
+        relay_rpc_mode: bool = False,
     ) -> tuple[str, str | None, datetime | None]:
         """Single-flight OAuth refresh integrated into canonical Vault credential lifecycle (R9-04).
 
@@ -1107,13 +1115,15 @@ class PostgresVaultGmailCredentialResolver(GmailCredentialResolver):
         # Under least-privilege `aiagent_relay` (BE-P1-3), direct table UPDATE is denied;
         # use narrow SECURITY DEFINER `agent.rotate_gmail_polling_credential` instead.
         slot_claimed = False
-        relay_rpc_mode = False
         try:
-            slot_status, slot_meta, slot_nonce, slot_ct = store.claim_refresh_slot(
-                scope,
-                meta.credential_ref,
-                expected_version=meta.secret_version,
-            )
+            if relay_rpc_mode:
+                slot_status, slot_meta, slot_nonce, slot_ct = ("CLAIMED", meta, None, None)
+            else:
+                slot_status, slot_meta, slot_nonce, slot_ct = store.claim_refresh_slot(
+                    scope,
+                    meta.credential_ref,
+                    expected_version=meta.secret_version,
+                )
             if slot_status == "ALREADY_ROTATED":
                 if slot_meta.state == "REVOKED":
                     return "REVOKED", None, None
@@ -1308,14 +1318,13 @@ class PostgresVaultGmailCredentialResolver(GmailCredentialResolver):
                 _refresh_token=eff_refresh,
                 client_id=mat.client_id,
                 _client_secret=client_secret,
-                token_type=mat.token_type,
             )
             new_aad = crypto.aad_for_credential(
                 scope,
                 meta.credential_ref,
                 meta.provider_id,
                 meta.bound_origin,
-                crypto.active_key_version,
+                crypto.active_key_id,
                 new_version,
             )
             new_kv, new_nonce, new_ct = crypto.seal(new_mat.to_sealed_json(), new_aad)
@@ -1435,6 +1444,12 @@ def build_default_connector_pollers(
         eff_quota = CampFQuotaPort(PostgresConnectorQuotaLedger(db))
 
     eff_resolver = gmail_credential_resolver
+    if (
+        eff_profile == "production"
+        and eff_resolver is not None
+        and not isinstance(eff_resolver, PostgresVaultGmailCredentialResolver)
+    ):
+        raise ValueError("PRODUCTION_REQUIRES_VAULT_GMAIL_CREDENTIAL_RESOLVER")
     if eff_resolver is None and db is not None:
         oauth_egress = CanonicalChannelEgress(
             provider_id="google_gmail_oauth",

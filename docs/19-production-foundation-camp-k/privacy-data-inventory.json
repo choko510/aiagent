@@ -6,22 +6,23 @@
   "hardeningScope": "R16-01..R16-05",
   "sourceSymbol": "aiagent_core.privacy.PRIVACY_DATA_INVENTORY",
   "generatedAtUtc": "2026-12-12T16:34:46Z",
-  "totalStores": 27,
+  "totalStores": 28,
   "countsByStorageKind": {
     "audit_log": 1,
     "blob_store": 1,
-    "postgres": 23,
+    "postgres": 24,
     "tombstone_log": 2
   },
   "countsByErasureMode": {
     "anonymize": 3,
     "delete": 8,
-    "retain_with_justification": 16
+    "retain_with_justification": 17
   },
   "countsByExportMode": {
     "excluded_binary": 1,
     "excluded_compliance_log": 1,
     "excluded_derived_index": 1,
+    "excluded_operational": 1,
     "metadata_redacted": 4,
     "stream_jsonl": 20
   },
@@ -868,7 +869,7 @@
     {
       "store_id": "pg_camp_e_software_factory_state",
       "storage_kind": "postgres",
-      "location": "agent.dev_perf_benchmarks,agent.dev_cross_repo_plans,agent.dev_cross_repo_deliveries,agent.dev_review_preferences,agent.dev_env_templates",
+      "location": "agent.dev_git_patches,agent.dev_perf_benchmarks,agent.dev_cross_repo_plans,agent.dev_cross_repo_deliveries,agent.dev_review_preferences,agent.dev_env_templates",
       "category": "software_factory_state",
       "retention_class": "operational_development",
       "exportable": true,
@@ -887,7 +888,7 @@
         "agent.dev_env_templates"
       ],
       "secret_redaction_rule": "scrub_keys_and_tokens",
-      "description": "CAMP-E Migration 0078 software factory performance benchmarks, cross-repo DAG plans/deliveries, review preferences, and environment templates.",
+      "description": "CAMP-E Migration 0078 software factory persisted Git patches, performance benchmarks, cross-repo DAG plans/deliveries, review preferences, and environment templates.",
       "exportMode": "stream_jsonl",
       "erasureMode": "delete",
       "retentionSupported": false,
@@ -900,6 +901,30 @@
         "agent.dev_cross_repo_deliveries",
         "agent.dev_review_preferences",
         "agent.dev_env_templates"
+      ]
+    },
+    {
+      "store_id": "pg_camp_e_software_factory_ledgers",
+      "storage_kind": "postgres",
+      "location": "agent.dev_budget_reservations,agent.dev_feature_factory_claims",
+      "category": "software_factory_operational_ledger",
+      "retention_class": "operational_audit_ledger",
+      "exportable": false,
+      "erasable": false,
+      "export_mode": "excluded_operational",
+      "erasure_mode": "retain_with_justification",
+      "retention_supported": false,
+      "legal_hold_supported": true,
+      "restore_reappearance_prevention": false,
+      "implemented_tables": [
+        "agent.dev_budget_reservations",
+        "agent.dev_feature_factory_claims"
+      ],
+      "secret_redaction_rule": "no_user_pii_operational_ids_only",
+      "description": "CAMP-E Migration 0078 non-PII operational root-run budget reservation ledger and feature-factory idempotency claim ledger.",
+      "implementedTables": [
+        "agent.dev_budget_reservations",
+        "agent.dev_feature_factory_claims"
       ]
     },
     {

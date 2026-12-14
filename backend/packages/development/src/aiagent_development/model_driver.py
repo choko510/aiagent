@@ -273,7 +273,10 @@ class RootRunBudgetLedger:
         conn_reserved = 0
         conn_settled = 0
         unified_cost_settled = 0
-        try:
+        fn_ok = conn.execute(
+            "SELECT to_regprocedure('agent.unified_root_budget_state(uuid,uuid)') IS NOT NULL AS ok"
+        ).fetchone()
+        if fn_ok is not None and bool(fn_ok.get("ok")):
             urow = conn.execute(
                 "SELECT dev_reserved_micro_usd, dev_settled_micro_usd, dev_unknown_count,"
                 "       connector_reserved_micro_usd, connector_settled_micro_usd, connector_unknown_count,"
@@ -291,10 +294,8 @@ class RootRunBudgetLedger:
                     or int(urow.get("model_unknown_count") or 0) > 0
                 ):
                     has_unknown = True
-        except Exception:
-            pass
 
-        settled_total = max(gw_spent, unified_cost_settled, dev_settled + conn_settled)
+        settled_total = max(gw_spent, unified_cost_settled, dev_settled) + conn_settled
         committed = settled_total + active_reserved + conn_reserved
         return (root_id, eff_cap, committed, has_unknown)
 
@@ -337,6 +338,8 @@ class RootRunBudgetLedger:
                 self._mem_reserved[res_id] = req
                 return res_id
 
+        if self._mem_unknown:
+            raise EffectUnknown("ROOT_RUN_BUDGET_SETTLEMENT_UNKNOWN")
         try:
             with self._db.tx(tenant=self._tenant_id) as conn:
                 root_id, eff_cap, committed, has_unknown = self._locked_db_state(conn)
@@ -367,6 +370,23 @@ class RootRunBudgetLedger:
         try:
             with self._db.tx(tenant=self._tenant_id) as conn:
                 root_id = self._run_id or reservation_id
+                if self._run_id:
+                    cur_rid = self._run_id
+                    seen_rids = {cur_rid}
+                    for _ in range(16):
+                        prow = conn.execute(
+                            "SELECT parent_run_id FROM agent.subagent_delegations"
+                            " WHERE tenant_id = %s::uuid AND child_run_id = %s::uuid LIMIT 1",
+                            (self._tenant_id, cur_rid),
+                        ).fetchone()
+                        if prow is None or not prow.get("parent_run_id"):
+                            break
+                        prid = str(prow["parent_run_id"])
+                        if prid in seen_rids:
+                            break
+                        seen_rids.add(prid)
+                        cur_rid = prid
+                    root_id = cur_rid
                 conn.execute(
                     "SELECT pg_advisory_xact_lock(hashtext('run_budget:' || %s || ':' || %s))",
                     (self._tenant_id, root_id),
@@ -467,7 +487,9 @@ def _invoke_model_gateway_sync(  # noqa: PLR0912, PLR0915
     """Invoke ModelGateway via authenticated RPC (`model.complete` stream) or in-process `complete`."""
     res_id: str | None = None
     if isinstance(cost_ledger, RootRunBudgetLedger):
-        res_id = cost_ledger.reserve(stage=stream, model=model)
+        # Reserve a 0-micro-USD durable UNKNOWN-fencing row; ModelGateway atomically enforces est_cost
+        # against unified_root_budget_state so the same in-flight call is never double-counted.
+        res_id = cost_ledger.reserve(estimated_micro_usd=0, stage=f"model_gw:{stream}", model=model)
     elif isinstance(cost_ledger, dict):
         limit = cost_ledger.get("limit")
         if limit is not None and cost_ledger.get("spent", 0) >= limit:

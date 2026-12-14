@@ -24,7 +24,6 @@ import hmac
 import json
 import logging
 import os
-from aiagent_domain.ids import uuid7
 import secrets
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
@@ -37,6 +36,7 @@ from aiagent_core.commands import CommandError, Scope
 from aiagent_core.db import Database
 from aiagent_core.logging import redact as redact_secrets
 from aiagent_core.logging import register_secret
+from aiagent_domain.ids import uuid7
 from psycopg.types.json import Jsonb
 
 from .channel_egress import (
@@ -1435,7 +1435,7 @@ class TelegramChannelService:
                 skipped += 1
                 continue
 
-            reply = self.send_reply(tenant_id=tenant_id, bot_ref=b_ref, chat_id=cid, text=txt, idempotency_key=f"upd:{uid}:{_sha256_str(txt)[:16]}", claim_owner=f"reconciler:{os.getpid()}", pairing_generation=int(pg) if pg is not None else None)
+            reply = self.send_reply(tenant_id=tenant_id, bot_ref=b_ref, chat_id=cid, text=txt, idempotency_key=f"upd:{uid}:reply", claim_owner=f"reconciler:{os.getpid()}", pairing_generation=int(pg) if pg is not None else None)
             rep_state = "SENT" if reply.delivered else ("UNKNOWN" if reply.outcome_unknown else "FAILED")
             self._update_reply_status_cas(
                 tenant_id=tenant_id,

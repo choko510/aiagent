@@ -1158,7 +1158,8 @@ class ModelGateway:
                                 + max(0, int(self._row_val(urow, "connector_settled_micro_usd", 4) or 0))
                             )
             except Exception:
-                pass
+                core_metrics.record_cost_guard_decision(ps_label, "deny_unified_budget_error")
+                return "BUDGET_EXHAUSTED"
             if unified_has_unknown:
                 core_metrics.record_cost_guard_decision(ps_label, "deny_unknown_reservation")
                 return "BUDGET_EXHAUSTED"

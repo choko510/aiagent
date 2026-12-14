@@ -17,7 +17,17 @@ from typing import Any
 
 from aiagent_domain import sha256_hex
 
-from .contracts import InvalidEvidence, ScopeDenied, StaleReference, StateConflict, require_digest, require_sha
+from .contracts import (
+    ExecutionRequest,
+    InvalidEvidence,
+    ProjectScope,
+    RunFence,
+    ScopeDenied,
+    StaleReference,
+    StateConflict,
+    require_digest,
+    require_sha,
+)
 from .factory_pg_stores import (
     CrossRepoPlanRecord,
     PostgresCrossRepoStore,
@@ -1124,7 +1134,7 @@ class CellCandidateTournamentExecutor:
         candidate_ids = list(candidate_files.keys())
         if not 2 <= len(candidate_ids) <= self._max_candidates:
             raise InvalidEvidence(f"tournament requires 2..{self._max_candidates} candidates")
-        candidates: list[TournamentCandidate] = []
+        candidates: list[PatchCandidate] = []
         cleaned: list[str] = []
         spent = 0
         for cid in candidate_ids:
@@ -1136,29 +1146,35 @@ class CellCandidateTournamentExecutor:
             if spent + per_candidate_cost_micro_usd > max_budget_micro_usd:
                 raise ScopeDenied("TOURNAMENT_BUDGET_EXCEEDED")
             spent += per_candidate_cost_micro_usd
-            # Materialize candidate snapshot into Attested Cell and execute test command
+            # Materialize candidate snapshot into Attested Cell and execute test command via SandboxExecutionPort
             cand_patch = git_provider.prepare_patch(scope, run, base_sha, files)
-            cell_res = sandbox.execute_command(
-                scope,
-                run,
-                argv=tuple(test_command),
-                env={"AIAGENT_CANDIDATE_ID": cid, "AIAGENT_PATCH_SHA256": cand_patch.diff_sha256},
-                plan_ref=f"tournament:{cid}",
-                intent_ref=f"tournament:{run.run_id}:{cid}",
+            cell_res = sandbox.execute(
+                ExecutionRequest(
+                    project=scope,
+                    run=run,
+                    plan_ref=f"tournament:{cid}",
+                    kind="test",
+                    argv=tuple(test_command),
+                    toolchain_digest=f"sha256:{cand_patch.diff_sha256}",
+                    intent_ref=f"tournament:{run.run_id}:{cid}",
+                    test_id=f"tournament-{cid}",
+                    target_commit_sha=base_sha,
+                )
             )
             tests_ok = bool(getattr(cell_res, "exit_code", 1) == 0)
             passed, failed, blockers, high, diff_lines = reviewer_fn(cid, files, cell_res)
+            perf_score = max(0.0, min(1.0, float(passed) / float(max(1, passed + failed))))
+            maint_score = max(0.0, min(1.0, 1.0 - 0.1 * float(high) - 0.001 * float(max(0, diff_lines))))
             candidates.append(
-                TournamentCandidate(
+                PatchCandidate(
                     candidate_id=cid,
-                    worktree_path=f"cell-snapshot:{cand_patch.artifact_ref}",
                     base_sha=base_sha,
+                    worktree_path=f"cell-snapshot:{cand_patch.artifact_ref}",
+                    tests_passed=bool(tests_ok and failed == 0),
+                    security_passed=bool(blockers == 0),
+                    performance_score=perf_score,
+                    maintainability_score=maint_score,
                     patch_diff=cand_patch.diff_sha256,
-                    tests_passed=passed if tests_ok else 0,
-                    tests_failed=failed if tests_ok else max(1, failed),
-                    reviewer_blockers=blockers,
-                    reviewer_high=high,
-                    diff_lines=diff_lines,
                     cost_micro_usd=per_candidate_cost_micro_usd,
                 )
             )
@@ -1193,6 +1209,22 @@ class CellCandidateTournamentExecutor:
             f"tournament-winner:{run.run_id}:{outcome.winner_id}",
             f"tournament: integrate winning candidate {outcome.winner_id}",
         )
+        post_cell_res = sandbox.execute(
+            ExecutionRequest(
+                project=scope,
+                run=run,
+                plan_ref=f"tournament-post:{outcome.winner_id}",
+                kind="test",
+                argv=tuple(test_command),
+                toolchain_digest=f"sha256:{winner_patch.diff_sha256}",
+                intent_ref=f"tournament-post:{run.run_id}:{outcome.winner_id}",
+                test_id=f"tournament-post-{outcome.winner_id}",
+                target_commit_sha=commit_ev.commit_sha,
+            )
+        )
+        post_tests_ok = bool(getattr(post_cell_res, "exit_code", 1) == 0)
+        _p, post_failed, post_blockers, _h, _d = reviewer_fn(outcome.winner_id, winner_files, post_cell_res)
+        post_reviews_ok = post_failed == 0 and post_blockers == 0
         return TournamentOutcome(
             base_sha=base_sha,
             winner_id=outcome.winner_id,
@@ -1200,7 +1232,7 @@ class CellCandidateTournamentExecutor:
             cleaned_worktrees=tuple(cleaned),
             scores=outcome.scores,
             integrated_sha=commit_ev.commit_sha,
-            post_integration_tests_passed=True,
-            post_integration_reviews_passed=True,
+            post_integration_tests_passed=post_tests_ok,
+            post_integration_reviews_passed=post_reviews_ok,
             total_cost_micro_usd=spent,
         )

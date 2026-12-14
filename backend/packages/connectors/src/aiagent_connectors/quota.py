@@ -1281,14 +1281,15 @@ class PostgresConnectorQuotaLedger:
                     conn_res = max(0, int(_row_val(urow, "connector_reserved_micro_usd", 3) or 0))
                     conn_set = max(0, int(_row_val(urow, "connector_settled_micro_usd", 4) or 0))
                     cost_set = max(0, int(_row_val(urow, "cost_usage_settled_micro_usd", 7) or 0))
-                    unified_committed = max(cost_set, dev_set + conn_set, spent) + dev_res + (
-                        0 if spent >= conn_res + conn_set else conn_res
-                    )
+                    unified_committed = max(cost_set, dev_set) + conn_set + dev_res + conn_res
                     spent = max(spent, unified_committed)
         except QuotaExceededError:
             raise
-        except Exception:
-            pass
+        except Exception as exc:
+            raise QuotaExceededError(
+                "RUN_BUDGET_UNAVAILABLE",
+                f"unified root budget state check failed (fail-closed): {type(exc).__name__}",
+            ) from exc
         if spent + requested_cost_micro_usd > cap:
             raise QuotaExceededError(
                 "RUN_BUDGET_EXCEEDED",
@@ -1455,6 +1456,23 @@ class PostgresConnectorQuotaLedger:
 
         eff_root_run_id = _normalize_optional_str(root_run_id) or clean_run_id
         with self._tx(tenant) as conn:
+            if eff_root_run_id is not None and _normalize_optional_str(root_run_id) is None:
+                cur_rid = eff_root_run_id
+                seen_rids = {cur_rid}
+                for _ in range(16):
+                    prow = conn.execute(
+                        "SELECT parent_run_id FROM agent.subagent_delegations"
+                        " WHERE tenant_id = %s::uuid AND child_run_id = %s::uuid LIMIT 1",
+                        (tenant, cur_rid),
+                    ).fetchone()
+                    if prow is None:
+                        break
+                    prid = str(_row_val(prow, "parent_run_id", 0) or "")
+                    if not prid or prid in seen_rids:
+                        break
+                    seen_rids.add(prid)
+                    cur_rid = prid
+                eff_root_run_id = cur_rid
             self._acquire_locks(
                 conn,
                 tenant_id=tenant,

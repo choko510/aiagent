@@ -772,7 +772,7 @@ PRIVACY_DATA_INVENTORY: tuple[PrivacyStoreDescriptor, ...] = (
     PrivacyStoreDescriptor(
         store_id="pg_camp_e_software_factory_state",
         storage_kind="postgres",
-        location="agent.dev_perf_benchmarks,agent.dev_cross_repo_plans,agent.dev_cross_repo_deliveries,agent.dev_review_preferences,agent.dev_env_templates",
+        location="agent.dev_git_patches,agent.dev_perf_benchmarks,agent.dev_cross_repo_plans,agent.dev_cross_repo_deliveries,agent.dev_review_preferences,agent.dev_env_templates",
         category="software_factory_state",
         retention_class="operational_development",
         exportable=True,
@@ -791,7 +791,27 @@ PRIVACY_DATA_INVENTORY: tuple[PrivacyStoreDescriptor, ...] = (
             "agent.dev_env_templates",
         ),
         secret_redaction_rule="scrub_keys_and_tokens",  # noqa: S106
-        description="CAMP-E Migration 0078 software factory performance benchmarks, cross-repo DAG plans/deliveries, review preferences, and environment templates.",
+        description="CAMP-E Migration 0078 software factory persisted Git patches, performance benchmarks, cross-repo DAG plans/deliveries, review preferences, and environment templates.",
+    ),
+    PrivacyStoreDescriptor(
+        store_id="pg_camp_e_software_factory_ledgers",
+        storage_kind="postgres",
+        location="agent.dev_budget_reservations,agent.dev_feature_factory_claims",
+        category="software_factory_operational_ledger",
+        retention_class="operational_audit_ledger",
+        exportable=False,
+        erasable=False,
+        export_mode="excluded_operational",
+        erasure_mode="retain_with_justification",
+        retention_supported=False,
+        legal_hold_supported=True,
+        restore_reappearance_prevention=False,
+        implemented_tables=(
+            "agent.dev_budget_reservations",
+            "agent.dev_feature_factory_claims",
+        ),
+        secret_redaction_rule="no_user_pii_operational_ids_only",  # noqa: S106
+        description="CAMP-E Migration 0078 non-PII operational root-run budget reservation ledger and feature-factory idempotency claim ledger.",
     ),
     PrivacyStoreDescriptor(
         store_id="pg_privacy_jobs",
@@ -2576,6 +2596,7 @@ class PrivacyService:
                 )
         # 3d. CAMP-E Migration 0078 software factory state
         camp_e_export_specs: tuple[tuple[str, str, str], ...] = (
+            ("agent.dev_git_patches", "dev_git_patch", "created_at"),
             ("agent.dev_perf_benchmarks", "dev_perf_benchmark", "created_at"),
             ("agent.dev_cross_repo_plans", "dev_cross_repo_plan", "created_at"),
             ("agent.dev_cross_repo_deliveries", "dev_cross_repo_delivery", "created_at"),
@@ -4196,6 +4217,7 @@ class PrivacyService:
                 ).fetchone()
                 counts["pg_camp_b_self_improvement_state"] += int(c_row["cnt"]) if c_row else 0
             for ce_tbl in (
+                "agent.dev_git_patches",
                 "agent.dev_perf_benchmarks",
                 "agent.dev_cross_repo_plans",
                 "agent.dev_cross_repo_deliveries",
@@ -4639,6 +4661,7 @@ class PrivacyService:
             residual["pg_camp_b_self_improvement_state"] += int(r_cnt["cnt"]) if r_cnt else 0
         residual["pg_camp_e_software_factory_state"] = 0
         for ce_tbl, ce_ts in (
+            ("agent.dev_git_patches", "created_at"),
             ("agent.dev_perf_benchmarks", "created_at"),
             ("agent.dev_cross_repo_plans", "created_at"),
             ("agent.dev_cross_repo_deliveries", "created_at"),
@@ -5567,6 +5590,7 @@ class PrivacyService:
                             pending_tpl_unlinks.append(sp_path)
                 self._pending_post_commit_env_tpl_unlinks = pending_tpl_unlinks
             for ce_tbl, ce_ts in (
+                ("agent.dev_git_patches", "created_at"),
                 ("agent.dev_cross_repo_deliveries", "created_at"),
                 ("agent.dev_cross_repo_plans", "created_at"),
                 ("agent.dev_perf_benchmarks", "created_at"),

@@ -416,6 +416,7 @@ CREATE INDEX IF NOT EXISTS idx_dev_git_patches_commit
     ON agent.dev_git_patches (tenant_id, commit_sha) WHERE commit_sha IS NOT NULL;
 
 ALTER TABLE agent.dev_git_patches ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON agent.dev_git_patches FROM PUBLIC;
 ALTER TABLE agent.dev_git_patches FORCE ROW LEVEL SECURITY;
 
 DROP POLICY IF EXISTS p_dev_git_patches_tenant ON agent.dev_git_patches;

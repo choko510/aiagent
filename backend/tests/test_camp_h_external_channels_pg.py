@@ -2119,20 +2119,47 @@ def test_r9_01_telegram_transactional_authority_claim_epoch_and_reply_reconcile_
             )
         assert exc_dig.value.code == "UPDATE_PAYLOAD_DIGEST_MISMATCH"
 
-        # 4. Simulate crash after EXECUTED with reply_status='PENDING' -> reconcile_pending_replies sends once!
+        # 4a. B-P0-1: Already-sent update_id=2001 MUST NOT be resent even if seen_updates.reply_status='PENDING'.
+        with dbs["api"].tx(tenant=ctx["tenant_id"]) as c:
+            c.execute(
+                """
+                UPDATE agent.telegram_seen_updates
+                   SET reply_status = 'PENDING',
+                       pending_reply_text = 'Duplicate reply must be suppressed'
+                 WHERE tenant_id = %s::uuid AND bot_ref = 'r9-bot-1' AND chat_id = 9001 AND update_id = 2001
+                """,
+                (ctx["tenant_id"],),
+            )
+        sent_before = len(sent_replies)
+        rec_dup = svc.reconcile_pending_replies(tenant_id=ctx["tenant_id"], bot_ref="r9-bot-1")
+        assert rec_dup["sent"] == 1 and len(sent_replies) == sent_before
+
+        # 4b. Simulate crash after EXECUTED before send_reply on a fresh update_id=2099 -> sends once!
+        r2 = svc.execute_paired_command(
+            tenant_id=ctx["tenant_id"],
+            bot_ref="r9-bot-1",
+            chat_id=9001,
+            telegram_user_id=8801,
+            update_id=2099,
+            text="/task R9 crash-before-reply command",
+            send_bot_reply=False,
+            worker_id="worker-a",
+            raise_on_duplicate=False,
+        )
+        assert r2["executed"] is True
         with dbs["api"].tx(tenant=ctx["tenant_id"]) as c:
             c.execute(
                 """
                 UPDATE agent.telegram_seen_updates
                    SET reply_status = 'PENDING',
                        pending_reply_text = 'Recovered reply for task'
-                 WHERE tenant_id = %s::uuid AND bot_ref = 'r9-bot-1' AND chat_id = 9001 AND update_id = 2001
+                 WHERE tenant_id = %s::uuid AND bot_ref = 'r9-bot-1' AND chat_id = 9001 AND update_id = 2099
                 """,
                 (ctx["tenant_id"],),
             )
-        sent_before = len(sent_replies)
+        sent_before2 = len(sent_replies)
         rec = svc.reconcile_pending_replies(tenant_id=ctx["tenant_id"], bot_ref="r9-bot-1")
-        assert rec["sent"] == 1 and len(sent_replies) == sent_before + 1
+        assert rec["sent"] == 1 and len(sent_replies) == sent_before2 + 1
 
         # 5. Reply UNKNOWN must NEVER be unconditionally resent by reconcile_pending_replies!
         with dbs["api"].tx(tenant=ctx["tenant_id"]) as c:

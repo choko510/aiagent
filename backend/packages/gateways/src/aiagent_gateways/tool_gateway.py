@@ -2095,6 +2095,30 @@ class ToolGateway:
             or rows[0]["tc"].get("args") != args
         ):
             raise RpcError("NOT_IN_HEAD", "development proposal mismatch")
+        from .goal_authority import (
+            GoalAuthorityUnavailableError,
+            enforce_goal_policy,
+            resolve_persistent_goal_policy,
+        )
+
+        def _check_dev_git_goal() -> tuple[bool, str]:
+            if self._test_goal_policy_resolver is not None:
+                gp = self._test_goal_policy_resolver(claim, "git.commit", args)
+            else:
+                if self.db is None or not hasattr(self.db, "tx"):
+                    return False, "GOAL_AUTHORITY_UNAVAILABLE"
+                try:
+                    with self.db.tx(claim.tenant_id) as conn:
+                        gp = resolve_persistent_goal_policy(conn, claim.tenant_id, claim.task_id, claim.goal_revision)
+                except GoalAuthorityUnavailableError as exc:
+                    return False, exc.code
+                except Exception:
+                    return False, "GOAL_AUTHORITY_DB_ERROR"
+            return enforce_goal_policy(gp, tool_name="git.commit", provider_id=None, check_provider=False)
+
+        ok_goal, goal_reason = await asyncio.to_thread(_check_dev_git_goal)
+        if not ok_goal:
+            return await asyncio.to_thread(self._deny, claim, tool_call_id, "git.commit", goal_reason, rows[0]["stream"])
         if hit is not None:
             import json
 
@@ -2924,7 +2948,7 @@ class ToolGateway:
 
             if (
                 not self._development_git_enabled
-                or config.profile() == "production"
+                or (config.profile() == "production" and not config.development_production_allowed())
                 or not hasattr(executor, "context")
             ):
                 return self._settle(
