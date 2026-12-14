@@ -116,21 +116,35 @@ pub struct TelegramChannelStatusDto {
 
 #[cfg(all(not(target_arch = "wasm32"), feature = "native-http"))]
 impl crate::product_http::ProductClient {
-    pub fn telegram_status(&self) -> Result<TelegramChannelStatusDto, crate::error::TransportError> {
+    pub fn telegram_status(
+        &self,
+    ) -> Result<TelegramChannelStatusDto, crate::error::TransportError> {
         self.get_json(ROUTE_TELEGRAM_STATUS)
     }
 
     pub fn telegram_pairing_challenge(
         &self,
     ) -> Result<TelegramChallengeDto, crate::error::TransportError> {
-        self.post_json(ROUTE_TELEGRAM_PAIRING_CHALLENGE, &serde_json::json!({}), None, "telegram.pairing.challenge", true)
+        self.post_json(
+            ROUTE_TELEGRAM_PAIRING_CHALLENGE,
+            &serde_json::json!({}),
+            None,
+            "telegram.pairing.challenge",
+            true,
+        )
     }
 
     pub fn telegram_pairing_complete(
         &self,
         req: &TelegramPairCompleteRequest,
     ) -> Result<TelegramPairCompleteResponse, crate::error::TransportError> {
-        self.post_json(ROUTE_TELEGRAM_PAIRING_COMPLETE, req, None, "telegram.pairing.complete", true)
+        self.post_json(
+            ROUTE_TELEGRAM_PAIRING_COMPLETE,
+            req,
+            None,
+            "telegram.pairing.complete",
+            true,
+        )
     }
 
     pub fn telegram_pairing_revoke(
