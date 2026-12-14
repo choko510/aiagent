@@ -984,7 +984,8 @@ class DeviceExecutor:
             raise ExecutorUnknown("DEVICE_GATEWAY_UNREACHABLE") from exc
 
         receipt = str(res["receipt"])[:120]
-        raw_result = res.get("result") if isinstance(res.get("result"), dict) else {}
+        raw_result_val = res.get("result")
+        raw_result: dict[str, Any] = raw_result_val if isinstance(raw_result_val, dict) else {}
         if str(args["operation"]) == "desktop_capture_roi":
             inline_b64 = raw_result.get("imagePngBase64")
             if isinstance(inline_b64, str) and len(inline_b64.encode("utf-8")) > _MAX_INLINE_SCREENSHOT_B64_BYTES:
