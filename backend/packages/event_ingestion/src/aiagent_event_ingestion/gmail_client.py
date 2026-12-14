@@ -932,29 +932,80 @@ class PostgresVaultGmailCredentialResolver(GmailCredentialResolver):
 
             store = PostgresConnectorStore(self._db)
             scope = ConnectorScope(tenant_id=tenant_id, owner_user_id=owner_user_id, workspace_id=workspace_id)
-            conn_rec = store.get_connection(scope, "google_gmail")
-            if (
-                conn_rec is None
-                or not conn_rec.enabled
-                or conn_rec.status != "active"
-                or conn_rec.revoked_at is not None
-            ):
-                return None
-            if not conn_rec.credential_ref:
-                return None
-            stored = store.get_sealed_credential(scope, conn_rec.credential_ref)
-            if stored is None:
-                return None
-            meta, nonce, ciphertext = stored
-            if meta.provider_id != "google_gmail" or meta.credential_type != "oauth2":
-                return None
-            if meta.state != "ACTIVE" or meta.revoked_at is not None or nonce is None or ciphertext is None:
-                return None
-            # Verify account identity binding when metadata records an account_id/subject.
-            conn_account = getattr(conn_rec, "account_id", None) or getattr(meta, "account_id", None)
-            if conn_account and account_id and str(conn_account) != str(account_id):
-                return None
-            scopes = tuple(set(meta.granted_scopes) & set(conn_rec.granted_scopes))
+            meta = None
+            nonce = None
+            ciphertext = None
+            conn_scopes: tuple[str, ...] = ()
+            used_narrow_rpc = False
+
+            # W4-I03 / H-FINAL-02: Prefer narrow SECURITY DEFINER RPC so `aiagent_relay` resolves
+            # Gmail OAuth2 credentials without direct SELECT on `agent.connector_credential_refs` (BE-P1-3).
+            try:
+                with self._db.tx(tenant=tenant_id) as rconn:
+                    has_rpc = rconn.execute(
+                        "SELECT to_regprocedure('agent.resolve_gmail_polling_credential(uuid,uuid,uuid)') IS NOT NULL AS ok"
+                    ).fetchone()
+                    if has_rpc is not None and bool(has_rpc["ok"]):
+                        used_narrow_rpc = True
+                        rrow = rconn.execute(
+                            "SELECT credential_ref, provider_id, credential_type, bound_origin,"
+                            "       conn_granted_scopes, cred_granted_scopes, secret_version,"
+                            "       key_version, sealed_nonce, sealed_ciphertext, expires_at"
+                            "  FROM agent.resolve_gmail_polling_credential(%s::uuid, %s::uuid, %s::uuid)",
+                            (tenant_id, owner_user_id, workspace_id),
+                        ).fetchone()
+                        if rrow is None:
+                            return None
+                        from aiagent_connectors.contracts import CredentialRefMetadata
+
+                        now_s = datetime.now(UTC).isoformat()
+                        meta = CredentialRefMetadata(
+                            credential_ref=str(rrow["credential_ref"]),
+                            tenant_id=tenant_id,
+                            owner_user_id=owner_user_id,
+                            workspace_id=workspace_id,
+                            provider_id=str(rrow["provider_id"]),
+                            credential_type=str(rrow["credential_type"]),
+                            bound_origin=str(rrow["bound_origin"] or ""),
+                            granted_scopes=tuple(rrow["cred_granted_scopes"] or ()),
+                            secret_version=int(rrow["secret_version"]),
+                            key_version=str(rrow["key_version"]),
+                            state="ACTIVE",
+                            expires_at=rrow["expires_at"].isoformat() if rrow["expires_at"] is not None else None,
+                            created_at=now_s,
+                            updated_at=now_s,
+                        )
+                        conn_scopes = tuple(rrow["conn_granted_scopes"] or ())
+                        nonce = bytes(rrow["sealed_nonce"])
+                        ciphertext = bytes(rrow["sealed_ciphertext"])
+            except Exception:
+                if used_narrow_rpc:
+                    raise
+
+            if not used_narrow_rpc:
+                conn_rec = store.get_connection(scope, "google_gmail")
+                if (
+                    conn_rec is None
+                    or not conn_rec.enabled
+                    or conn_rec.status != "active"
+                    or conn_rec.revoked_at is not None
+                ):
+                    return None
+                if not conn_rec.credential_ref:
+                    return None
+                stored = store.get_sealed_credential(scope, conn_rec.credential_ref)
+                if stored is None:
+                    return None
+                meta, nonce, ciphertext = stored
+                if meta.provider_id != "google_gmail" or meta.credential_type != "oauth2":
+                    return None
+                if meta.state != "ACTIVE" or meta.revoked_at is not None or nonce is None or ciphertext is None:
+                    return None
+                conn_account = getattr(conn_rec, "account_id", None) or getattr(meta, "account_id", None)
+                if conn_account and account_id and str(conn_account) != str(account_id):
+                    return None
+                conn_scopes = tuple(conn_rec.granted_scopes)
+            scopes = tuple(set(meta.granted_scopes) & set(conn_scopes))
             if GMAIL_READONLY_SCOPE not in set(scopes):
                 return GmailAuthGrant(
                     access_token="",
@@ -1053,7 +1104,10 @@ class PostgresVaultGmailCredentialResolver(GmailCredentialResolver):
             return "FAILED", None, None
 
         # Step 1: Claim single-flight refresh slot (transitions ACTIVE -> ROTATING).
+        # Under least-privilege `aiagent_relay` (BE-P1-3), direct table UPDATE is denied;
+        # use narrow SECURITY DEFINER `agent.rotate_gmail_polling_credential` instead.
         slot_claimed = False
+        relay_rpc_mode = False
         try:
             slot_status, slot_meta, slot_nonce, slot_ct = store.claim_refresh_slot(
                 scope,
@@ -1235,6 +1289,56 @@ class PostgresVaultGmailCredentialResolver(GmailCredentialResolver):
             register_secret(rotated_refresh)
 
         # Step 4 (R9-04): Re-verify connection/consent & credential revocation mid-refresh BEFORE persisting to Vault!
+        if relay_rpc_mode:
+            with self._db.tx(tenant=scope.tenant_id) as rconn:
+                rrow = rconn.execute(
+                    "SELECT credential_ref, conn_granted_scopes, cred_granted_scopes, secret_version"
+                    "  FROM agent.resolve_gmail_polling_credential(%s::uuid, %s::uuid, %s::uuid)",
+                    (scope.tenant_id, scope.owner_user_id, scope.workspace_id),
+                ).fetchone()
+            if rrow is None:
+                return "REVOKED", None, None
+            rscopes = set(rrow["conn_granted_scopes"] or ()) & set(rrow["cred_granted_scopes"] or ())
+            if required_scope not in rscopes:
+                return "REVOKED", None, None
+            new_version = int(meta.secret_version) + 1
+            new_mat = SecretMaterial(
+                credential_type=mat.credential_type,
+                _access_token=tok,
+                _refresh_token=eff_refresh,
+                client_id=mat.client_id,
+                _client_secret=client_secret,
+                token_type=mat.token_type,
+            )
+            new_aad = crypto.aad_for_credential(
+                scope,
+                meta.credential_ref,
+                meta.provider_id,
+                meta.bound_origin,
+                crypto.active_key_version,
+                new_version,
+            )
+            new_kv, new_nonce, new_ct = crypto.seal(new_mat.to_sealed_json(), new_aad)
+            with self._db.tx(tenant=scope.tenant_id) as rconn:
+                rot_row = rconn.execute(
+                    "SELECT agent.rotate_gmail_polling_credential("
+                    " %s::uuid, %s::uuid, %s::uuid, %s, %s, %s, %s, %s, %s::timestamptz) AS ver",
+                    (
+                        scope.tenant_id,
+                        scope.owner_user_id,
+                        scope.workspace_id,
+                        meta.credential_ref,
+                        int(meta.secret_version),
+                        new_nonce,
+                        new_ct,
+                        str(new_kv),
+                        new_exp_iso,
+                    ),
+                ).fetchone()
+            if rot_row is not None and int(rot_row["ver"] or 0) > 0:
+                return "OK", tok, new_exp_dt
+            return "FAILED", None, None
+
         fresh_conn = store.get_connection(scope, "google_gmail")
         if (
             fresh_conn is None

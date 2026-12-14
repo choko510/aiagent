@@ -322,3 +322,173 @@ GRANT SELECT ON agent.connector_quota_erasure_ledger TO aiagent_relay;
 DROP POLICY IF EXISTS connector_quota_erasure_ledger_relay_read ON agent.connector_quota_erasure_ledger;
 CREATE POLICY connector_quota_erasure_ledger_relay_read ON agent.connector_quota_erasure_ledger
   FOR SELECT TO aiagent_relay USING (true);
+-- ---------------------------------------------------------------------------
+-- W4-I03 / H-FINAL-01: Durable Telegram Reply Outbox (PENDING -> SENDING -> SENT|FAILED|UNKNOWN)
+-- ---------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS agent.telegram_reply_outbox (
+    reply_id uuid PRIMARY KEY,
+    tenant_id uuid NOT NULL,
+    owner_user_id uuid NOT NULL,
+    workspace_id uuid NOT NULL,
+    bot_ref text NOT NULL CHECK (length(bot_ref) BETWEEN 1 AND 128),
+    chat_id bigint NOT NULL,
+    idempotency_key text NOT NULL CHECK (length(idempotency_key) BETWEEN 1 AND 200),
+    bot_generation bigint NOT NULL DEFAULT 1,
+    pairing_generation bigint NOT NULL DEFAULT 0,
+    status text NOT NULL DEFAULT 'PENDING' CHECK (
+        status IN ('PENDING', 'SENDING', 'SENT', 'FAILED', 'UNKNOWN')
+    ),
+    claim_owner text,
+    claim_epoch bigint NOT NULL DEFAULT 0,
+    claimed_at timestamptz,
+    http_status integer,
+    error_code text,
+    created_at timestamptz NOT NULL DEFAULT now(),
+    updated_at timestamptz NOT NULL DEFAULT now(),
+    UNIQUE (tenant_id, bot_ref, idempotency_key),
+    FOREIGN KEY (tenant_id, owner_user_id, workspace_id)
+        REFERENCES agent.workspaces(tenant_id, owner_user_id, id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_telegram_reply_outbox_status
+    ON agent.telegram_reply_outbox (tenant_id, bot_ref, status, created_at DESC);
+
+ALTER TABLE agent.telegram_reply_outbox ENABLE ROW LEVEL SECURITY;
+ALTER TABLE agent.telegram_reply_outbox FORCE ROW LEVEL SECURITY;
+
+DROP POLICY IF EXISTS p_telegram_reply_outbox_tenant ON agent.telegram_reply_outbox;
+CREATE POLICY p_telegram_reply_outbox_tenant ON agent.telegram_reply_outbox
+    FOR ALL
+    TO aiagent_api, aiagent_runtime, aiagent_relay, aiagent_ops
+    USING (
+        current_user = 'aiagent_ops'
+        OR tenant_id = nullif(current_setting('aiagent.tenant_id', true), '')::uuid
+    )
+    WITH CHECK (
+        current_user = 'aiagent_ops'
+        OR tenant_id = nullif(current_setting('aiagent.tenant_id', true), '')::uuid
+    );
+
+GRANT SELECT, INSERT, UPDATE, DELETE ON agent.telegram_reply_outbox
+    TO aiagent_api, aiagent_runtime, aiagent_relay, aiagent_ops;
+
+-- ---------------------------------------------------------------------------
+-- W4-I03 / H-FINAL-02: Narrow SECURITY DEFINER Gmail Polling Credential Vault RPCs
+-- Preserves BE-P1-3: aiagent_relay NEVER receives direct SELECT/UPDATE on
+-- agent.connector_connections or agent.connector_credential_refs.
+-- ---------------------------------------------------------------------------
+CREATE OR REPLACE FUNCTION agent.resolve_gmail_polling_credential(
+    p_tenant_id uuid,
+    p_owner_user_id uuid,
+    p_workspace_id uuid
+) RETURNS TABLE(
+    credential_ref text,
+    provider_id text,
+    credential_type text,
+    bound_origin text,
+    conn_granted_scopes text[],
+    cred_granted_scopes text[],
+    secret_version integer,
+    key_version text,
+    sealed_nonce bytea,
+    sealed_ciphertext bytea,
+    expires_at timestamptz
+)
+LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = pg_catalog, agent AS $$
+BEGIN
+    IF current_user <> 'aiagent_ops' AND (
+        nullif(current_setting('aiagent.tenant_id', true), '')::uuid IS DISTINCT FROM p_tenant_id
+    ) THEN
+        RETURN;
+    END IF;
+    IF NOT agent.scope_active(p_tenant_id, p_owner_user_id, p_workspace_id) THEN
+        RETURN;
+    END IF;
+    RETURN QUERY
+    SELECT
+        r.credential_ref,
+        r.provider_id,
+        r.credential_type,
+        r.bound_origin,
+        c.granted_scopes AS conn_granted_scopes,
+        r.granted_scopes AS cred_granted_scopes,
+        r.secret_version,
+        r.key_version,
+        r.sealed_nonce,
+        r.sealed_ciphertext,
+        r.expires_at
+      FROM agent.connector_connections c
+      JOIN agent.connector_credential_refs r
+        ON r.tenant_id = c.tenant_id
+       AND r.credential_ref = c.credential_ref
+       AND r.owner_user_id = c.owner_user_id
+       AND r.workspace_id = c.workspace_id
+     WHERE c.tenant_id = p_tenant_id
+       AND c.owner_user_id = p_owner_user_id
+       AND c.workspace_id = p_workspace_id
+       AND c.provider_id = 'google_gmail'
+       AND c.enabled = true
+       AND c.status = 'active'
+       AND c.revoked_at IS NULL
+       AND r.provider_id = 'google_gmail'
+       AND r.credential_type = 'oauth2'
+       AND r.state = 'ACTIVE'
+       AND r.revoked_at IS NULL
+       AND r.sealed_nonce IS NOT NULL
+       AND r.sealed_ciphertext IS NOT NULL
+     LIMIT 1;
+END $$;
+REVOKE ALL ON FUNCTION agent.resolve_gmail_polling_credential(uuid, uuid, uuid) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION agent.resolve_gmail_polling_credential(uuid, uuid, uuid)
+    TO aiagent_relay, aiagent_api, aiagent_tool_gateway, aiagent_ops;
+
+CREATE OR REPLACE FUNCTION agent.rotate_gmail_polling_credential(
+    p_tenant_id uuid,
+    p_owner_user_id uuid,
+    p_workspace_id uuid,
+    p_credential_ref text,
+    p_expected_secret_version integer,
+    p_new_nonce bytea,
+    p_new_ciphertext bytea,
+    p_new_key_version text,
+    p_new_expires_at timestamptz
+) RETURNS integer
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, agent AS $$
+DECLARE
+    v_new_version integer;
+BEGIN
+    IF current_user <> 'aiagent_ops' AND (
+        nullif(current_setting('aiagent.tenant_id', true), '')::uuid IS DISTINCT FROM p_tenant_id
+    ) THEN
+        RAISE EXCEPTION 'TENANT_CONTEXT_MISMATCH';
+    END IF;
+    IF NOT agent.scope_active(p_tenant_id, p_owner_user_id, p_workspace_id) THEN
+        RAISE EXCEPTION 'SCOPE_INACTIVE';
+    END IF;
+
+    UPDATE agent.connector_credential_refs
+       SET secret_version = secret_version + 1,
+           key_version = p_new_key_version,
+           sealed_nonce = p_new_nonce,
+           sealed_ciphertext = p_new_ciphertext,
+           expires_at = p_new_expires_at,
+           updated_at = now()
+     WHERE tenant_id = p_tenant_id
+       AND owner_user_id = p_owner_user_id
+       AND workspace_id = p_workspace_id
+       AND credential_ref = p_credential_ref
+       AND provider_id = 'google_gmail'
+       AND credential_type = 'oauth2'
+       AND state = 'ACTIVE'
+       AND revoked_at IS NULL
+       AND secret_version = p_expected_secret_version
+     RETURNING secret_version INTO v_new_version;
+
+    RETURN coalesce(v_new_version, 0);
+END $$;
+REVOKE ALL ON FUNCTION agent.rotate_gmail_polling_credential(
+    uuid, uuid, uuid, text, integer, bytea, bytea, text, timestamptz
+) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION agent.rotate_gmail_polling_credential(
+    uuid, uuid, uuid, text, integer, bytea, bytea, text, timestamptz
+) TO aiagent_relay, aiagent_api, aiagent_tool_gateway, aiagent_ops;

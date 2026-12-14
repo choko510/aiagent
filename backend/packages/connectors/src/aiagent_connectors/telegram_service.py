@@ -24,6 +24,7 @@ import hmac
 import json
 import logging
 import os
+from aiagent_domain.ids import uuid7
 import secrets
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
@@ -290,16 +291,127 @@ class TelegramChannelService:
         bot_ref: str,
         chat_id: int,
         text: str,
+        idempotency_key: str | None = None,
+        claim_owner: str | None = None,
+        pairing_generation: int | None = None,
     ) -> TelegramReplyResult:
+        """Send a Telegram reply through durable `agent.telegram_reply_outbox` (W4-I03 / H-FINAL-01).
+
+        Acquires an atomic `PENDING -> SENDING` claim bound to `(claim_owner, claim_epoch,
+        bot_generation, pairing_generation)` before egress. Concurrent workers cannot send the
+        same reply twice; lost ACK / post-send crash transitions to `UNKNOWN`; unconditional
+        retry from `SENDING` or `UNKNOWN` is strictly forbidden.
+        """
+        eff_owner = (claim_owner or f"tg-worker:{os.getpid()}").strip()[:120]
         with self._db.tx(tenant=tenant_id) as c:
             row = c.execute(
-                "SELECT owner_user_id::text, workspace_id::text,"
+                "SELECT owner_user_id::text, workspace_id::text, config_generation,"
                 "       bot_token_nonce, bot_token_ciphertext, bot_token_key_id, api_base_url, active"
                 " FROM agent.telegram_bot_configs WHERE tenant_id=%s::uuid AND bot_ref=%s",
                 (tenant_id, bot_ref),
             ).fetchone()
-        if row is None or not bool(row["active"]):
-            return TelegramReplyResult(attempted=False, delivered=False, error_code="BOT_NOT_CONFIGURED")
+            if row is None or not bool(row["active"]):
+                return TelegramReplyResult(attempted=False, delivered=False, error_code="BOT_NOT_CONFIGURED")
+            bot_gen = int(row["config_generation"] or 1)
+            eff_pair_gen = pairing_generation
+            if eff_pair_gen is None:
+                prow = c.execute(
+                    "SELECT pairing_generation FROM agent.telegram_pairings"
+                    " WHERE tenant_id=%s::uuid AND bot_ref=%s AND chat_id=%s AND active=TRUE"
+                    " ORDER BY pairing_generation DESC LIMIT 1",
+                    (tenant_id, bot_ref, chat_id),
+                ).fetchone()
+                eff_pair_gen = int(prow["pairing_generation"]) if prow is not None else 0
+
+            eff_key = (
+                idempotency_key.strip()[:200]
+                if idempotency_key and idempotency_key.strip()
+                else f"reply:{bot_ref}:{chat_id}:{bot_gen}:{eff_pair_gen}:{uuid7()}"
+            )
+            c.execute(
+                """
+                INSERT INTO agent.telegram_reply_outbox (
+                    reply_id, tenant_id, owner_user_id, workspace_id, bot_ref, chat_id,
+                    idempotency_key, bot_generation, pairing_generation, status
+                ) VALUES (
+                    %s::uuid, %s::uuid, %s::uuid, %s::uuid, %s, %s,
+                    %s, %s, %s, 'PENDING'
+                )
+                ON CONFLICT (tenant_id, bot_ref, idempotency_key) DO NOTHING
+                """,
+                (
+                    uuid7(),
+                    tenant_id,
+                    str(row["owner_user_id"]),
+                    str(row["workspace_id"]),
+                    bot_ref,
+                    chat_id,
+                    eff_key,
+                    bot_gen,
+                    eff_pair_gen,
+                ),
+            )
+            claimed = c.execute(
+                """
+                UPDATE agent.telegram_reply_outbox
+                   SET status = 'SENDING',
+                       claim_owner = %s,
+                       claim_epoch = claim_epoch + 1,
+                       claimed_at = now(),
+                       updated_at = now()
+                 WHERE tenant_id = %s::uuid
+                   AND bot_ref = %s
+                   AND idempotency_key = %s
+                   AND status = 'PENDING'
+                   AND bot_generation = %s
+                   AND pairing_generation = %s
+                RETURNING reply_id::text, claim_epoch
+                """,
+                (eff_owner, tenant_id, bot_ref, eff_key, bot_gen, eff_pair_gen),
+            ).fetchone()
+            if claimed is None:
+                existing = c.execute(
+                    "SELECT status, bot_generation, pairing_generation, http_status, error_code"
+                    " FROM agent.telegram_reply_outbox"
+                    " WHERE tenant_id=%s::uuid AND bot_ref=%s AND idempotency_key=%s",
+                    (tenant_id, bot_ref, eff_key),
+                ).fetchone()
+                if existing is None:
+                    return TelegramReplyResult(attempted=False, delivered=False, error_code="REPLY_OUTBOX_MISSING")
+                st = str(existing["status"])
+                if st == "SENT":
+                    return TelegramReplyResult(
+                        attempted=False,
+                        delivered=True,
+                        http_status=existing.get("http_status") or 200,
+                        error_code="REPLY_ALREADY_SENT",
+                        outcome_unknown=False,
+                    )
+                if st in ("SENDING", "UNKNOWN"):
+                    return TelegramReplyResult(
+                        attempted=False,
+                        delivered=False,
+                        http_status=existing.get("http_status"),
+                        error_code=f"REPLY_IN_{st}_STATE",
+                        outcome_unknown=True,
+                    )
+                if int(existing["bot_generation"]) != bot_gen or int(existing["pairing_generation"]) != eff_pair_gen:
+                    return TelegramReplyResult(
+                        attempted=False,
+                        delivered=False,
+                        error_code="REPLY_GENERATION_MISMATCH",
+                        outcome_unknown=False,
+                    )
+                return TelegramReplyResult(
+                    attempted=False,
+                    delivered=False,
+                    http_status=existing.get("http_status"),
+                    error_code=str(existing.get("error_code") or f"REPLY_NOT_CLAIMABLE:{st}"),
+                    outcome_unknown=False,
+                )
+            reply_id = str(claimed["reply_id"])
+            claim_epoch = int(claimed["claim_epoch"])
+
         token = _decrypt_bot_token(
             nonce=row["bot_token_nonce"],
             ciphertext=row["bot_token_ciphertext"],
@@ -308,18 +420,49 @@ class TelegramChannelService:
             bot_ref=bot_ref,
         )
         if not token:
+            with self._db.tx(tenant=tenant_id) as c:
+                c.execute(
+                    "UPDATE agent.telegram_reply_outbox"
+                    " SET status='FAILED', error_code='BOT_TOKEN_MISSING', updated_at=now()"
+                    " WHERE tenant_id=%s::uuid AND reply_id=%s::uuid AND claim_owner=%s AND claim_epoch=%s",
+                    (tenant_id, reply_id, eff_owner, claim_epoch),
+                )
             return TelegramReplyResult(attempted=False, delivered=False, error_code="BOT_TOKEN_MISSING")
+
         safe_text = _redact_reply(text, bot_token=token)
-        status, resp, unknown = self._bot_api_call(
-            tenant_id=tenant_id,
-            owner_user_id=str(row["owner_user_id"]),
-            workspace_id=str(row["workspace_id"]),
-            api_base_url=str(row["api_base_url"] or DEFAULT_TELEGRAM_API_BASE),
-            bot_token=token,
-            method_name="sendMessage",
-            payload={"chat_id": chat_id, "text": safe_text},
-        )
+        try:
+            status, resp, unknown = self._bot_api_call(
+                tenant_id=tenant_id,
+                owner_user_id=str(row["owner_user_id"]),
+                workspace_id=str(row["workspace_id"]),
+                api_base_url=str(row["api_base_url"] or DEFAULT_TELEGRAM_API_BASE),
+                bot_token=token,
+                method_name="sendMessage",
+                payload={"chat_id": chat_id, "text": safe_text},
+            )
+        except Exception:
+            with self._db.tx(tenant=tenant_id) as c:
+                c.execute(
+                    "UPDATE agent.telegram_reply_outbox"
+                    " SET status='UNKNOWN', error_code='TELEGRAM_POST_SEND_EXCEPTION', updated_at=now()"
+                    " WHERE tenant_id=%s::uuid AND reply_id=%s::uuid AND claim_owner=%s AND claim_epoch=%s",
+                    (tenant_id, reply_id, eff_owner, claim_epoch),
+                )
+            return TelegramReplyResult(
+                attempted=True,
+                delivered=False,
+                error_code="TELEGRAM_POST_SEND_EXCEPTION",
+                outcome_unknown=True,
+            )
+
         if unknown:
+            with self._db.tx(tenant=tenant_id) as c:
+                c.execute(
+                    "UPDATE agent.telegram_reply_outbox"
+                    " SET status='UNKNOWN', http_status=%s, error_code='TELEGRAM_DELIVERY_UNKNOWN', updated_at=now()"
+                    " WHERE tenant_id=%s::uuid AND reply_id=%s::uuid AND claim_owner=%s AND claim_epoch=%s",
+                    (status, tenant_id, reply_id, eff_owner, claim_epoch),
+                )
             return TelegramReplyResult(
                 attempted=True,
                 delivered=False,
@@ -327,12 +470,22 @@ class TelegramChannelService:
                 error_code="TELEGRAM_DELIVERY_UNKNOWN",
                 outcome_unknown=True,
             )
+
         ok = status == 200 and bool(resp.get("ok", True))
+        final_status = "SENT" if ok else "FAILED"
+        final_err = None if ok else f"TELEGRAM_HTTP_{status}"
+        with self._db.tx(tenant=tenant_id) as c:
+            c.execute(
+                "UPDATE agent.telegram_reply_outbox"
+                " SET status=%s, http_status=%s, error_code=%s, updated_at=now()"
+                " WHERE tenant_id=%s::uuid AND reply_id=%s::uuid AND claim_owner=%s AND claim_epoch=%s",
+                (final_status, status, final_err, tenant_id, reply_id, eff_owner, claim_epoch),
+            )
         return TelegramReplyResult(
             attempted=True,
             delivered=ok,
             http_status=status,
-            error_code=None if ok else f"TELEGRAM_HTTP_{status}",
+            error_code=final_err,
             outcome_unknown=False,
         )
 
@@ -863,6 +1016,8 @@ class TelegramChannelService:
             bot_ref=bot_ref,
             chat_id=chat_id,
             text=f"Paired successfully (bot={bot_ref}, generation={pair_gen}).",
+            idempotency_key=f"pair:{chat_id}:{pair_gen}",
+            pairing_generation=pair_gen,
         )
         return {
             "paired": True,
@@ -1280,7 +1435,7 @@ class TelegramChannelService:
                 skipped += 1
                 continue
 
-            reply = self.send_reply(tenant_id=tenant_id, bot_ref=b_ref, chat_id=cid, text=txt)
+            reply = self.send_reply(tenant_id=tenant_id, bot_ref=b_ref, chat_id=cid, text=txt, idempotency_key=f"upd:{uid}:{_sha256_str(txt)[:16]}", claim_owner=f"reconciler:{os.getpid()}", pairing_generation=int(pg) if pg is not None else None)
             rep_state = "SENT" if reply.delivered else ("UNKNOWN" if reply.outcome_unknown else "FAILED")
             self._update_reply_status_cas(
                 tenant_id=tenant_id,
@@ -1507,7 +1662,7 @@ class TelegramChannelService:
                 )
             raise
 
-        reply = self.send_reply(tenant_id=tenant_id, bot_ref=bot_ref, chat_id=chat_id, text=reply_text)
+        reply = self.send_reply(tenant_id=tenant_id, bot_ref=bot_ref, chat_id=chat_id, text=reply_text, idempotency_key=f"upd:{update_id}:reply", claim_owner=worker_id)
         rep_state = "SENT" if reply.delivered else ("UNKNOWN" if reply.outcome_unknown else "FAILED")
         self._update_reply_status_cas(
             tenant_id=tenant_id,
@@ -1924,7 +2079,7 @@ class TelegramChannelService:
             raise TelegramChannelError("COMMAND_EXECUTION_RETRYABLE", http_status=503, retryable=True) from exc
 
         if send_bot_reply:
-            reply = self.send_reply(tenant_id=tenant_id, bot_ref=bot_ref, chat_id=chat_id, text=reply_text)
+            reply = self.send_reply(tenant_id=tenant_id, bot_ref=bot_ref, chat_id=chat_id, text=reply_text, idempotency_key=f"upd:{update_id}:reply", claim_owner=worker_id)
             rep_state = "SENT" if reply.delivered else ("UNKNOWN" if reply.outcome_unknown else "FAILED")
             self._update_reply_status_cas(
                 tenant_id=tenant_id,

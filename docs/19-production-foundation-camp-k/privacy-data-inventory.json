@@ -573,7 +573,8 @@
         "agent.telegram_pairings",
         "agent.telegram_pairing_challenges",
         "agent.telegram_approval_callbacks",
-        "agent.telegram_seen_updates"
+        "agent.telegram_seen_updates",
+        "agent.telegram_reply_outbox"
       ],
       "secret_redaction_rule": "scrub_keys_and_tokens",
       "description": "Event subscriptions, scheduled watches, change baselines, and automation campaign definitions.",
@@ -596,7 +597,8 @@
         "agent.telegram_pairings",
         "agent.telegram_pairing_challenges",
         "agent.telegram_approval_callbacks",
-        "agent.telegram_seen_updates"
+        "agent.telegram_seen_updates",
+        "agent.telegram_reply_outbox"
       ]
     },
     {

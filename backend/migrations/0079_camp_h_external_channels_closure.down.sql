@@ -1,3 +1,6 @@
+DROP FUNCTION IF EXISTS agent.rotate_gmail_polling_credential(uuid, uuid, uuid, text, integer, bytea, bytea, text, timestamptz);
+DROP FUNCTION IF EXISTS agent.resolve_gmail_polling_credential(uuid, uuid, uuid);
+DROP TABLE IF EXISTS agent.telegram_reply_outbox CASCADE;
 DROP POLICY IF EXISTS connector_quota_erasure_ledger_relay_read ON agent.connector_quota_erasure_ledger;
 REVOKE SELECT ON agent.connector_quota_erasure_ledger FROM aiagent_relay;
 DROP POLICY IF EXISTS connector_quota_cooldowns_relay_all ON agent.connector_quota_cooldowns;

@@ -592,6 +592,7 @@ PRIVACY_DATA_INVENTORY: tuple[PrivacyStoreDescriptor, ...] = (
             "agent.telegram_pairings",
             "agent.telegram_pairing_challenges",
             "agent.telegram_approval_callbacks",
+            "agent.telegram_reply_outbox",
             "agent.telegram_seen_updates",
         ),
         secret_redaction_rule="scrub_keys_and_tokens",  # noqa: S106
@@ -8243,6 +8244,12 @@ def erase_external_channel_and_ordering_data(
             (tenant_id, owner_user_id),
         )
         counts["telegram_pairing_challenges"] = int(r.rowcount or 0)
+    if _can_query_table(conn, "agent.telegram_reply_outbox", "DELETE"):
+        r = conn.execute(
+            "DELETE FROM agent.telegram_reply_outbox WHERE tenant_id=%s::uuid AND owner_user_id=%s::uuid",
+            (tenant_id, owner_user_id),
+        )
+        counts["telegram_reply_outbox"] = int(r.rowcount or 0)
     if _can_query_table(conn, "agent.telegram_bot_configs", "DELETE"):
         r = conn.execute(
             "DELETE FROM agent.telegram_bot_configs WHERE tenant_id=%s::uuid AND owner_user_id=%s::uuid",
