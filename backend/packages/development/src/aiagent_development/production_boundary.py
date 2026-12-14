@@ -934,8 +934,12 @@ class GatewayGitAuthorityAdapter(GitProviderPort):
         dev_git_rpc: Any = None,
         cycle_id: str | None = None,
         plan_ref: str | None = None,
+        patch_artifact_db: Database | None = None,
+        git_patch_keys: Any | None = None,
     ) -> None:
         self._db = db
+        self._patch_artifact_db = patch_artifact_db or db
+        self._git_patch_keys = git_patch_keys
         self._tool_gateway = tool_gateway
         self._claim = claim
         self._scope = scope
@@ -945,6 +949,101 @@ class GatewayGitAuthorityAdapter(GitProviderPort):
         self._patches: dict[str, tuple[str, dict[str, str], str]] = {}
         self._committed_diffs: dict[str, str] = {}
         self._head_sha: str = scope.base_sha
+
+    def _resolve_git_patch_keys(self) -> Any | None:
+        if self._git_patch_keys is not None:
+            return self._git_patch_keys
+        try:
+            from aiagent_gateways.context_keys import KeyRing  # noqa: PLC0415
+
+            raw = os.environ.get("AIAGENT_GIT_PATCH_KEYS", "").strip()
+            if raw:
+                data = json.loads(raw)
+                keys = {str(k): bytes.fromhex(str(v)) for k, v in dict(data["keys"]).items()}
+                self._git_patch_keys = KeyRing(keys=keys, active=str(data["active"]))
+                return self._git_patch_keys
+        except (ValueError, KeyError, TypeError, ImportError):
+            return None
+        return None
+
+    def materialize_git_patch_artifact(
+        self,
+        scope: ProjectScope,
+        run: RunFence,
+        *,
+        patch_id: str,
+        base_sha: str,
+        diff_sha256: str,
+        paths: Sequence[str],
+        diff_bytes: bytes,
+        binding: Mapping[str, Any],
+    ) -> bool:
+        """Encrypt and persist a canonical `agent.git_patch_artifacts` row bound to RepoBinding & RunFence."""
+        keys = self._resolve_git_patch_keys()
+        if keys is None or not diff_bytes:
+            return False
+        from aiagent_gateways.git_patch_artifacts import git_patch_aad  # noqa: PLC0415
+
+        key_id = str(keys.active)
+        nonce = secrets.token_bytes(12)
+        row_meta: dict[str, Any] = {
+            "tenant_id": scope.tenant_id,
+            "id": patch_id,
+            "owner_user_id": scope.owner_user_id,
+            "workspace_id": scope.workspace_id,
+            "binding_id": str(binding["binding_id"]),
+            "binding_generation": int(binding["binding_generation"]),
+            "cycle_id": self._cycle_id,
+            "task_id": run.task_id,
+            "run_id": run.run_id,
+            "parent_sha": base_sha,
+            "diff_sha256": diff_sha256,
+            "paths": list(paths),
+            "byte_length": len(diff_bytes),
+            "key_id": key_id,
+        }
+        aad = git_patch_aad(row_meta)
+        ciphertext = keys.cipher(key_id).encrypt(nonce, diff_bytes, aad)
+        with self._patch_artifact_db.tx(tenant=scope.tenant_id) as conn:
+            cyc = conn.execute(
+                "SELECT 1 FROM agent.dev_cycles WHERE tenant_id = %s::uuid AND id = %s LIMIT 1",
+                (scope.tenant_id, self._cycle_id),
+            ).fetchone()
+            if cyc is None:
+                return False
+            conn.execute(
+                """
+                INSERT INTO agent.git_patch_artifacts (
+                    tenant_id, id, owner_user_id, workspace_id, binding_id, binding_generation,
+                    cycle_id, task_id, run_id, parent_sha, diff_sha256, paths, byte_length,
+                    key_id, nonce, ciphertext, active
+                ) VALUES (
+                    %s::uuid, %s::uuid, %s::uuid, %s::uuid, %s::uuid, %s,
+                    %s, %s::uuid, %s::uuid, %s, %s, %s, %s,
+                    %s, %s, %s, true
+                )
+                ON CONFLICT (tenant_id, id) DO NOTHING
+                """,
+                (
+                    scope.tenant_id,
+                    patch_id,
+                    scope.owner_user_id,
+                    scope.workspace_id,
+                    str(binding["binding_id"]),
+                    int(binding["binding_generation"]),
+                    self._cycle_id,
+                    run.task_id,
+                    run.run_id,
+                    base_sha,
+                    diff_sha256,
+                    list(paths),
+                    len(diff_bytes),
+                    key_id,
+                    nonce,
+                    ciphertext,
+                ),
+            )
+        return True
 
     def _verify_active_binding(self, scope: ProjectScope) -> dict[str, Any]:
         if scope.tenant_id != self._claim.tenant_id or scope.owner_user_id != self._claim.owner_user_id:
@@ -978,7 +1077,7 @@ class GatewayGitAuthorityAdapter(GitProviderPort):
         base_sha: str,
         files: Mapping[str, str],
     ) -> PatchArtifact:
-        self._verify_active_binding(scope)
+        binding = self._verify_active_binding(scope)
         require_sha(base_sha)
         if not files:
             raise InvalidEvidence("patch files must not be empty")
@@ -989,19 +1088,19 @@ class GatewayGitAuthorityAdapter(GitProviderPort):
             if safe_rel.startswith(".git/") or safe_rel == ".git":
                 raise ScopeDenied(f"GIT_INTERNAL_PATH_FORBIDDEN:{safe_rel}")
             cleaned[safe_rel] = str(content)
-            diff_parts.append(f"diff --git a/{safe_rel} b/{safe_rel}\n--- a/{safe_rel}\n+++ b/{safe_rel}\n")
-            for line in str(content).splitlines():
+            lines = str(content).splitlines()
+            diff_parts.append(
+                f"diff --git a/{safe_rel} b/{safe_rel}\n"
+                f"new file mode 100644\n"
+                f"--- /dev/null\n"
+                f"+++ b/{safe_rel}\n"
+                f"@@ -0,0 +1,{max(1, len(lines))} @@\n"
+            )
+            for line in lines:
                 diff_parts.append(f"+{line}\n")
         diff_text = "".join(diff_parts)
-        patch_digest = sha256_hex(
-            {
-                "tenant": scope.tenant_id,
-                "repo": scope.repository,
-                "branch": scope.branch,
-                "base": base_sha,
-                "files": cleaned,
-            }
-        )
+        diff_bytes = diff_text.encode("utf-8")
+        patch_digest = hashlib.sha256(diff_bytes).hexdigest()
         paths_list = sorted(cleaned.keys())
         # Durably persist patch payload + diff with canonical UUIDv7 patch_id (required by admit_git_operation)
         # while staying idempotent for identical (tenant_id, run_id, diff_sha256).
@@ -1046,6 +1145,16 @@ class GatewayGitAuthorityAdapter(GitProviderPort):
                         diff_text,
                     ),
                 )
+        self.materialize_git_patch_artifact(
+            scope,
+            run,
+            patch_id=patch_uuid,
+            base_sha=base_sha,
+            diff_sha256=patch_digest,
+            paths=paths_list,
+            diff_bytes=diff_bytes,
+            binding=binding,
+        )
         self._patches[patch_uuid] = (base_sha, cleaned, diff_text)
         return PatchArtifact(
             artifact_ref=patch_uuid,
@@ -1123,6 +1232,16 @@ class GatewayGitAuthorityAdapter(GitProviderPort):
         base_sha, _files, diff_text = self._load_persisted_patch(scope, patch)
         if base_sha != expected_head_sha:
             raise StaleReference("PATCH_BASE_SHA_MISMATCH")
+        self.materialize_git_patch_artifact(
+            scope,
+            patch.run,
+            patch_id=patch.artifact_ref,
+            base_sha=base_sha,
+            diff_sha256=patch.diff_sha256,
+            paths=patch.paths,
+            diff_bytes=diff_text.encode("utf-8"),
+            binding=binding,
+        )
 
         rpc_target = self._dev_git_rpc or self._tool_gateway
         if rpc_target is None:
@@ -1218,17 +1337,21 @@ class GatewayGitAuthorityAdapter(GitProviderPort):
             raise EffectUnknown("GIT_COMMIT_RECEIPT_MISSING")
         require_sha(commit_sha)
         self._head_sha = commit_sha
-        if diff_text:
-            self._committed_diffs[commit_sha] = diff_text
-        # Persist commit_sha + receipt_ref back to durable patch record for crash/restart read_diff.
+        actual_commit_diff = str(
+            payload.get("commitDiff") or payload.get("commit_diff") or payload.get("diffText") or ""
+        ).strip()
+        persisted_diff = actual_commit_diff or diff_text
+        if persisted_diff:
+            self._committed_diffs[commit_sha] = persisted_diff
+        # Persist commit_sha + receipt_ref + actual commit diff back to durable patch record for Reviewer & restart.
         with self._db.tx(tenant=scope.tenant_id) as conn:
             conn.execute(
                 """
                 UPDATE agent.dev_git_patches
-                   SET commit_sha = %s, receipt_ref = %s, updated_at = now()
+                   SET commit_sha = %s, receipt_ref = %s, diff_text = %s, updated_at = now()
                  WHERE tenant_id = %s::uuid AND patch_id = %s::uuid
                 """,
-                (commit_sha, receipt_ref, scope.tenant_id, patch.artifact_ref),
+                (commit_sha, receipt_ref, persisted_diff, scope.tenant_id, patch.artifact_ref),
             )
         return CommitEvidence(
             parent_sha=expected_head_sha,

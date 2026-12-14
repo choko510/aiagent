@@ -2621,7 +2621,29 @@ impl DeviceService {
     ) -> Result<u64, ServiceError> {
         let epoch = self.supervisor.advance_epoch_and_shutdown_prior();
 
+        // FINAL-02: Auto-wire canonical HttpScreenshotArtifactUploader bound to DeviceIdentity on normal startup.
+        let startup_uploader: Option<Arc<dyn ScreenshotArtifactUploader>> =
+            crate::artifact_uploader::derive_http_api_base_from_ws(&endpoint.connect_url)
+                .ok()
+                .and_then(|api_base| {
+                    let token = std::env::var("AIAGENT_DEVICE_API_TOKEN")
+                        .ok()
+                        .filter(|t| !t.trim().is_empty())
+                        .unwrap_or_else(|| "device-authenticated-session".to_string());
+                    let mut up = crate::artifact_uploader::HttpScreenshotArtifactUploader::new(
+                        &api_base, token,
+                    )
+                    .ok()?;
+                    if let Ok(id) = identity_provider.load_identity() {
+                        up = up.with_device_identity(Arc::new(id));
+                    }
+                    Some(Arc::new(up) as Arc<dyn ScreenshotArtifactUploader>)
+                });
+
         let (handler, control, initial_cap_rev) = self.with_core(|c| {
+            if c.driver_ctx.screenshot_uploader.is_none() {
+                c.driver_ctx.screenshot_uploader = startup_uploader.clone();
+            }
             let (h, ctrl) = c.attach_gateway_runtime_with_online(
                 endpoint.connect_url.clone(),
                 server_verifying_key,

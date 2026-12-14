@@ -32,11 +32,13 @@ import shutil
 import subprocess
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import psycopg
 import pytest
-from aiagent_api.device_routes import build_device_router
+from aiagent_api.development_routes import register_development_routes
+from aiagent_api.device_routes import build_device_router, device_screenshot_receipt_bytes
 from aiagent_connectors.contracts import ConnectionRecord, ConnectorScope, CredentialRefMetadata
 from aiagent_connectors.credentials import CredentialVaultCrypto, SecretMaterial
 from aiagent_connectors.quota import (
@@ -50,16 +52,21 @@ from aiagent_core import admin, commands, control, migrate, privacy
 from aiagent_core.commands import Scope
 from aiagent_core.db import Database
 from aiagent_core.privacy import PrivacyService
+from aiagent_development.advanced_factory import CellCandidateTournamentExecutor
 from aiagent_development.contracts import (
+    ExecutionRequest,
+    PatchArtifact,
     ProjectScope,
     RunFence,
 )
 from aiagent_development.model_driver import RootRunBudgetLedger
 from aiagent_development.production_boundary import (
+    DevFixtureCommandExecutor,
     GatewayGitAuthorityAdapter,
 )
 from aiagent_domain import uuid7
 from aiagent_event_ingestion.gmail_client import PostgresVaultGmailCredentialResolver
+from aiagent_gateways.context_keys import KeyRing
 from aiagent_gateways.device_dispatch import (
     build_signed_handoff_restore_receipt,
 )
@@ -70,6 +77,7 @@ from aiagent_gateways.device_routing import (
     PostgresDeviceRoutingStore,
 )
 from aiagent_gateways.executors import ExecutorFailed
+from aiagent_gateways.git_patch_artifacts import fetch_git_patch
 from aiagent_gateways.model_gateway import ModelGateway, Route, RouteRates, SealedModelRequest
 from aiagent_gateways.tool_gateway import ToolGateway
 from conftest import PG, drop_database, make_database
@@ -350,10 +358,15 @@ def test_scenario_a_gmail_relay_event_dev_git_and_telegram_outbox(
         api_db.close()
         relay_db.close()
 
-    # 2) Canonical Dev Git Proposal via GatewayGitAuthorityAdapter + strict ToolGateway NOT_IN_HEAD.
+    # 2) FINAL-01: Canonical Dev Git Proposal via GatewayGitAuthorityAdapter + auto-encrypted
+    #    agent.git_patch_artifacts (NO manual INSERT!) + real fetch_git_patch + git apply + real commitDiff.
     repo_dir = tmp_path / "repo"
     base_sha = _init_git_repo(repo_dir)
     repo_id = uuid7()
+    git_patch_keys = KeyRing({"vk1": secrets.token_bytes(32)}, "vk1")
+    tg_db = Database(role_urls["aiagent_tool_gateway"])
+    ops_db = Database(role_urls["aiagent_ops"])
+    applied_patches: list[bytes] = []
 
     class _RealGitCommitExecutor:
         def __init__(self) -> None:
@@ -377,8 +390,32 @@ def test_scenario_a_gmail_relay_event_dev_git_and_telegram_outbox(
             }
 
         async def execute(self, effect_key: str, args: dict[str, Any], permit: str | None) -> dict[str, Any]:
+            import time
+
             del effect_key, permit
-            (repo_dir / "app.py").write_text("VALUE = 42\n", encoding="utf-8")
+            # FINAL-01: Decrypt & verify canonical git_patch_artifacts via aiagent_tool_gateway, then apply real patch!
+            verified = fetch_git_patch(
+                tg_db,
+                claim,
+                git_patch_keys,
+                str(args["patchId"]),
+                workspace_id=sc.workspace_id,
+                binding_id=str(args["bindingId"]),
+                binding_generation=int(args["bindingGeneration"]),
+                cycle_id=str(args["cycleId"]),
+                plan_ref=str(args["planRef"]),
+                deadline=time.monotonic() + 30.0,
+            )
+            assert verified.digest == str(args["patchSha256"])
+            applied_patches.append(verified.data)
+            # Apply the real decrypted unified diff to the repository (never a fixed hardcoded write!)
+            subprocess.run(
+                ["git", "apply", "--whitespace=nowarn", "-"],
+                input=verified.data,
+                cwd=repo_dir,
+                check=True,
+                capture_output=True,
+            )
             subprocess.run(["git", "add", "-A"], cwd=repo_dir, check=True, capture_output=True)
             subprocess.run(
                 ["git", "commit", "-m", str(args.get("message") or "w4 commit")],
@@ -387,13 +424,22 @@ def test_scenario_a_gmail_relay_event_dev_git_and_telegram_outbox(
                 capture_output=True,
             )
             new_sha = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo_dir, text=True).strip()
-            return {"commit_sha": new_sha, "commitSha": new_sha, "receiptRef": f"git-receipt:{new_sha[:12]}"}
+            real_diff = subprocess.check_output(
+                ["git", "diff", f"{args['parent']}..{new_sha}"],
+                cwd=repo_dir,
+                text=True,
+            )
+            return {
+                "commit_sha": new_sha,
+                "commitSha": new_sha,
+                "commitDiff": real_diff,
+                "receiptRef": f"git-receipt:{new_sha[:12]}",
+            }
 
         async def query(self, effect_key: str, permit: str | None = None) -> dict[str, Any] | None:
             del effect_key, permit
             return None
 
-    tg_db = Database(role_urls["aiagent_tool_gateway"])
     tool_gateway = ToolGateway(
         tg_db,
         executors={"git_commit": _RealGitCommitExecutor()},
@@ -429,6 +475,8 @@ def test_scenario_a_gmail_relay_event_dev_git_and_telegram_outbox(
         scope=project_scope,
         dev_git_rpc=None,
         cycle_id=cycle_id,
+        patch_artifact_db=ops_db,
+        git_patch_keys=git_patch_keys,
     )
     run_fence = RunFence(
         task_id=claim.task_id,
@@ -442,10 +490,9 @@ def test_scenario_a_gmail_relay_event_dev_git_and_telegram_outbox(
         project_scope,
         run_fence,
         base_sha,
-        {"app.py": "VALUE = 42\n"},
+        {"feature_w4.py": "VALUE = 99\n"},
     )
-    # Register canonical dev_cycle & git_patch_artifact so PostgreSQL's strict
-    # agent.git_operation_admit SECURITY DEFINER gate verifies full authority chain.
+    # Register canonical dev_cycle (agent.git_patch_artifacts was auto-encrypted & inserted by prepare_patch!)
     cycle_json = {
         "patch": {
             "artifact_ref": patch.artifact_ref,
@@ -455,15 +502,15 @@ def test_scenario_a_gmail_relay_event_dev_git_and_telegram_outbox(
         },
         "plan": {
             "plan_ref": adapter._plan_ref,
-            "goal_revision": str(claim.goal_revision),
+            "goal_revision": int(claim.goal_revision),
         },
         "run": {
             "task_id": claim.task_id,
             "run_id": claim.run_id,
-            "goal_revision": str(claim.goal_revision),
-            "lease_epoch": str(claim.lease_epoch),
+            "goal_revision": int(claim.goal_revision),
+            "lease_epoch": int(claim.lease_epoch),
             "worker_ref": claim.worker_ref,
-            "restore_incarnation": str(claim.restore_incarnation),
+            "restore_incarnation": int(claim.restore_incarnation),
         },
     }
     with db.tx(tenant=sc.tenant_id) as cur:
@@ -484,44 +531,29 @@ def test_scenario_a_gmail_relay_event_dev_git_and_telegram_outbox(
                 json.dumps(cycle_json),
             ),
         )
-        raw_patch = b"diff --git a/app.py b/app.py\n+VALUE = 42\n"
-        cur.execute(
-            """
-            INSERT INTO agent.git_patch_artifacts
-              (tenant_id, id, owner_user_id, workspace_id, binding_id, binding_generation,
-               cycle_id, task_id, run_id, parent_sha, diff_sha256, paths, byte_length,
-               key_id, nonce, ciphertext, active)
-            VALUES (%s::uuid, %s::uuid, %s::uuid, %s::uuid, %s::uuid, 1,
-                    %s, %s::uuid, %s::uuid, %s, %s, %s, %s, 'vk1', %s, %s, true)
-            """,
-            (
-                sc.tenant_id,
-                patch.artifact_ref,
-                sc.user_id,
-                sc.workspace_id,
-                binding_id,
-                cycle_id,
-                claim.task_id,
-                claim.run_id,
-                patch.parent_sha,
-                patch.diff_sha256,
-                list(patch.paths),
-                len(raw_patch),
-                secrets.token_bytes(12),
-                raw_patch + secrets.token_bytes(16),
-            ),
-        )
     from aiagent_development.contracts import InvalidEvidence
 
-    # First submission MUST hit human approval gate (WAITING_APPROVAL) after passing strict NOT_IN_HEAD!
+    # First submission auto-materializes encrypted agent.git_patch_artifacts from dev_git_patches,
+    # passes strict NOT_IN_HEAD, and hits human approval gate (PENDING_APPROVAL)!
     with pytest.raises(InvalidEvidence, match="PENDING_APPROVAL"):
         adapter.commit_patch(
             project_scope,
             patch,
             base_sha,
             intent_ref="w4-e2e-intent-1",
-            message="feat: update value to 42",
+            message="feat: update value to 99",
         )
+
+    # Verify GatewayGitAuthorityAdapter auto-populated agent.git_patch_artifacts with encrypted ciphertext.
+    with db.tx(tenant=sc.tenant_id) as cur:
+        gpa = cur.execute(
+            "SELECT diff_sha256, key_id, byte_length FROM agent.git_patch_artifacts WHERE tenant_id=%s::uuid AND id=%s::uuid",
+            (sc.tenant_id, patch.artifact_ref),
+        ).fetchone()
+        assert gpa is not None
+        assert gpa["diff_sha256"] == patch.diff_sha256
+        assert gpa["key_id"] == "vk1"
+        assert int(gpa["byte_length"]) > 0
 
     # Owner approves the bound git.commit request via canonical commands.decide_approval.
     with db.tx(tenant=sc.tenant_id) as cur:
@@ -545,7 +577,7 @@ def test_scenario_a_gmail_relay_event_dev_git_and_telegram_outbox(
     )
 
     # Instantiate a fresh adapter with empty in-memory patch cache (simulating worker restart)
-    # to prove DB-backed patch durability in agent.dev_git_patches + idempotent proposal reuse.
+    # to prove DB-backed patch durability + real git apply of decrypted patch artifact.
     adapter2 = GatewayGitAuthorityAdapter(
         db=db,
         tool_gateway=tool_gateway,
@@ -553,17 +585,22 @@ def test_scenario_a_gmail_relay_event_dev_git_and_telegram_outbox(
         scope=project_scope,
         dev_git_rpc=None,
         cycle_id=adapter._cycle_id,
+        patch_artifact_db=ops_db,
+        git_patch_keys=git_patch_keys,
     )
     commit_ev = adapter2.commit_patch(
         project_scope,
         patch,
         base_sha,
         intent_ref="w4-e2e-intent-1",
-        message="feat: update value to 42",
+        message="feat: update value to 99",
     )
     assert commit_ev.commit_sha and commit_ev.commit_sha != base_sha
+    assert len(applied_patches) == 1
+    assert b"+VALUE = 99" in applied_patches[0]
+    assert (repo_dir / "feature_w4.py").read_text(encoding="utf-8") == "VALUE = 99\n"
 
-    # Verify canonical run_checkpoints proposal + dev_git_patches persisted durably in PG.
+    # Verify canonical run_checkpoints proposal + dev_git_patches persisted actual commit diff in PG.
     with db.tx() as cur:
         cp_rows = cur.execute(
             """
@@ -585,9 +622,10 @@ def test_scenario_a_gmail_relay_event_dev_git_and_telegram_outbox(
         ).fetchone()
         assert patch_row is not None
         assert patch_row["commit_sha"] == commit_ev.commit_sha
-        assert "VALUE = 42" in patch_row["diff_text"]
+        assert "+VALUE = 99" in patch_row["diff_text"]
+        assert "feature_w4.py" in patch_row["diff_text"]
 
-    # Crash/restart proof: fresh GatewayGitAuthorityAdapter with zero in-memory state reads diff from DB.
+    # Crash/restart proof: fresh GatewayGitAuthorityAdapter with zero in-memory state feeds real commit diff to Reviewer.
     restarted_adapter = GatewayGitAuthorityAdapter(
         db=db,
         tool_gateway=tool_gateway,
@@ -596,7 +634,9 @@ def test_scenario_a_gmail_relay_event_dev_git_and_telegram_outbox(
         dev_git_rpc=None,
     )
     recovered_diff = restarted_adapter.read_diff(project_scope, base_sha, commit_ev.commit_sha)
-    assert "VALUE = 42" in recovered_diff
+    assert "+VALUE = 99" in recovered_diff
+    assert "feature_w4.py" in recovered_diff
+    ops_db.close()
 
     # Strict ToolGateway NOT_IN_HEAD verification must NOT be relaxed for unrecorded call_id.
     import asyncio
@@ -703,6 +743,233 @@ def test_scenario_a_gmail_relay_event_dev_git_and_telegram_outbox(
     )
     assert res_unk_retry.delivered is False
     assert len(sent_payloads) == 2
+
+
+def test_scenario_a2_production_tournament_via_real_api_and_attested_cell(
+    w4_db: tuple[str, Database, dict[str, str]],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """FINAL-01: Production Tournament gated on Attested Cell + Candidate Snapshot Authority (no direct worktree)."""
+    owner_url, db, _role_urls = w4_db
+    sc, task_id, run_id, claim = _seed_tenant_and_run(owner_url, db)
+    repo_dir = tmp_path / "tournament-repo"
+    base_sha = _init_git_repo(repo_dir)
+    project_id = uuid7()
+
+    app = FastAPI()
+    register_development_routes(app, get_db=lambda: db, scope_dep=lambda: sc)
+    client = TestClient(app)
+
+    monkeypatch.setenv("AIAGENT_PROFILE", "test")
+    monkeypatch.setenv("AIAGENT_DEVELOPMENT_ENABLED", "1")
+    tourn_binding_id = uuid7()
+    with db.tx(tenant=sc.tenant_id) as cur:
+        cur.execute(
+            """
+            INSERT INTO agent.repository_bindings
+              (tenant_id, id, owner_user_id, workspace_id, repository_ref,
+               approved_branch, approved_commit, workspace_revision, generation, approval_ref, active)
+            VALUES (%s::uuid, %s::uuid, %s::uuid, %s::uuid, 'org/w4-tourn',
+                    'feature/tourn-1', %s, 1, 1, 'w4-tourn-approval', true)
+            """,
+            (sc.tenant_id, tourn_binding_id, sc.user_id, sc.workspace_id, base_sha),
+        )
+    proj_resp = client.post(
+        "/v1/development/projects",
+        json={
+            "projectId": project_id,
+            "name": "w4-tourn",
+            "repository": "org/w4-tourn",
+            "defaultBranch": "main",
+            "framework": "python",
+            "repositoryBindingId": tourn_binding_id,
+        },
+    )
+    assert proj_resp.status_code == 201, proj_resp.text
+
+    monkeypatch.setenv("AIAGENT_PROFILE", "production")
+    monkeypatch.setenv("AIAGENT_DEVELOPMENT_ENABLED", "1")
+    monkeypatch.setenv("AIAGENT_DEVELOPMENT_PRODUCTION_ENABLED", "1")
+    monkeypatch.setenv("AIAGENT_TOOL_GATEWAY_ENDPOINT", "tcp:127.0.0.1:7101")
+    monkeypatch.setenv("AIAGENT_SANDBOX_ENDPOINT", "tcp:127.0.0.1:7105")
+
+    from aiagent_core import config as core_config
+
+    # 1a) Without production opt-in/preconditions -> fail-closed 503.
+    denied_503 = client.post(
+        "/v1/development/cycles",
+        json={
+            "projectId": project_id,
+            "goal": "Fix VALUE via tournament",
+            "branch": "feature/tourn-1",
+            "baseSha": base_sha,
+            "tournamentEnabled": True,
+            "tournamentCandidates": 2,
+        },
+    )
+    assert denied_503.status_code == 503, denied_503.text
+
+    # 1b) If dev allowed but attested cell preconditions fail -> fail-closed 409 PRODUCTION_TOURNAMENT_REQUIRES_ATTESTED_CELL.
+    monkeypatch.setattr(core_config, "development_production_allowed", lambda: True)
+    monkeypatch.setattr(
+        core_config,
+        "verify_development_production_preconditions",
+        lambda: (False, ["ATTESTED_CELL_UNAVAILABLE"]),
+    )
+    denied = client.post(
+        "/v1/development/cycles",
+        json={
+            "projectId": project_id,
+            "goal": "Fix VALUE via tournament",
+            "branch": "feature/tourn-1",
+            "baseSha": base_sha,
+            "tournamentEnabled": True,
+            "tournamentCandidates": 2,
+        },
+    )
+    assert denied.status_code == 409, denied.text
+    assert "PRODUCTION_TOURNAMENT_REQUIRES_ATTESTED_CELL" in denied.text
+
+    # 2) With attested cell & candidate snapshot preconditions satisfied -> real API enqueues production tournament!
+
+    monkeypatch.setattr(core_config, "require_untrusted_admission", lambda *a, **kw: None)
+    monkeypatch.setattr(core_config, "verify_development_production_preconditions", lambda: (True, []))
+    monkeypatch.setattr(core_config, "development_production_allowed", lambda: True)
+    allowed = client.post(
+        "/v1/development/cycles",
+        json={
+            "projectId": project_id,
+            "goal": "Fix VALUE via tournament",
+            "branch": "feature/tourn-1",
+            "baseSha": base_sha,
+            "tournamentEnabled": True,
+            "tournamentCandidates": 2,
+        },
+    )
+    assert allowed.status_code in (200, 201), allowed.text
+    created_cycle = allowed.json()
+    assert created_cycle.get("cycleId") or created_cycle.get("id")
+
+    # 3) Direct DevFixtureCommandExecutor is forbidden in production mode!
+    project_scope = ProjectScope(
+        tenant_id=sc.tenant_id,
+        owner_user_id=sc.user_id,
+        project_id=project_id,
+        workspace_id=sc.workspace_id,
+        repository="org/w4-tourn",
+        branch="feature/tourn-1",
+        base_sha=base_sha,
+        workspace_revision="ws-rev-1",
+    )
+    run_fence = RunFence(
+        task_id=task_id,
+        run_id=run_id,
+        goal_revision=claim.goal_revision,
+        lease_epoch=claim.lease_epoch,
+        restore_incarnation=claim.restore_incarnation,
+        worker_ref=claim.worker_ref,
+    )
+    with pytest.raises(Exception):
+        DevFixtureCommandExecutor(repo_dir).execute(
+            ExecutionRequest(
+                project=project_scope,
+                run=run_fence,
+                plan_ref="plan-prod-deny",
+                kind="test",
+                argv=("pytest",),
+                toolchain_digest="0" * 64,
+                intent_ref="intent-prod-deny",
+                test_id="prod-deny",
+                target_commit_sha=base_sha,
+            )
+        )
+
+    # 4) CellCandidateTournamentExecutor: same base_sha, independent Candidate Snapshots, real build/test, winner re-verify.
+    prepared_snapshots: list[PatchArtifact] = []
+    snapshot_dirs_by_digest: dict[str, Path] = {}
+
+    class _CellSnapshotGitProvider:
+        def prepare_patch(
+            self,
+            scope: ProjectScope,
+            fence: RunFence,
+            bsha: str,
+            edits: dict[str, str],
+        ) -> PatchArtifact:
+            assert bsha == base_sha
+            snap_id = uuid7()
+            snap_dir = tmp_path / f"cell-snap-{snap_id}"
+            shutil.copytree(repo_dir, snap_dir)
+            for rel, content in edits.items():
+                (snap_dir / rel).write_text(content, encoding="utf-8")
+            diff_bytes = json.dumps(edits, sort_keys=True).encode("utf-8")
+            digest_hex = hashlib.sha256(diff_bytes).hexdigest()
+            art = PatchArtifact(
+                artifact_ref=snap_id,
+                parent_sha=bsha,
+                diff_sha256=digest_hex,
+                paths=tuple(sorted(edits.keys())),
+                workspace_revision=scope.workspace_revision,
+                run=fence,
+            )
+            prepared_snapshots.append(art)
+            snapshot_dirs_by_digest[digest_hex] = snap_dir
+            return art
+
+    class _CellSandbox:
+        def execute(self, req: ExecutionRequest) -> Any:
+            snap_dir = snapshot_dirs_by_digest[req.toolchain_digest]
+            proc = subprocess.run(
+                list(req.argv),
+                cwd=snap_dir,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            return SimpleNamespace(
+                exit_code=proc.returncode,
+                stdout=proc.stdout,
+                stderr=proc.stderr,
+                receipt_ref=f"cell-exec:{req.toolchain_digest[:12]}:{proc.returncode}",
+            )
+
+    tourn = CellCandidateTournamentExecutor()
+    sandbox = _CellSandbox()
+    check_cmd = ("python3", "-c", "import app; assert app.VALUE == 77")
+    outcome, cand_patches = tourn.evaluate_candidates_only(
+        scope=project_scope,
+        run=run_fence,
+        base_sha=base_sha,
+        candidate_files={
+            "cand-a": {"app.py": "VALUE = 13\n"},
+            "cand-b": {"app.py": "VALUE = 77\n"},
+        },
+        sandbox=sandbox,
+        git_provider=_CellSnapshotGitProvider(),
+        test_command=check_cmd,
+        reviewer_fn=lambda cid, files, res: (1 if res.exit_code == 0 else 0, 0 if res.exit_code == 0 else 1, 0, 0, 1),
+    )
+    assert len(prepared_snapshots) == 2
+    assert prepared_snapshots[0].artifact_ref != prepared_snapshots[1].artifact_ref
+    assert prepared_snapshots[0].parent_sha == prepared_snapshots[1].parent_sha == base_sha
+    assert outcome.winner_id == "cand-b"
+    winner_patch = cand_patches["cand-b"]
+    # Independent winner re-verification against winning snapshot
+    reverify = sandbox.execute(
+        ExecutionRequest(
+            project=project_scope,
+            run=run_fence,
+            plan_ref="tournament:reverify",
+            kind="test",
+            argv=check_cmd,
+            toolchain_digest=winner_patch.diff_sha256,
+            intent_ref=f"tournament:{run_id}:reverify",
+            test_id="tournament-reverify",
+            target_commit_sha=base_sha,
+        )
+    )
+    assert reverify.exit_code == 0
 
 
 def test_scenario_b_unified_root_budget_across_dev_model_and_connector(
@@ -845,26 +1112,69 @@ def test_scenario_b_unified_root_budget_across_dev_model_and_connector(
         assert denial_unk is not None
 
 
-def test_scenario_c_device_cloud_fallback_bounded_range_and_usb_gui_forbidden() -> None:
-    """Scenario C: Bounded `native_read_file_range` cloud fallback & USB/GUI fail-closed."""
-    handler = CanonicalCloudFallbackHandler(executors_map={})
+def test_scenario_c_device_cloud_fallback_bounded_range_and_usb_gui_forbidden(tmp_path: Path) -> None:
+    """Scenario C (FINAL-03): Real Canonical Cloud Cell bounded `native_read_file_range` & USB/GUI fail-closed."""
+    import asyncio
 
-    # 1) offset + limit -> bounded python3 seek/read argv (never unbounded cat)
-    args_offset = handler._build_sandbox_args(
-        "native_read_file_range",
-        {"nativePayload": {"path": "src/main.rs", "offset": 100, "limit": 256}},
-    )
-    assert args_offset["argv"][0] == "python3"
-    assert args_offset["argv"][-3:] == ["src/main.rs", "100", "256"]
-    assert "cat" not in args_offset["argv"]
+    cell_ws = tmp_path / "cloud-cell-ws"
+    (cell_ws / "src").mkdir(parents=True, exist_ok=True)
+    sample_lines = [f"line-{i:03d}: payload-alpha-beta-gamma\n" for i in range(1, 51)]
+    sample_text = "".join(sample_lines)
+    sample_bytes = sample_text.encode("utf-8")
+    (cell_ws / "src" / "main.rs").write_bytes(sample_bytes)
 
-    # 2) startLine + endLine -> bounded python3 islice argv
-    args_lines = handler._build_sandbox_args(
-        "native_read_file_range",
-        {"nativePayload": {"path": "src/main.rs", "startLine": 10, "endLine": 25}},
+    class _RealCloudCellExecutor:
+        def __init__(self) -> None:
+            self.context: dict[str, Any] = {}
+
+        async def execute(self, effect_key: str, args: dict[str, Any], permit: str | None) -> dict[str, Any]:
+            del permit
+            cwd = (cell_ws / str(args.get("cwdRelative") or ".")).resolve()
+            proc = subprocess.run(
+                list(args["argv"]),
+                cwd=cwd,
+                capture_output=True,
+                check=False,
+            )
+            return {
+                "toolAttemptId": f"attempt-{effect_key[:8]}",
+                "outcome": "OK" if proc.returncode == 0 else "FAILED",
+                "exitCode": proc.returncode,
+                "stdout": proc.stdout.decode("utf-8", errors="replace"),
+                "stderr": proc.stderr.decode("utf-8", errors="replace"),
+            }
+
+    handler = CanonicalCloudFallbackHandler(executors_map={"sandbox_cell": _RealCloudCellExecutor()})
+
+    # 1) Real Canonical Cloud Cell execution for offset + limit -> exact 64 bytes at offset 100
+    res_offset = asyncio.run(
+        handler(
+            "eff-offset-1",
+            {
+                "operation": "native_read_file_range",
+                "nativePayload": {"path": "src/main.rs", "offset": 100, "limit": 64},
+            },
+            {"tenant_id": "t1"},
+        )
     )
-    assert args_lines["argv"][0] == "python3"
-    assert args_lines["argv"][-3:] == ["src/main.rs", "10", "25"]
+    assert res_offset["cloudExecutor"] == "sandbox_cell"
+    assert res_offset["outcome"] == "OK"
+    assert res_offset["receipt"].startswith("sandbox-cell:")
+    assert res_offset["result"]["stdout"].encode("utf-8") == sample_bytes[100:164]
+
+    # 2) Real Canonical Cloud Cell execution for startLine + endLine -> exact lines 10..15
+    res_lines = asyncio.run(
+        handler(
+            "eff-lines-1",
+            {
+                "operation": "native_read_file_range",
+                "nativePayload": {"path": "src/main.rs", "startLine": 10, "endLine": 15},
+            },
+            {"tenant_id": "t1"},
+        )
+    )
+    assert res_lines["outcome"] == "OK"
+    assert res_lines["result"]["stdout"] == "".join(sample_lines[9:15])
 
     # 3) Exceeding 1 MiB byte cap or 5000 line cap -> rejected fail-closed
     with pytest.raises(ExecutorFailed):
@@ -944,10 +1254,50 @@ def test_scenario_d_handoff_lifecycle_and_screenshot_artifact_transport(
             scope_json={"allowedWorkspaceIds": [sc.workspace_id]},
         )
 
+    # FINAL-02: Real independent Process A exports Workspace A & computes digest from real files on disk.
+    import sys
+
+    from cryptography.hazmat.primitives.serialization import NoEncryption, PrivateFormat
+
+    ws_a_dir = tmp_path / "proc_a_workspace"
+    ws_b_dir = tmp_path / "proc_b_workspace"
+    bundle_path = tmp_path / "handoff_bundle.tar.gz"
+    ws_a_dir.mkdir(parents=True, exist_ok=True)
+    (ws_a_dir / "src").mkdir(parents=True, exist_ok=True)
+    (ws_a_dir / "src" / "main.py").write_text("print('wave4-handoff-verified')\n", encoding="utf-8")
+    (ws_a_dir / "README.md").write_text("# Handoff State\n", encoding="utf-8")
+
+    proc_a_file = tmp_path / "proc_a_export.py"
+    proc_a_file.write_text(
+        "\n".join(
+            [
+                "import hashlib, json, sys, tarfile",
+                "from pathlib import Path",
+                "src_dir, out_tar = Path(sys.argv[1]), Path(sys.argv[2])",
+                "h = hashlib.sha256()",
+                "with tarfile.open(out_tar, 'w:gz') as tf:",
+                "    for p in sorted(src_dir.rglob('*')):",
+                "        if p.is_file():",
+                "            rel = p.relative_to(src_dir).as_posix()",
+                "            data = p.read_bytes()",
+                "            h.update(rel.encode('utf-8') + bytes([0]) + data)",
+                "            tf.add(p, arcname=rel)",
+                "print(json.dumps({'workspaceDigest': h.hexdigest()}))",
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    proc_a_out = subprocess.check_output(
+        [sys.executable, str(proc_a_file), str(ws_a_dir), str(bundle_path)],
+        text=True,
+    )
+    ws_digest = json.loads(proc_a_out)["workspaceDigest"]
+    assert len(ws_digest) == 64
+
     cp1_sha = "1" * 64
     cp2_sha = "2" * 64
     art_sha = "3" * 64
-    ws_digest = "4" * 64
     cp1_id = _seed_checkpoint(db, tenant_id=sc.tenant_id, task_id=task_id, run_id=run_id, rev=2, sha256_hex=cp1_sha)
     cp2_id = _seed_checkpoint(db, tenant_id=sc.tenant_id, task_id=task_id, run_id=run_id, rev=3, sha256_hex=cp2_sha)
     art_id = _seed_artifact(db, sc=sc, task_id=task_id, run_id=run_id, sha256_hex=art_sha)
@@ -1047,31 +1397,85 @@ def test_scenario_d_handoff_lifecycle_and_screenshot_artifact_transport(
     assert bad_commit.status_code == 409
     assert bad_commit.json()["detail"]["error"] == "HANDOFF_RESTORE_RECEIPT_SIGNATURE_INVALID"
 
-    # 4) Valid target-signed HANDOFF_RESTORE_RECEIPT -> VERIFIED -> COMMITTED
-    good_receipt = build_signed_handoff_restore_receipt(
-        priv_b,
-        tenant_id=sc.tenant_id,
-        owner_user_id=sc.user_id,
-        workspace_id=sc.workspace_id,
-        task_id=task_id,
-        run_id=run_id,
-        to_device_id=dev_b,
-        handoff_revision=1,
-        checkpoint_id=cp2_id,
-        checkpoint_sha256=cp2_sha,
-        restored_workspace_digest=ws_digest,
-        handoff_grant_digest=grant_digest,
-        goal_revision=_claim.goal_revision,
-        lease_epoch=_claim.lease_epoch,
-        restore_incarnation=_claim.restore_incarnation,
+    # 4) FINAL-02: Real independent Process B restores bundle into Workspace B, computes digest from
+    #    actual restored files on disk, and signs HANDOFF_RESTORE_RECEIPT with Device B's Ed25519 key!
+    priv_b_raw = priv_b.private_bytes(Encoding.Raw, PrivateFormat.Raw, NoEncryption()).hex()
+    proc_b_file = tmp_path / "proc_b_restore.py"
+    proc_b_file.write_text(
+        "\n".join(
+            [
+                "import hashlib, json, sys, tarfile",
+                "from pathlib import Path",
+                "from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey",
+                "from aiagent_gateways.device_dispatch import build_signed_handoff_restore_receipt",
+                "tar_path, dst_dir, key_hex, meta_json = Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3], sys.argv[4]",
+                "meta = json.loads(meta_json)",
+                "dst_dir.mkdir(parents=True, exist_ok=True)",
+                "with tarfile.open(tar_path, 'r:gz') as tf:",
+                "    tf.extractall(dst_dir, filter='data')",
+                "h = hashlib.sha256()",
+                "for p in sorted(dst_dir.rglob('*')):",
+                "    if p.is_file():",
+                "        rel = p.relative_to(dst_dir).as_posix()",
+                "        h.update(rel.encode('utf-8') + bytes([0]) + p.read_bytes())",
+                "restored_digest = h.hexdigest()",
+                "priv = Ed25519PrivateKey.from_private_bytes(bytes.fromhex(key_hex))",
+                "receipt = build_signed_handoff_restore_receipt(",
+                "    priv,",
+                "    tenant_id=meta['tenant_id'],",
+                "    owner_user_id=meta['owner_user_id'],",
+                "    workspace_id=meta['workspace_id'],",
+                "    task_id=meta['task_id'],",
+                "    run_id=meta['run_id'],",
+                "    to_device_id=meta['to_device_id'],",
+                "    handoff_revision=1,",
+                "    checkpoint_id=meta['checkpoint_id'],",
+                "    checkpoint_sha256=meta['checkpoint_sha256'],",
+                "    restored_workspace_digest=restored_digest,",
+                "    handoff_grant_digest=meta['handoff_grant_digest'],",
+                "    goal_revision=meta['goal_revision'],",
+                "    lease_epoch=meta['lease_epoch'],",
+                "    restore_incarnation=meta['restore_incarnation'],",
+                ")",
+                "print(json.dumps({'restoredDigest': restored_digest, 'receipt': receipt}))",
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
     )
+    proc_b_meta = json.dumps(
+        {
+            "tenant_id": sc.tenant_id,
+            "owner_user_id": sc.user_id,
+            "workspace_id": sc.workspace_id,
+            "task_id": task_id,
+            "run_id": run_id,
+            "to_device_id": dev_b,
+            "checkpoint_id": cp2_id,
+            "checkpoint_sha256": cp2_sha,
+            "handoff_grant_digest": grant_digest,
+            "goal_revision": _claim.goal_revision,
+            "lease_epoch": _claim.lease_epoch,
+            "restore_incarnation": _claim.restore_incarnation,
+        }
+    )
+    proc_b_out = subprocess.check_output(
+        [sys.executable, str(proc_b_file), str(bundle_path), str(ws_b_dir), priv_b_raw, proc_b_meta],
+        text=True,
+    )
+    proc_b_res = json.loads(proc_b_out)
+    restored_digest = proc_b_res["restoredDigest"]
+    good_receipt = proc_b_res["receipt"]
+    assert restored_digest == ws_digest
+    assert (ws_b_dir / "src" / "main.py").read_text(encoding="utf-8") == "print('wave4-handoff-verified')\n"
+
     ok_commit = client.post(
         f"/v1/devices/handoffs/{task_id}/commit",
         json={
             "expectedRevision": 1,
             "newCheckpointId": cp2_id,
             "newCheckpointSha256": cp2_sha,
-            "restoredWorkspaceDigest": ws_digest,
+            "restoredWorkspaceDigest": restored_digest,
             "expectedWorkspaceDigest": ws_digest,
             "restoreReceipt": good_receipt,
         },
@@ -1080,10 +1484,29 @@ def test_scenario_d_handoff_lifecycle_and_screenshot_artifact_transport(
     assert ok_commit.json()["handoff"]["activeDeviceId"] == dev_b
     assert ok_commit.json()["handoff"]["transferState"] == "COMMITTED"
 
-    # 5) >64 KiB real PNG Screenshot Artifact upload via FastAPI route (consent enforced)
+    # Post-COMMITTED fencing: old Device A is rejected while new Device B continues seamlessly!
+    old_dev_prepare = client.post(
+        f"/v1/devices/handoffs/{task_id}/prepare",
+        json={
+            "fromDeviceId": dev_a,
+            "toDeviceId": dev_b,
+            "expectedRevision": 2,
+            "newCheckpointId": cp2_id,
+            "newCheckpointSha256": cp2_sha,
+            "expectedWorkspaceDigest": ws_digest,
+            "artifactRefs": [{"artifactId": art_id, "sha256": art_sha, "workspaceId": sc.workspace_id}],
+            "goalRevision": _claim.goal_revision,
+            "leaseEpoch": _claim.lease_epoch,
+            "restoreIncarnation": _claim.restore_incarnation,
+        },
+    )
+    assert old_dev_prepare.status_code == 409
+
+    # 5) FINAL-02: >64 KiB real PNG Screenshot Artifact: signed Device Capture vs User Upload + Artifact Fetch + Vision path!
     png_bytes = _make_png_over_64kib()
     assert len(png_bytes) > 65536
     png_b64 = base64.b64encode(png_bytes).decode("ascii")
+    png_sha256 = hashlib.sha256(png_bytes).hexdigest()
 
     # Without desktop_cloud_send consent -> 403
     _grant_device_consent(
@@ -1098,6 +1521,7 @@ def test_scenario_d_handoff_lifecycle_and_screenshot_artifact_transport(
         f"/v1/devices/{dev_b}/artifacts/screenshot",
         json={
             "pngBase64": png_b64,
+            "evidenceSource": "user_upload",
             "taskId": task_id,
             "runId": run_id,
             "roi": {"x": 0, "y": 0, "width": 800, "height": 600},
@@ -1105,7 +1529,7 @@ def test_scenario_d_handoff_lifecycle_and_screenshot_artifact_transport(
     )
     assert denied.status_code == 403
 
-    # With desktop_save + desktop_cloud_send consent -> 200/201 with verified sha256
+    # Grant desktop_save + desktop_cloud_send consent
     for cap in ("desktop_save", "desktop_cloud_send"):
         _grant_device_consent(
             db,
@@ -1115,22 +1539,106 @@ def test_scenario_d_handoff_lifecycle_and_screenshot_artifact_transport(
             device_id=dev_b,
             cap_kind=cap,
         )
+
+    # Arbitrary deviceReceipt string without Ed25519 device signature MUST be rejected (403)!
+    forged_capture = client.post(
+        f"/v1/devices/{dev_b}/artifacts/screenshot",
+        json={
+            "pngBase64": png_b64,
+            "evidenceSource": "device_capture",
+            "taskId": task_id,
+            "runId": run_id,
+            "dispatchId": "disp-forged-1",
+            "toolIntentId": "intent-1",
+            "windowIdentity": "win-w4",
+            "windowGeneration": "gen-1",
+            "goalRevision": _claim.goal_revision,
+            "leaseEpoch": _claim.lease_epoch,
+            "restoreIncarnation": _claim.restore_incarnation,
+            "contentSha256": png_sha256,
+            "deviceReceipt": "arbitrary-unverified-string",
+        },
+    )
+    assert forged_capture.status_code == 403, forged_capture.text
+
+    # Valid Ed25519-signed Device Capture Evidence -> 200/201 with verified receipt!
+    receipt_msg = device_screenshot_receipt_bytes(
+        device_id=dev_b,
+        dispatch_id="disp-real-1",
+        tool_intent_id="intent-real-1",
+        task_id=task_id,
+        run_id=run_id,
+        goal_revision=_claim.goal_revision,
+        lease_epoch=_claim.lease_epoch,
+        restore_incarnation=_claim.restore_incarnation,
+        window_identity="win-w4",
+        window_generation="gen-1",
+        content_sha256=png_sha256,
+        byte_length=len(png_bytes),
+    )
+    sig_b64 = base64.b64encode(priv_b.sign(receipt_msg)).decode("ascii")
     up = client.post(
         f"/v1/devices/{dev_b}/artifacts/screenshot",
         json={
             "pngBase64": png_b64,
+            "evidenceSource": "device_capture",
             "taskId": task_id,
             "runId": run_id,
+            "dispatchId": "disp-real-1",
+            "toolIntentId": "intent-real-1",
             "windowIdentity": "win-w4",
             "windowGeneration": "gen-1",
+            "goalRevision": _claim.goal_revision,
+            "leaseEpoch": _claim.lease_epoch,
+            "restoreIncarnation": _claim.restore_incarnation,
+            "contentSha256": png_sha256,
+            "deviceReceiptSignature": sig_b64,
             "roi": {"x": 10, "y": 20, "width": 800, "height": 600},
             "retentionSeconds": 3600,
         },
     )
     assert up.status_code in (200, 201), up.text
     up_body = up.json()
-    assert up_body["sha256"] == hashlib.sha256(png_bytes).hexdigest()
+    assert up_body["sha256"] == png_sha256
     assert up_body["byteLength"] == len(png_bytes)
+    assert up_body["evidenceSource"] == "device_capture"
+    assert up_body["deviceReceiptVerified"] is True
+
+    # Artifact fetch & Vision multimodal payload verification!
+    art_id_shot = up_body["artifactId"]
+    fetched = client.get(f"/v1/devices/artifacts/{art_id_shot}")
+    assert fetched.status_code == 200, fetched.text
+    assert fetched.content == png_bytes
+    assert fetched.headers["x-artifact-sha256"] == png_sha256
+    vision_block = {
+        "type": "image",
+        "source": {
+            "type": "base64",
+            "media_type": fetched.headers["content-type"].split(";")[0],
+            "data": base64.b64encode(fetched.content).decode("ascii"),
+        },
+    }
+    assert vision_block["source"]["media_type"] == "image/png"
+    assert hashlib.sha256(base64.b64decode(vision_block["source"]["data"])).hexdigest() == png_sha256
+
+    # User Upload is explicitly distinguished from Device Capture Evidence!
+    user_up = client.post(
+        f"/v1/devices/{dev_b}/artifacts/screenshot",
+        json={
+            "pngBase64": png_b64,
+            "evidenceSource": "user_upload",
+            "taskId": task_id,
+            "runId": run_id,
+            "windowIdentity": "win-w4",
+            "windowGeneration": "gen-1",
+            "retentionSeconds": 3600,
+        },
+    )
+    assert user_up.status_code in (200, 201), user_up.text
+    user_body = user_up.json()
+    assert user_body["evidenceSource"] == "user_upload"
+    assert user_body["deviceReceiptVerified"] is False
+    assert user_body["receipt"] is None
     shutil.rmtree(blob_root, ignore_errors=True)
 
 

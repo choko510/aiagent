@@ -27,7 +27,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from aiagent_api.device_routes import build_device_router
+from aiagent_api.device_routes import build_device_router, device_screenshot_receipt_bytes
 from aiagent_core.commands import Scope
 from aiagent_core.control import Claim
 from aiagent_core.db import Database
@@ -854,14 +854,45 @@ def test_r9_04_screenshot_artifact_transport_and_access_control(
         cap_kind="desktop_cloud_send",
     )
 
+    with pg_db.tx(tenant=ids["tenant_id"]) as c:
+        inc_row = c.execute("SELECT restore_incarnation FROM agent.schema_control LIMIT 1").fetchone()
+        cur_inc = int(inc_row["restore_incarnation"]) if inc_row is not None else 0
+        rr = c.execute(
+            "SELECT t.goal_revision, r.lease_epoch FROM agent.runs r JOIN agent.tasks t ON t.tenant_id=r.tenant_id AND t.id=r.task_id WHERE r.tenant_id=%s AND r.id=%s",
+            (ids["tenant_id"], ids["run_id"]),
+        ).fetchone()
+        assert rr is not None
+        g_rev, l_ep = int(rr["goal_revision"]), int(rr["lease_epoch"])
+    sig_msg = device_screenshot_receipt_bytes(
+        device_id=dev_a,
+        dispatch_id="r9-disp-1",
+        tool_intent_id="r9-intent-1",
+        task_id=ids["task_id"],
+        run_id=ids["run_id"],
+        goal_revision=g_rev,
+        lease_epoch=l_ep,
+        restore_incarnation=cur_inc,
+        window_identity="win-1",
+        window_generation="gen-1",
+        content_sha256=expected_sha,
+        byte_length=len(big_png),
+    )
     up = client.post(
         f"/v1/devices/{dev_a}/artifacts/screenshot",
         json={
             "pngBase64": png_b64,
+            "evidenceSource": "device_capture",
             "taskId": ids["task_id"],
             "runId": ids["run_id"],
+            "dispatchId": "r9-disp-1",
+            "toolIntentId": "r9-intent-1",
             "windowIdentity": "win-1",
             "windowGeneration": "gen-1",
+            "goalRevision": g_rev,
+            "leaseEpoch": l_ep,
+            "restoreIncarnation": cur_inc,
+            "contentSha256": expected_sha,
+            "deviceReceiptSignature": base64.b64encode(priv_a.sign(sig_msg)).decode("ascii"),
             "roi": {"x": 10, "y": 20, "width": 800, "height": 600},
             "retentionSeconds": 3600,
         },
@@ -965,7 +996,7 @@ def test_r9_04_screenshot_artifact_transport_and_access_control(
     # Test Restore fence on a second artifact
     up2 = client.post(
         f"/v1/devices/{dev_a}/artifacts/screenshot",
-        json={"pngBase64": png_b64, "taskId": ids["task_id"], "runId": ids["run_id"]},
+        json={"pngBase64": png_b64, "evidenceSource": "user_upload", "taskId": ids["task_id"], "runId": ids["run_id"]},
     )
     assert up2.status_code == 200
     art2_id = up2.json()["artifactId"]

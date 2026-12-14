@@ -20,6 +20,7 @@ from aiagent_domain import sha256_hex
 from .contracts import (
     ExecutionRequest,
     InvalidEvidence,
+    PatchArtifact,
     ProjectScope,
     RunFence,
     ScopeDenied,
@@ -1115,6 +1116,93 @@ class CellCandidateTournamentExecutor:
             raise ValueError("tournament requires 2..3 candidates")
         self._max_candidates = max_candidates
         self._scorer = ParallelPatchTournament()
+
+    def evaluate_candidates_only(
+        self,
+        *,
+        scope: ProjectScope,
+        run: RunFence,
+        base_sha: str,
+        candidate_files: Mapping[str, Mapping[str, str]],
+        sandbox: Any,
+        git_provider: Any,
+        test_command: Sequence[str],
+        reviewer_fn: Callable[[str, Mapping[str, str], Any], tuple[int, int, int, int, int]],
+        max_budget_micro_usd: int = 500_000,
+        per_candidate_cost_micro_usd: int = 50_000,
+    ) -> tuple[TournamentOutcome, dict[str, PatchArtifact]]:
+        require_sha(base_sha)
+        candidate_ids = list(candidate_files.keys())
+        if not 2 <= len(candidate_ids) <= self._max_candidates:
+            raise InvalidEvidence(f"tournament requires 2..{self._max_candidates} candidates")
+        candidates: list[PatchCandidate] = []
+        cand_patches: dict[str, PatchArtifact] = {}
+        cleaned: list[str] = []
+        spent = 0
+        for cid in candidate_ids:
+            if not _CANDIDATE_ID_RE.fullmatch(cid):
+                raise InvalidEvidence(f"invalid candidate id: {cid!r}")
+            files = dict(candidate_files[cid])
+            if not files:
+                raise InvalidEvidence(f"candidate {cid} has no files")
+            if spent + per_candidate_cost_micro_usd > max_budget_micro_usd:
+                raise ScopeDenied("TOURNAMENT_BUDGET_EXCEEDED")
+            spent += per_candidate_cost_micro_usd
+            cand_patch = git_provider.prepare_patch(scope, run, base_sha, files)
+            cand_patches[cid] = cand_patch
+            cell_res = sandbox.execute(
+                ExecutionRequest(
+                    project=scope,
+                    run=run,
+                    plan_ref=f"tournament:{cid}",
+                    kind="test",
+                    argv=tuple(test_command),
+                    toolchain_digest=cand_patch.diff_sha256.removeprefix("sha256:"),
+                    intent_ref=f"tournament:{run.run_id}:{cid}",
+                    test_id=f"tournament-{cid}",
+                    target_commit_sha=base_sha,
+                )
+            )
+            tests_ok = bool(getattr(cell_res, "exit_code", 1) == 0)
+            passed, failed, blockers, high, diff_lines = reviewer_fn(cid, files, cell_res)
+            perf_score = max(0.0, min(1.0, float(passed) / float(max(1, passed + failed))))
+            maint_score = max(0.0, min(1.0, 1.0 - 0.1 * float(high) - 0.001 * float(max(0, diff_lines))))
+            candidates.append(
+                PatchCandidate(
+                    candidate_id=cid,
+                    base_sha=base_sha,
+                    worktree_path=f"cell-snapshot:{cand_patch.artifact_ref}",
+                    tests_passed=bool(tests_ok and failed == 0),
+                    security_passed=bool(blockers == 0),
+                    performance_score=perf_score,
+                    maintainability_score=maint_score,
+                    patch_diff=cand_patch.diff_sha256,
+                    cost_micro_usd=per_candidate_cost_micro_usd,
+                )
+            )
+
+        def _cleanup_snapshot(path: str) -> None:
+            cleaned.append(path)
+
+        outcome = self._scorer.run(
+            base_sha=base_sha,
+            candidates=candidates,
+            cleanup_worktree=_cleanup_snapshot,
+        )
+        return (
+            TournamentOutcome(
+                base_sha=base_sha,
+                winner_id=outcome.winner_id,
+                all_failed=outcome.all_failed,
+                cleaned_worktrees=tuple(cleaned),
+                scores=outcome.scores,
+                integrated_sha=None,
+                post_integration_tests_passed=False,
+                post_integration_reviews_passed=False,
+                total_cost_micro_usd=spent,
+            ),
+            cand_patches,
+        )
 
     def execute(
         self,

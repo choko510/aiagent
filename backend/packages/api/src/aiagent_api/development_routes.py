@@ -684,7 +684,15 @@ def register_development_routes(
             raise HTTPException(422, detail={"error": "INVALID_CYCLE_KIND"})
         tournament_enabled = bool(body.get("tournamentEnabled", False))
         if tournament_enabled and config.profile() == "production":
-            raise HTTPException(409, detail={"error": "PRODUCTION_TOURNAMENT_REQUIRES_ATTESTED_CELL"})
+            ok_prod, reasons_prod = config.verify_development_production_preconditions()
+            if not ok_prod or not config.development_production_allowed():
+                raise HTTPException(
+                    409,
+                    detail={
+                        "error": "PRODUCTION_TOURNAMENT_REQUIRES_ATTESTED_CELL",
+                        "reasons": list(reasons_prod),
+                    },
+                )
         raw_t_cands = body.get("tournamentCandidates", 2)
         if isinstance(raw_t_cands, bool) or not isinstance(raw_t_cands, int) or not 2 <= raw_t_cands <= 3:
             raise HTTPException(422, detail={"error": "INVALID_TOURNAMENT_CANDIDATES"})

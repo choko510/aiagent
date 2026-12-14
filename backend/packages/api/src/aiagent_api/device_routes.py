@@ -18,7 +18,7 @@ import secrets
 import uuid
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 
 from aiagent_core import config
 from aiagent_core.audit import record_audit
@@ -472,10 +472,35 @@ class TransferHandoffBody(BaseModel):
     restoreIncarnation: int | None = None
 
 
+def device_screenshot_receipt_bytes(
+    *,
+    device_id: str,
+    dispatch_id: str,
+    tool_intent_id: str,
+    task_id: str,
+    run_id: str,
+    goal_revision: int,
+    lease_epoch: int,
+    restore_incarnation: int,
+    window_identity: str,
+    window_generation: str,
+    content_sha256: str,
+    byte_length: int,
+) -> bytes:
+    """Canonical Ed25519-signed payload binding Device Capture Evidence to identity, dispatch, RunFence & digest."""
+    payload = (
+        f"aiagent-device-screenshot-v1|{device_id}|{dispatch_id}|{tool_intent_id}|"
+        f"{task_id}|{run_id}|{goal_revision}|{lease_epoch}|{restore_incarnation}|"
+        f"{window_identity}|{window_generation}|{content_sha256}|{byte_length}"
+    ).encode()
+    return b"aiagent-device-receipt-v1\x00" + payload
+
+
 class ScreenshotArtifactUploadBody(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     pngBase64: str = Field(min_length=16, max_length=14_500_000)
+    evidenceSource: Literal["device_capture", "user_upload"] = "device_capture"
     taskId: str | None = None
     runId: str | None = None
     dispatchId: str | None = None
@@ -484,6 +509,11 @@ class ScreenshotArtifactUploadBody(BaseModel):
     windowGeneration: str = Field(default="", max_length=128)
     roi: dict[str, int] = Field(default_factory=dict)
     retentionSeconds: int = Field(default=3600, ge=60, le=604800)
+    goalRevision: int | None = None
+    leaseEpoch: int | None = None
+    restoreIncarnation: int | None = None
+    contentSha256: str | None = Field(default=None, max_length=64)
+    deviceReceiptSignature: str | None = Field(default=None, max_length=256)
     deviceReceipt: str | None = Field(default=None, max_length=120)
 
 
@@ -864,7 +894,7 @@ def build_device_router(
         dev_uuid = _validate_uuid(device_id, field_name="device_id")
         lock_sql = " FOR UPDATE" if for_update else ""
         row = c.execute(
-            "SELECT id, device_id, display_name, origin, device_claim_epoch, connection_generation,"
+            "SELECT id, device_id, display_name, origin, public_key, device_claim_epoch, connection_generation,"
             " revocation_generation, online, paused, emergency_stopped, revoked, last_seen_at, updated_at"
             " FROM agent.device_identities"
             " WHERE tenant_id=%s AND owner_user_id=%s AND workspace_id=%s AND device_id=%s" + lock_sql,
@@ -1544,9 +1574,10 @@ def build_device_router(
                 ).fetchone()
                 if trow is None:
                     raise HTTPException(404, detail={"error": "TASK_SCOPE_MISMATCH"})
+            run_row: dict[str, Any] | None = None
             if run_uuid is not None:
                 rrow = c.execute(
-                    "SELECT r.id FROM agent.runs r"
+                    "SELECT r.id, t.goal_revision, r.lease_epoch FROM agent.runs r"
                     " JOIN agent.tasks t ON t.tenant_id=r.tenant_id AND t.id=r.task_id"
                     " WHERE r.tenant_id=%s AND r.id=%s AND t.owner_user_id=%s AND t.workspace_id=%s"
                     + (" AND r.task_id=%s" if task_uuid is not None else ""),
@@ -1558,14 +1589,73 @@ def build_device_router(
                 ).fetchone()
                 if rrow is None:
                     raise HTTPException(404, detail={"error": "RUN_SCOPE_MISMATCH"})
+                run_row = dict(rrow)
             inc_row = c.execute("SELECT restore_incarnation FROM agent.schema_control LIMIT 1").fetchone()
             restore_inc = int(inc_row["restore_incarnation"]) if inc_row is not None else 0
 
+            if body.contentSha256 is not None and not hmac.compare_digest(body.contentSha256.lower(), sha256_hex):
+                raise HTTPException(422, detail={"error": "CONTENT_DIGEST_MISMATCH"})
+
+            device_receipt_verified = False
+            verified_receipt_sig: str | None = None
+            if body.evidenceSource == "device_capture":
+                # FINAL-02: Bind device capture evidence to authenticated device key, dispatchId, RunFence, consent & digest.
+                # Arbitrary unsigned deviceReceipt strings or server-generated strings are NEVER accepted as device evidence.
+                if (
+                    not (body.dispatchId or "").strip()
+                    or task_uuid is None
+                    or run_uuid is None
+                    or run_row is None
+                    or body.goalRevision is None
+                    or body.leaseEpoch is None
+                    or body.restoreIncarnation is None
+                    or not (body.deviceReceiptSignature or "").strip()
+                ):
+                    raise HTTPException(403, detail={"error": "DEVICE_CAPTURE_EVIDENCE_BINDING_REQUIRED"})
+                if (
+                    int(body.goalRevision) != int(run_row["goal_revision"])
+                    or int(body.leaseEpoch) != int(run_row["lease_epoch"])
+                    or int(body.restoreIncarnation) != restore_inc
+                ):
+                    raise HTTPException(409, detail={"error": "DEVICE_CAPTURE_RUN_FENCE_MISMATCH"})
+                raw_pub = dev.get("public_key")
+                if raw_pub is None or not validate_ed25519_public_key(bytes(raw_pub)):
+                    raise HTTPException(403, detail={"error": "DEVICE_PUBLIC_KEY_UNAVAILABLE"})
+                try:
+                    sig_bytes = base64.b64decode(str(body.deviceReceiptSignature), validate=True)
+                except Exception as exc:
+                    raise HTTPException(403, detail={"error": "DEVICE_RECEIPT_SIGNATURE_INVALID"}) from exc
+                if len(sig_bytes) != 64:
+                    raise HTTPException(403, detail={"error": "DEVICE_RECEIPT_SIGNATURE_INVALID"})
+                receipt_msg = device_screenshot_receipt_bytes(
+                    device_id=str(dev["device_id"]),
+                    dispatch_id=str(body.dispatchId),
+                    tool_intent_id=str(body.toolIntentId or ""),
+                    task_id=str(task_uuid),
+                    run_id=str(run_uuid),
+                    goal_revision=int(body.goalRevision),
+                    lease_epoch=int(body.leaseEpoch),
+                    restore_incarnation=int(body.restoreIncarnation),
+                    window_identity=body.windowIdentity,
+                    window_generation=body.windowGeneration,
+                    content_sha256=sha256_hex,
+                    byte_length=len(raw_png),
+                )
+                try:
+                    Ed25519PublicKey.from_public_bytes(bytes(raw_pub)).verify(sig_bytes, receipt_msg)
+                except InvalidSignature as exc:
+                    raise HTTPException(403, detail={"error": "DEVICE_RECEIPT_SIGNATURE_INVALID"}) from exc
+                device_receipt_verified = True
+                verified_receipt_sig = str(body.deviceReceiptSignature)
+
             # Write encrypted blob before inserting metadata row.
             storage_key, sha256_hex, _ = blobs.put_blob(principal, artifact_id, raw_png)
-            receipt_ref = body.deviceReceipt or f"screenshot-artifact:{artifact_id}"
             manifest = {
-                "kind": "device_screenshot_roi",
+                "kind": "device_screenshot_roi"
+                if body.evidenceSource == "device_capture"
+                else "user_uploaded_screenshot",
+                "evidenceSource": body.evidenceSource,
+                "deviceReceiptVerified": device_receipt_verified,
                 "deviceId": str(dev["device_id"]),
                 "dispatchId": body.dispatchId,
                 "toolIntentId": body.toolIntentId,
@@ -1573,7 +1663,19 @@ def build_device_router(
                 "windowGeneration": body.windowGeneration,
                 "roi": dict(body.roi),
                 "restoreIncarnation": restore_inc,
-                "receipt": receipt_ref,
+                "runFence": (
+                    {
+                        "goalRevision": int(body.goalRevision),
+                        "leaseEpoch": int(body.leaseEpoch),
+                        "restoreIncarnation": int(body.restoreIncarnation),
+                    }
+                    if body.evidenceSource == "device_capture"
+                    and body.goalRevision is not None
+                    and body.leaseEpoch is not None
+                    and body.restoreIncarnation is not None
+                    else None
+                ),
+                "receiptSignature": verified_receipt_sig,
                 "scope": f"tenant={s.tenant_id};workspace={s.workspace_id};device={dev['device_id']}",
             }
             c.execute(
@@ -1613,9 +1715,11 @@ def build_device_router(
             "artifactId": artifact_id,
             "sha256": sha256_hex,
             "mediaType": "image/png",
+            "evidenceSource": body.evidenceSource,
+            "deviceReceiptVerified": device_receipt_verified,
             "byteLength": len(raw_png),
             "scope": f"tenant={s.tenant_id};workspace={s.workspace_id};device={dev['device_id']}",
-            "receipt": receipt_ref,
+            "receipt": verified_receipt_sig,
             "expiresAt": expires_at.isoformat(),
         }
 
@@ -1630,7 +1734,7 @@ def build_device_router(
                 " status, revoked_at, manifest_json, (expires_at <= clock_timestamp()) AS expired"
                 " FROM agent.generated_artifacts"
                 " WHERE tenant_id=%s AND id=%s AND owner_user_id=%s AND workspace_id=%s"
-                "   AND manifest_json->>'kind' = 'device_screenshot_roi'",
+                "   AND manifest_json->>'kind' IN ('device_screenshot_roi', 'user_uploaded_screenshot')",
                 (s.tenant_id, art_uuid, s.user_id, s.workspace_id),
             ).fetchone()
             if row is None:

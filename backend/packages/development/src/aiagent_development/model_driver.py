@@ -1567,11 +1567,50 @@ class DevelopmentCycleRunner:
                 delta = max(0, cost_ledger.current_spent() - before)
                 return (cleaned, delta)
 
+            from .advanced_factory import CellCandidateTournamentExecutor  # noqa: PLC0415
             from .production_boundary import DevFixtureCommandExecutor  # noqa: PLC0415
 
             is_attested_cell = not isinstance(boundary.sandbox_port, DevFixtureCommandExecutor)
             if config.profile() == "production":
-                raise ScopeDenied("PRODUCTION_TOURNAMENT_REQUIRES_ATTESTED_CELL")
+                if not is_attested_cell or not hasattr(boundary.git_port, "prepare_patch"):
+                    raise ScopeDenied("PRODUCTION_TOURNAMENT_REQUIRES_ATTESTED_CELL")
+                for cid in cand_ids:
+                    _gen_cand(cid, boundary.repo_root)
+
+                def _cell_reviewer(
+                    _cid: str, files: Mapping[str, str], cell_res: Any
+                ) -> tuple[int, int, int, int, int]:
+                    diff_lines = sum(len(str(v).splitlines()) for v in files.values())
+                    blockers = 0
+                    for _fp, body_txt in files.items():
+                        for line_txt in str(body_txt).splitlines():
+                            for _pname, pat in _UNSAFE_SECURITY_PATTERNS:
+                                if pat.search(line_txt):
+                                    blockers += 1
+                    ok_cell = bool(
+                        getattr(cell_res, "executed", True)
+                        and getattr(cell_res, "exit_code", 1) == 0
+                        and not getattr(cell_res, "timed_out", False)
+                        and not getattr(cell_res, "truncated", False)
+                    )
+                    return (1 if ok_cell else 0, 0 if ok_cell else 1, blockers, 0, diff_lines)
+
+                cell_exec = CellCandidateTournamentExecutor(max_candidates=n_cands)
+                t_out, cand_patches = cell_exec.evaluate_candidates_only(
+                    scope=scope,
+                    run=run_fence,
+                    base_sha=scope.base_sha,
+                    candidate_files=cand_files_map,
+                    sandbox=boundary.sandbox_port,
+                    git_provider=boundary.git_port,
+                    test_command=test_cmd,
+                    reviewer_fn=_cell_reviewer,
+                    max_budget_micro_usd=max_cost_micro_usd,
+                    per_candidate_cost_micro_usd=max(1, max_cost_micro_usd // max(2, n_cands + 1)),
+                )
+                if t_out.all_failed or t_out.winner_id is None or t_out.winner_id not in cand_patches:
+                    raise InvalidEvidence("TOURNAMENT_ALL_CANDIDATES_FAILED")
+                return cand_patches[t_out.winner_id]
 
             def _test_oracle(wt: Path) -> tuple[bool, float]:
                 # R11-04: Use Attested Cell sandbox_port in production; fixture executor only in dev/test

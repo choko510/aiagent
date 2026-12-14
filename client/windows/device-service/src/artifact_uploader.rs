@@ -6,12 +6,15 @@
 
 use std::io::{Read, Write};
 use std::net::TcpStream;
+use std::sync::Arc;
 use std::time::Duration;
 
+use aiagent_device_core::identity::DeviceIdentity;
 use aiagent_device_drivers::runtime::{
     ScreenshotArtifactRef, ScreenshotArtifactUploadRequest, ScreenshotArtifactUploader,
 };
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 use url::Url;
 
 const MAX_PNG_BYTES: usize = 10 * 1024 * 1024;
@@ -43,12 +46,29 @@ fn encode_base64(input: &[u8]) -> String {
 }
 
 /// Product HTTP uploader calling `POST /v1/devices/{device_id}/artifacts/screenshot`.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct HttpScreenshotArtifactUploader {
     api_base_url: Url,
     bearer_token: String,
     retention_seconds: u64,
     timeout: Duration,
+    receipt_signer: Option<Arc<dyn Fn(&[u8]) -> [u8; 64] + Send + Sync>>,
+    goal_revision: i64,
+    lease_epoch: i64,
+    restore_incarnation: i64,
+}
+
+impl std::fmt::Debug for HttpScreenshotArtifactUploader {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("HttpScreenshotArtifactUploader")
+            .field("api_base_url", &self.api_base_url.as_str())
+            .field("retention_seconds", &self.retention_seconds)
+            .field("has_device_identity", &self.receipt_signer.is_some())
+            .field("goal_revision", &self.goal_revision)
+            .field("lease_epoch", &self.lease_epoch)
+            .field("restore_incarnation", &self.restore_incarnation)
+            .finish()
+    }
 }
 
 impl HttpScreenshotArtifactUploader {
@@ -68,7 +88,36 @@ impl HttpScreenshotArtifactUploader {
             bearer_token: token,
             retention_seconds: DEFAULT_RETENTION_SECONDS,
             timeout: Duration::from_secs(15),
+            receipt_signer: None,
+            goal_revision: 1,
+            lease_epoch: 1,
+            restore_incarnation: 0,
         })
+    }
+
+    pub fn with_device_identity(mut self, identity: Arc<DeviceIdentity>) -> Self {
+        self.receipt_signer = Some(Arc::new(move |payload: &[u8]| {
+            identity.sign_receipt_bytes(payload)
+        }));
+        self
+    }
+
+    #[cfg(test)]
+    fn with_receipt_signer(mut self, signer: Arc<dyn Fn(&[u8]) -> [u8; 64] + Send + Sync>) -> Self {
+        self.receipt_signer = Some(signer);
+        self
+    }
+
+    pub fn with_run_fence(
+        mut self,
+        goal_revision: i64,
+        lease_epoch: i64,
+        restore_incarnation: i64,
+    ) -> Self {
+        self.goal_revision = goal_revision;
+        self.lease_epoch = lease_epoch;
+        self.restore_incarnation = restore_incarnation;
+        self
     }
 
     pub fn with_retention_seconds(mut self, seconds: u64) -> Self {
@@ -79,6 +128,24 @@ impl HttpScreenshotArtifactUploader {
     pub fn with_timeout(mut self, timeout: Duration) -> Self {
         self.timeout = timeout;
         self
+    }
+}
+
+pub fn derive_http_api_base_from_ws(ws_url: &str) -> Result<String, String> {
+    let parsed = Url::parse(ws_url.trim()).map_err(|e| format!("INVALID_WS_URL:{e}"))?;
+    let http_scheme = match parsed.scheme() {
+        "ws" => "http",
+        "wss" => "https",
+        "http" => "http",
+        "https" => "https",
+        other => return Err(format!("UNSUPPORTED_WS_SCHEME:{other}")),
+    };
+    let host = parsed
+        .host_str()
+        .ok_or_else(|| "WS_URL_MISSING_HOST".to_string())?;
+    match parsed.port() {
+        Some(p) => Ok(format!("{http_scheme}://{host}:{p}")),
+        None => Ok(format!("{http_scheme}://{host}")),
     }
 }
 
@@ -113,11 +180,49 @@ impl ScreenshotArtifactUploader for HttpScreenshotArtifactUploader {
             req.device_id
         );
 
+        let content_sha256: String = Sha256::digest(&req.png_bytes)
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        let dispatch_id = if req.tool_intent_id.trim().is_empty() {
+            format!("dispatch:{}:{}", req.run_id, req.window_generation)
+        } else {
+            req.tool_intent_id.clone()
+        };
+        let sig_b64 = if let Some(signer) = &self.receipt_signer {
+            let receipt_payload = format!(
+                "aiagent-device-screenshot-v1|{}|{}|{}|{}|{}|{}|{}|{}||{}|{}|{}",
+                req.device_id,
+                dispatch_id,
+                req.tool_intent_id,
+                req.task_id,
+                req.run_id,
+                self.goal_revision,
+                self.lease_epoch,
+                self.restore_incarnation,
+                req.window_generation,
+                content_sha256,
+                req.png_bytes.len(),
+            );
+            let sig = signer(receipt_payload.as_bytes());
+            Value::String(encode_base64(&sig))
+        } else {
+            Value::Null
+        };
         let body_json = json!({
             "pngBase64": encode_base64(&req.png_bytes),
+            "evidenceSource": "device_capture",
             "taskId": if req.task_id.trim().is_empty() { Value::Null } else { Value::String(req.task_id.clone()) },
             "runId": if req.run_id.trim().is_empty() { Value::Null } else { Value::String(req.run_id.clone()) },
-            "deviceReceipt": format!("roi:{}:{}", req.tool_intent_id, req.window_generation),
+            "dispatchId": dispatch_id,
+            "toolIntentId": req.tool_intent_id,
+            "windowIdentity": "",
+            "windowGeneration": req.window_generation,
+            "goalRevision": self.goal_revision,
+            "leaseEpoch": self.lease_epoch,
+            "restoreIncarnation": self.restore_incarnation,
+            "contentSha256": content_sha256,
+            "deviceReceiptSignature": sig_b64,
             "retentionSeconds": self.retention_seconds,
         });
         let body_bytes = serde_json::to_vec(&body_json)
@@ -216,10 +321,44 @@ mod tests {
     use super::*;
     use sha2::{Digest, Sha256};
     use std::net::TcpListener;
+    use std::sync::Mutex;
     use std::thread;
 
+    fn read_full_http_request(sock: &mut std::net::TcpStream) -> Vec<u8> {
+        let mut raw = Vec::new();
+        let mut buf = [0u8; 8192];
+        let mut header_end: Option<usize> = None;
+        let mut content_len: usize = 0;
+        loop {
+            let n = sock.read(&mut buf).expect("read");
+            if n == 0 {
+                break;
+            }
+            raw.extend_from_slice(&buf[..n]);
+            if header_end.is_none() {
+                if let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+                    header_end = Some(pos + 4);
+                    let hdr = std::str::from_utf8(&raw[..pos]).unwrap();
+                    for line in hdr.lines() {
+                        if let Some((k, v)) = line.split_once(':') {
+                            if k.eq_ignore_ascii_case("content-length") {
+                                content_len = v.trim().parse().unwrap_or(0);
+                            }
+                        }
+                    }
+                }
+            }
+            if let Some(h_end) = header_end {
+                if raw.len() >= h_end + content_len {
+                    break;
+                }
+            }
+        }
+        raw
+    }
+
     #[test]
-    fn http_screenshot_uploader_transfers_over_64kib_png_and_verifies_receipt() {
+    fn http_screenshot_uploader_transfers_over_64kib_png_and_verifies_signed_receipt() {
         let mut png = Vec::with_capacity(80 * 1024);
         png.extend_from_slice(b"\x89PNG\r\n\x1a\n");
         png.resize(80 * 1024, 0xAB);
@@ -227,23 +366,46 @@ mod tests {
         let expected_len = png.len();
         let digest_clone = digest.clone();
 
+        let captured_payload: Arc<Mutex<Vec<u8>>> = Arc::new(Mutex::new(Vec::new()));
+        let captured_clone = Arc::clone(&captured_payload);
+        let signer: Arc<dyn Fn(&[u8]) -> [u8; 64] + Send + Sync> = Arc::new(move |payload| {
+            *captured_clone.lock().unwrap() = payload.to_vec();
+            let mut sig = [0u8; 64];
+            let h = Sha256::digest(payload);
+            sig[..32].copy_from_slice(&h);
+            sig[32..].copy_from_slice(&h);
+            sig
+        });
+
         let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
         let addr = listener.local_addr().expect("addr");
         let srv = thread::spawn(move || {
             let (mut sock, _) = listener.accept().expect("accept");
-            let mut buf = vec![0u8; 256 * 1024];
-            let n = sock.read(&mut buf).expect("read");
-            let req_text = String::from_utf8_lossy(&buf[..n]);
-            assert!(req_text.contains("POST /v1/devices/dev-j1/artifacts/screenshot HTTP/1.1"));
-            assert!(req_text.contains("Authorization: Bearer tok-j1"));
+            let raw = read_full_http_request(&mut sock);
+            let split = raw.windows(4).position(|w| w == b"\r\n\r\n").unwrap();
+            let req_hdr = std::str::from_utf8(&raw[..split]).unwrap();
+            assert!(req_hdr.contains("POST /v1/devices/dev-j1/artifacts/screenshot HTTP/1.1"));
+            assert!(req_hdr.contains("Authorization: Bearer tok-j1"));
+
+            let req_json: Value = serde_json::from_slice(&raw[split + 4..]).expect("json body");
+            assert_eq!(req_json["evidenceSource"], "device_capture");
+            assert_eq!(req_json["contentSha256"], digest_clone);
+            assert_eq!(req_json["goalRevision"], 3);
+            assert_eq!(req_json["leaseEpoch"], 5);
+            assert_eq!(req_json["restoreIncarnation"], 2);
+            let sig_b64 = req_json["deviceReceiptSignature"]
+                .as_str()
+                .expect("signature present");
+            assert!(!sig_b64.is_empty());
+
             let body = serde_json::to_vec(&json!({
                 "artifact": {
                     "artifactId": "art-j1-80k",
                     "sha256": digest_clone,
                     "mediaType": "image/png",
                     "byteLength": expected_len,
-                    "scope": {"deviceId": "dev-j1"},
-                    "receipt": "screenshot-artifact:art-j1-80k"
+                    "scope": {"deviceId": "dev-j1", "evidenceSource": "device_capture"},
+                    "receipt": format!("device-capture-verified:dev-j1:{}", &digest_clone[..16])
                 }
             }))
             .unwrap();
@@ -255,8 +417,10 @@ mod tests {
             sock.write_all(&body).unwrap();
         });
 
-        let uploader =
-            HttpScreenshotArtifactUploader::new(&format!("http://{}", addr), "tok-j1").unwrap();
+        let uploader = HttpScreenshotArtifactUploader::new(&format!("http://{}", addr), "tok-j1")
+            .unwrap()
+            .with_receipt_signer(signer)
+            .with_run_fence(3, 5, 2);
         let req = ScreenshotArtifactUploadRequest {
             tenant_id: "t1".into(),
             owner_user_id: "u1".into(),
@@ -277,6 +441,25 @@ mod tests {
         assert_eq!(art.sha256, digest);
         assert_eq!(art.byte_length, expected_len);
         assert_eq!(art.media_type, "image/png");
+        let signed = String::from_utf8(captured_payload.lock().unwrap().clone()).unwrap();
+        let expected_payload = format!(
+            "aiagent-device-screenshot-v1|dev-j1|intent-1|intent-1|task-1|run-1|3|5|2||wg-1|{}|{}",
+            digest, expected_len
+        );
+        assert_eq!(signed, expected_payload);
         srv.join().unwrap();
+    }
+
+    #[test]
+    fn derive_http_api_base_from_ws_maps_schemes() {
+        assert_eq!(
+            derive_http_api_base_from_ws("wss://gw.example.test:8443/v1/device-ws").unwrap(),
+            "https://gw.example.test:8443"
+        );
+        assert_eq!(
+            derive_http_api_base_from_ws("ws://127.0.0.1:18080/v1/device-ws").unwrap(),
+            "http://127.0.0.1:18080"
+        );
+        assert!(derive_http_api_base_from_ws("ftp://invalid.test/ws").is_err());
     }
 }
