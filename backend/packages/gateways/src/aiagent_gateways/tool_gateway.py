@@ -1642,8 +1642,9 @@ class ToolGateway:
                     receipt_key = None
 
         if receipt_key is not None and len(receipt_key) >= 32:
+            from .execution_artifacts import ExecutionArtifactError
             from .execution_capture_proof import HmacCaptureVerifier
-            from .execution_lifecycle import ExecutionArtifactError, ExecutionLifecycle
+            from .execution_lifecycle import ExecutionLifecycle
 
             try:
                 lifecycle = ExecutionLifecycle(self.db, claim, HmacCaptureVerifier(self.db, receipt_key))
