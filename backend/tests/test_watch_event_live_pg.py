@@ -139,7 +139,7 @@ def test_pg_watch_runner_end_to_end_same_tx_outbox_and_relay_isolation(
         dbs["relay"].all("SELECT id FROM agent.notification_bindings LIMIT 1")
 
     app = create_app(dbs["api"])
-    now = datetime.now(UTC).replace(minute=0, second=0, microsecond=0)
+    now = datetime.now(UTC).replace(hour=12, minute=0, second=0, microsecond=0)
     with TestClient(app) as client:
         b_res = client.post(
             "/v1/notifications/bindings",
