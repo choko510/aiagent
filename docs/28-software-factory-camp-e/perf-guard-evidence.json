@@ -1,19 +1,23 @@
 {
-  "session": "CAMP-E-R10",
-  "classification": "VERIFIED_PRODUCT_PATH",
-  "requirement": "R10-04 (E-04 / E-08 / SPEC-GAP-0073)",
-  "guarantees": {
-    "policy_source": "Canonical project/goal policy in DB (fail-closed on missing benchmark policy or DB lookup error -> EffectUnknown)",
-    "execution_boundary": "Attested Cell via SandboxExecutionPort with distinct snapshot_revision (base vs candidate) and mandatory duration_ms > 0 (no 0.01s fabrication)",
-    "budget_authority": "RootRunBudgetLedger (CAMP-A / Wave 3 run budget) with pre-execution reserve, actual settlement, zero character-count heuristic canonical spend, and reservation held on UNKNOWN/timeout",
-    "negative_cases_verified": [
-      "Artificial candidate slowdown blocked before PUSH_PREFLIGHT_READY",
-      "Missing/zero benchmark duration raises InvalidEvidence(BENCHMARK_DURATION_MISSING)",
-      "Concurrent budget exhaustion and UNKNOWN model cost fail closed"
+  "schemaVersion": "1.1",
+  "campaign": "CAMP-E",
+  "round": "R11",
+  "updatedAt": "2026-12-14T11:45:00Z",
+  "status": "VERIFIED_PRODUCT_PATH",
+  "r11_06_performance_evidence": {
+    "failClosedOnMissingMetrics": [
+      "duration_ms",
+      "cpu_ms",
+      "max_rss_bytes",
+      "output_bytes"
+    ],
+    "distinctBaselineAndCandidateSnapshotsEnforced": true,
+    "snapshotRevisionMismatchRejected": true,
+    "warmupReceiptsBoundIntoSeriesDigest": true,
+    "artificialRegressionDetected": true,
+    "verifiedTests": [
+      "backend/tests/test_camp_e_r11_product_composition_pg.py::test_r11_06_perf_benchmark_fail_closed_on_missing_metrics_and_distinct_snapshots",
+      "backend/tests/test_camp_e_r10_product_closure_pg.py"
     ]
-  },
-  "verified_tests": [
-    "backend/tests/test_camp_e_r10_product_closure_pg.py::test_r10_04_and_08_budget_ledger_and_full_diff_chunking_pg",
-    "backend/tests/test_camp_e_software_factory_e2e_pg.py::test_r2_dev19_perf_guard_blocks_real_slowdown_and_persists_receipt_pg"
-  ]
+  }
 }

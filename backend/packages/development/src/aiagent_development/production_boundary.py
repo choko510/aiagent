@@ -10,11 +10,13 @@ without fake fallbacks:
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import hashlib
 import json
 import os
 import platform
+import re
 import resource
 import secrets
 import shutil
@@ -628,15 +630,17 @@ def run_paired_perf_benchmark(  # noqa: PLR0912, PLR0915
             if (time.monotonic() - started_mono) > max_total_seconds:
                 raise InvalidEvidence("BENCHMARK_TOTAL_TIME_EXCEEDED")
             base_rev = int(scope.workspace_revision) if scope.workspace_revision.isdecimal() else 1
-            snap_rev = base_rev if label == "baseline" else (base_rev + 1 if sha != base_sha else base_rev)
+            is_base = label in ("baseline", "warmup_base")
+            snap_rev = base_rev if is_base else base_rev + 1
             req = ExecutionRequest(
                 project=scope,
                 run=run_fence,
                 plan_ref=plan_ref,
-                kind="benchmark",
+                kind="test",
                 argv=tuple(benchmark_argv),
                 toolchain_digest=toolchain_digest,
                 intent_ref=f"perf:{label}:{sha[:12]}:{rep_idx}",
+                test_id=f"perf:{label}:{rep_idx}",
                 target_commit_sha=sha,
                 snapshot_revision=snap_rev,
             )
@@ -645,14 +649,22 @@ def run_paired_perf_benchmark(  # noqa: PLR0912, PLR0915
                 raise InvalidEvidence(f"BENCHMARK_CELL_EXEC_FAILED:{label}:{ev.exit_code}")
             if ev.source_commit_sha != sha or ev.toolchain_digest != toolchain_digest:
                 raise InvalidEvidence("BENCHMARK_RECEIPT_SHA_OR_TOOLCHAIN_MISMATCH")
+            if ev.snapshot_revision is not None and ev.snapshot_revision != snap_rev:
+                raise InvalidEvidence("BENCHMARK_RECEIPT_SNAPSHOT_REVISION_MISMATCH")
             if not ev.receipt_ref:
                 raise InvalidEvidence("BENCHMARK_AUTHENTICATED_RECEIPT_REQUIRED")
             if ev.duration_ms is None or ev.duration_ms <= 0:
                 raise InvalidEvidence("BENCHMARK_DURATION_MISSING")
+            if ev.cpu_ms is None or ev.cpu_ms < 0:
+                raise InvalidEvidence("BENCHMARK_CPU_MS_MISSING")
+            if ev.max_rss_bytes is None or ev.max_rss_bytes <= 0:
+                raise InvalidEvidence("BENCHMARK_MAX_RSS_MISSING")
+            if ev.output_bytes is None or ev.output_bytes < 0:
+                raise InvalidEvidence("BENCHMARK_OUTPUT_BYTES_MISSING")
             lat_ms = float(ev.duration_ms)
-            cpu_ms = float(ev.cpu_ms) if ev.cpu_ms is not None and ev.cpu_ms >= 0 else 0.0
-            max_rss = int(ev.max_rss_bytes) if ev.max_rss_bytes is not None and ev.max_rss_bytes >= 0 else 0
-            out_bytes = int(ev.output_bytes) if ev.output_bytes is not None and ev.output_bytes >= 0 else 0
+            cpu_ms = float(ev.cpu_ms)
+            max_rss = int(ev.max_rss_bytes)
+            out_bytes = int(ev.output_bytes)
             if out_bytes > max_output_bytes:
                 raise InvalidEvidence("BENCHMARK_OUTPUT_STORAGE_EXCEEDED")
             sample_receipt = sha256_hex(
@@ -676,18 +688,26 @@ def run_paired_perf_benchmark(  # noqa: PLR0912, PLR0915
                 receipt_sha256=sample_receipt,
             )
 
+        warmup_receipts: list[str] = []
         for w in range(warmup_runs):
-            _measure_via_cell(base_sha, "warmup_base", -1 - w)
-            _measure_via_cell(candidate_sha, "warmup_cand", -1 - w)
+            wb = _measure_via_cell(base_sha, "warmup_base", -1 - w)
+            wc = _measure_via_cell(candidate_sha, "warmup_cand", -1 - w)
+            if wb.receipt_sha256 == wc.receipt_sha256:
+                raise InvalidEvidence("BENCHMARK_WARMUP_DUPLICATE_RECEIPT")
+            warmup_receipts.extend([wb.receipt_sha256, wc.receipt_sha256])
         base_samples_c: list[BenchmarkSample] = []
         cand_samples_c: list[BenchmarkSample] = []
         for i in range(repetitions):
             if i % 2 == 0:
-                base_samples_c.append(_measure_via_cell(base_sha, "baseline", i))
-                cand_samples_c.append(_measure_via_cell(candidate_sha, "candidate", i))
+                bs = _measure_via_cell(base_sha, "baseline", i)
+                cs = _measure_via_cell(candidate_sha, "candidate", i)
             else:
-                cand_samples_c.append(_measure_via_cell(candidate_sha, "candidate", i))
-                base_samples_c.append(_measure_via_cell(base_sha, "baseline", i))
+                cs = _measure_via_cell(candidate_sha, "candidate", i)
+                bs = _measure_via_cell(base_sha, "baseline", i)
+            if bs.receipt_sha256 == cs.receipt_sha256:
+                raise InvalidEvidence("BENCHMARK_BASELINE_CANDIDATE_SAME_RECEIPT")
+            base_samples_c.append(bs)
+            cand_samples_c.append(cs)
         return (
             BenchmarkSeries(
                 sha=base_sha,
@@ -698,7 +718,12 @@ def run_paired_perf_benchmark(  # noqa: PLR0912, PLR0915
                 warmup_runs=warmup_runs,
                 samples=tuple(base_samples_c),
                 series_receipt_sha256=sha256_hex(
-                    {"label": "baseline", "sha": base_sha, "receipts": [s.receipt_sha256 for s in base_samples_c]}
+                    {
+                        "label": "baseline",
+                        "sha": base_sha,
+                        "warmup_receipts": warmup_receipts,
+                        "receipts": [s.receipt_sha256 for s in base_samples_c],
+                    }
                 ),
             ),
             BenchmarkSeries(
@@ -710,7 +735,12 @@ def run_paired_perf_benchmark(  # noqa: PLR0912, PLR0915
                 warmup_runs=warmup_runs,
                 samples=tuple(cand_samples_c),
                 series_receipt_sha256=sha256_hex(
-                    {"label": "candidate", "sha": candidate_sha, "receipts": [s.receipt_sha256 for s in cand_samples_c]}
+                    {
+                        "label": "candidate",
+                        "sha": candidate_sha,
+                        "warmup_receipts": warmup_receipts,
+                        "receipts": [s.receipt_sha256 for s in cand_samples_c],
+                    }
                 ),
             ),
         )
@@ -884,7 +914,242 @@ class PostgresGatewayAuthorization(GatewayAuthorizationPort):
                 raise ScopeDenied("PROJECT_REPO_BINDING_UNAUTHORIZED")
 
 
-def build_production_boundary_factory_from_env(
+class GatewayGitAuthorityAdapter(GitProviderPort):
+    """Canonical Production GitPort reusing Repository Binding, ToolGateway RPC, and Effect Ledger (R11-01).
+
+    Never spawns subprocesses in Runtime and never requires `AIAGENT_DEV_GIT_FIXTURE_ROOT`.
+    """
+
+    def __init__(
+        self,
+        *,
+        db: Database,
+        tool_gateway: Any,
+        claim: control.Claim,
+        scope: ProjectScope,
+        dev_git_rpc: Any = None,
+    ) -> None:
+        self._db = db
+        self._tool_gateway = tool_gateway
+        self._claim = claim
+        self._scope = scope
+        self._dev_git_rpc = dev_git_rpc
+        self._patches: dict[str, tuple[str, dict[str, str], str]] = {}
+        self._committed_diffs: dict[str, str] = {}
+        self._head_sha: str = scope.base_sha
+
+    def _verify_active_binding(self, scope: ProjectScope) -> dict[str, Any]:
+        if scope.tenant_id != self._claim.tenant_id or scope.owner_user_id != self._claim.owner_user_id:
+            raise ScopeDenied("GIT_SCOPE_CLAIM_MISMATCH")
+        if scope.branch in _PROTECTED_BRANCHES:
+            raise ScopeDenied("PROTECTED_BRANCH_MUTATION_FORBIDDEN")
+        with self._db.tx(tenant=scope.tenant_id) as conn:
+            row = conn.execute(
+                "SELECT binding_id, binding_generation, approved_commit, approved_branch, repository_ref"
+                " FROM agent.lookup_active_repo_binding(%s::uuid, %s::uuid, %s::uuid, %s, %s)",
+                (scope.tenant_id, scope.owner_user_id, scope.workspace_id, scope.repository, scope.branch),
+            ).fetchone()
+            if row is None:
+                raise ScopeDenied(f"ACTIVE_REPO_BINDING_NOT_FOUND:{scope.repository}")
+            return dict(row)
+
+    def head(self, scope: ProjectScope) -> str:
+        binding = self._verify_active_binding(scope)
+        if self._head_sha and re.fullmatch(r"[a-f0-9]{40}|[a-f0-9]{64}", self._head_sha):
+            return self._head_sha
+        approved = str(binding.get("approved_commit") or "").strip()
+        if approved and re.fullmatch(r"[a-f0-9]{40}|[a-f0-9]{64}", approved):
+            self._head_sha = approved
+            return approved
+        raise ScopeDenied("CANONICAL_HEAD_SHA_UNAVAILABLE")
+
+    def prepare_patch(
+        self,
+        scope: ProjectScope,
+        run: RunFence,
+        base_sha: str,
+        files: Mapping[str, str],
+    ) -> PatchArtifact:
+        self._verify_active_binding(scope)
+        require_sha(base_sha)
+        if not files:
+            raise InvalidEvidence("patch files must not be empty")
+        cleaned: dict[str, str] = {}
+        diff_parts: list[str] = []
+        for rel, content in sorted(files.items()):
+            safe_rel = safe_relative_path(str(rel))
+            if safe_rel.startswith(".git/") or safe_rel == ".git":
+                raise ScopeDenied(f"GIT_INTERNAL_PATH_FORBIDDEN:{safe_rel}")
+            cleaned[safe_rel] = str(content)
+            diff_parts.append(f"diff --git a/{safe_rel} b/{safe_rel}\n--- a/{safe_rel}\n+++ b/{safe_rel}\n")
+            for line in str(content).splitlines():
+                diff_parts.append(f"+{line}\n")
+        diff_text = "".join(diff_parts)
+        patch_digest = sha256_hex(
+            {
+                "tenant": scope.tenant_id,
+                "repo": scope.repository,
+                "branch": scope.branch,
+                "base": base_sha,
+                "files": cleaned,
+            }
+        )
+        artifact_ref = f"gw-patch:{patch_digest[:24]}"
+        self._patches[artifact_ref] = (base_sha, cleaned, diff_text)
+        return PatchArtifact(
+            artifact_ref=artifact_ref,
+            diff_sha256=patch_digest,
+            paths=tuple(sorted(cleaned.keys())),
+            parent_sha=base_sha,
+            workspace_revision=scope.workspace_revision,
+            run=run,
+        )
+
+    def read_diff(self, scope: ProjectScope, parent_sha: str, commit_sha: str) -> str:
+        self._verify_active_binding(scope)
+        require_sha(parent_sha)
+        require_sha(commit_sha)
+        if commit_sha in self._committed_diffs:
+            return self._committed_diffs[commit_sha]
+        raise InvalidEvidence(f"COMMIT_DIFF_UNAVAILABLE:{commit_sha}")
+
+    def commit_patch(
+        self,
+        scope: ProjectScope,
+        patch: PatchArtifact,
+        expected_head_sha: str,
+        intent_ref: str,
+        message: str,
+    ) -> CommitEvidence:
+        binding = self._verify_active_binding(scope)
+        if (
+            patch.run.task_id != self._claim.task_id
+            or patch.run.run_id != self._claim.run_id
+            or patch.run.goal_revision != self._claim.goal_revision
+            or patch.run.lease_epoch != self._claim.lease_epoch
+            or patch.run.restore_incarnation != self._claim.restore_incarnation
+        ):
+            raise ScopeDenied("GIT_PATCH_RUN_FENCE_MISMATCH")
+        require_sha(expected_head_sha)
+        if patch.parent_sha != expected_head_sha:
+            raise StaleReference("PATCH_BASE_SHA_MISMATCH")
+        files: dict[str, str] = {}
+        diff_text = ""
+        if patch.artifact_ref in self._patches:
+            base_sha, files, diff_text = self._patches[patch.artifact_ref]
+            if base_sha != expected_head_sha:
+                raise StaleReference("PATCH_BASE_SHA_MISMATCH")
+
+        rpc_target = self._dev_git_rpc or self._tool_gateway
+        if rpc_target is None:
+            raise ScopeDenied("PRODUCTION_GIT_GATEWAY_UNAVAILABLE")
+
+        call_id = "git_" + sha256_hex({"run": patch.run.run_id, "intent": intent_ref, "patch": patch.diff_sha256})[:32]
+        git_args = {
+            "repository": scope.repository,
+            "branch": scope.branch,
+            "baseSha": expected_head_sha,
+            "artifactRef": patch.artifact_ref,
+            "diffSha256": patch.diff_sha256,
+            "paths": list(patch.paths),
+            "bindingId": str(binding["binding_id"]),
+            "bindingGeneration": int(binding["binding_generation"]),
+            "workspaceRevision": scope.workspace_revision,
+            "files": files,
+            "message": message,
+            "intentRef": intent_ref,
+        }
+
+        async def _dispatch_git() -> dict[str, Any]:
+            if hasattr(rpc_target, "submit_development_git"):
+                return dict(await rpc_target.submit_development_git(self._claim, call_id, git_args))
+            if hasattr(rpc_target, "call"):
+                return dict(
+                    await rpc_target.call(
+                        "tool.development_git_commit",
+                        {
+                            "claim": self._claim.to_wire(),
+                            "toolCallId": call_id,
+                            "args": git_args,
+                        },
+                    )
+                )
+            raise ScopeDenied("PRODUCTION_GIT_GATEWAY_UNAVAILABLE")
+
+        try:
+            res = asyncio.run(_dispatch_git())
+        except ScopeDenied:
+            raise
+        except Exception as exc:
+            raise EffectUnknown("GIT_COMMIT_GATEWAY_DISPATCH_UNKNOWN") from exc
+
+        status = str(res.get("status") or "").upper()
+        if status == "UNKNOWN":
+            raise EffectUnknown("GIT_COMMIT_EFFECT_UNKNOWN")
+        if status != "CONFIRMED":
+            raise InvalidEvidence(f"GIT_COMMIT_REJECTED:{status}")
+        raw_result = res.get("result")
+        payload: dict[str, Any] = raw_result if isinstance(raw_result, dict) else res
+        commit_sha = str(payload.get("commitSha") or payload.get("commit_sha") or "").strip()
+        receipt_ref = str(payload.get("receiptRef") or payload.get("receipt_ref") or "").strip()
+        if not receipt_ref:
+            raise EffectUnknown("GIT_COMMIT_RECEIPT_MISSING")
+        require_sha(commit_sha)
+        self._head_sha = commit_sha
+        if diff_text:
+            self._committed_diffs[commit_sha] = diff_text
+        return CommitEvidence(
+            parent_sha=expected_head_sha,
+            commit_sha=commit_sha,
+            diff_sha256=patch.diff_sha256,
+            artifact_ref=patch.artifact_ref,
+            receipt_ref=receipt_ref,
+        )
+
+    def recover_commit(
+        self,
+        scope: ProjectScope,
+        cycle_id: str,
+        patch: PatchArtifact,
+        intent_ref: str,
+    ) -> CommitEvidence:
+        self._verify_active_binding(scope)
+        with self._db.tx(tenant=scope.tenant_id) as conn:
+            row = conn.execute(
+                "SELECT cycle_json FROM agent.dev_cycles"
+                " WHERE tenant_id=%s::uuid AND id=%s AND owner_user_id=%s::uuid AND workspace_id=%s::uuid",
+                (scope.tenant_id, cycle_id, scope.owner_user_id, scope.workspace_id),
+            ).fetchone()
+        if row is None or not isinstance(row.get("cycle_json"), dict):
+            raise InvalidEvidence("RECOVER_COMMIT_CYCLE_NOT_FOUND")
+        commit_obj = row["cycle_json"].get("commit")
+        if not isinstance(commit_obj, dict):
+            raise InvalidEvidence("RECOVER_COMMIT_NOT_PERSISTED")
+        commit_sha = str(commit_obj.get("commit_sha") or "").strip()
+        receipt_ref = str(commit_obj.get("receipt_ref") or "").strip()
+        if str(commit_obj.get("diff_sha256") or "") != patch.diff_sha256:
+            raise InvalidEvidence("RECOVER_COMMIT_DIFF_MISMATCH")
+        require_sha(commit_sha)
+        return CommitEvidence(
+            parent_sha=patch.parent_sha,
+            commit_sha=commit_sha,
+            diff_sha256=patch.diff_sha256,
+            artifact_ref=patch.artifact_ref,
+            receipt_ref=receipt_ref or f"git-recovered:{intent_ref}",
+        )
+
+    def push(self, scope: ProjectScope, expected_head_sha: str, intent_ref: str) -> str:
+        self._verify_active_binding(scope)
+        require_sha(expected_head_sha)
+        raise ScopeDenied("REMOTE_PUSH_REQUIRES_EXPLICIT_HUMAN_APPROVAL")
+
+    def create_pr(self, scope: ProjectScope, head_sha: str, intent_ref: str) -> str:
+        self._verify_active_binding(scope)
+        require_sha(head_sha)
+        raise ScopeDenied("REMOTE_PR_REQUIRES_EXPLICIT_HUMAN_APPROVAL")
+
+
+def build_production_boundary_factory_from_env(  # noqa: PLR0915
     db: Database,
     gateways: Any,
     *,
@@ -912,31 +1177,48 @@ def build_production_boundary_factory_from_env(
     if is_prod and not has_cell_authority:
         return None
     fixture_root_raw = e.get("AIAGENT_DEV_GIT_FIXTURE_ROOT", "").strip()
-    if not fixture_root_raw:
-        return None
-    base_fixture_root = Path(fixture_root_raw).resolve()
-    if not base_fixture_root.exists():
+    base_fixture_root: Path | None = None
+    if fixture_root_raw:
+        resolved = Path(fixture_root_raw).resolve()
+        if resolved.exists():
+            base_fixture_root = resolved
+    if not is_prod and base_fixture_root is None and git_provider_factory is None:
         return None
 
-    def _factory(claim: control.Claim, scope: ProjectScope, dev_cycle: dict[str, Any]) -> DevelopmentExecutionBoundary:
+    def _factory(claim: control.Claim, scope: ProjectScope, dev_cycle: dict[str, Any]) -> DevelopmentExecutionBoundary:  # noqa: PLR0912
         if not config.development_production_allowed(e):
             raise ScopeDenied("PRODUCTION_DEVELOPMENT_DISABLED")
-        # Resolve repo directory strictly without traversal or cross-repo fallback!
-        repo_slug = scope.repository.replace("/", "__")
-        candidate_dir = (base_fixture_root / repo_slug).resolve()
-        if not candidate_dir.exists() and (base_fixture_root / ".git").exists():
-            # Allow root fixture ONLY when an explicit `.aiagent-repo-id` binds it to this exact repository.
-            marker = base_fixture_root / ".aiagent-repo-id"
-            if marker.is_file() and marker.read_text(encoding="utf-8").strip() == scope.repository:
-                candidate_dir = base_fixture_root
-        if not candidate_dir.is_relative_to(base_fixture_root) or not (candidate_dir / ".git").exists():
-            raise ScopeDenied(f"AUTHORIZED_REPO_FIXTURE_NOT_FOUND:{scope.repository}")
+        candidate_dir: Path | None = None
+        if base_fixture_root is not None:
+            # Resolve repo directory strictly without traversal or cross-repo fallback!
+            repo_slug = scope.repository.replace("/", "__")
+            cand = (base_fixture_root / repo_slug).resolve()
+            if not cand.exists() and (base_fixture_root / ".git").exists():
+                marker = base_fixture_root / ".aiagent-repo-id"
+                if marker.is_file() and marker.read_text(encoding="utf-8").strip() == scope.repository:
+                    cand = base_fixture_root
+            if cand.is_relative_to(base_fixture_root) and (cand / ".git").exists():
+                candidate_dir = cand
+            elif not is_prod:
+                raise ScopeDenied(f"AUTHORIZED_REPO_FIXTURE_NOT_FOUND:{scope.repository}")
 
+        tool_gw = getattr(gateways, "tool", None)
+        dev_git_rpc = getattr(gateways, "dev_git", None)
         if git_provider_factory is not None:
-            git_worker = git_provider_factory(candidate_dir, scope)
+            git_worker = git_provider_factory(candidate_dir or Path("."), scope)
         elif is_prod:
-            raise ScopeDenied("PRODUCTION_GIT_PROVIDER_REQUIRED")
+            if tool_gw is None and dev_git_rpc is None:
+                raise ScopeDenied("PRODUCTION_GIT_PROVIDER_REQUIRED")
+            git_worker = GatewayGitAuthorityAdapter(
+                db=db,
+                tool_gateway=tool_gw,
+                claim=claim,
+                scope=scope,
+                dev_git_rpc=dev_git_rpc,
+            )
         else:
+            if candidate_dir is None:
+                raise ScopeDenied(f"AUTHORIZED_REPO_FIXTURE_NOT_FOUND:{scope.repository}")
             git_worker = LocalGitFixtureWorker(
                 candidate_dir,
                 db=db,
@@ -944,7 +1226,6 @@ def build_production_boundary_factory_from_env(
                 auto_bind_fixture=True,
             )
         sandbox_exec: SandboxExecutionPort
-        tool_gw = getattr(gateways, "tool", None)
         raw_reader = getattr(gateways, "sandbox_receipt_reader", None)
         for_claim = getattr(raw_reader, "for_claim", None)
         receipt_reader = for_claim(claim) if callable(for_claim) else raw_reader
@@ -957,6 +1238,8 @@ def build_production_boundary_factory_from_env(
         else:
             if e.get("AIAGENT_DEV_ALLOW_FIXTURE_EXECUTOR", "1").strip().lower() in ("0", "false", "no"):
                 raise ScopeDenied("DEV_FIXTURE_EXECUTOR_DISABLED")
+            if candidate_dir is None:
+                raise ScopeDenied("AUTHORIZED_REPO_FIXTURE_NOT_FOUND")
             sandbox_exec = DevFixtureCommandExecutor(candidate_dir)
         dispatch = dict((dev_cycle.get("cycle_json") or {}).get("dispatch") or {})
         req_tests = tuple(str(t) for t in (dispatch.get("required_tests") or ("unit-tests",)))
@@ -971,7 +1254,7 @@ def build_production_boundary_factory_from_env(
             gateway_auth=PostgresGatewayAuthorization(db),
             patch_preparer=git_worker.prepare_patch,
             diff_reader=git_worker.read_diff,
-            repo_root=candidate_dir,
+            repo_root=candidate_dir or Path("."),
             required_tests=req_tests,
             build_argv=build_argv,
             test_argv=test_argv,
@@ -992,7 +1275,7 @@ class PostgresDevelopmentIntegrationVerifier:
         self._tenant_id = tenant_id
         self._owner_user_id = owner_user_id
 
-    def passes(
+    def passes(  # noqa: PLR0911
         self,
         *,
         campaign_id: str,
@@ -1020,6 +1303,61 @@ class PostgresDevelopmentIntegrationVerifier:
             commit_sha = str(commit.get("commit_sha") or "")
             receipt_ref = str(commit.get("receipt_ref") or "")
             if not commit_sha or not receipt_ref:
+                return False
+            # R11-04: Require real persisted Build, Test, and 3-role Independent Review receipts (never bare CODE_READY)
+            dispatch_camp = str((cjson.get("dispatch") or {}).get("campaign_id") or "").strip()
+            if dispatch_camp and dispatch_camp != campaign_id:
+                return False
+            builds = cjson.get("builds") or []
+            tests = cjson.get("tests") or []
+            reviews = cjson.get("reviews") or []
+            if not builds or not tests or not reviews:
+                return False
+            build_ok = any(
+                isinstance(b, dict)
+                and b.get("executed") is True
+                and b.get("exit_code") == 0
+                and b.get("timed_out") is False
+                and b.get("truncated") is False
+                and bool(str(b.get("receipt_ref") or "").strip())
+                and str(b.get("source_commit_sha") or "") == commit_sha
+                for b in builds
+            )
+            passed_tests = [
+                t
+                for t in tests
+                if isinstance(t, dict)
+                and t.get("executed") is True
+                and t.get("exit_code") == 0
+                and t.get("timed_out") is False
+                and t.get("truncated") is False
+                and bool(str(t.get("receipt_ref") or "").strip())
+                and str(t.get("source_commit_sha") or "") == commit_sha
+            ]
+            failed_tests = [
+                t
+                for t in tests
+                if isinstance(t, dict)
+                and str(t.get("source_commit_sha") or "") == commit_sha
+                and (t.get("executed") is not True or t.get("exit_code") != 0 or t.get("timed_out") is True)
+            ]
+            req_tests = [
+                str(tid) for tid in ((cjson.get("plan") or {}).get("required_tests") or []) if str(tid).strip()
+            ]
+            passed_test_ids = {str(t.get("test_id") or "") for t in passed_tests}
+            test_ok = bool(passed_tests) and not failed_tests and all(tid in passed_test_ids for tid in req_tests)
+            latest_by_role: dict[str, dict[str, Any]] = {}
+            for r in reviews:
+                if isinstance(r, dict) and str(r.get("target_commit_sha") or "") == commit_sha:
+                    role = str(r.get("reviewer_role") or "")
+                    if role:
+                        latest_by_role[role] = r
+            approved_roles = {
+                role
+                for role, r in latest_by_role.items()
+                if str(r.get("decision") or "").upper() == "APPROVED" and not (r.get("blocking_findings") or [])
+            }
+            if not build_ok or not test_ok or approved_roles != {"functional", "security", "ui-e2e"}:
                 return False
             # Verify BOTH quality_gate_ref binds the exact commit SHA AND evidence_refs includes the receipt
             return commit_sha in quality_gate_ref and receipt_ref in evidence_refs
@@ -1199,6 +1537,149 @@ class FeatureFactoryCoordinator:
                 )
         return inserted
 
+    def _claim_work_item_durable(self, item_id: str) -> bool:
+        """Acquire a durable DB pre-execution claim before running a work item (R11-04)."""
+        if self._db is None or not self._tenant_id or not self._persistent_goal_id:
+            return True
+        with self._db.tx(tenant=self._tenant_id) as conn:
+            row = conn.execute(
+                """
+                INSERT INTO agent.dev_feature_factory_claims (
+                    tenant_id, goal_id, campaign_id, logical_work_item_id, worker_ref, status
+                ) VALUES (%s::uuid, %s::uuid, %s, %s, %s, 'CLAIMED')
+                ON CONFLICT (tenant_id, goal_id, logical_work_item_id) DO NOTHING
+                RETURNING logical_work_item_id
+                """,
+                (self._tenant_id, self._persistent_goal_id, self._campaign_id, item_id, self._lease_owner),
+            ).fetchone()
+            return row is not None
+
+    def _update_work_item_claim(
+        self,
+        item_id: str,
+        *,
+        status: str,
+        cycle_id: str | None = None,
+        task_id: str | None = None,
+        run_id: str | None = None,
+    ) -> None:
+        if self._db is None or not self._tenant_id or not self._persistent_goal_id:
+            return
+        with self._db.tx(tenant=self._tenant_id) as conn:
+            conn.execute(
+                """
+                UPDATE agent.dev_feature_factory_claims
+                SET status = %s,
+                    cycle_id = COALESCE(%s, cycle_id),
+                    task_id = COALESCE(%s::uuid, task_id),
+                    run_id = COALESCE(%s::uuid, run_id),
+                    updated_at = now()
+                WHERE tenant_id = %s::uuid
+                  AND goal_id = %s::uuid
+                  AND logical_work_item_id = %s
+                  AND worker_ref = %s
+                """,
+                (
+                    status,
+                    cycle_id,
+                    task_id,
+                    run_id,
+                    self._tenant_id,
+                    self._persistent_goal_id,
+                    item_id,
+                    self._lease_owner,
+                ),
+            )
+
+    def enqueue_development_cycle(
+        self,
+        *,
+        workspace_id: str,
+        project_id: str,
+        repository: str,
+        branch: str,
+        base_sha: str,
+        item: FeatureFactoryWorkItem,
+        model: str = "fake-gateway",
+        max_cost_micro_usd: int = 500_000,
+        actor: str = "feature-factory",
+    ) -> tuple[str, str, str]:
+        """Create a real durable Development Task + Run + REQUESTED dev_cycles row for a work item (R11-04)."""
+        if self._db is None or not self._tenant_id or not self._owner_user_id:
+            raise ScopeDenied("FEATURE_FACTORY_DB_AUTHORITY_REQUIRED")
+        from aiagent_core import commands  # noqa: PLC0415
+        from aiagent_domain import uuid7  # noqa: PLC0415
+        from psycopg.types.json import Jsonb  # noqa: PLC0415
+
+        require_sha(base_sha)
+        if branch in _PROTECTED_BRANCHES:
+            raise ScopeDenied("PROTECTED_BRANCH_MUTATION_FORBIDDEN")
+        with self._db.tx(tenant=self._tenant_id) as conn:
+            created = commands.create_task_tx(
+                conn,
+                tenant_id=self._tenant_id,
+                owner_user_id=self._owner_user_id,
+                workspace_id=workspace_id,
+                goal=item.goal,
+                profile="development",
+                actor={"type": "service", "id": actor} if isinstance(actor, str) else actor,
+                max_cost_micro_usd=min(max_cost_micro_usd, self._max_budget),
+                allowed_models=[model],
+            )
+            task_id = str(created["taskId"])
+            run_id = str(created["runId"])
+            cycle_id = uuid7()
+            change_ref = f"ff:{self._campaign_id}:{item.logical_work_item_id}:{sha256_hex(item.goal)[:12]}"
+            initial_json: dict[str, Any] = {
+                "cycle_id": cycle_id,
+                "phase": "REQUESTED",
+                "version": 0,
+                "round_number": 1,
+                "change_request_ref": change_ref,
+                "scope": {
+                    "tenant_id": self._tenant_id,
+                    "owner_user_id": self._owner_user_id,
+                    "project_id": project_id,
+                    "workspace_id": workspace_id,
+                    "repository": repository,
+                    "branch": branch,
+                    "base_sha": base_sha,
+                    "workspace_revision": "1",
+                },
+                "run": {"task_id": task_id, "run_id": run_id, "goal_revision": 1},
+                "dispatch": {
+                    "queued": True,
+                    "goal": item.goal,
+                    "model": model,
+                    "max_repairs": 2,
+                    "max_cost_micro_usd": min(max_cost_micro_usd, self._max_budget),
+                    "branch": branch,
+                    "base_sha": base_sha,
+                    "repository": repository,
+                    "campaign_id": self._campaign_id,
+                    "logical_work_item_id": item.logical_work_item_id,
+                },
+            }
+            conn.execute(
+                "INSERT INTO agent.dev_cycles(tenant_id, id, owner_user_id, project_id, workspace_id,"
+                " task_id, run_id, version, phase, cycle_json)"
+                " VALUES (%s,%s,%s,%s,%s,%s,%s,0,'REQUESTED',%s)",
+                (
+                    self._tenant_id,
+                    cycle_id,
+                    self._owner_user_id,
+                    project_id,
+                    workspace_id,
+                    task_id,
+                    run_id,
+                    Jsonb(initial_json),
+                ),
+            )
+        self._update_work_item_claim(
+            item.logical_work_item_id, status="CLAIMED", cycle_id=cycle_id, task_id=task_id, run_id=run_id
+        )
+        return task_id, run_id, cycle_id
+
     def run_campaign(  # noqa: PLR0912, PLR0915
         self,
         *,
@@ -1284,9 +1765,14 @@ class FeatureFactoryCoordinator:
                     )
                     break
 
+                if not self._claim_work_item_durable(item_id):
+                    failed_ids.append(item_id)
+                    self._scheduler.park(item_id, reason="DURABLE_WORK_ITEM_CLAIM_CONFLICT")
+                    continue
                 status, cycle_id, ev_refs, gate_ref, cost = execute_work_item(by_id[item_id])
                 spent += max(0, int(cost))
                 if status == "UNKNOWN":
+                    self._update_work_item_claim(item_id, status="UNKNOWN", cycle_id=cycle_id)
                     unknown_ids.append(item_id)
                     stopped_reason = "UNKNOWN_EXTERNAL_EFFECT"
                     for rem_id in ready[idx:]:
@@ -1316,17 +1802,21 @@ class FeatureFactoryCoordinator:
                             integrated_count=len(integrated) + 1,
                         )
                         if persisted_new:
+                            self._update_work_item_claim(item_id, status="INTEGRATED", cycle_id=cycle_id)
                             integrated[item_id] = cycle_id
                             seen_cycle_ids.add(cycle_id)
                             seen_receipt_refs.update(receipt_set)
                             self._scheduler.complete(item_id)
                         else:
+                            self._update_work_item_claim(item_id, status="FAILED", cycle_id=cycle_id)
                             failed_ids.append(item_id)
                             self._scheduler.park(item_id, reason="DUPLICATE_PERSISTENT_GOAL_EVENT")
                     else:
+                        self._update_work_item_claim(item_id, status="FAILED", cycle_id=cycle_id)
                         failed_ids.append(item_id)
                         self._scheduler.park(item_id, reason="VERIFICATION_OR_DUPLICATE_RECEIPT_FAILED")
                 else:
+                    self._update_work_item_claim(item_id, status="FAILED", cycle_id=cycle_id)
                     failed_ids.append(item_id)
                     self._scheduler.park(item_id, reason=status)
 

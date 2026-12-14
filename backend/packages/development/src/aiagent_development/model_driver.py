@@ -25,6 +25,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from aiagent_domain import uuid7
 from aiagent_domain.canonical import sha256_hex
 
 if TYPE_CHECKING:
@@ -98,14 +99,41 @@ class DevelopmentExecutionBoundary:
 BoundaryFactory = Callable[["control.Claim", ProjectScope, dict[str, Any]], DevelopmentExecutionBoundary]
 
 
-class RootRunBudgetLedger:
-    """Unified CAMP-A/Wave 3 Root Run Budget ledger with pre-call reservation and actual settlement.
+_CONSERVATIVE_MODEL_MAX_RATES_MICRO_USD_PER_1K: dict[str, tuple[int, int]] = {
+    # Conservative (input_per_1k, output_per_1k) micro-USD ceiling by model prefix
+    "gpt-4": (30_000, 60_000),
+    "claude-3": (15_000, 75_000),
+    "gemini-2": (5_000, 20_000),
+    "gemini-1": (5_000, 15_000),
+    "fake-gateway": (10, 10),
+}
 
-    - Queries DB-authoritative root run cap (`agent.runs.max_cost_micro_usd`, `agent.task_goal_specs`)
-      and settled spend (`agent.run_cost_settlement_summary`) when `db` is attached.
-    - Reserves estimated micro-USD BEFORE every LLM call under a lock so concurrent stages cannot overspend.
-    - Settles ONLY measured gateway cost (NEVER fabricates canonical spend from character length).
-    - Fails closed with `EffectUnknown` on UNKNOWN settlement/cost status.
+
+def conservative_max_call_cost_micro_usd(
+    model: str,
+    *,
+    max_input_tokens: int = 4096,
+    max_output_tokens: int = 1024,
+) -> int:
+    """Compute conservative upper-bound reservation from model contract & token limits (R11-02)."""
+    low = (model or "").strip().lower()
+    in_rate, out_rate = (10_000, 30_000)
+    for prefix, rates in _CONSERVATIVE_MODEL_MAX_RATES_MICRO_USD_PER_1K.items():
+        if low.startswith(prefix):
+            in_rate, out_rate = rates
+            break
+    est = ((max(1, max_input_tokens) * in_rate) + (max(1, max_output_tokens) * out_rate)) // 1000
+    return max(1, est)
+
+
+class RootRunBudgetLedger:
+    """Durable Unified CAMP-A/Wave 3 Root Run Budget Authority (R11-02).
+
+    - Acquires canonical `pg_advisory_xact_lock(hashtext('run_budget:' || tenant_id || ':' || root_run_id))`
+      shared with ModelGateway, SearchRouter, VisionAuthority, Connectors Quota, and Subagent Delegation.
+    - Persists pre-call reservations and post-send UNKNOWN states durably in `agent.dev_budget_reservations`
+      so concurrent workers, subagents, connectors, and worker restarts never lose reservations or overspend.
+    - Never fabricates canonical spend from character length.
     """
 
     def __init__(
@@ -115,138 +143,241 @@ class RootRunBudgetLedger:
         tenant_id: str,
         run_id: str,
         limit_micro_usd: int | None,
-        default_reserve_micro_usd: int = 100,
+        default_reserve_micro_usd: int | None = None,
+        model: str = "fake-gateway",
+        max_input_tokens: int = 4096,
+        max_output_tokens: int = 1024,
     ) -> None:
         self._db = db
         self._tenant_id = tenant_id
         self._run_id = run_id
         self._limit = limit_micro_usd
-        self._default_reserve = max(1, int(default_reserve_micro_usd))
+        self._model = model
+        self._max_input_tokens = max_input_tokens
+        self._max_output_tokens = max_output_tokens
+        self._default_reserve = (
+            max(1, int(default_reserve_micro_usd))
+            if default_reserve_micro_usd is not None
+            else conservative_max_call_cost_micro_usd(
+                model,
+                max_input_tokens=max_input_tokens,
+                max_output_tokens=max_output_tokens,
+            )
+        )
         self._lock = threading.Lock()
-        self._reserved: dict[int, int] = {}
-        self._next_res_id = 1
-        self._local_settled = 0
-        self._unknown_cost = False
+        # Fallback in-memory tracking ONLY when db is None (unit tests without PostgreSQL)
+        self._mem_reserved: dict[str, int] = {}
+        self._mem_settled = 0
+        self._mem_unknown = False
         self.calls_made = 0
 
-    def _query_db_budget_state(self) -> tuple[int | None, int, bool]:  # noqa: PLR0912
-        """Return `(effective_cap, db_spent_micro_usd, has_unknown_settlement)`."""
+    def _resolve_root_and_tree(self, conn: Any) -> tuple[str, list[str]]:
+        root_id = self._run_id
+        visited: set[str] = {root_id}
+        for _ in range(16):
+            prow = conn.execute(
+                "SELECT parent_run_id::text AS parent_run_id FROM agent.subagent_delegations"
+                " WHERE tenant_id = %s::uuid AND child_run_id = %s::uuid LIMIT 1",
+                (self._tenant_id, root_id),
+            ).fetchone()
+            if prow is None or not prow.get("parent_run_id"):
+                break
+            pid = str(prow["parent_run_id"])
+            if pid in visited:
+                break
+            visited.add(pid)
+            root_id = pid
+
+        tree_ids: list[str] = [root_id]
+        frontier: list[str] = [root_id]
+        seen: set[str] = {root_id}
+        for _ in range(16):
+            if not frontier:
+                break
+            nxt: list[str] = []
+            for pid in frontier:
+                crows = conn.execute(
+                    "SELECT child_run_id::text AS child_run_id FROM agent.subagent_delegations"
+                    " WHERE tenant_id = %s::uuid AND parent_run_id = %s::uuid",
+                    (self._tenant_id, pid),
+                ).fetchall()
+                for cr in crows:
+                    cid = str(cr.get("child_run_id") or "")
+                    if cid and cid not in seen:
+                        seen.add(cid)
+                        tree_ids.append(cid)
+                        nxt.append(cid)
+            frontier = nxt
+        return root_id, tree_ids
+
+    def _locked_db_state(self, conn: Any) -> tuple[str, int | None, int, bool]:
+        """Under canonical run_budget advisory lock, return `(root_run_id, eff_cap, committed_micro_usd, has_unknown)`."""
+        root_id, tree_ids = self._resolve_root_and_tree(conn)
+        conn.execute(
+            "SELECT pg_advisory_xact_lock(hashtext('run_budget:' || %s || ':' || %s))",
+            (self._tenant_id, root_id),
+        )
+        rrow = conn.execute(
+            "SELECT r.max_cost_micro_usd,"
+            "       tgs.budget_micro_usd AS spec_budget_micro_usd"
+            "  FROM agent.runs r"
+            "  LEFT JOIN LATERAL ("
+            "    SELECT budget_micro_usd FROM agent.task_goal_specs s"
+            "     WHERE s.tenant_id = r.tenant_id AND s.task_id = r.task_id"
+            "     ORDER BY s.goal_revision DESC LIMIT 1"
+            "  ) tgs ON TRUE"
+            " WHERE r.tenant_id = %s::uuid AND r.id = %s::uuid",
+            (self._tenant_id, root_id),
+        ).fetchone()
+        caps: list[int] = []
+        if self._limit is not None:
+            caps.append(self._limit)
+        if rrow is not None:
+            for col in ("max_cost_micro_usd", "spec_budget_micro_usd"):
+                val = rrow.get(col)
+                if isinstance(val, int) and not isinstance(val, bool) and val >= 0:
+                    caps.append(val)
+        eff_cap = min(caps) if caps else None
+
+        gw_spent = 0
+        has_unknown = False
+        for rid in tree_ids:
+            srow = conn.execute(
+                "SELECT settlement_status, spend_micro_usd  FROM agent.run_cost_settlement_summary(%s::uuid, %s::uuid)",
+                (self._tenant_id, rid),
+            ).fetchone()
+            if srow is not None:
+                if str(srow.get("settlement_status") or "").upper() in ("UNKNOWN", "PENDING"):
+                    has_unknown = True
+                raw_sp = srow.get("spend_micro_usd")
+                if isinstance(raw_sp, int) and not isinstance(raw_sp, bool) and raw_sp > 0:
+                    gw_spent += raw_sp
+
+        res_row = conn.execute(
+            """
+            SELECT
+                COALESCE(SUM(CASE WHEN status = 'RESERVED' THEN reserved_micro_usd ELSE 0 END), 0)::bigint AS active_reserved,
+                COALESCE(SUM(CASE WHEN status = 'SETTLED' THEN COALESCE(settled_micro_usd, 0) ELSE 0 END), 0)::bigint AS dev_settled,
+                BOOL_OR(status = 'UNKNOWN') AS has_unknown_res
+            FROM agent.dev_budget_reservations
+            WHERE tenant_id = %s::uuid AND root_run_id = %s::uuid
+            """,
+            (self._tenant_id, root_id),
+        ).fetchone()
+        active_reserved = int(res_row["active_reserved"] or 0) if res_row is not None else 0
+        dev_settled = int(res_row["dev_settled"] or 0) if res_row is not None else 0
+        if res_row is not None and bool(res_row.get("has_unknown_res")):
+            has_unknown = True
+        committed = max(gw_spent, dev_settled) + active_reserved
+        return (root_id, eff_cap, committed, has_unknown)
+
+    def current_spent(self) -> int:
         if self._db is None:
-            return (self._limit, 0, False)
+            with self._lock:
+                return self._mem_settled + sum(self._mem_reserved.values())
         try:
             with self._db.tx(tenant=self._tenant_id) as conn:
-                # Walk delegation tree upward to root_run_id (bounded depth 16)
-                root_id = self._run_id
-                visited: set[str] = {root_id}
-                for _ in range(16):
-                    prow = conn.execute(
-                        "SELECT parent_run_id::text AS parent_run_id FROM agent.subagent_delegations"
-                        " WHERE tenant_id = %s::uuid AND child_run_id = %s::uuid LIMIT 1",
-                        (self._tenant_id, root_id),
-                    ).fetchone()
-                    if prow is None or not prow.get("parent_run_id"):
-                        break
-                    pid = str(prow["parent_run_id"])
-                    if pid in visited:
-                        break
-                    visited.add(pid)
-                    root_id = pid
-
-                rrow = conn.execute(
-                    "SELECT r.max_cost_micro_usd,"
-                    "       tgs.budget_micro_usd AS spec_budget_micro_usd"
-                    "  FROM agent.runs r"
-                    "  LEFT JOIN LATERAL ("
-                    "    SELECT budget_micro_usd FROM agent.task_goal_specs s"
-                    "     WHERE s.tenant_id = r.tenant_id AND s.task_id = r.task_id"
-                    "     ORDER BY s.goal_revision DESC LIMIT 1"
-                    "  ) tgs ON TRUE"
-                    " WHERE r.tenant_id = %s::uuid AND r.id = %s::uuid",
-                    (self._tenant_id, root_id),
-                ).fetchone()
-                caps: list[int] = []
-                if self._limit is not None:
-                    caps.append(self._limit)
-                if rrow is not None:
-                    for col in ("max_cost_micro_usd", "spec_budget_micro_usd"):
-                        val = rrow.get(col)
-                        if isinstance(val, int) and not isinstance(val, bool) and val >= 0:
-                            caps.append(val)
-                eff_cap = min(caps) if caps else None
-
-                # Sum settled spend across root + delegated children via canonical SQL function
-                tree_ids: list[str] = [root_id]
-                frontier: list[str] = [root_id]
-                seen: set[str] = {root_id}
-                for _ in range(16):
-                    if not frontier:
-                        break
-                    nxt: list[str] = []
-                    for pid in frontier:
-                        crows = conn.execute(
-                            "SELECT child_run_id::text AS child_run_id FROM agent.subagent_delegations"
-                            " WHERE tenant_id = %s::uuid AND parent_run_id = %s::uuid",
-                            (self._tenant_id, pid),
-                        ).fetchall()
-                        for cr in crows:
-                            cid = str(cr.get("child_run_id") or "")
-                            if cid and cid not in seen:
-                                seen.add(cid)
-                                tree_ids.append(cid)
-                                nxt.append(cid)
-                    frontier = nxt
-
-                db_spent = 0
-                has_unknown = False
-                for rid in tree_ids:
-                    srow = conn.execute(
-                        "SELECT settlement_status, spend_micro_usd"
-                        "  FROM agent.run_cost_settlement_summary(%s::uuid, %s::uuid)",
-                        (self._tenant_id, rid),
-                    ).fetchone()
-                    if srow is not None:
-                        if str(srow.get("settlement_status") or "").upper() == "UNKNOWN":
-                            has_unknown = True
-                        raw_sp = srow.get("spend_micro_usd")
-                        if isinstance(raw_sp, int) and not isinstance(raw_sp, bool) and raw_sp > 0:
-                            db_spent += raw_sp
-                return (eff_cap, db_spent, has_unknown)
+                _root_id, _cap, committed, _unk = self._locked_db_state(conn)
+                return committed
         except Exception as exc:
             raise EffectUnknown("ROOT_RUN_BUDGET_LOOKUP_FAILED") from exc
 
-    def current_spent(self) -> int:
-        with self._lock:
-            _cap, db_spent, _unk = self._query_db_budget_state()
-            return max(db_spent, self._local_settled) + sum(self._reserved.values())
+    def reserve(
+        self,
+        estimated_micro_usd: int | None = None,
+        *,
+        stage: str = "model",
+        model: str | None = None,
+    ) -> str:
+        eff_model = model or self._model
+        req = (
+            conservative_max_call_cost_micro_usd(
+                eff_model,
+                max_input_tokens=self._max_input_tokens,
+                max_output_tokens=self._max_output_tokens,
+            )
+            if estimated_micro_usd is None
+            else max(0, int(estimated_micro_usd))
+        )
+        res_id = f"bres-{uuid7()}"
+        if self._db is None:
+            with self._lock:
+                if self._mem_unknown:
+                    raise EffectUnknown("ROOT_RUN_BUDGET_SETTLEMENT_UNKNOWN")
+                committed = self._mem_settled + sum(self._mem_reserved.values())
+                if self._limit is not None and committed + req > self._limit:
+                    raise ScopeDenied("RUN_BUDGET_EXCEEDED")
+                self._mem_reserved[res_id] = req
+                return res_id
 
-    def reserve(self, estimated_micro_usd: int | None = None) -> int:
-        req = self._default_reserve if estimated_micro_usd is None else max(0, int(estimated_micro_usd))
-        with self._lock:
-            if self._unknown_cost:
-                raise EffectUnknown("ROOT_RUN_BUDGET_SETTLEMENT_UNKNOWN")
-            eff_cap, db_spent, has_unknown = self._query_db_budget_state()
-            if has_unknown:
-                self._unknown_cost = True
-                raise EffectUnknown("ROOT_RUN_BUDGET_SETTLEMENT_UNKNOWN")
-            committed = max(db_spent, self._local_settled) + sum(self._reserved.values())
-            if eff_cap is not None and committed + req > eff_cap:
-                raise ScopeDenied("RUN_BUDGET_EXCEEDED")
-            rid = self._next_res_id
-            self._next_res_id += 1
-            self._reserved[rid] = req
-            return rid
+        try:
+            with self._db.tx(tenant=self._tenant_id) as conn:
+                root_id, eff_cap, committed, has_unknown = self._locked_db_state(conn)
+                if has_unknown:
+                    raise EffectUnknown("ROOT_RUN_BUDGET_SETTLEMENT_UNKNOWN")
+                if eff_cap is not None and committed + req > eff_cap:
+                    raise ScopeDenied("RUN_BUDGET_EXCEEDED")
+                conn.execute(
+                    """
+                    INSERT INTO agent.dev_budget_reservations (
+                        reservation_id, tenant_id, root_run_id, run_id,
+                        stage, model, reserved_micro_usd, status
+                    ) VALUES (%s, %s::uuid, %s::uuid, %s::uuid, %s, %s, %s, 'RESERVED')
+                    """,
+                    (res_id, self._tenant_id, root_id, self._run_id, stage[:64], eff_model[:128], req),
+                )
+                return res_id
+        except (ScopeDenied, EffectUnknown):
+            raise
+        except Exception as exc:
+            raise EffectUnknown("ROOT_RUN_BUDGET_RESERVE_FAILED") from exc
 
-    def release(self, reservation_id: int) -> None:
-        with self._lock:
-            self._reserved.pop(reservation_id, None)
+    def mark_unknown(self, reservation_id: str) -> None:
+        if self._db is None:
+            with self._lock:
+                self._mem_unknown = True
+            return
+        try:
+            with self._db.tx(tenant=self._tenant_id) as conn:
+                root_id = self._run_id or reservation_id
+                conn.execute(
+                    "SELECT pg_advisory_xact_lock(hashtext('run_budget:' || %s || ':' || %s))",
+                    (self._tenant_id, root_id),
+                )
+                conn.execute(
+                    """
+                    UPDATE agent.dev_budget_reservations
+                    SET status = 'UNKNOWN', updated_at = now()
+                    WHERE tenant_id = %s::uuid AND reservation_id = %s
+                    """,
+                    (self._tenant_id, reservation_id),
+                )
+        except Exception:  # noqa: BLE001 - fail-closed in-process fallback when DB write fails
+            self._mem_unknown = True
 
-    def settle(self, reservation_id: int, gateway_result: Mapping[str, Any]) -> int:
+    def release(self, reservation_id: str) -> None:
+        if self._db is None:
+            with self._lock:
+                self._mem_reserved.pop(reservation_id, None)
+            return
+        try:
+            with self._db.tx(tenant=self._tenant_id) as conn:
+                conn.execute(
+                    """
+                    UPDATE agent.dev_budget_reservations
+                    SET status = 'RELEASED', updated_at = now()
+                    WHERE tenant_id = %s::uuid AND reservation_id = %s AND status = 'RESERVED'
+                    """,
+                    (self._tenant_id, reservation_id),
+                )
+        except Exception:  # noqa: BLE001, S110 - best-effort release on pre-send failure
+            pass
+
+    def settle(self, reservation_id: str, gateway_result: Mapping[str, Any]) -> int:
         raw_usage = gateway_result.get("usage")
         usage: Mapping[str, Any] = raw_usage if isinstance(raw_usage, Mapping) else {}
         if bool(gateway_result.get("costUnknown")) or str(usage.get("settlementStatus") or "").upper() == "UNKNOWN":
-            with self._lock:
-                self._unknown_cost = True
-                # Keep reservation held until reconciliation resolves UNKNOWN cost
+            self.mark_unknown(reservation_id)
             raise EffectUnknown("MODEL_COST_UNKNOWN")
 
         raw_cost = gateway_result.get(
@@ -255,26 +386,45 @@ class RootRunBudgetLedger:
         )
         if raw_cost is not None:
             if isinstance(raw_cost, bool) or not isinstance(raw_cost, int) or raw_cost < 0:
-                with self._lock:
-                    self._unknown_cost = True
+                self.mark_unknown(reservation_id)
                 raise EffectUnknown("MODEL_COST_INVALID")
             actual_cost = raw_cost
         else:
-            # Never fabricate canonical spend from character length; record 0 local delta and rely on DB settlement.
+            # Never fabricate canonical spend from character length; rely on DB settlement.
             actual_cost = 0
 
-        with self._lock:
-            self._reserved.pop(reservation_id, None)
-            self._local_settled += actual_cost
-            self.calls_made += 1
-            eff_cap, db_spent, has_unknown = self._query_db_budget_state()
-            if has_unknown:
-                self._unknown_cost = True
-                raise EffectUnknown("ROOT_RUN_BUDGET_SETTLEMENT_UNKNOWN")
-            total = max(db_spent, self._local_settled) + sum(self._reserved.values())
-            if eff_cap is not None and total > eff_cap:
-                raise ScopeDenied("RUN_BUDGET_EXCEEDED")
-            return actual_cost
+        if self._db is None:
+            with self._lock:
+                self._mem_reserved.pop(reservation_id, None)
+                self._mem_settled += actual_cost
+                self.calls_made += 1
+                total = self._mem_settled + sum(self._mem_reserved.values())
+                if self._limit is not None and total > self._limit:
+                    raise ScopeDenied("RUN_BUDGET_EXCEEDED")
+                return actual_cost
+
+        try:
+            with self._db.tx(tenant=self._tenant_id) as conn:
+                root_id, _eff_cap0, _c0, _u0 = self._locked_db_state(conn)
+                conn.execute(
+                    """
+                    UPDATE agent.dev_budget_reservations
+                    SET status = 'SETTLED', settled_micro_usd = %s, updated_at = now()
+                    WHERE tenant_id = %s::uuid AND reservation_id = %s AND root_run_id = %s::uuid
+                    """,
+                    (actual_cost, self._tenant_id, reservation_id, root_id),
+                )
+                _r2, eff_cap, total, has_unknown = self._locked_db_state(conn)
+                self.calls_made += 1
+                if has_unknown:
+                    raise EffectUnknown("ROOT_RUN_BUDGET_SETTLEMENT_UNKNOWN")
+                if eff_cap is not None and total > eff_cap:
+                    raise ScopeDenied("RUN_BUDGET_EXCEEDED")
+                return actual_cost
+        except (ScopeDenied, EffectUnknown):
+            raise
+        except Exception as exc:
+            raise EffectUnknown("ROOT_RUN_BUDGET_SETTLE_FAILED") from exc
 
 
 def _invoke_model_gateway_sync(  # noqa: PLR0912, PLR0915
@@ -288,9 +438,9 @@ def _invoke_model_gateway_sync(  # noqa: PLR0912, PLR0915
     cost_ledger: RootRunBudgetLedger | dict[str, int] | None = None,
 ) -> str:
     """Invoke ModelGateway via authenticated RPC (`model.complete` stream) or in-process `complete`."""
-    res_id: int | None = None
+    res_id: str | None = None
     if isinstance(cost_ledger, RootRunBudgetLedger):
-        res_id = cost_ledger.reserve()
+        res_id = cost_ledger.reserve(stage=stream, model=model)
     elif isinstance(cost_ledger, dict):
         limit = cost_ledger.get("limit")
         if limit is not None and cost_ledger.get("spent", 0) >= limit:
@@ -329,14 +479,30 @@ def _invoke_model_gateway_sync(  # noqa: PLR0912, PLR0915
         result = asyncio.run(_call())
     except Exception as exc:
         err_code = str(getattr(exc, "code", "") or "").upper()
-        is_unknown = isinstance(exc, TimeoutError) or err_code in (
-            "MODEL_OUTCOME_UNKNOWN",
-            "PROVIDER_OUTCOME_UNKNOWN",
-            "PROVIDER_INCOMPLETE_STREAM",
+        is_pre_send_reject = (
+            err_code
+            in (
+                "BAD_REQUEST",
+                "UNAUTHORIZED",
+                "FORBIDDEN",
+                "MODEL_NOT_ALLOWED",
+                "BUDGET_EXCEEDED",
+                "QUOTA_EXCEEDED",
+                "RATE_LIMITED",
+                "SCOPE_DENIED",
+                "RUN_NOT_CURRENT",
+            )
+            or str(exc) == "MODEL_GATEWAY_UNWIRED"
+        )
+        is_unknown = (
+            isinstance(exc, (TimeoutError, ConnectionError, OSError))
+            or str(exc) == "MODEL_GATEWAY_EMPTY_STREAM"
+            or err_code in ("MODEL_OUTCOME_UNKNOWN", "PROVIDER_OUTCOME_UNKNOWN", "PROVIDER_INCOMPLETE_STREAM")
+            or not is_pre_send_reject
         )
         if is_unknown:
-            if isinstance(cost_ledger, RootRunBudgetLedger):
-                cost_ledger._unknown_cost = True
+            if isinstance(cost_ledger, RootRunBudgetLedger) and res_id is not None:
+                cost_ledger.mark_unknown(res_id)
             raise EffectUnknown(err_code or "MODEL_OUTCOME_UNKNOWN") from exc
         if isinstance(cost_ledger, RootRunBudgetLedger) and res_id is not None:
             cost_ledger.release(res_id)
@@ -991,6 +1157,7 @@ class DevelopmentCycleRunner:
             tenant_id=scope.tenant_id,
             run_id=claim.run_id,
             limit_micro_usd=max_cost_micro_usd,
+            model=model,
         )
         coverage_manifests: list[ReviewCoverageManifest] = []
         reviewers = build_model_gateway_reviewers(
@@ -1003,11 +1170,46 @@ class DevelopmentCycleRunner:
             cost_ledger=cost_ledger,
             coverage_sink=coverage_manifests,
         )
+        ntlint_loader = None
+        if bool(dispatch.get("ntlint_enabled", False)) and dispatch.get("ntlint_paths"):
+            from .code_intelligence.scip_service import run_ntlint_cell_scan  # noqa: PLC0415
+
+            ntlint_paths = tuple(str(p) for p in dispatch.get("ntlint_paths") or ())
+            ntlint_tc = str(
+                dispatch.get("ntlint_toolchain_digest")
+                or boundary.toolchain_digest
+                or sha256_hex({"tool": "noul-testlint", "version": "0.1.1"})
+            )
+            ntlint_jsonl_reader = getattr(boundary, "ntlint_jsonl_reader", None) or dispatch.get("ntlint_jsonl_reader")
+
+            def _load_ntlint(sc: ProjectScope, rf: RunFence, sha: str) -> Any:
+                if not callable(ntlint_jsonl_reader):
+                    return None
+                outcome = run_ntlint_cell_scan(
+                    sandbox_port=boundary.sandbox_port,
+                    scope=sc,
+                    run=rf,
+                    source_sha=sha,
+                    allowed_paths=ntlint_paths,
+                    jsonl_reader=ntlint_jsonl_reader,
+                    toolchain_digest=ntlint_tc,
+                    offline_only=not bool(dispatch.get("ntlint_llm_scan", False)),
+                    llm_consent_granted=bool(dispatch.get("ntlint_llm_consent", False)),
+                    llm_budget_micro_usd=int(dispatch.get("ntlint_llm_budget_micro_usd", 0) or 0),
+                    budget_ledger=cost_ledger,
+                    db=store_db,
+                    cycle_id=cycle_id,
+                )
+                return outcome.report
+
+            ntlint_loader = _load_ntlint
+
         orchestrator = AutonomousDevelopmentOrchestrator(
             workflow=workflow,
             reviewer_specs=reviewers,
             resource_governor=self._governor,
             perf_store=PostgresPerfBenchmarkStore(store_db),
+            ntlint_loader=ntlint_loader,
         )
         proposals = generate_proposals_via_model_gateway(
             model_gateway=model_gw,
@@ -1134,24 +1336,54 @@ class DevelopmentCycleRunner:
                 plan_ref=f"perf:{cycle_id}",
             )
 
-        # R10-07: Optional Environment Template verification before execution
+        # R11-05: Verified Environment Template restore into Cell/workspace with strict mismatch rejection
         env_tpl_id = str(dispatch.get("env_template_id") or "").strip()
         if env_tpl_id:
+            import os as _os  # noqa: PLC0415
+
+            from aiagent_core import config as _cfg  # noqa: PLC0415
+
             from .factory_pg_stores import PostgresEnvTemplateStore  # noqa: PLC0415
 
-            snap_root_raw = str(dispatch.get("env_snapshot_root") or "").strip()
-            if not snap_root_raw:
-                import os as _os  # noqa: PLC0415
-
-                snap_root_raw = _os.environ.get("AIAGENT_DEV_ENV_SNAPSHOT_ROOT", "").strip()
+            is_prod_env = _cfg.profile() == "production"
+            snap_root_raw = (
+                _os.environ.get("AIAGENT_DEV_ENV_SNAPSHOT_ROOT", "").strip()
+                if is_prod_env
+                else str(
+                    dispatch.get("env_snapshot_root") or _os.environ.get("AIAGENT_DEV_ENV_SNAPSHOT_ROOT", "")
+                ).strip()
+            )
             if not snap_root_raw:
                 raise ScopeDenied("ENV_TEMPLATE_SNAPSHOT_ROOT_UNCONFIGURED")
+            restore_target = (
+                Path(snap_root_raw) / "restored" / scope.workspace_id / cycle_id
+                if is_prod_env
+                else Path(str(dispatch.get("env_restore_dir") or boundary.repo_root))
+            )
+            if restore_target.resolve() == Path(".").resolve():
+                raise ScopeDenied("ENV_TEMPLATE_RESTORE_TARGET_UNISOLATED")
+            if is_prod_env and not all(
+                dispatch.get(k)
+                for k in (
+                    "expected_dependency_digest",
+                    "expected_runtime_version",
+                    "expected_os_arch",
+                    "expected_toolchain_digest",
+                )
+            ):
+                raise ScopeDenied("PRODUCTION_ENV_RESTORE_REQUIRES_EXPECTED_SPEC")
             env_store = PostgresEnvTemplateStore(store_db, snapshot_root=Path(snap_root_raw))
-            env_store.resolve(
+            env_store.restore_into_workspace(
                 tenant_id=scope.tenant_id,
                 owner_user_id=scope.owner_user_id,
                 template_id=env_tpl_id,
                 workspace_id=scope.workspace_id,
+                target_dir=restore_target,
+                expected_dependency_digest=dispatch.get("expected_dependency_digest"),
+                expected_runtime_version=dispatch.get("expected_runtime_version"),
+                expected_os_arch=dispatch.get("expected_os_arch"),
+                expected_toolchain_digest=dispatch.get("expected_toolchain_digest"),
+                require_built=is_prod_env,
             )
 
         # R10-06: Automatic pre-fix ReproductionProof capture for bugfix cycles
@@ -1286,12 +1518,15 @@ class DevelopmentCycleRunner:
                 delta = max(0, cost_ledger.current_spent() - before)
                 return (cleaned, delta)
 
+            from .production_boundary import DevFixtureCommandExecutor  # noqa: PLC0415
+
+            is_attested_cell = not isinstance(boundary.sandbox_port, DevFixtureCommandExecutor)
             if config.profile() == "production":
                 raise ScopeDenied("PRODUCTION_TOURNAMENT_REQUIRES_ATTESTED_CELL")
 
             def _test_oracle(wt: Path) -> tuple[bool, float]:
-                # Execute candidate test oracle inside the candidate worktree (dev/test fixture mode only)
-                wt_exec = DevFixtureCommandExecutor(wt)
+                # R11-04: Use Attested Cell sandbox_port in production; fixture executor only in dev/test
+                wt_exec = boundary.sandbox_port if is_attested_cell else DevFixtureCommandExecutor(wt)
                 ev = wt_exec.execute(
                     ExecutionRequest(
                         project=scope,

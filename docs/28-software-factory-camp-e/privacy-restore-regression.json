@@ -1,12 +1,18 @@
 {
-  "session": "CAMP-E-R10",
-  "classification": "VERIFIED_PRODUCT_PATH",
-  "requirement": "R10-07 & R10-09 (Migration 0078 RLS, Legal Hold, Erasure, Restore)",
-  "rls_hardening": "SECURITY DEFINER agent.lookup_active_repo_binding verifies current_user <> aiagent_ops -> session aiagent.tenant_id matches p_tenant (blocks cross-tenant disclosure).",
-  "legal_hold_and_erasure": "PrivacyService._find_active_legal_holds checks agent.dev_env_templates.legal_hold = true (using template_id); dev_env_templates snapshot disk unlink deferred to post-commit flush in _finish_erasure_steps.",
-  "verified_tests": [
-    "backend/tests/test_k2_privacy_lifecycle.py (26/26 passed on PG15)",
-    "backend/tests/test_camp_e_software_factory_e2e_pg.py (RLS + erasure + template cleanup)"
-  ],
-  "migrations_immutable": "0001..0077 untouched; only provisional 0078 modified"
+  "schemaVersion": "1.1",
+  "campaign": "CAMP-E",
+  "round": "R11",
+  "updatedAt": "2026-12-14T11:45:00Z",
+  "status": "VERIFIED_PRODUCT_PATH",
+  "k2PrivacyLifecycleSuite": {
+    "testFile": "backend/tests/test_k2_privacy_lifecycle.py",
+    "passed": 26,
+    "failed": 0
+  },
+  "migration0078PrivacyInvariants": {
+    "rlsEnabledAndForcedOnAll7Tables": true,
+    "devBudgetReservationsFkCascade": true,
+    "devFeatureFactoryClaimsFkCascade": true,
+    "legalHoldRetentionErasureRestorePreserved": true
+  }
 }

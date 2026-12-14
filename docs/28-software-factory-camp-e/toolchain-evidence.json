@@ -1,21 +1,20 @@
 {
-  "session": "CAMP-E-R10",
-  "classification": "FIXTURE_VERIFIED",
-  "camp_j_handoff_status": "READY_FOR_CAMP_J_BUILD_AND_SMOKE",
-  "requirement": "R10-05 (E-05 / E-12 / SPEC-GAP-0008, 0009, 0079, 0080)",
-  "dockerfile": "deploy/docker/Dockerfile.cell-dev-toolchain",
-  "core_cell_dockerfile_unchanged": true,
-  "pinned_tools": {
-    "scip_python": "0.6.8 (CommonJS wrapper + /usr/local/share/aiagent-scip-environment.json)",
-    "scip_typescript": "0.4.0",
-    "rust_analyzer": "2025-02-03",
-    "noul_testlint": "0.1.1 (canonical argv with --openssl-config=/dev/null via ToolGateway/Cell)"
+  "schemaVersion": "1.1",
+  "campaign": "CAMP-E",
+  "round": "R11",
+  "updatedAt": "2026-12-14T11:45:00Z",
+  "status": "INTERNAL_DEPENDENCY_PENDING",
+  "summary": "SCIP (Python/TS/Rust) and noul-testlint 0.1.1 Cell contracts and reviewer wiring are verified in backend/fixture paths; live container runtime wiring into CAMP-J Optional Dev Cell image remains INTERNAL_DEPENDENCY_PENDING on CAMP-J.",
+  "noulTestlint": {
+    "version": "0.1.1",
+    "wiredToMultiReviewerRunner": true,
+    "boundaryJsonlReaderSupported": true,
+    "budgetReservationIdTypeFixed": true,
+    "core2gImageBloat": false
   },
-  "cell_supervisor_privilege_model": "Container starts as root for Cell supervisor uid/gid 10002 drop (USER 65532:65532 removed); manifest /usr/local/lib/aiagent-dev-toolchain-manifest.json hashes real scip-python/index.js and environment JSON.",
-  "advisory_separation": "Lightweight Python heuristic scan classified separately as static advisory; real noul-testlint 0.1.1 report persisted and wired into MultiReviewerRunner; optional LLM scan requires explicit consent + pre-call budget reservation.",
-  "verified_tests": [
-    "backend/tests/test_camp_e_r10_product_closure_pg.py::test_r10_05_scip_and_ntlint_real_toolchain_separation_pg",
-    "backend/tests/test_camp_e_software_factory_e2e_pg.py::test_r3_r4_scip_cache_and_ntlint_offline_advisory_pg"
-  ],
-  "external_gate": "Live Docker image build & container smoke execution in CAMP-J / Wave 4 packaging CI (no nested Docker daemon in unit sandbox)."
+  "campJHandoff": {
+    "classification": "INTERNAL_DEPENDENCY_PENDING",
+    "dockerfileCellModified": false,
+    "optionalDevCellFixture": "backend/packages/development/src/aiagent_development/code_intelligence/ntlint_cell_fixture/Dockerfile"
+  }
 }

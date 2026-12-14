@@ -132,8 +132,9 @@ class ToolGateway:
         ntlint_dry_run_service: NtlintDryRunService | None = None,
         governor: ResourceGovernor | None = None,
         test_goal_policy_resolver: Any = None,
+        sandbox_receipt_key: bytes | None = None,
     ) -> None:
-        if development_git_enabled and config.profile() == "production":
+        if development_git_enabled and config.profile() == "production" and not config.development_production_allowed():
             raise ValueError("Git commit requires verified production isolation")
         if test_goal_policy_resolver is not None and config.profile() == "production":
             raise ValueError("test_goal_policy_resolver is forbidden in production")
@@ -149,6 +150,7 @@ class ToolGateway:
         )
         self._mcp_authority = mcp_authority
         self.governor = governor
+        self._sandbox_receipt_key: bytes | None = sandbox_receipt_key
         # Dynamic specs cannot be recovered from the static TOOLS catalog. Keep the admitted
         # (spec, context) for an approval continuation in-process; a production implementation
         # must persist this binding alongside the intent (migration integration is still gated).
@@ -1547,6 +1549,127 @@ class ToolGateway:
         await asyncio.to_thread(self._record_head, claim, tool_call_id, tool, done_out, stream)
         return done_out
 
+    def sandbox_preflight(
+        self,
+        claim: Claim,
+        *,
+        workspace_id: str,
+        revision: int,
+        target_commit_sha: str,
+    ) -> dict[str, Any]:
+        """Verify canonical workspace snapshot attestation & active repository binding before Cell execution (R11-01)."""
+        if (
+            not isinstance(workspace_id, str)
+            or not workspace_id.strip()
+            or isinstance(revision, bool)
+            or not isinstance(revision, int)
+            or revision < 1
+            or not isinstance(target_commit_sha, str)
+            or re.fullmatch(r"[a-f0-9]{40}|[a-f0-9]{64}", target_commit_sha) is None
+        ):
+            raise RpcError("BAD_REQUEST")
+        with self.db.tx(tenant=claim.tenant_id) as c:
+            try:
+                current = control.check_current(c, claim)
+            except control.ControlError as exc:
+                raise RpcError("SANDBOX_PREFLIGHT_REJECTED") from exc
+            if str(current["workspace_id"]) != workspace_id:
+                raise RpcError("SANDBOX_PREFLIGHT_REJECTED")
+            row = c.execute(
+                """
+                SELECT s.id, s.commit_sha, s.workspace_revision, s.binding_id
+                  FROM agent.workspace_snapshot_attestations s
+                  JOIN agent.repository_bindings b
+                    ON b.tenant_id = s.tenant_id AND b.id = s.binding_id
+                 WHERE s.tenant_id = %s::uuid
+                   AND s.owner_user_id = %s::uuid
+                   AND s.workspace_id = %s::uuid
+                   AND s.workspace_revision = %s
+                   AND s.commit_sha = %s
+                   AND b.active = true
+                   AND b.owner_user_id = %s::uuid
+                   AND b.generation = s.binding_generation
+                 ORDER BY s.created_at DESC
+                 LIMIT 1
+                """,
+                (
+                    claim.tenant_id,
+                    claim.owner_user_id,
+                    workspace_id,
+                    revision,
+                    target_commit_sha,
+                    claim.owner_user_id,
+                ),
+            ).fetchone()
+            if row is None:
+                raise RpcError("SANDBOX_PREFLIGHT_REJECTED")
+            return {
+                "ok": True,
+                "snapshotId": str(row["id"]),
+                "commitSha": str(row["commit_sha"]),
+                "workspaceRevision": int(row["workspace_revision"]),
+                "bindingId": str(row["binding_id"]),
+            }
+
+    def sandbox_read_receipt(
+        self,
+        claim: Claim,
+        *,
+        execution_id: str,
+        receipt_id: str,
+    ) -> dict[str, Any]:
+        """Rehydrate and authenticate a canonical Cell command execution receipt (R11-01)."""
+        if (
+            not isinstance(execution_id, str)
+            or not execution_id.strip()
+            or not isinstance(receipt_id, str)
+            or not receipt_id.strip()
+        ):
+            raise RpcError("BAD_REQUEST")
+        with self.db.tx(tenant=claim.tenant_id) as c:
+            try:
+                control.check_current(c, claim)
+            except control.ControlError as exc:
+                raise RpcError("SANDBOX_RECEIPT_UNAVAILABLE") from exc
+
+        receipt_key = self._sandbox_receipt_key
+        if receipt_key is None:
+            raw_secret = config.secret("AIAGENT_SANDBOX_RECEIPT_KEY", required=False)
+            if raw_secret is not None:
+                try:
+                    receipt_key = bytes.fromhex(raw_secret.reveal().strip())
+                except ValueError:
+                    receipt_key = None
+
+        if receipt_key is not None and len(receipt_key) >= 32:
+            from .execution_capture_proof import HmacCaptureVerifier
+            from .execution_lifecycle import ExecutionArtifactError, ExecutionLifecycle
+
+            try:
+                lifecycle = ExecutionLifecycle(self.db, claim, HmacCaptureVerifier(self.db, receipt_key))
+                payload, digest = lifecycle.fetch_command_receipt(
+                    execution_id,
+                    receipt_id,
+                    receipt_key,
+                    deadline=time.monotonic() + 5.0,
+                )
+                return {"payload": payload, "digest": digest}
+            except ExecutionArtifactError as exc:
+                raise RpcError("SANDBOX_RECEIPT_UNAVAILABLE") from exc
+
+        # Fallback only if the bound sandbox executor itself provides authenticated receipt lookup
+        sb_exec = self.executors.get("sandbox_cell") or self.executors.get("sandbox")
+        reader = getattr(sb_exec, "read_receipt", None) if sb_exec is not None else None
+        if callable(reader):
+            try:
+                payload, digest = reader(claim, execution_id, receipt_id)
+                if isinstance(payload, dict) and isinstance(digest, str):
+                    return {"payload": dict(payload), "digest": digest}
+            except Exception as exc:
+                raise RpcError("SANDBOX_RECEIPT_UNAVAILABLE") from exc
+
+        raise RpcError("SANDBOX_RECEIPT_UNAVAILABLE")
+
     async def submit(self, claim: Claim, tool_call_id: str, tool: str, args: dict[str, Any]) -> dict[str, Any]:
         with core_telemetry.start_span(
             "gateway.tool.execute",
@@ -1951,7 +2074,9 @@ class ToolGateway:
     async def submit_development_git(self, claim: Claim, tool_call_id: str, args: dict[str, Any]) -> dict[str, Any]:
         """Internal Development endpoint; caller authentication is enforced by the RPC server."""
         self._require_attestation()
-        if not self._development_git_enabled or config.profile() == "production":
+        if not self._development_git_enabled or (
+            config.profile() == "production" and not config.development_production_allowed()
+        ):
             raise RpcError("DENIED", "development Git is disabled")
         with self.db.conn() as c:
             control.check_current(c, claim)

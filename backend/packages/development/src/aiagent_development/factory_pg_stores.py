@@ -231,6 +231,31 @@ class CrossRepoPlanRecord:
     deliveries: tuple[CrossRepoDeliveryRecord, ...]
 
 
+def compute_cross_repo_request_digest(
+    *,
+    plan_id: str,
+    repository: str,
+    branch: str,
+    target_sha: str,
+    binding_id: str,
+    binding_generation: int,
+    effect_key: str,
+) -> str:
+    """Compute canonical SHA-256 request digest binding Cross-Repo delivery to approval_records.request_sha256 (R11-03)."""
+    return sha256_hex(
+        {
+            "version": "cross-repo-delivery-v1",
+            "planId": plan_id,
+            "repository": repository,
+            "branch": branch,
+            "targetSha": target_sha,
+            "bindingId": binding_id,
+            "bindingGeneration": int(binding_generation),
+            "effectKey": effect_key,
+        }
+    )
+
+
 class PostgresCrossRepoStore:
     """Durable multi-repo DAG plan & delivery reconciliation store with per-repo binding checks."""
 
@@ -339,15 +364,16 @@ class PostgresCrossRepoStore:
                     require_sha(target_sha)
                 delivery_id = f"xdel-{uuid7()}"
                 idem_key = sha256_hex({"plan": plan_id, "repo": repo, "base": base_sha})[:40]
+                branch = str(spec.get("branch") or "feat/autonomous").strip() or "feat/autonomous"
                 conn.execute(
                     """
                     INSERT INTO agent.dev_cross_repo_deliveries (
                         delivery_id, plan_id, tenant_id, owner_user_id, workspace_id,
-                        project_id, repository, dag_order, base_sha, target_sha,
+                        project_id, repository, branch, dag_order, base_sha, target_sha,
                         approval_ref, approved, status, idempotency_key
                     ) VALUES (
                         %s, %s, %s::uuid, %s::uuid, %s::uuid,
-                        %s, %s, %s, %s, %s,
+                        %s, %s, %s, %s, %s, %s,
                         NULL, false, 'PENDING', %s
                     )
                     """,
@@ -359,6 +385,7 @@ class PostgresCrossRepoStore:
                         workspace_id,
                         str(spec["project_id"]),
                         repo,
+                        branch,
                         idx,
                         base_sha,
                         target_sha,
@@ -432,7 +459,7 @@ class PostgresCrossRepoStore:
             ),
         )
 
-    def approve_repo_delivery(
+    def approve_repo_delivery(  # noqa: PLR0912
         self,
         *,
         tenant_id: str,
@@ -442,105 +469,181 @@ class PostgresCrossRepoStore:
         approval_ref: str,
         approval_record_id: str | None = None,
         target_sha: str | None = None,
+        branch: str | None = None,
         require_canonical_approval: bool = True,
+        verify_request_digest: bool = True,
     ) -> CrossRepoPlanRecord:
-        """Approve a single repo delivery by verifying canonical DB owner approval + binding generation + effect key."""
+        """Approve a single repo delivery by binding canonical DB approval_records to Plan/Repo/Branch/SHA/EffectKey/Digest (R11-03)."""
+        import psycopg  # noqa: PLC0415
+        from aiagent_core import config  # noqa: PLC0415
+
         if not approval_ref.strip():
             raise InvalidEvidence("approval_ref is required")
         if target_sha is not None:
             require_sha(target_sha)
+        if not require_canonical_approval and config.profile() == "production":
+            raise ScopeDenied("PRODUCTION_REQUIRES_CANONICAL_APPROVAL")
+        if not verify_request_digest and config.profile() == "production":
+            raise ScopeDenied("PRODUCTION_REQUIRES_REQUEST_DIGEST_VERIFICATION")
         if require_canonical_approval and not (approval_record_id and approval_record_id.strip()):
             raise ScopeDenied("CANONICAL_APPROVAL_RECORD_REQUIRED")
-        with self._db.tx(tenant=tenant_id) as conn:
-            drow = conn.execute(
-                """
-                SELECT delivery_id, workspace_id, base_sha, target_sha
-                FROM agent.dev_cross_repo_deliveries
-                WHERE tenant_id = %s::uuid AND owner_user_id = %s::uuid
-                  AND plan_id = %s AND repository = %s
-                FOR UPDATE
-                """,
-                (tenant_id, owner_user_id, plan_id, repository),
-            ).fetchone()
-            if drow is None:
-                raise ScopeDenied("CROSS_REPO_DELIVERY_NOT_FOUND")
-            eff_target_sha = target_sha or (str(drow["target_sha"]) if drow["target_sha"] else str(drow["base_sha"]))
-            if approval_record_id:
-                arow = conn.execute(
+        try:
+            with self._db.tx(tenant=tenant_id) as conn:
+                drow = conn.execute(
                     """
-                    SELECT id, decision_code, expires_at
-                    FROM agent.approval_records
-                    WHERE tenant_id = %s::uuid
-                      AND id = %s::uuid
-                      AND owner_user_id = %s::uuid
-                      AND decision_code = 'APPROVED'
-                      AND (expires_at IS NULL OR expires_at > now())
+                    SELECT delivery_id, workspace_id, branch, base_sha, target_sha, status
+                    FROM agent.dev_cross_repo_deliveries
+                    WHERE tenant_id = %s::uuid AND owner_user_id = %s::uuid
+                      AND plan_id = %s AND repository = %s
+                    FOR UPDATE
                     """,
-                    (tenant_id, approval_record_id.strip(), owner_user_id),
+                    (tenant_id, owner_user_id, plan_id, repository),
                 ).fetchone()
-                if arow is None:
-                    raise ScopeDenied("CANONICAL_APPROVAL_RECORD_INVALID_OR_EXPIRED")
-                reused = conn.execute(
+                if drow is None:
+                    raise ScopeDenied("CROSS_REPO_DELIVERY_NOT_FOUND")
+                if str(drow["status"]) not in ("PENDING", "APPROVED", "FAILED"):
+                    raise StateConflict(f"CROSS_REPO_DELIVERY_TERMINAL_OR_INFLIGHT:{repository}")
+                explicit_branch = branch.strip() if (branch and branch.strip()) else None
+                eff_target_sha = target_sha or (
+                    str(drow["target_sha"]) if drow["target_sha"] else str(drow["base_sha"])
+                )
+                brow = conn.execute(
                     """
-                    SELECT repository FROM agent.dev_cross_repo_deliveries
-                    WHERE tenant_id = %s::uuid
-                      AND approval_record_id = %s::uuid
-                      AND NOT (plan_id = %s AND repository = %s)
-                    LIMIT 1
+                    SELECT binding_id, binding_generation, approved_branch
+                    FROM agent.lookup_active_repo_binding(%s::uuid, %s::uuid, %s::uuid, %s, %s)
                     """,
-                    (tenant_id, approval_record_id.strip(), plan_id, repository),
+                    (tenant_id, owner_user_id, str(drow["workspace_id"]), repository, explicit_branch),
                 ).fetchone()
-                if reused is not None:
-                    raise ScopeDenied("CANONICAL_APPROVAL_RECORD_ALREADY_USED_FOR_OTHER_REPO")
-            brow = conn.execute(
-                """
-                SELECT binding_id, binding_generation
-                FROM agent.lookup_active_repo_binding(%s::uuid, %s::uuid, %s::uuid, %s, NULL)
-                """,
-                (tenant_id, owner_user_id, str(drow["workspace_id"]), repository),
-            ).fetchone()
-            if brow is None:
-                raise ScopeDenied(f"CROSS_REPO_ACTIVE_REPO_BINDING_REQUIRED:{repository}")
-            binding_id = str(brow["binding_id"])
-            binding_gen = int(brow["binding_generation"])
-            effect_key = sha256_hex(
-                {
-                    "plan": plan_id,
-                    "repo": repository,
-                    "bindingId": binding_id or "",
-                    "bindingGen": binding_gen,
-                    "targetSha": eff_target_sha,
-                    "approvalRecordId": approval_record_id or approval_ref.strip(),
-                }
-            )[:48]
-            conn.execute(
-                """
-                UPDATE agent.dev_cross_repo_deliveries
-                SET approved = true,
-                    approval_ref = %s,
-                    approval_record_id = %s::uuid,
-                    binding_id = COALESCE(%s, binding_id),
-                    binding_generation = %s,
-                    target_sha = %s,
-                    effect_key = %s,
-                    status = CASE WHEN status = 'PENDING' THEN 'APPROVED' ELSE status END,
-                    updated_at = now()
-                WHERE tenant_id = %s::uuid AND owner_user_id = %s::uuid
-                  AND plan_id = %s AND repository = %s
-                """,
-                (
-                    approval_ref.strip(),
-                    approval_record_id.strip() if approval_record_id else None,
-                    binding_id,
-                    binding_gen,
-                    eff_target_sha,
-                    effect_key,
-                    tenant_id,
-                    owner_user_id,
-                    plan_id,
-                    repository,
-                ),
-            )
+                if brow is None:
+                    raise ScopeDenied(f"CROSS_REPO_ACTIVE_REPO_BINDING_REQUIRED:{repository}")
+                binding_id = str(brow["binding_id"])
+                binding_gen = int(brow["binding_generation"])
+                eff_branch = explicit_branch or (
+                    str(brow["approved_branch"]).strip()
+                    if brow.get("approved_branch")
+                    else str(drow.get("branch") or "feat/autonomous").strip()
+                )
+                effect_key = sha256_hex(
+                    {
+                        "plan": plan_id,
+                        "repo": repository,
+                        "branch": eff_branch,
+                        "bindingId": binding_id,
+                        "bindingGen": binding_gen,
+                        "targetSha": eff_target_sha,
+                    }
+                )[:48]
+                req_digest = compute_cross_repo_request_digest(
+                    plan_id=plan_id,
+                    repository=repository,
+                    branch=eff_branch,
+                    target_sha=eff_target_sha,
+                    binding_id=binding_id,
+                    binding_generation=binding_gen,
+                    effect_key=effect_key,
+                )
+                bound_run_id: str | None = None
+                bound_goal_rev: int | None = None
+                if approval_record_id:
+                    arow = conn.execute(
+                        """
+                        SELECT id, decision_code, expires_at, request_sha256, run_id, goal_revision
+                        FROM agent.approval_records
+                        WHERE tenant_id = %s::uuid
+                          AND id = %s::uuid
+                          AND owner_user_id = %s::uuid
+                          AND decision_code = 'APPROVED'
+                          AND (expires_at IS NULL OR expires_at > now())
+                        """,
+                        (tenant_id, approval_record_id.strip(), owner_user_id),
+                    ).fetchone()
+                    if arow is None:
+                        raise ScopeDenied("CANONICAL_APPROVAL_RECORD_INVALID_OR_EXPIRED")
+                    if verify_request_digest and str(arow["request_sha256"]).strip() != req_digest:
+                        raise ScopeDenied("CANONICAL_APPROVAL_REQUEST_DIGEST_MISMATCH")
+                    bound_run_id = str(arow["run_id"])
+                    bound_goal_rev = int(arow["goal_revision"])
+                    rrow = conn.execute(
+                        """
+                        SELECT r.status_code, r.cancel_requested, r.pause_requested,
+                               r.restore_incarnation, t.goal_revision,
+                               s.restore_incarnation AS current_incarnation
+                        FROM agent.runs r
+                        JOIN agent.tasks t ON t.tenant_id = r.tenant_id AND t.id = r.task_id
+                        CROSS JOIN agent.schema_control s
+                        WHERE r.tenant_id = %s::uuid AND r.id = %s::uuid
+                        """,
+                        (tenant_id, bound_run_id),
+                    ).fetchone()
+                    if (
+                        rrow is None
+                        or str(rrow["status_code"])
+                        in (
+                            "CANCELLED",
+                            "CANCELLING",
+                            "PAUSED",
+                            "FAILED",
+                            "EXPIRED",
+                            "BUDGET_EXHAUSTED",
+                            "SUCCEEDED",
+                            "PARTIAL",
+                        )
+                        or bool(rrow["cancel_requested"])
+                        or bool(rrow["pause_requested"])
+                        or int(rrow["goal_revision"]) != bound_goal_rev
+                        or int(rrow["restore_incarnation"]) != int(rrow["current_incarnation"])
+                    ):
+                        raise ScopeDenied("CANONICAL_APPROVAL_RUN_NOT_ACTIVE")
+                    reused = conn.execute(
+                        """
+                        SELECT repository FROM agent.dev_cross_repo_deliveries
+                        WHERE tenant_id = %s::uuid
+                          AND approval_record_id = %s::uuid
+                          AND NOT (plan_id = %s AND repository = %s)
+                        LIMIT 1
+                        """,
+                        (tenant_id, approval_record_id.strip(), plan_id, repository),
+                    ).fetchone()
+                    if reused is not None:
+                        raise ScopeDenied("CANONICAL_APPROVAL_RECORD_ALREADY_USED_FOR_OTHER_REPO")
+                conn.execute(
+                    """
+                    UPDATE agent.dev_cross_repo_deliveries
+                    SET approved = true,
+                        branch = %s,
+                        approval_ref = %s,
+                        approval_record_id = %s::uuid,
+                        binding_id = COALESCE(%s, binding_id),
+                        binding_generation = %s,
+                        target_sha = %s,
+                        effect_key = %s,
+                        request_digest = %s,
+                        run_id = %s::uuid,
+                        goal_revision = %s,
+                        status = CASE WHEN status = 'PENDING' THEN 'APPROVED' ELSE status END,
+                        updated_at = now()
+                    WHERE tenant_id = %s::uuid AND owner_user_id = %s::uuid
+                      AND plan_id = %s AND repository = %s
+                    """,
+                    (
+                        eff_branch,
+                        approval_ref.strip(),
+                        approval_record_id.strip() if approval_record_id else None,
+                        binding_id,
+                        binding_gen,
+                        eff_target_sha,
+                        effect_key,
+                        req_digest,
+                        bound_run_id,
+                        bound_goal_rev,
+                        tenant_id,
+                        owner_user_id,
+                        plan_id,
+                        repository,
+                    ),
+                )
+        except psycopg.errors.UniqueViolation as exc:
+            raise ScopeDenied("CANONICAL_APPROVAL_RECORD_ALREADY_USED_FOR_OTHER_REPO") from exc
         return self.get_plan(tenant_id=tenant_id, owner_user_id=owner_user_id, plan_id=plan_id)
 
     def claim_delivery_for_dispatch(
@@ -552,10 +655,118 @@ class PostgresCrossRepoStore:
         repository: str,
         worker_ref: str,
     ) -> CrossRepoDeliveryRecord:
-        """Durable atomic CAS claim (`APPROVED` -> `DISPATCHING`) preventing concurrent worker double-send."""
+        """Durable atomic CAS claim (`APPROVED` -> `DISPATCHING`) with pre-send approval/binding/RunFence re-verification (R11-03)."""
+        from aiagent_core import config  # noqa: PLC0415
+
         if not worker_ref.strip():
             raise InvalidEvidence("worker_ref is required")
         with self._db.tx(tenant=tenant_id) as conn:
+            cur_row = conn.execute(
+                """
+                SELECT delivery_id, workspace_id, branch, target_sha, effect_key, status, approved, binding_id,
+                       binding_generation, approval_record_id, request_digest, run_id, goal_revision
+                FROM agent.dev_cross_repo_deliveries
+                WHERE tenant_id = %s::uuid
+                  AND owner_user_id = %s::uuid
+                  AND plan_id = %s
+                  AND repository = %s
+                FOR UPDATE
+                """,
+                (tenant_id, owner_user_id, plan_id, repository),
+            ).fetchone()
+            if cur_row is None:
+                raise ScopeDenied("CROSS_REPO_DELIVERY_NOT_FOUND")
+            if str(cur_row["status"]) not in ("APPROVED", "FAILED") or not bool(cur_row["approved"]):
+                raise StateConflict(f"CROSS_REPO_DELIVERY_CLAIM_CONFLICT:{repository}")
+            if not cur_row.get("binding_id"):
+                raise ScopeDenied(f"CROSS_REPO_ACTIVE_REPO_BINDING_REQUIRED:{repository}")
+            # Re-verify active binding generation right before send
+            brow = conn.execute(
+                """
+                SELECT binding_id, binding_generation
+                FROM agent.lookup_active_repo_binding(%s::uuid, %s::uuid, %s::uuid, %s, %s)
+                """,
+                (
+                    tenant_id,
+                    owner_user_id,
+                    str(cur_row["workspace_id"]),
+                    repository,
+                    str(cur_row["branch"]) if cur_row.get("branch") else None,
+                ),
+            ).fetchone()
+            if (
+                brow is None
+                or str(brow["binding_id"]) != str(cur_row["binding_id"])
+                or int(brow["binding_generation"]) != int(cur_row["binding_generation"])
+            ):
+                raise ScopeDenied(f"CROSS_REPO_BINDING_REVOKED_OR_ROTATED:{repository}")
+            # Re-verify canonical approval expiry, revocation, request_digest, and RunFence right before send
+            appr_id = cur_row.get("approval_record_id")
+            if config.profile() == "production" and not appr_id:
+                raise ScopeDenied("PRODUCTION_REQUIRES_CANONICAL_APPROVAL")
+            if appr_id:
+                arow = conn.execute(
+                    """
+                    SELECT id, decision_code, expires_at, request_sha256, run_id, goal_revision
+                    FROM agent.approval_records
+                    WHERE tenant_id = %s::uuid
+                      AND id = %s::uuid
+                      AND owner_user_id = %s::uuid
+                      AND decision_code = 'APPROVED'
+                      AND (expires_at IS NULL OR expires_at > now())
+                    """,
+                    (tenant_id, str(appr_id), owner_user_id),
+                ).fetchone()
+                if arow is None:
+                    raise ScopeDenied("CANONICAL_APPROVAL_EXPIRED_OR_REVOKED_PRE_SEND")
+                stored_dig = str(cur_row.get("request_digest") or "").strip()
+                eff_key_cur = str(cur_row.get("effect_key") or "").strip()
+                tsha_cur = str(cur_row.get("target_sha") or "").strip()
+                if not stored_dig or not eff_key_cur or not tsha_cur:
+                    raise ScopeDenied("CANONICAL_APPROVAL_DIGEST_DRIFT_PRE_SEND")
+                recomputed = compute_cross_repo_request_digest(
+                    plan_id=plan_id,
+                    repository=repository,
+                    branch=str(cur_row.get("branch") or ""),
+                    target_sha=tsha_cur,
+                    binding_id=str(brow["binding_id"]),
+                    binding_generation=int(brow["binding_generation"]),
+                    effect_key=eff_key_cur,
+                )
+                if stored_dig != recomputed or str(arow["request_sha256"]).strip() != recomputed:
+                    raise ScopeDenied("CANONICAL_APPROVAL_DIGEST_DRIFT_PRE_SEND")
+                rrow = conn.execute(
+                    """
+                    SELECT r.status_code, r.cancel_requested, r.pause_requested,
+                           r.restore_incarnation, t.goal_revision,
+                           s.restore_incarnation AS current_incarnation
+                    FROM agent.runs r
+                    JOIN agent.tasks t ON t.tenant_id = r.tenant_id AND t.id = r.task_id
+                    CROSS JOIN agent.schema_control s
+                    WHERE r.tenant_id = %s::uuid AND r.id = %s::uuid
+                    """,
+                    (tenant_id, str(arow["run_id"])),
+                ).fetchone()
+                if (
+                    rrow is None
+                    or str(rrow["status_code"])
+                    in (
+                        "CANCELLED",
+                        "CANCELLING",
+                        "PAUSED",
+                        "FAILED",
+                        "EXPIRED",
+                        "BUDGET_EXHAUSTED",
+                        "SUCCEEDED",
+                        "PARTIAL",
+                    )
+                    or bool(rrow["cancel_requested"])
+                    or bool(rrow["pause_requested"])
+                    or int(rrow["goal_revision"]) != int(arow["goal_revision"])
+                    or int(rrow["restore_incarnation"]) != int(rrow["current_incarnation"])
+                ):
+                    raise ScopeDenied("CANONICAL_APPROVAL_RUN_CANCELLED_PRE_SEND")
+
             row = conn.execute(
                 """
                 UPDATE agent.dev_cross_repo_deliveries
@@ -1156,6 +1367,9 @@ class PostgresEnvTemplateStore:
         sharing_policy: str = "OWNER_ONLY",
         artifact_id: str | None = None,
         retention_days: int | None = None,
+        cell_execution_id: str | None = None,
+        cell_receipt_id: str | None = None,
+        cell_receipt_digest: str | None = None,
     ) -> tuple[PersistedEnvTemplate, bool]:
         """Return `(template, cache_hit)`. Single-flight serialized per `(tenant, owner, composite_digest)`."""
         if sharing_policy not in ("OWNER_ONLY", "WORKSPACE_SHARED"):
@@ -1168,6 +1382,27 @@ class PostgresEnvTemplateStore:
         )
         if requested_kind == "BUILT_ENVIRONMENT" and eff_kind != "BUILT_ENVIRONMENT":
             raise InvalidEvidence("BUILT_ENVIRONMENT_REQUIRES_CELL_BUILT_ARTIFACTS_AND_RECEIPT")
+        # R11-05: Never treat an arbitrary non-empty cell_receipt_ref string as verified Cell execution evidence.
+        verified_exec_id: str | None = None
+        verified_receipt_id: str | None = None
+        verified_receipt_digest: str | None = None
+        if eff_kind == "BUILT_ENVIRONMENT":
+            if not (cell_execution_id and cell_receipt_id and cell_receipt_digest):
+                raise InvalidEvidence("BUILT_ENVIRONMENT_REQUIRES_VERIFIED_CELL_EXECUTION_RECEIPT")
+            require_digest(cell_receipt_digest)
+            with self._db.tx(tenant=tenant_id) as vconn:
+                erow = vconn.execute(
+                    """
+                    SELECT execution_id, state, artifact_sha256, run_id
+                    FROM agent.verify_cell_execution_instance(%s::uuid, %s::uuid, %s::uuid, %s::uuid, %s)
+                    """,
+                    (tenant_id, owner_user_id, workspace_id, cell_execution_id.strip(), cell_receipt_digest),
+                ).fetchone()
+                if erow is None:
+                    raise InvalidEvidence("BUILT_ENVIRONMENT_CELL_EXECUTION_NOT_VERIFIED")
+                verified_exec_id = str(erow["execution_id"])
+                verified_receipt_id = cell_receipt_id.strip()
+                verified_receipt_digest = cell_receipt_digest
         dep_digest, comp_digest = compute_env_composite_digest(
             dependency_lock_bytes=dependency_lock_bytes,
             runtime_version=runtime_version,
@@ -1250,14 +1485,16 @@ class PostgresEnvTemplateStore:
                     template_id, tenant_id, owner_user_id, workspace_id,
                     composite_digest, dependency_digest, runtime_version, os_arch,
                     policy_digest, toolchain_digest, snapshot_kind, sharing_policy,
-                    artifact_id, retention_expires_at,
+                    artifact_id, cell_execution_id, cell_receipt_id, cell_receipt_digest,
+                    retention_expires_at,
                     build_recipe_json, snapshot_digest, snapshot_path,
                     snapshot_bytes, status
                 ) VALUES (
                     %s, %s::uuid, %s::uuid, %s::uuid,
                     %s, %s, %s, %s,
                     %s, %s, %s, %s,
-                    %s, %s,
+                    %s, %s::uuid, %s::uuid, %s,
+                    %s,
                     %s::jsonb, %s, %s,
                     %s, 'ACTIVE'
                 )
@@ -1276,6 +1513,9 @@ class PostgresEnvTemplateStore:
                     eff_kind,
                     sharing_policy,
                     artifact_id,
+                    verified_exec_id,
+                    verified_receipt_id,
+                    verified_receipt_digest,
                     ret_exp,
                     json.dumps(list(build_recipe)),
                     snap_digest,
@@ -1333,6 +1573,66 @@ class PostgresEnvTemplateStore:
             raise InvalidEvidence(f"ENV_TEMPLATE_NOT_BUILT_ENVIRONMENT:{template_id}")
         verify_snapshot_archive_sanitized(Path(tpl.snapshot_path), tpl.snapshot_digest)
         return tpl
+
+    def restore_into_workspace(
+        self,
+        *,
+        tenant_id: str,
+        owner_user_id: str,
+        template_id: str,
+        workspace_id: str,
+        target_dir: Path,
+        expected_dependency_digest: str | None = None,
+        expected_runtime_version: str | None = None,
+        expected_os_arch: str | None = None,
+        expected_toolchain_digest: str | None = None,
+        require_built: bool = False,
+    ) -> dict[str, Any]:
+        """Verify template spec & archive digest, reject any mismatch, and restore built artifacts into workspace (R11-05)."""
+        tpl = self.resolve(
+            tenant_id=tenant_id,
+            owner_user_id=owner_user_id,
+            template_id=template_id,
+            workspace_id=workspace_id,
+            require_built=require_built,
+        )
+        if expected_dependency_digest is not None and tpl.dependency_digest != expected_dependency_digest:
+            raise InvalidEvidence("ENV_TEMPLATE_LOCKFILE_MISMATCH")
+        if expected_runtime_version is not None and tpl.runtime_version != expected_runtime_version.strip():
+            raise InvalidEvidence("ENV_TEMPLATE_RUNTIME_MISMATCH")
+        if expected_os_arch is not None and tpl.os_arch != expected_os_arch.strip():
+            raise InvalidEvidence("ENV_TEMPLATE_ARCH_MISMATCH")
+        if expected_toolchain_digest is not None and tpl.toolchain_digest != expected_toolchain_digest:
+            raise InvalidEvidence("ENV_TEMPLATE_TOOLCHAIN_MISMATCH")
+
+        resolved_target = target_dir.resolve()
+        resolved_target.mkdir(parents=True, exist_ok=True)
+        restored_files: list[str] = []
+        raw = Path(tpl.snapshot_path).read_bytes()
+        if hashlib.sha256(raw).hexdigest() != tpl.snapshot_digest:
+            raise InvalidEvidence("ENV_TEMPLATE_ARCHIVE_TAMPERED_TOCTOU")
+        with tarfile.open(fileobj=io.BytesIO(raw), mode="r:gz") as tf:
+            for member in tf.getmembers():
+                if not member.isfile() or not member.name.startswith("env/"):
+                    continue
+                rel = member.name[len("env/") :]
+                _validate_snapshot_member_path(rel, err_prefix="ENV_RESTORE_UNSAFE_MEMBER")
+                dest = (resolved_target / rel).resolve()
+                if not dest.is_relative_to(resolved_target):
+                    raise ScopeDenied(f"ENV_RESTORE_PATH_ESCAPE:{rel}")
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                extracted = tf.extractfile(member)
+                if extracted is not None:
+                    dest.write_bytes(extracted.read())
+                    restored_files.append(rel)
+        return {
+            "templateId": tpl.template_id,
+            "snapshotKind": tpl.snapshot_kind,
+            "snapshotDigest": tpl.snapshot_digest,
+            "cacheHit": True,
+            "dependencyBuildSkipped": tpl.snapshot_kind == "BUILT_ENVIRONMENT" and len(restored_files) > 0,
+            "restoredFiles": sorted(restored_files),
+        }
 
     def set_legal_hold(self, *, tenant_id: str, owner_user_id: str, template_id: str, held: bool) -> None:
         with self._db.tx(tenant=tenant_id) as conn:

@@ -1,82 +1,118 @@
 {
-  "session": "CAMP-E-R10",
-  "baseline_sha": "3931af88c080f41b1b244a11d3a5df08ca23b42c",
-  "prior_reviewed_head": "784e45e71ac1e17b2820f239d353392011c0a31c",
-  "audit_pr": 193,
-  "total_findings": 12,
-  "resolved_count": 12,
+  "schemaVersion": "1.1",
+  "campaign": "CAMP-E",
+  "round": "R11",
+  "updatedAt": "2026-12-14T11:45:00Z",
+  "verdictToken": "CAMP_E_R11_READY_FOR_WAVE4_INTEGRATION",
+  "r10HotfixClosure": {
+    "E10-01": {
+      "r11Task": "R11-01",
+      "status": "CLOSED",
+      "classification": "VERIFIED_PRODUCT_PATH"
+    },
+    "E10-02": {
+      "r11Task": "R11-01",
+      "status": "CLOSED",
+      "classification": "VERIFIED_PRODUCT_PATH"
+    },
+    "E10-03": {
+      "r11Task": "R11-02",
+      "status": "CLOSED",
+      "classification": "VERIFIED_PRODUCT_PATH"
+    },
+    "E10-04": {
+      "r11Task": "R11-03",
+      "status": "CLOSED",
+      "classification": "VERIFIED_PRODUCT_PATH"
+    },
+    "E10-05": {
+      "r11Task": "R11-04",
+      "status": "CLOSED",
+      "classification": "VERIFIED_PRODUCT_PATH (Feature Factory) / INTERNAL_DEPENDENCY_PENDING (Prod Patch Tournament)"
+    },
+    "E10-06": {
+      "r11Task": "R11-05",
+      "status": "CLOSED",
+      "classification": "VERIFIED_PRODUCT_PATH"
+    },
+    "E10-07": {
+      "r11Task": "R11-06",
+      "status": "CLOSED",
+      "classification": "VERIFIED_PRODUCT_PATH (Perf Evidence) / INTERNAL_DEPENDENCY_PENDING (CAMP-J Optional Dev Cell Image)"
+    }
+  },
   "findings": [
     {
-      "finding_id": "E-01 / SPEC-GAP-0074",
-      "requirement": "R10-01",
-      "status": "VERIFIED_PRODUCT_PATH",
-      "evidence": "Removed production subprocess fallback from production_boundary.py; production requires ToolGatewaySandboxAdapter + _RpcReceiptReaderFactory (sandbox.preflight/read_receipt) + attested Cell; Fixture executor isolated to dev/test."
+      "id": "E-01",
+      "title": "Trusted Runtime Execution Isolation",
+      "classification": "VERIFIED_PRODUCT_PATH",
+      "status": "CLOSED"
     },
     {
-      "finding_id": "E-02 / SPEC-GAP-0074",
-      "requirement": "R10-02",
-      "status": "VERIFIED_PRODUCT_PATH",
-      "evidence": "POST /v1/development/cycles uses default-off capability gate; real API role -> OutboxRelay -> queue.jobs -> RuntimeWorker.run_once() -> DeepAgentsRuntime -> DevelopmentCycleRunner -> ModelGateway -> ToolGateway/Cell -> Git -> Triple Review -> CODE_READY verified on PG15."
+      "id": "E-02",
+      "title": "Actual Development Product Entry",
+      "classification": "VERIFIED_PRODUCT_PATH",
+      "status": "CLOSED"
     },
     {
-      "finding_id": "E-03 / SPEC-GAP-0074",
-      "requirement": "R10-03",
-      "status": "VERIFIED_PRODUCT_PATH",
-      "evidence": "Canonical agent.lookup_active_repo_binding checked BEFORE writes (with session tenant guard in 0078); production refuses uninjected LocalGitFixtureWorker; protected branch, symlink/path escape, hook scrub, dirty worktree, and crash recovery verified."
+      "id": "E-03",
+      "title": "Canonical Git Authority",
+      "classification": "VERIFIED_PRODUCT_PATH",
+      "status": "CLOSED"
     },
     {
-      "finding_id": "E-04 / SPEC-GAP-0073",
-      "requirement": "R10-04",
-      "status": "VERIFIED_PRODUCT_PATH",
-      "evidence": "DEV-19 Performance policy loaded from canonical project/goal DB policy (fail-closed on missing/error); baseline/candidate executed in Attested Cell with distinct snapshot_revision and mandatory duration_ms > 0."
+      "id": "E-04",
+      "title": "Performance Regression Guard Evidence",
+      "classification": "VERIFIED_PRODUCT_PATH",
+      "status": "CLOSED"
     },
     {
-      "finding_id": "E-05 / SPEC-GAP-0008,0079",
-      "requirement": "R10-05",
-      "status": "FIXTURE_VERIFIED",
-      "evidence": "Real SCIP indexer recipes + Cell execution path (execute_scip_indexer_via_cell) with digest/evidence validation; Dockerfile.cell-dev-toolchain root supervisor + CommonJS scip-python + environment.json + manifest hashes handed off to CAMP-J."
+      "id": "E-05",
+      "title": "SCIP Real Indexer Toolchain Handoff",
+      "classification": "INTERNAL_DEPENDENCY_PENDING",
+      "status": "HANDED_OFF_TO_CAMP_J"
     },
     {
-      "finding_id": "E-06 / SPEC-GAP-0075,0076",
-      "requirement": "R10-06",
-      "status": "VERIFIED_PRODUCT_PATH",
-      "evidence": "Patch Tournament opt-in wired (production fails closed HTTP 409 until attested worktree cell); Cross-Repo requires canonical agent.approval_records + non-reuse + binding + CAS claim + strict DELIVERED/UNKNOWN separation."
+      "id": "E-06",
+      "title": "Cross-Repo Delivery Canonical Approval Authority",
+      "classification": "VERIFIED_PRODUCT_PATH",
+      "status": "CLOSED"
     },
     {
-      "finding_id": "E-07 / SPEC-GAP-0078",
-      "requirement": "R10-07",
-      "status": "VERIFIED_PRODUCT_PATH",
-      "evidence": "Manifest Archive vs BUILT_ENVIRONMENT distinguished with composite digest including snapshot_kind + built_artifacts; full-stream secret scan + symlink/path validation; single-flight + retention + legal_hold + post-commit erasure unlink."
+      "id": "E-07",
+      "title": "Verified Environment Template Reuse",
+      "classification": "VERIFIED_PRODUCT_PATH",
+      "status": "CLOSED"
     },
     {
-      "finding_id": "E-08 / SPEC-GAP-0073,0081",
-      "requirement": "R10-04",
-      "status": "VERIFIED_PRODUCT_PATH",
-      "evidence": "RootRunBudgetLedger connects Proposal/Build/Repair/Review/Expert Advisor to CAMP-A/Wave 3 run budget; pre-call reserve + actual settlement; zero character-count spend; reservation held on UNKNOWN/timeout."
+      "id": "E-08",
+      "title": "Durable Unified Root Run Budget",
+      "classification": "VERIFIED_PRODUCT_PATH",
+      "status": "CLOSED"
     },
     {
-      "finding_id": "E-09 / SPEC-GAP-0081,0082",
-      "requirement": "R10-06",
-      "status": "VERIFIED_PRODUCT_PATH",
-      "evidence": "Bugfix ReproductionProof pre-FAIL/post-PASS receipts enforced; AdaptiveTestingGate never replaces full test suite; FeatureFactoryCoordinator uses CAMP-C persistent_goals with owner check, budget clamp, and FOR UPDATE lease."
+      "id": "E-09",
+      "title": "Feature Factory Durable Execution & Real Receipts",
+      "classification": "VERIFIED_PRODUCT_PATH",
+      "status": "CLOSED"
     },
     {
-      "finding_id": "E-10 / SPEC-GAP-0078",
-      "requirement": "R10-07",
-      "status": "VERIFIED_PRODUCT_PATH",
-      "evidence": "PrivacyService checks agent.dev_env_templates.legal_hold = true and defers snapshot tarball unlink to post-commit flush; 26/26 K2 privacy lifecycle PG15 tests pass."
+      "id": "E-10",
+      "title": "Patch Tournament Cell Isolation",
+      "classification": "INTERNAL_DEPENDENCY_PENDING",
+      "status": "FAIL_CLOSED_IN_PROD"
     },
     {
-      "finding_id": "E-11 / SPEC-GAP-0077",
-      "requirement": "R10-08",
-      "status": "VERIFIED_PRODUCT_PATH",
-      "evidence": "MultiReviewerRunner chunks diffs > 8,000 chars, persists review_coverage manifest and reviewed_sha, never silently PASSes truncated diffs; Review Preferences strictly advisory."
+      "id": "E-11",
+      "title": "Privacy / Legal Hold / Retention / Erasure / Restore",
+      "classification": "VERIFIED_PRODUCT_PATH",
+      "status": "CLOSED"
     },
     {
-      "finding_id": "E-12 / SPEC-GAP-0009,0080",
-      "requirement": "R10-05",
-      "status": "FIXTURE_VERIFIED",
-      "evidence": "Canonical noul-testlint 0.1.1 executed via ToolGateway/Cell (run_ntlint_cell_scan) with --openssl-config=/dev/null, path validation, budget reserve/settle/release, and persisted report wired into MultiReviewerRunner; Python heuristic separated as advisory."
+      "id": "E-12",
+      "title": "noul-testlint 0.1.1 Reviewer Integration & CAMP-J Handoff",
+      "classification": "INTERNAL_DEPENDENCY_PENDING",
+      "status": "WIRED_AND_HANDED_OFF_TO_CAMP_J"
     }
   ]
 }

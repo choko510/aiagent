@@ -1,159 +1,159 @@
 {
-  "session": "CAMP-E-R10",
-  "total_requirements": 29,
-  "status": "CAMP_E_R10_CODE_ACCEPTED_PENDING_WAVE4_INTEGRATION",
-  "classification_legend": [
-    "VERIFIED_PRODUCT_PATH",
-    "FIXTURE_VERIFIED",
-    "HELPER_ONLY",
-    "INTERNAL_DEPENDENCY_PENDING",
-    "EXTERNAL_GATE"
-  ],
+  "schemaVersion": "1.1",
+  "campaign": "CAMP-E",
+  "round": "R11",
+  "updatedAt": "2026-12-14T11:45:00Z",
+  "totalRequirements": 29,
+  "classificationSummary": {
+    "VERIFIED_PRODUCT_PATH": 23,
+    "EXTERNAL_GATE": 2,
+    "INTERNAL_DEPENDENCY_PENDING": 4
+  },
   "requirements": [
     {
-      "requirement_id": "AUD-DEV-001",
-      "status": "VERIFIED_PRODUCT_PATH",
-      "test_suite": "backend/tests/test_camp_e_r10_product_closure_pg.py + test_camp_e_software_factory_e2e_pg.py + test_wave4_development_e2e_pg.py + test_k2_privacy_lifecycle.py + packages/development/tests/"
+      "id": "DEV-01",
+      "title": "Project & Workspace Binding",
+      "classification": "VERIFIED_PRODUCT_PATH"
     },
     {
-      "requirement_id": "AUD-RT-001",
-      "status": "VERIFIED_PRODUCT_PATH",
-      "test_suite": "backend/tests/test_camp_e_r10_product_closure_pg.py + test_camp_e_software_factory_e2e_pg.py + test_wave4_development_e2e_pg.py + test_k2_privacy_lifecycle.py + packages/development/tests/"
+      "id": "DEV-02",
+      "title": "Task -> Queue -> Runtime Product Entry",
+      "classification": "VERIFIED_PRODUCT_PATH"
     },
     {
-      "requirement_id": "DEP-020",
-      "status": "FIXTURE_VERIFIED",
-      "test_suite": "backend/tests/test_camp_e_r10_product_closure_pg.py + test_camp_e_software_factory_e2e_pg.py + test_wave4_development_e2e_pg.py + test_k2_privacy_lifecycle.py + packages/development/tests/"
+      "id": "DEV-03",
+      "title": "Capability Gate Default-Off & Attestation",
+      "classification": "VERIFIED_PRODUCT_PATH"
     },
     {
-      "requirement_id": "DEV-REQ-02",
-      "status": "VERIFIED_PRODUCT_PATH",
-      "test_suite": "backend/tests/test_camp_e_r10_product_closure_pg.py + test_camp_e_software_factory_e2e_pg.py + test_wave4_development_e2e_pg.py + test_k2_privacy_lifecycle.py + packages/development/tests/"
+      "id": "DEV-04",
+      "title": "Trusted Cell Execution Isolation",
+      "classification": "VERIFIED_PRODUCT_PATH"
     },
     {
-      "requirement_id": "DEV-REQ-05",
-      "status": "VERIFIED_PRODUCT_PATH",
-      "test_suite": "backend/tests/test_camp_e_r10_product_closure_pg.py + test_camp_e_software_factory_e2e_pg.py + test_wave4_development_e2e_pg.py + test_k2_privacy_lifecycle.py + packages/development/tests/"
+      "id": "DEV-05",
+      "title": "Canonical Git Authority & Protected Branch Guard",
+      "classification": "VERIFIED_PRODUCT_PATH"
     },
     {
-      "requirement_id": "DEV-REQ-07",
-      "status": "VERIFIED_PRODUCT_PATH",
-      "test_suite": "backend/tests/test_camp_e_r10_product_closure_pg.py + test_camp_e_software_factory_e2e_pg.py + test_wave4_development_e2e_pg.py + test_k2_privacy_lifecycle.py + packages/development/tests/"
+      "id": "DEV-06",
+      "title": "Patch Artifact Digest & Path Safety",
+      "classification": "VERIFIED_PRODUCT_PATH"
     },
     {
-      "requirement_id": "DEV-REQ-08",
-      "status": "VERIFIED_PRODUCT_PATH",
-      "test_suite": "backend/tests/test_camp_e_r10_product_closure_pg.py + test_camp_e_software_factory_e2e_pg.py + test_wave4_development_e2e_pg.py + test_k2_privacy_lifecycle.py + packages/development/tests/"
+      "id": "DEV-07",
+      "title": "Atomic Commit CAS & Crash Recovery",
+      "classification": "VERIFIED_PRODUCT_PATH"
     },
     {
-      "requirement_id": "DEV-REQ-09",
-      "status": "VERIFIED_PRODUCT_PATH",
-      "test_suite": "backend/tests/test_camp_e_r10_product_closure_pg.py + test_camp_e_software_factory_e2e_pg.py + test_wave4_development_e2e_pg.py + test_k2_privacy_lifecycle.py + packages/development/tests/"
+      "id": "DEV-08",
+      "title": "Triple Independent Review (Functional/Security/UI-E2E)",
+      "classification": "VERIFIED_PRODUCT_PATH"
     },
     {
-      "requirement_id": "DEV-REQ-10",
-      "status": "VERIFIED_PRODUCT_PATH",
-      "test_suite": "backend/tests/test_camp_e_r10_product_closure_pg.py + test_camp_e_software_factory_e2e_pg.py + test_wave4_development_e2e_pg.py + test_k2_privacy_lifecycle.py + packages/development/tests/"
+      "id": "DEV-09",
+      "title": "Bounded Repair Loop & Stop Conditions",
+      "classification": "VERIFIED_PRODUCT_PATH"
     },
     {
-      "requirement_id": "DEV-REQ-11",
-      "status": "VERIFIED_PRODUCT_PATH",
-      "test_suite": "backend/tests/test_camp_e_r10_product_closure_pg.py + test_camp_e_software_factory_e2e_pg.py + test_wave4_development_e2e_pg.py + test_k2_privacy_lifecycle.py + packages/development/tests/"
+      "id": "DEV-10",
+      "title": "Pre-Fix Reproduction Proof for Bugfix Cycles",
+      "classification": "VERIFIED_PRODUCT_PATH"
     },
     {
-      "requirement_id": "DEV-REQ-15",
-      "status": "VERIFIED_PRODUCT_PATH",
-      "test_suite": "backend/tests/test_camp_e_r10_product_closure_pg.py + test_camp_e_software_factory_e2e_pg.py + test_wave4_development_e2e_pg.py + test_k2_privacy_lifecycle.py + packages/development/tests/"
+      "id": "DEV-11",
+      "title": "Durable Unified Root Run Budget Reservation & Settlement",
+      "classification": "VERIFIED_PRODUCT_PATH"
     },
     {
-      "requirement_id": "DEV-REQ-16",
-      "status": "VERIFIED_PRODUCT_PATH",
-      "test_suite": "backend/tests/test_camp_e_r10_product_closure_pg.py + test_camp_e_software_factory_e2e_pg.py + test_wave4_development_e2e_pg.py + test_k2_privacy_lifecycle.py + packages/development/tests/"
+      "id": "DEV-12",
+      "title": "UNKNOWN Cost & Post-Send Timeout Durability",
+      "classification": "VERIFIED_PRODUCT_PATH"
     },
     {
-      "requirement_id": "DEV-REQ-20",
-      "status": "FIXTURE_VERIFIED",
-      "test_suite": "backend/tests/test_camp_e_r10_product_closure_pg.py + test_camp_e_software_factory_e2e_pg.py + test_wave4_development_e2e_pg.py + test_k2_privacy_lifecycle.py + packages/development/tests/"
+      "id": "DEV-13",
+      "title": "Parallel Worker & Subagent Budget Enforcement",
+      "classification": "VERIFIED_PRODUCT_PATH"
     },
     {
-      "requirement_id": "DEV-REQ-21",
-      "status": "FIXTURE_VERIFIED",
-      "test_suite": "backend/tests/test_camp_e_r10_product_closure_pg.py + test_camp_e_software_factory_e2e_pg.py + test_wave4_development_e2e_pg.py + test_k2_privacy_lifecycle.py + packages/development/tests/"
+      "id": "DEV-14",
+      "title": "Push / PR Human Approval Preflight",
+      "classification": "EXTERNAL_GATE"
     },
     {
-      "requirement_id": "DEV-REQ-22",
-      "status": "VERIFIED_PRODUCT_PATH",
-      "test_suite": "backend/tests/test_camp_e_r10_product_closure_pg.py + test_camp_e_software_factory_e2e_pg.py + test_wave4_development_e2e_pg.py + test_k2_privacy_lifecycle.py + packages/development/tests/"
+      "id": "DEV-15",
+      "title": "Live GitHub / Cloud LLM External Credentials",
+      "classification": "EXTERNAL_GATE"
     },
     {
-      "requirement_id": "DEV-REQ-23",
-      "status": "VERIFIED_PRODUCT_PATH",
-      "test_suite": "backend/tests/test_camp_e_r10_product_closure_pg.py + test_camp_e_software_factory_e2e_pg.py + test_wave4_development_e2e_pg.py + test_k2_privacy_lifecycle.py + packages/development/tests/"
+      "id": "DEV-16",
+      "title": "SCIP Multi-Language Code Intelligence (Python/TS/Rust)",
+      "classification": "INTERNAL_DEPENDENCY_PENDING"
     },
     {
-      "requirement_id": "DEV-REQ-24",
-      "status": "VERIFIED_PRODUCT_PATH",
-      "test_suite": "backend/tests/test_camp_e_r10_product_closure_pg.py + test_camp_e_software_factory_e2e_pg.py + test_wave4_development_e2e_pg.py + test_k2_privacy_lifecycle.py + packages/development/tests/"
+      "id": "DEV-17",
+      "title": "noul-testlint 0.1.1 Static/LLM Test Review",
+      "classification": "INTERNAL_DEPENDENCY_PENDING"
     },
     {
-      "requirement_id": "DEV-REQ-25",
-      "status": "VERIFIED_PRODUCT_PATH",
-      "test_suite": "backend/tests/test_camp_e_r10_product_closure_pg.py + test_camp_e_software_factory_e2e_pg.py + test_wave4_development_e2e_pg.py + test_k2_privacy_lifecycle.py + packages/development/tests/"
+      "id": "DEV-18",
+      "title": "Adaptive Testing Without Skipping Mandatory Suites",
+      "classification": "VERIFIED_PRODUCT_PATH"
     },
     {
-      "requirement_id": "DEV-REQ-26",
-      "status": "VERIFIED_PRODUCT_PATH",
-      "test_suite": "backend/tests/test_camp_e_r10_product_closure_pg.py + test_camp_e_software_factory_e2e_pg.py + test_wave4_development_e2e_pg.py + test_k2_privacy_lifecycle.py + packages/development/tests/"
+      "id": "DEV-19",
+      "title": "Performance Regression Guard (CPU/RSS/Latency/Output)",
+      "classification": "VERIFIED_PRODUCT_PATH"
     },
     {
-      "requirement_id": "DEV-REQ-27",
-      "status": "VERIFIED_PRODUCT_PATH",
-      "test_suite": "backend/tests/test_camp_e_r10_product_closure_pg.py + test_camp_e_software_factory_e2e_pg.py + test_wave4_development_e2e_pg.py + test_k2_privacy_lifecycle.py + packages/development/tests/"
+      "id": "DEV-20",
+      "title": "Verified Environment Template Reuse (BUILT_ENVIRONMENT)",
+      "classification": "VERIFIED_PRODUCT_PATH"
     },
     {
-      "requirement_id": "PRD-020",
-      "status": "VERIFIED_PRODUCT_PATH",
-      "test_suite": "backend/tests/test_camp_e_r10_product_closure_pg.py + test_camp_e_software_factory_e2e_pg.py + test_wave4_development_e2e_pg.py + test_k2_privacy_lifecycle.py + packages/development/tests/"
+      "id": "DEV-21",
+      "title": "Environment Spec Mismatch Fail-Closed Rejection",
+      "classification": "VERIFIED_PRODUCT_PATH"
     },
     {
-      "requirement_id": "PRD-026",
-      "status": "VERIFIED_PRODUCT_PATH",
-      "test_suite": "backend/tests/test_camp_e_r10_product_closure_pg.py + test_camp_e_software_factory_e2e_pg.py + test_wave4_development_e2e_pg.py + test_k2_privacy_lifecycle.py + packages/development/tests/"
+      "id": "DEV-22",
+      "title": "Cross-Repo Plan Ordering & Dependency Gates",
+      "classification": "VERIFIED_PRODUCT_PATH"
     },
     {
-      "requirement_id": "PRD-028",
-      "status": "VERIFIED_PRODUCT_PATH",
-      "test_suite": "backend/tests/test_camp_e_r10_product_closure_pg.py + test_camp_e_software_factory_e2e_pg.py + test_wave4_development_e2e_pg.py + test_k2_privacy_lifecycle.py + packages/development/tests/"
+      "id": "DEV-23",
+      "title": "Cross-Repo Canonical Approval & Parallel Reuse Guard",
+      "classification": "VERIFIED_PRODUCT_PATH"
     },
     {
-      "requirement_id": "PRD-029",
-      "status": "VERIFIED_PRODUCT_PATH",
-      "test_suite": "backend/tests/test_camp_e_r10_product_closure_pg.py + test_camp_e_software_factory_e2e_pg.py + test_wave4_development_e2e_pg.py + test_k2_privacy_lifecycle.py + packages/development/tests/"
+      "id": "DEV-24",
+      "title": "Feature Factory CAMP-C Goal & Durable Claim Integration",
+      "classification": "VERIFIED_PRODUCT_PATH"
     },
     {
-      "requirement_id": "PRD-032",
-      "status": "VERIFIED_PRODUCT_PATH",
-      "test_suite": "backend/tests/test_camp_e_r10_product_closure_pg.py + test_camp_e_software_factory_e2e_pg.py + test_wave4_development_e2e_pg.py + test_k2_privacy_lifecycle.py + packages/development/tests/"
+      "id": "DEV-25",
+      "title": "Patch Tournament Isolated Cell Candidate Evaluation",
+      "classification": "INTERNAL_DEPENDENCY_PENDING"
     },
     {
-      "requirement_id": "PRD-034",
-      "status": "VERIFIED_PRODUCT_PATH",
-      "test_suite": "backend/tests/test_camp_e_r10_product_closure_pg.py + test_camp_e_software_factory_e2e_pg.py + test_wave4_development_e2e_pg.py + test_k2_privacy_lifecycle.py + packages/development/tests/"
+      "id": "DEV-26",
+      "title": "Developer Preferences & Scoped Policy Enforcement",
+      "classification": "VERIFIED_PRODUCT_PATH"
     },
     {
-      "requirement_id": "PRD-035",
-      "status": "VERIFIED_PRODUCT_PATH",
-      "test_suite": "backend/tests/test_camp_e_r10_product_closure_pg.py + test_camp_e_software_factory_e2e_pg.py + test_wave4_development_e2e_pg.py + test_k2_privacy_lifecycle.py + packages/development/tests/"
+      "id": "DEV-27",
+      "title": "Privacy DSAR / Erasure / Legal Hold / Restore Invariants",
+      "classification": "VERIFIED_PRODUCT_PATH"
     },
     {
-      "requirement_id": "PRD-036",
-      "status": "VERIFIED_PRODUCT_PATH",
-      "test_suite": "backend/tests/test_camp_e_r10_product_closure_pg.py + test_camp_e_software_factory_e2e_pg.py + test_wave4_development_e2e_pg.py + test_k2_privacy_lifecycle.py + packages/development/tests/"
+      "id": "DEV-28",
+      "title": "Least-Privilege DB Roles & Forced RLS (Migration 0078)",
+      "classification": "VERIFIED_PRODUCT_PATH"
     },
     {
-      "requirement_id": "PRD-037",
-      "status": "VERIFIED_PRODUCT_PATH",
-      "test_suite": "backend/tests/test_camp_e_r10_product_closure_pg.py + test_camp_e_software_factory_e2e_pg.py + test_wave4_development_e2e_pg.py + test_k2_privacy_lifecycle.py + packages/development/tests/"
+      "id": "DEV-29",
+      "title": "core-2g Footprint & Optional Dev Cell CAMP-J Contract",
+      "classification": "INTERNAL_DEPENDENCY_PENDING"
     }
   ]
 }

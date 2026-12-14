@@ -640,6 +640,13 @@ def register_development_routes(
     async def start_dev_cycle(request: Request, s: Scope = Depends(scope_dep)) -> dict[str, Any]:  # noqa: B008
         if not config.development_production_allowed():
             raise HTTPException(503, detail={"error": "PRODUCTION_DEVELOPMENT_DISABLED"})
+        if config.profile() == "production":
+            has_tool_gw = tool_gateway is not None or bool(
+                (os.environ.get("AIAGENT_TOOL_GATEWAY_ENDPOINT") or "").strip()
+            )
+            has_cell = bool((os.environ.get("AIAGENT_SANDBOX_ENDPOINT") or "").strip())
+            if not has_tool_gw or not has_cell:
+                raise HTTPException(503, detail={"error": "PRODUCTION_DEVELOPMENT_AUTHORITY_UNAVAILABLE"})
         body = await _parse_json_obj(request)
         project_id = str(body.get("projectId") or "").strip()
         goal = str(body.get("goal") or "").strip()

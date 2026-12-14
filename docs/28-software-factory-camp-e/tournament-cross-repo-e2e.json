@@ -1,25 +1,50 @@
 {
-  "session": "CAMP-E-R10",
-  "classification": "VERIFIED_PRODUCT_PATH",
-  "requirement": "R10-06 (E-06 / E-09 / SPEC-GAP-0075, 0076, 0081, 0082)",
-  "patch_tournament": {
-    "status": "VERIFIED_PRODUCT_PATH (dev/test) + FAIL_CLOSED_IN_PRODUCTION_UNTIL_ATTESTED_WORKTREE_CELL",
-    "details": "POST /v1/development/cycles rejects tournamentEnabled=True in production with HTTP 409; RealPatchTournamentRunner.execute() and evaluate_candidates_only() fail closed in production; dev/test runs 2-3 isolated worktrees, shared budget, security/test oracles, post-integration re-test and triple review."
-  },
-  "cross_repo": {
+  "schemaVersion": "1.1",
+  "campaign": "CAMP-E",
+  "round": "R11",
+  "updatedAt": "2026-12-14T11:45:00Z",
+  "r11_03_cross_repo_delivery": {
     "status": "VERIFIED_PRODUCT_PATH",
-    "details": "Canonical agent.approval_records verification required (non-empty approval_ref alone rejected; approval_record_id cannot be reused across repos); canonical agent.lookup_active_repo_binding verified; durable CAS claim prevents concurrent worker dispatch; DELIVERED requires explicit status=DELIVERED and non-empty pr_id else UNKNOWN; restart reconciliation blocks blind retry."
+    "canonicalApprovalBoundFields": [
+      "plan_id",
+      "repository",
+      "branch",
+      "target_sha",
+      "binding_id",
+      "binding_generation",
+      "effect_key",
+      "request_digest"
+    ],
+    "dbUniqueIndexPreventsParallelApprovalReuse": "uq_dev_cross_repo_deliveries_approval",
+    "preSendChecks": [
+      "expiry",
+      "revocation",
+      "binding_generation",
+      "recomputed_request_digest",
+      "full_run_fence_status_goal_rev_incarnation"
+    ],
+    "productionForbidsRequireCanonicalApprovalFalse": true,
+    "productionForbidsVerifyRequestDigestFalse": true,
+    "targetShaImmutableAfterApproval": true,
+    "verifiedTest": "backend/tests/test_camp_e_r11_product_composition_pg.py::test_r11_03_cross_repo_canonical_approval_binding_and_revocation_pg"
   },
-  "feature_factory": {
+  "r11_04_feature_factory": {
     "status": "VERIFIED_PRODUCT_PATH",
-    "details": "Backed by CAMP-C persistent_goals authority (owner_user_id enforced, budget clamped to DB goal budget, FOR UPDATE lease acquisition/verification), duplicate work-item completion blocked, STOP/QUOTA/UNKNOWN parking verified."
+    "durableClaimTable": "agent.dev_feature_factory_claims",
+    "connectedToCampCPersistentGoals": true,
+    "createsRealTaskRunCycle": true,
+    "rejectsBareCodeReadyStubs": true,
+    "requiresBuildTestAndThreeRoleReviewReceipts": true,
+    "workerRefFencedClaimUpdates": true,
+    "verifiedTest": "backend/tests/test_camp_e_r11_product_composition_pg.py::test_r11_04_feature_factory_durable_claim_and_real_receipts_pg"
   },
-  "reproduction_adaptive_expert": {
+  "r11_04_patch_tournament": {
+    "status": "INTERNAL_DEPENDENCY_PENDING",
+    "productionFailClosed": true,
+    "reason": "Production Patch Tournament remains fail-closed (409 PRODUCTION_TOURNAMENT_REQUIRES_ATTESTED_CELL) until Cell-native candidate snapshot materialization is wired with CAMP-J; fixture worktree tournament remains FIXTURE_VERIFIED."
+  },
+  "r11_04_adaptive_testing": {
     "status": "VERIFIED_PRODUCT_PATH",
-    "details": "Bugfix cycles enforce verified ReproductionProof (pre-fix FAIL / post-fix PASS receipts); AdaptiveTestingGate never replaces mandatory full test suite; Expert Advisor gated on stall condition, explicit consent, and RootRunBudgetLedger."
-  },
-  "verified_tests": [
-    "backend/tests/test_camp_e_r10_product_closure_pg.py::test_r10_06_and_07_cross_repo_cas_feature_factory_camp_c_and_env_templates_pg",
-    "backend/tests/test_camp_e_software_factory_e2e_pg.py::test_r5_r6_r7_r8_r9_tournament_cross_repo_prefs_templates_feature_factory_and_privacy_pg"
-  ]
+    "neverSkipsMandatoryTests": true
+  }
 }

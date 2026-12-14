@@ -8,3 +8,7 @@
   - `build_development_runner_from_env()` returns `None` when disabled.
 - **Test Execution Footprint (PG 15.20 local verification)**:
   - Full CAMP-E R10 + Software Factory E2E + Wave 4 Dev E2E + Development Unit + K2 Privacy Lifecycle suite: **385 passed in 50.63s**.
+
+## R11 Performance Evidence & core-2g Confirmation (2026-12-14T11:45:00Z)
+- `run_paired_perf_benchmark` now fails closed on any missing `duration_ms`, `cpu_ms`, `max_rss_bytes`, or `output_bytes`, verifies distinct baseline/candidate snapshot revisions and warmup receipts bound into `series_receipt_sha256`, and detects artificial performance regressions.
+- `deploy/docker/Dockerfile.cell` and `core-2g` runtime image footprint remain unchanged; Optional Dev Toolchain (`noul-testlint 0.1.1`, SCIP indexers) remains isolated for CAMP-J handoff (`INTERNAL_DEPENDENCY_PENDING`).

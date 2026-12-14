@@ -105,7 +105,10 @@ class ToolGatewaySandboxAdapter(SandboxExecutionPort):
             preflight(scope.workspace_id, revision, request.target_commit_sha)
         except Exception as exc:
             raise InvalidEvidence("sandbox snapshot authority rejected") from exc
-        args = {"argv": list(request.argv), "cwdRelative": self._cwd_relative}
+        args: dict[str, Any] = {
+            "argv": list(request.argv),
+            "cwdRelative": self._cwd_relative,
+        }
         call_id = "dev_" + sha256_hex({"run": claim.run_id, "intent": request.intent_ref})[:32]
         with self._db_model.tx(tenant=claim.tenant_id) as c:
             current = control.check_current(c, claim)

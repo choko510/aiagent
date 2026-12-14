@@ -668,8 +668,16 @@ def test_r10_04_and_08_budget_ledger_and_full_diff_chunking_pg() -> None:
     with pytest.raises(EffectUnknown):
         ledger.settle(res2, {"usage": {"settlementStatus": "UNKNOWN"}})
 
-    # Over-budget reservation MUST fail closed with ScopeDenied
-    ledger2 = RootRunBudgetLedger(db=owner_db, tenant_id=seeded["tenant_id"], run_id=run_id, limit_micro_usd=500)
+    # Restarted ledger on the same run MUST still see persisted UNKNOWN reservation in DB!
+    ledger_restarted = RootRunBudgetLedger(
+        db=owner_db, tenant_id=seeded["tenant_id"], run_id=run_id, limit_micro_usd=500
+    )
+    with pytest.raises(EffectUnknown):
+        ledger_restarted.reserve(50)
+
+    # Over-budget reservation on a fresh run MUST fail closed with ScopeDenied
+    _t2, run_id2 = _seed_task_run(owner_db, seeded, max_cost=500)
+    ledger2 = RootRunBudgetLedger(db=owner_db, tenant_id=seeded["tenant_id"], run_id=run_id2, limit_micro_usd=500)
     r_a = ledger2.reserve(300)
     ledger2.settle(r_a, {"usage": {"costMicroUsd": 300}})
     with pytest.raises(ScopeDenied):
@@ -1035,7 +1043,51 @@ def test_r10_06_and_07_cross_repo_cas_feature_factory_camp_c_and_env_templates_p
                     seeded["workspace_id"],
                     t_id,
                     r_id,
-                    json.dumps({"commit": {"commit_sha": csha, "receipt_ref": rcpt}}),
+                    json.dumps(
+                        {
+                            "commit": {"commit_sha": csha, "receipt_ref": rcpt},
+                            "builds": [
+                                {
+                                    "executed": True,
+                                    "exit_code": 0,
+                                    "timed_out": False,
+                                    "truncated": False,
+                                    "receipt_ref": f"command:bld-{idx}",
+                                    "source_commit_sha": csha,
+                                }
+                            ],
+                            "tests": [
+                                {
+                                    "executed": True,
+                                    "exit_code": 0,
+                                    "timed_out": False,
+                                    "truncated": False,
+                                    "receipt_ref": f"command:tst-{idx}",
+                                    "source_commit_sha": csha,
+                                }
+                            ],
+                            "reviews": [
+                                {
+                                    "reviewer_role": "functional",
+                                    "decision": "APPROVED",
+                                    "target_commit_sha": csha,
+                                    "blocking_findings": [],
+                                },
+                                {
+                                    "reviewer_role": "security",
+                                    "decision": "APPROVED",
+                                    "target_commit_sha": csha,
+                                    "blocking_findings": [],
+                                },
+                                {
+                                    "reviewer_role": "ui-e2e",
+                                    "decision": "APPROVED",
+                                    "target_commit_sha": csha,
+                                    "blocking_findings": [],
+                                },
+                            ],
+                        }
+                    ),
                 ),
             )
         cycle_ids.append(cid)
@@ -1100,7 +1152,79 @@ def test_r10_06_and_07_cross_repo_cas_feature_factory_camp_c_and_env_templates_p
             requested_kind="BUILT_ENVIRONMENT",
         )
 
-    # Valid BUILT_ENVIRONMENT with Cell receipt + built_artifacts + WORKSPACE_SHARED
+    # Seed a canonical Cell execution_instances row for BUILT_ENVIRONMENT verification (R11-05)
+    et_task, et_run = _seed_task_run(owner_db, seeded)
+    et_intent, et_attempt = uuid7(), uuid7()
+    et_snap, et_recipe, et_exec, et_rcpt = uuid7(), uuid7(), uuid7(), uuid7()
+    et_dig = sha256_hex("env-build-cell-receipt")
+    with owner_db.tx(tenant=seeded["tenant_id"]) as c:
+        b_row = c.execute(
+            "SELECT id, generation FROM agent.repository_bindings WHERE tenant_id=%s::uuid AND workspace_id=%s::uuid LIMIT 1",
+            (seeded["tenant_id"], seeded["workspace_id"]),
+        ).fetchone()
+        assert b_row is not None
+        c.execute(
+            "INSERT INTO agent.tool_intents(tenant_id, id, task_id, run_id, tool_key, invocation_key, request_sha256, safe_arguments_json, risk_class, goal_revision, status_code)"
+            " VALUES (%s::uuid, %s::uuid, %s::uuid, %s::uuid, 'sandbox_exec', %s, %s, '{}'::jsonb, 'write_reversible', 1, 'CONFIRMED')",
+            (seeded["tenant_id"], et_intent, et_task, et_run, f"ik-{et_intent[:8]}", et_dig),
+        )
+        c.execute(
+            "INSERT INTO agent.tool_attempts(tenant_id, id, tool_intent_id, attempt_no, fence_token, worker_ref, run_lease_epoch, status_code)"
+            " VALUES (%s::uuid, %s::uuid, %s::uuid, 1, 1, 'w', 1, 'CONFIRMED')",
+            (seeded["tenant_id"], et_attempt, et_intent),
+        )
+        c.execute(
+            "INSERT INTO agent.workspace_snapshot_attestations(tenant_id, id, owner_user_id, workspace_id, binding_id, binding_generation, workspace_revision, commit_sha, tree_sha, manifest_sha256, source_sha256, source_bytes, hash_strength)"
+            " VALUES (%s::uuid, %s::uuid, %s::uuid, %s::uuid, %s::uuid, %s, 1, %s, %s, %s, %s, 128, 'LEGACY_SHA1')",
+            (
+                seeded["tenant_id"],
+                et_snap,
+                seeded["owner_id"],
+                seeded["workspace_id"],
+                str(b_row["id"]),
+                int(b_row["generation"]),
+                base_sha,
+                base_sha,
+                et_dig,
+                et_dig,
+            ),
+        )
+        c.execute(
+            "INSERT INTO agent.execution_recipe_approvals(tenant_id, id, cycle_id, goal_revision, plan_sha256, plan_json, kind, request_sha256, template_sha256, recipe_sha256, toolchain_sha256, image_digest, approval_ref)"
+            " VALUES (%s::uuid, %s::uuid, %s, 1, %s, '{}'::jsonb, 'build', %s, %s, %s, %s, %s, 'op-apr-1')",
+            (seeded["tenant_id"], et_recipe, cycle_ids[0], et_dig, et_dig, et_dig, et_dig, tc_dig, f"sha256:{et_dig}"),
+        )
+        c.execute(
+            "INSERT INTO agent.execution_instances(tenant_id, id, owner_user_id, workspace_id, task_id, run_id, goal_revision, lease_epoch, worker_ref, restore_incarnation, tool_intent_id, tool_attempt_id, snapshot_id, recipe_id, binding_sha256, state)"
+            " VALUES (%s::uuid, %s::uuid, %s::uuid, %s::uuid, %s::uuid, %s::uuid, 1, 1, 'w', 1, %s::uuid, %s::uuid, %s::uuid, %s::uuid, %s, 'PREPARED')",
+            (
+                seeded["tenant_id"],
+                et_exec,
+                seeded["owner_id"],
+                seeded["workspace_id"],
+                et_task,
+                et_run,
+                et_intent,
+                et_attempt,
+                et_snap,
+                et_recipe,
+                et_dig,
+            ),
+        )
+        c.execute(
+            "UPDATE agent.execution_instances SET state='RUNNING' WHERE tenant_id=%s::uuid AND id=%s::uuid",
+            (seeded["tenant_id"], et_exec),
+        )
+        c.execute(
+            "UPDATE agent.execution_instances SET state='FINISHED', capture_sha256=%s, capture_bytes=64, capture_proof_sha256=%s WHERE tenant_id=%s::uuid AND id=%s::uuid",
+            (et_dig, et_dig, seeded["tenant_id"], et_exec),
+        )
+        c.execute(
+            "UPDATE agent.execution_instances SET state='PUBLISHED', artifact_sha256=%s, artifact_bytes=64 WHERE tenant_id=%s::uuid AND id=%s::uuid",
+            (et_dig, seeded["tenant_id"], et_exec),
+        )
+
+    # Valid BUILT_ENVIRONMENT with verified Cell execution + receipt + built_artifacts + WORKSPACE_SHARED
     tpl, reused = tstore.build_or_reuse(
         tenant_id=seeded["tenant_id"],
         owner_user_id=seeded["owner_id"],
@@ -1114,7 +1238,10 @@ def test_r10_06_and_07_cross_repo_cas_feature_factory_camp_c_and_env_templates_p
         requested_kind="BUILT_ENVIRONMENT",
         sharing_policy="WORKSPACE_SHARED",
         built_artifacts={"venv/pyvenv.cfg": b"home = /usr/bin\n"},
-        cell_receipt_ref="cell-receipt:env-build-1",
+        cell_receipt_ref=f"command:{et_rcpt}",
+        cell_execution_id=et_exec,
+        cell_receipt_id=et_rcpt,
+        cell_receipt_digest=et_dig,
     )
     assert reused is False
     assert tpl.snapshot_kind == "BUILT_ENVIRONMENT"

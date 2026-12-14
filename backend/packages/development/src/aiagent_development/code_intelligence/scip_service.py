@@ -362,14 +362,14 @@ def run_ntlint_cell_scan(  # noqa: PLR0912, PLR0915
     if any(p.startswith("-") for p in clean_allowed):
         raise InvalidEvidence("NTLINT_FLAG_INJECTION_FORBIDDEN")
 
-    res_id: int | None = None
+    res_id: int | str | None = None
     if not offline_only:
         if not llm_consent_granted:
             raise ScopeDenied("NTLINT_LLM_CONSENT_REQUIRED")
         if llm_budget_micro_usd < 1:
             raise ScopeDenied("NTLINT_LLM_BUDGET_REQUIRED")
         if budget_ledger is not None:
-            res_id = int(budget_ledger.reserve(llm_budget_micro_usd))
+            res_id = budget_ledger.reserve(llm_budget_micro_usd, stage="ntlint")
 
     _ = min(max(1.0, float(timeout_seconds)), 300.0)
     if offline_only:

@@ -1164,7 +1164,51 @@ def test_r5_r6_r7_r8_r9_tournament_cross_repo_prefs_templates_feature_factory_an
                 seeded_a["workspace_id"],
                 seeded_a["task_id"],
                 seeded_a["run_id"],
-                json.dumps({"commit": {"commit_sha": ff_sha, "receipt_ref": f"git-commit:{ff_cycle_id}"}}),
+                json.dumps(
+                    {
+                        "commit": {"commit_sha": ff_sha, "receipt_ref": f"git-commit:{ff_cycle_id}"},
+                        "builds": [
+                            {
+                                "executed": True,
+                                "exit_code": 0,
+                                "timed_out": False,
+                                "truncated": False,
+                                "receipt_ref": f"command:bld-{ff_cycle_id}",
+                                "source_commit_sha": ff_sha,
+                            }
+                        ],
+                        "tests": [
+                            {
+                                "executed": True,
+                                "exit_code": 0,
+                                "timed_out": False,
+                                "truncated": False,
+                                "receipt_ref": f"command:tst-{ff_cycle_id}",
+                                "source_commit_sha": ff_sha,
+                            }
+                        ],
+                        "reviews": [
+                            {
+                                "reviewer_role": "functional",
+                                "decision": "APPROVED",
+                                "target_commit_sha": ff_sha,
+                                "blocking_findings": [],
+                            },
+                            {
+                                "reviewer_role": "security",
+                                "decision": "APPROVED",
+                                "target_commit_sha": ff_sha,
+                                "blocking_findings": [],
+                            },
+                            {
+                                "reviewer_role": "ui-e2e",
+                                "decision": "APPROVED",
+                                "target_commit_sha": ff_sha,
+                                "blocking_findings": [],
+                            },
+                        ],
+                    }
+                ),
             ),
         )
     verifier = PostgresDevelopmentIntegrationVerifier(
