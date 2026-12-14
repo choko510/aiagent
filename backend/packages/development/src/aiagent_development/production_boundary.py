@@ -25,12 +25,13 @@ import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-from aiagent_core import config, control
-from aiagent_core.db import Database
 from aiagent_domain import sha256_hex, uuid7
-from psycopg.types.json import Jsonb
+
+if TYPE_CHECKING:
+    from aiagent_core import control
+    from aiagent_core.db import Database
 
 from .advanced_factory import BenchmarkSample, BenchmarkSeries
 from .contracts import (
@@ -49,7 +50,6 @@ from .contracts import (
     require_sha,
 )
 from .model_driver import BoundaryFactory, DevelopmentExecutionBoundary
-from .orchestrator import BoundedWorkScheduler
 from .paths import safe_relative_path, validate_manifest_paths
 from .ports import GatewayAuthorizationPort, GitProviderPort, ReviewAttestationPort, SandboxExecutionPort
 
@@ -200,6 +200,8 @@ class LocalGitFixtureWorker(GitProviderPort):
         receipt_id = uuid7()
         receipt_ref = f"git:{receipt_id}"
         if self._db is not None:
+            from psycopg.types.json import Jsonb  # noqa: PLC0415
+
             op_id = uuid7()
             intent_id = uuid7()
             attempt_id = uuid7()
@@ -410,6 +412,8 @@ class IsolatedCellCommandExecutor(SandboxExecutionPort):
         self._max_mem = max_memory_bytes
 
     def execute(self, request: ExecutionRequest) -> ExecutionEvidence:
+        from aiagent_core import config  # noqa: PLC0415
+
         if not config.development_production_allowed():
             raise ScopeDenied("PRODUCTION_DEVELOPMENT_DISABLED")
         if not request.argv or Path(request.argv[0]).name not in _ALLOWED_EXECUTABLES:
@@ -671,6 +675,8 @@ class PostgresGatewayAuthorization(GatewayAuthorizationPort):
         target_sha: str,
         intent_ref: str,
     ) -> None:
+        from aiagent_core import config  # noqa: PLC0415
+
         if not config.development_production_allowed():
             raise ScopeDenied("PRODUCTION_DEVELOPMENT_DISABLED")
         if scope.branch in _PROTECTED_BRANCHES and operation in ("git.commit", "git.push", "git.pr.create"):
@@ -698,6 +704,8 @@ def build_production_boundary_factory_from_env(
     env: Mapping[str, str] | None = None,
 ) -> BoundaryFactory | None:
     """Build a real BoundaryFactory from environment configuration (fail-closed when absent/unattested)."""
+    from aiagent_core import config  # noqa: PLC0415
+
     e = env if env is not None else os.environ
     if not config.development_production_allowed(e):
         return None
@@ -827,6 +835,8 @@ class FeatureFactoryCoordinator:
     ) -> None:
         self._campaign_id = campaign_id
         self._verifier = verifier
+        from .orchestrator import BoundedWorkScheduler  # noqa: PLC0415
+
         self._scheduler = BoundedWorkScheduler(max_concurrent=max_concurrent)
         self._target_count = min(max(1, target_count), 10)
         self._max_budget = max_budget_micro_usd

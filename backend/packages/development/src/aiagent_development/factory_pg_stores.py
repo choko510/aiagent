@@ -17,10 +17,12 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-from aiagent_core.db import Database
 from aiagent_domain import sha256_hex, uuid7
+
+if TYPE_CHECKING:
+    from aiagent_core.db import Database
 
 from .contracts import InvalidEvidence, ScopeDenied, StateConflict, require_digest, require_sha
 
