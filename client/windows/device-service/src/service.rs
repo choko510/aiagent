@@ -2361,6 +2361,21 @@ impl DeviceService {
     }
 
     /// R9-04: Wires a `ScreenshotArtifactUploader` into `RealDriverContext` and live `GatewayDispatchHandler`.
+    /// Wire the canonical HTTP screenshot artifact uploader into the device service (W4-I04 / J-FINAL-01).
+    pub fn configure_http_screenshot_uploader(
+        &self,
+        api_base_url: &str,
+        bearer_token: impl Into<String>,
+    ) -> Result<(), String> {
+        let uploader = crate::artifact_uploader::HttpScreenshotArtifactUploader::new(
+            api_base_url,
+            bearer_token,
+        )?;
+        self.set_screenshot_uploader(Some(std::sync::Arc::new(uploader)))
+            .map_err(|e| format!("SET_SCREENSHOT_UPLOADER_FAILED:{e}"))?;
+        Ok(())
+    }
+
     pub fn set_screenshot_uploader(
         &self,
         uploader: Option<Arc<dyn ScreenshotArtifactUploader>>,
