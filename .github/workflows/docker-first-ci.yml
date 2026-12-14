@@ -752,7 +752,7 @@ jobs:
             -v "$PWD/backend/packages/development/scripts/ntlint_cell_fixture/mock_provider.mjs:/tmp/mock_provider.mjs:ro" \
             --entrypoint sh aiagent/cell-dev-toolchain:ci -c '
             set -eux
-            python3 -c "import json; m=json.load(open("/usr/local/lib/aiagent-dev-toolchain-manifest.json")); assert m["profile"]=="cell-dev-toolchain"; assert m["versions"]["noul-testlint"]=="0.1.1"; assert len(m["digests"])==6; print(json.dumps(m))"
+            python3 -c "import json; m=json.load(open(\"/usr/local/lib/aiagent-dev-toolchain-manifest.json\")); assert m[\"profile\"]==\"cell-dev-toolchain\"; assert m[\"versions\"][\"noul-testlint\"]==\"0.1.1\"; assert len(m[\"digests\"])==6; print(json.dumps(m))"
             /usr/local/bin/node --version
             /usr/local/bin/rust-analyzer --version
             mkdir -p /tmp/scip-smoke/py /tmp/scip-smoke/ts /tmp/scip-smoke/rs/src
