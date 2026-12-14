@@ -3262,7 +3262,7 @@ def start_services(
             auto_ok, _ = config.semantic_autosave_availability_decision(profile=prof, env=eff_env)
             if not auto_ok:
                 eff_env["AIAGENT_MEMORY_AUTOSAVE_ENABLED"] = "0"
-            feat_check = {f["name"]: f for f in evaluate_features(prof, eff_env, paths=paths)}
+            feat_check = {f["feature"]: f for f in evaluate_features(prof, eff_env, paths=paths)}
             if not feat_check.get("watch_auto_dispatch", {}).get("enabled", False):
                 eff_env["AIAGENT_WATCH_AUTO_DISPATCH_ENABLED"] = "0"
             if not feat_check.get("event_ingestion", {}).get("enabled", False):

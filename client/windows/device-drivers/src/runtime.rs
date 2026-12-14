@@ -20,8 +20,7 @@ use crate::project_adb::{
 };
 use crate::win32_driver::{
     capture_window_roi, enumerate_permitted_windows, CaptureConsent, CapturedRoi,
-    DesktopInputConsent, RoiRect,
-    Win32PermittedTargets, WindowInfo,
+    DesktopInputConsent, RoiRect, Win32PermittedTargets, WindowInfo,
 };
 use crate::RealDriverConfig;
 use aiagent_device_core::protocol::hex_digest;

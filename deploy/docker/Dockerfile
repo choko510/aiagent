@@ -15,6 +15,7 @@
 #   - runtime, sentinel, and migrate do NOT include aiagent-multimodal or aiagent-artifact-generation
 #     and therefore stay lean without OCR, Poppler, or CJK font packages.
 ARG PYTHON_IMAGE=python:3.13-slim@sha256:e48f59cdba69a3cbd9ed2cf0f348d90d45a8d350d98134cf1070bc106ee9ed90
+ARG RUST_IMAGE=rust:1-slim-bookworm
 
 FROM ${PYTHON_IMAGE} AS build
 ENV UV_COMPILE_BYTECODE=1 UV_LINK_MODE=copy UV_PYTHON_DOWNLOADS=never
@@ -75,7 +76,6 @@ USER 10001:10001
 
 # Multi-stage React-free Rust/WASM Web Client builder (R10 / CAMP-J R4 0097).
 # Built ONLY when targeting api-runtime (BuildKit skips this stage for runtime/gateways/sentinel/migrate).
-ARG RUST_IMAGE=rust:1-slim-bookworm
 FROM ${RUST_IMAGE} AS rust-web-builder
 ARG WASM_BINDGEN_VERSION=0.2.130
 ARG TARGETARCH

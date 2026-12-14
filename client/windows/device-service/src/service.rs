@@ -3,10 +3,10 @@
 //! lock-free emergency stop, pairing, WSS connection lifecycle, and account/origin switching.
 
 use crate::dto::{
-    AuditQueryFilter, AuditQueryResult, DevicePermissions,
-    DeviceSnapshot, JournalEntryDto, LocalPolicyInput, NativeExecConfigInput, PairingChallengeDto,
-    PairingStartRequest, ProfileBoundEnrollmentPlan, QrPairingBundle, ScopeBindingKey,
-    ServiceError, SessionBootstrapDto, StartupPreferences, TargetWindowDto,
+    AuditQueryFilter, AuditQueryResult, DevicePermissions, DeviceSnapshot, JournalEntryDto,
+    LocalPolicyInput, NativeExecConfigInput, PairingChallengeDto, PairingStartRequest,
+    ProfileBoundEnrollmentPlan, QrPairingBundle, ScopeBindingKey, ServiceError,
+    SessionBootstrapDto, StartupPreferences, TargetWindowDto,
 };
 use crate::lifecycle::InteractiveSessionGuard;
 use crate::store::{
@@ -24,12 +24,12 @@ use crate::supervisor::{
 };
 use aiagent_device_core::journal::EffectState;
 use aiagent_device_core::pairing_session::{PairingBootstrap, PairingSession};
-#[cfg(any(test, debug_assertions, feature = "simulator-recovery"))]
-use aiagent_device_core::{CloudPairingConfig, Fence};
 use aiagent_device_core::{
     ActionRequest, Agent, CloudGrant, ConnectionPhase, ControlRecord, Decision, LocalAdapters,
     LocalJournal, LocalPolicy, Scope, StartPermit, TlsAuthenticatedChannel,
 };
+#[cfg(any(test, debug_assertions, feature = "simulator-recovery"))]
+use aiagent_device_core::{CloudPairingConfig, Fence};
 use aiagent_device_drivers::authority_gate::{
     DriverRuntimeStatus, DriverScopeBinding, LocalJournalFence,
 };

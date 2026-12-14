@@ -142,7 +142,9 @@ impl DesktopInputAction {
         match self {
             Self::Click { x, y } => {
                 if *x < 0 || *y < 0 || *x > 32768 || *y > 32768 {
-                    return Err(Win32DriverError::InvalidRoi("INPUT_COORDINATES_OUT_OF_RANGE"));
+                    return Err(Win32DriverError::InvalidRoi(
+                        "INPUT_COORDINATES_OUT_OF_RANGE",
+                    ));
                 }
                 Ok(())
             }
@@ -1059,12 +1061,14 @@ mod platform {
         let before = windows
             .into_iter()
             .find(|w| w.window_generation == target_generation)
-            .ok_or(Win32DriverError::TargetWindowNotFound)?;
+            .ok_or(Win32DriverError::BlockedTarget("TARGET_WINDOW_NOT_FOUND"))?;
         if before.sensitivity != WindowSensitivity::Permitted
             || before.is_minimized
             || !before.is_visible
         {
-            return Err(Win32DriverError::TargetBlocked(before.sensitivity));
+            return Err(Win32DriverError::BlockedTarget(
+                "TARGET_WINDOW_BLOCKED_OR_NOT_VISIBLE",
+            ));
         }
         let fg = unsafe { GetForegroundWindow() } as u64;
         if fg != before.hwnd {
@@ -1080,7 +1084,7 @@ mod platform {
                 let abs_x = before.rect.left.saturating_add(*x);
                 let abs_y = before.rect.top.saturating_add(*y);
                 if unsafe { SetCursorPos(abs_x, abs_y) } == 0 {
-                    return Err(Win32DriverError::CaptureFailed("SET_CURSOR_POS_FAILED"));
+                    return Err(Win32DriverError::OsError("SET_CURSOR_POS_FAILED".into()));
                 }
                 for flags in [MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP] {
                     inputs.push(RawInput {
@@ -1155,7 +1159,7 @@ mod platform {
                 )
             };
             if sent as usize != inputs.len() {
-                return Err(Win32DriverError::CaptureFailed("SEND_INPUT_INCOMPLETE"));
+                return Err(Win32DriverError::OsError("SEND_INPUT_INCOMPLETE".into()));
             }
         }
 

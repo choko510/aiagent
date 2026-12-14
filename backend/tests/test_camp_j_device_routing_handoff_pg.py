@@ -168,12 +168,8 @@ def test_r2_persistent_capability_routing_no_silent_fallback_and_cas_handoff(
     dev_a = str(uuid.uuid4())
     dev_b = str(uuid.uuid4())
 
-    _seed_tenant_owner_device(
-        pg_db, tenant_id=tenant_id, owner_id=owner_id, workspace_id=workspace_id, device_id=dev_a
-    )
-    _seed_tenant_owner_device(
-        pg_db, tenant_id=tenant_id, owner_id=owner_id, workspace_id=workspace_id, device_id=dev_b
-    )
+    _seed_tenant_owner_device(pg_db, tenant_id=tenant_id, owner_id=owner_id, workspace_id=workspace_id, device_id=dev_a)
+    _seed_tenant_owner_device(pg_db, tenant_id=tenant_id, owner_id=owner_id, workspace_id=workspace_id, device_id=dev_b)
 
     store = PostgresDeviceRoutingStore(pg_db)
 
@@ -303,9 +299,7 @@ def test_r2_persistent_capability_routing_no_silent_fallback_and_cas_handoff(
 
     # Restart simulation: fresh store instance reads persisted record from PG
     restarted_store = PostgresDeviceRoutingStore(pg_db)
-    loaded = restarted_store.get_task_handoff(
-        tenant_id=tenant_id, owner_user_id=owner_id, task_id=task_id
-    )
+    loaded = restarted_store.get_task_handoff(tenant_id=tenant_id, owner_user_id=owner_id, task_id=task_id)
     assert loaded is not None
     assert loaded.checkpoint_sha256 == ckpt_sha
     assert loaded.handoff_revision == 1
@@ -383,9 +377,7 @@ def test_r2_persistent_capability_routing_no_silent_fallback_and_cas_handoff(
         )
 
 
-def test_r4_rust_web_production_headers_immutable_wasm_and_csp(
-    pg_db: Database, tmp_path: Path
-) -> None:
+def test_r4_rust_web_production_headers_immutable_wasm_and_csp(pg_db: Database, tmp_path: Path) -> None:
     dist = tmp_path / "rust-web-dist"
     (dist / "pkg").mkdir(parents=True)
     (dist / "index.html").write_text(
@@ -393,9 +385,7 @@ def test_r4_rust_web_production_headers_immutable_wasm_and_csp(
         encoding="utf-8",
     )
     (dist / "bootstrap.mjs").write_text("console.log('boot');\n", encoding="utf-8")
-    (dist / "pkg" / "client_app_web.js").write_text(
-        "export default async () => {};\n", encoding="utf-8"
-    )
+    (dist / "pkg" / "client_app_web.js").write_text("export default async () => {};\n", encoding="utf-8")
     (dist / "pkg" / "client_app_web_bg.wasm").write_bytes(b"\x00asm\x01\x00\x00\x00")
 
     app = create_app(pg_db, rust_web_dist_dir=dist, rust_web_enabled=True)

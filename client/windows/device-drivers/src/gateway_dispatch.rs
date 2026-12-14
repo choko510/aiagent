@@ -1103,19 +1103,17 @@ fn execute_readonly_or_scoped_snapshot(
                 width: roi_val
                     .get("width")
                     .and_then(Value::as_u64)
-                    .ok_or(GateError::Invalid("ROI_DIMENSIONS_REQUIRED"))? as u32,
+                    .ok_or(GateError::Invalid("ROI_DIMENSIONS_REQUIRED"))?
+                    as u32,
                 height: roi_val
                     .get("height")
                     .and_then(Value::as_u64)
-                    .ok_or(GateError::Invalid("ROI_DIMENSIONS_REQUIRED"))? as u32,
+                    .ok_or(GateError::Invalid("ROI_DIMENSIONS_REQUIRED"))?
+                    as u32,
             };
-            let captured = capture_window_roi(
-                target_gen,
-                roi,
-                &snap.win32_targets,
-                &snap.capture_consent,
-            )
-            .map_err(|e| GateError::DriverFailed(e.to_string()))?;
+            let captured =
+                capture_window_roi(target_gen, roi, &snap.win32_targets, &snap.capture_consent)
+                    .map_err(|e| GateError::DriverFailed(e.to_string()))?;
             Ok(json!({
                 "readOnly": true,
                 "windowGeneration": captured.window_generation,
@@ -1148,7 +1146,9 @@ fn execute_readonly_or_scoped_snapshot(
                 "foregroundVerified": receipt.foreground_verified,
             }))
         }
-        DriverOperation::CuaInspect | DriverOperation::CuaGetWindowState | DriverOperation::CuaAction => {
+        DriverOperation::CuaInspect
+        | DriverOperation::CuaGetWindowState
+        | DriverOperation::CuaAction => {
             let pin = snap.cua_binary.as_ref().ok_or_else(|| {
                 GateError::DriverFailed("DRIVER_UNAVAILABLE: CUA_BINARY_UNCONFIGURED".into())
             })?;
@@ -1186,7 +1186,9 @@ fn execute_readonly_or_scoped_snapshot(
                 "result": output,
             }))
         }
-        DriverOperation::ChromeInspect | DriverOperation::ChromeTabInspect | DriverOperation::ChromeAction => {
+        DriverOperation::ChromeInspect
+        | DriverOperation::ChromeTabInspect
+        | DriverOperation::ChromeAction => {
             let pin = snap.chrome_binary.clone().ok_or_else(|| {
                 GateError::DriverFailed("DRIVER_UNAVAILABLE: CHROME_HOST_UNCONFIGURED".into())
             })?;
@@ -1206,8 +1208,10 @@ fn execute_readonly_or_scoped_snapshot(
                     .ok_or(GateError::Invalid("CHROME_OP_REQUIRED"))?,
             )
             .map_err(|_| GateError::Invalid("INVALID_CHROME_OP"))?;
-            if matches!(intent.operation, DriverOperation::ChromeInspect | DriverOperation::ChromeTabInspect)
-                && !matches!(op, ChromeTypedOp::Read { .. })
+            if matches!(
+                intent.operation,
+                DriverOperation::ChromeInspect | DriverOperation::ChromeTabInspect
+            ) && !matches!(op, ChromeTypedOp::Read { .. })
             {
                 return Err(GateError::Invalid("CHROME_INSPECT_MUST_BE_READONLY"));
             }
@@ -1991,9 +1995,8 @@ mod r9_worker_consistency_tests {
         };
         let mut ctx = RealDriverContext::default();
         ctx.config.enabled = true;
-        ctx.build_workspace = Some(
-            TrustedProjectRoot::open_permitted("ws-campj".into(), &tmp, false).unwrap(),
-        );
+        ctx.build_workspace =
+            Some(TrustedProjectRoot::open_permitted("ws-campj".into(), &tmp, false).unwrap());
 
         // 1. ProjectDiscover executes real TrustedProjectRoot::discover_projects
         let disc_args = serde_json::to_vec(&json!({"workspaceId": "ws-campj"})).unwrap();
