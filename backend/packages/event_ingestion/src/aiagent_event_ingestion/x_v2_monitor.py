@@ -894,6 +894,7 @@ class XAutonomousMonitorService:
         default_lease_ttl_s: float = DEFAULT_POLL_LEASE_TTL_S,
         delay_gap_multiplier: float = DEFAULT_DELAY_GAP_MULTIPLIER,
         clock: Callable[[], datetime] = _utc_now,
+        quota_port: Any | None = None,
     ) -> None:
         self._router = router
         self._store: XMonitorStateStore = store if store is not None else InMemoryXMonitorStateStore(clock=clock)
@@ -905,6 +906,7 @@ class XAutonomousMonitorService:
         self._delay_gap_multiplier = delay_gap_multiplier
         self._clock = clock
         self._stop_events: list[MonitoringStopEvent] = []
+        self._quota_port = quota_port
 
     @property
     def store(self) -> XMonitorStateStore:
@@ -1410,6 +1412,90 @@ class XAutonomousMonitorService:
                 skipped_reason=f"SUBSCRIPTION_NOT_ACTIVE:{sub.status}",
                 cursor=cursor,
             )
+
+        # Read-only monitor compliance check (R4): monitor polling must never run with write scope.
+        if ctx.write_scope_granted:
+            raise XProviderError(
+                XErrorCode.BLOCKED_POLICY,
+                "X monitor polling is strictly read-only; write_scope_granted must be False",
+                provider_id=sub.provider_id,
+            )
+
+        # CAMP-F durable quota accounting per actual X provider operation (R4 / R8-07).
+        _q_res_id: str | None = None
+        _q_provider = str(sub.provider_id or "x_research")
+        _q_op = f"x_monitor.{sub.monitor_kind}"
+        # R9-04: Never use 0 estimated cost for paid X providers; only truly free community transports (twifork/twscrape) are 0.
+        if _q_provider == "official_x_api":
+            _q_cost_micro_usd = 5000
+        elif _q_provider == "x_research":
+            _q_cost_micro_usd = 2500
+        elif _q_provider in ("twifork", "twscrape"):
+            _q_cost_micro_usd = 0
+        else:
+            _q_cost_micro_usd = 5000
+        if self._quota_port is not None:
+            reserve_fn = getattr(self._quota_port, "reserve_operation", None)
+            if callable(reserve_fn):
+                from aiagent_connectors.quota import QuotaError
+
+                try:
+                    _q_res = reserve_fn(
+                        tenant_id=sub.tenant_id,
+                        owner_user_id=sub.owner_id,
+                        workspace_id=sub.workspace_id,
+                        provider_id=_q_provider,
+                        operation_id=_q_op,
+                        units=1,
+                        cost_micro_usd=_q_cost_micro_usd,
+                        root_run_id=ctx.root_run_id,
+                        credential_scope_key=str(ctx.credential_ref or sub.subscription_id),
+                        now=now,
+                    )
+                    _q_res_id = str(_q_res.reservation_id)
+                except QuotaError:
+                    return XMonitorPollOutcome(
+                        subscription_id=sub.subscription_id,
+                        monitor_kind=sub.monitor_kind,
+                        transport=sub.transport,
+                        provider_id=sub.provider_id,
+                        worker_id=worker_id,
+                        generation=sub.generation,
+                        polled=False,
+                        acquired_lease=False,
+                        skipped_reason="CAMP_F_QUOTA_EXCEEDED",
+                        cursor=cursor,
+                    )
+            else:
+                q_ok, _retry_s = self._quota_port.check_and_consume(
+                    tenant_id=sub.tenant_id,
+                    owner_user_id=sub.owner_id,
+                    provider=_q_provider,
+                    units=1,
+                )
+                if not q_ok:
+                    return XMonitorPollOutcome(
+                        subscription_id=sub.subscription_id,
+                        monitor_kind=sub.monitor_kind,
+                        transport=sub.transport,
+                        provider_id=sub.provider_id,
+                        worker_id=worker_id,
+                        generation=sub.generation,
+                        polled=False,
+                        acquired_lease=False,
+                        skipped_reason="CAMP_F_QUOTA_EXCEEDED",
+                        cursor=cursor,
+                    )
+            if _q_res_id is not None:
+                settle_fn = getattr(self._quota_port, "settle", None)
+                if callable(settle_fn):
+                    settle_fn(
+                        _q_res_id,
+                        tenant_id=sub.tenant_id,
+                        actual_units=1,
+                        actual_cost_micro_usd=_q_cost_micro_usd,
+                        now=now,
+                    )
 
         # Pre-flight RunFence check.
         pre_fence = self._check_dispatch_fence(

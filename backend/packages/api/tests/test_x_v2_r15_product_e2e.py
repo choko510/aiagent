@@ -178,8 +178,17 @@ def test_e2e_02_03_04_agent_tool_discovery_and_execution_via_connector_executor(
                         return {"exists_ok": True, "priv_ok": True}
 
                 return _RegCur()
-            if "FROM agent.runs" not in sql and (
-                "agent.subagent_delegations" in sql or "agent.persistent_goals" in sql or "agent.task_goal_specs" in sql
+            if (
+                any(
+                    t in sql
+                    for t in (
+                        "agent.subagent_delegations",
+                        "agent.persistent_goals",
+                        "agent.task_goal_specs",
+                        "agent.task_goal_revisions",
+                    )
+                )
+                and "FROM agent.runs" not in sql
             ):
 
                 class _EmptyCur:
@@ -194,6 +203,8 @@ def test_e2e_02_03_04_agent_tool_discovery_and_execution_via_connector_executor(
             class _Cur:
                 def fetchone(self) -> dict[str, Any]:
                     return {
+                        "exists_ok": True,
+                        "priv_ok": True,
                         "status_code": "RUNNING",
                         "lease_epoch": 1,
                         "lease_owner_ref": "worker-e2e",

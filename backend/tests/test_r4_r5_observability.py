@@ -846,16 +846,31 @@ def test_r16_07_real_end_to_end_otlp_receiver_and_prometheus_scrape(
         )
 
         class _StubCursor:
+            def __init__(self, row: dict[str, Any] | None = None) -> None:
+                self._row = row
+
+            def fetchone(self) -> dict[str, Any] | None:
+                return self._row
+
             def fetchall(self) -> list[dict[str, Any]]:
                 return []
 
         class _StubConn:
-            def execute(self, *args: Any, **kwargs: Any) -> _StubCursor:
+            def execute(self, sql: str, *args: Any, **kwargs: Any) -> _StubCursor:
+                if "to_regclass" in sql:
+                    return _StubCursor({"exists_ok": True, "priv_ok": True})
+                if "spec_budget_micro_usd" in sql:
+                    return _StubCursor({"max_cost_micro_usd": 100_000, "spec_budget_micro_usd": None})
                 return _StubCursor()
 
         class _StubGatewayDB:
             @contextmanager
             def conn(self) -> Any:
+                yield _StubConn()
+
+            @contextmanager
+            def tx(self, tenant: str | None = None) -> Any:
+                del tenant
                 yield _StubConn()
 
         mgw = ModelGateway(

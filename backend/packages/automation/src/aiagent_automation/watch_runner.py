@@ -64,15 +64,21 @@ def watch_auto_dispatch_availability_decision(
     *,
     profile: str | None = None,
     enabled: bool | None = None,
+    env: Mapping[str, str] | None = None,
 ) -> tuple[bool, str]:
-    """Fail-closed gate: default-off everywhere and hard-off in production."""
-    is_enabled = watch_auto_dispatch_enabled() if enabled is None else enabled
-    if not is_enabled:
-        return False, "WATCH_AUTO_DISPATCH_DISABLED"
-    eff_profile = (profile if profile is not None else _core_profile()).strip().lower()
-    if eff_profile == "production":
-        return False, "WATCH_AUTO_DISPATCH_PRODUCTION_DISABLED"
-    return True, "OK"
+    """Granular fail-closed gate with server-verified production preconditions (SPEC-GAP-0057 / 0098)."""
+    try:
+        from aiagent_core import config as core_config
+
+        return core_config.watch_auto_dispatch_availability_decision(profile=profile, enabled=enabled, env=env)
+    except ModuleNotFoundError:
+        is_enabled = watch_auto_dispatch_enabled() if enabled is None else enabled
+        if not is_enabled:
+            return False, "WATCH_AUTO_DISPATCH_DISABLED"
+        eff_profile = (profile if profile is not None else _core_profile()).strip().lower()
+        if eff_profile == "production":
+            return False, "WATCH_AUTO_DISPATCH_PRODUCTION_DISABLED"
+        return True, "OK"
 
 
 def build_watch_task_goal(

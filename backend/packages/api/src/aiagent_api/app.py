@@ -640,37 +640,144 @@ def create_app(
                     sup_db = (
                         state["db"] if isinstance(event_ingestion_service.store, PostgresEventIngestionStore) else None
                     )
+
+                    def _build_api_sentinel_channel_permit_issuer() -> Any:
+                        _ep = os.environ.get("AIAGENT_SENTINEL_ENDPOINT", "").strip()
+                        _key = config.secret("AIAGENT_API_SENTINEL_RPC_KEY", required=False)
+                        if not (_ep and _key is not None):
+                            return None
+                        from aiagent_connectors.channel_egress import make_sentinel_channel_permit_issuer
+                        from aiagent_core.rpc import RpcClient
+                        from aiagent_gateways.sentinel_port import RpcSentinel
+
+                        return make_sentinel_channel_permit_issuer(
+                            RpcSentinel(RpcClient(_ep, "api", bytes.fromhex(_key.reveal())))
+                        )
+
+                    def _build_api_connector_pollers() -> dict[str, Any]:
+                        from aiagent_event_ingestion.gmail_client import build_default_connector_pollers
+
+                        return build_default_connector_pollers(
+                            db=sup_db,
+                            egress_proxy_url=os.environ.get("AIAGENT_EGRESS_PROXY"),
+                            permit_issuer=_build_api_sentinel_channel_permit_issuer(),
+                            profile=config.profile(),
+                            process_role="api",
+                        )
+
+                    _api_tg_poller_box: list[Any] = []
+
+                    def _get_api_telegram_poller() -> Any:
+                        if sup_db is None:
+                            return None
+                        if _api_tg_poller_box:
+                            return _api_tg_poller_box[0]
+                        from aiagent_connectors.quota import CampFQuotaPort, PostgresConnectorQuotaLedger
+                        from aiagent_connectors.telegram_service import TelegramChannelService, TelegramPollingWorker
+
+                        tg_svc = TelegramChannelService(
+                            sup_db,
+                            egress_proxy_url=os.environ.get("AIAGENT_EGRESS_PROXY"),
+                            permit_issuer=_build_api_sentinel_channel_permit_issuer(),
+                            quota_port=CampFQuotaPort(PostgresConnectorQuotaLedger(sup_db)),
+                            profile=config.profile(),
+                            process_role="api",
+                        )
+                        poller = TelegramPollingWorker(
+                            sup_db,
+                            tg_svc,
+                            worker_id=f"tg-api:{os.getpid()}",
+                            process_role="api",
+                            governor=governor,
+                        )
+                        _api_tg_poller_box.append(poller)
+                        return poller
+
                     event_supervisor = EventWorkerSupervisor(
                         event_ingestion_service.store,
                         db=sup_db,
                         worker=event_ingestion_service.worker,
                         process_role="api",
                         governor=governor,
+                        connector_pollers_factory=_build_api_connector_pollers,
                         x_monitor_service_getter=(
                             (lambda: getattr(getattr(app.state, "x_connector_bundle", None), "monitor_service", None))
                             if sup_db is not None
                             else None
                         ),
+                        telegram_poller_getter=_get_api_telegram_poller if sup_db is not None else None,
                     )
                 else:
                     ring = load_secret_ring_from_env(profile=config.profile())
                     pg_store = PostgresEventIngestionStore(state["db"], key_ring=ring)
+
+                    def _build_api_sentinel_channel_permit_issuer_pg() -> Any:
+                        _ep = os.environ.get("AIAGENT_SENTINEL_ENDPOINT", "").strip()
+                        _key = config.secret("AIAGENT_API_SENTINEL_RPC_KEY", required=False)
+                        if not (_ep and _key is not None):
+                            return None
+                        from aiagent_connectors.channel_egress import make_sentinel_channel_permit_issuer
+                        from aiagent_core.rpc import RpcClient
+                        from aiagent_gateways.sentinel_port import RpcSentinel
+
+                        return make_sentinel_channel_permit_issuer(
+                            RpcSentinel(RpcClient(_ep, "api", bytes.fromhex(_key.reveal())))
+                        )
+
+                    def _build_api_connector_pollers_pg() -> dict[str, Any]:
+                        from aiagent_event_ingestion.gmail_client import build_default_connector_pollers
+
+                        return build_default_connector_pollers(
+                            db=state["db"],
+                            egress_proxy_url=os.environ.get("AIAGENT_EGRESS_PROXY"),
+                            permit_issuer=_build_api_sentinel_channel_permit_issuer_pg(),
+                            profile=config.profile(),
+                            process_role="api",
+                        )
+
+                    _api_tg_poller_pg_box: list[Any] = []
+
+                    def _get_api_telegram_poller_pg() -> Any:
+                        if _api_tg_poller_pg_box:
+                            return _api_tg_poller_pg_box[0]
+                        from aiagent_connectors.quota import CampFQuotaPort, PostgresConnectorQuotaLedger
+                        from aiagent_connectors.telegram_service import TelegramChannelService, TelegramPollingWorker
+
+                        tg_svc = TelegramChannelService(
+                            state["db"],
+                            egress_proxy_url=os.environ.get("AIAGENT_EGRESS_PROXY"),
+                            permit_issuer=_build_api_sentinel_channel_permit_issuer_pg(),
+                            quota_port=CampFQuotaPort(PostgresConnectorQuotaLedger(state["db"])),
+                            profile=config.profile(),
+                            process_role="api",
+                        )
+                        poller = TelegramPollingWorker(
+                            state["db"],
+                            tg_svc,
+                            worker_id=f"tg-api:{os.getpid()}",
+                            process_role="api",
+                            governor=governor,
+                        )
+                        _api_tg_poller_pg_box.append(poller)
+                        return poller
+
                     event_supervisor = EventWorkerSupervisor(
                         pg_store,
                         db=state["db"],
                         process_role="api",
                         governor=governor,
+                        connector_pollers_factory=_build_api_connector_pollers_pg,
                         x_monitor_service_getter=lambda: getattr(
                             getattr(app.state, "x_connector_bundle", None), "monitor_service", None
                         ),
+                        telegram_poller_getter=_get_api_telegram_poller_pg,
                     )
                 supervisor_box["event"] = event_supervisor
                 auto_worker_task = asyncio.create_task(event_supervisor.run_loop_async())
 
         if (
-            config.profile() != "production"
-            and not core_2g_suppressed
-            and os.environ.get("AIAGENT_NOTIFICATION_AUTO_WORKER", "0").strip().lower() in {"1", "true", "yes", "on"}
+            not core_2g_suppressed
+            and config.notification_auto_worker_availability_decision(profile=config.profile())[0]
         ):
 
             async def _notify_loop() -> None:

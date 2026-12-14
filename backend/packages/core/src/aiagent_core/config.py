@@ -19,6 +19,7 @@ Attestation key separation & runtime admission (R1-05, R2-01, R2-03, R2-08):
 
 from __future__ import annotations
 
+import json
 import os
 import threading
 import time
@@ -1018,3 +1019,171 @@ def development_production_allowed(env: Mapping[str, str] | None = None) -> bool
         return True
     ok, _ = verify_development_production_preconditions(e)
     return ok
+
+
+def _has_valid_keyring_env(env: Mapping[str, str], env_var: str) -> bool:
+    """Verify a JSON keyring env var (or *_FILE) is present and contains a valid active 32-byte hex key."""
+    raw = env.get(env_var, "").strip()
+    if not raw:
+        fpath = env.get(f"{env_var}_FILE", "").strip()
+        if fpath:
+            try:
+                raw = Path(fpath).read_text(encoding="utf-8").strip()
+            except OSError:
+                return False
+    if not raw:
+        return False
+    try:
+        data = json.loads(raw)
+        if not isinstance(data, dict):
+            return False
+        active = str(data.get("active") or "").strip()
+        keys = data.get("keys")
+        if not active or not isinstance(keys, dict) or active not in keys:
+            return False
+        raw_key = bytes.fromhex(str(keys[active]).strip())
+        return len(raw_key) == 32
+    except Exception:
+        return False
+
+
+def optional_workers_profile_feasible(*, env: Mapping[str, str] | None = None) -> tuple[bool, str]:
+    """Fail closed on constrained core-2g profiles unless operator explicitly allows optional workers."""
+    e = env if env is not None else os.environ
+    rp = e.get("AIAGENT_RESOURCE_PROFILE", "").strip().lower()
+    if (
+        rp in {"core-2g", "development-core-2g"}
+        and e.get("AIAGENT_ALLOW_OPTIONAL_WORKERS", "0").strip().lower() not in _TRUTHY
+    ):
+        return False, "RESOURCE_PROFILE_CORE_2G_BLOCKED"
+    return True, "OK"
+
+
+def _attestation_allows_optional_worker(role: str, *, env: Mapping[str, str] | None = None) -> tuple[bool, str]:
+    if env is not None and env is not os.environ:
+        # When evaluating an explicit env dict (e.g., ops.py preflight), respect explicit revocation signal.
+        if env.get("AIAGENT_ATTESTATION_REVOKED", "0").strip().lower() in _TRUTHY:
+            return False, "ATTESTATION_REVOKED"
+        return True, "OK"
+    admit = check_untrusted_admission_allowed(role)
+    if not admit.allowed:
+        return False, admit.revoked_reason or admit.failure_reason or "ATTESTATION_DENIED"
+    return True, "OK"
+
+
+def event_ingestion_availability_decision(
+    *,
+    profile: str | None = None,
+    enabled: bool | None = None,
+    allow_production: bool | None = None,
+    env: Mapping[str, str] | None = None,
+) -> tuple[bool, str]:
+    """Granular fail-closed capability gate for Event Ingestion (SPEC-GAP-0057 / 0098)."""
+    del allow_production  # bare call-site flag never unlocks production without explicit opt-in & preconditions
+    e = env if env is not None else os.environ
+    is_enabled = (
+        e.get("AIAGENT_EVENT_INGESTION_ENABLED", "0").strip().lower() in _TRUTHY if enabled is None else bool(enabled)
+    )
+    if not is_enabled:
+        return False, "EVENT_INGESTION_DISABLED"
+    eff_profile = (profile if profile is not None else e.get("AIAGENT_PROFILE", "production")).strip().lower()
+    if eff_profile == "production":
+        if e.get("AIAGENT_EVENT_INGESTION_PRODUCTION_OPT_IN", "0").strip().lower() not in _TRUTHY:
+            return False, "EVENT_INGESTION_PRODUCTION_DISABLED"
+        prof_ok, prof_reason = optional_workers_profile_feasible(env=e)
+        if not prof_ok:
+            return False, f"EVENT_INGESTION_{prof_reason}"
+        if not _has_valid_keyring_env(e, "AIAGENT_EVENT_INGESTION_SECRET_KEYS"):
+            return False, "EVENT_INGESTION_PRODUCTION_PRECONDITIONS_UNMET"
+        att_ok, att_reason = _attestation_allows_optional_worker("relay", env=e)
+        if not att_ok:
+            return False, f"EVENT_INGESTION_{att_reason}"
+        return True, "OK_CONDITIONAL_PRODUCTION"
+    return True, "OK"
+
+
+def watch_auto_dispatch_availability_decision(
+    *,
+    profile: str | None = None,
+    enabled: bool | None = None,
+    env: Mapping[str, str] | None = None,
+) -> tuple[bool, str]:
+    """Granular fail-closed capability gate for scheduled Watch Auto-Dispatch (SPEC-GAP-0057 / 0098)."""
+    e = env if env is not None else os.environ
+    is_enabled = (
+        e.get("AIAGENT_WATCH_AUTO_DISPATCH_ENABLED", "0").strip().lower() in _TRUTHY
+        if enabled is None
+        else bool(enabled)
+    )
+    if not is_enabled:
+        return False, "WATCH_AUTO_DISPATCH_DISABLED"
+    eff_profile = (profile if profile is not None else e.get("AIAGENT_PROFILE", "production")).strip().lower()
+    if eff_profile == "production":
+        if e.get("AIAGENT_WATCH_PRODUCTION_OPT_IN", "0").strip().lower() not in _TRUTHY:
+            return False, "WATCH_AUTO_DISPATCH_PRODUCTION_DISABLED"
+        prof_ok, prof_reason = optional_workers_profile_feasible(env=e)
+        if not prof_ok:
+            return False, f"WATCH_AUTO_DISPATCH_{prof_reason}"
+        att_ok, att_reason = _attestation_allows_optional_worker("relay", env=e)
+        if not att_ok:
+            return False, f"WATCH_AUTO_DISPATCH_{att_reason}"
+        return True, "OK_CONDITIONAL_PRODUCTION"
+    return True, "OK"
+
+
+def change_intelligence_availability_decision(
+    *,
+    profile: str | None = None,
+    enabled: bool | None = None,
+    env: Mapping[str, str] | None = None,
+) -> tuple[bool, str]:
+    """Granular fail-closed capability gate for Change Intelligence routes (SPEC-GAP-0057)."""
+    e = env if env is not None else os.environ
+    is_enabled = (
+        e.get("AIAGENT_CHANGE_INTELLIGENCE_ENABLED", "0").strip().lower() in _TRUTHY
+        if enabled is None
+        else bool(enabled)
+    )
+    if not is_enabled:
+        return False, "CHANGE_INTELLIGENCE_DISABLED"
+    eff_profile = (profile if profile is not None else e.get("AIAGENT_PROFILE", "production")).strip().lower()
+    if eff_profile == "production":
+        if e.get("AIAGENT_CHANGE_INTELLIGENCE_PRODUCTION_OPT_IN", "0").strip().lower() not in _TRUTHY:
+            return False, "CHANGE_INTELLIGENCE_PRODUCTION_DISABLED"
+        prof_ok, prof_reason = optional_workers_profile_feasible(env=e)
+        if not prof_ok:
+            return False, f"CHANGE_INTELLIGENCE_{prof_reason}"
+        att_ok, att_reason = _attestation_allows_optional_worker("api", env=e)
+        if not att_ok:
+            return False, f"CHANGE_INTELLIGENCE_{att_reason}"
+        return True, "OK_CONDITIONAL_PRODUCTION"
+    return True, "OK"
+
+
+def notification_auto_worker_availability_decision(
+    *,
+    profile: str | None = None,
+    enabled: bool | None = None,
+    env: Mapping[str, str] | None = None,
+) -> tuple[bool, str]:
+    """Granular fail-closed capability gate for NotificationDeliveryWorker auto-loop (SPEC-GAP-0057 / R5)."""
+    e = env if env is not None else os.environ
+    is_enabled = (
+        e.get("AIAGENT_NOTIFICATION_AUTO_WORKER", "0").strip().lower() in _TRUTHY if enabled is None else bool(enabled)
+    )
+    if not is_enabled:
+        return False, "NOTIFICATION_AUTO_WORKER_DISABLED"
+    eff_profile = (profile if profile is not None else e.get("AIAGENT_PROFILE", "production")).strip().lower()
+    if eff_profile == "production":
+        if e.get("AIAGENT_NOTIFICATION_PRODUCTION_OPT_IN", "0").strip().lower() not in _TRUTHY:
+            return False, "NOTIFICATION_AUTO_WORKER_PRODUCTION_DISABLED"
+        prof_ok, prof_reason = optional_workers_profile_feasible(env=e)
+        if not prof_ok:
+            return False, f"NOTIFICATION_AUTO_WORKER_{prof_reason}"
+        if not _has_valid_keyring_env(e, "AIAGENT_NOTIFICATION_SECRET_KEYS"):
+            return False, "NOTIFICATION_AUTO_WORKER_PRODUCTION_PRECONDITIONS_UNMET"
+        att_ok, att_reason = _attestation_allows_optional_worker("api", env=e)
+        if not att_ok:
+            return False, f"NOTIFICATION_AUTO_WORKER_{att_reason}"
+        return True, "OK_CONDITIONAL_PRODUCTION"
+    return True, "OK"

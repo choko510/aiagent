@@ -510,11 +510,19 @@ class GmailConnectorPollAdapter(ConnectorPollPort):
             next_c = _compute_backoff_cursor(cursor, now=now, reason="AUTH_REQUIRED", retry_after_seconds=300)
             return PollResult(events=[], next_cursor=next_c, coverage="unknown", error_code="AUTH_REQUIRED")
 
-        resp = self._client.fetch_history(
-            subscription.provider_stable_identity,
-            history_id=cursor.since_id,
-            page_token=cursor.next_token,
-        )
+        fetch_sub = getattr(self._client, "fetch_history_for_subscription", None)
+        if callable(fetch_sub):
+            resp = fetch_sub(
+                subscription,
+                history_id=cursor.since_id,
+                page_token=cursor.next_token,
+            )
+        else:
+            resp = self._client.fetch_history(
+                subscription.provider_stable_identity,
+                history_id=cursor.since_id,
+                page_token=cursor.next_token,
+            )
         status = int(getattr(resp, "http_status", 200))
         if status in (401, 403):
             next_c = _compute_backoff_cursor(cursor, now=now, reason="AUTH_REQUIRED", retry_after_seconds=300)
@@ -542,12 +550,14 @@ class GmailConnectorPollAdapter(ConnectorPollPort):
         coverage: Literal["complete", "partial", "unknown"] = getattr(resp, "coverage", "complete")
         raw_items = list(getattr(resp, "items", []) or [])
         events: list[NormalizedExternalEvent] = []
+        seen_msg_ids: set[str] = set()
         for item in raw_items:
             if not isinstance(item, dict):
                 continue
             msg_id = str(item.get("message_id") or item.get("id") or "").strip()
-            if not msg_id:
+            if not msg_id or msg_id in seen_msg_ids:
                 continue
+            seen_msg_ids.add(msg_id)
             account_id = str(item.get("account_id") or subscription.provider_stable_identity).strip()
             subject = _bounded_str(item.get("subject") or "Email received", max_len=256)
             snippet = sanitize_text_excerpt(
@@ -577,12 +587,13 @@ class GmailConnectorPollAdapter(ConnectorPollPort):
             )
 
         if coverage == "complete":
+            resp_gap_reason = getattr(resp, "gap_reason", None)
             next_c = CursorState(
                 since_id=getattr(resp, "next_since_id", None) or cursor.since_id,
                 next_token=None,
                 last_complete_poll_at=now,
-                gap_start_at=None,
-                gap_reason=None,
+                gap_start_at=now if resp_gap_reason else None,
+                gap_reason=str(resp_gap_reason)[:128] if resp_gap_reason else None,
                 coverage="complete",
                 consecutive_failures=0,
                 backoff_until=None,
@@ -612,6 +623,10 @@ class PollCoordinator:
         owner_user_id: str,
         subscription_id: str,
         adapter: ConnectorPollPort,
+        lease_owner: str | None = None,
+        lease_epoch: int | None = None,
+        expected_generation: int | None = None,
+        expected_restore_incarnation: int | None = None,
         now: datetime | None = None,
     ) -> dict[str, Any]:
         eval_now = (now or datetime.now(UTC)).astimezone(UTC)
@@ -620,6 +635,25 @@ class PollCoordinator:
         )
         if sub.status != "enabled":
             return {"polled": False, "reason": "SUBSCRIPTION_NOT_ENABLED", "enqueued": 0}
+        eff_gen = expected_generation if expected_generation is not None else int(sub.generation)
+        verify_fn = getattr(self._service.store, "verify_poll_lease_active", None)
+        fenced = any(
+            x is not None for x in (lease_owner, lease_epoch, expected_generation, expected_restore_incarnation)
+        )
+        # R9-02: Never reuse poll-start timestamp for lease expiry; pass explicit `now` only when caller pinned a test clock, else None -> DB now().
+        if fenced and callable(verify_fn):
+            ok_lease, lease_reason = verify_fn(
+                tenant_id,
+                subscription_id,
+                expected_generation=eff_gen,
+                expected_lease_owner=lease_owner,
+                expected_lease_epoch=lease_epoch,
+                expected_restore_incarnation=expected_restore_incarnation,
+                now=now,
+            )
+            if not ok_lease:
+                return {"polled": False, "fenced": True, "reason": lease_reason, "enqueued": 0}
+
         cursor = sub.cursor_state or CursorState()
         if cursor.backoff_until is not None and eval_now < cursor.backoff_until.astimezone(UTC):
             return {"polled": False, "reason": "BACKOFF_ACTIVE", "enqueued": 0}
@@ -628,27 +662,82 @@ class PollCoordinator:
         enqueued = 0
         duplicates = 0
         for ev in result.events:
-            outcome = self._service.ingest_normalized_event(sub, ev, now=eval_now)
+            # R9-02: Verify lease/generation/incarnation against real DB clock AND execute authority check + ingress receipt save in ONE tx.
+            if fenced and callable(verify_fn):
+                ok_lease, lease_reason = verify_fn(
+                    tenant_id,
+                    subscription_id,
+                    expected_generation=eff_gen,
+                    expected_lease_owner=lease_owner,
+                    expected_lease_epoch=lease_epoch,
+                    expected_restore_incarnation=expected_restore_incarnation,
+                    now=now,
+                )
+                if not ok_lease:
+                    return {
+                        "polled": False,
+                        "fenced": True,
+                        "reason": lease_reason,
+                        "enqueued": enqueued,
+                        "duplicates": duplicates,
+                        "cursorAdvanced": False,
+                    }
+            # R8-02 / R9-02: Atomic same-tx authority + receipt persistence; if rejected or raises, never advance cursor.
+            outcome = self._service.ingest_normalized_event(
+                sub,
+                ev,
+                expected_generation=eff_gen if fenced else None,
+                expected_lease_owner=lease_owner,
+                expected_lease_epoch=lease_epoch,
+                expected_restore_incarnation=expected_restore_incarnation,
+                now=now,
+            )
             if outcome == "accepted":
                 enqueued += 1
             elif outcome == "duplicate":
                 duplicates += 1
+            elif outcome not in ("accepted", "duplicate"):
+                return {
+                    "polled": not fenced,
+                    "fenced": fenced,
+                    "coverage": "partial",
+                    "reason": "INGRESS_AUTHORITY_FENCED" if fenced else f"EVENT_ACCEPT_REJECTED:{outcome}",
+                    "errorCode": f"EVENT_ACCEPT_REJECTED:{outcome}",
+                    "enqueued": enqueued,
+                    "duplicates": duplicates,
+                    "cursorAdvanced": False,
+                }
 
         elig: Literal["ok", "auth_required", "blocked_eligibility"] = (
             "auth_required" if result.error_code == "AUTH_REQUIRED" else "ok"
         )
-        self._service.store.update_cursor_state(
+        updated = self._service.store.update_cursor_state(
             tenant_id,
             subscription_id,
             cursor=result.next_cursor,
             eligibility_state=elig,
             last_error_code=result.error_code,
+            expected_generation=eff_gen if fenced else None,
+            expected_lease_owner=lease_owner,
+            expected_lease_epoch=lease_epoch,
+            expected_restore_incarnation=expected_restore_incarnation,
+            now=now,
         )
+        if updated is False:
+            return {
+                "polled": False,
+                "fenced": True,
+                "reason": "CURSOR_CAS_FENCED",
+                "enqueued": enqueued,
+                "duplicates": duplicates,
+                "cursorAdvanced": False,
+            }
         return {
             "polled": True,
             "coverage": result.coverage,
             "errorCode": result.error_code,
             "enqueued": enqueued,
             "duplicates": duplicates,
+            "cursorAdvanced": True,
             "cursor": result.next_cursor.model_dump(mode="json"),
         }

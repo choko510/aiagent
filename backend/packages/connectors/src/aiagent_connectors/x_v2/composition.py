@@ -368,8 +368,14 @@ def _build_official_api_transport_fetch(
     return _fetch
 
 
-def _build_monitor_service(router: XProviderRouter, *, db: Any = None, monitor_store: Any = None) -> Any:
-    """Instantiate XAutonomousMonitorService backed by PostgresXMonitorStore when DB is provided."""
+def _build_monitor_service(
+    router: XProviderRouter,
+    *,
+    db: Any = None,
+    monitor_store: Any = None,
+    quota_port: Any = None,
+) -> Any:
+    """Instantiate XAutonomousMonitorService backed by PostgresXMonitorStore & CAMP-F Quota when DB is provided."""
     try:
         from aiagent_event_ingestion.x_v2_monitor import XAutonomousMonitorService
 
@@ -378,7 +384,12 @@ def _build_monitor_service(router: XProviderRouter, *, db: Any = None, monitor_s
             from aiagent_event_ingestion.x_v2_pg_store import PostgresXMonitorStore
 
             eff_store = PostgresXMonitorStore(db, tenant_id="__global__")
-        return XAutonomousMonitorService(router=router, store=eff_store)
+        eff_quota = quota_port
+        if eff_quota is None and db is not None:
+            from aiagent_connectors.quota import CampFQuotaPort, PostgresConnectorQuotaLedger
+
+            eff_quota = CampFQuotaPort(PostgresConnectorQuotaLedger(db))
+        return XAutonomousMonitorService(router=router, store=eff_store, quota_port=eff_quota)
     except Exception:
         return None
 

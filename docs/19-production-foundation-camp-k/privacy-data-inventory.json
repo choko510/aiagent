@@ -566,7 +566,14 @@
         "agent.watch_change_baselines",
         "agent.watch_change_decisions",
         "agent.automation_campaigns",
-        "agent.campaign_task_bindings"
+        "agent.campaign_task_bindings",
+        "agent.event_ordering_watermarks",
+        "agent.event_ordering_seen_keys",
+        "agent.telegram_bot_configs",
+        "agent.telegram_pairings",
+        "agent.telegram_pairing_challenges",
+        "agent.telegram_approval_callbacks",
+        "agent.telegram_seen_updates"
       ],
       "secret_redaction_rule": "scrub_keys_and_tokens",
       "description": "Event subscriptions, scheduled watches, change baselines, and automation campaign definitions.",
@@ -582,7 +589,14 @@
         "agent.watch_change_baselines",
         "agent.watch_change_decisions",
         "agent.automation_campaigns",
-        "agent.campaign_task_bindings"
+        "agent.campaign_task_bindings",
+        "agent.event_ordering_watermarks",
+        "agent.event_ordering_seen_keys",
+        "agent.telegram_bot_configs",
+        "agent.telegram_pairings",
+        "agent.telegram_pairing_challenges",
+        "agent.telegram_approval_callbacks",
+        "agent.telegram_seen_updates"
       ]
     },
     {

@@ -75,8 +75,10 @@ class _FakeGatewayDb:
 
         def execute(self, sql: str, params: tuple[Any, ...] = ()) -> _FakeGatewayDb._Tx._Cur:
             del params
-            if "to_regclass(" in sql:
+            if "to_regclass" in sql:
                 return self._Cur({"exists_ok": True, "priv_ok": True})
+            if "FROM agent.runs" in sql and "spec_budget_micro_usd" in sql:
+                return self._Cur({"max_cost_micro_usd": 100_000, "spec_budget_micro_usd": None})
             if "FROM agent.runs" in sql:
                 return self._Cur(
                     {

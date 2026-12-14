@@ -1073,73 +1073,55 @@ def evaluate_features(
         env_flag="AIAGENT_MEMORY_AUTOSAVE_ENABLED",
     )
 
-    watch_flag = _truthy(eff_env, "AIAGENT_WATCH_AUTO_DISPATCH_ENABLED")
-    if not watch_flag:
-        add(
-            "watch_auto_dispatch",
-            enabled=False,
-            state="DISABLED",
-            reason="WATCH_AUTO_DISPATCH_DISABLED",
-            production_allowed=False,
-            env_flag="AIAGENT_WATCH_AUTO_DISPATCH_ENABLED",
-        )
-    elif is_prod:
-        add(
-            "watch_auto_dispatch",
-            enabled=False,
-            state="DISABLED",
-            reason="WATCH_AUTO_DISPATCH_PRODUCTION_DISABLED",
-            production_allowed=False,
-            env_flag="AIAGENT_WATCH_AUTO_DISPATCH_ENABLED",
-        )
-    else:
-        add(
-            "watch_auto_dispatch",
-            enabled=True,
-            state="READY_DEV",
-            reason="OK",
-            production_allowed=False,
-            env_flag="AIAGENT_WATCH_AUTO_DISPATCH_ENABLED",
-        )
+    watch_ok, watch_reason = config.watch_auto_dispatch_availability_decision(profile=profile, env=eff_env)
+    add(
+        "watch_auto_dispatch",
+        enabled=watch_ok,
+        state=("READY_PROD" if (watch_ok and is_prod) else ("READY_DEV" if watch_ok else "DISABLED")),
+        reason=watch_reason,
+        production_allowed=True,
+        env_flag="AIAGENT_WATCH_AUTO_DISPATCH_ENABLED",
+    )
 
-    ev_enabled = _truthy(eff_env, "AIAGENT_EVENT_INGESTION_ENABLED")
+    ev_ok, ev_reason = config.event_ingestion_availability_decision(profile=profile, env=eff_env)
     ev_worker = _truthy(eff_env, "AIAGENT_EVENT_INGESTION_AUTO_WORKER")
-    if not ev_enabled:
+    if not ev_ok:
         add(
             "event_ingestion",
             enabled=False,
             state="DISABLED",
-            reason="EVENT_INGESTION_DISABLED",
-            production_allowed=False,
-            env_flag="AIAGENT_EVENT_INGESTION_ENABLED",
-        )
-    elif is_prod:
-        add(
-            "event_ingestion",
-            enabled=False,
-            state="DISABLED",
-            reason="EVENT_INGESTION_PRODUCTION_DISABLED",
-            production_allowed=False,
+            reason=ev_reason,
+            production_allowed=True,
             env_flag="AIAGENT_EVENT_INGESTION_ENABLED",
         )
     elif not ev_worker:
         add(
             "event_ingestion",
             enabled=True,
-            state="READY_DEV",
+            state="READY_PROD" if is_prod else "READY_DEV",
             reason="EVENT_INGESTION_API_ONLY_WORKER_OFF",
-            production_allowed=False,
+            production_allowed=True,
             env_flag="AIAGENT_EVENT_INGESTION_ENABLED",
         )
     else:
         add(
             "event_ingestion",
             enabled=True,
-            state="READY_DEV",
-            reason="OK",
-            production_allowed=False,
+            state="READY_PROD" if is_prod else "READY_DEV",
+            reason=ev_reason,
+            production_allowed=True,
             env_flag="AIAGENT_EVENT_INGESTION_ENABLED",
         )
+
+    notif_ok, notif_reason = config.notification_auto_worker_availability_decision(profile=profile, env=eff_env)
+    add(
+        "notification_auto_worker",
+        enabled=notif_ok,
+        state=("READY_PROD" if (notif_ok and is_prod) else ("READY_DEV" if notif_ok else "DISABLED")),
+        reason=notif_reason,
+        production_allowed=True,
+        env_flag="AIAGENT_NOTIFICATION_AUTO_WORKER",
+    )
 
     mcp_on = eff_env.get("AIAGENT_MCP_ENABLED", "").strip() == "1"
     mcp_adapter_on = eff_env.get("MCP_ADAPTER_ENABLED", "").strip() == "1"
@@ -3203,19 +3185,23 @@ def start_services(
                     eff_env["AIAGENT_EFFECTIVE_COMPOSE_SHA256"] = probe_att["effectiveComposeSha256"]
             verify_production_preflight(paths, env=eff_env, owner_dsn=owner_dsn)
             # Ensure production hard-offs are never overridden via compose env (R6-A A-05: semantic_memory is conditional on opt-in + verified preconditions).
-            sem_ok, _ = config.semantic_memory_availability_decision(profile=prof, env=eff_env)
+            sem_ok, _ = config.semantic_memory_availability_decision(profile=profile, env=eff_env)
             if not sem_ok:
                 eff_env["AIAGENT_MEMORY_SEMANTIC_ENABLED"] = "0"
-            auto_ok, _ = config.semantic_autosave_availability_decision(profile=prof, env=eff_env)
+            auto_ok, _ = config.semantic_autosave_availability_decision(profile=profile, env=eff_env)
             if not auto_ok:
                 eff_env["AIAGENT_MEMORY_AUTOSAVE_ENABLED"] = "0"
-            for hard_off in (
-                "AIAGENT_WATCH_AUTO_DISPATCH_ENABLED",
-                "AIAGENT_EVENT_INGESTION_ENABLED",
-                "AIAGENT_EVENT_INGESTION_AUTO_WORKER",
-                "AIAGENT_DEVICE_ENABLED",
-            ):
-                eff_env[hard_off] = "0"
+            watch_ok, _ = config.watch_auto_dispatch_availability_decision(profile=profile, env=eff_env)
+            if not watch_ok:
+                eff_env["AIAGENT_WATCH_AUTO_DISPATCH_ENABLED"] = "0"
+            ev_ok, _ = config.event_ingestion_availability_decision(profile=profile, env=eff_env)
+            if not ev_ok:
+                eff_env["AIAGENT_EVENT_INGESTION_ENABLED"] = "0"
+                eff_env["AIAGENT_EVENT_INGESTION_AUTO_WORKER"] = "0"
+            notif_ok, _ = config.notification_auto_worker_availability_decision(profile=profile, env=eff_env)
+            if not notif_ok:
+                eff_env["AIAGENT_NOTIFICATION_AUTO_WORKER"] = "0"
+            eff_env["AIAGENT_DEVICE_ENABLED"] = "0"
 
         vol_name = eff_env.get("AIAGENT_MEMORY_TOMBSTONE_VOLUME", "aiagent-memory-tombstones")
         _run_cmd(builder.volume_create(vol_name), env=eff_env, timeout=30)
