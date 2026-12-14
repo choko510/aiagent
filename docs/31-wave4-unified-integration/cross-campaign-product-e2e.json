@@ -1,0 +1,79 @@
+{
+  "wave": 4,
+  "codeHeadSha": "d1c32b3d7f8c6b255fcbad7b618942e21503e9a2",
+  "suite": "backend/tests/test_wave4_unified_product_e2e_pg.py",
+  "database": "PostgreSQL 15.20 (live, least-privilege roles: aiagent_api, aiagent_runtime, aiagent_relay, aiagent_tool_gateway, aiagent_model_gateway, aiagent_ops)",
+  "totalScenarios": 5,
+  "passed": 5,
+  "failed": 0,
+  "scenarios": [
+    {
+      "id": "SCENARIO-A",
+      "test": "test_scenario_a_gmail_relay_event_dev_git_and_telegram_outbox",
+      "campaigns": [
+        "CAMP-H",
+        "CAMP-E"
+      ],
+      "coverage": "Gmail Relay BE-P1-3 Vault RPC -> Event Ingestion -> Task/Run -> GatewayGitAuthorityAdapter (UUIDv7 patch_id, agent.dev_git_patches, record_development_git_proposal) -> ToolGateway strict NOT_IN_HEAD + PENDING_APPROVAL -> commands.decide_approval -> agent.git_operation_admit -> real Git commit + restart diff recovery -> Telegram Reply Outbox durable PENDING->SENDING->SENT claim",
+      "classification": "VERIFIED_PRODUCT_PATH",
+      "status": "PASS"
+    },
+    {
+      "id": "SCENARIO-B",
+      "test": "test_scenario_b_unified_root_budget_across_dev_model_and_connector",
+      "campaigns": [
+        "CAMP-E",
+        "CAMP-H",
+        "CAMP-J"
+      ],
+      "coverage": "Shared root_run_id budget enforcement across dev_budget_reservations, ModelGateway, and ConnectorQuotaLedger with child-run delegation resolution, zero double-counting, and persistent UNKNOWN fencing",
+      "classification": "VERIFIED_PRODUCT_PATH",
+      "status": "PASS"
+    },
+    {
+      "id": "SCENARIO-C",
+      "test": "test_scenario_c_device_cloud_fallback_bounded_range_and_usb_gui_forbidden",
+      "campaigns": [
+        "CAMP-J",
+        "CAMP-E"
+      ],
+      "coverage": "LocalCloudRouter bounded cloud fallback vs strict denial for USB/ADB and local physical GUI operations",
+      "classification": "VERIFIED_PRODUCT_PATH",
+      "status": "PASS"
+    },
+    {
+      "id": "SCENARIO-D",
+      "test": "test_scenario_d_handoff_lifecycle_and_screenshot_artifact_transport",
+      "campaigns": [
+        "CAMP-J"
+      ],
+      "coverage": "agent.device_handoff_sessions state machine (RLS-enforced) and artifact-backed screenshot transport",
+      "classification": "VERIFIED_PRODUCT_PATH",
+      "status": "PASS"
+    },
+    {
+      "id": "SCENARIO-E",
+      "test": "test_scenario_e_unified_migrations_rls_privacy_dsar_erasure_and_core2g_posture",
+      "campaigns": [
+        "CAMP-E",
+        "CAMP-H",
+        "CAMP-J"
+      ],
+      "coverage": "Schema v80 migrations 0078..0080, RLS/FORCE RLS, PUBLIC revoke, Privacy Inventory 28-store sync, DSAR export/erasure/residual, and core-2g lean posture",
+      "classification": "VERIFIED_PRODUCT_PATH",
+      "status": "PASS"
+    }
+  ],
+  "companionPgRegressionSuites": {
+    "testsRun": [
+      "backend/tests/test_wave4_unified_product_e2e_pg.py",
+      "backend/tests/test_camp_e_software_factory_e2e_pg.py",
+      "backend/tests/test_camp_h_external_channels_pg.py",
+      "backend/tests/test_camp_j_r9_hotfix_pg.py",
+      "backend/tests/test_wave4_baseline_gate_pg.py",
+      "backend/tests/test_k2_privacy_lifecycle.py",
+      "backend/tests/test_db_migrations.py"
+    ],
+    "status": "ALL_PASS"
+  }
+}

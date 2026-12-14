@@ -1,0 +1,94 @@
+{
+  "wave": 4,
+  "codeHeadSha": "d1c32b3d7f8c6b255fcbad7b618942e21503e9a2",
+  "verdict": "PASS",
+  "internalP0Count": 0,
+  "internalP1Count": 0,
+  "reviewers": [
+    {
+      "reviewer": "Independent Adversarial Reviewer A",
+      "scope": "Software Factory (E-FINAL-01/02/03), Unified Root Budget, Privacy Inventory, Migrations 0001..0077 & Cargo.lock",
+      "rounds": [
+        {
+          "round": 1,
+          "head": "5e51bec4",
+          "verdict": "FAIL",
+          "p0": 5,
+          "p1": 5,
+          "remediatedIn": "3884f221"
+        },
+        {
+          "round": 2,
+          "head": "3884f221",
+          "verdict": "FAIL",
+          "p0": 1,
+          "p1": 1,
+          "findings": [
+            "R2-P0-1",
+            "R2-P1-1"
+          ],
+          "remediatedIn": "5b88ed29"
+        },
+        {
+          "round": 3,
+          "head": "5b88ed29",
+          "verdict": "PASS",
+          "p0": 0,
+          "p1": 0,
+          "nonBlockingNotes": [
+            "R2-INFO-1",
+            "P2-1",
+            "P2-2"
+          ]
+        }
+      ],
+      "finalVerdict": "PASS"
+    },
+    {
+      "reviewer": "Independent Adversarial Reviewer B",
+      "scope": "External Channels (H-FINAL-01/02), Telegram Outbox, Gmail Relay Vault RPC, X Monitoring, Event->Task->Notification",
+      "rounds": [
+        {
+          "round": 1,
+          "head": "5e51bec4",
+          "verdict": "FAIL",
+          "p0": 2,
+          "p1": 3,
+          "findings": [
+            "B-P0-1",
+            "B-P0-2",
+            "B-P1-1",
+            "B-P1-2",
+            "B-P1-3"
+          ],
+          "remediatedIn": "3884f221"
+        },
+        {
+          "round": 2,
+          "head": "3884f221",
+          "verdict": "PASS",
+          "p0": 0,
+          "p1": 0,
+          "nonBlockingNotes": [
+            "B-P2-3 (also resolved in 5b88ed29)"
+          ]
+        }
+      ],
+      "finalVerdict": "PASS"
+    },
+    {
+      "reviewer": "Independent Adversarial Reviewer C",
+      "scope": "Device Routing & Handoff (J-FINAL-01/02), Packaging, Rust-only/Windows-only constraints, core-2g posture",
+      "rounds": [
+        {
+          "round": 1,
+          "head": "5e51bec4",
+          "verdict": "PASS",
+          "p0": 0,
+          "p1": 0
+        }
+      ],
+      "finalVerdict": "PASS"
+    }
+  ]
+}

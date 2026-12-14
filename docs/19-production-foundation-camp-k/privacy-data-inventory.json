@@ -20,9 +20,8 @@
   },
   "countsByExportMode": {
     "excluded_binary": 1,
-    "excluded_compliance_log": 1,
+    "excluded_compliance_log": 2,
     "excluded_derived_index": 1,
-    "excluded_compliance_log": 1,
     "metadata_redacted": 4,
     "stream_jsonl": 20
   },

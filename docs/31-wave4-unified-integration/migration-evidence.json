@@ -1,0 +1,77 @@
+{
+  "appSchemaVersion": 80,
+  "previousMainSchemaVersion": 77,
+  "immutableRange": "0001..0077",
+  "immutableRangeDiffVsMain": [],
+  "clientCargoLockDiffVsMain": [],
+  "wave4Migrations": [
+    {
+      "version": 78,
+      "campaign": "CAMP-E",
+      "upFile": "backend/migrations/0078_camp_e_software_factory_closure.up.sql",
+      "upSha256": "178356224994b78e386874bce02e48c961ef9ee48d68db217a1f738ed4938b37",
+      "upBytes": 30224,
+      "downFile": "backend/migrations/0078_camp_e_software_factory_closure.down.sql",
+      "downSha256": "aff84f26a6cfbc256e533c2e5c910c5140cdb5e28831da74bca6f02dd0d32c1f",
+      "downBytes": 929,
+      "tables": [
+        "agent.dev_git_patches",
+        "agent.dev_budget_reservations",
+        "agent.dev_perf_benchmarks",
+        "agent.dev_cross_repo_plans",
+        "agent.dev_cross_repo_deliveries",
+        "agent.dev_review_preferences",
+        "agent.dev_env_templates",
+        "agent.dev_feature_factory_claims"
+      ],
+      "rlsEnabledAndForced": true,
+      "publicRevoked": true
+    },
+    {
+      "version": 79,
+      "campaign": "CAMP-H",
+      "upFile": "backend/migrations/0079_camp_h_external_channels_closure.up.sql",
+      "upSha256": "73583603c6376c064f6b85f8e1ca64d025a3b6597759c0f009f2b283f90d18f8",
+      "upBytes": 24624,
+      "downFile": "backend/migrations/0079_camp_h_external_channels_closure.down.sql",
+      "downSha256": "ea5057b15aa7eec1f32f4ba600f297b2c9a25b67eeef63f011ee1c313afe90b4",
+      "downBytes": 4661,
+      "tables": [
+        "agent.telegram_reply_outbox",
+        "agent.telegram_inbound_dedupe",
+        "agent.event_polling_cursors",
+        "agent.event_ordering_watermarks",
+        "agent.x_monitoring_state"
+      ],
+      "rlsEnabledAndForced": true,
+      "publicRevoked": true
+    },
+    {
+      "version": 80,
+      "campaign": "CAMP-J",
+      "upFile": "backend/migrations/0080_camp_j_device_routing_and_handoff.up.sql",
+      "upSha256": "ba7eaed3f1b18cab12e9d263d221de4c9260ff909251d78b9a090e6e130db630",
+      "upBytes": 4959,
+      "downFile": "backend/migrations/0080_camp_j_device_routing_and_handoff.down.sql",
+      "downSha256": "646cfc28869bd22eb42794c749784e29b14df03ed182c2001d593ec7f92e1109",
+      "downBytes": 670,
+      "tables": [
+        "agent.device_handoff_sessions"
+      ],
+      "rlsEnabledAndForced": true,
+      "publicRevoked": true
+    }
+  ],
+  "verification": {
+    "pgVersion": "PostgreSQL 15.20 (local) + PostgreSQL 16 (GitHub Actions CI)",
+    "testSuite": "backend/tests/test_db_migrations.py",
+    "checks": [
+      "fresh_up_to_v80",
+      "upgrade_v77_to_v80",
+      "downgrade_v80_to_v77_and_reupgrade_v80",
+      "rls_force_and_tenant_isolation",
+      "least_privilege_role_grants_zero_public"
+    ],
+    "status": "PASS"
+  }
+}

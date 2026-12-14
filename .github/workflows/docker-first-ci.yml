@@ -751,7 +751,7 @@ jobs:
             /usr/local/bin/rust-analyzer --version
             mkdir -p /tmp/scip-smoke/py /tmp/scip-smoke/ts /tmp/scip-smoke/nt
             printf "def greet(name: str) -> str:\n    return f\"hi {name}\"\n" > /tmp/scip-smoke/py/app.py
-            /usr/local/bin/node /usr/local/lib/scip-python/index.js index --project-name smoke --output /tmp/scip-smoke/py/index.scip /tmp/scip-smoke/py
+            (cd /tmp/scip-smoke/py && /usr/local/bin/node /usr/local/lib/scip-python/index.js index --project-name smoke --output /tmp/scip-smoke/py/index.scip)
             test -s /tmp/scip-smoke/py/index.scip
             printf "{\"compilerOptions\":{\"target\":\"ES2020\",\"module\":\"CommonJS\"}}\n" > /tmp/scip-smoke/ts/tsconfig.json
             printf "export function add(a: number, b: number): number { return a + b; }\n" > /tmp/scip-smoke/ts/index.ts
