@@ -201,6 +201,8 @@ async def test_connector_tool_executor_discovers_and_executes_x_v2_search(monkey
 
     class _FakeRunConn:
         def execute(self, sql: str, params: tuple[object, ...] = ()) -> _FakeRunRowCursor:
+            if "to_regclass(" in sql:
+                return _FakeRunRowCursor({"exists_ok": True, "priv_ok": True})
             if "agent.schema_control" in sql:
                 return _FakeRunRowCursor(
                     {

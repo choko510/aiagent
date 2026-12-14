@@ -1,0 +1,60 @@
+{
+  "schemaVersion": "1.1",
+  "campaign": "CAMP-E",
+  "round": "R11",
+  "updatedAt": "2026-12-14T11:45:00Z",
+  "verdict": "APPROVE_FOR_WAVE4_INTEGRATION",
+  "verdictToken": "CAMP_E_R11_READY_FOR_WAVE4_INTEGRATION",
+  "unresolvedInternalP0": 0,
+  "unresolvedInternalP1": 0,
+  "reviewers": [
+    {
+      "reviewer": "Independent Reviewer A",
+      "scope": "R11-01 (Production Composition) & R11-06 (Perf/Toolchain Evidence)",
+      "initialFindings": {
+        "P0": 4,
+        "P1": 3,
+        "P2": 2
+      },
+      "remediatedInR11": true,
+      "summary": "Closed fabricated push/create_pr receipts (fail-closed), restored schema-conformant sandbox_exec args, aligned tool_gateway production git gate & fail-closed missing receiptRef, fixed GatewayGitAuthorityAdapter.read_diff 3-arg signature & claim/RunFence binding, fixed scip_service str reservation ID & boundary ntlint_jsonl_reader, fixed sandbox_cell executor lookup & benchmark snapshot_revision/warmup_receipts binding."
+    },
+    {
+      "reviewer": "Independent Reviewer B",
+      "scope": "R11-02 (Durable Root Run Budget) & R11-03 (Cross-Repo Approval Authority)",
+      "initialFindings": {
+        "P0": 0,
+        "P1": 4,
+        "P2": 1
+      },
+      "remediatedInR11": true,
+      "summary": "Closed TOCTOU target_sha/request_digest bypass in claim_delivery_for_dispatch and update_delivery_outcome, completed RunFence check (status_code, goal_revision, restore_incarnation), forbade verify_request_digest=False in production, guarded terminal/in-flight delivery overwrite, defaulted post-send model errors to UNKNOWN, treated PENDING settlement conservatively, added advisory lock to mark_unknown and root_run_id FK."
+    },
+    {
+      "reviewer": "Independent Reviewer C",
+      "scope": "R11-04 (Advanced Factory) & R11-05 (Verified Env Template Reuse)",
+      "initialFindings": {
+        "P0": 2,
+        "P1": 3,
+        "P2": 2
+      },
+      "remediatedInR11": true,
+      "summary": "Closed NULL artifact_sha256 bypass in verify_cell_execution_instance, kept production Patch Tournament fail-closed (INTERNAL_DEPENDENCY_PENDING on Cell-native candidate snapshot materialization), hardened production env restore target isolation & required expected_* specs, tightened PostgresDevelopmentIntegrationVerifier (campaign_id, latest review verdict, multi-suite required_tests), fenced FeatureFactory claim updates with worker_ref & FAILED status, added TOCTOU buffer hash recheck."
+    }
+  ],
+  "localVerification": {
+    "pg15PytestPassed": 391,
+    "pg15PytestFailed": 0,
+    "ruffCheck": "PASS",
+    "ruffFormatCheck": "PASS",
+    "mypy": "PASS (51 source files, 0 issues)",
+    "invariants": {
+      "migrationsModifiedSinceWave4Baseline": [
+        "backend/migrations/0078_camp_e_software_factory_closure.down.sql",
+        "backend/migrations/0078_camp_e_software_factory_closure.up.sql"
+      ],
+      "clientCargoLockModified": false,
+      "dockerfileCellModified": false
+    }
+  }
+}

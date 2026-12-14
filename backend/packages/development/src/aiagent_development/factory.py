@@ -68,7 +68,7 @@ class ToolGatewaySandboxAdapter(SandboxExecutionPort):
         self._receipt_reader = receipt_reader
 
     def execute(self, request: ExecutionRequest) -> ExecutionEvidence:  # noqa: PLR0912, PLR0915
-        if self._receipt_reader is None or config.profile() == "production":
+        if self._receipt_reader is None or not config.development_production_allowed():
             raise InvalidEvidence("sandbox execution requires verified workspace and test identity contracts")
         try:
             asyncio.get_running_loop()
@@ -105,7 +105,10 @@ class ToolGatewaySandboxAdapter(SandboxExecutionPort):
             preflight(scope.workspace_id, revision, request.target_commit_sha)
         except Exception as exc:
             raise InvalidEvidence("sandbox snapshot authority rejected") from exc
-        args = {"argv": list(request.argv), "cwdRelative": self._cwd_relative}
+        args: dict[str, Any] = {
+            "argv": list(request.argv),
+            "cwdRelative": self._cwd_relative,
+        }
         call_id = "dev_" + sha256_hex({"run": claim.run_id, "intent": request.intent_ref})[:32]
         with self._db_model.tx(tenant=claim.tenant_id) as c:
             current = control.check_current(c, claim)
@@ -127,8 +130,26 @@ class ToolGatewaySandboxAdapter(SandboxExecutionPort):
                 )
             elif existing[0].get("name") != "sandbox_exec" or existing[0].get("args") != args:
                 raise InvalidEvidence("sandbox intent conflicts with committed proposal")
+
+        async def _submit_gateway() -> dict[str, Any]:
+            if hasattr(self._gateway, "submit"):
+                return dict(await self._gateway.submit(claim, call_id, "sandbox_exec", args))
+            if hasattr(self._gateway, "call"):
+                return dict(
+                    await self._gateway.call(
+                        "tool.submit",
+                        {
+                            "claim": claim.to_wire(),
+                            "toolCallId": call_id,
+                            "tool": "sandbox_exec",
+                            "args": args,
+                        },
+                    )
+                )
+            raise RuntimeError("TOOL_GATEWAY_UNWIRED")
+
         try:
-            result = asyncio.run(self._gateway.submit(claim, call_id, "sandbox_exec", args))
+            result = asyncio.run(_submit_gateway())
         except Exception as exc:
             raise EffectUnknown("sandbox command dispatch requires reconciliation") from exc
         if result.get("status") == "UNKNOWN":
@@ -191,6 +212,14 @@ class ToolGatewaySandboxAdapter(SandboxExecutionPort):
                 cast(bool, payload["timed_out"]),
                 cast(bool, payload["truncated"]),
                 revision,
+                float(dur_raw)
+                if isinstance((dur_raw := payload.get("duration_ms")), int | float) and not isinstance(dur_raw, bool)
+                else None,
+                float(cpu_raw)
+                if isinstance((cpu_raw := payload.get("cpu_ms")), int | float) and not isinstance(cpu_raw, bool)
+                else None,
+                rss_raw if type(rss_raw := payload.get("max_rss_bytes")) is int else None,
+                out_raw if type(out_raw := payload.get("output_bytes")) is int else None,
             )
         except InvalidEvidence as exc:
             raise EffectUnknown("sandbox command receipt mismatch") from exc

@@ -97,7 +97,7 @@ class ConfiguredNtlintRuntime:
     """Resolve only current operator-approved Development dry-run selections."""
 
     def __init__(self, db: Database, settings: NtlintRuntimeConfig) -> None:
-        if config.profile() == "production":
+        if not config.development_production_allowed():
             raise ValueError("ntlint runtime unavailable in production")
         self._db, self._settings = db, settings
         self._source_lock = threading.Lock()
@@ -122,7 +122,7 @@ class ConfiguredNtlintRuntime:
             "manifestSha256",
             "commitSha",
         )
-        if config.profile() == "production" or any(
+        if not config.development_production_allowed() or any(
             not isinstance(scope.get(key), str) or not scope[key] for key in required
         ):
             raise RpcError("NTLINT_CANDIDATES_UNAVAILABLE")
@@ -358,7 +358,7 @@ class ConfiguredNtlintRuntime:
         arm: str | None = None,
         tool_call_id: str | None = None,
     ) -> tuple[Claim, str, NtlintDryRunRecipe]:
-        if config.profile() == "production":
+        if not config.development_production_allowed():
             raise RpcError("NTLINT_RUNNER_UNAVAILABLE")
         with self._db.tx(tenant=str(scope["tenantId"])) as c:
             c.execute("SELECT set_config('statement_timeout', '2000ms', true)")
@@ -784,7 +784,7 @@ class ConfiguredNtlintRuntime:
 def configured_ntlint_runtime(db: Database) -> ConfiguredNtlintRuntime | None:
     if os.environ.get("AIAGENT_NTLINT_DRY_RUN_ENABLED", "0") != "1":
         return None
-    if config.profile() == "production":
+    if not config.development_production_allowed():
         raise config.ConfigError("ntlint dry-run is unavailable in production")
 
     def key(name: str) -> bytes:

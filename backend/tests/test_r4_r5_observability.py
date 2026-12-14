@@ -887,6 +887,9 @@ def test_r16_07_real_end_to_end_otlp_receiver_and_prometheus_scrape(
 
         # Exercise real ToolGateway.submit() replay path (emits span + gateway metric)
         tgw = ToolGateway(_StubGatewayDB(), executors={})  # type: ignore[arg-type]
+        from aiagent_gateways.goal_authority import PersistentGoalPolicy
+
+        tgw._test_goal_policy_resolver = lambda _c, _t, _a: PersistentGoalPolicy()
         monkeypatch.setattr(
             control,
             "find_proposal",

@@ -171,6 +171,26 @@ def test_e2e_02_03_04_agent_tool_discovery_and_execution_via_connector_executor(
             return None
 
         def execute(self, sql: str, params: Any = None) -> Any:
+            if "to_regclass(" in sql:
+
+                class _RegCur:
+                    def fetchone(self) -> dict[str, Any]:
+                        return {"exists_ok": True, "priv_ok": True}
+
+                return _RegCur()
+            if "FROM agent.runs" not in sql and (
+                "agent.subagent_delegations" in sql or "agent.persistent_goals" in sql or "agent.task_goal_specs" in sql
+            ):
+
+                class _EmptyCur:
+                    def fetchone(self) -> None:
+                        return None
+
+                    def fetchall(self) -> list[dict[str, Any]]:
+                        return []
+
+                return _EmptyCur()
+
             class _Cur:
                 def fetchone(self) -> dict[str, Any]:
                     return {

@@ -550,7 +550,42 @@ def build_tool_server(keys: dict[str, bytes], endpoint: str, gw: ToolGateway) ->
             event=event,
         )
 
+    async def sandbox_preflight(caller: str, body: dict[str, Any]) -> dict[str, Any]:
+        del caller
+        workspace_id = body.get("workspaceId")
+        revision = body.get("revision")
+        target_commit_sha = body.get("targetCommitSha")
+        if (
+            not isinstance(workspace_id, str)
+            or isinstance(revision, bool)
+            or not isinstance(revision, int)
+            or not isinstance(target_commit_sha, str)
+        ):
+            raise RpcError("BAD_REQUEST")
+        return await asyncio.to_thread(
+            gw.sandbox_preflight,
+            claim_of(body),
+            workspace_id=workspace_id,
+            revision=revision,
+            target_commit_sha=target_commit_sha,
+        )
+
+    async def sandbox_read_receipt(caller: str, body: dict[str, Any]) -> dict[str, Any]:
+        del caller
+        execution_id = body.get("executionId")
+        receipt_id = body.get("receiptId")
+        if not isinstance(execution_id, str) or not isinstance(receipt_id, str):
+            raise RpcError("BAD_REQUEST")
+        return await asyncio.to_thread(
+            gw.sandbox_read_receipt,
+            claim_of(body),
+            execution_id=execution_id,
+            receipt_id=receipt_id,
+        )
+
     srv.register("tool.submit", submit, {"runtime"})
+    srv.register("sandbox.preflight", sandbox_preflight, {"runtime"})
+    srv.register("sandbox.read_receipt", sandbox_read_receipt, {"runtime"})
     srv.register("tool.list_mcp_tools", list_mcp_tools, {"runtime"})
     srv.register("tool.list_run_skills", list_run_skills, {"runtime"})
     if gw._development_git_enabled:

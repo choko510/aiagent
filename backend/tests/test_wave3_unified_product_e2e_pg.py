@@ -138,13 +138,13 @@ def _build_signed_plugin_zip(
 # ---------------------------------------------------------------------------
 def test_w3_i01_migration_v74_to_v77_roundtrip_rls_and_data_preservation(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("AIAGENT_ALLOW_DOWN", "1")
-    assert migrate.APP_SCHEMA_VERSION == 77
+    assert migrate.APP_SCHEMA_VERSION >= 77
     env = make_database("w3_mig_i01")
     try:
         # 1. Start from empty -> v77 (already done by make_database), verify version = 77
         with psycopg.connect(env.owner) as conn:
             ver = conn.execute("SELECT schema_version FROM agent.schema_control WHERE singleton").fetchone()
-            assert ver is not None and int(ver[0]) == 77
+            assert ver is not None and int(ver[0]) == migrate.APP_SCHEMA_VERSION
 
         # 2. Downgrade v77 -> v74, seed pre-Wave-3 data, then upgrade v74 -> v77
         migrate.down(env.owner, to=74)
@@ -161,7 +161,7 @@ def test_w3_i01_migration_v74_to_v77_roundtrip_rls_and_data_preservation(monkeyp
         migrate.up(env.owner)
         with psycopg.connect(env.owner) as conn:
             ver77 = conn.execute("SELECT schema_version FROM agent.schema_control WHERE singleton").fetchone()
-            assert ver77 is not None and int(ver77[0]) == 77
+            assert ver77 is not None and int(ver77[0]) == migrate.APP_SCHEMA_VERSION
             preserved = conn.execute(
                 "SELECT id::text FROM agent.tasks WHERE tenant_id = %s::uuid AND id = %s::uuid",
                 (tid, task_id),
@@ -205,7 +205,7 @@ def test_w3_i01_migration_v74_to_v77_roundtrip_rls_and_data_preservation(monkeyp
         migrate.up(env.owner)
         with psycopg.connect(env.owner) as conn:
             ver_final = conn.execute("SELECT schema_version FROM agent.schema_control WHERE singleton").fetchone()
-            assert ver_final is not None and int(ver_final[0]) == 77
+            assert ver_final is not None and int(ver_final[0]) == migrate.APP_SCHEMA_VERSION
     finally:
         drop_database(env.name)
 

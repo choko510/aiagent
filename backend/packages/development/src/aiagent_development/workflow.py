@@ -317,6 +317,7 @@ class DevelopmentWorkflow:
             Phase.PATCH_READY,
             Phase.COMMITTED,
             Phase.REVIEWING,
+            Phase.CODE_READY,
         )
         return self._save(c, replace(c, version=c.version + 1, phase=Phase.BLOCKED))
 
