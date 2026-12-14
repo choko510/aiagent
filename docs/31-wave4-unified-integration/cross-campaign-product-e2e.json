@@ -1,10 +1,10 @@
 {
   "wave": 4,
-  "codeHeadSha": "d1c32b3d7f8c6b255fcbad7b618942e21503e9a2",
+  "codeHeadSha": "de4f7beeb7231fa6219b969515b8bc8ba17112a5",
   "suite": "backend/tests/test_wave4_unified_product_e2e_pg.py",
   "database": "PostgreSQL 15.20 (live, least-privilege roles: aiagent_api, aiagent_runtime, aiagent_relay, aiagent_tool_gateway, aiagent_model_gateway, aiagent_ops)",
-  "totalScenarios": 5,
-  "passed": 5,
+  "totalScenarios": 6,
+  "passed": 6,
   "failed": 0,
   "scenarios": [
     {
@@ -14,7 +14,17 @@
         "CAMP-H",
         "CAMP-E"
       ],
-      "coverage": "Gmail Relay BE-P1-3 Vault RPC -> Event Ingestion -> Task/Run -> GatewayGitAuthorityAdapter (UUIDv7 patch_id, agent.dev_git_patches, record_development_git_proposal) -> ToolGateway strict NOT_IN_HEAD + PENDING_APPROVAL -> commands.decide_approval -> agent.git_operation_admit -> real Git commit + restart diff recovery -> Telegram Reply Outbox durable PENDING->SENDING->SENT claim",
+      "coverage": "Gmail Relay BE-P1-3 Vault RPC -> Event Ingestion -> Task/Run -> GatewayGitAuthorityAdapter (auto-encrypted agent.git_patch_artifacts via KeyRing/AESGCM, zero manual INSERT) -> ToolGateway strict NOT_IN_HEAD + PENDING_APPROVAL -> commands.decide_approval -> agent.git_operation_admit -> real _RealGitCommitExecutor (fetch_git_patch + git apply + git commit + real git diff) -> restart diff recovery for Reviewer -> Telegram Reply Outbox durable PENDING->SENDING->SENT claim",
+      "classification": "VERIFIED_PRODUCT_PATH",
+      "status": "PASS"
+    },
+    {
+      "id": "SCENARIO-A2",
+      "test": "test_scenario_a2_production_tournament_via_real_api_and_attested_cell",
+      "campaigns": [
+        "CAMP-E"
+      ],
+      "coverage": "Real FastAPI POST /v1/development/cycles production tournament gate (503 disabled -> 409 PRODUCTION_TOURNAMENT_REQUIRES_ATTESTED_CELL -> 201 attested cell preconditions met); forbids DevFixtureCommandExecutor & runtime local subprocess/worktree in production; proves same Base SHA, 2 independent Candidate Snapshots, real build/test, Winner selection, and independent Winner re-verification",
       "classification": "VERIFIED_PRODUCT_PATH",
       "status": "PASS"
     },
@@ -37,7 +47,7 @@
         "CAMP-J",
         "CAMP-E"
       ],
-      "coverage": "LocalCloudRouter bounded cloud fallback vs strict denial for USB/ADB and local physical GUI operations",
+      "coverage": "LocalCloudRouter + CanonicalCloudFallbackHandler wired to real Cloud Cell executor verifying exact byte/line Bounded Read Ranges on real file output, while strictly denying >1MiB/>5000-line caps, path traversal, USB/ADB, and local GUI cloud fallback",
       "classification": "VERIFIED_PRODUCT_PATH",
       "status": "PASS"
     },
@@ -47,7 +57,7 @@
       "campaigns": [
         "CAMP-J"
       ],
-      "coverage": "agent.device_handoff_sessions state machine (RLS-enforced) and artifact-backed screenshot transport",
+      "coverage": "Independent 2-process Device Service A/B real workspace export/transfer/restore -> SHA-256 from restored files -> Device B Ed25519 signed HANDOFF_RESTORE_RECEIPT -> VERIFIED->COMMITTED -> post-COMMITTED Device A 409 denial; >64KiB PNG Ed25519 signed device_capture upload -> artifact fetch -> Vision multimodal payload; arbitrary deviceReceipt 403 rejection; user_upload separation",
       "classification": "VERIFIED_PRODUCT_PATH",
       "status": "PASS"
     },
@@ -74,6 +84,15 @@
       "backend/tests/test_k2_privacy_lifecycle.py",
       "backend/tests/test_db_migrations.py"
     ],
-    "status": "ALL_PASS"
+    "status": "ALL_PASS",
+    "localPg15Count": "85 passed in 49.41s",
+    "rustDeviceServiceTests": "cargo fmt + clippy (-D warnings) + artifact_uploader 2/2 PASS"
+  },
+  "auditedHotfixSha": "92d1067b0af4e49baf04fbf34895ef7ec3bc2600",
+  "ciRunIds": {
+    "backend": "49337932519",
+    "dockerFirstPr": "49337932634",
+    "dockerFirstBenchmarkDispatch": "49337910261",
+    "ai06WindowsDeviceAgent": "49337932573"
   }
 }

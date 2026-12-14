@@ -1,7 +1,7 @@
 {
   "wave": 4,
   "auditRef": "8dacdc11a69049af098524333dccd3bba6a4b715",
-  "codeHeadSha": "d1c32b3d7f8c6b255fcbad7b618942e21503e9a2",
+  "codeHeadSha": "de4f7beeb7231fa6219b969515b8bc8ba17112a5",
   "totalRequirementsTracked": 98,
   "internalClosedCount": 98,
   "internalDependencyPendingCount": 0,
@@ -1302,5 +1302,17 @@
         "Live X credentials & live Browser Handoff"
       ]
     }
-  ]
+  ],
+  "auditedHotfixSha": "92d1067b0af4e49baf04fbf34895ef7ec3bc2600",
+  "finalCiRunIds": {
+    "backend": "49337932519",
+    "dockerFirstPr": "49337932634",
+    "dockerFirstBenchmarkDispatch": "49337910261",
+    "ai06WindowsDeviceAgent": "49337932573",
+    "rustFirstMobileClient": "49337932547",
+    "agentRuntimeConformance": "49337932536",
+    "xConnector2Compatibility": "49337932688",
+    "uiSpacesV8": "49337932577",
+    "specAndContractAudits": "49337932526"
+  }
 }

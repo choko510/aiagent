@@ -4,7 +4,7 @@
   "branch": "integration/wave4-unified-product-closure",
   "observedMainSha": "939026be3ad265c5b7b3915d6ca2ad15d8c75241",
   "pinnedWave4BaselineSha": "3931af88c080f41b1b244a11d3a5df08ca23b42c",
-  "codeVerifiedHeadSha": "d1c32b3d7f8c6b255fcbad7b618942e21503e9a2",
+  "codeVerifiedHeadSha": "de4f7beeb7231fa6219b969515b8bc8ba17112a5",
   "auditReference": {
     "pr": 174,
     "sha": "8dacdc11a69049af098524333dccd3bba6a4b715",
@@ -186,5 +186,18 @@
     "rustOnlyNoReactTauriKvm": true,
     "windowsOnlyLocalDeviceAgent": true,
     "noSecondAuthorityLedger": true
+  },
+  "auditedHotfixSha": "92d1067b0af4e49baf04fbf34895ef7ec3bc2600",
+  "previousReviewedHeadSha": "27f6b16ff23d10835b87bb61dda86ab902327c12",
+  "finalCiRunIds": {
+    "backend": "49337932519",
+    "dockerFirstPr": "49337932634",
+    "dockerFirstBenchmarkDispatch": "49337910261",
+    "ai06WindowsDeviceAgent": "49337932573",
+    "rustFirstMobileClient": "49337932547",
+    "agentRuntimeConformance": "49337932536",
+    "xConnector2Compatibility": "49337932688",
+    "uiSpacesV8": "49337932577",
+    "specAndContractAudits": "49337932526"
   }
 }

@@ -1,7 +1,8 @@
 # Wave 4 External Gates Register
 
 - **Branch**: `integration/wave4-unified-product-closure` (PR `#192`, Draft)
-- **Code-Verified HEAD**: `d1c32b3d7f8c6b255fcbad7b618942e21503e9a2`
+- **Final Code SHA**: `de4f7beeb7231fa6219b969515b8bc8ba17112a5`
+- **Audited Hotfix SHA**: `92d1067b0af4e49baf04fbf34895ef7ec3bc2600`
 - **Policy**: Missing internal implementation is **never** classified as `EXTERNAL_GATE`. Only genuine external credentials, physical hardware, and signing infrastructure remain gated outside CI.
 
 | Gate ID | Category | Affected Scope | Internal Status | Verification Required Outside CI |

@@ -1,21 +1,28 @@
-# Wave 4 Mixed-Workload Resource Benchmark (`W4-I06`)
+# Wave 4 Mixed-Workload Resource Benchmark (`W4-I06` / `FINAL-04`)
 
+- **Final Code SHA**: `de4f7beeb7231fa6219b969515b8bc8ba17112a5`
+- **Audited Hotfix SHA**: `92d1067b0af4e49baf04fbf34895ef7ec3bc2600`
 - **Benchmark Classification**: `MIXED_WORKLOAD_SOAK` (`schemaVersion: 2.1`, `workloadMode: mixed`)
 - **Provider Mode**: `local_test_fixture_via_sentinel` (`liveExternalProviderVerified: False`)
 - **Overall Gate**: **`PASS`** (`ok: True`)
-- **Verified CI Runs**:
-  - `https://github.com/choko510/aiagent-md/actions/runs/49298221175` (`r1-07-compose-bench.json` captured at `2026-12-14T13:48:12.411850Z`, 3/3 profiles PASS)
-  - `https://github.com/choko510/aiagent-md/actions/runs/49303711357` (`Real Full-Stack Docker Compose Mixed-Workload Benchmark (R1-07 / R2-06)` PASS on `5b88ed29`)
+- **Verified CI Runs (Final HEAD `de4f7bee`)**:
+  - Explicit `workflow_dispatch` Mixed-Workload Benchmark + Optional Dev Cell Smoke: `https://github.com/choko510/aiagent-md/actions/runs/49337910261` (`r1-07-compose-bench.json` captured at `2026-12-14T16:51:13.327256Z`, 3/3 profiles **PASS**)
+  - PR `Docker-first Self-hosting CI`: `https://github.com/choko510/aiagent-md/actions/runs/49337932634` (**PASS**)
 
 ## Profile Results (`core-2g` / `standard-4g` / `expanded-8g`)
 
-| Profile | Readyz | Idle Mem | Active Mem | Peak Container Mem | Peak RSS | Post-Idle Reclaim | Peak CPU | LLM Calls (Sentinel) | Reliability | Gate |
-|---|---|---|---|---|---|---|---|---|---|---|
-| `core-2g` | 0.0183 s | 705.4 MiB | 739.7 MiB | 938.8 MiB | 914.7 MiB | 739.1 MiB | 99.65% | 8 (11702 tok) | OOM=False, restarts=0 | **PASS** |
-| `standard-4g` | 0.0105 s | 701.1 MiB | 750.7 MiB | 840.0 MiB | 916.1 MiB | 751.0 MiB | 109.73% | 10 (14610 tok) | OOM=False, restarts=0 | **PASS** |
-| `expanded-8g` | 0.0106 s | 820.4 MiB | 879.2 MiB | 1058.8 MiB | 1057.6 MiB | 887.2 MiB | 130.36% | 12 (17483 tok) | OOM=False, restarts=0 | **PASS** |
+| Profile | Readyz | Idle Mem | Active Mem | Peak Container Mem | Post-Idle Reclaim | Peak CPU | LLM Calls (Sentinel) | Reliability | Gate |
+|---|---|---|---|---|---|---|---|---|---|
+| `core-2g` | 0.0134 s | 709.4 MiB | 741.2 MiB | 798.3 MiB | 741.1 MiB | 90.37% | 10 (14645 tok) | OOM=False, restarts=0 (10 containers) | **PASS** |
+| `standard-4g` | 0.0078 s | 702.7 MiB | 753.2 MiB | 933.7 MiB | 752.7 MiB | 91.84% | 10 (14610 tok) | OOM=False, restarts=0 (10 containers) | **PASS** |
+| `expanded-8g` | 0.0079 s | 808.3 MiB | 877.0 MiB | 1037.5 MiB | 877.0 MiB | 139.91% | 16 (23369 tok) | OOM=False, restarts=0 (11 containers) | **PASS** |
 
-## Posture & Invariant Verification
-- **Docker-first / `core-2g` preserved**: Peak container memory on `core-2g` remained `938.8 MiB` (well within the 2 GiB envelope) with `0` OOM kills, `0` restarts, `taskSuccessRate = 1.0`, and `postIdleChromiumReclaimed = True`.
-- **Optional Dev Cell Toolchain isolated**: `Verify default core-2g cell image stays lean (zero SCIP/ntlint bloat)` verified that `aiagent/cell:ci` contains zero SCIP indexers, `noul-testlint`, or `rust-analyzer` bloat; those live strictly in opt-in `deploy/docker/Dockerfile.cell-dev-toolchain`.
-- **Idle & Learning-Disabled Posture**: Zero unsolicited idle LLM calls and zero extra calls when learning is disabled.
+## Optional Dev Cell Image & `core-2g` Isolation (`FINAL-03`)
+- **Default `core-2g` Cell Image Lean Check**: Verified `aiagent/cell:ci` contains zero SCIP indexers, `noul-testlint`, or `rust-analyzer` bloat.
+- **Optional `aiagent/cell-dev-toolchain:ci` Real Smoke (`--network none`, Run `49337910261`)**:
+  - Real SCIP Python index: `py.index.scip` (**715 bytes**)
+  - Real SCIP `ts.index.scip` (**724 bytes**)
+  - Real SCIP Rust index (`rust-analyzer scip .`): `rs.index.scip` (**258 bytes**)
+  - Real `noul-testlint 0.1.1` dry-run: `NtlintDryRunEstimate(status='ESTIMATED', tests=1, files=1, questions=5, estimated_input_tokens=3773, displayed_usd='0.0002')`
+  - Real `noul-testlint 0.1.1` full JSONL scan -> canonical Python Reviewer `parse_ntlint_jsonl`: `NtlintReport(status='REVIEW_REQUIRED', verdicts=5, findings=5, missing=0, unsure=0, failures=0)`
+  - Real Environment Template offline restore & dependency reuse inside Cell: `python3 -m unittest` **PASS** (`Ran 1 test ... OK`)

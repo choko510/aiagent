@@ -61,3 +61,9 @@ All shared baseline fixes live in this single baseline commit on `integration/wa
 - `mypy` (`core`, `gateways`, `automation`, `memory`, `connectors`, `runtime` — 169 source files): **PASS**
 - PG15.20 suite (`test_wave4_baseline_gate_pg.py`, `test_wave3_unified_product_e2e_pg.py`, `test_db_migrations.py`, `test_r16_privacy_restore_regression.py`, `test_camp_c_e2e_and_privacy_pg.py`, `test_ntlint_single_flight.py`, `test_gateways.py`, `test_device_executor_and_routes.py`): **71 passed in 27.92s**
 - Mixed-Workload Benchmark (`docker-first-ci.yml` `workflow_dispatch` -> `Real Full-Stack Docker Compose Mixed-Workload Benchmark (R1-07 / R2-06)`): Dispatched against the pinned baseline commit on `integration/wave4-unified-product-closure`.
+
+## Final Merge Gate Closure Sync (`FINAL-04`)
+- **Final Code SHA**: `de4f7beeb7231fa6219b969515b8bc8ba17112a5`
+- **Scoped Independent Re-Audit SHA**: `92d1067b0af4e49baf04fbf34895ef7ec3bc2600` (**PASS**, `0 P0`, `0 P1`)
+- **Final Schema Version**: `APP_SCHEMA_VERSION = 80` (`0001..0077` & `client/Cargo.lock` unchanged vs `main` `939026be3ad265c5b7b3915d6ca2ad15d8c75241`)
+- **Final CI Verification**: 8/8 PR workflows + explicit `workflow_dispatch` Mixed-Workload Benchmark & Optional Dev Cell Smoke (`49337910261`) **ALL PASS**.

@@ -1,6 +1,6 @@
 {
   "wave": 4,
-  "codeHeadSha": "d1c32b3d7f8c6b255fcbad7b618942e21503e9a2",
+  "codeHeadSha": "de4f7beeb7231fa6219b969515b8bc8ba17112a5",
   "inventoryPath": "docs/19-production-foundation-camp-k/privacy-data-inventory.json",
   "totalStores": 28,
   "privacyPySynced": true,
@@ -39,6 +39,11 @@
     "dsarExportPreviewErasureResidual": "PASS",
     "rlsAndForceRlsOnAll14Tables": "PASS",
     "publicRevokedOnAll14Tables": "PASS",
-    "mypyTypeCheck": "PASS (0 issues in 449 source files)"
-  }
+    "mypyTypeCheck": "PASS (0 issues in 444 src files)",
+    "ciRunIds": {
+      "backend": "49337932519",
+      "dockerFirst": "49337910261"
+    }
+  },
+  "auditedHotfixSha": "92d1067b0af4e49baf04fbf34895ef7ec3bc2600"
 }

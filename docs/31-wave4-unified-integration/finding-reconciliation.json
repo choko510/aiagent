@@ -1,7 +1,7 @@
 {
   "wave": 4,
   "auditRef": "8dacdc11a69049af098524333dccd3bba6a4b715",
-  "codeHeadSha": "d1c32b3d7f8c6b255fcbad7b618942e21503e9a2",
+  "codeHeadSha": "de4f7beeb7231fa6219b969515b8bc8ba17112a5",
   "totalUniqueFindings": 30,
   "countsByCampaign": {
     "CAMP-E": 12,
@@ -41,7 +41,7 @@
       "classification": "VERIFIED_PRODUCT_PATH",
       "disposition": "CLOSED",
       "externalGates": [],
-      "note": null
+      "note": "FINAL-03 verified real SCIP index generation inside cell-dev-toolchain (--network none): py.index.scip (715 B), ts.index.scip (724 B), rs.index.scip (258 B via rust-analyzer scip) in CI Run 49337910261."
     },
     {
       "findingId": "SPEC-GAP-0009",
@@ -56,7 +56,7 @@
       "classification": "VERIFIED_PRODUCT_PATH",
       "disposition": "CLOSED",
       "externalGates": [],
-      "note": null
+      "note": "FINAL-03 verified real noul-testlint 0.1.1 dry-run (ESTIMATED, 1 file/5 questions) + full JSONL scan via offline loopback fixture parsed by canonical parse_ntlint_jsonl (REVIEW_REQUIRED, 5 verdicts/5 findings) in CI Run 49337910261."
     },
     {
       "findingId": "SPEC-GAP-0051",
@@ -251,7 +251,7 @@
       "classification": "VERIFIED_PRODUCT_PATH",
       "disposition": "CLOSED",
       "externalGates": [],
-      "note": null
+      "note": "FINAL-01 verified GatewayGitAuthorityAdapter auto-materializing encrypted agent.git_patch_artifacts (zero manual INSERT), real git apply + commitDiff Reviewer linkage, and fail-closed NOT_IN_HEAD/approval/UNKNOWN fencing (Scenario A)."
     },
     {
       "findingId": "SPEC-GAP-0075",
@@ -265,7 +265,7 @@
       "classification": "VERIFIED_PRODUCT_PATH",
       "disposition": "CLOSED",
       "externalGates": [],
-      "note": null
+      "note": "FINAL-01 replaced unconditional production tournament 409 with canonical Attested Cell + Candidate Snapshot Authority gate, proving same Base SHA, independent Candidate Snapshots, real tests, and winner re-verification via real API (Scenario A2)."
     },
     {
       "findingId": "SPEC-GAP-0076",
@@ -306,7 +306,7 @@
       "classification": "VERIFIED_PRODUCT_PATH",
       "disposition": "CLOSED",
       "externalGates": [],
-      "note": null
+      "note": "FINAL-03 verified real Environment Template tar.gz build, SHA-256 verification, offline restore, and unittest dependency reuse inside cell-dev-toolchain (--network none) in CI Run 49337910261."
     },
     {
       "findingId": "SPEC-GAP-0079",
@@ -319,7 +319,7 @@
       "classification": "VERIFIED_PRODUCT_PATH",
       "disposition": "CLOSED",
       "externalGates": [],
-      "note": null
+      "note": "FINAL-03 extended real SCIP verification to Python, TypeScript, and Rust inside isolated opt-in cell-dev-toolchain while keeping default core-2g cell image lean (CI Run 49337910261)."
     },
     {
       "findingId": "SPEC-GAP-0080",
@@ -333,7 +333,7 @@
       "classification": "VERIFIED_PRODUCT_PATH",
       "disposition": "CLOSED",
       "externalGates": [],
-      "note": null
+      "note": "FINAL-03 verified real noul-testlint 0.1.1 JSONL scan output connected to canonical Python Reviewer parser parse_ntlint_jsonl (not --help only) in CI Run 49337910261."
     },
     {
       "findingId": "SPEC-GAP-0081",
@@ -384,7 +384,7 @@
       "externalGates": [
         "Physical Windows GUI / Authenticode signing"
       ],
-      "note": null
+      "note": "FINAL-02 auto-wired HttpScreenshotArtifactUploader with DeviceIdentity Ed25519 receipt signing from normal Device Service startup, enforcing RunFence/Consent/Digest/Ed25519 signature on device_capture and separating user_upload."
     },
     {
       "findingId": "SPEC-GAP-0095",
@@ -400,7 +400,7 @@
       "externalGates": [
         "Physical 2-PC cross-device handoff"
       ],
-      "note": null
+      "note": "FINAL-02/03 verified real independent 2-process A/B workspace export/transfer/restore + signed receipt + post-COMMITTED old-device denial (Scenario D) and real Cloud Cell Bounded Read Range execution with USB/ADB/Local GUI cloud-fallback denial (Scenario C)."
     },
     {
       "findingId": "SPEC-GAP-0096",
@@ -420,7 +420,7 @@
       "externalGates": [
         "Physical Windows GUI & physical USB/ADB device"
       ],
-      "note": null
+      "note": "FINAL-02/03 verified Ed25519-signed >64KiB PNG screenshot artifact transfer -> fetch -> Vision multimodal path and strict local-only USB/ADB/GUI policy; only physical Windows GUI and physical USB/ADB hardware remain EXTERNAL_GATE."
     },
     {
       "findingId": "SPEC-GAP-0097",
@@ -511,5 +511,17 @@
       ],
       "note": null
     }
-  ]
+  ],
+  "auditedHotfixSha": "92d1067b0af4e49baf04fbf34895ef7ec3bc2600",
+  "finalCiRunIds": {
+    "backend": "49337932519",
+    "dockerFirstPr": "49337932634",
+    "dockerFirstBenchmarkDispatch": "49337910261",
+    "ai06WindowsDeviceAgent": "49337932573",
+    "rustFirstMobileClient": "49337932547",
+    "agentRuntimeConformance": "49337932536",
+    "xConnector2Compatibility": "49337932688",
+    "uiSpacesV8": "49337932577",
+    "specAndContractAudits": "49337932526"
+  }
 }

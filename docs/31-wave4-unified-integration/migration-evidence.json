@@ -73,5 +73,9 @@
       "least_privilege_role_grants_zero_public"
     ],
     "status": "PASS"
-  }
+  },
+  "codeHeadSha": "de4f7beeb7231fa6219b969515b8bc8ba17112a5",
+  "auditedHotfixSha": "92d1067b0af4e49baf04fbf34895ef7ec3bc2600",
+  "verifiedBackendCiRunId": "49337932519",
+  "verifiedDockerFirstCiRunId": "49337910261"
 }

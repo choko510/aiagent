@@ -1,6 +1,6 @@
 {
   "wave": 4,
-  "codeHeadSha": "d1c32b3d7f8c6b255fcbad7b618942e21503e9a2",
+  "codeHeadSha": "de4f7beeb7231fa6219b969515b8bc8ba17112a5",
   "authorities": [
     {
       "id": "E-FINAL-01",
@@ -11,7 +11,8 @@
         "ToolGateway NOT_IN_HEAD verification remains strictly fail-closed; production git.commit requires explicit development_production_allowed()",
         "Fail-closed Persistent Goal Authority enforced in submit_development_git",
         "Human approval (PENDING_APPROVAL -> commands.decide_approval -> agent.git_operation_admit) enforced before git commit/push/PR",
-        "Patch diffs persisted in agent.dev_git_patches for crash/restart recovery without in-memory patch reliance"
+        "Patch diffs persisted in agent.dev_git_patches for crash/restart recovery without in-memory patch reliance",
+        "FINAL-01: GatewayGitAuthorityAdapter auto-materializes encrypted agent.git_patch_artifacts (AESGCM + git_patch_aad + KeyRing) from agent.dev_git_patches with zero manual INSERT, real git apply executor verification, and real commitDiff fed to Reviewer"
       ],
       "classification": "VERIFIED_PRODUCT_PATH"
     },
@@ -35,7 +36,8 @@
       "guarantees": [
         "Optional cell-dev-toolchain image isolated from core-2g default image",
         "Pinned scip-python 0.6.8, scip-typescript 0.4.0, rust-analyzer 2025-02-03, noul-testlint 0.1.1 with SHA-256 manifest",
-        "CellCandidateTournamentExecutor invokes canonical sandbox.execute(ExecutionRequest(...)) with bare 64-hex toolchain_digest and post-integration verification"
+        "CellCandidateTournamentExecutor invokes canonical sandbox.execute(ExecutionRequest(...)) with bare 64-hex toolchain_digest and post-integration verification",
+        "FINAL-01/03: Production tournament enabled only when verify_development_production_preconditions() & development_production_allowed() pass (forbidding runtime subprocess/worktree); cell-dev-toolchain CI verifies Py/TS/Rust SCIP, real noul-testlint 0.1.1 JSONL scan -> parse_ntlint_jsonl, and offline Environment Template reuse"
       ],
       "classification": "VERIFIED_PRODUCT_PATH"
     },
@@ -69,7 +71,8 @@
       "guarantees": [
         "Strict capability boundaries: local-only USB/ADB and physical Windows GUI never silently fall back to cloud",
         "Allowed cloud fallback respects unified root budget, bounded ranges, and explicit policy",
-        "Windows-only Local Device Agent architecture preserved; zero React/Tauri/KVM resurrection"
+        "Windows-only Local Device Agent architecture preserved; zero React/Tauri/KVM resurrection",
+        "FINAL-03: Scenario C connected to real Cloud Cell executor verifying exact byte/line bounded read ranges while prohibiting USB/ADB/Local GUI cloud fallback"
       ],
       "classification": "VERIFIED_PRODUCT_PATH"
     },
@@ -80,7 +83,8 @@
       "guarantees": [
         "Handoff lifecycle (initiate -> accept -> resume -> complete/cancel) persisted in Postgres with RLS",
         "Screenshots transported via authenticated artifact refs rather than inline unbounded payloads",
-        "Production API image and Compose serve Rust/WASM Web UI bundle cleanly within core-2g envelope"
+        "Production API image and Compose serve Rust/WASM Web UI bundle cleanly within core-2g envelope",
+        "FINAL-02: Normal Device Service startup auto-wires HttpScreenshotArtifactUploader with Ed25519 DeviceIdentity receipt signing; device_routes enforces RunFence/Consent/Digest/Ed25519 signature for device_capture (rejecting forged deviceReceipt with 403), cleanly separates user_upload, and independent 2-process A/B handoff verifies real export/transfer/restore/signed-receipt/old-device-denial"
       ],
       "classification": "VERIFIED_PRODUCT_PATH"
     },
@@ -95,5 +99,6 @@
       ],
       "classification": "VERIFIED_PRODUCT_PATH"
     }
-  ]
+  ],
+  "auditedHotfixSha": "92d1067b0af4e49baf04fbf34895ef7ec3bc2600"
 }
