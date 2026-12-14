@@ -24,8 +24,8 @@
    - `backend/packages/runtime/src/aiagent_runtime/worker.py`: Wired optional `DevelopmentCycleRunner` via `build_development_runner_from_env` (returns `None` when disabled).
 
 ## Packaging Contract Shared with CAMP-J
-- `deploy/docker/Dockerfile.cell` is **strictly unchanged** from baseline (zero Node/SCIP/ntlint bloat in core `core-2g` cell image).
-- Optional read-only dev toolchain profile is isolated in `deploy/docker/Dockerfile.cell-dev-toolchain` with pinned `scip-python@0.6.8`, `scip-typescript@0.4.0`, `noul-testlint@0.1.1`, `rust-analyzer@2025-02-03`, `--ignore-scripts`, `npm_config_offline=true`, and non-root `USER 65532:65532`.
+- `deploy/docker/Dockerfile.cell` is **strictly unchanged** from baseline (zero extra SCIP/ntlint runtime bloat in core `core-2g` cell image).
+- Optional read-only dev toolchain profile is isolated in `deploy/docker/Dockerfile.cell-dev-toolchain` with pinned `scip-python@0.6.8`, `scip-ts` (`0.4.0`, see `toolchain-evidence.json`), `noul-testlint@0.1.1`, `rust-analyzer@2025-02-03`, `--ignore-scripts`, offline package-manager lock, and non-root `USER 65532:65532`.
 
 ## Explicit External Gates (Not Claimed Tested)
 - **Live GitHub App / Push / PR Credentials**: E2E tests verified against an authorized local Git fixture; live remote GitHub mutations remain gated behind explicit human approval and live deployment credentials.
