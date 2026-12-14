@@ -1860,7 +1860,7 @@ def test_r8_08_durable_ordering_integrated_with_autonomous_discovery_loop_pg(dbs
         wake_envelope=wake_a,
         now=now,
     )
-    assert res_a_dup.skipped_reason == "DURABLE_ORDERING_DUPLICATE_EVENT_KEY"
+    assert res_a_dup.skipped_reason == "DUPLICATE_OR_OUT_OF_ORDER_WAKE"
 
     # Distinct event wake_b on SAME goal_revision=2 & sequence=2 is accepted!
     wake_b = AuthorizedEventWakeEnvelope(

@@ -1316,6 +1316,8 @@ class AutonomousDiscoveryLoop:
                 )
                 if wake_accepted:
                     durable_wake_claim = (stream_kind, stream_key, event_key)
+                elif dur_reason in {"DUPLICATE_EVENT_KEY", "OUT_OF_ORDER_REVISION"}:
+                    wake_reject_reason = "DUPLICATE_OR_OUT_OF_ORDER_WAKE"
                 else:
                     wake_reject_reason = f"DURABLE_ORDERING_{dur_reason}"
             else:
