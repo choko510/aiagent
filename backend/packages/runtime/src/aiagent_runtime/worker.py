@@ -2827,7 +2827,9 @@ class RuntimeWorker:
                     self._settle_child_delegation_if_any(claim, res, error_message=pg_code)
                     self._settle_bound_persistent_goal(claim, res)
                     self._settle_bound_campaign_task(claim, res, verified_success=False, error_code=pg_code)
-                    self._notify_event_task_terminal(claim, terminal_status=res, summary_text=o.text or "", error_code=pg_code)
+                    self._notify_event_task_terminal(
+                        claim, terminal_status=res, summary_text=o.text or "", error_code=pg_code
+                    )
                     return res
                 target_status, verify_err = self._verify_final_outcome(claim, o.text or "")
                 if target_status == "STALE_GOAL":
@@ -2865,7 +2867,12 @@ class RuntimeWorker:
                         summary=o.text or "",
                         failure_reason=verify_err or "VERIFICATION_FAILED",
                     )
-                    self._notify_event_task_terminal(claim, terminal_status=res, summary_text=o.text or "", error_code=verify_err or "VERIFICATION_FAILED")
+                    self._notify_event_task_terminal(
+                        claim,
+                        terminal_status=res,
+                        summary_text=o.text or "",
+                        error_code=verify_err or "VERIFICATION_FAILED",
+                    )
                     return res
                 if target_status == "PARTIAL":
                     res = control.finish_segment(
@@ -2883,7 +2890,12 @@ class RuntimeWorker:
                         summary=o.text or "",
                         failure_reason=verify_err or "VERIFICATION_PARTIAL",
                     )
-                    self._notify_event_task_terminal(claim, terminal_status=res, summary_text=o.text or "", error_code=verify_err or "VERIFICATION_PARTIAL")
+                    self._notify_event_task_terminal(
+                        claim,
+                        terminal_status=res,
+                        summary_text=o.text or "",
+                        error_code=verify_err or "VERIFICATION_PARTIAL",
+                    )
                     return res
                 res = control.finish_segment(self.db, claim, "SUCCEEDED", result_text=o.text)
                 self._settle_child_delegation_if_any(claim, res, result_summary=o.text)

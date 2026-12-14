@@ -943,7 +943,9 @@ def _row_to_subscription(row: Row) -> Subscription:
         budget_cap=BudgetCap.model_validate(dict(row.get("budget_cap_json") or {})),
         purpose=str(row.get("purpose") or ""),
         consent_ref=row.get("consent_ref"),
-        notification_binding_id=str(row["notification_binding_id"]) if row.get("notification_binding_id") is not None else None,
+        notification_binding_id=str(row["notification_binding_id"])
+        if row.get("notification_binding_id") is not None
+        else None,
         notification_policy=dict(row.get("notification_policy_json") or {}),
         status=row["status"],
         eligibility_state=row["eligibility_state"],
@@ -1377,7 +1379,6 @@ class PostgresEventIngestionStore:
                 ).fetchone()
         assert updated is not None
         return _row_to_subscription(updated)
-
 
     def claim_poll_lease(
         self,

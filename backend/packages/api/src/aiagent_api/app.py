@@ -640,6 +640,7 @@ def create_app(
                     sup_db = (
                         state["db"] if isinstance(event_ingestion_service.store, PostgresEventIngestionStore) else None
                     )
+
                     def _build_api_connector_pollers() -> dict[str, Any]:
                         from aiagent_event_ingestion.gmail_client import build_default_connector_pollers
 
@@ -663,6 +664,7 @@ def create_app(
                 else:
                     ring = load_secret_ring_from_env(profile=config.profile())
                     pg_store = PostgresEventIngestionStore(state["db"], key_ring=ring)
+
                     def _build_api_connector_pollers_pg() -> dict[str, Any]:
                         from aiagent_event_ingestion.gmail_client import build_default_connector_pollers
 
@@ -683,7 +685,10 @@ def create_app(
                 supervisor_box["event"] = event_supervisor
                 auto_worker_task = asyncio.create_task(event_supervisor.run_loop_async())
 
-        if not core_2g_suppressed and config.notification_auto_worker_availability_decision(profile=config.profile())[0]:
+        if (
+            not core_2g_suppressed
+            and config.notification_auto_worker_availability_decision(profile=config.profile())[0]
+        ):
 
             async def _notify_loop() -> None:
                 worker = _notify_worker()

@@ -1075,7 +1075,7 @@ def build_builtin_manifests() -> tuple[ConnectorManifest, ...]:
                 },
             ),
             ConnectorOperationSpec(
-                                operation_id="get_message",
+                operation_id="get_message",
                 method="GET",
                 path_pattern="/gmail/v1/users/me/messages/{message_id}",
                 input_schema={

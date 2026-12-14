@@ -171,9 +171,34 @@ def test_e2e_02_03_04_agent_tool_discovery_and_execution_via_connector_executor(
             return None
 
         def execute(self, sql: str, params: Any = None) -> Any:
+            if (
+                any(
+                    t in sql
+                    for t in (
+                        "agent.subagent_delegations",
+                        "agent.persistent_goals",
+                        "agent.task_goal_specs",
+                        "agent.task_goal_revisions",
+                    )
+                )
+                and "FROM agent.runs" not in sql
+                and "to_regclass" not in sql
+            ):
+
+                class _EmptyCur:
+                    def fetchone(self) -> None:
+                        return None
+
+                    def fetchall(self) -> list[Any]:
+                        return []
+
+                return _EmptyCur()
+
             class _Cur:
                 def fetchone(self) -> dict[str, Any]:
                     return {
+                        "exists_ok": True,
+                        "priv_ok": True,
                         "status_code": "RUNNING",
                         "lease_epoch": 1,
                         "lease_owner_ref": "worker-e2e",
