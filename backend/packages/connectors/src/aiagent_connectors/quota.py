@@ -1958,6 +1958,23 @@ class CampFQuotaPort:
     without introducing any duplicate budget or quota authority.
     """
 
+    # Explicitly free operations allowed to carry 0 micro-USD cost even on mixed providers (R9-04).
+    EXPLICIT_FREE_OPERATIONS: ClassVar[frozenset[str]] = frozenset(
+        {
+            "gmail.history.list",
+            "gmail.messages.get",
+            "gmail.profile.get",
+            "gmail.oauth.refresh",
+            "telegram.getUpdates",
+            "telegram.sendMessage",
+            "telegram.setWebhook",
+            "telegram.deleteWebhook",
+            "x_monitor.twifork",
+            "x_monitor.twscrape",
+            "x.local_cache_read",
+        }
+    )
+
     DEFAULT_CHANNEL_POLICIES: ClassVar[dict[str, ConnectorQuotaPolicy]] = {
         "google_gmail": ConnectorQuotaPolicy(
             provider_id="google_gmail",
@@ -1981,7 +1998,9 @@ class CampFQuotaPort:
             max_calls=60,
             max_units=600,
             max_cost_micro_usd=500_000,
-            billing_tier="free",
+            billing_tier="commercial",
+            cost_per_call_micro_usd=5_000,
+            contract_ceiling_known=True,
         ),
         "twifork": ConnectorQuotaPolicy(
             provider_id="twifork",
@@ -2005,7 +2024,9 @@ class CampFQuotaPort:
             max_calls=120,
             max_units=1200,
             max_cost_micro_usd=500_000,
-            billing_tier="free",
+            billing_tier="commercial",
+            cost_per_call_micro_usd=2_500,
+            contract_ceiling_known=True,
         ),
     }
 
@@ -2014,11 +2035,17 @@ class CampFQuotaPort:
         ledger: ConnectorQuotaLedger,
         *,
         policies: Mapping[str, ConnectorQuotaPolicy] | None = None,
+        profile: str | None = None,
+        allow_unknown_provider_fallback: bool = False,
     ) -> None:
         self._ledger = ledger
         self._policies: dict[str, ConnectorQuotaPolicy] = dict(self.DEFAULT_CHANNEL_POLICIES)
         if policies:
             self._policies.update(policies)
+        self._profile = (
+            (profile if profile is not None else os.environ.get("AIAGENT_PROFILE", "development")).strip().lower()
+        )
+        self._allow_unknown_provider_fallback = bool(allow_unknown_provider_fallback)
 
     @property
     def ledger(self) -> ConnectorQuotaLedger:
@@ -2027,6 +2054,12 @@ class CampFQuotaPort:
     def policy_for(self, provider_id: str) -> ConnectorQuotaPolicy:
         if provider_id in self._policies:
             return self._policies[provider_id]
+        # R9-04: Never silently fall back to a free quota policy for unknown providers in production!
+        if self._profile == "production" or not self._allow_unknown_provider_fallback:
+            raise QuotaPolicyError(
+                "UNKNOWN_QUOTA_PROVIDER_POLICY",
+                f"no registered CAMP-F quota policy for provider {provider_id!r}",
+            )
         return ConnectorQuotaPolicy(
             provider_id=provider_id,
             window_seconds=60,
@@ -2051,6 +2084,15 @@ class CampFQuotaPort:
         now: datetime | None = None,
     ) -> QuotaReservation:
         pol = self.policy_for(provider_id)
+        if (
+            pol.billing_tier == "commercial"
+            and int(cost_micro_usd) <= 0
+            and operation_id not in self.EXPLICIT_FREE_OPERATIONS
+        ):
+            raise QuotaPolicyError(
+                "QUOTA_COMMERCIAL_ZERO_COST_FORBIDDEN",
+                f"commercial provider {provider_id!r} operation {operation_id!r} requires positive cost_micro_usd",
+            )
         return self._ledger.reserve(
             policy=pol,
             tenant_id=tenant_id,

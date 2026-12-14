@@ -287,7 +287,7 @@ class EventWorkerSupervisor:
                 )
         return self.connector_pollers
 
-    def _poll_connectors_for_tenant(self, tenant_id: str, *, now: datetime) -> None:
+    def _poll_connectors_for_tenant(self, tenant_id: str, *, now: datetime | None) -> None:
         pollers = self._resolve_connector_pollers(now=now)
         if not pollers or self._db is None:
             return
@@ -460,7 +460,7 @@ class EventWorkerSupervisor:
                         if self.stop_event.is_set() or tid is None:
                             continue
                         try:
-                            self._poll_connectors_for_tenant(tid, now=eval_now)
+                            self._poll_connectors_for_tenant(tid, now=now)
                         except Exception as exc:
                             err_msg = f"poll tenant={tid}: {type(exc).__name__}: {redact_secrets(str(exc))[:180]}"
                             _LOG.warning("connector poll failed: %s", err_msg)

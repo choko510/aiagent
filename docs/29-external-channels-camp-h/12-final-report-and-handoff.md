@@ -1,21 +1,21 @@
-# CAMP-H / R8 Final Report & Wave 4 / CAMP-J Handoff
+# CAMP-H / R9 Final Report & Wave 4 / CAMP-J Handoff
 
 ## Final Verdict
-**`CAMP_H_R8_CODE_ACCEPTED_PENDING_WAVE4_INTEGRATION_WITH_EXTERNAL_GATES`**
+**`CAMP_H_R9_READY_FOR_WAVE4_INTEGRATION`**
 
-- All R8-01..R8-10 product reachability and durable authority closures are complete with **0 unresolved internal P0/P1** findings.
-- Direct production `urllib` calls are eliminated via `CanonicalChannelEgress`; Gmail, Telegram, X Connector 2.0, Terminal Notifications, and Durable Ordering are wired into real API/Relay/Worker product paths and canonical CAMP-A/B/C/D/F authorities.
-- Only true external live credentials/contracts remain gated (live Google OAuth Gmail tokens, live Telegram Bot token + public HTTPS webhook, live X API/account credentials).
+- All **R9-01..R9-05** transactional authority, lease/notification commit fencing, Radar lifecycle CAS, canonical OAuth/Quota, and real `aiagent_relay` composition hotfixes are complete with **0 unresolved P0/P1** findings.
+- All R8 deliverables are preserved without adding new features, duplicate authorities, or broad DB privileges.
+- Only true external live credentials/contracts remain outside sandbox execution (live Google OAuth Gmail tokens, live Telegram Bot token + public HTTPS webhook, live X API/account credentials).
 
-## Verification Summary
-- `tests/test_camp_h_external_channels_pg.py` + `test_db_migrations.py` + `test_r16_privacy_restore_regression.py` + `test_wave4_baseline_gate_pg.py` + `test_phase6_integration.py` (PG15): **46/46 PASS**
-- `tests/test_wave3_unified_product_e2e_pg.py` + `packages/event_ingestion/tests` + `packages/intelligence/tests` (PG15): **50/50 PASS**
-- Rust `client-transport`: **46/46 PASS** (`client/Cargo.lock` untouched)
-- `ruff check` & `ruff format --check`: **PASS** (0 errors; 582 files formatted)
-- `mypy --ignore-missing-imports` on all 16 modified Python modules: **0 errors**
-- Resource benchmark: `core-2g` disabled idle RSS **15.67 MB** (LLM calls = `0`, heavy eager imports = `[]`); `standard-4g` opt-in loaded RSS **59.85 MB** (LLM calls = `0`, heavy eager imports = `[]`).
-- 3-reviewer independent re-audit (Reviewers A/B/C): **P0 = 0, P1 = 0, P2 = 2 (owned)**.
+## Verification Summary (Local PG15 + Rust + Static Analysis)
+- `backend/tests/test_camp_h_external_channels_pg.py`: **16/16 PASSED** (R1..R7, R8-01..08, R9-01..05)
+- Combined PG15 regression (`test_camp_h_external_channels_pg.py`, `test_camp_c_radar_discovery_pg.py`, `test_db_migrations.py`, `test_r16_privacy_restore_regression.py`, `test_wave4_baseline_gate_pg.py`, `test_phase6_integration.py`, `packages/event_ingestion/tests`, `packages/intelligence/tests`): **105/105 PASSED**
+- `backend/packages/connectors/tests`: **179/179 PASSED**
+- Rust `cargo test -p client-transport`: **46/46 PASSED**
+- `ruff check` & `ruff format --check` & `mypy --ignore-missing-imports` (11 modified production modules): **0 errors**
+- `core-2g` disabled posture: **0 extra workers, 0 LLM calls, 0 eager heavy imports**
+- Immutability checks: `backend/migrations/0001..0077*` untouched, `client/Cargo.lock` untouched, other campaigns' docs untouched, Draft PR `#194` maintained (no `main` merge).
 
-## Handoff to Wave 4 Integrator & CAMP-J (`0098`)
-1. Assign final migration number to provisional `0078_camp_h_external_channels_closure.{up,down}.sql` (`APP_SCHEMA_VERSION = 78`) during Wave 4 unified integration.
-2. CAMP-J deployment verification should confirm `ops.evaluate_features("production")` keeps optional workers `DISABLED` on `core-2g` and transitions to `READY_PROD` on `standard-4g`+ only when opt-in flags, keyrings, egress proxy, and runtime attestation are all satisfied.
+## Handoff to Wave 4 Integrator & CAMP-J
+- Provisional migration `0078_camp_h_external_channels_closure.{up,down}.sql` is verified clean on up/down roundtrip (`test_db_migrations.py` 12/12 PASS) and awaits final numbering by the Wave 4 integrator.
+- CAMP-J deployment contract remains unchanged (`AIAGENT_EVENT_INGESTION_ENABLED`, `AIAGENT_EVENT_INGESTION_AUTO_WORKER`, `AIAGENT_WATCH_AUTO_DISPATCH_ENABLED`, `AIAGENT_RESOURCE_PROFILE`, `AIAGENT_EGRESS_PROXY_URL`, `AIAGENT_CONNECTOR_KEYS`, `AIAGENT_EVENT_INGESTION_SECRET_KEYS`, `AIAGENT_NOTIFICATION_SECRET_KEYS`).

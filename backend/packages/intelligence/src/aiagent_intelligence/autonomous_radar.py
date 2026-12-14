@@ -4,11 +4,12 @@ durable PostgreSQL frontier persistence, and multi-cycle iterative discovery (BE
 
 from __future__ import annotations
 
+import secrets
 import threading
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
-from typing import Any, Literal, Protocol
+from typing import Any, ClassVar, Literal, Protocol
 
 from aiagent_core.db import Database
 from aiagent_domain import sha256_hex, uuid7
@@ -1284,7 +1285,7 @@ class AutonomousDiscoveryLoop:
         eval_now = ensure_utc(now, field_name="now") or datetime.now(UTC)
         eff_deadline = ensure_utc(deadline_at, field_name="deadline_at") or (eval_now + timedelta(minutes=15))
 
-        durable_wake_claim: tuple[str, str, str] | None = None
+        durable_wake_claim: EventOrderingClaim | None = None
         if wake_envelope is not None:
             if (
                 wake_envelope.tenant_id,
@@ -1301,7 +1302,7 @@ class AutonomousDiscoveryLoop:
                 stream_kind = f"radar:{wake_envelope.provider}"
                 stream_key = f"{plan_id}:{wake_envelope.stream_id}"
                 event_key = wake_envelope.dedup_key()
-                wake_accepted, dur_reason = self.durable_ordering.claim_ordered(
+                wake_accepted, dur_reason, dur_claim = self.durable_ordering.claim_ordered_with_token(
                     tenant_id=principal.tenant_id,
                     owner_user_id=principal.owner_user_id,
                     workspace_id=principal.workspace_id,
@@ -1312,10 +1313,11 @@ class AutonomousDiscoveryLoop:
                     goal_id=goal_id,
                     expected_goal_revision=goal_revision if goal_id is not None else None,
                     plan_id=plan_id,
+                    claimed_by="autonomous-discovery-loop",
                     now=eval_now,
                 )
                 if wake_accepted:
-                    durable_wake_claim = (stream_kind, stream_key, event_key)
+                    durable_wake_claim = dur_claim
                 elif dur_reason in {"DUPLICATE_EVENT_KEY", "OUT_OF_ORDER_REVISION"}:
                     wake_reject_reason = "DUPLICATE_OR_OUT_OF_ORDER_WAKE"
                 else:
@@ -1509,9 +1511,10 @@ class AutonomousDiscoveryLoop:
             if durable_wake_claim is not None and self.durable_ordering is not None:
                 self.durable_ordering.mark_succeeded(
                     tenant_id=principal.tenant_id,
-                    stream_kind=durable_wake_claim[0],
-                    stream_key=durable_wake_claim[1],
-                    event_key=durable_wake_claim[2],
+                    stream_kind=durable_wake_claim.stream_kind,
+                    stream_key=durable_wake_claim.stream_key,
+                    event_key=durable_wake_claim.event_key,
+                    claim=durable_wake_claim,
                     now=eval_now,
                 )
             return AutonomousDiscoveryCycleResult(
@@ -1551,13 +1554,20 @@ class AutonomousDiscoveryLoop:
         adapter_cost_before = int(getattr(self.adapter, "total_cost_micro_usd", 0) or 0)
         adapter_held_before = int(getattr(self.adapter, "held_unknown_cost_micro_usd", 0) or 0)
         if durable_wake_claim is not None and self.durable_ordering is not None:
-            self.durable_ordering.mark_in_flight(
+            in_flight_ok = self.durable_ordering.mark_in_flight(
                 tenant_id=principal.tenant_id,
-                stream_kind=durable_wake_claim[0],
-                stream_key=durable_wake_claim[1],
-                event_key=durable_wake_claim[2],
+                stream_kind=durable_wake_claim.stream_kind,
+                stream_key=durable_wake_claim.stream_key,
+                event_key=durable_wake_claim.event_key,
+                claim=durable_wake_claim,
                 now=eval_now,
             )
+            if not in_flight_ok:
+                raise IntelligenceError(
+                    "RADAR_CLAIM_OR_AUTHORITY_LOST",
+                    "durable ordering CAS rejected IN_FLIGHT transition",
+                    http_status=409,
+                )
         try:
             outcome = execute_discovery_plan(
                 radar_plan,
@@ -1624,17 +1634,19 @@ class AutonomousDiscoveryLoop:
                     if accrued_held > 0:
                         self.durable_ordering.mark_unknown(
                             tenant_id=principal.tenant_id,
-                            stream_kind=durable_wake_claim[0],
-                            stream_key=durable_wake_claim[1],
-                            event_key=durable_wake_claim[2],
+                            stream_kind=durable_wake_claim.stream_kind,
+                            stream_key=durable_wake_claim.stream_key,
+                            event_key=durable_wake_claim.event_key,
+                            claim=durable_wake_claim,
                             now=eval_now,
                         )
                     else:
                         self.durable_ordering.mark_retryable_failure(
                             tenant_id=principal.tenant_id,
-                            stream_kind=durable_wake_claim[0],
-                            stream_key=durable_wake_claim[1],
-                            event_key=durable_wake_claim[2],
+                            stream_kind=durable_wake_claim.stream_kind,
+                            stream_key=durable_wake_claim.stream_key,
+                            event_key=durable_wake_claim.event_key,
+                            claim=durable_wake_claim,
                             now=eval_now,
                         )
                 except Exception:
@@ -1725,57 +1737,74 @@ class AutonomousDiscoveryLoop:
         if outcome.held_unknown_cost_micro_usd > 0:
             next_plan_json = {**next_plan_json, "heldUnknownCostMicroUsd": outcome.held_unknown_cost_micro_usd}
 
-        saved_frontier = self.frontier_store.finalize_claimed_cycle(
-            principal,
-            DiscoveryFrontierRecord(
-                frontier_id=claimed.frontier_id,
-                tenant_id=principal.tenant_id,
-                owner_user_id=principal.owner_user_id,
-                workspace_id=principal.workspace_id,
-                goal_id=goal_id,
-                goal_revision=goal_revision,
-                plan_id=plan_id,
-                cycle_number=cycle_number,
-                query_revision=query_revision,
-                strategy_version=self.strategy_version,
-                status=outcome.status,
-                slots_json=[
-                    self._slot_to_dict(
-                        s, tenant_id=principal.tenant_id, plan_id=plan_id, strategy_version=self.strategy_version
+        try:
+            saved_frontier = self.frontier_store.finalize_claimed_cycle(
+                principal,
+                DiscoveryFrontierRecord(
+                    frontier_id=claimed.frontier_id,
+                    tenant_id=principal.tenant_id,
+                    owner_user_id=principal.owner_user_id,
+                    workspace_id=principal.workspace_id,
+                    goal_id=goal_id,
+                    goal_revision=goal_revision,
+                    plan_id=plan_id,
+                    cycle_number=cycle_number,
+                    query_revision=query_revision,
+                    strategy_version=self.strategy_version,
+                    status=outcome.status,
+                    slots_json=[
+                        self._slot_to_dict(
+                            s, tenant_id=principal.tenant_id, plan_id=plan_id, strategy_version=self.strategy_version
+                        )
+                        for s in slots
+                    ],
+                    explored_slots_json=list(outcome.explored_slots),
+                    unexplored_slots_json=list(outcome.unexplored_slots),
+                    candidates_json=candidates_json,
+                    excluded_reasons_json=excluded_reasons_json,
+                    bias_warnings_json=list(outcome.bias_warnings),
+                    coverage_ratio=outcome.coverage_ratio,
+                    population_known=outcome.population_known,
+                    actual_cost_micro_usd=outcome.actual_cost_micro_usd,
+                    feedback_version=exclusions.feedback_version,
+                    next_plan_json=next_plan_json,
+                    created_at=claimed.created_at,
+                    updated_at=eval_now,
+                ),
+                expected_query_revision=query_revision,
+            )
+        except Exception:
+            if durable_wake_claim is not None and self.durable_ordering is not None:
+                try:
+                    self.durable_ordering.mark_unknown(
+                        tenant_id=principal.tenant_id,
+                        stream_kind=durable_wake_claim.stream_kind,
+                        stream_key=durable_wake_claim.stream_key,
+                        event_key=durable_wake_claim.event_key,
+                        claim=durable_wake_claim,
+                        now=eval_now,
                     )
-                    for s in slots
-                ],
-                explored_slots_json=list(outcome.explored_slots),
-                unexplored_slots_json=list(outcome.unexplored_slots),
-                candidates_json=candidates_json,
-                excluded_reasons_json=excluded_reasons_json,
-                bias_warnings_json=list(outcome.bias_warnings),
-                coverage_ratio=outcome.coverage_ratio,
-                population_known=outcome.population_known,
-                actual_cost_micro_usd=outcome.actual_cost_micro_usd,
-                feedback_version=exclusions.feedback_version,
-                next_plan_json=next_plan_json,
-                created_at=claimed.created_at,
-                updated_at=eval_now,
-            ),
-            expected_query_revision=query_revision,
-        )
+                except Exception:
+                    pass
+            raise
 
         if durable_wake_claim is not None and self.durable_ordering is not None:
             if outcome.held_unknown_cost_micro_usd > 0:
                 self.durable_ordering.mark_unknown(
                     tenant_id=principal.tenant_id,
-                    stream_kind=durable_wake_claim[0],
-                    stream_key=durable_wake_claim[1],
-                    event_key=durable_wake_claim[2],
+                    stream_kind=durable_wake_claim.stream_kind,
+                    stream_key=durable_wake_claim.stream_key,
+                    event_key=durable_wake_claim.event_key,
+                    claim=durable_wake_claim,
                     now=eval_now,
                 )
             else:
                 self.durable_ordering.mark_succeeded(
                     tenant_id=principal.tenant_id,
-                    stream_kind=durable_wake_claim[0],
-                    stream_key=durable_wake_claim[1],
-                    event_key=durable_wake_claim[2],
+                    stream_kind=durable_wake_claim.stream_kind,
+                    stream_key=durable_wake_claim.stream_key,
+                    event_key=durable_wake_claim.event_key,
+                    claim=durable_wake_claim,
                     now=eval_now,
                 )
 
@@ -1856,17 +1885,40 @@ class AutonomousDiscoveryPlanner:
         return approved_by_human
 
 
+@dataclass(frozen=True)
+class EventOrderingClaim:
+    """Durable CAS claim lease token returned by PostgresEventOrderingAuthority (R9-03)."""
+
+    tenant_id: str
+    owner_user_id: str
+    workspace_id: str
+    stream_kind: str
+    stream_key: str
+    event_key: str
+    claim_token: str
+    claim_epoch: int
+    goal_id: str | None
+    goal_revision: int | None
+    restore_incarnation: int
+
+
 class PostgresEventOrderingAuthority:
-    """Durable PostgreSQL CAS event ordering, deduplication, and Goal revision authority (R6/R8-08 / SPEC-GAP-0064).
+    """Durable PostgreSQL CAS event ordering, deduplication, and Goal revision authority (R6/R8-08/R9-03 / SPEC-GAP-0064).
 
     - Enforces strict DB persistent_goals revision & non-terminal/non-paused state when goal_id is bound.
     - Enforces restore_incarnation fence from agent.schema_control.
-    - Allows distinct events at the same goal/stream revision while strictly rejecting out-of-order revisions
-      (revision < last_revision) and duplicate event keys.
-    - Persists lifecycle states (CLAIMED -> IN_FLIGHT -> SUCCEEDED | RETRYABLE_FAILURE | UNKNOWN),
-      allowing bounded safe retry ONLY from RETRYABLE_FAILURE and never re-executing SUCCEEDED or UNKNOWN.
-    - Preserves watermark high-water marks across TTL purge of seen_keys so expired keys never reset ordering.
+    - Binds (owner_user_id, workspace_id, goal_id, goal_revision, restore_incarnation, claim_token, claim_epoch)
+      to every state transition via expected-state CAS so stale workers can NEVER overwrite SUCCEEDED/UNKNOWN.
+    - Re-verifies watermark, owner/workspace, goal revision, and restore_incarnation on RETRYABLE_FAILURE reclaim.
+    - Protects undetermined effects (CLAIMED/IN_FLIGHT/UNKNOWN) from TTL purge so they are never re-executed.
     """
+
+    _ALLOWED_TRANSITIONS: ClassVar[dict[str, tuple[str, ...]]] = {
+        "IN_FLIGHT": ("CLAIMED",),
+        "SUCCEEDED": ("CLAIMED", "IN_FLIGHT"),
+        "RETRYABLE_FAILURE": ("CLAIMED", "IN_FLIGHT"),
+        "UNKNOWN": ("CLAIMED", "IN_FLIGHT"),
+    }
 
     def __init__(self, db: Database) -> None:
         self._db = db
@@ -1886,21 +1938,63 @@ class PostgresEventOrderingAuthority:
         plan_id: str | None = None,
         expected_restore_incarnation: int | None = None,
         allow_same_revision_distinct_events: bool = True,
+        claimed_by: str | None = None,
         ttl_days: int = 90,
         now: datetime | None = None,
     ) -> tuple[bool, str]:
+        ok, reason, _ = self.claim_ordered_with_token(
+            tenant_id=tenant_id,
+            owner_user_id=owner_user_id,
+            workspace_id=workspace_id,
+            stream_kind=stream_kind,
+            stream_key=stream_key,
+            event_key=event_key,
+            revision=revision,
+            goal_id=goal_id,
+            expected_goal_revision=expected_goal_revision,
+            plan_id=plan_id,
+            expected_restore_incarnation=expected_restore_incarnation,
+            allow_same_revision_distinct_events=allow_same_revision_distinct_events,
+            claimed_by=claimed_by,
+            ttl_days=ttl_days,
+            now=now,
+        )
+        return ok, reason
+
+    def claim_ordered_with_token(
+        self,
+        *,
+        tenant_id: str,
+        owner_user_id: str,
+        workspace_id: str,
+        stream_kind: str,
+        stream_key: str,
+        event_key: str,
+        revision: int,
+        goal_id: str | None = None,
+        expected_goal_revision: int | None = None,
+        plan_id: str | None = None,
+        expected_restore_incarnation: int | None = None,
+        allow_same_revision_distinct_events: bool = True,
+        claimed_by: str | None = None,
+        ttl_days: int = 90,
+        now: datetime | None = None,
+    ) -> tuple[bool, str, EventOrderingClaim | None]:
         if revision < 0:
-            return False, "INVALID_REVISION"
+            return False, "INVALID_REVISION", None
         eval_now = (now or datetime.now(UTC)).astimezone(UTC)
         exp = eval_now + timedelta(days=max(1, min(int(ttl_days), 365)))
         sk = stream_kind[:64]
         skey = stream_key[:256]
         ekey = event_key[:256]
+        worker_label = (claimed_by or "radar-worker")[:128]
+        token = secrets.token_hex(16)
+
         with self._db.tx(tenant=tenant_id) as conn:
             inc_row = conn.execute("SELECT restore_incarnation FROM agent.schema_control").fetchone()
             cur_incarnation = int(inc_row["restore_incarnation"]) if inc_row is not None else 1
             if expected_restore_incarnation is not None and int(expected_restore_incarnation) != cur_incarnation:
-                return False, "RESTORE_INCARNATION_MISMATCH"
+                return False, "RESTORE_INCARNATION_MISMATCH", None
 
             resolved_goal_rev: int | None = None
             if goal_id is not None:
@@ -1916,24 +2010,25 @@ class PostgresEventOrderingAuthority:
                     (tenant_id, goal_id, owner_user_id, workspace_id),
                 ).fetchone()
                 if grow is None:
-                    return False, "GOAL_NOT_FOUND"
+                    return False, "GOAL_NOT_FOUND", None
                 gstate = str(grow["state"] or "").upper()
                 if gstate in ("CANCELLED", "COMPLETED", "FAILED"):
-                    return False, "GOAL_TERMINAL"
+                    return False, "GOAL_TERMINAL", None
                 if gstate == "PAUSED":
-                    return False, "GOAL_PAUSED"
+                    return False, "GOAL_PAUSED", None
                 db_goal_rev = int(grow["revision"])
                 if expected_goal_revision is not None:
                     if int(expected_goal_revision) != db_goal_rev:
-                        return False, "STALE_GOAL_REVISION"
+                        return False, "STALE_GOAL_REVISION", None
                 elif int(revision) < db_goal_rev:
-                    return False, "STALE_GOAL_REVISION"
+                    return False, "STALE_GOAL_REVISION", None
                 resolved_goal_rev = db_goal_rev
 
-            # Check existing seen key lifecycle first (supports safe retry from RETRYABLE_FAILURE).
+            # Check existing seen key lifecycle first (supports safe retry from RETRYABLE_FAILURE with full re-verification).
             existing_seen = conn.execute(
                 """
-                SELECT state, attempt_count, restore_incarnation
+                SELECT state, owner_user_id::text, workspace_id::text, goal_id::text,
+                       goal_revision, attempt_count, restore_incarnation, claim_epoch
                   FROM agent.event_ordering_seen_keys
                  WHERE tenant_id = %s::uuid AND stream_kind = %s AND stream_key = %s AND event_key = %s
                    FOR UPDATE
@@ -1941,29 +2036,96 @@ class PostgresEventOrderingAuthority:
                 (tenant_id, sk, skey, ekey),
             ).fetchone()
             if existing_seen is not None:
+                if str(existing_seen["owner_user_id"]) != str(owner_user_id) or str(
+                    existing_seen["workspace_id"]
+                ) != str(workspace_id):
+                    return False, "SCOPE_MISMATCH", None
                 st = str(existing_seen["state"] or "SUCCEEDED")
                 if st == "RETRYABLE_FAILURE":
-                    conn.execute(
+                    # R9-03: Re-verify restore_incarnation, goal_id/goal_revision, and watermark before reclaim!
+                    if int(existing_seen["restore_incarnation"]) != cur_incarnation:
+                        return False, "RESTORE_INCARNATION_MISMATCH", None
+                    stored_gid = existing_seen.get("goal_id")
+                    stored_grev = existing_seen.get("goal_revision")
+                    if stored_gid is not None:
+                        if str(stored_gid) != str(goal_id or ""):
+                            return False, "GOAL_MISMATCH", None
+                        if (
+                            stored_grev is not None
+                            and resolved_goal_rev is not None
+                            and int(stored_grev) != int(resolved_goal_rev)
+                        ):
+                            return False, "STALE_GOAL_REVISION", None
+                    wm_cur = conn.execute(
+                        """
+                        SELECT last_revision, owner_user_id::text, workspace_id::text, restore_incarnation
+                          FROM agent.event_ordering_watermarks
+                         WHERE tenant_id = %s::uuid AND stream_kind = %s AND stream_key = %s
+                           FOR SHARE
+                        """,
+                        (tenant_id, sk, skey),
+                    ).fetchone()
+                    if wm_cur is not None:
+                        if str(wm_cur["owner_user_id"]) != str(owner_user_id) or str(wm_cur["workspace_id"]) != str(
+                            workspace_id
+                        ):
+                            return False, "SCOPE_MISMATCH", None
+                        if int(wm_cur["restore_incarnation"]) > cur_incarnation:
+                            return False, "RESTORE_INCARNATION_MISMATCH", None
+                        wm_rev = int(wm_cur["last_revision"])
+                        if int(revision) < wm_rev or (
+                            not allow_same_revision_distinct_events and int(revision) == wm_rev
+                        ):
+                            return False, "OUT_OF_ORDER_REVISION", None
+
+                    cur_epoch = int(existing_seen.get("claim_epoch") or 1)
+                    reclaimed = conn.execute(
                         """
                         UPDATE agent.event_ordering_seen_keys
                            SET state = 'CLAIMED',
+                               claim_token = %s,
+                               claim_epoch = claim_epoch + 1,
+                               claimed_by = %s,
                                attempt_count = attempt_count + 1,
                                restore_incarnation = %s,
                                updated_at = %s,
                                expires_at = %s
-                         WHERE tenant_id = %s::uuid AND stream_kind = %s AND stream_key = %s AND event_key = %s
+                         WHERE tenant_id = %s::uuid
+                           AND stream_kind = %s
+                           AND stream_key = %s
+                           AND event_key = %s
+                           AND state = 'RETRYABLE_FAILURE'
+                           AND claim_epoch = %s
+                        RETURNING claim_epoch
                         """,
-                        (cur_incarnation, eval_now, exp, tenant_id, sk, skey, ekey),
+                        (token, worker_label, cur_incarnation, eval_now, exp, tenant_id, sk, skey, ekey, cur_epoch),
+                    ).fetchone()
+                    if reclaimed is None:
+                        return False, "EVENT_IN_FLIGHT", None
+                    return (
+                        True,
+                        "RETRY_CLAIMED",
+                        EventOrderingClaim(
+                            tenant_id=tenant_id,
+                            owner_user_id=owner_user_id,
+                            workspace_id=workspace_id,
+                            stream_kind=sk,
+                            stream_key=skey,
+                            event_key=ekey,
+                            claim_token=token,
+                            claim_epoch=int(reclaimed["claim_epoch"]),
+                            goal_id=goal_id,
+                            goal_revision=resolved_goal_rev,
+                            restore_incarnation=cur_incarnation,
+                        ),
                     )
-                    return True, "RETRY_CLAIMED"
                 if st == "UNKNOWN":
-                    return False, "EVENT_EFFECT_UNKNOWN"
+                    return False, "EVENT_EFFECT_UNKNOWN", None
                 if st in ("CLAIMED", "IN_FLIGHT"):
-                    return False, "EVENT_IN_FLIGHT"
-                return False, "DUPLICATE_EVENT_KEY"
+                    return False, "EVENT_IN_FLIGHT", None
+                return False, "DUPLICATE_EVENT_KEY", None
 
-            # Atomic watermark CAS: allow distinct events at the same revision when enabled,
-            # strictly reject out-of-order revisions (< last_revision).
+            # Atomic watermark CAS: verify owner/workspace match and monotonic revision/incarnation.
             op = "<=" if allow_same_revision_distinct_events else "<"
             wm = conn.execute(
                 f"""
@@ -1980,7 +2142,9 @@ class PostgresEventOrderingAuthority:
                        restore_incarnation = EXCLUDED.restore_incarnation,
                        updated_at = EXCLUDED.updated_at,
                        expires_at = EXCLUDED.expires_at
-                 WHERE agent.event_ordering_watermarks.last_revision {op} EXCLUDED.last_revision
+                 WHERE agent.event_ordering_watermarks.owner_user_id = EXCLUDED.owner_user_id
+                   AND agent.event_ordering_watermarks.workspace_id = EXCLUDED.workspace_id
+                   AND agent.event_ordering_watermarks.last_revision {op} EXCLUDED.last_revision
                    AND agent.event_ordering_watermarks.restore_incarnation <= EXCLUDED.restore_incarnation
                 RETURNING last_revision
                 """,
@@ -2000,18 +2164,18 @@ class PostgresEventOrderingAuthority:
                 ),
             ).fetchone()
             if wm is None:
-                return False, "OUT_OF_ORDER_REVISION"
+                return False, "OUT_OF_ORDER_REVISION", None
 
             seen = conn.execute(
                 """
                 INSERT INTO agent.event_ordering_seen_keys(
                   tenant_id, owner_user_id, workspace_id, stream_kind, stream_key, event_key, revision,
-                  state, plan_id, goal_id, goal_revision, restore_incarnation, attempt_count,
-                  created_at, updated_at, expires_at
+                  state, claim_token, claim_epoch, claimed_by, plan_id, goal_id, goal_revision,
+                  restore_incarnation, attempt_count, created_at, updated_at, expires_at
                 )
-                VALUES (%s::uuid, %s::uuid, %s::uuid, %s, %s, %s, %s, 'CLAIMED', %s, %s::uuid, %s, %s, 1, %s, %s, %s)
+                VALUES (%s::uuid, %s::uuid, %s::uuid, %s, %s, %s, %s, 'CLAIMED', %s, 1, %s, %s, %s::uuid, %s, %s, 1, %s, %s, %s)
                 ON CONFLICT DO NOTHING
-                RETURNING event_key
+                RETURNING claim_epoch
                 """,
                 (
                     tenant_id,
@@ -2021,6 +2185,8 @@ class PostgresEventOrderingAuthority:
                     skey,
                     ekey,
                     int(revision),
+                    token,
+                    worker_label,
                     plan_id[:128] if plan_id else None,
                     goal_id,
                     resolved_goal_rev,
@@ -2031,8 +2197,24 @@ class PostgresEventOrderingAuthority:
                 ),
             ).fetchone()
             if seen is None:
-                return False, "DUPLICATE_EVENT_KEY"
-        return True, "ACCEPTED"
+                return False, "DUPLICATE_EVENT_KEY", None
+        return (
+            True,
+            "ACCEPTED",
+            EventOrderingClaim(
+                tenant_id=tenant_id,
+                owner_user_id=owner_user_id,
+                workspace_id=workspace_id,
+                stream_kind=sk,
+                stream_key=skey,
+                event_key=ekey,
+                claim_token=token,
+                claim_epoch=int(seen["claim_epoch"]),
+                goal_id=goal_id,
+                goal_revision=resolved_goal_rev,
+                restore_incarnation=cur_incarnation,
+            ),
+        )
 
     def _transition_state(
         self,
@@ -2042,26 +2224,108 @@ class PostgresEventOrderingAuthority:
         stream_key: str,
         event_key: str,
         new_state: str,
+        claim: EventOrderingClaim | None = None,
+        claim_token: str | None = None,
+        claim_epoch: int | None = None,
+        owner_user_id: str | None = None,
+        workspace_id: str | None = None,
+        goal_id: str | None = None,
+        expected_goal_revision: int | None = None,
+        expected_restore_incarnation: int | None = None,
+        expected_states: tuple[str, ...] | None = None,
+        verify_goal_active: bool = False,
         now: datetime | None = None,
     ) -> bool:
+        """Expected-state + claim_token/claim_epoch + scope/goal/incarnation CAS state transition (R9-03)."""
         eval_now = (now or datetime.now(UTC)).astimezone(UTC)
+        eff_token = claim.claim_token if claim is not None else claim_token
+        eff_epoch = claim.claim_epoch if claim is not None else claim_epoch
+        eff_owner = claim.owner_user_id if claim is not None else owner_user_id
+        eff_ws = claim.workspace_id if claim is not None else workspace_id
+        eff_gid = claim.goal_id if claim is not None else goal_id
+        eff_grev = claim.goal_revision if claim is not None else expected_goal_revision
+        eff_inc = claim.restore_incarnation if claim is not None else expected_restore_incarnation
+        allowed_prev = expected_states or self._ALLOWED_TRANSITIONS.get(new_state, ("CLAIMED", "IN_FLIGHT"))
+
         with self._db.tx(tenant=tenant_id) as conn:
+            if eff_inc is not None:
+                inc_row = conn.execute("SELECT restore_incarnation FROM agent.schema_control").fetchone()
+                cur_inc = int(inc_row["restore_incarnation"]) if inc_row is not None else 1
+                if cur_inc != int(eff_inc):
+                    return False
+
+            if verify_goal_active and eff_gid is not None and eff_owner is not None and eff_ws is not None:
+                grow = conn.execute(
+                    """
+                    SELECT revision, state
+                      FROM agent.persistent_goals
+                     WHERE tenant_id = %s::uuid
+                       AND id = %s::uuid
+                       AND owner_user_id = %s::uuid
+                       AND workspace_id = %s::uuid
+                    """,
+                    (tenant_id, eff_gid, eff_owner, eff_ws),
+                ).fetchone()
+                if grow is None:
+                    return False
+                gstate = str(grow["state"] or "").upper()
+                if gstate in ("CANCELLED", "COMPLETED", "FAILED", "PAUSED"):
+                    return False
+                if eff_grev is not None and int(grow["revision"]) != int(eff_grev):
+                    return False
+
+            clauses = [
+                "tenant_id = %s::uuid",
+                "stream_kind = %s",
+                "stream_key = %s",
+                "event_key = %s",
+                "state = ANY(%s)",
+            ]
+            params: list[Any] = [
+                new_state,
+                eval_now,
+                tenant_id,
+                stream_kind[:64],
+                stream_key[:256],
+                event_key[:256],
+                list(allowed_prev),
+            ]
+            if eff_token is not None:
+                clauses.append("claim_token = %s")
+                params.append(eff_token)
+            if eff_epoch is not None:
+                clauses.append("claim_epoch = %s")
+                params.append(int(eff_epoch))
+            if eff_owner is not None:
+                clauses.append("owner_user_id = %s::uuid")
+                params.append(eff_owner)
+            if eff_ws is not None:
+                clauses.append("workspace_id = %s::uuid")
+                params.append(eff_ws)
+            if eff_gid is not None:
+                clauses.append("goal_id = %s::uuid")
+                params.append(eff_gid)
+            if eff_inc is not None:
+                clauses.append("restore_incarnation = %s")
+                params.append(int(eff_inc))
+
             res = conn.execute(
-                """
-                UPDATE agent.event_ordering_seen_keys
-                   SET state = %s,
-                       updated_at = %s
-                 WHERE tenant_id = %s::uuid
-                   AND stream_kind = %s
-                   AND stream_key = %s
-                   AND event_key = %s
-                """,
-                (new_state, eval_now, tenant_id, stream_kind[:64], stream_key[:256], event_key[:256]),
+                f"UPDATE agent.event_ordering_seen_keys SET state = %s, updated_at = %s WHERE {' AND '.join(clauses)}",
+                tuple(params),
             )
         return int(res.rowcount or 0) > 0
 
     def mark_in_flight(
-        self, *, tenant_id: str, stream_kind: str, stream_key: str, event_key: str, now: datetime | None = None
+        self,
+        *,
+        tenant_id: str,
+        stream_kind: str,
+        stream_key: str,
+        event_key: str,
+        claim: EventOrderingClaim | None = None,
+        claim_token: str | None = None,
+        claim_epoch: int | None = None,
+        now: datetime | None = None,
     ) -> bool:
         return self._transition_state(
             tenant_id=tenant_id,
@@ -2069,11 +2333,24 @@ class PostgresEventOrderingAuthority:
             stream_key=stream_key,
             event_key=event_key,
             new_state="IN_FLIGHT",
+            claim=claim,
+            claim_token=claim_token,
+            claim_epoch=claim_epoch,
+            verify_goal_active=True,
             now=now,
         )
 
     def mark_succeeded(
-        self, *, tenant_id: str, stream_kind: str, stream_key: str, event_key: str, now: datetime | None = None
+        self,
+        *,
+        tenant_id: str,
+        stream_kind: str,
+        stream_key: str,
+        event_key: str,
+        claim: EventOrderingClaim | None = None,
+        claim_token: str | None = None,
+        claim_epoch: int | None = None,
+        now: datetime | None = None,
     ) -> bool:
         return self._transition_state(
             tenant_id=tenant_id,
@@ -2081,11 +2358,24 @@ class PostgresEventOrderingAuthority:
             stream_key=stream_key,
             event_key=event_key,
             new_state="SUCCEEDED",
+            claim=claim,
+            claim_token=claim_token,
+            claim_epoch=claim_epoch,
+            verify_goal_active=False,
             now=now,
         )
 
     def mark_retryable_failure(
-        self, *, tenant_id: str, stream_kind: str, stream_key: str, event_key: str, now: datetime | None = None
+        self,
+        *,
+        tenant_id: str,
+        stream_kind: str,
+        stream_key: str,
+        event_key: str,
+        claim: EventOrderingClaim | None = None,
+        claim_token: str | None = None,
+        claim_epoch: int | None = None,
+        now: datetime | None = None,
     ) -> bool:
         return self._transition_state(
             tenant_id=tenant_id,
@@ -2093,11 +2383,24 @@ class PostgresEventOrderingAuthority:
             stream_key=stream_key,
             event_key=event_key,
             new_state="RETRYABLE_FAILURE",
+            claim=claim,
+            claim_token=claim_token,
+            claim_epoch=claim_epoch,
+            verify_goal_active=False,
             now=now,
         )
 
     def mark_unknown(
-        self, *, tenant_id: str, stream_kind: str, stream_key: str, event_key: str, now: datetime | None = None
+        self,
+        *,
+        tenant_id: str,
+        stream_kind: str,
+        stream_key: str,
+        event_key: str,
+        claim: EventOrderingClaim | None = None,
+        claim_token: str | None = None,
+        claim_epoch: int | None = None,
+        now: datetime | None = None,
     ) -> bool:
         return self._transition_state(
             tenant_id=tenant_id,
@@ -2105,15 +2408,21 @@ class PostgresEventOrderingAuthority:
             stream_key=stream_key,
             event_key=event_key,
             new_state="UNKNOWN",
+            claim=claim,
+            claim_token=claim_token,
+            claim_epoch=claim_epoch,
+            verify_goal_active=False,
             now=now,
         )
 
     def purge_expired(self, *, now: datetime | None = None, purge_watermarks: bool = False) -> tuple[int, int]:
-        """Purge expired seen_keys while preserving watermark high-water marks by default (R8-08)."""
+        """Purge expired terminal seen_keys while protecting undetermined effects (CLAIMED/IN_FLIGHT/UNKNOWN) and watermarks (R8-08/R9-03)."""
         eval_now = (now or datetime.now(UTC)).astimezone(UTC)
         with self._db.tx() as conn:
             r1 = conn.execute(
-                "DELETE FROM agent.event_ordering_seen_keys WHERE expires_at <= %s",
+                "DELETE FROM agent.event_ordering_seen_keys"
+                " WHERE expires_at <= %s"
+                "   AND state NOT IN ('CLAIMED', 'IN_FLIGHT', 'UNKNOWN')",
                 (eval_now,),
             )
             wm_deleted = 0

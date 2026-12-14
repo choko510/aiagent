@@ -11,3 +11,8 @@
 - **Verification**:
   - `test_r6_r7_durable_ordering_goal_authority_retention_privacy_erasure_and_rls_pg` & `test_r8_08_durable_ordering_lifecycle_retry_restore_and_purge_pg` PASSED on PG15.
   - `test_db_migrations.py`, `test_r16_privacy_restore_regression.py`, `test_wave4_baseline_gate_pg.py`, `test_phase6_integration.py`: ALL PASSED (46/46 combined with `test_camp_h_external_channels_pg.py`).
+
+## R9-03 Radar Lifecycle CAS & Undetermined Effect Protection
+- `PostgresEventOrderingAuthority` adds `claim_token`, `claim_epoch`, `claimed_by` (`0078` migration) and `claim_ordered_with_token(...)` with expected-state + token/epoch + `owner_user_id`/`workspace_id`/`goal_id`/`restore_incarnation` CAS on all transitions (`CLAIMED -> IN_FLIGHT -> SUCCEEDED|RETRYABLE_FAILURE|UNKNOWN`).
+- `RETRYABLE_FAILURE` reclaim re-verifies owner/workspace, `restore_incarnation`, `goal_id`/`goal_revision`, and `event_ordering_watermarks`; stale workers cannot overwrite `SUCCEEDED`/`UNKNOWN`; `purge_expired` excludes `CLAIMED`, `IN_FLIGHT`, and `UNKNOWN`.
+- Wired into both `IntelligenceService.run_radar` and `AutonomousDiscoveryLoop.run_cycle` and verified on PG15 in `test_r9_03_radar_lifecycle_cas_run_radar_and_autonomous_loop_pg`.

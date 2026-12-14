@@ -1,5 +1,5 @@
 {
-  "campaign": "CAMP-H-R8",
+  "campaign": "CAMP-H-R9",
   "requirements": [
     {
       "req": "R8-01",
@@ -60,6 +60,37 @@
       "id": "Artifacts & CI",
       "status": "VERIFIED_PRODUCT_PATH",
       "summary": "All 12 docs synced, 3-reviewer independent re-audit P0=0/P1=0, PG15 E2E & core regressions PASS, ruff/mypy PASS, Draft PR #194 CI verified."
+    },
+    {
+      "req": "R9-01",
+      "id": "Telegram Transactional Command Authority",
+      "status": "VERIFIED_PRODUCT_PATH",
+      "summary": "Atomic single-TX (_TxScopedDb SAVEPOINT) locks pairing/bot FOR SHARE + inbox FOR UPDATE (claim_epoch/claimed_by/payload_digest) + callback FOR UPDATE + canonical command execution + callback consumption + EXECUTED/reply_status=PENDING; blocks stale generation rebind and payload tampering; reconciles PENDING replies while never blindly resending UNKNOWN."
+    },
+    {
+      "req": "R9-02",
+      "id": "Poll Lease & Notification Commit Fence",
+      "status": "VERIFIED_PRODUCT_PATH",
+      "summary": "Lease/cursor checks use real DB now() instead of poll-start timestamp; record_ingress_receipt locks subscription FOR UPDATE and verifies enabled/generation/lease/restore_incarnation in the same transaction; pg_advisory_xact_lock commit fence closes subscription-update vs notification-enqueue race and verifies explicit binding without fallback."
+    },
+    {
+      "req": "R9-03",
+      "id": "Radar Lifecycle CAS",
+      "status": "VERIFIED_PRODUCT_PATH",
+      "summary": "PostgresEventOrderingAuthority enforces claim_token/claim_epoch + expected-state CAS bound to owner/workspace/goal/restore_incarnation; RETRYABLE_FAILURE reclaim re-verifies watermark/goal/restore; stale workers cannot overwrite SUCCEEDED/UNKNOWN; purge excludes CLAIMED/IN_FLIGHT/UNKNOWN; wired into both IntelligenceService.run_radar and AutonomousDiscoveryLoop."
+    },
+    {
+      "req": "R9-04",
+      "id": "Canonical OAuth & Quota",
+      "status": "VERIFIED_PRODUCT_PATH",
+      "summary": "PostgresVaultGmailCredentialResolver integrates single-flight OAuth refresh (claim_refresh_slot -> mid-refresh connection/credential revocation check -> AEAD seal -> cas_rotate_sealed_credential); CampFQuotaPort rejects unknown providers in production (no silent free fallback) and rejects 0-cost commercial X operations."
+    },
+    {
+      "req": "R9-05",
+      "id": "Production Composition & Evidence",
+      "status": "VERIFIED_PRODUCT_PATH",
+      "summary": "Booted real relay_main._build_optional_runners + EventWorkerSupervisor + CampFQuotaPort under real aiagent_relay DB role with narrow quota grants (BE-P1-3 strictly preserved: vault/notification_bindings denied); 16/16 CAMP-H PG15, 105/105 full PG15 regression, 179/179 connectors unit, 46/46 Rust client-transport, ruff & mypy 0 errors."
     }
-  ]
+  ],
+  "verdict": "CAMP_H_R9_READY_FOR_WAVE4_INTEGRATION"
 }

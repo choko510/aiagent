@@ -13,3 +13,9 @@
   - `TelegramPollingWorker` wired into `EventWorkerSupervisor` with strict webhook/polling mutual exclusion and bounded backoff.
   - Added `/v1/channels/telegram/bot/webhook/register` and `/v1/channels/telegram/bot/revoke` routes; updated `client/crates/client-transport/src/telegram.rs` (46/46 Rust tests PASS; `client/Cargo.lock` untouched).
 - **External Gate**: Live Telegram Bot API token and public HTTPS webhook endpoint remain external gates.
+
+## R9-01 Transactional Command Authority & Reply Reconciliation
+- `_TxScopedDb` SAVEPOINT adapter commits pairing/bot `FOR SHARE` verification, `telegram_seen_updates` `FOR UPDATE` claim (`claim_epoch`, `claimed_by`, `payload_digest`), callback `FOR UPDATE` verification, canonical `commands.*` execution, callback consumption (`consumed_at`, `decision_applied_at`), and inbox `EXECUTED` + `reply_status='PENDING'` + `pending_reply_text` in a single PostgreSQL transaction.
+- Composite inbox identity `(tenant_id, bot_ref, chat_id, update_id, payload_digest)` rejects tampered replay payloads (`UPDATE_PAYLOAD_DIGEST_MISMATCH`) and forbids rebinding old updates to newer `pairing_generation` / `bot_config_generation` (`STALE_GENERATION_REBIND_FORBIDDEN`).
+- CAS reply state transitions (`PENDING -> SENT|FAILED|UNKNOWN|SKIPPED`) and `reconcile_pending_replies()` (wired into `TelegramPollingWorker.poll_bot_once`) retry only durable `PENDING` replies on still-active pairings and never blindly resend `UNKNOWN`.
+- Verified on PG15 in `test_r9_01_telegram_transactional_authority_claim_epoch_and_reply_reconcile_pg`.

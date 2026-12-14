@@ -1425,7 +1425,15 @@ class XAutonomousMonitorService:
         _q_res_id: str | None = None
         _q_provider = str(sub.provider_id or "x_research")
         _q_op = f"x_monitor.{sub.monitor_kind}"
-        _q_cost_micro_usd = 5000 if _q_provider == "official_x_api" else 0
+        # R9-04: Never use 0 estimated cost for paid X providers; only truly free community transports (twifork/twscrape) are 0.
+        if _q_provider == "official_x_api":
+            _q_cost_micro_usd = 5000
+        elif _q_provider == "x_research":
+            _q_cost_micro_usd = 2500
+        elif _q_provider in ("twifork", "twscrape"):
+            _q_cost_micro_usd = 0
+        else:
+            _q_cost_micro_usd = 5000
         if self._quota_port is not None:
             reserve_fn = getattr(self._quota_port, "reserve_operation", None)
             if callable(reserve_fn):

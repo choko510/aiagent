@@ -640,6 +640,7 @@ class PollCoordinator:
         fenced = any(
             x is not None for x in (lease_owner, lease_epoch, expected_generation, expected_restore_incarnation)
         )
+        # R9-02: Never reuse poll-start timestamp for lease expiry; pass explicit `now` only when caller pinned a test clock, else None -> DB now().
         if fenced and callable(verify_fn):
             ok_lease, lease_reason = verify_fn(
                 tenant_id,
@@ -648,7 +649,7 @@ class PollCoordinator:
                 expected_lease_owner=lease_owner,
                 expected_lease_epoch=lease_epoch,
                 expected_restore_incarnation=expected_restore_incarnation,
-                now=eval_now,
+                now=now,
             )
             if not ok_lease:
                 return {"polled": False, "fenced": True, "reason": lease_reason, "enqueued": 0}
@@ -661,7 +662,7 @@ class PollCoordinator:
         enqueued = 0
         duplicates = 0
         for ev in result.events:
-            # R8-07: Re-verify lease, subscription generation, active status, and restore incarnation before accepting.
+            # R9-02: Verify lease/generation/incarnation against real DB clock AND execute authority check + ingress receipt save in ONE tx.
             if fenced and callable(verify_fn):
                 ok_lease, lease_reason = verify_fn(
                     tenant_id,
@@ -670,7 +671,7 @@ class PollCoordinator:
                     expected_lease_owner=lease_owner,
                     expected_lease_epoch=lease_epoch,
                     expected_restore_incarnation=expected_restore_incarnation,
-                    now=eval_now,
+                    now=now,
                 )
                 if not ok_lease:
                     return {
@@ -681,16 +682,26 @@ class PollCoordinator:
                         "duplicates": duplicates,
                         "cursorAdvanced": False,
                     }
-            # R8-02 / R8-07: If event persistence raises, never advance cursor.
-            outcome = self._service.ingest_normalized_event(sub, ev, now=eval_now)
+            # R8-02 / R9-02: Atomic same-tx authority + receipt persistence; if rejected or raises, never advance cursor.
+            outcome = self._service.ingest_normalized_event(
+                sub,
+                ev,
+                expected_generation=eff_gen if fenced else None,
+                expected_lease_owner=lease_owner,
+                expected_lease_epoch=lease_epoch,
+                expected_restore_incarnation=expected_restore_incarnation,
+                now=now,
+            )
             if outcome == "accepted":
                 enqueued += 1
             elif outcome == "duplicate":
                 duplicates += 1
             elif outcome not in ("accepted", "duplicate"):
                 return {
-                    "polled": True,
+                    "polled": not fenced,
+                    "fenced": fenced,
                     "coverage": "partial",
+                    "reason": "INGRESS_AUTHORITY_FENCED" if fenced else f"EVENT_ACCEPT_REJECTED:{outcome}",
                     "errorCode": f"EVENT_ACCEPT_REJECTED:{outcome}",
                     "enqueued": enqueued,
                     "duplicates": duplicates,
@@ -710,7 +721,7 @@ class PollCoordinator:
             expected_lease_owner=lease_owner,
             expected_lease_epoch=lease_epoch,
             expected_restore_incarnation=expected_restore_incarnation,
-            now=eval_now,
+            now=now,
         )
         if updated is False:
             return {

@@ -986,18 +986,29 @@ class PostgresVaultGmailCredentialResolver(GmailCredentialResolver):
                 except ValueError:
                     exp_dt = None
             if exp_dt is not None and exp_dt <= now + timedelta(seconds=30):
-                refreshed = self._refresh_oauth_token(
-                    tenant_id=tenant_id,
-                    owner_user_id=owner_user_id,
-                    workspace_id=workspace_id,
-                    refresh_token=mat.refresh_token_value(),
-                    client_id=mat.client_id,
-                    client_secret=mat.client_secret_value(),
-                    credential_ref=meta.credential_ref,
+                ref_status, refreshed_tok, refreshed_exp = self._refresh_oauth_token_single_flight(
+                    store=store,
+                    crypto=crypto,
+                    scope=scope,
+                    meta=meta,
+                    mat=mat,
+                    required_scope=GMAIL_READONLY_SCOPE,
+                    account_id=account_id,
                 )
-                if not refreshed:
+                if ref_status == "REVOKED":
+                    return GmailAuthGrant(
+                        access_token="",
+                        granted_scopes=scopes,
+                        consent_granted=False,
+                        revoked=True,
+                        account_id=account_id,
+                        credential_ref=meta.credential_ref,
+                    )
+                if ref_status != "OK" or not refreshed_tok:
                     return None
-                access_token = refreshed
+                access_token = refreshed_tok
+                if refreshed_exp is not None:
+                    exp_dt = refreshed_exp
 
             if not access_token:
                 return None
@@ -1015,33 +1026,138 @@ class PostgresVaultGmailCredentialResolver(GmailCredentialResolver):
             _LOG.warning("pg_vault_gmail_resolve_failed err=%s", type(exc).__name__)
             return None
 
-    def _refresh_oauth_token(
+    def _refresh_oauth_token_single_flight(
         self,
         *,
-        tenant_id: str,
-        owner_user_id: str,
-        workspace_id: str,
-        refresh_token: str,
-        client_id: str,
-        client_secret: str,
-        credential_ref: str,
-    ) -> str | None:
+        store: Any,
+        crypto: Any,
+        scope: Any,
+        meta: Any,
+        mat: Any,
+        required_scope: str,
+        account_id: str,
+    ) -> tuple[str, str | None, datetime | None]:
+        """Single-flight OAuth refresh integrated into canonical Vault credential lifecycle (R9-04).
+
+        Uses store.claim_refresh_slot() to serialize concurrent refreshes, re-verifies consent and
+        credential revocation mid-refresh, and CAS-persists rotated access_token / refresh_token /
+        expires_at via store.cas_rotate_sealed_credential().
+        """
+        from aiagent_connectors.contracts import ConnectorError, CredentialAccessError
+        from aiagent_connectors.credentials import SecretMaterial
+
+        refresh_token = mat.refresh_token_value()
+        client_id = mat.client_id
+        client_secret = mat.client_secret_value()
         if not refresh_token or not client_id or self._oauth_egress is None:
-            return None
+            return "FAILED", None, None
+
+        # Step 1: Claim single-flight refresh slot (transitions ACTIVE -> ROTATING).
+        slot_claimed = False
+        try:
+            slot_status, slot_meta, slot_nonce, slot_ct = store.claim_refresh_slot(
+                scope,
+                meta.credential_ref,
+                expected_version=meta.secret_version,
+            )
+            if slot_status == "ALREADY_ROTATED":
+                if slot_meta.state == "REVOKED":
+                    return "REVOKED", None, None
+                if slot_meta.state != "ACTIVE" or slot_nonce is None or slot_ct is None:
+                    return "FAILED", None, None
+                rot_aad = crypto.aad_for_credential(
+                    scope,
+                    slot_meta.credential_ref,
+                    slot_meta.provider_id,
+                    slot_meta.bound_origin,
+                    slot_meta.key_version,
+                    slot_meta.secret_version,
+                )
+                rot_mat = SecretMaterial.from_sealed_json(
+                    crypto.unseal(slot_meta.key_version, slot_nonce, slot_ct, rot_aad)
+                )
+                rot_tok = (rot_mat._access_token or "").strip()
+                rot_exp = None
+                if slot_meta.expires_at:
+                    try:
+                        rot_exp = datetime.fromisoformat(str(slot_meta.expires_at).replace("Z", "+00:00")).astimezone(
+                            UTC
+                        )
+                    except ValueError:
+                        rot_exp = None
+                if rot_tok:
+                    register_secret(rot_tok)
+                    return "OK", rot_tok, rot_exp
+                return "FAILED", None, None
+            slot_claimed = True
+        except CredentialAccessError as exc:
+            if exc.code == "AUTH_REVOKED":
+                return "REVOKED", None, None
+            if exc.code == "REFRESH_IN_PROGRESS":
+                # Single-flight follower: wait briefly for leader to finish CAS rotation and reuse rotated token.
+                for _ in range(6):
+                    time.sleep(0.05)
+                    latest = store.get_sealed_credential(scope, meta.credential_ref)
+                    if latest is None:
+                        return "FAILED", None, None
+                    l_meta, l_nonce, l_ct = latest
+                    if l_meta.state == "REVOKED":
+                        return "REVOKED", None, None
+                    if l_meta.state == "ACTIVE" and l_meta.secret_version > meta.secret_version:
+                        if l_nonce is None or l_ct is None:
+                            return "FAILED", None, None
+                        l_aad = crypto.aad_for_credential(
+                            scope,
+                            l_meta.credential_ref,
+                            l_meta.provider_id,
+                            l_meta.bound_origin,
+                            l_meta.key_version,
+                            l_meta.secret_version,
+                        )
+                        l_mat = SecretMaterial.from_sealed_json(crypto.unseal(l_meta.key_version, l_nonce, l_ct, l_aad))
+                        l_tok = (l_mat._access_token or "").strip()
+                        l_exp = None
+                        if l_meta.expires_at:
+                            try:
+                                l_exp = datetime.fromisoformat(
+                                    str(l_meta.expires_at).replace("Z", "+00:00")
+                                ).astimezone(UTC)
+                            except ValueError:
+                                l_exp = None
+                        if l_tok:
+                            register_secret(l_tok)
+                            return "OK", l_tok, l_exp
+                return "FAILED", None, None
+            return "FAILED", None, None
+        except ConnectorError:
+            return "FAILED", None, None
+
+        # Step 2: Charge CAMP-F quota for gmail.oauth.refresh before outbound HTTP.
         if self._quota_port is not None:
             check_fn = getattr(self._quota_port, "check_and_consume", None)
             if callable(check_fn):
                 ok, _ = check_fn(
-                    tenant_id=tenant_id,
-                    owner_user_id=owner_user_id,
+                    tenant_id=scope.tenant_id,
+                    owner_user_id=scope.owner_user_id,
                     provider="google_gmail",
                     units=1,
-                    workspace_id=workspace_id,
+                    workspace_id=scope.workspace_id,
                     operation_id="gmail.oauth.refresh",
-                    credential_scope_key=credential_ref,
+                    credential_scope_key=meta.credential_ref,
                 )
                 if not ok:
-                    return None
+                    if slot_claimed:
+                        store.cas_set_credential_state(
+                            scope,
+                            meta.credential_ref,
+                            expected_version=meta.secret_version,
+                            expected_states=frozenset({"ROTATING"}),
+                            target_state="ACTIVE",
+                            bump_version=False,
+                        )
+                    return "FAILED", None, None
+
+        # Step 3: Execute OAuth token refresh through canonical egress.
         form = urllib.parse.urlencode(
             {
                 "grant_type": "refresh_token",
@@ -1052,9 +1168,9 @@ class PostgresVaultGmailCredentialResolver(GmailCredentialResolver):
         ).encode("utf-8")
         try:
             resp = self._oauth_egress.send(
-                tenant_id=tenant_id,
-                owner_user_id=owner_user_id,
-                workspace_id=workspace_id,
+                tenant_id=scope.tenant_id,
+                owner_user_id=scope.owner_user_id,
+                workspace_id=scope.workspace_id,
                 base_url=self._oauth_base_url,
                 method="POST",
                 path_and_query="/token",
@@ -1063,16 +1179,133 @@ class PostgresVaultGmailCredentialResolver(GmailCredentialResolver):
                 timeout_s=10.0,
                 secret_values=(refresh_token, client_secret),
             )
-            if resp.status != 200 or not resp.body:
-                return None
-            obj = json.loads(resp.body.decode("utf-8", errors="replace"))
-            tok = str(obj.get("access_token") or "").strip() if isinstance(obj, dict) else ""
-            if tok:
-                register_secret(tok)
-                return tok
-            return None
         except Exception:
-            return None
+            if slot_claimed:
+                store.cas_set_credential_state(
+                    scope,
+                    meta.credential_ref,
+                    expected_version=meta.secret_version,
+                    expected_states=frozenset({"ROTATING"}),
+                    target_state="ACTIVE",
+                    bump_version=False,
+                )
+            return "FAILED", None, None
+
+        if resp.status != 200 or not resp.body:
+            target = "AUTH_REQUIRED" if resp.status in (400, 401, 403) else "ACTIVE"
+            if slot_claimed:
+                store.cas_set_credential_state(
+                    scope,
+                    meta.credential_ref,
+                    expected_version=meta.secret_version,
+                    expected_states=frozenset({"ROTATING"}),
+                    target_state=target,
+                    bump_version=False,
+                )
+            return "FAILED", None, None
+
+        try:
+            obj = json.loads(resp.body.decode("utf-8", errors="replace"))
+        except Exception:
+            obj = {}
+        tok = str(obj.get("access_token") or "").strip() if isinstance(obj, dict) else ""
+        if not tok:
+            if slot_claimed:
+                store.cas_set_credential_state(
+                    scope,
+                    meta.credential_ref,
+                    expected_version=meta.secret_version,
+                    expected_states=frozenset({"ROTATING"}),
+                    target_state="ACTIVE",
+                    bump_version=False,
+                )
+            return "FAILED", None, None
+
+        rotated_refresh = str(obj.get("refresh_token") or "").strip() if isinstance(obj, dict) else ""
+        eff_refresh = rotated_refresh or refresh_token
+        expires_in_raw = obj.get("expires_in", 3600) if isinstance(obj, dict) else 3600
+        try:
+            expires_in = max(60, min(int(expires_in_raw), 86400 * 30))
+        except (TypeError, ValueError):
+            expires_in = 3600
+        new_exp_dt = datetime.now(UTC) + timedelta(seconds=expires_in)
+        new_exp_iso = new_exp_dt.isoformat()
+        register_secret(tok)
+        if rotated_refresh:
+            register_secret(rotated_refresh)
+
+        # Step 4 (R9-04): Re-verify connection/consent & credential revocation mid-refresh BEFORE persisting to Vault!
+        fresh_conn = store.get_connection(scope, "google_gmail")
+        if (
+            fresh_conn is None
+            or not fresh_conn.enabled
+            or fresh_conn.status != "active"
+            or fresh_conn.revoked_at is not None
+            or required_scope not in set(fresh_conn.granted_scopes)
+        ):
+            if slot_claimed:
+                try:
+                    store.cas_set_credential_state(
+                        scope,
+                        meta.credential_ref,
+                        expected_version=meta.secret_version,
+                        expected_states=frozenset({"ROTATING"}),
+                        target_state="REVOKED",
+                        bump_version=False,
+                    )
+                except Exception:
+                    pass
+            return "REVOKED", None, None
+        fresh_sealed = store.get_sealed_credential(scope, meta.credential_ref)
+        if fresh_sealed is None or fresh_sealed[0].state == "REVOKED":
+            return "REVOKED", None, None
+
+        # Step 5: CAS-rotate sealed credential in Vault with new access_token, refresh_token, expires_at, secret_version+1.
+        new_version = int(meta.secret_version) + 1
+        new_mat = SecretMaterial(
+            credential_type=mat.credential_type,
+            _access_token=tok,
+            _refresh_token=eff_refresh,
+            _api_key=mat._api_key,
+            _cookies=dict(mat._cookies),
+            header_name=mat.header_name,
+            header_prefix=mat.header_prefix,
+            query_param_name=mat.query_param_name,
+            client_id=client_id,
+            _client_secret=client_secret,
+        )
+        new_aad = crypto.aad_for_credential(
+            scope,
+            meta.credential_ref,
+            meta.provider_id,
+            meta.bound_origin,
+            crypto.active_key_id,
+            new_version,
+        )
+        new_kv, new_nonce, new_ct = crypto.seal(new_mat.to_sealed_json(), new_aad)
+        new_meta = meta.model_copy(
+            update={
+                "secret_version": new_version,
+                "key_version": new_kv,
+                "state": "ACTIVE",
+                "expires_at": new_exp_iso,
+                "updated_at": datetime.now(UTC).isoformat(),
+            }
+        )
+        try:
+            store.cas_rotate_sealed_credential(
+                scope,
+                meta.credential_ref,
+                expected_version=meta.secret_version,
+                new_meta=new_meta,
+                sealed_nonce=new_nonce,
+                sealed_ciphertext=new_ct,
+            )
+        except ConnectorError as exc:
+            if exc.code == "AUTH_REVOKED":
+                return "REVOKED", None, None
+            return "FAILED", None, None
+        return "OK", tok, new_exp_dt
 
 
 def build_default_connector_pollers(

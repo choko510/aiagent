@@ -324,6 +324,10 @@ class EventIngestionService:
         sub: Subscription,
         event: NormalizedExternalEvent,
         *,
+        expected_generation: int | None = None,
+        expected_lease_owner: str | None = None,
+        expected_lease_epoch: int | None = None,
+        expected_restore_incarnation: int | None = None,
         now: datetime | None = None,
     ) -> Literal["accepted", "duplicate", "conflict"]:
         eval_now = (now or datetime.now(UTC)).astimezone(UTC)
@@ -357,7 +361,11 @@ class EventIngestionService:
         _, outcome = self.store.record_ingress_receipt(
             receipt,
             max_events_per_day=sub.budget_cap.max_events_per_day,
-            now=eval_now,
+            expected_generation=expected_generation,
+            expected_lease_owner=expected_lease_owner,
+            expected_lease_epoch=expected_lease_epoch,
+            expected_restore_incarnation=expected_restore_incarnation,
+            now=now,
         )
         return outcome
 

@@ -1103,7 +1103,7 @@ def notify_event_task_terminal(
         return None
     eff_now = (now_utc or datetime.now(UTC)).astimezone(UTC)
     with db.tx(tenant=tenant_id) as conn:
-        row = conn.execute(
+        d_row = conn.execute(
             """
             SELECT d.id::text AS receipt_id,
                    d.subscription_id::text,
@@ -1113,50 +1113,76 @@ def notify_event_task_terminal(
                    d.restore_incarnation,
                    d.terminal_notified_at,
                    d.terminal_status AS recorded_terminal_status,
-                   d.terminal_notification_intent_id::text AS recorded_intent_id,
-                   s.owner_user_id::text,
-                   s.workspace_id::text,
-                   s.status AS sub_status,
-                   s.generation AS sub_generation,
-                   s.display_hint,
-                   s.notification_binding_id::text,
-                   s.notification_policy_json
+                   d.terminal_notification_intent_id::text AS recorded_intent_id
               FROM agent.event_dispatch_receipts d
-              JOIN agent.event_subscriptions s
-                ON s.tenant_id = d.tenant_id AND s.id = d.subscription_id
              WHERE d.tenant_id = %s::uuid
                AND d.task_id = %s::uuid
                AND d.decision = 'dispatch'
              LIMIT 1
-               FOR UPDATE OF d
+               FOR UPDATE
             """,
             (tenant_id, task_id),
         ).fetchone()
-        if row is None:
+        if d_row is None:
             return None
 
-        receipt_id = str(row["receipt_id"])
-        if row.get("terminal_notified_at") is not None:
+        receipt_id = str(d_row["receipt_id"])
+        if d_row.get("terminal_notified_at") is not None:
             return {
                 "routed": True,
                 "deduplicated": True,
                 "alreadyNotified": True,
-                "terminalStatus": row.get("recorded_terminal_status"),
-                "enqueuedNotificationId": row.get("recorded_intent_id"),
+                "terminalStatus": d_row.get("recorded_terminal_status"),
+                "enqueuedNotificationId": d_row.get("recorded_intent_id"),
             }
 
-        sub_status = str(row["sub_status"] or "")
-        if sub_status == "revoked":
+        sub_id_lock = str(d_row["subscription_id"])
+        # R9-02 commit fence: serialize with subscription pause/revoke/binding updates (BE-P1-3 safe).
+        conn.execute(
+            "SELECT pg_advisory_xact_lock(hashtext('event_sub:' || %s || ':' || %s))",
+            (tenant_id, sub_id_lock),
+        )
+        s_row = conn.execute(
+            """
+            SELECT owner_user_id::text,
+                   workspace_id::text,
+                   status AS sub_status,
+                   generation AS sub_generation,
+                   display_hint,
+                   notification_binding_id::text,
+                   notification_policy_json
+              FROM agent.event_subscriptions
+             WHERE tenant_id = %s::uuid AND id = %s::uuid
+            """,
+            (tenant_id, sub_id_lock),
+        ).fetchone()
+        if s_row is None:
             conn.execute(
                 """
                 UPDATE agent.event_dispatch_receipts
                    SET terminal_notified_at = %s,
-                       terminal_status = 'SKIPPED_SUBSCRIPTION_REVOKED'
+                       terminal_status = 'SKIPPED_SUBSCRIPTION_MISSING'
                  WHERE tenant_id = %s::uuid AND id = %s::uuid
                 """,
                 (eff_now, tenant_id, receipt_id),
             )
-            return {"routed": False, "skippedReason": "SUBSCRIPTION_REVOKED"}
+            return {"routed": False, "skippedReason": "SUBSCRIPTION_NOT_FOUND"}
+
+        row = {**dict(d_row), **dict(s_row)}
+
+        sub_status = str(row["sub_status"] or "")
+        if sub_status != "enabled":
+            skip_code = f"SKIPPED_SUBSCRIPTION_{sub_status.upper() or 'INACTIVE'}"[:64]
+            conn.execute(
+                """
+                UPDATE agent.event_dispatch_receipts
+                   SET terminal_notified_at = %s,
+                       terminal_status = %s
+                 WHERE tenant_id = %s::uuid AND id = %s::uuid
+                """,
+                (eff_now, skip_code, tenant_id, receipt_id),
+            )
+            return {"routed": False, "skippedReason": f"SUBSCRIPTION_{sub_status.upper() or 'INACTIVE'}"}
 
         sub_gen = int(row["subscription_generation"])
         cur_sub_gen = int(row["sub_generation"])
@@ -1188,9 +1214,33 @@ def notify_event_task_terminal(
 
         owner_user_id = str(row["owner_user_id"])
         workspace_id = str(row["workspace_id"])
-        binding_id = str(row["notification_binding_id"]) if row.get("notification_binding_id") else None
-        if not binding_id:
-            conn.execute("SELECT set_config('aiagent.tenant_id', %s, true)", (tenant_id,))
+        explicit_binding_id = str(row["notification_binding_id"]) if row.get("notification_binding_id") else None
+        binding_id = explicit_binding_id
+        conn.execute("SELECT set_config('aiagent.tenant_id', %s, true)", (tenant_id,))
+        if explicit_binding_id:
+            # R9-02: Verify explicit binding is still consented & active; never fall back to another binding if revoked!
+            ok_bind = conn.execute(
+                "SELECT id, consent_granted, opted_out_at, revoked_at"
+                " FROM agent.verify_notification_binding_for_enqueue(%s::uuid, %s::uuid, %s::uuid, %s::uuid)",
+                (tenant_id, explicit_binding_id, owner_user_id, workspace_id),
+            ).fetchone()
+            if (
+                ok_bind is None
+                or not bool(ok_bind["consent_granted"])
+                or ok_bind["opted_out_at"] is not None
+                or ok_bind["revoked_at"] is not None
+            ):
+                conn.execute(
+                    """
+                    UPDATE agent.event_dispatch_receipts
+                       SET terminal_notified_at = %s,
+                           terminal_status = 'SKIPPED_BINDING_REVOKED'
+                     WHERE tenant_id = %s::uuid AND id = %s::uuid
+                    """,
+                    (eff_now, tenant_id, receipt_id),
+                )
+                return {"routed": False, "skippedReason": "BINDING_REVOKED_OR_UNCONSENTED"}
+        else:
             b_row = conn.execute(
                 "SELECT id::text FROM agent.list_consented_notification_binding_ids(%s::uuid, %s::uuid, %s::uuid) LIMIT 1",
                 (tenant_id, owner_user_id, workspace_id),

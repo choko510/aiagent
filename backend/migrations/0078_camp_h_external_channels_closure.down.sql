@@ -1,3 +1,8 @@
+DROP POLICY IF EXISTS connector_quota_erasure_ledger_relay_read ON agent.connector_quota_erasure_ledger;
+REVOKE SELECT ON agent.connector_quota_erasure_ledger FROM aiagent_relay;
+DROP POLICY IF EXISTS connector_quota_cooldowns_relay_all ON agent.connector_quota_cooldowns;
+DROP POLICY IF EXISTS connector_quota_reservations_relay_all ON agent.connector_quota_reservations;
+REVOKE SELECT, INSERT, UPDATE ON agent.connector_quota_reservations, agent.connector_quota_cooldowns FROM aiagent_relay;
 DROP FUNCTION IF EXISTS agent.list_unnotified_terminal_event_tasks(integer);
 -- Revert 0078_camp_h_external_channels_closure
 
@@ -13,14 +18,23 @@ REVOKE SELECT, INSERT, UPDATE ON agent.telegram_pairing_challenges, agent.telegr
 REVOKE SELECT, INSERT, UPDATE ON agent.telegram_seen_updates FROM aiagent_relay;
 REVOKE UPDATE ON agent.telegram_seen_updates FROM aiagent_api, aiagent_runtime;
 
+DROP INDEX IF EXISTS agent.telegram_seen_updates_pending_reply_idx;
+
+ALTER TABLE agent.telegram_seen_updates
+  DROP CONSTRAINT IF EXISTS telegram_seen_updates_pkey,
+  ADD CONSTRAINT telegram_seen_updates_pkey PRIMARY KEY (tenant_id, chat_id, update_id);
+
 ALTER TABLE agent.telegram_seen_updates
   DROP COLUMN IF EXISTS updated_at,
   DROP COLUMN IF EXISTS bot_config_generation,
   DROP COLUMN IF EXISTS pairing_generation,
+  DROP COLUMN IF EXISTS pending_reply_text,
   DROP COLUMN IF EXISTS reply_status,
   DROP COLUMN IF EXISTS result_json,
   DROP COLUMN IF EXISTS last_error_code,
   DROP COLUMN IF EXISTS attempt_count,
+  DROP COLUMN IF EXISTS payload_digest,
+  DROP COLUMN IF EXISTS claim_epoch,
   DROP COLUMN IF EXISTS claimed_at,
   DROP COLUMN IF EXISTS claimed_by,
   DROP COLUMN IF EXISTS status,

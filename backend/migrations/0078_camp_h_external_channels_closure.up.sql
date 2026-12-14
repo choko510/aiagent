@@ -1,14 +1,15 @@
 -- 0078_camp_h_external_channels_closure (Wave 4 provisional 0078; final numbering assigned by integrator)
--- Adds durable schema support for CAMP-H / R8:
---  1. Event subscription notification binding + policy + durable poll lease/claim columns & relay grants (R1, R2, R5, R8-07)
---  2. Event dispatch receipts terminal notification reconciliation columns & narrow grants (R5, R8-06)
+-- Adds durable schema support for CAMP-H / R8 + R9:
+--  1. Event subscription notification binding + policy + durable poll lease/claim columns & relay grants (R1, R2, R5, R8-07, R9-02)
+--  2. Event dispatch receipts terminal notification reconciliation columns & narrow grants (R5, R8-06, R9-02)
 --  3. Runtime SECURITY DEFINER notification helper grants (BE-P1-3 preserved, R5, R8-06)
 --  4. Telegram bidirectional bot configs (webhook/polling mutual exclusion, generation, backoff),
 --     real Bot Update challenge verification, pairing identity/generation binding, durable update inbox
---     lifecycle (RECEIVED/CLAIMED/EXECUTED/REJECTED/RETRY/UNKNOWN), callback nonce/digest/generation
---     replay defense, and narrow SECURITY DEFINER webhook resolver (R3, R8-03, R8-04, R8-05)
---  5. Durable event ordering watermarks & seen keys with CAS, lifecycle states, restore incarnation,
---     bounded retention, and privacy erasure (R6, R8-08)
+--     lifecycle (RECEIVED/CLAIMED/EXECUTED/REJECTED/RETRY/UNKNOWN) with claim_epoch, payload_digest,
+--     (tenant_id, bot_ref, chat_id, update_id) PK, pending reply reconciliation, callback nonce/digest/generation
+--     replay defense, and narrow SECURITY DEFINER webhook resolver (R3, R8-03, R8-04, R8-05, R9-01)
+--  5. Durable event ordering watermarks & seen keys with claim_token/claim_epoch CAS, lifecycle states,
+--     restore incarnation, bounded retention, and privacy erasure (R6, R8-08, R9-03)
 
 -- 1. Event subscriptions: notification binding, policy, and durable poll lease columns
 ALTER TABLE agent.event_subscriptions
@@ -55,7 +56,7 @@ GRANT EXECUTE ON FUNCTION agent.insert_notification_intent_tx(
   timestamptz, text, text, text, text, timestamptz, timestamptz, bigint
 ) TO aiagent_runtime;
 
--- 4. Telegram bidirectional channel durability (R3 / R8-03 / R8-04 / R8-05)
+-- 4. Telegram bidirectional channel durability (R3 / R8-03 / R8-04 / R8-05 / R9-01)
 ALTER TABLE agent.telegram_pairing_challenges
   ADD COLUMN IF NOT EXISTS bot_ref text NOT NULL DEFAULT 'default' CHECK (length(bot_ref) BETWEEN 1 AND 64),
   ADD COLUMN IF NOT EXISTS verified_chat_id bigint,
@@ -82,14 +83,27 @@ ALTER TABLE agent.telegram_seen_updates
     CHECK (status IN ('RECEIVED', 'CLAIMED', 'EXECUTED', 'REJECTED', 'RETRY', 'UNKNOWN')),
   ADD COLUMN IF NOT EXISTS claimed_by text CHECK (claimed_by IS NULL OR length(claimed_by) BETWEEN 1 AND 128),
   ADD COLUMN IF NOT EXISTS claimed_at timestamptz,
+  ADD COLUMN IF NOT EXISTS claim_epoch bigint NOT NULL DEFAULT 0 CHECK (claim_epoch >= 0),
+  ADD COLUMN IF NOT EXISTS payload_digest char(64)
+    CHECK (payload_digest IS NULL OR payload_digest ~ '^[0-9a-f]{64}$'),
   ADD COLUMN IF NOT EXISTS attempt_count int NOT NULL DEFAULT 0 CHECK (attempt_count >= 0),
   ADD COLUMN IF NOT EXISTS last_error_code text CHECK (last_error_code IS NULL OR length(last_error_code) <= 128),
   ADD COLUMN IF NOT EXISTS result_json jsonb,
   ADD COLUMN IF NOT EXISTS reply_status text NOT NULL DEFAULT 'PENDING'
     CHECK (reply_status IN ('PENDING', 'SENT', 'FAILED', 'UNKNOWN', 'SKIPPED')),
+  ADD COLUMN IF NOT EXISTS pending_reply_text text
+    CHECK (pending_reply_text IS NULL OR length(pending_reply_text) <= 4096),
   ADD COLUMN IF NOT EXISTS pairing_generation bigint,
   ADD COLUMN IF NOT EXISTS bot_config_generation bigint,
   ADD COLUMN IF NOT EXISTS updated_at timestamptz NOT NULL DEFAULT now();
+
+ALTER TABLE agent.telegram_seen_updates
+  DROP CONSTRAINT IF EXISTS telegram_seen_updates_pkey,
+  ADD CONSTRAINT telegram_seen_updates_pkey PRIMARY KEY (tenant_id, bot_ref, chat_id, update_id);
+
+CREATE INDEX IF NOT EXISTS telegram_seen_updates_pending_reply_idx
+  ON agent.telegram_seen_updates (tenant_id, bot_ref, updated_at)
+  WHERE status = 'EXECUTED' AND reply_status = 'PENDING';
 
 CREATE TABLE agent.telegram_bot_configs (
   tenant_id uuid NOT NULL,
@@ -217,7 +231,7 @@ $$;
 REVOKE ALL ON FUNCTION agent.resolve_telegram_bot_webhook(text) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION agent.resolve_telegram_bot_webhook(text) TO aiagent_api, aiagent_runtime, aiagent_relay, aiagent_ops;
 
--- 5. Durable event ordering watermarks & seen keys (R6 / R8-08 / SPEC-GAP-0064)
+-- 5. Durable event ordering watermarks & seen keys (R6 / R8-08 / R9-03 / SPEC-GAP-0064)
 CREATE TABLE agent.event_ordering_watermarks (
   tenant_id uuid NOT NULL,
   owner_user_id uuid NOT NULL,
@@ -246,6 +260,9 @@ CREATE TABLE agent.event_ordering_seen_keys (
   revision bigint NOT NULL CHECK (revision >= 0),
   state text NOT NULL DEFAULT 'CLAIMED'
     CHECK (state IN ('CLAIMED', 'IN_FLIGHT', 'SUCCEEDED', 'RETRYABLE_FAILURE', 'UNKNOWN')),
+  claim_token text CHECK (claim_token IS NULL OR length(claim_token) BETWEEN 1 AND 128),
+  claim_epoch bigint NOT NULL DEFAULT 1 CHECK (claim_epoch >= 1),
+  claimed_by text CHECK (claimed_by IS NULL OR length(claimed_by) BETWEEN 1 AND 128),
   plan_id text CHECK (plan_id IS NULL OR length(plan_id) BETWEEN 1 AND 256),
   goal_id uuid,
   goal_revision bigint CHECK (goal_revision IS NULL OR goal_revision >= 1),
@@ -292,3 +309,16 @@ BEGIN
       aiagent_tool_gateway, aiagent_relay, aiagent_sentinel, aiagent_ops USING (true) WITH CHECK (true)$p$, t);
   END LOOP;
 END $$;
+
+-- 7. Narrow CAMP-F quota accounting grants for aiagent_relay (zero secrets; preserves BE-P1-3 isolation)
+GRANT SELECT, INSERT, UPDATE ON agent.connector_quota_reservations, agent.connector_quota_cooldowns TO aiagent_relay;
+DROP POLICY IF EXISTS connector_quota_reservations_relay_all ON agent.connector_quota_reservations;
+CREATE POLICY connector_quota_reservations_relay_all ON agent.connector_quota_reservations
+  TO aiagent_relay USING (true) WITH CHECK (true);
+DROP POLICY IF EXISTS connector_quota_cooldowns_relay_all ON agent.connector_quota_cooldowns;
+CREATE POLICY connector_quota_cooldowns_relay_all ON agent.connector_quota_cooldowns
+  TO aiagent_relay USING (true) WITH CHECK (true);
+GRANT SELECT ON agent.connector_quota_erasure_ledger TO aiagent_relay;
+DROP POLICY IF EXISTS connector_quota_erasure_ledger_relay_read ON agent.connector_quota_erasure_ledger;
+CREATE POLICY connector_quota_erasure_ledger_relay_read ON agent.connector_quota_erasure_ledger
+  FOR SELECT TO aiagent_relay USING (true);

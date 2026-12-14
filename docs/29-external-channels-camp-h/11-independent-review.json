@@ -1,12 +1,13 @@
 {
-  "campaign": "CAMP-H-R8",
+  "campaign": "CAMP-H-R9",
+  "verdict": "CAMP_H_R9_READY_FOR_WAVE4_INTEGRATION",
   "p0_count": 0,
   "p1_count": 0,
   "p2_count": 2,
   "reviewers": [
     {
-      "reviewer": "Reviewer A \u2014 Security, Egress & Identity Authority",
-      "scope": "R8-01 CanonicalChannelEgress, Sentinel permits, proxy/origin/attestation fail-closed, R8-03 Telegram Bot Update pairing & cross-owner isolation, BE-P1-3",
+      "reviewer": "Reviewer A \u2014 Transactional Authority, Identity & BE-P1-3",
+      "scope": "R9-01 Telegram single-TX authority/claim_epoch/payload_digest/reply reconciliation, R9-05 real aiagent_relay role composition & BE-P1-3",
       "p0": [],
       "p1": [],
       "p2": [
@@ -16,16 +17,16 @@
           "summary": "Full desktop/mobile GUI pairing wizard deferred to Wave 5; Rust client-transport API surface covers bot config, pairing completion, status, webhook register/revoke, and unpair."
         }
       ],
-      "remediated_in_r8": [
-        "Eliminated direct urllib calls in production Gmail and Telegram paths via CanonicalChannelEgress.",
-        "Unified Telegram pairing HMAC delimiter ('|') and secret source across telegram_service.py and completion_routes.py.",
-        "Fixed VaultGmailCredentialResolver to unpack 3-tuple (meta, nonce, ciphertext) from PostgresConnectorStore.get_sealed_credential and decrypt with aad_for_credential + unseal."
+      "remediated_in_r9": [
+        "Closed pairing/bot revocation vs canonical command race in one PG transaction via _TxScopedDb SAVEPOINT + FOR SHARE + inbox claim_epoch/claimed_by/payload_digest CAS.",
+        "Forbidden stale-generation rebind and blind UNKNOWN reply resend; wired reconcile_pending_replies into TelegramPollingWorker.",
+        "Verified real relay_main._build_optional_runners + CampFQuotaPort under real aiagent_relay DB role with narrow secret-free quota grants (BE-P1-3 preserved)."
       ],
       "verdict": "PASS"
     },
     {
-      "reviewer": "Reviewer B \u2014 Durable State, Crash Recovery, Quota & Ordering",
-      "scope": "R8-02 Gmail lazy init/CAS/CampFQuotaPort, R8-04 Telegram durable ingress lifecycle, R8-05 polling worker, R8-06 atomic terminal notifications, R8-07 X quota, R8-08 PostgresEventOrderingAuthority",
+      "reviewer": "Reviewer B \u2014 Lease/Commit Fencing, Radar CAS & OAuth/Quota",
+      "scope": "R9-02 DB-clock lease & notification commit fence, R9-03 Radar lifecycle CAS (run_radar + AutonomousDiscoveryLoop), R9-04 single-flight Vault OAuth & commercial Quota fail-closed",
       "p0": [],
       "p1": [],
       "p2": [
@@ -35,22 +36,24 @@
           "summary": "Provisional migration 0078_camp_h_external_channels_closure.{up,down}.sql awaits final migration numbering during Wave 4 unified integration."
         }
       ],
-      "remediated_in_r8": [
-        "Aligned CampFQuotaPort with ConnectorQuotaPolicy(max_units=...) and PostgresConnectorQuotaLedger.mark_unknown_consumed / release(confirmed_pre_send_failure=...).",
-        "Fixed list_unnotified_terminal_event_tasks ORDER BY column to t.updated_at ASC and verified migration 0078 up/down roundtrip.",
-        "Closed crash window in telegram_seen_updates and terminal notification dispatch via FOR UPDATE OF d + atomic terminal_notified_at + BE-P1-3-safe reconciliation."
+      "remediated_in_r9": [
+        "Replaced poll-start timestamp reuse with real PostgreSQL now() for lease/ingress/cursor checks and enforced same-TX ingress receipt + authority verification.",
+        "Added pg_advisory_xact_lock commit fence between subscription updates and notify_event_task_terminal with strict enabled check and explicit binding verification.",
+        "Added claim_token/claim_epoch + expected-state CAS to PostgresEventOrderingAuthority, protected CLAIMED/IN_FLIGHT/UNKNOWN from TTL purge, and wired both IntelligenceService.run_radar and AutonomousDiscoveryLoop.",
+        "Integrated Gmail OAuth refresh into canonical Vault single-flight CAS rotation with mid-refresh revocation checks; eliminated production unknown-provider free fallback and 0-cost commercial X ops."
       ],
       "verdict": "PASS"
     },
     {
-      "reviewer": "Reviewer C \u2014 Privacy, RLS, Rust Surface & CI Packaging",
-      "scope": "R8-09 privacy/DSAR/erasure, RLS, Rust client-transport, client/Cargo.lock immutability, 0001..0077 immutability, resource posture",
+      "reviewer": "Reviewer C \u2014 Regressions, Privacy, Rust & CI Hygiene",
+      "scope": "PG15 suites, migration 0078 up/down, Privacy/DSAR/RLS, Rust client-transport, ruff/mypy, core-2g posture, immutability invariants",
       "p0": [],
       "p1": [],
       "p2": [],
-      "remediated_in_r8": [
-        "Verified zero edits to migrations 0001..0077, client/Cargo.lock, and other campaigns' docs.",
-        "Verified ruff check, ruff format --check, mypy --ignore-missing-imports (16/16 files clean), PG15 E2E + core regression suites (46/46), package suites (50/50), and Rust client-transport (46/46)."
+      "remediated_in_r9": [
+        "Verified 16/16 CAMP-H PG15 E2E tests, 105/105 combined PG15/migration/privacy/BE-P1-3/package suites, 179/179 connectors unit tests, and 46/46 Rust client-transport tests.",
+        "Verified ruff check, ruff format --check, and mypy --ignore-missing-imports (0 errors across all 11 modified production modules).",
+        "Verified migrations 0001..0077, client/Cargo.lock, and other campaigns' docs remain strictly untouched."
       ],
       "verdict": "PASS"
     }

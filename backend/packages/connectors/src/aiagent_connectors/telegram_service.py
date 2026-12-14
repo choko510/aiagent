@@ -25,7 +25,8 @@ import json
 import logging
 import os
 import secrets
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -50,6 +51,20 @@ _LOG = logging.getLogger("aiagent.connectors.telegram_service")
 DEFAULT_TELEGRAM_API_BASE = CANONICAL_CHANNEL_ORIGINS["telegram_bot"]
 _VALID_MODES = frozenset({"webhook", "polling"})
 _STALE_CLAIM_SECONDS = 30
+
+
+class _TxScopedDb:
+    """Adapter that runs Database.tx() inside an existing psycopg transaction via SAVEPOINT (R9-01)."""
+
+    def __init__(self, conn: Any) -> None:
+        self._conn = conn
+
+    @contextmanager
+    def tx(self, tenant: str | None = None) -> Iterator[Any]:
+        with self._conn.transaction():
+            if tenant is not None:
+                self._conn.execute("SELECT set_config('aiagent.tenant_id', %s, true)", (tenant,))
+            yield self._conn
 
 
 class TelegramChannelError(Exception):
@@ -934,114 +949,354 @@ class TelegramChannelService:
         chat_id: int,
         update_id: int,
         worker_id: str,
+        payload_digest: str,
         pairing_generation: int,
         bot_config_generation: int,
         raise_on_duplicate: bool,
-    ) -> tuple[str, dict[str, Any] | None]:
-        """Atomically claim a Telegram update in durable inbox (R8-04).
+    ) -> tuple[str, dict[str, Any] | None, int]:
+        """Atomically claim a Telegram update in durable inbox (R8-04 / R9-01).
 
-        Returns `("CLAIMED", None)` if caller should execute, or `("REPLAY", cached_result)` if already executed.
+        Binds inbox identity to (tenant_id, bot_ref, chat_id, update_id, payload_digest),
+        tracks claim_epoch for finalize CAS, and forbids rebinding old updates to newer
+        pairing/bot generations.
+        Returns `("CLAIMED", None, claim_epoch)` or `("REPLAY", cached_result, claim_epoch)`.
         """
         ins = conn.execute(
             """
             INSERT INTO agent.telegram_seen_updates (
-              tenant_id, chat_id, update_id, bot_ref, status, claimed_by, claimed_at,
-              attempt_count, pairing_generation, bot_config_generation, updated_at
+              tenant_id, bot_ref, chat_id, update_id, status, claimed_by, claimed_at,
+              claim_epoch, payload_digest, attempt_count, pairing_generation,
+              bot_config_generation, updated_at
             )
-            VALUES (%s::uuid, %s, %s, %s, 'CLAIMED', %s, now(), 1, %s, %s, now())
-            ON CONFLICT (tenant_id, chat_id, update_id) DO NOTHING
-            RETURNING update_id
+            VALUES (%s::uuid, %s, %s, %s, 'CLAIMED', %s, now(), 1, %s, 1, %s, %s, now())
+            ON CONFLICT (tenant_id, bot_ref, chat_id, update_id) DO NOTHING
+            RETURNING claim_epoch
             """,
-            (tenant_id, chat_id, update_id, bot_ref, worker_id[:128], pairing_generation, bot_config_generation),
+            (
+                tenant_id,
+                bot_ref,
+                chat_id,
+                update_id,
+                worker_id[:128],
+                payload_digest,
+                pairing_generation,
+                bot_config_generation,
+            ),
         ).fetchone()
         if ins is not None:
-            return "CLAIMED", None
+            return "CLAIMED", None, int(ins["claim_epoch"])
 
         # Existing row: lock & inspect durable lifecycle state (crash recovery / replay / in-flight fence).
         cur = conn.execute(
             """
-            SELECT status, claimed_at, result_json, last_error_code, reply_status
+            SELECT status, claimed_by, claimed_at, claim_epoch, payload_digest,
+                   result_json, last_error_code, reply_status,
+                   pairing_generation, bot_config_generation,
+                   (claimed_at IS NULL OR claimed_at <= now() - make_interval(secs => %s)) AS claim_stale
               FROM agent.telegram_seen_updates
-             WHERE tenant_id = %s::uuid AND chat_id = %s AND update_id = %s
+             WHERE tenant_id = %s::uuid AND bot_ref = %s AND chat_id = %s AND update_id = %s
              FOR UPDATE
             """,
-            (tenant_id, chat_id, update_id),
+            (_STALE_CLAIM_SECONDS, tenant_id, bot_ref, chat_id, update_id),
         ).fetchone()
         if cur is None:
             raise TelegramChannelError("DUPLICATE_UPDATE_ID", http_status=409)
+
+        stored_digest = cur["payload_digest"]
+        if stored_digest is not None and not hmac.compare_digest(str(stored_digest), payload_digest):
+            raise TelegramChannelError("UPDATE_PAYLOAD_DIGEST_MISMATCH", http_status=409)
+
         st = str(cur["status"] or "EXECUTED")
+        cur_epoch = int(cur["claim_epoch"] or 0)
         if st == "EXECUTED":
             if raise_on_duplicate:
                 raise TelegramChannelError("DUPLICATE_UPDATE_ID", http_status=409)
             cached = dict(cur["result_json"] or {})
             cached["duplicate"] = True
             cached["replyStatus"] = str(cur["reply_status"] or "SENT")
-            return "REPLAY", cached
+            return "REPLAY", cached, cur_epoch
         if st == "UNKNOWN":
             if raise_on_duplicate:
                 raise TelegramChannelError("UPDATE_OUTCOME_UNKNOWN", http_status=409)
-            return "REPLAY", {"executed": False, "status": "UNKNOWN", "duplicate": True}
+            return "REPLAY", {"executed": False, "status": "UNKNOWN", "duplicate": True}, cur_epoch
         if st == "REJECTED":
             raise TelegramChannelError(str(cur["last_error_code"] or "DUPLICATE_UPDATE_ID"), http_status=409)
 
-        # RETRY or stale CLAIMED (worker crashed mid-execution) -> safely reclaim!
-        claimed_at = cur["claimed_at"]
-        stale = st in {"RETRY", "RECEIVED"} or (
-            st == "CLAIMED"
-            and claimed_at is not None
-            and (datetime.now(UTC) - claimed_at.astimezone(UTC)).total_seconds() >= _STALE_CLAIM_SECONDS
-        )
+        # R9-01: Never rebind an old update to a newer pairing or bot config generation.
+        stored_pg = cur["pairing_generation"]
+        stored_bg = cur["bot_config_generation"]
+        if (stored_pg is not None and int(stored_pg) != int(pairing_generation)) or (
+            stored_bg is not None and int(stored_bg) != int(bot_config_generation)
+        ):
+            conn.execute(
+                """
+                UPDATE agent.telegram_seen_updates
+                   SET status = 'REJECTED',
+                       last_error_code = 'STALE_GENERATION_REBIND_FORBIDDEN',
+                       reply_status = 'SKIPPED',
+                       updated_at = now()
+                 WHERE tenant_id = %s::uuid AND bot_ref = %s AND chat_id = %s AND update_id = %s
+                   AND claim_epoch = %s
+                """,
+                (tenant_id, bot_ref, chat_id, update_id, cur_epoch),
+            )
+            raise TelegramChannelError("STALE_GENERATION_REBIND_FORBIDDEN", http_status=409)
+
+        # RETRY or stale CLAIMED (worker crashed mid-execution) -> safely reclaim with incremented claim_epoch!
+        stale = st in {"RETRY", "RECEIVED"} or (st == "CLAIMED" and bool(cur["claim_stale"]))
         if not stale:
             raise TelegramChannelError("UPDATE_IN_FLIGHT", http_status=409, retryable=True)
 
-        conn.execute(
+        reclaimed = conn.execute(
             """
             UPDATE agent.telegram_seen_updates
                SET status = 'CLAIMED',
                    claimed_by = %s,
                    claimed_at = now(),
+                   claim_epoch = claim_epoch + 1,
+                   payload_digest = COALESCE(payload_digest, %s),
                    attempt_count = attempt_count + 1,
-                   pairing_generation = %s,
-                   bot_config_generation = %s,
                    updated_at = now()
-             WHERE tenant_id = %s::uuid AND chat_id = %s AND update_id = %s
+             WHERE tenant_id = %s::uuid
+               AND bot_ref = %s
+               AND chat_id = %s
+               AND update_id = %s
+               AND claim_epoch = %s
+            RETURNING claim_epoch
             """,
-            (worker_id[:128], pairing_generation, bot_config_generation, tenant_id, chat_id, update_id),
-        )
-        return "CLAIMED", None
+            (worker_id[:128], payload_digest, tenant_id, bot_ref, chat_id, update_id, cur_epoch),
+        ).fetchone()
+        if reclaimed is None:
+            raise TelegramChannelError("UPDATE_IN_FLIGHT", http_status=409, retryable=True)
+        return "CLAIMED", None, int(reclaimed["claim_epoch"])
 
     def _finalize_update_inbox(
         self,
         *,
         tenant_id: str,
+        bot_ref: str,
         chat_id: int,
         update_id: int,
         status: str,
+        expected_claim_epoch: int,
+        expected_claimed_by: str | None = None,
+        expected_statuses: tuple[str, ...] = ("CLAIMED",),
         result_json: dict[str, Any] | None = None,
         error_code: str | None = None,
         reply_status: str | None = None,
-    ) -> None:
+        pending_reply_text: str | None = None,
+        clear_pending_reply: bool = False,
+    ) -> bool:
+        """CAS-protected inbox state transition (R9-01)."""
         with self._db.tx(tenant=tenant_id) as c:
-            c.execute(
+            if expected_claimed_by is not None:
+                row = c.execute(
+                    """
+                    UPDATE agent.telegram_seen_updates
+                       SET status = %s,
+                           result_json = COALESCE(%s, result_json),
+                           last_error_code = COALESCE(%s, last_error_code),
+                           reply_status = COALESCE(%s, reply_status),
+                           pending_reply_text = CASE WHEN %s THEN NULL ELSE COALESCE(%s, pending_reply_text) END,
+                           updated_at = now()
+                     WHERE tenant_id = %s::uuid
+                       AND bot_ref = %s
+                       AND chat_id = %s
+                       AND update_id = %s
+                       AND claim_epoch = %s
+                       AND claimed_by = %s
+                       AND status = ANY(%s)
+                    RETURNING claim_epoch
+                    """,
+                    (
+                        status,
+                        Jsonb(result_json) if result_json is not None else None,
+                        error_code[:128] if error_code else None,
+                        reply_status,
+                        clear_pending_reply,
+                        pending_reply_text[:4096] if pending_reply_text is not None else None,
+                        tenant_id,
+                        bot_ref,
+                        chat_id,
+                        update_id,
+                        expected_claim_epoch,
+                        expected_claimed_by[:128],
+                        list(expected_statuses),
+                    ),
+                ).fetchone()
+            else:
+                row = c.execute(
+                    """
+                    UPDATE agent.telegram_seen_updates
+                       SET status = %s,
+                           result_json = COALESCE(%s, result_json),
+                           last_error_code = COALESCE(%s, last_error_code),
+                           reply_status = COALESCE(%s, reply_status),
+                           pending_reply_text = CASE WHEN %s THEN NULL ELSE COALESCE(%s, pending_reply_text) END,
+                           updated_at = now()
+                     WHERE tenant_id = %s::uuid
+                       AND bot_ref = %s
+                       AND chat_id = %s
+                       AND update_id = %s
+                       AND claim_epoch = %s
+                       AND status = ANY(%s)
+                    RETURNING claim_epoch
+                    """,
+                    (
+                        status,
+                        Jsonb(result_json) if result_json is not None else None,
+                        error_code[:128] if error_code else None,
+                        reply_status,
+                        clear_pending_reply,
+                        pending_reply_text[:4096] if pending_reply_text is not None else None,
+                        tenant_id,
+                        bot_ref,
+                        chat_id,
+                        update_id,
+                        expected_claim_epoch,
+                        list(expected_statuses),
+                    ),
+                ).fetchone()
+        return row is not None
+
+    def _update_reply_status_cas(
+        self,
+        *,
+        tenant_id: str,
+        bot_ref: str,
+        chat_id: int,
+        update_id: int,
+        claim_epoch: int,
+        new_reply_status: str,
+    ) -> bool:
+        """Transition reply_status from PENDING -> SENT|FAILED|UNKNOWN|SKIPPED via CAS (R9-01).
+
+        Never transitions out of UNKNOWN or SENT so undetermined replies are never unconditionally resent.
+        """
+        clear_text = new_reply_status in ("SENT", "UNKNOWN", "SKIPPED")
+        with self._db.tx(tenant=tenant_id) as c:
+            row = c.execute(
                 """
                 UPDATE agent.telegram_seen_updates
-                   SET status = %s,
-                       result_json = COALESCE(%s, result_json),
-                       last_error_code = COALESCE(%s, last_error_code),
-                       reply_status = COALESCE(%s, reply_status),
+                   SET reply_status = %s,
+                       pending_reply_text = CASE WHEN %s THEN NULL ELSE pending_reply_text END,
                        updated_at = now()
-                 WHERE tenant_id = %s::uuid AND chat_id = %s AND update_id = %s
+                 WHERE tenant_id = %s::uuid
+                   AND bot_ref = %s
+                   AND chat_id = %s
+                   AND update_id = %s
+                   AND status = 'EXECUTED'
+                   AND claim_epoch = %s
+                   AND reply_status = 'PENDING'
+                RETURNING update_id
                 """,
-                (
-                    status,
-                    Jsonb(result_json) if result_json is not None else None,
-                    error_code[:128] if error_code else None,
-                    reply_status,
-                    tenant_id,
-                    chat_id,
-                    update_id,
-                ),
+                (new_reply_status, clear_text, tenant_id, bot_ref, chat_id, update_id, claim_epoch),
+            ).fetchone()
+        return row is not None
+
+    def reconcile_pending_replies(
+        self,
+        *,
+        tenant_id: str,
+        bot_ref: str | None = None,
+        limit: int = 20,
+    ) -> dict[str, Any]:
+        """Reconcile durably EXECUTED updates whose reply_status is still PENDING (R9-01).
+
+        Strictly skips reply_status='UNKNOWN' (never resends undetermined replies) and skips
+        replies whose pairing or bot config generation was revoked/rotated after execution.
+        """
+        with self._db.tx(tenant=tenant_id) as c:
+            if bot_ref is not None:
+                rows = c.execute(
+                    """
+                    SELECT bot_ref, chat_id, update_id, claim_epoch,
+                           pairing_generation, bot_config_generation, pending_reply_text
+                      FROM agent.telegram_seen_updates
+                     WHERE tenant_id = %s::uuid
+                       AND bot_ref = %s
+                       AND status = 'EXECUTED'
+                       AND reply_status = 'PENDING'
+                       AND pending_reply_text IS NOT NULL
+                     ORDER BY updated_at ASC
+                     LIMIT %s
+                    """,
+                    (tenant_id, bot_ref, max(1, min(int(limit), 100))),
+                ).fetchall()
+            else:
+                rows = c.execute(
+                    """
+                    SELECT bot_ref, chat_id, update_id, claim_epoch,
+                           pairing_generation, bot_config_generation, pending_reply_text
+                      FROM agent.telegram_seen_updates
+                     WHERE tenant_id = %s::uuid
+                       AND status = 'EXECUTED'
+                       AND reply_status = 'PENDING'
+                       AND pending_reply_text IS NOT NULL
+                     ORDER BY updated_at ASC
+                     LIMIT %s
+                    """,
+                    (tenant_id, max(1, min(int(limit), 100))),
+                ).fetchall()
+
+        sent = 0
+        skipped = 0
+        unknown = 0
+        failed = 0
+        for row in rows:
+            b_ref = str(row["bot_ref"])
+            cid = int(row["chat_id"])
+            uid = int(row["update_id"])
+            ce = int(row["claim_epoch"])
+            pg = row["pairing_generation"]
+            bg = row["bot_config_generation"]
+            txt = str(row["pending_reply_text"] or "")
+
+            # Re-verify pairing & bot generation are still active & unchanged before sending reply.
+            try:
+                with self._db.tx(tenant=tenant_id) as c:
+                    cur_p = self._load_active_pairing(
+                        c,
+                        tenant_id=tenant_id,
+                        bot_ref=b_ref,
+                        chat_id=cid,
+                        telegram_user_id=None,
+                        require_verified_user_id=False,
+                        allow_missing_user_id_for_reconcile=True,
+                    )
+                    if (pg is not None and int(cur_p["pairing_generation"]) != int(pg)) or (
+                        bg is not None and int(cur_p["bot_config_generation"]) != int(bg)
+                    ):
+                        raise TelegramChannelError("TELEGRAM_PAIRING_GENERATION_STALE", http_status=409)
+            except TelegramChannelError:
+                self._update_reply_status_cas(
+                    tenant_id=tenant_id,
+                    bot_ref=b_ref,
+                    chat_id=cid,
+                    update_id=uid,
+                    claim_epoch=ce,
+                    new_reply_status="SKIPPED",
+                )
+                skipped += 1
+                continue
+
+            reply = self.send_reply(tenant_id=tenant_id, bot_ref=b_ref, chat_id=cid, text=txt)
+            rep_state = "SENT" if reply.delivered else ("UNKNOWN" if reply.outcome_unknown else "FAILED")
+            self._update_reply_status_cas(
+                tenant_id=tenant_id,
+                bot_ref=b_ref,
+                chat_id=cid,
+                update_id=uid,
+                claim_epoch=ce,
+                new_reply_status=rep_state,
             )
+            if rep_state == "SENT":
+                sent += 1
+            elif rep_state == "UNKNOWN":
+                unknown += 1
+            else:
+                failed += 1
+        return {"checked": len(rows), "sent": sent, "skipped": skipped, "unknown": unknown, "failed": failed}
 
     def _handle_callback_query(
         self,
@@ -1070,6 +1325,9 @@ class TelegramChannelService:
             raise TelegramChannelError("FORGED_CALLBACK_PAYLOAD", http_status=403)
 
         tok_hash = _sha256_str(token.strip())
+        payload_digest = _sha256_str(f"cb:{bot_ref}:{chat_id}:{tg_user_id}:{update_id}:{action}:{tok_hash}")
+
+        # Phase 1: Durably claim inbox row with pairing/bot generation snapshot.
         with self._db.tx(tenant=tenant_id) as c:
             pairing = self._load_active_pairing(
                 c,
@@ -1079,14 +1337,16 @@ class TelegramChannelService:
                 telegram_user_id=tg_user_id,
                 require_verified_user_id=True,
                 expected_config_generation=expected_config_generation,
+                for_share=True,
             )
-            claim_state, cached = self._claim_update_inbox(
+            claim_state, cached, claim_epoch = self._claim_update_inbox(
                 c,
                 tenant_id=tenant_id,
                 bot_ref=bot_ref,
                 chat_id=chat_id,
                 update_id=update_id,
                 worker_id=worker_id,
+                payload_digest=payload_digest,
                 pairing_generation=int(pairing["pairing_generation"]),
                 bot_config_generation=int(pairing["bot_config_generation"]),
                 raise_on_duplicate=False,
@@ -1095,108 +1355,167 @@ class TelegramChannelService:
                 assert cached is not None
                 return cached
 
-            cb_row = c.execute(
-                """
-                SELECT approval_id::text, intent_digest, goal_revision,
-                       pairing_generation, bot_config_generation,
-                       consumed_at, decision_applied_at, expires_at < now() AS expired
-                  FROM agent.telegram_approval_callbacks
-                 WHERE tenant_id = %s::uuid
-                   AND callback_token_sha256 = %s
-                   AND bot_ref = %s
-                   AND chat_id = %s
-                   AND telegram_user_id = %s
-                   AND owner_user_id = %s::uuid
-                   AND workspace_id = %s::uuid
-                 FOR UPDATE
-                """,
-                (
-                    tenant_id,
-                    tok_hash,
-                    bot_ref,
-                    chat_id,
-                    tg_user_id,
-                    str(pairing["owner_user_id"]),
-                    str(pairing["workspace_id"]),
-                ),
-            ).fetchone()
-            if (
-                cb_row is None
-                or bool(cb_row["expired"])
-                or cb_row["consumed_at"] is not None
-                or int(cb_row["pairing_generation"]) != int(pairing["pairing_generation"])
-                or int(cb_row["bot_config_generation"]) != int(pairing["bot_config_generation"])
-            ):
-                c.execute(
-                    "UPDATE agent.telegram_seen_updates SET status='REJECTED', last_error_code='FORGED_OR_EXPIRED_CALLBACK', updated_at=now()"
-                    " WHERE tenant_id=%s::uuid AND chat_id=%s AND update_id=%s",
-                    (tenant_id, chat_id, update_id),
-                )
-                raise TelegramChannelError("FORGED_OR_EXPIRED_CALLBACK", http_status=403)
-
         sc = Scope(
             tenant_id=tenant_id,
             user_id=str(pairing["owner_user_id"]),
             workspace_id=str(pairing["workspace_id"]),
         )
+        expected_pg = int(pairing["pairing_generation"])
+        expected_bg = int(pairing["bot_config_generation"])
+
+        # Phase 2 (R9-01): Single atomic transaction locking pairing+bot FOR SHARE, inbox FOR UPDATE,
+        # callback row FOR UPDATE, executing canonical approval CAS, consuming callback, and finalizing
+        # inbox to EXECUTED + reply_status='PENDING' + pending_reply_text.
         try:
-            # Re-verify pairing & bot config generation right before applying approval CAS (revocation race fence).
-            self._assert_pairing_still_current(
-                tenant_id=tenant_id,
-                bot_ref=bot_ref,
-                chat_id=chat_id,
-                telegram_user_id=tg_user_id,
-                expected_pairing_generation=int(pairing["pairing_generation"]),
-                expected_bot_config_generation=int(pairing["bot_config_generation"]),
-            )
-            res = self._execute_approval_cas(
-                sc=sc,
-                approval_id=str(cb_row["approval_id"]),
-                decision="APPROVED" if action == "approve" else "REJECTED",
-                expected_digest=str(cb_row["intent_digest"]),
-                expected_goal_revision=int(cb_row["goal_revision"]),
-                idempotency_key=f"tg-cb:{bot_ref}:{chat_id}:{update_id}",
-            )
+            with self._db.tx(tenant=tenant_id) as c:
+                cur_pairing = self._load_active_pairing(
+                    c,
+                    tenant_id=tenant_id,
+                    bot_ref=bot_ref,
+                    chat_id=chat_id,
+                    telegram_user_id=tg_user_id,
+                    require_verified_user_id=True,
+                    expected_config_generation=expected_config_generation,
+                    for_share=True,
+                )
+                if int(cur_pairing["pairing_generation"]) != expected_pg:
+                    raise TelegramChannelError("TELEGRAM_PAIRING_GENERATION_STALE", http_status=409)
+                if int(cur_pairing["bot_config_generation"]) != expected_bg:
+                    raise TelegramChannelError("TELEGRAM_BOT_CONFIG_STALE", http_status=409)
+
+                inbox_lock = c.execute(
+                    """
+                    SELECT status, claimed_by, claim_epoch
+                      FROM agent.telegram_seen_updates
+                     WHERE tenant_id = %s::uuid AND bot_ref = %s AND chat_id = %s AND update_id = %s
+                     FOR UPDATE
+                    """,
+                    (tenant_id, bot_ref, chat_id, update_id),
+                ).fetchone()
+                if (
+                    inbox_lock is None
+                    or str(inbox_lock["status"]) != "CLAIMED"
+                    or str(inbox_lock["claimed_by"]) != worker_id[:128]
+                    or int(inbox_lock["claim_epoch"]) != claim_epoch
+                ):
+                    raise TelegramChannelError("UPDATE_CLAIM_LOST", http_status=409)
+
+                cb_row = c.execute(
+                    """
+                    SELECT approval_id::text, intent_digest, goal_revision,
+                           pairing_generation, bot_config_generation,
+                           consumed_at, decision_applied_at, expires_at < now() AS expired
+                      FROM agent.telegram_approval_callbacks
+                     WHERE tenant_id = %s::uuid
+                       AND callback_token_sha256 = %s
+                       AND bot_ref = %s
+                       AND chat_id = %s
+                       AND telegram_user_id = %s
+                       AND owner_user_id = %s::uuid
+                       AND workspace_id = %s::uuid
+                     FOR UPDATE
+                    """,
+                    (
+                        tenant_id,
+                        tok_hash,
+                        bot_ref,
+                        chat_id,
+                        tg_user_id,
+                        str(cur_pairing["owner_user_id"]),
+                        str(cur_pairing["workspace_id"]),
+                    ),
+                ).fetchone()
+                if (
+                    cb_row is None
+                    or bool(cb_row["expired"])
+                    or cb_row["consumed_at"] is not None
+                    or int(cb_row["pairing_generation"]) != expected_pg
+                    or int(cb_row["bot_config_generation"]) != expected_bg
+                ):
+                    raise TelegramChannelError("FORGED_OR_EXPIRED_CALLBACK", http_status=403)
+
+                tx_db: Any = _TxScopedDb(c)
+                res = self._execute_approval_cas(
+                    sc=sc,
+                    approval_id=str(cb_row["approval_id"]),
+                    decision="APPROVED" if action == "approve" else "REJECTED",
+                    expected_digest=str(cb_row["intent_digest"]),
+                    expected_goal_revision=int(cb_row["goal_revision"]),
+                    idempotency_key=f"tg-cb:{bot_ref}:{chat_id}:{update_id}",
+                    db_override=tx_db,
+                )
+                result_payload = {"executed": True, "kind": action, "result": res}
+                reply_text = f"Approval {cb_row['approval_id']}: {res.get('status', action.upper())}"
+
+                consumed = c.execute(
+                    """
+                    UPDATE agent.telegram_approval_callbacks
+                       SET consumed_at = now(), decision_applied_at = now()
+                     WHERE tenant_id = %s::uuid
+                       AND callback_token_sha256 = %s
+                       AND consumed_at IS NULL
+                    RETURNING approval_id
+                    """,
+                    (tenant_id, tok_hash),
+                ).fetchone()
+                if consumed is None:
+                    raise TelegramChannelError("FORGED_OR_EXPIRED_CALLBACK", http_status=403)
+
+                fin = c.execute(
+                    """
+                    UPDATE agent.telegram_seen_updates
+                       SET status = 'EXECUTED',
+                           result_json = %s,
+                           reply_status = 'PENDING',
+                           pending_reply_text = %s,
+                           updated_at = now()
+                     WHERE tenant_id = %s::uuid
+                       AND bot_ref = %s
+                       AND chat_id = %s
+                       AND update_id = %s
+                       AND status = 'CLAIMED'
+                       AND claimed_by = %s
+                       AND claim_epoch = %s
+                    RETURNING claim_epoch
+                    """,
+                    (
+                        Jsonb(result_payload),
+                        reply_text[:4096],
+                        tenant_id,
+                        bot_ref,
+                        chat_id,
+                        update_id,
+                        worker_id[:128],
+                        claim_epoch,
+                    ),
+                ).fetchone()
+                if fin is None:
+                    raise TelegramChannelError("INBOX_FINALIZE_CAS_CONFLICT", http_status=409)
         except TelegramChannelError as exc:
-            self._finalize_update_inbox(
-                tenant_id=tenant_id,
-                chat_id=chat_id,
-                update_id=update_id,
-                status="RETRY" if exc.retryable else "REJECTED",
-                error_code=exc.code,
-                reply_status="SKIPPED",
-            )
+            if exc.code not in ("UPDATE_CLAIM_LOST", "INBOX_FINALIZE_CAS_CONFLICT"):
+                self._finalize_update_inbox(
+                    tenant_id=tenant_id,
+                    bot_ref=bot_ref,
+                    chat_id=chat_id,
+                    update_id=update_id,
+                    status="RETRY" if exc.retryable else "REJECTED",
+                    expected_claim_epoch=claim_epoch,
+                    expected_claimed_by=worker_id,
+                    error_code=exc.code,
+                    reply_status="SKIPPED",
+                    clear_pending_reply=True,
+                )
             raise
 
-        # Atomically mark callback consumed+applied AND inbox EXECUTED BEFORE sending Bot API reply!
-        result_payload = {"executed": True, "kind": action, "result": res}
-        with self._db.tx(tenant=tenant_id) as c:
-            c.execute(
-                """
-                UPDATE agent.telegram_approval_callbacks
-                   SET consumed_at = now(), decision_applied_at = now()
-                 WHERE tenant_id = %s::uuid AND callback_token_sha256 = %s
-                """,
-                (tenant_id, tok_hash),
-            )
-            c.execute(
-                """
-                UPDATE agent.telegram_seen_updates
-                   SET status = 'EXECUTED', result_json = %s, updated_at = now()
-                 WHERE tenant_id = %s::uuid AND chat_id = %s AND update_id = %s
-                """,
-                (Jsonb(result_payload), tenant_id, chat_id, update_id),
-            )
-
-        reply_text = f"Approval {cb_row['approval_id']}: {res.get('status', action.upper())}"
         reply = self.send_reply(tenant_id=tenant_id, bot_ref=bot_ref, chat_id=chat_id, text=reply_text)
         rep_state = "SENT" if reply.delivered else ("UNKNOWN" if reply.outcome_unknown else "FAILED")
-        self._finalize_update_inbox(
+        self._update_reply_status_cas(
             tenant_id=tenant_id,
+            bot_ref=bot_ref,
             chat_id=chat_id,
             update_id=update_id,
-            status="EXECUTED",
-            reply_status=rep_state,
+            claim_epoch=claim_epoch,
+            new_reply_status=rep_state,
         )
         return {**result_payload, "replyDelivered": reply.delivered, "replyStatus": rep_state}
 
@@ -1211,14 +1530,17 @@ class TelegramChannelService:
         expected_scope: Scope | None = None,
         require_verified_user_id: bool = False,
         expected_config_generation: int | None = None,
+        for_share: bool = False,
+        allow_missing_user_id_for_reconcile: bool = False,
     ) -> dict[str, Any]:
+        lock_clause = " FOR SHARE" if for_share else ""
         row = conn.execute(
-            """
+            f"""
             SELECT owner_user_id::text, workspace_id::text, bot_ref, telegram_user_id,
                    chat_type, active, pairing_generation, bot_config_generation,
                    verified_via_bot_update, reauth_required
               FROM agent.telegram_pairings
-             WHERE tenant_id = %s::uuid AND chat_id = %s
+             WHERE tenant_id = %s::uuid AND chat_id = %s{lock_clause}
             """,
             (tenant_id, chat_id),
         ).fetchone()
@@ -1233,10 +1555,11 @@ class TelegramChannelService:
             raise TelegramChannelError("TELEGRAM_PAIRING_REAUTH_REQUIRED", http_status=403)
         if bound_uid is None and (require_verified_user_id or self._profile == "production"):
             raise TelegramChannelError("TELEGRAM_PAIRING_REAUTH_REQUIRED", http_status=403)
-        if bound_uid is not None and telegram_user_id is not None and int(bound_uid) != int(telegram_user_id):
-            raise TelegramChannelError("TELEGRAM_USER_IDENTITY_MISMATCH", http_status=403)
-        if bound_uid is not None and telegram_user_id is None:
-            raise TelegramChannelError("TELEGRAM_USER_IDENTITY_REQUIRED", http_status=403)
+        if not allow_missing_user_id_for_reconcile:
+            if bound_uid is not None and telegram_user_id is not None and int(bound_uid) != int(telegram_user_id):
+                raise TelegramChannelError("TELEGRAM_USER_IDENTITY_MISMATCH", http_status=403)
+            if bound_uid is not None and telegram_user_id is None:
+                raise TelegramChannelError("TELEGRAM_USER_IDENTITY_REQUIRED", http_status=403)
 
         if expected_scope is not None and (
             str(row["owner_user_id"]) != str(expected_scope.user_id)
@@ -1246,10 +1569,10 @@ class TelegramChannelService:
 
         # If a bot config exists for bot_ref, enforce active bot + matching config_generation!
         bot_row = conn.execute(
-            """
+            f"""
             SELECT active, config_generation
               FROM agent.telegram_bot_configs
-             WHERE tenant_id = %s::uuid AND bot_ref = %s
+             WHERE tenant_id = %s::uuid AND bot_ref = %s{lock_clause}
             """,
             (tenant_id, bot_ref),
         ).fetchone()
@@ -1282,6 +1605,7 @@ class TelegramChannelService:
                 chat_id=chat_id,
                 telegram_user_id=telegram_user_id,
                 require_verified_user_id=(telegram_user_id is not None),
+                for_share=True,
             )
             if int(cur["pairing_generation"]) != int(expected_pairing_generation):
                 raise TelegramChannelError("TELEGRAM_PAIRING_GENERATION_STALE", http_status=409)
@@ -1297,8 +1621,10 @@ class TelegramChannelService:
         expected_digest: str | None,
         expected_goal_revision: int | None,
         idempotency_key: str,
+        db_override: Any | None = None,
     ) -> dict[str, Any]:
-        with self._db.tx(tenant=sc.tenant_id) as c:
+        target_db = db_override if db_override is not None else self._db
+        with target_db.tx(tenant=sc.tenant_id) as c:
             row = c.execute(
                 """
                 SELECT a.id::text, a.decision_code, a.request_sha256, a.record_version,
@@ -1323,7 +1649,7 @@ class TelegramChannelService:
             raise TelegramChannelError("STALE_GOAL_REVISION", http_status=409)
         try:
             return commands.decide_approval(
-                self._db,
+                target_db,
                 sc,
                 approval_id,
                 decision,
@@ -1351,6 +1677,9 @@ class TelegramChannelService:
         raise_on_duplicate: bool = True,
     ) -> dict[str, Any]:
         """Validate pairing + durable inbox claim, execute /task|/approve|/reject|/cancel|/pause|/resume CAS, and reply."""
+        payload_digest = _sha256_str(f"msg:{bot_ref}:{chat_id}:{telegram_user_id}:{update_id}:{text.strip()}")
+
+        # Phase 1: Durably claim inbox row with pairing/bot generation snapshot.
         with self._db.tx(tenant=tenant_id) as c:
             pairing = self._load_active_pairing(
                 c,
@@ -1361,14 +1690,16 @@ class TelegramChannelService:
                 expected_scope=expected_scope,
                 require_verified_user_id=require_verified_user_id,
                 expected_config_generation=expected_config_generation,
+                for_share=True,
             )
-            claim_state, cached = self._claim_update_inbox(
+            claim_state, cached, claim_epoch = self._claim_update_inbox(
                 c,
                 tenant_id=tenant_id,
                 bot_ref=bot_ref,
                 chat_id=chat_id,
                 update_id=update_id,
                 worker_id=worker_id,
+                payload_digest=payload_digest,
                 pairing_generation=int(pairing["pairing_generation"]),
                 bot_config_generation=int(pairing["bot_config_generation"]),
                 raise_on_duplicate=raise_on_duplicate,
@@ -1387,10 +1718,22 @@ class TelegramChannelService:
             user_id=str(pairing["owner_user_id"]),
             workspace_id=str(pairing["workspace_id"]),
         )
+        expected_pg = int(pairing["pairing_generation"])
+        expected_bg = int(pairing["bot_config_generation"])
+
         parts = text.strip().split(maxsplit=1)
         if not parts:
             self._finalize_update_inbox(
-                tenant_id=tenant_id, chat_id=chat_id, update_id=update_id, status="REJECTED", error_code="EMPTY_COMMAND"
+                tenant_id=tenant_id,
+                bot_ref=bot_ref,
+                chat_id=chat_id,
+                update_id=update_id,
+                status="REJECTED",
+                expected_claim_epoch=claim_epoch,
+                expected_claimed_by=worker_id,
+                error_code="EMPTY_COMMAND",
+                reply_status="SKIPPED",
+                clear_pending_reply=True,
             )
             raise TelegramChannelError("EMPTY_COMMAND", http_status=400)
         head = parts[0].split("@", 1)[0].lower()
@@ -1400,135 +1743,196 @@ class TelegramChannelService:
         result_payload: dict[str, Any]
         reply_text: str
 
+        # Phase 2 (R9-01): Execute pairing/bot FOR SHARE verification + inbox FOR UPDATE CAS +
+        # canonical command + inbox EXECUTED finalization atomically in ONE PG transaction!
         try:
-            # R8-03: In group/supergroup chats, approvals strictly require verified numeric owner identity.
-            if str(pairing.get("chat_type") or "private") in ("group", "supergroup") and head in (
-                "/approve",
-                "/reject",
-            ):
-                if pairing.get("telegram_user_id") is None or telegram_user_id is None:
-                    raise TelegramChannelError("GROUP_APPROVAL_IDENTITY_REQUIRED", http_status=403)
-                if int(pairing["telegram_user_id"]) != int(telegram_user_id):
-                    raise TelegramChannelError("GROUP_APPROVAL_OWNER_MISMATCH", http_status=403)
-
-            # R8-04: Re-verify pairing & bot generation right before command dispatch (revocation race fence).
-            self._assert_pairing_still_current(
-                tenant_id=tenant_id,
-                bot_ref=bot_ref,
-                chat_id=chat_id,
-                telegram_user_id=telegram_user_id,
-                expected_pairing_generation=int(pairing["pairing_generation"]),
-                expected_bot_config_generation=int(pairing["bot_config_generation"]),
-            )
-
-            if head == "/task":
-                if not rest:
-                    raise TelegramChannelError("MISSING_GOAL_TEXT", http_status=400)
-                created = commands.submit_task(self._db, sc, goal=rest, idempotency_key=idem)
-                result_payload = {
-                    "executed": True,
-                    "kind": "task",
-                    "taskId": created["taskId"],
-                    "runId": created["runId"],
-                }
-                reply_text = f"Task queued: {created['taskId']}"
-            elif head == "/cancel":
-                if not rest:
-                    raise TelegramChannelError("MISSING_TASK_ID", http_status=400)
-                task_id = rest.split()[0]
-                try:
-                    res = commands.cancel(self._db, sc, task_id, idempotency_key=idem)
-                except CommandError as exc:
-                    raise TelegramChannelError(exc.code, http_status=exc.http) from exc
-                result_payload = {"executed": True, "kind": "cancel", "result": res}
-                reply_text = f"Task {task_id}: cancel requested"
-            elif head == "/pause":
-                if not rest:
-                    raise TelegramChannelError("MISSING_TASK_ID", http_status=400)
-                task_id = rest.split()[0]
-                try:
-                    res = commands.pause(self._db, sc, task_id, idempotency_key=idem)
-                except CommandError as exc:
-                    raise TelegramChannelError(exc.code, http_status=exc.http) from exc
-                result_payload = {"executed": True, "kind": "pause", "result": res}
-                reply_text = f"Task {task_id}: pause requested"
-            elif head == "/resume":
-                if not rest:
-                    raise TelegramChannelError("MISSING_TASK_ID", http_status=400)
-                task_id = rest.split()[0]
-                try:
-                    res = commands.resume(self._db, sc, task_id, idempotency_key=idem)
-                except CommandError as exc:
-                    raise TelegramChannelError(exc.code, http_status=exc.http) from exc
-                result_payload = {"executed": True, "kind": "resume", "result": res}
-                reply_text = f"Task {task_id}: resumed"
-            elif head in ("/approve", "/reject"):
-                pos, kv = _parse_kv_args(rest.split())
-                if not pos:
-                    raise TelegramChannelError("MISSING_APPROVAL_ID", http_status=400)
-                approval_id = pos[0]
-                expected_digest = kv.get("digest") or (pos[1] if len(pos) > 1 and not pos[1].isdigit() else None)
-                expected_rev_raw = kv.get("rev") or kv.get("revision")
-                expected_rev = int(expected_rev_raw) if (expected_rev_raw and expected_rev_raw.isdigit()) else None
-                if head == "/approve" and not expected_digest:
-                    raise TelegramChannelError(
-                        "APPROVAL_DIGEST_REQUIRED",
-                        http_status=422,
-                        detail="/approve requires digest=<request_sha256>",
-                    )
-                res = self._execute_approval_cas(
-                    sc=sc,
-                    approval_id=approval_id,
-                    decision="APPROVED" if head == "/approve" else "REJECTED",
-                    expected_digest=expected_digest,
-                    expected_goal_revision=expected_rev,
-                    idempotency_key=idem,
+            with self._db.tx(tenant=tenant_id) as c:
+                cur_pairing = self._load_active_pairing(
+                    c,
+                    tenant_id=tenant_id,
+                    bot_ref=bot_ref,
+                    chat_id=chat_id,
+                    telegram_user_id=telegram_user_id,
+                    expected_scope=expected_scope,
+                    require_verified_user_id=require_verified_user_id,
+                    expected_config_generation=expected_config_generation,
+                    for_share=True,
                 )
-                kind = "approve" if head == "/approve" else "reject"
-                result_payload = {"executed": True, "kind": kind, "result": res}
-                reply_text = f"Approval {approval_id}: {kind}d"
-            else:
-                raise TelegramChannelError("UNSUPPORTED_TELEGRAM_COMMAND", http_status=400)
+                if int(cur_pairing["pairing_generation"]) != expected_pg:
+                    raise TelegramChannelError("TELEGRAM_PAIRING_GENERATION_STALE", http_status=409)
+                if int(cur_pairing["bot_config_generation"]) != expected_bg:
+                    raise TelegramChannelError("TELEGRAM_BOT_CONFIG_STALE", http_status=409)
+
+                inbox_lock = c.execute(
+                    """
+                    SELECT status, claimed_by, claim_epoch
+                      FROM agent.telegram_seen_updates
+                     WHERE tenant_id = %s::uuid AND bot_ref = %s AND chat_id = %s AND update_id = %s
+                     FOR UPDATE
+                    """,
+                    (tenant_id, bot_ref, chat_id, update_id),
+                ).fetchone()
+                if (
+                    inbox_lock is None
+                    or str(inbox_lock["status"]) != "CLAIMED"
+                    or str(inbox_lock["claimed_by"]) != worker_id[:128]
+                    or int(inbox_lock["claim_epoch"]) != claim_epoch
+                ):
+                    raise TelegramChannelError("UPDATE_CLAIM_LOST", http_status=409)
+
+                # R8-03: In group/supergroup chats, approvals strictly require verified numeric owner identity.
+                if str(cur_pairing.get("chat_type") or "private") in ("group", "supergroup") and head in (
+                    "/approve",
+                    "/reject",
+                ):
+                    if cur_pairing.get("telegram_user_id") is None or telegram_user_id is None:
+                        raise TelegramChannelError("GROUP_APPROVAL_IDENTITY_REQUIRED", http_status=403)
+                    if int(cur_pairing["telegram_user_id"]) != int(telegram_user_id):
+                        raise TelegramChannelError("GROUP_APPROVAL_OWNER_MISMATCH", http_status=403)
+
+                tx_db: Any = _TxScopedDb(c)
+                if head == "/task":
+                    if not rest:
+                        raise TelegramChannelError("MISSING_GOAL_TEXT", http_status=400)
+                    created = commands.submit_task(tx_db, sc, goal=rest, idempotency_key=idem)
+                    result_payload = {
+                        "executed": True,
+                        "kind": "task",
+                        "taskId": created["taskId"],
+                        "runId": created["runId"],
+                    }
+                    reply_text = f"Task queued: {created['taskId']}"
+                elif head == "/cancel":
+                    if not rest:
+                        raise TelegramChannelError("MISSING_TASK_ID", http_status=400)
+                    task_id = rest.split()[0]
+                    try:
+                        res = commands.cancel(tx_db, sc, task_id, idempotency_key=idem)
+                    except CommandError as exc:
+                        raise TelegramChannelError(exc.code, http_status=exc.http) from exc
+                    result_payload = {"executed": True, "kind": "cancel", "result": res}
+                    reply_text = f"Task {task_id}: cancel requested"
+                elif head == "/pause":
+                    if not rest:
+                        raise TelegramChannelError("MISSING_TASK_ID", http_status=400)
+                    task_id = rest.split()[0]
+                    try:
+                        res = commands.pause(tx_db, sc, task_id, idempotency_key=idem)
+                    except CommandError as exc:
+                        raise TelegramChannelError(exc.code, http_status=exc.http) from exc
+                    result_payload = {"executed": True, "kind": "pause", "result": res}
+                    reply_text = f"Task {task_id}: pause requested"
+                elif head == "/resume":
+                    if not rest:
+                        raise TelegramChannelError("MISSING_TASK_ID", http_status=400)
+                    task_id = rest.split()[0]
+                    try:
+                        res = commands.resume(tx_db, sc, task_id, idempotency_key=idem)
+                    except CommandError as exc:
+                        raise TelegramChannelError(exc.code, http_status=exc.http) from exc
+                    result_payload = {"executed": True, "kind": "resume", "result": res}
+                    reply_text = f"Task {task_id}: resumed"
+                elif head in ("/approve", "/reject"):
+                    pos, kv = _parse_kv_args(rest.split())
+                    if not pos:
+                        raise TelegramChannelError("MISSING_APPROVAL_ID", http_status=400)
+                    approval_id = pos[0]
+                    expected_digest = kv.get("digest") or (pos[1] if len(pos) > 1 and not pos[1].isdigit() else None)
+                    expected_rev_raw = kv.get("rev") or kv.get("revision")
+                    expected_rev = int(expected_rev_raw) if (expected_rev_raw and expected_rev_raw.isdigit()) else None
+                    if head == "/approve" and not expected_digest:
+                        raise TelegramChannelError(
+                            "APPROVAL_DIGEST_REQUIRED",
+                            http_status=422,
+                            detail="/approve requires digest=<request_sha256>",
+                        )
+                    res = self._execute_approval_cas(
+                        sc=sc,
+                        approval_id=approval_id,
+                        decision="APPROVED" if head == "/approve" else "REJECTED",
+                        expected_digest=expected_digest,
+                        expected_goal_revision=expected_rev,
+                        idempotency_key=idem,
+                        db_override=tx_db,
+                    )
+                    kind = "approve" if head == "/approve" else "reject"
+                    result_payload = {"executed": True, "kind": kind, "result": res}
+                    reply_text = f"Approval {approval_id}: {kind}d"
+                else:
+                    raise TelegramChannelError("UNSUPPORTED_TELEGRAM_COMMAND", http_status=400)
+
+                # Durably persist EXECUTED + reply_status='PENDING' + pending_reply_text in SAME tx!
+                fin = c.execute(
+                    """
+                    UPDATE agent.telegram_seen_updates
+                       SET status = 'EXECUTED',
+                           result_json = %s,
+                           reply_status = %s,
+                           pending_reply_text = %s,
+                           updated_at = now()
+                     WHERE tenant_id = %s::uuid
+                       AND bot_ref = %s
+                       AND chat_id = %s
+                       AND update_id = %s
+                       AND status = 'CLAIMED'
+                       AND claimed_by = %s
+                       AND claim_epoch = %s
+                    RETURNING claim_epoch
+                    """,
+                    (
+                        Jsonb(result_payload),
+                        "PENDING" if send_bot_reply else "SKIPPED",
+                        reply_text[:4096] if send_bot_reply else None,
+                        tenant_id,
+                        bot_ref,
+                        chat_id,
+                        update_id,
+                        worker_id[:128],
+                        claim_epoch,
+                    ),
+                ).fetchone()
+                if fin is None:
+                    raise TelegramChannelError("INBOX_FINALIZE_CAS_CONFLICT", http_status=409)
         except TelegramChannelError as exc:
-            self._finalize_update_inbox(
-                tenant_id=tenant_id,
-                chat_id=chat_id,
-                update_id=update_id,
-                status="RETRY" if exc.retryable else "REJECTED",
-                error_code=exc.code,
-                reply_status="SKIPPED",
-            )
+            if exc.code not in ("UPDATE_CLAIM_LOST", "INBOX_FINALIZE_CAS_CONFLICT"):
+                self._finalize_update_inbox(
+                    tenant_id=tenant_id,
+                    bot_ref=bot_ref,
+                    chat_id=chat_id,
+                    update_id=update_id,
+                    status="RETRY" if exc.retryable else "REJECTED",
+                    expected_claim_epoch=claim_epoch,
+                    expected_claimed_by=worker_id,
+                    error_code=exc.code,
+                    reply_status="SKIPPED",
+                    clear_pending_reply=True,
+                )
             raise
         except Exception as exc:
             self._finalize_update_inbox(
                 tenant_id=tenant_id,
+                bot_ref=bot_ref,
                 chat_id=chat_id,
                 update_id=update_id,
                 status="RETRY",
+                expected_claim_epoch=claim_epoch,
+                expected_claimed_by=worker_id,
                 error_code=type(exc).__name__,
                 reply_status="SKIPPED",
+                clear_pending_reply=True,
             )
             raise TelegramChannelError("COMMAND_EXECUTION_RETRYABLE", http_status=503, retryable=True) from exc
-
-        # R8-04: Durably persist EXECUTED BEFORE sending Bot API reply so reply failure never double-executes!
-        self._finalize_update_inbox(
-            tenant_id=tenant_id,
-            chat_id=chat_id,
-            update_id=update_id,
-            status="EXECUTED",
-            result_json=result_payload,
-            reply_status="PENDING" if send_bot_reply else "SKIPPED",
-        )
 
         if send_bot_reply:
             reply = self.send_reply(tenant_id=tenant_id, bot_ref=bot_ref, chat_id=chat_id, text=reply_text)
             rep_state = "SENT" if reply.delivered else ("UNKNOWN" if reply.outcome_unknown else "FAILED")
-            self._finalize_update_inbox(
+            self._update_reply_status_cas(
                 tenant_id=tenant_id,
+                bot_ref=bot_ref,
                 chat_id=chat_id,
                 update_id=update_id,
-                status="EXECUTED",
-                reply_status=rep_state,
+                claim_epoch=claim_epoch,
+                new_reply_status=rep_state,
             )
             result_payload["replyAttempted"] = reply.attempted
             result_payload["replyDelivered"] = reply.delivered
@@ -1604,27 +2008,46 @@ class TelegramPollingWorker:
         bot_ref: str,
         lease_epoch: int,
         config_generation: int,
-        now: datetime,
+        now: datetime | None = None,
     ) -> bool:
         admit = config.check_untrusted_admission_allowed(self._process_role)
         if not admit.allowed:
             return False
         with self._db.tx(tenant=tenant_id) as c:
-            row = c.execute(
-                """
-                SELECT 1
-                  FROM agent.telegram_bot_configs
-                 WHERE tenant_id = %s::uuid
-                   AND bot_ref = %s
-                   AND mode = 'polling'
-                   AND active = true
-                   AND config_generation = %s
-                   AND poll_lease_owner = %s
-                   AND poll_lease_epoch = %s
-                   AND poll_lease_expires_at > %s
-                """,
-                (tenant_id, bot_ref, config_generation, self._worker_id, lease_epoch, now),
-            ).fetchone()
+            if now is None:
+                row = c.execute(
+                    """
+                    SELECT 1
+                      FROM agent.telegram_bot_configs
+                     WHERE tenant_id = %s::uuid
+                       AND bot_ref = %s
+                       AND mode = 'polling'
+                       AND active = true
+                       AND config_generation = %s
+                       AND poll_lease_owner = %s
+                       AND poll_lease_epoch = %s
+                       AND poll_lease_expires_at IS NOT NULL
+                       AND poll_lease_expires_at > now()
+                    """,
+                    (tenant_id, bot_ref, config_generation, self._worker_id, lease_epoch),
+                ).fetchone()
+            else:
+                row = c.execute(
+                    """
+                    SELECT 1
+                      FROM agent.telegram_bot_configs
+                     WHERE tenant_id = %s::uuid
+                       AND bot_ref = %s
+                       AND mode = 'polling'
+                       AND active = true
+                       AND config_generation = %s
+                       AND poll_lease_owner = %s
+                       AND poll_lease_epoch = %s
+                       AND poll_lease_expires_at IS NOT NULL
+                       AND poll_lease_expires_at > %s
+                    """,
+                    (tenant_id, bot_ref, config_generation, self._worker_id, lease_epoch, now),
+                ).fetchone()
         return row is not None
 
     def poll_bot_once(self, *, tenant_id: str, bot_ref: str, now: datetime | None = None) -> dict[str, Any]:
@@ -1728,7 +2151,7 @@ class TelegramPollingWorker:
                     bot_ref=bot_ref,
                     lease_epoch=lease_epoch,
                     config_generation=config_gen,
-                    now=datetime.now(UTC),
+                    now=None,
                 ):
                     errors.append("POLL_LEASE_OR_BOT_STALE")
                     blocked_retryable = True
@@ -1784,11 +2207,13 @@ class TelegramPollingWorker:
                         """,
                         (tenant_id, bot_ref, self._worker_id, lease_epoch),
                     )
+            reconciled = self._service.reconcile_pending_replies(tenant_id=tenant_id, bot_ref=bot_ref)
             return {
                 "polled": True,
                 "processed": processed,
                 "lastUpdateId": contiguous_acked_uid,
                 "blockedRetryable": blocked_retryable,
+                "reconciledReplies": reconciled,
                 "errors": errors,
             }
         finally:
