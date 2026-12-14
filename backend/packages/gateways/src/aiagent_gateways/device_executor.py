@@ -33,6 +33,13 @@ from .device_dispatch import (
     build_signed_grant_and_permit,
     verify_device_signed_receipt,
 )
+from .device_routing import (
+    ExecutionRequirement,
+    LocalCloudRouter,
+    PostgresDeviceRoutingStore,
+    RouteTarget,
+    RoutingPolicy,
+)
 from .executors import Destination, ExecutorFailed, ExecutorUnknown, valid_receipt
 
 DeviceProductionGateStatus = _GATES.DeviceProductionGateStatus
@@ -209,7 +216,42 @@ class DeviceExecutor:
             raise ExecutorFailed("DEVICE_REAL_DRIVERS_UNWIRED")
         device_id = str(args.get("deviceId") or "")
         operation = str(args.get("operation") or "")
-        if not is_uuid7(device_id) or operation not in _CAPABILITY_BY_OP:
+        if operation not in _CAPABILITY_BY_OP:
+            raise ExecutorFailed("INVALID_DEVICE_OPERATION")
+        if device_id in ("", "auto") and bool(args.get("autoRoute") or device_id == "auto"):
+            cap_kind = _CAPABILITY_BY_OP[operation]
+            raw_policy = str(args.get("routingPolicy") or "local_only").strip().lower()
+            try:
+                routing_policy = RoutingPolicy(raw_policy)
+            except ValueError as exc:
+                raise ExecutorFailed("INVALID_ROUTING_POLICY") from exc
+            routing_store = PostgresDeviceRoutingStore(self.db, router=LocalCloudRouter())
+            decision = routing_store.route_for_task(
+                req=ExecutionRequirement(
+                    tenant_id=claim.tenant_id,
+                    owner_id=claim.owner_user_id,
+                    required_capability=cap_kind,
+                    required_os=str(args["requiredOs"]) if args.get("requiredOs") else None,
+                    required_sdks=frozenset(str(x) for x in (args.get("requiredSdks") or ())),
+                    requires_gpu=bool(args.get("requiresGpu", False)),
+                    requires_usb=bool(args.get("requiresUsb", False)),
+                    min_ram_mb=int(args.get("minRamMb", 512)),
+                    allow_cloud_fallback=bool(args.get("allowCloudFallback", False)),
+                    workspace_id=str(args["workspaceId"]) if args.get("workspaceId") else None,
+                    routing_policy=routing_policy,
+                    changes_privacy_or_billing_on_cloud=bool(args.get("changesPrivacyOrBillingOnCloud", False)),
+                ),
+                task_id=claim.task_id,
+            )
+            if decision.target == RouteTarget.PAUSE_ASK_USER:
+                raise ExecutorFailed("DEVICE_ROUTING_PAUSE_ASK_USER")
+            if decision.target == RouteTarget.CLOUD_FALLBACK:
+                raise ExecutorFailed("DEVICE_ROUTING_CLOUD_FALLBACK")
+            if decision.target != RouteTarget.LOCAL_DEVICE or not decision.selected_device_id:
+                raise ExecutorFailed("NO_ELIGIBLE_DEVICE")
+            device_id = decision.selected_device_id
+            args["deviceId"] = device_id
+        if not is_uuid7(device_id):
             raise ExecutorFailed("INVALID_DEVICE_OPERATION")
         if operation in _WINDOW_BOUND_OPS and (not args.get("windowIdentity") or not args.get("windowGeneration")):
             raise ExecutorFailed("WINDOW_BINDING_REQUIRED")
@@ -368,7 +410,8 @@ class DeviceExecutor:
                 raise ExecutorFailed("SCOPE_REVOKED")
 
             dev = c.execute(
-                "SELECT * FROM agent.device_identities"
+                "SELECT *, (presence_lease_expires_at IS NULL OR presence_lease_expires_at > clock_timestamp()) AS lease_valid"
+                " FROM agent.device_identities"
                 " WHERE tenant_id=%s AND owner_user_id=%s AND workspace_id=%s AND device_id=%s FOR SHARE",
                 (claim.tenant_id, claim.owner_user_id, workspace_id, device_id),
             ).fetchone()
@@ -380,7 +423,7 @@ class DeviceExecutor:
                 raise ExecutorFailed("DEVICE_EMERGENCY_STOPPED")
             if dev["paused"]:
                 raise ExecutorFailed("DEVICE_PAUSED")
-            if not dev["online"]:
+            if not dev["online"] or not dev.get("lease_valid", True):
                 raise ExecutorFailed("DEVICE_OFFLINE")
 
             bound_form = ctx.get("bound_form")

@@ -72,3 +72,39 @@ RUN if /opt/venv/bin/python -c "import importlib.util, sys; sys.exit(0 if (impor
       rm -rf /var/lib/apt/lists/* /tmp/*; \
     fi
 USER 10001:10001
+
+# Multi-stage React-free Rust/WASM Web Client builder (R10 / CAMP-J R4 0097).
+# Built ONLY when targeting api-runtime (BuildKit skips this stage for runtime/gateways/sentinel/migrate).
+ARG RUST_IMAGE=rust:1-slim-bookworm
+FROM ${RUST_IMAGE} AS rust-web-builder
+ARG WASM_BINDGEN_VERSION=0.2.130
+ARG TARGETARCH
+RUN apt-get update && apt-get install -y --no-install-recommends \
+      ca-certificates curl \
+    && rm -rf /var/lib/apt/lists/* \
+    && rustup target add wasm32-unknown-unknown \
+    && ARCH="${TARGETARCH:-$(dpkg --print-architecture)}" \
+    && if [ "${ARCH}" = "amd64" ]; then \
+         WB_TARGET="x86_64-unknown-linux-musl"; \
+       elif [ "${ARCH}" = "arm64" ]; then \
+         WB_TARGET="aarch64-unknown-linux-musl"; \
+       else \
+         WB_TARGET=""; \
+       fi \
+    && if [ -n "${WB_TARGET}" ] && curl -fsSL "https://github.com/wasm-bindgen/wasm-bindgen/releases/download/${WASM_BINDGEN_VERSION}/wasm-bindgen-${WASM_BINDGEN_VERSION}-${WB_TARGET}.tar.gz" \
+         | tar -xz -C /usr/local/bin --strip-components=1 "wasm-bindgen-${WASM_BINDGEN_VERSION}-${WB_TARGET}/wasm-bindgen"; then \
+         true; \
+       else \
+         cargo install --locked wasm-bindgen-cli --version "${WASM_BINDGEN_VERSION}" --root /usr/local; \
+       fi \
+    && wasm-bindgen --version
+WORKDIR /src
+COPY client /src/client
+RUN bash /src/client/scripts/build-web-wasm.sh --out-dir /opt/aiagent/rust-web-dist
+
+FROM runtime-base AS api-runtime
+USER root
+COPY --from=rust-web-builder --chown=10001:10001 /opt/aiagent/rust-web-dist /opt/aiagent/rust-web-dist
+RUN chmod -R a+rX /opt/aiagent/rust-web-dist
+ENV AIAGENT_RUST_WEB_DIST_DIR=/opt/aiagent/rust-web-dist
+USER 10001:10001

@@ -621,6 +621,17 @@ class DeviceWss:
                                 )
                             )
                         if accepted:
+                            persist_fn = getattr(self._store, "persist_capabilities", None)
+                            if callable(persist_fn):
+                                with contextlib.suppress(Exception):
+                                    await asyncio.to_thread(
+                                        persist_fn,
+                                        tenant,
+                                        owner,
+                                        device_id_str,
+                                        revision=int(frame["revision"]),
+                                        capabilities=list(frame["capabilities"]),
+                                    )
                             await wss_channel.send_capability_ack(str(frame["revision"]))
                     elif kind == "CONTROL":
                         action = str(frame["action"])

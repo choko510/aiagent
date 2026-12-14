@@ -1073,6 +1073,10 @@ def evaluate_features(
         env_flag="AIAGENT_MEMORY_AUTOSAVE_ENABLED",
     )
 
+    res_profile_raw = eff_env.get("AIAGENT_RESOURCE_PROFILE", "core-2g").strip().lower()
+    core_2g_restricted = res_profile_raw in ("core-2g", "development-core-2g") and not _truthy(
+        eff_env, "AIAGENT_ALLOW_OPTIONAL_WORKERS"
+    )
     watch_flag = _truthy(eff_env, "AIAGENT_WATCH_AUTO_DISPATCH_ENABLED")
     if not watch_flag:
         add(
@@ -1083,22 +1087,30 @@ def evaluate_features(
             production_allowed=False,
             env_flag="AIAGENT_WATCH_AUTO_DISPATCH_ENABLED",
         )
-    elif is_prod:
+    elif core_2g_restricted and is_prod:
         add(
             "watch_auto_dispatch",
             enabled=False,
             state="DISABLED",
-            reason="WATCH_AUTO_DISPATCH_PRODUCTION_DISABLED",
+            reason="WATCH_AUTO_DISPATCH_CORE_2G_DISABLED",
             production_allowed=False,
             env_flag="AIAGENT_WATCH_AUTO_DISPATCH_ENABLED",
         )
     else:
+        watch_ok = not is_prod
+        watch_reason = "WATCH_AUTO_DISPATCH_PRODUCTION_DISABLED" if is_prod else "OK"
+        try:
+            from aiagent_automation.watch_runner import watch_auto_dispatch_availability_decision
+
+            watch_ok, watch_reason = watch_auto_dispatch_availability_decision(profile=profile)
+        except Exception:
+            pass
         add(
             "watch_auto_dispatch",
-            enabled=True,
-            state="READY_DEV",
-            reason="OK",
-            production_allowed=False,
+            enabled=bool(watch_ok),
+            state=("READY_FOR_ACTIVATION" if is_prod else "READY_DEV") if watch_ok else "DISABLED",
+            reason="OK" if watch_ok else watch_reason,
+            production_allowed=bool(watch_ok) if is_prod else False,
             env_flag="AIAGENT_WATCH_AUTO_DISPATCH_ENABLED",
         )
 
@@ -1113,33 +1125,51 @@ def evaluate_features(
             production_allowed=False,
             env_flag="AIAGENT_EVENT_INGESTION_ENABLED",
         )
-    elif is_prod:
+    elif core_2g_restricted and is_prod:
         add(
             "event_ingestion",
             enabled=False,
             state="DISABLED",
-            reason="EVENT_INGESTION_PRODUCTION_DISABLED",
-            production_allowed=False,
-            env_flag="AIAGENT_EVENT_INGESTION_ENABLED",
-        )
-    elif not ev_worker:
-        add(
-            "event_ingestion",
-            enabled=True,
-            state="READY_DEV",
-            reason="EVENT_INGESTION_API_ONLY_WORKER_OFF",
+            reason="EVENT_INGESTION_CORE_2G_DISABLED",
             production_allowed=False,
             env_flag="AIAGENT_EVENT_INGESTION_ENABLED",
         )
     else:
-        add(
-            "event_ingestion",
-            enabled=True,
-            state="READY_DEV",
-            reason="OK",
-            production_allowed=False,
-            env_flag="AIAGENT_EVENT_INGESTION_ENABLED",
-        )
+        ev_ok = not is_prod
+        ev_reason = "EVENT_INGESTION_PRODUCTION_DISABLED" if is_prod else "OK"
+        try:
+            from aiagent_event_ingestion.contracts import event_ingestion_availability_decision
+
+            ev_ok, ev_reason = event_ingestion_availability_decision(profile=profile)
+        except Exception:
+            pass
+        if not ev_ok:
+            add(
+                "event_ingestion",
+                enabled=False,
+                state="DISABLED",
+                reason=ev_reason,
+                production_allowed=False,
+                env_flag="AIAGENT_EVENT_INGESTION_ENABLED",
+            )
+        elif not ev_worker:
+            add(
+                "event_ingestion",
+                enabled=True,
+                state="READY_FOR_ACTIVATION" if is_prod else "READY_DEV",
+                reason="EVENT_INGESTION_API_ONLY_WORKER_OFF",
+                production_allowed=is_prod,
+                env_flag="AIAGENT_EVENT_INGESTION_ENABLED",
+            )
+        else:
+            add(
+                "event_ingestion",
+                enabled=True,
+                state="READY_FOR_ACTIVATION" if is_prod else "READY_DEV",
+                reason="OK",
+                production_allowed=is_prod,
+                env_flag="AIAGENT_EVENT_INGESTION_ENABLED",
+            )
 
     mcp_on = eff_env.get("AIAGENT_MCP_ENABLED", "").strip() == "1"
     mcp_adapter_on = eff_env.get("MCP_ADAPTER_ENABLED", "").strip() == "1"
@@ -1212,16 +1242,39 @@ def evaluate_features(
         )
 
     dev_enabled = _truthy(eff_env, "AIAGENT_DEVICE_ENABLED")
-    add(
-        "device_relay",
-        enabled=dev_enabled and not is_prod,
-        state="DISABLED" if (not dev_enabled or is_prod) else "READY_DEV",
-        reason="DEVICE_PRODUCTION_DISABLED"
-        if (dev_enabled and is_prod)
-        else ("OK" if dev_enabled else "DEVICE_DISABLED"),
-        production_allowed=False,
-        env_flag="AIAGENT_DEVICE_ENABLED",
-    )
+    dev_real = _truthy(eff_env, "AIAGENT_DEVICE_REAL_DRIVERS_ENABLED")
+    if is_prod:
+        dev_prod_ok = False
+        dev_reason = "DEVICE_PRODUCTION_DISABLED" if (dev_enabled or dev_real) else "DEVICE_DISABLED"
+        if dev_enabled and dev_real:
+            try:
+                from aiagent_gateways.device_gates import evaluate_device_production_gates
+
+                gate_status = evaluate_device_production_gates(profile=profile, env=eff_env, service_role="all")
+                dev_prod_ok = bool(gate_status.allowed)
+                dev_reason = (
+                    "OK" if dev_prod_ok else f"DEVICE_PRODUCTION_GATES_UNMET:{','.join(gate_status.remaining_gates)}"
+                )
+            except Exception:
+                dev_prod_ok = False
+        add(
+            "device_relay",
+            enabled=dev_prod_ok,
+            state="READY_FOR_ACTIVATION" if dev_prod_ok else "DISABLED",
+            reason=dev_reason,
+            production_allowed=True,
+            env_flag="AIAGENT_DEVICE_REAL_DRIVERS_ENABLED",
+        )
+    else:
+        dev_any = dev_enabled or dev_real
+        add(
+            "device_relay",
+            enabled=dev_any,
+            state="READY_DEV" if dev_any else "DISABLED",
+            reason="OK" if dev_any else "DEVICE_DISABLED",
+            production_allowed=True,
+            env_flag="AIAGENT_DEVICE_REAL_DRIVERS_ENABLED",
+        )
 
     if paths is not None:
         web_ready = (paths.web_dist_dir / "index.html").is_file()
@@ -3209,13 +3262,15 @@ def start_services(
             auto_ok, _ = config.semantic_autosave_availability_decision(profile=prof, env=eff_env)
             if not auto_ok:
                 eff_env["AIAGENT_MEMORY_AUTOSAVE_ENABLED"] = "0"
-            for hard_off in (
-                "AIAGENT_WATCH_AUTO_DISPATCH_ENABLED",
-                "AIAGENT_EVENT_INGESTION_ENABLED",
-                "AIAGENT_EVENT_INGESTION_AUTO_WORKER",
-                "AIAGENT_DEVICE_ENABLED",
-            ):
-                eff_env[hard_off] = "0"
+            feat_check = {f["name"]: f for f in evaluate_features(prof, eff_env, paths=paths)}
+            if not feat_check.get("watch_auto_dispatch", {}).get("enabled", False):
+                eff_env["AIAGENT_WATCH_AUTO_DISPATCH_ENABLED"] = "0"
+            if not feat_check.get("event_ingestion", {}).get("enabled", False):
+                eff_env["AIAGENT_EVENT_INGESTION_ENABLED"] = "0"
+                eff_env["AIAGENT_EVENT_INGESTION_AUTO_WORKER"] = "0"
+            if not feat_check.get("device_relay", {}).get("enabled", False):
+                eff_env["AIAGENT_DEVICE_ENABLED"] = "0"
+                eff_env["AIAGENT_DEVICE_REAL_DRIVERS_ENABLED"] = "0"
 
         vol_name = eff_env.get("AIAGENT_MEMORY_TOMBSTONE_VOLUME", "aiagent-memory-tombstones")
         _run_cmd(builder.volume_create(vol_name), env=eff_env, timeout=30)

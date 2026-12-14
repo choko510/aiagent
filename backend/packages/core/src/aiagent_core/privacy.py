@@ -609,6 +609,7 @@ PRIVACY_DATA_INVENTORY: tuple[PrivacyStoreDescriptor, ...] = (
             "agent.device_pairing_requests",
             "agent.device_connection_sessions",
             "agent.device_dispatches",
+            "agent.device_task_handoffs",
         ),
         secret_redaction_rule="omit_pairing_tokens_and_session_digests",  # noqa: S106
         description="Paired device identities, capability consents, pairing requests, and dispatch records.",
@@ -3231,6 +3232,23 @@ class PrivacyService:
                 batch_size=batch_size,
             ):
                 yield "devices", [_scrub_secrets({"record_kind": "device_consent", **dict(r)}) for r in page]
+
+        if _can_query_table(conn, "agent.device_task_handoffs", "SELECT"):
+            for page in _iter_paged(
+                conn,
+                f"""
+                SELECT tenant_id, task_id, owner_user_id, workspace_id, run_id,
+                       active_device_id, routing_policy, workspace_revision,
+                       handoff_revision, checkpoint_id, checkpoint_sha256,
+                       artifact_refs_json, status, created_at, updated_at
+                FROM agent.device_task_handoffs
+                WHERE tenant_id = %s{art_pred}
+                ORDER BY created_at ASC, task_id ASC
+                """,
+                (tenant_id, *art_extra),
+                batch_size=batch_size,
+            ):
+                yield "devices", [_scrub_secrets({"record_kind": "device_task_handoff", **dict(r)}) for r in page]
 
         # 17. Notifications & outbox metadata (pg_notifications_and_outbox; secrets excluded)
         if _can_query_table(conn, "agent.notification_bindings", "SELECT"):

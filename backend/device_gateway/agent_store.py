@@ -417,6 +417,42 @@ class AgentPostgresDeviceStore:
         if not accepted:
             raise ConnectionRejected()
 
+    def persist_capabilities(
+        self,
+        tenant: str,
+        owner: str,
+        device_id: str,
+        *,
+        revision: int,
+        capabilities: list[str],
+        lease_ttl_s: int = 120,
+    ) -> bool:
+        """Persist live WSS CAPABILITY_UPDATE and refresh presence lease in agent.device_identities."""
+        clean_caps = sorted({str(c).strip() for c in capabilities if str(c).strip()})
+        with self._tx(tenant, owner) as conn:
+            row = conn.execute(
+                "SELECT revoked, emergency_stopped, capability_revision"
+                " FROM agent.device_identities"
+                " WHERE tenant_id=%s AND owner_user_id=%s AND device_id=%s FOR UPDATE",
+                (tenant, owner, device_id),
+            ).fetchone()
+            if row is None or row["revoked"] or row["emergency_stopped"]:
+                return False
+            if int(revision) < int(row["capability_revision"]):
+                return False
+            conn.execute(
+                "UPDATE agent.device_identities"
+                " SET advertised_capabilities=%s,"
+                "     capability_revision=%s,"
+                "     presence_lease_expires_at=now() + make_interval(secs => %s),"
+                "     online=true,"
+                "     last_seen_at=now(),"
+                "     updated_at=now()"
+                " WHERE tenant_id=%s AND owner_user_id=%s AND device_id=%s",
+                (clean_caps, int(revision), max(1, min(int(lease_ttl_s), 3600)), tenant, owner, device_id),
+            )
+        return True
+
     def disconnect(self, tenant_hint: str, owner_hint: str, identity_id: uuid.UUID, channel: ConnectionChannel) -> None:
         if not channel._close(tenant_hint, owner_hint, identity_id):
             raise ConnectionRejected()

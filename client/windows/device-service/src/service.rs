@@ -3,7 +3,7 @@
 //! lock-free emergency stop, pairing, WSS connection lifecycle, and account/origin switching.
 
 use crate::dto::{
-    ensure_debug_only_feature_allowed, AuditQueryFilter, AuditQueryResult, DevicePermissions,
+    AuditQueryFilter, AuditQueryResult, DevicePermissions,
     DeviceSnapshot, JournalEntryDto, LocalPolicyInput, NativeExecConfigInput, PairingChallengeDto,
     PairingStartRequest, ProfileBoundEnrollmentPlan, QrPairingBundle, ScopeBindingKey,
     ServiceError, SessionBootstrapDto, StartupPreferences, TargetWindowDto,
@@ -24,9 +24,11 @@ use crate::supervisor::{
 };
 use aiagent_device_core::journal::EffectState;
 use aiagent_device_core::pairing_session::{PairingBootstrap, PairingSession};
+#[cfg(any(test, debug_assertions, feature = "simulator-recovery"))]
+use aiagent_device_core::{CloudPairingConfig, Fence};
 use aiagent_device_core::{
-    ActionRequest, Agent, CloudGrant, CloudPairingConfig, ConnectionPhase, ControlRecord, Decision,
-    Fence, LocalAdapters, LocalJournal, LocalPolicy, Scope, StartPermit, TlsAuthenticatedChannel,
+    ActionRequest, Agent, CloudGrant, ConnectionPhase, ControlRecord, Decision, LocalAdapters,
+    LocalJournal, LocalPolicy, Scope, StartPermit, TlsAuthenticatedChannel,
 };
 use aiagent_device_drivers::authority_gate::{
     DriverRuntimeStatus, DriverScopeBinding, LocalJournalFence,
@@ -83,6 +85,7 @@ fn phase_label(phase: ConnectionPhase) -> &'static str {
     match phase {
         ConnectionPhase::Unpaired => "UNPAIRED",
         ConnectionPhase::PairedOffline => "PAIRED_OFFLINE",
+        ConnectionPhase::Online => "ONLINE",
         ConnectionPhase::OnlineMock => "ONLINE_MOCK",
         ConnectionPhase::Stale => "STALE",
         ConnectionPhase::Revoked => "REVOKED",
@@ -1319,13 +1322,14 @@ impl DeviceCoreState {
     }
 
     /// Legacy simulator cloud pairing (fails closed in release builds).
+    #[cfg(any(test, debug_assertions, feature = "simulator-recovery"))]
     pub fn pair_cloud(
         &mut self,
         config: CloudPairingConfig,
         fence: Fence,
         adapters: LocalAdapters,
     ) -> Result<(), ServiceError> {
-        ensure_debug_only_feature_allowed("pair_cloud_simulator")?;
+        crate::ensure_debug_only_feature_allowed("pair_cloud_simulator")?;
         if self.is_effectively_stopped() || self.revoked || self.paused || self.init_error.is_some()
         {
             return Err(ServiceError::recoverable(
@@ -1422,7 +1426,7 @@ impl DeviceCoreState {
 
     #[cfg(all(any(test, feature = "simulator-recovery"), debug_assertions))]
     pub fn recover_legacy_stop_internal(&mut self, confirmation: &str) -> Result<(), ServiceError> {
-        ensure_debug_only_feature_allowed("simulator-recovery")?;
+        crate::ensure_debug_only_feature_allowed("simulator-recovery")?;
         self.control_persisted = false;
         if self.init_error.is_some() {
             return Err(ServiceError::fatal(
@@ -2318,7 +2322,7 @@ impl DeviceService {
                                     control_obs.is_user_paused() || guard.has_unresolved_unknown();
                                 guard.paused = keep_paused;
                                 guard.driver_ctx.cancel_token = control_obs.live_cancel_token();
-                                guard.phase = ConnectionPhase::OnlineMock;
+                                guard.phase = ConnectionPhase::Online;
                                 guard.sync_capabilities();
                                 guard.audit.push(format!(
                                     "WSS_CONNECTED: generation={generation} epoch={epoch}"

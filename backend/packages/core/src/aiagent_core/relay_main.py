@@ -35,12 +35,12 @@ def _build_optional_runners(
     event_supervisor: Any | None = None
 
     if (
-        os.environ.get("AIAGENT_RESOURCE_PROFILE", "").strip() == "development-core-2g"
+        not resources.optional_workers_allowed()
         and os.environ.get("AIAGENT_ALLOW_OPTIONAL_WORKERS", "0").strip().lower() not in _TRUTHY
     ):
         return None, None
 
-    if prof != "production":
+    if True:  # Production gating delegated to H-owned availability decisions below (SPEC-GAP-0098)
         if os.environ.get("AIAGENT_WATCH_AUTO_DISPATCH_ENABLED", "0").strip().lower() in _TRUTHY:
             from aiagent_automation.watch_runner import (
                 WatchRunner,

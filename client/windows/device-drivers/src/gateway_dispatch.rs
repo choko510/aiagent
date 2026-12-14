@@ -6,9 +6,20 @@ use crate::authority_gate::{
     DriverExecutionOutcome, DriverOperation, DriverRuntimeStatus, DriverScopeBinding,
     EffectFencePort, GateError, SignedDriverEnvelope, WindowBinding,
 };
-use crate::project_adb::{AdbAdapter, AdbConsent, PinnedBinary, TrustedProjectRoot};
+use crate::chrome_driver::{ChromeNativeHost, ChromeNativePolicy, ChromeTabBinding, ChromeTypedOp};
+use crate::cua_driver::{
+    validate_cua_target_and_call, CuaMcpSession, CuaPolicy, CuaTargetWindow, CuaTypedCall,
+    DEFAULT_CUA_DEADLINE,
+};
+use crate::project_adb::{
+    run_fixed_build_recipe, AdbAdapter, AdbConsent, ApkInstallRequest, BuildRecipeKind,
+    BuildToolchainPins, PinnedBinary, TrustedProjectRoot,
+};
 use crate::runtime::{NativeExecSnapshot, RealDriverContext};
-use crate::win32_driver::{CaptureConsent, Win32PermittedTargets};
+use crate::win32_driver::{
+    capture_window_roi, send_scoped_window_input, CaptureConsent, DesktopInputAction,
+    DesktopInputConsent, RoiRect, Win32PermittedTargets,
+};
 use crate::RealDriverConfig;
 use aiagent_device_core::identity::DeviceIdentity;
 use aiagent_device_core::journal::EffectState;
@@ -303,9 +314,15 @@ struct DispatchExecSnapshot {
     config: RealDriverConfig,
     win32_targets: Win32PermittedTargets,
     capture_consent: CaptureConsent,
+    desktop_input_consent: DesktopInputConsent,
+    cua_policy: CuaPolicy,
+    cua_binary: Option<PinnedBinary>,
+    chrome_policy: ChromeNativePolicy,
+    chrome_binary: Option<PinnedBinary>,
     workspace_id: Option<String>,
     workspace_root_path: Option<PathBuf>,
     workspace_trusted_for_build: bool,
+    build_pins: BuildToolchainPins,
     adb_pin: Option<PinnedBinary>,
     adb_consent: AdbConsent,
     native_snapshot: NativeExecSnapshot,
@@ -318,12 +335,18 @@ impl DispatchExecSnapshot {
             config: ctx.config.clone(),
             win32_targets: ctx.win32_targets.clone(),
             capture_consent: ctx.capture_consent.clone(),
+            desktop_input_consent: ctx.desktop_input_consent.clone(),
+            cua_policy: ctx.cua_policy.clone(),
+            cua_binary: ctx.cua_binary.clone(),
+            chrome_policy: ctx.chrome_policy.clone(),
+            chrome_binary: ctx.chrome_binary.clone(),
             workspace_id: ctx.build_workspace.as_ref().map(|w| w.workspace_id.clone()),
             workspace_root_path: ctx.build_workspace.as_ref().map(|w| w.root_path.clone()),
             workspace_trusted_for_build: ctx
                 .build_workspace
                 .as_ref()
                 .is_some_and(|w| w.trusted_for_build),
+            build_pins: ctx.build_pins.clone(),
             adb_pin: ctx.adb_adapter.as_ref().map(|a| a.adb_pin.clone()),
             adb_consent: ctx.adb_consent.clone(),
             native_snapshot: ctx.native_exec_snapshot(cancel_token.clone()),
@@ -981,7 +1004,13 @@ pub fn execute_prepared_dispatch(prepared: &PreparedDispatch) -> Result<Value, G
             "EXECUTION_CANCELLED_IN_FLIGHT".into(),
         ));
     }
-    execute_readonly_or_scoped_snapshot(&prepared.snapshot, &prepared.intent)
+    let res = execute_readonly_or_scoped_snapshot(&prepared.snapshot, &prepared.intent);
+    if prepared.snapshot.cancel_token.is_cancelled() {
+        return Err(GateError::DriverUnknown(
+            "EXECUTION_CANCELLED_IN_FLIGHT".into(),
+        ));
+    }
+    res
 }
 
 #[cfg(test)]
@@ -1026,13 +1055,231 @@ fn execute_readonly_or_scoped_snapshot(
             if configured_id != ws_id {
                 return Err(GateError::ScopeMismatch("BUILD_WORKSPACE_ID_MISMATCH"));
             }
+            let root_path = snap
+                .workspace_root_path
+                .as_deref()
+                .ok_or_else(|| GateError::DriverFailed("BUILD_WORKSPACE_UNCONFIGURED".into()))?;
+            let mut root = TrustedProjectRoot::open_permitted(
+                configured_id.to_owned(),
+                root_path,
+                snap.workspace_trusted_for_build,
+            )
+            .map_err(|e| GateError::DriverFailed(e.to_string()))?;
+            let candidates = root
+                .discover_projects()
+                .map_err(|e| GateError::DriverFailed(e.to_string()))?;
+            let candidate_json: Vec<Value> = candidates
+                .into_iter()
+                .map(|c| {
+                    json!({
+                        "candidateId": c.candidate_id,
+                        "generation": c.generation,
+                        "freshnessSeconds": c.freshness_seconds,
+                        "kinds": c.kinds.iter().map(|k| format!("{k:?}")).collect::<Vec<_>>(),
+                        "gitDetected": c.git_detected,
+                        "dirtyState": c.dirty_state,
+                    })
+                })
+                .collect();
             Ok(json!({
                 "readOnly": true,
                 "workspaceId": configured_id,
                 "trustedForBuild": snap.workspace_trusted_for_build,
+                "candidates": candidate_json,
             }))
         }
-        DriverOperation::AndroidListDevices => {
+        DriverOperation::DesktopCaptureRoi => {
+            let target_gen = intent
+                .window_binding
+                .as_ref()
+                .map(|w| w.window_generation.as_str())
+                .ok_or(GateError::WindowMismatch("WINDOW_BINDING_REQUIRED"))?;
+            let parsed_args: Value = serde_json::from_slice(&intent.args_bytes)
+                .map_err(|_| GateError::Invalid("INVALID_ARGUMENTS_JSON"))?;
+            let roi_val = parsed_args.get("roi").unwrap_or(&parsed_args);
+            let roi = RoiRect {
+                x: roi_val.get("x").and_then(Value::as_u64).unwrap_or(0) as u32,
+                y: roi_val.get("y").and_then(Value::as_u64).unwrap_or(0) as u32,
+                width: roi_val
+                    .get("width")
+                    .and_then(Value::as_u64)
+                    .ok_or(GateError::Invalid("ROI_DIMENSIONS_REQUIRED"))? as u32,
+                height: roi_val
+                    .get("height")
+                    .and_then(Value::as_u64)
+                    .ok_or(GateError::Invalid("ROI_DIMENSIONS_REQUIRED"))? as u32,
+            };
+            let captured = capture_window_roi(
+                target_gen,
+                roi,
+                &snap.win32_targets,
+                &snap.capture_consent,
+            )
+            .map_err(|e| GateError::DriverFailed(e.to_string()))?;
+            Ok(json!({
+                "readOnly": true,
+                "windowGeneration": captured.window_generation,
+                "dpi": captured.dpi,
+                "frameSha256": captured.frame_sha256,
+                "byteLen": captured.bgra_pixels.len(),
+            }))
+        }
+        DriverOperation::DesktopInput => {
+            let target_gen = intent
+                .window_binding
+                .as_ref()
+                .map(|w| w.window_generation.as_str())
+                .ok_or(GateError::WindowMismatch("WINDOW_BINDING_REQUIRED"))?;
+            let parsed_args: Value = serde_json::from_slice(&intent.args_bytes)
+                .map_err(|_| GateError::Invalid("INVALID_ARGUMENTS_JSON"))?;
+            let action_val = parsed_args.get("inputAction").unwrap_or(&parsed_args);
+            let action: DesktopInputAction = serde_json::from_value(action_val.clone())
+                .map_err(|_| GateError::Invalid("INVALID_DESKTOP_INPUT_ACTION"))?;
+            let receipt = send_scoped_window_input(
+                target_gen,
+                &action,
+                &snap.win32_targets,
+                &snap.desktop_input_consent,
+            )
+            .map_err(|e| GateError::DriverFailed(e.to_string()))?;
+            Ok(json!({
+                "windowGeneration": receipt.window_generation,
+                "actionKind": receipt.action_kind,
+                "foregroundVerified": receipt.foreground_verified,
+            }))
+        }
+        DriverOperation::CuaInspect | DriverOperation::CuaGetWindowState | DriverOperation::CuaAction => {
+            let pin = snap.cua_binary.as_ref().ok_or_else(|| {
+                GateError::DriverFailed("DRIVER_UNAVAILABLE: CUA_BINARY_UNCONFIGURED".into())
+            })?;
+            let parsed_args: Value = serde_json::from_slice(&intent.args_bytes)
+                .map_err(|_| GateError::Invalid("INVALID_ARGUMENTS_JSON"))?;
+            let target: CuaTargetWindow = serde_json::from_value(
+                parsed_args
+                    .get("target")
+                    .cloned()
+                    .ok_or(GateError::Invalid("CUA_TARGET_REQUIRED"))?,
+            )
+            .map_err(|_| GateError::Invalid("INVALID_CUA_TARGET"))?;
+            let call: CuaTypedCall = serde_json::from_value(
+                parsed_args
+                    .get("call")
+                    .cloned()
+                    .ok_or(GateError::Invalid("CUA_CALL_REQUIRED"))?,
+            )
+            .map_err(|_| GateError::Invalid("INVALID_CUA_CALL"))?;
+            if let Some(wb) = &intent.window_binding {
+                if wb.window_generation != target.window_generation {
+                    return Err(GateError::WindowMismatch("CUA_WINDOW_GENERATION_MISMATCH"));
+                }
+            }
+            validate_cua_target_and_call(&snap.cua_policy, &target, &call)
+                .map_err(|e| GateError::DriverFailed(e.to_string()))?;
+            let mut session = CuaMcpSession::spawn_pinned(pin, &["mcp"], DEFAULT_CUA_DEADLINE)
+                .map_err(|e| GateError::DriverFailed(e.to_string()))?;
+            let output = session
+                .execute_typed(&snap.cua_policy, &target, &call)
+                .map_err(|e| GateError::DriverFailed(e.to_string()))?;
+            Ok(json!({
+                "driver": "cua_mcp",
+                "tool": call.tool_name(),
+                "result": output,
+            }))
+        }
+        DriverOperation::ChromeInspect | DriverOperation::ChromeTabInspect | DriverOperation::ChromeAction => {
+            let pin = snap.chrome_binary.clone().ok_or_else(|| {
+                GateError::DriverFailed("DRIVER_UNAVAILABLE: CHROME_HOST_UNCONFIGURED".into())
+            })?;
+            let parsed_args: Value = serde_json::from_slice(&intent.args_bytes)
+                .map_err(|_| GateError::Invalid("INVALID_ARGUMENTS_JSON"))?;
+            let binding: ChromeTabBinding = serde_json::from_value(
+                parsed_args
+                    .get("binding")
+                    .cloned()
+                    .ok_or(GateError::Invalid("CHROME_TAB_BINDING_REQUIRED"))?,
+            )
+            .map_err(|_| GateError::Invalid("INVALID_CHROME_TAB_BINDING"))?;
+            let op: ChromeTypedOp = serde_json::from_value(
+                parsed_args
+                    .get("chromeOp")
+                    .cloned()
+                    .ok_or(GateError::Invalid("CHROME_OP_REQUIRED"))?,
+            )
+            .map_err(|_| GateError::Invalid("INVALID_CHROME_OP"))?;
+            if matches!(intent.operation, DriverOperation::ChromeInspect | DriverOperation::ChromeTabInspect)
+                && !matches!(op, ChromeTypedOp::Read { .. })
+            {
+                return Err(GateError::Invalid("CHROME_INSPECT_MUST_BE_READONLY"));
+            }
+            let host = ChromeNativeHost::new(pin);
+            let output = host
+                .invoke_typed(
+                    &snap.chrome_policy,
+                    &binding,
+                    &op,
+                    std::time::Duration::from_secs(10),
+                )
+                .map_err(|e| GateError::DriverFailed(e.to_string()))?;
+            Ok(json!({
+                "driver": "chrome_native",
+                "origin": binding.origin,
+                "tabId": binding.tab_id,
+                "result": output,
+            }))
+        }
+        DriverOperation::BuildRecipe => {
+            let parsed_args: Value = serde_json::from_slice(&intent.args_bytes)
+                .map_err(|_| GateError::Invalid("INVALID_ARGUMENTS_JSON"))?;
+            let ws_id = parsed_args
+                .get("workspaceId")
+                .and_then(Value::as_str)
+                .ok_or(GateError::ScopeMismatch("BUILD_WORKSPACE_ID_REQUIRED"))?;
+            let configured_id = snap
+                .workspace_id
+                .as_deref()
+                .ok_or_else(|| GateError::DriverFailed("BUILD_WORKSPACE_UNCONFIGURED".into()))?;
+            if configured_id != ws_id {
+                return Err(GateError::ScopeMismatch("BUILD_WORKSPACE_ID_MISMATCH"));
+            }
+            let root_path = snap
+                .workspace_root_path
+                .as_deref()
+                .ok_or_else(|| GateError::DriverFailed("BUILD_WORKSPACE_UNCONFIGURED".into()))?;
+            let recipe_str = parsed_args
+                .get("recipe")
+                .and_then(Value::as_str)
+                .ok_or(GateError::Invalid("BUILD_RECIPE_REQUIRED"))?;
+            let recipe = match recipe_str {
+                "cargo_check" => BuildRecipeKind::CargoCheck,
+                "cargo_test" => BuildRecipeKind::CargoTest,
+                "gradle_assemble_debug" => BuildRecipeKind::GradleAssembleDebug,
+                "gradle_test_debug" => BuildRecipeKind::GradleTestDebug,
+                "git_status_readonly" => BuildRecipeKind::GitStatusReadOnly,
+                _ => return Err(GateError::Invalid("BUILD_RECIPE_NOT_ALLOWLISTED")),
+            };
+            let root = TrustedProjectRoot::open_permitted(
+                configured_id.to_owned(),
+                root_path,
+                snap.workspace_trusted_for_build,
+            )
+            .map_err(|e| GateError::DriverFailed(e.to_string()))?;
+            let out = run_fixed_build_recipe(
+                &root,
+                &snap.build_pins,
+                recipe,
+                std::time::Duration::from_secs(60),
+            )
+            .map_err(|e| GateError::DriverFailed(e.to_string()))?;
+            Ok(json!({
+                "workspaceId": configured_id,
+                "recipe": recipe_str,
+                "exitCode": out.exit_code,
+                "stdout": out.stdout,
+                "stderr": out.stderr,
+                "truncated": out.truncated,
+            }))
+        }
+        DriverOperation::AndroidList | DriverOperation::AndroidListDevices => {
             let adb_pin = snap
                 .adb_pin
                 .clone()
@@ -1054,11 +1301,123 @@ fn execute_readonly_or_scoped_snapshot(
                 "serials": serials,
             }))
         }
+        DriverOperation::AndroidLogcat | DriverOperation::AndroidLogcatReadonly => {
+            let adb_pin = snap
+                .adb_pin
+                .clone()
+                .ok_or_else(|| GateError::DriverFailed("ADB_BINARY_UNCONFIGURED".into()))?;
+            let root_path = snap
+                .workspace_root_path
+                .as_deref()
+                .ok_or_else(|| GateError::DriverFailed("BUILD_WORKSPACE_UNCONFIGURED".into()))?;
+            let parsed_args: Value = serde_json::from_slice(&intent.args_bytes)
+                .map_err(|_| GateError::Invalid("INVALID_ARGUMENTS_JSON"))?;
+            let serial = non_empty_str(&parsed_args, "serial")?;
+            let package_id = non_empty_str(&parsed_args, "packageId")?;
+            let adb = AdbAdapter { adb_pin };
+            let out = adb
+                .read_bounded_logcat(
+                    &snap.adb_consent,
+                    root_path,
+                    serial,
+                    package_id,
+                    std::time::Duration::from_secs(10),
+                )
+                .map_err(|e| GateError::DriverFailed(e.to_string()))?;
+            Ok(json!({
+                "readOnly": true,
+                "serial": serial,
+                "exitCode": out.exit_code,
+                "stdout": out.stdout,
+                "truncated": out.truncated,
+            }))
+        }
+        DriverOperation::AndroidInstall => {
+            let adb_pin = snap
+                .adb_pin
+                .clone()
+                .ok_or_else(|| GateError::DriverFailed("ADB_BINARY_UNCONFIGURED".into()))?;
+            let configured_id = snap
+                .workspace_id
+                .as_deref()
+                .ok_or_else(|| GateError::DriverFailed("BUILD_WORKSPACE_UNCONFIGURED".into()))?;
+            let root_path = snap
+                .workspace_root_path
+                .as_deref()
+                .ok_or_else(|| GateError::DriverFailed("BUILD_WORKSPACE_UNCONFIGURED".into()))?;
+            let parsed_args: Value = serde_json::from_slice(&intent.args_bytes)
+                .map_err(|_| GateError::Invalid("INVALID_ARGUMENTS_JSON"))?;
+            let serial = non_empty_str(&parsed_args, "serial")?;
+            let package_id = non_empty_str(&parsed_args, "packageId")?;
+            let apk_rel = non_empty_str(&parsed_args, "apkRelativePath")?;
+            let apk_sha256 = non_empty_str(&parsed_args, "apkSha256")?;
+            let root = TrustedProjectRoot::open_permitted(
+                configured_id.to_owned(),
+                root_path,
+                snap.workspace_trusted_for_build,
+            )
+            .map_err(|e| GateError::DriverFailed(e.to_string()))?;
+            let adb = AdbAdapter { adb_pin };
+            let apk_full = root_path.join(apk_rel);
+            let req = ApkInstallRequest {
+                serial,
+                package_id,
+                apk_path: &apk_full,
+                expected_apk_sha256: apk_sha256,
+                timeout: std::time::Duration::from_secs(60),
+            };
+            let out = adb
+                .install_verified_apk(&snap.adb_consent, &root, &req)
+                .map_err(|e| GateError::DriverFailed(e.to_string()))?;
+            Ok(json!({
+                "serial": serial,
+                "packageId": package_id,
+                "exitCode": out.exit_code,
+                "stdout": out.stdout,
+                "stderr": out.stderr,
+                "truncated": out.truncated,
+            }))
+        }
+        DriverOperation::AndroidLaunch => {
+            let adb_pin = snap
+                .adb_pin
+                .clone()
+                .ok_or_else(|| GateError::DriverFailed("ADB_BINARY_UNCONFIGURED".into()))?;
+            let root_path = snap
+                .workspace_root_path
+                .as_deref()
+                .ok_or_else(|| GateError::DriverFailed("BUILD_WORKSPACE_UNCONFIGURED".into()))?;
+            let parsed_args: Value = serde_json::from_slice(&intent.args_bytes)
+                .map_err(|_| GateError::Invalid("INVALID_ARGUMENTS_JSON"))?;
+            let serial = non_empty_str(&parsed_args, "serial")?;
+            let package_id = non_empty_str(&parsed_args, "packageId")?;
+            let activity = non_empty_str(&parsed_args, "activity")?;
+            let adb = AdbAdapter { adb_pin };
+            let out = adb
+                .launch_permitted_activity(
+                    &snap.adb_consent,
+                    root_path,
+                    serial,
+                    package_id,
+                    activity,
+                    std::time::Duration::from_secs(15),
+                )
+                .map_err(|e| GateError::DriverFailed(e.to_string()))?;
+            Ok(json!({
+                "serial": serial,
+                "packageId": package_id,
+                "activity": activity,
+                "exitCode": out.exit_code,
+                "stdout": out.stdout,
+                "stderr": out.stderr,
+                "truncated": out.truncated,
+            }))
+        }
         op if op.is_native_workspace_readonly() => {
             snap.native_snapshot.execute_admitted_native_intent(intent)
         }
         _ => Err(GateError::DriverFailed(
-            "OPERATION_REQUIRES_HOST_DRIVER_OPT_IN".into(),
+            "UNSUPPORTED_OR_DISALLOWED_DRIVER".into(),
         )),
     }
 }
@@ -1596,5 +1955,142 @@ mod r9_worker_consistency_tests {
             json!("UNKNOWN_EFFECT_REQUIRES_CONFIRMATION")
         );
         assert!(replay_same.get("receiptSignatureHex").is_none());
+    }
+
+    #[test]
+    fn camp_j_r3_project_discover_executes_real_discovery_and_denies_unconfigured_drivers() {
+        let tmp = std::env::temp_dir().join(format!(
+            "campj_r3_proj_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let proj = tmp.join("demo-rust-app");
+        std::fs::create_dir_all(&proj).unwrap();
+        std::fs::write(proj.join("Cargo.toml"), "[package]\nname = \"demo\"\n").unwrap();
+
+        let scope = DriverScopeBinding {
+            device_id: "dev-campj-1".into(),
+            user_id: "user-campj-1".into(),
+            tenant_id: "tenant-campj-1".into(),
+            workspace_id: "ws-campj".into(),
+            device_identity_id: "ident-campj-1".into(),
+            os_user: "sid-campj-1".into(),
+            run_id: "run-campj-1".into(),
+            task_id: "task-campj-1".into(),
+            attempt_id: "att-campj-1".into(),
+            device_claim_epoch: Epoch(1),
+            lease_epoch: Epoch(1),
+            goal_revision: Epoch(1),
+            restore_incarnation: Epoch(0),
+            connection_generation: Epoch(1),
+            policy_revision: Epoch(1),
+            revocation_generation: Epoch(0),
+        };
+        let mut ctx = RealDriverContext::default();
+        ctx.config.enabled = true;
+        ctx.build_workspace = Some(
+            TrustedProjectRoot::open_permitted("ws-campj".into(), &tmp, false).unwrap(),
+        );
+
+        // 1. ProjectDiscover executes real TrustedProjectRoot::discover_projects
+        let disc_args = serde_json::to_vec(&json!({"workspaceId": "ws-campj"})).unwrap();
+        let disc_intent = DriverActionIntent::new(
+            "ti-disc-1".into(),
+            scope.clone(),
+            None,
+            DriverOperation::ProjectDiscover,
+            disc_args,
+        );
+        let disc_res = execute_readonly_or_scoped(&ctx, &disc_intent).expect("discover ok");
+        assert_eq!(disc_res["readOnly"], json!(true));
+        assert_eq!(disc_res["workspaceId"], json!("ws-campj"));
+        let candidates = disc_res["candidates"].as_array().expect("candidates array");
+        assert!(
+            !candidates.is_empty(),
+            "expected discovered project candidates, got {disc_res}"
+        );
+
+        // 2. DesktopInput without explicit local consent fails closed (never fake success)
+        let input_args = serde_json::to_vec(&json!({
+            "targetWindow": {
+                "hwnd": 1234,
+                "pid": 5678,
+                "processName": "notepad.exe",
+                "title": "Untitled - Notepad",
+                "className": "Notepad",
+                "isForeground": true
+            },
+            "inputAction": {"kind": "click", "x": 10, "y": 20}
+        }))
+        .unwrap();
+        let input_intent = DriverActionIntent::new(
+            "ti-inp-1".into(),
+            scope.clone(),
+            None,
+            DriverOperation::DesktopInput,
+            input_args,
+        );
+        // 2a. Missing window_binding fails closed with WindowMismatch
+        let err_wb = execute_readonly_or_scoped(&ctx, &input_intent).unwrap_err();
+        assert!(
+            matches!(err_wb, GateError::WindowMismatch("WINDOW_BINDING_REQUIRED")),
+            "expected WindowMismatch without window binding, got {err_wb:?}"
+        );
+
+        // 2b. With window_binding present but no explicit local consent, fails closed
+        let input_intent_bound = DriverActionIntent::new(
+            "ti-inp-2".into(),
+            scope.clone(),
+            Some(crate::authority_gate::WindowBinding {
+                window_identity: "hwnd:1234".into(),
+                window_generation: "1".into(),
+            }),
+            DriverOperation::DesktopInput,
+            input_intent.args_bytes.clone(),
+        );
+        let err = execute_readonly_or_scoped(&ctx, &input_intent_bound).unwrap_err();
+        assert!(
+            matches!(err, GateError::DriverFailed(_)),
+            "expected fail-closed DriverFailed without consent, got {err:?}"
+        );
+
+        // 3. Even with consent granted, non-Windows host fails closed with UnsupportedPlatform (no fake success)
+        #[cfg(not(target_os = "windows"))]
+        {
+            ctx.desktop_input_consent.allow_input = true;
+            ctx.win32_targets.allow_process("notepad.exe").unwrap();
+            let err_nonwin = execute_readonly_or_scoped(&ctx, &input_intent_bound).unwrap_err();
+            assert!(
+                matches!(err_nonwin, GateError::DriverFailed(_)),
+                "expected fail-closed DriverFailed on non-Windows, got {err_nonwin:?}"
+            );
+        }
+
+        // 4. Unconfigured CUA / Chrome / ADB / BuildRecipe drivers fail closed with explicit opt-in/config errors
+        for op in [
+            DriverOperation::CuaAction,
+            DriverOperation::ChromeAction,
+            DriverOperation::BuildRecipe,
+            DriverOperation::AndroidListDevices,
+            DriverOperation::AndroidInstall,
+        ] {
+            let empty_args = serde_json::to_vec(&json!({})).unwrap();
+            let intent = DriverActionIntent::new(
+                format!("ti-unconf-{op:?}"),
+                scope.clone(),
+                None,
+                op,
+                empty_args,
+            );
+            assert!(
+                execute_readonly_or_scoped(&ctx, &intent).is_err(),
+                "unconfigured {op:?} must fail closed"
+            );
+        }
+
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 }

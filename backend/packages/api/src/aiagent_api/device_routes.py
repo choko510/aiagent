@@ -31,6 +31,13 @@ from aiagent_gateways.device_executor import (
     is_valid_gateway_endpoint,
     resolve_rpc_key_for_caller,
 )
+from aiagent_gateways.device_routing import (
+    ExecutionRequirement,
+    HandoffError,
+    LocalCloudRouter,
+    PostgresDeviceRoutingStore,
+    RoutingPolicy,
+)
 from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 from fastapi import APIRouter, Depends, HTTPException
@@ -356,6 +363,78 @@ def _serialize_dispatch(row: dict[str, Any]) -> dict[str, Any]:
         "expiresAt": row["expires_at"].isoformat() if row["expires_at"] is not None else None,
         "createdAt": row["created_at"].isoformat() if row["created_at"] is not None else None,
         "updatedAt": row["updated_at"].isoformat() if row["updated_at"] is not None else None,
+    }
+
+
+class CapabilityAdBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    capabilityRevision: int = Field(ge=0)
+    advertisedCapabilities: list[str] = Field(default_factory=list, max_length=64)
+    osName: str = Field(default="windows", min_length=1, max_length=64)
+    sdkTags: list[str] = Field(default_factory=list, max_length=64)
+    hasGpu: bool = False
+    usbDevices: list[str] = Field(default_factory=list, max_length=64)
+    freeRamMb: int = Field(default=2048, ge=0, le=1_048_576)
+    healthy: bool = True
+    leaseTtlSeconds: int = Field(default=120, ge=1, le=3600)
+
+
+class RouteRequestBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    requiredCapability: str = Field(min_length=1, max_length=128)
+    taskId: str | None = None
+    requiredOs: str | None = Field(default=None, max_length=64)
+    requiredSdks: list[str] = Field(default_factory=list, max_length=64)
+    requiresGpu: bool = False
+    requiresUsb: bool = False
+    minRamMb: int = Field(default=512, ge=0, le=1_048_576)
+    allowCloudFallback: bool = False
+    routingPolicy: str = Field(default="local_only")
+    changesPrivacyOrBillingOnCloud: bool = False
+
+
+class RegisterHandoffBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    taskId: str = Field(min_length=1, max_length=128)
+    runId: str | None = None
+    activeDeviceId: str | None = None
+    workspaceRevision: str = Field(min_length=1, max_length=128)
+    checkpointId: str = Field(min_length=1, max_length=128)
+    checkpointSha256: str = Field(min_length=64, max_length=64)
+    artifactRefs: list[dict[str, Any]] = Field(default_factory=list, max_length=128)
+    routingPolicy: str = Field(default="local_only")
+
+
+class TransferHandoffBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    fromDeviceId: str = Field(min_length=1, max_length=128)
+    toDeviceId: str = Field(min_length=1, max_length=128)
+    expectedRevision: int = Field(ge=1)
+    newCheckpointId: str = Field(min_length=1, max_length=128)
+    newCheckpointSha256: str = Field(min_length=64, max_length=64)
+    artifactRefs: list[dict[str, Any]] | None = None
+    transferPayload: dict[str, Any] | None = None
+    grantExpiresAtMs: int | None = None
+
+
+def _serialize_handoff(rec: Any) -> dict[str, Any]:
+    return {
+        "taskId": rec.task_id,
+        "workspaceId": rec.workspace_id,
+        "runId": rec.run_id,
+        "activeDeviceId": rec.active_device_id or None,
+        "routingPolicy": rec.routing_policy.value,
+        "workspaceRevision": rec.workspace_revision,
+        "handoffRevision": rec.handoff_revision,
+        "checkpointId": rec.checkpoint_id,
+        "checkpointSha256": rec.checkpoint_sha256,
+        "artifactRefs": list(rec.artifact_refs),
+        "status": rec.status,
+        "hasUnknownEffect": rec.has_unknown_effect,
     }
 
 
@@ -997,5 +1076,126 @@ def build_device_router(
             "dispatches": items,
             "unknownCount": sum(1 for item in items if item["status"] == "UNKNOWN"),
         }
+
+    @router.post("/{device_id}/capabilities")
+    def publish_device_capabilities(device_id: str, body: CapabilityAdBody, s: S) -> dict[str, Any]:
+        _require_non_production_management()
+        store = PostgresDeviceRoutingStore(get_db(), router=LocalCloudRouter())
+        try:
+            ad = store.publish_capability_ad(
+                tenant_id=s.tenant_id,
+                owner_user_id=s.user_id,
+                device_id=device_id,
+                capability_revision=body.capabilityRevision,
+                advertised_capabilities=body.advertisedCapabilities,
+                os_name=body.osName,
+                sdk_tags=body.sdkTags,
+                has_gpu=body.hasGpu,
+                usb_devices=body.usbDevices,
+                free_ram_mb=body.freeRamMb,
+                healthy=body.healthy,
+                lease_ttl_s=body.leaseTtlSeconds,
+            )
+        except HandoffError as exc:
+            msg = str(exc)
+            if msg == "DEVICE_NOT_FOUND":
+                raise HTTPException(404, detail={"error": msg}) from exc
+            raise HTTPException(409, detail={"error": msg}) from exc
+        except ValueError as exc:
+            raise HTTPException(400, detail={"error": str(exc)}) from exc
+        return {"advertisement": ad}
+
+    @router.post("/route")
+    def route_device_execution(body: RouteRequestBody, s: S) -> dict[str, Any]:
+        _require_non_production_management()
+        try:
+            policy = RoutingPolicy(body.routingPolicy.strip().lower())
+        except ValueError as exc:
+            raise HTTPException(400, detail={"error": "INVALID_ROUTING_POLICY"}) from exc
+        store = PostgresDeviceRoutingStore(get_db(), router=LocalCloudRouter())
+        decision = store.route_for_task(
+            req=ExecutionRequirement(
+                tenant_id=s.tenant_id,
+                owner_id=s.user_id,
+                required_capability=body.requiredCapability,
+                required_os=body.requiredOs,
+                required_sdks=frozenset(body.requiredSdks),
+                requires_gpu=body.requiresGpu,
+                requires_usb=body.requiresUsb,
+                min_ram_mb=body.minRamMb,
+                allow_cloud_fallback=body.allowCloudFallback,
+                workspace_id=s.workspace_id,
+                routing_policy=policy,
+                changes_privacy_or_billing_on_cloud=body.changesPrivacyOrBillingOnCloud,
+            ),
+            task_id=body.taskId,
+        )
+        return {
+            "target": decision.target.value,
+            "selectedDeviceId": decision.selected_device_id,
+            "reason": decision.reason,
+            "provenance": decision.provenance,
+        }
+
+    @router.post("/handoffs")
+    def register_task_handoff(body: RegisterHandoffBody, s: S) -> dict[str, Any]:
+        _require_non_production_management()
+        try:
+            policy = RoutingPolicy(body.routingPolicy.strip().lower())
+        except ValueError as exc:
+            raise HTTPException(400, detail={"error": "INVALID_ROUTING_POLICY"}) from exc
+        store = PostgresDeviceRoutingStore(get_db(), router=LocalCloudRouter())
+        try:
+            rec = store.register_task_handoff(
+                tenant_id=s.tenant_id,
+                owner_user_id=s.user_id,
+                workspace_id=s.workspace_id,
+                task_id=body.taskId,
+                active_device_id=body.activeDeviceId,
+                workspace_revision=body.workspaceRevision,
+                checkpoint_id=body.checkpointId,
+                checkpoint_sha256=body.checkpointSha256,
+                artifact_refs=body.artifactRefs,
+                routing_policy=policy,
+                run_id=body.runId,
+            )
+        except HandoffError as exc:
+            msg = str(exc)
+            code = 404 if msg in ("DEVICE_NOT_FOUND", "TASK_SCOPE_MISMATCH") else 409
+            raise HTTPException(code, detail={"error": msg}) from exc
+        return {"handoff": _serialize_handoff(rec)}
+
+    @router.get("/handoffs/{task_id}")
+    def get_task_handoff(task_id: str, s: S) -> dict[str, Any]:
+        _require_non_production_management()
+        store = PostgresDeviceRoutingStore(get_db(), router=LocalCloudRouter())
+        rec = store.get_task_handoff(tenant_id=s.tenant_id, owner_user_id=s.user_id, task_id=task_id)
+        if rec is None:
+            raise HTTPException(404, detail={"error": "HANDOFF_NOT_FOUND"})
+        return {"handoff": _serialize_handoff(rec)}
+
+    @router.post("/handoffs/{task_id}/transfer")
+    def transfer_task_handoff(task_id: str, body: TransferHandoffBody, s: S) -> dict[str, Any]:
+        _require_non_production_management()
+        store = PostgresDeviceRoutingStore(get_db(), router=LocalCloudRouter())
+        try:
+            rec = store.handoff_task(
+                tenant_id=s.tenant_id,
+                owner_user_id=s.user_id,
+                task_id=task_id,
+                from_device_id=body.fromDeviceId,
+                to_device_id=body.toDeviceId,
+                expected_revision=body.expectedRevision,
+                new_checkpoint_id=body.newCheckpointId,
+                new_checkpoint_sha256=body.newCheckpointSha256,
+                artifact_refs=body.artifactRefs,
+                transfer_payload=body.transferPayload,
+                grant_expires_at_ms=body.grantExpiresAtMs,
+            )
+        except HandoffError as exc:
+            msg = str(exc)
+            code = 404 if "not found" in msg.lower() else 409
+            raise HTTPException(code, detail={"error": msg}) from exc
+        return {"handoff": _serialize_handoff(rec)}
 
     return router

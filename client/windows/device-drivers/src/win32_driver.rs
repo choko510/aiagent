@@ -117,6 +117,73 @@ pub struct WindowInfo {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct DesktopInputConsent {
+    pub allow_input: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum DesktopInputAction {
+    Click { x: i32, y: i32 },
+    TypeText { text: String },
+    KeyPress { key: String },
+}
+
+impl DesktopInputAction {
+    pub fn kind_name(&self) -> &'static str {
+        match self {
+            Self::Click { .. } => "click",
+            Self::TypeText { .. } => "type_text",
+            Self::KeyPress { .. } => "key_press",
+        }
+    }
+
+    pub fn validate(&self) -> Result<(), Win32DriverError> {
+        match self {
+            Self::Click { x, y } => {
+                if *x < 0 || *y < 0 || *x > 32768 || *y > 32768 {
+                    return Err(Win32DriverError::InvalidRoi("INPUT_COORDINATES_OUT_OF_RANGE"));
+                }
+                Ok(())
+            }
+            Self::TypeText { text } => {
+                if text.is_empty() || text.len() > 256 || text.chars().any(|c| c.is_control()) {
+                    return Err(Win32DriverError::InvalidRoi("INPUT_TEXT_INVALID"));
+                }
+                Ok(())
+            }
+            Self::KeyPress { key } => {
+                let ok = matches!(
+                    key.as_str(),
+                    "Enter"
+                        | "Tab"
+                        | "Escape"
+                        | "Backspace"
+                        | "Space"
+                        | "ArrowUp"
+                        | "ArrowDown"
+                        | "ArrowLeft"
+                        | "ArrowRight"
+                );
+                if !ok {
+                    return Err(Win32DriverError::InvalidRoi("INPUT_KEY_NOT_ALLOWLISTED"));
+                }
+                Ok(())
+            }
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DesktopInputReceipt {
+    pub window_generation: String,
+    pub action_kind: String,
+    pub foreground_verified: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct CaptureConsent {
     pub allow_enumerate: bool,
     pub allow_capture_roi: bool,
@@ -451,6 +518,50 @@ mod platform {
         fn GetDC(hwnd: *mut c_void) -> *mut c_void;
         fn ReleaseDC(hwnd: *mut c_void, hdc: *mut c_void) -> i32;
         fn PrintWindow(hwnd: *mut c_void, hdc_blt: *mut c_void, n_flags: u32) -> i32;
+        fn SetCursorPos(x: i32, y: i32) -> i32;
+        fn SendInput(c_inputs: u32, p_inputs: *const RawInput, cb_size: i32) -> u32;
+    }
+
+    const INPUT_MOUSE: u32 = 0;
+    const INPUT_KEYBOARD: u32 = 1;
+    const MOUSEEVENTF_LEFTDOWN: u32 = 0x0002;
+    const MOUSEEVENTF_LEFTUP: u32 = 0x0004;
+    const KEYEVENTF_KEYUP: u32 = 0x0002;
+    const KEYEVENTF_UNICODE: u32 = 0x0004;
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct MouseInput {
+        dx: i32,
+        dy: i32,
+        mouse_data: u32,
+        dw_flags: u32,
+        time: u32,
+        dw_extra_info: usize,
+    }
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct KeybdInput {
+        w_vk: u16,
+        w_scan: u16,
+        dw_flags: u32,
+        time: u32,
+        dw_extra_info: usize,
+    }
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    union RawInputUnion {
+        mi: MouseInput,
+        ki: KeybdInput,
+    }
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct RawInput {
+        r#type: u32,
+        u: RawInputUnion,
     }
 
     #[link(name = "kernel32")]
@@ -911,6 +1022,153 @@ mod platform {
             bgra_pixels: out,
         })
     }
+
+    fn key_to_vk(key: &str) -> Option<u16> {
+        match key {
+            "Enter" => Some(0x0D),
+            "Tab" => Some(0x09),
+            "Escape" => Some(0x1B),
+            "Backspace" => Some(0x08),
+            "Space" => Some(0x20),
+            "ArrowLeft" => Some(0x25),
+            "ArrowUp" => Some(0x26),
+            "ArrowRight" => Some(0x27),
+            "ArrowDown" => Some(0x28),
+            _ => None,
+        }
+    }
+
+    pub fn send_scoped_window_input(
+        target_generation: &str,
+        action: &DesktopInputAction,
+        permitted: &Win32PermittedTargets,
+        consent: &DesktopInputConsent,
+    ) -> Result<DesktopInputReceipt, Win32DriverError> {
+        if !consent.allow_input {
+            return Err(Win32DriverError::ConsentRequired(
+                "DESKTOP_INPUT_CONSENT_REQUIRED",
+            ));
+        }
+        action.validate()?;
+        ensure_interactive_desktop()?;
+        let enum_consent = CaptureConsent {
+            allow_enumerate: true,
+            ..CaptureConsent::default()
+        };
+        let windows = enumerate_permitted_windows(permitted, &enum_consent)?;
+        let before = windows
+            .into_iter()
+            .find(|w| w.window_generation == target_generation)
+            .ok_or(Win32DriverError::TargetWindowNotFound)?;
+        if before.sensitivity != WindowSensitivity::Permitted
+            || before.is_minimized
+            || !before.is_visible
+        {
+            return Err(Win32DriverError::TargetBlocked(before.sensitivity));
+        }
+        let fg = unsafe { GetForegroundWindow() } as u64;
+        if fg != before.hwnd {
+            return Err(Win32DriverError::TargetChangedDuringCapture);
+        }
+
+        let mut inputs: Vec<RawInput> = Vec::new();
+        match action {
+            DesktopInputAction::Click { x, y } => {
+                if *x >= before.rect.width() || *y >= before.rect.height() {
+                    return Err(Win32DriverError::InvalidRoi("INPUT_CLICK_OUTSIDE_WINDOW"));
+                }
+                let abs_x = before.rect.left.saturating_add(*x);
+                let abs_y = before.rect.top.saturating_add(*y);
+                if unsafe { SetCursorPos(abs_x, abs_y) } == 0 {
+                    return Err(Win32DriverError::CaptureFailed("SET_CURSOR_POS_FAILED"));
+                }
+                for flags in [MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP] {
+                    inputs.push(RawInput {
+                        r#type: INPUT_MOUSE,
+                        u: RawInputUnion {
+                            mi: MouseInput {
+                                dx: 0,
+                                dy: 0,
+                                mouse_data: 0,
+                                dw_flags: flags,
+                                time: 0,
+                                dw_extra_info: 0,
+                            },
+                        },
+                    });
+                }
+            }
+            DesktopInputAction::TypeText { text } => {
+                for unit in text.encode_utf16() {
+                    inputs.push(RawInput {
+                        r#type: INPUT_KEYBOARD,
+                        u: RawInputUnion {
+                            ki: KeybdInput {
+                                w_vk: 0,
+                                w_scan: unit,
+                                dw_flags: KEYEVENTF_UNICODE,
+                                time: 0,
+                                dw_extra_info: 0,
+                            },
+                        },
+                    });
+                    inputs.push(RawInput {
+                        r#type: INPUT_KEYBOARD,
+                        u: RawInputUnion {
+                            ki: KeybdInput {
+                                w_vk: 0,
+                                w_scan: unit,
+                                dw_flags: KEYEVENTF_UNICODE | KEYEVENTF_KEYUP,
+                                time: 0,
+                                dw_extra_info: 0,
+                            },
+                        },
+                    });
+                }
+            }
+            DesktopInputAction::KeyPress { key } => {
+                let vk = key_to_vk(key)
+                    .ok_or(Win32DriverError::InvalidRoi("INPUT_KEY_NOT_ALLOWLISTED"))?;
+                for flags in [0u32, KEYEVENTF_KEYUP] {
+                    inputs.push(RawInput {
+                        r#type: INPUT_KEYBOARD,
+                        u: RawInputUnion {
+                            ki: KeybdInput {
+                                w_vk: vk,
+                                w_scan: 0,
+                                dw_flags: flags,
+                                time: 0,
+                                dw_extra_info: 0,
+                            },
+                        },
+                    });
+                }
+            }
+        }
+
+        if !inputs.is_empty() {
+            let sent = unsafe {
+                SendInput(
+                    inputs.len() as u32,
+                    inputs.as_ptr(),
+                    std::mem::size_of::<RawInput>() as i32,
+                )
+            };
+            if sent as usize != inputs.len() {
+                return Err(Win32DriverError::CaptureFailed("SEND_INPUT_INCOMPLETE"));
+            }
+        }
+
+        let fg_after = unsafe { GetForegroundWindow() } as u64;
+        if fg_after != before.hwnd {
+            return Err(Win32DriverError::TargetChangedDuringCapture);
+        }
+        Ok(DesktopInputReceipt {
+            window_generation: before.window_generation,
+            action_kind: action.kind_name().to_owned(),
+            foreground_verified: true,
+        })
+    }
 }
 
 #[cfg(not(windows))]
@@ -946,9 +1204,27 @@ mod platform {
         }
         Err(Win32DriverError::UnsupportedPlatform)
     }
+
+    pub fn send_scoped_window_input(
+        _target_generation: &str,
+        action: &DesktopInputAction,
+        _permitted: &Win32PermittedTargets,
+        consent: &DesktopInputConsent,
+    ) -> Result<DesktopInputReceipt, Win32DriverError> {
+        if !consent.allow_input {
+            return Err(Win32DriverError::ConsentRequired(
+                "DESKTOP_INPUT_CONSENT_REQUIRED",
+            ));
+        }
+        action.validate()?;
+        Err(Win32DriverError::UnsupportedPlatform)
+    }
 }
 
-pub use platform::{capture_window_roi, ensure_interactive_desktop, enumerate_permitted_windows};
+pub use platform::{
+    capture_window_roi, ensure_interactive_desktop, enumerate_permitted_windows,
+    send_scoped_window_input,
+};
 
 #[cfg(test)]
 mod tests {

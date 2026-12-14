@@ -19,7 +19,8 @@ use crate::project_adb::{
     PinnedBinary, TrustedProjectRoot,
 };
 use crate::win32_driver::{
-    capture_window_roi, enumerate_permitted_windows, CaptureConsent, CapturedRoi, RoiRect,
+    capture_window_roi, enumerate_permitted_windows, CaptureConsent, CapturedRoi,
+    DesktopInputConsent, RoiRect,
     Win32PermittedTargets, WindowInfo,
 };
 use crate::RealDriverConfig;
@@ -105,6 +106,7 @@ pub struct RealDriverContext {
     pub config: RealDriverConfig,
     pub win32_targets: Win32PermittedTargets,
     pub capture_consent: CaptureConsent,
+    pub desktop_input_consent: DesktopInputConsent,
     pub cua_policy: CuaPolicy,
     pub cua_binary: Option<PinnedBinary>,
     pub chrome_policy: ChromeNativePolicy,
@@ -128,6 +130,7 @@ impl Default for RealDriverContext {
             config,
             win32_targets: Win32PermittedTargets::default(),
             capture_consent: CaptureConsent::default(),
+            desktop_input_consent: DesktopInputConsent::default(),
             cua_policy: CuaPolicy::default(),
             cua_binary: None,
             chrome_policy: ChromeNativePolicy::default(),
