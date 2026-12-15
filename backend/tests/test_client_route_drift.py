@@ -20,7 +20,7 @@ TRANSPORT_SRC_DIR = REPO_ROOT / "client" / "crates" / "client-transport" / "src"
 # Prefix-only constants defined outside our workstream (e.g. customization_v2.rs)
 # that are always concatenated with a trailing "/{param}" segment at call sites.
 ALLOWED_PREFIX_CONSTANTS: dict[str, set[str]] = {
-    "customization_v2.rs": {"/v1/idempotency/receipts"},
+    "customization_v2.rs": {"/v1/idempotency/receipts", "/v1/ui/v2/capabilities/receipts"},
 }
 
 _STRING_LITERAL_RE = re.compile(r'"((?:/v1/|/\.well-known/)[^"\s\\]*)"')
