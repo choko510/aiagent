@@ -167,7 +167,7 @@ def _read_id(value: str) -> tuple[str, str]:
     return source, identity
 
 
-def _mcp_item(entry: Any) -> dict[str, Any] | None:
+def _mcp_item(entry: Any, *, live_install_mode: bool = False) -> dict[str, Any] | None:
     if not isinstance(entry, dict) or not isinstance(entry.get("server"), dict):
         return None
     server = entry["server"]
@@ -185,14 +185,16 @@ def _mcp_item(entry: Any) -> dict[str, Any] | None:
     if info.get("status") == "deleted" or info.get("isLatest") is False:
         return None
     remotes = server.get("remotes") if isinstance(server.get("remotes"), list) else []
-    has_remote = any(
-        isinstance(r, dict)
+    streamable_urls = [
+        r["url"]
+        for r in remotes
+        if isinstance(r, dict)
         and r.get("type") == "streamable-http"
         and isinstance(r.get("url"), str)
         and r["url"].startswith("https://")
-        for r in remotes
-    )
-    return {
+    ]
+    has_remote = bool(streamable_urls)
+    item: dict[str, Any] = {
         "id": _catalog_id("mcp", name),
         "source": "mcp",
         "kind": "MCP",
@@ -204,14 +206,42 @@ def _mcp_item(entry: Any) -> dict[str, Any] | None:
         "identity": name,
         "transport": "streamable-http" if has_remote else "unsupported",
         "catalogStatus": _text(info.get("status")) or "unknown",
-        "installable": False,
-        "notice": "MKT-1は閲覧専用です。接続・追加は後続実装です。"
-        if has_remote
-        else "MKT-1は閲覧専用です。このMCPの実行方式は未対応です。",
+        "installable": has_remote if live_install_mode else False,
+        "notice": (
+            (
+                "Remote Streamable HTTP MCP 候補です。登録・承認・ツールPin後に利用可能になります。"
+                if has_remote
+                else "このMCPの実行方式は未対応です (v1はRemote Streamable HTTPのみ)。"
+            )
+            if live_install_mode
+            else (
+                "MKT-1は閲覧専用です。接続・追加は後続実装です。"
+                if has_remote
+                else "MKT-1は閲覧専用です。このMCPの実行方式は未対応です。"
+            )
+        ),
     }
+    if live_install_mode:
+        item["endpointUrl"] = streamable_urls[0] if has_remote else None
+        item["installed"] = False
+        item["connected"] = False
+        item["enabled"] = False
+        item["provenance"] = {
+            "source": "mcp",
+            "registryUrl": BASE_URLS["mcp"],
+            "publisher": name.split("/", 1)[0],
+            "status": _text(info.get("status")) or "unknown",
+            "untrustedMetadataNotice": "MCP Registry metadata/descriptions do not grant execution or approval.",
+        }
+    return item
 
 
-def _clawhub_item(entry: Any, *, detail_owner: str | None = None) -> dict[str, Any] | None:
+def _clawhub_item(
+    entry: Any,
+    *,
+    detail_owner: str | None = None,
+    live_install_mode: bool = False,
+) -> dict[str, Any] | None:
     if not isinstance(entry, dict):
         return None
     owner = entry.get("owner") if isinstance(entry.get("owner"), dict) else {}
@@ -226,7 +256,8 @@ def _clawhub_item(entry: Any, *, detail_owner: str | None = None) -> dict[str, A
         return None
     version = entry.get("latestVersion")
     version = version.get("version") if isinstance(version, dict) else entry.get("version")
-    return {
+    pub_id = owner.get("id") if isinstance(owner.get("id"), (str, int)) else entry.get("ownerId")
+    item: dict[str, Any] = {
         "id": _catalog_id("clawhub", f"{handle}/{slug}"),
         "source": "clawhub",
         "kind": "SKILL",
@@ -238,15 +269,40 @@ def _clawhub_item(entry: Any, *, detail_owner: str | None = None) -> dict[str, A
         "identity": f"{handle}/{slug}",
         "transport": None,
         "catalogStatus": "public-unverified",
-        "installable": False,
-        "notice": "MKT-1は閲覧専用です。掲載・スキャン結果は安全性の保証ではありません。",
+        "installable": bool(live_install_mode),
+        "notice": (
+            "取得・検疫スキャン・明示承認を経てインストールできます（202/queuedは完了ではありません）。"
+            if live_install_mode
+            else "MKT-1は閲覧専用です。掲載・スキャン結果は安全性の保証ではありません。"
+        ),
     }
+    if live_install_mode:
+        item["publisherId"] = str(pub_id) if pub_id is not None else None
+        item["slug"] = slug
+        item["installed"] = False
+        item["connected"] = False
+        item["enabled"] = False
+        item["provenance"] = {
+            "source": "clawhub",
+            "ownerHandle": handle,
+            "publisherId": str(pub_id) if pub_id is not None else None,
+            "slug": slug,
+            "untrustedMetadataNotice": "掲載・外部スキャン結果は安全性の保証ではありません。取得後に検疫スキャンを実行します。",
+        }
+    return item
 
 
 class CatalogService:
-    def __init__(self, transport: JSONTransport, *, secret: bytes | None = None) -> None:
+    def __init__(
+        self,
+        transport: JSONTransport,
+        *,
+        secret: bytes | None = None,
+        live_install_mode: bool = False,
+    ) -> None:
         self.transport = transport
         self._secret = secret or secrets.token_bytes(32)
+        self.live_install_mode = live_install_mode
         # One source's upstream 429 must not suppress the other catalog.
         self._source_retry_at: dict[str, float] = {}
         # Public, read-only owner-qualified list snapshots for ambiguous slug-only detail APIs.
@@ -349,7 +405,7 @@ class CatalogService:
                     raw = result.get("servers")
                     if not isinstance(raw, list):
                         raise CatalogError("UPSTREAM_INVALID_SCHEMA")
-                    pending_items = list(filter(None, (_mcp_item(x) for x in raw)))
+                    pending_items = list(filter(None, (_mcp_item(x, live_install_mode=self.live_install_mode) for x in raw)))
                     meta = result.get("metadata") or {}
                     next_cursor = meta.get("nextCursor") if isinstance(meta, dict) else None
                 else:
@@ -366,7 +422,7 @@ class CatalogService:
                         raw = result.get("items")
                     if not isinstance(raw, list):
                         raise CatalogError("UPSTREAM_INVALID_SCHEMA")
-                    pending_items = list(filter(None, (_clawhub_item(x) for x in raw)))
+                    pending_items = list(filter(None, (_clawhub_item(x, live_install_mode=self.live_install_mode) for x in raw)))
                     next_cursor = None if q else result.get("nextCursor")
                 # Validate the entire page before exposing records or
                 # advancing a source cursor (transactional page admission).
@@ -378,7 +434,7 @@ class CatalogService:
                     raise CatalogError("UPSTREAM_CURSOR_LOOP")
                 if not isinstance(raw, list):
                     raise CatalogError("UPSTREAM_INVALID_SCHEMA")
-                if len(raw) > quota and not (s == "clawhub" and q):
+                if not self.live_install_mode and len(raw) > quota and not (s == "clawhub" and q):
                     raise CatalogError("UPSTREAM_INVALID_SCHEMA")
                 entries.extend(pending_items)
                 state[s] = {"cursor": next_cursor, "done": not bool(next_cursor)}
@@ -418,7 +474,7 @@ class CatalogService:
         if source == "mcp":
             path = f"/v0.1/servers/{quote(identity, safe='')}/versions/latest"
             result = await self.transport.get("mcp", path, {})
-            item = _mcp_item(result)
+            item = _mcp_item(result, live_install_mode=self.live_install_mode)
         else:
             handle, slug = identity.split("/", 1)
             # The public detail endpoint uses a slug. Pass ownerHandle for
@@ -433,7 +489,7 @@ class CatalogService:
                 moderation = result.get("moderation")
                 if isinstance(moderation, dict) and moderation.get("isMalwareBlocked"):
                     raise CatalogError("ITEM_NOT_FOUND", 404)
-                item = _clawhub_item({**skill, "latestVersion": result.get("latestVersion")}, detail_owner=handle)
+                item = _clawhub_item({**skill, "owner": owner, "latestVersion": result.get("latestVersion")}, detail_owner=handle, live_install_mode=self.live_install_mode)
             else:
                 # Safe read-only fallback from the exact publisher-qualified
                 # listing: never substitute another publisher's detail/version.
@@ -442,11 +498,19 @@ class CatalogService:
                 if snapshot is None or snapshot[0] < time.monotonic():
                     raise CatalogError("ITEM_NOT_FOUND", 404)
                 item = dict(snapshot[1])
-                item["notice"] = (
-                    "発行者を特定した詳細を取得できないため、以前の一覧の情報だけを表示しています。"
-                    "最新版・安全性・配布物の所有者は未検証です。"
-                )
+                item["installable"] = False
                 item["catalogStatus"] = "listing-only-unverified"
+                item["notice"] = (
+                    (
+                        "発行者を特定した詳細を取得できないため、一覧のスナップショットのみ表示しています。"
+                        "この状態ではインストールできません。"
+                    )
+                    if self.live_install_mode
+                    else (
+                        "発行者を特定した詳細を取得できないため、以前の一覧の情報だけを表示しています。"
+                        "最新版・安全性・配布物の所有者は未検証です。"
+                    )
+                )
         if item is None or item["id"] != item_id:
             raise CatalogError("ITEM_NOT_FOUND", 404)
         return item
