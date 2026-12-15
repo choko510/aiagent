@@ -1,0 +1,1318 @@
+{
+  "wave": 4,
+  "auditRef": "8dacdc11a69049af098524333dccd3bba6a4b715",
+  "codeHeadSha": "de4f7beeb7231fa6219b969515b8bc8ba17112a5",
+  "totalRequirementsTracked": 98,
+  "internalClosedCount": 98,
+  "internalDependencyPendingCount": 0,
+  "requirements": [
+    {
+      "requirementId": "APV-006",
+      "campaigns": [
+        "CAMP-H"
+      ],
+      "findingIds": [
+        "SPEC-GAP-0052"
+      ],
+      "classification": "VERIFIED_PRODUCT_PATH",
+      "internalStatus": "CLOSED",
+      "externalGates": [
+        "Live Telegram Bot token & live webhook/polling delivery"
+      ]
+    },
+    {
+      "requirementId": "APV-010",
+      "campaigns": [
+        "CAMP-H"
+      ],
+      "findingIds": [
+        "SPEC-GAP-0052"
+      ],
+      "classification": "VERIFIED_PRODUCT_PATH",
+      "internalStatus": "CLOSED",
+      "externalGates": [
+        "Live Telegram Bot token & live webhook/polling delivery"
+      ]
+    },
+    {
+      "requirementId": "AUD-DEV-001",
+      "campaigns": [
+        "CAMP-E"
+      ],
+      "findingIds": [
+        "SPEC-GAP-0080"
+      ],
+      "classification": "VERIFIED_PRODUCT_PATH",
+      "internalStatus": "CLOSED",
+      "externalGates": []
+    },
+    {
+      "requirementId": "AUD-RT-001",
+      "campaigns": [
+        "CAMP-E"
+      ],
+      "findingIds": [
+        "SPEC-GAP-0008"
+      ],
+      "classification": "VERIFIED_PRODUCT_PATH",
+      "internalStatus": "CLOSED",
+      "externalGates": []
+    },
+    {
+      "requirementId": "AUD-RT-004.c",
+      "campaigns": [
+        "CAMP-H"
+      ],
+      "findingIds": [
+        "SPEC-GAP-0004"
+      ],
+      "classification": "VERIFIED_PRODUCT_PATH",
+      "internalStatus": "CLOSED",
+      "externalGates": [
+        "Live X credentials & live X API/browser verification"
+      ]
+    },
+    {
+      "requirementId": "AUTH-015",
+      "campaigns": [
+        "CAMP-H"
+      ],
+      "findingIds": [
+        "SPEC-GAP-0052"
+      ],
+      "classification": "VERIFIED_PRODUCT_PATH",
+      "internalStatus": "CLOSED",
+      "externalGates": [
+        "Live Telegram Bot token & live webhook/polling delivery"
+      ]
+    },
+    {
+      "requirementId": "CHG-008",
+      "campaigns": [
+        "CAMP-H"
+      ],
+      "findingIds": [
+        "SPEC-GAP-0057"
+      ],
+      "classification": "VERIFIED_PRODUCT_PATH",
+      "internalStatus": "CLOSED",
+      "externalGates": []
+    },
+    {
+      "requirementId": "CON-FW-026",
+      "campaigns": [
+        "CAMP-H"
+      ],
+      "findingIds": [
+        "SPEC-GAP-0051"
+      ],
+      "classification": "VERIFIED_PRODUCT_PATH",
+      "internalStatus": "CLOSED",
+      "externalGates": [
+        "Live Google OAuth credentials & live Gmail History API"
+      ]
+    },
+    {
+      "requirementId": "DEP-006",
+      "campaigns": [
+        "CAMP-J"
+      ],
+      "findingIds": [
+        "SPEC-GAP-0100"
+      ],
+      "classification": "VERIFIED_PRODUCT_PATH",
+      "internalStatus": "CLOSED",
+      "externalGates": []
+    },
+    {
+      "requirementId": "DEP-009",
+      "campaigns": [
+        "CAMP-J"
+      ],
+      "findingIds": [
+        "SPEC-GAP-0098"
+      ],
+      "classification": "VERIFIED_PRODUCT_PATH",
+      "internalStatus": "CLOSED",
+      "externalGates": []
+    },
+    {
+      "requirementId": "DEP-013",
+      "campaigns": [
+        "CAMP-J"
+      ],
+      "findingIds": [
+        "SPEC-GAP-0097"
+      ],
+      "classification": "VERIFIED_PRODUCT_PATH",
+      "internalStatus": "CLOSED",
+      "externalGates": []
+    },
+    {
+      "requirementId": "DEP-019",
+      "campaigns": [
+        "CAMP-J"
+      ],
+      "findingIds": [
+        "SPEC-GAP-0101"
+      ],
+      "classification": "VERIFIED_PRODUCT_PATH",
+      "internalStatus": "CLOSED",
+      "externalGates": []
+    },
+    {
+      "requirementId": "DEP-020",
+      "campaigns": [
+        "CAMP-E"
+      ],
+      "findingIds": [
+        "SPEC-GAP-0009"
+      ],
+      "classification": "VERIFIED_PRODUCT_PATH",
+      "internalStatus": "CLOSED",
+      "externalGates": []
+    },
+    {
+      "requirementId": "DEP-023",
+      "campaigns": [
+        "CAMP-J"
+      ],
+      "findingIds": [
+        "SPEC-GAP-0101"
+      ],
+      "classification": "VERIFIED_PRODUCT_PATH",
+      "internalStatus": "CLOSED",
+      "externalGates": []
+    },
+    {
+      "requirementId": "DEV-REQ-02",
+      "campaigns": [
+        "CAMP-E"
+      ],
+      "findingIds": [
+        "SPEC-GAP-0074"
+      ],
+      "classification": "VERIFIED_PRODUCT_PATH",
+      "internalStatus": "CLOSED",
+      "externalGates": []
+    },
+    {
+      "requirementId": "DEV-REQ-05",
+      "campaigns": [
+        "CAMP-E"
+      ],
+      "findingIds": [
+        "SPEC-GAP-0081"
+      ],
+      "classification": "VERIFIED_PRODUCT_PATH",
+      "internalStatus": "CLOSED",
+      "externalGates": []
+    },
+    {
+      "requirementId": "DEV-REQ-07",
+      "campaigns": [
+        "CAMP-E"
+      ],
+      "findingIds": [
+        "SPEC-GAP-0074"
+      ],
+      "classification": "VERIFIED_PRODUCT_PATH",
+      "internalStatus": "CLOSED",
+      "externalGates": []
+    },
+    {
+      "requirementId": "DEV-REQ-08",
+      "campaigns": [
+        "CAMP-E"
+      ],
+      "findingIds": [
+        "SPEC-GAP-0074"
+      ],
+      "classification": "VERIFIED_PRODUCT_PATH",
+      "internalStatus": "CLOSED",
+      "externalGates": []
+    },
+    {
+      "requirementId": "DEV-REQ-09",
+      "campaigns": [
+        "CAMP-E"
+      ],
+      "findingIds": [
+        "SPEC-GAP-0074"
+      ],
+      "classification": "VERIFIED_PRODUCT_PATH",
+      "internalStatus": "CLOSED",
+      "externalGates": []
+    },
+    {
+      "requirementId": "DEV-REQ-10",
+      "campaigns": [
+        "CAMP-E"
+      ],
+      "findingIds": [
+        "SPEC-GAP-0082"
+      ],
+      "classification": "VERIFIED_PRODUCT_PATH",
+      "internalStatus": "CLOSED",
+      "externalGates": []
+    },
+    {
+      "requirementId": "DEV-REQ-11",
+      "campaigns": [
+        "CAMP-E"
+      ],
+      "findingIds": [
+        "SPEC-GAP-0082"
+      ],
+      "classification": "VERIFIED_PRODUCT_PATH",
+      "internalStatus": "CLOSED",
+      "externalGates": []
+    },
+    {
+      "requirementId": "DEV-REQ-15",
+      "campaigns": [
+        "CAMP-E"
+      ],
+      "findingIds": [
+        "SPEC-GAP-0082"
+      ],
+      "classification": "VERIFIED_PRODUCT_PATH",
+      "internalStatus": "CLOSED",
+      "externalGates": []
+    },
+    {
+      "requirementId": "DEV-REQ-16",
+      "campaigns": [
+        "CAMP-E"
+      ],
+      "findingIds": [
+        "SPEC-GAP-0082"
+      ],
+      "classification": "VERIFIED_PRODUCT_PATH",
+      "internalStatus": "CLOSED",
+      "externalGates": []
+    },
+    {
+      "requirementId": "DEV-REQ-20",
+      "campaigns": [
+        "CAMP-E"
+      ],
+      "findingIds": [
+        "SPEC-GAP-0081"
+      ],
+      "classification": "VERIFIED_PRODUCT_PATH",
+      "internalStatus": "CLOSED",
+      "externalGates": []
+    },
+    {
+      "requirementId": "DEV-REQ-21",
+      "campaigns": [
+        "CAMP-E"
+      ],
+      "findingIds": [
+        "SPEC-GAP-0079"
+      ],
+      "classification": "VERIFIED_PRODUCT_PATH",
+      "internalStatus": "CLOSED",
+      "externalGates": []
+    },
+    {
+      "requirementId": "DEV-REQ-22",
+      "campaigns": [
+        "CAMP-E"
+      ],
+      "findingIds": [
+        "SPEC-GAP-0081"
+      ],
+      "classification": "VERIFIED_PRODUCT_PATH",
+      "internalStatus": "CLOSED",
+      "externalGates": []
+    },
+    {
+      "requirementId": "DEV-REQ-23",
+      "campaigns": [
+        "CAMP-E"
+      ],
+      "findingIds": [
+        "SPEC-GAP-0075"
+      ],
+      "classification": "VERIFIED_PRODUCT_PATH",
+      "internalStatus": "CLOSED",
+      "externalGates": []
+    },
+    {
+      "requirementId": "DEV-REQ-24",
+      "campaigns": [
+        "CAMP-E"
+      ],
+      "findingIds": [
+        "SPEC-GAP-0076"
+      ],
+      "classification": "VERIFIED_PRODUCT_PATH",
+      "internalStatus": "CLOSED",
+      "externalGates": []
+    },
+    {
+      "requirementId": "DEV-REQ-25",
+      "campaigns": [
+        "CAMP-E"
+      ],
+      "findingIds": [
+        "SPEC-GAP-0077"
+      ],
+      "classification": "VERIFIED_PRODUCT_PATH",
+      "internalStatus": "CLOSED",
+      "externalGates": []
+    },
+    {
+      "requirementId": "DEV-REQ-26",
+      "campaigns": [
+        "CAMP-E"
+      ],
+      "findingIds": [
+        "SPEC-GAP-0078"
+      ],
+      "classification": "VERIFIED_PRODUCT_PATH",
+      "internalStatus": "CLOSED",
+      "externalGates": []
+    },
+    {
+      "requirementId": "DEV-REQ-27",
+      "campaigns": [
+        "CAMP-E"
+      ],
+      "findingIds": [
+        "SPEC-GAP-0073"
+      ],
+      "classification": "VERIFIED_PRODUCT_PATH",
+      "internalStatus": "CLOSED",
+      "externalGates": []
+    },
+    {
+      "requirementId": "EDA-001",
+      "campaigns": [
+        "CAMP-H"
+      ],
+      "findingIds": [
+        "SPEC-GAP-0057",
+        "SPEC-GAP-0059"
+      ],
+      "classification": "VERIFIED_PRODUCT_PATH",
+      "internalStatus": "CLOSED",
+      "externalGates": []
+    },
+    {
+      "requirementId": "EDA-002",
+      "campaigns": [
+        "CAMP-H"
+      ],
+      "findingIds": [
+        "SPEC-GAP-0058"
+      ],
+      "classification": "VERIFIED_PRODUCT_PATH",
+      "internalStatus": "CLOSED",
+      "externalGates": [
+        "Live X credentials"
+      ]
+    },
+    {
+      "requirementId": "EDA-003",
+      "campaigns": [
+        "CAMP-H"
+      ],
+      "findingIds": [
+        "SPEC-GAP-0058",
+        "SPEC-GAP-0059"
+      ],
+      "classification": "VERIFIED_PRODUCT_PATH",
+      "internalStatus": "CLOSED",
+      "externalGates": [
+        "Live X credentials"
+      ]
+    },
+    {
+      "requirementId": "EDA-007",
+      "campaigns": [
+        "CAMP-H"
+      ],
+      "findingIds": [
+        "SPEC-GAP-0058",
+        "SPEC-GAP-0059"
+      ],
+      "classification": "VERIFIED_PRODUCT_PATH",
+      "internalStatus": "CLOSED",
+      "externalGates": [
+        "Live X credentials"
+      ]
+    },
+    {
+      "requirementId": "EDA-008",
+      "campaigns": [
+        "CAMP-H"
+      ],
+      "findingIds": [
+        "SPEC-GAP-0057"
+      ],
+      "classification": "VERIFIED_PRODUCT_PATH",
+      "internalStatus": "CLOSED",
+      "externalGates": []
+    },
+    {
+      "requirementId": "EDA-011",
+      "campaigns": [
+        "CAMP-H"
+      ],
+      "findingIds": [
+        "SPEC-GAP-0058",
+        "SPEC-GAP-0059"
+      ],
+      "classification": "VERIFIED_PRODUCT_PATH",
+      "internalStatus": "CLOSED",
+      "externalGates": [
+        "Live X credentials"
+      ]
+    },
+    {
+      "requirementId": "EDA-014",
+      "campaigns": [
+        "CAMP-H"
+      ],
+      "findingIds": [
+        "SPEC-GAP-0061"
+      ],
+      "classification": "VERIFIED_PRODUCT_PATH",
+      "internalStatus": "CLOSED",
+      "externalGates": []
+    },
+    {
+      "requirementId": "EDA-015",
+      "campaigns": [
+        "CAMP-H"
+      ],
+      "findingIds": [
+        "SPEC-GAP-0061"
+      ],
+      "classification": "VERIFIED_PRODUCT_PATH",
+      "internalStatus": "CLOSED",
+      "externalGates": []
+    },
+    {
+      "requirementId": "EDA-018",
+      "campaigns": [
+        "CAMP-H"
+      ],
+      "findingIds": [
+        "SPEC-GAP-0051"
+      ],
+      "classification": "VERIFIED_PRODUCT_PATH",
+      "internalStatus": "CLOSED",
+      "externalGates": [
+        "Live Google OAuth credentials & live Gmail History API"
+      ]
+    },
+    {
+      "requirementId": "HITL-009",
+      "campaigns": [
+        "CAMP-H"
+      ],
+      "findingIds": [
+        "SPEC-GAP-0052"
+      ],
+      "classification": "VERIFIED_PRODUCT_PATH",
+      "internalStatus": "CLOSED",
+      "externalGates": [
+        "Live Telegram Bot token & live webhook/polling delivery"
+      ]
+    },
+    {
+      "requirementId": "LDC-REQ-01",
+      "campaigns": [
+        "CAMP-J"
+      ],
+      "findingIds": [
+        "SPEC-GAP-0094",
+        "SPEC-GAP-0099",
+        "SPEC-GAP-0102"
+      ],
+      "classification": "VERIFIED_PRODUCT_PATH",
+      "internalStatus": "CLOSED",
+      "externalGates": [
+        "Physical Windows GUI / Authenticode signing",
+        "Tauri retired by ADR (Rust-only Windows Device Agent + Rust/WASM Web UI; zero Tauri resurrection)",
+        "Windows-only Local Device Agent scope (Linux/macOS desktop client explicitly out of scope per ADR; Web/Mobile Rust clients serve non-Windows)"
+      ]
+    },
+    {
+      "requirementId": "LDC-REQ-02",
+      "campaigns": [
+        "CAMP-J"
+      ],
+      "findingIds": [
+        "SPEC-GAP-0094"
+      ],
+      "classification": "VERIFIED_PRODUCT_PATH",
+      "internalStatus": "CLOSED",
+      "externalGates": [
+        "Physical Windows GUI / Authenticode signing"
+      ]
+    },
+    {
+      "requirementId": "LDC-REQ-03",
+      "campaigns": [
+        "CAMP-J"
+      ],
+      "findingIds": [
+        "SPEC-GAP-0094"
+      ],
+      "classification": "VERIFIED_PRODUCT_PATH",
+      "internalStatus": "CLOSED",
+      "externalGates": [
+        "Physical Windows GUI / Authenticode signing"
+      ]
+    },
+    {
+      "requirementId": "LDC-REQ-04",
+      "campaigns": [
+        "CAMP-J"
+      ],
+      "findingIds": [
+        "SPEC-GAP-0095"
+      ],
+      "classification": "VERIFIED_PRODUCT_PATH",
+      "internalStatus": "CLOSED",
+      "externalGates": [
+        "Physical 2-PC cross-device handoff"
+      ]
+    },
+    {
+      "requirementId": "LDC-REQ-05",
+      "campaigns": [
+        "CAMP-J"
+      ],
+      "findingIds": [
+        "SPEC-GAP-0095"
+      ],
+      "classification": "VERIFIED_PRODUCT_PATH",
+      "internalStatus": "CLOSED",
+      "externalGates": [
+        "Physical 2-PC cross-device handoff"
+      ]
+    },
+    {
+      "requirementId": "LDC-REQ-06",
+      "campaigns": [
+        "CAMP-J"
+      ],
+      "findingIds": [
+        "SPEC-GAP-0096"
+      ],
+      "classification": "VERIFIED_PRODUCT_PATH",
+      "internalStatus": "CLOSED",
+      "externalGates": [
+        "Physical Windows GUI & physical USB/ADB device"
+      ]
+    },
+    {
+      "requirementId": "LDC-REQ-07",
+      "campaigns": [
+        "CAMP-J"
+      ],
+      "findingIds": [
+        "SPEC-GAP-0096"
+      ],
+      "classification": "VERIFIED_PRODUCT_PATH",
+      "internalStatus": "CLOSED",
+      "externalGates": [
+        "Physical Windows GUI & physical USB/ADB device"
+      ]
+    },
+    {
+      "requirementId": "LDC-REQ-08",
+      "campaigns": [
+        "CAMP-J"
+      ],
+      "findingIds": [
+        "SPEC-GAP-0096"
+      ],
+      "classification": "VERIFIED_PRODUCT_PATH",
+      "internalStatus": "CLOSED",
+      "externalGates": [
+        "Physical Windows GUI & physical USB/ADB device"
+      ]
+    },
+    {
+      "requirementId": "LDC-REQ-09",
+      "campaigns": [
+        "CAMP-J"
+      ],
+      "findingIds": [
+        "SPEC-GAP-0096"
+      ],
+      "classification": "VERIFIED_PRODUCT_PATH",
+      "internalStatus": "CLOSED",
+      "externalGates": [
+        "Physical Windows GUI & physical USB/ADB device"
+      ]
+    },
+    {
+      "requirementId": "LDC-REQ-10",
+      "campaigns": [
+        "CAMP-J"
+      ],
+      "findingIds": [
+        "SPEC-GAP-0096"
+      ],
+      "classification": "VERIFIED_PRODUCT_PATH",
+      "internalStatus": "CLOSED",
+      "externalGates": [
+        "Physical Windows GUI & physical USB/ADB device"
+      ]
+    },
+    {
+      "requirementId": "LDC-REQ-11",
+      "campaigns": [
+        "CAMP-J"
+      ],
+      "findingIds": [
+        "SPEC-GAP-0096"
+      ],
+      "classification": "VERIFIED_PRODUCT_PATH",
+      "internalStatus": "CLOSED",
+      "externalGates": [
+        "Physical Windows GUI & physical USB/ADB device"
+      ]
+    },
+    {
+      "requirementId": "LDC-REQ-12",
+      "campaigns": [
+        "CAMP-J"
+      ],
+      "findingIds": [
+        "SPEC-GAP-0099"
+      ],
+      "classification": "VERIFIED_PRODUCT_PATH",
+      "internalStatus": "CLOSED",
+      "externalGates": [
+        "Windows-only Local Device Agent scope (Linux/macOS desktop client explicitly out of scope per ADR; Web/Mobile Rust clients serve non-Windows)"
+      ]
+    },
+    {
+      "requirementId": "LDC-REQ-13",
+      "campaigns": [
+        "CAMP-J"
+      ],
+      "findingIds": [
+        "SPEC-GAP-0099"
+      ],
+      "classification": "VERIFIED_PRODUCT_PATH",
+      "internalStatus": "CLOSED",
+      "externalGates": [
+        "Windows-only Local Device Agent scope (Linux/macOS desktop client explicitly out of scope per ADR; Web/Mobile Rust clients serve non-Windows)"
+      ]
+    },
+    {
+      "requirementId": "LDC-REQ-14",
+      "campaigns": [
+        "CAMP-J"
+      ],
+      "findingIds": [
+        "SPEC-GAP-0099",
+        "SPEC-GAP-0102"
+      ],
+      "classification": "VERIFIED_PRODUCT_PATH",
+      "internalStatus": "CLOSED",
+      "externalGates": [
+        "Tauri retired by ADR (Rust-only Windows Device Agent + Rust/WASM Web UI; zero Tauri resurrection)",
+        "Windows-only Local Device Agent scope (Linux/macOS desktop client explicitly out of scope per ADR; Web/Mobile Rust clients serve non-Windows)"
+      ]
+    },
+    {
+      "requirementId": "NOT-003",
+      "campaigns": [
+        "CAMP-H"
+      ],
+      "findingIds": [
+        "SPEC-GAP-0061"
+      ],
+      "classification": "VERIFIED_PRODUCT_PATH",
+      "internalStatus": "CLOSED",
+      "externalGates": []
+    },
+    {
+      "requirementId": "NOT-005",
+      "campaigns": [
+        "CAMP-H"
+      ],
+      "findingIds": [
+        "SPEC-GAP-0057"
+      ],
+      "classification": "VERIFIED_PRODUCT_PATH",
+      "internalStatus": "CLOSED",
+      "externalGates": []
+    },
+    {
+      "requirementId": "PRD-003",
+      "campaigns": [
+        "CAMP-H"
+      ],
+      "findingIds": [
+        "SPEC-GAP-0057"
+      ],
+      "classification": "VERIFIED_PRODUCT_PATH",
+      "internalStatus": "CLOSED",
+      "externalGates": []
+    },
+    {
+      "requirementId": "PRD-008",
+      "campaigns": [
+        "CAMP-H"
+      ],
+      "findingIds": [
+        "SPEC-GAP-0052"
+      ],
+      "classification": "VERIFIED_PRODUCT_PATH",
+      "internalStatus": "CLOSED",
+      "externalGates": [
+        "Live Telegram Bot token & live webhook/polling delivery"
+      ]
+    },
+    {
+      "requirementId": "PRD-009",
+      "campaigns": [
+        "CAMP-H",
+        "CAMP-J"
+      ],
+      "findingIds": [
+        "SPEC-GAP-0057",
+        "SPEC-GAP-0098"
+      ],
+      "classification": "VERIFIED_PRODUCT_PATH",
+      "internalStatus": "CLOSED",
+      "externalGates": []
+    },
+    {
+      "requirementId": "PRD-010",
+      "campaigns": [
+        "CAMP-H"
+      ],
+      "findingIds": [
+        "SPEC-GAP-0057",
+        "SPEC-GAP-0061"
+      ],
+      "classification": "VERIFIED_PRODUCT_PATH",
+      "internalStatus": "CLOSED",
+      "externalGates": []
+    },
+    {
+      "requirementId": "PRD-011",
+      "campaigns": [
+        "CAMP-H"
+      ],
+      "findingIds": [
+        "SPEC-GAP-0051",
+        "SPEC-GAP-0053",
+        "SPEC-GAP-0057",
+        "SPEC-GAP-0058",
+        "SPEC-GAP-0059"
+      ],
+      "classification": "VERIFIED_PRODUCT_PATH",
+      "internalStatus": "CLOSED",
+      "externalGates": [
+        "Live Google OAuth credentials & live Gmail History API",
+        "Live X credentials",
+        "Live X credentials & live Browser Handoff"
+      ]
+    },
+    {
+      "requirementId": "PRD-012",
+      "campaigns": [
+        "CAMP-H"
+      ],
+      "findingIds": [
+        "SPEC-GAP-0064"
+      ],
+      "classification": "VERIFIED_PRODUCT_PATH",
+      "internalStatus": "CLOSED",
+      "externalGates": []
+    },
+    {
+      "requirementId": "PRD-018",
+      "campaigns": [
+        "CAMP-H"
+      ],
+      "findingIds": [
+        "SPEC-GAP-0052"
+      ],
+      "classification": "VERIFIED_PRODUCT_PATH",
+      "internalStatus": "CLOSED",
+      "externalGates": [
+        "Live Telegram Bot token & live webhook/polling delivery"
+      ]
+    },
+    {
+      "requirementId": "PRD-020",
+      "campaigns": [
+        "CAMP-E"
+      ],
+      "findingIds": [
+        "SPEC-GAP-0008",
+        "SPEC-GAP-0009"
+      ],
+      "classification": "VERIFIED_PRODUCT_PATH",
+      "internalStatus": "CLOSED",
+      "externalGates": []
+    },
+    {
+      "requirementId": "PRD-025",
+      "campaigns": [
+        "CAMP-J"
+      ],
+      "findingIds": [
+        "SPEC-GAP-0101"
+      ],
+      "classification": "VERIFIED_PRODUCT_PATH",
+      "internalStatus": "CLOSED",
+      "externalGates": []
+    },
+    {
+      "requirementId": "PRD-026",
+      "campaigns": [
+        "CAMP-E"
+      ],
+      "findingIds": [
+        "SPEC-GAP-0074"
+      ],
+      "classification": "VERIFIED_PRODUCT_PATH",
+      "internalStatus": "CLOSED",
+      "externalGates": []
+    },
+    {
+      "requirementId": "PRD-028",
+      "campaigns": [
+        "CAMP-E"
+      ],
+      "findingIds": [
+        "SPEC-GAP-0074",
+        "SPEC-GAP-0076"
+      ],
+      "classification": "VERIFIED_PRODUCT_PATH",
+      "internalStatus": "CLOSED",
+      "externalGates": []
+    },
+    {
+      "requirementId": "PRD-029",
+      "campaigns": [
+        "CAMP-E"
+      ],
+      "findingIds": [
+        "SPEC-GAP-0074",
+        "SPEC-GAP-0075"
+      ],
+      "classification": "VERIFIED_PRODUCT_PATH",
+      "internalStatus": "CLOSED",
+      "externalGates": []
+    },
+    {
+      "requirementId": "PRD-032",
+      "campaigns": [
+        "CAMP-E"
+      ],
+      "findingIds": [
+        "SPEC-GAP-0081"
+      ],
+      "classification": "VERIFIED_PRODUCT_PATH",
+      "internalStatus": "CLOSED",
+      "externalGates": []
+    },
+    {
+      "requirementId": "PRD-034",
+      "campaigns": [
+        "CAMP-E"
+      ],
+      "findingIds": [
+        "SPEC-GAP-0073",
+        "SPEC-GAP-0074",
+        "SPEC-GAP-0080"
+      ],
+      "classification": "VERIFIED_PRODUCT_PATH",
+      "internalStatus": "CLOSED",
+      "externalGates": []
+    },
+    {
+      "requirementId": "PRD-035",
+      "campaigns": [
+        "CAMP-E"
+      ],
+      "findingIds": [
+        "SPEC-GAP-0008",
+        "SPEC-GAP-0009",
+        "SPEC-GAP-0078"
+      ],
+      "classification": "VERIFIED_PRODUCT_PATH",
+      "internalStatus": "CLOSED",
+      "externalGates": []
+    },
+    {
+      "requirementId": "PRD-036",
+      "campaigns": [
+        "CAMP-E"
+      ],
+      "findingIds": [
+        "SPEC-GAP-0082"
+      ],
+      "classification": "VERIFIED_PRODUCT_PATH",
+      "internalStatus": "CLOSED",
+      "externalGates": []
+    },
+    {
+      "requirementId": "PRD-037",
+      "campaigns": [
+        "CAMP-E"
+      ],
+      "findingIds": [
+        "SPEC-GAP-0082"
+      ],
+      "classification": "VERIFIED_PRODUCT_PATH",
+      "internalStatus": "CLOSED",
+      "externalGates": []
+    },
+    {
+      "requirementId": "RAD-012",
+      "campaigns": [
+        "CAMP-H"
+      ],
+      "findingIds": [
+        "SPEC-GAP-0064"
+      ],
+      "classification": "VERIFIED_PRODUCT_PATH",
+      "internalStatus": "CLOSED",
+      "externalGates": []
+    },
+    {
+      "requirementId": "RAD-013",
+      "campaigns": [
+        "CAMP-H"
+      ],
+      "findingIds": [
+        "SPEC-GAP-0064"
+      ],
+      "classification": "VERIFIED_PRODUCT_PATH",
+      "internalStatus": "CLOSED",
+      "externalGates": []
+    },
+    {
+      "requirementId": "TG-001",
+      "campaigns": [
+        "CAMP-H"
+      ],
+      "findingIds": [
+        "SPEC-GAP-0052"
+      ],
+      "classification": "VERIFIED_PRODUCT_PATH",
+      "internalStatus": "CLOSED",
+      "externalGates": [
+        "Live Telegram Bot token & live webhook/polling delivery"
+      ]
+    },
+    {
+      "requirementId": "TG-002",
+      "campaigns": [
+        "CAMP-H"
+      ],
+      "findingIds": [
+        "SPEC-GAP-0052"
+      ],
+      "classification": "VERIFIED_PRODUCT_PATH",
+      "internalStatus": "CLOSED",
+      "externalGates": [
+        "Live Telegram Bot token & live webhook/polling delivery"
+      ]
+    },
+    {
+      "requirementId": "TG-003",
+      "campaigns": [
+        "CAMP-H"
+      ],
+      "findingIds": [
+        "SPEC-GAP-0052"
+      ],
+      "classification": "VERIFIED_PRODUCT_PATH",
+      "internalStatus": "CLOSED",
+      "externalGates": [
+        "Live Telegram Bot token & live webhook/polling delivery"
+      ]
+    },
+    {
+      "requirementId": "TG-004",
+      "campaigns": [
+        "CAMP-H"
+      ],
+      "findingIds": [
+        "SPEC-GAP-0052"
+      ],
+      "classification": "VERIFIED_PRODUCT_PATH",
+      "internalStatus": "CLOSED",
+      "externalGates": [
+        "Live Telegram Bot token & live webhook/polling delivery"
+      ]
+    },
+    {
+      "requirementId": "TG-006",
+      "campaigns": [
+        "CAMP-H"
+      ],
+      "findingIds": [
+        "SPEC-GAP-0052"
+      ],
+      "classification": "VERIFIED_PRODUCT_PATH",
+      "internalStatus": "CLOSED",
+      "externalGates": [
+        "Live Telegram Bot token & live webhook/polling delivery"
+      ]
+    },
+    {
+      "requirementId": "TG-008",
+      "campaigns": [
+        "CAMP-H"
+      ],
+      "findingIds": [
+        "SPEC-GAP-0052"
+      ],
+      "classification": "VERIFIED_PRODUCT_PATH",
+      "internalStatus": "CLOSED",
+      "externalGates": [
+        "Live Telegram Bot token & live webhook/polling delivery"
+      ]
+    },
+    {
+      "requirementId": "TRND-004",
+      "campaigns": [
+        "CAMP-H"
+      ],
+      "findingIds": [
+        "SPEC-GAP-0064"
+      ],
+      "classification": "VERIFIED_PRODUCT_PATH",
+      "internalStatus": "CLOSED",
+      "externalGates": []
+    },
+    {
+      "requirementId": "WAT-001",
+      "campaigns": [
+        "CAMP-H"
+      ],
+      "findingIds": [
+        "SPEC-GAP-0057"
+      ],
+      "classification": "VERIFIED_PRODUCT_PATH",
+      "internalStatus": "CLOSED",
+      "externalGates": []
+    },
+    {
+      "requirementId": "WAT-013",
+      "campaigns": [
+        "CAMP-H"
+      ],
+      "findingIds": [
+        "SPEC-GAP-0057"
+      ],
+      "classification": "VERIFIED_PRODUCT_PATH",
+      "internalStatus": "CLOSED",
+      "externalGates": []
+    },
+    {
+      "requirementId": "XRS-001",
+      "campaigns": [
+        "CAMP-H"
+      ],
+      "findingIds": [
+        "SPEC-GAP-0053"
+      ],
+      "classification": "VERIFIED_PRODUCT_PATH",
+      "internalStatus": "CLOSED",
+      "externalGates": [
+        "Live X credentials & live Browser Handoff"
+      ]
+    },
+    {
+      "requirementId": "XRS-002",
+      "campaigns": [
+        "CAMP-H"
+      ],
+      "findingIds": [
+        "SPEC-GAP-0053"
+      ],
+      "classification": "VERIFIED_PRODUCT_PATH",
+      "internalStatus": "CLOSED",
+      "externalGates": [
+        "Live X credentials & live Browser Handoff"
+      ]
+    },
+    {
+      "requirementId": "XRS-003",
+      "campaigns": [
+        "CAMP-H"
+      ],
+      "findingIds": [
+        "SPEC-GAP-0053"
+      ],
+      "classification": "VERIFIED_PRODUCT_PATH",
+      "internalStatus": "CLOSED",
+      "externalGates": [
+        "Live X credentials & live Browser Handoff"
+      ]
+    },
+    {
+      "requirementId": "XRS-004",
+      "campaigns": [
+        "CAMP-H"
+      ],
+      "findingIds": [
+        "SPEC-GAP-0053"
+      ],
+      "classification": "VERIFIED_PRODUCT_PATH",
+      "internalStatus": "CLOSED",
+      "externalGates": [
+        "Live X credentials & live Browser Handoff"
+      ]
+    },
+    {
+      "requirementId": "XRS-005",
+      "campaigns": [
+        "CAMP-H"
+      ],
+      "findingIds": [
+        "SPEC-GAP-0053"
+      ],
+      "classification": "VERIFIED_PRODUCT_PATH",
+      "internalStatus": "CLOSED",
+      "externalGates": [
+        "Live X credentials & live Browser Handoff"
+      ]
+    },
+    {
+      "requirementId": "XRS-006",
+      "campaigns": [
+        "CAMP-H"
+      ],
+      "findingIds": [
+        "SPEC-GAP-0053"
+      ],
+      "classification": "VERIFIED_PRODUCT_PATH",
+      "internalStatus": "CLOSED",
+      "externalGates": [
+        "Live X credentials & live Browser Handoff"
+      ]
+    },
+    {
+      "requirementId": "XRS-007",
+      "campaigns": [
+        "CAMP-H"
+      ],
+      "findingIds": [
+        "SPEC-GAP-0053"
+      ],
+      "classification": "VERIFIED_PRODUCT_PATH",
+      "internalStatus": "CLOSED",
+      "externalGates": [
+        "Live X credentials & live Browser Handoff"
+      ]
+    },
+    {
+      "requirementId": "XRS-008",
+      "campaigns": [
+        "CAMP-H"
+      ],
+      "findingIds": [
+        "SPEC-GAP-0053"
+      ],
+      "classification": "VERIFIED_PRODUCT_PATH",
+      "internalStatus": "CLOSED",
+      "externalGates": [
+        "Live X credentials & live Browser Handoff"
+      ]
+    },
+    {
+      "requirementId": "XRS-009",
+      "campaigns": [
+        "CAMP-H"
+      ],
+      "findingIds": [
+        "SPEC-GAP-0053"
+      ],
+      "classification": "VERIFIED_PRODUCT_PATH",
+      "internalStatus": "CLOSED",
+      "externalGates": [
+        "Live X credentials & live Browser Handoff"
+      ]
+    },
+    {
+      "requirementId": "XRS-013",
+      "campaigns": [
+        "CAMP-H"
+      ],
+      "findingIds": [
+        "SPEC-GAP-0053"
+      ],
+      "classification": "VERIFIED_PRODUCT_PATH",
+      "internalStatus": "CLOSED",
+      "externalGates": [
+        "Live X credentials & live Browser Handoff"
+      ]
+    },
+    {
+      "requirementId": "XRS-016",
+      "campaigns": [
+        "CAMP-H"
+      ],
+      "findingIds": [
+        "SPEC-GAP-0053"
+      ],
+      "classification": "VERIFIED_PRODUCT_PATH",
+      "internalStatus": "CLOSED",
+      "externalGates": [
+        "Live X credentials & live Browser Handoff"
+      ]
+    },
+    {
+      "requirementId": "XRS-017",
+      "campaigns": [
+        "CAMP-H"
+      ],
+      "findingIds": [
+        "SPEC-GAP-0053"
+      ],
+      "classification": "VERIFIED_PRODUCT_PATH",
+      "internalStatus": "CLOSED",
+      "externalGates": [
+        "Live X credentials & live Browser Handoff"
+      ]
+    },
+    {
+      "requirementId": "XRS-018",
+      "campaigns": [
+        "CAMP-H"
+      ],
+      "findingIds": [
+        "SPEC-GAP-0053"
+      ],
+      "classification": "VERIFIED_PRODUCT_PATH",
+      "internalStatus": "CLOSED",
+      "externalGates": [
+        "Live X credentials & live Browser Handoff"
+      ]
+    }
+  ],
+  "auditedHotfixSha": "92d1067b0af4e49baf04fbf34895ef7ec3bc2600",
+  "finalCiRunIds": {
+    "backend": "49337932519",
+    "dockerFirstPr": "49337932634",
+    "dockerFirstBenchmarkDispatch": "49337910261",
+    "ai06WindowsDeviceAgent": "49337932573",
+    "rustFirstMobileClient": "49337932547",
+    "agentRuntimeConformance": "49337932536",
+    "xConnector2Compatibility": "49337932688",
+    "uiSpacesV8": "49337932577",
+    "specAndContractAudits": "49337932526"
+  }
+}

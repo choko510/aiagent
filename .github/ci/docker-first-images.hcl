@@ -21,7 +21,7 @@ group "compose-stack" {
 target "api" {
   context    = "."
   dockerfile = "deploy/docker/Dockerfile"
-  target     = "runtime-base"
+  target     = "api-runtime"
   args = {
     PACKAGES        = "aiagent-api aiagent-browser aiagent-memory aiagent-mcp-adapter aiagent-gateways"
     INSTALL_BROWSER = "0"
@@ -91,7 +91,7 @@ target "migrate" {
 target "all" {
   context    = "."
   dockerfile = "deploy/docker/Dockerfile"
-  target     = "runtime-base"
+  target     = "api-runtime"
   args = {
     PACKAGES        = "aiagent-gateways aiagent-sentinel aiagent-api aiagent-runtime aiagent-core"
     INSTALL_BROWSER = "auto"

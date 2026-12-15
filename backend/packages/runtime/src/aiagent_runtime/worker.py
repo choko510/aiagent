@@ -2776,6 +2776,32 @@ class RuntimeWorker:
                         event_id=ev,
                     )
 
+    def _notify_event_task_terminal(
+        self,
+        claim: control.Claim,
+        *,
+        terminal_status: str,
+        summary_text: str = "",
+        error_code: str | None = None,
+    ) -> None:
+        """Route terminal notification for event-triggered Tasks through CAMP-C unified outbox (R5 / SPEC-GAP-0061)."""
+        if terminal_status not in control.TERMINAL or not hasattr(self.db, "tx"):
+            return
+        try:
+            from aiagent_event_ingestion.notification_intelligence import notify_event_task_terminal
+
+            notify_event_task_terminal(
+                self.db,
+                tenant_id=claim.tenant_id,
+                task_id=claim.task_id,
+                run_id=claim.run_id,
+                terminal_status=terminal_status,
+                summary_text=summary_text,
+                error_code=error_code,
+            )
+        except Exception as exc:
+            log(logger, logging.WARNING, "event_task_terminal_notify_skipped", exc=type(exc).__name__)
+
     def _finish(self, claim: control.Claim, o: SegmentOutcome, last_attempt: bool = False) -> str:
         fault("worker_before_finish")
         try:
@@ -2801,6 +2827,9 @@ class RuntimeWorker:
                     self._settle_child_delegation_if_any(claim, res, error_message=pg_code)
                     self._settle_bound_persistent_goal(claim, res)
                     self._settle_bound_campaign_task(claim, res, verified_success=False, error_code=pg_code)
+                    self._notify_event_task_terminal(
+                        claim, terminal_status=res, summary_text=o.text or "", error_code=pg_code
+                    )
                     return res
                 target_status, verify_err = self._verify_final_outcome(claim, o.text or "")
                 if target_status == "STALE_GOAL":
@@ -2838,6 +2867,12 @@ class RuntimeWorker:
                         summary=o.text or "",
                         failure_reason=verify_err or "VERIFICATION_FAILED",
                     )
+                    self._notify_event_task_terminal(
+                        claim,
+                        terminal_status=res,
+                        summary_text=o.text or "",
+                        error_code=verify_err or "VERIFICATION_FAILED",
+                    )
                     return res
                 if target_status == "PARTIAL":
                     res = control.finish_segment(
@@ -2855,6 +2890,12 @@ class RuntimeWorker:
                         summary=o.text or "",
                         failure_reason=verify_err or "VERIFICATION_PARTIAL",
                     )
+                    self._notify_event_task_terminal(
+                        claim,
+                        terminal_status=res,
+                        summary_text=o.text or "",
+                        error_code=verify_err or "VERIFICATION_PARTIAL",
+                    )
                     return res
                 res = control.finish_segment(self.db, claim, "SUCCEEDED", result_text=o.text)
                 self._settle_child_delegation_if_any(claim, res, result_summary=o.text)
@@ -2866,6 +2907,7 @@ class RuntimeWorker:
                     finish_result=res,
                     summary=o.text or "",
                 )
+                self._notify_event_task_terminal(claim, terminal_status=res, summary_text=o.text or "")
                 return res
             if o.status == "WAITING_SUBAGENT":
                 control.release(self.db, claim)
@@ -2924,6 +2966,7 @@ class RuntimeWorker:
                     self._settle_child_delegation_if_any(claim, res, error_message=res)
                     self._settle_bound_persistent_goal(claim, res)
                     self._settle_bound_campaign_task(claim, res, verified_success=False, error_code=res)
+                    self._notify_event_task_terminal(claim, terminal_status=res, error_code=res)
                 return res
             if o.status == "WAITING_INPUT":
                 res = control.finish_segment(self.db, claim, "WAITING_INPUT")
@@ -2931,6 +2974,7 @@ class RuntimeWorker:
                     self._settle_child_delegation_if_any(claim, res, error_message=res)
                     self._settle_bound_persistent_goal(claim, res)
                     self._settle_bound_campaign_task(claim, res, verified_success=False, error_code=res)
+                    self._notify_event_task_terminal(claim, terminal_status=res, error_code=res)
                 return res
             if o.status == "UNKNOWN_EFFECT":
                 res = control.finish_segment(self.db, claim, "WAITING_RECONCILIATION", error_code="UNKNOWN_EFFECT")
@@ -2947,6 +2991,7 @@ class RuntimeWorker:
                 self._settle_child_delegation_if_any(claim, res, error_message=o.detail or "CANCELLED")
                 self._settle_bound_persistent_goal(claim, res)
                 self._settle_bound_campaign_task(claim, res, verified_success=False, error_code="CANCELLED")
+                self._notify_event_task_terminal(claim, terminal_status=res, error_code="CANCELLED")
                 return res
             if o.status == "PAUSED":
                 res = control.finish_segment(self.db, claim, "PAUSED")
@@ -2954,6 +2999,7 @@ class RuntimeWorker:
                     self._settle_child_delegation_if_any(claim, res, error_message=res)
                     self._settle_bound_persistent_goal(claim, res)
                     self._settle_bound_campaign_task(claim, res, verified_success=False, error_code=res)
+                    self._notify_event_task_terminal(claim, terminal_status=res, error_code=res)
                 return res
             if o.status == "REVOKED":
                 err_code = (o.detail or "SCOPE_REVOKED")[:60]
@@ -2965,11 +3011,13 @@ class RuntimeWorker:
                         self._settle_bound_campaign_task(
                             claim, "CANCELLED", verified_success=False, error_code="SCOPE_REVOKED"
                         )
+                        self._notify_event_task_terminal(claim, terminal_status="CANCELLED", error_code="SCOPE_REVOKED")
                     return "RETRY" if state == "SCOPE_RESTORED" else state
                 res = control.finish_segment(self.db, claim, "CANCELLED", error_code=err_code)
                 self._settle_child_delegation_if_any(claim, res, error_message=err_code)
                 self._settle_bound_persistent_goal(claim, res)
                 self._settle_bound_campaign_task(claim, res, verified_success=False, error_code=err_code)
+                self._notify_event_task_terminal(claim, terminal_status=res, error_code=err_code)
                 return res
             if o.status == "PARTIAL":
                 err_code = (o.detail or "PARTIAL")[:60]
@@ -2979,12 +3027,16 @@ class RuntimeWorker:
                 )
                 self._settle_bound_persistent_goal(claim, res)
                 self._settle_bound_campaign_task(claim, res, verified_success=False, error_code=err_code)
+                self._notify_event_task_terminal(
+                    claim, terminal_status=res, summary_text=o.text or "", error_code=err_code
+                )
                 return res
             if o.status == "BUDGET":
                 res = control.finish_segment(self.db, claim, "BUDGET_EXHAUSTED", error_code="BUDGET_EXHAUSTED")
                 self._settle_child_delegation_if_any(claim, res, error_message="BUDGET_EXHAUSTED")
                 self._settle_bound_persistent_goal(claim, res)
                 self._settle_bound_campaign_task(claim, res, verified_success=False, error_code="BUDGET_EXHAUSTED")
+                self._notify_event_task_terminal(claim, terminal_status=res, error_code="BUDGET_EXHAUSTED")
                 return res
             if o.status == "STALEGOAL":
                 control.release(self.db, claim)
@@ -2992,17 +3044,18 @@ class RuntimeWorker:
             if o.status == "FENCEDOUT":
                 return "FENCED"
             if last_attempt:  # retries exhausted: the run must not stay RUNNING behind a dead-lettered job
-                res = control.finish_segment(self.db, claim, "FAILED", error_code=(o.detail or "ERROR")[:60])
-                self._settle_child_delegation_if_any(claim, res, error_message=(o.detail or "ERROR")[:60])
+                err_c = (o.detail or "ERROR")[:60]
+                res = control.finish_segment(self.db, claim, "FAILED", error_code=err_c)
+                self._settle_child_delegation_if_any(claim, res, error_message=err_c)
                 self._settle_bound_persistent_goal(claim, res)
-                self._settle_bound_campaign_task(
-                    claim, res, verified_success=False, error_code=(o.detail or "ERROR")[:60]
-                )
+                self._settle_bound_campaign_task(claim, res, verified_success=False, error_code=err_c)
+                self._notify_event_task_terminal(claim, terminal_status=res, error_code=err_c)
                 return res
             control.release(self.db, claim)
             return "RETRY"  # ERROR / REBUILD exhausted: queue retry with backoff
         except control.Cancelled:
             self._settle_child_delegation_if_any(claim, "CANCELLED", error_message="CANCELLED")
+            self._notify_event_task_terminal(claim, terminal_status="CANCELLED", error_code="CANCELLED")
             return "CANCELLED"
         except control.Paused:
             return control.finish_segment(self.db, claim, "PAUSED")
@@ -3012,6 +3065,7 @@ class RuntimeWorker:
                 self._settle_child_delegation_if_any(claim, "CANCELLED", error_message="SCOPE_REVOKED")
                 self._settle_bound_persistent_goal(claim, "CANCELLED")
                 self._settle_bound_campaign_task(claim, "CANCELLED", verified_success=False, error_code="SCOPE_REVOKED")
+                self._notify_event_task_terminal(claim, terminal_status="CANCELLED", error_code="SCOPE_REVOKED")
             return res
         except (control.FencedOut, control.RunTerminal):
             return "FENCED"
@@ -3065,7 +3119,7 @@ def _build_dev_runner(
     governor: ResourceGovernor,
     boundary_factory: Any = None,
 ) -> Any:
-    if config.profile() == "production":
+    if not config.development_production_allowed():
         return None
     try:
         from aiagent_development.model_driver import build_development_runner_from_env
@@ -3083,14 +3137,65 @@ def _build_dev_runner(
 def build_from_env(*, dev_boundary_factory: Any = None) -> tuple[RuntimeWorker, Database, DeepAgentsRuntime]:
     gov = ResourceGovernor()
     keys = {k: bytes.fromhex(config.require_secret(f"AIAGENT_RUNTIME_{k.upper()}_RPC_KEY")) for k in ("model", "tool")}
-    gws = Gateways(
-        RpcClient(config.env("AIAGENT_MODEL_GATEWAY_ENDPOINT"), "runtime", keys["model"]),
-        RpcClient(config.env("AIAGENT_TOOL_GATEWAY_ENDPOINT"), "runtime", keys["tool"]),
-    )
     db = Database(
         config.require_secret("AIAGENT_RUNTIME_DSN"),
         max_size=resources.db_pool_max_size("runtime", default=16),
         name="runtime",
+    )
+    tool_rpc = RpcClient(config.env("AIAGENT_TOOL_GATEWAY_ENDPOINT"), "runtime", keys["tool"])
+    sandbox_receipt_reader: Any = None
+    sandbox_ep = (os.environ.get("AIAGENT_SANDBOX_ENDPOINT") or "").strip()
+    if sandbox_ep:
+        # Thin ToolGateway RPC-backed receipt reader: keeps DB/HMAC authority inside ToolGateway.
+        class _RpcReceiptReaderFactory:
+            def __init__(self, rpc: RpcClient) -> None:
+                self._rpc = rpc
+
+            def for_claim(self, claim: control.Claim) -> Any:
+                rpc = self._rpc
+
+                class _BoundRpcReceiptReader:
+                    def preflight(self, workspace_id: str, revision: int, target_commit_sha: str) -> None:
+                        res = asyncio.run(
+                            rpc.call(
+                                "sandbox.preflight",
+                                {
+                                    "claim": claim.to_wire(),
+                                    "workspaceId": workspace_id,
+                                    "revision": revision,
+                                    "targetCommitSha": target_commit_sha,
+                                },
+                            )
+                        )
+                        if not isinstance(res, dict) or not res.get("ok"):
+                            raise RuntimeError("SANDBOX_PREFLIGHT_REJECTED")
+
+                    def __call__(self, execution_id: str, receipt_id: str) -> tuple[dict[str, Any], str]:
+                        res = asyncio.run(
+                            rpc.call(
+                                "sandbox.read_receipt",
+                                {
+                                    "claim": claim.to_wire(),
+                                    "executionId": execution_id,
+                                    "receiptId": receipt_id,
+                                },
+                            )
+                        )
+                        if (
+                            not isinstance(res, dict)
+                            or not isinstance(res.get("payload"), dict)
+                            or not isinstance(res.get("digest"), str)
+                        ):
+                            raise RuntimeError("SANDBOX_RECEIPT_UNAVAILABLE")
+                        return dict(res["payload"]), str(res["digest"])
+
+                return _BoundRpcReceiptReader()
+
+        sandbox_receipt_reader = _RpcReceiptReaderFactory(tool_rpc)
+    gws = Gateways(
+        RpcClient(config.env("AIAGENT_MODEL_GATEWAY_ENDPOINT"), "runtime", keys["model"]),
+        tool_rpc,
+        sandbox_receipt_reader=sandbox_receipt_reader,
     )
     default_model = os.environ.get("AIAGENT_MODEL", "fake-gateway")
     dev_runner = _build_dev_runner(

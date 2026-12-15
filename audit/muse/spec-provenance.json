@@ -76,7 +76,7 @@
     "docs/09-security/sentinel-authority.md": "a3f5faec06cfc39caa060023ca7502bc6a857cac",
     "docs/10-infrastructure/database-schema-and-migrations.md": "553ba5521101e9c83846a3e43792a286a90aa363",
     "docs/10-infrastructure/job-queue-and-outbox.md": "a7a86cf321ffdfc193e905c8398b670ade63ac5c",
-    "docs/10-infrastructure/docker-deployment.md": "ad647e7467196866150064d4251506424b590b42",
+    "docs/10-infrastructure/docker-deployment.md": "e95d18382b9d8f7b4e5b626e0c70b70dddd20544",
     "docs/10-infrastructure/observability-and-cost-tracing.md": "5016f39ed073eee2345d264f1111c730ebe9c339",
     "docs/10-infrastructure/backup-upgrade-and-recovery.md": "9f52bea7524c906721364443b9903f3f190b35c9",
     "docs/11-qa/test-harness-and-fixtures.md": "a83c8c7c5619c86a80d839e5e87fb721f7248714",

@@ -1,0 +1,23 @@
+{
+  "schemaVersion": "1.1",
+  "campaign": "CAMP-E",
+  "round": "R11",
+  "updatedAt": "2026-12-14T11:45:00Z",
+  "status": "VERIFIED_PRODUCT_PATH",
+  "r11_06_performance_evidence": {
+    "failClosedOnMissingMetrics": [
+      "duration_ms",
+      "cpu_ms",
+      "max_rss_bytes",
+      "output_bytes"
+    ],
+    "distinctBaselineAndCandidateSnapshotsEnforced": true,
+    "snapshotRevisionMismatchRejected": true,
+    "warmupReceiptsBoundIntoSeriesDigest": true,
+    "artificialRegressionDetected": true,
+    "verifiedTests": [
+      "backend/tests/test_camp_e_r11_product_composition_pg.py::test_r11_06_perf_benchmark_fail_closed_on_missing_metrics_and_distinct_snapshots",
+      "backend/tests/test_camp_e_r10_product_closure_pg.py"
+    ]
+  }
+}

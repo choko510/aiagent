@@ -19,6 +19,7 @@ from aiagent_core import config
 from aiagent_domain import sha256_hex
 
 from .advanced_factory import (
+    BenchmarkSeries,
     CloudEnvironmentTemplateRegistry,
     CrossRepoCoordinator,
     ParallelPatchTournament,
@@ -200,15 +201,12 @@ def assert_adaptive_tests_do_not_replace_required(
     """Enforce DEV-03: adaptive tests supplement but never substitute required tests."""
     req = set(required_tests)
     executed = set(executed_required_test_ids)
-    adaptive = set(adaptive_test_ids)
+    _ = adaptive_test_ids  # adaptive tests are fast feedback only; required_tests must all pass
     if not req:
         raise InvalidEvidence("required_tests cannot be empty")
     missing = req - executed
     if missing:
         raise InvalidEvidence(f"required tests missing (adaptive tests cannot substitute): {sorted(missing)}")
-    overlap_only = missing & adaptive
-    if overlap_only:
-        raise InvalidEvidence("adaptive tests cannot satisfy required test gate")
 
 
 @dataclass(frozen=True, slots=True)
@@ -302,7 +300,7 @@ def prepare_push_preflight(
     allow_production_git: bool = False,
 ) -> GitPushPreflight:
     """Build an auditable preflight summary and block protected branches / production hard-off."""
-    if config.profile() == "production" and not allow_production_git:
+    if config.profile() == "production" and not (allow_production_git or config.development_production_allowed()):
         raise ScopeDenied("PRODUCTION_GIT_HARD_OFF")
     if scope.branch in _PROTECTED_BRANCHES:
         raise ScopeDenied("PROTECTED_BRANCH_PUSH_FORBIDDEN")
@@ -489,17 +487,20 @@ class AutonomousDevelopmentOrchestrator:
         workflow: DevelopmentWorkflow,
         reviewer_specs: tuple[ReviewerCheckSpec, ...],
         resource_governor: Any | None = None,
+        ntlint_loader: Callable[[ProjectScope, RunFence, str], Any] | None = None,
+        perf_store: Any | None = None,
     ) -> None:
         self._workflow = workflow
-        self._runner = MultiReviewerRunner(workflow, reviewer_specs)
+        self._runner = MultiReviewerRunner(workflow, reviewer_specs, ntlint_loader=ntlint_loader)
         self._resource_governor = resource_governor
+        self._perf_store = perf_store
         self.patch_tournament = ParallelPatchTournament()
         self.cross_repo = CrossRepoCoordinator(allowed_repos=frozenset())
         self.review_preferences = ReviewPreferenceLearner()
         self.env_templates = CloudEnvironmentTemplateRegistry()
         self.perf_guard = PerformanceRegressionGuard()
 
-    def run_cycle(
+    def run_cycle(  # noqa: PLR0912, PLR0915
         self,
         *,
         cycle_id: str,
@@ -522,6 +523,14 @@ class AutonomousDevelopmentOrchestrator:
         preview_observer: Callable[[Cycle], PreviewVerificationRecord] | None = None,
         has_live_github_credential: bool = False,
         user_approved_disposable_target: bool = False,
+        perf_benchmark_runner: Callable[[ProjectScope, str, str], tuple[BenchmarkSeries, BenchmarkSeries]]
+        | None = None,
+        require_perf_guard: bool = False,
+        adaptive_gate: Any | None = None,
+        adaptive_plan_builder: Callable[[Cycle], Any] | None = None,
+        adaptive_toolchain_digest: str | None = None,
+        cycle_kind: str = "feature",
+        reproduction_verifier: Callable[[Cycle], Any] | None = None,
     ) -> DevelopmentRunOutcome:
         if (
             config_spec.project_id != scope.project_id
@@ -571,6 +580,9 @@ class AutonomousDevelopmentOrchestrator:
             build_requests=build_requests,
             build_patch=build_patch,
             test_requests=test_requests,
+            adaptive_gate=adaptive_gate,
+            adaptive_plan_builder=adaptive_plan_builder,
+            adaptive_toolchain_digest=adaptive_toolchain_digest,
             repair_patch=repair_patch,
             max_repairs=config_spec.max_repairs,
             max_cost_micro_usd=config_spec.max_cost_micro_usd,
@@ -617,9 +629,61 @@ class AutonomousDevelopmentOrchestrator:
             if not preview_rec.passed:
                 cycle = self._workflow.block(scope, cycle_id, reason="PREVIEW_VERIFICATION_FAILED")
 
+        if cycle.phase == Phase.CODE_READY and cycle_kind == "bugfix":
+            if reproduction_verifier is None:
+                cycle = self._workflow.block(scope, cycle_id, reason="REPRODUCTION_PROOF_REQUIRED")
+                log.emit(
+                    kind="REPRODUCTION_PROOF_MISSING",
+                    cycle_id=cycle_id,
+                    phase=str(cycle.phase),
+                    detail="bugfix cycle requires verified pre-fix FAIL / post-fix PASS proof",
+                )
+            else:
+                repro_proof = reproduction_verifier(cycle)
+                commit_sha = cycle.commit.commit_sha if cycle.commit is not None else ""
+                pre_evs = tuple(getattr(repro_proof, "pre_evidences", ()) or ()) if repro_proof is not None else ()
+                post_evs = tuple(getattr(repro_proof, "post_evidences", ()) or ()) if repro_proof is not None else ()
+                repro_valid = (
+                    repro_proof is not None
+                    and getattr(repro_proof, "verified", False) is True
+                    and getattr(repro_proof, "flaky", True) is False
+                    and getattr(repro_proof, "pre_fix_commit", None) == scope.base_sha
+                    and getattr(repro_proof, "post_fix_commit", None) == commit_sha
+                    and len(pre_evs) >= 1
+                    and len(post_evs) >= 1
+                    and all(
+                        getattr(ev, "executed", False) and getattr(ev, "exit_code", 0) not in (None, 0)
+                        for ev in pre_evs
+                    )
+                    and all(getattr(ev, "executed", False) and getattr(ev, "exit_code", 1) == 0 for ev in post_evs)
+                )
+                if not repro_valid:
+                    cycle = self._workflow.block(scope, cycle_id, reason="REPRODUCTION_PROOF_FAILED")
+                    log.emit(
+                        kind="REPRODUCTION_PROOF_FAILED",
+                        cycle_id=cycle_id,
+                        phase=str(cycle.phase),
+                        detail="reproduction proof did not verify pre-fix FAIL and post-fix PASS on exact SHAs",
+                    )
+                else:
+                    log.emit(
+                        kind="REPRODUCTION_PROOF_VERIFIED",
+                        cycle_id=cycle_id,
+                        phase=str(cycle.phase),
+                        detail=f"test_id={getattr(repro_proof, 'test_id', 'verified')}",
+                    )
+
         preflight: GitPushPreflight | None = None
         if cycle.phase == Phase.CODE_READY:
-            cycle = self._apply_perf_guard(scope=scope, cycle=cycle, cycle_id=cycle_id, log=log)
+            cycle = self._apply_perf_guard(
+                scope=scope,
+                cycle=cycle,
+                cycle_id=cycle_id,
+                log=log,
+                perf_benchmark_runner=perf_benchmark_runner,
+                require_perf_guard=require_perf_guard,
+            )
+        if cycle.phase == Phase.CODE_READY:
             # Verify required tests were genuinely executed (not skipped or substituted)
             assert_adaptive_tests_do_not_replace_required(
                 required_tests=synthesis.required_tests,
@@ -658,25 +722,97 @@ class AutonomousDevelopmentOrchestrator:
             final_status=final_status,
         )
 
-    def _apply_perf_guard(self, *, scope: ProjectScope, cycle: Any, cycle_id: str, log: Any) -> Any:
+    def _apply_perf_guard(  # noqa: PLR0911
+        self,
+        *,
+        scope: ProjectScope,
+        cycle: Any,
+        cycle_id: str,
+        log: Any,
+        perf_benchmark_runner: Callable[[ProjectScope, str, str], tuple[BenchmarkSeries, BenchmarkSeries]]
+        | None = None,
+        require_perf_guard: bool = False,
+    ) -> Any:
         perf_guard = getattr(self, "perf_guard", None)
-        measured_ms: list[float] = []
-        for t in cycle.tests:
-            raw_ms = getattr(t, "duration_ms", None)
-            if isinstance(raw_ms, int | float) and float(raw_ms) > 0:
-                measured_ms.append(float(raw_ms))
-        if perf_guard is None or len(measured_ms) < 2:
+        if perf_guard is None:
+            if require_perf_guard:
+                return self._workflow.block(scope, cycle_id, reason="PERF_GUARD_UNAVAILABLE")
             return cycle
-        cmp = perf_guard.evaluate(
-            baseline_ms=measured_ms,
-            candidate_ms=measured_ms,
-            quality_tests_passed=all(t.exit_code == 0 for t in cycle.tests if t.executed),
-        )
+        if perf_benchmark_runner is None:
+            if require_perf_guard:
+                log.emit(
+                    kind="PERF_GATE_BLOCKED",
+                    cycle_id=cycle_id,
+                    phase=str(cycle.phase),
+                    detail="missing paired benchmark evidence cannot count as pass",
+                )
+                return self._workflow.block(scope, cycle_id, reason="PERF_BENCHMARK_EVIDENCE_MISSING")
+            return cycle
+        if cycle.commit is None:
+            return self._workflow.block(scope, cycle_id, reason="PERF_COMMIT_MISSING")
+        try:
+            baseline_series, candidate_series = perf_benchmark_runner(scope, scope.base_sha, cycle.commit.commit_sha)
+            cmp = perf_guard.evaluate_paired_series(
+                baseline=baseline_series,
+                candidate=candidate_series,
+                quality_tests_passed=all(t.exit_code == 0 for t in cycle.tests if t.executed),
+            )
+        except Exception as exc:  # noqa: BLE001 - fail closed on invalid/missing benchmark evidence
+            log.emit(
+                kind="PERF_GATE_ERROR",
+                cycle_id=cycle_id,
+                phase=str(cycle.phase),
+                detail=f"perf_guard_error={type(exc).__name__}:{exc}",
+            )
+            return self._workflow.block(scope, cycle_id, reason="PERF_BENCHMARK_INVALID")
+
+        if self._perf_store is not None:
+            self._perf_store.record(
+                tenant_id=scope.tenant_id,
+                owner_user_id=scope.owner_user_id,
+                workspace_id=scope.workspace_id,
+                project_id=scope.project_id,
+                cycle_id=cycle_id,
+                base_sha=baseline_series.sha,
+                candidate_sha=candidate_series.sha,
+                toolchain_digest=baseline_series.toolchain_digest,
+                profile_code=baseline_series.profile_code,
+                arch=baseline_series.arch,
+                warmup_runs=baseline_series.warmup_runs,
+                repetitions=cmp.repetitions,
+                baseline_series={
+                    "sha": baseline_series.sha,
+                    "receipt": baseline_series.series_receipt_sha256,
+                    "samples": [s.latency_ms for s in baseline_series.samples],
+                },
+                candidate_series={
+                    "sha": candidate_series.sha,
+                    "receipt": candidate_series.series_receipt_sha256,
+                    "samples": [s.latency_ms for s in candidate_series.samples],
+                },
+                comparison={
+                    "passed": cmp.passed,
+                    "delta_pct": cmp.delta_pct,
+                    "baseline_mean_ms": cmp.baseline_mean_ms,
+                    "candidate_mean_ms": cmp.candidate_mean_ms,
+                    "baseline_p50_ms": cmp.baseline_p50_ms,
+                    "candidate_p50_ms": cmp.candidate_p50_ms,
+                    "baseline_p95_ms": cmp.baseline_p95_ms,
+                    "candidate_p95_ms": cmp.candidate_p95_ms,
+                    "cpu_delta_pct": cmp.cpu_delta_pct,
+                    "rss_delta_pct": cmp.rss_delta_pct,
+                    "output_delta_pct": cmp.output_delta_pct,
+                    "reasons": list(cmp.reasons),
+                },
+                receipt_sha256=cmp.receipt_sha256,
+                passed=cmp.passed,
+            )
+
         log.emit(
             kind="PERF_GATE_CHECKED",
             cycle_id=cycle_id,
             phase=str(cycle.phase),
-            detail=f"passed={cmp.passed} delta_pct={cmp.delta_pct:.2f}",
+            detail=f"passed={cmp.passed} delta_pct={cmp.delta_pct:.2f} cpu_pct={cmp.cpu_delta_pct:.2f} rss_pct={cmp.rss_delta_pct:.2f}",
         )
         if not cmp.passed:
             return self._workflow.block(scope, cycle_id, reason="PERF_REGRESSION_BLOCKED")

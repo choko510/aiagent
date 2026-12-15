@@ -1129,10 +1129,50 @@ class ModelGateway:
                     if rid:
                         bg_res_by_run[rid] = max(0, int(self._row_val(br, "bg_spent", 1) or 0))
 
+            # W4-I02 / E-FINAL-02: Include Dev & Connector reserved + settled spend and UNKNOWN fencing
+            # from canonical `agent.unified_root_budget_state` under the shared `run_budget:` lock.
+            unified_dev_settled = 0
+            unified_extra_non_model = 0
+            unified_has_unknown = False
+            try:
+                fn_ok = c.execute(
+                    "SELECT to_regprocedure('agent.unified_root_budget_state(uuid,uuid)') IS NOT NULL AS ok"
+                ).fetchone()
+                if fn_ok is not None and bool(self._row_val(fn_ok, "ok", 0)):
+                    urow = c.execute(
+                        "SELECT dev_reserved_micro_usd, dev_settled_micro_usd, dev_unknown_count,"
+                        "       connector_reserved_micro_usd, connector_settled_micro_usd, connector_unknown_count"
+                        "  FROM agent.unified_root_budget_state(%s::uuid, %s::uuid)",
+                        (req.claim.tenant_id, root_run_id),
+                    ).fetchone()
+                    if urow is not None:
+                        dev_unk = int(self._row_val(urow, "dev_unknown_count", 2) or 0)
+                        conn_unk = int(self._row_val(urow, "connector_unknown_count", 5) or 0)
+                        if dev_unk > 0 or conn_unk > 0:
+                            unified_has_unknown = True
+                        else:
+                            unified_dev_settled = max(0, int(self._row_val(urow, "dev_settled_micro_usd", 1) or 0))
+                            unified_extra_non_model = (
+                                max(0, int(self._row_val(urow, "dev_reserved_micro_usd", 0) or 0))
+                                + max(0, int(self._row_val(urow, "connector_reserved_micro_usd", 3) or 0))
+                                + max(0, int(self._row_val(urow, "connector_settled_micro_usd", 4) or 0))
+                            )
+            except Exception:
+                core_metrics.record_cost_guard_decision(ps_label, "deny_unified_budget_error")
+                return "BUDGET_EXHAUSTED"
+            if unified_has_unknown:
+                core_metrics.record_cost_guard_decision(ps_label, "deny_unknown_reservation")
+                return "BUDGET_EXHAUSTED"
+
             actual_by_run: dict[str, int] = {
-                rid: max(attempts_by_run.get(rid, 0), model_usage_by_run.get(rid, 0))
+                rid: max(
+                    attempts_by_run.get(rid, 0),
+                    model_usage_by_run.get(rid, 0),
+                    unified_dev_settled if rid == root_run_id else 0,
+                )
                 + other_usage_by_run.get(rid, 0)
                 + bg_res_by_run.get(rid, 0)
+                + (unified_extra_non_model if rid == root_run_id else 0)
                 for rid in tree_ids
             }
 
@@ -2440,13 +2480,22 @@ class ModelGateway:
             and isinstance(req_task_id, str)
             and req_task_id
         ):
-            from .goal_authority import enforce_goal_policy, resolve_persistent_goal_policy
+            from .goal_authority import (
+                GoalAuthorityUnavailableError,
+                enforce_goal_policy,
+                resolve_persistent_goal_policy,
+            )
 
             def _load_mg_goal_policy() -> Any:
+                if not hasattr(self.db, "tx"):
+                    raise GoalAuthorityUnavailableError("GOAL_AUTHORITY_UNAVAILABLE", "db lacks .tx")
                 with self.db.tx(req_tid) as conn:
                     return resolve_persistent_goal_policy(conn, req_tid, req_task_id, req_goal_rev)
 
-            goal_policy = await asyncio.to_thread(_load_mg_goal_policy)
+            try:
+                goal_policy = await asyncio.to_thread(_load_mg_goal_policy)
+            except GoalAuthorityUnavailableError as exc:
+                raise RpcError(exc.code) from exc
             ok_state, state_reason = enforce_goal_policy(goal_policy)
             if not ok_state:
                 raise RpcError(state_reason)

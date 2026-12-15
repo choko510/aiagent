@@ -1,0 +1,527 @@
+{
+  "wave": 4,
+  "auditRef": "8dacdc11a69049af098524333dccd3bba6a4b715",
+  "codeHeadSha": "de4f7beeb7231fa6219b969515b8bc8ba17112a5",
+  "totalUniqueFindings": 30,
+  "countsByCampaign": {
+    "CAMP-E": 12,
+    "CAMP-H": 9,
+    "CAMP-J": 9,
+    "sharedCountedOnce": [
+      "SPEC-GAP-0098"
+    ]
+  },
+  "internalPendingCount": 0,
+  "findings": [
+    {
+      "findingId": "SPEC-GAP-0004",
+      "historicalSeverity": "P2",
+      "ownerCampaign": "CAMP-H",
+      "historicalTitle": "TwiFork and twscrape (X Connector 2.0) are absent from main HEAD and blocked in open PR #172",
+      "requirementIds": [
+        "AUD-RT-004.c"
+      ],
+      "classification": "VERIFIED_PRODUCT_PATH",
+      "disposition": "INTERNAL_CODE_CLOSED_WITH_EXTERNAL_GATE",
+      "externalGates": [
+        "Live X credentials & live X API/browser verification"
+      ],
+      "note": null
+    },
+    {
+      "findingId": "SPEC-GAP-0008",
+      "historicalSeverity": "P2",
+      "ownerCampaign": "CAMP-E",
+      "historicalTitle": "SCIP indexer (scip-python 0.6.8) and Node.js runtime are absent from Dockerfile.cell",
+      "requirementIds": [
+        "AUD-RT-001",
+        "PRD-020",
+        "PRD-035"
+      ],
+      "classification": "VERIFIED_PRODUCT_PATH",
+      "disposition": "CLOSED",
+      "externalGates": [],
+      "note": "FINAL-03 verified real SCIP index generation inside cell-dev-toolchain (--network none): py.index.scip (715 B), ts.index.scip (724 B), rs.index.scip (258 B via rust-analyzer scip) in CI Run 49337910261."
+    },
+    {
+      "findingId": "SPEC-GAP-0009",
+      "historicalSeverity": "P2",
+      "ownerCampaign": "CAMP-E",
+      "historicalTitle": "ntlint (noul-testlint 0.1.1) binary is absent from Dockerfile.cell and ntlint_provider is unregistered with ToolGateway and refused by Sentinel",
+      "requirementIds": [
+        "DEP-020",
+        "PRD-020",
+        "PRD-035"
+      ],
+      "classification": "VERIFIED_PRODUCT_PATH",
+      "disposition": "CLOSED",
+      "externalGates": [],
+      "note": "FINAL-03 verified real noul-testlint 0.1.1 dry-run (ESTIMATED, 1 file/5 questions) + full JSONL scan via offline loopback fixture parsed by canonical parse_ntlint_jsonl (REVIEW_REQUIRED, 5 verdicts/5 findings) in CI Run 49337910261."
+    },
+    {
+      "findingId": "SPEC-GAP-0051",
+      "historicalSeverity": "P2",
+      "ownerCampaign": "CAMP-H",
+      "historicalTitle": "Gmail automatic monitoring/polling is unwired (Protocol-only GmailReadClient, no History API operation, empty connector_pollers in EventWorkerSupervisor)",
+      "requirementIds": [
+        "EDA-018",
+        "CON-FW-026",
+        "PRD-011"
+      ],
+      "classification": "VERIFIED_PRODUCT_PATH",
+      "disposition": "INTERNAL_CODE_CLOSED_WITH_EXTERNAL_GATE",
+      "externalGates": [
+        "Live Google OAuth credentials & live Gmail History API"
+      ],
+      "note": null
+    },
+    {
+      "findingId": "SPEC-GAP-0052",
+      "historicalSeverity": "P1",
+      "ownerCampaign": "CAMP-H",
+      "historicalTitle": "Telegram inbound channel lacks real Bot API webhook/poller, drops /approve, /reject, /pause, /resume in product path, and leaves TelegramBidirectionalAdapter as dead test-only code",
+      "requirementIds": [
+        "TG-001",
+        "TG-002",
+        "TG-003",
+        "TG-004",
+        "TG-006",
+        "TG-008",
+        "APV-006",
+        "APV-010",
+        "HITL-009",
+        "AUTH-015",
+        "PRD-018",
+        "PRD-008"
+      ],
+      "classification": "VERIFIED_PRODUCT_PATH",
+      "disposition": "INTERNAL_CODE_CLOSED_WITH_EXTERNAL_GATE",
+      "externalGates": [
+        "Live Telegram Bot token & live webhook/polling delivery"
+      ],
+      "note": null
+    },
+    {
+      "findingId": "SPEC-GAP-0053",
+      "historicalSeverity": "P2",
+      "ownerCampaign": "CAMP-H",
+      "historicalTitle": "X Connector 2.0 (TwiFork + twscrape + Browser Handoff + Stable-ID Monitoring) is absent on main HEAD but actively implemented in Open PR #172",
+      "requirementIds": [
+        "XRS-001",
+        "XRS-002",
+        "XRS-003",
+        "XRS-004",
+        "XRS-005",
+        "XRS-006",
+        "XRS-007",
+        "XRS-008",
+        "XRS-009",
+        "XRS-013",
+        "XRS-016",
+        "XRS-017",
+        "XRS-018",
+        "PRD-011"
+      ],
+      "classification": "VERIFIED_PRODUCT_PATH",
+      "disposition": "INTERNAL_CODE_CLOSED_WITH_EXTERNAL_GATE",
+      "externalGates": [
+        "Live X credentials & live Browser Handoff"
+      ],
+      "note": null
+    },
+    {
+      "findingId": "SPEC-GAP-0057",
+      "historicalSeverity": "P1",
+      "ownerCampaign": "CAMP-H",
+      "historicalTitle": "Event Ingestion, Watch Auto-Dispatch, Change Intelligence, and Notification Auto-Worker are permanently hard-disabled in production (profile == 'production')",
+      "requirementIds": [
+        "EDA-001",
+        "EDA-008",
+        "WAT-001",
+        "WAT-013",
+        "CHG-008",
+        "NOT-005",
+        "PRD-003",
+        "PRD-009",
+        "PRD-010",
+        "PRD-011"
+      ],
+      "classification": "VERIFIED_PRODUCT_PATH",
+      "disposition": "CLOSED",
+      "externalGates": [],
+      "note": null
+    },
+    {
+      "findingId": "SPEC-GAP-0058",
+      "historicalSeverity": "P1",
+      "ownerCampaign": "CAMP-H",
+      "historicalTitle": "X event monitoring (XConnectorPollAdapter / XReadClient) has no concrete client, credential retrieval, or composition wiring on main (in-flight in Open PR #172)",
+      "requirementIds": [
+        "EDA-002",
+        "EDA-003",
+        "EDA-007",
+        "EDA-011",
+        "PRD-011"
+      ],
+      "classification": "VERIFIED_PRODUCT_PATH",
+      "disposition": "INTERNAL_CODE_CLOSED_WITH_EXTERNAL_GATE",
+      "externalGates": [
+        "Live X credentials"
+      ],
+      "note": null
+    },
+    {
+      "findingId": "SPEC-GAP-0059",
+      "historicalSeverity": "P1",
+      "ownerCampaign": "CAMP-H",
+      "historicalTitle": "EventWorkerSupervisor connector_pollers is never populated in any composition root and GmailConnectorPollAdapter has zero concrete client or credential retrieval",
+      "requirementIds": [
+        "EDA-001",
+        "EDA-003",
+        "EDA-007",
+        "EDA-011",
+        "PRD-011"
+      ],
+      "classification": "VERIFIED_PRODUCT_PATH",
+      "disposition": "CLOSED",
+      "externalGates": [],
+      "note": null
+    },
+    {
+      "findingId": "SPEC-GAP-0061",
+      "historicalSeverity": "P1",
+      "ownerCampaign": "CAMP-H",
+      "historicalTitle": "External Event -> Task -> Notification E2E chain is broken: event-triggered Task completion never enqueues a user notification",
+      "requirementIds": [
+        "EDA-014",
+        "EDA-015",
+        "NOT-003",
+        "PRD-010"
+      ],
+      "classification": "VERIFIED_PRODUCT_PATH",
+      "disposition": "CLOSED",
+      "externalGates": [],
+      "note": null
+    },
+    {
+      "findingId": "SPEC-GAP-0064",
+      "historicalSeverity": "P2",
+      "ownerCampaign": "CAMP-H",
+      "historicalTitle": "IntelligenceService.run_radar invokes in-memory EventOrderingGuard but discards its return value, providing no actual duplicate/out-of-order rejection",
+      "requirementIds": [
+        "RAD-012",
+        "RAD-013",
+        "TRND-004",
+        "PRD-012"
+      ],
+      "classification": "VERIFIED_PRODUCT_PATH",
+      "disposition": "CLOSED",
+      "externalGates": [],
+      "note": null
+    },
+    {
+      "findingId": "SPEC-GAP-0073",
+      "historicalSeverity": "P1",
+      "ownerCampaign": "CAMP-E",
+      "historicalTitle": "DEV-19 Performance Regression Guard (_apply_perf_guard) is a production no-op: reads non-existent ExecutionEvidence.duration_ms and passes identical measured_ms to both baseline_ms and candidate_ms",
+      "requirementIds": [
+        "DEV-REQ-27",
+        "PRD-034"
+      ],
+      "classification": "VERIFIED_PRODUCT_PATH",
+      "disposition": "CLOSED",
+      "externalGates": [],
+      "note": null
+    },
+    {
+      "findingId": "SPEC-GAP-0074",
+      "historicalSeverity": "P1",
+      "ownerCampaign": "CAMP-E",
+      "historicalTitle": "Autonomous Development execution pipeline (DevelopmentCycleRunner, ToolGatewaySandboxAdapter, prepare_push_preflight) is hard-disabled in production and has no production BoundaryFactory",
+      "requirementIds": [
+        "DEV-REQ-02",
+        "DEV-REQ-07",
+        "DEV-REQ-08",
+        "DEV-REQ-09",
+        "PRD-026",
+        "PRD-028",
+        "PRD-029",
+        "PRD-034"
+      ],
+      "classification": "VERIFIED_PRODUCT_PATH",
+      "disposition": "CLOSED",
+      "externalGates": [],
+      "note": "FINAL-01 verified GatewayGitAuthorityAdapter auto-materializing encrypted agent.git_patch_artifacts (zero manual INSERT), real git apply + commitDiff Reviewer linkage, and fail-closed NOT_IN_HEAD/approval/UNKNOWN fencing (Scenario A)."
+    },
+    {
+      "findingId": "SPEC-GAP-0075",
+      "historicalSeverity": "P2",
+      "ownerCampaign": "CAMP-E",
+      "historicalTitle": "DEV-15 Parallel Patch Tournament is initialized-only and simulation-only: no real git worktree creation, multi-candidate code generation, test execution, security review, winner integration, or re-testing",
+      "requirementIds": [
+        "DEV-REQ-23",
+        "PRD-029"
+      ],
+      "classification": "VERIFIED_PRODUCT_PATH",
+      "disposition": "CLOSED",
+      "externalGates": [],
+      "note": "FINAL-01 replaced unconditional production tournament 409 with canonical Attested Cell + Candidate Snapshot Authority gate, proving same Base SHA, independent Candidate Snapshots, real tests, and winner re-verification via real API (Scenario A2)."
+    },
+    {
+      "findingId": "SPEC-GAP-0076",
+      "historicalSeverity": "P2",
+      "ownerCampaign": "CAMP-E",
+      "historicalTitle": "DEV-16 Cross-Repo Development is initialized-only with empty ACL (allowed_repos=frozenset()) and lacks multi-repo execution, PR DAG delivery, and partial-failure recovery",
+      "requirementIds": [
+        "DEV-REQ-24",
+        "PRD-028"
+      ],
+      "classification": "VERIFIED_PRODUCT_PATH",
+      "disposition": "CLOSED",
+      "externalGates": [],
+      "note": null
+    },
+    {
+      "findingId": "SPEC-GAP-0077",
+      "historicalSeverity": "P2",
+      "ownerCampaign": "CAMP-E",
+      "historicalTitle": "DEV-17 Review Preference Learning is initialized-only (always 0 prefs), unpersisted, never ingests or applies review preferences, and its naive substring gate check is trivially bypassed",
+      "requirementIds": [
+        "DEV-REQ-25"
+      ],
+      "classification": "VERIFIED_PRODUCT_PATH",
+      "disposition": "CLOSED",
+      "externalGates": [],
+      "note": null
+    },
+    {
+      "findingId": "SPEC-GAP-0078",
+      "historicalSeverity": "P1",
+      "ownerCampaign": "CAMP-E",
+      "historicalTitle": "DEV-18 Cloud Environment Templates is initialized-only, performs no real environment build/snapshot/GC, omits owner_id ACL, and has a cross-tenant template ID overwrite bug",
+      "requirementIds": [
+        "DEV-REQ-26",
+        "PRD-035"
+      ],
+      "classification": "VERIFIED_PRODUCT_PATH",
+      "disposition": "CLOSED",
+      "externalGates": [],
+      "note": "FINAL-03 verified real Environment Template tar.gz build, SHA-256 verification, offline restore, and unittest dependency reuse inside cell-dev-toolchain (--network none) in CI Run 49337910261."
+    },
+    {
+      "findingId": "SPEC-GAP-0079",
+      "historicalSeverity": "P2",
+      "ownerCampaign": "CAMP-E",
+      "historicalTitle": "SCIP Code Intelligence (AuthorizedScipExecutor, SnapshotScipVerifier) is unwired in production gateways, hard-disabled in production, and Python-only",
+      "requirementIds": [
+        "DEV-REQ-21"
+      ],
+      "classification": "VERIFIED_PRODUCT_PATH",
+      "disposition": "CLOSED",
+      "externalGates": [],
+      "note": "FINAL-03 extended real SCIP verification to Python, TypeScript, and Rust inside isolated opt-in cell-dev-toolchain while keeping default core-2g cell image lean (CI Run 49337910261)."
+    },
+    {
+      "findingId": "SPEC-GAP-0080",
+      "historicalSeverity": "P2",
+      "ownerCampaign": "CAMP-E",
+      "historicalTitle": "Semantic Test Quality (ntlint) is disabled in production and full LLM scan results are not exposed via API or wired into MultiReviewerRunner",
+      "requirementIds": [
+        "AUD-DEV-001",
+        "PRD-034"
+      ],
+      "classification": "VERIFIED_PRODUCT_PATH",
+      "disposition": "CLOSED",
+      "externalGates": [],
+      "note": "FINAL-03 verified real noul-testlint 0.1.1 JSONL scan output connected to canonical Python Reviewer parser parse_ntlint_jsonl (not --help only) in CI Run 49337910261."
+    },
+    {
+      "findingId": "SPEC-GAP-0081",
+      "historicalSeverity": "P2",
+      "ownerCampaign": "CAMP-E",
+      "historicalTitle": "Reproduction Lab (DEV-12), Adaptive Testing (DEV-14), Expert Advisor (DEV-04), and BoundedWorkScheduler are unwired library-only components",
+      "requirementIds": [
+        "DEV-REQ-05",
+        "DEV-REQ-20",
+        "DEV-REQ-22",
+        "PRD-032"
+      ],
+      "classification": "VERIFIED_PRODUCT_PATH",
+      "disposition": "CLOSED",
+      "externalGates": [],
+      "note": null
+    },
+    {
+      "findingId": "SPEC-GAP-0082",
+      "historicalSeverity": "P2",
+      "ownerCampaign": "CAMP-E",
+      "historicalTitle": "Feature Factory (DEV-08) lacks a product-reachable continuous multi-feature campaign loop connecting CampaignController to development cycles",
+      "requirementIds": [
+        "DEV-REQ-10",
+        "DEV-REQ-11",
+        "DEV-REQ-15",
+        "DEV-REQ-16",
+        "PRD-036",
+        "PRD-037"
+      ],
+      "classification": "VERIFIED_PRODUCT_PATH",
+      "disposition": "CLOSED",
+      "externalGates": [],
+      "note": null
+    },
+    {
+      "findingId": "SPEC-GAP-0094",
+      "historicalSeverity": "P1",
+      "ownerCampaign": "CAMP-J",
+      "historicalTitle": "Local device real drivers, pairing, and management APIs are hard-disabled in production and device-gateway is omitted from production Compose",
+      "requirementIds": [
+        "LDC-REQ-01",
+        "LDC-REQ-02",
+        "LDC-REQ-03"
+      ],
+      "classification": "VERIFIED_PRODUCT_PATH",
+      "disposition": "INTERNAL_CODE_CLOSED_WITH_EXTERNAL_GATE",
+      "externalGates": [
+        "Physical Windows GUI / Authenticode signing"
+      ],
+      "note": "FINAL-02 auto-wired HttpScreenshotArtifactUploader with DeviceIdentity Ed25519 receipt signing from normal Device Service startup, enforcing RunFence/Consent/Digest/Ed25519 signature on device_capture and separating user_upload."
+    },
+    {
+      "findingId": "SPEC-GAP-0095",
+      "historicalSeverity": "P1",
+      "ownerCampaign": "CAMP-J",
+      "historicalTitle": "Local/Cloud device routing (LocalCloudRouter) and cross-device task handoff (CrossDeviceHandoffManager) are unwired in-memory libraries with no DB persistence or workspace transfer",
+      "requirementIds": [
+        "LDC-REQ-04",
+        "LDC-REQ-05"
+      ],
+      "classification": "VERIFIED_PRODUCT_PATH",
+      "disposition": "INTERNAL_CODE_CLOSED_WITH_EXTERNAL_GATE",
+      "externalGates": [
+        "Physical 2-PC cross-device handoff"
+      ],
+      "note": "FINAL-02/03 verified real independent 2-process A/B workspace export/transfer/restore + signed receipt + post-COMMITTED old-device denial (Scenario D) and real Cloud Cell Bounded Read Range execution with USB/ADB/Local GUI cloud-fallback denial (Scenario C)."
+    },
+    {
+      "findingId": "SPEC-GAP-0096",
+      "historicalSeverity": "P1",
+      "ownerCampaign": "CAMP-J",
+      "historicalTitle": "Interactive GUI, CUA, Chrome, Build, and ADB write drivers are unwired from live WSS Gateway dispatch and DesktopInput has no concrete OS driver",
+      "requirementIds": [
+        "LDC-REQ-06",
+        "LDC-REQ-07",
+        "LDC-REQ-08",
+        "LDC-REQ-09",
+        "LDC-REQ-10",
+        "LDC-REQ-11"
+      ],
+      "classification": "VERIFIED_PRODUCT_PATH",
+      "disposition": "INTERNAL_CODE_CLOSED_WITH_EXTERNAL_GATE",
+      "externalGates": [
+        "Physical Windows GUI & physical USB/ADB device"
+      ],
+      "note": "FINAL-02/03 verified Ed25519-signed >64KiB PNG screenshot artifact transfer -> fetch -> Vision multimodal path and strict local-only USB/ADB/GUI policy; only physical Windows GUI and physical USB/ADB hardware remain EXTERNAL_GATE."
+    },
+    {
+      "findingId": "SPEC-GAP-0097",
+      "historicalSeverity": "P1",
+      "ownerCampaign": "CAMP-J",
+      "historicalTitle": "Production Docker api image and compose.yaml omit the Rust/WASM Web UI bundle (rust-web-dist)",
+      "requirementIds": [
+        "DEP-013"
+      ],
+      "classification": "VERIFIED_PRODUCT_PATH",
+      "disposition": "CLOSED",
+      "externalGates": [],
+      "note": null
+    },
+    {
+      "findingId": "SPEC-GAP-0098",
+      "historicalSeverity": "P2",
+      "ownerCampaign": "CAMP-J",
+      "historicalTitle": "Automation watch auto-dispatch and event-ingestion auto-workers are unconditionally hard-disabled in production relay and ops.py",
+      "requirementIds": [
+        "DEP-009",
+        "PRD-009"
+      ],
+      "classification": "VERIFIED_PRODUCT_PATH",
+      "disposition": "CLOSED",
+      "externalGates": [],
+      "note": "Shared with CAMP-H (worker semantics owned by H, deployment verified by J; counted once)"
+    },
+    {
+      "findingId": "SPEC-GAP-0099",
+      "historicalSeverity": "P2",
+      "ownerCampaign": "CAMP-J",
+      "historicalTitle": "Non-Windows (Linux and macOS) local device client lacks secure credential storage, native GUI window/capture driver, OS directory watcher, and macOS pinned exec",
+      "requirementIds": [
+        "LDC-REQ-01",
+        "LDC-REQ-12",
+        "LDC-REQ-13",
+        "LDC-REQ-14"
+      ],
+      "classification": "VERIFIED_PRODUCT_PATH",
+      "disposition": "SUPERSEDED_BY_CURRENT_ADR_AND_CLOSED",
+      "externalGates": [
+        "Windows-only Local Device Agent scope (Linux/macOS desktop client explicitly out of scope per ADR; Web/Mobile Rust clients serve non-Windows)"
+      ],
+      "note": null
+    },
+    {
+      "findingId": "SPEC-GAP-0100",
+      "historicalSeverity": "P2",
+      "ownerCampaign": "CAMP-J",
+      "historicalTitle": "Wave 8 HostResourceGovernor (BE-56) is instantiated on ResourceGovernor._host_governor but never invoked in any production path",
+      "requirementIds": [
+        "DEP-006"
+      ],
+      "classification": "VERIFIED_PRODUCT_PATH",
+      "disposition": "CLOSED",
+      "externalGates": [],
+      "note": null
+    },
+    {
+      "findingId": "SPEC-GAP-0101",
+      "historicalSeverity": "P2",
+      "ownerCampaign": "CAMP-J",
+      "historicalTitle": "Deployment documentation (deploy/README.md, docker-deployment.md) and ops.py env var name drift from PR #169 Docker-first contract and device_executor.py",
+      "requirementIds": [
+        "DEP-019",
+        "DEP-023",
+        "PRD-025"
+      ],
+      "classification": "VERIFIED_PRODUCT_PATH",
+      "disposition": "CLOSED",
+      "externalGates": [],
+      "note": null
+    },
+    {
+      "findingId": "SPEC-GAP-0102",
+      "historicalSeverity": "P3",
+      "ownerCampaign": "CAMP-J",
+      "historicalTitle": "Tauri Local Device Client initializes in simulator/OnlineMock mode with mock build/Android policy flags until explicitly enrolled",
+      "requirementIds": [
+        "LDC-REQ-01",
+        "LDC-REQ-14"
+      ],
+      "classification": "VERIFIED_PRODUCT_PATH",
+      "disposition": "SUPERSEDED_BY_CURRENT_ADR_AND_CLOSED",
+      "externalGates": [
+        "Tauri retired by ADR (Rust-only Windows Device Agent + Rust/WASM Web UI; zero Tauri resurrection)"
+      ],
+      "note": null
+    }
+  ],
+  "auditedHotfixSha": "92d1067b0af4e49baf04fbf34895ef7ec3bc2600",
+  "finalCiRunIds": {
+    "backend": "49337932519",
+    "dockerFirstPr": "49337932634",
+    "dockerFirstBenchmarkDispatch": "49337910261",
+    "ai06WindowsDeviceAgent": "49337932573",
+    "rustFirstMobileClient": "49337932547",
+    "agentRuntimeConformance": "49337932536",
+    "xConnector2Compatibility": "49337932688",
+    "uiSpacesV8": "49337932577",
+    "specAndContractAudits": "49337932526"
+  }
+}

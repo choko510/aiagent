@@ -98,7 +98,14 @@ def test_agent_proposal_and_ui_request_share_the_same_execution_slot(monkeypatch
     async def scenario() -> None:
         service = NtlintDryRunServiceAdapter(None)
         dummy_db = cast(PgDatabase, SimpleNamespace(conn=lambda: nullcontext(object())))
-        gateway = ToolGateway(dummy_db, {}, ntlint_dry_run_service=service)
+        from aiagent_gateways.goal_authority import PersistentGoalPolicy
+
+        gateway = ToolGateway(
+            dummy_db,
+            {},
+            ntlint_dry_run_service=service,
+            test_goal_policy_resolver=lambda *_a: PersistentGoalPolicy(),
+        )
         claim = Claim("tenant", "owner", "task", "run", 1, 1, "worker", 0)
         args = {"argv": ["npx", "--no-install", "noul-testlint", "--dry-run"], "cwdRelative": "."}
         proposal_prepares = 0

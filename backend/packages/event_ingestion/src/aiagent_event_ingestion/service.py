@@ -87,6 +87,8 @@ class EventIngestionService:
         budget_cap: BudgetCap | None = None,
         purpose: str = "",
         consent_ref: str | None = None,
+        notification_binding_id: str | None = None,
+        notification_policy: Mapping[str, Any] | None = None,
         now: datetime | None = None,
     ) -> tuple[Subscription, str | None]:
         eval_now = (now or datetime.now(UTC)).astimezone(UTC)
@@ -112,6 +114,8 @@ class EventIngestionService:
             budget_cap=budget_cap or BudgetCap(),
             purpose=purpose,
             consent_ref=consent_ref,
+            notification_binding_id=notification_binding_id,
+            notification_policy=dict(notification_policy or {}),
             status="disabled",
             eligibility_state="ok",
             secret_version=1,
@@ -320,6 +324,10 @@ class EventIngestionService:
         sub: Subscription,
         event: NormalizedExternalEvent,
         *,
+        expected_generation: int | None = None,
+        expected_lease_owner: str | None = None,
+        expected_lease_epoch: int | None = None,
+        expected_restore_incarnation: int | None = None,
         now: datetime | None = None,
     ) -> Literal["accepted", "duplicate", "conflict"]:
         eval_now = (now or datetime.now(UTC)).astimezone(UTC)
@@ -353,7 +361,11 @@ class EventIngestionService:
         _, outcome = self.store.record_ingress_receipt(
             receipt,
             max_events_per_day=sub.budget_cap.max_events_per_day,
-            now=eval_now,
+            expected_generation=expected_generation,
+            expected_lease_owner=expected_lease_owner,
+            expected_lease_epoch=expected_lease_epoch,
+            expected_restore_incarnation=expected_restore_incarnation,
+            now=now,
         )
         return outcome
 

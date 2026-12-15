@@ -1,0 +1,20 @@
+{
+  "schemaVersion": "1.1",
+  "campaign": "CAMP-E",
+  "round": "R11",
+  "updatedAt": "2026-12-14T11:45:00Z",
+  "status": "INTERNAL_DEPENDENCY_PENDING",
+  "summary": "SCIP (Python/TS/Rust) and noul-testlint 0.1.1 Cell contracts and reviewer wiring are verified in backend/fixture paths; live container runtime wiring into CAMP-J Optional Dev Cell image remains INTERNAL_DEPENDENCY_PENDING on CAMP-J.",
+  "noulTestlint": {
+    "version": "0.1.1",
+    "wiredToMultiReviewerRunner": true,
+    "boundaryJsonlReaderSupported": true,
+    "budgetReservationIdTypeFixed": true,
+    "core2gImageBloat": false
+  },
+  "campJHandoff": {
+    "classification": "INTERNAL_DEPENDENCY_PENDING",
+    "dockerfileCellModified": false,
+    "optionalDevCellFixture": "backend/packages/development/src/aiagent_development/code_intelligence/ntlint_cell_fixture/Dockerfile"
+  }
+}

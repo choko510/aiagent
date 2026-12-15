@@ -1,0 +1,12 @@
+# R2 / R8-02 — Gmail History Production Composition (`0051`, `0059`)
+
+- **Implementation**: `aiagent_event_ingestion/gmail_client.py` (`GatewayGmailReadClient`, `VaultGmailCredentialResolver`, `build_default_connector_pollers`), `aiagent_connectors/quota.py` (`CampFQuotaPort`), `aiagent_event_ingestion/store.py` & `adapters.py` (cursor CAS fencing).
+- **Vault & OAuth Refresh**: `VaultGmailCredentialResolver` reads `PostgresConnectorStore.get_sealed_credential`, verifies active connection/credential state, account binding, and `gmail.readonly` scope intersection, unseals AEAD payload via `aad_for_credential` + `unseal`, and refreshes expired tokens via `CanonicalChannelEgress` with `gmail.oauth.refresh` CAMP-F quota accounting.
+- **Per-Operation Quota & Resilience**: Every provider operation (`gmail.profile.get`, `gmail.history.list`, `gmail.messages.get`, `gmail.oauth.refresh`) is accounted in `agent.connector_quota_reservations` via `CampFQuotaPort`. Distinguishes `401`/`403` revocation hard stop, `404` expired-cursor bounded resync, `429`/`5xx` backoff, and partial pagination; cursor advances via CAS only after events persist.
+- **Verification**: `test_r2_gmail_history_pagination_dedup_resync_revocation_and_lease_pg` and `test_r8_02_gmail_lazy_init_real_egress_and_quota_pg` PASSED on PG15 through `EventWorkerSupervisor` + `CanonicalChannelEgress` + local Gmail HTTP fixture.
+- **External Gate**: Live Google OAuth client credentials / refresh tokens remain external live-environment gates.
+
+## R9-02 & R9-04 Transactional Lease & Single-Flight Vault OAuth Refresh
+- `PostgresVaultGmailCredentialResolver._refresh_oauth_token_single_flight` integrates with `PostgresConnectorStore.claim_refresh_slot()` (single-flight `ROTATING` lock, `ALREADY_ROTATED` / `REFRESH_IN_PROGRESS` follower reuse), re-verifies active connection/consent and credential revocation mid-refresh, seals rotated `access_token`/`refresh_token`/`expires_at` via AEAD, and persists via `cas_rotate_sealed_credential`.
+- Poll lease expiry, ingress receipt persistence, and cursor advancement use real PostgreSQL `now()` (no poll-start timestamp reuse) and verify `status='enabled'`, `generation`, `poll_lease_owner`, `poll_lease_epoch`, live lease, and `restore_incarnation` in the same transaction.
+- Verified on PG15 in `test_r9_02_poll_lease_db_clock_same_tx_ingress_and_notification_commit_fence_pg` and `test_r9_04_canonical_oauth_single_flight_vault_rotation_and_quota_fail_closed_pg`.

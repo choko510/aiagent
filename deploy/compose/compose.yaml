@@ -204,6 +204,8 @@ services:
       AIAGENT_RATE_LIMIT_RPM: ${AIAGENT_RATE_LIMIT_RPM:-600}
       AIAGENT_SERVER_ID: ${AIAGENT_SERVER_ID:-}
       AIAGENT_DEVICE_ENABLED: ${AIAGENT_DEVICE_ENABLED:-0}
+      AIAGENT_DEVICE_REAL_DRIVERS_ENABLED: ${AIAGENT_DEVICE_REAL_DRIVERS_ENABLED:-0}
+      AIAGENT_RUST_WEB_DIST_DIR: ${AIAGENT_RUST_WEB_DIST_DIR:-/opt/aiagent/rust-web-dist}
     volumes:
       - ${AIAGENT_ATTESTATION_HOST_DIR:-./attestation}:/run/aiagent/attestation:ro
       - memory_tombstones:/var/lib/aiagent/memory-tombstones

@@ -339,7 +339,7 @@ jobs:
           key: cargo-ndk-${{ runner.os }}-${{ runner.arch }}-v1
       - name: Install cargo-ndk
         if: steps.cargo-ndk-cache.outputs.cache-hit != 'true'
-        run: cargo install cargo-ndk --locked
+        run: command -v cargo-ndk >/dev/null 2>&1 || cargo install cargo-ndk --locked
       - name: Cache Gradle dependencies
         uses: actions/cache@v4
         with:

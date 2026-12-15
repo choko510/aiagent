@@ -72,6 +72,7 @@ fi
 if [[ "${SKIP_BUILD}" -eq 0 ]]; then
   echo "[build-web-wasm] Building ${PACKAGE} for ${TARGET} (release)..."
   cargo build \
+    --locked \
     --manifest-path "${MANIFEST_PATH}" \
     --target "${TARGET}" \
     --release \
@@ -149,7 +150,7 @@ sha256_of() {
   elif command -v shasum >/dev/null 2>&1; then
     shasum -a 256 "${file}" | awk '{print $1}'
   else
-    echo "unavailable"
+    echo "ERROR: sha256sum/shasum required" >&2; exit 1
   fi
 }
 
@@ -161,6 +162,27 @@ format_mib() {
 RAW_BYTES="$(wc -c < "${STAGED_WASM}" | tr -d '[:space:]')"
 GZIP_BYTES="$(gzip -9 -c "${STAGED_WASM}" | wc -c | tr -d '[:space:]')"
 WASM_SHA256="$(sha256_of "${STAGED_WASM}")"
+JS_SHA256="$(sha256_of "${STAGED_JS}")"
+WASM_SHORT="${WASM_SHA256:0:12}"
+JS_SHORT="${JS_SHA256:0:12}"
+BUILD_REVISION="${WASM_SHORT}-${JS_SHORT}"
+
+VERSIONED_JS_REL="pkg/${WASM_CRATE_NAME}.${JS_SHORT}.js"
+VERSIONED_WASM_REL="pkg/${WASM_CRATE_NAME}_bg.${WASM_SHORT}.wasm"
+cp "${STAGED_JS}" "${OUT_DIR}/${VERSIONED_JS_REL}"
+cp "${STAGED_WASM}" "${OUT_DIR}/${VERSIONED_WASM_REL}"
+
+cat > "${OUT_DIR}/asset-manifest.json" <<MANIFEST_EOF
+{
+  "schemaVersion": "rust-web-assets/1",
+  "buildRevision": "${BUILD_REVISION}",
+  "wasmBindgenVersion": "${ACTUAL_WBG_VER}",
+  "jsPath": "./${VERSIONED_JS_REL}",
+  "wasmPath": "./${VERSIONED_WASM_REL}",
+  "jsSha256": "${JS_SHA256}",
+  "wasmSha256": "${WASM_SHA256}"
+}
+MANIFEST_EOF
 
 echo "[build-web-wasm] Bundle ready: ${OUT_DIR}"
 echo "[build-web-wasm] WASM artifact : pkg/$(basename "${STAGED_WASM}")"

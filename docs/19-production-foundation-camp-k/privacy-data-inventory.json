@@ -6,29 +6,29 @@
   "hardeningScope": "R16-01..R16-05",
   "sourceSymbol": "aiagent_core.privacy.PRIVACY_DATA_INVENTORY",
   "generatedAtUtc": "2026-12-12T16:34:46Z",
-  "totalStores": 26,
+  "totalStores": 28,
   "countsByStorageKind": {
     "audit_log": 1,
     "blob_store": 1,
-    "postgres": 21,
+    "postgres": 24,
     "tombstone_log": 2
   },
   "countsByErasureMode": {
     "anonymize": 3,
-    "delete": 6,
-    "retain_with_justification": 16
+    "delete": 8,
+    "retain_with_justification": 17
   },
   "countsByExportMode": {
     "excluded_binary": 1,
-    "excluded_compliance_log": 1,
+    "excluded_compliance_log": 2,
     "excluded_derived_index": 1,
     "metadata_redacted": 4,
-    "stream_jsonl": 18
+    "stream_jsonl": 20
   },
-  "exportableStoreCount": 22,
-  "erasableStoreCount": 9,
+  "exportableStoreCount": 24,
+  "erasableStoreCount": 11,
   "retentionSupportedCount": 6,
-  "restoreReappearancePreventionCount": 15,
+  "restoreReappearancePreventionCount": 17,
   "stores": [
     {
       "store_id": "pg_workspaces",
@@ -222,7 +222,8 @@
       "implemented_tables": [
         "agent.persistent_goals",
         "agent.persistent_goal_events",
-        "agent.persistent_goal_settlements"
+        "agent.persistent_goal_settlements",
+        "agent.discovery_frontiers"
       ],
       "secret_redaction_rule": "scrub_keys_and_tokens",
       "description": "Persistent autonomous goal definitions, dispatch events, and cost settlement records.",
@@ -234,7 +235,8 @@
       "implementedTables": [
         "agent.persistent_goals",
         "agent.persistent_goal_events",
-        "agent.persistent_goal_settlements"
+        "agent.persistent_goal_settlements",
+        "agent.discovery_frontiers"
       ]
     },
     {
@@ -484,7 +486,10 @@
         "agent.connector_credential_refs",
         "agent.connector_oauth_states",
         "agent.connector_manifests",
-        "agent.connector_control_nonces"
+        "agent.connector_control_nonces",
+        "agent.connector_quota_reservations",
+        "agent.connector_quota_cooldowns",
+        "agent.connector_quota_erasure_ledger"
       ],
       "secret_redaction_rule": "metadata_only_never_export_secrets_or_nonces",
       "description": "Connector connection and X-connector credential reference metadata (secrets never exported; revoked out-of-band).",
@@ -498,7 +503,10 @@
         "agent.connector_credential_refs",
         "agent.connector_oauth_states",
         "agent.connector_manifests",
-        "agent.connector_control_nonces"
+        "agent.connector_control_nonces",
+        "agent.connector_quota_reservations",
+        "agent.connector_quota_cooldowns",
+        "agent.connector_quota_erasure_ledger"
       ]
     },
     {
@@ -557,7 +565,16 @@
         "agent.automation_watch_slots",
         "agent.watch_change_baselines",
         "agent.watch_change_decisions",
-        "agent.automation_campaigns"
+        "agent.automation_campaigns",
+        "agent.campaign_task_bindings",
+        "agent.event_ordering_watermarks",
+        "agent.event_ordering_seen_keys",
+        "agent.telegram_bot_configs",
+        "agent.telegram_pairings",
+        "agent.telegram_pairing_challenges",
+        "agent.telegram_approval_callbacks",
+        "agent.telegram_seen_updates",
+        "agent.telegram_reply_outbox"
       ],
       "secret_redaction_rule": "scrub_keys_and_tokens",
       "description": "Event subscriptions, scheduled watches, change baselines, and automation campaign definitions.",
@@ -572,7 +589,16 @@
         "agent.automation_watch_slots",
         "agent.watch_change_baselines",
         "agent.watch_change_decisions",
-        "agent.automation_campaigns"
+        "agent.automation_campaigns",
+        "agent.campaign_task_bindings",
+        "agent.event_ordering_watermarks",
+        "agent.event_ordering_seen_keys",
+        "agent.telegram_bot_configs",
+        "agent.telegram_pairings",
+        "agent.telegram_pairing_challenges",
+        "agent.telegram_approval_callbacks",
+        "agent.telegram_seen_updates",
+        "agent.telegram_reply_outbox"
       ]
     },
     {
@@ -593,7 +619,8 @@
         "agent.device_consents",
         "agent.device_pairing_requests",
         "agent.device_connection_sessions",
-        "agent.device_dispatches"
+        "agent.device_dispatches",
+        "agent.device_task_handoffs"
       ],
       "secret_redaction_rule": "omit_pairing_tokens_and_session_digests",
       "description": "Paired device identities, capability consents, pairing requests, and dispatch records.",
@@ -607,7 +634,8 @@
         "agent.device_consents",
         "agent.device_pairing_requests",
         "agent.device_connection_sessions",
-        "agent.device_dispatches"
+        "agent.device_dispatches",
+        "agent.device_task_handoffs"
       ]
     },
     {
@@ -833,7 +861,69 @@
         "agent.agent_recipe_runs",
         "agent.plugin_packages",
         "agent.plugin_publisher_keys",
-        "agent.run_learning_pins"
+        "agent.run_learning_pins",
+        "agent.procedural_memory_extraction_executions"
+      ]
+    },
+    {
+      "store_id": "pg_camp_e_software_factory_state",
+      "storage_kind": "postgres",
+      "location": "agent.dev_git_patches,agent.dev_perf_benchmarks,agent.dev_cross_repo_plans,agent.dev_cross_repo_deliveries,agent.dev_review_preferences,agent.dev_env_templates",
+      "category": "software_factory_state",
+      "retention_class": "operational_development",
+      "exportable": true,
+      "erasable": true,
+      "export_mode": "stream_jsonl",
+      "erasure_mode": "delete",
+      "retention_supported": false,
+      "legal_hold_supported": true,
+      "restore_reappearance_prevention": true,
+      "implemented_tables": [
+        "agent.dev_git_patches",
+        "agent.dev_perf_benchmarks",
+        "agent.dev_cross_repo_plans",
+        "agent.dev_cross_repo_deliveries",
+        "agent.dev_review_preferences",
+        "agent.dev_env_templates"
+      ],
+      "secret_redaction_rule": "scrub_keys_and_tokens",
+      "description": "CAMP-E Migration 0078 software factory persisted Git patches, performance benchmarks, cross-repo DAG plans/deliveries, review preferences, and environment templates.",
+      "exportMode": "stream_jsonl",
+      "erasureMode": "delete",
+      "retentionSupported": false,
+      "legalHoldSupported": true,
+      "restoreReappearancePrevention": true,
+      "implementedTables": [
+        "agent.dev_git_patches",
+        "agent.dev_perf_benchmarks",
+        "agent.dev_cross_repo_plans",
+        "agent.dev_cross_repo_deliveries",
+        "agent.dev_review_preferences",
+        "agent.dev_env_templates"
+      ]
+    },
+    {
+      "store_id": "pg_camp_e_software_factory_ledgers",
+      "storage_kind": "postgres",
+      "location": "agent.dev_budget_reservations,agent.dev_feature_factory_claims",
+      "category": "software_factory_operational_ledger",
+      "retention_class": "operational_audit_ledger",
+      "exportable": false,
+      "erasable": false,
+      "export_mode": "excluded_compliance_log",
+      "erasure_mode": "retain_with_justification",
+      "retention_supported": false,
+      "legal_hold_supported": true,
+      "restore_reappearance_prevention": false,
+      "implemented_tables": [
+        "agent.dev_budget_reservations",
+        "agent.dev_feature_factory_claims"
+      ],
+      "secret_redaction_rule": "no_user_pii_operational_ids_only",
+      "description": "CAMP-E Migration 0078 non-PII operational root-run budget reservation ledger and feature-factory idempotency claim ledger.",
+      "implementedTables": [
+        "agent.dev_budget_reservations",
+        "agent.dev_feature_factory_claims"
       ]
     },
     {

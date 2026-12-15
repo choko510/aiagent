@@ -2116,7 +2116,7 @@ impl ProductClient {
         )
     }
 
-    fn post_json<B: Serialize, T: DeserializeOwned>(
+    pub(crate) fn post_json<B: Serialize, T: DeserializeOwned>(
         &self,
         endpoint_and_query: &str,
         body: &B,

@@ -200,12 +200,12 @@ jobs:
             echo "[verify-entrypoint] aiagent/${svc}:ci"
             docker run --rm --network none --entrypoint python "aiagent/${svc}:ci" -c "$check_cmd"
           }
-          verify_entrypoint api      "import os, aiagent_api.app; assert not os.path.isdir('/opt/pw-browsers')"
+          verify_entrypoint api      "import os, aiagent_api.app; assert not os.path.isdir('/opt/pw-browsers'); assert os.path.isfile('/opt/aiagent/rust-web-dist/index.html') and os.path.isfile('/opt/aiagent/rust-web-dist/pkg/client_app_web_bg.wasm')"
           verify_entrypoint runtime  "import shutil, aiagent_runtime.worker, aiagent_skills.self_improvement, aiagent_automation.campaign, importlib.util; assert importlib.util.find_spec('playwright') is None and shutil.which('tesseract') is None"
           verify_entrypoint gateways "import os, aiagent_gateways.servers, playwright.async_api; assert os.path.isdir('/opt/pw-browsers')"
           verify_entrypoint sentinel "import aiagent_sentinel.main, importlib.util; assert importlib.util.find_spec('playwright') is None"
           verify_entrypoint migrate  "import shutil, aiagent_core.migrate, aiagent_core.relay_main, aiagent_core.tcpforward, aiagent_memory.feedback_learning, aiagent_connectors.quota, importlib.util; assert importlib.util.find_spec('playwright') is None and shutil.which('tesseract') is None"
-          verify_entrypoint all      "import os, aiagent_api.app, aiagent_runtime.worker, aiagent_gateways.servers, aiagent_sentinel.main, playwright.async_api; assert os.path.isdir('/opt/pw-browsers')"
+          verify_entrypoint all      "import os, aiagent_api.app, aiagent_runtime.worker, aiagent_gateways.servers, aiagent_sentinel.main, playwright.async_api; assert os.path.isdir('/opt/pw-browsers'); assert os.path.isfile('/opt/aiagent/rust-web-dist/index.html') and os.path.isfile('/opt/aiagent/rust-web-dist/pkg/client_app_web_bg.wasm')"
           verify_entrypoint cell     "import os, aiagent_sandbox.supervisor, aiagent_sandbox.browser_debug_worker, playwright.async_api, importlib.util; assert importlib.util.find_spec('psycopg') is None and os.path.isdir('/opt/pw-browsers')"
           verify_entrypoint device-gateway "import os, importlib.resources, importlib.util, json, device_gateway.server, device_gateway.wss, nacl, websockets, psycopg, jsonschema; assert os.getuid() == 10001; assert importlib.util.find_spec('playwright') is None; files = importlib.resources.files('device_gateway.schemas'); assert json.loads((files / 'device-connection-v1.schema.json').read_text(encoding='utf-8')) and json.loads((files / 'device-pairing-v3.schema.json').read_text(encoding='utf-8'))"
           set +e
@@ -705,3 +705,125 @@ jobs:
             -f deploy/docker/Dockerfile.device-gateway \
             --output type=cacheonly \
             .
+
+  docker-first-cell-dev-toolchain-smoke:
+    name: Optional Dev Cell Image Smoke (SCIP Py/TS/Rust + noul-testlint 0.1.1)
+    needs: docker-first-build-images
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - name: Restore base aiagent/cell:ci image from GHA Cache
+        uses: docker/bake-action@v6
+        env:
+          DOCKER_BUILD_SUMMARY: "false"
+          TAG: ci
+          AIAGENT_IMAGE_PREFIX: aiagent
+        with:
+          source: .
+          files: .github/ci/docker-first-images.hcl
+          targets: cell
+          set: "*.cache-to="
+          load: true
+          push: false
+      - name: Verify default core-2g cell image stays lean (zero SCIP/ntlint bloat)
+        run: |
+          docker run --rm --network none --entrypoint sh aiagent/cell:ci -c '
+            test ! -e /usr/local/lib/aiagent-ntlint
+            test ! -e /usr/local/lib/scip-python
+            test ! -e /usr/local/lib/scip-typescript
+            test ! -e /usr/local/bin/rust-analyzer
+          '
+      - name: Build optional cell-dev-toolchain image
+        run: |
+          docker build \
+            -f deploy/docker/Dockerfile.cell-dev-toolchain \
+            --build-arg CELL_RUNTIME_IMAGE=aiagent/cell:ci \
+            -t aiagent/cell-dev-toolchain:ci \
+            .
+      - name: Real SCIP Py/TS/Rust + noul-testlint 0.1.1 Scan + Env Template Reuse inside cell-dev-toolchain (FINAL-03)
+        run: |
+          mkdir -p /tmp/w4-cell-smoke-out
+          chmod 777 /tmp/w4-cell-smoke-out
+          docker run --rm --network none \
+            -v /tmp/w4-cell-smoke-out:/out \
+            -v "$PWD/backend/packages/development/scripts/ntlint_cell_fixture/sample:/synthetic:ro" \
+            -v "$PWD/backend/packages/development/scripts/ntlint_cell_fixture/mock_provider.mjs:/tmp/mock_provider.mjs:ro" \
+            --entrypoint sh aiagent/cell-dev-toolchain:ci -c '
+            set -eux
+            python3 -c "import json; m=json.load(open(\"/usr/local/lib/aiagent-dev-toolchain-manifest.json\")); assert m[\"profile\"]==\"cell-dev-toolchain\"; assert m[\"versions\"][\"noul-testlint\"]==\"0.1.1\"; assert len(m[\"digests\"])==6; print(json.dumps(m))"
+            /usr/local/bin/node --version
+            /usr/local/bin/rust-analyzer --version
+            mkdir -p /tmp/scip-smoke/py /tmp/scip-smoke/ts /tmp/scip-smoke/rs/src
+
+            # 1) Real SCIP Python index
+            printf "def greet(name: str) -> str:\n    return f\"hi {name}\"\n" > /tmp/scip-smoke/py/app.py
+            (cd /tmp/scip-smoke/py && /usr/local/bin/node /usr/local/lib/scip-python/index.js index --project-name smoke --project-version 0.1.0 --output /tmp/scip-smoke/py/index.scip)
+            test -s /tmp/scip-smoke/py/index.scip
+
+            # 2) Real SCIP TypeScript index
+            printf "{\"compilerOptions\":{\"target\":\"ES2020\",\"module\":\"CommonJS\"}}\n" > /tmp/scip-smoke/ts/tsconfig.json
+            printf "export function add(a: number, b: number): number { return a + b; }\n" > /tmp/scip-smoke/ts/index.ts
+            (cd /tmp/scip-smoke/ts && /usr/local/bin/node /usr/local/lib/scip-typescript/node_modules/@sourcegraph/scip-typescript/dist/src/main.js index --output /tmp/scip-smoke/ts/index.scip)
+            test -s /tmp/scip-smoke/ts/index.scip
+
+            # 3) FINAL-03: Real Rust SCIP index via rust-analyzer scip (offline rust-project.json)
+            printf "{\"crates\":[{\"root_module\":\"src/lib.rs\",\"edition\":\"2021\",\"deps\":[]}]}\n" > /tmp/scip-smoke/rs/rust-project.json
+            printf "pub fn add(a: i32, b: i32) -> i32 { a + b }\n" > /tmp/scip-smoke/rs/src/lib.rs
+            (cd /tmp/scip-smoke/rs && /usr/local/bin/rust-analyzer scip . --output /tmp/scip-smoke/rs/index.scip)
+            test -s /tmp/scip-smoke/rs/index.scip
+
+            # 4a) FINAL-03: Real noul-testlint 0.1.1 dry-run estimate (NOT --help only!)
+            (cd /synthetic && /usr/local/bin/node --openssl-config=/dev/null /usr/local/lib/aiagent-ntlint/node_modules/noul-testlint/dist/main.mjs check test_sample.py --dry-run --arm bare --cache none > /out/ntlint-dry-run.txt)
+            test -s /out/ntlint-dry-run.txt
+
+            # 4b) FINAL-03: Real noul-testlint 0.1.1 full JSONL scan via offline loopback fixture provider
+            NTLINT_RC=0
+            /usr/local/bin/node /tmp/mock_provider.mjs > /out/ntlint-real-scan.jsonl || NTLINT_RC=$?
+            echo "$NTLINT_RC" > /out/ntlint-real-scan.exit
+            test -s /out/ntlint-real-scan.jsonl
+
+            # 5) FINAL-03: Real Environment Template build -> SHA-256 archive -> offline restore & test reuse inside Cell
+            mkdir -p /tmp/env-tpl/site-packages/w4_tpl_pkg /tmp/cell-restore/env /tmp/cell-restore/work
+            printf "def compute(x: int) -> int:\n    return x * 2\n" > /tmp/env-tpl/site-packages/w4_tpl_pkg/__init__.py
+            tar -C /tmp/env-tpl -czf /tmp/env-tpl/template.tar.gz site-packages
+            TPL_SHA=$(sha256sum /tmp/env-tpl/template.tar.gz | cut -d" " -f1)
+            rm -rf /tmp/env-tpl/site-packages
+            test "$(sha256sum /tmp/env-tpl/template.tar.gz | cut -d" " -f1)" = "$TPL_SHA"
+            tar -C /tmp/cell-restore/env -xzf /tmp/env-tpl/template.tar.gz
+            printf "import unittest, w4_tpl_pkg\nclass T(unittest.TestCase):\n    def test_reuse(self): self.assertEqual(w4_tpl_pkg.compute(21), 42)\n" > /tmp/cell-restore/work/test_reuse.py
+            (cd /tmp/cell-restore/work && PYTHONPATH=/tmp/cell-restore/env/site-packages python3 -m unittest -v test_reuse.py)
+            cp /tmp/scip-smoke/py/index.scip /out/py.index.scip
+            cp /tmp/scip-smoke/ts/index.scip /out/ts.index.scip
+            cp /tmp/scip-smoke/rs/index.scip /out/rs.index.scip
+          '
+          # Verify real noul-testlint 0.1.1 dry-run + JSONL report parse through canonical Python Reviewer parsers
+          PYTHONPATH=backend/packages/development/src:backend/packages/core/src:backend/packages/domain/src python3 - <<'PYEOF'
+          from pathlib import Path
+          from aiagent_development.ntlint_dry_run import parse_ntlint_dry_run
+          from aiagent_development.ntlint_report import parse_ntlint_jsonl
+
+          dry_raw = Path("/tmp/w4-cell-smoke-out/ntlint-dry-run.txt").read_text(encoding="utf-8")
+          dry_res = parse_ntlint_dry_run(dry_raw, exit_code=0, timed_out=False, truncated=False, expected_files=1)
+          assert dry_res.status == "ESTIMATED" and dry_res.files == 1 and dry_res.tests >= 1, dry_res
+          print("noul-testlint 0.1.1 dry-run OK:", dry_res)
+
+          scan_raw = Path("/tmp/w4-cell-smoke-out/ntlint-real-scan.jsonl").read_text(encoding="utf-8")
+          scan_rc = int(Path("/tmp/w4-cell-smoke-out/ntlint-real-scan.exit").read_text(encoding="utf-8").strip())
+          print("noul-testlint 0.1.1 real JSONL output (rc=%d): %s" % (scan_rc, scan_raw[:500]))
+          sha = "a" * 40
+          report = parse_ntlint_jsonl(
+              scan_raw,
+              exit_code=scan_rc,
+              source_sha=sha,
+              expected_sha=sha,
+              allowed_paths=("test_sample.py",),
+          )
+          assert report.status == "REVIEW_REQUIRED" and report.verdicts >= 1 and len(report.findings) >= 1, report
+          print("Reviewer parse_ntlint_jsonl OK:", report)
+          for name in ("py.index.scip", "ts.index.scip", "rs.index.scip"):
+              sz = Path(f"/tmp/w4-cell-smoke-out/{name}").stat().st_size
+              assert sz > 0, f"Empty SCIP index: {name}"
+              print(f"Verified {name}: {sz} bytes")
+          PYEOF

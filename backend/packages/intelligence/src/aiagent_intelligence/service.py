@@ -856,29 +856,143 @@ class IntelligenceService:
         current_goal_revision: int | None = None,
         now: datetime | None = None,
     ) -> dict[str, Any]:
-        self.event_ordering.accept(
-            stream_id=plan.plan_id,
-            event_id=f"{plan.plan_id}:r{plan.goal_revision}",
-            sequence=int(plan.goal_revision),
-        )
+        store_db = getattr(self.store, "_db", None) or getattr(self.store, "db", None)
+        event_key = f"{plan.plan_id}:r{plan.goal_revision}"
+        dur_auth: Any | None = None
+        dur_claim: Any | None = None
+        if store_db is not None and hasattr(store_db, "tx"):
+            from .autonomous_radar import PostgresEventOrderingAuthority
+
+            dur_auth = PostgresEventOrderingAuthority(store_db)
+            ord_ok, ord_reason, dur_claim = dur_auth.claim_ordered_with_token(
+                tenant_id=principal.tenant_id,
+                owner_user_id=principal.owner_user_id,
+                workspace_id=principal.workspace_id,
+                stream_kind="radar_plan",
+                stream_key=plan.plan_id,
+                event_key=event_key,
+                revision=int(plan.goal_revision),
+                goal_id=getattr(plan, "goal_id", None),
+                expected_goal_revision=current_goal_revision,
+                plan_id=plan.plan_id,
+                claimed_by="intelligence-service-run-radar",
+                now=now,
+            )
+        else:
+            ord_ok = self.event_ordering.accept(
+                stream_id=plan.plan_id,
+                event_id=event_key,
+                sequence=int(plan.goal_revision),
+                scope_key=(principal.tenant_id, principal.owner_user_id, principal.workspace_id),
+            )
+            ord_reason = "ACCEPTED" if ord_ok else "OUT_OF_ORDER_OR_DUPLICATE"
+        if not ord_ok:
+            raise IntelligenceError(
+                "STALE_OR_DUPLICATE_RADAR_REVISION",
+                f"radar execution rejected by durable ordering authority: {ord_reason}",
+                http_status=409,
+            )
+
+        if (
+            dur_auth is not None
+            and dur_claim is not None
+            and not dur_auth.mark_in_flight(
+                tenant_id=principal.tenant_id,
+                stream_kind=dur_claim.stream_kind,
+                stream_key=dur_claim.stream_key,
+                event_key=dur_claim.event_key,
+                claim=dur_claim,
+                now=now,
+            )
+        ):
+            raise IntelligenceError(
+                "RADAR_CLAIM_OR_AUTHORITY_LOST",
+                "radar IN_FLIGHT CAS transition rejected by durable ordering authority",
+                http_status=409,
+            )
+
         eff_adapter = adapter or SearchFetchRadarAdapter()
-        outcome: DiscoveryOutcome = execute_discovery_plan(
-            plan,
-            principal=principal,
-            adapter=eff_adapter,
-            reference_records=reference_records,
-            cancelled=cancelled,
-            current_goal_revision=current_goal_revision,
-            now=now,
-        )
-        return self.store.save_radar_outcome(
-            principal,
-            plan_id=plan.plan_id,
-            goal_revision=plan.goal_revision,
-            status=outcome.status,
-            plan_payload=plan.model_dump(mode="json"),
-            outcome_payload=outcome.to_dict(),
-        )
+        held_before = int(getattr(eff_adapter, "held_unknown_cost_micro_usd", 0) or 0)
+        try:
+            outcome: DiscoveryOutcome = execute_discovery_plan(
+                plan,
+                principal=principal,
+                adapter=eff_adapter,
+                reference_records=reference_records,
+                cancelled=cancelled,
+                current_goal_revision=current_goal_revision,
+                now=now,
+            )
+        except Exception:
+            if dur_auth is not None and dur_claim is not None:
+                accrued_held = max(0, int(getattr(eff_adapter, "held_unknown_cost_micro_usd", 0) or 0) - held_before)
+                try:
+                    if accrued_held > 0:
+                        dur_auth.mark_unknown(
+                            tenant_id=principal.tenant_id,
+                            stream_kind=dur_claim.stream_kind,
+                            stream_key=dur_claim.stream_key,
+                            event_key=dur_claim.event_key,
+                            claim=dur_claim,
+                            now=now,
+                        )
+                    else:
+                        dur_auth.mark_retryable_failure(
+                            tenant_id=principal.tenant_id,
+                            stream_kind=dur_claim.stream_kind,
+                            stream_key=dur_claim.stream_key,
+                            event_key=dur_claim.event_key,
+                            claim=dur_claim,
+                            now=now,
+                        )
+                except Exception:
+                    pass
+            raise
+
+        try:
+            saved = self.store.save_radar_outcome(
+                principal,
+                plan_id=plan.plan_id,
+                goal_revision=plan.goal_revision,
+                status=outcome.status,
+                plan_payload=plan.model_dump(mode="json"),
+                outcome_payload=outcome.to_dict(),
+            )
+        except Exception:
+            if dur_auth is not None and dur_claim is not None:
+                try:
+                    dur_auth.mark_unknown(
+                        tenant_id=principal.tenant_id,
+                        stream_kind=dur_claim.stream_kind,
+                        stream_key=dur_claim.stream_key,
+                        event_key=dur_claim.event_key,
+                        claim=dur_claim,
+                        now=now,
+                    )
+                except Exception:
+                    pass
+            raise
+
+        if dur_auth is not None and dur_claim is not None:
+            if int(getattr(outcome, "held_unknown_cost_micro_usd", 0) or 0) > 0:
+                dur_auth.mark_unknown(
+                    tenant_id=principal.tenant_id,
+                    stream_kind=dur_claim.stream_kind,
+                    stream_key=dur_claim.stream_key,
+                    event_key=dur_claim.event_key,
+                    claim=dur_claim,
+                    now=now,
+                )
+            else:
+                dur_auth.mark_succeeded(
+                    tenant_id=principal.tenant_id,
+                    stream_kind=dur_claim.stream_kind,
+                    stream_key=dur_claim.stream_key,
+                    event_key=dur_claim.event_key,
+                    claim=dur_claim,
+                    now=now,
+                )
+        return saved
 
     def get_radar(self, principal: Principal, plan_id: str) -> dict[str, Any]:
         row = self.store.get_radar_outcome(principal, plan_id)

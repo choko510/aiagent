@@ -417,6 +417,7 @@ class XExecutionContext(BaseModel):
     principal_kind: Literal["user_run", "monitor_subscription", "user_session_verify"] = "user_run"
     task_id: str | None = None
     run_id: str | None = None
+    root_run_id: str | None = None
     run_lease_epoch: int | None = None
     expected_lease_epoch: int | None = None
     goal_revision: int | None = None

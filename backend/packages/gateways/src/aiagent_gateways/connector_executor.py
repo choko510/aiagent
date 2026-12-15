@@ -276,6 +276,7 @@ class ConnectorToolExecutor:
         scope: ConnectorScope,
         claim: Claim,
         *,
+        root_run_id: str | None = None,
         operation_id: str,
         op_args: dict[str, Any],
         max_pages_ovr: Any,
@@ -311,6 +312,7 @@ class ConnectorToolExecutor:
             principal_kind="user_run",
             task_id=claim.task_id,
             run_id=claim.run_id,
+            root_run_id=root_run_id or claim.run_id,
             run_lease_epoch=claim.lease_epoch,
             expected_lease_epoch=claim.lease_epoch,
             goal_revision=claim.goal_revision,
@@ -407,6 +409,7 @@ class ConnectorToolExecutor:
         # W3-F-01 & W3-C-02: Resolve DB-authoritative root_run_id, unified root-run budget,
         # and Persistent Goal tool/provider restrictions (fail-closed when unresolved or unknown provider).
         from .goal_authority import (
+            GoalAuthorityUnavailableError,
             RootRunUnresolvedError,
             enforce_goal_policy,
             resolve_persistent_goal_policy,
@@ -422,7 +425,10 @@ class ConnectorToolExecutor:
                 raise ExecutorFailed(exc.code) from exc
             if root_budget_cap is not None and root_spent >= root_budget_cap:
                 raise ExecutorFailed("ROOT_RUN_BUDGET_EXHAUSTED")
-            goal_policy = resolve_persistent_goal_policy(c, claim.tenant_id, claim.task_id, claim.goal_revision)
+            try:
+                goal_policy = resolve_persistent_goal_policy(c, claim.tenant_id, claim.task_id, claim.goal_revision)
+            except GoalAuthorityUnavailableError as exc:
+                raise ExecutorFailed(exc.code) from exc
             ok_goal, goal_reason = enforce_goal_policy(
                 goal_policy,
                 tool_name="connector_invoke_readonly",
@@ -436,6 +442,7 @@ class ConnectorToolExecutor:
             return await self._execute_x_v2(
                 scope,
                 claim,
+                root_run_id=root_run_id,
                 operation_id=operation_id,
                 op_args=op_args,
                 max_pages_ovr=max_pages_ovr,

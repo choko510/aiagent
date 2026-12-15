@@ -19,6 +19,7 @@ pub mod secret_store;
 pub mod sha256;
 pub mod sse;
 pub mod sse_client;
+pub mod telegram;
 
 pub use auth::{
     AuthConfig, AuthCredentials, ClientConfig, OriginConfig, OriginPolicy, ProductClientConfig,
@@ -151,4 +152,12 @@ pub use autonomy::{
 pub use routes::{
     ROUTE_CAMPAIGNS, ROUTE_GOALS, ROUTE_SCHEDULES, route_campaign, route_campaign_action,
     route_goal, route_goal_action, route_schedule, route_schedule_action,
+};
+
+pub use telegram::{
+    ROUTE_TELEGRAM_BOT_CONFIGURE, ROUTE_TELEGRAM_PAIRING_CHALLENGE,
+    ROUTE_TELEGRAM_PAIRING_COMPLETE, ROUTE_TELEGRAM_PAIRING_REVOKE, ROUTE_TELEGRAM_STATUS,
+    TelegramBotStatusDto, TelegramChallengeDto, TelegramChannelStatusDto,
+    TelegramPairCompleteRequest, TelegramPairCompleteResponse, TelegramPairingStatusDto,
+    TelegramRevokeRequest, TelegramRevokeResponse,
 };

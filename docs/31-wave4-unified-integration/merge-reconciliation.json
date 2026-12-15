@@ -1,0 +1,203 @@
+{
+  "wave": 4,
+  "pr": 192,
+  "branch": "integration/wave4-unified-product-closure",
+  "observedMainSha": "939026be3ad265c5b7b3915d6ca2ad15d8c75241",
+  "pinnedWave4BaselineSha": "3931af88c080f41b1b244a11d3a5df08ca23b42c",
+  "codeVerifiedHeadSha": "de4f7beeb7231fa6219b969515b8bc8ba17112a5",
+  "auditReference": {
+    "pr": 174,
+    "sha": "8dacdc11a69049af098524333dccd3bba6a4b715",
+    "mode": "read_only"
+  },
+  "mergeOrder": [
+    "CAMP-E",
+    "CAMP-H",
+    "CAMP-J"
+  ],
+  "campaigns": [
+    {
+      "campaign": "CAMP-E",
+      "pr": 193,
+      "round": "R11",
+      "headSha": "a2b64254ffe34f07d57c56924e17e3ef7ab2574b",
+      "changedFileCount": 49,
+      "migrationAssigned": "0078_camp_e_software_factory_closure",
+      "status": "MERGED_AND_CLOSED"
+    },
+    {
+      "campaign": "CAMP-H",
+      "pr": 194,
+      "round": "R9",
+      "headSha": "4e3060eb6bd503bfb8ae14625f6ade4f3a6ed877",
+      "changedFileCount": 53,
+      "migrationAssigned": "0079_camp_h_external_channels_closure",
+      "status": "MERGED_AND_CLOSED"
+    },
+    {
+      "campaign": "CAMP-J",
+      "pr": 195,
+      "round": "R9",
+      "headSha": "43ef4af9cf0c7a06a995388b5c7eb3b71c2fb7cd",
+      "changedFileCount": 68,
+      "migrationAssigned": "0080_camp_j_device_routing_and_handoff",
+      "status": "MERGED_AND_CLOSED"
+    }
+  ],
+  "uniqueCampaignFiles": 146,
+  "overlappingFileCount": 15,
+  "overlappingFiles": [
+    {
+      "path": "backend/packages/api/src/aiagent_api/app.py",
+      "campaigns": [
+        "H",
+        "J"
+      ],
+      "reconciliation": "SEMANTICALLY_RECONCILED_AND_VERIFIED"
+    },
+    {
+      "path": "backend/packages/api/tests/test_x_v2_r15_product_e2e.py",
+      "campaigns": [
+        "E",
+        "H",
+        "J"
+      ],
+      "reconciliation": "SEMANTICALLY_RECONCILED_AND_VERIFIED"
+    },
+    {
+      "path": "backend/packages/connectors/tests/test_connectors_api_and_gateway.py",
+      "campaigns": [
+        "E",
+        "H",
+        "J"
+      ],
+      "reconciliation": "SEMANTICALLY_RECONCILED_AND_VERIFIED"
+    },
+    {
+      "path": "backend/packages/connectors/tests/test_x_v2_r11_composition_and_tools.py",
+      "campaigns": [
+        "E",
+        "H",
+        "J"
+      ],
+      "reconciliation": "SEMANTICALLY_RECONCILED_AND_VERIFIED"
+    },
+    {
+      "path": "backend/packages/core/src/aiagent_core/config.py",
+      "campaigns": [
+        "E",
+        "H"
+      ],
+      "reconciliation": "SEMANTICALLY_RECONCILED_AND_VERIFIED"
+    },
+    {
+      "path": "backend/packages/core/src/aiagent_core/migrate.py",
+      "campaigns": [
+        "E",
+        "H",
+        "J"
+      ],
+      "reconciliation": "SEMANTICALLY_RECONCILED_AND_VERIFIED"
+    },
+    {
+      "path": "backend/packages/core/src/aiagent_core/ops.py",
+      "campaigns": [
+        "H",
+        "J"
+      ],
+      "reconciliation": "SEMANTICALLY_RECONCILED_AND_VERIFIED"
+    },
+    {
+      "path": "backend/packages/core/src/aiagent_core/privacy.py",
+      "campaigns": [
+        "E",
+        "H",
+        "J"
+      ],
+      "reconciliation": "SEMANTICALLY_RECONCILED_AND_VERIFIED"
+    },
+    {
+      "path": "backend/packages/core/src/aiagent_core/relay_main.py",
+      "campaigns": [
+        "H",
+        "J"
+      ],
+      "reconciliation": "SEMANTICALLY_RECONCILED_AND_VERIFIED"
+    },
+    {
+      "path": "backend/packages/gateways/src/aiagent_gateways/tool_gateway.py",
+      "campaigns": [
+        "E",
+        "J"
+      ],
+      "reconciliation": "SEMANTICALLY_RECONCILED_AND_VERIFIED"
+    },
+    {
+      "path": "backend/packages/runtime/src/aiagent_runtime/worker.py",
+      "campaigns": [
+        "E",
+        "H"
+      ],
+      "reconciliation": "SEMANTICALLY_RECONCILED_AND_VERIFIED"
+    },
+    {
+      "path": "backend/tests/test_combined_pg.py",
+      "campaigns": [
+        "E",
+        "H",
+        "J"
+      ],
+      "reconciliation": "SEMANTICALLY_RECONCILED_AND_VERIFIED"
+    },
+    {
+      "path": "backend/tests/test_r4_r5_observability.py",
+      "campaigns": [
+        "E",
+        "H",
+        "J"
+      ],
+      "reconciliation": "SEMANTICALLY_RECONCILED_AND_VERIFIED"
+    },
+    {
+      "path": "backend/tests/test_wave3_unified_product_e2e_pg.py",
+      "campaigns": [
+        "E",
+        "H",
+        "J"
+      ],
+      "reconciliation": "SEMANTICALLY_RECONCILED_AND_VERIFIED"
+    },
+    {
+      "path": "docs/19-production-foundation-camp-k/privacy-data-inventory.json",
+      "campaigns": [
+        "E",
+        "H",
+        "J"
+      ],
+      "reconciliation": "SEMANTICALLY_RECONCILED_AND_VERIFIED"
+    }
+  ],
+  "hardConstraintsVerified": {
+    "migrations0001To0077Untouched": true,
+    "clientCargoLockUntouched": true,
+    "pr174ReadOnly": true,
+    "noDirectMainPushOrMerge": true,
+    "dockerFirstCore2gPreserved": true,
+    "rustOnlyNoReactTauriKvm": true,
+    "windowsOnlyLocalDeviceAgent": true,
+    "noSecondAuthorityLedger": true
+  },
+  "auditedHotfixSha": "92d1067b0af4e49baf04fbf34895ef7ec3bc2600",
+  "previousReviewedHeadSha": "27f6b16ff23d10835b87bb61dda86ab902327c12",
+  "finalCiRunIds": {
+    "backend": "49337932519",
+    "dockerFirstPr": "49337932634",
+    "dockerFirstBenchmarkDispatch": "49337910261",
+    "ai06WindowsDeviceAgent": "49337932573",
+    "rustFirstMobileClient": "49337932547",
+    "agentRuntimeConformance": "49337932536",
+    "xConnector2Compatibility": "49337932688",
+    "uiSpacesV8": "49337932577",
+    "specAndContractAudits": "49337932526"
+  }
+}

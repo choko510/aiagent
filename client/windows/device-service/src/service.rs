@@ -3,10 +3,10 @@
 //! lock-free emergency stop, pairing, WSS connection lifecycle, and account/origin switching.
 
 use crate::dto::{
-    ensure_debug_only_feature_allowed, AuditQueryFilter, AuditQueryResult, DevicePermissions,
-    DeviceSnapshot, JournalEntryDto, LocalPolicyInput, NativeExecConfigInput, PairingChallengeDto,
-    PairingStartRequest, ProfileBoundEnrollmentPlan, QrPairingBundle, ScopeBindingKey,
-    ServiceError, SessionBootstrapDto, StartupPreferences, TargetWindowDto,
+    AuditQueryFilter, AuditQueryResult, DevicePermissions, DeviceSnapshot, JournalEntryDto,
+    LocalPolicyInput, NativeExecConfigInput, PairingChallengeDto, PairingStartRequest,
+    ProfileBoundEnrollmentPlan, QrPairingBundle, ScopeBindingKey, ServiceError,
+    SessionBootstrapDto, StartupPreferences, TargetWindowDto,
 };
 use crate::lifecycle::InteractiveSessionGuard;
 use crate::store::{
@@ -15,8 +15,9 @@ use crate::store::{
     load_service_state, purge_device_identity_key_scoped, save_service_state,
     securely_zeroize_and_delete_file, validate_ca_pin_sha256, validate_wss_endpoint,
     write_enrollment_atomic, PersistedConnectionConfig, PersistedControlState, PersistedEnrollment,
-    PersistedLocalPolicy, PersistedNativeExecConfig, PersistedServiceState, ScopedPersistedState,
-    SingleInstanceGuard, DEFAULT_UNCONNECTED_ENDPOINT,
+    PersistedLocalPolicy, PersistedNativeDriverConfig, PersistedNativeExecConfig,
+    PersistedPinnedBinary, PersistedServiceState, ScopedPersistedState, SingleInstanceGuard,
+    DEFAULT_UNCONNECTED_ENDPOINT,
 };
 use crate::supervisor::{
     build_scope_from_enrollment, scope_binding_key_from_enrollment, sync_policy_to_driver_context,
@@ -25,17 +26,21 @@ use crate::supervisor::{
 use aiagent_device_core::journal::EffectState;
 use aiagent_device_core::pairing_session::{PairingBootstrap, PairingSession};
 use aiagent_device_core::{
-    ActionRequest, Agent, CloudGrant, CloudPairingConfig, ConnectionPhase, ControlRecord, Decision,
-    Fence, LocalAdapters, LocalJournal, LocalPolicy, Scope, StartPermit, TlsAuthenticatedChannel,
+    ActionRequest, Agent, CloudGrant, ConnectionPhase, ControlRecord, Decision, LocalAdapters,
+    LocalJournal, LocalPolicy, Scope, StartPermit, TlsAuthenticatedChannel,
 };
+#[cfg(any(test, debug_assertions, feature = "simulator-recovery"))]
+use aiagent_device_core::{CloudPairingConfig, Fence};
 use aiagent_device_drivers::authority_gate::{
     DriverRuntimeStatus, DriverScopeBinding, LocalJournalFence,
 };
 use aiagent_device_drivers::gateway_dispatch::{
     DispatchIdentity, GatewayControlHandle, GatewayDispatchHandler,
 };
-use aiagent_device_drivers::project_adb::TrustedProjectRoot;
-use aiagent_device_drivers::runtime::RealDriverContext;
+use aiagent_device_drivers::project_adb::{
+    AdbAdapter, AdbConsent, BuildToolchainPins, PinnedBinary, TrustedProjectRoot,
+};
+use aiagent_device_drivers::runtime::{RealDriverContext, ScreenshotArtifactUploader};
 use aiagent_device_drivers::wss_runtime::{
     DpapiIdentityProvider, GatewayWssRuntime, IdentityProvider, WssEndpointConfig,
     WssPairingClient, WssRuntimeEvent,
@@ -83,6 +88,7 @@ fn phase_label(phase: ConnectionPhase) -> &'static str {
     match phase {
         ConnectionPhase::Unpaired => "UNPAIRED",
         ConnectionPhase::PairedOffline => "PAIRED_OFFLINE",
+        ConnectionPhase::Online => "ONLINE",
         ConnectionPhase::OnlineMock => "ONLINE_MOCK",
         ConnectionPhase::Stale => "STALE",
         ConnectionPhase::Revoked => "REVOKED",
@@ -190,6 +196,137 @@ fn apply_persisted_native_exec_to_driver(
     driver_ctx.rebuild_workspace_cache();
 }
 
+fn to_pinned_binary(p: &PersistedPinnedBinary) -> Option<PinnedBinary> {
+    let path = p.path.trim();
+    let sha = p.expected_sha256.trim().to_ascii_lowercase();
+    if path.is_empty()
+        || sha.len() != 64
+        || !sha.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+    {
+        return None;
+    }
+    let pin = PinnedBinary {
+        path: PathBuf::from(path),
+        expected_sha256: sha,
+    };
+    pin.verify().ok()?;
+    Some(pin)
+}
+
+/// R9-05: Applies all 5 persisted native driver configs into `RealDriverContext`.
+/// Unconfigured or hash-invalid drivers are cleared (`None`) so they are never advertised.
+pub(crate) fn apply_persisted_native_drivers_to_driver(
+    persisted: &PersistedNativeDriverConfig,
+    local_policy: &PersistedLocalPolicy,
+    persisted_native_exec: &PersistedNativeExecConfig,
+    driver_ctx: &mut RealDriverContext,
+) {
+    // 1. Desktop Capture & Input Consent
+    driver_ctx.capture_consent.allow_enumerate = persisted.desktop_allow_enumerate;
+    driver_ctx.capture_consent.allow_capture_roi =
+        persisted.desktop_allow_capture_roi && local_policy.allow_screen_capture_opt_in;
+    driver_ctx.capture_consent.allow_ocr = persisted.desktop_allow_ocr;
+    driver_ctx.capture_consent.allow_save = persisted.desktop_allow_save;
+    driver_ctx.capture_consent.allow_cloud_send = persisted.desktop_allow_cloud_send;
+    driver_ctx.desktop_input_consent.allow_input =
+        persisted.desktop_allow_input && local_policy.allow_desktop_input_opt_in;
+    driver_ctx.win32_targets.allowed_window_generations.clear();
+    for gen_id in &persisted.desktop_allowed_window_generations {
+        let _ = driver_ctx.win32_targets.allow_window_generation(gen_id);
+    }
+
+    // 2. CUA Binary Pin & Policy
+    driver_ctx.cua_binary = persisted.cua_binary.as_ref().and_then(to_pinned_binary);
+    driver_ctx
+        .cua_policy
+        .desktop_targets
+        .allowed_process_names
+        .clear();
+    for proc_name in &persisted.cua_allowed_process_names {
+        let _ = driver_ctx
+            .cua_policy
+            .desktop_targets
+            .allow_process(proc_name);
+    }
+    driver_ctx.cua_policy.allow_screenshot_in_inspect = persisted.cua_allow_screenshot_in_inspect;
+    driver_ctx.cua_policy.allow_foreground_escalation = persisted.cua_allow_foreground_escalation;
+
+    // 3. Chrome Native Host Pin & Origin/Extension Policy
+    driver_ctx.chrome_binary = persisted
+        .chrome_host_binary
+        .as_ref()
+        .and_then(to_pinned_binary);
+    driver_ctx.chrome_policy.allowed_extension_ids.clear();
+    for ext_id in &persisted.chrome_allowed_extension_ids {
+        let _ = driver_ctx.chrome_policy.allow_extension_id(ext_id);
+    }
+    driver_ctx.chrome_policy.allowed_origins.clear();
+    for origin in &local_policy.browser_origins {
+        let _ = driver_ctx.chrome_policy.allow_origin(origin);
+    }
+    for origin in &persisted.chrome_allowed_origins {
+        let _ = driver_ctx.chrome_policy.allow_origin(origin);
+    }
+    let allowed_exts = driver_ctx.chrome_policy.allowed_extension_ids.clone();
+    let allowed_orgs = driver_ctx.chrome_policy.allowed_origins.clone();
+    driver_ctx
+        .chrome_policy
+        .allowed_tabs
+        .retain(|t| allowed_exts.contains(&t.extension_id) && allowed_orgs.contains(&t.origin));
+    driver_ctx.chrome_policy.user_cancelled = persisted.chrome_user_cancelled;
+
+    // 4. Build Toolchain Pins & Workspace Trust
+    driver_ctx.build_pins = BuildToolchainPins {
+        cargo: persisted
+            .build_cargo_pin
+            .as_ref()
+            .and_then(to_pinned_binary),
+        gradle: persisted
+            .build_gradle_pin
+            .as_ref()
+            .and_then(to_pinned_binary),
+        git: persisted.build_git_pin.as_ref().and_then(to_pinned_binary),
+    };
+    if let (Some(ws_id), Some(root)) = (
+        &persisted_native_exec.workspace_id,
+        &persisted_native_exec.workspace_root,
+    ) {
+        if !ws_id.trim().is_empty() && !root.trim().is_empty() {
+            driver_ctx.build_workspace = TrustedProjectRoot::open_permitted(
+                ws_id.trim().to_owned(),
+                Path::new(root.trim()),
+                persisted.workspace_trusted_for_build,
+            )
+            .ok();
+        }
+    }
+
+    // 5. ADB Binary Pin & Device/Package Consent
+    driver_ctx.adb_adapter = persisted
+        .adb_binary
+        .as_ref()
+        .and_then(to_pinned_binary)
+        .map(|adb_pin| AdbAdapter { adb_pin });
+    let mut adb_consent = AdbConsent {
+        allow_list: persisted.adb_allow_list,
+        allow_install: persisted.adb_allow_install,
+        allow_launch: persisted.adb_allow_launch,
+        allow_logcat: persisted.adb_allow_logcat,
+        ..AdbConsent::default()
+    };
+    for serial in &persisted.adb_allowed_serials {
+        let _ = adb_consent.allow_serial(serial);
+    }
+    for pkg in &persisted.adb_allowed_packages {
+        if let Some(apk_sha) = persisted.adb_approved_apk_digests.get(pkg) {
+            let _ = adb_consent.allow_package_with_apk(pkg, apk_sha);
+        } else if aiagent_device_drivers::project_adb::valid_android_package(pkg) {
+            adb_consent.allowed_packages.insert(pkg.clone());
+        }
+    }
+    driver_ctx.adb_consent = adb_consent;
+}
+
 fn persisted_to_local_policy(
     persisted: &PersistedLocalPolicy,
 ) -> Result<LocalPolicy, ServiceError> {
@@ -233,6 +370,7 @@ pub struct DeviceCoreState {
     pub policy: LocalPolicy,
     pub extended_policy: PersistedLocalPolicy,
     pub persisted_native_exec: PersistedNativeExecConfig,
+    pub persisted_native_drivers: PersistedNativeDriverConfig,
     pub driver_ctx: RealDriverContext,
     gateway_runtime: Option<GatewayRuntimeBinding>,
     pub capability_revision: u64,
@@ -293,6 +431,7 @@ impl DeviceCoreState {
         let mut policy = LocalPolicy::default();
         let mut extended_policy = PersistedLocalPolicy::default();
         let mut persisted_native_exec = PersistedNativeExecConfig::default();
+        let mut persisted_native_drivers = PersistedNativeDriverConfig::default();
         let mut driver_ctx = RealDriverContext::default();
         let mut server_endpoint = DEFAULT_UNCONNECTED_ENDPOINT.to_owned();
         let mut ca_pin_sha256 = None;
@@ -316,7 +455,14 @@ impl DeviceCoreState {
                 policy = loaded_policy;
                 extended_policy = ps.local_policy.clone();
                 persisted_native_exec = ps.native_exec.clone();
+                persisted_native_drivers = ps.native_drivers.clone();
                 apply_persisted_native_exec_to_driver(&persisted_native_exec, &mut driver_ctx);
+                apply_persisted_native_drivers_to_driver(
+                    &persisted_native_drivers,
+                    &extended_policy,
+                    &persisted_native_exec,
+                    &mut driver_ctx,
+                );
                 Ok(())
             })();
             if let Err(err) = validated {
@@ -397,6 +543,7 @@ impl DeviceCoreState {
                     policy,
                     extended_policy,
                     persisted_native_exec,
+                    persisted_native_drivers,
                     driver_ctx,
                     gateway_runtime: None,
                     capability_revision: 0,
@@ -461,6 +608,7 @@ impl DeviceCoreState {
             policy: LocalPolicy::default(),
             extended_policy: PersistedLocalPolicy::default(),
             persisted_native_exec: PersistedNativeExecConfig::default(),
+            persisted_native_drivers: PersistedNativeDriverConfig::default(),
             driver_ctx: RealDriverContext::default(),
             gateway_runtime: None,
             capability_revision: 0,
@@ -572,6 +720,7 @@ impl DeviceCoreState {
             },
             local_policy: local_policy_to_persisted(&self.policy, &self.extended_policy),
             native_exec: self.persisted_native_exec.clone(),
+            native_drivers: self.persisted_native_drivers.clone(),
             control: PersistedControlState {
                 paused: self.paused,
                 stopped: self.is_effectively_stopped(),
@@ -600,6 +749,7 @@ impl DeviceCoreState {
             },
             local_policy: local_policy_to_persisted(&self.policy, &self.extended_policy),
             native_exec: self.persisted_native_exec.clone(),
+            native_drivers: self.persisted_native_drivers.clone(),
             control: PersistedControlState {
                 paused: self.paused,
                 stopped: self.is_effectively_stopped(),
@@ -893,10 +1043,29 @@ impl DeviceCoreState {
         };
         sync_policy_to_driver_context(&next_policy, &mut preview_ctx)?;
 
+        let next_extended_policy = PersistedLocalPolicy {
+            desktop_apps: next_policy.desktop_apps.iter().cloned().collect(),
+            browser_origins: next_policy.browser_origins.iter().cloned().collect(),
+            allow_mock_build: next_policy.allow_mock_build,
+            allow_mock_android: next_policy.allow_mock_android,
+            allow_file_read: input.allow_file_read,
+            allow_file_write: input.allow_file_write,
+            allow_browser_relay: input.allow_browser_relay,
+            require_confirmation_for_destructive: input.require_confirmation_for_destructive,
+            allowed_workspace_roots: input.allowed_workspace_roots,
+            allow_screen_capture_opt_in: input.allow_screen_capture_opt_in,
+            allow_desktop_input_opt_in: input.allow_desktop_input_opt_in,
+        };
         if let Some(rt) = self.gateway_runtime.as_ref() {
             match rt.handler.try_lock() {
                 Ok(mut h) => {
                     sync_policy_to_driver_context(&next_policy, &mut h.context)?;
+                    apply_persisted_native_drivers_to_driver(
+                        &self.persisted_native_drivers,
+                        &next_extended_policy,
+                        &self.persisted_native_exec,
+                        &mut h.context,
+                    );
                 }
                 Err(TryLockError::WouldBlock) => {
                     return Err(ServiceError::recoverable(
@@ -916,19 +1085,13 @@ impl DeviceCoreState {
         self.driver_ctx.win32_targets = preview_ctx.win32_targets;
         self.driver_ctx.chrome_policy = preview_ctx.chrome_policy;
         self.policy = next_policy;
-        self.extended_policy = PersistedLocalPolicy {
-            desktop_apps: self.policy.desktop_apps.iter().cloned().collect(),
-            browser_origins: self.policy.browser_origins.iter().cloned().collect(),
-            allow_mock_build: self.policy.allow_mock_build,
-            allow_mock_android: self.policy.allow_mock_android,
-            allow_file_read: input.allow_file_read,
-            allow_file_write: input.allow_file_write,
-            allow_browser_relay: input.allow_browser_relay,
-            require_confirmation_for_destructive: input.require_confirmation_for_destructive,
-            allowed_workspace_roots: input.allowed_workspace_roots,
-            allow_screen_capture_opt_in: input.allow_screen_capture_opt_in,
-            allow_desktop_input_opt_in: input.allow_desktop_input_opt_in,
-        };
+        self.extended_policy = next_extended_policy;
+        apply_persisted_native_drivers_to_driver(
+            &self.persisted_native_drivers,
+            &self.extended_policy,
+            &self.persisted_native_exec,
+            &mut self.driver_ctx,
+        );
         self.sync_capabilities();
         self.audit.push(format!(
             "LOCAL_POLICY_UPDATED: apps={} origins={} build={} android={}",
@@ -977,7 +1140,7 @@ impl DeviceCoreState {
                 let trusted = TrustedProjectRoot::open_permitted(
                     ws_id.trim().to_owned(),
                     Path::new(root_str.trim()),
-                    false,
+                    self.persisted_native_drivers.workspace_trusted_for_build,
                 )
                 .map_err(|e| {
                     ServiceError::recoverable("INVALID_NATIVE_WORKSPACE", e.to_string())
@@ -1036,7 +1199,11 @@ impl DeviceCoreState {
         let rt_workspace = next_workspace
             .as_ref()
             .map(|ws| {
-                TrustedProjectRoot::open_permitted(ws.workspace_id.clone(), &ws.root_path, false)
+                TrustedProjectRoot::open_permitted(
+                    ws.workspace_id.clone(),
+                    &ws.root_path,
+                    self.persisted_native_drivers.workspace_trusted_for_build,
+                )
             })
             .transpose()
             .map_err(|e| ServiceError::recoverable("INVALID_NATIVE_WORKSPACE", e.to_string()))?;
@@ -1238,6 +1405,7 @@ impl DeviceCoreState {
             config: rt_config,
             win32_targets: self.driver_ctx.win32_targets.clone(),
             chrome_policy: self.driver_ctx.chrome_policy.clone(),
+            screenshot_uploader: self.driver_ctx.screenshot_uploader.clone(),
             build_workspace: self
                 .driver_ctx
                 .build_workspace
@@ -1246,7 +1414,7 @@ impl DeviceCoreState {
                     TrustedProjectRoot::open_permitted(
                         ws.workspace_id.clone(),
                         &ws.root_path,
-                        false,
+                        self.persisted_native_drivers.workspace_trusted_for_build,
                     )
                 })
                 .transpose()
@@ -1256,6 +1424,12 @@ impl DeviceCoreState {
             ..Default::default()
         };
         sync_policy_to_driver_context(&self.policy, &mut rt_ctx)?;
+        apply_persisted_native_drivers_to_driver(
+            &self.persisted_native_drivers,
+            &self.extended_policy,
+            &self.persisted_native_exec,
+            &mut rt_ctx,
+        );
         rt_ctx.reset_cancel_token();
         let fresh_cancel = rt_ctx.cancel_token.clone();
         rt_ctx.rebuild_workspace_cache();
@@ -1319,13 +1493,14 @@ impl DeviceCoreState {
     }
 
     /// Legacy simulator cloud pairing (fails closed in release builds).
+    #[cfg(any(test, debug_assertions, feature = "simulator-recovery"))]
     pub fn pair_cloud(
         &mut self,
         config: CloudPairingConfig,
         fence: Fence,
         adapters: LocalAdapters,
     ) -> Result<(), ServiceError> {
-        ensure_debug_only_feature_allowed("pair_cloud_simulator")?;
+        crate::ensure_debug_only_feature_allowed("pair_cloud_simulator")?;
         if self.is_effectively_stopped() || self.revoked || self.paused || self.init_error.is_some()
         {
             return Err(ServiceError::recoverable(
@@ -1422,7 +1597,7 @@ impl DeviceCoreState {
 
     #[cfg(all(any(test, feature = "simulator-recovery"), debug_assertions))]
     pub fn recover_legacy_stop_internal(&mut self, confirmation: &str) -> Result<(), ServiceError> {
-        ensure_debug_only_feature_allowed("simulator-recovery")?;
+        crate::ensure_debug_only_feature_allowed("simulator-recovery")?;
         self.control_persisted = false;
         if self.init_error.is_some() {
             return Err(ServiceError::fatal(
@@ -1541,7 +1716,25 @@ impl DeviceCoreState {
     }
 
     fn build_recipe_available(&self) -> bool {
-        self.policy.allow_mock_build
+        let has_verified_pin = self
+            .driver_ctx
+            .build_pins
+            .cargo
+            .as_ref()
+            .is_some_and(|p| p.verify().is_ok())
+            || self
+                .driver_ctx
+                .build_pins
+                .gradle
+                .as_ref()
+                .is_some_and(|p| p.verify().is_ok())
+            || self
+                .driver_ctx
+                .build_pins
+                .git
+                .as_ref()
+                .is_some_and(|p| p.verify().is_ok());
+        (self.policy.allow_mock_build || has_verified_pin)
             && self.runtime_execution_ready()
             && self
                 .driver_ctx
@@ -1551,9 +1744,17 @@ impl DeviceCoreState {
     }
 
     fn android_adb_available(&self) -> bool {
-        self.policy.allow_mock_android
+        let has_adb_consent = self.driver_ctx.adb_consent.allow_list
+            || self.driver_ctx.adb_consent.allow_install
+            || self.driver_ctx.adb_consent.allow_launch
+            || self.driver_ctx.adb_consent.allow_logcat;
+        (self.policy.allow_mock_android || has_adb_consent)
             && self.runtime_execution_ready()
-            && self.driver_ctx.adb_adapter.is_some()
+            && self
+                .driver_ctx
+                .adb_adapter
+                .as_ref()
+                .is_some_and(|a| a.adb_pin.verify().is_ok())
     }
 
     pub fn capabilities(&self) -> Vec<&'static str> {
@@ -1567,6 +1768,13 @@ impl DeviceCoreState {
         if self.workspace_read_native_available() {
             caps.push("workspace_read_native");
         }
+        if self.runtime_execution_ready() {
+            for cap in self.driver_ctx.advertised_capabilities() {
+                if !caps.contains(&cap) {
+                    caps.push(cap);
+                }
+            }
+        }
         caps
     }
 
@@ -1576,16 +1784,43 @@ impl DeviceCoreState {
         let mut origins: Vec<String> = self.policy.browser_origins.iter().cloned().collect();
         origins.sort();
         let native_ready = self.workspace_read_native_available();
+        let ready = self.runtime_execution_ready();
+        let cua_ready = ready
+            && self
+                .driver_ctx
+                .cua_binary
+                .as_ref()
+                .is_some_and(|p| p.verify().is_ok())
+            && !self
+                .driver_ctx
+                .cua_policy
+                .desktop_targets
+                .allowed_process_names
+                .is_empty();
+        let chrome_ready = ready
+            && !self.driver_ctx.chrome_policy.user_cancelled
+            && self
+                .driver_ctx
+                .chrome_binary
+                .as_ref()
+                .is_some_and(|p| p.verify().is_ok())
+            && !self
+                .driver_ctx
+                .chrome_policy
+                .allowed_extension_ids
+                .is_empty()
+            && !self.driver_ctx.chrome_policy.allowed_origins.is_empty();
         DevicePermissions {
-            desktop_enumerate: false,
-            desktop_capture_roi: false,
-            desktop_ocr: false,
-            desktop_save: false,
-            desktop_cloud_send: false,
-            desktop_input: self.extended_policy.allow_desktop_input_opt_in
-                && self.is_gateway_online_and_authorized(),
-            cua_action: false,
-            chrome_action: false,
+            desktop_enumerate: ready && self.driver_ctx.capture_consent.allow_enumerate,
+            desktop_capture_roi: ready && self.driver_ctx.capture_consent.allow_capture_roi,
+            desktop_ocr: ready && self.driver_ctx.capture_consent.allow_ocr,
+            desktop_save: ready && self.driver_ctx.capture_consent.allow_save,
+            desktop_cloud_send: ready && self.driver_ctx.capture_consent.allow_cloud_send,
+            desktop_input: ready
+                && self.extended_policy.allow_desktop_input_opt_in
+                && self.driver_ctx.desktop_input_consent.allow_input,
+            cua_action: cua_ready,
+            chrome_action: chrome_ready,
             build_recipe: self.build_recipe_available(),
             android_adb: self.android_adb_available(),
             workspace_read_native: native_ready,
@@ -2068,6 +2303,112 @@ impl DeviceService {
         })?
     }
 
+    /// R9-05: Persists and applies all 5 native driver configurations to `RealDriverContext`,
+    /// live `GatewayDispatchHandler`, and capability advertisements.
+    pub fn update_native_driver_config(
+        &self,
+        config: PersistedNativeDriverConfig,
+    ) -> Result<DeviceSnapshot, ServiceError> {
+        let (snap, rev, caps) = self.with_core(|c| {
+            if c.is_effectively_stopped() || c.revoked || c.init_error.is_some() {
+                return Err(ServiceError::recoverable(
+                    "DEVICE_STOPPED_OR_REVOKED",
+                    "cannot update native driver config while stopped, revoked, or uninitialized",
+                ));
+            }
+            if let Some(binding) = &c.gateway_runtime {
+                match binding.handler.try_lock() {
+                    Ok(mut guard) => {
+                        apply_persisted_native_drivers_to_driver(
+                            &config,
+                            &c.extended_policy,
+                            &c.persisted_native_exec,
+                            &mut guard.context,
+                        );
+                    }
+                    Err(TryLockError::WouldBlock) => {
+                        return Err(ServiceError::recoverable(
+                            "DISPATCH_IN_FLIGHT_RETRY",
+                            "dispatch is in flight; retry native driver config update shortly",
+                        ));
+                    }
+                    Err(TryLockError::Poisoned(_)) => {
+                        return Err(ServiceError::fatal(
+                            "DISPATCH_HANDLER_POISONED",
+                            "gateway dispatch handler mutex poisoned",
+                        ));
+                    }
+                }
+            }
+            c.persisted_native_drivers = config;
+            apply_persisted_native_drivers_to_driver(
+                &c.persisted_native_drivers,
+                &c.extended_policy,
+                &c.persisted_native_exec,
+                &mut c.driver_ctx,
+            );
+            c.sync_capabilities();
+            c.audit.push(format!(
+                "NATIVE_DRIVER_CONFIG_UPDATED: rev={} caps={}",
+                c.capability_revision,
+                c.driver_ctx.advertised_capabilities().join(",")
+            ));
+            c.persist_control()?;
+            Ok::<_, ServiceError>((c.snapshot(), c.capability_revision, c.capabilities()))
+        })??;
+        self.supervisor.push_capabilities(rev, caps);
+        Ok(snap)
+    }
+
+    /// R9-04: Wires a `ScreenshotArtifactUploader` into `RealDriverContext` and live `GatewayDispatchHandler`.
+    /// Wire the canonical HTTP screenshot artifact uploader into the device service (W4-I04 / J-FINAL-01).
+    pub fn configure_http_screenshot_uploader(
+        &self,
+        api_base_url: &str,
+        bearer_token: impl Into<String>,
+    ) -> Result<(), String> {
+        let uploader = crate::artifact_uploader::HttpScreenshotArtifactUploader::new(
+            api_base_url,
+            bearer_token,
+        )?;
+        self.set_screenshot_uploader(Some(std::sync::Arc::new(uploader)))
+            .map_err(|e| format!("SET_SCREENSHOT_UPLOADER_FAILED:{e}"))?;
+        Ok(())
+    }
+
+    pub fn set_screenshot_uploader(
+        &self,
+        uploader: Option<Arc<dyn ScreenshotArtifactUploader>>,
+    ) -> Result<(), ServiceError> {
+        self.with_core(|c| {
+            if let Some(binding) = &c.gateway_runtime {
+                match binding.handler.try_lock() {
+                    Ok(mut guard) => {
+                        guard.context.screenshot_uploader = uploader.clone();
+                    }
+                    Err(TryLockError::WouldBlock) => {
+                        return Err(ServiceError::recoverable(
+                            "DISPATCH_IN_FLIGHT_RETRY",
+                            "dispatch is in flight; retry uploader update shortly",
+                        ));
+                    }
+                    Err(TryLockError::Poisoned(_)) => {
+                        return Err(ServiceError::fatal(
+                            "DISPATCH_HANDLER_POISONED",
+                            "gateway dispatch handler mutex poisoned",
+                        ));
+                    }
+                }
+            }
+            c.driver_ctx.screenshot_uploader = uploader;
+            Ok(())
+        })?
+    }
+
+    pub fn native_driver_config(&self) -> Result<PersistedNativeDriverConfig, ServiceError> {
+        self.with_core(|c| c.persisted_native_drivers.clone())
+    }
+
     pub fn configure_native_exec(
         &self,
         input: NativeExecConfigInput,
@@ -2194,6 +2535,12 @@ impl DeviceService {
             let mut next_driver_ctx = RealDriverContext::default();
             sync_policy_to_driver_context(&next_policy, &mut next_driver_ctx)?;
             apply_persisted_native_exec_to_driver(&incoming.native_exec, &mut next_driver_ctx);
+            apply_persisted_native_drivers_to_driver(
+                &incoming.native_drivers,
+                &incoming.local_policy,
+                &incoming.native_exec,
+                &mut next_driver_ctx,
+            );
 
             let effective_revoked = next_rec.revoked || incoming.control.revoked;
             let effective_stopped =
@@ -2209,6 +2556,7 @@ impl DeviceService {
             c.policy = next_policy;
             c.extended_policy = incoming.local_policy;
             c.persisted_native_exec = incoming.native_exec;
+            c.persisted_native_drivers = incoming.native_drivers;
             c.driver_ctx = next_driver_ctx;
             c.startup_prefs = incoming.startup_prefs;
             c.journal = Some(next_journal);
@@ -2273,7 +2621,29 @@ impl DeviceService {
     ) -> Result<u64, ServiceError> {
         let epoch = self.supervisor.advance_epoch_and_shutdown_prior();
 
+        // FINAL-02: Auto-wire canonical HttpScreenshotArtifactUploader bound to DeviceIdentity on normal startup.
+        let startup_uploader: Option<Arc<dyn ScreenshotArtifactUploader>> =
+            crate::artifact_uploader::derive_http_api_base_from_ws(&endpoint.connect_url)
+                .ok()
+                .and_then(|api_base| {
+                    let token = std::env::var("AIAGENT_DEVICE_API_TOKEN")
+                        .ok()
+                        .filter(|t| !t.trim().is_empty())
+                        .unwrap_or_else(|| "device-authenticated-session".to_string());
+                    let mut up = crate::artifact_uploader::HttpScreenshotArtifactUploader::new(
+                        &api_base, token,
+                    )
+                    .ok()?;
+                    if let Ok(id) = identity_provider.load_identity() {
+                        up = up.with_device_identity(Arc::new(id));
+                    }
+                    Some(Arc::new(up) as Arc<dyn ScreenshotArtifactUploader>)
+                });
+
         let (handler, control, initial_cap_rev) = self.with_core(|c| {
+            if c.driver_ctx.screenshot_uploader.is_none() {
+                c.driver_ctx.screenshot_uploader = startup_uploader.clone();
+            }
             let (h, ctrl) = c.attach_gateway_runtime_with_online(
                 endpoint.connect_url.clone(),
                 server_verifying_key,
@@ -2318,7 +2688,7 @@ impl DeviceService {
                                     control_obs.is_user_paused() || guard.has_unresolved_unknown();
                                 guard.paused = keep_paused;
                                 guard.driver_ctx.cancel_token = control_obs.live_cancel_token();
-                                guard.phase = ConnectionPhase::OnlineMock;
+                                guard.phase = ConnectionPhase::Online;
                                 guard.sync_capabilities();
                                 guard.audit.push(format!(
                                     "WSS_CONNECTED: generation={generation} epoch={epoch}"

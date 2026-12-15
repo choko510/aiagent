@@ -1,0 +1,116 @@
+{
+  "wave": 4,
+  "codeHeadSha": "de4f7beeb7231fa6219b969515b8bc8ba17112a5",
+  "verdict": "PASS",
+  "internalP0Count": 0,
+  "internalP1Count": 0,
+  "reviewers": [
+    {
+      "reviewer": "Independent Adversarial Reviewer A",
+      "scope": "Software Factory (E-FINAL-01/02/03), Unified Root Budget, Privacy Inventory, Migrations 0001..0077 & Cargo.lock",
+      "rounds": [
+        {
+          "round": 1,
+          "head": "5e51bec4",
+          "verdict": "FAIL",
+          "p0": 5,
+          "p1": 5,
+          "remediatedIn": "3884f221"
+        },
+        {
+          "round": 2,
+          "head": "3884f221",
+          "verdict": "FAIL",
+          "p0": 1,
+          "p1": 1,
+          "findings": [
+            "R2-P0-1",
+            "R2-P1-1"
+          ],
+          "remediatedIn": "5b88ed29"
+        },
+        {
+          "round": 3,
+          "head": "5b88ed29",
+          "verdict": "PASS",
+          "p0": 0,
+          "p1": 0,
+          "nonBlockingNotes": [
+            "R2-INFO-1",
+            "P2-1",
+            "P2-2"
+          ]
+        }
+      ],
+      "finalVerdict": "PASS"
+    },
+    {
+      "reviewer": "Independent Adversarial Reviewer B",
+      "scope": "External Channels (H-FINAL-01/02), Telegram Outbox, Gmail Relay Vault RPC, X Monitoring, Event->Task->Notification",
+      "rounds": [
+        {
+          "round": 1,
+          "head": "5e51bec4",
+          "verdict": "FAIL",
+          "p0": 2,
+          "p1": 3,
+          "findings": [
+            "B-P0-1",
+            "B-P0-2",
+            "B-P1-1",
+            "B-P1-2",
+            "B-P1-3"
+          ],
+          "remediatedIn": "3884f221"
+        },
+        {
+          "round": 2,
+          "head": "3884f221",
+          "verdict": "PASS",
+          "p0": 0,
+          "p1": 0,
+          "nonBlockingNotes": [
+            "B-P2-3 (also resolved in 5b88ed29)"
+          ]
+        }
+      ],
+      "finalVerdict": "PASS"
+    },
+    {
+      "reviewer": "Independent Adversarial Reviewer C",
+      "scope": "Device Routing & Handoff (J-FINAL-01/02), Packaging, Rust-only/Windows-only constraints, core-2g posture",
+      "rounds": [
+        {
+          "round": 1,
+          "head": "5e51bec4",
+          "verdict": "PASS",
+          "p0": 0,
+          "p1": 0
+        }
+      ],
+      "finalVerdict": "PASS"
+    },
+    {
+      "reviewer": "Scoped Independent Security Auditor (Final Merge Gate Hotfix FINAL-01..03)",
+      "scope": "Scoped re-audit of git diff 27f6b16f..92d1067b (FINAL-01 Production Tournament & Canonical Git Patch, FINAL-02 Signed Screenshot Evidence & 2-Process Handoff, FINAL-03 Real Cloud Cell & Optional Dev Cell Toolchain CI, Hard Constraints)",
+      "rounds": [
+        {
+          "round": 1,
+          "head": "92d1067b0af4e49baf04fbf34895ef7ec3bc2600",
+          "followUpCiClippyHead": "de4f7beeb7231fa6219b969515b8bc8ba17112a5",
+          "verdict": "PASS",
+          "p0": 0,
+          "p1": 0,
+          "nonBlockingNotes": [
+            "P2: GatewayGitAuthorityAdapter.prepare_patch emits new-file unified diffs (non-blocking; follow-up for existing-file edits)",
+            "P2: HttpScreenshotArtifactUploader plaintext TCP & default RunFence (fail-closed; follow-up for TLS & per-dispatch RunFence propagation)",
+            "P3: Pipe-delimited receipt canonicalization for window metadata (non-blocking; Ed25519 key required)"
+          ]
+        }
+      ],
+      "finalVerdict": "PASS"
+    }
+  ],
+  "auditedHotfixSha": "92d1067b0af4e49baf04fbf34895ef7ec3bc2600",
+  "previousReviewedHeadSha": "27f6b16ff23d10835b87bb61dda86ab902327c12"
+}

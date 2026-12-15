@@ -11,6 +11,7 @@ compile_error!("integration-fixture must not be enabled in release builds");
 #[cfg(all(feature = "simulator-recovery", not(debug_assertions)))]
 compile_error!("simulator-recovery must not be enabled in release builds");
 
+pub mod artifact_uploader;
 pub mod dto;
 pub mod ipc_server;
 pub mod lifecycle;

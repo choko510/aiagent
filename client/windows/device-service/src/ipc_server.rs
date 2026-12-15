@@ -1491,6 +1491,43 @@ impl DeviceIpcServer {
                 }
             }
 
+            IpcCommand::ConfigureNativeDrivers(val) => {
+                match serde_json::from_value::<crate::store::PersistedNativeDriverConfig>(
+                    val.clone(),
+                ) {
+                    Ok(cfg) => match self.service.update_native_driver_config(cfg) {
+                        Ok(_) => {
+                            let snap = self.build_snapshot(now_ms);
+                            let events = vec![
+                                self.make_audit_event(
+                                    now_ms,
+                                    "configure_native_drivers",
+                                    "ok",
+                                    "native driver configuration updated",
+                                ),
+                                IpcEvent::SnapshotUpdated(Box::new(snap)),
+                            ];
+                            (
+                                CommandResult::Ok(CommandAck::Accepted {
+                                    message: "native driver configuration updated".to_owned(),
+                                }),
+                                events,
+                                false,
+                            )
+                        }
+                        Err(e) => (self.svc_err(e), Vec::new(), false),
+                    },
+                    Err(e) => (
+                        self.svc_err(ServiceError::recoverable(
+                            "INVALID_NATIVE_DRIVER_CONFIG",
+                            format!("invalid native driver config payload: {e}"),
+                        )),
+                        Vec::new(),
+                        false,
+                    ),
+                }
+            }
+
             IpcCommand::Pause { reason } => match self.service.pause_local() {
                 Ok(_) => {
                     let snap = self.build_snapshot(now_ms);

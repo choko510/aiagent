@@ -187,6 +187,10 @@ class ExecutionEvidence:
     timed_out: bool | None = None
     truncated: bool | None = None
     snapshot_revision: int | None = None
+    duration_ms: float | None = None
+    cpu_ms: float | None = None
+    max_rss_bytes: int | None = None
+    output_bytes: int | None = None
 
     def __post_init__(self) -> None:
         require_digest(self.artifact_sha256)
@@ -209,6 +213,18 @@ class ExecutionEvidence:
             type(self.snapshot_revision) is not int or self.snapshot_revision < 1
         ):
             raise InvalidEvidence("invalid execution snapshot revision")
+        if self.duration_ms is not None and (
+            isinstance(self.duration_ms, bool) or not isinstance(self.duration_ms, int | float) or self.duration_ms < 0
+        ):
+            raise InvalidEvidence("invalid execution duration_ms")
+        if self.cpu_ms is not None and (
+            isinstance(self.cpu_ms, bool) or not isinstance(self.cpu_ms, int | float) or self.cpu_ms < 0
+        ):
+            raise InvalidEvidence("invalid execution cpu_ms")
+        if self.max_rss_bytes is not None and (type(self.max_rss_bytes) is not int or self.max_rss_bytes < 0):
+            raise InvalidEvidence("invalid execution max_rss_bytes")
+        if self.output_bytes is not None and (type(self.output_bytes) is not int or self.output_bytes < 0):
+            raise InvalidEvidence("invalid execution output_bytes")
 
 
 @dataclass(frozen=True)

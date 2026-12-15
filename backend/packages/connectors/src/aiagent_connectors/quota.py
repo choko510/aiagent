@@ -25,7 +25,7 @@ import uuid
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
-from typing import Any, Literal, Protocol, runtime_checkable
+from typing import Any, ClassVar, Literal, Protocol, runtime_checkable
 
 from .contracts import ConnectorError
 
@@ -1252,6 +1252,44 @@ class PostgresConnectorQuotaLedger:
             (tenant_id, root_run_id),
         ).fetchone()
         spent = int(_row_val(spend_row, "spent", 0) or 0)
+        # W4-I02 / E-FINAL-02: Consult canonical unified_root_budget_state so Dev, Model, and
+        # Connector reservations and UNKNOWN states are enforced under the same root run cap.
+        try:
+            fn_ok = conn.execute(
+                "SELECT to_regprocedure('agent.unified_root_budget_state(uuid,uuid)') IS NOT NULL AS ok"
+            ).fetchone()
+            if fn_ok is not None and bool(_row_val(fn_ok, "ok", 0)):
+                urow = conn.execute(
+                    "SELECT dev_reserved_micro_usd, dev_settled_micro_usd, dev_unknown_count,"
+                    "       connector_reserved_micro_usd, connector_settled_micro_usd, connector_unknown_count,"
+                    "       model_unknown_count, cost_usage_settled_micro_usd"
+                    "  FROM agent.unified_root_budget_state(%s::uuid, %s::uuid)",
+                    (tenant_id, root_run_id),
+                ).fetchone()
+                if urow is not None:
+                    if (
+                        int(_row_val(urow, "dev_unknown_count", 2) or 0) > 0
+                        or int(_row_val(urow, "connector_unknown_count", 5) or 0) > 0
+                        or int(_row_val(urow, "model_unknown_count", 6) or 0) > 0
+                    ):
+                        raise QuotaExceededError(
+                            "RUN_BUDGET_UNKNOWN_SETTLEMENT",
+                            "root run has active UNKNOWN budget settlement; new paid connector calls blocked",
+                        )
+                    dev_res = max(0, int(_row_val(urow, "dev_reserved_micro_usd", 0) or 0))
+                    dev_set = max(0, int(_row_val(urow, "dev_settled_micro_usd", 1) or 0))
+                    conn_res = max(0, int(_row_val(urow, "connector_reserved_micro_usd", 3) or 0))
+                    conn_set = max(0, int(_row_val(urow, "connector_settled_micro_usd", 4) or 0))
+                    cost_set = max(0, int(_row_val(urow, "cost_usage_settled_micro_usd", 7) or 0))
+                    unified_committed = max(cost_set, dev_set) + conn_set + dev_res + conn_res
+                    spent = max(spent, unified_committed)
+        except QuotaExceededError:
+            raise
+        except Exception as exc:
+            raise QuotaExceededError(
+                "RUN_BUDGET_UNAVAILABLE",
+                f"unified root budget state check failed (fail-closed): {type(exc).__name__}",
+            ) from exc
         if spent + requested_cost_micro_usd > cap:
             raise QuotaExceededError(
                 "RUN_BUDGET_EXCEEDED",
@@ -1418,6 +1456,23 @@ class PostgresConnectorQuotaLedger:
 
         eff_root_run_id = _normalize_optional_str(root_run_id) or clean_run_id
         with self._tx(tenant) as conn:
+            if eff_root_run_id is not None and not _normalize_optional_str(root_run_id):
+                cur_rid = eff_root_run_id
+                seen_rids = {cur_rid}
+                for _ in range(16):
+                    prow = conn.execute(
+                        "SELECT parent_run_id FROM agent.subagent_delegations"
+                        " WHERE tenant_id = %s::uuid AND child_run_id = %s::uuid LIMIT 1",
+                        (tenant, cur_rid),
+                    ).fetchone()
+                    if prow is None:
+                        break
+                    prid = str(_row_val(prow, "parent_run_id", 0) or "")
+                    if not prid or prid in seen_rids:
+                        break
+                    seen_rids.add(prid)
+                    cur_rid = prid
+                eff_root_run_id = cur_rid
             self._acquire_locks(
                 conn,
                 tenant_id=tenant,
@@ -1949,3 +2004,265 @@ __all__ = [
     "estimate_cost_micro_usd",
     "load_quota_policies_from_env",
 ]
+
+
+class CampFQuotaPort:
+    """Canonical CAMP-F Quota Port adapter backed by PostgresConnectorQuotaLedger (R8-02 / R8-07).
+
+    Provides per-operation reserve/settle/release/cooldown and backward-compatible check_and_consume
+    without introducing any duplicate budget or quota authority.
+    """
+
+    # Explicitly free operations allowed to carry 0 micro-USD cost even on mixed providers (R9-04).
+    EXPLICIT_FREE_OPERATIONS: ClassVar[frozenset[str]] = frozenset(
+        {
+            "gmail.history.list",
+            "gmail.messages.get",
+            "gmail.profile.get",
+            "gmail.oauth.refresh",
+            "telegram.getUpdates",
+            "telegram.sendMessage",
+            "telegram.setWebhook",
+            "telegram.deleteWebhook",
+            "x_monitor.twifork",
+            "x_monitor.twscrape",
+            "x.local_cache_read",
+        }
+    )
+
+    DEFAULT_CHANNEL_POLICIES: ClassVar[dict[str, ConnectorQuotaPolicy]] = {
+        "google_gmail": ConnectorQuotaPolicy(
+            provider_id="google_gmail",
+            window_seconds=60,
+            max_calls=120,
+            max_units=600,
+            max_cost_micro_usd=0,
+            billing_tier="free",
+        ),
+        "telegram_bot": ConnectorQuotaPolicy(
+            provider_id="telegram_bot",
+            window_seconds=60,
+            max_calls=180,
+            max_units=180,
+            max_cost_micro_usd=0,
+            billing_tier="free",
+        ),
+        "official_x_api": ConnectorQuotaPolicy(
+            provider_id="official_x_api",
+            window_seconds=900,
+            max_calls=60,
+            max_units=600,
+            max_cost_micro_usd=500_000,
+            billing_tier="commercial",
+            cost_per_call_micro_usd=5_000,
+            contract_ceiling_known=True,
+        ),
+        "twifork": ConnectorQuotaPolicy(
+            provider_id="twifork",
+            window_seconds=900,
+            max_calls=120,
+            max_units=1200,
+            max_cost_micro_usd=0,
+            billing_tier="free",
+        ),
+        "twscrape": ConnectorQuotaPolicy(
+            provider_id="twscrape",
+            window_seconds=900,
+            max_calls=60,
+            max_units=600,
+            max_cost_micro_usd=0,
+            billing_tier="free",
+        ),
+        "x_research": ConnectorQuotaPolicy(
+            provider_id="x_research",
+            window_seconds=900,
+            max_calls=120,
+            max_units=1200,
+            max_cost_micro_usd=500_000,
+            billing_tier="commercial",
+            cost_per_call_micro_usd=2_500,
+            contract_ceiling_known=True,
+        ),
+    }
+
+    def __init__(
+        self,
+        ledger: ConnectorQuotaLedger,
+        *,
+        policies: Mapping[str, ConnectorQuotaPolicy] | None = None,
+        profile: str | None = None,
+        allow_unknown_provider_fallback: bool = False,
+    ) -> None:
+        self._ledger = ledger
+        self._policies: dict[str, ConnectorQuotaPolicy] = dict(self.DEFAULT_CHANNEL_POLICIES)
+        if policies:
+            self._policies.update(policies)
+        self._profile = (
+            (profile if profile is not None else os.environ.get("AIAGENT_PROFILE", "development")).strip().lower()
+        )
+        self._allow_unknown_provider_fallback = bool(allow_unknown_provider_fallback)
+
+    @property
+    def ledger(self) -> ConnectorQuotaLedger:
+        return self._ledger
+
+    def policy_for(self, provider_id: str) -> ConnectorQuotaPolicy:
+        if provider_id in self._policies:
+            return self._policies[provider_id]
+        # R9-04: Never silently fall back to a free quota policy for unknown providers in production!
+        if self._profile == "production" or not self._allow_unknown_provider_fallback:
+            raise QuotaPolicyError(
+                "UNKNOWN_QUOTA_PROVIDER_POLICY",
+                f"no registered CAMP-F quota policy for provider {provider_id!r}",
+            )
+        return ConnectorQuotaPolicy(
+            provider_id=provider_id,
+            window_seconds=60,
+            max_calls=60,
+            max_units=300,
+            max_cost_micro_usd=0,
+            billing_tier="free",
+        )
+
+    def reserve_operation(
+        self,
+        *,
+        tenant_id: str,
+        owner_user_id: str,
+        workspace_id: str,
+        provider_id: str,
+        operation_id: str,
+        units: int = 1,
+        cost_micro_usd: int = 0,
+        root_run_id: str | None = None,
+        credential_scope_key: str = "",
+        now: datetime | None = None,
+    ) -> QuotaReservation:
+        pol = self.policy_for(provider_id)
+        if (
+            pol.billing_tier == "commercial"
+            and int(cost_micro_usd) <= 0
+            and operation_id not in self.EXPLICIT_FREE_OPERATIONS
+        ):
+            raise QuotaPolicyError(
+                "QUOTA_COMMERCIAL_ZERO_COST_FORBIDDEN",
+                f"commercial provider {provider_id!r} operation {operation_id!r} requires positive cost_micro_usd",
+            )
+        return self._ledger.reserve(
+            policy=pol,
+            tenant_id=tenant_id,
+            owner_user_id=owner_user_id,
+            workspace_id=workspace_id,
+            provider_id=provider_id,
+            operation_id=operation_id,
+            credential_scope_key=credential_scope_key,
+            root_run_id=root_run_id,
+            requested_calls=1,
+            requested_units=max(0, int(units)),
+            requested_cost_micro_usd=max(0, int(cost_micro_usd)),
+            now=now,
+        )
+
+    def settle(
+        self,
+        reservation_id: str,
+        *,
+        tenant_id: str,
+        actual_units: int = 1,
+        actual_cost_micro_usd: int = 0,
+        unknown_outcome: bool = False,
+        now: datetime | None = None,
+    ) -> QuotaSettlement:
+        if unknown_outcome:
+            return self._ledger.mark_unknown_consumed(
+                reservation_id,
+                tenant_id=tenant_id,
+                now=now,
+            )
+        return self._ledger.settle(
+            reservation_id,
+            tenant_id=tenant_id,
+            actual_calls=1,
+            actual_units=max(0, int(actual_units)),
+            actual_cost_micro_usd=max(0, int(actual_cost_micro_usd)),
+            now=now,
+        )
+
+    def release(
+        self,
+        reservation_id: str,
+        *,
+        tenant_id: str,
+        pre_send_confirmed: bool = True,
+        now: datetime | None = None,
+    ) -> QuotaSettlement:
+        return self._ledger.release(
+            reservation_id,
+            tenant_id=tenant_id,
+            confirmed_pre_send_failure=pre_send_confirmed,
+            now=now,
+        )
+
+    def record_cooldown(
+        self,
+        *,
+        tenant_id: str,
+        provider_id: str,
+        operation_id: str | None,
+        retry_after_seconds: int,
+        credential_scope_key: str = "",
+        now: datetime | None = None,
+    ) -> None:
+        self._ledger.record_cooldown(
+            tenant_id=tenant_id,
+            provider_id=provider_id,
+            operation_id=operation_id,
+            credential_scope_key=credential_scope_key,
+            retry_after_seconds=max(1, int(retry_after_seconds)),
+            now=now,
+        )
+
+    def check_and_consume(
+        self,
+        *,
+        tenant_id: str,
+        owner_user_id: str,
+        provider: str,
+        units: int = 1,
+        workspace_id: str = "",
+        operation_id: str = "poll",
+        cost_micro_usd: int = 0,
+        root_run_id: str | None = None,
+        credential_scope_key: str = "",
+        now: datetime | None = None,
+    ) -> tuple[bool, int | None]:
+        ws = workspace_id or owner_user_id
+        try:
+            res = self.reserve_operation(
+                tenant_id=tenant_id,
+                owner_user_id=owner_user_id,
+                workspace_id=ws,
+                provider_id=provider,
+                operation_id=operation_id,
+                units=units,
+                cost_micro_usd=cost_micro_usd,
+                root_run_id=root_run_id,
+                credential_scope_key=credential_scope_key,
+                now=now,
+            )
+            self.settle(
+                res.reservation_id,
+                tenant_id=tenant_id,
+                actual_units=units,
+                actual_cost_micro_usd=cost_micro_usd,
+                now=now,
+            )
+            return True, None
+        except QuotaCooldownError as exc:
+            retry_s = 60
+            if exc.retry_after_at is not None:
+                delta = int((exc.retry_after_at - _utc_now(now)).total_seconds())
+                retry_s = max(1, delta)
+            return False, retry_s
+        except QuotaError:
+            return False, 60

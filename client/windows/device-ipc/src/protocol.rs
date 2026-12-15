@@ -579,6 +579,7 @@ pub enum IpcCommand {
     },
     ConfigureLocalPolicy(LocalPolicyConfig),
     ConfigureNativeExec(NativeExecConfig),
+    ConfigureNativeDrivers(serde_json::Value),
     Pause {
         reason: Option<String>,
     },
@@ -643,6 +644,7 @@ impl IpcCommand {
             Self::DisconnectGateway { .. } => "disconnect_gateway",
             Self::ConfigureLocalPolicy(_) => "configure_local_policy",
             Self::ConfigureNativeExec(_) => "configure_native_exec",
+            Self::ConfigureNativeDrivers(_) => "configure_native_drivers",
             Self::Pause { .. } => "pause",
             Self::Resume => "resume",
             Self::EmergencyStop { .. } => "emergency_stop",

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import json
 import secrets
 import uuid
 from contextlib import contextmanager
@@ -398,7 +399,10 @@ class AgentPostgresDeviceStore:
                     )
                     conn.execute(
                         "UPDATE agent.device_identities"
-                        " SET online=true, last_seen_at=now(), updated_at=now()"
+                        " SET online=true,"
+                        "     presence_lease_expires_at=now() + make_interval(secs => 120),"
+                        "     last_seen_at=now(),"
+                        "     updated_at=now()"
                         " WHERE tenant_id=%s AND owner_user_id=%s AND id=%s",
                         (tenant, owner, str(identity_id)),
                     )
@@ -416,6 +420,78 @@ class AgentPostgresDeviceStore:
                 )
         if not accepted:
             raise ConnectionRejected()
+
+    def persist_capabilities(
+        self,
+        tenant: str,
+        owner: str,
+        device_id: str,
+        *,
+        revision: int,
+        capabilities: list[str],
+        lease_ttl_s: int = 120,
+        connection_generation: int | None = None,
+        restore_incarnation: int | None = None,
+        device_claim_epoch: int | None = None,
+        revocation_generation: int | None = None,
+    ) -> bool:
+        """Persist live WSS CAPABILITY_UPDATE with epoch fencing and same-revision conflict detection."""
+        clean_caps = sorted({str(c).strip() for c in capabilities if str(c).strip()})
+        cap_digest = hashlib.sha256(
+            json.dumps({"capabilities": clean_caps}, sort_keys=True, separators=(",", ":")).encode("utf-8")
+        ).hexdigest()
+        with self._tx(tenant, owner) as conn:
+            row = conn.execute(
+                "SELECT di.id, di.revoked, di.emergency_stopped, di.capability_revision,"
+                "       di.capability_digest, di.connection_generation, di.device_claim_epoch,"
+                "       di.revocation_generation, di.authority_incarnation"
+                " FROM agent.device_identities di"
+                " WHERE di.tenant_id=%s AND di.owner_user_id=%s AND di.device_id=%s FOR UPDATE",
+                (tenant, owner, device_id),
+            ).fetchone()
+            if row is None or row["revoked"] or row["emergency_stopped"]:
+                return False
+            if connection_generation is not None and int(connection_generation) != int(row["connection_generation"]):
+                return False
+            if device_claim_epoch is not None and int(device_claim_epoch) != int(row["device_claim_epoch"]):
+                return False
+            if revocation_generation is not None and int(revocation_generation) != int(row["revocation_generation"]):
+                return False
+            if (
+                restore_incarnation is not None
+                and row["authority_incarnation"] is not None
+                and int(restore_incarnation) != int(row["authority_incarnation"])
+            ):
+                return False
+            cur_rev = int(row["capability_revision"])
+            if int(revision) < cur_rev:
+                return False
+            if int(revision) == cur_rev:
+                existing_digest = row.get("capability_digest")
+                if existing_digest is not None and str(existing_digest) != cap_digest:
+                    return False
+                # Identical content for same revision -> idempotent refresh of presence lease
+            conn.execute(
+                "UPDATE agent.device_identities"
+                " SET advertised_capabilities=%s,"
+                "     capability_revision=%s,"
+                "     capability_digest=%s,"
+                "     presence_lease_expires_at=now() + make_interval(secs => %s),"
+                "     online=true,"
+                "     last_seen_at=now(),"
+                "     updated_at=now()"
+                " WHERE tenant_id=%s AND owner_user_id=%s AND device_id=%s",
+                (
+                    clean_caps,
+                    int(revision),
+                    cap_digest,
+                    max(1, min(int(lease_ttl_s), 3600)),
+                    tenant,
+                    owner,
+                    device_id,
+                ),
+            )
+        return True
 
     def disconnect(self, tenant_hint: str, owner_hint: str, identity_id: uuid.UUID, channel: ConnectionChannel) -> None:
         if not channel._close(tenant_hint, owner_hint, identity_id):

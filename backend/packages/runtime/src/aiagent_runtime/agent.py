@@ -116,6 +116,7 @@ class GatewayRejected(Exception):
 class Gateways:
     model: RpcClient
     tool: RpcClient
+    sandbox_receipt_reader: Any = None
 
 
 @dataclass

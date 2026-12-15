@@ -1,7 +1,7 @@
 # Multi-stage React-free Rust/WASM Web Client builder (R10)
 # Compatible with PR #169 Docker-first self-hosting (zero Node.js / npm / React).
 # Supports both linux/amd64 and linux/arm64 hosts via TARGETARCH.
-FROM rust:1-slim-bookworm AS rust-web-builder
+FROM rust:1-slim-bookworm@sha256:e7e97f5b70b6b2ddad4aa07a235d2cf56863618ea254483aebf9e93fbac6f3bc AS rust-web-builder
 
 ARG WASM_BINDGEN_VERSION=0.2.130
 ARG TARGETARCH
@@ -13,14 +13,19 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && ARCH="${TARGETARCH:-$(dpkg --print-architecture)}" \
     && if [ "${ARCH}" = "amd64" ]; then \
          WB_TARGET="x86_64-unknown-linux-musl"; \
+         WB_SHA256="9687f3bb551b9f66f37ed32a40d7913a00f7962db653054e56857bc306c3227f"; \
        elif [ "${ARCH}" = "arm64" ]; then \
          WB_TARGET="aarch64-unknown-linux-musl"; \
+         WB_SHA256="99ffc93ce80081b91632e2b539b782821a8f3439ab0fddc645287462b2f55d3d"; \
        else \
          WB_TARGET=""; \
+         WB_SHA256=""; \
        fi \
-    && if [ -n "${WB_TARGET}" ] && curl -fsSL "https://github.com/wasm-bindgen/wasm-bindgen/releases/download/${WASM_BINDGEN_VERSION}/wasm-bindgen-${WASM_BINDGEN_VERSION}-${WB_TARGET}.tar.gz" \
-         | tar -xz -C /usr/local/bin --strip-components=1 "wasm-bindgen-${WASM_BINDGEN_VERSION}-${WB_TARGET}/wasm-bindgen"; then \
-         true; \
+    && if [ -n "${WB_TARGET}" ]; then \
+         curl -fsSL -o /tmp/wasm-bindgen.tar.gz "https://github.com/wasm-bindgen/wasm-bindgen/releases/download/${WASM_BINDGEN_VERSION}/wasm-bindgen-${WASM_BINDGEN_VERSION}-${WB_TARGET}.tar.gz" \
+         && echo "${WB_SHA256}  /tmp/wasm-bindgen.tar.gz" | sha256sum -c - \
+         && tar -xzf /tmp/wasm-bindgen.tar.gz -C /usr/local/bin --strip-components=1 "wasm-bindgen-${WASM_BINDGEN_VERSION}-${WB_TARGET}/wasm-bindgen" \
+         && rm -f /tmp/wasm-bindgen.tar.gz; \
        else \
          cargo install --locked wasm-bindgen-cli --version "${WASM_BINDGEN_VERSION}" --root /usr/local; \
        fi \

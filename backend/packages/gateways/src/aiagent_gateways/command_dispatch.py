@@ -50,7 +50,7 @@ class AuthorizedCommandExecutor:
         timeout_seconds: float = 40.0,
         ntlint_dry_run: NtlintDryRunRecipe | None = None,
     ) -> None:
-        if config.profile() == "production":
+        if not config.development_production_allowed():
             raise RuntimeError("command execution requires production toolchain attestation")
         if not 0 < timeout_seconds <= 40 or len(receipt_key) < 32:
             raise ValueError("invalid command executor configuration")

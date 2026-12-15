@@ -7,7 +7,7 @@ import json
 import uuid
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import UTC, datetime
 from enum import StrEnum
 from typing import Any
 
@@ -226,6 +226,7 @@ class FeedbackLearningStore:
         consumer_task_id: str,
     ) -> dict[str, FeedbackEntry]:
         """Deterministically resolve active feedback for the exact scope chain (most specific scope wins)."""
+        now = datetime.now(UTC)
         resolved: dict[str, FeedbackEntry] = {}
         ordered_scopes = sorted(scopes.items(), key=lambda kv: _SCOPE_PRECEDENCE[kv[0]])
         for scope, scope_id in ordered_scopes:
@@ -237,6 +238,16 @@ class FeedbackLearningStore:
                 if not latest.active or latest.revoked_at is not None:
                     resolved.pop(latest.key, None)
                     continue
+                if latest.expires_at is not None:
+                    exp_dt = (
+                        latest.expires_at
+                        if isinstance(latest.expires_at, datetime)
+                        else datetime.fromisoformat(str(latest.expires_at).replace("Z", "+00:00"))
+                    )
+                    if exp_dt.tzinfo is None:
+                        exp_dt = exp_dt.replace(tzinfo=UTC)
+                    if exp_dt <= now:
+                        continue
                 resolved[latest.key] = latest
         for entry in resolved.values():
             self._applications.append(

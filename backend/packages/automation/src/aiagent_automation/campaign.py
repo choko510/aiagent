@@ -86,6 +86,14 @@ class StopPolicy:
         ):
             raise Rejected("BAD_DAILY_COST_LIMIT")
         parse_utc(self.deadline_utc)
+        if not isinstance(self.timezone_id, str) or not self.timezone_id.strip():
+            raise Rejected("BAD_TIMEZONE")
+        from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+        try:
+            ZoneInfo(self.timezone_id)
+        except (ZoneInfoNotFoundError, ValueError, KeyError) as exc:
+            raise Rejected(f"BAD_TIMEZONE:{self.timezone_id}") from exc
 
 
 @dataclass(frozen=True)

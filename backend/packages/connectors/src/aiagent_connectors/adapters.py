@@ -462,6 +462,37 @@ class GoogleGmailReadonlyAdapter(GenericHttpsJsonAdapter):
                 event_at=safe_headers.get("date"),
                 claim_kind="observed",
             )
+        if op.operation_id == "list_history":
+            raw_hist = payload.get("history")
+            items_h: list[dict[str, Any]] = []
+            seen_h: set[str] = set()
+            if isinstance(raw_hist, list):
+                for entry in raw_hist:
+                    if not isinstance(entry, dict):
+                        continue
+                    for added in entry.get("messagesAdded") or []:
+                        if not isinstance(added, dict):
+                            continue
+                        msg = added.get("message")
+                        if not isinstance(msg, dict):
+                            continue
+                        mid = str(msg.get("id") or "").strip()
+                        if not mid or mid in seen_h:
+                            continue
+                        seen_h.add(mid)
+                        items_h.append({"id": mid, "threadId": msg.get("threadId"), "historyId": entry.get("id")})
+            return ExtractedPage(
+                items=items_h,
+                next_cursor=_opt_str(payload.get("nextPageToken")),
+                conditions={
+                    "provider": "google_gmail",
+                    "read_only": True,
+                    "historyId": _opt_str(payload.get("historyId")),
+                },
+                missing_fields=[],
+                event_at=None,
+                claim_kind="observed",
+            )
         if op.operation_id == "list_messages":
             raw_msgs = payload.get("messages")
             items: list[dict[str, Any]] = []
@@ -1011,6 +1042,36 @@ def build_builtin_manifests() -> tuple[ConnectorManifest, ...]:
                     "items_path": "messages",
                     "next_cursor_path": "nextPageToken",
                     "fields": {"id": "id", "threadId": "threadId"},
+                },
+            ),
+            ConnectorOperationSpec(
+                operation_id="list_history",
+                method="GET",
+                path_pattern="/gmail/v1/users/me/history",
+                input_schema={
+                    "type": "object",
+                    "additionalProperties": False,
+                    "properties": {
+                        "startHistoryId": {"type": "string", "minLength": 1, "maxLength": 64},
+                        "pageToken": {"type": "string", "minLength": 1, "maxLength": 512},
+                        "maxResults": {"type": "integer", "minimum": 1, "maximum": 100},
+                        "historyTypes": {"type": "string", "enum": ["messageAdded"]},
+                    },
+                    "required": ["startHistoryId"],
+                },
+                output_schema={"type": "object"},
+                scope="https://www.googleapis.com/auth/gmail.readonly",
+                risk_class="read",
+                read_only=True,
+                enabled_by_default=True,
+                credential_type="oauth2",
+                max_pages=5,
+                max_items=100,
+                pagination={"style": "cursor", "cursor_param": "pageToken"},
+                output_mapping={
+                    "items_path": "history",
+                    "next_cursor_path": "nextPageToken",
+                    "fields": {"id": "id"},
                 },
             ),
             ConnectorOperationSpec(

@@ -217,8 +217,25 @@ impl ChildJobGuard {
         &mut self,
         timeout: std::time::Duration,
     ) -> Result<std::process::ExitStatus, JobObjectError> {
+        self.wait_bounded_cancellable(timeout, None)
+    }
+
+    /// Waits up to `timeout` for normal exit while observing `cancel`; kills the whole
+    /// job/process tree immediately on cancellation or timeout so no orphan child survives.
+    pub fn wait_bounded_cancellable(
+        &mut self,
+        timeout: std::time::Duration,
+        cancel: Option<&aiagent_device_exec::CancelToken>,
+    ) -> Result<std::process::ExitStatus, JobObjectError> {
         let deadline = std::time::Instant::now() + timeout;
         loop {
+            if cancel.is_some_and(aiagent_device_exec::CancelToken::is_cancelled) {
+                self.terminate();
+                return Err(JobObjectError {
+                    code: "CHILD_CANCELLED",
+                    detail: "child cancelled by stop/revoke/disconnect and terminated".into(),
+                });
+            }
             let Some(child) = self.child.as_mut() else {
                 return Err(JobObjectError {
                     code: "CHILD_ALREADY_TERMINATED",
@@ -290,5 +307,47 @@ mod tests {
             .unwrap_err();
         assert_eq!(err.code, "CHILD_TIMEOUT");
         assert!(guard.id().is_none());
+    }
+
+    #[test]
+    fn cancelling_job_guard_terminates_child_quickly_with_zero_orphan() {
+        let exe = std::env::current_exe().unwrap();
+        let child = Command::new(exe)
+            .args(["--exact", "job_object::tests::child_job_sleeper_helper"])
+            .env("AIAGENT_JOB_HELPER_SLEEP", "1")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let mut guard = ChildJobGuard::bind(child).unwrap();
+        let pid = guard.id().expect("child pid must exist");
+        let cancel = aiagent_device_exec::CancelToken::new();
+        let cancel_bg = cancel.clone();
+        let trigger_thread = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(40));
+            cancel_bg.cancel();
+        });
+        let started = std::time::Instant::now();
+        let err = guard
+            .wait_bounded_cancellable(std::time::Duration::from_secs(10), Some(&cancel))
+            .unwrap_err();
+        let elapsed = started.elapsed();
+        trigger_thread.join().unwrap();
+        assert_eq!(err.code, "CHILD_CANCELLED");
+        assert!(
+            elapsed < std::time::Duration::from_secs(2),
+            "cancel latency too high: {elapsed:?}"
+        );
+        assert!(guard.id().is_none(), "child handle must be reaped");
+        #[cfg(target_os = "linux")]
+        {
+            let proc_stat = std::path::PathBuf::from(format!("/proc/{pid}/stat"));
+            assert!(
+                !proc_stat.exists(),
+                "orphan process {pid} still present in /proc"
+            );
+        }
+        let _ = pid;
     }
 }

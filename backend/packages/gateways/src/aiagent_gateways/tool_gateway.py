@@ -131,13 +131,18 @@ class ToolGateway:
         mcp_authority: Any = None,
         ntlint_dry_run_service: NtlintDryRunService | None = None,
         governor: ResourceGovernor | None = None,
+        test_goal_policy_resolver: Any = None,
+        sandbox_receipt_key: bytes | None = None,
     ) -> None:
-        if development_git_enabled and config.profile() == "production":
+        if development_git_enabled and config.profile() == "production" and not config.development_production_allowed():
             raise ValueError("Git commit requires verified production isolation")
+        if test_goal_policy_resolver is not None and config.profile() == "production":
+            raise ValueError("test_goal_policy_resolver is forbidden in production")
         self.db, self.executors, self.sentinel = db, executors, sentinel
         self.ttl, self.max_tool_calls = approval_ttl_s, max_tool_calls
         self._development_git_enabled = development_git_enabled
         self._ntlint_dry_run_service = ntlint_dry_run_service
+        self._test_goal_policy_resolver = test_goal_policy_resolver
         # Internal-only per-async-call executor binding for the already admitted
         # dry-run proposal. ContextVar is copied into asyncio.to_thread.
         self._sandbox_executor_override: contextvars.ContextVar[Executor | None] = contextvars.ContextVar(
@@ -145,6 +150,7 @@ class ToolGateway:
         )
         self._mcp_authority = mcp_authority
         self.governor = governor
+        self._sandbox_receipt_key: bytes | None = sandbox_receipt_key
         # Dynamic specs cannot be recovered from the static TOOLS catalog. Keep the admitted
         # (spec, context) for an approval continuation in-process; a production implementation
         # must persist this binding alongside the intent (migration integration is still gated).
@@ -1232,6 +1238,7 @@ class ToolGateway:
         )
 
         from .goal_authority import (
+            GoalAuthorityUnavailableError,
             RootRunUnresolvedError,
             enforce_goal_policy,
             resolve_persistent_goal_policy,
@@ -1336,8 +1343,13 @@ class ToolGateway:
                 if str(resolved_meta["tenant_id"]) != claim.tenant_id or str(resolved_meta["workspace_id"]) != ws_id:
                     return "DENIED", "PLUGIN_SCOPE_MISMATCH"
 
-                # W3-C-02: Enforce Persistent Goal tool & active-state authority on Plugin tools
-                goal_policy = resolve_persistent_goal_policy(conn, claim.tenant_id, claim.task_id, claim.goal_revision)
+                # W3-C-02 / W4-I00: Enforce Persistent Goal tool & active-state authority on Plugin tools (fail-closed)
+                try:
+                    goal_policy = resolve_persistent_goal_policy(
+                        conn, claim.tenant_id, claim.task_id, claim.goal_revision
+                    )
+                except GoalAuthorityUnavailableError as exc:
+                    return "DENIED", exc.code
                 ok_goal, goal_reason = enforce_goal_policy(goal_policy, tool_name=tool)
                 if not ok_goal:
                     return "DENIED", goal_reason
@@ -1537,6 +1549,128 @@ class ToolGateway:
         await asyncio.to_thread(self._record_head, claim, tool_call_id, tool, done_out, stream)
         return done_out
 
+    def sandbox_preflight(
+        self,
+        claim: Claim,
+        *,
+        workspace_id: str,
+        revision: int,
+        target_commit_sha: str,
+    ) -> dict[str, Any]:
+        """Verify canonical workspace snapshot attestation & active repository binding before Cell execution (R11-01)."""
+        if (
+            not isinstance(workspace_id, str)
+            or not workspace_id.strip()
+            or isinstance(revision, bool)
+            or not isinstance(revision, int)
+            or revision < 1
+            or not isinstance(target_commit_sha, str)
+            or re.fullmatch(r"[a-f0-9]{40}|[a-f0-9]{64}", target_commit_sha) is None
+        ):
+            raise RpcError("BAD_REQUEST")
+        with self.db.tx(tenant=claim.tenant_id) as c:
+            try:
+                current = control.check_current(c, claim)
+            except control.ControlError as exc:
+                raise RpcError("SANDBOX_PREFLIGHT_REJECTED") from exc
+            if str(current["workspace_id"]) != workspace_id:
+                raise RpcError("SANDBOX_PREFLIGHT_REJECTED")
+            row = c.execute(
+                """
+                SELECT s.id, s.commit_sha, s.workspace_revision, s.binding_id
+                  FROM agent.workspace_snapshot_attestations s
+                  JOIN agent.repository_bindings b
+                    ON b.tenant_id = s.tenant_id AND b.id = s.binding_id
+                 WHERE s.tenant_id = %s::uuid
+                   AND s.owner_user_id = %s::uuid
+                   AND s.workspace_id = %s::uuid
+                   AND s.workspace_revision = %s
+                   AND s.commit_sha = %s
+                   AND b.active = true
+                   AND b.owner_user_id = %s::uuid
+                   AND b.generation = s.binding_generation
+                 ORDER BY s.created_at DESC
+                 LIMIT 1
+                """,
+                (
+                    claim.tenant_id,
+                    claim.owner_user_id,
+                    workspace_id,
+                    revision,
+                    target_commit_sha,
+                    claim.owner_user_id,
+                ),
+            ).fetchone()
+            if row is None:
+                raise RpcError("SANDBOX_PREFLIGHT_REJECTED")
+            return {
+                "ok": True,
+                "snapshotId": str(row["id"]),
+                "commitSha": str(row["commit_sha"]),
+                "workspaceRevision": int(row["workspace_revision"]),
+                "bindingId": str(row["binding_id"]),
+            }
+
+    def sandbox_read_receipt(
+        self,
+        claim: Claim,
+        *,
+        execution_id: str,
+        receipt_id: str,
+    ) -> dict[str, Any]:
+        """Rehydrate and authenticate a canonical Cell command execution receipt (R11-01)."""
+        if (
+            not isinstance(execution_id, str)
+            or not execution_id.strip()
+            or not isinstance(receipt_id, str)
+            or not receipt_id.strip()
+        ):
+            raise RpcError("BAD_REQUEST")
+        with self.db.tx(tenant=claim.tenant_id) as c:
+            try:
+                control.check_current(c, claim)
+            except control.ControlError as exc:
+                raise RpcError("SANDBOX_RECEIPT_UNAVAILABLE") from exc
+
+        receipt_key = self._sandbox_receipt_key
+        if receipt_key is None:
+            raw_secret = config.secret("AIAGENT_SANDBOX_RECEIPT_KEY", required=False)
+            if raw_secret is not None:
+                try:
+                    receipt_key = bytes.fromhex(raw_secret.reveal().strip())
+                except ValueError:
+                    receipt_key = None
+
+        if receipt_key is not None and len(receipt_key) >= 32:
+            from .execution_artifacts import ExecutionArtifactError
+            from .execution_capture_proof import HmacCaptureVerifier
+            from .execution_lifecycle import ExecutionLifecycle
+
+            try:
+                lifecycle = ExecutionLifecycle(self.db, claim, HmacCaptureVerifier(self.db, receipt_key))
+                payload, digest = lifecycle.fetch_command_receipt(
+                    execution_id,
+                    receipt_id,
+                    receipt_key,
+                    deadline=time.monotonic() + 5.0,
+                )
+                return {"payload": payload, "digest": digest}
+            except ExecutionArtifactError as exc:
+                raise RpcError("SANDBOX_RECEIPT_UNAVAILABLE") from exc
+
+        # Fallback only if the bound sandbox executor itself provides authenticated receipt lookup
+        sb_exec = self.executors.get("sandbox_cell") or self.executors.get("sandbox")
+        reader = getattr(sb_exec, "read_receipt", None) if sb_exec is not None else None
+        if callable(reader):
+            try:
+                payload, digest = reader(claim, execution_id, receipt_id)
+                if isinstance(payload, dict) and isinstance(digest, str):
+                    return {"payload": dict(payload), "digest": digest}
+            except Exception as exc:
+                raise RpcError("SANDBOX_RECEIPT_UNAVAILABLE") from exc
+
+        raise RpcError("SANDBOX_RECEIPT_UNAVAILABLE")
+
     async def submit(self, claim: Claim, tool_call_id: str, tool: str, args: dict[str, Any]) -> dict[str, Any]:
         with core_telemetry.start_span(
             "gateway.tool.execute",
@@ -1657,24 +1791,41 @@ class ToolGateway:
         if prop is None or prop[0].get("name") != tool or prop[0].get("args") != args:
             raise RpcError("NOT_IN_HEAD", "tool call is not a committed proposal or differs from it")
         stream = prop[1]
-        from .goal_authority import enforce_goal_policy, resolve_persistent_goal_policy
+        from .goal_authority import (
+            GoalAuthorityUnavailableError,
+            enforce_goal_policy,
+            resolve_persistent_goal_policy,
+        )
 
-        def _check_mcp_goal() -> tuple[bool, str]:
-            if not hasattr(self.db, "tx"):
-                return True, ""
-            with self.db.tx(claim.tenant_id) as conn:
-                gp = resolve_persistent_goal_policy(conn, claim.tenant_id, claim.task_id, claim.goal_revision)
-                prov = args.get("providerId") or args.get("provider")
-                return enforce_goal_policy(
-                    gp,
-                    tool_name=tool,
-                    provider_id=str(prov) if prov is not None else None,
-                    check_provider=True,
-                )
+        def _check_goal_chokepoint() -> tuple[bool, str]:
+            prov = args.get("providerId") or args.get("provider")
+            is_provider_tool = (
+                tool in ("connector_invoke_readonly", "connector_call", "web_search")
+                or tool.startswith(("mcp_", "mcp."))
+                or prov is not None
+            )
+            if self._test_goal_policy_resolver is not None:
+                gp = self._test_goal_policy_resolver(claim, tool, args)
+            else:
+                if self.db is None or not hasattr(self.db, "tx"):
+                    return False, "GOAL_AUTHORITY_UNAVAILABLE"
+                try:
+                    with self.db.tx(claim.tenant_id) as conn:
+                        gp = resolve_persistent_goal_policy(conn, claim.tenant_id, claim.task_id, claim.goal_revision)
+                except GoalAuthorityUnavailableError as exc:
+                    return False, exc.code
+                except Exception:
+                    return False, "GOAL_AUTHORITY_DB_ERROR"
+            return enforce_goal_policy(
+                gp,
+                tool_name=tool,
+                provider_id=str(prov) if prov is not None else None,
+                check_provider=is_provider_tool,
+            )
 
-        ok_mcp_goal, mcp_goal_reason = await asyncio.to_thread(_check_mcp_goal)
-        if not ok_mcp_goal:
-            return await asyncio.to_thread(self._deny, claim, tool_call_id, tool, mcp_goal_reason, stream)
+        ok_goal_all, goal_reason_all = await asyncio.to_thread(_check_goal_chokepoint)
+        if not ok_goal_all:
+            return await asyncio.to_thread(self._deny, claim, tool_call_id, tool, goal_reason_all, stream)
         if hit is not None:
             import json
 
@@ -1689,28 +1840,6 @@ class ToolGateway:
             tool in ALL_REGISTERED_TOOLS and ALL_REGISTERED_TOOLS[tool].executor == "camp_d_browser"
         ):
             return await asyncio.to_thread(self._deny, claim, tool_call_id, tool, "STEP4_NOT_INTEGRATED", stream)
-
-        def _check_goal_chokepoint() -> tuple[bool, str]:
-            if not hasattr(self.db, "tx"):
-                return True, ""
-            with self.db.tx(claim.tenant_id) as conn:
-                gp = resolve_persistent_goal_policy(conn, claim.tenant_id, claim.task_id, claim.goal_revision)
-                prov = args.get("providerId") or args.get("provider")
-                is_provider_tool = (
-                    tool in ("connector_invoke_readonly", "connector_call", "web_search")
-                    or tool.startswith(("mcp_", "mcp."))
-                    or prov is not None
-                )
-                return enforce_goal_policy(
-                    gp,
-                    tool_name=tool,
-                    provider_id=str(prov) if prov is not None else None,
-                    check_provider=is_provider_tool,
-                )
-
-        ok_goal_all, goal_reason_all = await asyncio.to_thread(_check_goal_chokepoint)
-        if not ok_goal_all:
-            return await asyncio.to_thread(self._deny, claim, tool_call_id, tool, goal_reason_all, stream)
         pending = await asyncio.to_thread(self._load_durable_mcp_pending, claim, tool_call_id)
         if pending is not None:
             pending_spec, pending_context = pending
@@ -1946,7 +2075,9 @@ class ToolGateway:
     async def submit_development_git(self, claim: Claim, tool_call_id: str, args: dict[str, Any]) -> dict[str, Any]:
         """Internal Development endpoint; caller authentication is enforced by the RPC server."""
         self._require_attestation()
-        if not self._development_git_enabled or config.profile() == "production":
+        if not self._development_git_enabled or (
+            config.profile() == "production" and not config.development_production_allowed()
+        ):
             raise RpcError("DENIED", "development Git is disabled")
         with self.db.conn() as c:
             control.check_current(c, claim)
@@ -1964,6 +2095,32 @@ class ToolGateway:
             or rows[0]["tc"].get("args") != args
         ):
             raise RpcError("NOT_IN_HEAD", "development proposal mismatch")
+        from .goal_authority import (
+            GoalAuthorityUnavailableError,
+            enforce_goal_policy,
+            resolve_persistent_goal_policy,
+        )
+
+        def _check_dev_git_goal() -> tuple[bool, str]:
+            if self._test_goal_policy_resolver is not None:
+                gp = self._test_goal_policy_resolver(claim, "git.commit", args)
+            else:
+                if self.db is None or not hasattr(self.db, "tx"):
+                    return False, "GOAL_AUTHORITY_UNAVAILABLE"
+                try:
+                    with self.db.tx(claim.tenant_id) as conn:
+                        gp = resolve_persistent_goal_policy(conn, claim.tenant_id, claim.task_id, claim.goal_revision)
+                except GoalAuthorityUnavailableError as exc:
+                    return False, exc.code
+                except Exception:
+                    return False, "GOAL_AUTHORITY_DB_ERROR"
+            return enforce_goal_policy(gp, tool_name="git.commit", provider_id=None, check_provider=False)
+
+        ok_goal, goal_reason = await asyncio.to_thread(_check_dev_git_goal)
+        if not ok_goal:
+            return await asyncio.to_thread(
+                self._deny, claim, tool_call_id, "git.commit", goal_reason, rows[0]["stream"]
+            )
         if hit is not None:
             import json
 
@@ -2282,7 +2439,11 @@ class ToolGateway:
                         error="tool_budget_exceeded",
                     )
                 intent_id = uuid7()
-                status = "PENDING_APPROVAL" if spec.approval_required else "SENDING"
+                needs_approval = bool(
+                    spec.approval_required
+                    or (isinstance(bound_form, dict) and bound_form.get("routingRequiresApproval"))
+                )
+                status = "PENDING_APPROVAL" if needs_approval else "SENDING"
                 c.execute(
                     "INSERT INTO agent.tool_intents(tenant_id, id, task_id, run_id, tool_key, invocation_key,"
                     " request_sha256, safe_arguments_json, risk_class, goal_revision, status_code, stream)"
@@ -2303,7 +2464,7 @@ class ToolGateway:
                     ),
                 )
                 self._event(c, claim, "tool.intent_recorded", intent_id, {"tool": tool, "risk": spec.risk_class})
-                if spec.approval_required:
+                if needs_approval:
                     apr = uuid7()
                     if bound_form is not None and "method" in bound_form:
                         summary = (
@@ -2789,7 +2950,7 @@ class ToolGateway:
 
             if (
                 not self._development_git_enabled
-                or config.profile() == "production"
+                or (config.profile() == "production" and not config.development_production_allowed())
                 or not hasattr(executor, "context")
             ):
                 return self._settle(

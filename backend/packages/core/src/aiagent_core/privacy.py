@@ -586,6 +586,14 @@ PRIVACY_DATA_INVENTORY: tuple[PrivacyStoreDescriptor, ...] = (
             "agent.watch_change_decisions",
             "agent.automation_campaigns",
             "agent.campaign_task_bindings",
+            "agent.event_ordering_watermarks",
+            "agent.event_ordering_seen_keys",
+            "agent.telegram_bot_configs",
+            "agent.telegram_pairings",
+            "agent.telegram_pairing_challenges",
+            "agent.telegram_approval_callbacks",
+            "agent.telegram_reply_outbox",
+            "agent.telegram_seen_updates",
         ),
         secret_redaction_rule="scrub_keys_and_tokens",  # noqa: S106
         description="Event subscriptions, scheduled watches, change baselines, and automation campaign definitions.",
@@ -609,6 +617,7 @@ PRIVACY_DATA_INVENTORY: tuple[PrivacyStoreDescriptor, ...] = (
             "agent.device_pairing_requests",
             "agent.device_connection_sessions",
             "agent.device_dispatches",
+            "agent.device_task_handoffs",
         ),
         secret_redaction_rule="omit_pairing_tokens_and_session_digests",  # noqa: S106
         description="Paired device identities, capability consents, pairing requests, and dispatch records.",
@@ -761,6 +770,50 @@ PRIVACY_DATA_INVENTORY: tuple[PrivacyStoreDescriptor, ...] = (
         description="CAMP-B Migration 0075 self-improvement, hooks, recipes, plugins, feedback audit, and managed memory approval tables.",
     ),
     PrivacyStoreDescriptor(
+        store_id="pg_camp_e_software_factory_state",
+        storage_kind="postgres",
+        location="agent.dev_git_patches,agent.dev_perf_benchmarks,agent.dev_cross_repo_plans,agent.dev_cross_repo_deliveries,agent.dev_review_preferences,agent.dev_env_templates",
+        category="software_factory_state",
+        retention_class="operational_development",
+        exportable=True,
+        erasable=True,
+        export_mode="stream_jsonl",
+        erasure_mode="delete",
+        retention_supported=False,
+        legal_hold_supported=True,
+        restore_reappearance_prevention=True,
+        implemented_tables=(
+            "agent.dev_git_patches",
+            "agent.dev_perf_benchmarks",
+            "agent.dev_cross_repo_plans",
+            "agent.dev_cross_repo_deliveries",
+            "agent.dev_review_preferences",
+            "agent.dev_env_templates",
+        ),
+        secret_redaction_rule="scrub_keys_and_tokens",  # noqa: S106
+        description="CAMP-E Migration 0078 software factory persisted Git patches, performance benchmarks, cross-repo DAG plans/deliveries, review preferences, and environment templates.",
+    ),
+    PrivacyStoreDescriptor(
+        store_id="pg_camp_e_software_factory_ledgers",
+        storage_kind="postgres",
+        location="agent.dev_budget_reservations,agent.dev_feature_factory_claims",
+        category="software_factory_operational_ledger",
+        retention_class="operational_audit_ledger",
+        exportable=False,
+        erasable=False,
+        export_mode="excluded_compliance_log",
+        erasure_mode="retain_with_justification",
+        retention_supported=False,
+        legal_hold_supported=True,
+        restore_reappearance_prevention=False,
+        implemented_tables=(
+            "agent.dev_budget_reservations",
+            "agent.dev_feature_factory_claims",
+        ),
+        secret_redaction_rule="no_user_pii_operational_ids_only",  # noqa: S106
+        description="CAMP-E Migration 0078 non-PII operational root-run budget reservation ledger and feature-factory idempotency claim ledger.",
+    ),
+    PrivacyStoreDescriptor(
         store_id="pg_privacy_jobs",
         storage_kind="postgres",
         location="agent.privacy_jobs",
@@ -810,6 +863,7 @@ DSAR_EXPORT_STORE_KEYS: dict[str, str] = {
     "pg_privacy_jobs": "privacy_jobs",
     "pg_camp_a_runtime_state": "camp_a_runtime_state",
     "pg_camp_b_self_improvement_state": "camp_b_self_improvement_state",
+    "pg_camp_e_software_factory_state": "camp_e_software_factory_state",
 }
 
 ERASABLE_STORE_IDS: frozenset[str] = frozenset(
@@ -823,6 +877,7 @@ ERASABLE_STORE_IDS: frozenset[str] = frozenset(
         "pg_memory_semantic_vectors",
         "pg_camp_a_runtime_state",
         "pg_camp_b_self_improvement_state",
+        "pg_camp_e_software_factory_state",
         "blob_store_artifacts",
     }
 )
@@ -836,6 +891,7 @@ DB_ERASABLE_STORE_IDS: tuple[str, ...] = (
     "pg_memory_semantic_vectors",
     "pg_camp_a_runtime_state",
     "pg_camp_b_self_improvement_state",
+    "pg_camp_e_software_factory_state",
 )
 RETAINED_WITH_JUSTIFICATION_STORE_IDS: tuple[str, ...] = tuple(
     entry.store_id for entry in PRIVACY_DATA_INVENTORY if entry.erasure_mode == "retain_with_justification"
@@ -2072,7 +2128,30 @@ class PrivacyService:
             """,
             (tenant_id, effective_now, subject_type, subject_id, tenant_id, subject_type, tenant_id, subject_id),
         ).fetchall()
-        return [_serialize_hold(r, now=effective_now) for r in rows]
+        out = [_serialize_hold(r, now=effective_now) for r in rows]
+        if _can_query_table(conn, "agent.dev_env_templates", "SELECT"):
+            ce_pred, ce_args = self._subject_predicate(subject_type, subject_id)
+            tpl_holds = conn.execute(
+                f"SELECT template_id, created_at FROM agent.dev_env_templates"
+                f" WHERE tenant_id = %s{ce_pred} AND legal_hold = true AND status <> 'GC_DELETED'",
+                (tenant_id, *ce_args),
+            ).fetchall()
+            for th in tpl_holds:
+                out.append(
+                    {
+                        "id": f"dev-env-template:{th['template_id']}",
+                        "tenantId": tenant_id,
+                        "subjectType": subject_type,
+                        "subjectId": subject_id,
+                        "reason": "DEV_ENV_TEMPLATE_LEGAL_HOLD",
+                        "scopePropagation": "direct",
+                        "placedAt": th["created_at"].isoformat()
+                        if hasattr(th["created_at"], "isoformat")
+                        else str(th["created_at"]),
+                        "active": True,
+                    }
+                )
+        return out
 
     def _subject_predicate(
         self,
@@ -2515,6 +2594,28 @@ class PrivacyService:
                     "camp_b_self_improvement_state",
                     [{"record_kind": cb_kind, **_scrub_secrets(dict(r))} for r in page],
                 )
+        # 3d. CAMP-E Migration 0078 software factory state
+        camp_e_export_specs: tuple[tuple[str, str, str], ...] = (
+            ("agent.dev_git_patches", "dev_git_patch", "created_at"),
+            ("agent.dev_perf_benchmarks", "dev_perf_benchmark", "created_at"),
+            ("agent.dev_cross_repo_plans", "dev_cross_repo_plan", "created_at"),
+            ("agent.dev_cross_repo_deliveries", "dev_cross_repo_delivery", "created_at"),
+            ("agent.dev_review_preferences", "dev_review_preference", "created_at"),
+            ("agent.dev_env_templates", "dev_env_template", "created_at"),
+        )
+        for ce_tbl, ce_kind, ce_ts in camp_e_export_specs:
+            if not _can_query_table(conn, ce_tbl, "SELECT"):
+                continue
+            for page in _iter_paged(
+                conn,
+                f"SELECT * FROM {ce_tbl} WHERE tenant_id = %s{cb_pred} ORDER BY {ce_ts} ASC",
+                (tenant_id, *cb_args),
+                batch_size=batch_size,
+            ):
+                yield (
+                    "camp_e_software_factory_state",
+                    [{"record_kind": ce_kind, **_scrub_secrets(dict(r))} for r in page],
+                )
 
         # 4. UI Messages & UI Notes (RLS requires aiagent.owner_user_id)
         owner_ids = self._resolve_owner_user_ids(conn, tenant_id, subject_type, subject_id)
@@ -2916,7 +3017,10 @@ class PrivacyService:
                 (tenant_id, *art_extra),
                 batch_size=batch_size,
             ):
-                yield "discovery_frontiers", [_scrub_secrets(dict(r)) for r in page]
+                yield (
+                    "persistent_goals",
+                    [{"record_kind": "discovery_frontier", **_scrub_secrets(dict(r))} for r in page],
+                )
 
         # 12. Intelligence assessments & evidence (pg_intel_evidence)
         if _can_query_table(conn, "agent.intel_assessments", "SELECT"):
@@ -2956,6 +3060,41 @@ class PrivacyService:
                 yield (
                     "event_subscriptions_and_watches",
                     [_scrub_secrets({"record_kind": "event_subscription", **dict(r)}) for r in page],
+                )
+        if _can_query_table(conn, "agent.telegram_pairings", "SELECT"):
+            for page in _iter_paged(
+                conn,
+                f"""
+                SELECT tenant_id::text, chat_id, bot_ref, telegram_user_id, chat_type,
+                       owner_user_id::text, workspace_id::text, active, paired_at::text, revoked_at::text
+                FROM agent.telegram_pairings
+                WHERE tenant_id = %s{art_pred}
+                ORDER BY paired_at ASC, chat_id ASC
+                """,
+                (tenant_id, *art_extra),
+                batch_size=batch_size,
+            ):
+                yield (
+                    "event_subscriptions_and_watches",
+                    [_scrub_secrets({"record_kind": "telegram_pairing", **dict(r)}) for r in page],
+                )
+        if _can_query_table(conn, "agent.event_ordering_watermarks", "SELECT"):
+            for page in _iter_paged(
+                conn,
+                f"""
+                SELECT tenant_id::text, owner_user_id::text, workspace_id::text,
+                       stream_kind, stream_key, last_revision, last_event_id,
+                       goal_id::text, goal_revision, updated_at::text, expires_at::text
+                FROM agent.event_ordering_watermarks
+                WHERE tenant_id = %s{art_pred}
+                ORDER BY updated_at ASC, stream_key ASC
+                """,
+                (tenant_id, *art_extra),
+                batch_size=batch_size,
+            ):
+                yield (
+                    "event_subscriptions_and_watches",
+                    [_scrub_secrets({"record_kind": "event_ordering_watermark", **dict(r)}) for r in page],
                 )
 
         if _can_query_table(conn, "agent.automation_watches", "SELECT"):
@@ -3228,6 +3367,23 @@ class PrivacyService:
                 batch_size=batch_size,
             ):
                 yield "devices", [_scrub_secrets({"record_kind": "device_consent", **dict(r)}) for r in page]
+
+        if _can_query_table(conn, "agent.device_task_handoffs", "SELECT"):
+            for page in _iter_paged(
+                conn,
+                f"""
+                SELECT tenant_id, task_id, owner_user_id, workspace_id, run_id,
+                       active_device_id, routing_policy, workspace_revision,
+                       handoff_revision, checkpoint_id, checkpoint_sha256,
+                       artifact_refs_json, status, created_at, updated_at
+                FROM agent.device_task_handoffs
+                WHERE tenant_id = %s{art_pred}
+                ORDER BY created_at ASC, task_id ASC
+                """,
+                (tenant_id, *art_extra),
+                batch_size=batch_size,
+            ):
+                yield "devices", [_scrub_secrets({"record_kind": "device_task_handoff", **dict(r)}) for r in page]
 
         # 17. Notifications & outbox metadata (pg_notifications_and_outbox; secrets excluded)
         if _can_query_table(conn, "agent.notification_bindings", "SELECT"):
@@ -3850,6 +4006,7 @@ class PrivacyService:
                 "memory_semantic_vectors": 0,
                 "pg_camp_a_runtime_state": 0,
                 "pg_camp_b_self_improvement_state": 0,
+                "pg_camp_e_software_factory_state": 0,
             }
             storage_keys: list[str] = []
 
@@ -4059,6 +4216,21 @@ class PrivacyService:
                     (tid, *cb_args),
                 ).fetchone()
                 counts["pg_camp_b_self_improvement_state"] += int(c_row["cnt"]) if c_row else 0
+            for ce_tbl in (
+                "agent.dev_git_patches",
+                "agent.dev_perf_benchmarks",
+                "agent.dev_cross_repo_plans",
+                "agent.dev_cross_repo_deliveries",
+                "agent.dev_review_preferences",
+                "agent.dev_env_templates",
+            ):
+                if not _can_query_table(conn, ce_tbl, "SELECT"):
+                    continue
+                c_row = conn.execute(
+                    f"SELECT count(*) AS cnt FROM {ce_tbl} WHERE tenant_id = %s{cb_pred}",
+                    (tid, *cb_args),
+                ).fetchone()
+                counts["pg_camp_e_software_factory_state"] += int(c_row["cnt"]) if c_row else 0
 
             blob_files = _discover_subject_blobs(blob_root, tid, stype, sid, storage_keys)
             blob_count = len(blob_files)
@@ -4487,6 +4659,28 @@ class PrivacyService:
                     (tenant_id, *cb_args),
                 ).fetchone()
             residual["pg_camp_b_self_improvement_state"] += int(r_cnt["cnt"]) if r_cnt else 0
+        residual["pg_camp_e_software_factory_state"] = 0
+        for ce_tbl, ce_ts in (
+            ("agent.dev_git_patches", "created_at"),
+            ("agent.dev_perf_benchmarks", "created_at"),
+            ("agent.dev_cross_repo_plans", "created_at"),
+            ("agent.dev_cross_repo_deliveries", "created_at"),
+            ("agent.dev_review_preferences", "created_at"),
+            ("agent.dev_env_templates", "created_at"),
+        ):
+            if not _can_query_table(conn, ce_tbl, "SELECT"):
+                continue
+            if eff_cutoff is not None:
+                r_cnt = conn.execute(
+                    f"SELECT count(*) AS cnt FROM {ce_tbl} WHERE tenant_id = %s{cb_pred} AND {ce_ts} <= %s",
+                    (tenant_id, *cb_args, eff_cutoff),
+                ).fetchone()
+            else:
+                r_cnt = conn.execute(
+                    f"SELECT count(*) AS cnt FROM {ce_tbl} WHERE tenant_id = %s{cb_pred}",
+                    (tenant_id, *cb_args),
+                ).fetchone()
+            residual["pg_camp_e_software_factory_state"] += int(r_cnt["cnt"]) if r_cnt else 0
         return residual
 
     def _collect_subject_storage_keys(
@@ -5366,6 +5560,68 @@ class PrivacyService:
             conn.execute("SELECT set_config('aiagent.privacy_erasure', '0', true)")
             _upsert_db_step("pg_camp_b_self_improvement_state", camp_b_del, camp_b_rem)
 
+        if "pg_camp_e_software_factory_state" in targets:
+            camp_e_del = 0
+            camp_e_rem = 0
+            ce_pred, ce_args = self._subject_predicate(subject_type, subject_id)
+            eff_cutoff = _ensure_utc(cutoff_at) if cutoff_at is not None else None
+            conn.execute("SELECT set_config('aiagent.privacy_erasure', '1', true)")
+            if _can_query_table(conn, "agent.dev_env_templates", "SELECT"):
+                if eff_cutoff is not None:
+                    tpl_rows = conn.execute(
+                        f"SELECT snapshot_path FROM agent.dev_env_templates WHERE tenant_id = %s{ce_pred} AND created_at <= %s",
+                        (tenant_id, *ce_args, eff_cutoff),
+                    ).fetchall()
+                else:
+                    tpl_rows = conn.execute(
+                        f"SELECT snapshot_path FROM agent.dev_env_templates WHERE tenant_id = %s{ce_pred}",
+                        (tenant_id, *ce_args),
+                    ).fetchall()
+                tpl_root = Path(
+                    os.environ.get("AIAGENT_ENV_TEMPLATE_ROOT")
+                    or (Path(tempfile.gettempdir()) / "aiagent-env-templates")
+                ).resolve()
+                pending_tpl_unlinks: list[Path] = getattr(self, "_pending_post_commit_env_tpl_unlinks", [])
+                for tr in tpl_rows:
+                    sp_raw = tr.get("snapshot_path")
+                    if isinstance(sp_raw, str) and sp_raw:
+                        sp_path = Path(sp_raw).resolve()
+                        if sp_path.is_relative_to(tpl_root):
+                            pending_tpl_unlinks.append(sp_path)
+                self._pending_post_commit_env_tpl_unlinks = pending_tpl_unlinks
+            for ce_tbl, ce_ts in (
+                ("agent.dev_git_patches", "created_at"),
+                ("agent.dev_cross_repo_deliveries", "created_at"),
+                ("agent.dev_cross_repo_plans", "created_at"),
+                ("agent.dev_perf_benchmarks", "created_at"),
+                ("agent.dev_review_preferences", "created_at"),
+                ("agent.dev_env_templates", "created_at"),
+            ):
+                if not _can_query_table(conn, ce_tbl, "DELETE"):
+                    continue
+                if eff_cutoff is not None:
+                    cur = conn.execute(
+                        f"DELETE FROM {ce_tbl} WHERE tenant_id = %s{ce_pred} AND {ce_ts} <= %s",
+                        (tenant_id, *ce_args, eff_cutoff),
+                    )
+                    rem_row = conn.execute(
+                        f"SELECT count(*) AS cnt FROM {ce_tbl} WHERE tenant_id = %s{ce_pred} AND {ce_ts} <= %s",
+                        (tenant_id, *ce_args, eff_cutoff),
+                    ).fetchone()
+                else:
+                    cur = conn.execute(
+                        f"DELETE FROM {ce_tbl} WHERE tenant_id = %s{ce_pred}",
+                        (tenant_id, *ce_args),
+                    )
+                    rem_row = conn.execute(
+                        f"SELECT count(*) AS cnt FROM {ce_tbl} WHERE tenant_id = %s{ce_pred}",
+                        (tenant_id, *ce_args),
+                    ).fetchone()
+                camp_e_del += max(0, int(cur.rowcount or 0))
+                camp_e_rem += int(rem_row["cnt"]) if rem_row else 0
+            conn.execute("SELECT set_config('aiagent.privacy_erasure', '0', true)")
+            _upsert_db_step("pg_camp_e_software_factory_state", camp_e_del, camp_e_rem)
+
         return deleted_by_store, remaining_by_store, storage_keys
 
     def _block_erasure_job_for_legal_hold(
@@ -5460,6 +5716,13 @@ class PrivacyService:
         effective_now = _ensure_utc(now)
         unlink_op: Callable[[Path], None] = blob_unlink_fn or (lambda p: p.unlink(missing_ok=True))
         can_skip_missing_blob_root = bool(allow_missing_blob_root and not _is_production_profile())
+
+        # 0. Flush any post-commit dev_env_templates snapshot unlinks queued by DB erasure
+        for _sp in list(getattr(self, "_pending_post_commit_env_tpl_unlinks", [])):
+            if _sp.is_file():
+                os.chmod(_sp, 0o600)
+                _sp.unlink(missing_ok=True)
+        self._pending_post_commit_env_tpl_unlinks = []
 
         # 1. Load job, check mid-erasure legal holds, re-run any retryable DB steps, and atomically claim blob step
         pending_rel_blobs: list[str] = []
@@ -7967,3 +8230,66 @@ def reapply_erasure_tombstones(
     finally:
         if owns_db:
             db_inst.close()
+
+
+def erase_external_channel_and_ordering_data(
+    conn: Any,
+    *,
+    tenant_id: str,
+    owner_user_id: str,
+) -> dict[str, int]:
+    """Erase Telegram channel & durable ordering records for a user when no legal hold is active (R6/R7)."""
+    counts: dict[str, int] = {}
+    if _can_query_table(conn, "agent.telegram_approval_callbacks", "DELETE"):
+        r = conn.execute(
+            "DELETE FROM agent.telegram_approval_callbacks WHERE tenant_id=%s::uuid AND owner_user_id=%s::uuid",
+            (tenant_id, owner_user_id),
+        )
+        counts["telegram_approval_callbacks"] = int(r.rowcount or 0)
+    if _can_query_table(conn, "agent.telegram_seen_updates", "DELETE") and _can_query_table(
+        conn, "agent.telegram_pairings", "SELECT"
+    ):
+        r = conn.execute(
+            "DELETE FROM agent.telegram_seen_updates s USING agent.telegram_pairings p"
+            " WHERE s.tenant_id = p.tenant_id AND s.chat_id = p.chat_id"
+            " AND p.tenant_id = %s::uuid AND p.owner_user_id = %s::uuid",
+            (tenant_id, owner_user_id),
+        )
+        counts["telegram_seen_updates"] = int(r.rowcount or 0)
+    if _can_query_table(conn, "agent.telegram_pairings", "DELETE"):
+        r = conn.execute(
+            "DELETE FROM agent.telegram_pairings WHERE tenant_id=%s::uuid AND owner_user_id=%s::uuid",
+            (tenant_id, owner_user_id),
+        )
+        counts["telegram_pairings"] = int(r.rowcount or 0)
+    if _can_query_table(conn, "agent.telegram_pairing_challenges", "DELETE"):
+        r = conn.execute(
+            "DELETE FROM agent.telegram_pairing_challenges WHERE tenant_id=%s::uuid AND owner_user_id=%s::uuid",
+            (tenant_id, owner_user_id),
+        )
+        counts["telegram_pairing_challenges"] = int(r.rowcount or 0)
+    if _can_query_table(conn, "agent.telegram_reply_outbox", "DELETE"):
+        r = conn.execute(
+            "DELETE FROM agent.telegram_reply_outbox WHERE tenant_id=%s::uuid AND owner_user_id=%s::uuid",
+            (tenant_id, owner_user_id),
+        )
+        counts["telegram_reply_outbox"] = int(r.rowcount or 0)
+    if _can_query_table(conn, "agent.telegram_bot_configs", "DELETE"):
+        r = conn.execute(
+            "DELETE FROM agent.telegram_bot_configs WHERE tenant_id=%s::uuid AND owner_user_id=%s::uuid",
+            (tenant_id, owner_user_id),
+        )
+        counts["telegram_bot_configs"] = int(r.rowcount or 0)
+    if _can_query_table(conn, "agent.event_ordering_seen_keys", "DELETE"):
+        r = conn.execute(
+            "DELETE FROM agent.event_ordering_seen_keys WHERE tenant_id=%s::uuid AND owner_user_id=%s::uuid",
+            (tenant_id, owner_user_id),
+        )
+        counts["event_ordering_seen_keys"] = int(r.rowcount or 0)
+    if _can_query_table(conn, "agent.event_ordering_watermarks", "DELETE"):
+        r = conn.execute(
+            "DELETE FROM agent.event_ordering_watermarks WHERE tenant_id=%s::uuid AND owner_user_id=%s::uuid",
+            (tenant_id, owner_user_id),
+        )
+        counts["event_ordering_watermarks"] = int(r.rowcount or 0)
+    return counts

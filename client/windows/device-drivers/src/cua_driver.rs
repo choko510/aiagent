@@ -8,6 +8,7 @@
 use crate::job_object::ChildJobGuard;
 use crate::project_adb::PinnedBinary;
 use crate::win32_driver::{is_browser_process, is_sensitive_process, Win32PermittedTargets};
+use aiagent_device_exec::CancelToken;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::HashSet;
@@ -47,7 +48,18 @@ pub enum CuaDriverError {
     PolicyDenied(&'static str),
     MessageTooLarge,
     Timeout,
+    Cancelled(&'static str),
+    EffectUnknown(&'static str),
     IpcFailed(String),
+}
+
+impl CuaDriverError {
+    pub fn is_unknown(&self) -> bool {
+        matches!(
+            self,
+            Self::Timeout | Self::Cancelled(_) | Self::EffectUnknown(_) | Self::MessageTooLarge
+        )
+    }
 }
 
 impl std::fmt::Display for CuaDriverError {
@@ -56,7 +68,9 @@ impl std::fmt::Display for CuaDriverError {
             Self::BinaryInvalid(m) | Self::IpcFailed(m) => write!(f, "{m}"),
             Self::DriverIncompatible(c)
             | Self::BrowserBoundaryViolation(c)
-            | Self::PolicyDenied(c) => write!(f, "{c}"),
+            | Self::PolicyDenied(c)
+            | Self::Cancelled(c)
+            | Self::EffectUnknown(c) => write!(f, "{c}"),
             Self::ToolNotAllowlisted(t) => write!(f, "TOOL_NOT_ALLOWLISTED: {t}"),
             Self::MessageTooLarge => write!(f, "IPC_MESSAGE_TOO_LARGE"),
             Self::Timeout => write!(f, "CUA_DEADLINE_EXCEEDED"),
@@ -111,6 +125,10 @@ pub enum CuaTypedCall {
 }
 
 impl CuaTypedCall {
+    pub fn is_read_only(&self) -> bool {
+        matches!(self, Self::ListWindows | Self::GetWindowState { .. })
+    }
+
     pub fn tool_name(&self) -> &'static str {
         match self {
             Self::ListWindows => "list_windows",
@@ -234,6 +252,7 @@ pub struct CuaMcpSession {
     next_id: u64,
     admitted_tools: HashSet<String>,
     deadline: Duration,
+    cancel: Option<CancelToken>,
 }
 
 impl CuaMcpSession {
@@ -242,6 +261,18 @@ impl CuaMcpSession {
         extra_args: &[&str],
         deadline: Duration,
     ) -> Result<Self, CuaDriverError> {
+        Self::spawn_pinned_cancellable(binary, extra_args, deadline, None)
+    }
+
+    pub fn spawn_pinned_cancellable(
+        binary: &PinnedBinary,
+        extra_args: &[&str],
+        deadline: Duration,
+        cancel: Option<CancelToken>,
+    ) -> Result<Self, CuaDriverError> {
+        if cancel.as_ref().is_some_and(CancelToken::is_cancelled) {
+            return Err(CuaDriverError::Cancelled("CUA_CANCELLED_PRE_SEND"));
+        }
         for forbidden in ["--grant", "existing-profile", "unrestricted"] {
             if extra_args.iter().any(|a| a.contains(forbidden)) {
                 return Err(CuaDriverError::PolicyDenied("FORBIDDEN_CUA_CLI_FLAG"));
@@ -290,12 +321,22 @@ impl CuaMcpSession {
             next_id: 1,
             admitted_tools: HashSet::new(),
             deadline,
+            cancel,
         };
         session.handshake()?;
         Ok(session)
     }
 
-    fn rpc_call(&mut self, method: &str, params: Value) -> Result<Value, CuaDriverError> {
+    fn rpc_call(
+        &mut self,
+        method: &str,
+        params: Value,
+        has_side_effect: bool,
+    ) -> Result<Value, CuaDriverError> {
+        if self.cancel.as_ref().is_some_and(CancelToken::is_cancelled) {
+            self.guard.terminate();
+            return Err(CuaDriverError::Cancelled("CUA_CANCELLED_PRE_SEND"));
+        }
         let id = self.next_id;
         self.next_id = self
             .next_id
@@ -319,31 +360,70 @@ impl CuaMcpSession {
             .and_then(|()| self.stdin.flush())
         {
             self.guard.terminate();
+            if has_side_effect {
+                return Err(CuaDriverError::EffectUnknown("CUA_WRITE_LOST_ACK"));
+            }
             return Err(CuaDriverError::IpcFailed(err.to_string()));
         }
 
-        let line = match self.stdout_rx.recv_timeout(self.deadline) {
-            Ok(Ok(line)) => line,
-            Ok(Err(err)) => {
+        let wait_deadline = Instant::now() + self.deadline;
+        let line = loop {
+            if self.cancel.as_ref().is_some_and(CancelToken::is_cancelled) {
                 self.guard.terminate();
-                return Err(err);
+                return Err(if has_side_effect {
+                    CuaDriverError::EffectUnknown("CUA_WRITE_CANCELLED_IN_FLIGHT")
+                } else {
+                    CuaDriverError::Cancelled("CUA_CANCELLED_IN_FLIGHT")
+                });
             }
-            Err(_) => {
+            let now = Instant::now();
+            if now >= wait_deadline {
                 self.guard.terminate();
                 return Err(CuaDriverError::Timeout);
             }
+            let slice = (wait_deadline - now).min(Duration::from_millis(10));
+            match self.stdout_rx.recv_timeout(slice) {
+                Ok(Ok(line)) => break line,
+                Ok(Err(err)) => {
+                    self.guard.terminate();
+                    if has_side_effect && !matches!(err, CuaDriverError::MessageTooLarge) {
+                        return Err(CuaDriverError::EffectUnknown("CUA_WRITE_LOST_ACK"));
+                    }
+                    return Err(err);
+                }
+                Err(mpsc::RecvTimeoutError::Timeout) => continue,
+                Err(mpsc::RecvTimeoutError::Disconnected) => {
+                    self.guard.terminate();
+                    return Err(if has_side_effect {
+                        CuaDriverError::EffectUnknown("CUA_WRITE_LOST_ACK")
+                    } else {
+                        CuaDriverError::IpcFailed("MCP_EOF".into())
+                    });
+                }
+            }
         };
-        let resp: Value = serde_json::from_str(&line)
-            .map_err(|_| CuaDriverError::DriverIncompatible("INVALID_JSON"))?;
+        let resp: Value = serde_json::from_str(&line).map_err(|_| {
+            if has_side_effect {
+                CuaDriverError::EffectUnknown("CUA_WRITE_LOST_ACK")
+            } else {
+                CuaDriverError::DriverIncompatible("INVALID_JSON")
+            }
+        })?;
         if resp.get("id").and_then(Value::as_u64) != Some(id) {
-            return Err(CuaDriverError::DriverIncompatible("JSONRPC_ID_MISMATCH"));
+            return Err(if has_side_effect {
+                CuaDriverError::EffectUnknown("CUA_WRITE_LOST_ACK")
+            } else {
+                CuaDriverError::DriverIncompatible("JSONRPC_ID_MISMATCH")
+            });
         }
         if let Some(err_val) = resp.get("error") {
             return Err(CuaDriverError::IpcFailed(format!("MCP_ERROR: {err_val}")));
         }
-        resp.get("result")
-            .cloned()
-            .ok_or(CuaDriverError::DriverIncompatible("MISSING_RESULT"))
+        resp.get("result").cloned().ok_or(if has_side_effect {
+            CuaDriverError::EffectUnknown("CUA_WRITE_LOST_ACK")
+        } else {
+            CuaDriverError::DriverIncompatible("MISSING_RESULT")
+        })
     }
 
     fn handshake(&mut self) -> Result<(), CuaDriverError> {
@@ -354,8 +434,9 @@ impl CuaMcpSession {
                 "capabilities": {},
                 "clientInfo": {"name": "aiagent-device-drivers", "version": "0.1.0"}
             }),
+            false,
         )?;
-        let list_res = self.rpc_call("tools/list", json!({}))?;
+        let list_res = self.rpc_call("tools/list", json!({}), false)?;
         let tools = list_res
             .get("tools")
             .and_then(Value::as_array)
@@ -425,6 +506,7 @@ impl CuaMcpSession {
                 "name": tool_name,
                 "arguments": arguments,
             }),
+            !call.is_read_only(),
         )
     }
 

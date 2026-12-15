@@ -14,10 +14,13 @@ Hardened against PR #122 Round 1..5 reviews:
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import os
 import re
+import tempfile
 from collections.abc import Callable
+from pathlib import Path
 from typing import Any, cast
 
 from aiagent_core import commands, config, control
@@ -635,8 +638,15 @@ def register_development_routes(
     # ------------------------------------------------------------------ Cycles & Reviews
     @app.post("/v1/development/cycles", status_code=201)
     async def start_dev_cycle(request: Request, s: Scope = Depends(scope_dep)) -> dict[str, Any]:  # noqa: B008
-        if config.profile() == "production":
+        if not config.development_production_allowed():
             raise HTTPException(503, detail={"error": "PRODUCTION_DEVELOPMENT_DISABLED"})
+        if config.profile() == "production":
+            has_tool_gw = tool_gateway is not None or bool(
+                (os.environ.get("AIAGENT_TOOL_GATEWAY_ENDPOINT") or "").strip()
+            )
+            has_cell = bool((os.environ.get("AIAGENT_SANDBOX_ENDPOINT") or "").strip())
+            if not has_tool_gw or not has_cell:
+                raise HTTPException(503, detail={"error": "PRODUCTION_DEVELOPMENT_AUTHORITY_UNAVAILABLE"})
         body = await _parse_json_obj(request)
         project_id = str(body.get("projectId") or "").strip()
         goal = str(body.get("goal") or "").strip()
@@ -669,10 +679,44 @@ def register_development_routes(
         if isinstance(raw_cost, bool) or not isinstance(raw_cost, int) or raw_cost < 1:
             raise HTTPException(422, detail={"error": "INVALID_MAX_COST"})
 
+        cycle_kind = str(body.get("cycleKind") or "feature").strip().lower()
+        if cycle_kind not in ("feature", "bugfix"):
+            raise HTTPException(422, detail={"error": "INVALID_CYCLE_KIND"})
+        tournament_enabled = bool(body.get("tournamentEnabled", False))
+        if tournament_enabled and config.profile() == "production":
+            ok_prod, reasons_prod = config.verify_development_production_preconditions()
+            if not ok_prod or not config.development_production_allowed():
+                raise HTTPException(
+                    409,
+                    detail={
+                        "error": "PRODUCTION_TOURNAMENT_REQUIRES_ATTESTED_CELL",
+                        "reasons": list(reasons_prod),
+                    },
+                )
+        raw_t_cands = body.get("tournamentCandidates", 2)
+        if isinstance(raw_t_cands, bool) or not isinstance(raw_t_cands, int) or not 2 <= raw_t_cands <= 3:
+            raise HTTPException(422, detail={"error": "INVALID_TOURNAMENT_CANDIDATES"})
+        repro_cmd = body.get("reproductionCommand")
+        if repro_cmd is not None and (
+            not isinstance(repro_cmd, list) or not all(isinstance(x, str) and x for x in repro_cmd)
+        ):
+            raise HTTPException(422, detail={"error": "INVALID_REPRODUCTION_COMMAND"})
+        expert_enabled = bool(body.get("expertAdvisorEnabled", False))
+        expert_consent = bool(body.get("expertAdvisorConsent", False))
+        env_template_id = str(body.get("envTemplateId") or "").strip() or None
+
         def _enqueue_atomic() -> tuple[str, str, str]:
             # Single atomic transaction on the API DB role (never Runtime/Owner DB credentials):
-            # creates durable Task/Run + QueuePort 'run' job + queued REQUESTED dev_cycles row.
+            # verifies canonical repo binding in production, creates durable Task/Run with canonical
+            # max_cost_micro_usd + QueuePort 'run' job + queued REQUESTED dev_cycles row.
             with get_db().tx(tenant=s.tenant_id) as c:
+                if config.profile() == "production":
+                    bind_row = c.execute(
+                        "SELECT binding_id FROM agent.lookup_active_repo_binding(%s::uuid, %s::uuid, %s::uuid, %s, %s)",
+                        (s.tenant_id, s.user_id, s.workspace_id, str(proj["repository"]), branch),
+                    ).fetchone()
+                    if bind_row is None:
+                        raise ScopeDenied("CANONICAL_REPO_BINDING_REQUIRED")
                 created = commands.create_task_tx(
                     c,
                     tenant_id=s.tenant_id,
@@ -681,12 +725,32 @@ def register_development_routes(
                     goal=goal,
                     profile="development",
                     actor=s.actor,
+                    max_cost_micro_usd=raw_cost,
                     allowed_models=[model],
                 )
                 task_id = str(created["taskId"])
                 run_id = str(created["runId"])
                 cycle_id = uuid7()
                 change_ref = f"task:{task_id}:{sha256_hex(goal)[:12]}"
+                dispatch_meta: dict[str, Any] = {
+                    "queued": True,
+                    "goal": goal,
+                    "model": model,
+                    "max_repairs": raw_repairs,
+                    "max_cost_micro_usd": raw_cost,
+                    "branch": branch,
+                    "base_sha": base_sha,
+                    "repository": str(proj["repository"]),
+                    "cycle_kind": cycle_kind,
+                    "tournament_enabled": tournament_enabled,
+                    "tournament_candidates": raw_t_cands,
+                    "expert_advisor_enabled": expert_enabled,
+                    "expert_advisor_consent": expert_consent,
+                }
+                if repro_cmd is not None:
+                    dispatch_meta["reproduction_argv"] = list(repro_cmd)
+                if env_template_id is not None:
+                    dispatch_meta["env_template_id"] = env_template_id
                 initial_json: dict[str, Any] = {
                     "cycle_id": cycle_id,
                     "phase": "REQUESTED",
@@ -708,16 +772,7 @@ def register_development_routes(
                         "run_id": run_id,
                         "goal_revision": 1,
                     },
-                    "dispatch": {
-                        "queued": True,
-                        "goal": goal,
-                        "model": model,
-                        "max_repairs": raw_repairs,
-                        "max_cost_micro_usd": raw_cost,
-                        "branch": branch,
-                        "base_sha": base_sha,
-                        "repository": str(proj["repository"]),
-                    },
+                    "dispatch": dispatch_meta,
                 }
                 c.execute(
                     "INSERT INTO agent.dev_cycles(tenant_id, id, owner_user_id, project_id, workspace_id,"
@@ -1707,4 +1762,414 @@ def register_development_routes(
                 "shouldRepair": repair_claimed if claim_repair else ev.should_repair,
                 "escalated": updated["ciState"] == "ESCALATED_LIMIT_REACHED",
             },
+        }
+
+    # -----------------------------------------------------------------------
+    # CAMP-E Advanced Software Factory Product Routes (DEV-16..DEV-19, R4)
+    # -----------------------------------------------------------------------
+    def _review_pref_store() -> Any:
+        from aiagent_development.factory_pg_stores import PostgresReviewPreferenceStore
+
+        return PostgresReviewPreferenceStore(get_db())
+
+    def _env_tpl_store() -> Any:
+        from aiagent_development.factory_pg_stores import PostgresEnvTemplateStore
+
+        root = Path(
+            os.environ.get("AIAGENT_ENV_TEMPLATE_ROOT") or (Path(tempfile.gettempdir()) / "aiagent-env-templates")
+        )
+        return PostgresEnvTemplateStore(get_db(), snapshot_root=root)
+
+    def _cross_repo_store() -> Any:
+        from aiagent_development.factory_pg_stores import PostgresCrossRepoStore
+
+        return PostgresCrossRepoStore(get_db())
+
+    def _perf_store() -> Any:
+        from aiagent_development.factory_pg_stores import PostgresPerfBenchmarkStore
+
+        return PostgresPerfBenchmarkStore(get_db())
+
+    @app.post("/v1/development/projects/{project_id}/review-preferences", status_code=201)
+    async def propose_review_preference(
+        project_id: str,
+        request: Request,
+        s: Scope = Depends(scope_dep),  # noqa: B008
+    ) -> dict[str, Any]:
+        body = await _parse_json_obj(request)
+        try:
+            proj = await asyncio.to_thread(
+                _store().get_project,
+                tenant_id=s.tenant_id,
+                owner_user_id=s.user_id,
+                project_id=project_id,
+                workspace_id=s.workspace_id,
+            )
+            if proj is None:
+                raise HTTPException(404, "PROJECT_NOT_FOUND")
+            pref = await asyncio.to_thread(
+                _review_pref_store().propose,
+                tenant_id=s.tenant_id,
+                owner_user_id=s.user_id,
+                workspace_id=s.workspace_id,
+                repo_binding_id=project_id,
+                repository=str(proj["repository"]),
+                rule_text=str(body.get("ruleText") or ""),
+                provenance_pr=str(body.get("provenancePr") or ""),
+                provenance_sha=str(body["provenanceSha"]) if body.get("provenanceSha") else None,
+                ttl_days=int(body.get("ttlDays", 90)),
+            )
+        except PermissionError as exc:
+            raise HTTPException(403, str(exc)) from exc
+        except DevelopmentError as exc:
+            _raise_dev_http(exc)
+        return {
+            "schemaVersion": "1.0",
+            "preference": {
+                "prefId": pref.pref_id,
+                "repoBindingId": pref.repo_binding_id,
+                "repository": pref.repository,
+                "ruleText": pref.rule_text,
+                "provenancePr": pref.provenance_pr,
+                "status": pref.status,
+                "expiresAt": pref.expires_at,
+            },
+        }
+
+    @app.get("/v1/development/projects/{project_id}/review-preferences")
+    async def list_review_preferences(
+        project_id: str,
+        s: Scope = Depends(scope_dep),  # noqa: B008
+    ) -> dict[str, Any]:
+        prefs = await asyncio.to_thread(
+            _review_pref_store().active_for_repo,
+            tenant_id=s.tenant_id,
+            owner_user_id=s.user_id,
+            repo_binding_id=project_id,
+        )
+        return {
+            "schemaVersion": "1.0",
+            "preferences": [
+                {
+                    "prefId": pr.pref_id,
+                    "repoBindingId": pr.repo_binding_id,
+                    "repository": pr.repository,
+                    "ruleText": pr.rule_text,
+                    "provenancePr": pr.provenance_pr,
+                    "status": pr.status,
+                    "approvedBy": pr.approved_by,
+                    "expiresAt": pr.expires_at,
+                }
+                for pr in prefs
+            ],
+        }
+
+    @app.post("/v1/development/projects/{project_id}/review-preferences/{pref_id}/approve")
+    async def approve_review_preference(
+        project_id: str,
+        pref_id: str,
+        request: Request,
+        s: Scope = Depends(scope_dep),  # noqa: B008
+    ) -> dict[str, Any]:
+        body = await _parse_json_obj(request)
+        try:
+            pref = await asyncio.to_thread(
+                _review_pref_store().approve,
+                tenant_id=s.tenant_id,
+                owner_user_id=s.user_id,
+                pref_id=pref_id,
+                approved_by=str(body.get("approvedBy") or s.user_id),
+                edited_rule_text=str(body["ruleText"]) if body.get("ruleText") is not None else None,
+            )
+        except PermissionError as exc:
+            raise HTTPException(403, str(exc)) from exc
+        except DevelopmentError as exc:
+            _raise_dev_http(exc)
+        return {"schemaVersion": "1.0", "prefId": pref.pref_id, "status": pref.status, "ruleText": pref.rule_text}
+
+    @app.post("/v1/development/projects/{project_id}/review-preferences/{pref_id}/revoke")
+    async def revoke_review_preference(
+        project_id: str,
+        pref_id: str,
+        s: Scope = Depends(scope_dep),  # noqa: B008
+    ) -> dict[str, Any]:
+        try:
+            pref = await asyncio.to_thread(
+                _review_pref_store().revoke,
+                tenant_id=s.tenant_id,
+                owner_user_id=s.user_id,
+                pref_id=pref_id,
+            )
+        except DevelopmentError as exc:
+            _raise_dev_http(exc)
+        return {"schemaVersion": "1.0", "prefId": pref.pref_id, "status": pref.status}
+
+    @app.post("/v1/development/env-templates", status_code=201)
+    async def create_env_template(
+        request: Request,
+        s: Scope = Depends(scope_dep),  # noqa: B008
+    ) -> dict[str, Any]:
+        body = await _parse_json_obj(request)
+        lock_text = str(body.get("dependencyLock") or "")
+        if not lock_text:
+            raise HTTPException(400, "dependencyLock is required")
+        recipe = body.get("buildRecipe") or []
+        if not isinstance(recipe, list):
+            raise HTTPException(400, "buildRecipe must be a list")
+        policy_digest = str(body.get("policyDigest") or hashlib.sha256(b"default-cell-policy-v1").hexdigest())
+        try:
+            tpl, cache_hit = await asyncio.to_thread(
+                _env_tpl_store().build_or_reuse,
+                tenant_id=s.tenant_id,
+                owner_user_id=s.user_id,
+                workspace_id=s.workspace_id,
+                dependency_lock_bytes=lock_text.encode("utf-8"),
+                runtime_version=str(body.get("runtimeVersion") or "python-3.13"),
+                os_arch=str(body.get("osArch") or "linux-x86_64"),
+                policy_digest=policy_digest,
+                build_recipe=[str(x) for x in recipe],
+            )
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
+        except DevelopmentError as exc:
+            _raise_dev_http(exc)
+        return {
+            "schemaVersion": "1.0",
+            "cacheHit": cache_hit,
+            "template": {
+                "templateId": tpl.template_id,
+                "compositeDigest": tpl.composite_digest,
+                "dependencyDigest": tpl.dependency_digest,
+                "runtimeVersion": tpl.runtime_version,
+                "osArch": tpl.os_arch,
+                "snapshotDigest": tpl.snapshot_digest,
+                "snapshotBytes": tpl.snapshot_bytes,
+                "status": tpl.status,
+            },
+        }
+
+    @app.get("/v1/development/env-templates/{template_id}")
+    async def get_env_template(
+        template_id: str,
+        s: Scope = Depends(scope_dep),  # noqa: B008
+    ) -> dict[str, Any]:
+        try:
+            tpl = await asyncio.to_thread(
+                _env_tpl_store().resolve,
+                tenant_id=s.tenant_id,
+                owner_user_id=s.user_id,
+                template_id=template_id,
+            )
+        except PermissionError as exc:
+            raise HTTPException(403, str(exc)) from exc
+        return {
+            "schemaVersion": "1.0",
+            "template": {
+                "templateId": tpl.template_id,
+                "compositeDigest": tpl.composite_digest,
+                "snapshotDigest": tpl.snapshot_digest,
+                "status": tpl.status,
+            },
+        }
+
+    @app.delete("/v1/development/env-templates/{template_id}")
+    async def delete_env_template(
+        template_id: str,
+        s: Scope = Depends(scope_dep),  # noqa: B008
+    ) -> dict[str, Any]:
+        try:
+            deleted = await asyncio.to_thread(
+                _env_tpl_store().revoke_and_gc,
+                tenant_id=s.tenant_id,
+                owner_user_id=s.user_id,
+                template_id=template_id,
+            )
+        except PermissionError as exc:
+            raise HTTPException(403, str(exc)) from exc
+        return {"schemaVersion": "1.0", "templateId": template_id, "gcDeleted": deleted, "status": "GC_DELETED"}
+
+    @app.post("/v1/development/cross-repo/plans", status_code=201)
+    async def create_cross_repo_plan(
+        request: Request,
+        s: Scope = Depends(scope_dep),  # noqa: B008
+    ) -> dict[str, Any]:
+        from aiagent_development.advanced_factory import CrossRepoExecutionEngine, RepoChangePlan
+
+        body = await _parse_json_obj(request)
+        raw_repos = body.get("repos")
+        if not isinstance(raw_repos, list) or not raw_repos:
+            raise HTTPException(400, "repos list is required")
+        changes: list[RepoChangePlan] = []
+        repo_specs: dict[str, dict[str, Any]] = {}
+        for item in raw_repos:
+            if not isinstance(item, dict):
+                raise HTTPException(400, "each repo entry must be an object")
+            repo = str(item.get("repository") or "").strip()
+            changes.append(
+                RepoChangePlan(
+                    repo_id=repo,
+                    target_version=str(item.get("targetVersion") or "1.0.0"),
+                    depends_on_repos=tuple(str(d) for d in (item.get("dependsOn") or ())),
+                    approved=False,
+                )
+            )
+            repo_specs[repo] = {
+                "project_id": str(item.get("projectId") or ""),
+                "repository": repo,
+                "base_sha": str(item.get("baseSha") or ""),
+                "approved": False,
+                "approval_ref": None,
+            }
+        engine = CrossRepoExecutionEngine(_cross_repo_store())
+        try:
+            plan = await asyncio.to_thread(
+                engine.plan_and_persist,
+                tenant_id=s.tenant_id,
+                owner_user_id=s.user_id,
+                workspace_id=s.workspace_id,
+                changes=changes,
+                repo_specs=repo_specs,
+            )
+        except (PermissionError, ValueError) as exc:
+            raise HTTPException(400 if isinstance(exc, ValueError) else 403, str(exc)) from exc
+        except DevelopmentError as exc:
+            _raise_dev_http(exc)
+        return {
+            "schemaVersion": "1.0",
+            "plan": {
+                "planId": plan.plan_id,
+                "manifestSha256": plan.manifest_sha256,
+                "orderedRepos": list(plan.ordered_repos),
+                "status": plan.status,
+            },
+        }
+
+    @app.get("/v1/development/cross-repo/plans/{plan_id}")
+    async def get_cross_repo_plan(
+        plan_id: str,
+        s: Scope = Depends(scope_dep),  # noqa: B008
+    ) -> dict[str, Any]:
+        try:
+            plan = await asyncio.to_thread(
+                _cross_repo_store().get_plan,
+                tenant_id=s.tenant_id,
+                owner_user_id=s.user_id,
+                plan_id=plan_id,
+                workspace_id=s.workspace_id,
+            )
+        except DevelopmentError as exc:
+            _raise_dev_http(exc)
+        return {
+            "schemaVersion": "1.0",
+            "plan": {
+                "planId": plan.plan_id,
+                "manifestSha256": plan.manifest_sha256,
+                "orderedRepos": list(plan.ordered_repos),
+                "status": plan.status,
+                "deliveries": [
+                    {
+                        "repository": d.repository,
+                        "status": d.status,
+                        "approved": d.approved,
+                        "prId": d.pr_id,
+                        "prUrl": d.pr_url,
+                        "errorCode": d.error_code,
+                    }
+                    for d in plan.deliveries
+                ],
+            },
+        }
+
+    @app.get("/v1/development/cycles/{cycle_id}/perf-benchmarks")
+    async def list_cycle_perf_benchmarks(
+        cycle_id: str,
+        s: Scope = Depends(scope_dep),  # noqa: B008
+    ) -> dict[str, Any]:
+        recs = await asyncio.to_thread(
+            _perf_store().list_for_cycle,
+            tenant_id=s.tenant_id,
+            owner_user_id=s.user_id,
+            cycle_id=cycle_id,
+        )
+        return {
+            "schemaVersion": "1.0",
+            "benchmarks": [
+                {
+                    "benchmarkId": b.benchmark_id,
+                    "baseSha": b.base_sha,
+                    "candidateSha": b.candidate_sha,
+                    "passed": b.passed,
+                    "receiptSha256": b.receipt_sha256,
+                    "comparison": b.comparison,
+                }
+                for b in recs
+            ],
+        }
+
+    @app.post("/v1/development/projects/{project_id}/cycles/{cycle_id}/ntlint/scan")
+    async def run_ntlint_advisory_scan(
+        project_id: str,
+        cycle_id: str,
+        request: Request,
+        s: Scope = Depends(scope_dep),  # noqa: B008
+    ) -> dict[str, Any]:
+        from aiagent_development.code_intelligence.scip_service import run_advisory_ntlint_scan
+
+        body = await _parse_json_obj(request)
+        proj = await asyncio.to_thread(
+            _store().get_project,
+            tenant_id=s.tenant_id,
+            owner_user_id=s.user_id,
+            project_id=project_id,
+            workspace_id=s.workspace_id,
+        )
+        if proj is None:
+            raise HTTPException(404, "PROJECT_NOT_FOUND")
+        cyc = await asyncio.to_thread(
+            _store().get_cycle,
+            tenant_id=s.tenant_id,
+            owner_user_id=s.user_id,
+            cycle_id=cycle_id,
+            workspace_id=s.workspace_id,
+        )
+        if cyc is None or str(cyc.get("project_id") or "") != project_id:
+            raise HTTPException(404, "CYCLE_NOT_FOUND")
+        test_files = body.get("testFiles")
+        if not isinstance(test_files, dict) or not test_files or len(test_files) > 256:
+            raise HTTPException(400, "testFiles mapping is required (1..256 files)")
+        total_bytes = sum(len(str(v).encode("utf-8")) for v in test_files.values())
+        if total_bytes > 2 * 1024 * 1024:
+            raise HTTPException(413, "testFiles payload exceeds 2MiB limit")
+        cyc_json = cyc.get("cycle_json") if isinstance(cyc.get("cycle_json"), dict) else {}
+        commit_sha = str((cyc_json.get("commit") or {}).get("commit_sha") or "") if isinstance(cyc_json, dict) else ""
+        source_sha = commit_sha or str(body.get("sourceSha") or "")
+        if commit_sha and body.get("sourceSha") and str(body["sourceSha"]) != commit_sha:
+            raise HTTPException(409, "SOURCE_SHA_MISMATCH_WITH_CYCLE_COMMIT")
+        raw_budget = body.get("llmBudgetMicroUsd", 0)
+        if isinstance(raw_budget, bool) or not isinstance(raw_budget, int) or raw_budget < 0:
+            raise HTTPException(400, "llmBudgetMicroUsd must be a non-negative integer")
+        offline_only = bool(body.get("offlineOnly", True))
+        try:
+            outcome = await asyncio.to_thread(
+                run_advisory_ntlint_scan,
+                source_sha=source_sha,
+                test_files={str(k): str(v) for k, v in test_files.items()},
+                offline_only=offline_only,
+                llm_consent_granted=bool(body.get("llmConsentGranted", False)),
+                llm_budget_micro_usd=raw_budget,
+            )
+        except DevelopmentError as exc:
+            _raise_dev_http(exc)
+        return {
+            "schemaVersion": "1.0",
+            "advisoryOnly": True,
+            "offlineMode": outcome.offline_mode,
+            "llmCallsMade": outcome.llm_calls_made,
+            "evidenceSha256": outcome.evidence_sha256,
+            "status": outcome.report.status,
+            "findingsCount": len(outcome.report.findings),
+            "findings": [
+                {"ruleId": f.rule_id, "file": f.file, "line": f.line, "severity": f.severity}
+                for f in outcome.report.findings
+            ],
         }

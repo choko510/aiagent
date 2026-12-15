@@ -171,9 +171,51 @@ def test_e2e_02_03_04_agent_tool_discovery_and_execution_via_connector_executor(
             return None
 
         def execute(self, sql: str, params: Any = None) -> Any:
+            if "to_regclass(" in sql:
+
+                class _RegCur:
+                    def fetchone(self) -> dict[str, Any]:
+                        return {"exists_ok": True, "priv_ok": True}
+
+                return _RegCur()
+            if (
+                any(
+                    t in sql
+                    for t in (
+                        "agent.subagent_delegations",
+                        "agent.persistent_goals",
+                        "agent.task_goal_specs",
+                        "agent.task_goal_revisions",
+                    )
+                )
+                and "FROM agent.runs" not in sql
+            ):
+
+                class _EmptyCur:
+                    def fetchone(self) -> None:
+                        return None
+
+                    def fetchall(self) -> list[dict[str, Any]]:
+                        return []
+
+                return _EmptyCur()
+
             class _Cur:
-                def fetchone(self) -> dict[str, Any]:
+                def fetchone(self) -> dict[str, Any] | None:
+                    if "to_regclass" in sql:
+                        return {"exists_ok": True, "priv_ok": True}
+                    if "FROM agent.runs" not in sql and any(
+                        tbl in sql
+                        for tbl in (
+                            "FROM agent.subagent_delegations",
+                            "FROM agent.persistent_goals",
+                            "FROM agent.task_goal_specs",
+                        )
+                    ):
+                        return None
                     return {
+                        "exists_ok": True,
+                        "priv_ok": True,
                         "status_code": "RUNNING",
                         "lease_epoch": 1,
                         "lease_owner_ref": "worker-e2e",
@@ -196,6 +238,9 @@ def test_e2e_02_03_04_agent_tool_discovery_and_execution_via_connector_executor(
                         "workspace_id": "ws1",
                         "active_run_id": "run-e2e-1",
                     }
+
+                def fetchall(self) -> list[dict[str, Any]]:
+                    return []
 
             return _Cur()
 
