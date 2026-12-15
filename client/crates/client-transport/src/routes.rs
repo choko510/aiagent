@@ -16,13 +16,13 @@ use std::sync::atomic::{AtomicU64, Ordering};
 // ============================================================================
 
 pub const ROUTE_WELL_KNOWN_DISCOVERY: &str = "/.well-known/aiagent-md";
-pub const ROUTE_AUTH_LOGIN: &str = "/v1/auth/login";
+pub const ROUTE_AUTH_LOGIN: &str = "/v1/auth/session";
 pub const ROUTE_AUTH_SESSION: &str = "/v1/auth/session";
 pub const ROUTE_MODELS: &str = "/v1/models";
 pub const ROUTE_MODELS_HEALTH: &str = "/v1/models/health";
 pub const ROUTE_UI_CHATS: &str = "/v1/ui/chats";
 pub const ROUTE_UI_SPACES: &str = "/v1/ui/spaces";
-pub const ROUTE_CHANNELS_STANDALONE: &str = "/v1/channels";
+pub const ROUTE_CHANNELS_STANDALONE: &str = "/v1/ui/chats";
 pub const ROUTE_UI_NOTES: &str = "/v1/ui/notes";
 pub const ROUTE_UI_ACTIVITY: &str = "/v1/ui/activity";
 pub const ROUTE_WATCHES: &str = "/v1/watches";
@@ -289,7 +289,7 @@ pub const ROUTE_MEMORY_SEMANTIC_STATUS: &str = "/v1/memory/semantic/status";
 pub const ROUTE_MEMORY_SEMANTIC_REINDEX: &str = "/v1/memory/semantic/reindex";
 pub const ROUTE_BROWSER_SESSIONS: &str = "/v1/browser/sessions";
 pub const ROUTE_NOTIFICATIONS_BINDINGS: &str = "/v1/notifications/bindings";
-pub const ROUTE_NOTIFICATIONS_OUTBOX: &str = "/v1/notifications/outbox";
+pub const ROUTE_NOTIFICATIONS_OUTBOX: &str = "/v1/notifications";
 pub const ROUTE_DEVICES: &str = "/v1/devices";
 pub const ROUTE_CONNECTORS: &str = "/v1/connectors/providers";
 pub const ROUTE_X_CONNECTOR_STATUS: &str = "/v1/connectors/x/status";
@@ -301,7 +301,7 @@ pub const ROUTE_X_CONNECTOR_MONITORS: &str = "/v1/connectors/x/monitors";
 pub const ROUTE_EVENTS_SUBSCRIPTIONS: &str = "/v1/events/subscriptions";
 pub const ROUTE_DEVELOPMENT_PROJECTS: &str = "/v1/development/projects";
 pub const ROUTE_DEVELOPMENT_CYCLES: &str = "/v1/development/cycles";
-pub const ROUTE_DEVELOPMENT_NTLINT_CANDIDATES: &str = "/v1/development/ntlint/candidates";
+pub const ROUTE_DEVELOPMENT_NTLINT_CANDIDATES: &str = "/v1/development/cycles";
 pub const ROUTE_MARKETPLACE_CATALOG: &str = "/v1/marketplace/items";
 pub const ROUTE_EXTENSIONS_SKILLS: &str = "/v1/extensions/skills/installations";
 pub const ROUTE_MCP_PROVIDERS: &str = "/v1/mcp/providers";
@@ -388,7 +388,7 @@ pub fn route_device_action(device_id: &str, action: &str) -> String {
 
 #[must_use]
 pub fn route_connector_action(connector_id: &str, action: &str) -> String {
-    format!("/v1/connectors/{connector_id}/{action}")
+    format!("/v1/connectors/providers/{connector_id}/{action}")
 }
 
 #[must_use]
@@ -398,7 +398,7 @@ pub fn route_event_subscription_action(sub_id: &str, action: &str) -> String {
 
 #[must_use]
 pub fn route_extension_skill_action(skill_id: &str, action: &str) -> String {
-    format!("/v1/extensions/skills/{skill_id}/{action}")
+    format!("/v1/extensions/skills/installations/{skill_id}/{action}")
 }
 
 #[must_use]
@@ -465,21 +465,21 @@ pub fn validate_segment(seg: &str) -> Result<&str, &'static str> {
     Ok(trimmed)
 }
 
-pub const ROUTE_MARKETPLACE_INSTALL_SKILL: &str = "/v1/marketplace/skills/install";
-pub const ROUTE_SKILLS_STAGE_GITHUB: &str = "/v1/extensions/skills/stage/github";
-pub const ROUTE_SKILLS_STAGE_CLAWHUB: &str = "/v1/extensions/skills/stage/clawhub";
-pub const ROUTE_SKILLS_STAGE_ZIP: &str = "/v1/extensions/skills/stage/zip";
-pub const ROUTE_SKILLS_INGEST_JOBS: &str = "/v1/extensions/skills/ingest/jobs";
-pub const ROUTE_MCP_DISCOVER: &str = "/v1/mcp/discover";
-pub const ROUTE_APPROVALS: &str = "/v1/approvals";
-pub const ROUTE_LIVE_SESSIONS: &str = "/v1/live/sessions";
-pub const ROUTE_WEB_EXTRACTION_EXTRACT: &str = "/v1/web-extraction/extract";
+pub const ROUTE_MARKETPLACE_INSTALL_SKILL: &str = "/v1/marketplace/skills/stage";
+pub const ROUTE_SKILLS_STAGE_GITHUB: &str = "/v1/extensions/skills/ingest-source";
+pub const ROUTE_SKILLS_STAGE_CLAWHUB: &str = "/v1/extensions/skills/ingest-source";
+pub const ROUTE_SKILLS_STAGE_ZIP: &str = "/v1/extensions/skills/ingest-source";
+pub const ROUTE_SKILLS_INGEST_JOBS: &str = "/v1/extensions/skills/ingest";
+pub const ROUTE_MCP_DISCOVER: &str = "/v1/mcp/providers/discover";
+pub const ROUTE_APPROVALS: &str = "/v1/ui/activity";
+pub const ROUTE_LIVE_SESSIONS: &str = "/v1/browser/sessions";
+pub const ROUTE_WEB_EXTRACTION_EXTRACT: &str = "/v1/web-extraction/jobs";
 pub const ROUTE_INTELLIGENCE_ANALYZE: &str = "/v1/intelligence/analyze";
-pub const ROUTE_INTELLIGENCE_RADAR: &str = "/v1/intelligence/radar";
-pub const ROUTE_NOTIFICATIONS_SEND: &str = "/v1/notifications/send";
-pub const ROUTE_CHANGE_SNAPSHOTS: &str = "/v1/changes/snapshots";
-pub const ROUTE_EVENT_DELIVERIES: &str = "/v1/events/deliveries";
-pub const ROUTE_MEMORY_ITEMS: &str = "/v1/memory/items";
+pub const ROUTE_INTELLIGENCE_RADAR: &str = "/v1/intelligence/radar/plan";
+pub const ROUTE_NOTIFICATIONS_SEND: &str = "/v1/notifications";
+pub const ROUTE_CHANGE_SNAPSHOTS: &str = "/v1/watches";
+pub const ROUTE_EVENT_DELIVERIES: &str = "/v1/events/subscriptions";
+pub const ROUTE_MEMORY_ITEMS: &str = "/v1/memory/managed/retrieve";
 // ── CAMP-B: Self-Improving Skills, Hooks, Recipes, Plugins & Memory Approvals (R12) ──
 pub const ROUTE_LEARNING_POLICY: &str = "/v1/learning/policy";
 pub const ROUTE_LEARNING_EXPERIENCES: &str = "/v1/learning/experiences";
@@ -501,14 +501,14 @@ pub fn route_marketplace_item_detail(item_id: &str) -> Result<String, &'static s
 
 pub fn route_skill_ingest_job(job_id: &str) -> Result<String, &'static str> {
     Ok(format!(
-        "{ROUTE_SKILLS_INGEST_JOBS}/{}",
+        "/v1/marketplace/jobs/{}",
         validate_segment(job_id)?
     ))
 }
 
 pub fn route_skill_ingest_job_action(job_id: &str, action: &str) -> Result<String, &'static str> {
     Ok(format!(
-        "{ROUTE_SKILLS_INGEST_JOBS}/{}/{}",
+        "/v1/marketplace/jobs/{}/{}",
         validate_segment(job_id)?,
         validate_segment(action)?
     ))
@@ -516,14 +516,14 @@ pub fn route_skill_ingest_job_action(job_id: &str, action: &str) -> Result<Strin
 
 pub fn route_memory_item(item_id: &str) -> Result<String, &'static str> {
     Ok(format!(
-        "{ROUTE_MEMORY_ITEMS}/{}",
+        "/v1/memory/consents/{}",
         validate_segment(item_id)?
     ))
 }
 
 pub fn route_memory_item_action(item_id: &str, action: &str) -> Result<String, &'static str> {
     Ok(format!(
-        "{ROUTE_MEMORY_ITEMS}/{}/{}",
+        "/v1/memory/consents/{}/{}",
         validate_segment(item_id)?,
         validate_segment(action)?
     ))
@@ -657,7 +657,7 @@ pub fn route_privacy_erasure_confirm(job_id: &str) -> Result<String, &'static st
 
 pub fn route_privacy_erasure_retry(job_id: &str) -> Result<String, &'static str> {
     Ok(format!(
-        "/v1/privacy/erasure/{}/retry",
+        "/v1/privacy/erasure/{}/resume",
         validate_segment(job_id)?
     ))
 }
@@ -669,6 +669,165 @@ pub fn route_privacy_legal_hold_release(hold_id: &str) -> Result<String, &'stati
     ))
 }
 
+// --- Browser Live Observation & Takeover Routes (`/v1/browser/sessions/*`) ---
+
+pub fn route_browser_live_observation(session_id: &str) -> Result<String, &'static str> {
+    Ok(format!(
+        "/v1/browser/sessions/{}/live-observation",
+        validate_segment(session_id)?
+    ))
+}
+
+pub fn route_browser_observation_snapshot(session_id: &str) -> Result<String, &'static str> {
+    Ok(format!(
+        "/v1/browser/sessions/{}/observation",
+        validate_segment(session_id)?
+    ))
+}
+
+pub fn route_browser_observations(session_id: &str) -> Result<String, &'static str> {
+    Ok(format!(
+        "/v1/browser/sessions/{}/observations",
+        validate_segment(session_id)?
+    ))
+}
+
+pub fn route_browser_observation_subscription(
+    session_id: &str,
+    subscription_id: &str,
+) -> Result<String, &'static str> {
+    Ok(format!(
+        "/v1/browser/sessions/{}/observations/{}",
+        validate_segment(session_id)?,
+        validate_segment(subscription_id)?
+    ))
+}
+
+pub fn route_browser_observation_tab(
+    session_id: &str,
+    subscription_id: &str,
+) -> Result<String, &'static str> {
+    Ok(format!(
+        "/v1/browser/sessions/{}/observations/{}/tab",
+        validate_segment(session_id)?,
+        validate_segment(subscription_id)?
+    ))
+}
+
+pub fn route_browser_observation_close(
+    session_id: &str,
+    subscription_id: &str,
+) -> Result<String, &'static str> {
+    Ok(format!(
+        "/v1/browser/sessions/{}/observations/{}/close",
+        validate_segment(session_id)?,
+        validate_segment(subscription_id)?
+    ))
+}
+
+pub fn route_browser_observation_frames(
+    session_id: &str,
+    subscription_id: &str,
+) -> Result<String, &'static str> {
+    Ok(format!(
+        "/v1/browser/sessions/{}/observations/{}/frames",
+        validate_segment(session_id)?,
+        validate_segment(subscription_id)?
+    ))
+}
+
+pub fn route_browser_takeover_status(session_id: &str) -> Result<String, &'static str> {
+    Ok(format!(
+        "/v1/browser/sessions/{}/takeover/status",
+        validate_segment(session_id)?
+    ))
+}
+
+pub fn route_browser_takeover_ticket(session_id: &str) -> Result<String, &'static str> {
+    Ok(format!(
+        "/v1/browser/sessions/{}/takeover/ticket",
+        validate_segment(session_id)?
+    ))
+}
+
+pub fn route_browser_takeover_redeem(session_id: &str) -> Result<String, &'static str> {
+    Ok(format!(
+        "/v1/browser/sessions/{}/takeover/redeem",
+        validate_segment(session_id)?
+    ))
+}
+
+pub fn route_browser_takeover_input(session_id: &str) -> Result<String, &'static str> {
+    Ok(format!(
+        "/v1/browser/sessions/{}/takeover/input",
+        validate_segment(session_id)?
+    ))
+}
+
+pub fn route_browser_takeover_handback(session_id: &str) -> Result<String, &'static str> {
+    Ok(format!(
+        "/v1/browser/sessions/{}/takeover/handback",
+        validate_segment(session_id)?
+    ))
+}
+
+pub fn route_browser_takeover_start(session_id: &str) -> Result<String, &'static str> {
+    Ok(format!(
+        "/v1/browser/sessions/{}/takeover/start",
+        validate_segment(session_id)?
+    ))
+}
+
+pub fn route_browser_takeover_authenticate(session_id: &str) -> Result<String, &'static str> {
+    Ok(format!(
+        "/v1/browser/sessions/{}/takeover/authenticate",
+        validate_segment(session_id)?
+    ))
+}
+
+pub fn route_browser_takeover_complete(session_id: &str) -> Result<String, &'static str> {
+    Ok(format!(
+        "/v1/browser/sessions/{}/takeover/complete",
+        validate_segment(session_id)?
+    ))
+}
+
+pub fn route_browser_takeover_abort(session_id: &str) -> Result<String, &'static str> {
+    Ok(format!(
+        "/v1/browser/sessions/{}/takeover/abort",
+        validate_segment(session_id)?
+    ))
+}
+
+pub fn route_development_ntlint_candidates(
+    project_id: &str,
+    cycle_id: &str,
+) -> Result<String, &'static str> {
+    Ok(format!(
+        "/v1/development/projects/{}/cycles/{}/ntlint/candidates",
+        validate_segment(project_id)?,
+        validate_segment(cycle_id)?
+    ))
+}
+
+pub fn route_watch_changes(watch_id: &str) -> Result<String, &'static str> {
+    Ok(format!(
+        "/v1/watches/{}/changes",
+        validate_segment(watch_id)?
+    ))
+}
+
+pub fn route_event_subscription_deliveries(subscription_id: &str) -> Result<String, &'static str> {
+    Ok(format!(
+        "/v1/events/subscriptions/{}/deliveries",
+        validate_segment(subscription_id)?
+    ))
+}
+
+pub fn route_privacy_erasure_resume(job_id: &str) -> Result<String, &'static str> {
+    route_privacy_erasure_retry(job_id)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -676,7 +835,7 @@ mod tests {
     #[test]
     fn canonical_routes_match_python_backend_contract() {
         assert_eq!(ROUTE_MODELS, "/v1/models");
-        assert_eq!(ROUTE_AUTH_LOGIN, "/v1/auth/login");
+        assert_eq!(ROUTE_AUTH_LOGIN, "/v1/auth/session");
         assert_eq!(ROUTE_AUTH_SESSION, "/v1/auth/session");
         assert_eq!(route_ui_chat("c1"), "/v1/ui/chats/c1");
         assert_eq!(
