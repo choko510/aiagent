@@ -579,7 +579,10 @@ impl fmt::Display for WorkspaceActionError {
                 write!(f, "platform constraint violation: {detail}")
             }
             Self::ForbiddenInternalOrAdminRoute { path } => {
-                write!(f, "internal or admin route is forbidden in Workspace Hub: {path}")
+                write!(
+                    f,
+                    "internal or admin route is forbidden in Workspace Hub: {path}"
+                )
             }
             Self::ConfirmationRequired { detail } => {
                 write!(f, "explicit confirmation required: {detail}")
@@ -752,7 +755,7 @@ impl WorkspaceHubAction {
                 WorkspaceRouteSpec {
                     action_kind: "ack_notification_digest".to_string(),
                     method: "POST".to_string(),
-                    path: "/v1/notifications/digest/ack".to_string(),
+                    path: "/v1/notifications/digest/flush".to_string(),
                     body_json: Some(serde_json::json!({ "channel": ch }).to_string()),
                     requires_approval: false,
                 }
@@ -771,7 +774,7 @@ impl WorkspaceHubAction {
                 WorkspaceRouteSpec {
                     action_kind: "submit_feedback_correction".to_string(),
                     method: "POST".to_string(),
-                    path: "/v1/feedback/corrections".to_string(),
+                    path: "/v1/feedback-learning".to_string(),
                     body_json: Some(
                         serde_json::json!({
                             "targetRunId": run_id,
@@ -787,7 +790,7 @@ impl WorkspaceHubAction {
                 WorkspaceRouteSpec {
                     action_kind: "approve_memory_consent".to_string(),
                     method: "POST".to_string(),
-                    path: format!("/v1/memory/consents/{id}/approve"),
+                    path: format!("/v1/memory/consents/{id}"),
                     body_json: None,
                     requires_approval: true,
                 }
@@ -796,8 +799,8 @@ impl WorkspaceHubAction {
                 let id = validate_safe_id(consent_id, "consent_id")?;
                 WorkspaceRouteSpec {
                     action_kind: "reject_memory_consent".to_string(),
-                    method: "POST".to_string(),
-                    path: format!("/v1/memory/consents/{id}/reject"),
+                    method: "DELETE".to_string(),
+                    path: format!("/v1/memory/consents/{id}"),
                     body_json: None,
                     requires_approval: false,
                 }
@@ -805,7 +808,7 @@ impl WorkspaceHubAction {
             Self::RequestDsarExport => WorkspaceRouteSpec {
                 action_kind: "request_dsar_export".to_string(),
                 method: "POST".to_string(),
-                path: "/v1/privacy/dsar/exports".to_string(),
+                path: "/v1/privacy/dsar/export".to_string(),
                 body_json: None,
                 requires_approval: false,
             },
@@ -823,7 +826,7 @@ impl WorkspaceHubAction {
                 WorkspaceRouteSpec {
                     action_kind: "request_privacy_erasure".to_string(),
                     method: "POST".to_string(),
-                    path: "/v1/privacy/erasure".to_string(),
+                    path: "/v1/privacy/erasure/preview".to_string(),
                     body_json: Some(
                         serde_json::json!({
                             "confirmationPhrase": confirmation_phrase.trim(),
@@ -836,14 +839,14 @@ impl WorkspaceHubAction {
             Self::StartTelegramLink => WorkspaceRouteSpec {
                 action_kind: "start_telegram_link".to_string(),
                 method: "POST".to_string(),
-                path: "/v1/integrations/telegram/link".to_string(),
+                path: "/v1/channels/telegram/pairing/challenge".to_string(),
                 body_json: None,
                 requires_approval: false,
             },
             Self::UnlinkTelegram => WorkspaceRouteSpec {
                 action_kind: "unlink_telegram".to_string(),
-                method: "DELETE".to_string(),
-                path: "/v1/integrations/telegram/link".to_string(),
+                method: "POST".to_string(),
+                path: "/v1/channels/telegram/pairing/revoke".to_string(),
                 body_json: None,
                 requires_approval: true,
             },
@@ -852,7 +855,7 @@ impl WorkspaceHubAction {
                 WorkspaceRouteSpec {
                     action_kind: "reconnect_connector".to_string(),
                     method: "POST".to_string(),
-                    path: format!("/v1/connectors/{id}/oauth/start"),
+                    path: format!("/v1/connectors/providers/{id}/oauth/start"),
                     body_json: None,
                     requires_approval: false,
                 }
@@ -862,8 +865,8 @@ impl WorkspaceHubAction {
                 WorkspaceRouteSpec {
                     action_kind: "run_dev_cycle".to_string(),
                     method: "POST".to_string(),
-                    path: format!("/v1/development/projects/{id}/cycles"),
-                    body_json: None,
+                    path: "/v1/development/cycles".to_string(),
+                    body_json: Some(serde_json::json!({ "projectId": id }).to_string()),
                     requires_approval: true,
                 }
             }
@@ -910,9 +913,10 @@ impl WorkspaceHubAction {
                         WorkspaceRouteSpec {
                             action_kind: "execute_approved_device_task".to_string(),
                             method: "POST".to_string(),
-                            path: format!("/v1/devices/{id}/dispatches"),
+                            path: "/v1/devices/route".to_string(),
                             body_json: Some(
                                 serde_json::json!({
+                                    "deviceId": id,
                                     "executionTarget": target,
                                     "taskSummary": summary,
                                 })
@@ -945,8 +949,10 @@ impl WorkspaceHubAction {
                 WorkspaceRouteSpec {
                     action_kind: "handoff_artifact".to_string(),
                     method: "POST".to_string(),
-                    path: format!("/v1/artifacts/generated/{aid}/handoff"),
-                    body_json: Some(serde_json::json!({ "targetChannel": ch }).to_string()),
+                    path: "/v1/devices/handoffs".to_string(),
+                    body_json: Some(
+                        serde_json::json!({ "artifactId": aid, "targetChannel": ch }).to_string(),
+                    ),
                     requires_approval: true,
                 }
             }
@@ -1058,9 +1064,8 @@ impl WorkspaceHubViewModel {
             .filter(|c| c.oauth_state.requires_reconnect() || c.is_quota_exhausted())
             .count()
             + usize::from(!input.integrations.telegram.linked);
-        let dev_exec_badge = input.dev_cycles.len()
-            + remote_devices.devices.len()
-            + input.handoff_artifacts.len();
+        let dev_exec_badge =
+            input.dev_cycles.len() + remote_devices.devices.len() + input.handoff_artifacts.len();
 
         let section_tabs = WorkspaceHubSection::all()
             .into_iter()
@@ -1296,7 +1301,11 @@ impl WorkspaceHubViewModel {
         let _ = write!(
             out,
             "<h4>{} ({})</h4><ul>",
-            if ja { "監視・変更差分" } else { "Watches & Change Diffs" },
+            if ja {
+                "監視・変更差分"
+            } else {
+                "Watches & Change Diffs"
+            },
             self.autonomy.watches.len()
         );
         for w in &self.autonomy.watches {
@@ -1322,7 +1331,11 @@ impl WorkspaceHubViewModel {
         let _ = write!(
             out,
             "<p>{}: unread={} / schedule={}</p>",
-            if ja { "通知ダイジェスト" } else { "Notification Digest" },
+            if ja {
+                "通知ダイジェスト"
+            } else {
+                "Notification Digest"
+            },
             self.autonomy.digest.unread_count,
             escape_html(&self.autonomy.digest.digest_schedule),
         );
@@ -1333,7 +1346,11 @@ impl WorkspaceHubViewModel {
         let _ = write!(
             out,
             "<h4>{} ({})</h4><ul>",
-            if ja { "フィードバック修正" } else { "Feedback Corrections" },
+            if ja {
+                "フィードバック修正"
+            } else {
+                "Feedback Corrections"
+            },
             self.memory_privacy.feedback_corrections.len()
         );
         for f in &self.memory_privacy.feedback_corrections {
@@ -1349,7 +1366,11 @@ impl WorkspaceHubViewModel {
         let _ = write!(
             out,
             "<h4>{} ({})</h4><ul>",
-            if ja { "管理メモリ承認" } else { "Managed Memory Approvals" },
+            if ja {
+                "管理メモリ承認"
+            } else {
+                "Managed Memory Approvals"
+            },
             self.memory_privacy.memory_approvals.len()
         );
         for m in &self.memory_privacy.memory_approvals {
@@ -1366,7 +1387,11 @@ impl WorkspaceHubViewModel {
         let _ = write!(
             out,
             "<p>{}: DSAR / Erasure ({})</p>",
-            if ja { "プライバシー管理" } else { "Privacy Lifecycle" },
+            if ja {
+                "プライバシー管理"
+            } else {
+                "Privacy Lifecycle"
+            },
             if self.memory_privacy.privacy.is_privacy_admin {
                 "admin"
             } else {
@@ -1393,7 +1418,11 @@ impl WorkspaceHubViewModel {
         let _ = write!(
             out,
             "<h4>{} ({})</h4><ul>",
-            if ja { "コネクタ OAuth / クォータ" } else { "Connectors OAuth & Quota" },
+            if ja {
+                "コネクタ OAuth / クォータ"
+            } else {
+                "Connectors OAuth & Quota"
+            },
             self.integrations.connectors.len()
         );
         for c in &self.integrations.connectors {
@@ -1418,7 +1447,11 @@ impl WorkspaceHubViewModel {
         let _ = write!(
             out,
             "<h4>{} ({})</h4><ul>",
-            if ja { "開発サイクル証跡" } else { "Development Cycle Evidence" },
+            if ja {
+                "開発サイクル証跡"
+            } else {
+                "Development Cycle Evidence"
+            },
             self.development_execution.dev_cycles.len()
         );
         for c in &self.development_execution.dev_cycles {
@@ -1440,7 +1473,11 @@ impl WorkspaceHubViewModel {
         let _ = write!(
             out,
             "<p>{}: {} ({})</p>",
-            if ja { "実行ターゲット" } else { "Execution Target" },
+            if ja {
+                "実行ターゲット"
+            } else {
+                "Execution Target"
+            },
             escape_html(dev_exec.execution_target.label(self.locale)),
             escape_html(&dev_exec.approval_status),
         );
@@ -1448,7 +1485,11 @@ impl WorkspaceHubViewModel {
         let _ = write!(
             out,
             "<h4>{} ({})</h4><ul>",
-            if ja { "ハンドオフ・アーティファクト" } else { "Handoff & Artifacts" },
+            if ja {
+                "ハンドオフ・アーティファクト"
+            } else {
+                "Handoff & Artifacts"
+            },
             self.development_execution.handoff_artifacts.len()
         );
         for a in &self.development_execution.handoff_artifacts {

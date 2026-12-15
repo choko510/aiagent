@@ -7,7 +7,7 @@ from typing import Any
 
 import pytest
 from aiagent_api import marketplace_routes as mr
-from aiagent_marketplace import catalog as canonical
+from aiagent_core import marketplace_catalog as canonical
 
 
 class _StubTransport:
@@ -90,3 +90,13 @@ async def test_canonical_service_readonly_vs_live_install_mode_parity() -> None:
     assert skill_live["installable"] is True
     assert skill_live["publisherId"] == "pub-42"
     assert skill_live["provenance"]["source"] == "clawhub"
+
+
+def test_standalone_marketplace_catalog_matches_core_canonical() -> None:
+    """Standalone backend/marketplace/ catalog stays byte-identical to packaged aiagent_core.marketplace_catalog."""
+    from pathlib import Path
+
+    repo_root = Path(__file__).resolve().parents[2]
+    core_cat = (repo_root / "backend/packages/core/src/aiagent_core/marketplace_catalog.py").read_text(encoding="utf-8")
+    standalone_cat = (repo_root / "backend/marketplace/src/aiagent_marketplace/catalog.py").read_text(encoding="utf-8")
+    assert core_cat == standalone_cat

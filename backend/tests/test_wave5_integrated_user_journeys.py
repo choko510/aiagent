@@ -31,12 +31,7 @@ def _make_minimal_png(width: int = 2, height: int = 2) -> bytes:
     ihdr = struct.pack("!IIBBBBB", width, height, 8, 6, 0, 0, 0)
     raw = b"".join(b"\x00" + (b"\x10\x80\xff\xff" * width) for _ in range(height))
     idat = zlib.compress(raw)
-    return (
-        b"\x89PNG\r\n\x1a\n"
-        + _chunk(b"IHDR", ihdr)
-        + _chunk(b"IDAT", idat)
-        + _chunk(b"IEND", b"")
-    )
+    return b"\x89PNG\r\n\x1a\n" + _chunk(b"IHDR", ihdr) + _chunk(b"IDAT", idat) + _chunk(b"IEND", b"")
 
 
 def _signed_extension_manifest(

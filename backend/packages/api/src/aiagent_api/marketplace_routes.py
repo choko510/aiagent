@@ -1,14 +1,11 @@
 """Integrated Extension Marketplace, Sentinel Egress, and MCP Provider Registry routes."""
 
 import asyncio
-import importlib
 import json
 import os
 import secrets
-import sys
 import threading
 from collections.abc import Callable, Mapping
-from pathlib import Path
 from typing import Annotated, Any, Literal, Protocol
 from urllib.parse import urlencode, urlsplit
 
@@ -16,6 +13,31 @@ from aiagent_core import config
 from aiagent_core.commands import Scope
 from aiagent_core.db import Database
 from aiagent_core.egress_http import ForwardProxyError, send_via_forward_proxy_raw
+from aiagent_core.marketplace_catalog import (
+    BASE_URLS as CATALOG_BASE_URLS,
+)
+from aiagent_core.marketplace_catalog import (
+    MAX_RESPONSE_BYTES as MAX_CATALOG_RESPONSE_BYTES,
+)
+from aiagent_core.marketplace_catalog import (
+    CachedJSONTransport as CachedCatalogTransport,
+)
+from aiagent_core.marketplace_catalog import (
+    CatalogError as MarketplaceCatalogError,
+)
+from aiagent_core.marketplace_catalog import (
+    CatalogService as _CanonicalCatalogService,
+)
+from aiagent_core.marketplace_catalog import (
+    JSONTransport as CatalogTransportPort,
+)
+from aiagent_core.marketplace_catalog import (
+    _catalog_id,  # noqa: F401
+    _clawhub_item,
+    _mcp_item,
+    _read_id,  # noqa: F401
+    _text,  # noqa: F401
+)
 from aiagent_domain import is_uuid7, uuid7
 from aiagent_domain.canonical import canonical_json, sha256_hex
 from aiagent_domain.ids import utc_instant
@@ -59,39 +81,6 @@ from .mcp_registry import (
     compute_tool_schemas_digest,
     read_connector_summaries,
 )
-
-
-def _load_canonical_marketplace_catalog() -> Any:
-    """Resolve canonical `aiagent_marketplace.catalog` from installed package or repo-local `backend/marketplace/src`."""
-    try:
-        return importlib.import_module("aiagent_marketplace.catalog")
-    except ModuleNotFoundError:
-        candidate = Path(__file__).resolve().parents[4] / "marketplace" / "src"
-        if candidate.is_dir():
-            cand_str = str(candidate)
-            if cand_str not in sys.path:
-                sys.path.insert(0, cand_str)
-        return importlib.import_module("aiagent_marketplace.catalog")
-
-
-_canonical_catalog = _load_canonical_marketplace_catalog()
-
-CATALOG_BASE_URLS: dict[str, str] = _canonical_catalog.BASE_URLS
-MAX_CATALOG_RESPONSE_BYTES: int = _canonical_catalog.MAX_RESPONSE_BYTES
-MAX_QUERY_LENGTH: int = _canonical_catalog.MAX_QUERY_LENGTH
-MAX_CURSOR_LENGTH: int = _canonical_catalog.MAX_CURSOR_LENGTH
-MAX_ID_LENGTH: int = _canonical_catalog.MAX_ID_LENGTH
-CURSOR_TTL_SECONDS: int = _canonical_catalog.CURSOR_TTL_SECONDS
-_SLUG_RE = _canonical_catalog._SLUG
-MarketplaceCatalogError = _canonical_catalog.CatalogError
-CatalogTransportPort = _canonical_catalog.JSONTransport
-CachedCatalogTransport = _canonical_catalog.CachedJSONTransport
-_CanonicalCatalogService = _canonical_catalog.CatalogService
-_text = _canonical_catalog._text
-_catalog_id = _canonical_catalog._catalog_id
-_read_id = _canonical_catalog._read_id
-_mcp_item = _canonical_catalog._mcp_item
-_clawhub_item = _canonical_catalog._clawhub_item
 
 ALLOWED_MARKETPLACE_ORIGINS: frozenset[str] = frozenset(
     {

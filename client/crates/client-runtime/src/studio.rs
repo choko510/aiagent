@@ -192,7 +192,6 @@ pub fn execute_studio_runtime_command(
     }
 }
 
-
 // ============================================================================
 // AI Customization Platform 2.0 (`/v1/ui/v2/*`) Runtime Command Layer
 // ============================================================================
@@ -640,7 +639,9 @@ pub fn execute_studio_v2_runtime_command<T: StudioV2Transport + ?Sized>(
     command: &StudioV2RuntimeCommand,
 ) -> Result<StudioV2RuntimeOutcome, StudioRuntimeError> {
     match command {
-        StudioV2RuntimeCommand::GetState => Ok(StudioV2RuntimeOutcome::Json(transport.get_state()?)),
+        StudioV2RuntimeCommand::GetState => {
+            Ok(StudioV2RuntimeOutcome::Json(transport.get_state()?))
+        }
         StudioV2RuntimeCommand::ListReferenceExtensions => Ok(StudioV2RuntimeOutcome::Json(
             transport.list_reference_extensions()?,
         )),
@@ -844,10 +845,9 @@ pub fn execute_studio_v2_runtime_command<T: StudioV2Transport + ?Sized>(
             if package_id.trim().is_empty() {
                 return Err(StudioRuntimeError::InvalidReleaseId);
             }
-            Ok(StudioV2RuntimeOutcome::Json(transport.install_marketplace(
-                package_id,
-                idempotency_key.as_deref(),
-            )?))
+            Ok(StudioV2RuntimeOutcome::Json(
+                transport.install_marketplace(package_id, idempotency_key.as_deref())?,
+            ))
         }
         StudioV2RuntimeCommand::CapabilityExecute {
             req,
@@ -1022,12 +1022,7 @@ mod v2_runtime_tests {
         ) -> Result<Value, TransportError> {
             self.record(&format!("kv_put:{id}/{k}"))
         }
-        fn kv_delete(
-            &self,
-            id: &str,
-            k: &str,
-            _: Option<&str>,
-        ) -> Result<Value, TransportError> {
+        fn kv_delete(&self, id: &str, k: &str, _: Option<&str>) -> Result<Value, TransportError> {
             self.record(&format!("kv_delete:{id}/{k}"))
         }
         fn publish_marketplace(
@@ -1040,11 +1035,7 @@ mod v2_runtime_tests {
         fn list_marketplace_filtered(&self, v: Option<&str>) -> Result<Value, TransportError> {
             self.record(&format!("list_marketplace:{v:?}"))
         }
-        fn install_marketplace(
-            &self,
-            id: &str,
-            _: Option<&str>,
-        ) -> Result<Value, TransportError> {
+        fn install_marketplace(&self, id: &str, _: Option<&str>) -> Result<Value, TransportError> {
             self.record(&format!("install_marketplace:{id}"))
         }
         fn execute_capability_checked(
@@ -1052,7 +1043,9 @@ mod v2_runtime_tests {
             _: &CapabilityExecuteV2Request,
             _: Option<&str>,
         ) -> Result<CapabilityExecuteOutcome, TransportError> {
-            self.calls.borrow_mut().push("execute_capability".to_string());
+            self.calls
+                .borrow_mut()
+                .push("execute_capability".to_string());
             Ok(CapabilityExecuteOutcome::Executed(
                 client_transport::customization_v2::CapabilityExecuteV2Response {
                     status: "ok".to_string(),
@@ -1067,7 +1060,9 @@ mod v2_runtime_tests {
             req: &CapabilityConfirmRequest,
             _: Option<&str>,
         ) -> Result<CapabilityConfirmResponse, TransportError> {
-            self.calls.borrow_mut().push("confirm_capability".to_string());
+            self.calls
+                .borrow_mut()
+                .push("confirm_capability".to_string());
             Ok(CapabilityConfirmResponse {
                 confirmation_token: "tok".to_string(),
                 challenge_id: req.challenge_id.clone(),
@@ -1077,11 +1072,7 @@ mod v2_runtime_tests {
                 operation_id: req.operation_id.clone(),
             })
         }
-        fn get_v2_capability_receipt(
-            &self,
-            op: &str,
-            ext: &str,
-        ) -> Result<Value, TransportError> {
+        fn get_v2_capability_receipt(&self, op: &str, ext: &str) -> Result<Value, TransportError> {
             self.record(&format!("receipt:{op}:{ext}"))
         }
         fn reconcile_capability(
@@ -1144,7 +1135,10 @@ mod v2_runtime_tests {
                 req: ImportExtensionV2Request {
                     package_kind: "client-ui".to_string(),
                     manifest: serde_json::json!({}),
-                    expected_artifact_sha256: None,
+                    schema_version: 2,
+                    extension_id: None,
+                    version: None,
+                    artifact_sha256: String::new(),
                 },
                 idempotency_key: None,
             },

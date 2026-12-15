@@ -179,7 +179,8 @@ def _mcp_item(entry: Any, *, live_install_mode: bool = False) -> dict[str, Any] 
         or any(ord(char) < 32 for char in name)
     ):
         return None
-    metadata = entry.get("_meta") if isinstance(entry.get("_meta"), dict) else {}
+    raw_meta = entry.get("_meta")
+    metadata: dict[str, Any] = raw_meta if isinstance(raw_meta, dict) else {}
     info = metadata.get("io.modelcontextprotocol.registry/official", {})
     info = info if isinstance(info, dict) else {}
     if info.get("status") == "deleted" or info.get("isLatest") is False:
@@ -244,7 +245,8 @@ def _clawhub_item(
 ) -> dict[str, Any] | None:
     if not isinstance(entry, dict):
         return None
-    owner = entry.get("owner") if isinstance(entry.get("owner"), dict) else {}
+    raw_owner = entry.get("owner")
+    owner: dict[str, Any] = raw_owner if isinstance(raw_owner, dict) else {}
     handle = detail_owner or entry.get("ownerHandle") or owner.get("handle")
     slug = entry.get("slug")
     if (
@@ -405,7 +407,9 @@ class CatalogService:
                     raw = result.get("servers")
                     if not isinstance(raw, list):
                         raise CatalogError("UPSTREAM_INVALID_SCHEMA")
-                    pending_items = list(filter(None, (_mcp_item(x, live_install_mode=self.live_install_mode) for x in raw)))
+                    pending_items = list(
+                        filter(None, (_mcp_item(x, live_install_mode=self.live_install_mode) for x in raw))
+                    )
                     meta = result.get("metadata") or {}
                     next_cursor = meta.get("nextCursor") if isinstance(meta, dict) else None
                 else:
@@ -422,7 +426,9 @@ class CatalogService:
                         raw = result.get("items")
                     if not isinstance(raw, list):
                         raise CatalogError("UPSTREAM_INVALID_SCHEMA")
-                    pending_items = list(filter(None, (_clawhub_item(x, live_install_mode=self.live_install_mode) for x in raw)))
+                    pending_items = list(
+                        filter(None, (_clawhub_item(x, live_install_mode=self.live_install_mode) for x in raw))
+                    )
                     next_cursor = None if q else result.get("nextCursor")
                 # Validate the entire page before exposing records or
                 # advancing a source cursor (transactional page admission).
@@ -484,12 +490,17 @@ class CatalogService:
                 "clawhub", f"/api/v1/skills/{quote(slug, safe='')}", {"ownerHandle": handle}
             )
             skill = result.get("skill")
-            owner = result.get("owner") if isinstance(result.get("owner"), dict) else {}
+            raw_owner = result.get("owner")
+            owner: dict[str, Any] = raw_owner if isinstance(raw_owner, dict) else {}
             if isinstance(skill, dict) and owner.get("handle") == handle and skill.get("slug") == slug:
                 moderation = result.get("moderation")
                 if isinstance(moderation, dict) and moderation.get("isMalwareBlocked"):
                     raise CatalogError("ITEM_NOT_FOUND", 404)
-                item = _clawhub_item({**skill, "owner": owner, "latestVersion": result.get("latestVersion")}, detail_owner=handle, live_install_mode=self.live_install_mode)
+                item = _clawhub_item(
+                    {**skill, "owner": owner, "latestVersion": result.get("latestVersion")},
+                    detail_owner=handle,
+                    live_install_mode=self.live_install_mode,
+                )
             else:
                 # Safe read-only fallback from the exact publisher-qualified
                 # listing: never substitute another publisher's detail/version.

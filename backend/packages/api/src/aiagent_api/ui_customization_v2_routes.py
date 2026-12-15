@@ -400,7 +400,7 @@ def build_ui_customization_v2_router(
         expected_rev = _opt_int(body, "expectedConfigRevision")
         force = _strict_bool(body, "force", default=False)
         purge_storage = _strict_bool(body, "purgeStorage", default=True)
-        reason = str(body.get("reason", "uninstalled_by_user"))
+        reason = str(body.get("reason") or "uninstalled_by_user")
         st = _resolve_store(request)
         return await asyncio.to_thread(
             _run,

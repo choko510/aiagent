@@ -498,7 +498,10 @@ fn transport_v2_routes_and_dtos_serialize_cleanly() {
     let _ = serde_json::to_string(&ImportExtensionV2Request {
         package_kind: "client-ui".to_string(),
         manifest: json!({"schemaVersion": 2}),
-        expected_artifact_sha256: None,
+        schema_version: 2,
+        extension_id: None,
+        version: None,
+        artifact_sha256: String::new(),
     })
     .unwrap();
     let sync_json = serde_json::to_string(&DeviceSyncV2Request {

@@ -245,7 +245,38 @@ impl ArtifactImageCache {
     pub fn register_bytes(&mut self, artifact_ref: impl Into<String>, bytes: Vec<u8>) {
         let key = artifact_ref.into();
         self.entries.remove(&key);
+        self.raw_payloads.remove(&key);
         self.lru_order.retain(|k| k != &key);
+        if bytes.len() > self.limits.max_bytes {
+            self.insert_entry(
+                key,
+                CachedEntry::Error(ArtifactImageError::PayloadTooLarge {
+                    byte_len: bytes.len(),
+                    max_bytes: self.limits.max_bytes,
+                }),
+            );
+            return;
+        }
+        let max_raw_entries = self.limits.max_entries.saturating_mul(2).max(4);
+        let max_raw_bytes = self.limits.max_bytes.saturating_mul(4);
+        let mut current_raw_bytes: usize = self.raw_payloads.values().map(Vec::len).sum();
+        while self.raw_payloads.len() >= max_raw_entries
+            || current_raw_bytes.saturating_add(bytes.len()) > max_raw_bytes
+        {
+            let victim = self
+                .lru_order
+                .iter()
+                .find(|k| self.raw_payloads.contains_key(k.as_str()))
+                .cloned()
+                .or_else(|| self.raw_payloads.keys().next().cloned());
+            if let Some(v) = victim {
+                if let Some(removed) = self.raw_payloads.remove(&v) {
+                    current_raw_bytes = current_raw_bytes.saturating_sub(removed.len());
+                }
+            } else {
+                break;
+            }
+        }
         self.raw_payloads.insert(key, bytes);
     }
 
@@ -334,11 +365,13 @@ impl ArtifactImageCache {
         while self.entries.len() >= self.limits.max_entries {
             if let Some(oldest) = self.lru_order.pop_front() {
                 self.entries.remove(&oldest);
+                self.raw_payloads.remove(&oldest);
                 self.eviction_count = self.eviction_count.saturating_add(1);
             } else {
                 break;
             }
         }
+        self.raw_payloads.remove(&key);
         self.entries.insert(key.clone(), entry);
         self.lru_order.push_back(key);
     }
@@ -429,16 +462,15 @@ fn validate_dimensions(
     }
     let w = width as usize;
     let h = height as usize;
-    let pixels = w.checked_mul(h).ok_or(ArtifactImageError::DimensionsOutOfBounds {
-        width,
-        height,
-        max_dimension: limits.max_dimension,
-        max_pixels: limits.max_pixels,
-    })?;
-    if width > limits.max_dimension
-        || height > limits.max_dimension
-        || pixels > limits.max_pixels
-    {
+    let pixels = w
+        .checked_mul(h)
+        .ok_or(ArtifactImageError::DimensionsOutOfBounds {
+            width,
+            height,
+            max_dimension: limits.max_dimension,
+            max_pixels: limits.max_pixels,
+        })?;
+    if width > limits.max_dimension || height > limits.max_dimension || pixels > limits.max_pixels {
         return Err(ArtifactImageError::DimensionsOutOfBounds {
             width,
             height,
@@ -678,11 +710,12 @@ fn decode_png(bytes: &[u8], limits: ArtifactImageLimits) -> Result<ColorImage, A
     };
     let _ = channels;
 
-    let expected_raw_len = (row_bytes + 1)
-        .checked_mul(h)
-        .ok_or_else(|| ArtifactImageError::CorruptPayload {
-            detail: "PNG scanline buffer size overflow".to_string(),
-        })?;
+    let expected_raw_len =
+        (row_bytes + 1)
+            .checked_mul(h)
+            .ok_or_else(|| ArtifactImageError::CorruptPayload {
+                detail: "PNG scanline buffer size overflow".to_string(),
+            })?;
 
     let raw = inflate_zlib(&idat_data, expected_raw_len)?;
     if raw.len() != expected_raw_len {
@@ -774,11 +807,11 @@ fn decode_png(bytes: &[u8], limits: ArtifactImageLimits) -> Result<ColorImage, A
         }
         (3, 8) => {
             for &idx in &unfiltered {
-                let rgb = palette
-                    .get(idx as usize)
-                    .ok_or_else(|| ArtifactImageError::CorruptPayload {
+                let rgb = palette.get(idx as usize).ok_or_else(|| {
+                    ArtifactImageError::CorruptPayload {
                         detail: format!("PNG palette index {idx} out of range"),
-                    })?;
+                    }
+                })?;
                 let alpha = trns.get(idx as usize).copied().unwrap_or(255);
                 rgba.extend_from_slice(&[rgb[0], rgb[1], rgb[2], alpha]);
             }
@@ -1162,8 +1195,8 @@ fn decode_huffman_block(
             256 => break,
             257..=285 => {
                 let len_idx = (sym - 257) as usize;
-                let length =
-                    usize::from(LEN_BASE[len_idx]) + (reader.read_bits(LEN_EXTRA[len_idx])? as usize);
+                let length = usize::from(LEN_BASE[len_idx])
+                    + (reader.read_bits(LEN_EXTRA[len_idx])? as usize);
                 let dist_sym = dist_tree.decode(reader)? as usize;
                 if dist_sym >= 30 {
                     return Err(ArtifactImageError::CorruptPayload {
@@ -1207,8 +1240,7 @@ fn decode_bmp(bytes: &[u8], limits: ArtifactImageLimits) -> Result<ColorImage, A
             detail: "BMP header too short".to_string(),
         });
     }
-    let pixel_offset =
-        u32::from_le_bytes([bytes[10], bytes[11], bytes[12], bytes[13]]) as usize;
+    let pixel_offset = u32::from_le_bytes([bytes[10], bytes[11], bytes[12], bytes[13]]) as usize;
     let dib_size = u32::from_le_bytes([bytes[14], bytes[15], bytes[16], bytes[17]]);
     if dib_size < 40 {
         return Err(ArtifactImageError::UnsupportedFormat {
@@ -1238,11 +1270,11 @@ fn decode_bmp(bytes: &[u8], limits: ArtifactImageLimits) -> Result<ColorImage, A
     let (w, h) = validate_dimensions(raw_w as u32, raw_h.unsigned_abs(), limits)?;
     let bytes_per_px = (bpp / 8) as usize;
     let row_stride = (w * bytes_per_px).div_ceil(4) * 4;
-    let required = pixel_offset
-        .checked_add(row_stride * h)
-        .ok_or_else(|| ArtifactImageError::CorruptPayload {
+    let required = pixel_offset.checked_add(row_stride * h).ok_or_else(|| {
+        ArtifactImageError::CorruptPayload {
             detail: "BMP pixel offset overflow".to_string(),
-        })?;
+        }
+    })?;
     if required > bytes.len() {
         return Err(ArtifactImageError::CorruptPayload {
             detail: "truncated BMP pixel data".to_string(),
@@ -1259,7 +1291,11 @@ fn decode_bmp(bytes: &[u8], limits: ArtifactImageLimits) -> Result<ColorImage, A
             rgba[di] = src_row[si + 2];
             rgba[di + 1] = src_row[si + 1];
             rgba[di + 2] = src_row[si];
-            rgba[di + 3] = if bytes_per_px == 4 { src_row[si + 3] } else { 255 };
+            rgba[di + 3] = if bytes_per_px == 4 {
+                src_row[si + 3]
+            } else {
+                255
+            };
         }
     }
     Ok(ColorImage::from_rgba_unmultiplied([w, h], &rgba))
@@ -1351,7 +1387,11 @@ fn decode_netpbm(
 pub fn encode_rgba_png(width: u32, height: u32, rgba: &[u8]) -> Vec<u8> {
     let w = width as usize;
     let h = height as usize;
-    assert_eq!(rgba.len(), w * h * 4, "rgba length must equal width*height*4");
+    assert_eq!(
+        rgba.len(),
+        w * h * 4,
+        "rgba length must equal width*height*4"
+    );
 
     let mut raw = Vec::with_capacity((w * 4 + 1) * h);
     for y in 0..h {

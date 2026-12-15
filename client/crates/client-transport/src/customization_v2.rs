@@ -436,13 +436,23 @@ pub struct ReleaseExportV2Response {
     pub manifest: Value,
 }
 
+fn default_import_schema_version() -> u32 {
+    2
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ImportExtensionV2Request {
+    #[serde(default = "default_import_schema_version")]
+    pub schema_version: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub extension_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
     pub package_kind: String,
     pub manifest: Value,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub expected_artifact_sha256: Option<String>,
+    #[serde(default, alias = "expectedArtifactSha256")]
+    pub artifact_sha256: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -1618,7 +1628,6 @@ pub mod native_client {
 
 #[cfg(all(not(target_arch = "wasm32"), feature = "native-http"))]
 pub use native_client::CustomizationV2HttpClient;
-
 
 #[cfg(test)]
 mod w5_ic_tests {

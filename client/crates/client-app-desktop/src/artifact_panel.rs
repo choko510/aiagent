@@ -3,15 +3,15 @@ use client_core::product_workspace::{
     ArtifactRepairStateSnapshot, ArtifactVersionItem,
 };
 use client_render_egui::{ArtifactImageCache, to_color32};
-use client_view_model::{WorkspaceHubAction, WorkspaceHubViewModel};
-use std::cell::RefCell;
 use client_runtime::artifact::{
     ArtifactRevisionDraft, ArtifactRevisionScope, build_revision_request_json,
     parse_artifact_compare_response, parse_artifact_detail_response, parse_artifact_error_detail,
 };
 use client_theme::ProtectedShellInvariants;
+use client_view_model::{WorkspaceHubAction, WorkspaceHubViewModel};
 use egui::{CornerRadius, Frame, Margin, RichText, Stroke};
 use serde::{Deserialize, Serialize};
+use std::cell::RefCell;
 use std::fmt;
 use std::path::PathBuf;
 
@@ -196,7 +196,9 @@ impl Default for ArtifactPanelState {
 impl ArtifactPanelState {
     /// Registers encoded image bytes (PNG/BMP/Netpbm) for real `egui::TextureHandle` preview.
     pub fn register_image_bytes(&self, artifact_id: impl Into<String>, bytes: Vec<u8>) {
-        self.image_cache.borrow_mut().register_bytes(artifact_id, bytes);
+        self.image_cache
+            .borrow_mut()
+            .register_bytes(artifact_id, bytes);
     }
 }
 

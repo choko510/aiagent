@@ -1487,14 +1487,21 @@ impl WebAppController {
             synced.set_privacy_admin(self.state.workspace.privacy_admin);
             privacy_vm = synced.project();
         }
-        workspace_hub::render_workspace_hub_html_with_privacy(
+        let mut html = workspace_hub::render_workspace_hub_html_with_privacy(
             &self.active_workspace_label,
             self.state.session.scope.session_epoch,
             self.state.session.scope.revocation_epoch,
             self.theme_preset.label(),
             &self.state.workspace,
             &privacy_vm,
-        )
+        );
+        let shared_parity = workspace_hub::render_shared_workspace_hub_parity_html(
+            &self.state.workspace,
+            client_view_model::WorkspaceHubSection::Autonomy,
+            client_view_model::WorkspaceLocale::Ja,
+        );
+        html.push_str(&shared_parity);
+        html
     }
 
     /// Switches to the Settings tab and selects the specified Settings section.

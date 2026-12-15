@@ -143,7 +143,11 @@ fn desktop_panels_consume_shared_workspace_hub_view_model_in_ja_and_en() {
         let vm: WorkspaceHubViewModel =
             project_desktop_workspace_hub_from_activity(&activity_state, input.clone(), locale);
         assert_eq!(vm.platform, WorkspacePlatform::DesktopWindows);
-        assert!(vm.development_execution.device_execution.local_execution_allowed);
+        assert!(
+            vm.development_execution
+                .device_execution
+                .local_execution_allowed
+        );
         assert_eq!(vm.autonomy.watches.len(), 1);
 
         let ctx = Context::default();

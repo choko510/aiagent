@@ -1817,12 +1817,9 @@ fn render_single_slot_html(
     );
 
     for contrib in &slot_plan.visible {
-        if let Some(surf) = resolve_surface_for_contribution(
-            contrib,
-            slot_plan.slot,
-            surfaces_by_key,
-            candidates,
-        ) {
+        if let Some(surf) =
+            resolve_surface_for_contribution(contrib, slot_plan.slot, surfaces_by_key, candidates)
+        {
             out.push_str(&render_surface_v2_html_for_slot(
                 surf,
                 &contrib.extension_id,

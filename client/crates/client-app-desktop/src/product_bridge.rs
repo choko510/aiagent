@@ -841,6 +841,7 @@ impl ProductBridge {
             tx: raw_event_tx,
             active_identity: Arc::clone(&active_identity),
             pinned_identity: None,
+            revoked_epoch: Arc::new(std::sync::atomic::AtomicU64::new(0)),
         };
         let worker_handle = thread::spawn(move || {
             run_worker_loop(
@@ -941,6 +942,7 @@ struct IdentityEventSender {
     tx: Sender<(TransportIdentityEnvelope, BridgeEvent)>,
     active_identity: Arc<Mutex<TransportIdentityEnvelope>>,
     pinned_identity: Option<TransportIdentityEnvelope>,
+    revoked_epoch: Arc<std::sync::atomic::AtomicU64>,
 }
 
 impl IdentityEventSender {
@@ -964,7 +966,20 @@ impl IdentityEventSender {
             tx: self.tx.clone(),
             active_identity: Arc::clone(&self.active_identity),
             pinned_identity: Some(current),
+            revoked_epoch: Arc::clone(&self.revoked_epoch),
         }
+    }
+
+    fn mark_revoked(&self, session_epoch: u64) {
+        self.revoked_epoch.store(
+            session_epoch.saturating_add(1),
+            std::sync::atomic::Ordering::Release,
+        );
+    }
+
+    fn take_revoked_epoch(&self) -> u64 {
+        self.revoked_epoch
+            .swap(0, std::sync::atomic::Ordering::AcqRel)
     }
 }
 
@@ -991,6 +1006,21 @@ fn run_worker_loop(
     let mut observe_lifecycle = client_runtime::observe::ObserveSubscriptionLifecycle::new(0, 0);
 
     while let Ok(cmd) = cmd_rx.recv() {
+        let pending_revoke_epoch = event_tx.take_revoked_epoch();
+        if pending_revoke_epoch > 0 {
+            if let Some(cancel) = active_sse_cancel.take() {
+                cancel.store(true, Ordering::Relaxed);
+            }
+            if let Some(c) = client.take() {
+                c.purge_credentials();
+            }
+            v2_client = None;
+            let new_min_epoch = min_session_epoch
+                .fetch_max(pending_revoke_epoch, Ordering::SeqCst)
+                .max(pending_revoke_epoch);
+            observe_lifecycle.on_session_epoch_changed(new_min_epoch);
+            rotate_bridge_identity(&active_identity, String::new());
+        }
         match cmd {
             BridgeCommand::Shutdown => {
                 if let Some(cancel) = active_sse_cancel.take() {
@@ -2484,11 +2514,9 @@ fn run_worker_loop(
                 ) {
                     Ok(mut c) => {
                         if let Some(ref pid) = profile_id {
-                            let mut cfg = ProductClientConfig::new(
-                                c.origin().clone(),
-                                AuthCredentials::None,
-                            )
-                            .with_profile_id(pid.clone());
+                            let mut cfg =
+                                ProductClientConfig::new(c.origin().clone(), AuthCredentials::None)
+                                    .with_profile_id(pid.clone());
                             cfg.redirect_policy = client_transport::RedirectPolicy::Forbid;
                             if let Ok(profiled) =
                                 ProductClient::with_secret_store(cfg, secret_store.clone())
@@ -2583,9 +2611,7 @@ fn run_worker_loop(
                     && purge_previous_credentials
                 {
                     prev.purge_credentials();
-                } else if purge_previous_credentials
-                    && let Some(ref store) = secret_store
-                {
+                } else if purge_previous_credentials && let Some(ref store) = secret_store {
                     let _ = client_transport::secret_store::purge_profile_credentials(
                         store.as_ref(),
                         active_profile_id.as_deref(),
@@ -2605,11 +2631,9 @@ fn run_worker_loop(
                 ) {
                     Ok(mut c) => {
                         if let Some(ref pid) = profile_id {
-                            let cfg = ProductClientConfig::new(
-                                c.origin().clone(),
-                                AuthCredentials::None,
-                            )
-                            .with_profile_id(pid.clone());
+                            let cfg =
+                                ProductClientConfig::new(c.origin().clone(), AuthCredentials::None)
+                                    .with_profile_id(pid.clone());
                             if let Ok(profiled) =
                                 ProductClient::with_secret_store(cfg, secret_store.clone())
                             {
@@ -2631,6 +2655,13 @@ fn run_worker_loop(
                                 Err(SyncFailure::Unauthenticated(reason)) => {
                                     c.purge_credentials();
                                     client = None;
+                                    v2_client = None;
+                                    let next_epoch = session_epoch.saturating_add(1);
+                                    let new_min_epoch = min_session_epoch
+                                        .fetch_max(next_epoch, Ordering::SeqCst)
+                                        .max(next_epoch);
+                                    observe_lifecycle.on_session_epoch_changed(new_min_epoch);
+                                    rotate_bridge_identity(&active_identity, String::new());
                                     let _ = event_tx.send(BridgeEvent::Unauthenticated {
                                         session_epoch,
                                         reason,
@@ -2709,10 +2740,7 @@ fn run_worker_loop(
                                 session_epoch,
                                 session_id: req.session_id,
                                 subscription_id: req.subscription_id,
-                                tab_id: observe_lifecycle
-                                    .active_tab_id
-                                    .clone()
-                                    .unwrap_or_default(),
+                                tab_id: observe_lifecycle.active_tab_id.clone().unwrap_or_default(),
                                 ws_url: req.ws_url,
                             });
                         }
@@ -2837,7 +2865,9 @@ fn run_worker_loop(
                                 response,
                             });
                         }
-                        Err(e) => send_err(&event_tx, session_epoch, "observe_takeover_handback", e),
+                        Err(e) => {
+                            send_err(&event_tx, session_epoch, "observe_takeover_handback", e)
+                        }
                     }
                     ctx.request_repaint();
                 }
@@ -3128,6 +3158,7 @@ fn send_err(tx: &IdentityEventSender, session_epoch: u64, context: &str, err: Tr
             message,
             ..
         } => {
+            tx.mark_revoked(session_epoch);
             let _ = tx.send(BridgeEvent::Unauthenticated {
                 session_epoch,
                 reason: message,
@@ -4275,10 +4306,9 @@ mod tests {
                 ),
                 ("GET", "/v1/ui/spaces")
                 | ("GET", "/v1/ui/chats")
-                | ("GET", "/v1/ui/activity?filter=all&limit=50") => (
-                    200,
-                    serde_json::to_vec(&json!({"items": []})).unwrap(),
-                ),
+                | ("GET", "/v1/ui/activity?filter=all&limit=50") => {
+                    (200, serde_json::to_vec(&json!({"items": []})).unwrap())
+                }
                 ("GET", "/v1/ui/studio/state") => (
                     200,
                     serde_json::to_vec(&json!({
@@ -4309,7 +4339,13 @@ mod tests {
             let mut synced = false;
             while Instant::now() < deadline && !synced {
                 for ev in bridge1.try_recv_events() {
-                    if matches!(ev, BridgeEvent::LiveSyncCompleted { session_epoch: 1, .. }) {
+                    if matches!(
+                        ev,
+                        BridgeEvent::LiveSyncCompleted {
+                            session_epoch: 1,
+                            ..
+                        }
+                    ) {
                         synced = true;
                     }
                 }
@@ -4336,13 +4372,22 @@ mod tests {
         let mut restored = false;
         while Instant::now() < deadline && !restored {
             for ev in bridge2.try_recv_events() {
-                if matches!(ev, BridgeEvent::LiveSyncCompleted { session_epoch: 2, .. }) {
+                if matches!(
+                    ev,
+                    BridgeEvent::LiveSyncCompleted {
+                        session_epoch: 2,
+                        ..
+                    }
+                ) {
                     restored = true;
                 }
             }
             thread::sleep(Duration::from_millis(10));
         }
-        assert!(restored, "restart RestoreSession must succeed from OS SecretStore");
+        assert!(
+            restored,
+            "restart RestoreSession must succeed from OS SecretStore"
+        );
 
         // 3. Server/workspace switch purges previous credentials and rotates identity + epoch.
         let id_before_switch = bridge2.identity_envelope();
@@ -4390,7 +4435,13 @@ mod tests {
         let mut got_unauth = false;
         while Instant::now() < deadline && !got_unauth {
             for ev in bridge2.try_recv_events() {
-                if matches!(ev, BridgeEvent::Unauthenticated { session_epoch: 4, .. }) {
+                if matches!(
+                    ev,
+                    BridgeEvent::Unauthenticated {
+                        session_epoch: 4,
+                        ..
+                    }
+                ) {
                     got_unauth = true;
                 }
             }
@@ -4412,7 +4463,8 @@ mod tests {
         let sess_id = "0193a5b0-1111-7000-8000-000000000011";
         let sub_id = "0193a5b0-2222-7000-8000-000000000022";
 
-        let (origin, shutdown) = spawn_mock_product_server(move |method, path| match (method, path) {
+        let (origin, shutdown) = spawn_mock_product_server(move |method, path| {
+            match (method, path) {
             ("GET", "/v1/auth/session") => (
                 200,
                 serde_json::to_vec(&json!({
@@ -4543,6 +4595,7 @@ mod tests {
                 .unwrap(),
             ),
             _ => (404, b"{}".to_vec()),
+        }
         });
 
         let bridge = ProductBridge::spawn(egui::Context::default());
@@ -4579,7 +4632,10 @@ mod tests {
         };
         assert!(wait_for(&|ev| matches!(
             ev,
-            BridgeEvent::LiveSyncCompleted { session_epoch: 1, .. }
+            BridgeEvent::LiveSyncCompleted {
+                session_epoch: 1,
+                ..
+            }
         )));
 
         bridge.send(BridgeCommand::ObserveCheckStatus {

@@ -3989,7 +3989,11 @@ pub fn render_workspace_hub_dev_and_device_section(
             let dev_exec = &vm.development_execution.device_execution;
             ui.label(format!(
                 "{}: {} ({})",
-                if ja { "実行ターゲット" } else { "Execution Target" },
+                if ja {
+                    "実行ターゲット"
+                } else {
+                    "Execution Target"
+                },
                 dev_exec.execution_target.label(vm.locale),
                 dev_exec.approval_status,
             ));
@@ -4014,7 +4018,11 @@ pub fn render_workspace_hub_dev_and_device_section(
                 cycle.scip_summary,
             ));
             if ui
-                .button(if ja { "サイクル実行" } else { "Run Dev Cycle" })
+                .button(if ja {
+                    "サイクル実行"
+                } else {
+                    "Run Dev Cycle"
+                })
                 .clicked()
             {
                 actions.push(client_view_model::WorkspaceHubAction::RunDevCycle {

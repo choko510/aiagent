@@ -681,7 +681,7 @@ pub struct RedeemTakeoverTicketResponseDto {
     pub capsolver_policy: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TakeoverInputRequestDto {
     pub lease_id: String,
@@ -708,6 +708,26 @@ pub struct TakeoverInputRequestDto {
     pub sequence: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub idempotency_key: Option<String>,
+}
+
+impl fmt::Debug for TakeoverInputRequestDto {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("TakeoverInputRequestDto")
+            .field("lease_id", &self.lease_id)
+            .field("kind", &self.kind)
+            .field("x", &self.x)
+            .field("y", &self.y)
+            .field("selector", &self.selector)
+            .field("text", &self.text.as_ref().map(|_| "[REDACTED]"))
+            .field("key", &self.key.as_ref().map(|_| "[REDACTED]"))
+            .field("delta_x", &self.delta_x)
+            .field("delta_y", &self.delta_y)
+            .field("url", &self.url)
+            .field("sensitive", &self.sensitive)
+            .field("sequence", &self.sequence)
+            .field("idempotency_key", &self.idempotency_key)
+            .finish()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

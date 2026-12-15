@@ -301,7 +301,12 @@ mod tests {
             WorkspaceLocale::Ja,
         );
         assert_eq!(vm_ja.platform, WorkspacePlatform::Web);
-        assert!(!vm_ja.development_execution.device_execution.local_execution_allowed);
+        assert!(
+            !vm_ja
+                .development_execution
+                .device_execution
+                .local_execution_allowed
+        );
         assert!(vm_ja.platform_constraint_banner.contains("/v1/devices/*"));
         assert!(vm_ja.integrations.telegram.linked);
 

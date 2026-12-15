@@ -1616,10 +1616,7 @@ fn render_scoped_kv_inspector(html: &mut String, entries: &[MobileKvEntry]) {
         "  <section id=\"v8-scoped-kv-inspector\" class=\"mobile-kv-inspector\" role=\"region\" aria-label=\"Scoped KV Storage Inspector / 拡張KVストレージ\" data-kv-count=\"{}\">",
         entries.len()
     );
-    let _ = writeln!(
-        html,
-        "    <h2>Scoped KV Storage / 拡張KVストレージ</h2>"
-    );
+    let _ = writeln!(html, "    <h2>Scoped KV Storage / 拡張KVストレージ</h2>");
     if entries.is_empty() {
         let _ = writeln!(
             html,
@@ -1632,7 +1629,10 @@ fn render_scoped_kv_inspector(html: &mut String, entries: &[MobileKvEntry]) {
                 ext_ids.push(kv.extension_id.as_str());
             }
         }
-        let _ = writeln!(html, "    <div class=\"kv-purge-bar\" role=\"toolbar\" aria-label=\"Purge extension KV storage / KV一括消去\">");
+        let _ = writeln!(
+            html,
+            "    <div class=\"kv-purge-bar\" role=\"toolbar\" aria-label=\"Purge extension KV storage / KV一括消去\">"
+        );
         for ext_id in ext_ids {
             let ext_esc = escape_html(ext_id);
             let _ = writeln!(
@@ -2155,7 +2155,10 @@ mod spec_gap_0088_mobile_parity_tests {
                 .any(|e| e.extension_id == "ext.context-meter")
         );
         assert_eq!(state.extension_kv_entries.len(), 1);
-        assert_eq!(state.extension_kv_entries[0].extension_id, "ext.cost-tracker");
+        assert_eq!(
+            state.extension_kv_entries[0].extension_id,
+            "ext.cost-tracker"
+        );
         assert_eq!(state.purge_extension_kv("ext.cost-tracker"), 1);
         assert!(state.extension_kv_entries.is_empty());
 

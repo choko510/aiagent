@@ -1284,9 +1284,9 @@ pub fn execute_studio_v2_command(
 ) -> Result<StudioV2CommandOutcome, String> {
     use client_transport::customization_v2::{
         ActivateV2Request, CapabilityConfirmRequest, CapabilityExecuteOutcome,
-        CapabilityExecuteV2Request, DeviceSyncV2Request, PromoteLkgV2Request,
-        ComposeV2Request, ImportExtensionV2Request, ReleaseApproveV2Request, ReleaseReasonV2Request,
-        RollbackV2Request, StudioV2GenerateRequest, StudioV2PatchRequest,
+        CapabilityExecuteV2Request, ComposeV2Request, DeviceSyncV2Request,
+        ImportExtensionV2Request, PromoteLkgV2Request, ReleaseApproveV2Request,
+        ReleaseReasonV2Request, RollbackV2Request, StudioV2GenerateRequest, StudioV2PatchRequest,
         UninstallExtensionV2Request,
     };
 
@@ -2524,7 +2524,8 @@ impl DesktopStudioV2Controller {
             return;
         }
         if outcome.operation == "release.export" {
-            let pretty = serde_json::to_string_pretty(payload).unwrap_or_else(|_| payload.to_string());
+            let pretty =
+                serde_json::to_string_pretty(payload).unwrap_or_else(|_| payload.to_string());
             self.last_exported_bundle_json = Some(pretty);
             self.status_message = Some(
                 "Exported signed release bundle / 署名済みリリースバンドルをエクスポートしました"
@@ -2575,14 +2576,31 @@ impl DesktopStudioV2Controller {
                     self.tombstones.min_revocation_epoch.max(epoch);
             }
             if let Some(ext_id) = payload
-                .get("extensionId")
+                .get("uninstalled")
                 .and_then(serde_json::Value::as_str)
+                .or_else(|| {
+                    payload
+                        .get("extensionId")
+                        .and_then(serde_json::Value::as_str)
+                })
             {
                 self.candidates
                     .retain(|c| c.manifest.extension_id != ext_id);
                 self.quarantined_extensions.remove(ext_id);
                 self.extension_data_models.remove(ext_id);
                 self.message_scoped_bindings.remove(ext_id);
+                if let Some(cascaded) = payload
+                    .get("cascadeDisabled")
+                    .and_then(serde_json::Value::as_array)
+                {
+                    for dep in cascaded.iter().filter_map(serde_json::Value::as_str) {
+                        for c in &mut self.candidates {
+                            if c.manifest.extension_id == dep {
+                                c.enabled = false;
+                            }
+                        }
+                    }
+                }
                 for pkg in &mut self.marketplace_packages {
                     if pkg.extension_id == ext_id {
                         pkg.installed = false;
@@ -3127,10 +3145,7 @@ impl DesktopStudioV2Controller {
                         exports.push(cand.release_id.clone());
                     }
                     if ui
-                        .add_enabled(
-                            !busy_mgr,
-                            egui::Button::new("Uninstall / アンインストール"),
-                        )
+                        .add_enabled(!busy_mgr, egui::Button::new("Uninstall / アンインストール"))
                         .clicked()
                     {
                         uninstalls.push(cand.manifest.extension_id.clone());
@@ -3755,7 +3770,12 @@ mod spec_gap_0093_desktop_marketplace_tests {
             operation_id: None,
         };
         ctrl.apply_server_outcome(&export_outcome);
-        assert!(ctrl.last_exported_bundle_json.as_deref().unwrap_or("").contains("sig-abc"));
+        assert!(
+            ctrl.last_exported_bundle_json
+                .as_deref()
+                .unwrap_or("")
+                .contains("sig-abc")
+        );
 
         // 4. Reconcile compose.preview
         let preview_outcome = StudioV2CommandOutcome {
@@ -3802,18 +3822,19 @@ mod spec_gap_0093_desktop_marketplace_tests {
     #[test]
     fn desktop_render_renders_marketplace_and_lifecycle_without_panic() {
         let mut ctrl = DesktopStudioV2Controller::default();
-        ctrl.marketplace_packages.push(DesktopMarketplacePackageItem {
-            package_id: "pkg.sample".to_string(),
-            extension_id: "ext.sample".to_string(),
-            display_name: "Sample Extension".to_string(),
-            version: "1.0.0".to_string(),
-            summary: "Sample summary".to_string(),
-            tier: 1,
-            publisher: "official".to_string(),
-            signed: true,
-            installed: false,
-            release_id: Some("rel-sample".to_string()),
-        });
+        ctrl.marketplace_packages
+            .push(DesktopMarketplacePackageItem {
+                package_id: "pkg.sample".to_string(),
+                extension_id: "ext.sample".to_string(),
+                display_name: "Sample Extension".to_string(),
+                version: "1.0.0".to_string(),
+                summary: "Sample summary".to_string(),
+                tier: 1,
+                publisher: "official".to_string(),
+                signed: true,
+                installed: false,
+                release_id: Some("rel-sample".to_string()),
+            });
         let ctx = egui::Context::default();
         let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
             let telemetry = ctrl.render(ui);

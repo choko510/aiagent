@@ -78,7 +78,7 @@ pub use privacy::{
 
 pub use workspace_hub::{
     ArtifactHandoffVm, AutonomyJourneyVm, ConnectorOAuthState, ConnectorQuotaVm,
-    DevCycleEvidenceVm, DeviceExecutionVm, DevelopmentExecutionJourneyVm, ExecutionTargetKind,
+    DevCycleEvidenceVm, DevelopmentExecutionJourneyVm, DeviceExecutionVm, ExecutionTargetKind,
     FeedbackCorrectionVm, IntegrationsJourneyVm, MemoryApprovalVm, MemoryPrivacyJourneyVm,
     NotificationDigestVm, TelegramLinkVm, WatchChangeDiffVm, WorkspaceActionError,
     WorkspaceActionState, WorkspaceHubAction, WorkspaceHubInput, WorkspaceHubSection,

@@ -412,6 +412,7 @@ pub struct MobileParityState {
     // SPEC-GAP-0085 / SPEC-GAP-0086: Shared Workspace Hub Parity
     pub workspace_hub_locale: WorkspaceLocale,
     pub workspace_hub_section: WorkspaceHubSection,
+    pub workspace_hub_mutation_seq: u64,
     pub workspace_hub_input: WorkspaceHubInput,
     pub workspace_hub_action_state: WorkspaceActionState,
 }
@@ -1008,9 +1009,11 @@ impl MobileParityState {
             }
             MobileParityAction::WorkspaceHubDispatch { platform, action } => {
                 if platform == WorkspacePlatform::DesktopWindows {
-                    let msg = "DesktopWindows local execution is forbidden in mobile shell".to_owned();
-                    self.workspace_hub_action_state =
-                        WorkspaceActionState::Failed { detail: msg.clone() };
+                    let msg =
+                        "DesktopWindows local execution is forbidden in mobile shell".to_owned();
+                    self.workspace_hub_action_state = WorkspaceActionState::Failed {
+                        detail: msg.clone(),
+                    };
                     return MobileParityDispatchOutcome {
                         accepted: false,
                         requests: Vec::new(),
@@ -1031,11 +1034,16 @@ impl MobileParityState {
                                 method: route.method,
                                 path: route.path,
                                 body_json: route.body_json,
-                                idempotency_key: Some(format!(
-                                    "mob-hub-{}-{}",
-                                    self.session_epoch,
-                                    self.workspace_hub_section.as_str()
-                                )),
+                                idempotency_key: Some({
+                                    self.workspace_hub_mutation_seq =
+                                        self.workspace_hub_mutation_seq.saturating_add(1);
+                                    format!(
+                                        "mob-hub-{}-{}-{}",
+                                        self.session_epoch,
+                                        self.workspace_hub_section.as_str(),
+                                        self.workspace_hub_mutation_seq
+                                    )
+                                }),
                                 session_epoch: self.session_epoch,
                             }],
                             error: None,
@@ -1043,8 +1051,9 @@ impl MobileParityState {
                     }
                     Err(err) => {
                         let msg = err.to_string();
-                        self.workspace_hub_action_state =
-                            WorkspaceActionState::Failed { detail: msg.clone() };
+                        self.workspace_hub_action_state = WorkspaceActionState::Failed {
+                            detail: msg.clone(),
+                        };
                         MobileParityDispatchOutcome {
                             accepted: false,
                             requests: Vec::new(),
@@ -1753,9 +1762,9 @@ impl MobileParityState {
     /// Renders the shared CSP-safe, localized, accessible Workspace Hub HTML for Android / iOS.
     #[must_use]
     pub fn render_workspace_hub_panel_html(&self, platform: WorkspacePlatform) -> String {
-        self.project_workspace_hub(platform).render_accessible_html()
+        self.project_workspace_hub(platform)
+            .render_accessible_html()
     }
-
 }
 
 #[cfg(test)]

@@ -133,7 +133,8 @@ where
 #[test]
 fn spec_gap_0083_windows_dpapi_adapter_contract_and_profile_isolation() {
     // 1. Unattached adapter must fail closed (never fall back to plaintext).
-    let unattached = WindowsCredentialStoreAdapter::unattached(WindowsCredentialStorePolicy::default());
+    let unattached =
+        WindowsCredentialStoreAdapter::unattached(WindowsCredentialStorePolicy::default());
     assert_eq!(
         unattached.backend_kind(),
         SecretStoreBackend::WindowsDpapiCredentialManager
@@ -167,7 +168,10 @@ fn spec_gap_0083_windows_dpapi_adapter_contract_and_profile_isolation() {
     let p2_bearer = scoped_secret_key("prof-b", SECRET_KEY_BEARER_TOKEN).unwrap();
 
     adapter
-        .set(&p1_cookie, &SecretString::new("aiagent_session=s1").unwrap())
+        .set(
+            &p1_cookie,
+            &SecretString::new("aiagent_session=s1").unwrap(),
+        )
         .unwrap();
     adapter
         .set(&p1_csrf, &SecretString::new("csrf-1").unwrap())
@@ -180,10 +184,7 @@ fn spec_gap_0083_windows_dpapi_adapter_contract_and_profile_isolation() {
     purge_profile_credentials(&adapter, Some("prof-a")).unwrap();
     assert!(adapter.get(&p1_cookie).unwrap().is_none());
     assert!(adapter.get(&p1_csrf).unwrap().is_none());
-    assert_eq!(
-        adapter.get(&p2_bearer).unwrap().unwrap().expose(),
-        "tok-b"
-    );
+    assert_eq!(adapter.get(&p2_bearer).unwrap().unwrap().expose(), "tok-b");
 
     // Non-Windows desktop fail-closed fallback reports dedicated backend kind.
     let fallback = MemorySecretStore::desktop_fail_closed();
@@ -198,7 +199,8 @@ fn spec_gap_0084_browser_observe_and_takeover_http_roundtrip_and_webp_decode() {
     let sess_id = "0193a5b0-1111-7000-8000-000000000001";
     let sub_id = "0193a5b0-2222-7000-8000-000000000002";
 
-    let (base, handle) = spawn_mock_http(11, move |method, path, _body| match (method, path) {
+    let (base, handle) = spawn_mock_http(11, move |method, path, _body| {
+        match (method, path) {
         ("GET", p) if p.ends_with("/live-observation") => (
             200,
             serde_json::to_vec(&serde_json::json!({
@@ -338,6 +340,7 @@ fn spec_gap_0084_browser_observe_and_takeover_http_roundtrip_and_webp_decode() {
             .unwrap(),
         ),
         _ => (404, b"{}".to_vec()),
+    }
     });
 
     let origin = ProductOrigin::parse_allowing_loopback_http(&base).unwrap();
@@ -370,7 +373,9 @@ fn spec_gap_0084_browser_observe_and_takeover_http_roundtrip_and_webp_decode() {
     assert!(ws_url.starts_with("ws://127.0.0.1:"));
     assert!(!ws_url.contains("ticket"));
 
-    let sub = client.get_observation_subscription(sess_id, sub_id).unwrap();
+    let sub = client
+        .get_observation_subscription(sess_id, sub_id)
+        .unwrap();
     assert_eq!(sub.state, "LIVE");
     assert_eq!(sub.frames_sent, 12);
 

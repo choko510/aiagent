@@ -154,7 +154,9 @@ fn enforces_zero_fake_success_platform_constraints_and_no_internal_admin_routes(
     assert!(is_forbidden_internal_or_admin_route("/internal/metrics"));
     assert!(is_forbidden_internal_or_admin_route("/v1/admin/users"));
     assert!(is_forbidden_internal_or_admin_route("/debug/pprof"));
-    assert!(!is_forbidden_internal_or_admin_route("/v1/watches/w1/pause"));
+    assert!(!is_forbidden_internal_or_admin_route(
+        "/v1/watches/w1/pause"
+    ));
 
     // Web/Android/iOS must reject LocalWindowsDevice execution fail-closed
     for non_desktop in [
@@ -191,7 +193,7 @@ fn enforces_zero_fake_success_platform_constraints_and_no_internal_admin_routes(
     }
     .canonical_public_route(WorkspacePlatform::Web)
     .expect("exact phrase must succeed");
-    assert_eq!(ok_erasure.path, "/v1/privacy/erasure");
+    assert_eq!(ok_erasure.path, "/v1/privacy/erasure/preview");
     assert!(!is_forbidden_internal_or_admin_route(&ok_erasure.path));
 
     // Zero fake success lifecycle

@@ -189,3 +189,24 @@ def test_browser_observe_and_takeover_routes_are_mounted() -> None:
     }
     missing = sorted(expected - mounted)
     assert not missing, f"Missing expected browser observe/takeover routes: {missing}"
+
+
+def test_workspace_hub_view_model_has_zero_route_drift() -> None:
+    """Every /v1/... route emitted by WorkspaceHubAction::canonical_public_route must exist on create_app()."""
+    mounted_paths = _collect_mounted_routes()
+    compiled = [(p, _compile_route_pattern(p)) for p in sorted(mounted_paths)]
+    wh_path = Path(__file__).resolve().parents[2] / "client/crates/client-view-model/src/workspace_hub.rs"
+    text = wh_path.read_text(encoding="utf-8")
+    # Inspect only canonical_public_route body
+    start = text.index("pub fn canonical_public_route")
+    end = text.index("if is_forbidden_internal_or_admin_route", start)
+    body = text[start:end]
+    mismatches: list[str] = []
+    for m in re.finditer(r'"(/v1/[^"]+)"', body):
+        lit = m.group(1)
+        if lit.endswith("/*"):
+            continue
+        norm = _normalize_rust_literal(lit)
+        if not _matches_any_mounted_route(norm, compiled, allow_prefix=False):
+            mismatches.append(f"{lit} (normalized: {norm})")
+    assert not mismatches, f"WorkspaceHubAction route drift detected: {mismatches}"

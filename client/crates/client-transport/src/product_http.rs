@@ -1697,7 +1697,9 @@ impl ProductClient {
         session_id: &str,
     ) -> Result<crate::observe_ws::LiveObservationStatusDto, TransportError> {
         validate_path_id(session_id, "session_id")?;
-        self.get_json(&format!("/v1/browser/sessions/{session_id}/live-observation"))
+        self.get_json(&format!(
+            "/v1/browser/sessions/{session_id}/live-observation"
+        ))
     }
 
     /// `GET /v1/browser/sessions/{session_id}/observation`
@@ -1807,7 +1809,9 @@ impl ProductClient {
         session_id: &str,
     ) -> Result<crate::observe_ws::TakeoverStatusDto, TransportError> {
         validate_path_id(session_id, "session_id")?;
-        self.get_json(&format!("/v1/browser/sessions/{session_id}/takeover/status"))
+        self.get_json(&format!(
+            "/v1/browser/sessions/{session_id}/takeover/status"
+        ))
     }
 
     /// `POST /v1/browser/sessions/{session_id}/takeover/ticket`
@@ -1875,11 +1879,7 @@ impl ProductClient {
     }
 
     /// `POST /v1/browser/sessions/{session_id}/takeover/start`
-    pub fn start_takeover(
-        &self,
-        session_id: &str,
-        body: &Value,
-    ) -> Result<Value, TransportError> {
+    pub fn start_takeover(&self, session_id: &str, body: &Value) -> Result<Value, TransportError> {
         validate_path_id(session_id, "session_id")?;
         self.post_json(
             &format!("/v1/browser/sessions/{session_id}/takeover/start"),
@@ -1923,11 +1923,7 @@ impl ProductClient {
     }
 
     /// `POST /v1/browser/sessions/{session_id}/takeover/abort`
-    pub fn abort_takeover(
-        &self,
-        session_id: &str,
-        body: &Value,
-    ) -> Result<Value, TransportError> {
+    pub fn abort_takeover(&self, session_id: &str, body: &Value) -> Result<Value, TransportError> {
         validate_path_id(session_id, "session_id")?;
         self.post_json(
             &format!("/v1/browser/sessions/{session_id}/takeover/abort"),

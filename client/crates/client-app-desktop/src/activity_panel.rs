@@ -1,10 +1,10 @@
 use client_render_egui::to_color32;
+use client_theme::ProtectedShellInvariants;
+use client_transport::{ActiveRunDto, ActivityBadgeCounts, ActivityItemDto, WatchDto};
 use client_view_model::{
     WorkspaceActionState, WorkspaceHubAction, WorkspaceHubInput, WorkspaceHubViewModel,
     WorkspaceLocale, WorkspacePlatform, WorkspaceWatchVm,
 };
-use client_theme::ProtectedShellInvariants;
-use client_transport::{ActiveRunDto, ActivityBadgeCounts, ActivityItemDto, WatchDto};
 use egui::{CornerRadius, Frame, Margin, RichText, Stroke, Vec2};
 use serde::{Deserialize, Serialize};
 
@@ -666,7 +666,11 @@ pub fn render_workspace_hub_activity_section(
         }
         WorkspaceActionState::Failed { detail }
         | WorkspaceActionState::OutcomeUnknown { detail } => {
-            ui.label(RichText::new(detail).strong().color(to_color32(pal.stop_fg)));
+            ui.label(
+                RichText::new(detail)
+                    .strong()
+                    .color(to_color32(pal.stop_fg)),
+            );
         }
     }
 
@@ -692,7 +696,10 @@ pub fn render_workspace_hub_activity_section(
                     goal_id: goal.goal_id.clone(),
                 });
             }
-            if ui.button(if ja { "キャンセル" } else { "Cancel" }).clicked() {
+            if ui
+                .button(if ja { "キャンセル" } else { "Cancel" })
+                .clicked()
+            {
                 actions.push(WorkspaceHubAction::CancelGoal {
                     goal_id: goal.goal_id.clone(),
                 });
@@ -742,7 +749,11 @@ pub fn render_workspace_hub_activity_section(
         ));
         if vm.autonomy.digest.unread_count > 0
             && ui
-                .button(if ja { "確認済みにする" } else { "Acknowledge Digest" })
+                .button(if ja {
+                    "確認済みにする"
+                } else {
+                    "Acknowledge Digest"
+                })
                 .clicked()
         {
             actions.push(WorkspaceHubAction::AcknowledgeNotificationDigest {
@@ -760,7 +771,10 @@ pub fn render_workspace_hub_activity_section(
     });
     for mem in &vm.memory_privacy.memory_approvals {
         ui.horizontal_wrapped(|ui| {
-            ui.label(format!("{} ({}) [{}]", mem.memory_key, mem.scope, mem.status));
+            ui.label(format!(
+                "{} ({}) [{}]",
+                mem.memory_key, mem.scope, mem.status
+            ));
             if mem.is_pending() {
                 if ui.button(if ja { "承認" } else { "Approve" }).clicked() {
                     actions.push(WorkspaceHubAction::ApproveMemoryConsent {
@@ -795,7 +809,11 @@ pub fn render_workspace_hub_activity_section(
     });
     ui.horizontal_wrapped(|ui| {
         ui.label(if vm.integrations.telegram.linked {
-            if ja { "Telegram: 連携済み" } else { "Telegram: Linked" }
+            if ja {
+                "Telegram: 連携済み"
+            } else {
+                "Telegram: Linked"
+            }
         } else if ja {
             "Telegram: 未連携"
         } else {
@@ -803,13 +821,21 @@ pub fn render_workspace_hub_activity_section(
         });
         if vm.integrations.telegram.can_start_link() {
             if ui
-                .button(if ja { "Telegram を連携" } else { "Link Telegram" })
+                .button(if ja {
+                    "Telegram を連携"
+                } else {
+                    "Link Telegram"
+                })
                 .clicked()
             {
                 actions.push(WorkspaceHubAction::StartTelegramLink);
             }
         } else if ui
-            .button(if ja { "連携解除" } else { "Unlink Telegram" })
+            .button(if ja {
+                "連携解除"
+            } else {
+                "Unlink Telegram"
+            })
             .clicked()
         {
             actions.push(WorkspaceHubAction::UnlinkTelegram);

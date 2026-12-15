@@ -15,12 +15,15 @@ fn mobile_workspace_hub_nav_enforces_ios_and_android_tap_target_floors() {
     let ios_ja = workspace_hub_navigation_entries(MobilePlatform::Ios, WorkspaceLocale::Ja)
         .expect("iOS nav entries must pass 44pt floor");
     assert_eq!(ios_ja.len(), 4);
-    assert!(ios_ja.iter().all(|e| e.tap_target.height >= MIN_IOS_TAP_TARGET_PT));
+    assert!(
+        ios_ja
+            .iter()
+            .all(|e| e.tap_target.height >= MIN_IOS_TAP_TARGET_PT)
+    );
     assert!(ios_ja.iter().any(|e| e.label.contains("ゴール")));
 
-    let android_en =
-        workspace_hub_navigation_entries(MobilePlatform::Android, WorkspaceLocale::En)
-            .expect("Android nav entries must pass 48dp floor");
+    let android_en = workspace_hub_navigation_entries(MobilePlatform::Android, WorkspaceLocale::En)
+        .expect("Android nav entries must pass 48dp floor");
     assert_eq!(android_en.len(), 4);
     assert!(
         android_en
@@ -74,7 +77,7 @@ fn mobile_parity_dispatches_shared_workspace_hub_without_fake_success_or_local_p
     });
     assert!(dispatched.accepted);
     assert_eq!(dispatched.requests.len(), 1);
-    assert_eq!(dispatched.requests[0].path, "/v1/devices/win-1/dispatches");
+    assert_eq!(dispatched.requests[0].path, "/v1/devices/route");
     assert!(matches!(
         state.workspace_hub_action_state,
         WorkspaceActionState::PendingServerConfirmation { .. }

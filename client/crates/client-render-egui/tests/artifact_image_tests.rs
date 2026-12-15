@@ -4,9 +4,7 @@ use client_render_egui::{
     render_surface_v2,
 };
 use client_theme::{SemanticTokensV2, resolve_theme_v2};
-use client_ui_model::{
-    CATALOG_ID_V2, ComponentKindV2, SCHEMA_VERSION_V2, SurfaceV2, UiNodeV2,
-};
+use client_ui_model::{CATALOG_ID_V2, ComponentKindV2, SCHEMA_VERSION_V2, SurfaceV2, UiNodeV2};
 use egui::{Color32, Context, RawInput};
 use serde_json::{Map, json};
 
@@ -57,8 +55,14 @@ fn decodes_real_rgba_png_to_exact_dimensions_and_pixels() {
     let img = decode_image_bytes_with_limits(&png, ArtifactImageLimits::default())
         .expect("valid 2x2 RGBA PNG must decode");
     assert_eq!(img.resolution(), [2, 2]);
-    assert_eq!(img.pixels()[0], Color32::from_rgba_unmultiplied(255, 0, 0, 255));
-    assert_eq!(img.pixels()[1], Color32::from_rgba_unmultiplied(0, 255, 0, 255));
+    assert_eq!(
+        img.pixels()[0],
+        Color32::from_rgba_unmultiplied(255, 0, 0, 255)
+    );
+    assert_eq!(
+        img.pixels()[1],
+        Color32::from_rgba_unmultiplied(0, 255, 0, 255)
+    );
     assert_eq!(
         img.pixels()[2],
         Color32::from_rgba_unmultiplied(0, 0, 255, 128)
@@ -75,7 +79,10 @@ fn decodes_huffman_compressed_png_and_data_uri() {
         decode_image_bytes_with_limits(COMPRESSED_1X1_RED_PNG, ArtifactImageLimits::default())
             .expect("compressed 1x1 PNG must decode");
     assert_eq!(img.resolution(), [1, 1]);
-    assert_eq!(img.pixels()[0], Color32::from_rgba_unmultiplied(255, 0, 0, 255));
+    assert_eq!(
+        img.pixels()[0],
+        Color32::from_rgba_unmultiplied(255, 0, 0, 255)
+    );
 
     let uri = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg==";
     let from_uri = decode_data_uri_with_limits(uri, ArtifactImageLimits::default())
@@ -179,10 +186,7 @@ fn headless_egui_renders_real_image_texture_and_handles_corrupt_errors() {
         locale_ja: true,
         ..SurfaceV2RenderState::default()
     };
-    state.register_image_artifact(
-        "art-valid-png",
-        encode_rgba_png(3, 2, &[42u8; 3 * 2 * 4]),
-    );
+    state.register_image_artifact("art-valid-png", encode_rgba_png(3, 2, &[42u8; 3 * 2 * 4]));
     state.register_image_artifact("art-corrupt-png", b"not-a-valid-image".to_vec());
 
     let mut ok_out = None;
@@ -191,7 +195,10 @@ fn headless_egui_renders_real_image_texture_and_handles_corrupt_errors() {
         ok_out = Some(render_surface_v2(ui, &surface_ok, &theme, &mut state));
         bad_out = Some(render_surface_v2(ui, &surface_bad, &theme, &mut state));
     });
-    assert!(!full.textures_delta.set.is_empty(), "real texture upload delta must be emitted");
+    assert!(
+        !full.textures_delta.set.is_empty(),
+        "real texture upload delta must be emitted"
+    );
     full.textures_delta.clear();
 
     let ok_out = ok_out.unwrap();

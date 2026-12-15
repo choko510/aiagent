@@ -64,7 +64,9 @@ impl ObserveFreshness {
         match (locale, self) {
             (UiLocale::Ja, Self::Live) => "ライブ配信中 (LIVE)",
             (UiLocale::Ja, Self::Stale) => "フレーム期限切れ (STALE)",
-            (UiLocale::Ja, Self::PrivacyBlocked) => "プライバシー保護により非表示 (PRIVACY_BLOCKED)",
+            (UiLocale::Ja, Self::PrivacyBlocked) => {
+                "プライバシー保護により非表示 (PRIVACY_BLOCKED)"
+            }
             (UiLocale::Ja, Self::Revoked) => "セッション失効 (REVOKED)",
             (UiLocale::Ja, Self::Paused) => "一時停止中 (PAUSED)",
             (UiLocale::Ja, Self::Disconnected) => "未接続 (DISCONNECTED)",
@@ -649,8 +651,8 @@ pub fn render_observe_panel(
             ui.horizontal_wrapped(|ui| {
                 ui.label(loc.tabs_label);
                 for tab in &state.available_tabs {
-                    let is_active = state.active_tab_id.as_deref() == Some(tab.tab_id.as_str())
-                        || tab.active;
+                    let is_active =
+                        state.active_tab_id.as_deref() == Some(tab.tab_id.as_str()) || tab.active;
                     let label = tab
                         .title
                         .as_deref()
@@ -672,24 +674,53 @@ pub fn render_observe_panel(
             let size = tex.resolution_vec2();
             ui.image((tex.id(), size.min(egui::vec2(640.0, 360.0))));
             if let Some(meta) = &state.latest_meta {
-                ui.label(format!(
-                    "Frame #{} ({}x{}, origin={})",
-                    meta.frame_seq,
-                    meta.width,
-                    meta.height,
-                    meta.safe_origin.as_deref().unwrap_or("unknown")
-                ));
+                let unknown = if state.locale == UiLocale::Ja {
+                    "不明"
+                } else {
+                    "unknown"
+                };
+                let label = if state.locale == UiLocale::Ja {
+                    format!(
+                        "フレーム #{} ({}x{}, オリジン={})",
+                        meta.frame_seq,
+                        meta.width,
+                        meta.height,
+                        meta.safe_origin.as_deref().unwrap_or(unknown)
+                    )
+                } else {
+                    format!(
+                        "Frame #{} ({}x{}, origin={})",
+                        meta.frame_seq,
+                        meta.width,
+                        meta.height,
+                        meta.safe_origin.as_deref().unwrap_or(unknown)
+                    )
+                };
+                ui.label(label);
             }
         } else {
-            ui.label(format!(
-                "No active observation frame (state: {}).",
-                state.freshness.label()
-            ));
+            let empty_msg = if state.locale == UiLocale::Ja {
+                format!(
+                    "アクティブな観察フレームがありません（状態: {}）。",
+                    state.freshness.localized_label(state.locale)
+                )
+            } else {
+                format!(
+                    "No active observation frame (state: {}).",
+                    state.freshness.localized_label(state.locale)
+                )
+            };
+            ui.label(empty_msg);
         }
     }
 
     if let Some(err) = &state.last_error {
-        ui.label(format!("Status note: {err}"));
+        let note_prefix = if state.locale == UiLocale::Ja {
+            "ステータス通知"
+        } else {
+            "Status note"
+        };
+        ui.label(format!("{note_prefix}: {err}"));
     }
 
     ui.add_space(8.0);
@@ -723,8 +754,13 @@ pub fn render_observe_panel(
                     lease_id,
                     approval_id,
                 } => {
+                    let awaiting_hdr = if state.locale == UiLocale::Ja {
+                        "承認待機中"
+                    } else {
+                        "Awaiting Trusted Approval"
+                    };
                     ui.label(format!(
-                        "Awaiting Trusted Approval | task={task_id} ticket={ticket_id} lease={lease_id} approval={approval_id}"
+                        "{awaiting_hdr} | task={task_id} ticket={ticket_id} lease={lease_id} approval={approval_id}"
                     ));
                     if !state.production_hard_off {
                         ui.horizontal(|ui| {
@@ -753,8 +789,13 @@ pub fn render_observe_panel(
                     approval_id,
                     expires_at_ms,
                 } => {
+                    let active_hdr = if state.locale == UiLocale::Ja {
+                        "手動操作中（観察フレーム消去済み）"
+                    } else {
+                        "TAKEOVER ACTIVE (Observation Wiped)"
+                    };
                     ui.label(format!(
-                        "TAKEOVER ACTIVE (Observation Wiped) | task={task_id} ticket={ticket_id} lease={lease_id} approval={approval_id} expires={:?}",
+                        "{active_hdr} | task={task_id} ticket={ticket_id} lease={lease_id} approval={approval_id} expires={:?}",
                         expires_at_ms
                     ));
                     if !state.production_hard_off && ui.button(loc.btn_release_takeover).clicked() {
@@ -765,7 +806,12 @@ pub fn render_observe_panel(
                     }
                 }
                 TakeoverTrustedUiState::Aborted { reason } => {
-                    ui.label(format!("Takeover Aborted: {reason}"));
+                    let aborted_hdr = if state.locale == UiLocale::Ja {
+                        "手動操作が中断されました"
+                    } else {
+                        "Takeover Aborted"
+                    };
+                    ui.label(format!("{aborted_hdr}: {reason}"));
                 }
             }
         });
