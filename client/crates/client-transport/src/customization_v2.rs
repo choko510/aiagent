@@ -27,6 +27,8 @@ pub const ROUTE_UI_V2_MARKETPLACE_PUBLISH: &str = "/v1/ui/v2/marketplace/publish
 pub const ROUTE_UI_V2_MARKETPLACE_PACKAGES: &str = "/v1/ui/v2/marketplace/packages";
 pub const ROUTE_UI_V2_CAPABILITIES_EXECUTE: &str = "/v1/ui/v2/capabilities/execute";
 pub const ROUTE_UI_V2_CAPABILITIES_CONFIRM: &str = "/v1/ui/v2/capabilities/confirm";
+pub const ROUTE_UI_V2_CAPABILITIES_RECONCILE: &str = "/v1/ui/v2/capabilities/reconcile";
+pub const ROUTE_UI_V2_CAPABILITIES_RECEIPT_PREFIX: &str = "/v1/ui/v2/capabilities/receipts";
 pub const ROUTE_IDEMPOTENCY_RECEIPT_PREFIX: &str = "/v1/idempotency/receipts";
 pub const CAPABILITY_RECEIPT_OPERATION_NAME: &str = "ui.v2.capability";
 
@@ -58,6 +60,41 @@ pub fn route_ui_v2_extension_quarantine(ext_id: &str) -> String {
 #[must_use]
 pub fn route_ui_v2_release_quarantine(ext_id: &str) -> String {
     route_ui_v2_extension_quarantine(ext_id)
+}
+
+#[must_use]
+pub fn route_ui_v2_extension_uninstall(ext_id: &str) -> String {
+    format!("/v1/ui/v2/extensions/{ext_id}/uninstall")
+}
+
+#[must_use]
+pub fn route_ui_v2_releases_for_extension(extension_id: Option<&str>) -> String {
+    match extension_id.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(ext) => format!("{ROUTE_UI_V2_RELEASES}?extensionId={ext}"),
+        None => ROUTE_UI_V2_RELEASES.to_string(),
+    }
+}
+
+#[must_use]
+pub fn route_ui_v2_marketplace_packages(visibility: Option<&str>) -> String {
+    match visibility.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(vis) => format!("{ROUTE_UI_V2_MARKETPLACE_PACKAGES}?visibility={vis}"),
+        None => ROUTE_UI_V2_MARKETPLACE_PACKAGES.to_string(),
+    }
+}
+
+/// Builds `GET /v1/ui/v2/capabilities/receipts/{operation_key}?extensionId={extension_id}`.
+pub fn route_ui_v2_capability_receipt(
+    operation_key: &str,
+    extension_id: &str,
+) -> Result<String, String> {
+    let key = crate::routes::validate_segment(operation_key)
+        .map_err(|e| format!("invalid operation_key: {e}"))?;
+    let ext = crate::routes::validate_segment(extension_id)
+        .map_err(|e| format!("invalid extension_id: {e}"))?;
+    Ok(format!(
+        "{ROUTE_UI_V2_CAPABILITIES_RECEIPT_PREFIX}/{key}?extensionId={ext}"
+    ))
 }
 
 #[must_use]
@@ -321,6 +358,72 @@ pub struct ReleaseReasonV2Request {
     pub expected_config_revision: Option<u64>,
     #[serde(default)]
     pub reason: String,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UninstallExtensionV2Request {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_config_revision: Option<u64>,
+    #[serde(default)]
+    pub force: bool,
+    #[serde(default = "default_true")]
+    pub purge_storage: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+
+impl Default for UninstallExtensionV2Request {
+    fn default() -> Self {
+        Self {
+            expected_config_revision: None,
+            force: false,
+            purge_storage: true,
+            reason: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UninstallExtensionV2Response {
+    pub uninstalled: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub revoked_release_id: Option<String>,
+    pub config_revision: u64,
+    pub revocation_epoch: u64,
+    #[serde(default)]
+    pub cascade_disabled: Vec<String>,
+    #[serde(default = "default_true")]
+    pub purged_storage: bool,
+    #[serde(default)]
+    pub purged_storage_keys: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub snapshot: Option<ConfigSnapshotDto>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MarketplacePublishV2Request {
+    pub release_id: String,
+    pub visibility: String,
+    pub license: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CapabilityReconcileV2Request {
+    pub extension_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub operation_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub idempotency_key: Option<String>,
+    #[serde(default)]
+    pub mark_not_executed_if_absent: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -1385,8 +1488,206 @@ pub mod native_client {
                 .map_err(TransportError::Protocol)?;
             self.request_json::<(), Value>(Method::GET, &req.path, None, None)
         }
+
+        pub fn list_reference_extensions(&self) -> Result<Value, TransportError> {
+            self.request_json::<(), Value>(
+                Method::GET,
+                ROUTE_UI_V2_REFERENCE_EXTENSIONS,
+                None,
+                None,
+            )
+        }
+
+        pub fn list_releases(&self, extension_id: Option<&str>) -> Result<Value, TransportError> {
+            let path = route_ui_v2_releases_for_extension(extension_id);
+            self.request_json::<(), Value>(Method::GET, &path, None, None)
+        }
+
+        pub fn create_release(
+            &self,
+            payload: &Value,
+            idempotency_key: Option<&str>,
+        ) -> Result<Value, TransportError> {
+            self.request_json(
+                Method::POST,
+                ROUTE_UI_V2_RELEASES,
+                Some(payload),
+                idempotency_key,
+            )
+        }
+
+        pub fn uninstall_extension(
+            &self,
+            extension_id: &str,
+            req: &UninstallExtensionV2Request,
+            idempotency_key: Option<&str>,
+        ) -> Result<Value, TransportError> {
+            let path = route_ui_v2_extension_uninstall(extension_id);
+            self.request_json(Method::POST, &path, Some(req), idempotency_key)
+        }
+
+        pub fn export_release(&self, release_id: &str) -> Result<Value, TransportError> {
+            let path = route_ui_v2_release_export(release_id);
+            self.request_json::<(), Value>(Method::GET, &path, None, None)
+        }
+
+        pub fn import_release(
+            &self,
+            req: &ImportExtensionV2Request,
+            idempotency_key: Option<&str>,
+        ) -> Result<Value, TransportError> {
+            self.request_json(Method::POST, ROUTE_UI_V2_IMPORT, Some(req), idempotency_key)
+        }
+
+        pub fn kv_list(&self, extension_id: &str) -> Result<Value, TransportError> {
+            let path = route_ui_v2_kv_list(extension_id);
+            self.request_json::<(), Value>(Method::GET, &path, None, None)
+        }
+
+        pub fn kv_get(&self, extension_id: &str, key: &str) -> Result<Value, TransportError> {
+            let path = route_ui_v2_extension_storage_key(extension_id, key);
+            self.request_json::<(), Value>(Method::GET, &path, None, None)
+        }
+
+        pub fn kv_put(
+            &self,
+            extension_id: &str,
+            key: &str,
+            req: &ExtensionStoragePutRequest,
+            idempotency_key: Option<&str>,
+        ) -> Result<Value, TransportError> {
+            let path = route_ui_v2_extension_storage_key(extension_id, key);
+            self.request_json(Method::PUT, &path, Some(req), idempotency_key)
+        }
+
+        pub fn kv_delete(
+            &self,
+            extension_id: &str,
+            key: &str,
+            idempotency_key: Option<&str>,
+        ) -> Result<Value, TransportError> {
+            let path = route_ui_v2_extension_storage_key(extension_id, key);
+            self.request_json::<(), Value>(Method::DELETE, &path, None, idempotency_key)
+        }
+
+        pub fn publish_marketplace(
+            &self,
+            req: &MarketplacePublishV2Request,
+            idempotency_key: Option<&str>,
+        ) -> Result<Value, TransportError> {
+            self.request_json(
+                Method::POST,
+                ROUTE_UI_V2_MARKETPLACE_PUBLISH,
+                Some(req),
+                idempotency_key,
+            )
+        }
+
+        pub fn list_marketplace_filtered(
+            &self,
+            visibility: Option<&str>,
+        ) -> Result<Value, TransportError> {
+            let path = route_ui_v2_marketplace_packages(visibility);
+            self.request_json::<(), Value>(Method::GET, &path, None, None)
+        }
+
+        pub fn get_v2_capability_receipt(
+            &self,
+            operation_key: &str,
+            extension_id: &str,
+        ) -> Result<Value, TransportError> {
+            let path = route_ui_v2_capability_receipt(operation_key, extension_id)
+                .map_err(TransportError::Protocol)?;
+            self.request_json::<(), Value>(Method::GET, &path, None, None)
+        }
+
+        pub fn reconcile_capability(
+            &self,
+            req: &CapabilityReconcileV2Request,
+            idempotency_key: Option<&str>,
+        ) -> Result<Value, TransportError> {
+            self.request_json(
+                Method::POST,
+                ROUTE_UI_V2_CAPABILITIES_RECONCILE,
+                Some(req),
+                idempotency_key,
+            )
+        }
     }
 }
 
 #[cfg(all(not(target_arch = "wasm32"), feature = "native-http"))]
 pub use native_client::CustomizationV2HttpClient;
+
+
+#[cfg(test)]
+mod w5_ic_tests {
+    use super::*;
+
+    #[test]
+    fn uninstall_and_v2_route_builders_match_backend_contract() {
+        assert_eq!(
+            route_ui_v2_extension_uninstall("ext.quick-prompts"),
+            "/v1/ui/v2/extensions/ext.quick-prompts/uninstall"
+        );
+        assert_eq!(
+            ROUTE_UI_V2_CAPABILITIES_RECONCILE,
+            "/v1/ui/v2/capabilities/reconcile"
+        );
+        assert_eq!(
+            route_ui_v2_capability_receipt("op-123", "ext.quick-prompts").unwrap(),
+            "/v1/ui/v2/capabilities/receipts/op-123?extensionId=ext.quick-prompts"
+        );
+        assert!(route_ui_v2_capability_receipt("../bad", "ext.a").is_err());
+        assert_eq!(
+            route_ui_v2_releases_for_extension(Some("ext.a")),
+            "/v1/ui/v2/releases?extensionId=ext.a"
+        );
+        assert_eq!(
+            route_ui_v2_releases_for_extension(None),
+            "/v1/ui/v2/releases"
+        );
+        assert_eq!(
+            route_ui_v2_marketplace_packages(Some("public")),
+            "/v1/ui/v2/marketplace/packages?visibility=public"
+        );
+        assert_eq!(
+            route_ui_v2_marketplace_packages(None),
+            "/v1/ui/v2/marketplace/packages"
+        );
+        assert_eq!(
+            route_ui_v2_extension_storage_key("ext.a", "prefs"),
+            "/v1/ui/v2/kv/ext.a/prefs"
+        );
+        assert_eq!(
+            route_ui_v2_release_export("rel-1"),
+            "/v1/ui/v2/releases/rel-1/export"
+        );
+    }
+
+    #[test]
+    fn uninstall_and_reconcile_dtos_serialize_camel_case() {
+        let req = UninstallExtensionV2Request {
+            expected_config_revision: Some(5),
+            force: true,
+            purge_storage: true,
+            reason: Some("cleanup".to_string()),
+        };
+        let json = serde_json::to_value(&req).unwrap();
+        assert_eq!(json["expectedConfigRevision"], 5);
+        assert_eq!(json["force"], true);
+        assert_eq!(json["purgeStorage"], true);
+        assert_eq!(json["reason"], "cleanup");
+
+        let rec = CapabilityReconcileV2Request {
+            extension_id: "ext.quick-prompts".to_string(),
+            operation_id: Some("op-99".to_string()),
+            idempotency_key: None,
+            mark_not_executed_if_absent: false,
+        };
+        let rec_json = serde_json::to_value(&rec).unwrap();
+        assert_eq!(rec_json["extensionId"], "ext.quick-prompts");
+        assert_eq!(rec_json["operationId"], "op-99");
+        assert_eq!(rec_json["markNotExecutedIfAbsent"], false);
+    }
+}

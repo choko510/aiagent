@@ -1801,6 +1801,16 @@ class UiCustomizationV2Store(Protocol):
         reason: str,
         expected_config_revision: int | None = None,
     ) -> dict[str, Any]: ...
+    def uninstall_extension(
+        self,
+        scope: Scope,
+        *,
+        extension_id: str,
+        expected_config_revision: int | None = None,
+        force: bool = False,
+        purge_storage: bool = True,
+        reason: str = "uninstalled_by_user",
+    ) -> dict[str, Any]: ...
     def rollback(
         self,
         scope: Scope,
@@ -2392,6 +2402,71 @@ class InMemoryUiCustomizationV2Store:
                 "configRevision": ws.config_revision,
                 "quarantined": extension_id,
                 "cascadeDisabled": cascade,
+                "snapshot": copy.deepcopy(snap),
+            }
+
+    def uninstall_extension(
+        self,
+        scope: Scope,
+        *,
+        extension_id: str,
+        expected_config_revision: int | None = None,
+        force: bool = False,
+        purge_storage: bool = True,
+        reason: str = "uninstalled_by_user",
+    ) -> dict[str, Any]:
+        with self._lock:
+            ws = self._ws(scope)
+            self._check_cas(ws, expected_config_revision)
+            inst = ws.installations.get(extension_id)
+            if inst is None:
+                raise UiCustomizationV2Error("NOT_FOUND", 404)
+            edges = self._active_dependency_edges(ws)
+            cascade = compute_cascade_dependents(extension_id, edges)
+            if cascade and not force:
+                raise UiCustomizationV2Error(
+                    "EXTENSION_HAS_DEPENDENTS",
+                    409,
+                    {"extensionId": extension_id, "dependents": cascade},
+                )
+
+            ws.revocation_epoch += 1
+            revoked_release_id: str | None = None
+            active_rel_id = inst.get("activeReleaseId")
+            if isinstance(active_rel_id, str) and active_rel_id in ws.releases:
+                rel = ws.releases[active_rel_id]
+                if rel["status"] != "REVOKED":
+                    rel["status"] = "REVOKED"
+                    rel["revokedAt"] = _now_iso()
+                    rel["revokeReason"] = reason[:500]
+                revoked_release_id = active_rel_id
+
+            ws.installations.pop(extension_id, None)
+
+            for dep_ext in cascade:
+                dinst = ws.installations.get(dep_ext)
+                if dinst and dinst["enabled"]:
+                    dinst["enabled"] = False
+                    dinst["revision"] += 1
+
+            purged_keys = 0
+            if purge_storage:
+                to_del = [k for k in ws.kv if k[0] == extension_id]
+                for k in to_del:
+                    ws.kv.pop(k, None)
+                purged_keys = len(to_del)
+
+            active_exts, active_theme = self._active_releases_list(ws)
+            plan = compose_configuration(active_exts, theme=active_theme, host_policy_version=ws.host_policy_version)
+            snap = self._commit_snapshot(ws, plan, theme_release_id=active_theme["releaseId"] if active_theme else None)
+            return {
+                "uninstalled": extension_id,
+                "revokedReleaseId": revoked_release_id,
+                "configRevision": ws.config_revision,
+                "revocationEpoch": ws.revocation_epoch,
+                "cascadeDisabled": cascade,
+                "purgedStorage": purge_storage,
+                "purgedStorageKeys": purged_keys,
                 "snapshot": copy.deepcopy(snap),
             }
 
@@ -4163,6 +4238,113 @@ class PostgresUiCustomizationV2Store:
                 "configRevision": head["config_revision"],
                 "quarantined": extension_id,
                 "cascadeDisabled": cascade,
+                "snapshot": snap,
+            }
+
+    def uninstall_extension(
+        self,
+        scope: Scope,
+        *,
+        extension_id: str,
+        expected_config_revision: int | None = None,
+        force: bool = False,
+        purge_storage: bool = True,
+        reason: str = "uninstalled_by_user",
+    ) -> dict[str, Any]:
+        with self._db.tx(tenant=scope.tenant_id) as conn, conn.cursor() as cur:
+            head = self._ensure_and_lock_head(cur, scope, expected_config_revision)
+            cur.execute(
+                """
+                SELECT extension_id, active_release_id FROM agent.ui_extension_installations
+                WHERE tenant_id = %s AND owner_user_id = %s AND workspace_id = %s AND extension_id = %s
+                FOR UPDATE
+                """,
+                (scope.tenant_id, scope.user_id, scope.workspace_id, extension_id),
+            )
+            inst_row = cur.fetchone()
+            if inst_row is None:
+                raise UiCustomizationV2Error("NOT_FOUND", 404)
+            edges = self._fetch_active_dep_edges_pg(cur, scope)
+            cascade = compute_cascade_dependents(extension_id, edges)
+            if cascade and not force:
+                raise UiCustomizationV2Error(
+                    "EXTENSION_HAS_DEPENDENTS",
+                    409,
+                    {"extensionId": extension_id, "dependents": cascade},
+                )
+
+            head["revocation_epoch"] += 1
+            active_rel_id = str(inst_row["active_release_id"]) if inst_row["active_release_id"] is not None else None
+            if active_rel_id is not None:
+                cur.execute(
+                    """
+                    UPDATE agent.ui_customization_releases
+                    SET status = 'REVOKED',
+                        revoked_at = COALESCE(revoked_at, now()),
+                        quarantine_reason = %s,
+                        revocation_epoch = %s,
+                        updated_at = now()
+                    WHERE tenant_id = %s AND owner_user_id = %s AND workspace_id = %s AND id = %s
+                    """,
+                    (
+                        reason[:500],
+                        head["revocation_epoch"],
+                        scope.tenant_id,
+                        scope.user_id,
+                        scope.workspace_id,
+                        active_rel_id,
+                    ),
+                )
+
+            cur.execute(
+                """
+                DELETE FROM agent.ui_extension_installations
+                WHERE tenant_id = %s AND owner_user_id = %s AND workspace_id = %s AND extension_id = %s
+                """,
+                (scope.tenant_id, scope.user_id, scope.workspace_id, extension_id),
+            )
+
+            if cascade:
+                cur.execute(
+                    """
+                    UPDATE agent.ui_extension_installations
+                    SET enabled = false, revision = revision + 1, updated_at = now()
+                    WHERE tenant_id = %s AND owner_user_id = %s AND workspace_id = %s
+                      AND extension_id = ANY(%s)
+                    """,
+                    (scope.tenant_id, scope.user_id, scope.workspace_id, cascade),
+                )
+
+            purged_keys = 0
+            if purge_storage:
+                cur.execute(
+                    """
+                    DELETE FROM agent.ui_extension_storage
+                    WHERE tenant_id = %s AND owner_user_id = %s AND workspace_id = %s AND extension_id = %s
+                    """,
+                    (scope.tenant_id, scope.user_id, scope.workspace_id, extension_id),
+                )
+                purged_keys = max(0, int(cur.rowcount or 0))
+
+            active_exts, active_theme = self._fetch_active_releases_pg(cur, scope)
+            plan = compose_configuration(
+                active_exts, theme=active_theme, host_policy_version=head["host_policy_version"]
+            )
+            snap = self._commit_snapshot_pg(
+                cur,
+                scope,
+                head,
+                plan,
+                theme_release_id=active_theme["releaseId"] if active_theme else None,
+            )
+            return {
+                "uninstalled": extension_id,
+                "revokedReleaseId": active_rel_id,
+                "configRevision": head["config_revision"],
+                "revocationEpoch": head["revocation_epoch"],
+                "cascadeDisabled": cascade,
+                "purgedStorage": purge_storage,
+                "purgedStorageKeys": purged_keys,
                 "snapshot": snap,
             }
 

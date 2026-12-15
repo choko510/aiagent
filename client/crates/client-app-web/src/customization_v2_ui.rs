@@ -1223,7 +1223,7 @@ pub fn render_all_16_slots_html(
         let Some(slot_plan) = plan.slot_plans.get(&slot) else {
             continue;
         };
-        render_single_slot_html(slot_plan, &surfaces_by_key, &mut out);
+        render_single_slot_html(slot_plan, &surfaces_by_key, candidates, &mut out);
     }
     out.push_str("</div>");
     out
@@ -1250,7 +1250,7 @@ pub fn render_slot_html(
     }
     let mut out = String::new();
     if let Some(slot_plan) = plan.slot_plans.get(&slot) {
-        render_single_slot_html(slot_plan, &surfaces_by_key, &mut out);
+        render_single_slot_html(slot_plan, &surfaces_by_key, candidates, &mut out);
     } else {
         let slot_name = escape_html(slot.as_str());
         let _ = write!(
@@ -1744,9 +1744,65 @@ pub fn project_surface_with_bindings(
     cloned
 }
 
+/// Resolves the declarative `SurfaceV2` for a slot contribution (SPEC-GAP-0093):
+/// 1. If `contrib.surface_id` is explicitly specified, resolves exact `(extension_id, surface_id)`.
+/// 2. If `contrib.surface_id` is `None`, resolves by matching `contribution_id`, slot ID, or the
+///    extension's single declared surface so valid surfaces render via the shared declarative
+///    renderer instead of falling back to an unresolved placeholder.
+fn resolve_surface_for_contribution<'a>(
+    contrib: &client_core::RegisteredContribution,
+    slot: SlotId,
+    surfaces_by_key: &HashMap<(&'a str, &'a str), &'a SurfaceV2>,
+    candidates: &'a [ExtensionCandidate],
+) -> Option<&'a SurfaceV2> {
+    let ext_id = contrib.extension_id.as_str();
+    if let Some(surf_id) = contrib.surface_id.as_deref() {
+        let trimmed = surf_id.trim();
+        if !trimmed.is_empty() {
+            return surfaces_by_key.get(&(ext_id, trimmed)).copied();
+        }
+    }
+    if let Some(surf) = surfaces_by_key
+        .get(&(ext_id, contrib.contribution_id.as_str()))
+        .copied()
+    {
+        return Some(surf);
+    }
+    if let Some(surf) = surfaces_by_key.get(&(ext_id, slot.as_str())).copied() {
+        return Some(surf);
+    }
+    let cand = candidates
+        .iter()
+        .find(|c| c.manifest.extension_id == ext_id)?;
+    if cand.manifest.surfaces.len() == 1 {
+        return cand.manifest.surfaces.first();
+    }
+    None
+}
+
+/// Renders a clear localized (`ja` + `en`) error banner when a surface is genuinely missing (SPEC-GAP-0093).
+fn render_missing_surface_banner_html(
+    extension_id: &str,
+    provenance_display_name: &str,
+    requested_surface_id: Option<&str>,
+) -> String {
+    let safe_ext = escape_html(extension_id);
+    let safe_prov = escape_html(provenance_display_name);
+    let safe_sid = escape_html(
+        requested_surface_id
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("unspecified"),
+    );
+    format!(
+        r#"<div class="v2-surface-error-banner" data-v2-ext="{safe_ext}" data-v2-surface-id="{safe_sid}" data-v2-surface-status="missing" role="alert" aria-live="polite"><span class="v2-provenance-badge">[Extension: {safe_prov}]</span> <span class="v2-surface-error-text">Surface unavailable / サーフェスが見つかりません ({safe_sid})</span></div>"#
+    )
+}
+
 fn render_single_slot_html(
     slot_plan: &SlotRenderPlan,
     surfaces_by_key: &HashMap<(&str, &str), &SurfaceV2>,
+    candidates: &[ExtensionCandidate],
     out: &mut String,
 ) {
     let slot_name = escape_html(slot_plan.slot.as_str());
@@ -1761,10 +1817,12 @@ fn render_single_slot_html(
     );
 
     for contrib in &slot_plan.visible {
-        if let Some(surf_id) = &contrib.surface_id
-            && let Some(surf) =
-                surfaces_by_key.get(&(contrib.extension_id.as_str(), surf_id.as_str()))
-        {
+        if let Some(surf) = resolve_surface_for_contribution(
+            contrib,
+            slot_plan.slot,
+            surfaces_by_key,
+            candidates,
+        ) {
             out.push_str(&render_surface_v2_html_for_slot(
                 surf,
                 &contrib.extension_id,
@@ -1772,12 +1830,11 @@ fn render_single_slot_html(
                 Some(slot_plan.slot),
             ));
         } else {
-            let ext = escape_html(&contrib.extension_id);
-            let prov = escape_html(&contrib.provenance_display_name);
-            let _ = write!(
-                out,
-                r#"<div class="v2-contrib-placeholder" data-v2-ext="{ext}">[Extension: {prov}]</div>"#
-            );
+            out.push_str(&render_missing_surface_banner_html(
+                &contrib.extension_id,
+                &contrib.provenance_display_name,
+                contrib.surface_id.as_deref(),
+            ));
         }
     }
 
@@ -2457,13 +2514,16 @@ impl WebCustomizationV2Runtime {
             if self.watchdog.is_extension_quarantined(ext_id) {
                 let _ = write!(
                     out,
-                    r#"<div class="v2-quarantined-badge" data-v2-ext="{safe_ext}" data-watchdog-state="quarantined" role="status"><span>[Quarantined: {safe_prov}]</span><button type="button" class="v2-btn v2-touch-44" data-v2-watchdog-recover="{safe_ext}">Re-enable</button></div>"#
+                    r#"<div class="v2-quarantined-badge" data-v2-ext="{safe_ext}" data-watchdog-state="quarantined" role="alert" aria-live="polite"><span>[Quarantined / 隔離中: {safe_prov}]</span><button type="button" class="v2-btn v2-touch-44" data-v2-watchdog-recover="{safe_ext}" aria-label="Re-enable {safe_prov} / 再有効化">Re-enable / 再有効化</button></div>"#
                 );
                 continue;
             }
-            if let Some(surf_id) = &contrib.surface_id
-                && let Some(surf) = surfaces_by_key.get(&(ext_id, surf_id.as_str()))
-            {
+            if let Some(surf) = resolve_surface_for_contribution(
+                contrib,
+                slot_plan.slot,
+                &surfaces_by_key,
+                &self.candidates,
+            ) {
                 let ext_t0 = monotonic_now_ms();
                 let ext_bindings = self.extension_data_models.get(ext_id);
                 let msg_bindings = msg_ctx.and_then(|(scope_key, _)| {
@@ -2503,10 +2563,11 @@ impl WebCustomizationV2Runtime {
                 }
             } else {
                 let ext_t0 = monotonic_now_ms();
-                let _ = write!(
-                    out,
-                    r#"<div class="v2-contrib-placeholder" data-v2-ext="{safe_ext}">[Extension: {safe_prov}]</div>"#
-                );
+                out.push_str(&render_missing_surface_banner_html(
+                    ext_id,
+                    &contrib.provenance_display_name,
+                    contrib.surface_id.as_deref(),
+                ));
                 let ext_html_ms = (monotonic_now_ms() - ext_t0).max(0.0);
                 per_ext_timings.push((ext_id.to_string(), ext_html_ms, 1, 0));
             }
@@ -3731,4 +3792,108 @@ fn parse_server_manifest_v2(
         "capabilities": capabilities,
     });
     serde_json::from_value::<client_transport::client_ui_model::ManifestV2>(normalized).ok()
+}
+
+#[cfg(test)]
+mod spec_gap_0093_web_surface_resolution_tests {
+    use super::*;
+
+    fn runtime_with_refs() -> WebCustomizationV2Runtime {
+        let mut rt = WebCustomizationV2Runtime::new_empty();
+        rt.load_reference_extensions(&CuiT18Policy::default())
+            .expect("load reference extensions");
+        rt
+    }
+
+    fn recompose_web(rt: &mut WebCustomizationV2Runtime) {
+        let ctx = CompositionContext {
+            platform: "web".to_string(),
+            ..Default::default()
+        };
+        rt.composition_plan = CompatibilityEngine::compose(&rt.candidates, &ctx);
+    }
+
+    #[test]
+    fn resolved_surface_renders_declarative_components_without_placeholder() {
+        let rt = runtime_with_refs();
+        let html = rt.render_slot_for_anchor(SlotId::ChatHeaderWidgets);
+        assert!(
+            !html.contains("v2-contrib-placeholder"),
+            "resolved surface must not emit unresolved placeholder"
+        );
+        assert!(
+            !html.contains("v2-surface-error-banner"),
+            "resolved surface must not emit missing surface banner"
+        );
+        assert!(
+            html.contains(r#"data-v2-ext="ext.context-meter""#),
+            "expected ext.context-meter declarative surface in output"
+        );
+    }
+
+    #[test]
+    fn implicit_single_surface_resolves_when_contribution_surface_id_is_none() {
+        let mut rt = runtime_with_refs();
+        if let Some(cand) = rt
+            .candidates
+            .iter_mut()
+            .find(|c| c.manifest.extension_id == "ext.context-meter")
+        {
+            assert_eq!(cand.manifest.surfaces.len(), 1);
+            for contrib in &mut cand.manifest.contributions {
+                contrib.surface_id = None;
+            }
+        }
+        recompose_web(&mut rt);
+        let html = rt.render_slot_for_anchor(SlotId::ChatHeaderWidgets);
+        assert!(!html.contains("v2-contrib-placeholder"));
+        assert!(!html.contains("v2-surface-error-banner"));
+        assert!(html.contains("data-v2-surface="));
+    }
+
+    #[test]
+    fn genuinely_missing_surface_renders_localized_error_banner() {
+        let mut rt = runtime_with_refs();
+        if let Some(cand) = rt
+            .candidates
+            .iter_mut()
+            .find(|c| c.manifest.extension_id == "ext.context-meter")
+        {
+            cand.manifest.surfaces.clear();
+            for contrib in &mut cand.manifest.contributions {
+                contrib.surface_id = Some("nonexistent.surface".to_string());
+            }
+        }
+        recompose_web(&mut rt);
+        let html = rt.render_slot_for_anchor(SlotId::ChatHeaderWidgets);
+        assert!(!html.contains("v2-contrib-placeholder"));
+        assert!(html.contains("v2-surface-error-banner"));
+        assert!(html.contains(r#"data-v2-surface-status="missing""#));
+        assert!(html.contains("サーフェスが見つかりません"));
+        assert!(html.contains("nonexistent.surface"));
+    }
+
+    #[test]
+    fn quarantined_extension_renders_localized_quarantine_banner() {
+        let mut rt = runtime_with_refs();
+        for _ in 0..10 {
+            rt.watchdog.record_sample(
+                "ext.context-meter",
+                client_theme::ExtensionUsageSample {
+                    nodes: 100,
+                    render_ms: 500.0,
+                    expr_ops: 10,
+                    events_per_sec: 10,
+                    crashed: true,
+                    is_foreground: true,
+                },
+            );
+        }
+        assert!(rt.watchdog.is_extension_quarantined("ext.context-meter"));
+        let html = rt.render_slot_for_anchor(SlotId::ChatHeaderWidgets);
+        assert!(html.contains("v2-quarantined-badge"));
+        assert!(html.contains("Quarantined / 隔離中"));
+        assert!(html.contains("Re-enable / 再有効化"));
+        assert!(html.contains(r#"data-v2-watchdog-recover="ext.context-meter""#));
+    }
 }

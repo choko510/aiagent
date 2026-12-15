@@ -394,6 +394,26 @@ def build_ui_customization_v2_router(
             ),
         )
 
+    @router.post("/extensions/{extension_id}/uninstall")
+    async def uninstall_v2_extension(extension_id: str, request: Request, s: S) -> dict[str, Any]:
+        body = await _parse_json_dict(request, allow_empty=True)
+        expected_rev = _opt_int(body, "expectedConfigRevision")
+        force = _strict_bool(body, "force", default=False)
+        purge_storage = _strict_bool(body, "purgeStorage", default=True)
+        reason = str(body.get("reason", "uninstalled_by_user"))
+        st = _resolve_store(request)
+        return await asyncio.to_thread(
+            _run,
+            lambda: st.uninstall_extension(
+                s,
+                extension_id=extension_id,
+                expected_config_revision=expected_rev,
+                force=force,
+                purge_storage=purge_storage,
+                reason=reason,
+            ),
+        )
+
     @router.post("/rollback")
     async def rollback_v2(request: Request, s: S) -> dict[str, Any]:
         body = await _parse_json_dict(request, allow_empty=True)
