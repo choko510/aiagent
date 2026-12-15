@@ -1,0 +1,116 @@
+{
+  "schema_version": "wave5.independent_review.v1",
+  "generated_at_utc": "2026-12-14T21:48:30Z",
+  "round1": {
+    "audited_sha": "49fe1ead4c8a4a09855a1620f6e86bf11011d26b",
+    "reviewers": [
+      {
+        "reviewer": "Reviewer A (Auth / Browser Observe / Transport)",
+        "verdict": "CHANGES_REQUIRED",
+        "findings": [
+          "P1-001",
+          "P1-002",
+          "P1-003"
+        ]
+      },
+      {
+        "reviewer": "Reviewer B (Workspace Hub / Parity / Egui Image)",
+        "verdict": "CHANGES_REQUIRED",
+        "findings": [
+          "B-P0-01",
+          "B-P1-01",
+          "B-P1-02",
+          "B-P1-03"
+        ]
+      },
+      {
+        "reviewer": "Reviewer C (Customization v2 / Marketplace / Uninstall)",
+        "verdict": "CHANGES_REQUIRED",
+        "findings": [
+          "P0-1",
+          "P1-1",
+          "P1-2"
+        ]
+      }
+    ],
+    "p0_count": 2,
+    "p1_count": 8
+  },
+  "round2_re_audit": {
+    "audited_sha": "394c8f76a209073d65a95a9886d59b8cfa695159",
+    "verdict": "PASS",
+    "open_p0_count": 0,
+    "open_p1_count": 0,
+    "new_regressions": [],
+    "hard_constraints_verified": {
+      "migrations_0001_0080_byte_identical": true,
+      "schema_version": 80,
+      "cargo_lock_unchanged": true,
+      "uv_lock_unchanged": true,
+      "pr_174_untouched": true,
+      "no_main_push": true
+    },
+    "findings_verification": [
+      {
+        "id": "P0-1",
+        "severity": "P0",
+        "status": "CLOSED",
+        "file_evidence": "backend/packages/api/src/aiagent_api/marketplace_routes.py:16-39; backend/packages/core/src/aiagent_core/marketplace_catalog.py"
+      },
+      {
+        "id": "B-P0-01",
+        "severity": "P0",
+        "status": "CLOSED",
+        "file_evidence": "client/crates/client-view-model/src/workspace_hub.rs:688-959; backend/tests/test_client_route_drift.py:194-212"
+      },
+      {
+        "id": "B-P1-01",
+        "severity": "P1",
+        "status": "CLOSED",
+        "file_evidence": "client/crates/client-app-web/src/lib.rs:1490-1504; client/crates/client-app-desktop/src/{activity,device,artifact}_panel.rs; client/ios/AiAgentSpaces/SpacesWebView.swift:135-137"
+      },
+      {
+        "id": "B-P1-02",
+        "severity": "P1",
+        "status": "CLOSED",
+        "file_evidence": "client/crates/client-mobile-shell/src/parity.rs:415,1037-1046"
+      },
+      {
+        "id": "B-P1-03",
+        "severity": "P1",
+        "status": "CLOSED",
+        "file_evidence": "client/crates/client-render-egui/src/artifact_image.rs:245-281,365-376"
+      },
+      {
+        "id": "P1-001",
+        "severity": "P1",
+        "status": "CLOSED",
+        "file_evidence": "client/crates/client-app-desktop/src/product_bridge.rs:973-983,1009-1023,2598-2668,3158-3165"
+      },
+      {
+        "id": "P1-002",
+        "severity": "P1",
+        "status": "CLOSED",
+        "file_evidence": "client/crates/client-transport/src/observe_ws.rs:684,713-731"
+      },
+      {
+        "id": "P1-003",
+        "severity": "P1",
+        "status": "CLOSED",
+        "file_evidence": "client/crates/client-app-desktop/src/observe_panel.rs:677-814"
+      },
+      {
+        "id": "P1-1",
+        "severity": "P1",
+        "status": "CLOSED",
+        "file_evidence": "client/crates/client-app-desktop/src/studio_panel.rs:2578-2603"
+      },
+      {
+        "id": "P1-2",
+        "severity": "P1",
+        "status": "CLOSED",
+        "file_evidence": "client/crates/client-transport/src/customization_v2.rs:439-456; backend/packages/core/src/aiagent_core/ui_customization_v2.py:2604-2611"
+      }
+    ]
+  }
+}

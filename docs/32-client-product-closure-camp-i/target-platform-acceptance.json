@@ -1,0 +1,104 @@
+{
+  "schema_version": "wave5.target_platform_acceptance.v1",
+  "generated_at_utc": "2026-12-14T22:04:00Z",
+  "finding_id": "SPEC-GAP-0089",
+  "owner": "Integrator",
+  "final_code_sha": "394c8f76a209073d65a95a9886d59b8cfa695159",
+  "verdict": "CLOSED_CODE_VERIFIED_WITH_EXTERNAL_GATES",
+  "hosted_ci_runs_on_final_code_sha": {
+    "specification_and_contract_audits": {
+      "run_id": 49473484379,
+      "event": "pull_request",
+      "conclusion": "success"
+    },
+    "marketplace_mkt1_offline_contract": {
+      "run_id": 49473484491,
+      "event": "pull_request",
+      "conclusion": "success"
+    },
+    "ui_spaces_v8": {
+      "run_id": 49473484377,
+      "event": "pull_request",
+      "conclusion": "success"
+    },
+    "backend": {
+      "run_id": 49473484390,
+      "event": "pull_request",
+      "conclusion": "success"
+    },
+    "ai06_unified_windows_device_agent_desktop": {
+      "run_id": 49473484398,
+      "event": "pull_request",
+      "conclusion": "success"
+    },
+    "rust_mobile_client_ci_pr": {
+      "run_id": 49473484399,
+      "event": "pull_request",
+      "conclusion": "success"
+    },
+    "rust_mobile_client_ci_dispatch_windows_ios": {
+      "run_id": 49473574673,
+      "event": "workflow_dispatch",
+      "inputs": {
+        "run_windows_and_ios": true,
+        "run_soak_60m": false
+      },
+      "conclusion": "success",
+      "jobs": {
+        "Rust Core & Desktop Linux Tests / Clippy / Release Check": "success",
+        "Web Rust/WASM Clippy & Bundle Build": "success",
+        "Web Rust/WASM PG15+Chromium E2E (R11 Parity & R12 Safety)": "success",
+        "Web Rust/WASM PG15+Chromium E2E (Routes, CUI-T18 & R8)": "success",
+        "Clean Self-hosting Docker Smoke (PG15 + Backend Container + Rust/WASM + Restart Persistence)": "success",
+        "Android JNI (cargo-ndk) & Gradle Debug APK Build": "success",
+        "iOS C-FFI Check & Unsigned XCFramework / Simulator Build (Opt-in / Dispatch)": "success",
+        "Windows Release Build & Unified Unsigned Packaging (Opt-in / Dispatch)": "success",
+        "R12-06 60-Minute Integrated Soak Test (Opt-in / Dispatch)": "skipped (external gate / opt-in 60m soak)"
+      }
+    },
+    "docker_first_ci_pr": {
+      "run_id": 49473484455,
+      "event": "pull_request",
+      "conclusion": "success"
+    },
+    "docker_first_ci_dispatch_fullstack_benchmark": {
+      "run_id": 49473579732,
+      "event": "workflow_dispatch",
+      "conclusion": "success",
+      "jobs": {
+        "Build & Entrypoint-Verify All 8 Images (Concurrent + GHA Cache)": "success",
+        "Docker Cross-Build Verification (linux/arm64, no-push)": "success",
+        "Docker-first Lint, Unit, Security & PG16 Integration": "success",
+        "Docker Compose, Seccomp & Installer Validation": "success",
+        "Docker ASR Product E2E (Worker RPC + Real API + 768 MiB / 1 vCPU Stress)": "success",
+        "Optional Dev Cell Image Smoke (SCIP Py/TS/Rust + noul-testlint 0.1.1)": "success",
+        "Real Production Compose E2E (R1-04 / R3)": "success",
+        "Real User-Facing Installer E2E (R2-05)": "success",
+        "Real Distribution Universal Connectivity Product E2E & core-2g Benchmark (R11-Final)": "success",
+        "Real Full-Stack Docker Compose Mixed-Workload Benchmark (R1-07 / R2-06)": "success"
+      }
+    }
+  },
+  "target_platforms": {
+    "web_wasm": {
+      "hosted_ci": "PASS (Clippy + WASM bundle + PG15 Chromium E2E)",
+      "external_gate": null
+    },
+    "desktop_linux": {
+      "hosted_ci": "PASS (Rust Core & Desktop Linux Tests / Clippy / Release Check)",
+      "external_gate": null
+    },
+    "desktop_windows": {
+      "hosted_ci": "PASS (Windows Release Build & Unified Unsigned Packaging + AI-06)",
+      "external_gate": "EXT-WIN-SIGNED-INSTALLER & EXT-WIN-CRED-MANAGER-SIGNING (Authenticode code-signing cert + physical Windows GUI/Credential Manager smoke)"
+    },
+    "android": {
+      "hosted_ci": "PASS (Android JNI cargo-ndk + Gradle Debug APK Build)",
+      "external_gate": "EXT-ANDROID-PHYSICAL-USB (Play signing keystore + physical Android API 34+ IME/touch/safe-area/Keystore check)"
+    },
+    "ios": {
+      "hosted_ci": "PASS (iOS C-FFI + Unsigned XCFramework + Simulator Build on macOS-15)",
+      "external_gate": "EXT-IOS-PHYSICAL-SIGNING (Apple Developer cert/provisioning profile + physical iPhone IME/safe-area/Keychain check)"
+    }
+  }
+}

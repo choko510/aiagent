@@ -1,0 +1,162 @@
+{
+  "schema_version": "wave5.requirement_closure_ledger.v1",
+  "generated_at_utc": "2026-12-14T21:47:00Z",
+  "audit_reference_pr": "#174",
+  "audit_reference_sha": "8dacdc11a69049af098524333dccd3bba6a4b715",
+  "wave5_final_code_sha": "394c8f76a209073d65a95a9886d59b8cfa695159",
+  "canonical_requirement_totals": {
+    "total_canonical_requirements": 1726,
+    "external_gate_annotated_requirements": 186,
+    "internal_unclosed_requirements": 0,
+    "counts_by_domain": {
+      "04-web-browser": 167,
+      "05-connectors": 89,
+      "06-memory-skills": 94,
+      "07-automation": 118,
+      "12-intelligence": 97,
+      "13-event-ingestion": 56,
+      "14-adaptive-experience": 36,
+      "app-development": 30,
+      "contracts": 111,
+      "customization-platform-v2": 10,
+      "docker-first": 7,
+      "foundation": 56,
+      "infrastructure": 103,
+      "interfaces": 120,
+      "local-device-client": 32,
+      "multimodal": 24,
+      "qa": 93,
+      "runtime": 181,
+      "rust-mobile-client": 9,
+      "security": 166,
+      "tools": 127
+    },
+    "counts_by_baseline_spec_status": {
+      "ACTIVE_RECOMMENDED": 109,
+      "ACTIVE_REQUIRED": 1289,
+      "AMBIGUOUS": 2,
+      "CONDITIONAL_REQUIRED": 88,
+      "DEFERRED": 57,
+      "EXPERIMENTAL": 49,
+      "PROVISIONAL": 120,
+      "REJECTED": 2,
+      "SUPERSEDED": 10
+    },
+    "total_program_external_gates": 52
+  },
+  "camp_i_requirement_closures": [
+    {
+      "finding_id": "SPEC-GAP-0083",
+      "owner": "I-A",
+      "requirement_ids": [
+        "BLO-014"
+      ],
+      "status": "CLOSED_WITH_EXTERNAL_GATES",
+      "evidence_doc": "docs/32-client-product-closure-camp-i/auth-browser-e2e.json"
+    },
+    {
+      "finding_id": "SPEC-GAP-0084",
+      "owner": "I-A",
+      "requirement_ids": [
+        "UX-05",
+        "PRD-033"
+      ],
+      "status": "CLOSED",
+      "evidence_doc": "docs/32-client-product-closure-camp-i/auth-browser-e2e.json"
+    },
+    {
+      "finding_id": "SPEC-GAP-0085",
+      "owner": "I-B",
+      "requirement_ids": [
+        "DASH-001"
+      ],
+      "status": "CLOSED",
+      "evidence_doc": "docs/32-client-product-closure-camp-i/workspace-artifact-e2e.json"
+    },
+    {
+      "finding_id": "SPEC-GAP-0086",
+      "owner": "I-B",
+      "requirement_ids": [
+        "BLO-014"
+      ],
+      "status": "CLOSED",
+      "evidence_doc": "docs/32-client-product-closure-camp-i/workspace-artifact-e2e.json"
+    },
+    {
+      "finding_id": "SPEC-GAP-0087",
+      "owner": "I-C",
+      "requirement_ids": [
+        "CHATUI-007"
+      ],
+      "status": "CLOSED",
+      "evidence_doc": "docs/32-client-product-closure-camp-i/customization-marketplace-e2e.json"
+    },
+    {
+      "finding_id": "SPEC-GAP-0088",
+      "owner": "I-C",
+      "requirement_ids": [
+        "MKT-2"
+      ],
+      "status": "CLOSED",
+      "evidence_doc": "docs/32-client-product-closure-camp-i/customization-marketplace-e2e.json"
+    },
+    {
+      "finding_id": "SPEC-GAP-0089",
+      "owner": "Integrator",
+      "requirement_ids": [
+        "CHATUI-008"
+      ],
+      "status": "CLOSED_WITH_EXTERNAL_GATES",
+      "evidence_doc": "docs/32-client-product-closure-camp-i/target-platform-acceptance.json"
+    },
+    {
+      "finding_id": "SPEC-GAP-0090",
+      "owner": "I-A",
+      "requirement_ids": [
+        "BLO-014"
+      ],
+      "status": "CLOSED",
+      "evidence_doc": "docs/32-client-product-closure-camp-i/route-contract-matrix.json"
+    },
+    {
+      "finding_id": "SPEC-GAP-0091",
+      "owner": "I-B",
+      "requirement_ids": [
+        "CHATUI-012"
+      ],
+      "status": "CLOSED",
+      "evidence_doc": "docs/32-client-product-closure-camp-i/workspace-artifact-e2e.json"
+    },
+    {
+      "finding_id": "SPEC-GAP-0092",
+      "owner": "I-C",
+      "requirement_ids": [
+        "MKT-1"
+      ],
+      "status": "CLOSED",
+      "evidence_doc": "docs/32-client-product-closure-camp-i/customization-marketplace-e2e.json"
+    },
+    {
+      "finding_id": "SPEC-GAP-0093",
+      "owner": "I-C",
+      "requirement_ids": [
+        "DASH-012"
+      ],
+      "status": "CLOSED",
+      "evidence_doc": "docs/32-client-product-closure-camp-i/customization-marketplace-e2e.json"
+    }
+  ],
+  "prior_wave_ledgers": [
+    "docs/19-production-foundation-camp-k/unconfirmed-requirement-closure.json",
+    "docs/20-agent-runtime-camp-a/closure-ledger.json",
+    "docs/21-web-browser-camp-d/camp_d_closure_ledger.json",
+    "docs/22-artifact-multimodal-camp-g/r15-independent-review-and-closure.json",
+    "docs/24-self-improvement-camp-b/requirement-closure-ledger.json",
+    "docs/25-autonomy-camp-c/requirement-closure-ledger.json",
+    "docs/26-commerce-connectors-camp-f/requirement-closure-ledger.json",
+    "docs/27-wave3-unified-integration/requirement-closure-ledger.json",
+    "docs/28-software-factory-camp-e/requirement-closure-ledger.json",
+    "docs/29-external-channels-camp-h/03-requirement-ledger.json",
+    "docs/31-wave4-unified-integration/requirement-closure-ledger.json"
+  ]
+}

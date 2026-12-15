@@ -1,4532 +1,2193 @@
 {
-  "schema_version": "1.0",
-  "phase": "W5-I00_BASELINE_FREEZE",
-  "base_main_sha": "829f3d39fa65a1ff90816f5837da09481a14b831",
-  "app_schema_version": 80,
-  "historical_audit_174_note": "Historical PR #174 reported 166/309 routes and 20 stale constants before Waves 1-4; counts below are recomputed from live mounted FastAPI create_app().",
+  "schema_version": "wave5.route_contract_matrix.v2",
+  "generated_at_utc": "2026-12-14T21:47:00Z",
+  "code_sha": "394c8f76a209073d65a95a9886d59b8cfa695159",
+  "frozen_baseline_sha": "3d795685f589354a4a522ef2e587324d80e41561",
+  "main_baseline_sha": "829f3d39fa65a1ff90816f5837da09481a14b831",
+  "audit_reference_pr": "#174",
+  "audit_reference_sha": "8dacdc11a69049af098524333dccd3bba6a4b715",
   "summary": {
-    "total_mounted_endpoints": 432,
-    "total_unique_paths": 379,
-    "by_category": {
-      "user_facing": 400,
-      "webhook_ingress": 5,
-      "obsolete_alias": 2,
-      "internal_admin_ops": 11,
-      "external_gated": 4,
-      "platform_windows_device_agent": 10
+    "mounted_method_path_count": 433,
+    "mounted_unique_path_count": 380,
+    "baseline_mounted_method_path_count": 432,
+    "baseline_client_route_mismatches": 33,
+    "final_client_route_mismatches": 0,
+    "route_drift_gate": "backend/tests/test_client_route_drift.py (3/3 PASS covering client-transport/src/*.rs AND client-view-model/src/workspace_hub.rs)",
+    "counts_by_category": {
+      "internal_admin_ops": 3,
+      "root_or_alias": 8,
+      "user_facing_public_v1": 420,
+      "webhook_ingress": 2
     },
-    "client_transport_wired_endpoints_baseline": 165,
-    "client_transport_404_mismatches_baseline": 33
+    "new_v1_endpoints_in_wave5": [
+      "DELETE /v1/ui/v2/extensions/{extension_id} (atomic durable uninstall in schema v80 without migration 0081)"
+    ]
   },
-  "client_transport_404_mismatches_baseline": [
-    {
-      "file": "customization_v2.rs",
-      "line": 30,
-      "literal": "/v1/idempotency/receipts",
-      "status": "MISMATCH_404_BASELINE"
-    },
-    {
-      "file": "product_http.rs",
-      "line": 549,
-      "literal": "/v1/auth/login",
-      "status": "MISMATCH_404_BASELINE"
-    },
-    {
-      "file": "product_http.rs",
-      "line": 746,
-      "literal": "/v1/channels",
-      "status": "MISMATCH_404_BASELINE"
-    },
-    {
-      "file": "product_http.rs",
-      "line": 1644,
-      "literal": "/v1/privacy/erasure/{job_id}/retry",
-      "status": "MISMATCH_404_BASELINE"
-    },
-    {
-      "file": "routes.rs",
-      "line": 19,
-      "literal": "/v1/auth/login",
-      "status": "MISMATCH_404_BASELINE"
-    },
-    {
-      "file": "routes.rs",
-      "line": 25,
-      "literal": "/v1/channels",
-      "status": "MISMATCH_404_BASELINE"
-    },
-    {
-      "file": "routes.rs",
-      "line": 292,
-      "literal": "/v1/notifications/outbox",
-      "status": "MISMATCH_404_BASELINE"
-    },
-    {
-      "file": "routes.rs",
-      "line": 295,
-      "literal": "/v1/connectors/x/status",
-      "status": "MISMATCH_404_BASELINE"
-    },
-    {
-      "file": "routes.rs",
-      "line": 296,
-      "literal": "/v1/connectors/x/handoff/start",
-      "status": "MISMATCH_404_BASELINE"
-    },
-    {
-      "file": "routes.rs",
-      "line": 297,
-      "literal": "/v1/connectors/x/handoff/complete",
-      "status": "MISMATCH_404_BASELINE"
-    },
-    {
-      "file": "routes.rs",
-      "line": 298,
-      "literal": "/v1/connectors/x/handoff/abort",
-      "status": "MISMATCH_404_BASELINE"
-    },
-    {
-      "file": "routes.rs",
-      "line": 299,
-      "literal": "/v1/connectors/x/disconnect",
-      "status": "MISMATCH_404_BASELINE"
-    },
-    {
-      "file": "routes.rs",
-      "line": 300,
-      "literal": "/v1/connectors/x/monitors",
-      "status": "MISMATCH_404_BASELINE"
-    },
-    {
-      "file": "routes.rs",
-      "line": 304,
-      "literal": "/v1/development/ntlint/candidates",
-      "status": "MISMATCH_404_BASELINE"
-    },
-    {
-      "file": "routes.rs",
-      "line": 376,
-      "literal": "/v1/connectors/x/providers/{provider_id}/toggle",
-      "status": "MISMATCH_404_BASELINE"
-    },
-    {
-      "file": "routes.rs",
-      "line": 381,
-      "literal": "/v1/connectors/x/monitors/{subscription_id}/{action}",
-      "status": "MISMATCH_404_BASELINE"
-    },
-    {
-      "file": "routes.rs",
-      "line": 391,
-      "literal": "/v1/connectors/{connector_id}/{action}",
-      "status": "MISMATCH_404_BASELINE"
-    },
-    {
-      "file": "routes.rs",
-      "line": 401,
-      "literal": "/v1/extensions/skills/{skill_id}/{action}",
-      "status": "MISMATCH_404_BASELINE"
-    },
-    {
-      "file": "routes.rs",
-      "line": 468,
-      "literal": "/v1/marketplace/skills/install",
-      "status": "MISMATCH_404_BASELINE"
-    },
-    {
-      "file": "routes.rs",
-      "line": 469,
-      "literal": "/v1/extensions/skills/stage/github",
-      "status": "MISMATCH_404_BASELINE"
-    },
-    {
-      "file": "routes.rs",
-      "line": 470,
-      "literal": "/v1/extensions/skills/stage/clawhub",
-      "status": "MISMATCH_404_BASELINE"
-    },
-    {
-      "file": "routes.rs",
-      "line": 471,
-      "literal": "/v1/extensions/skills/stage/zip",
-      "status": "MISMATCH_404_BASELINE"
-    },
-    {
-      "file": "routes.rs",
-      "line": 472,
-      "literal": "/v1/extensions/skills/ingest/jobs",
-      "status": "MISMATCH_404_BASELINE"
-    },
-    {
-      "file": "routes.rs",
-      "line": 473,
-      "literal": "/v1/mcp/discover",
-      "status": "MISMATCH_404_BASELINE"
-    },
-    {
-      "file": "routes.rs",
-      "line": 474,
-      "literal": "/v1/approvals",
-      "status": "MISMATCH_404_BASELINE"
-    },
-    {
-      "file": "routes.rs",
-      "line": 475,
-      "literal": "/v1/live/sessions",
-      "status": "MISMATCH_404_BASELINE"
-    },
-    {
-      "file": "routes.rs",
-      "line": 476,
-      "literal": "/v1/web-extraction/extract",
-      "status": "MISMATCH_404_BASELINE"
-    },
-    {
-      "file": "routes.rs",
-      "line": 478,
-      "literal": "/v1/intelligence/radar",
-      "status": "MISMATCH_404_BASELINE"
-    },
-    {
-      "file": "routes.rs",
-      "line": 479,
-      "literal": "/v1/notifications/send",
-      "status": "MISMATCH_404_BASELINE"
-    },
-    {
-      "file": "routes.rs",
-      "line": 480,
-      "literal": "/v1/changes/snapshots",
-      "status": "MISMATCH_404_BASELINE"
-    },
-    {
-      "file": "routes.rs",
-      "line": 481,
-      "literal": "/v1/events/deliveries",
-      "status": "MISMATCH_404_BASELINE"
-    },
-    {
-      "file": "routes.rs",
-      "line": 482,
-      "literal": "/v1/memory/items",
-      "status": "MISMATCH_404_BASELINE"
-    },
-    {
-      "file": "routes.rs",
-      "line": 660,
-      "literal": "/v1/privacy/erasure/{}/retry",
-      "status": "MISMATCH_404_BASELINE"
-    }
-  ],
   "routes": [
-    {
-      "method": "GET",
-      "path": "/.well-known/aiagent-md",
-      "handler_name": "well_known_discovery",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [],
-      "client_wired_at_baseline": false
-    },
-    {
-      "method": "POST",
-      "path": "/api/channels/telegram/{bot_ref}/webhook",
-      "handler_name": "telegram_bot_webhook",
-      "route_type": "APIRoute",
-      "category": "webhook_ingress",
-      "client_transport_refs": [],
-      "client_wired_at_baseline": false
-    },
-    {
-      "method": "GET",
-      "path": "/api/v1/marketplace/items",
-      "handler_name": "list_marketplace_items",
-      "route_type": "APIRoute",
-      "category": "obsolete_alias",
-      "client_transport_refs": [],
-      "client_wired_at_baseline": false
-    },
-    {
-      "method": "GET",
-      "path": "/api/v1/marketplace/items/{item_id}",
-      "handler_name": "get_marketplace_item",
-      "route_type": "APIRoute",
-      "category": "obsolete_alias",
-      "client_transport_refs": [],
-      "client_wired_at_baseline": false
-    },
-    {
-      "method": "GET",
-      "path": "/docs",
-      "handler_name": "swagger_ui_html",
-      "route_type": "Route",
-      "category": "internal_admin_ops",
-      "client_transport_refs": [],
-      "client_wired_at_baseline": false
-    },
-    {
-      "method": "GET",
-      "path": "/docs/oauth2-redirect",
-      "handler_name": "swagger_ui_redirect",
-      "route_type": "Route",
-      "category": "internal_admin_ops",
-      "client_transport_refs": [],
-      "client_wired_at_baseline": false
-    },
-    {
-      "method": "GET",
-      "path": "/healthz",
-      "handler_name": "healthz",
-      "route_type": "APIRoute",
-      "category": "internal_admin_ops",
-      "client_transport_refs": [],
-      "client_wired_at_baseline": false
-    },
-    {
-      "method": "GET",
-      "path": "/metrics",
-      "handler_name": "metrics_endpoint",
-      "route_type": "APIRoute",
-      "category": "internal_admin_ops",
-      "client_transport_refs": [],
-      "client_wired_at_baseline": false
-    },
-    {
-      "method": "GET",
-      "path": "/openapi.json",
-      "handler_name": "openapi",
-      "route_type": "Route",
-      "category": "internal_admin_ops",
-      "client_transport_refs": [],
-      "client_wired_at_baseline": false
-    },
-    {
-      "method": "GET",
-      "path": "/readyz",
-      "handler_name": "readyz",
-      "route_type": "APIRoute",
-      "category": "internal_admin_ops",
-      "client_transport_refs": [],
-      "client_wired_at_baseline": false
-    },
-    {
-      "method": "GET",
-      "path": "/recovery",
-      "handler_name": "static_recovery_page",
-      "route_type": "APIRoute",
-      "category": "internal_admin_ops",
-      "client_transport_refs": [],
-      "client_wired_at_baseline": false
-    },
-    {
-      "method": "GET",
-      "path": "/redoc",
-      "handler_name": "redoc_html",
-      "route_type": "Route",
-      "category": "internal_admin_ops",
-      "client_transport_refs": [],
-      "client_wired_at_baseline": false
-    },
-    {
-      "method": "POST",
-      "path": "/v1/approvals/{approval_id}/decision",
-      "handler_name": "decide",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [
-        "product_http.rs:1040",
-        "routes.rs:117"
-      ],
-      "client_wired_at_baseline": true
-    },
-    {
-      "method": "GET",
-      "path": "/v1/artifacts/generated",
-      "handler_name": "list_artifacts",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [
-        "routes.rs:30"
-      ],
-      "client_wired_at_baseline": true
-    },
-    {
-      "method": "POST",
-      "path": "/v1/artifacts/generated",
-      "handler_name": "generate_artifact",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [
-        "routes.rs:30"
-      ],
-      "client_wired_at_baseline": true
-    },
-    {
-      "method": "GET",
-      "path": "/v1/artifacts/generated/capabilities",
-      "handler_name": "capabilities",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [],
-      "client_wired_at_baseline": false
-    },
     {
       "method": "DELETE",
       "path": "/v1/artifacts/generated/{artifact_id}",
-      "handler_name": "revoke_artifact",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [],
-      "client_wired_at_baseline": false
-    },
-    {
-      "method": "GET",
-      "path": "/v1/artifacts/generated/{artifact_id}",
-      "handler_name": "get_artifact",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [],
-      "client_wired_at_baseline": false
-    },
-    {
-      "method": "GET",
-      "path": "/v1/artifacts/generated/{artifact_id}/compare",
-      "handler_name": "compare_artifacts",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [],
-      "client_wired_at_baseline": false
-    },
-    {
-      "method": "GET",
-      "path": "/v1/artifacts/generated/{artifact_id}/download",
-      "handler_name": "download_artifact",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [
-        "product_http.rs:1170"
-      ],
-      "client_wired_at_baseline": true
-    },
-    {
-      "method": "GET",
-      "path": "/v1/artifacts/generated/{artifact_id}/preview",
-      "handler_name": "preview_artifact",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [
-        "routes.rs:436"
-      ],
-      "client_wired_at_baseline": true
-    },
-    {
-      "method": "POST",
-      "path": "/v1/artifacts/generated/{artifact_id}/revise",
-      "handler_name": "revise_artifact",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [],
-      "client_wired_at_baseline": false
-    },
-    {
-      "method": "POST",
-      "path": "/v1/artifacts/generated/{artifact_id}/rollback",
-      "handler_name": "rollback_artifact",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [],
-      "client_wired_at_baseline": false
-    },
-    {
-      "method": "GET",
-      "path": "/v1/asr/capabilities",
-      "handler_name": "get_capabilities",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [],
-      "client_wired_at_baseline": false
-    },
-    {
-      "method": "GET",
-      "path": "/v1/asr/config",
-      "handler_name": "get_config",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [],
-      "client_wired_at_baseline": false
-    },
-    {
-      "method": "PATCH",
-      "path": "/v1/asr/config",
-      "handler_name": "patch_config",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [],
-      "client_wired_at_baseline": false
-    },
-    {
-      "method": "GET",
-      "path": "/v1/asr/health",
-      "handler_name": "get_health",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [],
-      "client_wired_at_baseline": false
-    },
-    {
-      "method": "POST",
-      "path": "/v1/asr/jobs",
-      "handler_name": "create_asr_job",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [],
-      "client_wired_at_baseline": false
-    },
-    {
-      "method": "GET",
-      "path": "/v1/asr/jobs/{job_id}",
-      "handler_name": "get_asr_job",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [],
-      "client_wired_at_baseline": false
-    },
-    {
-      "method": "POST",
-      "path": "/v1/asr/jobs/{job_id}/cancel",
-      "handler_name": "cancel_asr_job",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [],
-      "client_wired_at_baseline": false
-    },
-    {
-      "method": "GET",
-      "path": "/v1/asr/jobs/{job_id}/events",
-      "handler_name": "stream_asr_job_events",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [],
-      "client_wired_at_baseline": false
-    },
-    {
-      "method": "GET",
-      "path": "/v1/asr/metrics",
-      "handler_name": "get_metrics",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [],
-      "client_wired_at_baseline": false
-    },
-    {
-      "method": "GET",
-      "path": "/v1/asr/models",
-      "handler_name": "list_models",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [],
-      "client_wired_at_baseline": false
+      "category": "user_facing_public_v1"
     },
     {
       "method": "DELETE",
       "path": "/v1/asr/models/{model_id}",
-      "handler_name": "delete_model",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [],
-      "client_wired_at_baseline": false
-    },
-    {
-      "method": "POST",
-      "path": "/v1/asr/models/{model_id}/download",
-      "handler_name": "download_model",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [],
-      "client_wired_at_baseline": false
-    },
-    {
-      "method": "WS",
-      "path": "/v1/asr/realtime",
-      "handler_name": "realtime_asr_ws",
-      "route_type": "APIWebSocketRoute",
-      "category": "user_facing",
-      "client_transport_refs": [],
-      "client_wired_at_baseline": false
-    },
-    {
-      "method": "POST",
-      "path": "/v1/asr/realtime/ticket",
-      "handler_name": "create_realtime_ticket",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [],
-      "client_wired_at_baseline": false
-    },
-    {
-      "method": "POST",
-      "path": "/v1/asr/transcriptions",
-      "handler_name": "create_transcription",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [],
-      "client_wired_at_baseline": false
-    },
-    {
-      "method": "GET",
-      "path": "/v1/asr/transcriptions/{job_id}",
-      "handler_name": "get_transcription_job",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [],
-      "client_wired_at_baseline": false
-    },
-    {
-      "method": "POST",
-      "path": "/v1/asr/transcriptions/{job_id}/cancel",
-      "handler_name": "cancel_transcription_job",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [],
-      "client_wired_at_baseline": false
+      "category": "user_facing_public_v1"
     },
     {
       "method": "DELETE",
       "path": "/v1/auth/session",
-      "handler_name": "delete_web_session",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [
-        "http.rs:46",
-        "http.rs:720",
-        "product_http.rs:554",
-        "product_http.rs:579",
-        "product_http.rs:590",
-        "routes.rs:20"
-      ],
-      "client_wired_at_baseline": true
-    },
-    {
-      "method": "GET",
-      "path": "/v1/auth/session",
-      "handler_name": "get_web_session",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [
-        "http.rs:46",
-        "http.rs:720",
-        "product_http.rs:554",
-        "product_http.rs:579",
-        "product_http.rs:590",
-        "routes.rs:20"
-      ],
-      "client_wired_at_baseline": true
-    },
-    {
-      "method": "POST",
-      "path": "/v1/auth/session",
-      "handler_name": "create_web_session",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [
-        "http.rs:46",
-        "http.rs:720",
-        "product_http.rs:554",
-        "product_http.rs:579",
-        "product_http.rs:590",
-        "routes.rs:20"
-      ],
-      "client_wired_at_baseline": true
-    },
-    {
-      "method": "GET",
-      "path": "/v1/browser/learned-actions",
-      "handler_name": "list_learned_browser_actions",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [
-        "routes.rs:493"
-      ],
-      "client_wired_at_baseline": true
-    },
-    {
-      "method": "POST",
-      "path": "/v1/browser/learned-actions/{action_id}/revoke",
-      "handler_name": "revoke_learned_browser_action",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [],
-      "client_wired_at_baseline": false
-    },
-    {
-      "method": "GET",
-      "path": "/v1/browser/sessions",
-      "handler_name": "list_browser_sessions",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [
-        "routes.rs:290"
-      ],
-      "client_wired_at_baseline": true
-    },
-    {
-      "method": "GET",
-      "path": "/v1/browser/sessions/{session_id}/live-observation",
-      "handler_name": "get_live_observation_status",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [],
-      "client_wired_at_baseline": false
-    },
-    {
-      "method": "GET",
-      "path": "/v1/browser/sessions/{session_id}/observation",
-      "handler_name": "get_browser_observation",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [],
-      "client_wired_at_baseline": false
-    },
-    {
-      "method": "POST",
-      "path": "/v1/browser/sessions/{session_id}/observations",
-      "handler_name": "create_observation",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [],
-      "client_wired_at_baseline": false
-    },
-    {
-      "method": "GET",
-      "path": "/v1/browser/sessions/{session_id}/observations/{subscription_id}",
-      "handler_name": "get_observation_subscription",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [],
-      "client_wired_at_baseline": false
-    },
-    {
-      "method": "POST",
-      "path": "/v1/browser/sessions/{session_id}/observations/{subscription_id}/close",
-      "handler_name": "close_observation",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [],
-      "client_wired_at_baseline": false
-    },
-    {
-      "method": "WS",
-      "path": "/v1/browser/sessions/{session_id}/observations/{subscription_id}/frames",
-      "handler_name": "stream_observation_frames",
-      "route_type": "APIWebSocketRoute",
-      "category": "user_facing",
-      "client_transport_refs": [],
-      "client_wired_at_baseline": false
-    },
-    {
-      "method": "POST",
-      "path": "/v1/browser/sessions/{session_id}/observations/{subscription_id}/tab",
-      "handler_name": "switch_observation_tab",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [],
-      "client_wired_at_baseline": false
-    },
-    {
-      "method": "POST",
-      "path": "/v1/browser/sessions/{session_id}/takeover/abort",
-      "handler_name": "browser_takeover_abort",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [],
-      "client_wired_at_baseline": false
-    },
-    {
-      "method": "POST",
-      "path": "/v1/browser/sessions/{session_id}/takeover/authenticate",
-      "handler_name": "browser_takeover_authenticate",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [],
-      "client_wired_at_baseline": false
-    },
-    {
-      "method": "POST",
-      "path": "/v1/browser/sessions/{session_id}/takeover/complete",
-      "handler_name": "browser_takeover_complete",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [],
-      "client_wired_at_baseline": false
-    },
-    {
-      "method": "POST",
-      "path": "/v1/browser/sessions/{session_id}/takeover/handback",
-      "handler_name": "handback_takeover_control",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [],
-      "client_wired_at_baseline": false
-    },
-    {
-      "method": "POST",
-      "path": "/v1/browser/sessions/{session_id}/takeover/input",
-      "handler_name": "forward_takeover_input",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [],
-      "client_wired_at_baseline": false
-    },
-    {
-      "method": "POST",
-      "path": "/v1/browser/sessions/{session_id}/takeover/redeem",
-      "handler_name": "redeem_takeover_ticket",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [],
-      "client_wired_at_baseline": false
-    },
-    {
-      "method": "POST",
-      "path": "/v1/browser/sessions/{session_id}/takeover/start",
-      "handler_name": "browser_takeover_start",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [],
-      "client_wired_at_baseline": false
-    },
-    {
-      "method": "GET",
-      "path": "/v1/browser/sessions/{session_id}/takeover/status",
-      "handler_name": "get_takeover_status",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [],
-      "client_wired_at_baseline": false
-    },
-    {
-      "method": "POST",
-      "path": "/v1/browser/sessions/{session_id}/takeover/ticket",
-      "handler_name": "issue_takeover_ticket",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [],
-      "client_wired_at_baseline": false
-    },
-    {
-      "method": "GET",
-      "path": "/v1/campaigns",
-      "handler_name": "list_campaigns",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [
-        "routes.rs:280"
-      ],
-      "client_wired_at_baseline": true
-    },
-    {
-      "method": "POST",
-      "path": "/v1/campaigns",
-      "handler_name": "create_campaign",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [
-        "routes.rs:280"
-      ],
-      "client_wired_at_baseline": true
-    },
-    {
-      "method": "GET",
-      "path": "/v1/campaigns/{campaign_id}",
-      "handler_name": "get_campaign",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [],
-      "client_wired_at_baseline": false
-    },
-    {
-      "method": "GET",
-      "path": "/v1/campaigns/{campaign_id}/events/stream",
-      "handler_name": "stream_campaign_events",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [],
-      "client_wired_at_baseline": false
-    },
-    {
-      "method": "POST",
-      "path": "/v1/campaigns/{campaign_id}/{action}",
-      "handler_name": "control_campaign",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [
-        "routes.rs:339"
-      ],
-      "client_wired_at_baseline": true
-    },
-    {
-      "method": "POST",
-      "path": "/v1/channels/telegram/bot/configure",
-      "handler_name": "telegram_bot_configure",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [
-        "telegram.rs:10"
-      ],
-      "client_wired_at_baseline": true
-    },
-    {
-      "method": "POST",
-      "path": "/v1/channels/telegram/bot/revoke",
-      "handler_name": "telegram_bot_revoke",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [
-        "telegram.rs:12"
-      ],
-      "client_wired_at_baseline": true
-    },
-    {
-      "method": "POST",
-      "path": "/v1/channels/telegram/bot/webhook/register",
-      "handler_name": "telegram_bot_webhook_register",
-      "route_type": "APIRoute",
-      "category": "webhook_ingress",
-      "client_transport_refs": [
-        "telegram.rs:11"
-      ],
-      "client_wired_at_baseline": true
-    },
-    {
-      "method": "POST",
-      "path": "/v1/channels/telegram/inbound",
-      "handler_name": "telegram_inbound",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [],
-      "client_wired_at_baseline": false
-    },
-    {
-      "method": "POST",
-      "path": "/v1/channels/telegram/pairing/challenge",
-      "handler_name": "telegram_pairing_challenge",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [
-        "telegram.rs:13"
-      ],
-      "client_wired_at_baseline": true
-    },
-    {
-      "method": "POST",
-      "path": "/v1/channels/telegram/pairing/complete",
-      "handler_name": "telegram_pairing_complete",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [
-        "telegram.rs:14"
-      ],
-      "client_wired_at_baseline": true
-    },
-    {
-      "method": "POST",
-      "path": "/v1/channels/telegram/pairing/revoke",
-      "handler_name": "telegram_pairing_revoke",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [
-        "telegram.rs:15"
-      ],
-      "client_wired_at_baseline": true
-    },
-    {
-      "method": "GET",
-      "path": "/v1/channels/telegram/status",
-      "handler_name": "telegram_status",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [
-        "telegram.rs:9"
-      ],
-      "client_wired_at_baseline": true
-    },
-    {
-      "method": "POST",
-      "path": "/v1/connectors/manifests/stage",
-      "handler_name": "stage_connector_manifest",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [],
-      "client_wired_at_baseline": false
-    },
-    {
-      "method": "GET",
-      "path": "/v1/connectors/providers",
-      "handler_name": "list_connector_providers",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [
-        "routes.rs:294"
-      ],
-      "client_wired_at_baseline": true
-    },
-    {
-      "method": "GET",
-      "path": "/v1/connectors/providers/{provider_id}",
-      "handler_name": "get_connector_provider",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [],
-      "client_wired_at_baseline": false
-    },
-    {
-      "method": "POST",
-      "path": "/v1/connectors/providers/{provider_id}/activate",
-      "handler_name": "activate_connector_manifest",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [],
-      "client_wired_at_baseline": false
-    },
-    {
-      "method": "POST",
-      "path": "/v1/connectors/providers/{provider_id}/credentials",
-      "handler_name": "bind_connector_credentials",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [],
-      "client_wired_at_baseline": false
-    },
-    {
-      "method": "POST",
-      "path": "/v1/connectors/providers/{provider_id}/disable",
-      "handler_name": "disable_connector_provider",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [],
-      "client_wired_at_baseline": false
-    },
-    {
-      "method": "POST",
-      "path": "/v1/connectors/providers/{provider_id}/enable",
-      "handler_name": "enable_connector_provider",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [],
-      "client_wired_at_baseline": false
-    },
-    {
-      "method": "GET",
-      "path": "/v1/connectors/providers/{provider_id}/oauth/callback",
-      "handler_name": "oauth_callback_landing",
-      "route_type": "APIRoute",
-      "category": "webhook_ingress",
-      "client_transport_refs": [],
-      "client_wired_at_baseline": false
-    },
-    {
-      "method": "POST",
-      "path": "/v1/connectors/providers/{provider_id}/oauth/callback",
-      "handler_name": "complete_connector_oauth",
-      "route_type": "APIRoute",
-      "category": "webhook_ingress",
-      "client_transport_refs": [],
-      "client_wired_at_baseline": false
-    },
-    {
-      "method": "POST",
-      "path": "/v1/connectors/providers/{provider_id}/oauth/start",
-      "handler_name": "start_connector_oauth",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [],
-      "client_wired_at_baseline": false
-    },
-    {
-      "method": "POST",
-      "path": "/v1/connectors/providers/{provider_id}/publish",
-      "handler_name": "publish_connector_manifest",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [],
-      "client_wired_at_baseline": false
-    },
-    {
-      "method": "POST",
-      "path": "/v1/connectors/providers/{provider_id}/review",
-      "handler_name": "review_connector_manifest",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [],
-      "client_wired_at_baseline": false
-    },
-    {
-      "method": "POST",
-      "path": "/v1/connectors/providers/{provider_id}/revoke",
-      "handler_name": "revoke_connector_provider",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [],
-      "client_wired_at_baseline": false
-    },
-    {
-      "method": "POST",
-      "path": "/v1/connectors/providers/{provider_id}/test",
-      "handler_name": "test_connector_provider",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [],
-      "client_wired_at_baseline": false
+      "category": "user_facing_public_v1"
     },
     {
       "method": "DELETE",
       "path": "/v1/connectors/x/{path:path}",
-      "handler_name": "_x_connector_unavailable",
-      "route_type": "APIRoute",
-      "category": "external_gated",
-      "client_transport_refs": [],
-      "client_wired_at_baseline": false
-    },
-    {
-      "method": "GET",
-      "path": "/v1/connectors/x/{path:path}",
-      "handler_name": "_x_connector_unavailable",
-      "route_type": "APIRoute",
-      "category": "external_gated",
-      "client_transport_refs": [],
-      "client_wired_at_baseline": false
-    },
-    {
-      "method": "POST",
-      "path": "/v1/connectors/x/{path:path}",
-      "handler_name": "_x_connector_unavailable",
-      "route_type": "APIRoute",
-      "category": "external_gated",
-      "client_transport_refs": [],
-      "client_wired_at_baseline": false
-    },
-    {
-      "method": "PUT",
-      "path": "/v1/connectors/x/{path:path}",
-      "handler_name": "_x_connector_unavailable",
-      "route_type": "APIRoute",
-      "category": "external_gated",
-      "client_transport_refs": [],
-      "client_wired_at_baseline": false
-    },
-    {
-      "method": "POST",
-      "path": "/v1/development/cross-repo/plans",
-      "handler_name": "create_cross_repo_plan",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [],
-      "client_wired_at_baseline": false
-    },
-    {
-      "method": "GET",
-      "path": "/v1/development/cross-repo/plans/{plan_id}",
-      "handler_name": "get_cross_repo_plan",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [],
-      "client_wired_at_baseline": false
-    },
-    {
-      "method": "GET",
-      "path": "/v1/development/cycles",
-      "handler_name": "list_dev_cycles",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [
-        "routes.rs:303"
-      ],
-      "client_wired_at_baseline": true
-    },
-    {
-      "method": "POST",
-      "path": "/v1/development/cycles",
-      "handler_name": "start_dev_cycle",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [
-        "routes.rs:303"
-      ],
-      "client_wired_at_baseline": true
-    },
-    {
-      "method": "GET",
-      "path": "/v1/development/cycles/{cycle_id}",
-      "handler_name": "get_dev_cycle",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [],
-      "client_wired_at_baseline": false
-    },
-    {
-      "method": "POST",
-      "path": "/v1/development/cycles/{cycle_id}/debug",
-      "handler_name": "run_dev_debug",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [],
-      "client_wired_at_baseline": false
-    },
-    {
-      "method": "GET",
-      "path": "/v1/development/cycles/{cycle_id}/debug-evidence",
-      "handler_name": "list_dev_debug_evidence",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [],
-      "client_wired_at_baseline": false
-    },
-    {
-      "method": "POST",
-      "path": "/v1/development/cycles/{cycle_id}/demo-decision",
-      "handler_name": "decide_dev_demo",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [],
-      "client_wired_at_baseline": false
-    },
-    {
-      "method": "POST",
-      "path": "/v1/development/cycles/{cycle_id}/design",
-      "handler_name": "create_dev_design",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [],
-      "client_wired_at_baseline": false
-    },
-    {
-      "method": "POST",
-      "path": "/v1/development/cycles/{cycle_id}/design-decision",
-      "handler_name": "decide_dev_design",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [],
-      "client_wired_at_baseline": false
-    },
-    {
-      "method": "GET",
-      "path": "/v1/development/cycles/{cycle_id}/perf-benchmarks",
-      "handler_name": "list_cycle_perf_benchmarks",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [],
-      "client_wired_at_baseline": false
-    },
-    {
-      "method": "POST",
-      "path": "/v1/development/cycles/{cycle_id}/previews",
-      "handler_name": "issue_dev_preview",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [],
-      "client_wired_at_baseline": false
-    },
-    {
-      "method": "GET",
-      "path": "/v1/development/cycles/{cycle_id}/reviews",
-      "handler_name": "get_dev_cycle_reviews",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [],
-      "client_wired_at_baseline": false
-    },
-    {
-      "method": "POST",
-      "path": "/v1/development/cycles/{cycle_id}/stop",
-      "handler_name": "stop_dev_cycle",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [],
-      "client_wired_at_baseline": false
-    },
-    {
-      "method": "POST",
-      "path": "/v1/development/env-templates",
-      "handler_name": "create_env_template",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [],
-      "client_wired_at_baseline": false
+      "category": "user_facing_public_v1"
     },
     {
       "method": "DELETE",
       "path": "/v1/development/env-templates/{template_id}",
-      "handler_name": "delete_env_template",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [],
-      "client_wired_at_baseline": false
-    },
-    {
-      "method": "GET",
-      "path": "/v1/development/env-templates/{template_id}",
-      "handler_name": "get_env_template",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [],
-      "client_wired_at_baseline": false
-    },
-    {
-      "method": "POST",
-      "path": "/v1/development/previews/{lease_id}/commands",
-      "handler_name": "preview_command",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [],
-      "client_wired_at_baseline": false
-    },
-    {
-      "method": "GET",
-      "path": "/v1/development/projects",
-      "handler_name": "list_dev_projects",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [
-        "routes.rs:302"
-      ],
-      "client_wired_at_baseline": true
-    },
-    {
-      "method": "POST",
-      "path": "/v1/development/projects",
-      "handler_name": "create_dev_project",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [
-        "routes.rs:302"
-      ],
-      "client_wired_at_baseline": true
-    },
-    {
-      "method": "GET",
-      "path": "/v1/development/projects/{project_id}",
-      "handler_name": "get_dev_project",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [],
-      "client_wired_at_baseline": false
-    },
-    {
-      "method": "GET",
-      "path": "/v1/development/projects/{project_id}/cycles/{cycle_id}/ntlint/candidates",
-      "handler_name": "list_ntlint_candidates",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [],
-      "client_wired_at_baseline": false
-    },
-    {
-      "method": "POST",
-      "path": "/v1/development/projects/{project_id}/cycles/{cycle_id}/ntlint/dry-run",
-      "handler_name": "run_ntlint_dry_run",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [],
-      "client_wired_at_baseline": false
-    },
-    {
-      "method": "POST",
-      "path": "/v1/development/projects/{project_id}/cycles/{cycle_id}/ntlint/dry-run/user-request",
-      "handler_name": "run_ntlint_user_dry_run",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [],
-      "client_wired_at_baseline": false
-    },
-    {
-      "method": "GET",
-      "path": "/v1/development/projects/{project_id}/cycles/{cycle_id}/ntlint/history",
-      "handler_name": "list_ntlint_history",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [],
-      "client_wired_at_baseline": false
-    },
-    {
-      "method": "POST",
-      "path": "/v1/development/projects/{project_id}/cycles/{cycle_id}/ntlint/scan",
-      "handler_name": "run_ntlint_advisory_scan",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [],
-      "client_wired_at_baseline": false
-    },
-    {
-      "method": "GET",
-      "path": "/v1/development/projects/{project_id}/integration-receipts",
-      "handler_name": "list_dev_integration_receipts",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [],
-      "client_wired_at_baseline": false
-    },
-    {
-      "method": "POST",
-      "path": "/v1/development/projects/{project_id}/integrations",
-      "handler_name": "create_dev_pr_integration",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [],
-      "client_wired_at_baseline": false
-    },
-    {
-      "method": "GET",
-      "path": "/v1/development/projects/{project_id}/review-preferences",
-      "handler_name": "list_review_preferences",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [],
-      "client_wired_at_baseline": false
-    },
-    {
-      "method": "POST",
-      "path": "/v1/development/projects/{project_id}/review-preferences",
-      "handler_name": "propose_review_preference",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [],
-      "client_wired_at_baseline": false
-    },
-    {
-      "method": "POST",
-      "path": "/v1/development/projects/{project_id}/review-preferences/{pref_id}/approve",
-      "handler_name": "approve_review_preference",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [],
-      "client_wired_at_baseline": false
-    },
-    {
-      "method": "POST",
-      "path": "/v1/development/projects/{project_id}/review-preferences/{pref_id}/revoke",
-      "handler_name": "revoke_review_preference",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [],
-      "client_wired_at_baseline": false
-    },
-    {
-      "method": "POST",
-      "path": "/v1/development/prs/{pr_record_id}/guardian-check",
-      "handler_name": "guardian_check_dev_pr",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [],
-      "client_wired_at_baseline": false
-    },
-    {
-      "method": "POST",
-      "path": "/v1/development/prs/{pr_record_id}/reconcile",
-      "handler_name": "reconcile_dev_pr",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [],
-      "client_wired_at_baseline": false
-    },
-    {
-      "method": "GET",
-      "path": "/v1/devices",
-      "handler_name": "list_devices",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [
-        "routes.rs:293"
-      ],
-      "client_wired_at_baseline": true
-    },
-    {
-      "method": "GET",
-      "path": "/v1/devices/artifacts/{artifact_id}",
-      "handler_name": "get_device_screenshot_artifact",
-      "route_type": "APIRoute",
-      "category": "platform_windows_device_agent",
-      "client_transport_refs": [],
-      "client_wired_at_baseline": false
-    },
-    {
-      "method": "POST",
-      "path": "/v1/devices/artifacts/{artifact_id}/revoke",
-      "handler_name": "revoke_device_screenshot_artifact",
-      "route_type": "APIRoute",
-      "category": "platform_windows_device_agent",
-      "client_transport_refs": [],
-      "client_wired_at_baseline": false
-    },
-    {
-      "method": "GET",
-      "path": "/v1/devices/capabilities",
-      "handler_name": "device_capabilities",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [
-        "routes.rs:587"
-      ],
-      "client_wired_at_baseline": true
-    },
-    {
-      "method": "POST",
-      "path": "/v1/devices/handoffs",
-      "handler_name": "register_task_handoff",
-      "route_type": "APIRoute",
-      "category": "platform_windows_device_agent",
-      "client_transport_refs": [],
-      "client_wired_at_baseline": false
-    },
-    {
-      "method": "GET",
-      "path": "/v1/devices/handoffs/{task_id}",
-      "handler_name": "get_task_handoff",
-      "route_type": "APIRoute",
-      "category": "platform_windows_device_agent",
-      "client_transport_refs": [],
-      "client_wired_at_baseline": false
-    },
-    {
-      "method": "POST",
-      "path": "/v1/devices/handoffs/{task_id}/commit",
-      "handler_name": "commit_task_handoff",
-      "route_type": "APIRoute",
-      "category": "platform_windows_device_agent",
-      "client_transport_refs": [],
-      "client_wired_at_baseline": false
-    },
-    {
-      "method": "POST",
-      "path": "/v1/devices/handoffs/{task_id}/prepare",
-      "handler_name": "prepare_task_handoff",
-      "route_type": "APIRoute",
-      "category": "platform_windows_device_agent",
-      "client_transport_refs": [],
-      "client_wired_at_baseline": false
-    },
-    {
-      "method": "POST",
-      "path": "/v1/devices/handoffs/{task_id}/transfer",
-      "handler_name": "transfer_task_handoff",
-      "route_type": "APIRoute",
-      "category": "platform_windows_device_agent",
-      "client_transport_refs": [],
-      "client_wired_at_baseline": false
-    },
-    {
-      "method": "POST",
-      "path": "/v1/devices/handoffs/{task_id}/transferred",
-      "handler_name": "mark_task_handoff_transferred",
-      "route_type": "APIRoute",
-      "category": "platform_windows_device_agent",
-      "client_transport_refs": [],
-      "client_wired_at_baseline": false
-    },
-    {
-      "method": "POST",
-      "path": "/v1/devices/handoffs/{task_id}/unknown",
-      "handler_name": "mark_task_handoff_unknown",
-      "route_type": "APIRoute",
-      "category": "platform_windows_device_agent",
-      "client_transport_refs": [],
-      "client_wired_at_baseline": false
-    },
-    {
-      "method": "POST",
-      "path": "/v1/devices/pair/approve",
-      "handler_name": "approve_pairing",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [
-        "routes.rs:590"
-      ],
-      "client_wired_at_baseline": true
-    },
-    {
-      "method": "POST",
-      "path": "/v1/devices/pair/attach",
-      "handler_name": "attach_pairing",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [
-        "routes.rs:589"
-      ],
-      "client_wired_at_baseline": true
-    },
-    {
-      "method": "POST",
-      "path": "/v1/devices/pair/start",
-      "handler_name": "start_pairing",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [
-        "routes.rs:588"
-      ],
-      "client_wired_at_baseline": true
-    },
-    {
-      "method": "POST",
-      "path": "/v1/devices/route",
-      "handler_name": "route_device_execution",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [],
-      "client_wired_at_baseline": false
-    },
-    {
-      "method": "GET",
-      "path": "/v1/devices/{device_id}",
-      "handler_name": "get_device",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [],
-      "client_wired_at_baseline": false
-    },
-    {
-      "method": "POST",
-      "path": "/v1/devices/{device_id}/artifacts/screenshot",
-      "handler_name": "upload_device_screenshot_artifact",
-      "route_type": "APIRoute",
-      "category": "platform_windows_device_agent",
-      "client_transport_refs": [],
-      "client_wired_at_baseline": false
-    },
-    {
-      "method": "POST",
-      "path": "/v1/devices/{device_id}/capabilities",
-      "handler_name": "publish_device_capabilities",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [],
-      "client_wired_at_baseline": false
-    },
-    {
-      "method": "POST",
-      "path": "/v1/devices/{device_id}/consents",
-      "handler_name": "update_consent",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [],
-      "client_wired_at_baseline": false
-    },
-    {
-      "method": "GET",
-      "path": "/v1/devices/{device_id}/dispatches",
-      "handler_name": "list_dispatches",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [],
-      "client_wired_at_baseline": false
-    },
-    {
-      "method": "POST",
-      "path": "/v1/devices/{device_id}/emergency-stop",
-      "handler_name": "emergency_stop_device",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [],
-      "client_wired_at_baseline": false
-    },
-    {
-      "method": "POST",
-      "path": "/v1/devices/{device_id}/pause",
-      "handler_name": "pause_device",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [],
-      "client_wired_at_baseline": false
-    },
-    {
-      "method": "POST",
-      "path": "/v1/devices/{device_id}/resume",
-      "handler_name": "resume_device",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [],
-      "client_wired_at_baseline": false
-    },
-    {
-      "method": "POST",
-      "path": "/v1/devices/{device_id}/revoke",
-      "handler_name": "revoke_device",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [],
-      "client_wired_at_baseline": false
-    },
-    {
-      "method": "GET",
-      "path": "/v1/events/capabilities",
-      "handler_name": "event_capabilities",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [],
-      "client_wired_at_baseline": false
-    },
-    {
-      "method": "POST",
-      "path": "/v1/events/ingress/{subscription_ref}",
-      "handler_name": "receive_webhook_ingress",
-      "route_type": "APIRoute",
-      "category": "webhook_ingress",
-      "client_transport_refs": [],
-      "client_wired_at_baseline": false
-    },
-    {
-      "method": "GET",
-      "path": "/v1/events/subscriptions",
-      "handler_name": "list_event_subscriptions",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [
-        "routes.rs:301"
-      ],
-      "client_wired_at_baseline": true
-    },
-    {
-      "method": "POST",
-      "path": "/v1/events/subscriptions",
-      "handler_name": "create_event_subscription",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [
-        "routes.rs:301"
-      ],
-      "client_wired_at_baseline": true
+      "category": "user_facing_public_v1"
     },
     {
       "method": "DELETE",
       "path": "/v1/events/subscriptions/{subscription_id}",
-      "handler_name": "delete_event_subscription",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [],
-      "client_wired_at_baseline": false
-    },
-    {
-      "method": "GET",
-      "path": "/v1/events/subscriptions/{subscription_id}",
-      "handler_name": "get_event_subscription",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [],
-      "client_wired_at_baseline": false
-    },
-    {
-      "method": "PATCH",
-      "path": "/v1/events/subscriptions/{subscription_id}",
-      "handler_name": "update_event_subscription",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [],
-      "client_wired_at_baseline": false
-    },
-    {
-      "method": "GET",
-      "path": "/v1/events/subscriptions/{subscription_id}/deliveries",
-      "handler_name": "list_event_subscription_deliveries",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [],
-      "client_wired_at_baseline": false
-    },
-    {
-      "method": "POST",
-      "path": "/v1/events/subscriptions/{subscription_id}/dispatch-pending",
-      "handler_name": "dispatch_pending_subscription_events",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [],
-      "client_wired_at_baseline": false
-    },
-    {
-      "method": "POST",
-      "path": "/v1/events/subscriptions/{subscription_id}/dry-run",
-      "handler_name": "dry_run_event_subscription",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [],
-      "client_wired_at_baseline": false
-    },
-    {
-      "method": "POST",
-      "path": "/v1/events/subscriptions/{subscription_id}/enable",
-      "handler_name": "enable_event_subscription",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [],
-      "client_wired_at_baseline": false
-    },
-    {
-      "method": "POST",
-      "path": "/v1/events/subscriptions/{subscription_id}/pause",
-      "handler_name": "pause_event_subscription",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [],
-      "client_wired_at_baseline": false
-    },
-    {
-      "method": "POST",
-      "path": "/v1/events/subscriptions/{subscription_id}/resume",
-      "handler_name": "resume_event_subscription",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [],
-      "client_wired_at_baseline": false
-    },
-    {
-      "method": "POST",
-      "path": "/v1/events/subscriptions/{subscription_id}/rotate-secret",
-      "handler_name": "rotate_event_subscription_secret",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [],
-      "client_wired_at_baseline": false
-    },
-    {
-      "method": "GET",
-      "path": "/v1/extensions/hooks",
-      "handler_name": "list_runtime_hooks",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [
-        "routes.rs:487"
-      ],
-      "client_wired_at_baseline": true
-    },
-    {
-      "method": "POST",
-      "path": "/v1/extensions/hooks",
-      "handler_name": "register_runtime_hook",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [
-        "routes.rs:487"
-      ],
-      "client_wired_at_baseline": true
-    },
-    {
-      "method": "POST",
-      "path": "/v1/extensions/hooks/{hook_id}/disable",
-      "handler_name": "disable_runtime_hook",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [],
-      "client_wired_at_baseline": false
-    },
-    {
-      "method": "POST",
-      "path": "/v1/extensions/hooks/{hook_id}/revoke",
-      "handler_name": "revoke_runtime_hook",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [],
-      "client_wired_at_baseline": false
-    },
-    {
-      "method": "GET",
-      "path": "/v1/extensions/plugins",
-      "handler_name": "list_plugin_packages",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [
-        "routes.rs:489"
-      ],
-      "client_wired_at_baseline": true
-    },
-    {
-      "method": "GET",
-      "path": "/v1/extensions/plugins/publisher-keys",
-      "handler_name": "list_publisher_keys",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [],
-      "client_wired_at_baseline": false
-    },
-    {
-      "method": "POST",
-      "path": "/v1/extensions/plugins/publisher-keys",
-      "handler_name": "register_publisher_key",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [],
-      "client_wired_at_baseline": false
-    },
-    {
-      "method": "POST",
-      "path": "/v1/extensions/plugins/publisher-keys/{key_id}/revoke",
-      "handler_name": "revoke_publisher_key",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [],
-      "client_wired_at_baseline": false
-    },
-    {
-      "method": "POST",
-      "path": "/v1/extensions/plugins/publisher-keys/{key_id}/rotate",
-      "handler_name": "rotate_publisher_key",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [],
-      "client_wired_at_baseline": false
-    },
-    {
-      "method": "POST",
-      "path": "/v1/extensions/plugins/quarantine",
-      "handler_name": "quarantine_plugin_package",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [],
-      "client_wired_at_baseline": false
-    },
-    {
-      "method": "POST",
-      "path": "/v1/extensions/plugins/{plugin_id}/approve",
-      "handler_name": "approve_plugin_package",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [],
-      "client_wired_at_baseline": false
-    },
-    {
-      "method": "POST",
-      "path": "/v1/extensions/plugins/{plugin_id}/disable",
-      "handler_name": "disable_plugin_package",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [],
-      "client_wired_at_baseline": false
-    },
-    {
-      "method": "POST",
-      "path": "/v1/extensions/plugins/{plugin_id}/enable",
-      "handler_name": "enable_plugin_package",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [],
-      "client_wired_at_baseline": false
-    },
-    {
-      "method": "POST",
-      "path": "/v1/extensions/plugins/{plugin_id}/install",
-      "handler_name": "install_plugin_package",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [],
-      "client_wired_at_baseline": false
-    },
-    {
-      "method": "POST",
-      "path": "/v1/extensions/plugins/{plugin_id}/revoke",
-      "handler_name": "revoke_plugin_package",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [],
-      "client_wired_at_baseline": false
-    },
-    {
-      "method": "POST",
-      "path": "/v1/extensions/plugins/{plugin_id}/rollback",
-      "handler_name": "rollback_plugin_package",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [],
-      "client_wired_at_baseline": false
-    },
-    {
-      "method": "GET",
-      "path": "/v1/extensions/recipes",
-      "handler_name": "list_agent_recipes",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [
-        "routes.rs:488"
-      ],
-      "client_wired_at_baseline": true
-    },
-    {
-      "method": "POST",
-      "path": "/v1/extensions/recipes",
-      "handler_name": "register_agent_recipe",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [
-        "routes.rs:488"
-      ],
-      "client_wired_at_baseline": true
-    },
-    {
-      "method": "POST",
-      "path": "/v1/extensions/recipes/{recipe_id}/approve",
-      "handler_name": "approve_agent_recipe",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [],
-      "client_wired_at_baseline": false
-    },
-    {
-      "method": "POST",
-      "path": "/v1/extensions/recipes/{recipe_id}/enable",
-      "handler_name": "enable_agent_recipe",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [],
-      "client_wired_at_baseline": false
-    },
-    {
-      "method": "POST",
-      "path": "/v1/extensions/recipes/{recipe_id}/revoke",
-      "handler_name": "revoke_agent_recipe",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [],
-      "client_wired_at_baseline": false
-    },
-    {
-      "method": "POST",
-      "path": "/v1/extensions/skills/approvals",
-      "handler_name": "create_review_approval",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [],
-      "client_wired_at_baseline": false
-    },
-    {
-      "method": "POST",
-      "path": "/v1/extensions/skills/ingest",
-      "handler_name": "ingest_skill",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [],
-      "client_wired_at_baseline": false
-    },
-    {
-      "method": "POST",
-      "path": "/v1/extensions/skills/ingest-source",
-      "handler_name": "ingest_skill_from_source",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [],
-      "client_wired_at_baseline": false
-    },
-    {
-      "method": "GET",
-      "path": "/v1/extensions/skills/installations",
-      "handler_name": "list_installations",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [
-        "routes.rs:306"
-      ],
-      "client_wired_at_baseline": true
-    },
-    {
-      "method": "GET",
-      "path": "/v1/extensions/skills/installations/{installation_id}",
-      "handler_name": "get_installation",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [],
-      "client_wired_at_baseline": false
-    },
-    {
-      "method": "POST",
-      "path": "/v1/extensions/skills/installations/{installation_id}/disable",
-      "handler_name": "disable_skill",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [],
-      "client_wired_at_baseline": false
-    },
-    {
-      "method": "POST",
-      "path": "/v1/extensions/skills/installations/{installation_id}/enable",
-      "handler_name": "enable_skill",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [],
-      "client_wired_at_baseline": false
-    },
-    {
-      "method": "GET",
-      "path": "/v1/extensions/skills/installations/{installation_id}/history",
-      "handler_name": "list_installation_history",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [],
-      "client_wired_at_baseline": false
-    },
-    {
-      "method": "POST",
-      "path": "/v1/extensions/skills/installations/{installation_id}/pin",
-      "handler_name": "pin_skill",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [],
-      "client_wired_at_baseline": false
-    },
-    {
-      "method": "POST",
-      "path": "/v1/extensions/skills/installations/{installation_id}/remove",
-      "handler_name": "remove_skill",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [],
-      "client_wired_at_baseline": false
-    },
-    {
-      "method": "POST",
-      "path": "/v1/extensions/skills/installations/{installation_id}/revoke",
-      "handler_name": "revoke_skill",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [],
-      "client_wired_at_baseline": false
-    },
-    {
-      "method": "POST",
-      "path": "/v1/extensions/skills/installations/{installation_id}/rollback",
-      "handler_name": "rollback_skill",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [],
-      "client_wired_at_baseline": false
-    },
-    {
-      "method": "POST",
-      "path": "/v1/extensions/skills/installations/{installation_id}/update",
-      "handler_name": "update_skill",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [],
-      "client_wired_at_baseline": false
-    },
-    {
-      "method": "GET",
-      "path": "/v1/extensions/skills/releases/{release_id}",
-      "handler_name": "get_release_route",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [],
-      "client_wired_at_baseline": false
-    },
-    {
-      "method": "GET",
-      "path": "/v1/extensions/skills/releases/{release_id}/files",
-      "handler_name": "list_release_files",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [],
-      "client_wired_at_baseline": false
-    },
-    {
-      "method": "GET",
-      "path": "/v1/extensions/skills/releases/{release_id}/files/{file_path:path}",
-      "handler_name": "preview_release_file",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [],
-      "client_wired_at_baseline": false
-    },
-    {
-      "method": "POST",
-      "path": "/v1/extensions/skills/releases/{release_id}/install",
-      "handler_name": "install_skill",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [],
-      "client_wired_at_baseline": false
-    },
-    {
-      "method": "POST",
-      "path": "/v1/feedback-learning",
-      "handler_name": "record_feedback",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [],
-      "client_wired_at_baseline": false
-    },
-    {
-      "method": "POST",
-      "path": "/v1/feedback-learning/erase",
-      "handler_name": "erase_feedback_entry",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [
-        "routes.rs:492"
-      ],
-      "client_wired_at_baseline": true
-    },
-    {
-      "method": "GET",
-      "path": "/v1/feedback-learning/receipts",
-      "handler_name": "list_feedback_application_receipts",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [
-        "routes.rs:491"
-      ],
-      "client_wired_at_baseline": true
-    },
-    {
-      "method": "GET",
-      "path": "/v1/feedback-learning/resolve",
-      "handler_name": "resolve_feedback",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [],
-      "client_wired_at_baseline": false
-    },
-    {
-      "method": "POST",
-      "path": "/v1/feedback-learning/undo",
-      "handler_name": "undo_feedback",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [],
-      "client_wired_at_baseline": false
-    },
-    {
-      "method": "GET",
-      "path": "/v1/goals",
-      "handler_name": "list_goals",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [
-        "routes.rs:281"
-      ],
-      "client_wired_at_baseline": true
-    },
-    {
-      "method": "POST",
-      "path": "/v1/goals",
-      "handler_name": "create_goal",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [
-        "routes.rs:281"
-      ],
-      "client_wired_at_baseline": true
-    },
-    {
-      "method": "GET",
-      "path": "/v1/goals/{goal_id}",
-      "handler_name": "get_goal",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [],
-      "client_wired_at_baseline": false
-    },
-    {
-      "method": "PATCH",
-      "path": "/v1/goals/{goal_id}",
-      "handler_name": "revise_goal",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [],
-      "client_wired_at_baseline": false
-    },
-    {
-      "method": "POST",
-      "path": "/v1/goals/{goal_id}/cancel",
-      "handler_name": "cancel_goal",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [],
-      "client_wired_at_baseline": false
-    },
-    {
-      "method": "POST",
-      "path": "/v1/goals/{goal_id}/pause",
-      "handler_name": "pause_goal",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [],
-      "client_wired_at_baseline": false
-    },
-    {
-      "method": "POST",
-      "path": "/v1/goals/{goal_id}/resume",
-      "handler_name": "resume_goal",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [],
-      "client_wired_at_baseline": false
-    },
-    {
-      "method": "POST",
-      "path": "/v1/goals/{goal_id}/steer",
-      "handler_name": "steer_goal",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [],
-      "client_wired_at_baseline": false
-    },
-    {
-      "method": "GET",
-      "path": "/v1/idempotency/receipts/{operation_key}",
-      "handler_name": "get_idempotency_receipt",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [
-        "routes.rs:564",
-        "routes.rs:579"
-      ],
-      "client_wired_at_baseline": true
-    },
-    {
-      "method": "GET",
-      "path": "/v1/intelligence/analyses/{analysis_id}",
-      "handler_name": "get_analysis",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [],
-      "client_wired_at_baseline": false
-    },
-    {
-      "method": "POST",
-      "path": "/v1/intelligence/analyze",
-      "handler_name": "analyze",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [
-        "routes.rs:477"
-      ],
-      "client_wired_at_baseline": true
-    },
-    {
-      "method": "GET",
-      "path": "/v1/intelligence/mappings",
-      "handler_name": "list_mappings",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [],
-      "client_wired_at_baseline": false
-    },
-    {
-      "method": "POST",
-      "path": "/v1/intelligence/mappings/{mapping_id}/override",
-      "handler_name": "override_mapping",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [],
-      "client_wired_at_baseline": false
-    },
-    {
-      "method": "POST",
-      "path": "/v1/intelligence/radar/autonomous",
-      "handler_name": "run_autonomous_radar",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [
-        "routes.rs:283"
-      ],
-      "client_wired_at_baseline": true
-    },
-    {
-      "method": "GET",
-      "path": "/v1/intelligence/radar/frontiers",
-      "handler_name": "list_radar_frontiers",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [
-        "routes.rs:284"
-      ],
-      "client_wired_at_baseline": true
-    },
-    {
-      "method": "POST",
-      "path": "/v1/intelligence/radar/plan",
-      "handler_name": "run_radar_plan",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [],
-      "client_wired_at_baseline": false
-    },
-    {
-      "method": "GET",
-      "path": "/v1/intelligence/radar/{plan_id}",
-      "handler_name": "get_radar",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [],
-      "client_wired_at_baseline": false
-    },
-    {
-      "method": "GET",
-      "path": "/v1/intelligence/reliability",
-      "handler_name": "reliability_summary",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [],
-      "client_wired_at_baseline": false
-    },
-    {
-      "method": "GET",
-      "path": "/v1/intelligence/status",
-      "handler_name": "status",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [
-        "routes.rs:277"
-      ],
-      "client_wired_at_baseline": true
-    },
-    {
-      "method": "POST",
-      "path": "/v1/intelligence/x-research",
-      "handler_name": "run_x_research",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [],
-      "client_wired_at_baseline": false
-    },
-    {
-      "method": "GET",
-      "path": "/v1/learning/candidates",
-      "handler_name": "list_skill_candidates",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [
-        "routes.rs:486"
-      ],
-      "client_wired_at_baseline": true
-    },
-    {
-      "method": "POST",
-      "path": "/v1/learning/candidates/generate",
-      "handler_name": "generate_skill_candidate",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [],
-      "client_wired_at_baseline": false
-    },
-    {
-      "method": "POST",
-      "path": "/v1/learning/candidates/{candidate_id}/approve",
-      "handler_name": "approve_skill_candidate",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [],
-      "client_wired_at_baseline": false
-    },
-    {
-      "method": "POST",
-      "path": "/v1/learning/candidates/{candidate_id}/evaluate",
-      "handler_name": "evaluate_skill_candidate",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [],
-      "client_wired_at_baseline": false
-    },
-    {
-      "method": "POST",
-      "path": "/v1/learning/candidates/{candidate_id}/promote",
-      "handler_name": "promote_skill_candidate",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [],
-      "client_wired_at_baseline": false
-    },
-    {
-      "method": "POST",
-      "path": "/v1/learning/candidates/{candidate_id}/rollback",
-      "handler_name": "rollback_skill_candidate",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [],
-      "client_wired_at_baseline": false
-    },
-    {
-      "method": "GET",
-      "path": "/v1/learning/experiences",
-      "handler_name": "list_learning_experiences",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [
-        "routes.rs:485"
-      ],
-      "client_wired_at_baseline": true
-    },
-    {
-      "method": "GET",
-      "path": "/v1/learning/policy",
-      "handler_name": "get_learning_policy",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [
-        "routes.rs:484"
-      ],
-      "client_wired_at_baseline": true
-    },
-    {
-      "method": "PUT",
-      "path": "/v1/learning/policy",
-      "handler_name": "update_learning_policy",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [
-        "routes.rs:484"
-      ],
-      "client_wired_at_baseline": true
-    },
-    {
-      "method": "GET",
-      "path": "/v1/marketplace/items",
-      "handler_name": "list_marketplace_items",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [
-        "routes.rs:305"
-      ],
-      "client_wired_at_baseline": true
-    },
-    {
-      "method": "GET",
-      "path": "/v1/marketplace/items/{item_id}",
-      "handler_name": "get_marketplace_item",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [],
-      "client_wired_at_baseline": false
-    },
-    {
-      "method": "GET",
-      "path": "/v1/marketplace/jobs/{job_id}",
-      "handler_name": "get_marketplace_job",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [],
-      "client_wired_at_baseline": false
-    },
-    {
-      "method": "POST",
-      "path": "/v1/marketplace/jobs/{job_id}/cancel",
-      "handler_name": "cancel_marketplace_job",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [],
-      "client_wired_at_baseline": false
-    },
-    {
-      "method": "POST",
-      "path": "/v1/marketplace/skills/stage",
-      "handler_name": "stage_marketplace_skill",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [],
-      "client_wired_at_baseline": false
-    },
-    {
-      "method": "GET",
-      "path": "/v1/marketplace/status",
-      "handler_name": "marketplace_status",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [],
-      "client_wired_at_baseline": false
-    },
-    {
-      "method": "GET",
-      "path": "/v1/mcp/providers",
-      "handler_name": "list_mcp_providers",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [
-        "routes.rs:307"
-      ],
-      "client_wired_at_baseline": true
-    },
-    {
-      "method": "POST",
-      "path": "/v1/mcp/providers",
-      "handler_name": "register_mcp_provider",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [
-        "routes.rs:307"
-      ],
-      "client_wired_at_baseline": true
-    },
-    {
-      "method": "POST",
-      "path": "/v1/mcp/providers/discover",
-      "handler_name": "discover_mcp_endpoint",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [],
-      "client_wired_at_baseline": false
-    },
-    {
-      "method": "GET",
-      "path": "/v1/mcp/providers/{provider_id}",
-      "handler_name": "get_mcp_provider",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [],
-      "client_wired_at_baseline": false
-    },
-    {
-      "method": "POST",
-      "path": "/v1/mcp/providers/{provider_id}/approve",
-      "handler_name": "approve_mcp_provider",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [],
-      "client_wired_at_baseline": false
-    },
-    {
-      "method": "POST",
-      "path": "/v1/mcp/providers/{provider_id}/credentials",
-      "handler_name": "bind_mcp_provider_credential",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [],
-      "client_wired_at_baseline": false
-    },
-    {
-      "method": "POST",
-      "path": "/v1/mcp/providers/{provider_id}/disable",
-      "handler_name": "disable_mcp_provider",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [],
-      "client_wired_at_baseline": false
-    },
-    {
-      "method": "POST",
-      "path": "/v1/mcp/providers/{provider_id}/discover",
-      "handler_name": "discover_registered_mcp_provider",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [],
-      "client_wired_at_baseline": false
-    },
-    {
-      "method": "POST",
-      "path": "/v1/mcp/providers/{provider_id}/enable",
-      "handler_name": "enable_mcp_provider",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [],
-      "client_wired_at_baseline": false
-    },
-    {
-      "method": "POST",
-      "path": "/v1/mcp/providers/{provider_id}/pin",
-      "handler_name": "pin_mcp_provider",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [],
-      "client_wired_at_baseline": false
-    },
-    {
-      "method": "POST",
-      "path": "/v1/mcp/providers/{provider_id}/revoke",
-      "handler_name": "revoke_mcp_provider",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [],
-      "client_wired_at_baseline": false
-    },
-    {
-      "method": "POST",
-      "path": "/v1/mcp/providers/{provider_id}/upgrade",
-      "handler_name": "upgrade_mcp_provider",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [],
-      "client_wired_at_baseline": false
-    },
-    {
-      "method": "GET",
-      "path": "/v1/memory/consents",
-      "handler_name": "list_consents",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [
-        "routes.rs:287"
-      ],
-      "client_wired_at_baseline": true
+      "category": "user_facing_public_v1"
     },
     {
       "method": "DELETE",
       "path": "/v1/memory/consents/{recipient}",
-      "handler_name": "revoke_consent",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [],
-      "client_wired_at_baseline": false
-    },
-    {
-      "method": "POST",
-      "path": "/v1/memory/consents/{recipient}",
-      "handler_name": "grant_consent",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [],
-      "client_wired_at_baseline": false
-    },
-    {
-      "method": "GET",
-      "path": "/v1/memory/consents/{recipient}/revisions",
-      "handler_name": "consent_revisions",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [],
-      "client_wired_at_baseline": false
-    },
-    {
-      "method": "GET",
-      "path": "/v1/memory/managed/approvals",
-      "handler_name": "list_managed_mem0_approvals",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [
-        "routes.rs:490"
-      ],
-      "client_wired_at_baseline": true
-    },
-    {
-      "method": "POST",
-      "path": "/v1/memory/managed/approvals/{approval_id}/review",
-      "handler_name": "review_managed_mem0_approval",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [],
-      "client_wired_at_baseline": false
-    },
-    {
-      "method": "POST",
-      "path": "/v1/memory/managed/extract",
-      "handler_name": "managed_memory_extract",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [],
-      "client_wired_at_baseline": false
-    },
-    {
-      "method": "POST",
-      "path": "/v1/memory/managed/retrieve",
-      "handler_name": "managed_memory_retrieve",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [],
-      "client_wired_at_baseline": false
-    },
-    {
-      "method": "POST",
-      "path": "/v1/memory/semantic/reindex",
-      "handler_name": "request_semantic_memory_reindex",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [
-        "routes.rs:289"
-      ],
-      "client_wired_at_baseline": true
-    },
-    {
-      "method": "GET",
-      "path": "/v1/memory/semantic/status",
-      "handler_name": "get_semantic_memory_status",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [
-        "routes.rs:288"
-      ],
-      "client_wired_at_baseline": true
-    },
-    {
-      "method": "GET",
-      "path": "/v1/models",
-      "handler_name": "list_models",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [
-        "routes.rs:21"
-      ],
-      "client_wired_at_baseline": true
-    },
-    {
-      "method": "GET",
-      "path": "/v1/models/health",
-      "handler_name": "models_health",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [
-        "routes.rs:22"
-      ],
-      "client_wired_at_baseline": true
+      "category": "user_facing_public_v1"
     },
     {
       "method": "DELETE",
       "path": "/v1/multimodal/artifacts/{artifact_id}",
-      "handler_name": "revoke_artifact",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [
-        "routes.rs:411"
-      ],
-      "client_wired_at_baseline": true
-    },
-    {
-      "method": "GET",
-      "path": "/v1/multimodal/artifacts/{artifact_id}",
-      "handler_name": "get_artifact",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [
-        "routes.rs:411"
-      ],
-      "client_wired_at_baseline": true
-    },
-    {
-      "method": "POST",
-      "path": "/v1/multimodal/artifacts/{artifact_id}/answer",
-      "handler_name": "answer",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [
-        "routes.rs:431"
-      ],
-      "client_wired_at_baseline": true
-    },
-    {
-      "method": "GET",
-      "path": "/v1/multimodal/artifacts/{artifact_id}/context",
-      "handler_name": "context",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [
-        "routes.rs:426"
-      ],
-      "client_wired_at_baseline": true
-    },
-    {
-      "method": "POST",
-      "path": "/v1/multimodal/artifacts/{artifact_id}/jobs",
-      "handler_name": "create_job",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [
-        "routes.rs:416"
-      ],
-      "client_wired_at_baseline": true
-    },
-    {
-      "method": "GET",
-      "path": "/v1/multimodal/capabilities",
-      "handler_name": "capabilities",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [
-        "routes.rs:308"
-      ],
-      "client_wired_at_baseline": true
-    },
-    {
-      "method": "GET",
-      "path": "/v1/multimodal/jobs/{job_id}",
-      "handler_name": "get_job",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [],
-      "client_wired_at_baseline": false
-    },
-    {
-      "method": "POST",
-      "path": "/v1/multimodal/jobs/{job_id}/cancel",
-      "handler_name": "cancel_job",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [],
-      "client_wired_at_baseline": false
-    },
-    {
-      "method": "GET",
-      "path": "/v1/multimodal/jobs/{job_id}/citations",
-      "handler_name": "citations",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [],
-      "client_wired_at_baseline": false
-    },
-    {
-      "method": "POST",
-      "path": "/v1/multimodal/jobs/{job_id}/run",
-      "handler_name": "run_job",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [
-        "routes.rs:421"
-      ],
-      "client_wired_at_baseline": true
-    },
-    {
-      "method": "POST",
-      "path": "/v1/multimodal/maintenance/purge",
-      "handler_name": "purge_expired",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [],
-      "client_wired_at_baseline": false
-    },
-    {
-      "method": "POST",
-      "path": "/v1/multimodal/uploads",
-      "handler_name": "begin_upload",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [
-        "product_http.rs:1058",
-        "routes.rs:29"
-      ],
-      "client_wired_at_baseline": true
-    },
-    {
-      "method": "PUT",
-      "path": "/v1/multimodal/uploads/{upload_id}/chunks/{index}",
-      "handler_name": "put_chunk",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [
-        "product_http.rs:1079"
-      ],
-      "client_wired_at_baseline": true
-    },
-    {
-      "method": "POST",
-      "path": "/v1/multimodal/uploads/{upload_id}/complete",
-      "handler_name": "complete_upload",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [
-        "product_http.rs:1118"
-      ],
-      "client_wired_at_baseline": true
-    },
-    {
-      "method": "POST",
-      "path": "/v1/multimodal/vision/consents",
-      "handler_name": "issue_vision_consent",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [],
-      "client_wired_at_baseline": false
+      "category": "user_facing_public_v1"
     },
     {
       "method": "DELETE",
       "path": "/v1/multimodal/vision/consents/{consent_id}",
-      "handler_name": "revoke_vision_consent",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [],
-      "client_wired_at_baseline": false
-    },
-    {
-      "method": "GET",
-      "path": "/v1/notifications",
-      "handler_name": "list_user_notifications",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [],
-      "client_wired_at_baseline": false
-    },
-    {
-      "method": "POST",
-      "path": "/v1/notifications",
-      "handler_name": "create_user_notification",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [],
-      "client_wired_at_baseline": false
-    },
-    {
-      "method": "GET",
-      "path": "/v1/notifications/bindings",
-      "handler_name": "list_notification_bindings",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [
-        "routes.rs:291"
-      ],
-      "client_wired_at_baseline": true
-    },
-    {
-      "method": "POST",
-      "path": "/v1/notifications/bindings",
-      "handler_name": "create_notification_binding",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [
-        "routes.rs:291"
-      ],
-      "client_wired_at_baseline": true
+      "category": "user_facing_public_v1"
     },
     {
       "method": "DELETE",
       "path": "/v1/notifications/bindings/{binding_id}",
-      "handler_name": "revoke_notification_binding",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [],
-      "client_wired_at_baseline": false
-    },
-    {
-      "method": "POST",
-      "path": "/v1/notifications/bindings/{binding_id}/consent",
-      "handler_name": "update_notification_consent",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [],
-      "client_wired_at_baseline": false
-    },
-    {
-      "method": "POST",
-      "path": "/v1/notifications/bindings/{binding_id}/opt-out",
-      "handler_name": "opt_out_notification_binding",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [],
-      "client_wired_at_baseline": false
-    },
-    {
-      "method": "POST",
-      "path": "/v1/notifications/digest/flush",
-      "handler_name": "flush_notification_digests",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [
-        "routes.rs:286"
-      ],
-      "client_wired_at_baseline": true
-    },
-    {
-      "method": "POST",
-      "path": "/v1/notifications/dispatch",
-      "handler_name": "dispatch_user_notifications",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [],
-      "client_wired_at_baseline": false
-    },
-    {
-      "method": "POST",
-      "path": "/v1/notifications/evaluate",
-      "handler_name": "evaluate_notification",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [
-        "routes.rs:285"
-      ],
-      "client_wired_at_baseline": true
-    },
-    {
-      "method": "GET",
-      "path": "/v1/notifications/{notification_id}/attempts",
-      "handler_name": "list_user_notification_attempts",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [],
-      "client_wired_at_baseline": false
-    },
-    {
-      "method": "POST",
-      "path": "/v1/notifications/{notification_id}/read",
-      "handler_name": "mark_user_notification_read",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [],
-      "client_wired_at_baseline": false
-    },
-    {
-      "method": "POST",
-      "path": "/v1/notifications/{notification_id}/reconcile",
-      "handler_name": "reconcile_user_notification",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [],
-      "client_wired_at_baseline": false
-    },
-    {
-      "method": "POST",
-      "path": "/v1/privacy/dsar/export",
-      "handler_name": "create_dsar_export",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [
-        "routes.rs:624"
-      ],
-      "client_wired_at_baseline": true
-    },
-    {
-      "method": "POST",
-      "path": "/v1/privacy/dsar/{job_id}/cancel",
-      "handler_name": "cancel_dsar_export",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [
-        "product_http.rs:1618",
-        "routes.rs:639"
-      ],
-      "client_wired_at_baseline": true
-    },
-    {
-      "method": "GET",
-      "path": "/v1/privacy/dsar/{job_id}/download",
-      "handler_name": "download_dsar_export",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [
-        "product_http.rs:1632",
-        "routes.rs:646"
-      ],
-      "client_wired_at_baseline": true
-    },
-    {
-      "method": "POST",
-      "path": "/v1/privacy/erasure/preview",
-      "handler_name": "preview_erasure",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [
-        "routes.rs:625"
-      ],
-      "client_wired_at_baseline": true
-    },
-    {
-      "method": "POST",
-      "path": "/v1/privacy/erasure/{job_id}/confirm",
-      "handler_name": "confirm_erasure",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [
-        "product_http.rs:1543",
-        "routes.rs:653"
-      ],
-      "client_wired_at_baseline": true
-    },
-    {
-      "method": "POST",
-      "path": "/v1/privacy/erasure/{job_id}/resume",
-      "handler_name": "resume_erasure",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [],
-      "client_wired_at_baseline": false
-    },
-    {
-      "method": "GET",
-      "path": "/v1/privacy/inventory",
-      "handler_name": "get_inventory",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [
-        "routes.rs:622"
-      ],
-      "client_wired_at_baseline": true
-    },
-    {
-      "method": "GET",
-      "path": "/v1/privacy/jobs",
-      "handler_name": "list_jobs",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [
-        "routes.rs:623"
-      ],
-      "client_wired_at_baseline": true
-    },
-    {
-      "method": "GET",
-      "path": "/v1/privacy/jobs/{job_id}",
-      "handler_name": "get_job",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [],
-      "client_wired_at_baseline": false
-    },
-    {
-      "method": "GET",
-      "path": "/v1/privacy/legal-holds",
-      "handler_name": "list_legal_holds",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [
-        "routes.rs:626"
-      ],
-      "client_wired_at_baseline": true
-    },
-    {
-      "method": "POST",
-      "path": "/v1/privacy/legal-holds",
-      "handler_name": "place_legal_hold",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [
-        "routes.rs:626"
-      ],
-      "client_wired_at_baseline": true
-    },
-    {
-      "method": "POST",
-      "path": "/v1/privacy/legal-holds/{hold_id}/release",
-      "handler_name": "release_legal_hold",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [],
-      "client_wired_at_baseline": false
-    },
-    {
-      "method": "POST",
-      "path": "/v1/privacy/retention-gc/run",
-      "handler_name": "run_retention_gc",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [
-        "routes.rs:628"
-      ],
-      "client_wired_at_baseline": true
-    },
-    {
-      "method": "GET",
-      "path": "/v1/privacy/retention-policies",
-      "handler_name": "list_retention_policies",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [
-        "routes.rs:627"
-      ],
-      "client_wired_at_baseline": true
-    },
-    {
-      "method": "PUT",
-      "path": "/v1/privacy/retention-policies",
-      "handler_name": "upsert_retention_policy",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [
-        "routes.rs:627"
-      ],
-      "client_wired_at_baseline": true
-    },
-    {
-      "method": "GET",
-      "path": "/v1/resources",
-      "handler_name": "resource_status",
-      "route_type": "APIRoute",
-      "category": "internal_admin_ops",
-      "client_transport_refs": [
-        "routes.rs:278"
-      ],
-      "client_wired_at_baseline": true
-    },
-    {
-      "method": "GET",
-      "path": "/v1/schedules",
-      "handler_name": "list_schedules_route",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [
-        "routes.rs:282"
-      ],
-      "client_wired_at_baseline": true
-    },
-    {
-      "method": "POST",
-      "path": "/v1/schedules",
-      "handler_name": "create_schedule_route",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [
-        "routes.rs:282"
-      ],
-      "client_wired_at_baseline": true
-    },
-    {
-      "method": "GET",
-      "path": "/v1/schedules/{schedule_id}",
-      "handler_name": "get_schedule_route",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [],
-      "client_wired_at_baseline": false
-    },
-    {
-      "method": "PATCH",
-      "path": "/v1/schedules/{schedule_id}",
-      "handler_name": "update_schedule_route",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [],
-      "client_wired_at_baseline": false
-    },
-    {
-      "method": "POST",
-      "path": "/v1/schedules/{schedule_id}/disable",
-      "handler_name": "disable_schedule_route",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [],
-      "client_wired_at_baseline": false
-    },
-    {
-      "method": "POST",
-      "path": "/v1/schedules/{schedule_id}/pause",
-      "handler_name": "pause_schedule_route",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [],
-      "client_wired_at_baseline": false
-    },
-    {
-      "method": "POST",
-      "path": "/v1/schedules/{schedule_id}/resume",
-      "handler_name": "resume_schedule_route",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [],
-      "client_wired_at_baseline": false
-    },
-    {
-      "method": "GET",
-      "path": "/v1/skills",
-      "handler_name": "list_skills",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [],
-      "client_wired_at_baseline": false
-    },
-    {
-      "method": "GET",
-      "path": "/v1/skills/search",
-      "handler_name": "search_skills",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [],
-      "client_wired_at_baseline": false
-    },
-    {
-      "method": "GET",
-      "path": "/v1/step4/capabilities",
-      "handler_name": "step4_capabilities",
-      "route_type": "APIRoute",
-      "category": "internal_admin_ops",
-      "client_transport_refs": [
-        "routes.rs:275"
-      ],
-      "client_wired_at_baseline": true
-    },
-    {
-      "method": "GET",
-      "path": "/v1/system/status",
-      "handler_name": "system_status",
-      "route_type": "APIRoute",
-      "category": "internal_admin_ops",
-      "client_transport_refs": [
-        "routes.rs:274"
-      ],
-      "client_wired_at_baseline": true
-    },
-    {
-      "method": "GET",
-      "path": "/v1/tasks",
-      "handler_name": "list_tasks",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [
-        "routes.rs:279"
-      ],
-      "client_wired_at_baseline": true
-    },
-    {
-      "method": "POST",
-      "path": "/v1/tasks",
-      "handler_name": "submit",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [
-        "routes.rs:279"
-      ],
-      "client_wired_at_baseline": true
-    },
-    {
-      "method": "GET",
-      "path": "/v1/tasks/{task_id}",
-      "handler_name": "get_task",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [
-        "routes.rs:314"
-      ],
-      "client_wired_at_baseline": true
-    },
-    {
-      "method": "POST",
-      "path": "/v1/tasks/{task_id}/cancel",
-      "handler_name": "cancel",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [],
-      "client_wired_at_baseline": false
-    },
-    {
-      "method": "GET",
-      "path": "/v1/tasks/{task_id}/context-policy",
-      "handler_name": "get_context_policy",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [
-        "routes.rs:329"
-      ],
-      "client_wired_at_baseline": true
-    },
-    {
-      "method": "PUT",
-      "path": "/v1/tasks/{task_id}/context-policy",
-      "handler_name": "set_context_policy",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [
-        "routes.rs:329"
-      ],
-      "client_wired_at_baseline": true
-    },
-    {
-      "method": "GET",
-      "path": "/v1/tasks/{task_id}/events/stream",
-      "handler_name": "stream_task_events",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [],
-      "client_wired_at_baseline": false
-    },
-    {
-      "method": "GET",
-      "path": "/v1/tasks/{task_id}/memory",
-      "handler_name": "list_memory",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [
-        "routes.rs:324"
-      ],
-      "client_wired_at_baseline": true
-    },
-    {
-      "method": "POST",
-      "path": "/v1/tasks/{task_id}/memory",
-      "handler_name": "create_memory",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [
-        "routes.rs:324"
-      ],
-      "client_wired_at_baseline": true
-    },
-    {
-      "method": "POST",
-      "path": "/v1/tasks/{task_id}/memory/source",
-      "handler_name": "put_memory_source",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [],
-      "client_wired_at_baseline": false
+      "category": "user_facing_public_v1"
     },
     {
       "method": "DELETE",
       "path": "/v1/tasks/{task_id}/memory/{memory_id}",
-      "handler_name": "revoke_memory",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [],
-      "client_wired_at_baseline": false
-    },
-    {
-      "method": "PATCH",
-      "path": "/v1/tasks/{task_id}/memory/{memory_id}",
-      "handler_name": "update_memory",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [],
-      "client_wired_at_baseline": false
-    },
-    {
-      "method": "GET",
-      "path": "/v1/tasks/{task_id}/memory/{memory_id}/revisions",
-      "handler_name": "memory_revisions",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [],
-      "client_wired_at_baseline": false
-    },
-    {
-      "method": "POST",
-      "path": "/v1/tasks/{task_id}/pause",
-      "handler_name": "pause",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [],
-      "client_wired_at_baseline": false
-    },
-    {
-      "method": "POST",
-      "path": "/v1/tasks/{task_id}/resume",
-      "handler_name": "resume",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [],
-      "client_wired_at_baseline": false
-    },
-    {
-      "method": "POST",
-      "path": "/v1/tasks/{task_id}/steer",
-      "handler_name": "steer",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [
-        "routes.rs:319"
-      ],
-      "client_wired_at_baseline": true
-    },
-    {
-      "method": "GET",
-      "path": "/v1/tasks/{task_id}/stream",
-      "handler_name": "stream_text",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [],
-      "client_wired_at_baseline": false
-    },
-    {
-      "method": "GET",
-      "path": "/v1/tasks/{task_id}/usage",
-      "handler_name": "task_usage",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [],
-      "client_wired_at_baseline": false
-    },
-    {
-      "method": "GET",
-      "path": "/v1/ui/activity",
-      "handler_name": "get_activity",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [
-        "http.rs:103",
-        "product_http.rs:957",
-        "routes.rs:27"
-      ],
-      "client_wired_at_baseline": true
-    },
-    {
-      "method": "GET",
-      "path": "/v1/ui/artifacts",
-      "handler_name": "get_artifacts",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [
-        "routes.rs:309"
-      ],
-      "client_wired_at_baseline": true
+      "category": "user_facing_public_v1"
     },
     {
       "method": "DELETE",
       "path": "/v1/ui/channels/{channel_id}",
-      "handler_name": "delete_channel",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [
-        "product_http.rs:764",
-        "product_http.rs:778",
-        "routes.rs:53"
-      ],
-      "client_wired_at_baseline": true
-    },
-    {
-      "method": "PATCH",
-      "path": "/v1/ui/channels/{channel_id}",
-      "handler_name": "update_channel",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [
-        "product_http.rs:764",
-        "product_http.rs:778",
-        "routes.rs:53"
-      ],
-      "client_wired_at_baseline": true
-    },
-    {
-      "method": "GET",
-      "path": "/v1/ui/channels/{channel_id}/messages",
-      "handler_name": "list_channel_messages",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [
-        "http.rs:78",
-        "http.rs:81",
-        "product_http.rs:800",
-        "product_http.rs:802",
-        "product_http.rs:816",
-        "routes.rs:59",
-        "routes.rs:60"
-      ],
-      "client_wired_at_baseline": true
-    },
-    {
-      "method": "POST",
-      "path": "/v1/ui/channels/{channel_id}/messages",
-      "handler_name": "post_channel_message",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [
-        "http.rs:78",
-        "http.rs:81",
-        "product_http.rs:800",
-        "product_http.rs:802",
-        "product_http.rs:816",
-        "routes.rs:59",
-        "routes.rs:60"
-      ],
-      "client_wired_at_baseline": true
-    },
-    {
-      "method": "POST",
-      "path": "/v1/ui/channels/{channel_id}/proposals",
-      "handler_name": "create_proposal",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [],
-      "client_wired_at_baseline": false
-    },
-    {
-      "method": "GET",
-      "path": "/v1/ui/channels/{channel_id}/stream",
-      "handler_name": "stream_channel_messages",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [
-        "routes.rs:67",
-        "routes.rs:68",
-        "sse_client.rs:315"
-      ],
-      "client_wired_at_baseline": true
-    },
-    {
-      "method": "POST",
-      "path": "/v1/ui/channels/{channel_id}/studio-reply",
-      "handler_name": "post_studio_reply",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [],
-      "client_wired_at_baseline": false
-    },
-    {
-      "method": "GET",
-      "path": "/v1/ui/channels/{channel_id}/threads",
-      "handler_name": "list_threads",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [
-        "product_http.rs:832",
-        "product_http.rs:844",
-        "routes.rs:74"
-      ],
-      "client_wired_at_baseline": true
-    },
-    {
-      "method": "POST",
-      "path": "/v1/ui/channels/{channel_id}/threads",
-      "handler_name": "create_thread",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [
-        "product_http.rs:832",
-        "product_http.rs:844",
-        "routes.rs:74"
-      ],
-      "client_wired_at_baseline": true
-    },
-    {
-      "method": "GET",
-      "path": "/v1/ui/chats",
-      "handler_name": "list_chats",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [
-        "http.rs:51",
-        "product_http.rs:623",
-        "product_http.rs:633",
-        "routes.rs:23"
-      ],
-      "client_wired_at_baseline": true
-    },
-    {
-      "method": "POST",
-      "path": "/v1/ui/chats",
-      "handler_name": "create_chat",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [
-        "http.rs:51",
-        "product_http.rs:623",
-        "product_http.rs:633",
-        "routes.rs:23"
-      ],
-      "client_wired_at_baseline": true
+      "category": "user_facing_public_v1"
     },
     {
       "method": "DELETE",
       "path": "/v1/ui/chats/{chat_id}",
-      "handler_name": "delete_chat",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [
-        "product_http.rs:646",
-        "product_http.rs:660"
-      ],
-      "client_wired_at_baseline": true
-    },
-    {
-      "method": "PATCH",
-      "path": "/v1/ui/chats/{chat_id}",
-      "handler_name": "update_chat",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [
-        "product_http.rs:646",
-        "product_http.rs:660"
-      ],
-      "client_wired_at_baseline": true
-    },
-    {
-      "method": "GET",
-      "path": "/v1/ui/notes",
-      "handler_name": "list_notes",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [
-        "product_http.rs:894",
-        "product_http.rs:901",
-        "routes.rs:26"
-      ],
-      "client_wired_at_baseline": true
-    },
-    {
-      "method": "POST",
-      "path": "/v1/ui/notes",
-      "handler_name": "create_note",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [
-        "product_http.rs:894",
-        "product_http.rs:901",
-        "routes.rs:26"
-      ],
-      "client_wired_at_baseline": true
+      "category": "user_facing_public_v1"
     },
     {
       "method": "DELETE",
       "path": "/v1/ui/notes/{note_id}",
-      "handler_name": "delete_note",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [
-        "product_http.rs:914",
-        "product_http.rs:928"
-      ],
-      "client_wired_at_baseline": true
-    },
-    {
-      "method": "PATCH",
-      "path": "/v1/ui/notes/{note_id}",
-      "handler_name": "update_note",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [
-        "product_http.rs:914",
-        "product_http.rs:928"
-      ],
-      "client_wired_at_baseline": true
-    },
-    {
-      "method": "POST",
-      "path": "/v1/ui/proposals/{proposal_id}/accept",
-      "handler_name": "accept_proposal",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [],
-      "client_wired_at_baseline": false
-    },
-    {
-      "method": "POST",
-      "path": "/v1/ui/proposals/{proposal_id}/dismiss",
-      "handler_name": "dismiss_proposal",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [],
-      "client_wired_at_baseline": false
-    },
-    {
-      "method": "GET",
-      "path": "/v1/ui/spaces",
-      "handler_name": "list_spaces",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [
-        "http.rs:57",
-        "product_http.rs:671",
-        "product_http.rs:680",
-        "routes.rs:24"
-      ],
-      "client_wired_at_baseline": true
-    },
-    {
-      "method": "POST",
-      "path": "/v1/ui/spaces",
-      "handler_name": "create_space",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [
-        "http.rs:57",
-        "product_http.rs:671",
-        "product_http.rs:680",
-        "routes.rs:24"
-      ],
-      "client_wired_at_baseline": true
+      "category": "user_facing_public_v1"
     },
     {
       "method": "DELETE",
       "path": "/v1/ui/spaces/{space_id}",
-      "handler_name": "delete_space",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [
-        "product_http.rs:692",
-        "product_http.rs:706"
-      ],
-      "client_wired_at_baseline": true
-    },
-    {
-      "method": "PATCH",
-      "path": "/v1/ui/spaces/{space_id}",
-      "handler_name": "update_space",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [
-        "product_http.rs:692",
-        "product_http.rs:706"
-      ],
-      "client_wired_at_baseline": true
-    },
-    {
-      "method": "GET",
-      "path": "/v1/ui/spaces/{space_id}/channels",
-      "handler_name": "list_channels",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [
-        "http.rs:64",
-        "product_http.rs:719",
-        "product_http.rs:731"
-      ],
-      "client_wired_at_baseline": true
-    },
-    {
-      "method": "POST",
-      "path": "/v1/ui/spaces/{space_id}/channels",
-      "handler_name": "create_channel",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [
-        "http.rs:64",
-        "product_http.rs:719",
-        "product_http.rs:731"
-      ],
-      "client_wired_at_baseline": true
-    },
-    {
-      "method": "POST",
-      "path": "/v1/ui/studio/generate",
-      "handler_name": "generate_studio_customization",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [
-        "product_http.rs:1211",
-        "routes.rs:32"
-      ],
-      "client_wired_at_baseline": true
-    },
-    {
-      "method": "GET",
-      "path": "/v1/ui/studio/releases",
-      "handler_name": "list_studio_releases",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [
-        "routes.rs:310"
-      ],
-      "client_wired_at_baseline": true
-    },
-    {
-      "method": "POST",
-      "path": "/v1/ui/studio/releases/{release_id}/activate",
-      "handler_name": "activate_studio_release",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [
-        "product_http.rs:1273"
-      ],
-      "client_wired_at_baseline": true
-    },
-    {
-      "method": "POST",
-      "path": "/v1/ui/studio/releases/{release_id}/approve",
-      "handler_name": "approve_studio_release",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [
-        "product_http.rs:1241"
-      ],
-      "client_wired_at_baseline": true
-    },
-    {
-      "method": "POST",
-      "path": "/v1/ui/studio/releases/{release_id}/disable",
-      "handler_name": "disable_studio_release",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [],
-      "client_wired_at_baseline": false
-    },
-    {
-      "method": "GET",
-      "path": "/v1/ui/studio/releases/{release_id}/export",
-      "handler_name": "export_studio_release",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [
-        "routes.rs:441"
-      ],
-      "client_wired_at_baseline": true
-    },
-    {
-      "method": "POST",
-      "path": "/v1/ui/studio/releases/{release_id}/install",
-      "handler_name": "install_studio_release",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [
-        "product_http.rs:1257"
-      ],
-      "client_wired_at_baseline": true
-    },
-    {
-      "method": "POST",
-      "path": "/v1/ui/studio/releases/{release_id}/quarantine",
-      "handler_name": "quarantine_studio_release",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [],
-      "client_wired_at_baseline": false
-    },
-    {
-      "method": "POST",
-      "path": "/v1/ui/studio/releases/{release_id}/revoke",
-      "handler_name": "revoke_studio_release",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [
-        "product_http.rs:1289"
-      ],
-      "client_wired_at_baseline": true
-    },
-    {
-      "method": "POST",
-      "path": "/v1/ui/studio/rollback",
-      "handler_name": "rollback_studio_release",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [
-        "product_http.rs:1302",
-        "routes.rs:34"
-      ],
-      "client_wired_at_baseline": true
-    },
-    {
-      "method": "POST",
-      "path": "/v1/ui/studio/space-proposal",
-      "handler_name": "generate_studio_space_proposal",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [
-        "product_http.rs:1225",
-        "routes.rs:33"
-      ],
-      "client_wired_at_baseline": true
-    },
-    {
-      "method": "GET",
-      "path": "/v1/ui/studio/state",
-      "handler_name": "get_studio_state",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [
-        "http.rs:109",
-        "product_http.rs:1202",
-        "routes.rs:31"
-      ],
-      "client_wired_at_baseline": true
-    },
-    {
-      "method": "GET",
-      "path": "/v1/ui/threads/{thread_id}/messages",
-      "handler_name": "list_thread_messages",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [
-        "product_http.rs:862",
-        "product_http.rs:864",
-        "product_http.rs:877",
-        "routes.rs:80",
-        "routes.rs:81"
-      ],
-      "client_wired_at_baseline": true
-    },
-    {
-      "method": "POST",
-      "path": "/v1/ui/threads/{thread_id}/messages",
-      "handler_name": "post_thread_message",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [
-        "product_http.rs:862",
-        "product_http.rs:864",
-        "product_http.rs:877",
-        "routes.rs:80",
-        "routes.rs:81"
-      ],
-      "client_wired_at_baseline": true
-    },
-    {
-      "method": "POST",
-      "path": "/v1/ui/v2/capabilities/confirm",
-      "handler_name": "confirm_v2_capability",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [
-        "customization_v2.rs:29"
-      ],
-      "client_wired_at_baseline": true
-    },
-    {
-      "method": "POST",
-      "path": "/v1/ui/v2/capabilities/execute",
-      "handler_name": "execute_v2_capability",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [
-        "customization_v2.rs:28"
-      ],
-      "client_wired_at_baseline": true
-    },
-    {
-      "method": "GET",
-      "path": "/v1/ui/v2/capabilities/receipts/{operation_key}",
-      "handler_name": "get_v2_capability_receipt",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [],
-      "client_wired_at_baseline": false
-    },
-    {
-      "method": "POST",
-      "path": "/v1/ui/v2/capabilities/reconcile",
-      "handler_name": "reconcile_v2_capability",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [],
-      "client_wired_at_baseline": false
-    },
-    {
-      "method": "POST",
-      "path": "/v1/ui/v2/compose/preview",
-      "handler_name": "compose_preview_v2",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [
-        "customization_v2.rs:17",
-        "customization_v2.rs:18"
-      ],
-      "client_wired_at_baseline": true
-    },
-    {
-      "method": "POST",
-      "path": "/v1/ui/v2/devices/sync",
-      "handler_name": "sync_v2_device",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [
-        "customization_v2.rs:25"
-      ],
-      "client_wired_at_baseline": true
-    },
-    {
-      "method": "POST",
-      "path": "/v1/ui/v2/extensions/{extension_id}/disable",
-      "handler_name": "disable_v2_extension",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [
-        "customization_v2.rs:45"
-      ],
-      "client_wired_at_baseline": true
-    },
-    {
-      "method": "POST",
-      "path": "/v1/ui/v2/extensions/{extension_id}/quarantine",
-      "handler_name": "quarantine_v2_extension",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [
-        "customization_v2.rs:55"
-      ],
-      "client_wired_at_baseline": true
-    },
-    {
-      "method": "GET",
-      "path": "/v1/ui/v2/kv/{extension_id}",
-      "handler_name": "list_v2_kv",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [
-        "customization_v2.rs:80"
-      ],
-      "client_wired_at_baseline": true
+      "category": "user_facing_public_v1"
     },
     {
       "method": "DELETE",
       "path": "/v1/ui/v2/kv/{extension_id}/{key}",
-      "handler_name": "delete_v2_kv",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [
-        "customization_v2.rs:85"
-      ],
-      "client_wired_at_baseline": true
-    },
-    {
-      "method": "GET",
-      "path": "/v1/ui/v2/kv/{extension_id}/{key}",
-      "handler_name": "get_v2_kv",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [
-        "customization_v2.rs:85"
-      ],
-      "client_wired_at_baseline": true
-    },
-    {
-      "method": "PUT",
-      "path": "/v1/ui/v2/kv/{extension_id}/{key}",
-      "handler_name": "set_v2_kv",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [
-        "customization_v2.rs:85"
-      ],
-      "client_wired_at_baseline": true
-    },
-    {
-      "method": "POST",
-      "path": "/v1/ui/v2/lkg/promote",
-      "handler_name": "promote_v2_lkg",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [
-        "customization_v2.rs:20"
-      ],
-      "client_wired_at_baseline": true
-    },
-    {
-      "method": "GET",
-      "path": "/v1/ui/v2/marketplace/packages",
-      "handler_name": "list_v2_marketplace",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [
-        "customization_v2.rs:27"
-      ],
-      "client_wired_at_baseline": true
-    },
-    {
-      "method": "POST",
-      "path": "/v1/ui/v2/marketplace/packages/{package_id}/install",
-      "handler_name": "install_v2_marketplace",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [
-        "customization_v2.rs:90"
-      ],
-      "client_wired_at_baseline": true
-    },
-    {
-      "method": "POST",
-      "path": "/v1/ui/v2/marketplace/publish",
-      "handler_name": "publish_v2_marketplace",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [
-        "customization_v2.rs:26"
-      ],
-      "client_wired_at_baseline": true
-    },
-    {
-      "method": "GET",
-      "path": "/v1/ui/v2/reference-extensions",
-      "handler_name": "list_reference_extensions",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [
-        "customization_v2.rs:14"
-      ],
-      "client_wired_at_baseline": true
-    },
-    {
-      "method": "GET",
-      "path": "/v1/ui/v2/releases",
-      "handler_name": "list_v2_releases",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [
-        "customization_v2.rs:15"
-      ],
-      "client_wired_at_baseline": true
-    },
-    {
-      "method": "POST",
-      "path": "/v1/ui/v2/releases",
-      "handler_name": "create_v2_release",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [
-        "customization_v2.rs:15"
-      ],
-      "client_wired_at_baseline": true
-    },
-    {
-      "method": "POST",
-      "path": "/v1/ui/v2/releases/import",
-      "handler_name": "import_v2_release",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [
-        "customization_v2.rs:24"
-      ],
-      "client_wired_at_baseline": true
-    },
-    {
-      "method": "POST",
-      "path": "/v1/ui/v2/releases/{release_id}/activate",
-      "handler_name": "activate_v2_release",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [
-        "customization_v2.rs:19",
-        "customization_v2.rs:40"
-      ],
-      "client_wired_at_baseline": true
-    },
-    {
-      "method": "POST",
-      "path": "/v1/ui/v2/releases/{release_id}/approve",
-      "handler_name": "approve_v2_release",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [
-        "customization_v2.rs:35"
-      ],
-      "client_wired_at_baseline": true
-    },
-    {
-      "method": "GET",
-      "path": "/v1/ui/v2/releases/{release_id}/export",
-      "handler_name": "export_v2_release",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [
-        "customization_v2.rs:70"
-      ],
-      "client_wired_at_baseline": true
-    },
-    {
-      "method": "POST",
-      "path": "/v1/ui/v2/releases/{release_id}/revoke",
-      "handler_name": "revoke_v2_release",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [
-        "customization_v2.rs:65"
-      ],
-      "client_wired_at_baseline": true
-    },
-    {
-      "method": "POST",
-      "path": "/v1/ui/v2/rollback",
-      "handler_name": "rollback_v2",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [
-        "customization_v2.rs:21"
-      ],
-      "client_wired_at_baseline": true
-    },
-    {
-      "method": "GET",
-      "path": "/v1/ui/v2/state",
-      "handler_name": "get_v2_state",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [
-        "customization_v2.rs:13",
-        "customization_v2.rs:16"
-      ],
-      "client_wired_at_baseline": true
-    },
-    {
-      "method": "POST",
-      "path": "/v1/ui/v2/studio/generate",
-      "handler_name": "studio_generate_v2",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [
-        "customization_v2.rs:22"
-      ],
-      "client_wired_at_baseline": true
-    },
-    {
-      "method": "POST",
-      "path": "/v1/ui/v2/studio/patch",
-      "handler_name": "studio_patch_v2",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [
-        "customization_v2.rs:23"
-      ],
-      "client_wired_at_baseline": true
-    },
-    {
-      "method": "GET",
-      "path": "/v1/watches",
-      "handler_name": "list_watches",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [
-        "product_http.rs:962",
-        "product_http.rs:968",
-        "routes.rs:28"
-      ],
-      "client_wired_at_baseline": true
-    },
-    {
-      "method": "POST",
-      "path": "/v1/watches",
-      "handler_name": "create_watch",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [
-        "product_http.rs:962",
-        "product_http.rs:968",
-        "routes.rs:28"
-      ],
-      "client_wired_at_baseline": true
+      "category": "user_facing_public_v1"
     },
     {
       "method": "DELETE",
       "path": "/v1/watches/{watch_id}",
-      "handler_name": "deactivate_watch",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [
-        "product_http.rs:998"
-      ],
-      "client_wired_at_baseline": true
-    },
-    {
-      "method": "GET",
-      "path": "/v1/watches/{watch_id}/changes",
-      "handler_name": "get_watch_changes",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [],
-      "client_wired_at_baseline": false
-    },
-    {
-      "method": "POST",
-      "path": "/v1/watches/{watch_id}/changes/evaluate",
-      "handler_name": "evaluate_watch_change",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [],
-      "client_wired_at_baseline": false
-    },
-    {
-      "method": "POST",
-      "path": "/v1/watches/{watch_id}/changes/preview",
-      "handler_name": "preview_watch_change",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [],
-      "client_wired_at_baseline": false
-    },
-    {
-      "method": "POST",
-      "path": "/v1/watches/{watch_id}/changes/rebaseline",
-      "handler_name": "rebaseline_watch_change",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [],
-      "client_wired_at_baseline": false
-    },
-    {
-      "method": "POST",
-      "path": "/v1/watches/{watch_id}/pause",
-      "handler_name": "pause_watch",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [],
-      "client_wired_at_baseline": false
-    },
-    {
-      "method": "POST",
-      "path": "/v1/watches/{watch_id}/resume",
-      "handler_name": "resume_watch",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [],
-      "client_wired_at_baseline": false
-    },
-    {
-      "method": "POST",
-      "path": "/v1/watches/{watch_id}/retire",
-      "handler_name": "retire_watch",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [],
-      "client_wired_at_baseline": false
-    },
-    {
-      "method": "POST",
-      "path": "/v1/watches/{watch_id}/trigger",
-      "handler_name": "trigger_watch",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [],
-      "client_wired_at_baseline": false
-    },
-    {
-      "method": "GET",
-      "path": "/v1/web-extraction/artifacts",
-      "handler_name": "list_artifacts",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [
-        "routes.rs:276"
-      ],
-      "client_wired_at_baseline": true
-    },
-    {
-      "method": "POST",
-      "path": "/v1/web-extraction/artifacts",
-      "handler_name": "admit_artifact",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [
-        "routes.rs:276"
-      ],
-      "client_wired_at_baseline": true
+      "category": "user_facing_public_v1"
     },
     {
       "method": "DELETE",
       "path": "/v1/web-extraction/artifacts/{artifact_id}",
-      "handler_name": "delete_artifact",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [],
-      "client_wired_at_baseline": false
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "GET",
+      "path": "/.well-known/aiagent-md",
+      "category": "root_or_alias"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/marketplace/items",
+      "category": "root_or_alias"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/marketplace/items/{item_id}",
+      "category": "root_or_alias"
+    },
+    {
+      "method": "GET",
+      "path": "/docs",
+      "category": "root_or_alias"
+    },
+    {
+      "method": "GET",
+      "path": "/docs/oauth2-redirect",
+      "category": "root_or_alias"
+    },
+    {
+      "method": "GET",
+      "path": "/healthz",
+      "category": "internal_admin_ops"
+    },
+    {
+      "method": "GET",
+      "path": "/metrics",
+      "category": "internal_admin_ops"
+    },
+    {
+      "method": "GET",
+      "path": "/openapi.json",
+      "category": "root_or_alias"
+    },
+    {
+      "method": "GET",
+      "path": "/readyz",
+      "category": "internal_admin_ops"
+    },
+    {
+      "method": "GET",
+      "path": "/recovery",
+      "category": "root_or_alias"
+    },
+    {
+      "method": "GET",
+      "path": "/redoc",
+      "category": "root_or_alias"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/artifacts/generated",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/artifacts/generated/capabilities",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/artifacts/generated/{artifact_id}",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/artifacts/generated/{artifact_id}/compare",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/artifacts/generated/{artifact_id}/download",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/artifacts/generated/{artifact_id}/preview",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/asr/capabilities",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/asr/config",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/asr/health",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/asr/jobs/{job_id}",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/asr/jobs/{job_id}/events",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/asr/metrics",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/asr/models",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/asr/transcriptions/{job_id}",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/auth/session",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/browser/learned-actions",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/browser/sessions",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/browser/sessions/{session_id}/live-observation",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/browser/sessions/{session_id}/observation",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/browser/sessions/{session_id}/observations/{subscription_id}",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/browser/sessions/{session_id}/takeover/status",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/campaigns",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/campaigns/{campaign_id}",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/campaigns/{campaign_id}/events/stream",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/channels/telegram/status",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/connectors/providers",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/connectors/providers/{provider_id}",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/connectors/providers/{provider_id}/oauth/callback",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/connectors/x/{path:path}",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/development/cross-repo/plans/{plan_id}",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/development/cycles",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/development/cycles/{cycle_id}",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/development/cycles/{cycle_id}/debug-evidence",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/development/cycles/{cycle_id}/perf-benchmarks",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/development/cycles/{cycle_id}/reviews",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/development/env-templates/{template_id}",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/development/projects",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/development/projects/{project_id}",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/development/projects/{project_id}/cycles/{cycle_id}/ntlint/candidates",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/development/projects/{project_id}/cycles/{cycle_id}/ntlint/history",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/development/projects/{project_id}/integration-receipts",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/development/projects/{project_id}/review-preferences",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/devices",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/devices/artifacts/{artifact_id}",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/devices/capabilities",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/devices/handoffs/{task_id}",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/devices/{device_id}",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/devices/{device_id}/dispatches",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/events/capabilities",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/events/subscriptions",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/events/subscriptions/{subscription_id}",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/events/subscriptions/{subscription_id}/deliveries",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/extensions/hooks",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/extensions/plugins",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/extensions/plugins/publisher-keys",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/extensions/recipes",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/extensions/skills/installations",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/extensions/skills/installations/{installation_id}",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/extensions/skills/installations/{installation_id}/history",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/extensions/skills/releases/{release_id}",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/extensions/skills/releases/{release_id}/files",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/extensions/skills/releases/{release_id}/files/{file_path:path}",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/feedback-learning/receipts",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/feedback-learning/resolve",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/goals",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/goals/{goal_id}",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/idempotency/receipts/{operation_key}",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/intelligence/analyses/{analysis_id}",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/intelligence/mappings",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/intelligence/radar/frontiers",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/intelligence/radar/{plan_id}",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/intelligence/reliability",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/intelligence/status",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/learning/candidates",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/learning/experiences",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/learning/policy",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/marketplace/items",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/marketplace/items/{item_id}",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/marketplace/jobs/{job_id}",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/marketplace/status",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/mcp/providers",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/mcp/providers/{provider_id}",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/memory/consents",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/memory/consents/{recipient}/revisions",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/memory/managed/approvals",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/memory/semantic/status",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/models",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/models/health",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/multimodal/artifacts/{artifact_id}",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/multimodal/artifacts/{artifact_id}/context",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/multimodal/capabilities",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/multimodal/jobs/{job_id}",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/multimodal/jobs/{job_id}/citations",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/notifications",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/notifications/bindings",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/notifications/{notification_id}/attempts",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/privacy/dsar/{job_id}/download",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/privacy/inventory",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/privacy/jobs",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/privacy/jobs/{job_id}",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/privacy/legal-holds",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/privacy/retention-policies",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/resources",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/schedules",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/schedules/{schedule_id}",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/skills",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/skills/search",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/step4/capabilities",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/system/status",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/tasks",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/tasks/{task_id}",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/tasks/{task_id}/context-policy",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/tasks/{task_id}/events/stream",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/tasks/{task_id}/memory",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/tasks/{task_id}/memory/{memory_id}/revisions",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/tasks/{task_id}/stream",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/tasks/{task_id}/usage",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/ui/activity",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/ui/artifacts",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/ui/channels/{channel_id}/messages",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/ui/channels/{channel_id}/stream",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/ui/channels/{channel_id}/threads",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/ui/chats",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/ui/notes",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/ui/spaces",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/ui/spaces/{space_id}/channels",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/ui/studio/releases",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/ui/studio/releases/{release_id}/export",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/ui/studio/state",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/ui/threads/{thread_id}/messages",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/ui/v2/capabilities/receipts/{operation_key}",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/ui/v2/kv/{extension_id}",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/ui/v2/kv/{extension_id}/{key}",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/ui/v2/marketplace/packages",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/ui/v2/reference-extensions",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/ui/v2/releases",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/ui/v2/releases/{release_id}/export",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/ui/v2/state",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/watches",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/watches/{watch_id}/changes",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/web-extraction/artifacts",
+      "category": "user_facing_public_v1"
     },
     {
       "method": "GET",
       "path": "/v1/web-extraction/artifacts/{artifact_id}",
-      "handler_name": "get_artifact",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [],
-      "client_wired_at_baseline": false
-    },
-    {
-      "method": "POST",
-      "path": "/v1/web-extraction/artifacts/{artifact_id}/extract",
-      "handler_name": "extract_artifact",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [],
-      "client_wired_at_baseline": false
-    },
-    {
-      "method": "POST",
-      "path": "/v1/web-extraction/artifacts/{artifact_id}/revoke",
-      "handler_name": "revoke_artifact",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [],
-      "client_wired_at_baseline": false
+      "category": "user_facing_public_v1"
     },
     {
       "method": "GET",
       "path": "/v1/web-extraction/capabilities",
-      "handler_name": "capabilities",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [],
-      "client_wired_at_baseline": false
-    },
-    {
-      "method": "POST",
-      "path": "/v1/web-extraction/jobs",
-      "handler_name": "create_job",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [],
-      "client_wired_at_baseline": false
+      "category": "user_facing_public_v1"
     },
     {
       "method": "GET",
       "path": "/v1/web-extraction/jobs/{job_id}",
-      "handler_name": "get_job",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [],
-      "client_wired_at_baseline": false
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "PATCH",
+      "path": "/v1/asr/config",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "PATCH",
+      "path": "/v1/events/subscriptions/{subscription_id}",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "PATCH",
+      "path": "/v1/goals/{goal_id}",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "PATCH",
+      "path": "/v1/schedules/{schedule_id}",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "PATCH",
+      "path": "/v1/tasks/{task_id}/memory/{memory_id}",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "PATCH",
+      "path": "/v1/ui/channels/{channel_id}",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "PATCH",
+      "path": "/v1/ui/chats/{chat_id}",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "PATCH",
+      "path": "/v1/ui/notes/{note_id}",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "PATCH",
+      "path": "/v1/ui/spaces/{space_id}",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "POST",
+      "path": "/api/channels/telegram/{bot_ref}/webhook",
+      "category": "webhook_ingress"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/approvals/{approval_id}/decision",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/artifacts/generated",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/artifacts/generated/{artifact_id}/revise",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/artifacts/generated/{artifact_id}/rollback",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/asr/jobs",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/asr/jobs/{job_id}/cancel",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/asr/models/{model_id}/download",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/asr/realtime/ticket",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/asr/transcriptions",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/asr/transcriptions/{job_id}/cancel",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/auth/session",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/browser/learned-actions/{action_id}/revoke",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/browser/sessions/{session_id}/observations",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/browser/sessions/{session_id}/observations/{subscription_id}/close",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/browser/sessions/{session_id}/observations/{subscription_id}/tab",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/browser/sessions/{session_id}/takeover/abort",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/browser/sessions/{session_id}/takeover/authenticate",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/browser/sessions/{session_id}/takeover/complete",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/browser/sessions/{session_id}/takeover/handback",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/browser/sessions/{session_id}/takeover/input",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/browser/sessions/{session_id}/takeover/redeem",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/browser/sessions/{session_id}/takeover/start",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/browser/sessions/{session_id}/takeover/ticket",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/campaigns",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/campaigns/{campaign_id}/{action}",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/channels/telegram/bot/configure",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/channels/telegram/bot/revoke",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/channels/telegram/bot/webhook/register",
+      "category": "webhook_ingress"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/channels/telegram/inbound",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/channels/telegram/pairing/challenge",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/channels/telegram/pairing/complete",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/channels/telegram/pairing/revoke",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/connectors/manifests/stage",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/connectors/providers/{provider_id}/activate",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/connectors/providers/{provider_id}/credentials",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/connectors/providers/{provider_id}/disable",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/connectors/providers/{provider_id}/enable",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/connectors/providers/{provider_id}/oauth/callback",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/connectors/providers/{provider_id}/oauth/start",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/connectors/providers/{provider_id}/publish",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/connectors/providers/{provider_id}/review",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/connectors/providers/{provider_id}/revoke",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/connectors/providers/{provider_id}/test",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/connectors/x/{path:path}",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/development/cross-repo/plans",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/development/cycles",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/development/cycles/{cycle_id}/debug",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/development/cycles/{cycle_id}/demo-decision",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/development/cycles/{cycle_id}/design",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/development/cycles/{cycle_id}/design-decision",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/development/cycles/{cycle_id}/previews",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/development/cycles/{cycle_id}/stop",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/development/env-templates",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/development/previews/{lease_id}/commands",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/development/projects",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/development/projects/{project_id}/cycles/{cycle_id}/ntlint/dry-run",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/development/projects/{project_id}/cycles/{cycle_id}/ntlint/dry-run/user-request",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/development/projects/{project_id}/cycles/{cycle_id}/ntlint/scan",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/development/projects/{project_id}/integrations",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/development/projects/{project_id}/review-preferences",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/development/projects/{project_id}/review-preferences/{pref_id}/approve",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/development/projects/{project_id}/review-preferences/{pref_id}/revoke",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/development/prs/{pr_record_id}/guardian-check",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/development/prs/{pr_record_id}/reconcile",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/devices/artifacts/{artifact_id}/revoke",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/devices/handoffs",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/devices/handoffs/{task_id}/commit",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/devices/handoffs/{task_id}/prepare",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/devices/handoffs/{task_id}/transfer",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/devices/handoffs/{task_id}/transferred",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/devices/handoffs/{task_id}/unknown",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/devices/pair/approve",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/devices/pair/attach",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/devices/pair/start",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/devices/route",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/devices/{device_id}/artifacts/screenshot",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/devices/{device_id}/capabilities",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/devices/{device_id}/consents",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/devices/{device_id}/emergency-stop",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/devices/{device_id}/pause",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/devices/{device_id}/resume",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/devices/{device_id}/revoke",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/events/ingress/{subscription_ref}",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/events/subscriptions",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/events/subscriptions/{subscription_id}/dispatch-pending",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/events/subscriptions/{subscription_id}/dry-run",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/events/subscriptions/{subscription_id}/enable",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/events/subscriptions/{subscription_id}/pause",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/events/subscriptions/{subscription_id}/resume",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/events/subscriptions/{subscription_id}/rotate-secret",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/extensions/hooks",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/extensions/hooks/{hook_id}/disable",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/extensions/hooks/{hook_id}/revoke",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/extensions/plugins/publisher-keys",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/extensions/plugins/publisher-keys/{key_id}/revoke",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/extensions/plugins/publisher-keys/{key_id}/rotate",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/extensions/plugins/quarantine",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/extensions/plugins/{plugin_id}/approve",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/extensions/plugins/{plugin_id}/disable",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/extensions/plugins/{plugin_id}/enable",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/extensions/plugins/{plugin_id}/install",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/extensions/plugins/{plugin_id}/revoke",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/extensions/plugins/{plugin_id}/rollback",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/extensions/recipes",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/extensions/recipes/{recipe_id}/approve",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/extensions/recipes/{recipe_id}/enable",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/extensions/recipes/{recipe_id}/revoke",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/extensions/skills/approvals",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/extensions/skills/ingest",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/extensions/skills/ingest-source",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/extensions/skills/installations/{installation_id}/disable",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/extensions/skills/installations/{installation_id}/enable",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/extensions/skills/installations/{installation_id}/pin",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/extensions/skills/installations/{installation_id}/remove",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/extensions/skills/installations/{installation_id}/revoke",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/extensions/skills/installations/{installation_id}/rollback",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/extensions/skills/installations/{installation_id}/update",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/extensions/skills/releases/{release_id}/install",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/feedback-learning",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/feedback-learning/erase",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/feedback-learning/undo",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/goals",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/goals/{goal_id}/cancel",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/goals/{goal_id}/pause",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/goals/{goal_id}/resume",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/goals/{goal_id}/steer",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/intelligence/analyze",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/intelligence/mappings/{mapping_id}/override",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/intelligence/radar/autonomous",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/intelligence/radar/plan",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/intelligence/x-research",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/learning/candidates/generate",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/learning/candidates/{candidate_id}/approve",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/learning/candidates/{candidate_id}/evaluate",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/learning/candidates/{candidate_id}/promote",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/learning/candidates/{candidate_id}/rollback",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/marketplace/jobs/{job_id}/cancel",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/marketplace/skills/stage",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/mcp/providers",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/mcp/providers/discover",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/mcp/providers/{provider_id}/approve",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/mcp/providers/{provider_id}/credentials",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/mcp/providers/{provider_id}/disable",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/mcp/providers/{provider_id}/discover",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/mcp/providers/{provider_id}/enable",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/mcp/providers/{provider_id}/pin",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/mcp/providers/{provider_id}/revoke",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/mcp/providers/{provider_id}/upgrade",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/memory/consents/{recipient}",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/memory/managed/approvals/{approval_id}/review",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/memory/managed/extract",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/memory/managed/retrieve",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/memory/semantic/reindex",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/multimodal/artifacts/{artifact_id}/answer",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/multimodal/artifacts/{artifact_id}/jobs",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/multimodal/jobs/{job_id}/cancel",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/multimodal/jobs/{job_id}/run",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/multimodal/maintenance/purge",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/multimodal/uploads",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/multimodal/uploads/{upload_id}/complete",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/multimodal/vision/consents",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/notifications",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/notifications/bindings",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/notifications/bindings/{binding_id}/consent",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/notifications/bindings/{binding_id}/opt-out",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/notifications/digest/flush",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/notifications/dispatch",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/notifications/evaluate",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/notifications/{notification_id}/read",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/notifications/{notification_id}/reconcile",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/privacy/dsar/export",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/privacy/dsar/{job_id}/cancel",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/privacy/erasure/preview",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/privacy/erasure/{job_id}/confirm",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/privacy/erasure/{job_id}/resume",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/privacy/legal-holds",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/privacy/legal-holds/{hold_id}/release",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/privacy/retention-gc/run",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/schedules",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/schedules/{schedule_id}/disable",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/schedules/{schedule_id}/pause",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/schedules/{schedule_id}/resume",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/tasks",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/tasks/{task_id}/cancel",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/tasks/{task_id}/memory",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/tasks/{task_id}/memory/source",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/tasks/{task_id}/pause",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/tasks/{task_id}/resume",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/tasks/{task_id}/steer",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/ui/channels/{channel_id}/messages",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/ui/channels/{channel_id}/proposals",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/ui/channels/{channel_id}/studio-reply",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/ui/channels/{channel_id}/threads",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/ui/chats",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/ui/notes",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/ui/proposals/{proposal_id}/accept",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/ui/proposals/{proposal_id}/dismiss",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/ui/spaces",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/ui/spaces/{space_id}/channels",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/ui/studio/generate",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/ui/studio/releases/{release_id}/activate",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/ui/studio/releases/{release_id}/approve",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/ui/studio/releases/{release_id}/disable",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/ui/studio/releases/{release_id}/install",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/ui/studio/releases/{release_id}/quarantine",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/ui/studio/releases/{release_id}/revoke",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/ui/studio/rollback",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/ui/studio/space-proposal",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/ui/threads/{thread_id}/messages",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/ui/v2/capabilities/confirm",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/ui/v2/capabilities/execute",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/ui/v2/capabilities/reconcile",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/ui/v2/compose/preview",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/ui/v2/devices/sync",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/ui/v2/extensions/{extension_id}/disable",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/ui/v2/extensions/{extension_id}/quarantine",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/ui/v2/extensions/{extension_id}/uninstall",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/ui/v2/lkg/promote",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/ui/v2/marketplace/packages/{package_id}/install",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/ui/v2/marketplace/publish",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/ui/v2/releases",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/ui/v2/releases/import",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/ui/v2/releases/{release_id}/activate",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/ui/v2/releases/{release_id}/approve",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/ui/v2/releases/{release_id}/revoke",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/ui/v2/rollback",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/ui/v2/studio/generate",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/ui/v2/studio/patch",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/watches",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/watches/{watch_id}/changes/evaluate",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/watches/{watch_id}/changes/preview",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/watches/{watch_id}/changes/rebaseline",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/watches/{watch_id}/pause",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/watches/{watch_id}/resume",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/watches/{watch_id}/retire",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/watches/{watch_id}/trigger",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/web-extraction/artifacts",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/web-extraction/artifacts/{artifact_id}/extract",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/web-extraction/artifacts/{artifact_id}/revoke",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/web-extraction/jobs",
+      "category": "user_facing_public_v1"
     },
     {
       "method": "POST",
       "path": "/v1/web-extraction/jobs/{job_id}/cancel",
-      "handler_name": "cancel_job",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [],
-      "client_wired_at_baseline": false
+      "category": "user_facing_public_v1"
     },
     {
       "method": "POST",
       "path": "/v1/web-extraction/jobs/{job_id}/run",
-      "handler_name": "run_job",
-      "route_type": "APIRoute",
-      "category": "user_facing",
-      "client_transport_refs": [],
-      "client_wired_at_baseline": false
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "PUT",
+      "path": "/v1/connectors/x/{path:path}",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "PUT",
+      "path": "/v1/learning/policy",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "PUT",
+      "path": "/v1/multimodal/uploads/{upload_id}/chunks/{index}",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "PUT",
+      "path": "/v1/privacy/retention-policies",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "PUT",
+      "path": "/v1/tasks/{task_id}/context-policy",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "PUT",
+      "path": "/v1/ui/v2/kv/{extension_id}/{key}",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "WS",
+      "path": "/v1/asr/realtime",
+      "category": "user_facing_public_v1"
+    },
+    {
+      "method": "WS",
+      "path": "/v1/browser/sessions/{session_id}/observations/{subscription_id}/frames",
+      "category": "user_facing_public_v1"
     }
   ]
 }

@@ -1,0 +1,37 @@
+{
+  "schema_version": "wave5.workstream_e2e.v1",
+  "workstream": "I-A",
+  "branch": "integration/camp-i-auth-browser-transport",
+  "pr": "#198",
+  "merged_tip_sha": "2659bc5c89ce7ca8403f596ca2f8bda0bf39010a",
+  "final_code_sha": "394c8f76a209073d65a95a9886d59b8cfa695159",
+  "owned_findings": [
+    "SPEC-GAP-0083",
+    "SPEC-GAP-0084",
+    "SPEC-GAP-0090"
+  ],
+  "status": "CLOSED_CODE_VERIFIED",
+  "evidence": {
+    "route_drift_gate": {
+      "test_file": "backend/tests/test_client_route_drift.py",
+      "baseline_mismatches": 33,
+      "final_mismatches": 0,
+      "result": "PASS (3/3)"
+    },
+    "rust_tests": [
+      "client-transport: 50/50 PASS (including browser_observe_transport_tests, universal_connectivity_tests, product_transport_tests, privacy_transport_tests, remote_devices_transport_tests)",
+      "client-runtime: 16/16 PASS (observe lifecycle epoch/revocation fencing, universal_connectivity_runtime_tests)",
+      "client-app-desktop: observe_panel::i18n_tests + product_bridge epoch/401/403 remote-revoke cleanup PASS"
+    ],
+    "backend_integrated_journeys": [
+      "backend/tests/test_wave5_integrated_user_journeys.py::test_journey_1_auth_session_revoke_and_workspace_switch PASS",
+      "backend/tests/test_wave5_integrated_user_journeys.py::test_journey_2_chat_approval_browser_observe_and_takeover PASS",
+      "backend/tests/test_wave5_integrated_user_journeys.py::test_journey_6_multi_tenant_fault_recovery_and_bounded_errors PASS"
+    ],
+    "round1_remediation_verified": [
+      "P1-001: 401/403 remote-revoke credential purge + SwitchServerOrWorkspace min_session_epoch atomic fetch_max & observe_lifecycle.on_session_epoch_changed",
+      "P1-002: Manual fmt::Debug redacting text and key on TakeoverInputRequestDto",
+      "P1-003: Full UiLocale::Ja and UiLocale::En localization in observe_panel.rs"
+    ]
+  }
+}
