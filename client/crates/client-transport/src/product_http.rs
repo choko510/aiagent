@@ -339,6 +339,12 @@ impl ProductClient {
         }
     }
 
+    /// Returns the attached OS/platform `SecretStore` if configured.
+    #[must_use]
+    pub fn secret_store(&self) -> Option<&Arc<dyn SecretStore>> {
+        self.secret_store.as_ref()
+    }
+
     /// Restores credentials from the attached `SecretStore` into memory.
     pub fn restore_credentials_from_store(&self) -> Result<bool, TransportError> {
         let Some(ref store) = self.secret_store else {
@@ -544,9 +550,9 @@ impl ProductClient {
     // Auth / Session
     // -----------------------------------------------------------------------
 
-    /// `POST /v1/auth/login` — exchanges token for session cookie + CSRF token.
+    /// `POST /v1/auth/session` — exchanges token for session cookie + CSRF token.
     pub fn login(&self, req: &LoginRequestDto) -> Result<AuthSessionDto, TransportError> {
-        self.login_at_endpoint("/v1/auth/login", req)
+        self.login_at_endpoint("/v1/auth/session", req)
     }
 
     /// `POST /v1/auth/session` — Spaces V8 backend session creation route.
@@ -737,13 +743,13 @@ impl ProductClient {
         Ok(env.channel)
     }
 
-    /// `POST /v1/channels` — standalone channel/chat creation alias.
+    /// `POST /v1/ui/chats` — standalone channel/chat creation.
     pub fn create_standalone_channel(
         &self,
         req: &CreateChannelRequest,
     ) -> Result<ChannelDto, TransportError> {
         let env: ChannelEnvelope = self.post_json(
-            "/v1/channels",
+            "/v1/ui/chats",
             req,
             None,
             "channels.create_standalone",
@@ -1632,7 +1638,7 @@ impl ProductClient {
         self.get_json(&format!("/v1/privacy/dsar/{job_id}/download"))
     }
 
-    /// `POST /v1/privacy/erasure/{job_id}/retry`
+    /// `POST /v1/privacy/erasure/{job_id}/resume`
     pub fn retry_privacy_erasure(
         &self,
         job_id: &str,
@@ -1641,7 +1647,7 @@ impl ProductClient {
         validate_path_id(job_id, "job_id")?;
         let empty = serde_json::json!({});
         self.post_json(
-            &format!("/v1/privacy/erasure/{job_id}/retry"),
+            &format!("/v1/privacy/erasure/{job_id}/resume"),
             &empty,
             idempotency_key,
             "privacy.erasure.retry",
@@ -1678,6 +1684,257 @@ impl ProductClient {
             idempotency_key,
             "privacy.retention_gc.run",
             true,
+        )
+    }
+
+    // -----------------------------------------------------------------------
+    // Browser Live Observation & Takeover (`/v1/browser/sessions/*`)
+    // -----------------------------------------------------------------------
+
+    /// `GET /v1/browser/sessions/{session_id}/live-observation`
+    pub fn get_live_observation_status(
+        &self,
+        session_id: &str,
+    ) -> Result<crate::observe_ws::LiveObservationStatusDto, TransportError> {
+        validate_path_id(session_id, "session_id")?;
+        self.get_json(&format!("/v1/browser/sessions/{session_id}/live-observation"))
+    }
+
+    /// `GET /v1/browser/sessions/{session_id}/observation`
+    pub fn get_browser_observation(&self, session_id: &str) -> Result<Value, TransportError> {
+        validate_path_id(session_id, "session_id")?;
+        self.get_json(&format!("/v1/browser/sessions/{session_id}/observation"))
+    }
+
+    /// `POST /v1/browser/sessions/{session_id}/observations`
+    pub fn create_observation(
+        &self,
+        session_id: &str,
+        req: &crate::observe_ws::CreateObservationRequestDto,
+        idempotency_key: Option<&str>,
+    ) -> Result<crate::observe_ws::CreateObservationResponseDto, TransportError> {
+        validate_path_id(session_id, "session_id")?;
+        self.post_json(
+            &format!("/v1/browser/sessions/{session_id}/observations"),
+            req,
+            idempotency_key,
+            "browser.observe.create",
+            true,
+        )
+    }
+
+    /// `GET /v1/browser/sessions/{session_id}/observations/{subscription_id}`
+    pub fn get_observation_subscription(
+        &self,
+        session_id: &str,
+        subscription_id: &str,
+    ) -> Result<crate::observe_ws::ObservationSubscriptionDto, TransportError> {
+        validate_path_id(session_id, "session_id")?;
+        validate_path_id(subscription_id, "subscription_id")?;
+        self.get_json(&format!(
+            "/v1/browser/sessions/{session_id}/observations/{subscription_id}"
+        ))
+    }
+
+    /// `POST /v1/browser/sessions/{session_id}/observations/{subscription_id}/tab`
+    pub fn switch_observation_tab(
+        &self,
+        session_id: &str,
+        subscription_id: &str,
+        tab_id: &str,
+    ) -> Result<crate::observe_ws::SwitchObservationTabResponseDto, TransportError> {
+        validate_path_id(session_id, "session_id")?;
+        validate_path_id(subscription_id, "subscription_id")?;
+        let req = crate::observe_ws::SwitchObservationTabRequestDto {
+            tab_id: tab_id.to_string(),
+        };
+        self.post_json(
+            &format!("/v1/browser/sessions/{session_id}/observations/{subscription_id}/tab"),
+            &req,
+            None,
+            "browser.observe.switch_tab",
+            false,
+        )
+    }
+
+    /// `POST /v1/browser/sessions/{session_id}/observations/{subscription_id}/close`
+    pub fn close_observation(
+        &self,
+        session_id: &str,
+        subscription_id: &str,
+    ) -> Result<crate::observe_ws::CloseObservationResponseDto, TransportError> {
+        validate_path_id(session_id, "session_id")?;
+        validate_path_id(subscription_id, "subscription_id")?;
+        let empty = serde_json::json!({});
+        self.post_json(
+            &format!("/v1/browser/sessions/{session_id}/observations/{subscription_id}/close"),
+            &empty,
+            None,
+            "browser.observe.close",
+            false,
+        )
+    }
+
+    /// Builds the `wss://` (or loopback `ws://`) URL for
+    /// `WS /v1/browser/sessions/{session_id}/observations/{subscription_id}/frames`
+    /// without embedding any credentials in the query string.
+    pub fn observe_frames_ws_url(
+        &self,
+        session_id: &str,
+        subscription_id: &str,
+    ) -> Result<String, TransportError> {
+        validate_path_id(session_id, "session_id")?;
+        validate_path_id(subscription_id, "subscription_id")?;
+        let http_url = self.config.origin.url_for(&format!(
+            "/v1/browser/sessions/{session_id}/observations/{subscription_id}/frames"
+        ));
+        let ws_url = if let Some(rest) = http_url.strip_prefix("https://") {
+            format!("wss://{rest}")
+        } else if let Some(rest) = http_url.strip_prefix("http://") {
+            format!("ws://{rest}")
+        } else {
+            return Err(TransportError::InvalidOrigin(
+                "cannot derive observe WebSocket URL from non-HTTP origin".to_string(),
+            ));
+        };
+        crate::observe_ws::ObserveWsSubprotocolHeader::validate_ws_url(&ws_url)?;
+        Ok(ws_url)
+    }
+
+    /// `GET /v1/browser/sessions/{session_id}/takeover/status`
+    pub fn get_takeover_status(
+        &self,
+        session_id: &str,
+    ) -> Result<crate::observe_ws::TakeoverStatusDto, TransportError> {
+        validate_path_id(session_id, "session_id")?;
+        self.get_json(&format!("/v1/browser/sessions/{session_id}/takeover/status"))
+    }
+
+    /// `POST /v1/browser/sessions/{session_id}/takeover/ticket`
+    pub fn issue_takeover_ticket(
+        &self,
+        session_id: &str,
+        req: &crate::observe_ws::IssueTakeoverTicketRequestDto,
+    ) -> Result<crate::observe_ws::IssueTakeoverTicketResponseDto, TransportError> {
+        validate_path_id(session_id, "session_id")?;
+        self.post_json(
+            &format!("/v1/browser/sessions/{session_id}/takeover/ticket"),
+            req,
+            None,
+            "browser.takeover.ticket",
+            false,
+        )
+    }
+
+    /// `POST /v1/browser/sessions/{session_id}/takeover/redeem`
+    pub fn redeem_takeover_ticket(
+        &self,
+        session_id: &str,
+        req: &crate::observe_ws::RedeemTakeoverTicketRequestDto,
+    ) -> Result<crate::observe_ws::RedeemTakeoverTicketResponseDto, TransportError> {
+        validate_path_id(session_id, "session_id")?;
+        self.post_json(
+            &format!("/v1/browser/sessions/{session_id}/takeover/redeem"),
+            req,
+            None,
+            "browser.takeover.redeem",
+            false,
+        )
+    }
+
+    /// `POST /v1/browser/sessions/{session_id}/takeover/input`
+    pub fn forward_takeover_input(
+        &self,
+        session_id: &str,
+        req: &crate::observe_ws::TakeoverInputRequestDto,
+    ) -> Result<crate::observe_ws::TakeoverInputResponseDto, TransportError> {
+        validate_path_id(session_id, "session_id")?;
+        self.post_json(
+            &format!("/v1/browser/sessions/{session_id}/takeover/input"),
+            req,
+            req.idempotency_key.as_deref(),
+            "browser.takeover.input",
+            true,
+        )
+    }
+
+    /// `POST /v1/browser/sessions/{session_id}/takeover/handback`
+    pub fn handback_takeover_control(
+        &self,
+        session_id: &str,
+        req: &crate::observe_ws::TakeoverHandbackRequestDto,
+    ) -> Result<crate::observe_ws::TakeoverHandbackResponseDto, TransportError> {
+        validate_path_id(session_id, "session_id")?;
+        self.post_json(
+            &format!("/v1/browser/sessions/{session_id}/takeover/handback"),
+            req,
+            None,
+            "browser.takeover.handback",
+            false,
+        )
+    }
+
+    /// `POST /v1/browser/sessions/{session_id}/takeover/start`
+    pub fn start_takeover(
+        &self,
+        session_id: &str,
+        body: &Value,
+    ) -> Result<Value, TransportError> {
+        validate_path_id(session_id, "session_id")?;
+        self.post_json(
+            &format!("/v1/browser/sessions/{session_id}/takeover/start"),
+            body,
+            None,
+            "browser.takeover.start",
+            false,
+        )
+    }
+
+    /// `POST /v1/browser/sessions/{session_id}/takeover/authenticate`
+    pub fn authenticate_takeover(
+        &self,
+        session_id: &str,
+        body: &Value,
+    ) -> Result<Value, TransportError> {
+        validate_path_id(session_id, "session_id")?;
+        self.post_json(
+            &format!("/v1/browser/sessions/{session_id}/takeover/authenticate"),
+            body,
+            None,
+            "browser.takeover.authenticate",
+            false,
+        )
+    }
+
+    /// `POST /v1/browser/sessions/{session_id}/takeover/complete`
+    pub fn complete_takeover(
+        &self,
+        session_id: &str,
+        body: &Value,
+    ) -> Result<Value, TransportError> {
+        validate_path_id(session_id, "session_id")?;
+        self.post_json(
+            &format!("/v1/browser/sessions/{session_id}/takeover/complete"),
+            body,
+            None,
+            "browser.takeover.complete",
+            false,
+        )
+    }
+
+    /// `POST /v1/browser/sessions/{session_id}/takeover/abort`
+    pub fn abort_takeover(
+        &self,
+        session_id: &str,
+        body: &Value,
+    ) -> Result<Value, TransportError> {
+        validate_path_id(session_id, "session_id")?;
+        self.post_json(
+            &format!("/v1/browser/sessions/{session_id}/takeover/abort"),
+            body,
+            None,
+            "browser.takeover.abort",
+            false,
         )
     }
 

@@ -136,7 +136,11 @@ impl ObserveFrameMeta {
         match self.privacy_state.as_deref() {
             Some(state) => {
                 let upper = state.to_ascii_uppercase();
-                upper != "CLEAR" && upper != "OK" && upper != "VISIBLE" && !upper.is_empty()
+                upper != "CLEAR"
+                    && upper != "ALLOW"
+                    && upper != "OK"
+                    && upper != "VISIBLE"
+                    && !upper.is_empty()
             }
             None => false,
         }
@@ -396,6 +400,16 @@ impl ObserveFrameDecoder {
                     ));
                 }
             }
+            "image/webp" => {
+                if image_slice.len() < 12
+                    || &image_slice[..4] != b"RIFF"
+                    || &image_slice[8..12] != b"WEBP"
+                {
+                    return Err(TransportError::ObserveFrameError(
+                        "observe frame image payload is not a valid WebP".to_string(),
+                    ));
+                }
+            }
             other => {
                 return Err(TransportError::ObserveFrameError(format!(
                     "unsupported observe image mime_type '{other}'"
@@ -425,4 +439,333 @@ impl ObserveFrameDecoder {
         self.advance_generation(status.session_generation, status.page_generation);
         Ok(status)
     }
+}
+
+// ============================================================================
+// Typed Browser Live Observation & Takeover HTTP DTOs
+// (`backend/packages/api/src/aiagent_api/browser_observe_routes.py`)
+// ============================================================================
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ObserveTabInfoDto {
+    pub tab_id: String,
+    #[serde(default)]
+    pub title: Option<String>,
+    #[serde(default)]
+    pub safe_origin: Option<String>,
+    #[serde(default)]
+    pub active: bool,
+    #[serde(default)]
+    pub page_generation: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LiveObservationStatusDto {
+    #[serde(default)]
+    pub schema_version: Option<String>,
+    pub session_id: String,
+    #[serde(default)]
+    pub task_id: Option<String>,
+    #[serde(default)]
+    pub run_id: Option<String>,
+    #[serde(default)]
+    pub observation_available: bool,
+    #[serde(default)]
+    pub block_reason: Option<String>,
+    #[serde(default)]
+    pub state: Option<String>,
+    #[serde(default)]
+    pub mode: Option<String>,
+    #[serde(default)]
+    pub session_generation: u64,
+    #[serde(default)]
+    pub tabs: Vec<ObserveTabInfoDto>,
+    #[serde(default)]
+    pub active_tab_id: Option<String>,
+    #[serde(default)]
+    pub supported_transports: Vec<String>,
+    #[serde(default)]
+    pub observe_only: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CreateObservationRequestDto {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tab_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fps: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub format: Option<String>,
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CreateObservationResponseDto {
+    #[serde(default)]
+    pub schema_version: Option<String>,
+    pub subscription_id: String,
+    pub session_id: String,
+    pub tab_id: String,
+    #[serde(default)]
+    pub session_generation: u64,
+    #[serde(default)]
+    pub page_generation: u64,
+    #[serde(default)]
+    pub transport: String,
+    #[serde(default)]
+    pub subprotocol: String,
+    pub ws_path: String,
+    pub ticket: String,
+    pub expires_at: String,
+    #[serde(default)]
+    pub observe_only: bool,
+}
+
+impl fmt::Debug for CreateObservationResponseDto {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("CreateObservationResponseDto")
+            .field("subscription_id", &self.subscription_id)
+            .field("session_id", &self.session_id)
+            .field("tab_id", &self.tab_id)
+            .field("session_generation", &self.session_generation)
+            .field("page_generation", &self.page_generation)
+            .field("ws_path", &self.ws_path)
+            .field("ticket", &"<REDACTED>")
+            .field("expires_at", &self.expires_at)
+            .field("observe_only", &self.observe_only)
+            .finish()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ObservationSubscriptionDto {
+    #[serde(default)]
+    pub schema_version: Option<String>,
+    pub subscription_id: String,
+    pub session_id: String,
+    pub tab_id: String,
+    pub state: String,
+    #[serde(default)]
+    pub block_reason: Option<String>,
+    #[serde(default)]
+    pub expires_at: Option<String>,
+    #[serde(default)]
+    pub last_frame_at: Option<String>,
+    #[serde(default)]
+    pub frames_sent: u64,
+    #[serde(default)]
+    pub frames_dropped: u64,
+    #[serde(default)]
+    pub bytes_sent: u64,
+    #[serde(default)]
+    pub observe_only: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SwitchObservationTabRequestDto {
+    pub tab_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SwitchObservationTabResponseDto {
+    #[serde(default)]
+    pub schema_version: Option<String>,
+    pub subscription_id: String,
+    pub session_id: String,
+    pub tab_id: String,
+    #[serde(default)]
+    pub safe_origin: Option<String>,
+    #[serde(default)]
+    pub page_generation: u64,
+    #[serde(default)]
+    pub observe_only: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CloseObservationResponseDto {
+    #[serde(default)]
+    pub schema_version: Option<String>,
+    pub subscription_id: String,
+    pub session_id: String,
+    pub state: String,
+    #[serde(default)]
+    pub observe_only: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IssueTakeoverTicketRequestDto {
+    pub reason: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ttl_seconds: Option<u32>,
+}
+
+impl Default for IssueTakeoverTicketRequestDto {
+    fn default() -> Self {
+        Self {
+            reason: "NEEDS_LOGIN".to_string(),
+            ttl_seconds: None,
+        }
+    }
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IssueTakeoverTicketResponseDto {
+    #[serde(default)]
+    pub schema_version: Option<String>,
+    pub session_id: String,
+    pub ticket_id: String,
+    pub ticket: String,
+    #[serde(default)]
+    pub audience: Option<String>,
+    #[serde(default)]
+    pub reason: Option<String>,
+    pub expires_at: String,
+    #[serde(default)]
+    pub capsolver_policy: Option<String>,
+}
+
+impl fmt::Debug for IssueTakeoverTicketResponseDto {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("IssueTakeoverTicketResponseDto")
+            .field("session_id", &self.session_id)
+            .field("ticket_id", &self.ticket_id)
+            .field("ticket", &"<REDACTED>")
+            .field("audience", &self.audience)
+            .field("reason", &self.reason)
+            .field("expires_at", &self.expires_at)
+            .finish()
+    }
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RedeemTakeoverTicketRequestDto {
+    pub ticket: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lease_ttl_seconds: Option<u32>,
+}
+
+impl fmt::Debug for RedeemTakeoverTicketRequestDto {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("RedeemTakeoverTicketRequestDto")
+            .field("ticket", &"<REDACTED>")
+            .field("lease_ttl_seconds", &self.lease_ttl_seconds)
+            .finish()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RedeemTakeoverTicketResponseDto {
+    #[serde(default)]
+    pub schema_version: Option<String>,
+    pub lease_id: String,
+    #[serde(default)]
+    pub session_id: Option<String>,
+    #[serde(default)]
+    pub mode: Option<String>,
+    #[serde(default)]
+    pub generation: u64,
+    #[serde(default)]
+    pub expires_at: Option<String>,
+    #[serde(default)]
+    pub capsolver_policy: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TakeoverInputRequestDto {
+    pub lease_id: String,
+    pub kind: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub x: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub y: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub selector: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delta_x: Option<i32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delta_y: Option<i32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    #[serde(default)]
+    pub sensitive: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sequence: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub idempotency_key: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TakeoverInputResponseDto {
+    #[serde(default)]
+    pub schema_version: Option<String>,
+    #[serde(default)]
+    pub status: Option<String>,
+    #[serde(default)]
+    pub sequence: Option<u64>,
+    #[serde(default)]
+    pub deduplicated: bool,
+    #[serde(default)]
+    pub input_count: Option<u64>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TakeoverHandbackRequestDto {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lease_id: Option<String>,
+    #[serde(default)]
+    pub storage_state_attached: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TakeoverHandbackResponseDto {
+    #[serde(default)]
+    pub schema_version: Option<String>,
+    #[serde(default)]
+    pub lease_id: Option<String>,
+    #[serde(default)]
+    pub mode: Option<String>,
+    #[serde(default)]
+    pub generation: u64,
+    #[serde(default)]
+    pub state: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TakeoverStatusDto {
+    #[serde(default)]
+    pub schema_version: Option<String>,
+    #[serde(default)]
+    pub session_id: Option<String>,
+    #[serde(default)]
+    pub active: bool,
+    #[serde(default)]
+    pub mode: Option<String>,
+    #[serde(default)]
+    pub lease_id: Option<String>,
+    #[serde(default)]
+    pub generation: u64,
+    #[serde(default)]
+    pub expires_at: Option<String>,
+    #[serde(default)]
+    pub reason: Option<String>,
 }

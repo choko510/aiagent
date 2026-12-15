@@ -54,7 +54,7 @@ use serde::{Deserialize, Serialize};
 use std::path::Path;
 use std::sync::{
     Arc, Mutex,
-    atomic::{AtomicBool, Ordering},
+    atomic::{AtomicBool, AtomicU64, Ordering},
     mpsc::{self, Receiver, Sender},
 };
 use std::thread::{self, JoinHandle};
@@ -72,14 +72,16 @@ pub struct PersistedDesktopUiState {
     pub active_profile_id: Option<String>,
 }
 
-fn desktop_platform_secret_store() -> Option<Arc<dyn client_transport::SecretStore>> {
+pub fn desktop_platform_secret_store() -> Option<Arc<dyn client_transport::SecretStore>> {
     #[cfg(target_os = "windows")]
     {
         crate::windows_secret_store::create_windows_secret_store().ok()
     }
     #[cfg(not(target_os = "windows"))]
     {
-        None
+        Some(Arc::new(
+            client_transport::MemorySecretStore::desktop_fail_closed(),
+        ))
     }
 }
 
@@ -387,6 +389,61 @@ pub enum BridgeCommand {
         session_epoch: u64,
         request: RemoteDeviceActionRequest,
         idempotency_key: String,
+    },
+    /// Restores persisted credentials from the OS `SecretStore` and runs initial sync.
+    RestoreSession {
+        session_epoch: u64,
+        server_url: String,
+        profile_id: Option<String>,
+    },
+    /// Switches active server/workspace, purging stale credentials if requested and rotating identity.
+    SwitchServerOrWorkspace {
+        session_epoch: u64,
+        server_url: String,
+        profile_id: Option<String>,
+        purge_previous_credentials: bool,
+    },
+    /// Browser Live Observation & Takeover lifecycle commands (SPEC-GAP-0084).
+    ObserveCheckStatus {
+        session_epoch: u64,
+        session_id: String,
+    },
+    ObserveStart {
+        session_epoch: u64,
+        session_id: String,
+        task_id: String,
+        tab_id: Option<String>,
+        fps: Option<f32>,
+        format: Option<String>,
+        idempotency_key: Option<String>,
+    },
+    ObserveSwitchTab {
+        session_epoch: u64,
+        session_id: String,
+        subscription_id: String,
+        tab_id: String,
+    },
+    ObserveClose {
+        session_epoch: u64,
+        session_id: String,
+        subscription_id: String,
+    },
+    ObserveTakeoverStart {
+        session_epoch: u64,
+        session_id: String,
+        reason: String,
+        ticket_ttl_seconds: Option<u32>,
+        lease_ttl_seconds: Option<u32>,
+    },
+    ObserveTakeoverInput {
+        session_epoch: u64,
+        session_id: String,
+        request: client_transport::observe_ws::TakeoverInputRequestDto,
+    },
+    ObserveTakeoverHandback {
+        session_epoch: u64,
+        session_id: String,
+        storage_state_attached: bool,
     },
     Shutdown,
 }
@@ -698,17 +755,78 @@ impl BridgeEvent {
     }
 }
 
+#[derive(Debug, Clone)]
+pub enum ObserveBridgeEvent {
+    StatusLoaded {
+        session_epoch: u64,
+        status: client_transport::observe_ws::LiveObservationStatusDto,
+    },
+    SubscriptionStarted {
+        session_epoch: u64,
+        session_id: String,
+        subscription_id: String,
+        tab_id: String,
+        ws_url: String,
+    },
+    TabSwitched {
+        session_epoch: u64,
+        response: client_transport::observe_ws::SwitchObservationTabResponseDto,
+    },
+    SubscriptionClosed {
+        session_epoch: u64,
+        response: client_transport::observe_ws::CloseObservationResponseDto,
+    },
+    TakeoverActive {
+        session_epoch: u64,
+        response: client_transport::observe_ws::RedeemTakeoverTicketResponseDto,
+    },
+    TakeoverInputApplied {
+        session_epoch: u64,
+        response: client_transport::observe_ws::TakeoverInputResponseDto,
+    },
+    TakeoverHandedBack {
+        session_epoch: u64,
+        response: client_transport::observe_ws::TakeoverHandbackResponseDto,
+    },
+}
+
+impl ObserveBridgeEvent {
+    #[must_use]
+    pub fn session_epoch(&self) -> u64 {
+        match self {
+            Self::StatusLoaded { session_epoch, .. }
+            | Self::SubscriptionStarted { session_epoch, .. }
+            | Self::TabSwitched { session_epoch, .. }
+            | Self::SubscriptionClosed { session_epoch, .. }
+            | Self::TakeoverActive { session_epoch, .. }
+            | Self::TakeoverInputApplied { session_epoch, .. }
+            | Self::TakeoverHandedBack { session_epoch, .. } => *session_epoch,
+        }
+    }
+}
+
 pub struct ProductBridge {
     cmd_tx: Sender<BridgeCommand>,
     event_rx: Receiver<(TransportIdentityEnvelope, BridgeEvent)>,
+    observe_event_rx: Receiver<(TransportIdentityEnvelope, ObserveBridgeEvent)>,
     active_identity: Arc<Mutex<TransportIdentityEnvelope>>,
+    min_session_epoch: Arc<AtomicU64>,
     worker_handle: Option<JoinHandle<()>>,
 }
 
 impl ProductBridge {
     pub fn spawn(ctx: egui::Context) -> Self {
+        Self::spawn_with_secret_store(ctx, desktop_platform_secret_store())
+    }
+
+    pub fn spawn_with_secret_store(
+        ctx: egui::Context,
+        secret_store: Option<Arc<dyn client_transport::SecretStore>>,
+    ) -> Self {
         let (cmd_tx, cmd_rx) = mpsc::channel::<BridgeCommand>();
         let (raw_event_tx, event_rx) = mpsc::channel::<(TransportIdentityEnvelope, BridgeEvent)>();
+        let (observe_event_tx, observe_event_rx) =
+            mpsc::channel::<(TransportIdentityEnvelope, ObserveBridgeEvent)>();
         let initial_identity = TransportIdentityEnvelope::new(
             SessionInstanceId::next(),
             TransportInstanceId::next(),
@@ -717,20 +835,38 @@ impl ProductBridge {
         );
         let active_identity = Arc::new(Mutex::new(initial_identity));
         let identity_for_worker = Arc::clone(&active_identity);
+        let min_session_epoch = Arc::new(AtomicU64::new(0));
+        let epoch_for_worker = Arc::clone(&min_session_epoch);
         let event_tx = IdentityEventSender {
             tx: raw_event_tx,
             active_identity: Arc::clone(&active_identity),
             pinned_identity: None,
         };
         let worker_handle = thread::spawn(move || {
-            run_worker_loop(cmd_rx, event_tx, ctx, identity_for_worker);
+            run_worker_loop(
+                cmd_rx,
+                event_tx,
+                observe_event_tx,
+                ctx,
+                identity_for_worker,
+                epoch_for_worker,
+                secret_store,
+            );
         });
         Self {
             cmd_tx,
             event_rx,
+            observe_event_rx,
             active_identity,
+            min_session_epoch,
             worker_handle: Some(worker_handle),
         }
+    }
+
+    /// Returns the minimum accepted `session_epoch` currently enforced by this bridge.
+    #[must_use]
+    pub fn min_session_epoch(&self) -> u64 {
+        self.min_session_epoch.load(Ordering::SeqCst)
     }
 
     /// Returns the active [`TransportIdentityEnvelope`] tracked by this bridge.
@@ -757,6 +893,16 @@ impl ProductBridge {
     pub fn try_recv_events(&self) -> Vec<BridgeEvent> {
         let mut out = Vec::new();
         while let Ok((ev_identity, ev)) = self.event_rx.try_recv() {
+            if self.verify_event_identity(&ev_identity).is_ok() {
+                out.push(ev);
+            }
+        }
+        out
+    }
+
+    pub fn try_recv_observe_events(&self) -> Vec<ObserveBridgeEvent> {
+        let mut out = Vec::new();
+        while let Ok((ev_identity, ev)) = self.observe_event_rx.try_recv() {
             if self.verify_event_identity(&ev_identity).is_ok() {
                 out.push(ev);
             }
@@ -825,12 +971,24 @@ impl IdentityEventSender {
 fn run_worker_loop(
     cmd_rx: Receiver<BridgeCommand>,
     event_tx: IdentityEventSender,
+    observe_event_tx: Sender<(TransportIdentityEnvelope, ObserveBridgeEvent)>,
     ctx: egui::Context,
     active_identity: Arc<Mutex<TransportIdentityEnvelope>>,
+    min_session_epoch: Arc<AtomicU64>,
+    secret_store: Option<Arc<dyn client_transport::SecretStore>>,
 ) {
+    let send_observe = |ev: ObserveBridgeEvent| {
+        let id = active_identity
+            .lock()
+            .expect("product bridge identity mutex poisoned")
+            .clone();
+        let _ = observe_event_tx.send((id, ev));
+    };
     let mut client: Option<Arc<ProductClient>> = None;
     let mut v2_client: Option<Arc<CustomizationV2HttpClient>> = None;
     let mut active_sse_cancel: Option<Arc<AtomicBool>> = None;
+    let mut active_profile_id: Option<String> = None;
+    let mut observe_lifecycle = client_runtime::observe::ObserveSubscriptionLifecycle::new(0, 0);
 
     while let Ok(cmd) = cmd_rx.recv() {
         match cmd {
@@ -870,14 +1028,26 @@ fn run_worker_loop(
                 } else {
                     AuthCredentials::None
                 };
+                if session_epoch < min_session_epoch.load(Ordering::SeqCst) {
+                    continue;
+                }
+                let had_explicit_creds = bearer_token
+                    .as_deref()
+                    .is_some_and(|s| !s.trim().is_empty())
+                    || cookie.as_deref().is_some_and(|s| !s.trim().is_empty());
                 match build_runtime_client_with_store(
                     &server_url,
                     bearer_token,
                     cookie,
                     csrf_token,
-                    desktop_platform_secret_store(),
+                    secret_store.clone(),
                 ) {
                     Ok(c) => {
+                        if !had_explicit_creds {
+                            let _ = c.restore_credentials_from_store();
+                        } else if !matches!(v2_creds, AuthCredentials::None) {
+                            let _ = c.set_credentials(v2_creds.clone());
+                        }
                         v2_client = CustomizationV2HttpClient::new(
                             ProductClientConfig::new(c.origin().clone(), v2_creds.clone()),
                             v2_creds,
@@ -888,6 +1058,7 @@ fn run_worker_loop(
                             cancel.store(true, Ordering::SeqCst);
                         }
                         rotate_bridge_identity(&active_identity, c.origin().origin().to_owned());
+                        observe_lifecycle.on_session_epoch_changed(session_epoch);
                         let c = Arc::new(c);
                         let res = perform_full_sync(&c);
                         match res {
@@ -899,7 +1070,10 @@ fn run_worker_loop(
                                 });
                             }
                             Err(SyncFailure::Unauthenticated(reason)) => {
-                                client = Some(c);
+                                c.purge_credentials();
+                                client = None;
+                                v2_client = None;
+                                rotate_bridge_identity(&active_identity, String::new());
                                 let _ = event_tx.send(BridgeEvent::Unauthenticated {
                                     session_epoch,
                                     reason,
@@ -930,55 +1104,72 @@ fn run_worker_loop(
                 token,
                 ttl_seconds,
             } => {
+                if session_epoch < min_session_epoch.load(Ordering::SeqCst) {
+                    continue;
+                }
                 match build_runtime_client_with_store(
                     &server_url,
                     None,
                     None,
                     None,
-                    desktop_platform_secret_store(),
+                    secret_store.clone(),
                 ) {
                     Ok(c) => {
                         if let Some(cancel) = active_sse_cancel.take() {
                             cancel.store(true, Ordering::SeqCst);
                         }
                         rotate_bridge_identity(&active_identity, c.origin().origin().to_owned());
+                        observe_lifecycle.on_session_epoch_changed(session_epoch);
                         let c = Arc::new(c);
                         let login_bearer = token.clone();
                         let req = LoginRequestDto { token, ttl_seconds };
                         match c.create_session(&req) {
-                            Ok(_) => match perform_full_sync(&c) {
-                                Ok(payload) => {
-                                    let v2_creds = AuthCredentials::bearer(login_bearer.clone())
-                                        .unwrap_or(AuthCredentials::None);
-                                    v2_client = CustomizationV2HttpClient::new(
-                                        ProductClientConfig::new(
-                                            c.origin().clone(),
-                                            v2_creds.clone(),
-                                        ),
-                                        v2_creds,
-                                    )
-                                    .ok()
-                                    .map(Arc::new);
-                                    client = Some(c);
-                                    let _ = event_tx.send(BridgeEvent::LiveSyncCompleted {
-                                        session_epoch,
-                                        payload: Box::new(payload),
-                                    });
+                            Ok(_) => {
+                                if !c.has_credentials()
+                                    && let Ok(bearer_creds) =
+                                        AuthCredentials::bearer(login_bearer.clone())
+                                {
+                                    let _ = c.set_credentials(bearer_creds);
                                 }
-                                Err(SyncFailure::Unauthenticated(reason)) => {
-                                    let _ = event_tx.send(BridgeEvent::Unauthenticated {
-                                        session_epoch,
-                                        reason,
-                                    });
+                                match perform_full_sync(&c) {
+                                    Ok(payload) => {
+                                        let v2_creds =
+                                            AuthCredentials::bearer(login_bearer.clone())
+                                                .unwrap_or(AuthCredentials::None);
+                                        v2_client = CustomizationV2HttpClient::new(
+                                            ProductClientConfig::new(
+                                                c.origin().clone(),
+                                                v2_creds.clone(),
+                                            ),
+                                            v2_creds,
+                                        )
+                                        .ok()
+                                        .map(Arc::new);
+                                        client = Some(c);
+                                        let _ = event_tx.send(BridgeEvent::LiveSyncCompleted {
+                                            session_epoch,
+                                            payload: Box::new(payload),
+                                        });
+                                    }
+                                    Err(SyncFailure::Unauthenticated(reason)) => {
+                                        c.purge_credentials();
+                                        client = None;
+                                        v2_client = None;
+                                        rotate_bridge_identity(&active_identity, String::new());
+                                        let _ = event_tx.send(BridgeEvent::Unauthenticated {
+                                            session_epoch,
+                                            reason,
+                                        });
+                                    }
+                                    Err(SyncFailure::Transport(err)) => {
+                                        let _ = event_tx.send(BridgeEvent::Error {
+                                            session_epoch,
+                                            context: "login_sync".to_string(),
+                                            message: err.to_string(),
+                                        });
+                                    }
                                 }
-                                Err(SyncFailure::Transport(err)) => {
-                                    let _ = event_tx.send(BridgeEvent::Error {
-                                        session_epoch,
-                                        context: "login_sync".to_string(),
-                                        message: err.to_string(),
-                                    });
-                                }
-                            },
+                            }
                             Err(err) => {
                                 let _ = event_tx.send(BridgeEvent::Unauthenticated {
                                     session_epoch,
@@ -2257,15 +2448,399 @@ fn run_worker_loop(
                 if let Some(cancel) = active_sse_cancel.take() {
                     cancel.store(true, Ordering::SeqCst);
                 }
-                if let Some(c) = &client {
+                if let Some(c) = client.take() {
                     let _ = c.logout();
-                    let _ = c.set_credentials(AuthCredentials::None);
+                    c.purge_credentials();
                     rotate_bridge_identity(&active_identity, c.origin().origin().to_owned());
                 } else {
+                    if let Some(ref store) = secret_store {
+                        let _ = client_transport::secret_store::purge_profile_credentials(
+                            store.as_ref(),
+                            active_profile_id.as_deref(),
+                        );
+                    }
                     rotate_bridge_identity(&active_identity, String::new());
                 }
+                v2_client = None;
+                observe_lifecycle.on_session_epoch_changed(session_epoch.saturating_add(1));
+                min_session_epoch.fetch_max(session_epoch.saturating_add(1), Ordering::SeqCst);
                 let _ = event_tx.send(BridgeEvent::LoggedOut { session_epoch });
                 ctx.request_repaint();
+            }
+            BridgeCommand::RestoreSession {
+                session_epoch,
+                server_url,
+                profile_id,
+            } => {
+                if session_epoch < min_session_epoch.load(Ordering::SeqCst) {
+                    continue;
+                }
+                match build_runtime_client_with_store(
+                    &server_url,
+                    None,
+                    None,
+                    None,
+                    secret_store.clone(),
+                ) {
+                    Ok(mut c) => {
+                        if let Some(ref pid) = profile_id {
+                            let mut cfg = ProductClientConfig::new(
+                                c.origin().clone(),
+                                AuthCredentials::None,
+                            )
+                            .with_profile_id(pid.clone());
+                            cfg.redirect_policy = client_transport::RedirectPolicy::Forbid;
+                            if let Ok(profiled) =
+                                ProductClient::with_secret_store(cfg, secret_store.clone())
+                            {
+                                c = profiled;
+                            }
+                        }
+                        if let Some(cancel) = active_sse_cancel.take() {
+                            cancel.store(true, Ordering::SeqCst);
+                        }
+                        active_profile_id = profile_id;
+                        rotate_bridge_identity(&active_identity, c.origin().origin().to_owned());
+                        observe_lifecycle.on_session_epoch_changed(session_epoch);
+                        match c.restore_credentials_from_store() {
+                            Ok(true) => {
+                                let c = Arc::new(c);
+                                match perform_full_sync(&c) {
+                                    Ok(payload) => {
+                                        client = Some(c);
+                                        let _ = event_tx.send(BridgeEvent::LiveSyncCompleted {
+                                            session_epoch,
+                                            payload: Box::new(payload),
+                                        });
+                                    }
+                                    Err(SyncFailure::Unauthenticated(reason)) => {
+                                        // Remote revoke or expired session: purge stale OS credentials and rotate epoch.
+                                        c.purge_credentials();
+                                        client = None;
+                                        v2_client = None;
+                                        rotate_bridge_identity(&active_identity, String::new());
+                                        min_session_epoch.fetch_max(
+                                            session_epoch.saturating_add(1),
+                                            Ordering::SeqCst,
+                                        );
+                                        let _ = event_tx.send(BridgeEvent::Unauthenticated {
+                                            session_epoch,
+                                            reason,
+                                        });
+                                    }
+                                    Err(SyncFailure::Transport(err)) => {
+                                        let _ = event_tx.send(BridgeEvent::Error {
+                                            session_epoch,
+                                            context: "restore_session".to_string(),
+                                            message: err.to_string(),
+                                        });
+                                    }
+                                }
+                            }
+                            Ok(false) => {
+                                client = None;
+                                v2_client = None;
+                                let _ = event_tx.send(BridgeEvent::Unauthenticated {
+                                    session_epoch,
+                                    reason: "no persisted credentials in OS secret store"
+                                        .to_string(),
+                                });
+                            }
+                            Err(err) => {
+                                client = None;
+                                v2_client = None;
+                                let _ = event_tx.send(BridgeEvent::Error {
+                                    session_epoch,
+                                    context: "restore_session_store".to_string(),
+                                    message: err.to_string(),
+                                });
+                            }
+                        }
+                    }
+                    Err(err) => {
+                        let _ = event_tx.send(BridgeEvent::Error {
+                            session_epoch,
+                            context: "restore_session".to_string(),
+                            message: err.to_string(),
+                        });
+                    }
+                }
+                ctx.request_repaint();
+            }
+            BridgeCommand::SwitchServerOrWorkspace {
+                session_epoch,
+                server_url,
+                profile_id,
+                purge_previous_credentials,
+            } => {
+                if session_epoch < min_session_epoch.load(Ordering::SeqCst) {
+                    continue;
+                }
+                if let Some(cancel) = active_sse_cancel.take() {
+                    cancel.store(true, Ordering::SeqCst);
+                }
+                if let Some(prev) = client.take()
+                    && purge_previous_credentials
+                {
+                    prev.purge_credentials();
+                } else if purge_previous_credentials
+                    && let Some(ref store) = secret_store
+                {
+                    let _ = client_transport::secret_store::purge_profile_credentials(
+                        store.as_ref(),
+                        active_profile_id.as_deref(),
+                    );
+                }
+                v2_client = None;
+                min_session_epoch.fetch_max(session_epoch, Ordering::SeqCst);
+                observe_lifecycle.on_session_epoch_changed(session_epoch);
+                active_profile_id = profile_id.clone();
+
+                match build_runtime_client_with_store(
+                    &server_url,
+                    None,
+                    None,
+                    None,
+                    secret_store.clone(),
+                ) {
+                    Ok(mut c) => {
+                        if let Some(ref pid) = profile_id {
+                            let cfg = ProductClientConfig::new(
+                                c.origin().clone(),
+                                AuthCredentials::None,
+                            )
+                            .with_profile_id(pid.clone());
+                            if let Ok(profiled) =
+                                ProductClient::with_secret_store(cfg, secret_store.clone())
+                            {
+                                c = profiled;
+                            }
+                        }
+                        rotate_bridge_identity(&active_identity, c.origin().origin().to_owned());
+                        let restored = c.restore_credentials_from_store().unwrap_or(false);
+                        let c = Arc::new(c);
+                        if restored {
+                            match perform_full_sync(&c) {
+                                Ok(payload) => {
+                                    client = Some(c);
+                                    let _ = event_tx.send(BridgeEvent::LiveSyncCompleted {
+                                        session_epoch,
+                                        payload: Box::new(payload),
+                                    });
+                                }
+                                Err(SyncFailure::Unauthenticated(reason)) => {
+                                    c.purge_credentials();
+                                    client = None;
+                                    let _ = event_tx.send(BridgeEvent::Unauthenticated {
+                                        session_epoch,
+                                        reason,
+                                    });
+                                }
+                                Err(SyncFailure::Transport(err)) => {
+                                    client = Some(c);
+                                    let _ = event_tx.send(BridgeEvent::Error {
+                                        session_epoch,
+                                        context: "switch_server".to_string(),
+                                        message: err.to_string(),
+                                    });
+                                }
+                            }
+                        } else {
+                            client = Some(c);
+                            let _ = event_tx.send(BridgeEvent::LoggedOut { session_epoch });
+                        }
+                    }
+                    Err(err) => {
+                        rotate_bridge_identity(&active_identity, String::new());
+                        let _ = event_tx.send(BridgeEvent::Error {
+                            session_epoch,
+                            context: "switch_server".to_string(),
+                            message: err.to_string(),
+                        });
+                    }
+                }
+                ctx.request_repaint();
+            }
+            BridgeCommand::ObserveCheckStatus {
+                session_epoch,
+                session_id,
+            } => {
+                if session_epoch < min_session_epoch.load(Ordering::SeqCst) {
+                    continue;
+                }
+                if let Some(c) = &client {
+                    match c.get_live_observation_status(&session_id) {
+                        Ok(status) => {
+                            send_observe(ObserveBridgeEvent::StatusLoaded {
+                                session_epoch,
+                                status,
+                            });
+                        }
+                        Err(e) => send_err(&event_tx, session_epoch, "observe_status", e),
+                    }
+                    ctx.request_repaint();
+                }
+            }
+            BridgeCommand::ObserveStart {
+                session_epoch,
+                session_id,
+                task_id,
+                tab_id,
+                fps,
+                format,
+                idempotency_key,
+            } => {
+                if session_epoch < min_session_epoch.load(Ordering::SeqCst) {
+                    continue;
+                }
+                if let Some(c) = &client {
+                    observe_lifecycle.session_epoch = session_epoch;
+                    match observe_lifecycle.create_subscription(
+                        c,
+                        &session_id,
+                        &task_id,
+                        tab_id.as_deref(),
+                        fps,
+                        format.as_deref(),
+                        idempotency_key.as_deref(),
+                    ) {
+                        Ok(req) => {
+                            send_observe(ObserveBridgeEvent::SubscriptionStarted {
+                                session_epoch,
+                                session_id: req.session_id,
+                                subscription_id: req.subscription_id,
+                                tab_id: observe_lifecycle
+                                    .active_tab_id
+                                    .clone()
+                                    .unwrap_or_default(),
+                                ws_url: req.ws_url,
+                            });
+                        }
+                        Err(e) => send_err(&event_tx, session_epoch, "observe_start", e),
+                    }
+                    ctx.request_repaint();
+                }
+            }
+            BridgeCommand::ObserveSwitchTab {
+                session_epoch,
+                session_id,
+                subscription_id,
+                tab_id,
+            } => {
+                if session_epoch < min_session_epoch.load(Ordering::SeqCst) {
+                    continue;
+                }
+                if let Some(c) = &client {
+                    observe_lifecycle.session_id = Some(session_id);
+                    observe_lifecycle.subscription_id = Some(subscription_id);
+                    match observe_lifecycle.switch_tab(c, &tab_id) {
+                        Ok(response) => {
+                            send_observe(ObserveBridgeEvent::TabSwitched {
+                                session_epoch,
+                                response,
+                            });
+                        }
+                        Err(e) => send_err(&event_tx, session_epoch, "observe_switch_tab", e),
+                    }
+                    ctx.request_repaint();
+                }
+            }
+            BridgeCommand::ObserveClose {
+                session_epoch,
+                session_id,
+                subscription_id,
+            } => {
+                if session_epoch < min_session_epoch.load(Ordering::SeqCst) {
+                    continue;
+                }
+                if let Some(c) = &client {
+                    observe_lifecycle.session_id = Some(session_id);
+                    observe_lifecycle.subscription_id = Some(subscription_id);
+                    match observe_lifecycle.close_subscription(c) {
+                        Ok(Some(response)) => {
+                            send_observe(ObserveBridgeEvent::SubscriptionClosed {
+                                session_epoch,
+                                response,
+                            });
+                        }
+                        Ok(None) => {}
+                        Err(e) => send_err(&event_tx, session_epoch, "observe_close", e),
+                    }
+                    ctx.request_repaint();
+                }
+            }
+            BridgeCommand::ObserveTakeoverStart {
+                session_epoch,
+                session_id,
+                reason,
+                ticket_ttl_seconds,
+                lease_ttl_seconds,
+            } => {
+                if session_epoch < min_session_epoch.load(Ordering::SeqCst) {
+                    continue;
+                }
+                if let Some(c) = &client {
+                    match observe_lifecycle.start_takeover_handoff(
+                        c,
+                        &session_id,
+                        &reason,
+                        ticket_ttl_seconds,
+                        lease_ttl_seconds,
+                    ) {
+                        Ok(response) => {
+                            send_observe(ObserveBridgeEvent::TakeoverActive {
+                                session_epoch,
+                                response,
+                            });
+                        }
+                        Err(e) => send_err(&event_tx, session_epoch, "observe_takeover_start", e),
+                    }
+                    ctx.request_repaint();
+                }
+            }
+            BridgeCommand::ObserveTakeoverInput {
+                session_epoch,
+                session_id,
+                request,
+            } => {
+                if session_epoch < min_session_epoch.load(Ordering::SeqCst) {
+                    continue;
+                }
+                if let Some(c) = &client {
+                    observe_lifecycle.session_id = Some(session_id);
+                    match observe_lifecycle.send_takeover_input(c, request) {
+                        Ok(response) => {
+                            send_observe(ObserveBridgeEvent::TakeoverInputApplied {
+                                session_epoch,
+                                response,
+                            });
+                        }
+                        Err(e) => send_err(&event_tx, session_epoch, "observe_takeover_input", e),
+                    }
+                    ctx.request_repaint();
+                }
+            }
+            BridgeCommand::ObserveTakeoverHandback {
+                session_epoch,
+                session_id,
+                storage_state_attached,
+            } => {
+                if session_epoch < min_session_epoch.load(Ordering::SeqCst) {
+                    continue;
+                }
+                if let Some(c) = &client {
+                    observe_lifecycle.session_id = Some(session_id);
+                    match observe_lifecycle.handback_takeover(c, storage_state_attached) {
+                        Ok(response) => {
+                            send_observe(ObserveBridgeEvent::TakeoverHandedBack {
+                                session_epoch,
+                                response,
+                            });
+                        }
+                        Err(e) => send_err(&event_tx, session_epoch, "observe_takeover_handback", e),
+                    }
+                    ctx.request_repaint();
+                }
             }
         }
     }
@@ -3656,5 +4231,459 @@ mod tests {
 
         stop.store(true, Ordering::SeqCst);
         let _ = srv_handle.join();
+    }
+
+    #[cfg(feature = "allow-loopback-http")]
+    #[test]
+    fn spec_gap_0083_restart_restore_remote_revoke_and_server_switch_purge() {
+        use client_transport::{MemorySecretStore, SecretStore};
+
+        let store = Arc::new(MemorySecretStore::desktop_fail_closed());
+        let revoked = Arc::new(AtomicBool::new(false));
+        let revoked_srv = Arc::clone(&revoked);
+
+        let (origin, shutdown) = spawn_mock_product_server(move |method, path| {
+            let is_revoked = revoked_srv.load(Ordering::SeqCst);
+            match (method, path) {
+                ("POST", "/v1/auth/session") => (
+                    200,
+                    serde_json::to_vec(&json!({
+                        "authenticated": true,
+                        "authMode": "bearer",
+                        "principalLabel": "desktop-user",
+                        "accountId": "acct-1",
+                        "workspaceId": "ws-1",
+                        "revocationEpoch": 1
+                    }))
+                    .unwrap(),
+                ),
+                ("GET", "/v1/auth/session") if is_revoked => (
+                    401,
+                    serde_json::to_vec(&json!({"error": "session_revoked"})).unwrap(),
+                ),
+                ("GET", "/v1/auth/session") => (
+                    200,
+                    serde_json::to_vec(&json!({
+                        "authenticated": true,
+                        "authMode": "bearer",
+                        "principalLabel": "desktop-user",
+                        "accountId": "acct-1",
+                        "workspaceId": "ws-1",
+                        "revocationEpoch": 1
+                    }))
+                    .unwrap(),
+                ),
+                ("GET", "/v1/ui/spaces")
+                | ("GET", "/v1/ui/chats")
+                | ("GET", "/v1/ui/activity?filter=all&limit=50") => (
+                    200,
+                    serde_json::to_vec(&json!({"items": []})).unwrap(),
+                ),
+                ("GET", "/v1/ui/studio/state") => (
+                    200,
+                    serde_json::to_vec(&json!({
+                        "revocationEpoch": 1,
+                        "policy": {"wasmEnabled": false},
+                        "releases": []
+                    }))
+                    .unwrap(),
+                ),
+                ("DELETE", "/v1/auth/session") => (200, b"{}".to_vec()),
+                _ => (404, b"{}".to_vec()),
+            }
+        });
+
+        // 1. First session: login persists credentials into shared OS SecretStore.
+        {
+            let bridge1 = ProductBridge::spawn_with_secret_store(
+                egui::Context::default(),
+                Some(Arc::clone(&store) as Arc<dyn SecretStore>),
+            );
+            bridge1.send(BridgeCommand::Login {
+                session_epoch: 1,
+                server_url: origin.clone(),
+                token: "persisted-desktop-token".to_string(),
+                ttl_seconds: Some(3600),
+            });
+            let deadline = Instant::now() + Duration::from_secs(3);
+            let mut synced = false;
+            while Instant::now() < deadline && !synced {
+                for ev in bridge1.try_recv_events() {
+                    if matches!(ev, BridgeEvent::LiveSyncCompleted { session_epoch: 1, .. }) {
+                        synced = true;
+                    }
+                }
+                thread::sleep(Duration::from_millis(10));
+            }
+            assert!(synced, "initial login did not complete");
+            assert!(
+                !store.is_empty(),
+                "OS secret store must hold persisted credentials after login"
+            );
+        }
+
+        // 2. Simulated restart: new ProductBridge restores credentials from OS SecretStore.
+        let bridge2 = ProductBridge::spawn_with_secret_store(
+            egui::Context::default(),
+            Some(Arc::clone(&store) as Arc<dyn SecretStore>),
+        );
+        bridge2.send(BridgeCommand::RestoreSession {
+            session_epoch: 2,
+            server_url: origin.clone(),
+            profile_id: None,
+        });
+        let deadline = Instant::now() + Duration::from_secs(3);
+        let mut restored = false;
+        while Instant::now() < deadline && !restored {
+            for ev in bridge2.try_recv_events() {
+                if matches!(ev, BridgeEvent::LiveSyncCompleted { session_epoch: 2, .. }) {
+                    restored = true;
+                }
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert!(restored, "restart RestoreSession must succeed from OS SecretStore");
+
+        // 3. Server/workspace switch purges previous credentials and rotates identity + epoch.
+        let id_before_switch = bridge2.identity_envelope();
+        bridge2.send(BridgeCommand::SwitchServerOrWorkspace {
+            session_epoch: 3,
+            server_url: origin.clone(),
+            profile_id: None,
+            purge_previous_credentials: true,
+        });
+        let deadline = Instant::now() + Duration::from_secs(3);
+        let mut switched = false;
+        while Instant::now() < deadline && !switched {
+            for ev in bridge2.try_recv_events() {
+                if matches!(ev, BridgeEvent::LoggedOut { session_epoch: 3 }) {
+                    switched = true;
+                }
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert!(switched, "SwitchServerOrWorkspace must complete");
+        assert!(
+            store.is_empty(),
+            "previous credentials must be purged on server switch"
+        );
+        assert!(
+            bridge2.verify_event_identity(&id_before_switch).is_err(),
+            "stale identity envelope must be rejected after server switch"
+        );
+        assert!(bridge2.min_session_epoch() >= 3);
+
+        // 4. Remote revoke: persist a token, flip server to 401, RestoreSession purges it.
+        store
+            .set(
+                client_transport::SECRET_KEY_BEARER_TOKEN,
+                &client_transport::SecretString::new("revoked-token").unwrap(),
+            )
+            .unwrap();
+        revoked.store(true, Ordering::SeqCst);
+        bridge2.send(BridgeCommand::RestoreSession {
+            session_epoch: 4,
+            server_url: origin,
+            profile_id: None,
+        });
+        let deadline = Instant::now() + Duration::from_secs(3);
+        let mut got_unauth = false;
+        while Instant::now() < deadline && !got_unauth {
+            for ev in bridge2.try_recv_events() {
+                if matches!(ev, BridgeEvent::Unauthenticated { session_epoch: 4, .. }) {
+                    got_unauth = true;
+                }
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert!(got_unauth, "remote revoke must emit Unauthenticated");
+        assert!(
+            store.is_empty(),
+            "remote revoke must purge stale credentials from OS SecretStore"
+        );
+        assert!(bridge2.min_session_epoch() >= 5);
+
+        shutdown();
+    }
+
+    #[cfg(feature = "allow-loopback-http")]
+    #[test]
+    fn spec_gap_0084_product_bridge_browser_observe_and_takeover_lifecycle() {
+        let sess_id = "0193a5b0-1111-7000-8000-000000000011";
+        let sub_id = "0193a5b0-2222-7000-8000-000000000022";
+
+        let (origin, shutdown) = spawn_mock_product_server(move |method, path| match (method, path) {
+            ("GET", "/v1/auth/session") => (
+                200,
+                serde_json::to_vec(&json!({
+                    "authenticated": true,
+                    "authMode": "bearer",
+                    "principalLabel": "obs-user",
+                    "accountId": "acct-1",
+                    "workspaceId": "ws-1",
+                    "revocationEpoch": 1
+                }))
+                .unwrap(),
+            ),
+            ("GET", "/v1/ui/spaces")
+            | ("GET", "/v1/ui/chats")
+            | ("GET", "/v1/ui/activity?filter=all&limit=50") => (
+                200,
+                serde_json::to_vec(&json!({"items": []})).unwrap(),
+            ),
+            ("GET", "/v1/ui/studio/state") => (
+                200,
+                serde_json::to_vec(&json!({
+                    "revocationEpoch": 1,
+                    "policy": {"wasmEnabled": false},
+                    "releases": []
+                }))
+                .unwrap(),
+            ),
+            ("GET", p) if p.ends_with("/live-observation") => (
+                200,
+                serde_json::to_vec(&json!({
+                    "schemaVersion": "1.0",
+                    "sessionId": sess_id,
+                    "taskId": "task-obs",
+                    "observationAvailable": true,
+                    "state": "ACTIVE",
+                    "mode": "AGENT",
+                    "sessionGeneration": 1,
+                    "activeTabId": "tab-1",
+                    "tabs": [{"tabId": "tab-1", "active": true, "pageGeneration": 1}],
+                    "supportedTransports": ["aiagent-observe-v1"],
+                    "observeOnly": true
+                }))
+                .unwrap(),
+            ),
+            ("POST", p) if p.ends_with("/observations") => (
+                201,
+                serde_json::to_vec(&json!({
+                    "schemaVersion": "1.0",
+                    "subscriptionId": sub_id,
+                    "sessionId": sess_id,
+                    "tabId": "tab-1",
+                    "sessionGeneration": 1,
+                    "pageGeneration": 1,
+                    "transport": "ws_frames",
+                    "subprotocol": "aiagent-observe-v1",
+                    "wsPath": format!("/v1/browser/sessions/{sess_id}/observations/{sub_id}/frames"),
+                    "ticket": "obs-ticket-abc123",
+                    "expiresAt": "2026-12-15T06:00:00Z",
+                    "observeOnly": true
+                }))
+                .unwrap(),
+            ),
+            ("POST", p) if p.ends_with("/tab") => (
+                200,
+                serde_json::to_vec(&json!({
+                    "schemaVersion": "1.0",
+                    "subscriptionId": sub_id,
+                    "sessionId": sess_id,
+                    "tabId": "tab-2",
+                    "pageGeneration": 2,
+                    "observeOnly": true
+                }))
+                .unwrap(),
+            ),
+            ("POST", p) if p.ends_with("/close") => (
+                200,
+                serde_json::to_vec(&json!({
+                    "schemaVersion": "1.0",
+                    "subscriptionId": sub_id,
+                    "sessionId": sess_id,
+                    "state": "ENDED",
+                    "observeOnly": true
+                }))
+                .unwrap(),
+            ),
+            ("POST", p) if p.ends_with("/takeover/ticket") => (
+                201,
+                serde_json::to_vec(&json!({
+                    "schemaVersion": "1.0",
+                    "sessionId": sess_id,
+                    "ticketId": "tk-9",
+                    "ticket": "takeover-ticket-xyz999",
+                    "expiresAt": "2026-12-15T06:05:00Z"
+                }))
+                .unwrap(),
+            ),
+            ("POST", p) if p.ends_with("/takeover/redeem") => (
+                200,
+                serde_json::to_vec(&json!({
+                    "schemaVersion": "1.0",
+                    "leaseId": "lease-9",
+                    "sessionId": sess_id,
+                    "mode": "HUMAN",
+                    "generation": 2
+                }))
+                .unwrap(),
+            ),
+            ("POST", p) if p.ends_with("/takeover/input") => (
+                200,
+                serde_json::to_vec(&json!({
+                    "schemaVersion": "1.0",
+                    "status": "APPLIED",
+                    "sequence": 1,
+                    "deduplicated": false,
+                    "inputCount": 1
+                }))
+                .unwrap(),
+            ),
+            ("POST", p) if p.ends_with("/takeover/handback") => (
+                200,
+                serde_json::to_vec(&json!({
+                    "schemaVersion": "1.0",
+                    "leaseId": "lease-9",
+                    "mode": "AGENT",
+                    "generation": 3,
+                    "state": "ACTIVE"
+                }))
+                .unwrap(),
+            ),
+            _ => (404, b"{}".to_vec()),
+        });
+
+        let bridge = ProductBridge::spawn(egui::Context::default());
+        bridge.send(BridgeCommand::ConnectAndSync {
+            session_epoch: 1,
+            server_url: origin,
+            bearer_token: Some("tok-obs".to_string()),
+            cookie: None,
+            csrf_token: None,
+        });
+        let wait_for = |pred: &dyn Fn(&BridgeEvent) -> bool| -> bool {
+            let deadline = Instant::now() + Duration::from_secs(3);
+            while Instant::now() < deadline {
+                for ev in bridge.try_recv_events() {
+                    if pred(&ev) {
+                        return true;
+                    }
+                }
+                thread::sleep(Duration::from_millis(10));
+            }
+            false
+        };
+        let wait_for_obs = |pred: &dyn Fn(&ObserveBridgeEvent) -> bool| -> bool {
+            let deadline = Instant::now() + Duration::from_secs(3);
+            while Instant::now() < deadline {
+                for ev in bridge.try_recv_observe_events() {
+                    if pred(&ev) {
+                        return true;
+                    }
+                }
+                thread::sleep(Duration::from_millis(10));
+            }
+            false
+        };
+        assert!(wait_for(&|ev| matches!(
+            ev,
+            BridgeEvent::LiveSyncCompleted { session_epoch: 1, .. }
+        )));
+
+        bridge.send(BridgeCommand::ObserveCheckStatus {
+            session_epoch: 1,
+            session_id: sess_id.to_string(),
+        });
+        assert!(wait_for_obs(&|ev| matches!(
+            ev,
+            ObserveBridgeEvent::StatusLoaded { status, .. } if status.observation_available
+        )));
+
+        bridge.send(BridgeCommand::ObserveStart {
+            session_epoch: 1,
+            session_id: sess_id.to_string(),
+            task_id: "task-obs".to_string(),
+            tab_id: Some("tab-1".to_string()),
+            fps: Some(2.0),
+            format: Some("jpeg".to_string()),
+            idempotency_key: Some("idem-start-1".to_string()),
+        });
+        assert!(wait_for_obs(&|ev| matches!(
+            ev,
+            ObserveBridgeEvent::SubscriptionStarted { subscription_id, .. } if subscription_id == sub_id
+        )));
+
+        bridge.send(BridgeCommand::ObserveSwitchTab {
+            session_epoch: 1,
+            session_id: sess_id.to_string(),
+            subscription_id: sub_id.to_string(),
+            tab_id: "tab-2".to_string(),
+        });
+        assert!(wait_for_obs(&|ev| matches!(
+            ev,
+            ObserveBridgeEvent::TabSwitched { response, .. } if response.tab_id == "tab-2"
+        )));
+
+        bridge.send(BridgeCommand::ObserveClose {
+            session_epoch: 1,
+            session_id: sess_id.to_string(),
+            subscription_id: sub_id.to_string(),
+        });
+        assert!(wait_for_obs(&|ev| matches!(
+            ev,
+            ObserveBridgeEvent::SubscriptionClosed { response, .. } if response.state == "ENDED"
+        )));
+
+        bridge.send(BridgeCommand::ObserveTakeoverStart {
+            session_epoch: 1,
+            session_id: sess_id.to_string(),
+            reason: "NEEDS_LOGIN".to_string(),
+            ticket_ttl_seconds: Some(60),
+            lease_ttl_seconds: Some(300),
+        });
+        assert!(wait_for_obs(&|ev| matches!(
+            ev,
+            ObserveBridgeEvent::TakeoverActive { response, .. } if response.lease_id == "lease-9"
+        )));
+
+        let input_req = client_transport::observe_ws::TakeoverInputRequestDto {
+            lease_id: "lease-9".to_string(),
+            kind: "click".to_string(),
+            x: Some(40.0),
+            y: Some(80.0),
+            selector: None,
+            text: None,
+            key: None,
+            delta_x: None,
+            delta_y: None,
+            url: None,
+            sensitive: false,
+            sequence: Some(1),
+            idempotency_key: Some("idem-click-1".to_string()),
+        };
+        bridge.send(BridgeCommand::ObserveTakeoverInput {
+            session_epoch: 1,
+            session_id: sess_id.to_string(),
+            request: input_req.clone(),
+        });
+        assert!(wait_for_obs(&|ev| matches!(
+            ev,
+            ObserveBridgeEvent::TakeoverInputApplied { response, .. } if response.status.as_deref() == Some("APPLIED")
+        )));
+
+        // Re-sending the exact same idempotency_key must be rejected locally (no duplicate input).
+        bridge.send(BridgeCommand::ObserveTakeoverInput {
+            session_epoch: 1,
+            session_id: sess_id.to_string(),
+            request: input_req,
+        });
+        assert!(wait_for(&|ev| matches!(
+            ev,
+            BridgeEvent::Error { context, message, .. } if context == "observe_takeover_input" && message.contains("duplicate")
+        )));
+
+        bridge.send(BridgeCommand::ObserveTakeoverHandback {
+            session_epoch: 1,
+            session_id: sess_id.to_string(),
+            storage_state_attached: true,
+        });
+        assert!(wait_for_obs(&|ev| matches!(
+            ev,
+            ObserveBridgeEvent::TakeoverHandedBack { response, .. } if response.generation == 3
+        )));
+
+        shutdown();
     }
 }

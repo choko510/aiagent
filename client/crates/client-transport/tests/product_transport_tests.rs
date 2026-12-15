@@ -120,7 +120,7 @@ fn product_origin_rejects_remote_http_and_query_tokens_and_redacts_secrets() {
 fn auth_login_csrf_secret_store_and_401_purge_work() {
     let store = Arc::new(MemorySecretStore::new());
     let (base, handle) = spawn_mock_server(3, |method, path, headers, _body| {
-        if method == "POST" && path == "/v1/auth/login" {
+        if method == "POST" && path == "/v1/auth/session" {
             return (
                 200,
                 vec![

@@ -18,6 +18,7 @@ pub const SECRET_KEY_BEARER_TOKEN: &str = "aiagent.session.bearer_token";
 pub enum SecretStoreBackend {
     Memory,
     WindowsDpapiCredentialManager,
+    DesktopFailClosedMemory,
     AndroidKeystore,
     IosKeychain,
     WebEphemeralMemory,
@@ -79,6 +80,16 @@ impl MemorySecretStore {
         Self {
             entries: Mutex::new(BTreeMap::new()),
             backend: Some(SecretStoreBackend::WebEphemeralMemory),
+        }
+    }
+
+    /// Fail-closed in-memory zeroizing credential store for non-Windows desktop
+    /// environments where OS DPAPI/Keychain is unavailable. Never writes plaintext
+    /// credentials to disk.
+    pub fn desktop_fail_closed() -> Self {
+        Self {
+            entries: Mutex::new(BTreeMap::new()),
+            backend: Some(SecretStoreBackend::DesktopFailClosedMemory),
         }
     }
 
@@ -448,5 +459,34 @@ impl SecretStore for IosKeychainAdapter {
 
     fn backend_kind(&self) -> SecretStoreBackend {
         SecretStoreBackend::IosKeychain
+    }
+}
+
+/// Purges all canonical session credential keys (`cookie`, `csrf_token`, `bearer_token`)
+/// for a specific server profile (or the default unprofiled scope when `profile_id` is `None`).
+/// Other server profiles stored in the same `SecretStore` remain isolated and intact.
+pub fn purge_profile_credentials(
+    store: &dyn SecretStore,
+    profile_id: Option<&str>,
+) -> Result<(), TransportError> {
+    let mut first_err: Option<TransportError> = None;
+    for base_key in [
+        SECRET_KEY_SESSION_COOKIE,
+        SECRET_KEY_CSRF_TOKEN,
+        SECRET_KEY_BEARER_TOKEN,
+    ] {
+        let key = match profile_id.map(str::trim).filter(|s| !s.is_empty()) {
+            Some(pid) => scoped_secret_key(pid, base_key)?,
+            None => base_key.to_string(),
+        };
+        if let Err(err) = store.delete(&key)
+            && first_err.is_none()
+        {
+            first_err = Some(err);
+        }
+    }
+    match first_err {
+        Some(err) => Err(err),
+        None => Ok(()),
     }
 }

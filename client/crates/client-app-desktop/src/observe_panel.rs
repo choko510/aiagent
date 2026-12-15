@@ -1,5 +1,7 @@
+use crate::device_panel::UiLocale;
 use client_render_egui::to_color32;
 use client_theme::ProtectedShellInvariants;
+use client_transport::observe_ws::ObserveTabInfoDto;
 use client_transport::{
     DEFAULT_MAX_OBSERVE_FRAME_BYTES, ObserveClientCommand, ObserveFrameDecoder, ObserveFrameMeta,
     ObserveStatusMessage, TransportError,
@@ -54,6 +56,19 @@ impl ObserveFreshness {
             Self::Revoked => "REVOKED",
             Self::Paused => "PAUSED",
             Self::Disconnected => "DISCONNECTED",
+        }
+    }
+
+    #[must_use]
+    pub const fn localized_label(self, locale: UiLocale) -> &'static str {
+        match (locale, self) {
+            (UiLocale::Ja, Self::Live) => "ライブ配信中 (LIVE)",
+            (UiLocale::Ja, Self::Stale) => "フレーム期限切れ (STALE)",
+            (UiLocale::Ja, Self::PrivacyBlocked) => "プライバシー保護により非表示 (PRIVACY_BLOCKED)",
+            (UiLocale::Ja, Self::Revoked) => "セッション失効 (REVOKED)",
+            (UiLocale::Ja, Self::Paused) => "一時停止中 (PAUSED)",
+            (UiLocale::Ja, Self::Disconnected) => "未接続 (DISCONNECTED)",
+            (UiLocale::En, _) => self.label(),
         }
     }
 }
@@ -173,6 +188,15 @@ pub enum ObservePanelAction {
     AbortTakeover {
         task_id: String,
     },
+    SwitchTab {
+        session_id: String,
+        subscription_id: String,
+        tab_id: String,
+    },
+    Reconnect {
+        session_id: String,
+        task_id: String,
+    },
 }
 
 #[derive(Debug, Clone, Default)]
@@ -203,6 +227,11 @@ pub struct ObservePanelState {
     pub takeover: TakeoverTrustedUiState,
     pub last_error: Option<String>,
     pub wipe_count: u64,
+    pub locale: UiLocale,
+    pub active_session_id: Option<String>,
+    pub active_subscription_id: Option<String>,
+    pub active_tab_id: Option<String>,
+    pub available_tabs: Vec<ObserveTabInfoDto>,
 }
 
 impl Default for ObservePanelState {
@@ -224,6 +253,11 @@ impl Default for ObservePanelState {
             takeover: TakeoverTrustedUiState::Idle,
             last_error: None,
             wipe_count: 0,
+            locale: UiLocale::En,
+            active_session_id: None,
+            active_subscription_id: None,
+            active_tab_id: None,
+            available_tabs: Vec::new(),
         }
     }
 }
@@ -547,12 +581,16 @@ pub fn render_observe_panel(
         telemetry.wiped_on_render = had_tex;
     }
 
-    ui.heading("Browser Live Observation (Read-Only)");
+    let loc = observe_panel_strings(state.locale);
+    ui.heading(loc.heading);
     ui.horizontal_wrapped(|ui| {
         ui.label(format!(
-            "Task Scope: {} | Freshness: {} | Read-Only: {}",
-            state.scoped_task_id.as_deref().unwrap_or("<unbound>"),
-            state.freshness.label(),
+            "{}: {} | {}: {} | {}: {}",
+            loc.task_scope,
+            state.scoped_task_id.as_deref().unwrap_or(loc.unbound),
+            loc.freshness,
+            state.freshness.localized_label(state.locale),
+            loc.read_only,
             state.is_read_only()
         ));
     });
@@ -566,36 +604,68 @@ pub fn render_observe_panel(
             .inner_margin(Margin::symmetric(10, 6))
             .show(ui, |ui| {
                 ui.label(
-                    RichText::new(
-                        "FEATURE DISABLED (production_hard_off = true): Browser Live Observation and Takeover are locked off.",
-                    )
-                    .strong()
-                    .color(to_color32(pal.stop_fg)),
+                    RichText::new(loc.hard_off_banner)
+                        .strong()
+                        .color(to_color32(pal.stop_fg)),
                 );
             });
     } else {
-        ui.horizontal(|ui| {
-            if ui.button("Pause").clicked() {
+        ui.horizontal_wrapped(|ui| {
+            if ui.button(loc.btn_pause).clicked() {
                 telemetry.actions.push(ObservePanelAction::ClientCommand(
                     ObserveClientCommand::Pause,
                 ));
             }
-            if ui.button("Resume").clicked() {
+            if ui.button(loc.btn_resume).clicked() {
                 telemetry.actions.push(ObservePanelAction::ClientCommand(
                     ObserveClientCommand::Resume,
                 ));
             }
-            if ui.button("Ping").clicked() {
+            if ui.button(loc.btn_ping).clicked() {
                 telemetry.actions.push(ObservePanelAction::ClientCommand(
                     ObserveClientCommand::Ping,
                 ));
             }
-            if ui.button("Close").clicked() {
+            if ui.button(loc.btn_close).clicked() {
                 telemetry.actions.push(ObservePanelAction::ClientCommand(
                     ObserveClientCommand::Close,
                 ));
             }
+            if let (Some(session_id), Some(task_id)) =
+                (&state.active_session_id, &state.scoped_task_id)
+                && ui.button(loc.btn_reconnect).clicked()
+            {
+                telemetry.actions.push(ObservePanelAction::Reconnect {
+                    session_id: session_id.clone(),
+                    task_id: task_id.clone(),
+                });
+            }
         });
+
+        if !state.available_tabs.is_empty()
+            && let (Some(session_id), Some(sub_id)) =
+                (&state.active_session_id, &state.active_subscription_id)
+        {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(loc.tabs_label);
+                for tab in &state.available_tabs {
+                    let is_active = state.active_tab_id.as_deref() == Some(tab.tab_id.as_str())
+                        || tab.active;
+                    let label = tab
+                        .title
+                        .as_deref()
+                        .filter(|t| !t.trim().is_empty())
+                        .unwrap_or(&tab.tab_id);
+                    if ui.selectable_label(is_active, label).clicked() && !is_active {
+                        telemetry.actions.push(ObservePanelAction::SwitchTab {
+                            session_id: session_id.clone(),
+                            subscription_id: sub_id.clone(),
+                            tab_id: tab.tab_id.clone(),
+                        });
+                    }
+                }
+            });
+        }
 
         if let Some(tex) = &state.texture {
             telemetry.texture_present = true;
@@ -631,16 +701,16 @@ pub fn render_observe_panel(
         .inner_margin(Margin::symmetric(10, 6))
         .show(ui, |ui| {
             ui.label(
-                RichText::new("Independent Trusted Takeover Control")
+                RichText::new(loc.takeover_heading)
                     .strong()
                     .color(to_color32(pal.shell_text)),
             );
             match &state.takeover {
                 TakeoverTrustedUiState::Idle => {
-                    ui.label("Takeover state: Idle (exclusive ticket/lease inactive).");
+                    ui.label(loc.takeover_idle);
                     if !state.production_hard_off
                         && let Some(task_id) = &state.scoped_task_id
-                        && ui.button("Request Exclusive Takeover").clicked()
+                        && ui.button(loc.btn_request_takeover).clicked()
                     {
                         telemetry.actions.push(ObservePanelAction::RequestTakeover {
                             task_id: task_id.clone(),
@@ -658,7 +728,7 @@ pub fn render_observe_panel(
                     ));
                     if !state.production_hard_off {
                         ui.horizontal(|ui| {
-                            if ui.button("Confirm Takeover Approval").clicked() {
+                            if ui.button(loc.btn_confirm_takeover).clicked() {
                                 telemetry.actions.push(
                                     ObservePanelAction::ConfirmTakeoverApproval {
                                         task_id: task_id.clone(),
@@ -668,7 +738,7 @@ pub fn render_observe_panel(
                                     },
                                 );
                             }
-                            if ui.button("Abort").clicked() {
+                            if ui.button(loc.btn_abort_takeover).clicked() {
                                 telemetry.actions.push(ObservePanelAction::AbortTakeover {
                                     task_id: task_id.clone(),
                                 });
@@ -687,7 +757,7 @@ pub fn render_observe_panel(
                         "TAKEOVER ACTIVE (Observation Wiped) | task={task_id} ticket={ticket_id} lease={lease_id} approval={approval_id} expires={:?}",
                         expires_at_ms
                     ));
-                    if !state.production_hard_off && ui.button("Release Takeover").clicked() {
+                    if !state.production_hard_off && ui.button(loc.btn_release_takeover).clicked() {
                         telemetry.actions.push(ObservePanelAction::ReleaseTakeover {
                             task_id: task_id.clone(),
                             lease_id: lease_id.clone(),
@@ -701,4 +771,94 @@ pub fn render_observe_panel(
         });
 
     telemetry
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct ObservePanelStrings {
+    pub heading: &'static str,
+    pub task_scope: &'static str,
+    pub unbound: &'static str,
+    pub freshness: &'static str,
+    pub read_only: &'static str,
+    pub hard_off_banner: &'static str,
+    pub btn_pause: &'static str,
+    pub btn_resume: &'static str,
+    pub btn_ping: &'static str,
+    pub btn_close: &'static str,
+    pub btn_reconnect: &'static str,
+    pub tabs_label: &'static str,
+    pub takeover_heading: &'static str,
+    pub takeover_idle: &'static str,
+    pub btn_request_takeover: &'static str,
+    pub btn_confirm_takeover: &'static str,
+    pub btn_abort_takeover: &'static str,
+    pub btn_release_takeover: &'static str,
+}
+
+#[must_use]
+pub const fn observe_panel_strings(locale: UiLocale) -> ObservePanelStrings {
+    match locale {
+        UiLocale::Ja => ObservePanelStrings {
+            heading: "ブラウザライブ観察（読み取り専用）",
+            task_scope: "タスク範囲",
+            unbound: "<未割り当て>",
+            freshness: "状態",
+            read_only: "読み取り専用",
+            hard_off_banner: "機能無効 (production_hard_off = true): ブラウザライブ観察および人間引き継ぎは安全のためロックされています。",
+            btn_pause: "一時停止",
+            btn_resume: "再開",
+            btn_ping: "疎通確認",
+            btn_close: "終了",
+            btn_reconnect: "再接続",
+            tabs_label: "タブ:",
+            takeover_heading: "信頼済み引き継ぎ制御 (Takeover)",
+            takeover_idle: "引き継ぎ状態: 待機中（排他チケット/リース無効）",
+            btn_request_takeover: "排他引き継ぎを要求",
+            btn_confirm_takeover: "引き継ぎ承認を確定",
+            btn_abort_takeover: "中断",
+            btn_release_takeover: "エージェントへ返却 (Handback)",
+        },
+        UiLocale::En => ObservePanelStrings {
+            heading: "Browser Live Observation (Read-Only)",
+            task_scope: "Task Scope",
+            unbound: "<unbound>",
+            freshness: "Freshness",
+            read_only: "Read-Only",
+            hard_off_banner: "FEATURE DISABLED (production_hard_off = true): Browser Live Observation and Takeover are locked off.",
+            btn_pause: "Pause",
+            btn_resume: "Resume",
+            btn_ping: "Ping",
+            btn_close: "Close",
+            btn_reconnect: "Reconnect",
+            tabs_label: "Tabs:",
+            takeover_heading: "Independent Trusted Takeover Control",
+            takeover_idle: "Takeover state: Idle (exclusive ticket/lease inactive).",
+            btn_request_takeover: "Request Exclusive Takeover",
+            btn_confirm_takeover: "Confirm Takeover Approval",
+            btn_abort_takeover: "Abort",
+            btn_release_takeover: "Release Takeover",
+        },
+    }
+}
+
+#[cfg(test)]
+mod i18n_tests {
+    use super::*;
+
+    #[test]
+    fn observe_panel_strings_support_japanese_and_english() {
+        let ja = observe_panel_strings(UiLocale::Ja);
+        let en = observe_panel_strings(UiLocale::En);
+        assert!(ja.heading.contains("ブラウザライブ観察"));
+        assert!(ja.btn_release_takeover.contains("返却"));
+        assert_eq!(
+            ObserveFreshness::PrivacyBlocked.localized_label(UiLocale::Ja),
+            "プライバシー保護により非表示 (PRIVACY_BLOCKED)"
+        );
+        assert_eq!(en.heading, "Browser Live Observation (Read-Only)");
+        assert_eq!(
+            ObserveFreshness::PrivacyBlocked.localized_label(UiLocale::En),
+            "PRIVACY_BLOCKED"
+        );
+    }
 }

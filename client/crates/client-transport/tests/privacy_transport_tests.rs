@@ -418,7 +418,7 @@ fn r16_async_dsar_partial_erasure_and_admin_endpoints_work_end_to_end() {
     );
     assert_eq!(
         route_privacy_erasure_retry("erase-9").unwrap(),
-        "/v1/privacy/erasure/erase-9/retry"
+        "/v1/privacy/erasure/erase-9/resume"
     );
     assert!(route_privacy_dsar_cancel("../bad").is_err());
     assert!(route_privacy_dsar_download("a/b").is_err());
@@ -463,7 +463,7 @@ fn r16_async_dsar_partial_erasure_and_admin_endpoints_work_end_to_end() {
             vec![],
             br#"{"jobId":"dsar-9","bundleSha256":"abc123","downloadUrl":"/v1/privacy/dsar/dsar-9/download","contentType":"application/json","bytesSize":2048}"#.to_vec(),
         ),
-        ("POST", "/v1/privacy/erasure/erase-9/retry") => (
+        ("POST", "/v1/privacy/erasure/erase-9/resume") => (
             200,
             vec![],
             br#"{"jobId":"erase-9","status":"completed","retryable":false,"failedStores":[],"receipt":{"totalDeletedRows":42,"deletedBlobs":2}}"#.to_vec(),
