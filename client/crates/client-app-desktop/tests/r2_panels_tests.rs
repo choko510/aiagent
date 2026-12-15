@@ -430,6 +430,7 @@ fn artifact_panel_blocks_raw_html_execution_and_enforces_size_and_download_check
         download_policy: valid_policy,
         pending_save_destination: Some(PathBuf::from("C:/tmp/out.html")),
         last_download_error: None,
+        ..ArtifactPanelState::default()
     };
     let mut tel = Default::default();
     let full = ctx.run_ui(headless_input(), |ui| {

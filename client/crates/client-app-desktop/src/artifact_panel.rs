@@ -2,7 +2,9 @@ use client_core::product_workspace::{
     ArtifactComparisonSnapshot, ArtifactErrorDetail, ArtifactJobProgress,
     ArtifactRepairStateSnapshot, ArtifactVersionItem,
 };
-use client_render_egui::to_color32;
+use client_render_egui::{ArtifactImageCache, to_color32};
+use client_view_model::{WorkspaceHubAction, WorkspaceHubViewModel};
+use std::cell::RefCell;
 use client_runtime::artifact::{
     ArtifactRevisionDraft, ArtifactRevisionScope, build_revision_request_json,
     parse_artifact_compare_response, parse_artifact_detail_response, parse_artifact_error_detail,
@@ -172,6 +174,8 @@ pub struct ArtifactPanelState {
     pub download_policy: ArtifactDownloadPolicy,
     pub pending_save_destination: Option<PathBuf>,
     pub last_download_error: Option<String>,
+    pub image_cache: RefCell<ArtifactImageCache>,
+    pub locale_ja: bool,
 }
 
 impl Default for ArtifactPanelState {
@@ -183,7 +187,16 @@ impl Default for ArtifactPanelState {
             download_policy: ArtifactDownloadPolicy::default(),
             pending_save_destination: None,
             last_download_error: None,
+            image_cache: RefCell::new(ArtifactImageCache::new()),
+            locale_ja: false,
         }
+    }
+}
+
+impl ArtifactPanelState {
+    /// Registers encoded image bytes (PNG/BMP/Netpbm) for real `egui::TextureHandle` preview.
+    pub fn register_image_bytes(&self, artifact_id: impl Into<String>, bytes: Vec<u8>) {
+        self.image_cache.borrow_mut().register_bytes(artifact_id, bytes);
     }
 }
 
@@ -200,6 +213,8 @@ pub struct ArtifactPanelTelemetry {
     pub repair_state_shown: bool,
     pub job_progress_shown: bool,
     pub error_detail_shown: bool,
+    pub rendered_image_texture_count: usize,
+    pub image_error_count: usize,
 }
 
 #[must_use]
@@ -468,6 +483,33 @@ pub fn render_artifact_panel(
                 height,
                 sha256,
             }) => {
+                let mut cache = state.image_cache.borrow_mut();
+                if cache.has_artifact(&item.artifact_id) {
+                    match cache.get_or_load_texture(ui.ctx(), &item.artifact_id) {
+                        Ok(tex) => {
+                            let nat_w = (tex.size[0] as f32).max(1.0);
+                            let nat_h = (tex.size[1] as f32).max(1.0);
+                            let max_w = ui.available_width().clamp(64.0, 480.0);
+                            let max_h = 360.0_f32;
+                            let scale = (max_w / nat_w).min(max_h / nat_h).min(1.0);
+                            let display_size =
+                                egui::vec2((nat_w * scale).max(1.0), (nat_h * scale).max(1.0));
+                            ui.add(
+                                egui::Image::new((tex.handle.id(), display_size))
+                                    .alt_text(&item.file_name),
+                            );
+                            telemetry.rendered_image_texture_count += 1;
+                        }
+                        Err(err) => {
+                            telemetry.image_error_count += 1;
+                            ui.label(
+                                RichText::new(err.localized_message(state.locale_ja))
+                                    .strong()
+                                    .color(to_color32(pal.stop_fg)),
+                            );
+                        }
+                    }
+                }
                 ui.label(format!(
                     "Image Metadata: {mime_type}, {byte_length} bytes, dims={:?}x{:?}, sha256={}",
                     width,
@@ -1021,6 +1063,70 @@ pub fn render_artifact_workspace_panel(
     }
 
     telemetry
+}
+
+/// Renders the shared Workspace Hub Artifact Handoff & Preview section on Desktop (`egui`)
+/// directly from [`WorkspaceHubViewModel`] with full `ja`/`en` localization and zero fake success.
+pub fn render_workspace_hub_handoff_section(
+    ui: &mut egui::Ui,
+    vm: &WorkspaceHubViewModel,
+    invariants: &ProtectedShellInvariants,
+) -> Vec<WorkspaceHubAction> {
+    let mut actions = Vec::new();
+    let ja = vm.locale.is_ja();
+    let pal = invariants.palette;
+
+    ui.heading(if ja {
+        "ワークスペースハブ: ハンドオフ・アーティファクト"
+    } else {
+        "Workspace Hub: Handoff & Artifact Preview"
+    });
+    ui.label(&vm.platform_constraint_banner);
+
+    if vm.development_execution.handoff_artifacts.is_empty() {
+        ui.label(if ja {
+            "ハンドオフ対象のアーティファクトはありません。"
+        } else {
+            "No handoff artifacts available."
+        });
+        return actions;
+    }
+
+    for art in &vm.development_execution.handoff_artifacts {
+        Frame::new()
+            .fill(to_color32(pal.shell_bg))
+            .stroke(Stroke::new(1.0, to_color32(pal.shell_border)))
+            .corner_radius(CornerRadius::same(6))
+            .inner_margin(Margin::symmetric(8, 6))
+            .show(ui, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(
+                        RichText::new(format!(
+                            "{} ({}, {} B) [{}]",
+                            art.file_name, art.mime_type, art.byte_length, art.handoff_status
+                        ))
+                        .strong()
+                        .color(to_color32(pal.shell_text)),
+                    );
+                    let target = art
+                        .handoff_target
+                        .clone()
+                        .unwrap_or_else(|| "default".to_string());
+                    let btn_label = if ja {
+                        "承認してハンドオフ"
+                    } else {
+                        "Confirm Handoff"
+                    };
+                    if ui.button(btn_label).clicked() {
+                        actions.push(WorkspaceHubAction::HandoffArtifact {
+                            artifact_id: art.artifact_id.clone(),
+                            target_channel: target,
+                        });
+                    }
+                });
+            });
+    }
+    actions
 }
 
 #[cfg(test)]
