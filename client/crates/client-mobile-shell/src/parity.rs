@@ -12,7 +12,10 @@
 //!   the CUI-T18 dynamic Guest WASM ban (`wasm_enabled = false`, Tier 2/WASM rejected fail-closed).
 
 use client_core::{ChatMessage, DeliveryStatus, MessageRole, NoteSummary, ThreadSummary};
-use client_view_model::escape_html;
+use client_view_model::{
+    WorkspaceActionState, WorkspaceHubAction, WorkspaceHubInput, WorkspaceHubSection,
+    WorkspaceHubViewModel, WorkspaceLocale, WorkspacePlatform, WorkspaceWatchVm, escape_html,
+};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -99,6 +102,10 @@ pub const MOBILE_PARITY_ALLOWED_WEB_ACTIONS: &[&str] = &[
     "studio_rollback",
     "studio_enter_safe_start",
     "studio_recover_lkg",
+    // SPEC-GAP-0085 / SPEC-GAP-0086: Shared Workspace Hub Parity
+    "workspace_hub_select_section",
+    "workspace_hub_set_locale",
+    "workspace_hub_dispatch",
 ];
 
 fn validate_path_segment(seg: &str, field: &str) -> Result<String, String> {
@@ -348,6 +355,17 @@ pub enum MobileParityAction {
         reason: String,
     },
     StudioRecoverLkg,
+    // --- SPEC-GAP-0085 / SPEC-GAP-0086: Shared Workspace Hub Parity ---
+    WorkspaceHubSelectSection {
+        section: WorkspaceHubSection,
+    },
+    WorkspaceHubSetLocale {
+        locale: WorkspaceLocale,
+    },
+    WorkspaceHubDispatch {
+        platform: WorkspacePlatform,
+        action: WorkspaceHubAction,
+    },
 }
 
 /// Outcome returned by [`MobileParityState::dispatch`].
@@ -390,6 +408,12 @@ pub struct MobileParityState {
 
     // F2-05: Declarative Studio
     pub studio: MobileStudioState,
+
+    // SPEC-GAP-0085 / SPEC-GAP-0086: Shared Workspace Hub Parity
+    pub workspace_hub_locale: WorkspaceLocale,
+    pub workspace_hub_section: WorkspaceHubSection,
+    pub workspace_hub_input: WorkspaceHubInput,
+    pub workspace_hub_action_state: WorkspaceActionState,
 }
 
 impl MobileParityState {
@@ -425,6 +449,9 @@ impl MobileParityState {
         self.watch_busy_ids.clear();
         self.watch_error = None;
         self.studio = MobileStudioState::default();
+        self.workspace_hub_section = WorkspaceHubSection::default();
+        self.workspace_hub_input = WorkspaceHubInput::default();
+        self.workspace_hub_action_state = WorkspaceActionState::Idle;
     }
 
     /// Pure deterministic reducer converting a [`MobileParityAction`] into state updates and
@@ -960,6 +987,70 @@ impl MobileParityState {
                         session_epoch: epoch,
                     }],
                     error: None,
+                }
+            }
+            MobileParityAction::WorkspaceHubSelectSection { section } => {
+                self.workspace_hub_section = section;
+                self.workspace_hub_input.active_section = section;
+                MobileParityDispatchOutcome {
+                    accepted: true,
+                    requests: Vec::new(),
+                    error: None,
+                }
+            }
+            MobileParityAction::WorkspaceHubSetLocale { locale } => {
+                self.workspace_hub_locale = locale;
+                MobileParityDispatchOutcome {
+                    accepted: true,
+                    requests: Vec::new(),
+                    error: None,
+                }
+            }
+            MobileParityAction::WorkspaceHubDispatch { platform, action } => {
+                if platform == WorkspacePlatform::DesktopWindows {
+                    let msg = "DesktopWindows local execution is forbidden in mobile shell".to_owned();
+                    self.workspace_hub_action_state =
+                        WorkspaceActionState::Failed { detail: msg.clone() };
+                    return MobileParityDispatchOutcome {
+                        accepted: false,
+                        requests: Vec::new(),
+                        error: Some(msg),
+                    };
+                }
+                match action.canonical_public_route(platform) {
+                    Ok(route) => {
+                        self.workspace_hub_action_state =
+                            WorkspaceActionState::PendingServerConfirmation {
+                                action_kind: route.action_kind.clone(),
+                                request_path: route.path.clone(),
+                            };
+                        MobileParityDispatchOutcome {
+                            accepted: true,
+                            requests: vec![MobileParityTransportRequest {
+                                request_kind: route.action_kind,
+                                method: route.method,
+                                path: route.path,
+                                body_json: route.body_json,
+                                idempotency_key: Some(format!(
+                                    "mob-hub-{}-{}",
+                                    self.session_epoch,
+                                    self.workspace_hub_section.as_str()
+                                )),
+                                session_epoch: self.session_epoch,
+                            }],
+                            error: None,
+                        }
+                    }
+                    Err(err) => {
+                        let msg = err.to_string();
+                        self.workspace_hub_action_state =
+                            WorkspaceActionState::Failed { detail: msg.clone() };
+                        MobileParityDispatchOutcome {
+                            accepted: false,
+                            requests: Vec::new(),
+                            error: Some(msg),
+                        }
+                    }
                 }
             }
         }
@@ -1620,6 +1711,51 @@ impl MobileParityState {
             self.studio.safe_start_active,
         )
     }
+    /// Applies an authoritative backend response for a Workspace Hub mutation (zero fake success).
+    pub fn apply_workspace_hub_response(
+        &mut self,
+        response_session_epoch: u64,
+        status_code: u16,
+        detail: &str,
+    ) -> bool {
+        if response_session_epoch != self.session_epoch {
+            return false;
+        }
+        let mut vm = self.project_workspace_hub(WorkspacePlatform::Android);
+        vm.apply_server_outcome(status_code, detail);
+        self.workspace_hub_action_state = vm.action_state;
+        true
+    }
+
+    /// Projects mobile parity state into the shared [`WorkspaceHubViewModel`] for Android or iOS.
+    #[must_use]
+    pub fn project_workspace_hub(&self, platform: WorkspacePlatform) -> WorkspaceHubViewModel {
+        let mut input = self.workspace_hub_input.clone();
+        input.active_section = self.workspace_hub_section;
+        input.action_state = self.workspace_hub_action_state.clone();
+        if input.autonomy.watches.is_empty() && !self.watches.is_empty() {
+            input.autonomy.watches = self
+                .watches
+                .iter()
+                .map(|w| WorkspaceWatchVm {
+                    watch_id: w.id.clone(),
+                    title: w.title.clone(),
+                    status: w.status.clone(),
+                    interval_seconds: w.interval_seconds,
+                    last_checked_at: None,
+                    unread_diff_count: 0,
+                })
+                .collect();
+        }
+        WorkspaceHubViewModel::project(input, platform, self.workspace_hub_locale)
+    }
+
+    /// Renders the shared CSP-safe, localized, accessible Workspace Hub HTML for Android / iOS.
+    #[must_use]
+    pub fn render_workspace_hub_panel_html(&self, platform: WorkspacePlatform) -> String {
+        self.project_workspace_hub(platform).render_accessible_html()
+    }
+
 }
 
 #[cfg(test)]

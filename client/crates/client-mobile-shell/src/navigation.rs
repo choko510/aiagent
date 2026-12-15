@@ -6,7 +6,10 @@
 //! - Platform minimum tap target sizes (iOS `>= 44.0pt`, Android `>= 48.0dp`, fail-closed).
 //! - Safe area insets and keyboard inset composer positioning.
 
-use client_view_model::{ChannelDrawerEdge, MobileNavigationLayout, SpaceRailOrientation};
+use client_view_model::{
+    ChannelDrawerEdge, MobileNavigationLayout, SpaceRailOrientation, WorkspaceHubSection,
+    WorkspaceLocale, WorkspacePlatform,
+};
 use serde::{Deserialize, Serialize};
 use std::fmt;
 
@@ -613,4 +616,50 @@ impl MobileNavigationState {
             right_panel_sheet_open: self.right_panel_sheet_open,
         }
     }
+}
+
+impl MobilePlatform {
+    /// Maps mobile shell platform to the shared [`WorkspacePlatform`].
+    #[must_use]
+    pub const fn to_workspace_platform(self) -> WorkspacePlatform {
+        match self {
+            Self::Ios => WorkspacePlatform::Ios,
+            Self::Android => WorkspacePlatform::Android,
+            Self::MobileWeb => WorkspacePlatform::Web,
+        }
+    }
+}
+
+/// Accessible navigation entry for a shared Workspace Hub section on Android / iOS / Mobile Web.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MobileWorkspaceHubNavEntry {
+    pub section: WorkspaceHubSection,
+    pub label: String,
+    pub aria_label: String,
+    pub tap_target: TapTargetSpec,
+}
+
+/// Builds and validates accessible Workspace Hub navigation targets enforcing platform
+/// minimum tap target floors (iOS >= 44pt, Android >= 48dp, Mobile Web >= 44px).
+pub fn workspace_hub_navigation_entries(
+    platform: MobilePlatform,
+    locale: WorkspaceLocale,
+) -> Result<Vec<MobileWorkspaceHubNavEntry>, LayoutInvariantViolation> {
+    let min_dim = platform.min_tap_target_size();
+    let mut entries = Vec::with_capacity(4);
+    for section in WorkspaceHubSection::all() {
+        let tap_target = TapTargetSpec::new(
+            format!("workspace_hub_tab_{}", section.as_str()),
+            min_dim.max(88.0),
+            min_dim,
+        );
+        validate_tap_target(platform, &tap_target)?;
+        entries.push(MobileWorkspaceHubNavEntry {
+            section,
+            label: section.label(locale).to_string(),
+            aria_label: section.aria_label(locale).to_string(),
+            tap_target,
+        });
+    }
+    Ok(entries)
 }

@@ -11,6 +11,7 @@ pub mod shell;
 pub mod surface;
 pub mod tokens;
 pub mod trusted_shell;
+pub mod workspace_hub;
 
 pub use host_projection::{
     COMPACT_MOBILE_BREAKPOINT_PX, HostCompositionInput, HostSlotEntry, InteractionAdaptation,
@@ -73,4 +74,14 @@ pub use privacy::{
     PrivacyActionIntent, PrivacyBadgeTone, PrivacyControlViewModel, PrivacyJobItemViewModel,
     PrivacyViewModelState, PrivacyWorkflowError, RetentionPolicyItemViewModel,
     render_privacy_settings_section_html,
+};
+
+pub use workspace_hub::{
+    ArtifactHandoffVm, AutonomyJourneyVm, ConnectorOAuthState, ConnectorQuotaVm,
+    DevCycleEvidenceVm, DeviceExecutionVm, DevelopmentExecutionJourneyVm, ExecutionTargetKind,
+    FeedbackCorrectionVm, IntegrationsJourneyVm, MemoryApprovalVm, MemoryPrivacyJourneyVm,
+    NotificationDigestVm, TelegramLinkVm, WatchChangeDiffVm, WorkspaceActionError,
+    WorkspaceActionState, WorkspaceHubAction, WorkspaceHubInput, WorkspaceHubSection,
+    WorkspaceHubSectionTabVm, WorkspaceHubViewModel, WorkspaceLocale, WorkspacePlatform,
+    WorkspaceRouteSpec, WorkspaceWatchVm, is_forbidden_internal_or_admin_route,
 };

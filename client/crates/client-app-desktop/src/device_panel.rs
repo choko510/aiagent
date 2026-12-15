@@ -3957,3 +3957,110 @@ fn render_remote_windows_pcs_section(
             }
         });
 }
+
+/// Renders the shared Workspace Hub Development Cycle Evidence (test / review / performance /
+/// ntlint / SCIP), Device Selection, and approved Local Windows vs Cloud/Remote Execution section
+/// directly from [`client_view_model::WorkspaceHubViewModel`].
+pub fn render_workspace_hub_dev_and_device_section(
+    ui: &mut egui::Ui,
+    vm: &client_view_model::WorkspaceHubViewModel,
+    invariants: &ProtectedShellInvariants,
+) -> Vec<client_view_model::WorkspaceHubAction> {
+    let mut actions = Vec::new();
+    let ja = vm.locale.is_ja();
+    let pal = invariants.palette;
+
+    ui.heading(if ja {
+        "ワークスペースハブ: 開発サイクル・端末実行"
+    } else {
+        "Workspace Hub: Development Cycle & Approved Execution"
+    });
+    Frame::new()
+        .fill(to_color32(pal.shell_bg))
+        .stroke(Stroke::new(1.0, to_color32(pal.focus_ring)))
+        .corner_radius(CornerRadius::same(6))
+        .inner_margin(Margin::symmetric(8, 6))
+        .show(ui, |ui| {
+            ui.label(
+                RichText::new(&vm.platform_constraint_banner)
+                    .strong()
+                    .color(to_color32(pal.shell_text)),
+            );
+            let dev_exec = &vm.development_execution.device_execution;
+            ui.label(format!(
+                "{}: {} ({})",
+                if ja { "実行ターゲット" } else { "Execution Target" },
+                dev_exec.execution_target.label(vm.locale),
+                dev_exec.approval_status,
+            ));
+        });
+
+    ui.add_space(6.0);
+    ui.strong(if ja {
+        "開発サイクル証跡（test / review / perf / ntlint / SCIP）"
+    } else {
+        "Development Cycle Evidence (test / review / perf / ntlint / SCIP)"
+    });
+    for cycle in &vm.development_execution.dev_cycles {
+        ui.horizontal_wrapped(|ui| {
+            ui.label(format!(
+                "{} [{}] | test: {} | review: {} | perf: {} | ntlint: {} | scip: {}",
+                cycle.cycle_id,
+                cycle.status,
+                cycle.test_summary,
+                cycle.review_summary,
+                cycle.performance_summary,
+                cycle.ntlint_summary,
+                cycle.scip_summary,
+            ));
+            if ui
+                .button(if ja { "サイクル実行" } else { "Run Dev Cycle" })
+                .clicked()
+            {
+                actions.push(client_view_model::WorkspaceHubAction::RunDevCycle {
+                    project_id: cycle.project_id.clone(),
+                });
+            }
+        });
+    }
+
+    ui.add_space(6.0);
+    ui.strong(if ja {
+        "端末選択・承認済み実行"
+    } else {
+        "Device Selection & Approved Execution"
+    });
+    let dev_exec = &vm.development_execution.device_execution;
+    for dev in &dev_exec.remote_devices.devices {
+        ui.horizontal_wrapped(|ui| {
+            if ui
+                .selectable_label(
+                    dev.selected,
+                    format!("{} [{}]", dev.display_name, dev.status_label),
+                )
+                .clicked()
+            {
+                actions.push(client_view_model::WorkspaceHubAction::SelectDevice {
+                    device_id: dev.device_id.clone(),
+                });
+            }
+        });
+    }
+
+    if ui
+        .button(if ja {
+            "承認済みタスクを実行"
+        } else {
+            "Execute Approved Task"
+        })
+        .clicked()
+    {
+        actions.push(client_view_model::WorkspaceHubAction::ExecuteApprovedTask {
+            target: dev_exec.execution_target,
+            device_id: dev_exec.selected_device_id.clone(),
+            task_summary: "Approved workspace execution".to_string(),
+        });
+    }
+
+    actions
+}

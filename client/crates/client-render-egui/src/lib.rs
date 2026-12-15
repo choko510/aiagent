@@ -1,3 +1,4 @@
+pub mod artifact_image;
 pub mod autonomy_panel;
 pub mod binding;
 pub mod catalog;
@@ -6,6 +7,12 @@ pub mod theme_bridge;
 pub mod trusted_shell;
 pub mod v2_renderer;
 
+pub use artifact_image::{
+    ArtifactImageCache, ArtifactImageError, ArtifactImageLimits, CachedImageTexture,
+    DEFAULT_MAX_IMAGE_BYTES, DEFAULT_MAX_IMAGE_CACHE_ENTRIES, DEFAULT_MAX_IMAGE_DIMENSION,
+    DEFAULT_MAX_IMAGE_PIXELS, decode_data_uri_with_limits, decode_image_bytes_with_limits,
+    encode_rgba_png,
+};
 pub use autonomy_panel::{AutonomyPanel, AutonomyPanelDraft, AutonomyPanelEvents};
 pub use binding::{resolve_binding, value_to_display_string};
 pub use catalog::{RenderOutput, SurfaceRenderState, SurfaceRenderer};
