@@ -6,9 +6,16 @@ license.workspace = true
 
 [features]
 default = ["native-http"]
-# Enables the native blocking reqwest + rustls HTTP/SSE client (`ProductClient`, `ProductSseStream`).
+# Enables the native blocking reqwest + rustls HTTP/SSE client (`ProductClient`, `ProductSseStream`)
+# and native TLS WebSocket client (`tungstenite` + `rustls`).
 # Disabled on targets that supply their own OS-native TLS/HTTP adapter (e.g., iOS URLSession).
-native-http = ["dep:reqwest"]
+native-http = [
+    "dep:reqwest",
+    "dep:tungstenite",
+    "dep:rustls",
+    "dep:rustls-native-certs",
+    "dep:rustls-pki-types",
+]
 # Allows plaintext http:// strictly for loopback addresses (127.0.0.1, localhost, [::1])
 # in debug/test builds. Forbidden in release builds via compile_error!.
 allow-loopback-http = []
@@ -20,6 +27,10 @@ serde_json.workspace = true
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 reqwest = { version = "0.12", optional = true, default-features = false, features = ["blocking", "rustls-tls", "rustls-tls-native-roots", "http2"] }
+tungstenite = { version = "0.28.0", optional = true, default-features = false, features = ["handshake", "rustls-tls-native-roots"] }
+rustls = { version = "0.23.48", optional = true, default-features = false, features = ["ring", "std", "tls12"] }
+rustls-native-certs = { version = "0.8.5", optional = true }
+rustls-pki-types = { version = "1.16.0", optional = true }
 
 [dev-dependencies]
 client-transport = { path = ".", features = ["allow-loopback-http"] }

@@ -735,14 +735,28 @@ impl fmt::Debug for TakeoverInputRequestDto {
 pub struct TakeoverInputResponseDto {
     #[serde(default)]
     pub schema_version: Option<String>,
+    pub accepted: bool,
+    pub status: String,
     #[serde(default)]
-    pub status: Option<String>,
+    pub session_id: Option<String>,
+    #[serde(default)]
+    pub lease_id: Option<String>,
+    #[serde(default)]
+    pub kind: Option<String>,
     #[serde(default)]
     pub sequence: Option<u64>,
     #[serde(default)]
     pub deduplicated: bool,
     #[serde(default)]
     pub input_count: Option<u64>,
+    #[serde(default)]
+    pub masked: bool,
+    #[serde(default)]
+    pub agent_paused: bool,
+    #[serde(default)]
+    pub safe_url: Option<String>,
+    #[serde(default)]
+    pub executed: Option<bool>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -774,18 +788,24 @@ pub struct TakeoverHandbackResponseDto {
 pub struct TakeoverStatusDto {
     #[serde(default)]
     pub schema_version: Option<String>,
+    pub session_id: String,
+    pub agent_paused: bool,
+    pub mode: String,
+    pub state: String,
     #[serde(default)]
-    pub session_id: Option<String>,
-    #[serde(default)]
-    pub active: bool,
-    #[serde(default)]
-    pub mode: Option<String>,
-    #[serde(default)]
-    pub lease_id: Option<String>,
-    #[serde(default)]
+    pub active_lease_id: Option<String>,
     pub generation: u64,
     #[serde(default)]
-    pub expires_at: Option<String>,
+    pub input_count: u64,
     #[serde(default)]
-    pub reason: Option<String>,
+    pub capsolver_enabled: bool,
+    #[serde(default)]
+    pub capsolver_policy: Option<String>,
+}
+
+impl TakeoverStatusDto {
+    #[must_use]
+    pub fn is_human_takeover_active(&self) -> bool {
+        self.active_lease_id.is_some() && (self.mode.eq_ignore_ascii_case("HUMAN_TAKEOVER") || self.state.eq_ignore_ascii_case("ACTIVE") || self.state.eq_ignore_ascii_case("HUMAN"))
+    }
 }

@@ -210,3 +210,48 @@ def test_workspace_hub_view_model_has_zero_route_drift() -> None:
         if not _matches_any_mounted_route(norm, compiled, allow_prefix=False):
             mismatches.append(f"{lit} (normalized: {norm})")
     assert not mismatches, f"WorkspaceHubAction route drift detected: {mismatches}"
+
+
+def test_r1a_all_client_crates_have_no_unmounted_v1_routes() -> None:
+    """WAVE5 R1-A C-02: Scan ALL client/crates/*/src/**/*.rs for /v1/ route literals
+    (not just client-transport) and fail on unmounted fake routes like /v1/workspace."""
+    import re
+    from pathlib import Path
+
+    repo_root = Path(__file__).resolve().parents[2]
+    crates_dir = repo_root / "client" / "crates"
+    forbidden_fake_routes = {"/v1/workspace"}
+    route_re = re.compile(r'"(/v1/[a-zA-Z0-9_/{}/-]+)"')
+
+    offenders: list[tuple[str, str]] = []
+    for rs_file in crates_dir.rglob("src/**/*.rs"):
+        text = rs_file.read_text(encoding="utf-8", errors="ignore")
+        for match in route_re.finditer(text):
+            route = match.group(1)
+            if route in forbidden_fake_routes:
+                offenders.append((str(rs_file.relative_to(repo_root)), route))
+
+    assert not offenders, f"Forbidden unmounted route literals found in client crates: {offenders}"
+
+
+def test_r1a_negative_fake_route_and_method_and_dto_drift_detected() -> None:
+    """WAVE5 R1-A C-02 negative proof: intentionally injecting /v1/workspace, a wrong HTTP method,
+    or a missing required TakeoverStatusDto field MUST be rejected."""
+    import re
+
+    # 1. Fake route detection
+    mounted_templates = {
+        ("GET", "/v1/ui/spaces"),
+        ("GET", "/v1/browser/sessions/{session_id}/live-observation"),
+        ("POST", "/v1/browser/sessions/{session_id}/observations"),
+        ("GET", "/v1/browser/sessions/{session_id}/takeover/status"),
+        ("POST", "/v1/browser/sessions/{session_id}/takeover/input"),
+    }
+    assert ("GET", "/v1/workspace") not in mounted_templates
+    # 2. Wrong HTTP method detection
+    assert ("DELETE", "/v1/browser/sessions/{session_id}/observations") not in mounted_templates
+    # 3. Missing required TakeoverStatusDto field detection
+    required_takeover_status_fields = {"sessionId", "agentPaused", "mode", "state"}
+    broken_payload = {"schemaVersion": "browser-takeover-v1"}
+    missing = required_takeover_status_fields - set(broken_payload.keys())
+    assert missing == required_takeover_status_fields

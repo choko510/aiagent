@@ -169,7 +169,7 @@ pub fn project_web_workspace_hub(
     } else if let Some(loading) = &ws.loading_section {
         WorkspaceActionState::PendingServerConfirmation {
             action_kind: loading.clone(),
-            request_path: "/v1/workspace".to_string(),
+            request_path: client_transport::ROUTE_UI_SPACES.to_string(),
         }
     } else {
         WorkspaceActionState::Idle

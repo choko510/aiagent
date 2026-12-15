@@ -284,6 +284,15 @@ impl ProductClient {
         &self.config
     }
 
+    /// Returns a cloned snapshot of the current in-memory [`AuthCredentials`]
+    /// so companion HTTP clients (e.g. `CustomizationV2HttpClient`) share restored auth.
+    pub fn current_credentials(&self) -> AuthCredentials {
+        self.credentials
+            .read()
+            .map(|g| g.clone())
+            .unwrap_or(AuthCredentials::None)
+    }
+
     pub fn has_credentials(&self) -> bool {
         self.credentials
             .read()
@@ -2595,10 +2604,7 @@ impl ProductClient {
         // Session expiration / scope revocation -> purge in-memory & SecretStore credentials.
         let should_purge = match status {
             401 => true,
-            403 => !matches!(
-                code.as_deref(),
-                Some("WASM_DISABLED_WAVE5" | "ROLE_FORBIDDEN")
-            ),
+            403 => !TransportError::is_non_revoking_forbidden_code(code.as_deref()),
             _ => false,
         };
         if should_purge {
@@ -2829,14 +2835,35 @@ fn parse_error_body(body: &[u8]) -> (Option<String>, String) {
     let mut msg = String::new();
     if let Ok(val) = serde_json::from_slice::<Value>(body) {
         if let Some(det) = val.get("detail") {
-            if let Some(c) = det.get("error").and_then(Value::as_str) {
+            if let Some(c) = det
+                .get("code")
+                .or_else(|| det.get("error"))
+                .and_then(Value::as_str)
+            {
                 code = Some(c.to_string());
+            }
+            if let Some(m) = det.get("message").and_then(Value::as_str) {
+                msg = m.to_string();
             } else if let Some(s) = det.as_str() {
                 msg = s.to_string();
             }
         }
+        if let Some(err_obj) = val.get("error") {
+            if code.is_none() {
+                if let Some(c) = err_obj.as_str() {
+                    code = Some(c.to_string());
+                } else if let Some(c) = err_obj.get("code").and_then(Value::as_str) {
+                    code = Some(c.to_string());
+                }
+            }
+            if msg.is_empty()
+                && let Some(m) = err_obj.get("message").and_then(Value::as_str)
+            {
+                msg = m.to_string();
+            }
+        }
         if code.is_none()
-            && let Some(c) = val.get("error").and_then(Value::as_str)
+            && let Some(c) = val.get("code").and_then(Value::as_str)
         {
             code = Some(c.to_string());
         }

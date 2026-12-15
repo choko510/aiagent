@@ -357,19 +357,29 @@ impl PlatformSecretBridge for WindowsCredentialStoreBridge {
             )));
         }
 
+        let mut delete_err: Option<u32> = None;
         if !creds_ptr.is_null() {
             let slice = unsafe { std::slice::from_raw_parts(creds_ptr, count as usize) };
             for &cred in slice {
                 if !cred.is_null() {
                     let target = unsafe { (*cred).target_name };
                     if !target.is_null() {
-                        unsafe {
-                            CredDeleteW(target, CRED_TYPE_GENERIC, 0);
+                        let del_ok = unsafe { CredDeleteW(target, CRED_TYPE_GENERIC, 0) };
+                        if del_ok == 0 {
+                            let code = unsafe { GetLastError() };
+                            if code != ERROR_NOT_FOUND && delete_err.is_none() {
+                                delete_err = Some(code);
+                            }
                         }
                     }
                 }
             }
             unsafe { CredFree(creds_ptr.cast()) };
+        }
+        if let Some(code) = delete_err {
+            return Err(TransportError::SecretStoreError(format!(
+                "CredDeleteW failed during purge_service (win32 error {code})"
+            )));
         }
         Ok(())
     }

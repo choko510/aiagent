@@ -18,7 +18,7 @@ use crate::worker::{
 };
 use client_core::{
     Action, ActivityItemKind, AppState, ApprovalItem, ApprovalStatus, AttachmentDraft,
-    AttachmentUploadStatus, AuthStatus, Effect, ObserveFrameMeta, ObserveFreshness, PrimarySection,
+    AttachmentUploadStatus, AuthStatus, Effect, ObserveFrameMeta, ObserveFreshness, PrimarySection, TakeoverTrustedState,
     RightPanel, SecretString, reduce,
 };
 #[cfg(debug_assertions)]
@@ -241,6 +241,53 @@ pub enum IosAction {
         revocation_epoch: u64,
         meta: ObserveFrameMeta,
         frame_bytes: Vec<u8>,
+    },
+    ObserveCheckStatus {
+        session_id: String,
+    },
+    ObserveStart {
+        session_id: String,
+    },
+    ObserveSwitchTab {
+        session_id: String,
+        tab_id: String,
+    },
+    ObserveClose {
+        session_id: String,
+    },
+    ObserveTakeoverStart {
+        session_id: String,
+        #[serde(default)]
+        reason: Option<String>,
+    },
+    ObserveTakeoverInput {
+        session_id: String,
+        kind: String,
+        #[serde(default)]
+        x: Option<i32>,
+        #[serde(default)]
+        y: Option<i32>,
+        #[serde(default)]
+        text: Option<String>,
+        #[serde(default)]
+        key: Option<String>,
+        #[serde(default)]
+        delta_x: Option<i32>,
+        #[serde(default)]
+        delta_y: Option<i32>,
+        #[serde(default)]
+        url: Option<String>,
+    },
+    ObserveTakeoverHandback {
+        session_id: String,
+    },
+    ObserveWsStatusReceived {
+        session_id: String,
+        status_json: String,
+    },
+    ObserveWsDisconnected {
+        session_id: String,
+        reason: String,
     },
     ValidateNavigationUrl {
         url: String,
@@ -652,6 +699,10 @@ pub struct IosSession {
     dom_patch_tracker: MobileDomPatchTracker,
     logged_out: bool,
     sse_cancel_flag: Arc<AtomicBool>,
+    observe_cancel_flag: Arc<AtomicBool>,
+    active_observe_session_id: Option<String>,
+    active_observe_subscription_id: Option<String>,
+    active_observe_lease_id: Option<String>,
     worker: IosTransportBackend,
 }
 
@@ -729,6 +780,10 @@ impl IosSession {
             dom_patch_tracker: MobileDomPatchTracker::default(),
             logged_out: false,
             sse_cancel_flag: Arc::new(AtomicBool::new(false)),
+            observe_cancel_flag: Arc::new(AtomicBool::new(false)),
+            active_observe_session_id: None,
+            active_observe_subscription_id: None,
+            active_observe_lease_id: None,
             worker,
         };
         session.sync_worker_attachment_fence();
@@ -1630,7 +1685,10 @@ impl IosSession {
                     self.cancel_active_sse_stream();
                 }
                 Effect::CloseBrowserObserveSocket => {
+                    self.observe_cancel_flag.store(true, Ordering::SeqCst);
                     self.observe_ws_connected = false;
+                    self.active_observe_subscription_id = None;
+                    self.active_observe_lease_id = None;
                     self.app.browser_observe.wipe();
                 }
                 Effect::FetchChannelMessages {
@@ -1828,7 +1886,10 @@ impl IosSession {
         );
 
         self.cancel_all_transport();
+        self.observe_cancel_flag.store(true, Ordering::SeqCst);
         self.observe_ws_connected = false;
+        self.active_observe_subscription_id = None;
+        self.active_observe_lease_id = None;
         self.app.browser_observe.wipe();
         self.app.browser_observe.freshness = ObserveFreshness::Disconnected;
         self.observe_wipe_count = self.observe_wipe_count.saturating_add(1);
@@ -2471,7 +2532,24 @@ impl IosSession {
                                     .to_string(),
                             );
                             self.observe_ws_connected = false;
+                        } else if let Some(session_id) = self
+                            .active_observe_session_id
+                            .clone()
+                            .or_else(|| self.app.browser_observe.session_id.clone())
+                        {
+                            self.observe_cancel_flag.store(true, Ordering::SeqCst);
+                            let cancel_flag = Arc::new(AtomicBool::new(false));
+                            self.observe_cancel_flag = Arc::clone(&cancel_flag);
+                            let _ = self.worker.send(IosWorkerCommand::ObserveStart {
+                                session_epoch: self.app.session.scope.session_epoch,
+                                session_id,
+                                cancel_flag,
+                            });
                         } else {
+                            error = Some(
+                                "active browser session_id required before connecting Observe WS"
+                                    .to_string(),
+                            );
                             self.observe_ws_connected = false;
                         }
                     }
@@ -2524,6 +2602,199 @@ impl IosSession {
                         bytes: frame_bytes,
                     },
                 );
+            }
+            IosAction::ObserveCheckStatus { session_id } => {
+                if self.logged_out
+                    || self.reauth_required
+                    || !matches!(self.app.session.status, AuthStatus::Authenticated)
+                {
+                    error = Some("authenticated session required for Observe status".to_string());
+                } else {
+                    self.active_observe_session_id = Some(session_id.clone());
+                    if let Err(err) = self.worker.send(IosWorkerCommand::ObserveCheckStatus {
+                        session_epoch: self.app.session.scope.session_epoch,
+                        session_id,
+                    }) {
+                        error = Some(err);
+                    }
+                }
+            }
+            IosAction::ObserveStart { session_id } => {
+                if self.logged_out
+                    || self.reauth_required
+                    || !matches!(self.app.session.status, AuthStatus::Authenticated)
+                {
+                    error = Some("authenticated session required to start Observe".to_string());
+                } else {
+                    self.observe_cancel_flag.store(true, Ordering::SeqCst);
+                    let cancel_flag = Arc::new(AtomicBool::new(false));
+                    self.observe_cancel_flag = Arc::clone(&cancel_flag);
+                    self.active_observe_session_id = Some(session_id.clone());
+                    if let Err(err) = self.worker.send(IosWorkerCommand::ObserveStart {
+                        session_epoch: self.app.session.scope.session_epoch,
+                        session_id,
+                        cancel_flag,
+                    }) {
+                        error = Some(err);
+                    }
+                }
+            }
+            IosAction::ObserveSwitchTab { session_id, tab_id } => {
+                if self.logged_out
+                    || self.reauth_required
+                    || !matches!(self.app.session.status, AuthStatus::Authenticated)
+                {
+                    error = Some("authenticated session required to switch Observe tab".to_string());
+                } else if let Some(subscription_id) = self.active_observe_subscription_id.clone() {
+                    if let Err(err) = self.worker.send(IosWorkerCommand::ObserveSwitchTab {
+                        session_epoch: self.app.session.scope.session_epoch,
+                        session_id,
+                        subscription_id,
+                        tab_id,
+                    }) {
+                        error = Some(err);
+                    }
+                } else {
+                    error = Some("active observe subscription required to switch tab".to_string());
+                }
+            }
+            IosAction::ObserveClose { session_id } => {
+                self.observe_cancel_flag.store(true, Ordering::SeqCst);
+                self.observe_ws_connected = false;
+                let subscription_id = self.active_observe_subscription_id.take();
+                self.active_observe_lease_id = None;
+                self.app.browser_observe.wipe();
+                self.app.browser_observe.freshness = ObserveFreshness::Disconnected;
+                self.observe_wipe_count = self.observe_wipe_count.saturating_add(1);
+                let _ = self.worker.send(IosWorkerCommand::ObserveClose {
+                    session_epoch: self.app.session.scope.session_epoch,
+                    session_id,
+                    subscription_id,
+                });
+            }
+            IosAction::ObserveTakeoverStart { session_id, reason } => {
+                if self.logged_out
+                    || self.reauth_required
+                    || !matches!(self.app.session.status, AuthStatus::Authenticated)
+                {
+                    error = Some("authenticated session required for takeover".to_string());
+                } else if self.app.browser_observe.production_hard_off {
+                    error = Some(
+                        "browser observation must be enabled by server capability before takeover"
+                            .to_string(),
+                    );
+                } else {
+                    self.app.browser_observe.takeover = TakeoverTrustedState::Requested {
+                        session_id: session_id.clone(),
+                    };
+                    if let Err(err) = self.worker.send(IosWorkerCommand::ObserveTakeoverStart {
+                        session_epoch: self.app.session.scope.session_epoch,
+                        session_id,
+                        reason,
+                    }) {
+                        error = Some(err);
+                    }
+                }
+            }
+            IosAction::ObserveTakeoverInput {
+                session_id,
+                kind,
+                x,
+                y,
+                text,
+                key,
+                delta_x,
+                delta_y,
+                url,
+            } => {
+                if self.logged_out
+                    || self.reauth_required
+                    || !matches!(self.app.session.status, AuthStatus::Authenticated)
+                {
+                    error = Some("authenticated session required for takeover input".to_string());
+                } else if let Some(lease_id) = self.active_observe_lease_id.clone() {
+                    let input = client_transport::observe_ws::TakeoverInputRequestDto {
+                        lease_id,
+                        kind,
+                        x: x.map(f64::from),
+                        y: y.map(f64::from),
+                        selector: None,
+                        text,
+                        key,
+                        delta_x,
+                        delta_y,
+                        url,
+                        sensitive: false,
+                        sequence: None,
+                        idempotency_key: None,
+                    };
+                    if let Err(err) = self.worker.send(IosWorkerCommand::ObserveTakeoverInput {
+                        session_epoch: self.app.session.scope.session_epoch,
+                        session_id,
+                        input,
+                    }) {
+                        error = Some(err);
+                    }
+                } else {
+                    error = Some(
+                        "active human takeover lease required before sending input".to_string(),
+                    );
+                }
+            }
+            IosAction::ObserveTakeoverHandback { session_id } => {
+                if self.logged_out
+                    || self.reauth_required
+                    || !matches!(self.app.session.status, AuthStatus::Authenticated)
+                {
+                    error = Some("authenticated session required for takeover handback".to_string());
+                } else {
+                    let lease_id = self.active_observe_lease_id.clone();
+                    if let Err(err) = self.worker.send(IosWorkerCommand::ObserveTakeoverHandback {
+                        session_epoch: self.app.session.scope.session_epoch,
+                        session_id,
+                        lease_id,
+                    }) {
+                        error = Some(err);
+                    }
+                }
+            }
+            IosAction::ObserveWsStatusReceived { status_json, .. } => {
+                let should_wipe = serde_json::from_str::<serde_json::Value>(&status_json)
+                    .map(|v| {
+                        let st = v
+                            .get("status")
+                            .or_else(|| v.get("state"))
+                            .and_then(serde_json::Value::as_str)
+                            .unwrap_or("");
+                        let priv_blocked = v
+                            .get("privacyBlocked")
+                            .and_then(serde_json::Value::as_bool)
+                            .unwrap_or(false);
+                        let wipe_frame = v
+                            .get("wipeFrame")
+                            .and_then(serde_json::Value::as_bool)
+                            .unwrap_or(false);
+                        priv_blocked
+                            || wipe_frame
+                            || matches!(
+                                st,
+                                "PRIVACY_BLOCKED" | "REVOKED" | "DISCONNECTED" | "CLOSED"
+                            )
+                    })
+                    .unwrap_or(true);
+                if should_wipe {
+                    self.app.browser_observe.wipe();
+                    self.observe_ws_connected = false;
+                    self.app.browser_observe.freshness = ObserveFreshness::Disconnected;
+                    self.observe_wipe_count = self.observe_wipe_count.saturating_add(1);
+                }
+            }
+            IosAction::ObserveWsDisconnected { .. } => {
+                self.observe_ws_connected = false;
+                self.active_observe_subscription_id = None;
+                self.app.browser_observe.wipe();
+                self.app.browser_observe.freshness = ObserveFreshness::Disconnected;
+                self.observe_wipe_count = self.observe_wipe_count.saturating_add(1);
             }
             IosAction::ValidateNavigationUrl { url } => {
                 navigation_allowed = Some(is_allowed_webview_navigation(&url));
@@ -4216,6 +4487,235 @@ impl IosSession {
                         detail: Some(format!(
                             "{operation}:status={status}:attempt={attempt}:delay_ms={delay_ms}"
                         )),
+                    });
+                }
+                IosWorkerEvent::ObserveStatusLoaded {
+                    session_epoch,
+                    session_id,
+                    observation_available,
+                } => {
+                    if session_epoch != current_epoch {
+                        continue;
+                    }
+                    if observation_available {
+                        self.app.browser_observe.production_hard_off = false;
+                        let task_id = self
+                            .app
+                            .browser_observe
+                            .scoped_task_id
+                            .clone()
+                            .unwrap_or_else(|| session_id.clone());
+                        let sub_id = self
+                            .active_observe_subscription_id
+                            .clone()
+                            .unwrap_or_default();
+                        self.app.browser_observe.bind_scope(
+                            task_id,
+                            session_id,
+                            sub_id,
+                            self.app.session.scope.revocation_epoch,
+                        );
+                    } else {
+                        self.app.browser_observe.production_hard_off = true;
+                        self.app.browser_observe.wipe();
+                        self.observe_ws_connected = false;
+                        self.observe_wipe_count = self.observe_wipe_count.saturating_add(1);
+                    }
+                    summaries.push(IosPolledEventSummary {
+                        kind: "observe_status_loaded".to_owned(),
+                        detail: Some(format!("available={observation_available}")),
+                    });
+                }
+                IosWorkerEvent::ObserveSubscribed {
+                    session_epoch,
+                    session_id,
+                    subscription_id,
+                    stream_generation,
+                    ..
+                } => {
+                    if session_epoch != current_epoch {
+                        continue;
+                    }
+                    self.active_observe_session_id = Some(session_id.clone());
+                    self.active_observe_subscription_id = Some(subscription_id.clone());
+                    let task_id = self
+                        .app
+                        .browser_observe
+                        .scoped_task_id
+                        .clone()
+                        .unwrap_or_else(|| session_id.clone());
+                    self.app.browser_observe.bind_scope(
+                        task_id,
+                        session_id,
+                        subscription_id.clone(),
+                        self.app.session.scope.revocation_epoch,
+                    );
+                    self.app.browser_observe.freshness = ObserveFreshness::Stale;
+                    summaries.push(IosPolledEventSummary {
+                        kind: "observe_subscribed".to_owned(),
+                        detail: Some(format!("{subscription_id}:gen={stream_generation}")),
+                    });
+                }
+                IosWorkerEvent::ObserveBinaryFrame {
+                    session_epoch,
+                    session_id,
+                    frame,
+                } => {
+                    if session_epoch != current_epoch {
+                        continue;
+                    }
+                    if frame.meta.privacy_blocked
+                        || frame
+                            .meta
+                            .revocation_epoch
+                            .is_some_and(|e| e > self.app.session.scope.revocation_epoch)
+                    {
+                        self.app.browser_observe.wipe();
+                        self.observe_ws_connected = false;
+                        self.app.browser_observe.freshness = ObserveFreshness::Disconnected;
+                        self.observe_wipe_count = self.observe_wipe_count.saturating_add(1);
+                        summaries.push(IosPolledEventSummary {
+                            kind: "observe_frame_wiped".to_owned(),
+                            detail: Some("privacy_or_revocation".to_owned()),
+                        });
+                    } else {
+                        self.observe_ws_connected = true;
+                        let task_id = self
+                            .app
+                            .browser_observe
+                            .scoped_task_id
+                            .clone()
+                            .unwrap_or_else(|| session_id.clone());
+                        let meta = ObserveFrameMeta {
+                            session_id: frame.meta.session_id,
+                            subscription_id: frame.meta.subscription_id,
+                            tab_id: frame.meta.tab_id.unwrap_or_default(),
+                            frame_seq: frame.meta.frame_seq,
+                            captured_at: frame.meta.captured_at.unwrap_or_default(),
+                            width: frame.meta.width,
+                            height: frame.meta.height,
+                            mime_type: frame.meta.mime_type,
+                            session_generation: frame.meta.session_generation,
+                            page_generation: frame.meta.page_generation,
+                            safe_origin: frame.meta.safe_origin,
+                        };
+                        let rev_epoch = self.app.session.scope.revocation_epoch;
+                        let effects = reduce(
+                            &mut self.app,
+                            Action::BrowserObserveFrameReceived {
+                                session_epoch,
+                                task_id,
+                                revocation_epoch: rev_epoch,
+                                meta,
+                                bytes: frame.image_bytes,
+                            },
+                        );
+                        self.execute_effects(&effects, 0);
+                        summaries.push(IosPolledEventSummary {
+                            kind: "observe_binary_frame".to_owned(),
+                            detail: Some(format!("seq={}", frame.meta.frame_seq)),
+                        });
+                    }
+                }
+                IosWorkerEvent::ObserveStatusFrame {
+                    session_epoch,
+                    status_json,
+                    ..
+                } => {
+                    if session_epoch != current_epoch {
+                        continue;
+                    }
+                    let should_wipe = serde_json::from_str::<serde_json::Value>(&status_json)
+                        .map(|v| {
+                            let st = v
+                                .get("status")
+                                .or_else(|| v.get("state"))
+                                .and_then(serde_json::Value::as_str)
+                                .unwrap_or("");
+                            let priv_blocked = v
+                                .get("privacyBlocked")
+                                .and_then(serde_json::Value::as_bool)
+                                .unwrap_or(false);
+                            let wipe_frame = v
+                                .get("wipeFrame")
+                                .and_then(serde_json::Value::as_bool)
+                                .unwrap_or(false);
+                            priv_blocked
+                                || wipe_frame
+                                || matches!(
+                                    st,
+                                    "PRIVACY_BLOCKED" | "REVOKED" | "DISCONNECTED" | "CLOSED"
+                                )
+                        })
+                        .unwrap_or(true);
+                    if should_wipe {
+                        self.app.browser_observe.wipe();
+                        self.observe_ws_connected = false;
+                        self.app.browser_observe.freshness = ObserveFreshness::Disconnected;
+                        self.observe_wipe_count = self.observe_wipe_count.saturating_add(1);
+                    }
+                    summaries.push(IosPolledEventSummary {
+                        kind: "observe_status_frame".to_owned(),
+                        detail: Some(if should_wipe {
+                            "wiped".to_owned()
+                        } else {
+                            "ok".to_owned()
+                        }),
+                    });
+                }
+                IosWorkerEvent::ObserveWsDisconnected {
+                    session_epoch,
+                    reason,
+                    ..
+                } => {
+                    if session_epoch != current_epoch {
+                        continue;
+                    }
+                    self.observe_ws_connected = false;
+                    self.active_observe_subscription_id = None;
+                    self.app.browser_observe.wipe();
+                    self.app.browser_observe.freshness = ObserveFreshness::Disconnected;
+                    self.observe_wipe_count = self.observe_wipe_count.saturating_add(1);
+                    summaries.push(IosPolledEventSummary {
+                        kind: "observe_ws_disconnected".to_owned(),
+                        detail: Some(reason),
+                    });
+                }
+                IosWorkerEvent::ObserveTabSwitched {
+                    session_epoch,
+                    tab_id,
+                    ..
+                } => {
+                    if session_epoch != current_epoch {
+                        continue;
+                    }
+                    summaries.push(IosPolledEventSummary {
+                        kind: "observe_tab_switched".to_owned(),
+                        detail: Some(tab_id),
+                    });
+                }
+                IosWorkerEvent::ObserveTakeoverUpdated {
+                    session_epoch,
+                    session_id,
+                    lease_id,
+                    active,
+                    detail,
+                    ..
+                } => {
+                    if session_epoch != current_epoch {
+                        continue;
+                    }
+                    if active {
+                        self.active_observe_lease_id = lease_id;
+                        self.app.browser_observe.takeover =
+                            TakeoverTrustedState::Active { session_id };
+                    } else {
+                        self.active_observe_lease_id = None;
+                        self.app.browser_observe.takeover = TakeoverTrustedState::Idle;
+                    }
+                    summaries.push(IosPolledEventSummary {
+                        kind: "observe_takeover_updated".to_owned(),
+                        detail: Some(detail),
                     });
                 }
                 IosWorkerEvent::TransportError {
