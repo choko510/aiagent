@@ -443,9 +443,15 @@ Per-User Uninstall (preserves %LOCALAPPDATA%\aiagent user data by default):
   powershell -ExecutionPolicy Bypass -File .\uninstall-user.ps1 -PurgeData
 
 Direct Portable Usage:
-  .\aiagent.exe                                # Launch Spaces V8 UI (configure server URL in login form or AIAGENT_SERVER_URL)
-  .\aiagent-device.exe --mode unified          # Start Local Device Agent for unified GUI session
+  .\aiagent.exe                                # Launch Spaces V8 UI and silently auto-start sibling aiagent-device.exe (--mode unified)
+  .\aiagent-device.exe --mode unified          # Start Local Device Agent for unified GUI session (no console window in release builds)
   .\aiagent-device.exe --mode headless         # Start Local Device Agent in background headless mode
+
+Notes:
+- Set AIAGENT_NO_DEVICE_AGENT=1 before launching aiagent.exe to disable automatic startup of aiagent-device.exe.
+- If lifecycle mode is explicitly persisted as ui_only, auto-launched aiagent-device.exe exits immediately.
+- Closing the primary aiagent.exe window gracefully stops auto-launched aiagent-device.exe unless background persistence is enabled (running multiple aiagent.exe windows simultaneously is not supported for shared daemon lifetime).
+- Release aiagent-device.exe uses the Windows GUI subsystem so no console window flashes; redirect stderr (2>&1) when troubleshooting CLI flags.
 "@
 Set-Content -Path $ReadmePath -Value $ReadmeContent -Encoding UTF8
 

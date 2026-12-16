@@ -15,6 +15,116 @@ fn main() -> std::process::ExitCode {
 }
 
 #[cfg(target_os = "windows")]
+mod parent_watch {
+    use windows_sys::Win32::Foundation::{
+        CloseHandle, GetLastError, ERROR_INVALID_PARAMETER, FILETIME, HANDLE, INVALID_HANDLE_VALUE,
+    };
+    use windows_sys::Win32::System::Threading::{
+        GetCurrentProcess, GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+        PROCESS_SYNCHRONIZE,
+    };
+
+    pub struct OwnedProcessHandle(HANDLE);
+
+    // SAFETY: Win32 process HANDLEs can be safely sent across threads when exclusively owned.
+    unsafe impl Send for OwnedProcessHandle {}
+
+    impl OwnedProcessHandle {
+        pub fn raw(&self) -> HANDLE {
+            self.0
+        }
+    }
+
+    impl Drop for OwnedProcessHandle {
+        fn drop(&mut self) {
+            if self.0 != 0 && self.0 != INVALID_HANDLE_VALUE {
+                // SAFETY: Handle is exclusively owned and valid.
+                unsafe {
+                    CloseHandle(self.0);
+                }
+            }
+        }
+    }
+
+    pub enum ParentWatchState {
+        Active(OwnedProcessHandle),
+        AlreadyExited,
+    }
+
+    fn filetime_to_u64(ft: FILETIME) -> u64 {
+        (u64::from(ft.dwHighDateTime) << 32) | u64::from(ft.dwLowDateTime)
+    }
+
+    fn process_creation_time(handle: HANDLE) -> Option<u64> {
+        let mut creation = FILETIME {
+            dwLowDateTime: 0,
+            dwHighDateTime: 0,
+        };
+        let mut exit = creation;
+        let mut kernel = creation;
+        let mut user = creation;
+        // SAFETY: All pointers are valid stack-allocated FILETIME structs.
+        let ok =
+            unsafe { GetProcessTimes(handle, &mut creation, &mut exit, &mut kernel, &mut user) };
+        if ok != 0 {
+            Some(filetime_to_u64(creation))
+        } else {
+            None
+        }
+    }
+
+    /// Captures and scrubs `AIAGENT_PARENT_PID` early during single-threaded startup, opens
+    /// the parent handle immediately, and verifies creation time to defend against PID reuse.
+    pub fn capture_from_env() -> Option<ParentWatchState> {
+        let raw_pid = std::env::var("AIAGENT_PARENT_PID").ok()?;
+        // Scrub immediately while single-threaded so child processes never inherit it.
+        std::env::remove_var("AIAGENT_PARENT_PID");
+
+        let parent_pid = raw_pid.trim().parse::<u32>().ok()?;
+        if parent_pid == 0 || parent_pid == std::process::id() {
+            return None;
+        }
+
+        // SAFETY: OpenProcess only requests synchronization and limited query rights on parent_pid.
+        let raw_handle = unsafe {
+            OpenProcess(
+                PROCESS_SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION,
+                0,
+                parent_pid,
+            )
+        };
+        if raw_handle != 0 && raw_handle != INVALID_HANDLE_VALUE {
+            let owned = OwnedProcessHandle(raw_handle);
+            // Verify parent was created before or at the same time as us to defeat PID reuse.
+            let self_created = process_creation_time(unsafe { GetCurrentProcess() });
+            let parent_created = process_creation_time(owned.raw());
+            if let (Some(parent_ts), Some(self_ts)) = (parent_created, self_created) {
+                if parent_ts > self_ts {
+                    return Some(ParentWatchState::AlreadyExited);
+                }
+            }
+            return Some(ParentWatchState::Active(owned));
+        }
+
+        let err = unsafe { GetLastError() };
+        if err == ERROR_INVALID_PARAMETER {
+            return Some(ParentWatchState::AlreadyExited);
+        }
+
+        // Fallback to SYNCHRONIZE-only if limited query was denied.
+        let sync_handle = unsafe { OpenProcess(PROCESS_SYNCHRONIZE, 0, parent_pid) };
+        if sync_handle != 0 && sync_handle != INVALID_HANDLE_VALUE {
+            return Some(ParentWatchState::Active(OwnedProcessHandle(sync_handle)));
+        }
+        let err2 = unsafe { GetLastError() };
+        if err2 == ERROR_INVALID_PARAMETER {
+            return Some(ParentWatchState::AlreadyExited);
+        }
+        None
+    }
+}
+
+#[cfg(target_os = "windows")]
 fn main() -> std::process::ExitCode {
     use aiagent_device_ipc::{
         parse_agent_cli_args, LifecycleMode, NamedPipeServer, WindowsEstopPipeListener,
@@ -37,6 +147,15 @@ fn main() -> std::process::ExitCode {
             eprintln!("ERROR: {err}. {AGENT_CLI_USAGE}");
             return std::process::ExitCode::from(2);
         }
+    };
+
+    // 0b. Capture parent GUI handle early (before SQLite/migration/pipe binds) to prevent
+    //     parent-already-exited orphans, PID reuse races, and env inheritance to children.
+    let parent_watch_state = if matches!(mode, LifecycleMode::Unified) {
+        parent_watch::capture_from_env()
+    } else {
+        std::env::remove_var("AIAGENT_PARENT_PID");
+        None
     };
 
     let journal_path = match default_journal_path() {
@@ -95,6 +214,28 @@ fn main() -> std::process::ExitCode {
         Arc::new(PlatformAutostartBackend),
         std::env::current_exe().ok(),
     )));
+
+    // 4b. When auto-launched by the desktop GUI (`AIAGENT_PARENT_PID` set), respect an
+    //     explicitly persisted `ui_only` opt-out and exit cleanly before binding pipes or WSS.
+    if parent_watch_state.is_some() && persisted_prefs.lifecycle_mode.as_deref() == Some("ui_only")
+    {
+        return std::process::ExitCode::SUCCESS;
+    }
+
+    // 4c. If the launching GUI already exited (or its PID was recycled) before startup finished,
+    //     evaluate `on_ui_closed()` immediately rather than leaving an orphaned daemon.
+    if matches!(
+        parent_watch_state,
+        Some(parent_watch::ParentWatchState::AlreadyExited)
+    ) {
+        let should_shutdown = lifecycle
+            .lock()
+            .map(|mut lm| matches!(lm.on_ui_closed(), LifecycleAction::ShutdownService))
+            .unwrap_or(true);
+        if should_shutdown {
+            return std::process::ExitCode::SUCCESS;
+        }
+    }
 
     // 5. Create shared shutdown event + flag so UiOnly / UiClosing / ShutdownService / Ctrl+C
     //    all wake overlapped pipe I/O immediately and exit cleanly.
@@ -293,60 +434,48 @@ fn main() -> std::process::ExitCode {
         );
     }
 
-    // 9b. When launched alongside the unified desktop UI (AIAGENT_PARENT_PID), watch the
-    //     parent process and trigger ordered shutdown on UI exit unless background_resident is enabled.
-    let parent_watch_thread = if matches!(mode, LifecycleMode::Unified) {
-        std::env::var("AIAGENT_PARENT_PID")
-            .ok()
-            .and_then(|raw| raw.trim().parse::<u32>().ok())
-            .filter(|&pid| pid != 0 && pid != std::process::id())
-            .and_then(|parent_pid| {
-                use windows_sys::Win32::Foundation::{CloseHandle, WAIT_OBJECT_0};
-                use windows_sys::Win32::System::Threading::{
-                    OpenProcess, WaitForSingleObject, PROCESS_SYNCHRONIZE,
-                };
+    // 9b. Wait on both the launching GUI process handle and `WindowsShutdownEvent` via
+    //     `WaitForMultipleObjects` (zero polling latency, explicit `WAIT_FAILED` handling,
+    //     and full ordered shutdown via `DeviceIpcServer::shutdown_on_parent_exit`).
+    let parent_watch_thread = match parent_watch_state {
+        Some(parent_watch::ParentWatchState::Active(parent_handle)) => {
+            let watch_event = shutdown_event.clone();
+            let watch_lifecycle = Arc::clone(&lifecycle);
+            let watch_ipc = Arc::clone(&ipc_server);
+            std::thread::Builder::new()
+                .name("aiagent-device-parent-watch".to_owned())
+                .spawn(move || {
+                    use windows_sys::Win32::Foundation::{
+                        GetLastError, WAIT_FAILED, WAIT_OBJECT_0,
+                    };
+                    use windows_sys::Win32::System::Threading::{WaitForMultipleObjects, INFINITE};
 
-                // SAFETY: OpenProcess with PROCESS_SYNCHRONIZE only requests wait permission on parent_pid.
-                let raw_handle = unsafe { OpenProcess(PROCESS_SYNCHRONIZE, 0, parent_pid) };
-                if raw_handle == 0 {
-                    return None;
-                }
-                let watch_shutdown = Arc::clone(&shutdown_flag);
-                let watch_event = shutdown_event.clone();
-                let watch_lifecycle = Arc::clone(&lifecycle);
-                std::thread::Builder::new()
-                    .name("aiagent-device-parent-watch".to_owned())
-                    .spawn(move || {
-                        let handle = raw_handle;
-                        while !watch_shutdown.load(Ordering::SeqCst) {
-                            // SAFETY: handle is a valid process handle owned by this thread.
-                            let wait_res = unsafe { WaitForSingleObject(handle, 500) };
-                            if wait_res == WAIT_OBJECT_0 {
-                                let should_shutdown = watch_lifecycle
-                                    .lock()
-                                    .map(|mut lm| {
-                                        matches!(
-                                            lm.on_ui_closed(),
-                                            LifecycleAction::ShutdownService
-                                        )
-                                    })
-                                    .unwrap_or(true);
-                                if should_shutdown {
-                                    watch_shutdown.store(true, Ordering::SeqCst);
-                                    watch_event.signal();
-                                }
-                                break;
-                            }
+                    let handles = [parent_handle.raw(), watch_event.raw_handle()];
+                    // SAFETY: Both handles remain valid for the duration of the wait:
+                    // `parent_handle` is owned by this thread and `watch_event` holds an Arc.
+                    let wait_res =
+                        unsafe { WaitForMultipleObjects(2, handles.as_ptr(), 0, INFINITE) };
+                    if wait_res == WAIT_OBJECT_0 {
+                        let should_shutdown = watch_lifecycle
+                            .lock()
+                            .map(|mut lm| {
+                                matches!(lm.on_ui_closed(), LifecycleAction::ShutdownService)
+                            })
+                            .unwrap_or(true);
+                        if should_shutdown {
+                            let _ = watch_ipc.shutdown_on_parent_exit();
                         }
-                        // SAFETY: handle is closed once on thread exit.
-                        unsafe {
-                            CloseHandle(handle);
-                        }
-                    })
-                    .ok()
-            })
-    } else {
-        None
+                    } else if wait_res == WAIT_FAILED {
+                        let err = unsafe { GetLastError() };
+                        eprintln!(
+                            "WARN: parent process wait failed (Win32 error {err}); stopping watch"
+                        );
+                    }
+                    drop(parent_handle);
+                })
+                .ok()
+        }
+        _ => None,
     };
 
     // 10. Wait until either Ctrl+C or an IPC-triggered ordered shutdown (UiOnly/UiClosing/ShutdownService).

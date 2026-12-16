@@ -126,6 +126,10 @@ impl WindowsShutdownEvent {
         unsafe { WaitForSingleObject(self.handle.0, 0) == WAIT_OBJECT_0 }
     }
 
+    pub fn raw_handle(&self) -> HANDLE {
+        self.handle.0
+    }
+
     fn raw(&self) -> HANDLE {
         self.handle.0
     }
