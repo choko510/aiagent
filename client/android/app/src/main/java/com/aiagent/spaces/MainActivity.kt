@@ -1318,7 +1318,10 @@ class MainActivity : AppCompatActivity() {
             "fetch_messages",
             "close_right_panel",
             "remove_attachment_draft",
-            "cancel_attachment_upload"
+            "cancel_attachment_upload",
+            "workspace_hub_select_section",
+            "workspace_hub_set_locale",
+            "workspace_hub_dispatch"
         )
     }
 }

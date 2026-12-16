@@ -218,12 +218,12 @@
         root.addEventListener("click", function (ev) {
           var hubSec = ev.target && ev.target.closest ? ev.target.closest("[data-workspace-hub-section]") : null;
           if (hubSec) {
-            postV2Command("workspace_hub_select_section", { section: hubSec.getAttribute("data-workspace-hub-section") || "autonomy" });
+            dispatch({ type: "workspace_hub_select_section", section: hubSec.getAttribute("data-workspace-hub-section") || "autonomy" });
             return;
           }
           var hubLoc = ev.target && ev.target.closest ? ev.target.closest("[data-workspace-hub-locale]") : null;
           if (hubLoc) {
-            postV2Command("workspace_hub_set_locale", { locale: hubLoc.getAttribute("data-workspace-hub-locale") || "ja" });
+            dispatch({ type: "workspace_hub_set_locale", locale: hubLoc.getAttribute("data-workspace-hub-locale") || "ja" });
             return;
           }
           var hubAct = ev.target && ev.target.closest ? ev.target.closest("[data-workspace-hub-action]") : null;
@@ -231,7 +231,7 @@
             var rawPayload = hubAct.getAttribute("data-workspace-hub-payload");
             if (rawPayload) {
               try {
-                postV2Command("workspace_hub_dispatch", { action: JSON.parse(rawPayload) });
+                dispatch({ type: "workspace_hub_dispatch", action: JSON.parse(rawPayload) });
               } catch (_err) {}
             }
             return;
@@ -442,9 +442,9 @@
           fields[inputs[i].getAttribute("name")] = inputs[i].value || "";
         }
         if (kind === "submit_feedback_correction") {
-          postV2Command("workspace_hub_dispatch", { action: { action: "submit_feedback_correction", targetRunId: fields.target_run_id || "", correctionSummary: fields.correction_summary || "" } });
+          dispatch({ type: "workspace_hub_dispatch", action: { action: "submit_feedback_correction", targetRunId: fields.target_run_id || "", correctionSummary: fields.correction_summary || "" } });
         } else if (kind === "request_privacy_erasure") {
-          postV2Command("workspace_hub_dispatch", { action: { action: "request_privacy_erasure", confirmationPhrase: fields.confirmation_phrase || "" } });
+          dispatch({ type: "workspace_hub_dispatch", action: { action: "request_privacy_erasure", confirmationPhrase: fields.confirmation_phrase || "" } });
         }
       });
       root.addEventListener("keydown", function (ev) {
@@ -461,7 +461,7 @@
         var next = ev.key === "ArrowRight" ? (idx + 1) % tabs.length : ev.key === "ArrowLeft" ? (idx + tabs.length - 1) % tabs.length : ev.key === "Home" ? 0 : tabs.length - 1;
         ev.preventDefault();
         tabs[next].focus();
-        postV2Command("workspace_hub_select_section", { section: tabs[next].getAttribute("data-workspace-hub-section") || "autonomy" });
+        dispatch({ type: "workspace_hub_select_section", section: tabs[next].getAttribute("data-workspace-hub-section") || "autonomy" });
       });
       bindDelegatedEventsOnce();
         applyPatch();
