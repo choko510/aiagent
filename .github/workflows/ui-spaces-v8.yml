@@ -61,7 +61,7 @@ jobs:
       - name: Rust/WASM Clippy check
         run: cargo clippy --target wasm32-unknown-unknown -p client-app-web -p client-mobile-shell --manifest-path client/Cargo.toml -- -D warnings
 
-  rust-egui-client:
+  rust-ui-client:
     name: Rust 10 UI crates test, clippy & release check
     runs-on: ubuntu-24.04
     timeout-minutes: 20
@@ -82,8 +82,8 @@ jobs:
       - name: Cargo release check/build
         run: cargo check --release --locked -p client-runtime -p client-app-web --manifest-path client/Cargo.toml
 
-  rust-egui-windows-smoke:
-    name: Rust egui Windows release & unified packaging smoke
+  rust-tauri-windows-smoke:
+    name: Rust Tauri Windows release & unified packaging smoke
     if: github.event_name != 'pull_request'
     runs-on: windows-latest
     timeout-minutes: 25

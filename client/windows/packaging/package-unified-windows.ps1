@@ -16,6 +16,9 @@ $WorkspaceRoot = (Resolve-Path (Join-Path $PackagingDir "..\..")).Path
 $RepoRoot = (Resolve-Path (Join-Path $WorkspaceRoot "..")).Path
 $ManifestPath = Join-Path $WorkspaceRoot "Cargo.toml"
 $CargoLockPath = Join-Path $WorkspaceRoot "Cargo.lock"
+$TauriManifestPath = Join-Path $WorkspaceRoot "tauri\Cargo.toml"
+$TauriLockPath = Join-Path $WorkspaceRoot "tauri\Cargo.lock"
+$TauriDistIndex = Join-Path $WorkspaceRoot "tauri\dist\index.html"
 
 if ([string]::IsNullOrWhiteSpace($Target)) {
     $Target = "x86_64-pc-windows-msvc"
@@ -43,12 +46,14 @@ $AgentExeCandidates = @(
 )
 
 if (-not $SkipBuild) {
+    if (-not (Test-Path $TauriDistIndex)) {
+        throw "Missing Web/WASM bundle at $TauriDistIndex. Build it first via: bash client/scripts/build-web-wasm.sh --out-dir client/tauri/dist"
+    }
     Write-Host "[package-unified-windows] Building unified Windows release binaries (target=$Target)..."
     Write-Host "[package-unified-windows]   1/2 aiagent-tauri -> aiagent.exe (Tauri v2 unified WebView2 shell)"
-    $TauriManifest = Join-Path $WorkspaceRoot "tauri\Cargo.toml"
-    & cargo build --release --locked --target $Target --bin aiagent-tauri --manifest-path $TauriManifest
+    & cargo build --release --locked --target $Target --bin aiagent-tauri --manifest-path $TauriManifestPath
     if ($LASTEXITCODE -ne 0) {
-        throw "cargo build --release --target $Target --manifest-path $TauriManifest failed with exit code $LASTEXITCODE"
+        throw "cargo build --release --target $Target --bin aiagent-tauri --manifest-path $TauriManifestPath failed with exit code $LASTEXITCODE"
     }
 
     Write-Host "[package-unified-windows]   2/2 aiagent-device-service -> aiagent-device.exe (per-user Local Device Agent)"
@@ -71,16 +76,35 @@ if (-not $AgentSourceExe) {
 if (-not (Test-Path $CargoLockPath)) {
     throw "Cargo.lock not found at $CargoLockPath"
 }
+if (-not (Test-Path $TauriLockPath)) {
+    throw "Tauri Cargo.lock not found at $TauriLockPath"
+}
 
-# Resolve workspace crate versions and Git SHA
+# Resolve workspace crate versions and Git SHA (merge client/ and client/tauri/ workspaces)
 Write-Host "[package-unified-windows] Resolving versions, Git SHA, and cargo metadata..."
 $MetaJson = & cargo metadata --format-version 1 --locked --manifest-path $ManifestPath
 if ($LASTEXITCODE -ne 0) {
-    throw "cargo metadata failed with exit code $LASTEXITCODE"
+    throw "cargo metadata (client) failed with exit code $LASTEXITCODE"
 }
 $Meta = $MetaJson | ConvertFrom-Json
 
-$GuiPkg = $Meta.packages | Where-Object { $_.name -eq "aiagent-tauri" } | Select-Object -First 1
+$TauriMetaJson = & cargo metadata --format-version 1 --locked --manifest-path $TauriManifestPath
+if ($LASTEXITCODE -ne 0) {
+    throw "cargo metadata (client/tauri) failed with exit code $LASTEXITCODE"
+}
+$TauriMeta = $TauriMetaJson | ConvertFrom-Json
+
+$AllMetaPackages = @()
+$SeenMetaKeys = @{}
+foreach ($pkg in @($Meta.packages) + @($TauriMeta.packages)) {
+    $k = "$($pkg.name)@$($pkg.version)"
+    if (-not $SeenMetaKeys.ContainsKey($k)) {
+        $SeenMetaKeys[$k] = $true
+        $AllMetaPackages += $pkg
+    }
+}
+
+$GuiPkg = $TauriMeta.packages | Where-Object { $_.name -eq "aiagent-tauri" } | Select-Object -First 1
 $AgentPkg = $Meta.packages | Where-Object { $_.name -eq "aiagent-device-service" } | Select-Object -First 1
 $IpcPkg = $Meta.packages | Where-Object { $_.name -eq "aiagent-device-ipc" } | Select-Object -First 1
 $BridgePkg = $Meta.packages | Where-Object { $_.name -eq "client-device-bridge" } | Select-Object -First 1
@@ -210,44 +234,55 @@ $ManifestObj = [ordered]@{
 $PackageManifestPath = Join-Path $StageDir "manifest.json"
 $ManifestObj | ConvertTo-Json -Depth 8 | Set-Content -Path $PackageManifestPath -Encoding UTF8
 
-# 4. Parse Cargo.lock + cargo metadata -> CycloneDX 1.5 JSON SBOM (sbom.cdx.json)
-Write-Host "[package-unified-windows] Generating CycloneDX 1.5 JSON SBOM from client/Cargo.lock..."
+# 4. Parse Cargo.lock (client + client/tauri) + cargo metadata -> CycloneDX 1.5 JSON SBOM (sbom.cdx.json)
+Write-Host "[package-unified-windows] Generating CycloneDX 1.5 JSON SBOM from client/Cargo.lock & client/tauri/Cargo.lock..."
 $MetaByKey = @{}
-foreach ($pkg in $Meta.packages) {
+foreach ($pkg in $AllMetaPackages) {
     $key = "$($pkg.name)@$($pkg.version)"
     $MetaByKey[$key] = $pkg
 }
 
-$LockLines = Get-Content -Path $CargoLockPath -Encoding UTF8
 $LockPackages = @()
-$CurrentPkg = $null
-foreach ($line in $LockLines) {
-    $trimmed = $line.Trim()
-    if ($trimmed -eq "[[package]]") {
-        if ($null -ne $CurrentPkg) {
+$SeenLockKeys = @{}
+foreach ($lockFile in @($CargoLockPath, $TauriLockPath)) {
+    $LockLines = Get-Content -Path $lockFile -Encoding UTF8
+    $CurrentPkg = $null
+    foreach ($line in $LockLines) {
+        $trimmed = $line.Trim()
+        if ($trimmed -eq "[[package]]") {
+            if ($null -ne $CurrentPkg -and -not [string]::IsNullOrWhiteSpace($CurrentPkg.name)) {
+                $lk = "$($CurrentPkg.name)@$($CurrentPkg.version)"
+                if (-not $SeenLockKeys.ContainsKey($lk)) {
+                    $SeenLockKeys[$lk] = $true
+                    $LockPackages += $CurrentPkg
+                }
+            }
+            $CurrentPkg = @{
+                name     = ""
+                version  = ""
+                source   = ""
+                checksum = ""
+            }
+            continue
+        }
+        if ($null -eq $CurrentPkg) { continue }
+        if ($trimmed -match '^name\s*=\s*"([^"]+)"') {
+            $CurrentPkg.name = $Matches[1]
+        } elseif ($trimmed -match '^version\s*=\s*"([^"]+)"') {
+            $CurrentPkg.version = $Matches[1]
+        } elseif ($trimmed -match '^source\s*=\s*"([^"]+)"') {
+            $CurrentPkg.source = $Matches[1]
+        } elseif ($trimmed -match '^checksum\s*=\s*"([^"]+)"') {
+            $CurrentPkg.checksum = $Matches[1]
+        }
+    }
+    if ($null -ne $CurrentPkg -and -not [string]::IsNullOrWhiteSpace($CurrentPkg.name)) {
+        $lk = "$($CurrentPkg.name)@$($CurrentPkg.version)"
+        if (-not $SeenLockKeys.ContainsKey($lk)) {
+            $SeenLockKeys[$lk] = $true
             $LockPackages += $CurrentPkg
         }
-        $CurrentPkg = @{
-            name     = ""
-            version  = ""
-            source   = ""
-            checksum = ""
-        }
-        continue
     }
-    if ($null -eq $CurrentPkg) { continue }
-    if ($trimmed -match '^name\s*=\s*"([^"]+)"') {
-        $CurrentPkg.name = $Matches[1]
-    } elseif ($trimmed -match '^version\s*=\s*"([^"]+)"') {
-        $CurrentPkg.version = $Matches[1]
-    } elseif ($trimmed -match '^source\s*=\s*"([^"]+)"') {
-        $CurrentPkg.source = $Matches[1]
-    } elseif ($trimmed -match '^checksum\s*=\s*"([^"]+)"') {
-        $CurrentPkg.checksum = $Matches[1]
-    }
-}
-if ($null -ne $CurrentPkg) {
-    $LockPackages += $CurrentPkg
 }
 
 $CdxComponents = @()
@@ -338,10 +373,10 @@ $LicenseLines = @(
     "IPC Protocol Version: $IpcProtocolVersion",
     "Git SHA: $GitShaFull",
     "Generated (UTC): $BuildTimestampUtc",
-    "Total Resolved Packages: $($Meta.packages.Count)",
+    "Total Resolved Packages: $($AllMetaPackages.Count)",
     ""
 )
-$SortedPkgs = $Meta.packages | Sort-Object -Property name, version
+$SortedPkgs = $AllMetaPackages | Sort-Object -Property name, version
 foreach ($pkg in $SortedPkgs) {
     $lic = if ([string]::IsNullOrWhiteSpace($pkg.license)) { "UNKNOWN" } else { $pkg.license }
     $repo = if ([string]::IsNullOrWhiteSpace($pkg.repository)) { "-" } else { $pkg.repository }
@@ -392,9 +427,12 @@ SIGNING_STATUS=$SigningStatus
 Detail        : $SigningDetail
 
 Security & Architecture:
-- Two-process separation: aiagent.exe (GUI + thin client-device-bridge) communicates with
-  aiagent-device.exe (execution engine, DPAPI secrets, SQLite journal) strictly over a
-  per-user owner-SID-restricted Windows Named Pipe (zero loopback HTTP / WebSocket / TCP).
+- Unified UI: aiagent.exe embeds the Rust/WASM Web UI inside a Tauri v2 WebView2 shell and
+  proxies API/SSE/WebSocket traffic through an ephemeral, Host/Origin/token-authenticated
+  loopback proxy to the configured backend server (requires Microsoft Edge WebView2 Runtime,
+  preinstalled on Windows 11 and modern Windows 10).
+- Local Device Agent: aiagent-device.exe (execution engine, DPAPI secrets, SQLite journal)
+  binds a per-user owner-SID-restricted Windows Named Pipe.
 - Per-user installation under %LOCALAPPDATA%\aiagent. Never requires Administrator elevation
   and NEVER installs a Session 0 SYSTEM Windows Service.
 - Real driver I/O is OFF by default until explicit local consent, Cloud Grant, and StartPermit.
@@ -409,9 +447,7 @@ Per-User Uninstall (preserves %LOCALAPPDATA%\aiagent user data by default):
   powershell -ExecutionPolicy Bypass -File .\uninstall-user.ps1 -PurgeData
 
 Direct Portable Usage:
-  .\aiagent.exe --offline-sample               # Offline deterministic sample mode
-  .\aiagent.exe --url https://your-gateway     # Connect to Gateway (set AIAGENT_CLIENT_TOKEN)
-  .\aiagent.exe --smoke-bench                  # Launch, render first frame, and exit cleanly
+  .\aiagent.exe                                # Launch Spaces V8 UI (configure server URL in login form or AIAGENT_SERVER_URL)
   .\aiagent-device.exe --mode unified          # Start Local Device Agent for unified GUI session
   .\aiagent-device.exe --mode headless         # Start Local Device Agent in background headless mode
 "@

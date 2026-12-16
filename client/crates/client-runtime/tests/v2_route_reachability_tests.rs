@@ -37,10 +37,13 @@ fn wave5_audit_c_p0_02_all_29_backend_v2_routes_are_reachable_from_non_test_clie
         backend_routes
     );
 
-    // 2. Desktop now shares Web UI directly via client/tauri (Tauri v2 unified shell)
+    // 2. Desktop shares Web UI directly via client/tauri (Tauri v2 unified shell)
+    let tauri_proxy = fs::read_to_string(repo_root.join("client/tauri/src/proxy.rs"))
+        .expect("read client/tauri/src/proxy.rs");
     assert!(
-        repo_root.join("client/tauri/src/lib.rs").exists(),
-        "Unified Tauri v2 shell must exist at client/tauri/src/lib.rs"
+        tauri_proxy.contains(r#"path.starts_with("/v1/")"#)
+            && tauri_proxy.contains(r#"path.starts_with("/.well-known/")"#),
+        "Unified Tauri v2 local proxy must forward /v1/* and /.well-known/* routes to upstream"
     );
 
     // 3. Load non-test src/ files across Desktop, Web, Android, iOS, and client-runtime

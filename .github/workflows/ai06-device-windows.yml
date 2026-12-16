@@ -57,7 +57,7 @@ jobs:
             ~/.cargo/registry/cache
             ~/.cargo/registry/index
             ~/.cargo/git/db
-          key: cargo-${{ runner.os }}-${{ runner.arch }}-stable-${{ hashFiles('client/Cargo.lock') }}
+          key: cargo-${{ runner.os }}-${{ runner.arch }}-stable-${{ hashFiles('client/Cargo.lock', 'client/tauri/Cargo.lock') }}
       - name: Ensure Rust source formatting
         run: cargo fmt --all -- --check
       - name: Lint Windows device & desktop crates
@@ -84,6 +84,13 @@ jobs:
           -p client-device-bridge
           -p aiagent-device-service
           --locked
+      - name: Lint & unit-test Tauri v2 unified shell
+        env:
+          AIAGENT_TAURI_ALLOW_EMPTY_DIST: '1'
+        run: |
+          cargo fmt --manifest-path tauri/Cargo.toml --all -- --check
+          cargo clippy --manifest-path tauri/Cargo.toml --all-targets --locked -- -D warnings
+          cargo test --manifest-path tauri/Cargo.toml --locked
       - name: Windows ARM64 (aarch64-pc-windows-msvc) compile & clippy check
         run: cargo clippy -p aiagent-device-exec -p aiagent-device-ipc -p client-device-bridge --all-targets --locked --target aarch64-pc-windows-msvc -- -D warnings
   windows-package-e2e:
@@ -101,6 +108,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
       - name: Set up Rust compiler cache
         uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
         with:
@@ -112,7 +121,30 @@ jobs:
             ~/.cargo/registry/cache
             ~/.cargo/registry/index
             ~/.cargo/git/db
-          key: cargo-${{ runner.os }}-${{ runner.arch }}-stable-${{ hashFiles('client/Cargo.lock') }}
+          key: cargo-${{ runner.os }}-${{ runner.arch }}-stable-${{ hashFiles('client/Cargo.lock', 'client/tauri/Cargo.lock') }}
+      - name: Cache wasm-bindgen-cli 0.2.130
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/wasm-bindgen-0.2.130
+          key: wasm-bindgen-0.2.130-${{ runner.os }}-${{ runner.arch }}
+      - name: Install wasm-bindgen-cli & build Web/WASM bundle for Tauri v2
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$HOME/.cache/wasm-bindgen-0.2.130"
+          if [ ! -f "$HOME/.cache/wasm-bindgen-0.2.130/wasm-bindgen.exe" ]; then
+            if curl -fsSL "https://github.com/wasm-bindgen/wasm-bindgen/releases/download/0.2.130/wasm-bindgen-0.2.130-x86_64-pc-windows-msvc.tar.gz" | tar -xz -C /tmp; then
+              mv /tmp/wasm-bindgen-0.2.130-x86_64-pc-windows-msvc/wasm-bindgen.exe "$HOME/.cache/wasm-bindgen-0.2.130/wasm-bindgen.exe"
+            else
+              cargo install --locked wasm-bindgen-cli --version 0.2.130 --root "$HOME/.cache/wasm-bindgen-0.2.130/cargo-root"
+              cp "$HOME/.cache/wasm-bindgen-0.2.130/cargo-root/bin/wasm-bindgen.exe" "$HOME/.cache/wasm-bindgen-0.2.130/wasm-bindgen.exe"
+            fi
+          fi
+          export PATH="$HOME/.cache/wasm-bindgen-0.2.130:$PATH"
+          wasm-bindgen --version
+          ./scripts/build-web-wasm.sh --out-dir ./tauri/dist
+          test -f ./tauri/dist/index.html
+          test -f ./tauri/dist/asset-manifest.json
       - name: Unified Windows portable packaging (aiagent.exe + aiagent-device.exe + manifest + SBOM)
         shell: pwsh
         run: |
@@ -290,7 +322,7 @@ jobs:
             ~/.cargo/registry/cache
             ~/.cargo/registry/index
             ~/.cargo/git/db
-          key: cargo-${{ runner.os }}-${{ runner.arch }}-stable-${{ hashFiles('client/Cargo.lock') }}
+          key: cargo-${{ runner.os }}-${{ runner.arch }}-stable-${{ hashFiles('client/Cargo.lock', 'client/tauri/Cargo.lock') }}
       - name: Build and lint the debug-only Windows integration fixture
         run: |
           cargo clippy -p aiagent-device-core --example cross_gateway_fixture --features integration-fixture --locked -- -D warnings
@@ -384,7 +416,7 @@ jobs:
             ~/.cargo/registry/cache
             ~/.cargo/registry/index
             ~/.cargo/git/db
-          key: cargo-${{ runner.os }}-${{ runner.arch }}-stable-${{ hashFiles('client/Cargo.lock') }}
+          key: cargo-${{ runner.os }}-${{ runner.arch }}-stable-${{ hashFiles('client/Cargo.lock', 'client/tauri/Cargo.lock') }}
       - name: Verify platform dependency isolation
         working-directory: .
         run: python3 client/scripts/verify-platform-isolation.py

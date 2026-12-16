@@ -1251,7 +1251,13 @@ def test_pg_chromium_rust_wasm_web_full_ui_e2e_and_perf(
                 await page.locator("#btn-login-submit").click()
                 await page.locator("#v8-shell-view:not([hidden])").wait_for(timeout=15000)
 
+                from playwright.async_api import Error as PlaywrightError
+
+                sse_401_hit = False
+
                 async def _sse_401(route: Any) -> None:
+                    nonlocal sse_401_hit
+                    sse_401_hit = True
                     await route.fulfill(status=401, body='{"error":"SESSION_REVOKED"}')
 
                 await page.locator("#v8-space-list .v8-space-btn").first.wait_for(timeout=15000)
@@ -1262,12 +1268,13 @@ def test_pg_chromium_rust_wasm_web_full_ui_e2e_and_perf(
                 if await page.locator("#v8-login-view").is_hidden():
                     try:
                         await r8_chan.click(timeout=3000)
-                    except Exception:
+                    except PlaywrightError:
                         # 401 on the already-opening channel stream may purge the channel list
                         # and navigate to #v8-login-view mid-click.
                         if await page.locator("#v8-login-view").is_hidden():
                             raise
                 await page.locator("#v8-login-view:not([hidden])").wait_for(timeout=15000)
+                assert sse_401_hit, "Expected _sse_401 route handler to be triggered"
                 await page.unroute("**/v1/ui/channels/*/stream*")
                 assert await page.locator("#v8-message-list .v8-msg").count() == 0
                 assert await page.locator("#v8-space-list .v8-space-btn").count() == 0

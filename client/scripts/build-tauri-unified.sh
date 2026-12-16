@@ -10,13 +10,17 @@ echo "[unified-tauri] 1. Building Web/WASM UI (single source of truth)..."
 "$ROOT_DIR/scripts/build-web-wasm.sh" --out-dir "$DIST_DIR"
 
 case "$MODE" in
-  windows)
-    echo "[unified-tauri] 2. Building Windows x86_64 (x86_64-pc-windows-gnu)..."
-    cargo build --manifest-path "$TAURI_DIR/Cargo.toml" --release --target x86_64-pc-windows-gnu
+  windows|windows-msvc)
+    echo "[unified-tauri] 2. Building Windows x86_64 (x86_64-pc-windows-msvc)..."
+    cargo build --manifest-path "$TAURI_DIR/Cargo.toml" --release --locked --bin aiagent-tauri --target x86_64-pc-windows-msvc
+    ;;
+  windows-gnu)
+    echo "[unified-tauri] 2. Building Windows x86_64 cross-compile (x86_64-pc-windows-gnu)..."
+    cargo build --manifest-path "$TAURI_DIR/Cargo.toml" --release --locked --bin aiagent-tauri --target x86_64-pc-windows-gnu
     ;;
   linux)
     echo "[unified-tauri] 2. Building Linux native..."
-    cargo build --manifest-path "$TAURI_DIR/Cargo.toml" --release
+    cargo build --manifest-path "$TAURI_DIR/Cargo.toml" --release --locked --bin aiagent-tauri
     ;;
   macos)
     echo "[unified-tauri] 2. Building macOS bundle (run on macOS)..."
@@ -31,7 +35,7 @@ case "$MODE" in
     (cd "$TAURI_DIR" && cargo tauri ios build)
     ;;
   *)
-    echo "Usage: $0 [windows|linux|macos|android|ios]"
+    echo "Usage: $0 [windows|windows-msvc|windows-gnu|linux|macos|android|ios]"
     exit 1
     ;;
 esac

@@ -4,10 +4,8 @@
 Verifies via `cargo metadata --filter-platform` and `cargo tree -e normal,build,features` that:
 1. Non-Windows product targets (Web WASM, Android arm64/x86_64, iOS arm64, Linux desktop)
    have ZERO transitive dependencies on any Windows device crate or `client-device-bridge`.
-2. Windows `client-app-desktop` (`x86_64-pc-windows-msvc`) may depend ONLY on
-   `client-device-bridge` and `aiagent-device-ipc`, NEVER on execution-engine crates
-   (`aiagent-device-core`, `aiagent-device-exec`, `aiagent-device-drivers`,
-   `aiagent-device-transport`, `aiagent-device-service`, `rusqlite`, `tauri`).
+2. The unified Tauri v2 shell (`client/tauri`, `aiagent-tauri`) has ZERO dependencies
+   on any Windows execution-engine crate (`aiagent-device-*`, `rusqlite`, `libsqlite3-sys`).
 """
 
 from __future__ import annotations
@@ -35,15 +33,16 @@ ALL_DEVICE_CRATES = {
     "winapi",
 }
 
-FORBIDDEN_IN_WINDOWS_GUI = {
+FORBIDDEN_IN_TAURI_SHELL = {
     "aiagent-device-core",
     "aiagent-device-exec",
     "aiagent-device-drivers",
     "aiagent-device-transport",
     "aiagent-device-service",
+    "aiagent-device-ipc",
+    "client-device-bridge",
     "rusqlite",
     "libsqlite3-sys",
-    "tauri",
 }
 
 CHECKS = [
@@ -126,9 +125,14 @@ def main() -> int:
     results = []
     failed = False
 
-    for pkg, target, forbidden, expected_present in CHECKS:
-        closure = reachable_packages(manifest, pkg, target)
-        tree_pkgs = set(cargo_tree_names(manifest, pkg, target))
+    tauri_manifest = manifest.parent / "tauri" / "Cargo.toml"
+    all_checks = [(manifest, pkg, target, forbidden, expected_present) for pkg, target, forbidden, expected_present in CHECKS]
+    if tauri_manifest.is_file():
+        all_checks.append((tauri_manifest, "aiagent-tauri", "x86_64-pc-windows-msvc", FORBIDDEN_IN_TAURI_SHELL, set()))
+
+    for mpath, pkg, target, forbidden, expected_present in all_checks:
+        closure = reachable_packages(mpath, pkg, target)
+        tree_pkgs = set(cargo_tree_names(mpath, pkg, target))
         combined = closure | tree_pkgs
         leaked = sorted(combined & forbidden)
         missing_expected = sorted(expected_present - combined)

@@ -3,10 +3,20 @@ mod proxy;
 use tauri::{Manager, WebviewUrl, WebviewWindowBuilder};
 
 #[cfg(target_os = "windows")]
+const WINDOWS_BROWSER_ARGS: &[&str] = &[
+    "--disable-extensions",
+    "--disable-background-networking",
+    "--disable-sync",
+    "--disable-translate",
+    "--disable-features=MediaRouter,OptimizationHints",
+    "--renderer-process-limit=1",
+];
+
+#[cfg(target_os = "windows")]
 fn set_windows_memory_target_low(window: &tauri::WebviewWindow, low: bool) {
     use webview2_com::Microsoft::Web::WebView2::Win32::{
-        COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW,
-        COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL, ICoreWebView2_19,
+        COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW, COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL,
+        ICoreWebView2_19,
     };
     use windows_core::Interface;
 
@@ -37,11 +47,8 @@ pub fn run() {
                 .expect("valid localhost url");
 
             #[allow(unused_mut)]
-            let mut builder = WebviewWindowBuilder::new(
-                app,
-                "main",
-                WebviewUrl::External(start_url),
-            );
+            let mut builder =
+                WebviewWindowBuilder::new(app, "main", WebviewUrl::External(start_url));
 
             #[cfg(desktop)]
             {
@@ -53,11 +60,10 @@ pub fn run() {
 
             #[cfg(target_os = "windows")]
             {
-                builder = builder.additional_browser_args(
-                    "--disable-extensions                      --disable-background-networking                      --disable-sync                      --disable-translate                      --disable-features=MediaRouter,OptimizationHints                      --renderer-process-limit=1",
-                );
+                builder = builder.additional_browser_args(&WINDOWS_BROWSER_ARGS.join(" "));
             }
 
+            #[cfg_attr(not(target_os = "windows"), allow(unused_variables))]
             let main_window = builder.build()?;
 
             #[cfg(target_os = "windows")]
