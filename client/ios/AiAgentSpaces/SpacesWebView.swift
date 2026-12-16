@@ -194,6 +194,10 @@ struct SpacesWebView: UIViewRepresentable {
             "cancel_capability_confirm_v2",
             "set_declarative_form_input_v2",
             "fetch_capability_receipt_v2",
+            // SPEC-GAP-0085 / SPEC-GAP-0086: Shared Workspace Hub Parity
+            "workspace_hub_select_section",
+            "workspace_hub_set_locale",
+            "workspace_hub_dispatch",
         ]
 
         weak var bridge: RustSessionBridge?

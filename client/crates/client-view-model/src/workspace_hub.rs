@@ -33,6 +33,7 @@ use std::fmt::{self, Write as _};
 #[serde(rename_all = "snake_case")]
 pub enum WorkspacePlatform {
     DesktopWindows,
+    DesktopNonWindows,
     #[default]
     Web,
     Android,
@@ -41,22 +42,30 @@ pub enum WorkspacePlatform {
 
 impl WorkspacePlatform {
     #[must_use]
-    pub const fn all() -> [Self; 4] {
-        [Self::DesktopWindows, Self::Web, Self::Android, Self::Ios]
+    pub const fn all() -> [Self; 5] {
+        [
+            Self::DesktopWindows,
+            Self::DesktopNonWindows,
+            Self::Web,
+            Self::Android,
+            Self::Ios,
+        ]
     }
 
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::DesktopWindows => "desktop_windows",
+            Self::DesktopNonWindows => "desktop_non_windows",
             Self::Web => "web",
             Self::Android => "android",
             Self::Ios => "ios",
         }
     }
 
-    /// Only Windows Desktop supports direct local device execution; Web, Android, and iOS
-    /// manage devices strictly via Server-Mediated Remote Device Management (`/v1/devices/*`).
+    /// Only Windows Desktop supports direct local device execution; non-Windows Desktop,
+    /// Web, Android, and iOS manage devices strictly via Server-Mediated Remote Device
+    /// Management (`/v1/devices/*`) or approved Cloud Sandbox.
     #[must_use]
     pub const fn supports_local_device_execution(self) -> bool {
         matches!(self, Self::DesktopWindows)
@@ -67,6 +76,8 @@ impl WorkspacePlatform {
         match (self, locale) {
             (Self::DesktopWindows, WorkspaceLocale::En) => "Desktop (Windows)",
             (Self::DesktopWindows, WorkspaceLocale::Ja) => "デスクトップ (Windows)",
+            (Self::DesktopNonWindows, WorkspaceLocale::En) => "Desktop (Non-Windows)",
+            (Self::DesktopNonWindows, WorkspaceLocale::Ja) => "デスクトップ (非Windows)",
             (Self::Web, WorkspaceLocale::En) => "Web",
             (Self::Web, WorkspaceLocale::Ja) => "Web",
             (Self::Android, WorkspaceLocale::En) => "Android",
@@ -85,6 +96,12 @@ impl WorkspacePlatform {
             }
             (Self::DesktopWindows, WorkspaceLocale::Ja) => {
                 "Windows デスクトップ: ローカル端末実行および承認済みクラウド/リモート端末実行を利用できます（サーバー承認必須）。"
+            }
+            (Self::DesktopNonWindows, WorkspaceLocale::En) => {
+                "Desktop (Non-Windows): local Windows device execution is unavailable; use server-mediated remote device management (/v1/devices/*) or approved cloud sandbox."
+            }
+            (Self::DesktopNonWindows, WorkspaceLocale::Ja) => {
+                "デスクトップ (非Windows): ローカル Windows 端末実行は利用できません。サーバー仲介リモート端末管理（/v1/devices/*）または承認済みクラウドサンドボックスを利用してください。"
             }
             (Self::Web, WorkspaceLocale::En) => {
                 "Web: local device execution is unavailable; device actions run via server-mediated remote device management (/v1/devices/*) or approved cloud execution."
@@ -777,8 +794,15 @@ impl WorkspaceHubAction {
                     path: "/v1/feedback-learning".to_string(),
                     body_json: Some(
                         serde_json::json!({
-                            "targetRunId": run_id,
-                            "correctionSummary": summary,
+                            "key": format!("run_correction.{run_id}"),
+                            "intent": "correction",
+                            "scope": "task",
+                            "scope_id": run_id,
+                            "value": {
+                                "correctionSummary": summary,
+                            },
+                            "source_task_id": run_id,
+                            "reason": summary,
                         })
                         .to_string(),
                     ),
@@ -847,7 +871,7 @@ impl WorkspaceHubAction {
                 action_kind: "unlink_telegram".to_string(),
                 method: "POST".to_string(),
                 path: "/v1/channels/telegram/pairing/revoke".to_string(),
-                body_json: None,
+                body_json: Some(serde_json::json!({ "chat_id": 0 }).to_string()),
                 requires_approval: true,
             },
             Self::ReconnectConnector { connector_id } => {
@@ -916,9 +940,11 @@ impl WorkspaceHubAction {
                             path: "/v1/devices/route".to_string(),
                             body_json: Some(
                                 serde_json::json!({
-                                    "deviceId": id,
-                                    "executionTarget": target,
-                                    "taskSummary": summary,
+                                    "requiredCapability": "desktop.execute",
+                                    "taskId": format!("device-exec-{id}"),
+                                    "requiredOs": "windows",
+                                    "routingPolicy": "local_only",
+                                    "allowCloudFallback": false,
                                 })
                                 .to_string(),
                             ),
@@ -951,7 +977,15 @@ impl WorkspaceHubAction {
                     method: "POST".to_string(),
                     path: "/v1/devices/handoffs".to_string(),
                     body_json: Some(
-                        serde_json::json!({ "artifactId": aid, "targetChannel": ch }).to_string(),
+                        serde_json::json!({
+                            "taskId": format!("handoff-{aid}"),
+                            "workspaceRevision": "rev-1",
+                            "checkpointId": format!("cp-{aid}"),
+                            "checkpointSha256": "0000000000000000000000000000000000000000000000000000000000000000",
+                            "artifactRefs": [{ "artifactId": aid, "targetChannel": ch }],
+                            "routingPolicy": "local_only",
+                        })
+                        .to_string(),
                     ),
                     requires_approval: true,
                 }
@@ -1247,13 +1281,34 @@ impl WorkspaceHubViewModel {
             }
         }
 
-        // Accessible section tablist
+        // Locale toggle controls
+        let _ = write!(
+            out,
+            "<div class=\"v8-hub-locale-switch\" role=\"group\" aria-label=\"{}\"><button type=\"button\" class=\"v8-hub-btn\" data-workspace-hub-locale=\"ja\" aria-pressed=\"{}\">日本語</button><button type=\"button\" class=\"v8-hub-btn\" data-workspace-hub-locale=\"en\" aria-pressed=\"{}\">English</button></div>",
+            if self.locale.is_ja() {
+                "表示言語"
+            } else {
+                "Display Language"
+            },
+            if self.locale == WorkspaceLocale::Ja {
+                "true"
+            } else {
+                "false"
+            },
+            if self.locale == WorkspaceLocale::En {
+                "true"
+            } else {
+                "false"
+            },
+        );
+
+        // Accessible section tablist with full id/aria-controls/aria-labelledby linkage
         out.push_str("<div class=\"v8-hub-tablist\" role=\"tablist\">");
         for tab in &self.section_tabs {
+            let sec = tab.section.as_str();
             let _ = write!(
                 out,
-                "<button type=\"button\" role=\"tab\" data-workspace-hub-section=\"{}\" aria-selected=\"{}\" aria-label=\"{}\" tabindex=\"{}\">{} ({})</button>",
-                tab.section.as_str(),
+                "<button type=\"button\" id=\"v8-hub-tab-{sec}\" role=\"tab\" data-workspace-hub-section=\"{sec}\" aria-selected=\"{}\" aria-controls=\"v8-hub-panel-{sec}\" aria-label=\"{}\" tabindex=\"{}\">{} ({})</button>",
                 if tab.active { "true" } else { "false" },
                 escape_html(&tab.aria_label),
                 if tab.active { "0" } else { "-1" },
@@ -1264,10 +1319,10 @@ impl WorkspaceHubViewModel {
         out.push_str("</div>");
 
         // Active section panel
+        let active_sec = self.active_section.as_str();
         let _ = write!(
             out,
-            "<div class=\"v8-hub-panel\" role=\"tabpanel\" data-active-section=\"{}\">",
-            self.active_section.as_str(),
+            "<div id=\"v8-hub-panel-{active_sec}\" class=\"v8-hub-panel\" role=\"tabpanel\" aria-labelledby=\"v8-hub-tab-{active_sec}\" data-active-section=\"{active_sec}\" tabindex=\"0\">",
         );
         match self.active_section {
             WorkspaceHubSection::Autonomy => self.render_autonomy_html(&mut out),
@@ -1277,6 +1332,22 @@ impl WorkspaceHubViewModel {
         }
         out.push_str("</div></section>");
         out
+    }
+
+    fn push_action_button(
+        out: &mut String,
+        action_kind: &str,
+        action: &WorkspaceHubAction,
+        label: &str,
+    ) {
+        let payload = serde_json::to_string(action).unwrap_or_default();
+        let _ = write!(
+            out,
+            " <button type=\"button\" class=\"v8-hub-btn\" data-workspace-hub-action=\"{}\" data-workspace-hub-payload=\"{}\">{}</button>",
+            escape_html(action_kind),
+            escape_html(&payload),
+            escape_html(label),
+        );
     }
 
     fn render_autonomy_html(&self, out: &mut String) {
@@ -1290,11 +1361,39 @@ impl WorkspaceHubViewModel {
         for g in &self.autonomy.goals {
             let _ = write!(
                 out,
-                "<li>{} [{}] — {}</li>",
+                "<li><span>{} [{}] — {}</span>",
                 escape_html(&g.objective),
                 escape_html(&g.state),
                 escape_html(&g.budget_summary())
             );
+            if g.state.eq_ignore_ascii_case("paused") {
+                Self::push_action_button(
+                    out,
+                    "resume_goal",
+                    &WorkspaceHubAction::ResumeGoal {
+                        goal_id: g.goal_id.clone(),
+                    },
+                    if ja { "再開" } else { "Resume" },
+                );
+            } else {
+                Self::push_action_button(
+                    out,
+                    "pause_goal",
+                    &WorkspaceHubAction::PauseGoal {
+                        goal_id: g.goal_id.clone(),
+                    },
+                    if ja { "一時停止" } else { "Pause" },
+                );
+            }
+            Self::push_action_button(
+                out,
+                "cancel_goal",
+                &WorkspaceHubAction::CancelGoal {
+                    goal_id: g.goal_id.clone(),
+                },
+                if ja { "キャンセル" } else { "Cancel" },
+            );
+            out.push_str("</li>");
         }
         out.push_str("</ul>");
 
@@ -1311,11 +1410,42 @@ impl WorkspaceHubViewModel {
         for w in &self.autonomy.watches {
             let _ = write!(
                 out,
-                "<li>{} [{}] (diffs={})</li>",
+                "<li><span>{} [{}] (diffs={})</span>",
                 escape_html(&w.title),
                 escape_html(&w.status),
                 w.unread_diff_count
             );
+            if w.can_pause() {
+                Self::push_action_button(
+                    out,
+                    "pause_watch",
+                    &WorkspaceHubAction::PauseWatch {
+                        watch_id: w.watch_id.clone(),
+                    },
+                    if ja { "一時停止" } else { "Pause" },
+                );
+            }
+            if w.can_resume() {
+                Self::push_action_button(
+                    out,
+                    "resume_watch",
+                    &WorkspaceHubAction::ResumeWatch {
+                        watch_id: w.watch_id.clone(),
+                    },
+                    if ja { "再開" } else { "Resume" },
+                );
+            }
+            if w.can_cancel() {
+                Self::push_action_button(
+                    out,
+                    "cancel_watch",
+                    &WorkspaceHubAction::CancelWatch {
+                        watch_id: w.watch_id.clone(),
+                    },
+                    if ja { "停止" } else { "Cancel" },
+                );
+            }
+            out.push_str("</li>");
         }
         for d in &self.autonomy.change_diffs {
             let _ = write!(
@@ -1330,7 +1460,7 @@ impl WorkspaceHubViewModel {
 
         let _ = write!(
             out,
-            "<p>{}: unread={} / schedule={}</p>",
+            "<div class=\"v8-hub-digest-row\"><p>{}: unread={} / schedule={}</p>",
             if ja {
                 "通知ダイジェスト"
             } else {
@@ -1339,6 +1469,24 @@ impl WorkspaceHubViewModel {
             self.autonomy.digest.unread_count,
             escape_html(&self.autonomy.digest.digest_schedule),
         );
+        let digest_channel = if self.autonomy.digest.channel.trim().is_empty() {
+            "default".to_string()
+        } else {
+            self.autonomy.digest.channel.clone()
+        };
+        Self::push_action_button(
+            out,
+            "ack_notification_digest",
+            &WorkspaceHubAction::AcknowledgeNotificationDigest {
+                channel: digest_channel,
+            },
+            if ja {
+                "ダイジェスト確認済み"
+            } else {
+                "Acknowledge Digest"
+            },
+        );
+        out.push_str("</div>");
     }
 
     fn render_memory_privacy_html(&self, out: &mut String) {
@@ -1362,6 +1510,35 @@ impl WorkspaceHubViewModel {
             );
         }
         out.push_str("</ul>");
+        let _ = write!(
+            out,
+            "<form class=\"v8-hub-form\" data-workspace-hub-action=\"submit_feedback_correction\"><input type=\"text\" name=\"target_run_id\" placeholder=\"{}\" aria-label=\"{}\" /><input type=\"text\" name=\"correction_summary\" placeholder=\"{}\" aria-label=\"{}\" /><button type=\"submit\" class=\"v8-hub-btn\">{}</button></form>",
+            if ja {
+                "対象実行ID"
+            } else {
+                "Target Run ID"
+            },
+            if ja {
+                "対象実行ID"
+            } else {
+                "Target Run ID"
+            },
+            if ja {
+                "修正内容"
+            } else {
+                "Correction summary"
+            },
+            if ja {
+                "修正内容"
+            } else {
+                "Correction summary"
+            },
+            if ja {
+                "フィードバック送信"
+            } else {
+                "Submit Feedback"
+            },
+        );
 
         let _ = write!(
             out,
@@ -1376,17 +1553,36 @@ impl WorkspaceHubViewModel {
         for m in &self.memory_privacy.memory_approvals {
             let _ = write!(
                 out,
-                "<li>{} ({}) [{}]</li>",
+                "<li><span>{} ({}) [{}]</span>",
                 escape_html(&m.memory_key),
                 escape_html(&m.scope),
                 escape_html(&m.status)
             );
+            if m.is_pending() {
+                Self::push_action_button(
+                    out,
+                    "approve_memory_consent",
+                    &WorkspaceHubAction::ApproveMemoryConsent {
+                        consent_id: m.consent_id.clone(),
+                    },
+                    if ja { "承認" } else { "Approve" },
+                );
+                Self::push_action_button(
+                    out,
+                    "reject_memory_consent",
+                    &WorkspaceHubAction::RejectMemoryConsent {
+                        consent_id: m.consent_id.clone(),
+                    },
+                    if ja { "却下" } else { "Reject" },
+                );
+            }
+            out.push_str("</li>");
         }
         out.push_str("</ul>");
 
         let _ = write!(
             out,
-            "<p>{}: DSAR / Erasure ({})</p>",
+            "<div class=\"v8-hub-privacy-row\"><p>{}: DSAR / Erasure ({})</p>",
             if ja {
                 "プライバシー管理"
             } else {
@@ -1397,6 +1593,31 @@ impl WorkspaceHubViewModel {
             } else {
                 "member"
             }
+        );
+        Self::push_action_button(
+            out,
+            "request_dsar_export",
+            &WorkspaceHubAction::RequestDsarExport,
+            if ja {
+                "DSAR エクスポート依頼"
+            } else {
+                "Request DSAR Export"
+            },
+        );
+        let _ = write!(
+            out,
+            "<form class=\"v8-hub-form\" data-workspace-hub-action=\"request_privacy_erasure\"><input type=\"text\" name=\"confirmation_phrase\" placeholder=\"{}\" aria-label=\"{}\" /><button type=\"submit\" class=\"v8-hub-btn\">{}</button></form></div>",
+            escape_html(crate::privacy::ERASURE_CONFIRMATION_PHRASE),
+            if ja {
+                "消去確認フレーズ"
+            } else {
+                "Erasure confirmation phrase"
+            },
+            if ja {
+                "データ消去を依頼"
+            } else {
+                "Request Privacy Erasure"
+            },
         );
     }
 
@@ -1411,10 +1632,34 @@ impl WorkspaceHubViewModel {
         };
         let _ = write!(
             out,
-            "<h4>Telegram</h4><p>{}: {}</p>",
+            "<h4>Telegram</h4><div class=\"v8-hub-telegram-row\"><p>{}: {}</p>",
             if ja { "ステータス" } else { "Status" },
             escape_html(tg_status)
         );
+        if self.integrations.telegram.can_start_link() {
+            Self::push_action_button(
+                out,
+                "start_telegram_link",
+                &WorkspaceHubAction::StartTelegramLink,
+                if ja {
+                    "Telegram を連携"
+                } else {
+                    "Link Telegram"
+                },
+            );
+        } else {
+            Self::push_action_button(
+                out,
+                "unlink_telegram",
+                &WorkspaceHubAction::UnlinkTelegram,
+                if ja {
+                    "Telegram 連携解除"
+                } else {
+                    "Unlink Telegram"
+                },
+            );
+        }
+        out.push_str("</div>");
         let _ = write!(
             out,
             "<h4>{} ({})</h4><ul>",
@@ -1432,12 +1677,23 @@ impl WorkspaceHubViewModel {
                 .unwrap_or_else(|| "∞".to_string());
             let _ = write!(
                 out,
-                "<li>{} [{}] ({}/{})</li>",
+                "<li><span>{} [{}] ({}/{})</span>",
                 escape_html(&c.display_name),
                 escape_html(c.oauth_state.label(self.locale)),
                 c.quota_used,
                 escape_html(&limit),
             );
+            if c.oauth_state.requires_reconnect() {
+                Self::push_action_button(
+                    out,
+                    "reconnect_connector",
+                    &WorkspaceHubAction::ReconnectConnector {
+                        connector_id: c.connector_id.clone(),
+                    },
+                    if ja { "再接続" } else { "Reconnect OAuth" },
+                );
+            }
+            out.push_str("</li>");
         }
         out.push_str("</ul>");
     }
@@ -1457,7 +1713,7 @@ impl WorkspaceHubViewModel {
         for c in &self.development_execution.dev_cycles {
             let _ = write!(
                 out,
-                "<li>{} [{}] test={} | review={} | perf={} | ntlint={} | scip={}</li>",
+                "<li><span>{} [{}] test={} | review={} | perf={} | ntlint={} | scip={}</span>",
                 escape_html(&c.cycle_id),
                 escape_html(&c.status),
                 escape_html(&c.test_summary),
@@ -1466,13 +1722,26 @@ impl WorkspaceHubViewModel {
                 escape_html(&c.ntlint_summary),
                 escape_html(&c.scip_summary),
             );
+            Self::push_action_button(
+                out,
+                "run_dev_cycle",
+                &WorkspaceHubAction::RunDevCycle {
+                    project_id: c.project_id.clone(),
+                },
+                if ja {
+                    "開発サイクル実行"
+                } else {
+                    "Run Dev Cycle"
+                },
+            );
+            out.push_str("</li>");
         }
         out.push_str("</ul>");
 
         let dev_exec = &self.development_execution.device_execution;
         let _ = write!(
             out,
-            "<p>{}: {} ({})</p>",
+            "<div class=\"v8-hub-device-row\"><p>{}: {} ({})</p><ul>",
             if ja {
                 "実行ターゲット"
             } else {
@@ -1481,6 +1750,55 @@ impl WorkspaceHubViewModel {
             escape_html(dev_exec.execution_target.label(self.locale)),
             escape_html(&dev_exec.approval_status),
         );
+        for d in &dev_exec.remote_devices.devices {
+            let _ = write!(
+                out,
+                "<li><span>{} ({})</span>",
+                escape_html(&d.device_id),
+                escape_html(&format!("{:?}", d.status)),
+            );
+            Self::push_action_button(
+                out,
+                "select_device",
+                &WorkspaceHubAction::SelectDevice {
+                    device_id: d.device_id.clone(),
+                },
+                if ja {
+                    "端末を選択"
+                } else {
+                    "Select Device"
+                },
+            );
+            out.push_str("</li>");
+        }
+        out.push_str("</ul>");
+        let exec_target = if dev_exec.local_execution_allowed {
+            dev_exec.execution_target
+        } else if dev_exec.execution_target == ExecutionTargetKind::LocalWindowsDevice {
+            ExecutionTargetKind::RemoteApprovedDevice
+        } else {
+            dev_exec.execution_target
+        };
+        let default_device = dev_exec.selected_device_id.clone();
+        Self::push_action_button(
+            out,
+            "execute_approved_task",
+            &WorkspaceHubAction::ExecuteApprovedTask {
+                target: exec_target,
+                device_id: default_device,
+                task_summary: if ja {
+                    "承認済みタスクを実行".to_string()
+                } else {
+                    "Execute approved task".to_string()
+                },
+            },
+            if ja {
+                "承認済み実行"
+            } else {
+                "Execute Approved Task"
+            },
+        );
+        out.push_str("</div>");
 
         let _ = write!(
             out,
@@ -1495,12 +1813,28 @@ impl WorkspaceHubViewModel {
         for a in &self.development_execution.handoff_artifacts {
             let _ = write!(
                 out,
-                "<li>{} ({}, {} B) [{}]</li>",
+                "<li><span>{} ({}, {} B) [{}]</span>",
                 escape_html(&a.file_name),
                 escape_html(&a.mime_type),
                 a.byte_length,
                 escape_html(&a.handoff_status),
             );
+            let target_channel = a
+                .handoff_target
+                .as_deref()
+                .map(|s| s.replace(':', "-"))
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or_else(|| "default-channel".to_string());
+            Self::push_action_button(
+                out,
+                "handoff_artifact",
+                &WorkspaceHubAction::HandoffArtifact {
+                    artifact_id: a.artifact_id.clone(),
+                    target_channel,
+                },
+                if ja { "ハンドオフ" } else { "Handoff" },
+            );
+            out.push_str("</li>");
         }
         out.push_str("</ul>");
     }

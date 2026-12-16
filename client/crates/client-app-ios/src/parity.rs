@@ -21,7 +21,10 @@ use crate::routes::{
     route_ui_notes_scoped, route_ui_thread_messages, route_watch, route_watch_action,
 };
 use client_core::{ChatMessage, DeliveryStatus, MessageRole, NoteSummary, ThreadSummary};
-use client_view_model::escape_html;
+use client_view_model::{
+    WorkspaceActionState, WorkspaceHubAction, WorkspaceHubInput, WorkspaceHubSection,
+    WorkspaceHubViewModel, WorkspaceLocale, WorkspacePlatform, WorkspaceWatchVm, escape_html,
+};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -59,6 +62,10 @@ pub const IOS_WEBVIEW_PARITY_ALLOWED_ACTIONS: &[&str] = &[
     "studio_rollback",
     "studio_enter_safe_start",
     "studio_recover_lkg",
+    // SPEC-GAP-0085 / SPEC-GAP-0086: Shared Workspace Hub Parity
+    "workspace_hub_select_section",
+    "workspace_hub_set_locale",
+    "workspace_hub_dispatch",
 ];
 
 fn validate_id(raw: &str, label: &str) -> Result<String, String> {
@@ -296,6 +303,16 @@ pub enum IosParityAction {
         reason: String,
     },
     StudioRecoverLkg,
+    // SPEC-GAP-0085 / SPEC-GAP-0086: Shared Workspace Hub Parity
+    WorkspaceHubSelectSection {
+        section: WorkspaceHubSection,
+    },
+    WorkspaceHubSetLocale {
+        locale: WorkspaceLocale,
+    },
+    WorkspaceHubDispatch {
+        action: WorkspaceHubAction,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -337,6 +354,13 @@ pub struct IosParityController {
 
     // F2-05: Declarative Studio
     pub studio: IosStudioParityState,
+
+    // SPEC-GAP-0085 / SPEC-GAP-0086: Shared Workspace Hub Parity
+    pub workspace_hub_locale: WorkspaceLocale,
+    pub workspace_hub_section: WorkspaceHubSection,
+    pub workspace_hub_mutation_seq: u64,
+    pub workspace_hub_input: WorkspaceHubInput,
+    pub workspace_hub_action_state: WorkspaceActionState,
 }
 
 impl IosParityController {
@@ -370,6 +394,11 @@ impl IosParityController {
             watch_busy_ids: BTreeSet::new(),
             watch_error: None,
             studio: IosStudioParityState::default(),
+            workspace_hub_locale: WorkspaceLocale::Ja,
+            workspace_hub_section: WorkspaceHubSection::Autonomy,
+            workspace_hub_mutation_seq: 0,
+            workspace_hub_input: WorkspaceHubInput::default(),
+            workspace_hub_action_state: WorkspaceActionState::Idle,
         }
     }
 
@@ -401,6 +430,9 @@ impl IosParityController {
         self.watch_busy_ids.clear();
         self.watch_error = None;
         self.studio = IosStudioParityState::default();
+        self.workspace_hub_section = WorkspaceHubSection::Autonomy;
+        self.workspace_hub_input = WorkspaceHubInput::default();
+        self.workspace_hub_action_state = WorkspaceActionState::Idle;
     }
 
     pub fn dispatch(&mut self, action: IosParityAction) -> IosParityDispatchResult {
@@ -811,6 +843,60 @@ impl IosParityController {
                     None,
                 )
             }
+            IosParityAction::WorkspaceHubSelectSection { section } => {
+                self.workspace_hub_section = section;
+                self.workspace_hub_input.active_section = section;
+                IosParityDispatchResult {
+                    accepted: true,
+                    requests: Vec::new(),
+                    error: None,
+                }
+            }
+            IosParityAction::WorkspaceHubSetLocale { locale } => {
+                self.workspace_hub_locale = locale;
+                IosParityDispatchResult {
+                    accepted: true,
+                    requests: Vec::new(),
+                    error: None,
+                }
+            }
+            IosParityAction::WorkspaceHubDispatch { action } => {
+                match action.canonical_public_route(WorkspacePlatform::Ios) {
+                    Ok(route) => {
+                        self.workspace_hub_action_state =
+                            WorkspaceActionState::PendingServerConfirmation {
+                                action_kind: route.action_kind.clone(),
+                                request_path: route.path.clone(),
+                            };
+                        self.workspace_hub_mutation_seq =
+                            self.workspace_hub_mutation_seq.saturating_add(1);
+                        let idem = format!(
+                            "ios-hub-{}-{}-{}",
+                            self.identity.session_generation,
+                            self.workspace_hub_section.as_str(),
+                            self.workspace_hub_mutation_seq
+                        );
+                        self.accept_single(
+                            &format!("workspace_hub:{}", route.action_kind),
+                            &route.method,
+                            route.path,
+                            route.body_json,
+                            Some(idem),
+                        )
+                    }
+                    Err(err) => {
+                        let msg = err.to_string();
+                        self.workspace_hub_action_state = WorkspaceActionState::Failed {
+                            detail: msg.clone(),
+                        };
+                        IosParityDispatchResult {
+                            accepted: false,
+                            requests: Vec::new(),
+                            error: Some(msg),
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -823,6 +909,12 @@ impl IosParityController {
         body: &str,
     ) -> Result<(), TransportIdentityMismatch> {
         self.identity.verify_match(incoming_identity)?;
+        if request_kind.starts_with("workspace_hub:") {
+            let mut vm = self.project_workspace_hub();
+            vm.apply_server_outcome(status, body);
+            self.workspace_hub_action_state = vm.action_state;
+            return Ok(());
+        }
         match request_kind {
             "threads.list" => {
                 if !(200..300).contains(&status) {
@@ -1352,6 +1444,35 @@ impl IosParityController {
             requests: Vec::new(),
             error: Some(msg),
         }
+    }
+
+    /// Projects iOS parity state into the shared [`WorkspaceHubViewModel`] with `WorkspacePlatform::Ios`.
+    #[must_use]
+    pub fn project_workspace_hub(&self) -> WorkspaceHubViewModel {
+        let mut input = self.workspace_hub_input.clone();
+        input.active_section = self.workspace_hub_section;
+        input.action_state = self.workspace_hub_action_state.clone();
+        if input.autonomy.watches.is_empty() && !self.watches.is_empty() {
+            input.autonomy.watches = self
+                .watches
+                .iter()
+                .map(|w| WorkspaceWatchVm {
+                    watch_id: w.id.clone(),
+                    title: w.title.clone(),
+                    status: w.status.clone(),
+                    interval_seconds: w.interval_seconds,
+                    last_checked_at: None,
+                    unread_diff_count: 0,
+                })
+                .collect();
+        }
+        WorkspaceHubViewModel::project(input, WorkspacePlatform::Ios, self.workspace_hub_locale)
+    }
+
+    /// Renders the shared CSP-safe, localized, accessible Workspace Hub HTML for iOS.
+    #[must_use]
+    pub fn render_workspace_hub_panel_html(&self) -> String {
+        self.project_workspace_hub().render_accessible_html()
     }
 
     fn fail_studio(&mut self, msg: String) -> IosParityDispatchResult {

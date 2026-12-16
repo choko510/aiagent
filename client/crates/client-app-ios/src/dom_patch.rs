@@ -261,6 +261,9 @@ pub fn render_activity_panel_html(session: &IosSession) -> String {
     html.push_str("<button type=\"button\" class=\"touch-btn\" data-action=\"studio_recover_lkg\">Recover LKG</button>");
     html.push_str("</div>");
 
+    // SPEC-GAP-0085 / SPEC-GAP-0086: Shared cross-platform Workspace Hub parity panel
+    html.push_str(&session.parity.render_workspace_hub_panel_html());
+
     html
 }
 

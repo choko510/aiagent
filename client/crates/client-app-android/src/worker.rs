@@ -289,6 +289,11 @@ pub enum WorkerCommand {
         session_epoch: u64,
         identity: TransportIdentityEnvelope,
     },
+    WorkspaceHubHttpRequest {
+        session_epoch: u64,
+        identity: TransportIdentityEnvelope,
+        request: client_mobile_shell::MobileParityTransportRequest,
+    },
     CreateWatch {
         session_epoch: u64,
         identity: TransportIdentityEnvelope,
@@ -544,6 +549,13 @@ pub enum WorkerEvent {
         identity: TransportIdentityEnvelope,
         watch_ids: Vec<String>,
     },
+    WorkspaceHubHttpResponse {
+        session_epoch: u64,
+        identity: TransportIdentityEnvelope,
+        request_kind: String,
+        status: u16,
+        body: String,
+    },
     WatchMutated {
         session_epoch: u64,
         identity: TransportIdentityEnvelope,
@@ -706,6 +718,7 @@ impl WorkerEvent {
             | Self::NotesLoaded { identity, .. }
             | Self::NoteMutated { identity, .. }
             | Self::WatchesLoaded { identity, .. }
+            | Self::WorkspaceHubHttpResponse { identity, .. }
             | Self::WatchMutated { identity, .. }
             | Self::ActivityRefreshed { identity, .. }
             | Self::ApprovalSettled { identity, .. }
@@ -2043,6 +2056,47 @@ fn run_worker_loop(cmd_rx: Receiver<WorkerCommand>, evt_tx: Sender<WorkerEvent>)
                         "delete_note",
                         err.to_string(),
                     ),
+                }
+            }
+            WorkerCommand::WorkspaceHubHttpRequest {
+                session_epoch,
+                identity,
+                request,
+            } => {
+                let Some(ref prod) = client else {
+                    emit_transport_err(
+                        &evt_tx,
+                        session_epoch,
+                        identity,
+                        &request.request_kind,
+                        "backend_origin_not_configured",
+                    );
+                    continue;
+                };
+                match prod.execute_workspace_hub_request(
+                    &request.method,
+                    &request.path,
+                    request.body_json.as_deref(),
+                    request.idempotency_key.as_deref(),
+                ) {
+                    Ok((status, body)) => {
+                        let _ = evt_tx.send(WorkerEvent::WorkspaceHubHttpResponse {
+                            session_epoch,
+                            identity,
+                            request_kind: request.request_kind,
+                            status,
+                            body,
+                        });
+                    }
+                    Err(err) => {
+                        let _ = evt_tx.send(WorkerEvent::WorkspaceHubHttpResponse {
+                            session_epoch,
+                            identity,
+                            request_kind: request.request_kind,
+                            status: 0,
+                            body: err.to_string(),
+                        });
+                    }
                 }
             }
             WorkerCommand::ListWatches {

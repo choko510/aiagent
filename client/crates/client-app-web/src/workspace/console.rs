@@ -48,6 +48,14 @@ pub const fn console_subtab_route(sub: ConsoleSubTab) -> &'static str {
 
 #[must_use]
 pub fn render_console_tab_html(ws: &ProductWorkspaceState) -> String {
+    render_console_tab_html_with_locale(ws, client_view_model::WorkspaceLocale::Ja)
+}
+
+#[must_use]
+pub fn render_console_tab_html_with_locale(
+    ws: &ProductWorkspaceState,
+    locale: client_view_model::WorkspaceLocale,
+) -> String {
     let mut subtabs_html = String::new();
     for sub in ALL_CONSOLE_SUBTABS {
         let active = ws.active_console_sub_tab == sub;
@@ -75,13 +83,31 @@ pub fn render_console_tab_html(ws: &ProductWorkspaceState) -> String {
         ConsoleSubTab::Development => render_development_subtab(ws),
     };
 
+    let ja = locale.is_ja();
     let (reconcile_attr, reconcile_label) = match ws.safe_start.reconciliation_status {
-        ReconciliationUiStatus::Idle => ("idle", "待機"),
-        ReconciliationUiStatus::Reconciling => ("reconciling", "照合中"),
-        ReconciliationUiStatus::ConfirmedCommitted => ("confirmed_committed", "確定済み"),
-        ReconciliationUiStatus::InProgress => ("in_progress", "処理中"),
-        ReconciliationUiStatus::UnknownLocked => ("unknown_locked", "未確認ロック"),
-        ReconciliationUiStatus::Unreconcilable => ("unreconcilable", "照合不能"),
+        ReconciliationUiStatus::Idle => ("idle", if ja { "待機" } else { "Idle" }),
+        ReconciliationUiStatus::Reconciling => {
+            ("reconciling", if ja { "照合中" } else { "Reconciling" })
+        }
+        ReconciliationUiStatus::ConfirmedCommitted => (
+            "confirmed_committed",
+            if ja { "確定済み" } else { "Confirmed" },
+        ),
+        ReconciliationUiStatus::InProgress => {
+            ("in_progress", if ja { "処理中" } else { "In Progress" })
+        }
+        ReconciliationUiStatus::UnknownLocked => (
+            "unknown_locked",
+            if ja {
+                "未確認ロック"
+            } else {
+                "Unknown (Locked)"
+            },
+        ),
+        ReconciliationUiStatus::Unreconcilable => (
+            "unreconcilable",
+            if ja { "照合不能" } else { "Unreconcilable" },
+        ),
     };
     let reconcile_detail = ws
         .safe_start
@@ -92,12 +118,22 @@ pub fn render_console_tab_html(ws: &ProductWorkspaceState) -> String {
         .map(|d| format!(" — {}", escape_html(d)))
         .unwrap_or_default();
 
+    let reload_label = if ja {
+        "現在のサブタブを再読込"
+    } else {
+        "Reload Active Subtab"
+    };
+    let reconcile_btn_label = if ja {
+        "未解決操作を照合"
+    } else {
+        "Reconcile Unresolved"
+    };
     format!(
         "<section id=\"v8-console-view\" aria-label=\"Agent Console\" data-subtab=\"{}\">\
            <nav class=\"v8-console-subtabs\" role=\"tablist\" aria-label=\"Console Subtabs\">{subtabs_html}</nav>\
            <div class=\"v8-toolbar\">\
-             <button type=\"button\" class=\"v8-btn\" data-workspace-refresh=\"console\">現在のサブタブを再読込</button>\
-             <button id=\"v8-reconcile-unresolved-btn\" type=\"button\" class=\"v8-btn\" data-console-reconcile-unresolved=\"1\">未解決操作を照合</button>\
+             <button type=\"button\" class=\"v8-btn\" data-workspace-refresh=\"console\">{reload_label}</button>\
+             <button id=\"v8-reconcile-unresolved-btn\" type=\"button\" class=\"v8-btn\" data-console-reconcile-unresolved=\"1\">{reconcile_btn_label}</button>\
              <span id=\"v8-reconciliation-status\" data-reconcile-status=\"{reconcile_attr}\">{reconcile_label}{reconcile_detail}</span>\
            </div>\
            {sub_body}\

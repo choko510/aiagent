@@ -237,6 +237,70 @@ html, body {{
   opacity: 0.75;
   margin-bottom: 4px;
 }}
+.v8-workspace-hub-parity {{
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px;
+  margin-top: 12px;
+  border-radius: 10px;
+  background: var(--aiagent-color-surface, #1d1d22);
+  border: 1px solid var(--aiagent-color-border, #334155);
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}}
+.v8-hub-header, .v8-hub-locale-switch, .v8-hub-tablist, .v8-hub-form {{
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+}}
+.v8-hub-constraint-banner {{
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: rgba(217, 119, 6, 0.16);
+  border: 1px solid #d97706;
+  font-size: 13px;
+  line-height: 1.45;
+}}
+.v8-hub-tablist [role="tab"], .v8-hub-btn {{
+  min-width: {touch_px}px;
+  min-height: {touch_px}px;
+  padding: 8px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--aiagent-color-border, #334155);
+  background: var(--aiagent-color-elevated, #24242b);
+  color: inherit;
+  font-size: 14px;
+  cursor: pointer;
+}}
+.v8-hub-tablist [role="tab"][aria-selected="true"], .v8-hub-btn[aria-pressed="true"] {{
+  background: var(--aiagent-color-accent, #2563eb);
+  color: #ffffff;
+  border-color: transparent;
+}}
+.v8-hub-tablist [role="tab"]:focus-visible, .v8-hub-btn:focus-visible, .v8-hub-form input:focus-visible {{
+  outline: 2px solid var(--aiagent-color-accent, #60a5fa);
+  outline-offset: 2px;
+}}
+.v8-hub-panel {{
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px;
+  border-radius: 8px;
+  background: var(--aiagent-color-background, #141418);
+}}
+.v8-hub-form input {{
+  min-height: {touch_px}px;
+  min-width: 0;
+  flex: 1 1 140px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--aiagent-color-border, #334155);
+  background: var(--aiagent-color-surface, #1d1d22);
+  color: inherit;
+}}
 "##,
         theme_tokens_css = theme_tokens_css,
         touch_px = touch_px,
@@ -482,6 +546,26 @@ pub fn render_ios_shell_js() -> String {
         return;
       }}
     }}
+    var hubSec = ev.target && ev.target.closest ? ev.target.closest('[data-workspace-hub-section]') : null;
+    if (hubSec) {{
+      window.aiagentDispatch({{ type: 'workspace_hub_select_section', section: hubSec.getAttribute('data-workspace-hub-section') || 'autonomy' }});
+      return;
+    }}
+    var hubLoc = ev.target && ev.target.closest ? ev.target.closest('[data-workspace-hub-locale]') : null;
+    if (hubLoc) {{
+      window.aiagentDispatch({{ type: 'workspace_hub_set_locale', locale: hubLoc.getAttribute('data-workspace-hub-locale') || 'ja' }});
+      return;
+    }}
+    var hubAct = ev.target && ev.target.closest ? ev.target.closest('[data-workspace-hub-action]') : null;
+    if (hubAct && hubAct.tagName && hubAct.tagName.toLowerCase() !== 'form') {{
+      var rawPayload = hubAct.getAttribute('data-workspace-hub-payload');
+      if (rawPayload) {{
+        try {{
+          window.aiagentDispatch({{ type: 'workspace_hub_dispatch', action: JSON.parse(rawPayload) }});
+        }} catch (_e) {{}}
+      }}
+      return;
+    }}
     var btn = ev.target && ev.target.closest ? ev.target.closest('[data-action]') : null;
     if (!btn) return;
     var act = btn.getAttribute('data-action');
@@ -498,6 +582,38 @@ pub fn render_ios_shell_js() -> String {
     }} else if (act) {{
       window.aiagentDispatch({{ type: act }});
     }}
+  }});
+  document.addEventListener('submit', function(ev) {{
+    var form = ev.target && ev.target.closest ? ev.target.closest('form[data-workspace-hub-action]') : null;
+    if (!form) return;
+    ev.preventDefault();
+    var kind = form.getAttribute('data-workspace-hub-action') || '';
+    var inputs = form.querySelectorAll('input[name], select[name], textarea[name]');
+    var fields = {{}};
+    for (var i = 0; i < inputs.length; i++) {{
+      fields[inputs[i].getAttribute('name')] = inputs[i].value || '';
+    }}
+    if (kind === 'submit_feedback_correction') {{
+      window.aiagentDispatch({{ type: 'workspace_hub_dispatch', action: {{ action: 'submit_feedback_correction', targetRunId: fields.target_run_id || '', correctionSummary: fields.correction_summary || '' }} }});
+    }} else if (kind === 'request_privacy_erasure') {{
+      window.aiagentDispatch({{ type: 'workspace_hub_dispatch', action: {{ action: 'request_privacy_erasure', confirmationPhrase: fields.confirmation_phrase || '' }} }});
+    }}
+  }});
+  document.addEventListener('keydown', function(ev) {{
+    if (ev.key !== 'ArrowLeft' && ev.key !== 'ArrowRight' && ev.key !== 'Home' && ev.key !== 'End') return;
+    var active = document.activeElement;
+    if (!active || !active.getAttribute || !active.getAttribute('data-workspace-hub-section')) return;
+    var tablist = active.closest('.v8-hub-tablist');
+    if (!tablist) return;
+    var tabs = tablist.querySelectorAll('[role="tab"][data-workspace-hub-section]');
+    if (!tabs || tabs.length === 0) return;
+    var idx = -1;
+    for (var i = 0; i < tabs.length; i++) {{ if (tabs[i] === active) {{ idx = i; break; }} }}
+    if (idx < 0) return;
+    var next = ev.key === 'ArrowRight' ? (idx + 1) % tabs.length : ev.key === 'ArrowLeft' ? (idx + tabs.length - 1) % tabs.length : ev.key === 'Home' ? 0 : tabs.length - 1;
+    ev.preventDefault();
+    tabs[next].focus();
+    window.aiagentDispatch({{ type: 'workspace_hub_select_section', section: tabs[next].getAttribute('data-workspace-hub-section') || 'autonomy' }});
   }});
 }})();
 "##,

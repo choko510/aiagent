@@ -420,3 +420,68 @@ body,
     transition: none;
   }
 }
+
+/* WAVE5 Audit B (B-AUD-08): Shared Workspace Hub Parity Mobile CSS (>=48px tap targets) */
+.v8-workspace-hub-parity {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px;
+  margin-top: 10px;
+  border-radius: 10px;
+  background: var(--aiagent-surface, #181C24);
+  border: 1px solid var(--aiagent-border, #6B7280);
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+.v8-hub-header, .v8-hub-locale-switch, .v8-hub-tablist, .v8-hub-form {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+}
+.v8-hub-constraint-banner {
+  padding: 10px 12px;
+  border-radius: 8px;
+  border: 1px solid #d97706;
+  background: rgba(217, 119, 6, 0.16);
+  font-size: 13px;
+  line-height: 1.45;
+}
+.v8-hub-tablist [role="tab"], .v8-hub-btn {
+  min-width: 48px;
+  min-height: 48px;
+  padding: 8px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--aiagent-border, #6B7280);
+  background: var(--aiagent-surface-elevated, #222834);
+  color: inherit;
+  font-size: 14px;
+}
+.v8-hub-tablist [role="tab"][aria-selected="true"], .v8-hub-btn[aria-pressed="true"] {
+  background: var(--aiagent-accent, #5865f2);
+  color: #ffffff;
+  border-color: transparent;
+}
+.v8-hub-tablist [role="tab"]:focus-visible, .v8-hub-btn:focus-visible, .v8-hub-form input:focus-visible {
+  outline: 2px solid var(--aiagent-accent, #5865f2);
+  outline-offset: 2px;
+}
+.v8-hub-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px;
+  border-radius: 8px;
+  background: var(--aiagent-background, #0F1117);
+}
+.v8-hub-form input {
+  min-height: 48px;
+  min-width: 0;
+  flex: 1 1 140px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--aiagent-border, #6B7280);
+  background: var(--aiagent-surface, #181C24);
+  color: inherit;
+}

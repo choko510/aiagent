@@ -397,6 +397,27 @@ pub const BRIDGE_ACTION_CONTRACTS: &[WebBridgeActionContract] = &[
         requires_scope: true,
     },
     WebBridgeActionContract {
+        action_type: "workspace_hub_select_section",
+        privilege: BridgeActionPrivilege::WebViewAllowed,
+        input_schema: "{section: string}",
+        requires_auth: false,
+        requires_scope: false,
+    },
+    WebBridgeActionContract {
+        action_type: "workspace_hub_set_locale",
+        privilege: BridgeActionPrivilege::WebViewAllowed,
+        input_schema: "{locale: string}",
+        requires_auth: false,
+        requires_scope: false,
+    },
+    WebBridgeActionContract {
+        action_type: "workspace_hub_dispatch",
+        privilege: BridgeActionPrivilege::WebViewAllowed,
+        input_schema: "{action: WorkspaceHubAction}",
+        requires_auth: true,
+        requires_scope: false,
+    },
+    WebBridgeActionContract {
         action_type: "list_watches",
         privilege: BridgeActionPrivilege::NativeOnly,
         input_schema: "{}",
