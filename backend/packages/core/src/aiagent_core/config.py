@@ -524,8 +524,16 @@ def check_untrusted_admission_allowed(
         else None
     )
 
+    _attestation_configured = bool(
+        e.get("AIAGENT_ISOLATION_ATTESTATION_FILE", "").strip()
+        or e.get("AIAGENT_ATTESTATION_DIR", "").strip()
+        or _resolve_verify_key_path(e)
+        or e.get("AIAGENT_ATTESTATION_HWM_FILE", "").strip()
+    )
     if eff_profile != "production" or (
-        unlock_all_enabled(e) and canonical != docker_attestation.AttestationPhase.REVOKED
+        unlock_all_enabled(e)
+        and not _attestation_configured
+        and canonical != docker_attestation.AttestationPhase.REVOKED
     ):
         return UntrustedAdmissionDecision(
             allowed=True,
