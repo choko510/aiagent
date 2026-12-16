@@ -28,7 +28,7 @@ Python バックエンド（FastAPI / DeepAgents + LangGraph / PostgreSQL + pgve
 ### 1. 本番環境（Linux x86_64 / arm64・Windows 11 + WSL2）
 
 ワンラインインストーラ、または `deploy/scripts/aiagent-ops` を使用します。Docker Engine / Docker Compose v2 が必要です。
-Linux / WSL2 のインストーラは Python 3.12 または 3.13 を選択し、未導入なら uv を利用して専用の `backend/.ops-venv` を作成します（システム Python・開発用 `backend/.venv` は変更しません）。
+Linux / WSL2 のインストーラは Python 3.12 または 3.13 と固定バージョンの cryptography（Ed25519 署名・検証用）を検査し、不足時には uv を利用して専用の `backend/.ops-venv` を作成・修復します（システム Python・開発用 `backend/.venv` は変更しません）。
 自動導入にはネットワーク接続が必要です。uv が未導入の場合は curl が必要です。`AIAGENT_AUTO_PYTHON=0` で自動導入を無効化できます。
 
 ```bash

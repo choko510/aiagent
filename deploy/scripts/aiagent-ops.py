@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Operator CLI wrapper for aiagent-md (`aiagent_core.ops`).
 
-Resolves the backend workspace packages (or backend/.venv interpreter) and delegates
+Resolves the backend workspace packages using the selected interpreter and delegates
 to `aiagent_core.ops.main`. Works with standard system Python 3.12/3.13 as well as
 `backend/.venv`, and surfaces clear host-tool diagnostics when required tools are missing.
 Never passes secrets via CLI arguments.
@@ -9,7 +9,6 @@ Never passes secrets via CLI arguments.
 
 from __future__ import annotations
 
-import os
 import shutil
 import subprocess
 import sys
@@ -36,21 +35,6 @@ def _check_host_prerequisites(args: list[str]) -> str | None:
     return None
 
 
-def _supports_python(executable: Path) -> bool:
-    """Do not hand execution back to an incompatible or broken developer venv."""
-    try:
-        proc = subprocess.run(
-            [str(executable), "-c", "import sys; raise SystemExit(not ((3, 12) <= sys.version_info[:2] < (3, 14)))"],
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            check=False,
-            timeout=10,
-        )
-    except (OSError, subprocess.TimeoutExpired):
-        return False
-    return proc.returncode == 0
-
-
 def main(argv: list[str] | None = None) -> int:
     root = _repo_root()
     args = list(sys.argv[1:] if argv is None else argv)
@@ -60,27 +44,19 @@ def main(argv: list[str] | None = None) -> int:
         print(prereq_err, file=sys.stderr)
         return 2
 
-    # Prefer the locked backend venv if running outside it.
-    venv_py_candidates = (
-        root / "backend" / ".venv" / ("Scripts/python.exe" if os.name == "nt" else "bin/python"),
-    )
-    current_exe = os.path.normcase(os.path.abspath(sys.executable))
-    for vpy in venv_py_candidates:
-        if vpy.is_file() and os.path.normcase(os.path.abspath(vpy)) != current_exe and _supports_python(vpy):
-            env = dict(os.environ)
-            pkg_paths = [
-                str((p / "src").resolve())
-                for p in sorted((root / "backend" / "packages").iterdir())
-                if (p / "src").is_dir()
-            ]
-            existing_pp = env.get("PYTHONPATH", "")
-            env["PYTHONPATH"] = os.pathsep.join(pkg_paths + ([existing_pp] if existing_pp else []))
-            proc = subprocess.run(  # noqa: S603
-                [str(vpy), "-m", "aiagent_core.ops", "--repo-root", str(root), *args],
-                env=env,
-                check=False,
-            )
-            return int(proc.returncode)
+    # The installer/launcher has already selected an interpreter. Never switch
+    # to a different venv here, as it may be missing the required dependency.
+    if not any(flag in args for flag in ("--dry-run", "-h", "--help")) and any(
+        cmd in args
+        for cmd in ("install", "bootstrap", "start", "restart", "docker-attest", "attest-renew", "attest-drift-check", "update", "repair")
+    ):
+        proc = subprocess.run(
+            [sys.executable, str(Path(__file__).with_name("ops-host-probe.py"))],
+            check=False,
+        )
+        if proc.returncode:
+            print("aiagent-ops: ERROR: run the installer to prepare the pinned Ed25519 dependency.", file=sys.stderr)
+            return 2
 
     pkg_dir = root / "backend" / "packages"
     if pkg_dir.is_dir():

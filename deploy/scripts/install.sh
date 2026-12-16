@@ -116,7 +116,7 @@ if [ -d "$COMPOSE_DIR/isolation.json" ]; then
 fi
 # Resolve before generating secrets or deployment state. Dry runs never install tools.
 if [ "$DRY_RUN" = "1" ]; then
-  OPS_PYTHON=$(sh "$SCRIPT_DIR/resolve-ops-python.sh")
+  OPS_PYTHON=$(sh "$SCRIPT_DIR/resolve-ops-python.sh" --version-only)
 else
   OPS_PYTHON=$(sh "$SCRIPT_DIR/resolve-ops-python.sh" --install)
 fi

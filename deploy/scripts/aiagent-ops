@@ -1,5 +1,11 @@
 #!/usr/bin/env sh
 set -eu
 HERE=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
-PYTHON=$(sh "$HERE/resolve-ops-python.sh")
+MODE=""
+for arg in "$@"; do
+  case "$arg" in
+    --dry-run|-h|--help|doctor|platform-doctor|plan|stop|logs) MODE="--version-only" ;;
+  esac
+done
+PYTHON=$(sh "$HERE/resolve-ops-python.sh" "$MODE")
 exec "$PYTHON" "$HERE/aiagent-ops.py" "$@"

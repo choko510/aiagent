@@ -203,9 +203,12 @@ try {
     }
 
     function Test-OpsPython {
-        param([string]$Executable)
+        param([string]$Executable, [switch]$VersionOnly)
         try {
             & $Executable -c 'import sys; raise SystemExit(not ((3, 12) <= sys.version_info[:2] < (3, 14)))' *> $null
+            if ($LASTEXITCODE -ne 0) { return $false }
+            if ($VersionOnly) { return $true }
+            & $Executable (Join-Path $PSScriptRoot "ops-host-probe.py") *> $null
             return ($LASTEXITCODE -eq 0)
         } catch {
             return $false
@@ -213,18 +216,16 @@ try {
     }
 
     function Resolve-PythonExe {
+        param([switch]$VersionOnly)
+        $versionCheck = $VersionOnly -or $DryRun
         $managedEnv = Join-Path $RepoRoot "backend\.ops-venv"
         $managedPy = Join-Path $managedEnv "Scripts\python.exe"
         $venvPy = Join-Path $RepoRoot "backend\.venv\Scripts\python.exe"
-        foreach ($candidate in @($venvPy, $managedPy)) {
-            if ((Test-Path -LiteralPath $candidate -PathType Leaf) -and (Test-OpsPython $candidate)) {
-                return $candidate
-            }
-        }
+        $candidates = @($venvPy, $managedPy)
         foreach ($name in @("python3.12", "python3.13", "python", "python3")) {
             $cmd = Get-Command $name -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
-            if ($cmd -and $cmd.Source -notlike "*\Microsoft\WindowsApps\*" -and (Test-OpsPython $cmd.Source)) {
-                return $cmd.Source
+            if ($cmd -and $cmd.Source -notlike "*\Microsoft\WindowsApps\*") {
+                $candidates += $cmd.Source
             }
         }
         $launcher = Get-Command py -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
@@ -232,29 +233,45 @@ try {
             foreach ($version in @("-3.12", "-3.13")) {
                 try {
                     $candidate = & $launcher.Source $version -c 'import sys; print(sys.executable)' 2>$null
-                    if ($LASTEXITCODE -eq 0 -and $candidate -and (Test-OpsPython $candidate)) {
-                        return $candidate
-                    }
+                    if ($LASTEXITCODE -eq 0 -and $candidate) { $candidates += $candidate }
                 } catch {
                     # Try the next installed version.
                 }
             }
         }
+        $basePy = $null
+        foreach ($candidate in $candidates) {
+            if ((Test-Path -LiteralPath $candidate -PathType Leaf) -and (Test-OpsPython $candidate -VersionOnly)) {
+                if (-not $basePy) { $basePy = $candidate }
+                if ($versionCheck -or (Test-OpsPython $candidate)) { return $candidate }
+            }
+        }
         if ($Action -in @("install", "bootstrap") -and -not $DryRun -and $env:AIAGENT_AUTO_PYTHON -ne "0") {
             $uvCmd = Get-Command uv -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
             if ($uvCmd) {
-                if (Test-Path -LiteralPath $managedEnv) {
-                    throw "Existing '$managedEnv' has no supported Python. Inspect it before repairing it."
+                $managedCompatible = (Test-Path -LiteralPath $managedPy) -and (Test-OpsPython $managedPy -VersionOnly)
+                if (-not $managedCompatible) {
+                    if (Test-Path -LiteralPath $managedEnv) {
+                        throw "Existing '$managedEnv' has no supported Python. Inspect it before repairing it."
+                    }
+                    $targetPython = if ($basePy) { $basePy } else { "3.12" }
+                    Write-Host "[aiagent-win] Provisioning Python at $managedEnv (system Python unchanged)."
+                    & $uvCmd.Source venv --python $targetPython $managedEnv | Out-Host
+                    if ($LASTEXITCODE -ne 0 -or -not (Test-OpsPython $managedPy -VersionOnly)) {
+                        throw "uv failed to provision a supported Python interpreter."
+                    }
                 }
-                Write-Host "[aiagent-win] Provisioning Python 3.12 at $managedEnv (system Python unchanged)."
-                & $uvCmd.Source venv --python 3.12 $managedEnv | Out-Host
-                if ($LASTEXITCODE -eq 0 -and (Test-Path -LiteralPath $managedPy) -and (Test-OpsPython $managedPy)) {
-                    return $managedPy
+                $probe = Join-Path $PSScriptRoot "ops-host-probe.py"
+                $requirement = & $managedPy $probe --requirement
+                if ($LASTEXITCODE -ne 0 -or -not $requirement) {
+                    throw "Unable to resolve the pinned host signing dependency."
                 }
-                throw "uv failed to provision a supported Python interpreter."
+                & $uvCmd.Source pip install --python $managedPy $requirement | Out-Host
+                if ($LASTEXITCODE -eq 0 -and (Test-OpsPython $managedPy)) { return $managedPy }
+                throw "Failed Ed25519 signing dependency preflight; refusing to start Docker."
             }
         }
-        throw "Python 3.12 or 3.13 is required to run aiagent-ops. Install it or install uv (https://docs.astral.sh/uv/) and retry -Action install."
+        throw "Python 3.12/3.13 and the pinned cryptography dependency are required. Install uv (https://docs.astral.sh/uv/) and retry -Action install."
     }
 
     function Invoke-AiagentOps {
@@ -263,7 +280,8 @@ try {
         if (-not (Test-Path -LiteralPath $opsScript -PathType Leaf)) {
             throw "Operator CLI script not found at '$opsScript'."
         }
-        $pyExe = Resolve-PythonExe
+        $versionOnly = $Action -in @("doctor", "stop", "logs") -or $OpsArgs -contains "--dry-run"
+        $pyExe = Resolve-PythonExe -VersionOnly:$versionOnly
         & $pyExe "$opsScript" @OpsArgs
         $rc = $LASTEXITCODE
         if ($rc -ne 0) {
@@ -388,7 +406,7 @@ try {
     $activeCtx = $dockerInfo.ActiveContext
 
     if ($Action -eq "doctor") {
-        $pythonExe = Resolve-PythonExe
+        $pythonExe = Resolve-PythonExe -VersionOnly
         Write-Host "[aiagent-win] Operator Python: $pythonExe"
         Write-Host "[aiagent-win] Checking localhost:$EffPort availability..."
         $conn = Test-NetConnection -ComputerName 127.0.0.1 -Port $EffPort -WarningAction SilentlyContinue

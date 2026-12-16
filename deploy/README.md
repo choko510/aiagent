@@ -21,7 +21,7 @@
 
 標準エントリポイント:
 - ワンラインインストーラ: `sh deploy/scripts/install.sh --profile standard-4g`（`core-2g` / `standard-4g` / `expanded-8g`）
-- ホスト Python: `>=3.12,<3.14`。Linux / WSL2 の通常インストールでは、対応する Python がない場合のみ uv（未導入ならユーザー領域へ導入）で `backend/.ops-venv` を生成します。既存のシステム Python・開発用 `backend/.venv` は保持します。`AIAGENT_AUTO_PYTHON=0` で自動導入を無効化できます。dry-run および通常の Operator CLI 呼び出しは Python の自動導入を行いません。
+- ホスト Python: `>=3.12,<3.14`。Linux / WSL2 の通常インストールでは、対応する Python または core で固定した cryptography がない場合のみ uv（未導入ならユーザー領域へ導入）で `backend/.ops-venv` を生成・修復し、Ed25519 の署名・検証を事前確認します。既存のシステム Python・開発用 `backend/.venv` は保持します。`AIAGENT_AUTO_PYTHON=0` で自動導入を無効化できます。dry-run および通常の Operator CLI 呼び出しは Python の自動導入を行いません。
 - Operator CLI: `./deploy/scripts/aiagent-ops <subcommand>` （または `python -m aiagent_core.ops <subcommand>`）
 - 秘密（DSN / トークン / API キー）は CLI 引数に渡さない。`--dsn-file <path>` または `AIAGENT_MIGRATE_DSN_FILE` を使用する。
 
