@@ -1,6 +1,6 @@
 use crate::theme_bridge::to_color32;
 use client_theme::ProtectedShellInvariants;
-use egui::{CornerRadius, Frame, Margin, Rect, RichText, Stroke, StrokeKind, Vec2};
+use egui::{Color32, CornerRadius, Frame, Margin, Rect, RichText, Stroke, StrokeKind, Vec2};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AuthStatus {
@@ -26,7 +26,7 @@ impl Default for TrustedShellState {
     fn default() -> Self {
         Self {
             auth_status: AuthStatus::Authenticated {
-                principal_label: "Host Session".to_string(),
+                principal_label: "ホストセッション".to_string(),
             },
             pending_approval: None,
             emergency_stop_active: false,
@@ -58,55 +58,18 @@ impl TrustedShellChrome {
     ) -> TrustedShellEvents {
         let mut events = TrustedShellEvents::default();
         let pal = invariants.palette;
-        let btn_font_sz = invariants.min_protected_button_font_size_px.max(12.0);
+        let btn_font_sz = invariants.min_protected_button_font_size_px.max(12.5);
         let focus_stroke_w = invariants.min_focus_outline_width_px.max(2.0);
         // Opacity of protected controls is pinned strictly to 1.0 (opaque).
         let _opaque_enforced = invariants.protected_button_opacity;
 
-        let shell_frame = Frame::new()
-            .fill(to_color32(pal.shell_bg))
-            .stroke(Stroke::new(1.5, to_color32(pal.shell_border)))
-            .corner_radius(CornerRadius::same(8))
-            .inner_margin(Margin::symmetric(12, 8));
+        let shell_frame = Frame::NONE.inner_margin(Margin::ZERO);
 
         shell_frame.show(ui, |ui| {
             ui.horizontal(|ui| {
-                // Auth status indicator (non-hideable)
-                let (auth_bg, auth_fg, auth_text) = match &state.auth_status {
-                    AuthStatus::Authenticated { principal_label } => (
-                        to_color32(pal.auth_bg),
-                        to_color32(pal.auth_fg),
-                        format!("AUTH: {principal_label}"),
-                    ),
-                    AuthStatus::NeedsReauth { reason } => (
-                        to_color32(pal.stop_bg),
-                        to_color32(pal.stop_fg),
-                        format!("RE-AUTH REQUIRED: {reason}"),
-                    ),
-                };
-
-                let auth_btn = egui::Button::new(
-                    RichText::new(auth_text)
-                        .size(btn_font_sz)
-                        .strong()
-                        .color(auth_fg),
-                )
-                .fill(auth_bg)
-                .stroke(Stroke::new(1.0, to_color32(pal.focus_ring)))
-                .min_size(Vec2::new(110.0, 28.0));
-                let auth_resp = ui.add(auth_btn);
-                events.rendered_auth_rect = Some(auth_resp.rect);
-                if auth_resp.clicked()
-                    && matches!(state.auth_status, AuthStatus::NeedsReauth { .. })
-                {
-                    events.reauth_clicked = true;
-                }
-
-                ui.add_space(8.0);
-
-                // Emergency Stop (non-hideable, minimum hit bounds & contrast)
+                // Emergency Stop (leftmost, matching Web Spaces V8 header; >= 130x30 invariant)
                 let stop_label = if state.emergency_stop_active {
-                    "EMERGENCY STOP ACTIVE"
+                    "緊急停止中"
                 } else {
                     "EMERGENCY STOP"
                 };
@@ -117,8 +80,9 @@ impl TrustedShellChrome {
                         .color(to_color32(pal.stop_fg)),
                 )
                 .fill(to_color32(pal.stop_bg))
-                .stroke(Stroke::new(focus_stroke_w, to_color32(pal.focus_ring)))
-                .min_size(Vec2::new(140.0, 32.0));
+                .stroke(Stroke::NONE)
+                .corner_radius(CornerRadius::same(6))
+                .min_size(Vec2::new(138.0, 32.0));
                 let stop_resp = ui.add(stop_btn);
                 if stop_resp.has_focus() {
                     ui.painter().rect_stroke(
@@ -132,6 +96,46 @@ impl TrustedShellChrome {
                 if stop_resp.clicked() {
                     events.stop_clicked = true;
                 }
+
+                ui.add_space(6.0);
+
+                // Calm Auth status pill (matching Web's "未ログイン" / "Signed out" next to EMERGENCY STOP)
+                let (auth_bg, auth_fg, auth_stroke, auth_text, auth_hover) = match &state.auth_status {
+                    AuthStatus::Authenticated { principal_label } => (
+                        Color32::from_rgb(31, 63, 48),
+                        Color32::from_rgb(209, 250, 229),
+                        Stroke::new(1.0, Color32::from_rgb(52, 118, 86)),
+                        format!("ログイン済み: {principal_label}"),
+                        String::new(),
+                    ),
+                    AuthStatus::NeedsReauth { reason } => (
+                        Color32::from_rgb(40, 42, 50),
+                        Color32::from_rgb(226, 228, 236),
+                        Stroke::new(1.0, Color32::from_rgb(66, 70, 84)),
+                        "未ログイン".to_string(),
+                        reason.clone(),
+                    ),
+                };
+
+                let auth_btn = egui::Button::new(
+                    RichText::new(auth_text)
+                        .size(12.5)
+                        .color(auth_fg),
+                )
+                .fill(auth_bg)
+                .stroke(auth_stroke)
+                .corner_radius(CornerRadius::same(6))
+                .min_size(Vec2::new(104.0, 30.0));
+                let mut auth_resp = ui.add(auth_btn);
+                if !auth_hover.is_empty() {
+                    auth_resp = auth_resp.on_hover_text(auth_hover);
+                }
+                events.rendered_auth_rect = Some(auth_resp.rect);
+                if auth_resp.clicked()
+                    && matches!(state.auth_status, AuthStatus::NeedsReauth { .. })
+                {
+                    events.reauth_clicked = true;
+                }
             });
 
             if let Some(approval) = &state.pending_approval {
@@ -139,13 +143,13 @@ impl TrustedShellChrome {
                 let appr_frame = Frame::new()
                     .fill(to_color32(pal.shell_bg))
                     .stroke(Stroke::new(focus_stroke_w, to_color32(pal.focus_ring)))
-                    .corner_radius(CornerRadius::same(6))
-                    .inner_margin(Margin::symmetric(10, 6));
+                    .corner_radius(CornerRadius::same(8))
+                    .inner_margin(Margin::symmetric(12, 8));
                 let appr_resp = appr_frame.show(ui, |ui| {
                     ui.horizontal_wrapped(|ui| {
                         ui.label(
                             RichText::new(format!(
-                                "APPROVAL REQUIRED [{}]: {}",
+                                "承認が必要です [{}]: {}",
                                 approval.tool_key, approval.summary
                             ))
                             .size(btn_font_sz)
@@ -153,25 +157,29 @@ impl TrustedShellChrome {
                             .color(to_color32(pal.shell_text)),
                         );
                         let approve_btn = egui::Button::new(
-                            RichText::new("Approve")
+                            RichText::new("承認")
                                 .size(btn_font_sz)
                                 .strong()
                                 .color(to_color32(pal.approve_fg)),
                         )
                         .fill(to_color32(pal.approve_bg))
-                        .min_size(Vec2::new(84.0, 28.0));
+                        .stroke(Stroke::NONE)
+                        .corner_radius(CornerRadius::same(6))
+                        .min_size(Vec2::new(76.0, 30.0));
                         if ui.add(approve_btn).clicked() {
                             events.approve_clicked = Some(approval.approval_id.clone());
                         }
 
                         let reject_btn = egui::Button::new(
-                            RichText::new("Reject")
+                            RichText::new("却下")
                                 .size(btn_font_sz)
                                 .strong()
                                 .color(to_color32(pal.stop_fg)),
                         )
                         .fill(to_color32(pal.stop_bg))
-                        .min_size(Vec2::new(84.0, 28.0));
+                        .stroke(Stroke::NONE)
+                        .corner_radius(CornerRadius::same(6))
+                        .min_size(Vec2::new(76.0, 30.0));
                         if ui.add(reject_btn).clicked() {
                             events.reject_clicked = Some(approval.approval_id.clone());
                         }

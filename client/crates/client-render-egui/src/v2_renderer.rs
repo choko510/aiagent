@@ -92,7 +92,9 @@ pub fn apply_theme_v2_to_egui(ctx: &egui::Context, resolved: &ResolvedThemeV2) {
     ctx.set_theme(egui_theme);
     ctx.set_visuals_of(egui_theme, visuals);
     ctx.style_mut_of(egui_theme, |style| {
-        style.spacing.item_spacing = egui::vec2(spacing, spacing);
+        style.spacing.item_spacing = egui::vec2(spacing.max(8.0), spacing.max(8.0));
+        style.spacing.button_padding = egui::vec2(12.0, 6.0);
+        style.spacing.interact_size = egui::vec2(44.0, 30.0);
     });
 }
 
@@ -466,11 +468,12 @@ fn render_node_single_v2(
         }
         ComponentKindV2::Card => {
             let r = theme.tokens.radius_md_px.round().clamp(0.0, 255.0) as u8;
+            let muted_fg = Color32::from_rgba_unmultiplied(fg.r(), fg.g(), fg.b(), 175);
             Frame::new()
                 .fill(surf)
                 .stroke(Stroke::new(1.0, border))
                 .corner_radius(CornerRadius::same(r))
-                .inner_margin(Margin::same(8))
+                .inner_margin(Margin::same(12))
                 .show(ui, |ui| {
                     let title = prop_str(props, "title");
                     if !title.is_empty() {
@@ -478,7 +481,7 @@ fn render_node_single_v2(
                     }
                     let subtitle = prop_str(props, "subtitle");
                     if !subtitle.is_empty() {
-                        ui.label(RichText::new(subtitle).size(11.5).color(border));
+                        ui.label(RichText::new(subtitle).size(11.5).color(muted_fg));
                     }
                     render_children_v2(
                         ui, node, node_map, data_model, theme, palette, state, budget, depth, out,
@@ -719,16 +722,22 @@ fn render_node_single_v2(
             let val = resolve_text_prop(props, "value", data_model, budget);
             let unit = prop_str(props, "unit");
             let delta = prop_str(props, "delta");
+            let muted_fg = Color32::from_rgba_unmultiplied(fg.r(), fg.g(), fg.b(), 175);
+            let display_val = if unit.is_empty() || unit.starts_with('%') {
+                format!("{val}{unit}")
+            } else {
+                format!("{val} {unit}")
+            };
             Frame::new()
                 .fill(elev)
                 .stroke(Stroke::new(1.0, border))
                 .corner_radius(CornerRadius::same(6))
-                .inner_margin(Margin::symmetric(8, 6))
+                .inner_margin(Margin::symmetric(10, 8))
                 .show(ui, |ui| {
-                    ui.label(RichText::new(label).size(11.0).color(border));
+                    ui.label(RichText::new(label).size(11.5).color(muted_fg));
                     ui.horizontal(|ui| {
                         ui.label(
-                            RichText::new(format!("{val}{unit}"))
+                            RichText::new(display_val)
                                 .strong()
                                 .size(18.0)
                                 .color(fg),

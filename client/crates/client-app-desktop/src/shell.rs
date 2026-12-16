@@ -64,65 +64,55 @@ pub fn render_trusted_desktop_shell_bar_with_device_stop(
     let badge_font_sz = invariants.min_protected_button_font_size_px.max(12.0);
     let border_w = invariants.min_focus_outline_width_px.max(1.5);
 
-    let bar_frame = Frame::new()
-        .fill(to_color32(pal.shell_bg))
-        .stroke(Stroke::new(border_w, to_color32(pal.shell_border)))
-        .corner_radius(CornerRadius::same(8))
-        .inner_margin(Margin::symmetric(10, 6));
+    let bar_frame = Frame::NONE.inner_margin(Margin::symmetric(6, 2));
 
     bar_frame.show(ui, |ui| {
-        ui.horizontal_wrapped(|ui| {
-            // Mandatory non-hideable EXPERIMENTAL badge using protected high-contrast colors
-            let badge_frame = Frame::new()
-                .fill(to_color32(pal.stop_bg))
-                .stroke(Stroke::new(border_w, to_color32(pal.focus_ring)))
-                .corner_radius(CornerRadius::same(6))
-                .inner_margin(Margin::symmetric(10, 4));
-            let badge_resp = badge_frame.show(ui, |ui| {
-                ui.label(
-                    RichText::new(EXPERIMENTAL_BADGE_TEXT)
-                        .size(badge_font_sz)
-                        .strong()
-                        .color(to_color32(pal.stop_fg)),
-                );
-            });
-            telemetry.experimental_badge_rect = Some(badge_resp.response.rect);
+        ui.horizontal(|ui| {
+            telemetry.shell_events = TrustedShellChrome::render(ui, shell_state, invariants);
 
-            ui.add_space(6.0);
-
-            // Read-only / non-bypass notice + optional link to Trusted Web Approval
-            let notice_frame = Frame::new()
-                .fill(to_color32(pal.auth_bg))
-                .stroke(Stroke::new(1.0, to_color32(pal.shell_border)))
-                .corner_radius(CornerRadius::same(6))
-                .inner_margin(Margin::symmetric(8, 4));
-            let notice_resp = notice_frame.show(ui, |ui| {
-                ui.horizontal(|ui| {
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                // Compact status pill on the right (preserves telemetry rect for protected-shell invariants)
+                let badge_frame = Frame::new()
+                    .fill(egui::Color32::from_rgb(40, 42, 50))
+                    .stroke(Stroke::new(1.0, egui::Color32::from_rgb(66, 70, 84)))
+                    .corner_radius(CornerRadius::same(6))
+                    .inner_margin(Margin::symmetric(8, 3));
+                let badge_resp = badge_frame.show(ui, |ui| {
                     ui.label(
-                        RichText::new(READ_ONLY_APPROVAL_NOTICE)
+                        RichText::new("デスクトップ")
                             .size(11.5)
-                            .color(to_color32(pal.auth_fg)),
-                    );
-                    if let Some(url) = trusted_web_approval_url
-                        && ui
+                            .color(to_color32(pal.shell_text)),
+                    )
+                    .on_hover_text(EXPERIMENTAL_BADGE_TEXT);
+                });
+                telemetry.experimental_badge_rect = Some(badge_resp.response.rect);
+
+                let notice_resp = ui.horizontal(|ui| {
+                    if let Some(url) = trusted_web_approval_url {
+                        if ui
                             .hyperlink_to(
-                                RichText::new("Open Trusted Web Approval ↗")
-                                    .size(11.5)
-                                    .strong()
+                                RichText::new("Web承認を開く")
+                                    .size(12.0)
                                     .color(to_color32(pal.focus_ring)),
                                 url,
                             )
+                            .on_hover_text(READ_ONLY_APPROVAL_NOTICE)
                             .clicked()
-                    {
-                        telemetry.trusted_web_link_clicked = true;
+                        {
+                            telemetry.trusted_web_link_clicked = true;
+                        }
+                    } else {
+                        ui.label(
+                            RichText::new("Spaces V8")
+                                .size(12.0)
+                                .color(egui::Color32::from_rgb(160, 163, 176)),
+                        )
+                        .on_hover_text(READ_ONLY_APPROVAL_NOTICE);
                     }
                 });
+                telemetry.read_only_notice_rect = Some(notice_resp.response.rect);
             });
-            telemetry.read_only_notice_rect = Some(notice_resp.response.rect);
         });
-
-        ui.add_space(6.0);
-        telemetry.shell_events = TrustedShellChrome::render(ui, shell_state, invariants);
 
         if let Some(stop_status) = local_stop_status
             && let Some(banner_text) = stop_status.banner_text(locale)
@@ -1302,7 +1292,7 @@ pub fn render_desktop_capability_confirm_modal(
     let mut decision = DesktopConfirmModalDecision::None;
     let ch = &item.challenge;
     let preview = item.resolved_preview();
-    egui::Window::new("Trusted Shell: Confirm Extension Action")
+    egui::Window::new("拡張機能アクションの確認")
         .collapsible(false)
         .resizable(false)
         .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
@@ -1347,9 +1337,9 @@ pub fn render_desktop_capability_confirm_modal(
             ui.add_space(8.0);
             ui.horizontal(|ui| {
                 let confirm_label = if item.in_flight {
-                    "Confirming..."
+                    "実行中..."
                 } else {
-                    "Confirm"
+                    "実行する"
                 };
                 if ui
                     .add_enabled(!item.in_flight, egui::Button::new(confirm_label))
@@ -1357,7 +1347,7 @@ pub fn render_desktop_capability_confirm_modal(
                 {
                     decision = DesktopConfirmModalDecision::Confirmed(Box::new(item.clone()));
                 }
-                if ui.button("Cancel").clicked() {
+                if ui.button("キャンセル").clicked() {
                     decision = DesktopConfirmModalDecision::Cancelled;
                 }
             });

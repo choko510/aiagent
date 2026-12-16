@@ -184,7 +184,7 @@ fn main() -> eframe::Result<()> {
     // Strictly Glow only (wgpu excluded per Wave 0 Windows benchmark failure).
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_title("aiagent-md / Spaces V8 — EXPERIMENTAL (Windows Native Preview)")
+            .with_title("aiagent-md — Spaces V8")
             .with_inner_size([1360.0, 860.0])
             .with_min_inner_size([720.0, 520.0]),
         renderer: eframe::Renderer::Glow,

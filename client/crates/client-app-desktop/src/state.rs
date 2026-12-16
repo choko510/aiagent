@@ -217,9 +217,9 @@ impl DesktopAppState {
             (
                 AuthStatus::NeedsReauth {
                     reason: if effective_server_url.is_some() {
-                        "Connecting / verifying session...".to_string()
+                        "セッションを確認中...".to_string()
                     } else {
-                        "Sign in with server URL and token".to_string()
+                        "サーバーURLとトークンでログインしてください".to_string()
                     },
                 },
                 None,
@@ -326,7 +326,7 @@ impl DesktopAppState {
             font_info,
             trusted_web_url,
             center_view: CenterView::Messages,
-            show_right_panel: cli.fixture_count.is_none(),
+            show_right_panel: false,
             chats,
             spaces,
             channels,
@@ -344,12 +344,12 @@ impl DesktopAppState {
             last_content_w: 780.0,
             status_notice: if is_live_mode {
                 if effective_server_url.is_some() {
-                    "Connecting to Spaces V8 server...".to_string()
+                    "Spaces V8 サーバーに接続中...".to_string()
                 } else {
-                    "Product mode ready — enter server URL and token to sign in.".to_string()
+                    "サーバーURLとトークンを入力してログインしてください".to_string()
                 }
             } else {
-                "Offline sample mode active (read-only preview)".to_string()
+                "オフラインプレビューモード（閲覧専用）".to_string()
             },
             recorded_read_only_intents: Vec::new(),
             is_live_mode,
@@ -373,8 +373,22 @@ impl DesktopAppState {
                 dp
             },
             studio_panel: StudioPanelState::default(),
-            platform_v2_shell: DesktopPlatformV2ShellState::default(),
-            studio_v2: DesktopStudioV2Controller::default(),
+            platform_v2_shell: {
+                let mut shell = DesktopPlatformV2ShellState::default();
+                for cand in &mut shell.candidates {
+                    cand.enabled = false;
+                }
+                shell.recompose();
+                shell
+            },
+            studio_v2: {
+                let mut ctrl = DesktopStudioV2Controller::default();
+                for cand in &mut ctrl.candidates {
+                    cand.enabled = false;
+                }
+                ctrl.recompose();
+                ctrl
+            },
             privacy_state: PrivacyViewModelState::new(),
             privacy_draft: SettingsPrivacyDraft::default(),
             last_privacy_events: SettingsPrivacyEvents::default(),
@@ -1483,7 +1497,7 @@ impl DesktopAppState {
                 self.platform_v2_shell.form_store.clear();
                 self.platform_v2_shell.scoped_surface_states.clear();
                 self.platform_v2_shell.message_scoped_bindings.clear();
-                self.status_notice = "Signed out.".to_string();
+                self.status_notice = "ログアウトしました".to_string();
             }
         }
     }
@@ -2457,7 +2471,8 @@ impl DesktopAppState {
             .frame(
                 Frame::new()
                     .fill(to_color32(self.invariants.palette.shell_bg))
-                    .inner_margin(Margin::symmetric(8, 6)),
+                    .stroke(Stroke::new(1.0, egui::Color32::from_rgba_unmultiplied(255, 255, 255, 18)))
+                    .inner_margin(Margin::symmetric(12, 8)),
             )
             .show(ui, |ui| {
                 let shell_tel = render_trusted_desktop_shell_bar_with_device_stop(
@@ -2556,29 +2571,49 @@ impl DesktopAppState {
                 self.observe_panel
                     .set_window_visibility(self.center_view == CenterView::Observe && !minimized);
                 ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing = egui::vec2(6.0, 6.0);
                     for (label, target) in [
-                        ("Chat", CenterView::Messages),
-                        ("Activity", CenterView::Activity),
-                        ("Autonomy", CenterView::Autonomy),
-                        ("Observe", CenterView::Observe),
-                        ("Artifacts", CenterView::Artifacts),
-                        ("Studio", CenterView::Studio),
-                        ("Workspace", CenterView::WorkspaceLinks),
-                        ("Device", CenterView::Device),
-                        ("Settings", CenterView::Settings),
-                        ("Preview", CenterView::SurfacePreview),
+                        ("チャット", CenterView::Messages),
+                        ("アクティビティ", CenterView::Activity),
+                        ("自律実行", CenterView::Autonomy),
+                        ("監視", CenterView::Observe),
+                        ("成果物", CenterView::Artifacts),
+                        ("スタジオ", CenterView::Studio),
+                        ("ワークスペース", CenterView::WorkspaceLinks),
+                        ("デバイス", CenterView::Device),
+                        ("設定", CenterView::Settings),
+                        ("プレビュー", CenterView::SurfacePreview),
                     ] {
-                        if ui.selectable_label(self.center_view == target, label).clicked() {
+                        let active = self.center_view == target;
+                        let tab_btn = egui::Button::new(
+                            RichText::new(label)
+                                .size(13.0)
+                                .color(if active {
+                                    to_color32(pal.on_accent)
+                                } else {
+                                    to_color32(pal.muted)
+                                }),
+                        )
+                        .fill(if active {
+                            to_color32(pal.accent_solid)
+                        } else {
+                            egui::Color32::TRANSPARENT
+                        })
+                        .stroke(Stroke::NONE)
+                        .corner_radius(egui::CornerRadius::same(8))
+                        .min_size(egui::vec2(0.0, 32.0));
+                        if ui.add(tab_btn).clicked() {
                             self.center_view = target;
                         }
                     }
-                    ui.separator();
+                });
+                if !self.status_notice.trim().is_empty() {
                     ui.label(
                         RichText::new(&self.status_notice)
-                            .size(12.0)
+                            .size(11.5)
                             .color(to_color32(pal.muted)),
                     );
-                });
+                }
                 ui.add_space(6.0);
 
                 self.platform_v2_shell.sync_from_controller(&self.studio_v2);

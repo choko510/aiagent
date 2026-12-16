@@ -67,6 +67,31 @@ pub fn install_system_fonts(ctx: &egui::Context) -> LoadedFontInfo {
         }
     }
 
+    let symbol_candidates = [
+        r"C:\Windows\Fonts\seguisym.ttf",
+        r"C:\Windows\Fonts\seguiemj.ttf",
+    ];
+    for (idx, path) in symbol_candidates.iter().enumerate() {
+        if Path::new(path).exists()
+            && let Ok(bytes) = std::fs::read(path)
+        {
+            let name = format!("win-symbol-{idx}");
+            fonts
+                .font_data
+                .insert(name.clone(), FontData::from_owned(bytes).into());
+            fonts
+                .families
+                .entry(FontFamily::Proportional)
+                .or_default()
+                .push(name.clone());
+            fonts
+                .families
+                .entry(FontFamily::Monospace)
+                .or_default()
+                .push(name);
+        }
+    }
+
     ctx.set_fonts(fonts);
     info
 }

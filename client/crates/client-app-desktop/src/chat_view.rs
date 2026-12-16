@@ -543,20 +543,20 @@ pub fn render_chat_center_panel(
         ui.add_space((avail_h * 0.22).max(24.0));
         ui.vertical_centered(|ui| {
             ui.label(
-                RichText::new("What would you like to work on?")
-                    .size(22.0)
+                RichText::new("今日は何をお手伝いしましょうか？")
+                    .size(24.0)
                     .strong()
                     .color(to_color32(pal.text)),
             );
             ui.add_space(6.0);
             ui.label(
-                RichText::new("Start a new 1-topic-1-chat or drop files below.")
-                    .size(13.0)
+                RichText::new("新しいチャットを始めるか、ファイルをドロップしてください")
+                    .size(13.5)
                     .color(to_color32(pal.muted)),
             );
-            ui.add_space(16.0);
-            let max_w = ui.available_width().min(720.0);
-            ui.allocate_ui(Vec2::new(max_w, 180.0), |ui| {
+            ui.add_space(20.0);
+            let max_w = ui.available_width().min(740.0);
+            ui.allocate_ui(Vec2::new(max_w, 260.0), |ui| {
                 render_composer_box(
                     ui,
                     core,
@@ -582,7 +582,7 @@ pub fn render_chat_center_panel(
         );
         let search_resp = ui.add(
             egui::TextEdit::singleline(&mut ui_state.scratch_search)
-                .hint_text("Search messages...")
+                .hint_text("メッセージを検索...")
                 .desired_width(200.0),
         );
         attach_accesskit_label(
@@ -599,7 +599,7 @@ pub fn render_chat_center_panel(
         if !core.chat.management.search_query.trim().is_empty() {
             ui.label(
                 RichText::new(format!(
-                    "{} matches",
+                    "{} 件一致",
                     core.chat.management.search_matches.len()
                 ))
                 .size(11.5)
@@ -608,7 +608,7 @@ pub fn render_chat_center_panel(
         }
         if let Some(tid) = &core.chat.thread_id {
             ui.label(
-                RichText::new(format!("Thread: {tid}"))
+                RichText::new(format!("スレッド: {tid}"))
                     .size(11.5)
                     .strong()
                     .color(to_color32(pal.accent)),
@@ -622,7 +622,7 @@ pub fn render_chat_center_panel(
         ui.horizontal(|ui| {
             let load_btn = ui.add_enabled(
                 !core.chat.cursor.loading_before,
-                egui::Button::new("Load older messages"),
+                egui::Button::new("過去のメッセージを読み込む"),
             );
             if load_btn.clicked() {
                 intents.push(ChatUiIntent::LoadOlderMessages);
@@ -702,13 +702,13 @@ pub fn render_chat_center_panel(
                                     .strong()
                                     .color(color_accent),
                             );
-                            if ui.small_button("Copy").clicked() {
+                            if ui.button("コピー").clicked() {
                                 copy_to_clipboard(ui.ctx(), &msg.content);
-                                *status_notice = "Copied message to clipboard".to_string();
+                                *status_notice = "メッセージをコピーしました".to_string();
                             }
                             if is_live_mode {
                                 if ui
-                                    .small_button(if is_pinned { "Unpin" } else { "Pin" })
+                                    .small_button(if is_pinned { "固定解除" } else { "固定" })
                                     .clicked()
                                 {
                                     intents.push(ChatUiIntent::CoreAction(
@@ -717,14 +717,14 @@ pub fn render_chat_center_panel(
                                         },
                                     ));
                                 }
-                                if ui.small_button("Thread").clicked() {
+                                if ui.button("スレッド").clicked() {
                                     intents.push(ChatUiIntent::BranchThread {
                                         channel_id: msg.channel_id.clone(),
                                         root_message_id: msg.id.clone(),
                                         title: msg.content.chars().take(32).collect(),
                                     });
                                 }
-                                if ui.small_button("Del").clicked() {
+                                if ui.button("削除").clicked() {
                                     deleted_this_frame = true;
                                     ui_state.surface_cache.remove(&msg.id);
                                     intents.push(ChatUiIntent::CoreAction(
@@ -896,32 +896,51 @@ fn render_composer_box(
         return;
     }
 
+    let subtle_border = match theme.base {
+        client_theme::ThemeBase::Light => egui::Color32::from_rgba_unmultiplied(30, 32, 40, 36),
+        client_theme::ThemeBase::HighContrast => to_color32(pal.border),
+        _ => egui::Color32::from_rgba_unmultiplied(255, 255, 255, 26),
+    };
+
     Frame::new()
-        .fill(to_color32(pal.elevated))
-        .stroke(Stroke::new(1.0, to_color32(pal.border)))
-        .corner_radius(CornerRadius::same(8))
-        .inner_margin(Margin::same(8))
+        .fill(to_color32(pal.surface))
+        .stroke(Stroke::new(1.0, subtle_border))
+        .corner_radius(CornerRadius::same(14))
+        .inner_margin(Margin::same(16))
         .show(ui, |ui| {
             if !core.session.is_authenticated() {
                 ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 8.0;
                     ui.label(
-                        RichText::new("Sign in:")
+                        RichText::new("サーバー接続")
                             .strong()
-                            .size(12.0)
+                            .size(13.0)
                             .color(to_color32(pal.text)),
                     );
-                    ui.add(
+                    ui.add_sized(
+                        [210.0, 34.0],
                         egui::TextEdit::singleline(&mut ui_state.login_server_url)
                             .hint_text("http://127.0.0.1:8080")
-                            .desired_width(190.0),
+                            .margin(Margin::symmetric(10, 7)),
                     );
-                    ui.add(
+                    ui.add_sized(
+                        [210.0, 34.0],
                         egui::TextEdit::singleline(&mut ui_state.login_token)
                             .password(true)
-                            .hint_text("Bearer / Login token")
-                            .desired_width(180.0),
+                            .hint_text("アクセストークンを入力")
+                            .margin(Margin::symmetric(10, 7)),
                     );
-                    if ui.button("Login").clicked()
+                    let login_btn = egui::Button::new(
+                        RichText::new("ログイン")
+                            .size(13.0)
+                            .strong()
+                            .color(to_color32(pal.on_accent)),
+                    )
+                    .fill(to_color32(pal.accent_solid))
+                    .stroke(Stroke::NONE)
+                    .corner_radius(CornerRadius::same(8))
+                    .min_size(Vec2::new(88.0, 34.0));
+                    if ui.add(login_btn).clicked()
                         && !ui_state.login_server_url.trim().is_empty()
                         && !ui_state.login_token.trim().is_empty()
                     {
@@ -931,7 +950,9 @@ fn render_composer_box(
                         });
                     }
                 });
-                ui.add_space(4.0);
+                ui.add_space(10.0);
+                ui.separator();
+                ui.add_space(10.0);
             }
 
             // Attachment chips
@@ -939,14 +960,30 @@ fn render_composer_box(
                 ui.horizontal_wrapped(|ui| {
                     let mut remove_id = None;
                     for att in &core.chat.attachments {
-                        ui.label(
-                            RichText::new(format!("📎 {} ({:?})", att.file_name, att.status))
-                                .size(11.5)
-                                .color(to_color32(pal.info)),
-                        );
-                        if ui.small_button("×").clicked() {
-                            remove_id = Some(att.local_id.clone());
-                        }
+                        Frame::new()
+                            .fill(to_color32(pal.elevated))
+                            .stroke(Stroke::new(1.0, subtle_border))
+                            .corner_radius(CornerRadius::same(6))
+                            .inner_margin(Margin::symmetric(8, 3))
+                            .show(ui, |ui| {
+                                ui.horizontal(|ui| {
+                                    ui.label(
+                                        RichText::new(format!("[添付] {} ({:?})", att.file_name, att.status))
+                                            .size(12.0)
+                                            .color(to_color32(pal.info)),
+                                    );
+                                    if ui
+                                        .add(
+                                            egui::Button::new(RichText::new("×").size(12.0))
+                                                .fill(egui::Color32::TRANSPARENT)
+                                                .stroke(Stroke::NONE),
+                                        )
+                                        .clicked()
+                                    {
+                                        remove_id = Some(att.local_id.clone());
+                                    }
+                                });
+                            });
                     }
                     if let Some(id) = remove_id {
                         intents.push(ChatUiIntent::CoreAction(Action::RemoveAttachmentDraft {
@@ -954,17 +991,51 @@ fn render_composer_box(
                         }));
                     }
                 });
+                ui.add_space(6.0);
             }
 
-            // Model selector + Attachment path picker
+            // Multiline IME-safe composer (full width above toolbar, matching modern Web chat)
+            sync_scratch_buffer(
+                &mut ui_state.scratch_draft,
+                &core.chat.draft_text,
+                MAX_SCRATCH_DRAFT_RETAINED_CAP,
+            );
+            let edit = egui::TextEdit::multiline(&mut ui_state.scratch_draft)
+                .hint_text("メッセージを入力（Enterで送信、Shift+Enterで改行）")
+                .desired_rows(3)
+                .desired_width(ui.available_width())
+                .margin(Margin::symmetric(12, 10));
+            let edit_resp = ui.add(edit);
+            ui_state.composer_has_focus = edit_resp.has_focus();
+            attach_accesskit_label(&edit_resp, egui::Role::TextInput, true, "メッセージ入力欄");
+            if edit_resp.changed() {
+                intents.push(ChatUiIntent::CoreAction(Action::UpdateDraft {
+                    text: ui_state.scratch_draft.clone(),
+                }));
+            }
+
+            let enter_pressed =
+                edit_resp.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+            let modifiers = ui.input(|i| i.modifiers);
+            if ime.should_submit_on_enter(enter_pressed, &modifiers, now_ms)
+                && core.chat.can_submit_draft(now_ms)
+            {
+                intents.push(ChatUiIntent::SubmitDraft);
+            }
+
+            ui.add_space(10.0);
+
+            // Clean bottom toolbar: Model + Attach on left, Send button on right
             ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 8.0;
                 let selected_label = core
                     .chat
                     .selected_model
                     .as_deref()
-                    .unwrap_or("default-model");
+                    .unwrap_or("デフォルトモデル");
                 egui::ComboBox::from_id_salt("desktop_model_selector")
                     .selected_text(selected_label)
+                    .height(220.0)
                     .show_ui(ui, |ui| {
                         if core.chat.available_models.is_empty() {
                             for &m in DEFAULT_MODELS {
@@ -988,13 +1059,24 @@ fn render_composer_box(
                         }
                     });
 
-                ui.add(
+                ui.add_sized(
+                    [210.0, 34.0],
                     egui::TextEdit::singleline(&mut ui_state.attachment_path_input)
-                        .hint_text("Attach file path (or drop file)...")
-                        .desired_width(210.0),
+                        .hint_text("ファイルパスを入力（またはドロップ）")
+                        .margin(Margin::symmetric(10, 7)),
                 );
-                let attach_btn = ui.small_button("Attach");
-                attach_accesskit_label(&attach_btn, egui::Role::Button, true, "Attach file");
+                let attach_btn = ui.add(
+                    egui::Button::new(
+                        RichText::new("添付")
+                            .size(13.0)
+                            .color(to_color32(pal.text)),
+                    )
+                    .fill(to_color32(pal.elevated))
+                    .stroke(Stroke::new(1.0, subtle_border))
+                    .corner_radius(CornerRadius::same(8))
+                    .min_size(Vec2::new(64.0, 34.0)),
+                );
+                attach_accesskit_label(&attach_btn, egui::Role::Button, true, "ファイルを添付");
                 if attach_btn.clicked() && !ui_state.attachment_path_input.trim().is_empty() {
                     let path = PathBuf::from(ui_state.attachment_path_input.trim());
                     match load_attachment_from_path(&path) {
@@ -1010,54 +1092,34 @@ fn render_composer_box(
 
                 if !ime.active_preedit.is_empty() {
                     ui.label(
-                        RichText::new(format!("IME: {}", ime.active_preedit))
-                            .size(11.0)
+                        RichText::new(format!("変換中: {}", ime.active_preedit))
+                            .size(11.5)
                             .color(to_color32(pal.warning)),
                     );
                 }
-            });
 
-            ui.add_space(4.0);
-            // Multiline IME-safe composer
-            ui.horizontal(|ui| {
-                sync_scratch_buffer(
-                    &mut ui_state.scratch_draft,
-                    &core.chat.draft_text,
-                    MAX_SCRATCH_DRAFT_RETAINED_CAP,
-                );
-                let edit = egui::TextEdit::multiline(&mut ui_state.scratch_draft)
-                    .hint_text("Message AI (Enter to send, Shift+Enter for newline)...")
-                    .desired_rows(2)
-                    .desired_width((ui.available_width() - 96.0).max(160.0));
-                let edit_resp = ui.add(edit);
-                ui_state.composer_has_focus = edit_resp.has_focus();
-                attach_accesskit_label(&edit_resp, egui::Role::TextInput, true, "Message Composer");
-                if edit_resp.changed() {
-                    intents.push(ChatUiIntent::CoreAction(Action::UpdateDraft {
-                        text: ui_state.scratch_draft.clone(),
-                    }));
-                }
-
-                let enter_pressed =
-                    edit_resp.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                let modifiers = ui.input(|i| i.modifiers);
-                if ime.should_submit_on_enter(enter_pressed, &modifiers, now_ms)
-                    && core.chat.can_submit_draft(now_ms)
-                {
-                    intents.push(ChatUiIntent::SubmitDraft);
-                }
-
-                let can_send = core.session.is_authenticated()
-                    && (!core.chat.draft_text.trim().is_empty()
-                        || !core.chat.attachments.is_empty());
-                let send_btn = ui.add_enabled(
-                    can_send,
-                    egui::Button::new("Send").min_size(Vec2::new(76.0, 36.0)),
-                );
-                attach_accesskit_label(&send_btn, egui::Role::Button, can_send, "Send Message");
-                if send_btn.clicked() {
-                    intents.push(ChatUiIntent::SubmitDraft);
-                }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let can_send = core.session.is_authenticated()
+                        && (!core.chat.draft_text.trim().is_empty()
+                            || !core.chat.attachments.is_empty());
+                    let send_btn = ui.add_enabled(
+                        can_send,
+                        egui::Button::new(
+                            RichText::new("送信")
+                                .size(13.5)
+                                .strong()
+                                .color(to_color32(pal.on_accent)),
+                        )
+                        .fill(to_color32(pal.accent_solid))
+                        .stroke(Stroke::NONE)
+                        .corner_radius(CornerRadius::same(8))
+                        .min_size(Vec2::new(84.0, 34.0)),
+                    );
+                    attach_accesskit_label(&send_btn, egui::Role::Button, can_send, "メッセージを送信");
+                    if send_btn.clicked() {
+                        intents.push(ChatUiIntent::SubmitDraft);
+                    }
+                });
             });
         });
 }
