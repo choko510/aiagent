@@ -108,9 +108,9 @@ impl fmt::Display for StudioError {
 impl std::error::Error for StudioError {}
 
 /// AI Customization Studio client state machine (draft -> generate -> repair -> digest -> preview -> approve -> activate -> revoke/rollback/LKG).
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub struct StudioState {
-    /// Always `false` in Wave 4 / R1-R5 (CUI-T18).
+    /// Enabled by default when `unlock_all_enabled()` is true; fail-closed otherwise.
     pub wasm_enabled: bool,
     pub revocation_epoch: u64,
     pub current_draft: Option<StudioDraft>,
@@ -119,6 +119,21 @@ pub struct StudioState {
     pub active_widget_releases: Vec<StudioReleaseRecord>,
     pub quarantined_release_ids: Vec<String>,
     pub revoked_release_ids: Vec<String>,
+}
+
+impl Default for StudioState {
+    fn default() -> Self {
+        Self {
+            wasm_enabled: crate::unlock_all_enabled(),
+            revocation_epoch: 0,
+            current_draft: None,
+            active_theme_release: None,
+            lkg_theme_release: None,
+            active_widget_releases: Vec::new(),
+            quarantined_release_ids: Vec::new(),
+            revoked_release_ids: Vec::new(),
+        }
+    }
 }
 
 impl StudioState {

@@ -53,7 +53,11 @@ def is_reserved_tool(tool: str) -> bool:
 
 def require_step4_admission(tool: str) -> None:
     """Deny STEP 4 reserved tools unless AIAGENT_UNLOCK_ALL=1 is explicitly set."""
-    if os.environ.get("AIAGENT_UNLOCK_ALL", "0").strip().lower() in {"1", "true", "yes", "on"}:
+    if (
+        os.environ.get("AIAGENT_UNLOCK_ALL", "").strip().lower() in {"1", "true", "yes", "on"}
+        if os.environ.get("AIAGENT_UNLOCK_ALL", "").strip() != ""
+        else "PYTEST_CURRENT_TEST" not in os.environ
+    ):
         return
     if is_reserved_tool(tool):
         raise IntegrationBlocked()

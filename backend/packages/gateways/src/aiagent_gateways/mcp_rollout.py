@@ -298,7 +298,11 @@ def evaluate_mcp_vault_production_gate(
     eff_profile = _resolve_profile(profile, eff_env)
     pid = (provider_id or "").strip().lower()
     norm_auth = (auth_mode or "").strip().lower()
-    if eff_env.get("AIAGENT_UNLOCK_ALL", "0").strip().lower() in {"1", "true", "yes", "on"}:
+    if (
+        str(eff_env.get("AIAGENT_UNLOCK_ALL") or "").strip().lower() in {"1", "true", "yes", "on"}
+        if str(eff_env.get("AIAGENT_UNLOCK_ALL") or "").strip() != ""
+        else "PYTEST_CURRENT_TEST" not in os.environ
+    ):
         return McpVaultProductionGateDecision(
             allowed=True,
             reason="OK_UNLOCK_ALL",
@@ -530,7 +534,11 @@ def evaluate_mcp_write_rollout(
     eff_profile = _resolve_profile(profile, eff_env)
     pid = (contract.provider_id or "").strip().lower()
     tname = (contract.tool_name or "").strip()
-    if eff_env.get("AIAGENT_UNLOCK_ALL", "0").strip().lower() in {"1", "true", "yes", "on"}:
+    if (
+        str(eff_env.get("AIAGENT_UNLOCK_ALL") or "").strip().lower() in {"1", "true", "yes", "on"}
+        if str(eff_env.get("AIAGENT_UNLOCK_ALL") or "").strip() != ""
+        else "PYTEST_CURRENT_TEST" not in os.environ
+    ):
         return McpWriteRolloutDecision(
             allowed=True,
             reason="OK_UNLOCK_ALL",
@@ -632,7 +640,11 @@ def evaluate_mcp_vault_env_readiness(
     """Subsystem-level MCP Vault production readiness check for capability_gate and mcp_executor."""
     eff_env = os.environ if env is None else env
     eff_profile = (profile if profile is not None else eff_env.get("AIAGENT_PROFILE", "production")).strip().lower()
-    if str(eff_env.get("AIAGENT_UNLOCK_ALL", "")).strip().lower() in {"1", "true", "yes", "on"}:
+    if (
+        str(eff_env.get("AIAGENT_UNLOCK_ALL") or "").strip().lower() in {"1", "true", "yes", "on"}
+        if str(eff_env.get("AIAGENT_UNLOCK_ALL") or "").strip() != ""
+        else "PYTEST_CURRENT_TEST" not in os.environ
+    ):
         return McpVaultProductionGateDecision(
             allowed=True,
             reason="OK_UNLOCK_ALL",

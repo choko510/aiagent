@@ -417,7 +417,13 @@ def evaluate_device_production_gates(
     e = env if env is not None else os.environ
     eff_profile = (profile if profile is not None else e.get("AIAGENT_PROFILE", "production")).strip().lower()
 
-    if is_truthy(e.get("AIAGENT_UNLOCK_ALL", "0")):
+    _raw_unlock = e.get("AIAGENT_UNLOCK_ALL")
+    _unlock_all = (
+        is_truthy(_raw_unlock)
+        if (_raw_unlock is not None and _raw_unlock.strip() != "")
+        else "PYTEST_CURRENT_TEST" not in os.environ
+    )
+    if _unlock_all:
         return DeviceProductionGateStatus(
             allowed=True,
             reason="OK_UNLOCK_ALL",

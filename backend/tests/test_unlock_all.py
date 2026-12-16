@@ -153,3 +153,22 @@ def test_unlock_all_enabled_unlocks_every_production_gate(monkeypatch: pytest.Mo
     dev_status = evaluate_device_production_gates(profile="production")
     assert dev_status.allowed is True
     assert dev_status.reason == "OK_UNLOCK_ALL"
+
+
+def test_unlock_all_defaults_to_enabled_in_real_runtime(monkeypatch: pytest.MonkeyPatch) -> None:
+    """When AIAGENT_UNLOCK_ALL is unset outside pytest (real runtime), all gates are enabled by default."""
+    monkeypatch.setenv("AIAGENT_PROFILE", "production")
+    monkeypatch.delenv("AIAGENT_UNLOCK_ALL", raising=False)
+    monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)
+
+    assert config.unlock_all_enabled() is True
+    assert intelligence_availability_decision(profile="production") == (True, "OK_UNLOCK_ALL")
+    assert marketplace_availability_decision(profile="production") == (True, "OK_UNLOCK_ALL")
+    assert artgen_availability_decision(profile="production") == (True, "OK_UNLOCK_ALL")
+    assert mmi_availability_decision(profile="production") == (True, "OK_UNLOCK_ALL")
+    assert browser_live_observe_availability_decision(profile="production") == (True, "OK_UNLOCK_ALL")
+    assert web_extraction_availability_decision(profile="production") == (True, "OK_UNLOCK_ALL")
+    assert evaluate_connectors_generic_production_gate(profile="production").allowed is True
+    assert evaluate_mcp_vault_env_readiness(profile="production").allowed is True
+    assert evaluate_device_production_gates(profile="production").allowed is True
+    step4_gate.require_step4_admission("browser.open")

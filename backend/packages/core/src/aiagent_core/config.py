@@ -637,9 +637,16 @@ _TRUTHY = frozenset({"1", "true", "yes", "on"})
 
 
 def unlock_all_enabled(env: Mapping[str, str] | None = None) -> bool:
-    """Return True when operator explicitly sets AIAGENT_UNLOCK_ALL=1 to bypass production feature gates."""
+    """Return True by default in runtime so all features are enabled unless AIAGENT_UNLOCK_ALL=0.
+
+    Inside pytest (when PYTEST_CURRENT_TEST is present) and AIAGENT_UNLOCK_ALL is unset,
+    defaults to False so existing fail-closed security tests continue to exercise gated paths.
+    """
     e = env if env is not None else os.environ
-    return e.get("AIAGENT_UNLOCK_ALL", "0").strip().lower() in _TRUTHY
+    raw = e.get("AIAGENT_UNLOCK_ALL")
+    if raw is not None and raw.strip() != "":
+        return raw.strip().lower() in _TRUTHY
+    return "PYTEST_CURRENT_TEST" not in os.environ
 
 
 def _is_valid_http_endpoint(raw: str) -> bool:

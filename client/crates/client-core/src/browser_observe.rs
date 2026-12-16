@@ -153,7 +153,7 @@ pub struct BrowserObserveState {
 impl Default for BrowserObserveState {
     fn default() -> Self {
         Self {
-            production_hard_off: true,
+            production_hard_off: !crate::unlock_all_enabled(),
             scoped_task_id: None,
             session_id: None,
             subscription_id: None,

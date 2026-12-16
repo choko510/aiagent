@@ -238,7 +238,7 @@ pub struct ObservePanelState {
 impl Default for ObservePanelState {
     fn default() -> Self {
         Self {
-            production_hard_off: true,
+            production_hard_off: !client_core::unlock_all_enabled(),
             scoped_task_id: None,
             read_only: true,
             freshness: ObserveFreshness::Disconnected,
@@ -488,7 +488,7 @@ impl ObservePanelState {
 
     /// Re-engages fail-closed `production_hard_off` and wipes textures/state on logout or server switch.
     pub fn reset_fail_closed(&mut self) {
-        self.production_hard_off = true;
+        self.production_hard_off = !client_core::unlock_all_enabled();
         self.wipe_texture_and_bytes();
         self.active_session_id = None;
         self.active_subscription_id = None;

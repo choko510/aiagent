@@ -371,8 +371,9 @@ impl WebAppController {
     pub fn new() -> Self {
         let mut state = AppState::default();
         state.session.status = AuthStatus::Unauthenticated;
-        state.studio.wasm_enabled = false;
-        state.browser_observe.production_hard_off = true;
+        let unlock_all = client_core::unlock_all_enabled();
+        state.studio.wasm_enabled = unlock_all;
+        state.browser_observe.production_hard_off = !unlock_all;
 
         Self {
             state,
@@ -562,9 +563,11 @@ impl WebAppController {
             self.workspace_hub_domains.clear();
             self.customization_v2.purge_on_logout();
         }
-        // Enforce CUI-T18 invariant even if any external state attempted mutation.
-        self.state.studio.wasm_enabled = false;
-        self.state.session.capabilities.wasm_guest_enabled = false;
+        // Enforce CUI-T18 invariant when not unlocked.
+        if !client_core::unlock_all_enabled() {
+            self.state.studio.wasm_enabled = false;
+            self.state.session.capabilities.wasm_guest_enabled = false;
+        }
         effects
     }
 
