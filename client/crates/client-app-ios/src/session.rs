@@ -809,10 +809,10 @@ impl IosSession {
         let normalized_origin = validate_session_origin(base_url)?;
         let session_instance_id = SessionInstanceId::next();
         let mut app = AppState::default();
-        // Enforce production hard-off default explicitly.
-        app.browser_observe.production_hard_off = true;
+        let unlock_all = client_core::unlock_all_enabled();
+        app.browser_observe.production_hard_off = !unlock_all;
         app.browser_observe.wipe();
-        app.studio.wasm_enabled = false;
+        app.studio.wasm_enabled = unlock_all;
 
         let mobile_layout = MobileNavigationLayout {
             space_rail_orientation: SpaceRailOrientation::LeftVertical,
@@ -2068,7 +2068,7 @@ impl IosSession {
                     }
                 }
                 Effect::PersistStudioRelease { draft_id, .. } => {
-                    if self.app.studio.wasm_enabled {
+                    if self.app.studio.wasm_enabled && !client_core::unlock_all_enabled() {
                         self.notices.push(format!(
                             "CUI-T18 dynamic Guest WASM ban: Studio release '{draft_id}' blocked on iOS"
                         ));
@@ -2817,16 +2817,26 @@ impl IosSession {
                 }
                 #[cfg(not(debug_assertions))]
                 {
-                    let _ = (task_id, session_id, subscription_id, revocation_epoch);
-                    return IosDispatchResponse {
-                        ok: false,
-                        error: Some("Observe dev override is disabled in release builds (production hard-off enforced)".to_string()),
-                        navigation_allowed: None,
-                        surface_valid: None,
-                        effect_count: 0,
-                        state: self.snapshot(),
-                        attachment_operation_snapshot: None,
-                    };
+                    if client_core::unlock_all_enabled() {
+                        self.app.browser_observe.production_hard_off = false;
+                        self.app.browser_observe.bind_scope(
+                            task_id,
+                            session_id,
+                            subscription_id,
+                            revocation_epoch,
+                        );
+                    } else {
+                        let _ = (task_id, session_id, subscription_id, revocation_epoch);
+                        return IosDispatchResponse {
+                            ok: false,
+                            error: Some("Observe dev override is disabled in release builds (production hard-off enforced)".to_string()),
+                            navigation_allowed: None,
+                            surface_valid: None,
+                            effect_count: 0,
+                            state: self.snapshot(),
+                            attachment_operation_snapshot: None,
+                        };
+                    }
                 }
             }
             IosAction::IngestObserveFrame {
@@ -4390,9 +4400,11 @@ impl IosSession {
             }
         }
 
-        // Re-assert fail-closed Studio WASM invariant.
-        self.app.studio.wasm_enabled = false;
-        self.app.session.capabilities.wasm_guest_enabled = false;
+        // Re-assert fail-closed Studio WASM invariant unless unlock_all is enabled.
+        if !client_core::unlock_all_enabled() {
+            self.app.studio.wasm_enabled = false;
+            self.app.session.capabilities.wasm_guest_enabled = false;
+        }
 
         IosDispatchResponse {
             ok: error.is_none(),
@@ -4679,7 +4691,7 @@ impl IosSession {
                     if session_epoch != current_epoch {
                         continue;
                     }
-                    self.app.studio.wasm_enabled = false;
+                    self.app.studio.wasm_enabled = client_core::unlock_all_enabled();
                     summaries.push(IosPolledEventSummary {
                         kind: "studio_state_loaded".to_owned(),
                         detail: active_release_id,
@@ -5452,8 +5464,10 @@ impl IosSession {
             }
         }
 
-        self.app.studio.wasm_enabled = false;
-        self.app.session.capabilities.wasm_guest_enabled = false;
+        if !client_core::unlock_all_enabled() {
+            self.app.studio.wasm_enabled = false;
+            self.app.session.capabilities.wasm_guest_enabled = false;
+        }
 
         IosPollEventsResponse {
             ok: true,

@@ -18,6 +18,7 @@ import uuid
 from collections.abc import Callable
 from typing import Annotated, Any
 
+from aiagent_core import config
 from aiagent_core.commands import Scope
 from aiagent_core.db import Database
 from aiagent_core.ui_customization import (
@@ -144,10 +145,16 @@ def build_ui_customization_router(
         )
         gen_policy = studio_generation_policy(catalog, invoker is not None)
         base_policy = dict(state.get("policy") or {})
+        _unlock_all = config.unlock_all_enabled()
         base_policy.update(
             {
-                "wasmEnabled": False,
-                "tier2DisabledReason": "WASM_DISABLED_WAVE5",
+                "wasmEnabled": _unlock_all,
+                "tier2DisabledReason": None if _unlock_all else "WASM_DISABLED_WAVE5",
+                "wasmSandbox": {
+                    "maxMemoryBytes": config.wasm_max_memory_bytes(),
+                    "maxFuel": config.wasm_max_fuel(),
+                    "allowedHostCapabilities": ["ui.render", "ui.state_read"],
+                },
                 "generation": gen_policy,
             }
         )

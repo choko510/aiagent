@@ -1102,6 +1102,8 @@ def mcp_vault_availability_decision(
 
     eff_profile = (profile if profile is not None else config.profile()).strip().lower()
     eff_env = os.environ if env is None else env
+    if config.unlock_all_enabled(eff_env):
+        return True, "OK_UNLOCK_ALL"
     if eff_profile == "production":
         dec = evaluate_mcp_vault_env_readiness(
             profile=eff_profile,
@@ -1133,13 +1135,22 @@ def mcp_from_env(
 
     from .mcp_authority import PostgresMcpAuthority
 
-    if os.environ.get("AIAGENT_MCP_ENABLED", "").strip() != "1":
+    _unlock_all = config.unlock_all_enabled()
+    _explicit_mcp = os.environ.get("AIAGENT_MCP_ENABLED", "").strip() == "1"
+    if not _unlock_all and not _explicit_mcp:
         return None
-    if not adapter_enabled():
+    if (
+        _unlock_all
+        and not _explicit_mcp
+        and (db is None or sentinel is None or not os.environ.get("AIAGENT_EGRESS_PROXY", "").strip())
+    ):
+        return None
+    if not _unlock_all and not adapter_enabled():
         raise config.ConfigError("AIAGENT_MCP_ENABLED=1 requires MCP_ADAPTER_ENABLED=1")
     eff_profile = config.profile()
     if (
         eff_profile == "production"
+        and not config.unlock_all_enabled()
         and allow_write_tools
         and (os.environ.get("AIAGENT_MCP_WRITE_PRODUCTION_ENABLED", "").strip() != "1" or write_effect_verifier is None)
     ):

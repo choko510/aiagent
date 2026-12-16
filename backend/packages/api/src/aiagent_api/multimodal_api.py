@@ -312,7 +312,7 @@ def build_router(
                 if chosen is None:
                     if profile == "production" and reason == "OK_ASR_WORKER_ONLY":
                         chosen = AsrWorkerOnlyParserExecutor()
-                    elif profile == "production" and reason == "OK_ISOLATED_PARSER":
+                    elif profile == "production" and reason in {"OK_ISOLATED_PARSER", "OK_UNLOCK_ALL"}:
                         # Refuse InProcessParserExecutor unconditionally in production (R15-SEC-002).
                         strict_linux = os.environ.get("AIAGENT_MMI_STRICT_LINUX_JAIL", "0") == "1"
                         chosen = SubprocessJailParserExecutor(strict_linux=strict_linux)
@@ -334,7 +334,8 @@ def build_router(
                     elif chosen is not None and (
                         isinstance(chosen, InProcessParserExecutor)
                         or (
-                            not isinstance(chosen, AsrWorkerOnlyParserExecutor)
+                            reason != "OK_UNLOCK_ALL"
+                            and not isinstance(chosen, AsrWorkerOnlyParserExecutor)
                             and getattr(chosen, "is_trusted_isolated_executor", False) is not True
                         )
                     ):

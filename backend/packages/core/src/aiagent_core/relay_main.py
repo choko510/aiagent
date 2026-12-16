@@ -37,14 +37,16 @@ def _build_optional_runners(
     prof_ok, _prof_reason = config.optional_workers_profile_feasible()
     if not prof_ok:
         return None, None
+    _unlock_all = config.unlock_all_enabled()
     if (
-        not resources.optional_workers_allowed()
+        not _unlock_all
+        and not resources.optional_workers_allowed()
         and os.environ.get("AIAGENT_ALLOW_OPTIONAL_WORKERS", "0").strip().lower() not in _TRUTHY
     ):
         return None, None
 
     if True:  # Production gating delegated to H-owned availability decisions below (SPEC-GAP-0098)
-        if os.environ.get("AIAGENT_WATCH_AUTO_DISPATCH_ENABLED", "0").strip().lower() in _TRUTHY:
+        if _unlock_all or os.environ.get("AIAGENT_WATCH_AUTO_DISPATCH_ENABLED", "0").strip().lower() in _TRUTHY:
             from aiagent_automation.watch_runner import (
                 WatchRunner,
                 build_default_watch_collector,
@@ -63,7 +65,7 @@ def _build_optional_runners(
                     governor=governor,
                 )
 
-        if (
+        if _unlock_all or (
             os.environ.get("AIAGENT_EVENT_INGESTION_ENABLED", "0").strip().lower() in _TRUTHY
             and os.environ.get("AIAGENT_EVENT_INGESTION_AUTO_WORKER", "0").strip().lower() in _TRUTHY
         ):
@@ -72,10 +74,22 @@ def _build_optional_runners(
                 PostgresEventIngestionStore,
                 load_secret_ring_from_env,
             )
-            from aiagent_event_ingestion.contracts import event_ingestion_availability_decision
+            from aiagent_event_ingestion.contracts import (
+                EventUnavailableError,
+                event_ingestion_availability_decision,
+            )
 
             if event_ingestion_availability_decision(profile=prof)[0]:
-                ring = load_secret_ring_from_env(profile=prof)
+                try:
+                    ring = load_secret_ring_from_env(profile=prof)
+                except EventUnavailableError as exc:
+                    log(
+                        logger,
+                        logging.WARNING,
+                        "event worker supervisor skipped: secret ring unavailable",
+                        reason=str(exc),
+                    )
+                    return watch_runner, None
                 store = PostgresEventIngestionStore(db, key_ring=ring)
                 _relay_x_mon_box: list[Any] = []
 

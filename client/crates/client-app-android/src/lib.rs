@@ -704,9 +704,9 @@ impl AndroidAppSession {
     #[must_use]
     pub fn new() -> Self {
         let mut state = AppState::default();
-        // Fail-closed defaults: Observe production hard-off, Studio WASM disabled.
-        state.browser_observe.production_hard_off = true;
-        state.studio.wasm_enabled = false;
+        let unlock_all = client_core::unlock_all_enabled();
+        state.browser_observe.production_hard_off = !unlock_all;
+        state.studio.wasm_enabled = unlock_all;
         let session_instance_id = SessionInstanceId::next();
         let transport_instance_id = TransportInstanceId::next();
         let identity = TransportIdentityEnvelope::new(
@@ -898,9 +898,11 @@ impl AndroidAppSession {
     /// Dispatches a `client_core::Action` through the shared pure reducer.
     pub fn dispatch_core(&mut self, action: Action) -> Vec<Effect> {
         let effects = reduce(&mut self.state, action);
-        // Re-assert fail-closed Studio WASM invariant.
-        self.state.studio.wasm_enabled = false;
-        self.state.session.capabilities.wasm_guest_enabled = false;
+        // Re-assert fail-closed Studio WASM invariant when not unlocked.
+        if !client_core::unlock_all_enabled() {
+            self.state.studio.wasm_enabled = false;
+            self.state.session.capabilities.wasm_guest_enabled = false;
+        }
         effects
     }
 
@@ -1590,9 +1592,17 @@ impl AndroidAppSession {
                 "local authentication/reauthorization without server verification is forbidden; use login_with_token or verify_session_with_server"
                     .to_owned(),
             ),
-            AndroidCommand::EnableObserve => self.err_response(
-                "enabling Browser Observe is forbidden (production hard-off enforced)".to_owned(),
-            ),
+            AndroidCommand::EnableObserve => {
+                if client_core::unlock_all_enabled() {
+                    self.state.browser_observe.production_hard_off = false;
+                    self.ok_response(true, 1)
+                } else {
+                    self.err_response(
+                        "enabling Browser Observe is forbidden (production hard-off enforced)"
+                            .to_owned(),
+                    )
+                }
+            }
             AndroidCommand::ConnectStreams => {
                 if self.requires_reauth {
                     return self.err_response(
@@ -3697,8 +3707,10 @@ impl AndroidAppSession {
                     if session_epoch != current_epoch {
                         continue;
                     }
-                    // Fail-closed: Studio WASM stays disabled on Android regardless of server hint.
-                    self.state.studio.wasm_enabled = false;
+                    // Studio WASM stays disabled on Android only when not unlocked.
+                    if !client_core::unlock_all_enabled() {
+                        self.state.studio.wasm_enabled = false;
+                    }
                     summaries.push(AndroidPolledEventSummary {
                         kind: "studio_state_loaded".to_owned(),
                         detail: Some(format!("revocation_epoch={revocation_epoch}")),

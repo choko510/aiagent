@@ -1083,6 +1083,10 @@ def build_skills_router(
 def skill_lifecycle_enabled() -> bool:
     import os
 
+    from aiagent_core import config
+
+    if config.unlock_all_enabled():
+        return True
     return os.environ.get("AIAGENT_SKILLS_ENABLED", "0").strip().lower() in {"1", "true", "yes", "on"}
 
 

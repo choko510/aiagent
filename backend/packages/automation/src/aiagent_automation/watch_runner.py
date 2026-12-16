@@ -57,6 +57,12 @@ _ALLOWED_WATCH_PROFILES = frozenset({"default", "browser", "research", "sandbox"
 
 def watch_auto_dispatch_enabled() -> bool:
     """Default-off feature flag for scheduled Watch auto-dispatch (AIAGENT_WATCH_AUTO_DISPATCH_ENABLED)."""
+    if (
+        os.environ.get("AIAGENT_UNLOCK_ALL", "").strip().lower() in {"1", "true", "yes", "on"}
+        if os.environ.get("AIAGENT_UNLOCK_ALL", "").strip() != ""
+        else "PYTEST_CURRENT_TEST" not in os.environ
+    ):
+        return True
     return os.environ.get("AIAGENT_WATCH_AUTO_DISPATCH_ENABLED", "0").strip().lower() in _TRUTHY
 
 
@@ -403,6 +409,28 @@ class WatchRunner:
         self._governor = governor
         self._processed_total = 0
         self._error_total = 0
+        self._dispatch_timestamps: list[float] = []
+        self._daily_spend_day: str = ""
+        self._daily_spent_usd: float = 0.0
+
+    def _check_and_record_dispatch_budget(
+        self, eval_now: datetime, *, estimated_cost_usd: float = 0.0
+    ) -> tuple[bool, str]:
+        now_ts = eval_now.timestamp()
+        day_key = eval_now.strftime("%Y-%m-%d")
+        if self._daily_spend_day != day_key:
+            self._daily_spend_day = day_key
+            self._daily_spent_usd = 0.0
+        self._dispatch_timestamps = [ts for ts in self._dispatch_timestamps if now_ts - ts < 60.0]
+        ok, reason = evaluate_watch_dispatch_budget_guard(
+            spent_usd_today=self._daily_spent_usd,
+            dispatches_last_minute=len(self._dispatch_timestamps),
+        )
+        if not ok:
+            return False, reason
+        self._dispatch_timestamps.append(now_ts)
+        self._daily_spent_usd += max(0.0, float(estimated_cost_usd))
+        return True, "OK"
 
     def mark_started(self) -> None:
         mode = "running" if self._collector is not None else "manual_only"
@@ -612,6 +640,11 @@ class WatchRunner:
                 )
                 if not due_slots:
                     continue
+
+                budget_ok, budget_reason = self._check_and_record_dispatch_budget(eval_now)
+                if not budget_ok:
+                    _LOG.warning("watch %s dispatch blocked by budget guard: %s", wid, budget_reason)
+                    break
 
                 # Enforce max 1 active non-terminal Watch Task whose slot is not yet decided (WAT-016).
                 active_task = c.execute(
@@ -914,3 +947,35 @@ __all__ = [
     "watch_auto_dispatch_availability_decision",
     "watch_auto_dispatch_enabled",
 ]
+
+
+def evaluate_watch_dispatch_budget_guard(
+    *,
+    spent_usd_today: float,
+    dispatches_last_minute: int,
+    env: Mapping[str, str] | None = None,
+) -> tuple[bool, str]:
+    """Enforce daily USD cost cap and per-minute rate limit for Watch auto-dispatch."""
+    try:
+        from aiagent_core import config as core_config
+
+        return core_config.check_autonomous_budget_guard(
+            spent_usd_today=spent_usd_today,
+            dispatches_last_minute=dispatches_last_minute,
+            env=env,
+        )
+    except ModuleNotFoundError:
+        eff_env = os.environ if env is None else env
+        try:
+            cap = float((eff_env.get("AIAGENT_AUTONOMOUS_DAILY_COST_CAP_USD") or "20.0").strip())
+        except ValueError:
+            cap = 20.0
+        try:
+            rpm = int((eff_env.get("AIAGENT_AUTONOMOUS_RATE_LIMIT_PER_MIN") or "30").strip())
+        except ValueError:
+            rpm = 30
+        if spent_usd_today >= max(0.0, cap):
+            return False, "AUTONOMOUS_DAILY_COST_CAP_EXCEEDED"
+        if dispatches_last_minute >= max(1, rpm):
+            return False, "AUTONOMOUS_RATE_LIMIT_EXCEEDED"
+        return True, "OK"

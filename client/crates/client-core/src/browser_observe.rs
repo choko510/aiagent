@@ -148,12 +148,14 @@ pub struct BrowserObserveState {
     frame_bytes: FrameBuffer,
     pub takeover: TakeoverTrustedState,
     pub is_surface_visible: bool,
+    /// Explicit per-session user consent toggle for live observation.
+    pub explicit_user_toggle: bool,
 }
 
 impl Default for BrowserObserveState {
     fn default() -> Self {
         Self {
-            production_hard_off: true,
+            production_hard_off: !crate::unlock_all_enabled(),
             scoped_task_id: None,
             session_id: None,
             subscription_id: None,
@@ -166,6 +168,7 @@ impl Default for BrowserObserveState {
             frame_bytes: FrameBuffer::default(),
             takeover: TakeoverTrustedState::Idle,
             is_surface_visible: true,
+            explicit_user_toggle: false,
         }
     }
 }
@@ -219,6 +222,10 @@ impl BrowserObserveState {
         bytes: Vec<u8>,
     ) -> Result<(), ObserveRejectReason> {
         if self.production_hard_off {
+            self.wipe();
+            return Err(ObserveRejectReason::ProductionHardOff);
+        }
+        if crate::unlock_all_enabled() && !self.explicit_user_toggle {
             self.wipe();
             return Err(ObserveRejectReason::ProductionHardOff);
         }

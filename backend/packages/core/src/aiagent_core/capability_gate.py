@@ -1035,6 +1035,29 @@ def evaluate_capability(
             owner_campaign="CAMP-K",
         )
 
+    if feature_id != "fault_injection" and _core_config.unlock_all_enabled(eff_env):
+        if runtime_probe is not None:
+            probe_res = runtime_probe(eff_profile, eff_env)
+            if not probe_res[0]:
+                return CapabilityDecision(
+                    feature_id=feature_id,
+                    allowed=False,
+                    reason=probe_res[1],
+                    profile=eff_profile,
+                    category=contract.category,
+                    unmet_gates=probe_res[2] or contract.required_gates,
+                    owner_campaign=contract.owner_campaign,
+                )
+        return CapabilityDecision(
+            feature_id=feature_id,
+            allowed=True,
+            reason="OK_UNLOCK_ALL",
+            profile=eff_profile,
+            category=contract.category,
+            unmet_gates=(),
+            owner_campaign=contract.owner_campaign,
+        )
+
     probe_result: tuple[bool, str, tuple[str, ...]] | None = None
     if runtime_probe is not None:
         probe_result = runtime_probe(eff_profile, eff_env)

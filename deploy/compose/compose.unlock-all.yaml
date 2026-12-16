@@ -1,0 +1,87 @@
+# Full-unlock + non-blocking runtime guardrails overlay:
+# Keeps user-facing features enabled (AIAGENT_UNLOCK_ALL=1) while enforcing
+# non-blocking security guardrails across api, runtime, relay, model-gateway, and tool-gateway:
+# - Device Control: signed receipt & strict secret scoping + crypto gates
+#   (requires layering compose.device-gateway.yaml when using real Device Control)
+# - MCP: fail-closed schema-digest pinning (anti-rug-pull) + write approval & run-fence checks
+# - Connectors: Vault keyring & Sentinel egress checks (configure AIAGENT_CONNECTOR_KEYS when using connectors;
+#   X v2 write stays behind independent AIAGENT_X_V2_WRITE_EXPLICIT_UNLOCK opt-in)
+# - Browser Live Observe: explicit per-session user toggle + sensitive URL block
+# - Mem0: untrusted-origin downgrade to APPROVAL_REQUIRED & telemetry disabled
+# - Autonomous workers (WatchRunner in relay): daily USD cost cap & per-minute rate limit
+# - UI Studio WASM: bounded memory/fuel quotas
+# - Fault injection disabled outside explicit test profiles
+#
+# Standard usage (with Device Gateway overlay):
+#   docker compose \
+#     -f deploy/compose/compose.yaml \
+#     -f deploy/compose/compose.device-gateway.yaml \
+#     -f deploy/compose/compose.unlock-all.yaml \
+#     --profile device up -d
+
+x-unlock-all-env: &unlock-all-env
+  AIAGENT_UNLOCK_ALL: "1"
+  AIAGENT_ALLOW_OPTIONAL_WORKERS: "1"
+  AIAGENT_DEVICE_ENABLED: "1"
+  AIAGENT_DEVICE_REAL_DRIVERS_ENABLED: "1"
+  AIAGENT_DEVICE_STRICT_SECRET_SCOPING: "1"
+  AIAGENT_DEVICE_REQUIRE_SIGNED_RECEIPT: "1"
+  AIAGENT_DEVICE_ENFORCE_CRYPTO_GATES: "${AIAGENT_DEVICE_ENFORCE_CRYPTO_GATES:-1}"
+  AIAGENT_ASR_ENABLED: "1"
+  AIAGENT_MCP_ENABLED: "1"
+  MCP_ADAPTER_ENABLED: "1"
+  AIAGENT_MCP_VAULT_PRODUCTION_ENABLED: "1"
+  AIAGENT_MCP_WRITE_PRODUCTION_ENABLED: "1"
+  AIAGENT_MCP_WRITE_ENFORCE_APPROVAL: "${AIAGENT_MCP_WRITE_ENFORCE_APPROVAL:-1}"
+  AIAGENT_CONNECTORS_ENABLED: "1"
+  AIAGENT_CONNECTORS_ENFORCE_SECURITY_GATES: "${AIAGENT_CONNECTORS_ENFORCE_SECURITY_GATES:-1}"
+  AIAGENT_X_V2_WRITE_EXPLICIT_UNLOCK: "${AIAGENT_X_V2_WRITE_EXPLICIT_UNLOCK:-0}"
+  AIAGENT_ARTIFACT_GEN_ENABLED: "1"
+  AIAGENT_BROWSER_LIVE_OBSERVE_ENABLED: "1"
+  AIAGENT_BROWSER_LIVE_OBSERVE_REQUIRE_EXPLICIT_TOGGLE: "1"
+  AIAGENT_WEB_EXTRACTION_ENABLED: "1"
+  AIAGENT_INTELLIGENCE_ENABLED: "1"
+  AIAGENT_MARKETPLACE_ENABLED: "1"
+  AIAGENT_MEMORY_SEMANTIC_ENABLED: "1"
+  AIAGENT_MEMORY_PRODUCTION_OPT_IN: "1"
+  AIAGENT_MEMORY_EXTRACTION_ENABLED: "1"
+  AIAGENT_MEMORY_AUTOSAVE_ENABLED: "1"
+  AIAGENT_MEMORY_AUTOSAVE_OPT_IN: "1"
+  AIAGENT_MEMORY_UNTRUSTED_PROMOTION_GUARD: "1"
+  MEM0_TELEMETRY: "false"
+  AIAGENT_DEV_PRODUCTION_OPT_IN: "1"
+  AIAGENT_DEV_FAULT_INJECTION: "0"
+  AIAGENT_EVENT_INGESTION_ENABLED: "1"
+  AIAGENT_EVENT_INGESTION_PRODUCTION_OPT_IN: "1"
+  AIAGENT_CHANGE_INTELLIGENCE_ENABLED: "1"
+  AIAGENT_CHANGE_INTELLIGENCE_PRODUCTION_OPT_IN: "1"
+  AIAGENT_WATCH_AUTO_DISPATCH_ENABLED: "1"
+  AIAGENT_WATCH_PRODUCTION_OPT_IN: "1"
+  AIAGENT_NOTIFICATION_AUTO_WORKER: "1"
+  AIAGENT_NOTIFICATION_PRODUCTION_OPT_IN: "1"
+  AIAGENT_AUTONOMOUS_DAILY_COST_CAP_USD: "${AIAGENT_AUTONOMOUS_DAILY_COST_CAP_USD:-20.0}"
+  AIAGENT_AUTONOMOUS_RATE_LIMIT_PER_MIN: "${AIAGENT_AUTONOMOUS_RATE_LIMIT_PER_MIN:-30}"
+  AIAGENT_WASM_MAX_MEMORY_BYTES: "${AIAGENT_WASM_MAX_MEMORY_BYTES:-33554432}"
+  AIAGENT_WASM_MAX_FUEL: "${AIAGENT_WASM_MAX_FUEL:-10000000}"
+
+services:
+  api:
+    environment:
+      <<: *unlock-all-env
+      AIAGENT_EGRESS_PROXY: http://sentinel:3128
+  runtime:
+    environment:
+      <<: *unlock-all-env
+      AIAGENT_EGRESS_PROXY: http://sentinel:3128
+  relay:
+    environment:
+      <<: *unlock-all-env
+      AIAGENT_EGRESS_PROXY: http://sentinel:3128
+  model-gateway:
+    environment:
+      <<: *unlock-all-env
+      AIAGENT_EGRESS_PROXY_MODEL: http://sentinel:3128
+  tool-gateway:
+    environment:
+      <<: *unlock-all-env
+      AIAGENT_EGRESS_PROXY: http://sentinel:3128

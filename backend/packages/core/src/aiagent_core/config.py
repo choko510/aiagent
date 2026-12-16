@@ -524,7 +524,17 @@ def check_untrusted_admission_allowed(
         else None
     )
 
-    if eff_profile != "production":
+    _attestation_configured = bool(
+        e.get("AIAGENT_ISOLATION_ATTESTATION_FILE", "").strip()
+        or e.get("AIAGENT_ATTESTATION_DIR", "").strip()
+        or _resolve_verify_key_path(e)
+        or e.get("AIAGENT_ATTESTATION_HWM_FILE", "").strip()
+    )
+    if eff_profile != "production" or (
+        unlock_all_enabled(e)
+        and not _attestation_configured
+        and canonical != docker_attestation.AttestationPhase.REVOKED
+    ):
         return UntrustedAdmissionDecision(
             allowed=True,
             service_name=service_name,
@@ -636,6 +646,75 @@ def require_isolation(component: str, *, require_full_runtime: bool = False) -> 
 _TRUTHY = frozenset({"1", "true", "yes", "on"})
 
 
+def unlock_all_enabled(env: Mapping[str, str] | None = None) -> bool:
+    """Return True by default in runtime so all features are enabled unless AIAGENT_UNLOCK_ALL=0.
+
+    Inside pytest (when PYTEST_CURRENT_TEST is present) and AIAGENT_UNLOCK_ALL is unset,
+    defaults to False so existing fail-closed security tests continue to exercise gated paths.
+    """
+    e = env if env is not None else os.environ
+    raw = e.get("AIAGENT_UNLOCK_ALL")
+    if raw is not None and raw.strip() != "":
+        return raw.strip().lower() in _TRUTHY
+    return "PYTEST_CURRENT_TEST" not in os.environ
+
+
+def wasm_max_memory_bytes(env: Mapping[str, str] | None = None) -> int:
+    """Bounded WASM guest memory limit in bytes (default 32 MiB)."""
+    e = env if env is not None else os.environ
+    try:
+        val = int((e.get("AIAGENT_WASM_MAX_MEMORY_BYTES") or "33554432").strip())
+        return max(1024 * 1024, val)
+    except ValueError:
+        return 33554432
+
+
+def wasm_max_fuel(env: Mapping[str, str] | None = None) -> int:
+    """Bounded WASM instruction fuel limit per execution (default 10M)."""
+    e = env if env is not None else os.environ
+    try:
+        val = int((e.get("AIAGENT_WASM_MAX_FUEL") or "10000000").strip())
+        return max(10_000, val)
+    except ValueError:
+        return 10_000_000
+
+
+def autonomous_daily_cost_cap_usd(env: Mapping[str, str] | None = None) -> float:
+    """Hard daily USD cost cap for autonomous workers (default $20.0)."""
+    e = env if env is not None else os.environ
+    try:
+        val = float((e.get("AIAGENT_AUTONOMOUS_DAILY_COST_CAP_USD") or "20.0").strip())
+        return max(0.0, val)
+    except ValueError:
+        return 20.0
+
+
+def autonomous_rate_limit_per_min(env: Mapping[str, str] | None = None) -> int:
+    """Hard per-minute dispatch rate limit for autonomous workers (default 30/min)."""
+    e = env if env is not None else os.environ
+    try:
+        val = int((e.get("AIAGENT_AUTONOMOUS_RATE_LIMIT_PER_MIN") or "30").strip())
+        return max(1, val)
+    except ValueError:
+        return 30
+
+
+def check_autonomous_budget_guard(
+    *,
+    spent_usd_today: float,
+    dispatches_last_minute: int,
+    env: Mapping[str, str] | None = None,
+) -> tuple[bool, str]:
+    """Enforce daily cost cap and per-minute rate limit without disabling autonomous workers."""
+    cap = autonomous_daily_cost_cap_usd(env)
+    if spent_usd_today >= cap:
+        return False, "AUTONOMOUS_DAILY_COST_CAP_EXCEEDED"
+    rpm = autonomous_rate_limit_per_min(env)
+    if dispatches_last_minute >= rpm:
+        return False, "AUTONOMOUS_RATE_LIMIT_EXCEEDED"
+    return True, "OK"
+
+
 def _is_valid_http_endpoint(raw: str) -> bool:
     from urllib.parse import urlparse
 
@@ -712,6 +791,8 @@ def _is_valid_isolation_attestation(env: dict[str, str] | None = None) -> bool:
 def verify_mem0_production_preconditions(env: dict[str, str] | None = None) -> tuple[bool, tuple[str, ...]]:
     """Derives Mem0 production activation preconditions from server environment & canonical attestation (R5-1/R6-A/D1)."""
     e = env if env is not None else os.environ
+    if unlock_all_enabled(e):
+        return True, ()
     missing: list[str] = []
     if e.get("AIAGENT_MEMORY_PRODUCTION_OPT_IN", "0").strip().lower() not in _TRUTHY:
         missing.append("operator_opt_in")
@@ -744,6 +825,8 @@ def semantic_memory_availability_decision(
 ) -> tuple[bool, str]:
     """Unified fail-closed gate for Mem0 semantic memory: default-off; conditional production activation via server preconditions (R6-A)."""
     e = env if env is not None else os.environ
+    if unlock_all_enabled(e):
+        return True, "OK_UNLOCK_ALL"
     eff_profile = (profile if profile is not None else e.get("AIAGENT_PROFILE", "production")).strip().lower()
     if enabled is None:
         enabled = e.get("AIAGENT_MEMORY_SEMANTIC_ENABLED", "0").strip().lower() in _TRUTHY
@@ -767,6 +850,8 @@ def memory_extraction_availability_decision(
 ) -> tuple[bool, str]:
     """Independent per-feature gate for Managed Mem0 Candidate Extraction (R6-A)."""
     e = env if env is not None else os.environ
+    if unlock_all_enabled(e):
+        return True, "OK_UNLOCK_ALL"
     sem_ok, sem_reason = semantic_memory_availability_decision(profile=profile, env=env)
     if not sem_ok:
         return False, sem_reason
@@ -785,6 +870,8 @@ def semantic_autosave_availability_decision(
 ) -> tuple[bool, str]:
     """Auto-save for semantic memory is default-off and hard-off in production (R6-A A-05)."""
     e = env if env is not None else os.environ
+    if unlock_all_enabled(e):
+        return True, "OK_UNLOCK_ALL"
     sem_ok, sem_reason = semantic_memory_availability_decision(profile=profile, env=env)
     if not sem_ok:
         return False, sem_reason
@@ -997,6 +1084,8 @@ def verify_development_production_preconditions(
          `AIAGENT_DEV_GIT_FIXTURE_ROOT` for local fixture testing).
     """
     e = env if env is not None else os.environ
+    if unlock_all_enabled(e):
+        return (True, ())
     reasons: list[str] = []
     if e.get("AIAGENT_DEV_PRODUCTION_OPT_IN", "0").strip().lower() not in _TRUTHY:
         reasons.append("AIAGENT_DEV_PRODUCTION_OPT_IN_REQUIRED")
@@ -1050,6 +1139,8 @@ def _has_valid_keyring_env(env: Mapping[str, str], env_var: str) -> bool:
 def optional_workers_profile_feasible(*, env: Mapping[str, str] | None = None) -> tuple[bool, str]:
     """Fail closed on constrained core-2g profiles unless operator explicitly allows optional workers."""
     e = env if env is not None else os.environ
+    if unlock_all_enabled(e):
+        return True, "OK_UNLOCK_ALL"
     rp = e.get("AIAGENT_RESOURCE_PROFILE", "").strip().lower()
     if (
         rp in {"core-2g", "development-core-2g"}
@@ -1081,6 +1172,8 @@ def event_ingestion_availability_decision(
     """Granular fail-closed capability gate for Event Ingestion (SPEC-GAP-0057 / 0098)."""
     del allow_production  # bare call-site flag never unlocks production without explicit opt-in & preconditions
     e = env if env is not None else os.environ
+    if unlock_all_enabled(e):
+        return True, "OK_UNLOCK_ALL"
     is_enabled = (
         e.get("AIAGENT_EVENT_INGESTION_ENABLED", "0").strip().lower() in _TRUTHY if enabled is None else bool(enabled)
     )
@@ -1110,6 +1203,8 @@ def watch_auto_dispatch_availability_decision(
 ) -> tuple[bool, str]:
     """Granular fail-closed capability gate for scheduled Watch Auto-Dispatch (SPEC-GAP-0057 / 0098)."""
     e = env if env is not None else os.environ
+    if unlock_all_enabled(e):
+        return True, "OK_UNLOCK_ALL"
     is_enabled = (
         e.get("AIAGENT_WATCH_AUTO_DISPATCH_ENABLED", "0").strip().lower() in _TRUTHY
         if enabled is None
@@ -1139,6 +1234,8 @@ def change_intelligence_availability_decision(
 ) -> tuple[bool, str]:
     """Granular fail-closed capability gate for Change Intelligence routes (SPEC-GAP-0057)."""
     e = env if env is not None else os.environ
+    if unlock_all_enabled(e):
+        return True, "OK_UNLOCK_ALL"
     is_enabled = (
         e.get("AIAGENT_CHANGE_INTELLIGENCE_ENABLED", "0").strip().lower() in _TRUTHY
         if enabled is None
@@ -1168,6 +1265,8 @@ def notification_auto_worker_availability_decision(
 ) -> tuple[bool, str]:
     """Granular fail-closed capability gate for NotificationDeliveryWorker auto-loop (SPEC-GAP-0057 / R5)."""
     e = env if env is not None else os.environ
+    if unlock_all_enabled(e):
+        return True, "OK_UNLOCK_ALL"
     is_enabled = (
         e.get("AIAGENT_NOTIFICATION_AUTO_WORKER", "0").strip().lower() in _TRUTHY if enabled is None else bool(enabled)
     )

@@ -233,12 +233,14 @@ pub struct ObservePanelState {
     pub active_subscription_id: Option<String>,
     pub active_tab_id: Option<String>,
     pub available_tabs: Vec<ObserveTabInfoDto>,
+    /// Explicit per-session user toggle so live observation never captures silently.
+    pub explicit_user_toggle: bool,
 }
 
 impl Default for ObservePanelState {
     fn default() -> Self {
         Self {
-            production_hard_off: true,
+            production_hard_off: !client_core::unlock_all_enabled(),
             scoped_task_id: None,
             read_only: true,
             freshness: ObserveFreshness::Disconnected,
@@ -259,6 +261,7 @@ impl Default for ObservePanelState {
             active_subscription_id: None,
             active_tab_id: None,
             available_tabs: Vec::new(),
+            explicit_user_toggle: false,
         }
     }
 }
@@ -488,10 +491,11 @@ impl ObservePanelState {
 
     /// Re-engages fail-closed `production_hard_off` and wipes textures/state on logout or server switch.
     pub fn reset_fail_closed(&mut self) {
-        self.production_hard_off = true;
+        self.production_hard_off = !client_core::unlock_all_enabled();
         self.wipe_texture_and_bytes();
         self.active_session_id = None;
         self.active_subscription_id = None;
+        self.explicit_user_toggle = false;
         self.active_tab_id = None;
         self.available_tabs.clear();
         self.takeover = TakeoverTrustedUiState::Idle;

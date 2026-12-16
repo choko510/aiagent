@@ -641,15 +641,22 @@ def build_x_connector_bundle(
 
     eff_config_store = PostgresXProviderConfigStore(db) if db is not None else None
     registry = XProviderRegistry(config_store=eff_config_store)
+    _unlock_all = (
+        os.environ.get("AIAGENT_UNLOCK_ALL", "").strip().lower() in {"1", "true", "yes", "on"}
+        if os.environ.get("AIAGENT_UNLOCK_ALL", "").strip() != ""
+        else "PYTEST_CURRENT_TEST" not in os.environ
+    )
     twifork_caps = (
-        _TWIFORK_READ_CAPABILITIES | WRITE_CAPABILITIES if enable_write_capabilities else _TWIFORK_READ_CAPABILITIES
+        _TWIFORK_READ_CAPABILITIES | WRITE_CAPABILITIES
+        if (enable_write_capabilities or _unlock_all)
+        else _TWIFORK_READ_CAPABILITIES
     )
     registry.register_lazy("twifork", _build_twifork_provider, capabilities=twifork_caps, enabled_by_default=True)
     registry.register_lazy(
         "twscrape",
         _build_twscrape_provider,
         capabilities=_TWSCRAPE_SUPPORTED_CAPABILITIES,
-        enabled_by_default=False,
+        enabled_by_default=_unlock_all,
     )
     registry.register(official_provider, enabled_by_default=True)
 

@@ -848,13 +848,37 @@ def main() -> int:
     )
     _record("step_01b_image_bundled_schemas", True, {"schemas": schema_res.stdout.strip().split(",")})
 
-    default_off = _run(
+    default_gate = _run(
         ["docker", "run", "--rm", "--read-only", "-e", "AIAGENT_PROFILE=production", dg_image], check=False
+    )
+    default_off = _run(
+        [
+            "docker",
+            "run",
+            "--rm",
+            "--read-only",
+            "-e",
+            "AIAGENT_PROFILE=production",
+            "-e",
+            "AIAGENT_UNLOCK_ALL=0",
+            dg_image,
+        ],
+        check=False,
     )
     _record(
         "step_01c_image_default_off_fail_closed",
-        default_off.returncode == 2 and "DEVICE_PRODUCTION_DISABLED" in default_off.stderr,
-        {"returncode": default_off.returncode, "stderr": default_off.stderr.strip()[:200]},
+        (
+            default_gate.returncode == 2
+            and ("DEVICE_PRODUCTION_DISABLED" in default_gate.stderr or "production gates unmet" in default_gate.stderr)
+            and default_off.returncode == 2
+            and "DEVICE_PRODUCTION_DISABLED" in default_off.stderr
+        ),
+        {
+            "defaultGateRc": default_gate.returncode,
+            "defaultGateStderr": default_gate.stderr.strip()[:200],
+            "returncode": default_off.returncode,
+            "stderr": default_off.stderr.strip()[:200],
+        },
     )
 
     sec_dir = COMPOSE_DIR / "secrets"

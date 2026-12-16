@@ -60,10 +60,12 @@ impl Capabilities {
         }
     }
 
-    /// Sanitizes server-provided capabilities to enforce compile-time CUI-T18 invariants.
+    /// Sanitizes server-provided capabilities (preserves `wasm_guest_enabled` when `unlock_all_enabled()`).
     #[must_use]
-    pub const fn sanitized_from_server(mut server_caps: Self) -> Self {
-        server_caps.wasm_guest_enabled = false;
+    pub fn sanitized_from_server(mut server_caps: Self) -> Self {
+        if !crate::unlock_all_enabled() {
+            server_caps.wasm_guest_enabled = false;
+        }
         server_caps
     }
 }

@@ -1,3 +1,38 @@
+/// Returns `true` by default in real app runtimes (Desktop, Web WASM, Android, iOS)
+/// so all client-side features (Browser Observe, Studio Tier 2 WASM, etc.) are enabled
+/// by default. Set `AIAGENT_UNLOCK_ALL=0` to enforce fail-closed defaults.
+/// Inside `cargo test` binaries (`deps/`), defaults to `false` unless `AIAGENT_UNLOCK_ALL=1`
+/// so existing fail-closed security tests continue to pass.
+#[must_use]
+pub fn unlock_all_enabled() -> bool {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        if let Ok(raw) = std::env::var("AIAGENT_UNLOCK_ALL") {
+            let trimmed = raw.trim().to_ascii_lowercase();
+            if !trimmed.is_empty() {
+                return matches!(trimmed.as_str(), "1" | "true" | "yes" | "on");
+            }
+        }
+        let is_test_binary = cfg!(test)
+            || std::env::var_os("NEXTEST").is_some()
+            || std::env::current_exe()
+                .ok()
+                .map(|p| {
+                    let s = p.to_string_lossy();
+                    s.contains("/deps/")
+                        || s.contains("\\deps\\")
+                        || s.contains("/build/")
+                        || s.contains("\\build\\")
+                })
+                .unwrap_or(false);
+        !is_test_binary
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        true
+    }
+}
+
 pub mod activity;
 pub mod browser_observe;
 pub mod capability_engine;

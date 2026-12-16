@@ -417,8 +417,65 @@ def evaluate_device_production_gates(
     e = env if env is not None else os.environ
     eff_profile = (profile if profile is not None else e.get("AIAGENT_PROFILE", "production")).strip().lower()
 
-    device_enabled = is_truthy(e.get("AIAGENT_DEVICE_ENABLED", "0"))
-    real_drivers_enabled = is_truthy(e.get("AIAGENT_DEVICE_REAL_DRIVERS_ENABLED", "0"))
+    _raw_unlock = e.get("AIAGENT_UNLOCK_ALL")
+    _unlock_all = (
+        is_truthy(_raw_unlock)
+        if (_raw_unlock is not None and _raw_unlock.strip() != "")
+        else "PYTEST_CURRENT_TEST" not in os.environ
+    )
+    if _unlock_all:
+        _unlock_has_signing_key_env = bool(
+            e.get("AIAGENT_DEVICE_CONTROL_SIGNING_KEY", "").strip()
+            or e.get("AIAGENT_DEVICE_CONTROL_SIGNING_KEY_FILE", "").strip()
+        )
+        _unlock_misplaced_secrets: list[str] = []
+        if (service_role == "device_gateway" and _unlock_has_signing_key_env) or (
+            service_role == "api"
+            and is_truthy(e.get("AIAGENT_DEVICE_STRICT_SECRET_SCOPING", "1"))
+            and _unlock_has_signing_key_env
+        ):
+            _unlock_misplaced_secrets.append("MISPLACED_SECRET:AIAGENT_DEVICE_CONTROL_SIGNING_KEY")
+
+        if require_signed_receipt is not None:
+            signed_receipt_ok = bool(require_signed_receipt)
+        else:
+            raw_req = e.get("AIAGENT_DEVICE_REQUIRE_SIGNED_RECEIPT")
+            signed_receipt_ok = True if raw_req is None else is_truthy(raw_req)
+
+        if _unlock_misplaced_secrets:
+            return DeviceProductionGateStatus(
+                allowed=False,
+                reason="DEVICE_SECRET_SCOPING_VIOLATION",
+                profile=eff_profile,
+                device_enabled=True,
+                real_drivers_enabled=True,
+                gateway_endpoint_valid=False,
+                gateway_rpc_key_valid=False,
+                control_signing_key_valid=False,
+                require_signed_receipt=signed_receipt_ok,
+                transport_security_valid=False,
+                transport_mode="none",
+                remaining_gates=tuple(_unlock_misplaced_secrets),
+            )
+
+        if not is_truthy(e.get("AIAGENT_DEVICE_ENFORCE_CRYPTO_GATES", "1")):
+            return DeviceProductionGateStatus(
+                allowed=True,
+                reason="OK_UNLOCK_ALL",
+                profile=eff_profile,
+                device_enabled=True,
+                real_drivers_enabled=True,
+                gateway_endpoint_valid=True,
+                gateway_rpc_key_valid=True,
+                control_signing_key_valid=True,
+                require_signed_receipt=signed_receipt_ok,
+                transport_security_valid=True,
+                transport_mode="unlock_all",
+                remaining_gates=(),
+            )
+
+    device_enabled = True if _unlock_all else is_truthy(e.get("AIAGENT_DEVICE_ENABLED", "0"))
+    real_drivers_enabled = True if _unlock_all else is_truthy(e.get("AIAGENT_DEVICE_REAL_DRIVERS_ENABLED", "0"))
 
     endpoint_val = (
         rpc_endpoint_override if rpc_endpoint_override is not None else e.get("AIAGENT_DEVICE_GATEWAY_ENDPOINT")

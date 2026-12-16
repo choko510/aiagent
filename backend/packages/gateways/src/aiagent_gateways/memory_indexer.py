@@ -267,6 +267,32 @@ def _run_embed_provider(
             raise SafeStop(f"PROVIDER_{exc.code}") from exc
 
 
+_UNTRUSTED_ORIGIN_TOKENS = frozenset(
+    {"web", "email", "mail", "external_mcp", "mcp", "scrape", "browser", "fetch", "http", "watch", "x_v2", "untrusted"}
+)
+
+
+def _trace_contains_untrusted_origin(trace_items: Sequence[Any], conversation_text: str = "") -> bool:
+    """Detect untrusted external content in both explicit provenance fields and real checkpoint_json tool calls."""
+    for item in trace_items:
+        if not isinstance(item, dict):
+            continue
+        for key in ("source_trust", "trust", "origin", "source_type", "kind"):
+            val = str(item.get(key) or "").strip().lower()
+            if val and any(tok in val for tok in _UNTRUSTED_ORIGIN_TOKENS):
+                return True
+        tool_calls = item.get("tool_calls")
+        if isinstance(tool_calls, list):
+            for tc in tool_calls:
+                if not isinstance(tc, dict):
+                    continue
+                tname = str(tc.get("tool_name") or tc.get("name") or tc.get("tool") or "").strip().lower()
+                if tname and any(tok in tname for tok in _UNTRUSTED_ORIGIN_TOKENS):
+                    return True
+    lower_conv = (conversation_text or "").lower()
+    return any(marker in lower_conv for marker in ("[untrusted", "web_extract", "browser.open", "mcp.", "email_body"))
+
+
 def run_postgres_index_batch(
     db: Database,
     key_ring: KeyRing,
@@ -320,8 +346,10 @@ def run_postgres_index_batch(
         ) -> tuple[float, ...]:
             if provider is None:
                 raise SafeStop("EMBEDDING_PROVIDER_UNAVAILABLE")
-            if config.profile() == "production" and (
-                provider_name == "fake" or isinstance(provider, FakeEmbeddingProvider)
+            if (
+                config.profile() == "production"
+                and not config.unlock_all_enabled()
+                and (provider_name == "fake" or isinstance(provider, FakeEmbeddingProvider))
             ):
                 raise SafeStop("FAKE_EMBEDDING_PRODUCTION_DISABLED")
             cap_fn = getattr(provider, "capability", None)
@@ -757,10 +785,22 @@ class MemoryExtractionWorker:
             workspace_id=workspace_id,
         )
         trace_text = json.dumps(list(verified_trace), ensure_ascii=False, sort_keys=True)
+        has_untrusted_trace = _trace_contains_untrusted_origin(verified_trace)
+        guard_enabled = os.environ.get("AIAGENT_MEMORY_UNTRUSTED_PROMOTION_GUARD", "1").strip().lower() in {
+            "1",
+            "true",
+            "yes",
+            "on",
+        }
+        effective_trusted_source = not (guard_enabled and has_untrusted_trace)
         resolved_mode = (
-            MemoryPolicyMode(policy_mode)
-            if policy_mode in {m.value for m in MemoryPolicyMode}
-            else MemoryPolicyMode.APPROVAL_REQUIRED
+            MemoryPolicyMode.APPROVAL_REQUIRED
+            if not effective_trusted_source
+            else (
+                MemoryPolicyMode(policy_mode)
+                if policy_mode in {m.value for m in MemoryPolicyMode}
+                else MemoryPolicyMode.APPROVAL_REQUIRED
+            )
         )
         extractor = ManagedMem0Extractor(mode=resolved_mode)
         candidates = extract_procedural_memories(
@@ -775,7 +815,7 @@ class MemoryExtractionWorker:
             source_ref=source_task_id,
             source_revision=max(1, int(source_revision)),
             server_verified_consent=external_egress_consent,
-            server_verified_trusted_source=True,
+            server_verified_trusted_source=effective_trusted_source,
             existing_entries=existing_entries,
         )
         if pre_stage_check is not None and not pre_stage_check():
@@ -1094,6 +1134,19 @@ class MemoryExtractionWorker:
                 q.ack(job, f"PROCEDURAL_STAGED:{staged.approval_id}")
                 return 1
 
+            sem_guard_enabled = os.environ.get("AIAGENT_MEMORY_UNTRUSTED_PROMOTION_GUARD", "1").strip().lower() in {
+                "1",
+                "true",
+                "yes",
+                "on",
+            }
+            sem_has_untrusted = _trace_contains_untrusted_origin(
+                tx_items,
+                conversation_text=conversation_text if isinstance(conversation_text, str) else "",
+            )
+            sem_trusted_source = not (sem_guard_enabled and sem_has_untrusted)
+            if not sem_trusted_source:
+                policy_mode = MemoryPolicyMode.APPROVAL_REQUIRED
             ext = ManagedMem0Extractor(mode=policy_mode)
             sanitized_facts: list[dict[str, Any]]
             if decision == "REUSE_EXTRACTED":
@@ -1182,7 +1235,7 @@ class MemoryExtractionWorker:
                         source_ref=task_id,
                         source_revision=src_rev,
                         consent_granted=True,
-                        trusted_source=True,
+                        trusted_source=sem_trusted_source,
                         raw_facts=normalized,
                         existing_entries=existing_entries,
                     )

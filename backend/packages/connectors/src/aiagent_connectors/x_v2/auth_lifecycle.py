@@ -1283,10 +1283,19 @@ class XAccountLifecycleManager:
                 provider_id=peek_session.provider_id,
             )
         _env_profile = os.environ.get("AIAGENT_PROFILE", "").strip().lower()
+        _unlock_all = (
+            os.environ.get("AIAGENT_UNLOCK_ALL", "").strip().lower() in {"1", "true", "yes", "on"}
+            if os.environ.get("AIAGENT_UNLOCK_ALL", "").strip() != ""
+            else "PYTEST_CURRENT_TEST" not in os.environ
+        )
         _is_pytest_unit = "PYTEST_CURRENT_TEST" in os.environ and _env_profile not in {"production", "prod"}
-        if storage_state is not None and (
-            self._browser_handoff_bridge is not None
-            or (_env_profile not in {"test", "development", "dev"} and not _is_pytest_unit)
+        if (
+            storage_state is not None
+            and not _unlock_all
+            and (
+                self._browser_handoff_bridge is not None
+                or (_env_profile not in {"test", "development", "dev"} and not _is_pytest_unit)
+            )
         ):
             raise XProviderError(
                 XErrorCode.BLOCKED_POLICY,

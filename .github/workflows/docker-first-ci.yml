@@ -212,8 +212,16 @@ jobs:
           dg_out=$(docker run --rm --read-only --tmpfs /tmp --network none aiagent/device-gateway:ci 2>&1)
           dg_rc=$?
           set -e
-          if [ "$dg_rc" -ne 2 ] || ! echo "$dg_out" | grep -q "DEVICE_PRODUCTION_DISABLED"; then
-            echo "ERROR: device-gateway default-off check failed (rc=$dg_rc, out=$dg_out)" >&2
+          if [ "$dg_rc" -ne 2 ] || ! echo "$dg_out" | grep -Eq "DEVICE_PRODUCTION_DISABLED|production gates unmet"; then
+            echo "ERROR: device-gateway production gate check failed (rc=$dg_rc, out=$dg_out)" >&2
+            exit 1
+          fi
+          set +e
+          dg_off_out=$(docker run --rm --read-only --tmpfs /tmp --network none -e AIAGENT_UNLOCK_ALL=0 aiagent/device-gateway:ci 2>&1)
+          dg_off_rc=$?
+          set -e
+          if [ "$dg_off_rc" -ne 2 ] || ! echo "$dg_off_out" | grep -q "DEVICE_PRODUCTION_DISABLED"; then
+            echo "ERROR: device-gateway default-off check failed (rc=$dg_off_rc, out=$dg_off_out)" >&2
             exit 1
           fi
 
