@@ -10,3 +10,6 @@ client-theme = { path = "../client-theme" }
 client-view-model = { path = "../client-view-model" }
 egui.workspace = true
 serde_json.workspace = true
+image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "bmp"] }
+base64 = "0.22"
+sha2 = "0.10"

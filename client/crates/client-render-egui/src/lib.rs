@@ -8,10 +8,13 @@ pub mod trusted_shell;
 pub mod v2_renderer;
 
 pub use artifact_image::{
-    ArtifactImageCache, ArtifactImageError, ArtifactImageLimits, CachedImageTexture,
-    DEFAULT_MAX_IMAGE_BYTES, DEFAULT_MAX_IMAGE_CACHE_ENTRIES, DEFAULT_MAX_IMAGE_DIMENSION,
-    DEFAULT_MAX_IMAGE_PIXELS, decode_data_uri_with_limits, decode_image_bytes_with_limits,
-    encode_rgba_png,
+    AllowedImageFormat, ArtifactImageCache, ArtifactImageError, ArtifactImageLimits,
+    BoundedImageDecodeWorker, CachedImageTexture, DEFAULT_MAX_DECODE_QUEUE,
+    DEFAULT_MAX_IMAGE_BYTES, DEFAULT_MAX_IMAGE_CACHE_ENTRIES, DEFAULT_MAX_IMAGE_CACHE_TOTAL_BYTES,
+    DEFAULT_MAX_IMAGE_DIMENSION, DEFAULT_MAX_IMAGE_PIXELS, DecodedImageResult, ImageCacheBudget,
+    ImageDecodeJob, ImageDecodeScopeFence, decode_browser_frame_bytes, decode_data_uri_with_limits,
+    decode_image_bytes_with_limits, digest_key_for_bytes, encode_rgb_jpeg, encode_rgba_bmp,
+    encode_rgba_png, normalize_cache_key,
 };
 pub use autonomy_panel::{AutonomyPanel, AutonomyPanelDraft, AutonomyPanelEvents};
 pub use binding::{resolve_binding, value_to_display_string};

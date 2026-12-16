@@ -933,11 +933,14 @@ dependencies = [
 name = "client-render-egui"
 version = "0.1.0"
 dependencies = [
+ "base64 0.22.1",
  "client-theme",
  "client-ui-model",
  "client-view-model",
  "egui",
+ "image",
  "serde_json",
+ "sha2",
 ]
 
 [[package]]
@@ -967,8 +970,12 @@ dependencies = [
  "client-transport",
  "client-ui-model",
  "reqwest",
+ "rustls",
+ "rustls-native-certs",
+ "rustls-pki-types",
  "serde",
  "serde_json",
+ "tungstenite",
 ]
 
 [[package]]
@@ -2370,6 +2377,8 @@ dependencies = [
  "num-traits",
  "png",
  "tiff",
+ "zune-core",
+ "zune-jpeg",
 ]
 
 [[package]]
@@ -4675,6 +4684,7 @@ dependencies = [
  "log",
  "rand 0.9.5",
  "rustls",
+ "rustls-native-certs",
  "rustls-pki-types",
  "sha1",
  "thiserror 2.0.21",

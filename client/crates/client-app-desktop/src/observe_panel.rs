@@ -7,8 +7,7 @@ use client_transport::{
     ObserveStatusMessage, TransportError,
 };
 use egui::{
-    Color32, ColorImage, CornerRadius, Frame, Margin, RichText, Stroke, TextureHandle,
-    TextureOptions,
+    ColorImage, CornerRadius, Frame, Margin, RichText, Stroke, TextureHandle, TextureOptions,
 };
 use serde::{Deserialize, Serialize};
 use std::fmt;
@@ -461,50 +460,86 @@ impl ObservePanelState {
         self.last_error = None;
         Ok(())
     }
+
+    /// Applies server-authoritative `GET /v1/browser/sessions/{id}/live-observation` capability.
+    /// `production_hard_off` is ONLY lifted when `status.observation_available` is true.
+    pub fn apply_server_capability(
+        &mut self,
+        status: &client_transport::observe_ws::LiveObservationStatusDto,
+    ) {
+        self.active_session_id = Some(status.session_id.clone());
+        if let Some(ref tid) = status.task_id {
+            self.scoped_task_id = Some(tid.clone());
+        }
+        self.active_tab_id = status.active_tab_id.clone();
+        self.available_tabs = status.tabs.clone();
+        if status.observation_available {
+            self.production_hard_off = false;
+            self.last_error = None;
+        } else {
+            self.production_hard_off = true;
+            self.wipe_texture_and_bytes();
+            self.last_error = status
+                .block_reason
+                .clone()
+                .or_else(|| Some("LIVE_OBSERVATION_UNAVAILABLE".to_string()));
+        }
+    }
+
+    /// Re-engages fail-closed `production_hard_off` and wipes textures/state on logout or server switch.
+    pub fn reset_fail_closed(&mut self) {
+        self.production_hard_off = true;
+        self.wipe_texture_and_bytes();
+        self.active_session_id = None;
+        self.active_subscription_id = None;
+        self.active_tab_id = None;
+        self.available_tabs.clear();
+        self.takeover = TakeoverTrustedUiState::Idle;
+        self.freshness = ObserveFreshness::Disconnected;
+    }
+
+    /// Ingests a server status text frame from the observation WebSocket and wipes immediately
+    /// on `wipeFrame`, `PRIVACY_BLOCKED`, `REVOKED`, or `STALE`.
+    pub fn ingest_ws_status_text(&mut self, text: &str) {
+        if let Ok(status) = self.decoder.decode_status_text(text) {
+            self.on_status_message(&status);
+        }
+    }
 }
 
-/// Safely validates image headers and size bounds before allocating `egui::ColorImage`.
+/// Decodes real JPEG/PNG/BMP frame pixels using the shared verified `client-render-egui`
+/// decoder (`image` crate) with strict size, dimension, pixel, and MIME bounds.
+/// Never substitutes a solid-color placeholder for real image pixels.
 pub fn decode_frame_to_color_image(
     image_bytes: &[u8],
     meta: &ObserveFrameMeta,
     limits: ImageDecodeLimits,
 ) -> Result<ColorImage, ObservePanelError> {
-    if image_bytes.len() > limits.max_encoded_bytes {
-        return Err(ObservePanelError::FrameTooLarge {
-            len: image_bytes.len(),
-            max: limits.max_encoded_bytes,
-        });
-    }
-
-    let (width, height) = if image_bytes.starts_with(b"\xff\xd8\xff") {
-        parse_jpeg_dimensions(image_bytes).unwrap_or((meta.width.max(1), meta.height.max(1)))
-    } else if image_bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
-        parse_png_dimensions(image_bytes).ok_or_else(|| {
-            ObservePanelError::UnsupportedOrCorruptImage("invalid PNG IHDR header".to_string())
-        })?
-    } else {
-        return Err(ObservePanelError::UnsupportedOrCorruptImage(
-            "expected JPEG or PNG magic bytes".to_string(),
-        ));
+    let shared_limits = client_render_egui::ArtifactImageLimits {
+        max_entries: 4,
+        max_bytes: limits.max_encoded_bytes,
+        max_dimension: limits.max_width.min(limits.max_height),
+        max_pixels: usize::try_from(limits.max_pixels).unwrap_or(usize::MAX),
     };
-
-    let pixels_u64 = u64::from(width).saturating_mul(u64::from(height));
-    if width == 0
-        || height == 0
-        || width > limits.max_width
-        || height > limits.max_height
-        || pixels_u64 > limits.max_pixels
-    {
-        return Err(ObservePanelError::InvalidImageDimensions { width, height });
-    }
-
-    let w = width as usize;
-    let h = height as usize;
-    let total = w.saturating_mul(h);
-    let mut pixels = Vec::with_capacity(total);
-    let tint = Color32::from_rgb(36, 48, 64);
-    pixels.resize(total, tint);
-    Ok(ColorImage::new([w, h], pixels))
+    let declared_mime = if meta.mime_type.trim().is_empty() {
+        None
+    } else {
+        Some(meta.mime_type.as_str())
+    };
+    client_render_egui::decode_browser_frame_bytes(image_bytes, declared_mime, shared_limits)
+        .map_err(|err| match err {
+            client_render_egui::ArtifactImageError::PayloadTooLarge {
+                byte_len,
+                max_bytes,
+            } => ObservePanelError::FrameTooLarge {
+                len: byte_len,
+                max: max_bytes,
+            },
+            client_render_egui::ArtifactImageError::DimensionsOutOfBounds {
+                width, height, ..
+            } => ObservePanelError::InvalidImageDimensions { width, height },
+            other => ObservePanelError::UnsupportedOrCorruptImage(other.to_string()),
+        })
 }
 
 #[must_use]

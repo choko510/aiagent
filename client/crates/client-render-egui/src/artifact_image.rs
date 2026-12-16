@@ -1,21 +1,33 @@
-//! Bounded, zero-new-dependency image decoder and LRU texture cache for `egui`
-//! Generative UI (`ComponentKindV2::Image`) and Desktop Artifact preview panels.
+//! Shared, bounded, verified-library image decoder, scoped background decode worker,
+//! and digest-keyed LRU texture cache for `egui` (Generative UI, Artifact previews,
+//! and Browser Live Observation frames).
 //!
-//! Supports:
-//! - Real PNG decoding (RFC 2083 + RFC 1950 zlib + RFC 1951 DEFLATE: stored, fixed Huffman,
-//!   and dynamic Huffman blocks; color types Grayscale, RGB, Indexed/PLTE+tRNS, Grayscale+Alpha,
-//!   and RGBA; 8-bit and 16-bit depth; scanline filters None/Sub/Up/Average/Paeth)
-//! - Uncompressed 24-bit and 32-bit BMP decoding
-//! - Binary Netpbm PPM (`P6`) and PGM (`P5`) decoding
-//! - Inline base64 data URIs (`data:image/png;base64,...`, `data:image/bmp;base64,...`, etc.)
-//!
-//! Strictly enforces bounded byte size, pixel dimensions, decompression output size,
-//! and LRU cache capacity so invalid, corrupt, or oversized payloads produce typed,
-//! localized errors instead of panics or crossed-line placeholders.
+//! Security & resource guarantees:
+//! - Uses verified libraries (`image` with `png`/`jpeg`/`bmp`, `base64`, `sha2`) instead of
+//!   custom DEFLATE/Huffman/PNG/BMP parsers.
+//! - Enforces product MIME allowlist (`image/png`, `image/jpeg`, `image/bmp`) and magic-byte
+//!   verification; strictly blocks SVG, external URLs, and non-image data URIs.
+//! - Enforces pre-decode AND post-decode size/dimension/pixel/allocation bounds via checked
+//!   arithmetic and `image::Limits` before allocating pixel buffers.
+//! - Provides a bounded background worker (`BoundedImageDecodeWorker`) with max queue depth
+//!   and `ImageDecodeScopeFence` (`session_epoch`, `stream_generation`, `scope_key`) so UI
+//!   threads do not block and stale-epoch/cross-scope results are discarded.
+//! - Keys cached entries by SHA-256 digest (never raw data URI strings) and enforces a total
+//!   byte budget covering raw encoded bytes + decoded RGBA + estimated GPU texture memory.
 
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use egui::{ColorImage, Context, TextureHandle, TextureOptions};
+use image::codecs::png::PngEncoder;
+use image::{ColorType, ImageEncoder, ImageFormat, ImageReader, Limits as ImageCrateLimits};
+use sha2::{Digest, Sha256};
 use std::collections::{HashMap, VecDeque};
 use std::fmt;
+use std::io::Cursor;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::mpsc::{self, Receiver, SyncSender, TrySendError};
+use std::thread::{self, JoinHandle};
 
 /// Default maximum number of decoded textures retained in [`ArtifactImageCache`].
 pub const DEFAULT_MAX_IMAGE_CACHE_ENTRIES: usize = 32;
@@ -23,10 +35,14 @@ pub const DEFAULT_MAX_IMAGE_CACHE_ENTRIES: usize = 32;
 pub const DEFAULT_MAX_IMAGE_BYTES: usize = 8 * 1024 * 1024;
 /// Default maximum image width or height in pixels.
 pub const DEFAULT_MAX_IMAGE_DIMENSION: u32 = 4096;
-/// Default maximum total pixel count (width * height).
+/// Default maximum total pixel count (`width * height`).
 pub const DEFAULT_MAX_IMAGE_PIXELS: usize = 4096 * 4096;
+/// Default maximum total cache byte budget (raw + decoded RGBA + estimated GPU texture, 64 MiB).
+pub const DEFAULT_MAX_IMAGE_CACHE_TOTAL_BYTES: usize = 64 * 1024 * 1024;
+/// Default maximum pending jobs in [`BoundedImageDecodeWorker`].
+pub const DEFAULT_MAX_DECODE_QUEUE: usize = 8;
 
-/// Bounded decoding and caching limits for [`ArtifactImageCache`].
+/// Bounded decoding and caching limits for [`ArtifactImageCache`] and shared decode APIs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ArtifactImageLimits {
     pub max_entries: usize,
@@ -46,7 +62,164 @@ impl Default for ArtifactImageLimits {
     }
 }
 
-/// Typed, bounded error returned when an image artifact cannot be decoded or loaded.
+impl ArtifactImageLimits {
+    /// Strict limits tailored for live browser observation frames (4 MiB payload, 4096px edge).
+    #[must_use]
+    pub const fn for_browser_observation() -> Self {
+        Self {
+            max_entries: 4,
+            max_bytes: 4 * 1024 * 1024,
+            max_dimension: DEFAULT_MAX_IMAGE_DIMENSION,
+            max_pixels: DEFAULT_MAX_IMAGE_PIXELS,
+        }
+    }
+
+    /// Maximum decoded RGBA byte length (`max_pixels * 4`), checked against overflow.
+    #[must_use]
+    pub const fn max_decoded_bytes(&self) -> usize {
+        match self.max_pixels.checked_mul(4) {
+            Some(v) => v,
+            None => usize::MAX,
+        }
+    }
+}
+
+/// Shared cache byte-budget policy covering raw encoded bytes + decoded RGBA + estimated GPU bytes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ImageCacheBudget {
+    /// Total estimated memory ceiling across raw payloads + uploaded GPU textures.
+    pub max_total_bytes: usize,
+    /// Estimated multiplier per decoded RGBA byte (CPU copy + GPU texture copy = 2x).
+    pub decoded_plus_gpu_multiplier: usize,
+}
+
+impl Default for ImageCacheBudget {
+    fn default() -> Self {
+        Self {
+            max_total_bytes: DEFAULT_MAX_IMAGE_CACHE_TOTAL_BYTES,
+            decoded_plus_gpu_multiplier: 2,
+        }
+    }
+}
+
+/// Scope and epoch fence attached to every asynchronous image decode request and result.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
+pub struct ImageDecodeScopeFence {
+    pub session_epoch: u64,
+    pub stream_generation: u64,
+    pub scope_key: String,
+}
+
+impl ImageDecodeScopeFence {
+    #[must_use]
+    pub fn new(session_epoch: u64, stream_generation: u64, scope_key: impl Into<String>) -> Self {
+        Self {
+            session_epoch,
+            stream_generation,
+            scope_key: scope_key.into(),
+        }
+    }
+
+    /// Returns `true` when this result still matches the currently active fence.
+    #[must_use]
+    pub fn matches_active(&self, active: &Self) -> bool {
+        self.session_epoch == active.session_epoch
+            && self.stream_generation >= active.stream_generation
+            && self.scope_key == active.scope_key
+    }
+}
+
+/// Allowed raster image MIME types matching the product allowlist.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AllowedImageFormat {
+    Png,
+    Jpeg,
+    Bmp,
+}
+
+impl AllowedImageFormat {
+    #[must_use]
+    pub const fn mime(self) -> &'static str {
+        match self {
+            Self::Png => "image/png",
+            Self::Jpeg => "image/jpeg",
+            Self::Bmp => "image/bmp",
+        }
+    }
+
+    #[must_use]
+    pub const fn to_image_format(self) -> ImageFormat {
+        match self {
+            Self::Png => ImageFormat::Png,
+            Self::Jpeg => ImageFormat::Jpeg,
+            Self::Bmp => ImageFormat::Bmp,
+        }
+    }
+
+    /// Parses a normalized MIME string against the strict raster allowlist.
+    pub fn from_mime(mime: &str) -> Result<Self, ArtifactImageError> {
+        let normalized = mime
+            .split(';')
+            .next()
+            .unwrap_or("")
+            .trim()
+            .to_ascii_lowercase();
+        match normalized.as_str() {
+            "image/png" => Ok(Self::Png),
+            "image/jpeg" | "image/jpg" => Ok(Self::Jpeg),
+            "image/bmp" | "image/x-ms-bmp" => Ok(Self::Bmp),
+            "image/svg+xml" => Err(ArtifactImageError::UnsupportedFormat {
+                detail: "SVG is blocked for native raster rendering".to_string(),
+            }),
+            other => Err(ArtifactImageError::UnsupportedFormat {
+                detail: format!("MIME '{other}' is outside the raster allowlist (PNG/JPEG/BMP)"),
+            }),
+        }
+    }
+
+    /// Detects an allowed format strictly from magic bytes.
+    pub fn detect_magic(bytes: &[u8]) -> Result<Self, ArtifactImageError> {
+        if bytes.len() >= 8 && bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+            return Ok(Self::Png);
+        }
+        if bytes.len() >= 3 && bytes[0] == 0xFF && bytes[1] == 0xD8 && bytes[2] == 0xFF {
+            return Ok(Self::Jpeg);
+        }
+        if bytes.len() >= 2 && &bytes[0..2] == b"BM" {
+            return Ok(Self::Bmp);
+        }
+        Err(ArtifactImageError::UnsupportedFormat {
+            detail: "expected PNG, JPEG, or BMP magic bytes".to_string(),
+        })
+    }
+}
+
+/// Computes a deterministic SHA-256 hex digest key for raw image bytes or cache normalization.
+#[must_use]
+pub fn digest_key_for_bytes(bytes: &[u8]) -> String {
+    let digest = Sha256::digest(bytes);
+    let mut hex = String::with_capacity(7 + 64);
+    hex.push_str("sha256:");
+    for b in digest {
+        use std::fmt::Write as _;
+        let _ = write!(hex, "{b:02x}");
+    }
+    hex
+}
+
+/// Normalizes an artifact reference into a bounded cache key.
+/// Inline `data:` URIs are hashed via SHA-256 so raw base64 strings are never used as map keys.
+#[must_use]
+pub fn normalize_cache_key(artifact_ref: &str) -> String {
+    let trimmed = artifact_ref.trim();
+    if trimmed.starts_with("data:") || trimmed.len() > 256 {
+        digest_key_for_bytes(trimmed.as_bytes())
+    } else {
+        trimmed.to_string()
+    }
+}
+
+/// Typed, bounded error returned when an image artifact or frame cannot be decoded or loaded.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ArtifactImageError {
     EmptyPayload,
@@ -68,6 +241,9 @@ pub enum ArtifactImageError {
     },
     MissingArtifact {
         artifact_ref: String,
+    },
+    QueueFull {
+        capacity: usize,
     },
 }
 
@@ -130,6 +306,13 @@ impl ArtifactImageError {
                     format!("Image artifact is not loaded: {artifact_ref}")
                 }
             }
+            Self::QueueFull { capacity } => {
+                if locale_ja {
+                    format!("画像デコード待機列が上限（{capacity}件）に達しました。")
+                } else {
+                    format!("Image decode queue is full (capacity {capacity}).")
+                }
+            }
         }
     }
 }
@@ -159,6 +342,13 @@ impl fmt::Debug for CachedImageTexture {
 }
 
 #[derive(Clone)]
+struct CachedEntryRecord {
+    scope_key: Option<String>,
+    estimated_bytes: usize,
+    entry: CachedEntry,
+}
+
+#[derive(Clone)]
 enum CachedEntry {
     Texture(CachedImageTexture),
     Error(ArtifactImageError),
@@ -173,13 +363,20 @@ impl fmt::Debug for CachedEntry {
     }
 }
 
-/// Bounded LRU image decoder and `egui::TextureHandle` cache keyed by `artifactRef`.
+/// Bounded digest-keyed LRU image decoder and `egui::TextureHandle` cache.
+///
+/// Enforces both entry-count and total estimated byte budget (raw encoded payloads +
+/// decoded RGBA + GPU texture allocation). Inline data URIs are keyed by SHA-256 digest
+/// rather than storing raw base64 strings as map keys.
 #[derive(Clone)]
 pub struct ArtifactImageCache {
     limits: ArtifactImageLimits,
-    raw_payloads: HashMap<String, Vec<u8>>,
-    entries: HashMap<String, CachedEntry>,
+    budget: ImageCacheBudget,
+    raw_payloads: HashMap<String, (Option<String>, Vec<u8>)>,
+    entries: HashMap<String, CachedEntryRecord>,
     lru_order: VecDeque<String>,
+    total_raw_bytes: usize,
+    total_texture_bytes: usize,
     eviction_count: u64,
 }
 
@@ -187,8 +384,10 @@ impl fmt::Debug for ArtifactImageCache {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("ArtifactImageCache")
             .field("limits", &self.limits)
+            .field("budget", &self.budget)
             .field("raw_payload_count", &self.raw_payloads.len())
             .field("cached_entry_count", &self.entries.len())
+            .field("total_estimated_bytes", &self.total_estimated_bytes())
             .field("eviction_count", &self.eviction_count)
             .finish()
     }
@@ -203,19 +402,30 @@ impl Default for ArtifactImageCache {
 impl ArtifactImageCache {
     #[must_use]
     pub fn new() -> Self {
-        Self::with_limits(ArtifactImageLimits::default())
+        Self::with_limits_and_budget(ArtifactImageLimits::default(), ImageCacheBudget::default())
     }
 
     #[must_use]
     pub fn with_limits(limits: ArtifactImageLimits) -> Self {
+        Self::with_limits_and_budget(limits, ImageCacheBudget::default())
+    }
+
+    #[must_use]
+    pub fn with_limits_and_budget(limits: ArtifactImageLimits, budget: ImageCacheBudget) -> Self {
         Self {
             limits: ArtifactImageLimits {
                 max_entries: limits.max_entries.max(1),
                 ..limits
             },
+            budget: ImageCacheBudget {
+                max_total_bytes: budget.max_total_bytes.max(1024),
+                decoded_plus_gpu_multiplier: budget.decoded_plus_gpu_multiplier.max(1),
+            },
             raw_payloads: HashMap::new(),
             entries: HashMap::new(),
             lru_order: VecDeque::new(),
+            total_raw_bytes: 0,
+            total_texture_bytes: 0,
             eviction_count: 0,
         }
     }
@@ -223,6 +433,11 @@ impl ArtifactImageCache {
     #[must_use]
     pub const fn limits(&self) -> ArtifactImageLimits {
         self.limits
+    }
+
+    #[must_use]
+    pub const fn budget(&self) -> ImageCacheBudget {
+        self.budget
     }
 
     #[must_use]
@@ -240,16 +455,32 @@ impl ArtifactImageCache {
         self.eviction_count
     }
 
-    /// Registers or replaces raw encoded image bytes (PNG/BMP/PPM) for `artifact_ref`.
-    /// Invalidates any previously cached texture or error for that key.
+    /// Returns total estimated memory currently accounted for across raw + decoded + GPU entries.
+    #[must_use]
+    pub const fn total_estimated_bytes(&self) -> usize {
+        self.total_raw_bytes
+            .saturating_add(self.total_texture_bytes)
+    }
+
+    /// Registers or replaces raw encoded image bytes (PNG/JPEG/BMP) for `artifact_ref`.
     pub fn register_bytes(&mut self, artifact_ref: impl Into<String>, bytes: Vec<u8>) {
-        let key = artifact_ref.into();
-        self.entries.remove(&key);
-        self.raw_payloads.remove(&key);
-        self.lru_order.retain(|k| k != &key);
+        self.register_scoped_bytes(artifact_ref, None, bytes);
+    }
+
+    /// Registers raw encoded image bytes tagged with an optional `scope_key` for scoped eviction.
+    pub fn register_scoped_bytes(
+        &mut self,
+        artifact_ref: impl Into<String>,
+        scope_key: Option<String>,
+        bytes: Vec<u8>,
+    ) {
+        let key = normalize_cache_key(&artifact_ref.into());
+        self.remove_key_internal(&key);
         if bytes.len() > self.limits.max_bytes {
             self.insert_entry(
                 key,
+                scope_key,
+                0,
                 CachedEntry::Error(ArtifactImageError::PayloadTooLarge {
                     byte_len: bytes.len(),
                     max_bytes: self.limits.max_bytes,
@@ -258,32 +489,43 @@ impl ArtifactImageCache {
             return;
         }
         let max_raw_entries = self.limits.max_entries.saturating_mul(2).max(4);
-        let max_raw_bytes = self.limits.max_bytes.saturating_mul(4);
-        let mut current_raw_bytes: usize = self.raw_payloads.values().map(Vec::len).sum();
         while self.raw_payloads.len() >= max_raw_entries
-            || current_raw_bytes.saturating_add(bytes.len()) > max_raw_bytes
+            || self.total_estimated_bytes().saturating_add(bytes.len())
+                > self.budget.max_total_bytes
         {
-            let victim = self
-                .lru_order
-                .iter()
-                .find(|k| self.raw_payloads.contains_key(k.as_str()))
-                .cloned()
-                .or_else(|| self.raw_payloads.keys().next().cloned());
-            if let Some(v) = victim {
-                if let Some(removed) = self.raw_payloads.remove(&v) {
-                    current_raw_bytes = current_raw_bytes.saturating_sub(removed.len());
-                }
-            } else {
+            if !self.evict_oldest() {
                 break;
             }
         }
-        self.raw_payloads.insert(key, bytes);
+        self.total_raw_bytes = self.total_raw_bytes.saturating_add(bytes.len());
+        self.raw_payloads.insert(key.clone(), (scope_key, bytes));
+        self.lru_order.push_back(key);
     }
 
     /// Returns `true` if raw bytes or a decoded texture are registered for `artifact_ref`.
     #[must_use]
     pub fn has_artifact(&self, artifact_ref: &str) -> bool {
-        self.raw_payloads.contains_key(artifact_ref) || self.entries.contains_key(artifact_ref)
+        let key = normalize_cache_key(artifact_ref);
+        self.raw_payloads.contains_key(&key) || self.entries.contains_key(&key)
+    }
+
+    /// Evicts all entries and raw payloads associated with `scope_key`.
+    pub fn purge_scope(&mut self, scope_key: &str) {
+        let keys_to_remove: Vec<String> = self
+            .entries
+            .iter()
+            .filter(|(_, rec)| rec.scope_key.as_deref() == Some(scope_key))
+            .map(|(k, _)| k.clone())
+            .chain(
+                self.raw_payloads
+                    .iter()
+                    .filter(|(_, (sk, _))| sk.as_deref() == Some(scope_key))
+                    .map(|(k, _)| k.clone()),
+            )
+            .collect();
+        for key in keys_to_remove {
+            self.remove_key_internal(&key);
+        }
     }
 
     /// Clears all cached textures, errors, and registered raw payloads.
@@ -291,6 +533,8 @@ impl ArtifactImageCache {
         self.raw_payloads.clear();
         self.entries.clear();
         self.lru_order.clear();
+        self.total_raw_bytes = 0;
+        self.total_texture_bytes = 0;
     }
 
     /// Decodes encoded image bytes into an `egui::ColorImage` under configured bounds.
@@ -310,45 +554,49 @@ impl ArtifactImageCache {
         ctx: &Context,
         artifact_ref: &str,
     ) -> Result<CachedImageTexture, ArtifactImageError> {
-        let key = artifact_ref.trim();
-        if key.is_empty() {
+        let trimmed = artifact_ref.trim();
+        if trimmed.is_empty() {
             return Err(ArtifactImageError::MissingArtifact {
                 artifact_ref: String::new(),
             });
         }
+        let key = normalize_cache_key(trimmed);
 
-        if self.entries.contains_key(key) {
-            self.touch_lru(key);
-            return match self.entries.get(key) {
+        if self.entries.contains_key(&key) {
+            self.touch_lru(&key);
+            return match self.entries.get(&key).map(|r| &r.entry) {
                 Some(CachedEntry::Texture(tex)) => Ok(tex.clone()),
                 Some(CachedEntry::Error(err)) => Err(err.clone()),
-                None => Err(ArtifactImageError::MissingArtifact {
-                    artifact_ref: key.to_string(),
-                }),
+                None => Err(ArtifactImageError::MissingArtifact { artifact_ref: key }),
             };
         }
 
-        let decode_result = if let Some(raw) = self.raw_payloads.get(key) {
-            decode_image_bytes_with_limits(raw, self.limits)
-        } else if key.starts_with("data:") {
-            decode_data_uri_with_limits(key, self.limits)
+        let (scope_key, decode_result) = if let Some((sk, raw)) = self.raw_payloads.get(&key) {
+            (sk.clone(), decode_image_bytes_with_limits(raw, self.limits))
+        } else if trimmed.starts_with("data:") {
+            (None, decode_data_uri_with_limits(trimmed, self.limits))
         } else {
-            return Err(ArtifactImageError::MissingArtifact {
-                artifact_ref: key.to_string(),
-            });
+            return Err(ArtifactImageError::MissingArtifact { artifact_ref: key });
         };
 
-        let entry = match decode_result {
+        let (estimated_bytes, entry) = match decode_result {
             Ok(color_image) => {
                 let size = color_image.resolution();
+                let est = size[0]
+                    .saturating_mul(size[1])
+                    .saturating_mul(4)
+                    .saturating_mul(self.budget.decoded_plus_gpu_multiplier);
                 let texture_name = format!("artifact_image:{key}");
                 let handle = ctx.load_texture(texture_name, color_image, TextureOptions::LINEAR);
-                CachedEntry::Texture(CachedImageTexture { handle, size })
+                (
+                    est,
+                    CachedEntry::Texture(CachedImageTexture { handle, size }),
+                )
             }
-            Err(err) => CachedEntry::Error(err),
+            Err(err) => (0, CachedEntry::Error(err)),
         };
 
-        self.insert_entry(key.to_string(), entry.clone());
+        self.insert_entry(key, scope_key, estimated_bytes, entry.clone());
         match entry {
             CachedEntry::Texture(tex) => Ok(tex),
             CachedEntry::Error(err) => Err(err),
@@ -360,24 +608,67 @@ impl ArtifactImageCache {
         self.lru_order.push_back(key.to_string());
     }
 
-    fn insert_entry(&mut self, key: String, entry: CachedEntry) {
-        self.lru_order.retain(|k| k != &key);
-        while self.entries.len() >= self.limits.max_entries {
-            if let Some(oldest) = self.lru_order.pop_front() {
-                self.entries.remove(&oldest);
-                self.raw_payloads.remove(&oldest);
+    fn remove_key_internal(&mut self, key: &str) {
+        if let Some(rec) = self.entries.remove(key) {
+            self.total_texture_bytes = self.total_texture_bytes.saturating_sub(rec.estimated_bytes);
+        }
+        if let Some((_, raw)) = self.raw_payloads.remove(key) {
+            self.total_raw_bytes = self.total_raw_bytes.saturating_sub(raw.len());
+        }
+        self.lru_order.retain(|k| k != key);
+    }
+
+    fn evict_oldest(&mut self) -> bool {
+        while let Some(oldest) = self.lru_order.pop_front() {
+            let had_entry = self.entries.remove(&oldest);
+            let had_raw = self.raw_payloads.remove(&oldest);
+            if let Some(rec) = &had_entry {
+                self.total_texture_bytes =
+                    self.total_texture_bytes.saturating_sub(rec.estimated_bytes);
+            }
+            if let Some((_, raw)) = &had_raw {
+                self.total_raw_bytes = self.total_raw_bytes.saturating_sub(raw.len());
+            }
+            if had_entry.is_some() || had_raw.is_some() {
                 self.eviction_count = self.eviction_count.saturating_add(1);
-            } else {
+                return true;
+            }
+        }
+        false
+    }
+
+    fn insert_entry(
+        &mut self,
+        key: String,
+        scope_key: Option<String>,
+        estimated_bytes: usize,
+        entry: CachedEntry,
+    ) {
+        self.remove_key_internal(&key);
+        while self.entries.len() >= self.limits.max_entries
+            || (self.total_estimated_bytes().saturating_add(estimated_bytes)
+                > self.budget.max_total_bytes
+                && (!self.entries.is_empty() || !self.raw_payloads.is_empty()))
+        {
+            if !self.evict_oldest() {
                 break;
             }
         }
-        self.raw_payloads.remove(&key);
-        self.entries.insert(key.clone(), entry);
+        self.total_texture_bytes = self.total_texture_bytes.saturating_add(estimated_bytes);
+        self.entries.insert(
+            key.clone(),
+            CachedEntryRecord {
+                scope_key,
+                estimated_bytes,
+                entry,
+            },
+        );
         self.lru_order.push_back(key);
     }
 }
 
-/// Decodes raw image bytes (PNG, BMP, or Netpbm PPM/PGM) into an `egui::ColorImage`.
+/// Decodes raw image bytes (strictly PNG, JPEG, or BMP) into an `egui::ColorImage`
+/// using verified `image` crate decoders with pre-decode and post-decode bounds.
 pub fn decode_image_bytes_with_limits(
     bytes: &[u8],
     limits: ArtifactImageLimits,
@@ -392,27 +683,146 @@ pub fn decode_image_bytes_with_limits(
         });
     }
 
-    if bytes.len() >= 8 && bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
-        return decode_png(bytes, limits);
+    let format = AllowedImageFormat::detect_magic(bytes)?;
+    decode_with_format(bytes, format, limits)
+}
+
+/// Decodes a live browser observation frame using the shared verified decoder with
+/// MIME allowlist + magic-byte cross-check and strict frame bounds.
+pub fn decode_browser_frame_bytes(
+    bytes: &[u8],
+    declared_mime: Option<&str>,
+    limits: ArtifactImageLimits,
+) -> Result<ColorImage, ArtifactImageError> {
+    if bytes.is_empty() {
+        return Err(ArtifactImageError::EmptyPayload);
     }
-    if bytes.len() >= 2 && &bytes[0..2] == b"BM" {
-        return decode_bmp(bytes, limits);
+    if bytes.len() > limits.max_bytes {
+        return Err(ArtifactImageError::PayloadTooLarge {
+            byte_len: bytes.len(),
+            max_bytes: limits.max_bytes,
+        });
     }
-    if bytes.len() >= 2 && (bytes.starts_with(b"P6") || bytes.starts_with(b"P5")) {
-        return decode_netpbm(bytes, limits);
+    let detected = AllowedImageFormat::detect_magic(bytes)?;
+    if let Some(mime) = declared_mime
+        && !mime.trim().is_empty()
+    {
+        let expected = AllowedImageFormat::from_mime(mime)?;
+        if expected != detected {
+            return Err(ArtifactImageError::UnsupportedFormat {
+                detail: format!(
+                    "declared MIME '{}' does not match detected magic format '{}'",
+                    mime.trim(),
+                    detected.mime()
+                ),
+            });
+        }
+    }
+    decode_with_format(bytes, detected, limits)
+}
+
+fn decode_with_format(
+    bytes: &[u8],
+    format: AllowedImageFormat,
+    limits: ArtifactImageLimits,
+) -> Result<ColorImage, ArtifactImageError> {
+    let mut header_reader = ImageReader::with_format(Cursor::new(bytes), format.to_image_format());
+    let max_alloc_bytes = limits
+        .max_decoded_bytes()
+        .saturating_mul(4)
+        .min(256 * 1024 * 1024) as u64;
+    // Header dimension probing does not allocate pixel buffers; disable image-crate
+    // default alloc limits here so oversized headers return DimensionsOutOfBounds
+    // cleanly via validate_dimensions() before decode() enforces strict crate_limits.
+    header_reader.no_limits();
+
+    let (width, height) =
+        header_reader
+            .into_dimensions()
+            .map_err(|e| ArtifactImageError::CorruptPayload {
+                detail: format!("failed to read {} header: {e}", format.mime()),
+            })?;
+    let (w_usize, h_usize) = validate_dimensions(width, height, limits)?;
+    let expected_rgba_len = w_usize
+        .checked_mul(h_usize)
+        .and_then(|px| px.checked_mul(4))
+        .ok_or(ArtifactImageError::DimensionsOutOfBounds {
+            width,
+            height,
+            max_dimension: limits.max_dimension,
+            max_pixels: limits.max_pixels,
+        })?;
+    if expected_rgba_len > limits.max_decoded_bytes() {
+        return Err(ArtifactImageError::DimensionsOutOfBounds {
+            width,
+            height,
+            max_dimension: limits.max_dimension,
+            max_pixels: limits.max_pixels,
+        });
     }
 
-    Err(ArtifactImageError::UnsupportedFormat {
-        detail: "expected PNG, BMP, or Netpbm (P5/P6) image bytes".to_string(),
-    })
+    let mut reader = ImageReader::with_format(Cursor::new(bytes), format.to_image_format());
+    let mut crate_limits = ImageCrateLimits::default();
+    crate_limits.max_image_width = Some(limits.max_dimension);
+    crate_limits.max_image_height = Some(limits.max_dimension);
+    crate_limits.max_alloc = Some(max_alloc_bytes);
+    reader.limits(crate_limits);
+
+    let dynamic = reader.decode().map_err(|e| {
+        if matches!(e, image::ImageError::Limits(_)) {
+            ArtifactImageError::DimensionsOutOfBounds {
+                width,
+                height,
+                max_dimension: limits.max_dimension,
+                max_pixels: limits.max_pixels,
+            }
+        } else {
+            ArtifactImageError::CorruptPayload {
+                detail: format!("{} decode error: {e}", format.mime()),
+            }
+        }
+    })?;
+
+    let rgba = dynamic.into_rgba8();
+    let (dw, dh) = rgba.dimensions();
+    let (dw_usize, dh_usize) = validate_dimensions(dw, dh, limits)?;
+    let raw_rgba = rgba.into_raw();
+    let actual_expected = dw_usize
+        .checked_mul(dh_usize)
+        .and_then(|px| px.checked_mul(4))
+        .ok_or(ArtifactImageError::CorruptPayload {
+            detail: "decoded RGBA size overflow".to_string(),
+        })?;
+    if raw_rgba.len() != actual_expected || raw_rgba.len() > limits.max_decoded_bytes() {
+        return Err(ArtifactImageError::CorruptPayload {
+            detail: "decoded RGBA buffer length mismatch".to_string(),
+        });
+    }
+
+    Ok(ColorImage::from_rgba_unmultiplied(
+        [dw_usize, dh_usize],
+        &raw_rgba,
+    ))
 }
 
 /// Decodes an inline `data:image/...;base64,...` URI into an `egui::ColorImage`.
+/// Rejects external URLs, SVG, non-image MIME types, and mismatched MIME vs magic bytes.
 pub fn decode_data_uri_with_limits(
     uri: &str,
     limits: ArtifactImageLimits,
 ) -> Result<ColorImage, ArtifactImageError> {
     let trimmed = uri.trim();
+    if trimmed.starts_with("http://")
+        || trimmed.starts_with("https://")
+        || trimmed.starts_with("file://")
+        || trimmed.starts_with("//")
+    {
+        return Err(ArtifactImageError::UnsupportedFormat {
+            detail:
+                "external image URLs are blocked; use registered artifact bytes or raster data URI"
+                    .to_string(),
+        });
+    }
     let Some(rest) = trimmed.strip_prefix("data:") else {
         return Err(ArtifactImageError::UnsupportedFormat {
             detail: "not a data URI".to_string(),
@@ -424,30 +834,35 @@ pub fn decode_data_uri_with_limits(
         });
     };
     let meta_lower = meta.to_ascii_lowercase();
-    if meta_lower.contains("image/svg+xml") {
-        return Err(ArtifactImageError::UnsupportedFormat {
-            detail: "SVG data URIs are blocked for native raster rendering".to_string(),
-        });
-    }
     if !meta_lower.contains(";base64") {
         return Err(ArtifactImageError::UnsupportedFormat {
             detail: "only base64-encoded image data URIs are supported".to_string(),
         });
     }
+    let declared_format = AllowedImageFormat::from_mime(&meta_lower)?;
+
     // Quick upper bound check before decoding base64 (4 chars -> 3 bytes).
     let max_b64_len = limits
         .max_bytes
         .saturating_div(3)
         .saturating_add(2)
         .saturating_mul(4);
-    if payload.len() > max_b64_len {
+    let cleaned: String = payload
+        .chars()
+        .filter(|c| !c.is_ascii_whitespace())
+        .collect();
+    if cleaned.len() > max_b64_len {
         return Err(ArtifactImageError::PayloadTooLarge {
-            byte_len: payload.len() * 3 / 4,
+            byte_len: cleaned.len() * 3 / 4,
             max_bytes: limits.max_bytes,
         });
     }
-    let decoded = decode_base64(payload)?;
-    decode_image_bytes_with_limits(&decoded, limits)
+    let decoded = BASE64_STANDARD.decode(cleaned.as_bytes()).map_err(|e| {
+        ArtifactImageError::CorruptPayload {
+            detail: format!("invalid base64 payload: {e}"),
+        }
+    })?;
+    decode_browser_frame_bytes(&decoded, Some(declared_format.mime()), limits)
 }
 
 fn validate_dimensions(
@@ -460,8 +875,26 @@ fn validate_dimensions(
             detail: format!("invalid zero dimension {width}x{height}"),
         });
     }
-    let w = width as usize;
-    let h = height as usize;
+    if width > limits.max_dimension || height > limits.max_dimension {
+        return Err(ArtifactImageError::DimensionsOutOfBounds {
+            width,
+            height,
+            max_dimension: limits.max_dimension,
+            max_pixels: limits.max_pixels,
+        });
+    }
+    let w = usize::try_from(width).map_err(|_| ArtifactImageError::DimensionsOutOfBounds {
+        width,
+        height,
+        max_dimension: limits.max_dimension,
+        max_pixels: limits.max_pixels,
+    })?;
+    let h = usize::try_from(height).map_err(|_| ArtifactImageError::DimensionsOutOfBounds {
+        width,
+        height,
+        max_dimension: limits.max_dimension,
+        max_pixels: limits.max_pixels,
+    })?;
     let pixels = w
         .checked_mul(h)
         .ok_or(ArtifactImageError::DimensionsOutOfBounds {
@@ -470,7 +903,7 @@ fn validate_dimensions(
             max_dimension: limits.max_dimension,
             max_pixels: limits.max_pixels,
         })?;
-    if width > limits.max_dimension || height > limits.max_dimension || pixels > limits.max_pixels {
+    if pixels > limits.max_pixels {
         return Err(ArtifactImageError::DimensionsOutOfBounds {
             width,
             height,
@@ -481,967 +914,195 @@ fn validate_dimensions(
     Ok((w, h))
 }
 
-// ============================================================================
-// Pure-Rust Base64 Decoder
-// ============================================================================
-
-fn decode_base64(input: &str) -> Result<Vec<u8>, ArtifactImageError> {
-    let mut out = Vec::with_capacity(input.len() * 3 / 4);
-    let mut buf = [0u8; 4];
-    let mut len = 0usize;
-    let mut seen_pad = false;
-
-    for b in input.bytes() {
-        if b.is_ascii_whitespace() {
-            continue;
-        }
-        if b == b'=' {
-            seen_pad = true;
-            buf[len] = 64; // sentinel for padding
-            len += 1;
-        } else {
-            if seen_pad {
-                return Err(ArtifactImageError::CorruptPayload {
-                    detail: "unexpected data after base64 padding".to_string(),
-                });
-            }
-            let val = match b {
-                b'A'..=b'Z' => b - b'A',
-                b'a'..=b'z' => b - b'a' + 26,
-                b'0'..=b'9' => b - b'0' + 52,
-                b'+' => 62,
-                b'/' => 63,
-                _ => {
-                    return Err(ArtifactImageError::CorruptPayload {
-                        detail: "invalid base64 character".to_string(),
-                    });
-                }
-            };
-            buf[len] = val;
-            len += 1;
-        }
-
-        if len == 4 {
-            if buf[0] >= 64 || buf[1] >= 64 {
-                return Err(ArtifactImageError::CorruptPayload {
-                    detail: "invalid base64 padding position".to_string(),
-                });
-            }
-            out.push((buf[0] << 2) | (buf[1] >> 4));
-            if buf[2] < 64 {
-                out.push((buf[1] << 4) | (buf[2] >> 2));
-                if buf[3] < 64 {
-                    out.push((buf[2] << 6) | buf[3]);
-                }
-            } else if buf[3] < 64 {
-                return Err(ArtifactImageError::CorruptPayload {
-                    detail: "invalid base64 padding sequence".to_string(),
-                });
-            }
-            len = 0;
-        }
-    }
-
-    if len != 0 {
-        return Err(ArtifactImageError::CorruptPayload {
-            detail: "truncated base64 payload".to_string(),
-        });
-    }
-
-    Ok(out)
+/// Request submitted to [`BoundedImageDecodeWorker`].
+#[derive(Debug, Clone)]
+pub struct ImageDecodeJob {
+    pub request_id: u64,
+    pub fence: ImageDecodeScopeFence,
+    pub declared_mime: Option<String>,
+    pub bytes: Vec<u8>,
+    pub limits: ArtifactImageLimits,
 }
 
-// ============================================================================
-// Pure-Rust PNG Decoder (RFC 2083 + RFC 1950 zlib + RFC 1951 DEFLATE)
-// ============================================================================
+/// Result returned by [`BoundedImageDecodeWorker`], retaining its scope/epoch fence.
+pub struct DecodedImageResult {
+    pub request_id: u64,
+    pub fence: ImageDecodeScopeFence,
+    pub digest_key: String,
+    pub outcome: Result<ColorImage, ArtifactImageError>,
+}
 
-fn decode_png(bytes: &[u8], limits: ArtifactImageLimits) -> Result<ColorImage, ArtifactImageError> {
-    if bytes.len() < 8 || !bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
-        return Err(ArtifactImageError::CorruptPayload {
-            detail: "invalid PNG signature".to_string(),
-        });
+impl fmt::Debug for DecodedImageResult {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("DecodedImageResult")
+            .field("request_id", &self.request_id)
+            .field("fence", &self.fence)
+            .field("digest_key", &self.digest_key)
+            .field("ok", &self.outcome.is_ok())
+            .finish()
     }
+}
 
-    let mut pos = 8usize;
-    let mut width = 0u32;
-    let mut height = 0u32;
-    let mut bit_depth = 0u8;
-    let mut color_type = 0u8;
-    let mut saw_ihdr = false;
-    let mut saw_iend = false;
-    let mut palette: Vec<[u8; 3]> = Vec::new();
-    let mut trns: Vec<u8> = Vec::new();
-    let mut idat_data: Vec<u8> = Vec::new();
+/// Bounded background worker thread for non-blocking image decoding off the UI thread.
+///
+/// Enforces a hard queue capacity (`max_queue`) and attaches [`ImageDecodeScopeFence`]
+/// to every result so stale-epoch or cross-scope decodes can be dropped immediately.
+pub struct BoundedImageDecodeWorker {
+    tx: Option<SyncSender<ImageDecodeJob>>,
+    rx: Receiver<DecodedImageResult>,
+    capacity: usize,
+    pending_count: Arc<AtomicUsize>,
+    shutdown: Arc<AtomicBool>,
+    handle: Option<JoinHandle<()>>,
+}
 
-    while pos + 12 <= bytes.len() {
-        let chunk_len =
-            u32::from_be_bytes([bytes[pos], bytes[pos + 1], bytes[pos + 2], bytes[pos + 3]])
-                as usize;
-        let chunk_type = &bytes[pos + 4..pos + 8];
-        let data_start = pos + 8;
-        let Some(data_end) = data_start.checked_add(chunk_len) else {
-            return Err(ArtifactImageError::CorruptPayload {
-                detail: "PNG chunk length overflow".to_string(),
-            });
-        };
-        let Some(crc_end) = data_end.checked_add(4) else {
-            return Err(ArtifactImageError::CorruptPayload {
-                detail: "PNG chunk CRC overflow".to_string(),
-            });
-        };
-        if crc_end > bytes.len() {
-            return Err(ArtifactImageError::CorruptPayload {
-                detail: "truncated PNG chunk".to_string(),
-            });
-        }
-        let chunk_data = &bytes[data_start..data_end];
-        let expected_crc = u32::from_be_bytes([
-            bytes[data_end],
-            bytes[data_end + 1],
-            bytes[data_end + 2],
-            bytes[data_end + 3],
-        ]);
-        let computed_crc = crc32_png(&bytes[pos + 4..data_end]);
-        if computed_crc != expected_crc {
-            return Err(ArtifactImageError::CorruptPayload {
-                detail: "PNG chunk CRC mismatch".to_string(),
-            });
-        }
-
-        match chunk_type {
-            b"IHDR" => {
-                if saw_ihdr || chunk_len != 13 {
-                    return Err(ArtifactImageError::CorruptPayload {
-                        detail: "invalid PNG IHDR chunk".to_string(),
-                    });
-                }
-                width = u32::from_be_bytes([
-                    chunk_data[0],
-                    chunk_data[1],
-                    chunk_data[2],
-                    chunk_data[3],
-                ]);
-                height = u32::from_be_bytes([
-                    chunk_data[4],
-                    chunk_data[5],
-                    chunk_data[6],
-                    chunk_data[7],
-                ]);
-                bit_depth = chunk_data[8];
-                color_type = chunk_data[9];
-                let compression = chunk_data[10];
-                let filter = chunk_data[11];
-                let interlace = chunk_data[12];
-                if compression != 0 || filter != 0 {
-                    return Err(ArtifactImageError::UnsupportedFormat {
-                        detail: format!(
-                            "unsupported PNG compression={compression} or filter={filter}"
-                        ),
-                    });
-                }
-                if interlace != 0 {
-                    return Err(ArtifactImageError::UnsupportedFormat {
-                        detail: "interlaced Adam7 PNG is not supported".to_string(),
-                    });
-                }
-                let _ = validate_dimensions(width, height, limits)?;
-                saw_ihdr = true;
-            }
-            b"PLTE" => {
-                if chunk_len == 0 || !chunk_len.is_multiple_of(3) {
-                    return Err(ArtifactImageError::CorruptPayload {
-                        detail: "invalid PNG PLTE length".to_string(),
-                    });
-                }
-                palette.clear();
-                for rgb in chunk_data.as_chunks::<3>().0 {
-                    palette.push([rgb[0], rgb[1], rgb[2]]);
-                }
-            }
-            b"tRNS" => {
-                trns = chunk_data.to_vec();
-            }
-            b"IDAT" => {
-                if !saw_ihdr {
-                    return Err(ArtifactImageError::CorruptPayload {
-                        detail: "PNG IDAT appeared before IHDR".to_string(),
-                    });
-                }
-                if idat_data.len().saturating_add(chunk_data.len()) > limits.max_bytes {
-                    return Err(ArtifactImageError::PayloadTooLarge {
-                        byte_len: idat_data.len().saturating_add(chunk_data.len()),
-                        max_bytes: limits.max_bytes,
-                    });
-                }
-                idat_data.extend_from_slice(chunk_data);
-            }
-            b"IEND" => {
-                saw_iend = true;
-                break;
-            }
-            _ => {}
-        }
-
-        pos = crc_end;
+impl fmt::Debug for BoundedImageDecodeWorker {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("BoundedImageDecodeWorker")
+            .field("capacity", &self.capacity)
+            .field("pending_count", &self.pending_count.load(Ordering::Relaxed))
+            .finish()
     }
+}
 
-    if !saw_ihdr || !saw_iend || idat_data.is_empty() {
-        return Err(ArtifactImageError::CorruptPayload {
-            detail: "incomplete PNG stream (missing IHDR, IDAT, or IEND)".to_string(),
-        });
-    }
+impl BoundedImageDecodeWorker {
+    #[must_use]
+    pub fn spawn(max_queue: usize) -> Self {
+        let capacity = max_queue.clamp(1, 64);
+        let (job_tx, job_rx) = mpsc::sync_channel::<ImageDecodeJob>(capacity);
+        let (res_tx, res_rx) = mpsc::channel::<DecodedImageResult>();
+        let pending_count = Arc::new(AtomicUsize::new(0));
+        let shutdown = Arc::new(AtomicBool::new(false));
+        let pending_bg = Arc::clone(&pending_count);
+        let shutdown_bg = Arc::clone(&shutdown);
 
-    let (w, h) = validate_dimensions(width, height, limits)?;
-    let (channels, bytes_per_pixel, row_bytes) = match (color_type, bit_depth) {
-        (0, 8) => (1usize, 1usize, w),
-        (0, 16) => (1, 2, w * 2),
-        (2, 8) => (3, 3, w * 3),
-        (2, 16) => (3, 6, w * 6),
-        (3, 8) => (1, 1, w),
-        (4, 8) => (2, 2, w * 2),
-        (4, 16) => (2, 4, w * 4),
-        (6, 8) => (4, 4, w * 4),
-        (6, 16) => (4, 8, w * 8),
-        _ => {
-            return Err(ArtifactImageError::UnsupportedFormat {
-                detail: format!("PNG color_type={color_type}, bit_depth={bit_depth}"),
-            });
-        }
-    };
-    let _ = channels;
-
-    let expected_raw_len =
-        (row_bytes + 1)
-            .checked_mul(h)
-            .ok_or_else(|| ArtifactImageError::CorruptPayload {
-                detail: "PNG scanline buffer size overflow".to_string(),
-            })?;
-
-    let raw = inflate_zlib(&idat_data, expected_raw_len)?;
-    if raw.len() != expected_raw_len {
-        return Err(ArtifactImageError::CorruptPayload {
-            detail: format!(
-                "PNG decompressed size mismatch: got {} expected {expected_raw_len}",
-                raw.len()
-            ),
-        });
-    }
-
-    // Unfilter scanlines
-    let mut unfiltered = vec![0u8; row_bytes * h];
-    for y in 0..h {
-        let src_row_start = y * (row_bytes + 1);
-        let filter_type = raw[src_row_start];
-        let src = &raw[src_row_start + 1..src_row_start + 1 + row_bytes];
-        let dst_start = y * row_bytes;
-        for x in 0..row_bytes {
-            let left = if x >= bytes_per_pixel {
-                unfiltered[dst_start + x - bytes_per_pixel]
-            } else {
-                0
-            };
-            let up = if y > 0 {
-                unfiltered[(y - 1) * row_bytes + x]
-            } else {
-                0
-            };
-            let up_left = if y > 0 && x >= bytes_per_pixel {
-                unfiltered[(y - 1) * row_bytes + x - bytes_per_pixel]
-            } else {
-                0
-            };
-            let recon = match filter_type {
-                0 => src[x],
-                1 => src[x].wrapping_add(left),
-                2 => src[x].wrapping_add(up),
-                3 => src[x].wrapping_add(((u16::from(left) + u16::from(up)) / 2) as u8),
-                4 => src[x].wrapping_add(paeth_predictor(left, up, up_left)),
-                other => {
-                    return Err(ArtifactImageError::CorruptPayload {
-                        detail: format!("invalid PNG filter byte {other}"),
-                    });
-                }
-            };
-            unfiltered[dst_start + x] = recon;
-        }
-    }
-
-    // Convert to RGBA8
-    let mut rgba = Vec::with_capacity(w * h * 4);
-    match (color_type, bit_depth) {
-        (6, 8) => rgba.extend_from_slice(&unfiltered),
-        (6, 16) => {
-            for px in unfiltered.as_chunks::<8>().0 {
-                rgba.extend_from_slice(&[px[0], px[2], px[4], px[6]]);
-            }
-        }
-        (2, 8) => {
-            for px in unfiltered.as_chunks::<3>().0 {
-                rgba.extend_from_slice(&[px[0], px[1], px[2], 255]);
-            }
-        }
-        (2, 16) => {
-            for px in unfiltered.as_chunks::<6>().0 {
-                rgba.extend_from_slice(&[px[0], px[2], px[4], 255]);
-            }
-        }
-        (0, 8) => {
-            for &g in &unfiltered {
-                rgba.extend_from_slice(&[g, g, g, 255]);
-            }
-        }
-        (0, 16) => {
-            for px in unfiltered.as_chunks::<2>().0 {
-                rgba.extend_from_slice(&[px[0], px[0], px[0], 255]);
-            }
-        }
-        (4, 8) => {
-            for px in unfiltered.as_chunks::<2>().0 {
-                rgba.extend_from_slice(&[px[0], px[0], px[0], px[1]]);
-            }
-        }
-        (4, 16) => {
-            for px in unfiltered.as_chunks::<4>().0 {
-                rgba.extend_from_slice(&[px[0], px[0], px[0], px[2]]);
-            }
-        }
-        (3, 8) => {
-            for &idx in &unfiltered {
-                let rgb = palette.get(idx as usize).ok_or_else(|| {
-                    ArtifactImageError::CorruptPayload {
-                        detail: format!("PNG palette index {idx} out of range"),
+        let handle = thread::Builder::new()
+            .name("aiagent-image-decode".to_string())
+            .spawn(move || {
+                while let Ok(job) = job_rx.recv() {
+                    if shutdown_bg.load(Ordering::Acquire) {
+                        pending_bg.fetch_sub(1, Ordering::AcqRel);
+                        break;
                     }
-                })?;
-                let alpha = trns.get(idx as usize).copied().unwrap_or(255);
-                rgba.extend_from_slice(&[rgb[0], rgb[1], rgb[2], alpha]);
-            }
-        }
-        _ => unreachable!(),
-    }
+                    let digest_key = digest_key_for_bytes(&job.bytes);
+                    let outcome = decode_browser_frame_bytes(
+                        &job.bytes,
+                        job.declared_mime.as_deref(),
+                        job.limits,
+                    );
+                    pending_bg.fetch_sub(1, Ordering::AcqRel);
+                    let _ = res_tx.send(DecodedImageResult {
+                        request_id: job.request_id,
+                        fence: job.fence,
+                        digest_key,
+                        outcome,
+                    });
+                }
+            })
+            .ok();
 
-    Ok(ColorImage::from_rgba_unmultiplied([w, h], &rgba))
-}
-
-#[inline]
-fn paeth_predictor(a: u8, b: u8, c: u8) -> u8 {
-    let a_i = i32::from(a);
-    let b_i = i32::from(b);
-    let c_i = i32::from(c);
-    let p = a_i + b_i - c_i;
-    let pa = (p - a_i).abs();
-    let pb = (p - b_i).abs();
-    let pc = (p - c_i).abs();
-    if pa <= pb && pa <= pc {
-        a
-    } else if pb <= pc {
-        b
-    } else {
-        c
-    }
-}
-
-fn crc32_png(data: &[u8]) -> u32 {
-    let mut crc = 0xFFFF_FFFFu32;
-    for &b in data {
-        crc ^= u32::from(b);
-        for _ in 0..8 {
-            if crc & 1 != 0 {
-                crc = (crc >> 1) ^ 0xEDB8_8320;
-            } else {
-                crc >>= 1;
-            }
-        }
-    }
-    !crc
-}
-
-fn adler32(data: &[u8]) -> u32 {
-    const MOD_ADLER: u32 = 65_521;
-    let mut a = 1u32;
-    let mut b = 0u32;
-    for &byte in data {
-        a = (a + u32::from(byte)) % MOD_ADLER;
-        b = (b + a) % MOD_ADLER;
-    }
-    (b << 16) | a
-}
-
-// ============================================================================
-// Pure-Rust RFC 1950 zlib + RFC 1951 DEFLATE Inflate (Bounded)
-// ============================================================================
-
-struct BitReader<'a> {
-    data: &'a [u8],
-    byte_pos: usize,
-    bit_buf: u32,
-    bit_count: u8,
-}
-
-impl<'a> BitReader<'a> {
-    fn new(data: &'a [u8]) -> Self {
         Self {
-            data,
-            byte_pos: 0,
-            bit_buf: 0,
-            bit_count: 0,
+            tx: Some(job_tx),
+            rx: res_rx,
+            capacity,
+            pending_count,
+            shutdown,
+            handle,
         }
     }
 
-    fn ensure_bits(&mut self, n: u8) -> Result<(), ArtifactImageError> {
-        while self.bit_count < n {
-            if self.byte_pos >= self.data.len() {
-                return Err(ArtifactImageError::CorruptPayload {
-                    detail: "unexpected EOF in DEFLATE stream".to_string(),
-                });
-            }
-            self.bit_buf |= u32::from(self.data[self.byte_pos]) << self.bit_count;
-            self.byte_pos += 1;
-            self.bit_count += 8;
-        }
-        Ok(())
+    #[must_use]
+    pub const fn capacity(&self) -> usize {
+        self.capacity
     }
 
-    fn read_bits(&mut self, n: u8) -> Result<u32, ArtifactImageError> {
-        if n == 0 {
-            return Ok(0);
-        }
-        self.ensure_bits(n)?;
-        let val = self.bit_buf & ((1u32 << n) - 1);
-        self.bit_buf >>= n;
-        self.bit_count -= n;
-        Ok(val)
+    #[must_use]
+    pub fn pending_count(&self) -> usize {
+        self.pending_count.load(Ordering::Acquire)
     }
 
-    fn align_to_byte(&mut self) {
-        let discard = self.bit_count % 8;
-        self.bit_buf >>= discard;
-        self.bit_count -= discard;
-    }
-
-    fn read_aligned_bytes(&mut self, count: usize) -> Result<Vec<u8>, ArtifactImageError> {
-        self.align_to_byte();
-        let mut out = Vec::with_capacity(count);
-        while out.len() < count && self.bit_count >= 8 {
-            out.push((self.bit_buf & 0xFF) as u8);
-            self.bit_buf >>= 8;
-            self.bit_count -= 8;
-        }
-        let rem = count - out.len();
-        if self.byte_pos + rem > self.data.len() {
-            return Err(ArtifactImageError::CorruptPayload {
-                detail: "truncated stored DEFLATE block".to_string(),
+    /// Non-blocking submission. Returns `Err(ArtifactImageError::QueueFull)` when the
+    /// bounded queue is saturated so the UI thread never blocks.
+    pub fn try_submit(&self, job: ImageDecodeJob) -> Result<(), ArtifactImageError> {
+        let Some(ref tx) = self.tx else {
+            return Err(ArtifactImageError::QueueFull {
+                capacity: self.capacity,
+            });
+        };
+        let prev = self.pending_count.fetch_add(1, Ordering::AcqRel);
+        if prev >= self.capacity {
+            self.pending_count.fetch_sub(1, Ordering::AcqRel);
+            return Err(ArtifactImageError::QueueFull {
+                capacity: self.capacity,
             });
         }
-        out.extend_from_slice(&self.data[self.byte_pos..self.byte_pos + rem]);
-        self.byte_pos += rem;
-        Ok(out)
+        match tx.try_send(job) {
+            Ok(()) => Ok(()),
+            Err(TrySendError::Full(_) | TrySendError::Disconnected(_)) => {
+                self.pending_count.fetch_sub(1, Ordering::AcqRel);
+                Err(ArtifactImageError::QueueFull {
+                    capacity: self.capacity,
+                })
+            }
+        }
     }
 
-    fn remaining_aligned_slice(&mut self) -> &'a [u8] {
-        self.align_to_byte();
-        let buffered_bytes = (self.bit_count / 8) as usize;
-        let start = self.byte_pos.saturating_sub(buffered_bytes);
-        &self.data[start..]
+    /// Drains all completed decode results matching `active_fence` (stale results are dropped).
+    pub fn drain_matching(&self, active_fence: &ImageDecodeScopeFence) -> Vec<DecodedImageResult> {
+        let mut out = Vec::new();
+        while let Ok(res) = self.rx.try_recv() {
+            if res.fence.matches_active(active_fence) {
+                out.push(res);
+            }
+        }
+        out
+    }
+
+    /// Drains all completed decode results without filtering.
+    pub fn drain_all(&self) -> Vec<DecodedImageResult> {
+        let mut out = Vec::new();
+        while let Ok(res) = self.rx.try_recv() {
+            out.push(res);
+        }
+        out
     }
 }
 
-struct HuffmanTree {
-    counts: [u16; 16],
-    symbols: Vec<u16>,
-    max_bits: u8,
-}
-
-impl HuffmanTree {
-    fn from_lengths(lengths: &[u8]) -> Result<Self, ArtifactImageError> {
-        let mut counts = [0u16; 16];
-        let mut max_bits = 0u8;
-        for &len in lengths {
-            if len > 15 {
-                return Err(ArtifactImageError::CorruptPayload {
-                    detail: "invalid Huffman code length > 15".to_string(),
-                });
-            }
-            if len > 0 {
-                counts[len as usize] += 1;
-                if len > max_bits {
-                    max_bits = len;
-                }
-            }
+impl Drop for BoundedImageDecodeWorker {
+    fn drop(&mut self) {
+        self.shutdown.store(true, Ordering::Release);
+        self.tx.take();
+        if let Some(h) = self.handle.take() {
+            let _ = h.join();
         }
-        let mut offsets = [0u16; 16];
-        let mut total = 0u16;
-        for bits in 1..=15 {
-            offsets[bits] = total;
-            total = total.saturating_add(counts[bits]);
-        }
-        let mut symbols = vec![0u16; total as usize];
-        for (sym, &len) in lengths.iter().enumerate() {
-            if len > 0 {
-                let idx = offsets[len as usize] as usize;
-                symbols[idx] = sym as u16;
-                offsets[len as usize] += 1;
-            }
-        }
-        Ok(Self {
-            counts,
-            symbols,
-            max_bits,
-        })
-    }
-
-    fn decode(&self, reader: &mut BitReader<'_>) -> Result<u16, ArtifactImageError> {
-        let mut code = 0i32;
-        let mut first = 0i32;
-        let mut index = 0i32;
-        for len in 1..=self.max_bits {
-            code |= reader.read_bits(1)? as i32;
-            let count = i32::from(self.counts[len as usize]);
-            if code - count < first {
-                let sym_idx = (index + (code - first)) as usize;
-                return self.symbols.get(sym_idx).copied().ok_or_else(|| {
-                    ArtifactImageError::CorruptPayload {
-                        detail: "Huffman symbol index out of range".to_string(),
-                    }
-                });
-            }
-            index += count;
-            first = (first + count) << 1;
-            code <<= 1;
-        }
-        Err(ArtifactImageError::CorruptPayload {
-            detail: "invalid Huffman code in DEFLATE stream".to_string(),
-        })
     }
 }
 
-fn inflate_zlib(data: &[u8], max_output_len: usize) -> Result<Vec<u8>, ArtifactImageError> {
-    if data.len() < 6 {
-        return Err(ArtifactImageError::CorruptPayload {
-            detail: "zlib stream too short".to_string(),
-        });
-    }
-    let cmf = data[0];
-    let flg = data[1];
-    if (cmf & 0x0F) != 8 {
-        return Err(ArtifactImageError::UnsupportedFormat {
-            detail: format!("unsupported zlib compression method {}", cmf & 0x0F),
-        });
-    }
-    if ((u16::from(cmf) << 8) | u16::from(flg)) % 31 != 0 {
-        return Err(ArtifactImageError::CorruptPayload {
-            detail: "invalid zlib header checksum".to_string(),
-        });
-    }
-    let mut start = 2usize;
-    if (flg & 0x20) != 0 {
-        if data.len() < 10 {
-            return Err(ArtifactImageError::CorruptPayload {
-                detail: "truncated zlib preset dictionary".to_string(),
-            });
-        }
-        start = 6;
-    }
-
-    let mut reader = BitReader::new(&data[start..]);
-    let mut out = Vec::with_capacity(max_output_len.min(65_536));
-
-    loop {
-        let bfinal = reader.read_bits(1)?;
-        let btype = reader.read_bits(2)?;
-        match btype {
-            0 => {
-                // Stored uncompressed block
-                let hdr = reader.read_aligned_bytes(4)?;
-                let len = u16::from_le_bytes([hdr[0], hdr[1]]);
-                let nlen = u16::from_le_bytes([hdr[2], hdr[3]]);
-                if len != !nlen {
-                    return Err(ArtifactImageError::CorruptPayload {
-                        detail: "DEFLATE stored block LEN/NLEN mismatch".to_string(),
-                    });
-                }
-                if out.len().saturating_add(len as usize) > max_output_len {
-                    return Err(ArtifactImageError::CorruptPayload {
-                        detail: "DEFLATE output exceeded expected scanline bound".to_string(),
-                    });
-                }
-                let block = reader.read_aligned_bytes(len as usize)?;
-                out.extend_from_slice(&block);
-            }
-            1 => {
-                let mut lit_lengths = [0u8; 288];
-                lit_lengths[0..144].fill(8);
-                lit_lengths[144..256].fill(9);
-                lit_lengths[256..280].fill(7);
-                lit_lengths[280..288].fill(8);
-                let dist_lengths = [5u8; 32];
-                let lit_tree = HuffmanTree::from_lengths(&lit_lengths)?;
-                let dist_tree = HuffmanTree::from_lengths(&dist_lengths)?;
-                decode_huffman_block(&mut reader, &lit_tree, &dist_tree, &mut out, max_output_len)?;
-            }
-            2 => {
-                let hlit = (reader.read_bits(5)? as usize) + 257;
-                let hdist = (reader.read_bits(5)? as usize) + 1;
-                let hclen = (reader.read_bits(4)? as usize) + 4;
-                const CODE_LEN_ORDER: [usize; 19] = [
-                    16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15,
-                ];
-                let mut cl_lengths = [0u8; 19];
-                for i in 0..hclen {
-                    cl_lengths[CODE_LEN_ORDER[i]] = reader.read_bits(3)? as u8;
-                }
-                let cl_tree = HuffmanTree::from_lengths(&cl_lengths)?;
-                let total_codes = hlit + hdist;
-                let mut lengths = Vec::with_capacity(total_codes);
-                while lengths.len() < total_codes {
-                    let sym = cl_tree.decode(&mut reader)?;
-                    match sym {
-                        0..=15 => lengths.push(sym as u8),
-                        16 => {
-                            let prev = *lengths.last().ok_or_else(|| {
-                                ArtifactImageError::CorruptPayload {
-                                    detail: "DEFLATE repeat code 16 with no previous length"
-                                        .to_string(),
-                                }
-                            })?;
-                            let repeat = (reader.read_bits(2)? as usize) + 3;
-                            for _ in 0..repeat {
-                                lengths.push(prev);
-                            }
-                        }
-                        17 => {
-                            let repeat = (reader.read_bits(3)? as usize) + 3;
-                            lengths.resize(lengths.len() + repeat, 0);
-                        }
-                        18 => {
-                            let repeat = (reader.read_bits(7)? as usize) + 11;
-                            lengths.resize(lengths.len() + repeat, 0);
-                        }
-                        _ => {
-                            return Err(ArtifactImageError::CorruptPayload {
-                                detail: "invalid DEFLATE code-length symbol".to_string(),
-                            });
-                        }
-                    }
-                    if lengths.len() > total_codes {
-                        return Err(ArtifactImageError::CorruptPayload {
-                            detail: "DEFLATE code lengths exceeded header count".to_string(),
-                        });
-                    }
-                }
-                let lit_tree = HuffmanTree::from_lengths(&lengths[..hlit])?;
-                let dist_tree = HuffmanTree::from_lengths(&lengths[hlit..])?;
-                decode_huffman_block(&mut reader, &lit_tree, &dist_tree, &mut out, max_output_len)?;
-            }
-            _ => {
-                return Err(ArtifactImageError::CorruptPayload {
-                    detail: "invalid DEFLATE block type 3".to_string(),
-                });
-            }
-        }
-
-        if bfinal != 0 {
-            break;
-        }
-    }
-
-    let trailer = reader.remaining_aligned_slice();
-    if trailer.len() >= 4 {
-        let expected_adler = u32::from_be_bytes([trailer[0], trailer[1], trailer[2], trailer[3]]);
-        let actual_adler = adler32(&out);
-        if actual_adler != expected_adler {
-            return Err(ArtifactImageError::CorruptPayload {
-                detail: "zlib Adler-32 checksum mismatch".to_string(),
-            });
-        }
-    }
-
-    Ok(out)
-}
-
-fn decode_huffman_block(
-    reader: &mut BitReader<'_>,
-    lit_tree: &HuffmanTree,
-    dist_tree: &HuffmanTree,
-    out: &mut Vec<u8>,
-    max_output_len: usize,
-) -> Result<(), ArtifactImageError> {
-    const LEN_BASE: [u16; 29] = [
-        3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43, 51, 59, 67, 83, 99, 115,
-        131, 163, 195, 227, 258,
-    ];
-    const LEN_EXTRA: [u8; 29] = [
-        0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0,
-    ];
-    const DIST_BASE: [u16; 30] = [
-        1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193, 257, 385, 513, 769, 1025, 1537,
-        2049, 3073, 4097, 6145, 8193, 12289, 16385, 24577,
-    ];
-    const DIST_EXTRA: [u8; 30] = [
-        0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12,
-        13, 13,
-    ];
-
-    loop {
-        let sym = lit_tree.decode(reader)?;
-        match sym {
-            0..=255 => {
-                if out.len() >= max_output_len {
-                    return Err(ArtifactImageError::CorruptPayload {
-                        detail: "DEFLATE literal exceeded expected output bound".to_string(),
-                    });
-                }
-                out.push(sym as u8);
-            }
-            256 => break,
-            257..=285 => {
-                let len_idx = (sym - 257) as usize;
-                let length = usize::from(LEN_BASE[len_idx])
-                    + (reader.read_bits(LEN_EXTRA[len_idx])? as usize);
-                let dist_sym = dist_tree.decode(reader)? as usize;
-                if dist_sym >= 30 {
-                    return Err(ArtifactImageError::CorruptPayload {
-                        detail: "invalid DEFLATE distance symbol".to_string(),
-                    });
-                }
-                let distance = usize::from(DIST_BASE[dist_sym])
-                    + (reader.read_bits(DIST_EXTRA[dist_sym])? as usize);
-                if distance == 0 || distance > out.len() {
-                    return Err(ArtifactImageError::CorruptPayload {
-                        detail: "DEFLATE distance out of bounds".to_string(),
-                    });
-                }
-                if out.len().saturating_add(length) > max_output_len {
-                    return Err(ArtifactImageError::CorruptPayload {
-                        detail: "DEFLATE copy exceeded expected output bound".to_string(),
-                    });
-                }
-                for _ in 0..length {
-                    let b = out[out.len() - distance];
-                    out.push(b);
-                }
-            }
-            _ => {
-                return Err(ArtifactImageError::CorruptPayload {
-                    detail: "invalid DEFLATE literal/length symbol".to_string(),
-                });
-            }
-        }
-    }
-    Ok(())
-}
-
-// ============================================================================
-// Pure-Rust BMP (24/32-bit BI_RGB) & Netpbm (P5/P6) Decoders
-// ============================================================================
-
-fn decode_bmp(bytes: &[u8], limits: ArtifactImageLimits) -> Result<ColorImage, ArtifactImageError> {
-    if bytes.len() < 54 {
-        return Err(ArtifactImageError::CorruptPayload {
-            detail: "BMP header too short".to_string(),
-        });
-    }
-    let pixel_offset = u32::from_le_bytes([bytes[10], bytes[11], bytes[12], bytes[13]]) as usize;
-    let dib_size = u32::from_le_bytes([bytes[14], bytes[15], bytes[16], bytes[17]]);
-    if dib_size < 40 {
-        return Err(ArtifactImageError::UnsupportedFormat {
-            detail: format!("unsupported BMP DIB header size {dib_size}"),
-        });
-    }
-    let raw_w = i32::from_le_bytes([bytes[18], bytes[19], bytes[20], bytes[21]]);
-    let raw_h = i32::from_le_bytes([bytes[22], bytes[23], bytes[24], bytes[25]]);
-    let bpp = u16::from_le_bytes([bytes[28], bytes[29]]);
-    let compression = u32::from_le_bytes([bytes[30], bytes[31], bytes[32], bytes[33]]);
-    if raw_w <= 0 || raw_h == 0 || raw_h == i32::MIN {
-        return Err(ArtifactImageError::CorruptPayload {
-            detail: "invalid BMP dimensions".to_string(),
-        });
-    }
-    if compression != 0 {
-        return Err(ArtifactImageError::UnsupportedFormat {
-            detail: format!("unsupported BMP compression {compression}"),
-        });
-    }
-    if bpp != 24 && bpp != 32 {
-        return Err(ArtifactImageError::UnsupportedFormat {
-            detail: format!("unsupported BMP bit depth {bpp}"),
-        });
-    }
-    let top_down = raw_h < 0;
-    let (w, h) = validate_dimensions(raw_w as u32, raw_h.unsigned_abs(), limits)?;
-    let bytes_per_px = (bpp / 8) as usize;
-    let row_stride = (w * bytes_per_px).div_ceil(4) * 4;
-    let required = pixel_offset.checked_add(row_stride * h).ok_or_else(|| {
-        ArtifactImageError::CorruptPayload {
-            detail: "BMP pixel offset overflow".to_string(),
-        }
-    })?;
-    if required > bytes.len() {
-        return Err(ArtifactImageError::CorruptPayload {
-            detail: "truncated BMP pixel data".to_string(),
-        });
-    }
-
-    let mut rgba = vec![0u8; w * h * 4];
-    for y in 0..h {
-        let src_y = if top_down { y } else { h - 1 - y };
-        let src_row = &bytes[pixel_offset + src_y * row_stride..];
-        for x in 0..w {
-            let si = x * bytes_per_px;
-            let di = (y * w + x) * 4;
-            rgba[di] = src_row[si + 2];
-            rgba[di + 1] = src_row[si + 1];
-            rgba[di + 2] = src_row[si];
-            rgba[di + 3] = if bytes_per_px == 4 {
-                src_row[si + 3]
-            } else {
-                255
-            };
-        }
-    }
-    Ok(ColorImage::from_rgba_unmultiplied([w, h], &rgba))
-}
-
-fn decode_netpbm(
-    bytes: &[u8],
-    limits: ArtifactImageLimits,
-) -> Result<ColorImage, ArtifactImageError> {
-    let is_rgb = bytes.starts_with(b"P6");
-    let mut pos = 2usize;
-
-    let read_token = |pos: &mut usize| -> Option<String> {
-        while *pos < bytes.len() {
-            let b = bytes[*pos];
-            if b == b'#' {
-                while *pos < bytes.len() && bytes[*pos] != b'\n' {
-                    *pos += 1;
-                }
-            } else if b.is_ascii_whitespace() {
-                *pos += 1;
-            } else {
-                break;
-            }
-        }
-        let start = *pos;
-        while *pos < bytes.len() && !bytes[*pos].is_ascii_whitespace() {
-            *pos += 1;
-        }
-        if start == *pos {
-            None
-        } else {
-            Some(String::from_utf8_lossy(&bytes[start..*pos]).into_owned())
-        }
-    };
-
-    let width: u32 = read_token(&mut pos)
-        .and_then(|s| s.parse().ok())
-        .ok_or_else(|| ArtifactImageError::CorruptPayload {
-            detail: "invalid Netpbm width".to_string(),
-        })?;
-    let height: u32 = read_token(&mut pos)
-        .and_then(|s| s.parse().ok())
-        .ok_or_else(|| ArtifactImageError::CorruptPayload {
-            detail: "invalid Netpbm height".to_string(),
-        })?;
-    let maxval: u32 = read_token(&mut pos)
-        .and_then(|s| s.parse().ok())
-        .ok_or_else(|| ArtifactImageError::CorruptPayload {
-            detail: "invalid Netpbm maxval".to_string(),
-        })?;
-    if maxval != 255 {
-        return Err(ArtifactImageError::UnsupportedFormat {
-            detail: format!("unsupported Netpbm maxval {maxval}"),
-        });
-    }
-    if pos >= bytes.len() || !bytes[pos].is_ascii_whitespace() {
-        return Err(ArtifactImageError::CorruptPayload {
-            detail: "missing whitespace after Netpbm header".to_string(),
-        });
-    }
-    pos += 1;
-
-    let (w, h) = validate_dimensions(width, height, limits)?;
-    let channels = if is_rgb { 3 } else { 1 };
-    let expected = w * h * channels;
-    if pos + expected > bytes.len() {
-        return Err(ArtifactImageError::CorruptPayload {
-            detail: "truncated Netpbm pixel data".to_string(),
-        });
-    }
-    let data = &bytes[pos..pos + expected];
-    let mut rgba = Vec::with_capacity(w * h * 4);
-    if is_rgb {
-        for px in data.as_chunks::<3>().0 {
-            rgba.extend_from_slice(&[px[0], px[1], px[2], 255]);
-        }
-    } else {
-        for &g in data {
-            rgba.extend_from_slice(&[g, g, g, 255]);
-        }
-    }
-    Ok(ColorImage::from_rgba_unmultiplied([w, h], &rgba))
-}
-
-/// Encodes raw RGBA8 pixels into a valid standard PNG byte buffer (useful for tests
-/// and synthetic raster previews without external dependencies).
+/// Encodes an RGBA8 buffer (`width * height * 4` bytes) into a standards-compliant PNG
+/// using `image::codecs::png::PngEncoder`.
 #[must_use]
 pub fn encode_rgba_png(width: u32, height: u32, rgba: &[u8]) -> Vec<u8> {
-    let w = width as usize;
-    let h = height as usize;
-    assert_eq!(
-        rgba.len(),
-        w * h * 4,
-        "rgba length must equal width*height*4"
-    );
-
-    let mut raw = Vec::with_capacity((w * 4 + 1) * h);
-    for y in 0..h {
-        raw.push(0); // filter type None
-        let row_start = y * w * 4;
-        raw.extend_from_slice(&rgba[row_start..row_start + w * 4]);
-    }
-
-    // Wrap raw scanlines in valid zlib stream with stored DEFLATE blocks.
-    let mut zlib = Vec::with_capacity(raw.len() + 16);
-    zlib.push(0x78); // CMF: DEFLATE, 32K window
-    zlib.push(0x01); // FLG: no dict, check bits valid (0x7801 % 31 == 0)
-    let mut offset = 0usize;
-    while offset < raw.len() || raw.is_empty() {
-        let chunk_len = (raw.len() - offset).min(65_535);
-        let is_final = offset + chunk_len >= raw.len();
-        zlib.push(u8::from(is_final)); // BFINAL | BTYPE=00
-        let len_u16 = chunk_len as u16;
-        zlib.extend_from_slice(&len_u16.to_le_bytes());
-        zlib.extend_from_slice(&(!len_u16).to_le_bytes());
-        zlib.extend_from_slice(&raw[offset..offset + chunk_len]);
-        offset += chunk_len;
-        if is_final {
-            break;
-        }
-    }
-    zlib.extend_from_slice(&adler32(&raw).to_be_bytes());
-
     let mut out = Vec::new();
-    out.extend_from_slice(b"\x89PNG\r\n\x1a\n");
-
-    let mut ihdr = Vec::with_capacity(13);
-    ihdr.extend_from_slice(&width.to_be_bytes());
-    ihdr.extend_from_slice(&height.to_be_bytes());
-    ihdr.push(8); // bit depth
-    ihdr.push(6); // RGBA
-    ihdr.push(0); // compression
-    ihdr.push(0); // filter
-    ihdr.push(0); // interlace
-    push_png_chunk(&mut out, b"IHDR", &ihdr);
-    push_png_chunk(&mut out, b"IDAT", &zlib);
-    push_png_chunk(&mut out, b"IEND", &[]);
+    let encoder = PngEncoder::new(&mut out);
+    let _ = encoder.write_image(rgba, width, height, ColorType::Rgba8.into());
     out
 }
 
-fn push_png_chunk(out: &mut Vec<u8>, chunk_type: &[u8; 4], data: &[u8]) {
-    out.extend_from_slice(&(data.len() as u32).to_be_bytes());
-    let crc_start = out.len();
-    out.extend_from_slice(chunk_type);
-    out.extend_from_slice(data);
-    let crc = crc32_png(&out[crc_start..]);
-    out.extend_from_slice(&crc.to_be_bytes());
+/// Encodes an RGB8 buffer (`width * height * 3` bytes) into a standards-compliant JPEG
+/// (useful for tests and browser-frame roundtrip verification).
+#[must_use]
+pub fn encode_rgb_jpeg(width: u32, height: u32, rgb: &[u8]) -> Vec<u8> {
+    let mut out = Vec::new();
+    let mut encoder = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 95);
+    let _ = encoder.encode(rgb, width, height, ColorType::Rgb8.into());
+    out
+}
+
+/// Encodes an RGBA8 buffer (`width * height * 4` bytes) into a standards-compliant BMP.
+#[must_use]
+pub fn encode_rgba_bmp(width: u32, height: u32, rgba: &[u8]) -> Vec<u8> {
+    let mut out = Vec::new();
+    let mut encoder = image::codecs::bmp::BmpEncoder::new(&mut out);
+    let _ = encoder.encode(rgba, width, height, ColorType::Rgba8.into());
+    out
 }

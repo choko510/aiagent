@@ -31,7 +31,8 @@ use crate::worker::{
 };
 use client_core::{
     Action, AppState, ApprovalStatus, AttachmentDraft, AttachmentUploadStatus, AuthStatus, Effect,
-    ObserveFreshness, PrimarySection, RightPanel, SecretString, TakeoverTrustedState, reduce,
+    ObserveFrameMeta, ObserveFreshness, PrimarySection, RightPanel, SecretString,
+    TakeoverTrustedState, reduce,
 };
 use client_mobile_shell::MobilePlatform;
 use client_mobile_shell::customization_v2::MobileCustomizationV2State;
@@ -210,6 +211,52 @@ pub enum AndroidCommand {
     OpenObservePanel {
         session_id: String,
         task_id: String,
+    },
+    /// Queries server `GET /v1/browser/sessions/{id}/live-observation` capability.
+    ObserveCheckStatus {
+        session_id: String,
+    },
+    /// Starts live Browser Observe after verifying server capability & creating subscription.
+    ObserveStart {
+        session_id: String,
+    },
+    /// Switches the observed browser tab on the backend.
+    ObserveSwitchTab {
+        session_id: String,
+        tab_id: String,
+    },
+    /// Closes the active Browser Observe WS and subscription and wipes frames immediately.
+    ObserveClose {
+        session_id: String,
+    },
+    /// Requests human takeover handoff on the observed browser session.
+    ObserveTakeoverStart {
+        session_id: String,
+        #[serde(default)]
+        reason: Option<String>,
+    },
+    /// Sends human input during an active takeover lease.
+    ObserveTakeoverInput {
+        session_id: String,
+        kind: String,
+        #[serde(default)]
+        x: Option<i32>,
+        #[serde(default)]
+        y: Option<i32>,
+        #[serde(default)]
+        text: Option<String>,
+        #[serde(default)]
+        key: Option<String>,
+        #[serde(default)]
+        delta_x: Option<i32>,
+        #[serde(default)]
+        delta_y: Option<i32>,
+        #[serde(default)]
+        url: Option<String>,
+    },
+    /// Hands browser control back to the agent and releases the takeover lease.
+    ObserveTakeoverHandback {
+        session_id: String,
     },
     CloseRightPanel,
     ValidateSurface {
@@ -554,6 +601,10 @@ pub struct AndroidAppSession {
     next_upload_seq: u64,
     last_outcome_unknown: bool,
     sse_cancel_flag: Arc<AtomicBool>,
+    observe_cancel_flag: Arc<AtomicBool>,
+    active_observe_session_id: Option<String>,
+    active_observe_subscription_id: Option<String>,
+    active_observe_lease_id: Option<String>,
     worker: AndroidTransportWorker,
 }
 
@@ -608,6 +659,10 @@ impl AndroidAppSession {
             next_upload_seq: 1,
             last_outcome_unknown: false,
             sse_cancel_flag: Arc::new(AtomicBool::new(false)),
+            observe_cancel_flag: Arc::new(AtomicBool::new(false)),
+            active_observe_session_id: None,
+            active_observe_subscription_id: None,
+            active_observe_lease_id: None,
             worker: AndroidTransportWorker::spawn(),
         }
     }
@@ -789,7 +844,10 @@ impl AndroidAppSession {
     pub fn on_background(&mut self) -> AndroidLifecycleReport {
         self.cancel_active_sse_stream();
         self.cancel_all_active_uploads();
+        self.observe_cancel_flag.store(true, Ordering::SeqCst);
         self.observe_ws_connected = false;
+        self.active_observe_subscription_id = None;
+        self.active_observe_lease_id = None;
         self.state.browser_observe.on_app_backgrounded();
         self.state.browser_observe.freshness = ObserveFreshness::Disconnected;
         let _ = self.dispatch_core(Action::AppBackgrounded);
@@ -998,7 +1056,10 @@ impl AndroidAppSession {
                     self.cancel_active_sse_stream();
                 }
                 Effect::CloseBrowserObserveSocket => {
+                    self.observe_cancel_flag.store(true, Ordering::SeqCst);
                     self.observe_ws_connected = false;
+                    self.active_observe_subscription_id = None;
+                    self.active_observe_lease_id = None;
                     self.state.browser_observe.wipe();
                 }
                 Effect::PurgeSecretStore | Effect::PurgeKvPrefix { .. } => {
@@ -1486,13 +1547,205 @@ impl AndroidAppSession {
                 session_id,
                 task_id,
             } => {
+                self.active_observe_session_id = Some(session_id.clone());
                 let effects = self.dispatch_core(Action::OpenRightPanel {
                     panel: RightPanel::BrowserObserve {
-                        session_id,
+                        session_id: session_id.clone(),
                         task_id,
                     },
                 });
+                if !self.requires_reauth
+                    && matches!(self.state.session.status, AuthStatus::Authenticated)
+                    && self.backend_origin.is_some()
+                {
+                    let _ = self.worker.send(WorkerCommand::ObserveCheckStatus {
+                        session_epoch: self.state.session.scope.session_epoch,
+                        identity: self.identity.clone(),
+                        session_id,
+                    });
+                }
                 self.ok_response(true, effects.len())
+            }
+            AndroidCommand::ObserveCheckStatus { session_id } => {
+                if self.requires_reauth
+                    || !matches!(self.state.session.status, AuthStatus::Authenticated)
+                    || self.backend_origin.is_none()
+                {
+                    return self.err_response(
+                        "authenticated session and backend origin required for Observe status"
+                            .to_owned(),
+                    );
+                }
+                self.active_observe_session_id = Some(session_id.clone());
+                match self.worker.send(WorkerCommand::ObserveCheckStatus {
+                    session_epoch: self.state.session.scope.session_epoch,
+                    identity: self.identity.clone(),
+                    session_id,
+                }) {
+                    Ok(()) => self.ok_response(true, 1),
+                    Err(err) => self.err_response(err),
+                }
+            }
+            AndroidCommand::ObserveStart { session_id } => {
+                if self.requires_reauth
+                    || !matches!(self.state.session.status, AuthStatus::Authenticated)
+                    || self.backend_origin.is_none()
+                {
+                    return self.err_response(
+                        "authenticated session and backend origin required to start Observe"
+                            .to_owned(),
+                    );
+                }
+                self.observe_cancel_flag.store(true, Ordering::SeqCst);
+                let cancel_flag = Arc::new(AtomicBool::new(false));
+                self.observe_cancel_flag = Arc::clone(&cancel_flag);
+                self.active_observe_session_id = Some(session_id.clone());
+                match self.worker.send(WorkerCommand::ObserveStart {
+                    session_epoch: self.state.session.scope.session_epoch,
+                    identity: self.identity.clone(),
+                    session_id,
+                    cancel_flag,
+                }) {
+                    Ok(()) => self.ok_response(true, 1),
+                    Err(err) => self.err_response(err),
+                }
+            }
+            AndroidCommand::ObserveSwitchTab { session_id, tab_id } => {
+                if self.requires_reauth
+                    || !matches!(self.state.session.status, AuthStatus::Authenticated)
+                    || self.backend_origin.is_none()
+                {
+                    return self.err_response(
+                        "authenticated session required to switch Observe tab".to_owned(),
+                    );
+                }
+                let Some(subscription_id) = self.active_observe_subscription_id.clone() else {
+                    return self.err_response(
+                        "active observe subscription required to switch tab".to_owned(),
+                    );
+                };
+                match self.worker.send(WorkerCommand::ObserveSwitchTab {
+                    session_epoch: self.state.session.scope.session_epoch,
+                    identity: self.identity.clone(),
+                    session_id,
+                    subscription_id,
+                    tab_id,
+                }) {
+                    Ok(()) => self.ok_response(true, 1),
+                    Err(err) => self.err_response(err),
+                }
+            }
+            AndroidCommand::ObserveClose { session_id } => {
+                self.observe_cancel_flag.store(true, Ordering::SeqCst);
+                self.observe_ws_connected = false;
+                let sub_id = self.active_observe_subscription_id.take();
+                self.active_observe_lease_id = None;
+                self.state.browser_observe.wipe();
+                self.state.browser_observe.freshness = ObserveFreshness::Disconnected;
+                let _ = self.worker.send(WorkerCommand::ObserveClose {
+                    session_epoch: self.state.session.scope.session_epoch,
+                    identity: self.identity.clone(),
+                    session_id,
+                    subscription_id: sub_id,
+                });
+                self.ok_response(true, 1)
+            }
+            AndroidCommand::ObserveTakeoverStart { session_id, reason } => {
+                if self.requires_reauth
+                    || !matches!(self.state.session.status, AuthStatus::Authenticated)
+                    || self.backend_origin.is_none()
+                {
+                    return self.err_response(
+                        "authenticated session required for browser takeover".to_owned(),
+                    );
+                }
+                if self.state.browser_observe.production_hard_off {
+                    return self.err_response(
+                        "browser observation must be enabled by server capability before takeover"
+                            .to_owned(),
+                    );
+                }
+                self.state.browser_observe.takeover = TakeoverTrustedState::Requested {
+                    session_id: session_id.clone(),
+                };
+                match self.worker.send(WorkerCommand::ObserveTakeoverStart {
+                    session_epoch: self.state.session.scope.session_epoch,
+                    identity: self.identity.clone(),
+                    session_id,
+                    reason,
+                }) {
+                    Ok(()) => self.ok_response(true, 1),
+                    Err(err) => self.err_response(err),
+                }
+            }
+            AndroidCommand::ObserveTakeoverInput {
+                session_id,
+                kind,
+                x,
+                y,
+                text,
+                key,
+                delta_x,
+                delta_y,
+                url,
+            } => {
+                if self.requires_reauth
+                    || !matches!(self.state.session.status, AuthStatus::Authenticated)
+                    || self.backend_origin.is_none()
+                {
+                    return self.err_response(
+                        "authenticated session required for takeover input".to_owned(),
+                    );
+                }
+                let Some(lease_id) = self.active_observe_lease_id.clone() else {
+                    return self.err_response(
+                        "active human takeover lease required before sending input".to_owned(),
+                    );
+                };
+                let input = client_transport::observe_ws::TakeoverInputRequestDto {
+                    lease_id,
+                    kind,
+                    x: x.map(f64::from),
+                    y: y.map(f64::from),
+                    selector: None,
+                    text,
+                    key,
+                    delta_x,
+                    delta_y,
+                    url,
+                    sensitive: false,
+                    sequence: None,
+                    idempotency_key: None,
+                };
+                match self.worker.send(WorkerCommand::ObserveTakeoverInput {
+                    session_epoch: self.state.session.scope.session_epoch,
+                    identity: self.identity.clone(),
+                    session_id,
+                    input,
+                }) {
+                    Ok(()) => self.ok_response(true, 1),
+                    Err(err) => self.err_response(err),
+                }
+            }
+            AndroidCommand::ObserveTakeoverHandback { session_id } => {
+                if self.requires_reauth
+                    || !matches!(self.state.session.status, AuthStatus::Authenticated)
+                    || self.backend_origin.is_none()
+                {
+                    return self.err_response(
+                        "authenticated session required for takeover handback".to_owned(),
+                    );
+                }
+                let lease_id = self.active_observe_lease_id.clone();
+                match self.worker.send(WorkerCommand::ObserveTakeoverHandback {
+                    session_epoch: self.state.session.scope.session_epoch,
+                    identity: self.identity.clone(),
+                    session_id,
+                    lease_id,
+                }) {
+                    Ok(()) => self.ok_response(true, 1),
+                    Err(err) => self.err_response(err),
+                }
             }
             AndroidCommand::CloseRightPanel => {
                 let effects = self.dispatch_core(Action::CloseRightPanel);
@@ -3105,9 +3358,243 @@ impl AndroidAppSession {
                         outcome_unknown: false,
                     });
                 }
+                WorkerEvent::ObserveStatusLoaded {
+                    session_epoch,
+                    session_id,
+                    status,
+                    ..
+                } => {
+                    if session_epoch != current_epoch {
+                        continue;
+                    }
+                    if status.observation_available {
+                        self.state.browser_observe.production_hard_off = false;
+                        let task_id = self
+                            .state
+                            .browser_observe
+                            .scoped_task_id
+                            .clone()
+                            .unwrap_or_else(|| session_id.clone());
+                        let sub_id = self
+                            .active_observe_subscription_id
+                            .clone()
+                            .unwrap_or_default();
+                        self.state.browser_observe.bind_scope(
+                            task_id,
+                            session_id.clone(),
+                            sub_id,
+                            self.state.session.scope.revocation_epoch,
+                        );
+                    } else {
+                        self.state.browser_observe.production_hard_off = true;
+                        self.state.browser_observe.wipe();
+                        self.observe_ws_connected = false;
+                    }
+                    summaries.push(AndroidPolledEventSummary {
+                        kind: "observe_status_loaded".to_owned(),
+                        detail: Some(format!("available={}", status.observation_available)),
+                        outcome_unknown: false,
+                    });
+                }
+                WorkerEvent::ObserveSubscribed {
+                    session_epoch,
+                    session_id,
+                    subscription_id,
+                    stream_generation,
+                    ..
+                } => {
+                    if session_epoch != current_epoch {
+                        continue;
+                    }
+                    self.active_observe_session_id = Some(session_id.clone());
+                    self.active_observe_subscription_id = Some(subscription_id.clone());
+                    let task_id = self
+                        .state
+                        .browser_observe
+                        .scoped_task_id
+                        .clone()
+                        .unwrap_or_else(|| session_id.clone());
+                    self.state.browser_observe.bind_scope(
+                        task_id,
+                        session_id,
+                        subscription_id.clone(),
+                        self.state.session.scope.revocation_epoch,
+                    );
+                    // HTTP 201 alone is NOT Live; wait for first valid frame.
+                    self.state.browser_observe.freshness = ObserveFreshness::Stale;
+                    summaries.push(AndroidPolledEventSummary {
+                        kind: "observe_subscribed".to_owned(),
+                        detail: Some(format!("{subscription_id}:gen={stream_generation}")),
+                        outcome_unknown: false,
+                    });
+                }
+                WorkerEvent::ObserveBinaryFrame {
+                    session_epoch,
+                    session_id,
+                    frame,
+                    ..
+                } => {
+                    if session_epoch != current_epoch {
+                        continue;
+                    }
+                    if frame.meta.privacy_blocked
+                        || frame
+                            .meta
+                            .revocation_epoch
+                            .is_some_and(|e| e > self.state.session.scope.revocation_epoch)
+                    {
+                        self.state.browser_observe.wipe();
+                        self.observe_ws_connected = false;
+                        self.state.browser_observe.freshness = ObserveFreshness::Disconnected;
+                        summaries.push(AndroidPolledEventSummary {
+                            kind: "observe_frame_wiped".to_owned(),
+                            detail: Some("privacy_or_revocation".to_owned()),
+                            outcome_unknown: false,
+                        });
+                    } else {
+                        self.observe_ws_connected = true;
+                        let task_id = self
+                            .state
+                            .browser_observe
+                            .scoped_task_id
+                            .clone()
+                            .unwrap_or_else(|| session_id.clone());
+                        let meta = ObserveFrameMeta {
+                            session_id: frame.meta.session_id,
+                            subscription_id: frame.meta.subscription_id,
+                            tab_id: frame.meta.tab_id.unwrap_or_default(),
+                            frame_seq: frame.meta.frame_seq,
+                            captured_at: frame.meta.captured_at.unwrap_or_default(),
+                            width: frame.meta.width,
+                            height: frame.meta.height,
+                            mime_type: frame.meta.mime_type,
+                            session_generation: frame.meta.session_generation,
+                            page_generation: frame.meta.page_generation,
+                            safe_origin: frame.meta.safe_origin,
+                        };
+                        let effects = self.dispatch_core(Action::BrowserObserveFrameReceived {
+                            session_epoch,
+                            task_id,
+                            revocation_epoch: self.state.session.scope.revocation_epoch,
+                            meta,
+                            bytes: frame.image_bytes,
+                        });
+                        self.execute_effects(&effects, 0);
+                        summaries.push(AndroidPolledEventSummary {
+                            kind: "observe_binary_frame".to_owned(),
+                            detail: Some(format!("seq={}", frame.meta.frame_seq)),
+                            outcome_unknown: false,
+                        });
+                    }
+                }
+                WorkerEvent::ObserveStatusFrame {
+                    session_epoch,
+                    status_json,
+                    ..
+                } => {
+                    if session_epoch != current_epoch {
+                        continue;
+                    }
+                    let should_wipe = serde_json::from_str::<serde_json::Value>(&status_json)
+                        .map(|v| {
+                            let st = v
+                                .get("status")
+                                .or_else(|| v.get("state"))
+                                .and_then(serde_json::Value::as_str)
+                                .unwrap_or("");
+                            let priv_blocked = v
+                                .get("privacyBlocked")
+                                .and_then(serde_json::Value::as_bool)
+                                .unwrap_or(false);
+                            let wipe_frame = v
+                                .get("wipeFrame")
+                                .and_then(serde_json::Value::as_bool)
+                                .unwrap_or(false);
+                            priv_blocked
+                                || wipe_frame
+                                || matches!(
+                                    st,
+                                    "PRIVACY_BLOCKED" | "REVOKED" | "DISCONNECTED" | "CLOSED"
+                                )
+                        })
+                        .unwrap_or(true); // Fail-closed on unparseable status JSON
+                    if should_wipe {
+                        self.state.browser_observe.wipe();
+                        self.observe_ws_connected = false;
+                        self.state.browser_observe.freshness = ObserveFreshness::Disconnected;
+                    }
+                    summaries.push(AndroidPolledEventSummary {
+                        kind: "observe_status_frame".to_owned(),
+                        detail: Some(if should_wipe {
+                            "wiped".to_owned()
+                        } else {
+                            "ok".to_owned()
+                        }),
+                        outcome_unknown: false,
+                    });
+                }
+                WorkerEvent::ObserveWsDisconnected {
+                    session_epoch,
+                    reason,
+                    ..
+                } => {
+                    if session_epoch != current_epoch {
+                        continue;
+                    }
+                    self.observe_ws_connected = false;
+                    self.active_observe_subscription_id = None;
+                    self.state.browser_observe.wipe();
+                    self.state.browser_observe.freshness = ObserveFreshness::Disconnected;
+                    summaries.push(AndroidPolledEventSummary {
+                        kind: "observe_ws_disconnected".to_owned(),
+                        detail: Some(reason),
+                        outcome_unknown: false,
+                    });
+                }
+                WorkerEvent::ObserveTabSwitched {
+                    session_epoch,
+                    tab_id,
+                    ..
+                } => {
+                    if session_epoch != current_epoch {
+                        continue;
+                    }
+                    summaries.push(AndroidPolledEventSummary {
+                        kind: "observe_tab_switched".to_owned(),
+                        detail: Some(tab_id),
+                        outcome_unknown: false,
+                    });
+                }
+                WorkerEvent::ObserveTakeoverUpdated {
+                    session_epoch,
+                    session_id,
+                    lease_id,
+                    active,
+                    detail,
+                    ..
+                } => {
+                    if session_epoch != current_epoch {
+                        continue;
+                    }
+                    if active {
+                        self.active_observe_lease_id = lease_id;
+                        self.state.browser_observe.takeover =
+                            TakeoverTrustedState::Active { session_id };
+                    } else {
+                        self.active_observe_lease_id = None;
+                        self.state.browser_observe.takeover = TakeoverTrustedState::Idle;
+                    }
+                    summaries.push(AndroidPolledEventSummary {
+                        kind: "observe_takeover_updated".to_owned(),
+                        detail: Some(detail),
+                        outcome_unknown: false,
+                    });
+                }
                 WorkerEvent::LoggedOut { .. } => {
                     self.sse_connected = false;
                     self.observe_ws_connected = false;
+                    self.active_observe_subscription_id = None;
+                    self.active_observe_lease_id = None;
                     summaries.push(AndroidPolledEventSummary {
                         kind: "logged_out".to_owned(),
                         detail: None,

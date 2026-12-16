@@ -579,6 +579,17 @@ impl ObserveSubscriptionLifecycle {
         self.freshness = ObserveFreshness::Disconnected;
     }
 
+    /// Marks the observation stream live and resets the reconnect counter ONLY after
+    /// a successful WebSocket handshake and receipt of a valid frame or LIVE status.
+    pub fn on_stream_live(&mut self, current_session_epoch: u64) -> bool {
+        if self.session_epoch != current_session_epoch {
+            return false;
+        }
+        self.reconnect_attempt = 0;
+        self.freshness = ObserveFreshness::Live;
+        true
+    }
+
     /// Creates a new Browser Live Observation subscription via `POST /v1/browser/sessions/{id}/observations`
     /// and returns a ready-to-dial [`ObserveConnectRequest`] (ticket passed via subprotocol header, never query).
     #[allow(clippy::too_many_arguments)]
@@ -606,8 +617,10 @@ impl ObserveSubscriptionLifecycle {
         self.active_tab_id = Some(created.tab_id.clone());
         self.session_generation = created.session_generation;
         self.page_generation = created.page_generation;
-        self.reconnect_attempt = 0;
-        self.freshness = ObserveFreshness::Live;
+        // HTTP 201 only mints a subscription ticket; stream is NOT Live until WS handshake
+        // + first valid frame/LIVE status, and reconnect_attempt is NOT reset here so repeated
+        // HTTP-201 + WS-failure loops remain strictly bounded by max_attempts.
+        self.freshness = ObserveFreshness::Stale;
 
         Ok(ObserveConnectRequest {
             ws_url,
@@ -678,6 +691,10 @@ impl ObserveSubscriptionLifecycle {
         let delay = policy.delay_for_attempt(self.reconnect_attempt);
         self.reconnect_attempt = self.reconnect_attempt.saturating_add(1);
         let tab_id = self.active_tab_id.clone();
+        // Best-effort close previous subscription before minting a new one to prevent duplicate streams.
+        if let Some(prev_sub_id) = self.subscription_id.take() {
+            let _ = client.close_observation(&session_id, &prev_sub_id);
+        }
         let req = self.create_subscription(
             client,
             &session_id,
@@ -785,6 +802,94 @@ impl ObserveSubscriptionLifecycle {
         self.freshness = ObserveFreshness::Disconnected;
         Ok(resp)
     }
+}
+
+/// Streams Browser Live Observation frames over production TLS WebSocket (`wss://`, or loopback
+/// `ws://` when `allow-loopback-http` is enabled) via `client_transport::observe_ws_client`.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn stream_observe_ws_production<F>(
+    policy: ObservePolicy,
+    request: &ObserveConnectRequest,
+    session_epoch: u64,
+    control: &ObserveStreamControl,
+    expected_origin: Option<client_transport::ProductOrigin>,
+    test_extra_ca_pem: Option<Vec<u8>>,
+    mut emit_action: F,
+) -> Result<(), TransportError>
+where
+    F: FnMut(Action),
+{
+    let _ = prepare_observe_handshake(policy, request)?;
+
+    let mut decoder =
+        ObserveFrameDecoder::new(DEFAULT_MAX_OBSERVE_FRAME_BYTES, request.revocation_epoch);
+    let dial_cfg = client_transport::observe_ws_client::ObserveWsDialConfig {
+        expected_origin,
+        max_frame_bytes: DEFAULT_MAX_OBSERVE_FRAME_BYTES,
+        test_extra_ca_pem,
+        ..client_transport::observe_ws_client::ObserveWsDialConfig::default()
+    };
+
+    client_transport::observe_ws_client::stream_observe_ws(
+        &request.ws_url,
+        &request.ticket,
+        &dial_cfg,
+        || {},
+        || {
+            if control.is_cancelled() || !control.is_visible() {
+                return client_transport::observe_ws_client::ObserveWsPollControl::Cancel;
+            }
+            client_transport::observe_ws_client::ObserveWsPollControl::Continue
+        },
+        |incoming| {
+            if control.is_cancelled() {
+                return false;
+            }
+            match incoming {
+                client_transport::observe_ws_client::ObserveWsIncoming::Binary(payload) => {
+                    match decode_observe_binary_to_action(
+                        &mut decoder,
+                        session_epoch,
+                        &request.task_id,
+                        request.revocation_epoch,
+                        &payload,
+                    ) {
+                        Ok(action) => emit_action(action),
+                        Err((freshness, _reason)) => {
+                            emit_action(Action::BrowserObserveFreshnessChanged {
+                                session_epoch,
+                                freshness,
+                            });
+                            if matches!(
+                                freshness,
+                                ObserveFreshness::Revoked | ObserveFreshness::PrivacyBlocked
+                            ) {
+                                return false;
+                            }
+                        }
+                    }
+                }
+                client_transport::observe_ws_client::ObserveWsIncoming::Text(text) => {
+                    if let Ok(action) =
+                        decode_observe_status_to_action(&mut decoder, session_epoch, &text)
+                    {
+                        let should_stop = matches!(
+                            &action,
+                            Action::BrowserObserveFreshnessChanged {
+                                freshness: ObserveFreshness::Revoked,
+                                ..
+                            }
+                        );
+                        emit_action(action);
+                        if should_stop {
+                            return false;
+                        }
+                    }
+                }
+            }
+            true
+        },
+    )
 }
 
 #[cfg(test)]

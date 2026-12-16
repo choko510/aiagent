@@ -285,13 +285,26 @@ impl DesktopAppState {
 
         if is_live_mode && let Some(url) = &effective_server_url {
             live_sync_pending = true;
-            bridge.send(BridgeCommand::ConnectAndSync {
-                session_epoch: core.session.scope.session_epoch,
-                server_url: url.clone(),
-                bearer_token: cli.bearer_token.clone(),
-                cookie: cli.cookie.clone(),
-                csrf_token: cli.csrf_token.clone(),
-            });
+            let has_explicit_cli_creds = cli
+                .bearer_token
+                .as_deref()
+                .is_some_and(|v| !v.trim().is_empty())
+                || cli.cookie.as_deref().is_some_and(|v| !v.trim().is_empty());
+            if has_explicit_cli_creds {
+                bridge.send(BridgeCommand::ConnectAndSync {
+                    session_epoch: core.session.scope.session_epoch,
+                    server_url: url.clone(),
+                    bearer_token: cli.bearer_token.clone(),
+                    cookie: cli.cookie.clone(),
+                    csrf_token: cli.csrf_token.clone(),
+                });
+            } else {
+                bridge.send(BridgeCommand::RestoreSession {
+                    session_epoch: core.session.scope.session_epoch,
+                    server_url: url.clone(),
+                    profile_id: persisted.active_profile_id.clone(),
+                });
+            }
         }
 
         let mut chat_ui = ChatViewUiState::default();
@@ -436,6 +449,145 @@ impl DesktopAppState {
         }
     }
 
+    /// Drains Browser Live Observation & Takeover bridge events with strict `session_epoch` fencing
+    /// and feeds real binary frames / status frames into `self.observe_panel`.
+    pub fn poll_observe_events(&mut self, ctx: &egui::Context) {
+        use crate::product_bridge::ObserveBridgeEvent;
+        let obs_events = self.bridge.try_recv_observe_events();
+        for ev in obs_events {
+            let current_epoch = self.core.session.scope.session_epoch;
+            if is_stale_epoch(current_epoch, ev.session_epoch()) {
+                continue;
+            }
+            match ev {
+                ObserveBridgeEvent::StatusLoaded { status, .. } => {
+                    self.observe_panel.apply_server_capability(&status);
+                    if status.observation_available
+                        && self.observe_panel.active_subscription_id.is_none()
+                    {
+                        let task_id = status
+                            .task_id
+                            .clone()
+                            .or_else(|| self.observe_panel.scoped_task_id.clone())
+                            .unwrap_or_else(|| status.session_id.clone());
+                        self.bridge.send(BridgeCommand::ObserveStart {
+                            session_epoch: current_epoch,
+                            session_id: status.session_id,
+                            task_id,
+                            tab_id: status.active_tab_id,
+                            fps: None,
+                            format: Some("jpeg".to_string()),
+                            idempotency_key: None,
+                        });
+                    }
+                }
+                ObserveBridgeEvent::SubscriptionStarted {
+                    session_id,
+                    subscription_id,
+                    tab_id,
+                    ..
+                } => {
+                    self.observe_panel.active_session_id = Some(session_id);
+                    self.observe_panel.active_subscription_id = Some(subscription_id);
+                    self.observe_panel.active_tab_id = Some(tab_id);
+                    self.observe_panel.freshness = crate::observe_panel::ObserveFreshness::Stale;
+                }
+                ObserveBridgeEvent::BinaryFrame { raw_frame, .. } => {
+                    let task_id = self
+                        .observe_panel
+                        .scoped_task_id
+                        .clone()
+                        .unwrap_or_default();
+                    let _ = self
+                        .observe_panel
+                        .ingest_ws_binary_frame(ctx, &task_id, &raw_frame);
+                }
+                ObserveBridgeEvent::StatusFrame { status_json, .. } => {
+                    self.observe_panel.ingest_ws_status_text(&status_json);
+                }
+                ObserveBridgeEvent::TabSwitched { response, .. } => {
+                    self.observe_panel.active_tab_id = Some(response.tab_id);
+                }
+                ObserveBridgeEvent::SubscriptionClosed { .. } => {
+                    self.observe_panel.active_subscription_id = None;
+                    self.observe_panel.wipe_texture_and_bytes();
+                    self.observe_panel.freshness =
+                        crate::observe_panel::ObserveFreshness::Disconnected;
+                }
+                ObserveBridgeEvent::TakeoverActive { response, .. } => {
+                    self.observe_panel.takeover =
+                        crate::observe_panel::TakeoverTrustedUiState::Active {
+                            task_id: self
+                                .observe_panel
+                                .scoped_task_id
+                                .clone()
+                                .unwrap_or_default(),
+                            ticket_id: String::new(),
+                            lease_id: response.lease_id,
+                            approval_id: String::new(),
+                            expires_at_ms: None,
+                        };
+                    self.observe_panel.wipe_texture_and_bytes();
+                    self.observe_panel.freshness = crate::observe_panel::ObserveFreshness::Paused;
+                    self.status_notice = "Human Takeover lease active.".to_string();
+                }
+                ObserveBridgeEvent::TakeoverInputApplied { response, .. } => {
+                    self.status_notice = format!(
+                        "Takeover input {}: accepted={}",
+                        response.status, response.accepted
+                    );
+                }
+                ObserveBridgeEvent::TakeoverHandedBack { .. } => {
+                    self.observe_panel.takeover =
+                        crate::observe_panel::TakeoverTrustedUiState::Idle;
+                    self.status_notice = "Human Takeover handed back to agent.".to_string();
+                }
+                ObserveBridgeEvent::WsDisconnected { reason, .. } => {
+                    self.observe_panel.wipe_texture_and_bytes();
+                    self.observe_panel.freshness =
+                        crate::observe_panel::ObserveFreshness::Disconnected;
+                    self.observe_panel.last_error = Some(reason);
+                }
+            }
+        }
+    }
+
+    /// Switches active server or workspace profile through `BridgeCommand::SwitchServerOrWorkspace`,
+    /// bumping `session_epoch`, wiping observe textures, and isolating credentials.
+    pub fn switch_server_or_workspace(
+        &mut self,
+        server_url: String,
+        profile_id: Option<String>,
+        purge_previous_credentials: bool,
+    ) {
+        self.core.session.scope.session_epoch =
+            self.core.session.scope.session_epoch.saturating_add(1);
+        let epoch = self.core.session.scope.session_epoch;
+        self.active_server_url = Some(server_url.clone());
+        self.observe_panel.reset_fail_closed();
+        self.live_sync_pending = true;
+        self.bridge.send(BridgeCommand::SwitchServerOrWorkspace {
+            session_epoch: epoch,
+            server_url,
+            profile_id,
+            purge_previous_credentials,
+        });
+    }
+
+    /// Requests an authenticated logout, bumping `session_epoch`, wiping observe textures,
+    /// and sending `BridgeCommand::Logout` to revoke server session and purge OS `SecretStore`.
+    pub fn request_logout(&mut self) {
+        self.core.session.scope.session_epoch =
+            self.core.session.scope.session_epoch.saturating_add(1);
+        let epoch = self.core.session.scope.session_epoch;
+        self.last_bearer_token = None;
+        self.chat_ui.login_token.clear();
+        self.observe_panel.reset_fail_closed();
+        self.bridge.send(BridgeCommand::Logout {
+            session_epoch: epoch,
+        });
+    }
+
     fn handle_bridge_event(&mut self, ev: BridgeEvent) {
         match ev {
             BridgeEvent::LiveSyncCompleted {
@@ -553,7 +705,10 @@ impl DesktopAppState {
                     self.studio_v2.apply_server_error(&message);
                     self.platform_v2_shell.sync_from_controller(&self.studio_v2);
                 }
-                if matches!(context.as_str(), "sync" | "connect" | "login_sync") {
+                if matches!(
+                    context.as_str(),
+                    "sync" | "connect" | "login_sync" | "restore_session" | "restore_session_store"
+                ) {
                     self.live_sync_pending = false;
                     self.clear_live_projection_on_failure();
                     self.shell_state.auth_status = AuthStatus::NeedsReauth {
@@ -1703,11 +1858,20 @@ impl DesktopAppState {
                 self.status_notice = message;
             }
             Effect::CloseBrowserObserveSocket => {
+                if let (Some(sid), Some(sub_id)) = (
+                    self.observe_panel.active_session_id.clone(),
+                    self.observe_panel.active_subscription_id.clone(),
+                ) {
+                    self.bridge.send(BridgeCommand::ObserveClose {
+                        session_epoch: self.core.session.scope.session_epoch,
+                        session_id: sid,
+                        subscription_id: sub_id,
+                    });
+                }
                 self.observe_panel.wipe_texture_and_bytes();
             }
             Effect::PurgeSecretStore => {
-                self.last_bearer_token = None;
-                self.chat_ui.login_token.clear();
+                self.request_logout();
                 self.privacy_state = PrivacyViewModelState::new();
                 self.privacy_draft = SettingsPrivacyDraft::default();
                 self.last_privacy_events = SettingsPrivacyEvents::default();
@@ -2032,6 +2196,7 @@ impl DesktopAppState {
     pub fn render_ui(&mut self, ui: &mut egui::Ui) -> FrameTelemetry {
         self.poll_live_sync();
         let ctx = ui.ctx().clone();
+        self.poll_observe_events(&ctx);
         let _ = self.device_panel.drain_ui_events(&ctx, 16);
         let now_ms = self.now_ms();
         let mut telemetry = FrameTelemetry::default();
@@ -2370,8 +2535,17 @@ impl DesktopAppState {
                                     });
                                 }
                                 ActivityPanelAction::OpenObserve { task_id } => {
+                                    let sid = self
+                                        .observe_panel
+                                        .active_session_id
+                                        .clone()
+                                        .unwrap_or_else(|| task_id.clone());
                                     self.observe_panel.bind_task_scope(task_id, self.studio.revocation_epoch);
                                     self.center_view = CenterView::Observe;
+                                    self.bridge.send(BridgeCommand::ObserveCheckStatus {
+                                        session_epoch: self.core.session.scope.session_epoch,
+                                        session_id: sid,
+                                    });
                                 }
                                 ActivityPanelAction::SelectRun { .. } => {}
                             }
@@ -2392,10 +2566,75 @@ impl DesktopAppState {
                     }
                     CenterView::Observe => {
                         let obs_tel = render_observe_panel(ui, &mut self.observe_panel, &self.invariants);
+                        let epoch = self.core.session.scope.session_epoch;
                         for act in obs_tel.actions {
-                            if let ObservePanelAction::RequestTakeover { .. } = act {
-                                self.status_notice =
-                                    "Browser Observe is read-only; takeover requires explicit backend confirmation.".to_string();
+                            match act {
+                                ObservePanelAction::ClientCommand(cmd) => {
+                                    self.bridge.send(BridgeCommand::ObserveControl {
+                                        session_epoch: epoch,
+                                        command: cmd,
+                                    });
+                                    if cmd == client_transport::ObserveClientCommand::Close
+                                        && let (Some(sid), Some(sub_id)) = (
+                                            self.observe_panel.active_session_id.clone(),
+                                            self.observe_panel.active_subscription_id.clone(),
+                                        )
+                                    {
+                                        self.bridge.send(BridgeCommand::ObserveClose {
+                                            session_epoch: epoch,
+                                            session_id: sid,
+                                            subscription_id: sub_id,
+                                        });
+                                    }
+                                }
+                                ObservePanelAction::SwitchTab {
+                                    session_id,
+                                    subscription_id,
+                                    tab_id,
+                                } => {
+                                    self.bridge.send(BridgeCommand::ObserveSwitchTab {
+                                        session_epoch: epoch,
+                                        session_id,
+                                        subscription_id,
+                                        tab_id,
+                                    });
+                                }
+                                ObservePanelAction::Reconnect { .. } => {
+                                    self.bridge.send(BridgeCommand::ObserveReconnect {
+                                        session_epoch: epoch,
+                                    });
+                                }
+                                ObservePanelAction::RequestTakeover { .. } => {
+                                    self.status_notice =
+                                        "Browser Observe is read-only; confirm Human Takeover approval to acquire control.".to_string();
+                                }
+                                ObservePanelAction::ConfirmTakeoverApproval { task_id, .. } => {
+                                    let sid = self
+                                        .observe_panel
+                                        .active_session_id
+                                        .clone()
+                                        .unwrap_or(task_id);
+                                    self.bridge.send(BridgeCommand::ObserveTakeoverStart {
+                                        session_epoch: epoch,
+                                        session_id: sid,
+                                        reason: "USER_CONFIRMED_TAKEOVER".to_string(),
+                                        ticket_ttl_seconds: None,
+                                        lease_ttl_seconds: None,
+                                    });
+                                }
+                                ObservePanelAction::ReleaseTakeover { task_id, .. }
+                                | ObservePanelAction::AbortTakeover { task_id } => {
+                                    let sid = self
+                                        .observe_panel
+                                        .active_session_id
+                                        .clone()
+                                        .unwrap_or(task_id);
+                                    self.bridge.send(BridgeCommand::ObserveTakeoverHandback {
+                                        session_epoch: epoch,
+                                        session_id: sid,
+                                        storage_state_attached: false,
+                                    });
+                                }
                             }
                         }
                     }
@@ -3100,6 +3339,13 @@ impl DesktopAppState {
                     }
                 }
                 ChatUiIntent::LoginWithServerAndToken { server_url, token } => {
+                    let switching_server = self
+                        .active_server_url
+                        .as_deref()
+                        .is_some_and(|prev| prev != server_url.as_str());
+                    if switching_server {
+                        self.switch_server_or_workspace(server_url.clone(), None, false);
+                    }
                     self.active_server_url = Some(server_url.clone());
                     self.device_panel
                         .sync_ui_identity(None, Some(server_url.clone()));

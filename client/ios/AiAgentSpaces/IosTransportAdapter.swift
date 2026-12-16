@@ -116,6 +116,8 @@ final class IosTransportAdapter: NSObject {
     typealias SseSubmitHandler = (_ sseEventJSON: String) -> Void
 
     private static let maxUploadChunkBytes = 2 * 1024 * 1024
+    private static let maxObserveWsFrameBytes = 2 * 1024 * 1024
+    private var activeObserveWsTask: URLSessionWebSocketTask?
     private static let forbiddenQueryTokenKeys: Set<String> = [
         "token",
         "access_token",
@@ -753,5 +755,92 @@ final class IosTransportAdapter: NSObject {
     private static func redactedErrorDescription(_ error: Error) -> String {
         let nsErr = error as NSError
         return "\(nsErr.domain)(\(nsErr.code))"
+    }
+
+    /// Connects an authenticated TLS `wss://` Browser Live Observation WebSocket using
+    /// Apple ATS/URLSession (`Sec-WebSocket-Protocol: aiagent-observe-v1, observe-ticket.<opaque>`).
+    func connectObserveWebSocket(
+        wsURLString: String,
+        ticket: String,
+        identity: TransportIdentity,
+        onBinaryFrame: @escaping (Data) -> Void,
+        onTextStatus: @escaping (String) -> Void,
+        onDisconnected: @escaping (String) -> Void
+    ) {
+        disconnectObserveWebSocket(reason: "replaced")
+        guard let url = URL(string: wsURLString),
+              url.scheme?.lowercased() == "wss",
+              !Self.containsForbiddenQueryToken(url: url),
+              let origin = Self.canonicalOrigin(for: url),
+              origin == identity.canonicalOrigin.replacingOccurrences(of: "https://", with: "wss://")
+                || origin.replacingOccurrences(of: "wss://", with: "https://") == identity.canonicalOrigin
+        else {
+            onDisconnected("invalid_observe_ws_origin_or_scheme")
+            return
+        }
+        guard !ticket.isEmpty,
+              ticket.unicodeScalars.allSatisfy({ $0.value > 0x20 && $0.value < 0x7F && $0 != "," })
+        else {
+            onDisconnected("invalid_observe_ws_ticket")
+            return
+        }
+
+        var request = URLRequest(url: url)
+        request.setValue("aiagent-observe-v1, observe-ticket.\(ticket)", forHTTPHeaderField: "Sec-WebSocket-Protocol")
+        let wsTask = urlSession.webSocketTask(with: request)
+        wsTask.maximumMessageSize = Self.maxObserveWsFrameBytes
+        activeObserveWsTask = wsTask
+        wsTask.resume()
+        receiveNextObserveMessage(
+            task: wsTask,
+            onBinaryFrame: onBinaryFrame,
+            onTextStatus: onTextStatus,
+            onDisconnected: onDisconnected
+        )
+    }
+
+    /// Immediately cancels and tears down any active Browser Live Observation WebSocket.
+    func disconnectObserveWebSocket(reason: String) {
+        if let task = activeObserveWsTask {
+            task.cancel(with: .normalClosure, reason: reason.data(using: .utf8))
+            activeObserveWsTask = nil
+        }
+    }
+
+    private func receiveNextObserveMessage(
+        task: URLSessionWebSocketTask,
+        onBinaryFrame: @escaping (Data) -> Void,
+        onTextStatus: @escaping (String) -> Void,
+        onDisconnected: @escaping (String) -> Void
+    ) {
+        task.receive { [weak self] result in
+            guard let self, self.activeObserveWsTask === task else { return }
+            switch result {
+            case .success(let message):
+                switch message {
+                case .data(let data):
+                    if data.count <= Self.maxObserveWsFrameBytes {
+                        onBinaryFrame(data)
+                    } else {
+                        self.disconnectObserveWebSocket(reason: "frame_too_large")
+                        onDisconnected("frame_too_large")
+                        return
+                    }
+                case .string(let text):
+                    onTextStatus(text)
+                @unknown default:
+                    break
+                }
+                self.receiveNextObserveMessage(
+                    task: task,
+                    onBinaryFrame: onBinaryFrame,
+                    onTextStatus: onTextStatus,
+                    onDisconnected: onDisconnected
+                )
+            case .failure(let error):
+                self.activeObserveWsTask = nil
+                onDisconnected(Self.redactedErrorDescription(error))
+            }
+        }
     }
 }

@@ -72,17 +72,38 @@ pub struct PersistedDesktopUiState {
     pub active_profile_id: Option<String>,
 }
 
-pub fn desktop_platform_secret_store() -> Option<Arc<dyn client_transport::SecretStore>> {
+/// Returns `(store, ephemeral_warning)`. On Windows, OS Credential Manager/DPAPI initialization
+/// failures are never silently hidden: `store` is `None` (ephemeral in-memory session only,
+/// never plaintext disk fallback) and `ephemeral_warning` carries the diagnostic reason.
+pub fn desktop_platform_secret_store_checked() -> (
+    Option<Arc<dyn client_transport::SecretStore>>,
+    Option<String>,
+) {
     #[cfg(target_os = "windows")]
     {
-        crate::windows_secret_store::create_windows_secret_store().ok()
+        match crate::windows_secret_store::create_windows_secret_store() {
+            Ok(store) => (Some(store), None),
+            Err(err) => (
+                None,
+                Some(format!(
+                    "Windows Credential Manager/DPAPI unavailable (ephemeral session only, no plaintext fallback): {err}"
+                )),
+            ),
+        }
     }
     #[cfg(not(target_os = "windows"))]
     {
-        Some(Arc::new(
-            client_transport::MemorySecretStore::desktop_fail_closed(),
-        ))
+        (
+            Some(Arc::new(
+                client_transport::MemorySecretStore::desktop_fail_closed(),
+            )),
+            None,
+        )
     }
+}
+
+pub fn desktop_platform_secret_store() -> Option<Arc<dyn client_transport::SecretStore>> {
+    desktop_platform_secret_store_checked().0
 }
 
 pub fn load_persisted_ui_state(dir: &Path) -> PersistedDesktopUiState {
@@ -445,6 +466,13 @@ pub enum BridgeCommand {
         session_id: String,
         storage_state_attached: bool,
     },
+    ObserveControl {
+        session_epoch: u64,
+        command: client_transport::ObserveClientCommand,
+    },
+    ObserveReconnect {
+        session_epoch: u64,
+    },
     Shutdown,
 }
 
@@ -476,6 +504,18 @@ impl std::fmt::Debug for BridgeCommand {
                 .field("server_url", server_url)
                 .field("token", &"[REDACTED]")
                 .field("ttl_seconds", ttl_seconds)
+                .finish(),
+            Self::ObserveControl {
+                session_epoch,
+                command,
+            } => f
+                .debug_struct("ObserveControl")
+                .field("session_epoch", session_epoch)
+                .field("command", command)
+                .finish(),
+            Self::ObserveReconnect { session_epoch } => f
+                .debug_struct("ObserveReconnect")
+                .field("session_epoch", session_epoch)
                 .finish(),
             Self::Shutdown => f.write_str("Shutdown"),
             _ => f.write_str("BridgeCommand(<redacted>)"),
@@ -788,6 +828,23 @@ pub enum ObserveBridgeEvent {
         session_epoch: u64,
         response: client_transport::observe_ws::TakeoverHandbackResponseDto,
     },
+    BinaryFrame {
+        session_epoch: u64,
+        session_id: String,
+        subscription_id: String,
+        raw_frame: Vec<u8>,
+    },
+    StatusFrame {
+        session_epoch: u64,
+        session_id: String,
+        subscription_id: String,
+        status_json: String,
+    },
+    WsDisconnected {
+        session_epoch: u64,
+        session_id: String,
+        reason: String,
+    },
 }
 
 impl ObserveBridgeEvent {
@@ -800,7 +857,10 @@ impl ObserveBridgeEvent {
             | Self::SubscriptionClosed { session_epoch, .. }
             | Self::TakeoverActive { session_epoch, .. }
             | Self::TakeoverInputApplied { session_epoch, .. }
-            | Self::TakeoverHandedBack { session_epoch, .. } => *session_epoch,
+            | Self::TakeoverHandedBack { session_epoch, .. }
+            | Self::BinaryFrame { session_epoch, .. }
+            | Self::StatusFrame { session_epoch, .. }
+            | Self::WsDisconnected { session_epoch, .. } => *session_epoch,
         }
     }
 }
@@ -893,8 +953,11 @@ impl ProductBridge {
 
     pub fn try_recv_events(&self) -> Vec<BridgeEvent> {
         let mut out = Vec::new();
+        let active_session_instance = self.identity_envelope().session_instance_id;
         while let Ok((ev_identity, ev)) = self.event_rx.try_recv() {
-            if self.verify_event_identity(&ev_identity).is_ok() {
+            let allow_revocation_notice = matches!(ev, BridgeEvent::Unauthenticated { .. })
+                && ev_identity.session_instance_id == active_session_instance;
+            if self.verify_event_identity(&ev_identity).is_ok() || allow_revocation_notice {
                 out.push(ev);
             }
         }
@@ -1002,15 +1065,27 @@ fn run_worker_loop(
     let mut client: Option<Arc<ProductClient>> = None;
     let mut v2_client: Option<Arc<CustomizationV2HttpClient>> = None;
     let mut active_sse_cancel: Option<Arc<AtomicBool>> = None;
+    let mut active_observe_ws_cancel: Option<Arc<AtomicBool>> = None;
+    let mut active_observe_cmd_tx: Option<mpsc::Sender<client_transport::ObserveClientCommand>> =
+        None;
     let mut active_profile_id: Option<String> = None;
     let mut observe_lifecycle = client_runtime::observe::ObserveSubscriptionLifecycle::new(0, 0);
+    let cancel_observe_stream =
+        |cancel_slot: &mut Option<Arc<AtomicBool>>,
+         cmd_slot: &mut Option<mpsc::Sender<client_transport::ObserveClientCommand>>| {
+            if let Some(cancel) = cancel_slot.take() {
+                cancel.store(true, Ordering::SeqCst);
+            }
+            *cmd_slot = None;
+        };
 
     while let Ok(cmd) = cmd_rx.recv() {
         let pending_revoke_epoch = event_tx.take_revoked_epoch();
         if pending_revoke_epoch > 0 {
             if let Some(cancel) = active_sse_cancel.take() {
-                cancel.store(true, Ordering::Relaxed);
+                cancel.store(true, Ordering::SeqCst);
             }
+            cancel_observe_stream(&mut active_observe_ws_cancel, &mut active_observe_cmd_tx);
             if let Some(c) = client.take() {
                 c.purge_credentials();
             }
@@ -1026,6 +1101,7 @@ fn run_worker_loop(
                 if let Some(cancel) = active_sse_cancel.take() {
                     cancel.store(true, Ordering::SeqCst);
                 }
+                cancel_observe_stream(&mut active_observe_ws_cancel, &mut active_observe_cmd_tx);
                 break;
             }
             BridgeCommand::CloseChannelSse => {
@@ -1078,9 +1154,13 @@ fn run_worker_loop(
                         } else if !matches!(v2_creds, AuthCredentials::None) {
                             let _ = c.set_credentials(v2_creds.clone());
                         }
+                        let effective_v2_creds = c.current_credentials();
                         v2_client = CustomizationV2HttpClient::new(
-                            ProductClientConfig::new(c.origin().clone(), v2_creds.clone()),
-                            v2_creds,
+                            ProductClientConfig::new(
+                                c.origin().clone(),
+                                effective_v2_creds.clone(),
+                            ),
+                            effective_v2_creds,
                         )
                         .ok()
                         .map(Arc::new);
@@ -2478,22 +2558,39 @@ fn run_worker_loop(
                 if let Some(cancel) = active_sse_cancel.take() {
                     cancel.store(true, Ordering::SeqCst);
                 }
+                cancel_observe_stream(&mut active_observe_ws_cancel, &mut active_observe_cmd_tx);
+                let mut logout_server_warning: Option<String> = None;
                 if let Some(c) = client.take() {
-                    let _ = c.logout();
+                    if let Err(err) = c.logout() {
+                        logout_server_warning = Some(format!(
+                            "Local credentials purged, but server session revocation failed: {err}"
+                        ));
+                    }
                     c.purge_credentials();
                     rotate_bridge_identity(&active_identity, c.origin().origin().to_owned());
                 } else {
-                    if let Some(ref store) = secret_store {
-                        let _ = client_transport::secret_store::purge_profile_credentials(
+                    if let Some(ref store) = secret_store
+                        && let Err(err) = client_transport::secret_store::purge_profile_credentials(
                             store.as_ref(),
                             active_profile_id.as_deref(),
-                        );
+                        )
+                    {
+                        logout_server_warning =
+                            Some(format!("OS credential store purge returned error: {err}"));
                     }
                     rotate_bridge_identity(&active_identity, String::new());
                 }
                 v2_client = None;
-                observe_lifecycle.on_session_epoch_changed(session_epoch.saturating_add(1));
-                min_session_epoch.fetch_max(session_epoch.saturating_add(1), Ordering::SeqCst);
+                let next_epoch = session_epoch.saturating_add(1);
+                observe_lifecycle.on_session_epoch_changed(next_epoch);
+                min_session_epoch.fetch_max(next_epoch, Ordering::SeqCst);
+                if let Some(warn_msg) = logout_server_warning {
+                    let _ = event_tx.send(BridgeEvent::Error {
+                        session_epoch,
+                        context: "logout_server_revoke".to_string(),
+                        message: warn_msg,
+                    });
+                }
                 let _ = event_tx.send(BridgeEvent::LoggedOut { session_epoch });
                 ctx.request_repaint();
             }
@@ -2530,8 +2627,48 @@ fn run_worker_loop(
                         active_profile_id = profile_id;
                         rotate_bridge_identity(&active_identity, c.origin().origin().to_owned());
                         observe_lifecycle.on_session_epoch_changed(session_epoch);
-                        match c.restore_credentials_from_store() {
+                        cancel_observe_stream(
+                            &mut active_observe_ws_cancel,
+                            &mut active_observe_cmd_tx,
+                        );
+                        let restored_res = match c.restore_credentials_from_store() {
+                            Ok(true) => Ok(true),
+                            Ok(false) if active_profile_id.is_some() => {
+                                // Bounded migration fallback for legacy unprofiled credentials on the exact same origin.
+                                let mut legacy_cfg = ProductClientConfig::new(
+                                    c.origin().clone(),
+                                    AuthCredentials::None,
+                                );
+                                legacy_cfg.redirect_policy =
+                                    client_transport::RedirectPolicy::Forbid;
+                                if let Ok(legacy_client) = ProductClient::with_secret_store(
+                                    legacy_cfg,
+                                    secret_store.clone(),
+                                ) && legacy_client
+                                    .restore_credentials_from_store()
+                                    .unwrap_or(false)
+                                {
+                                    let migrated = legacy_client.current_credentials();
+                                    let _ = c.set_credentials(migrated);
+                                    Ok(true)
+                                } else {
+                                    Ok(false)
+                                }
+                            }
+                            other => other,
+                        };
+                        match restored_res {
                             Ok(true) => {
+                                let restored_creds = c.current_credentials();
+                                v2_client = CustomizationV2HttpClient::new(
+                                    ProductClientConfig::new(
+                                        c.origin().clone(),
+                                        restored_creds.clone(),
+                                    ),
+                                    restored_creds,
+                                )
+                                .ok()
+                                .map(Arc::new);
                                 let c = Arc::new(c);
                                 match perform_full_sync(&c) {
                                     Ok(payload) => {
@@ -2630,10 +2767,15 @@ fn run_worker_loop(
                     secret_store.clone(),
                 ) {
                     Ok(mut c) => {
+                        cancel_observe_stream(
+                            &mut active_observe_ws_cancel,
+                            &mut active_observe_cmd_tx,
+                        );
                         if let Some(ref pid) = profile_id {
-                            let cfg =
+                            let mut cfg =
                                 ProductClientConfig::new(c.origin().clone(), AuthCredentials::None)
                                     .with_profile_id(pid.clone());
+                            cfg.redirect_policy = client_transport::RedirectPolicy::Forbid;
                             if let Ok(profiled) =
                                 ProductClient::with_secret_store(cfg, secret_store.clone())
                             {
@@ -2641,7 +2783,22 @@ fn run_worker_loop(
                             }
                         }
                         rotate_bridge_identity(&active_identity, c.origin().origin().to_owned());
+                        min_session_epoch.fetch_max(session_epoch, Ordering::SeqCst);
                         let restored = c.restore_credentials_from_store().unwrap_or(false);
+                        let effective_creds = c.current_credentials();
+                        v2_client = if restored {
+                            CustomizationV2HttpClient::new(
+                                ProductClientConfig::new(
+                                    c.origin().clone(),
+                                    effective_creds.clone(),
+                                ),
+                                effective_creds,
+                            )
+                            .ok()
+                            .map(Arc::new)
+                        } else {
+                            None
+                        };
                         let c = Arc::new(c);
                         if restored {
                             match perform_full_sync(&c) {
@@ -2678,6 +2835,9 @@ fn run_worker_loop(
                             }
                         } else {
                             client = Some(c);
+                            let next_epoch = session_epoch.saturating_add(1);
+                            min_session_epoch.fetch_max(next_epoch, Ordering::SeqCst);
+                            observe_lifecycle.on_session_epoch_changed(next_epoch);
                             let _ = event_tx.send(BridgeEvent::LoggedOut { session_epoch });
                         }
                     }
@@ -2736,6 +2896,93 @@ fn run_worker_loop(
                         idempotency_key.as_deref(),
                     ) {
                         Ok(req) => {
+                            cancel_observe_stream(
+                                &mut active_observe_ws_cancel,
+                                &mut active_observe_cmd_tx,
+                            );
+                            let ws_cancel = Arc::new(AtomicBool::new(false));
+                            let (ws_cmd_tx, ws_cmd_rx) =
+                                mpsc::channel::<client_transport::ObserveClientCommand>();
+                            active_observe_ws_cancel = Some(Arc::clone(&ws_cancel));
+                            active_observe_cmd_tx = Some(ws_cmd_tx);
+
+                            let ws_url_for_thread = req.ws_url.clone();
+                            let ticket_for_thread = req.ticket.clone();
+                            let sid_for_thread = req.session_id.clone();
+                            let sub_for_thread = req.subscription_id.clone();
+                            let origin_for_thread = c.origin().clone();
+                            let obs_tx_thread = observe_event_tx.clone();
+                            let id_thread = Arc::clone(&active_identity);
+                            let ctx_thread = ctx.clone();
+
+                            let _ = std::thread::Builder::new()
+                                .name("desktop-observe-ws".to_string())
+                                .spawn(move || {
+                                    let dial_cfg = client_transport::observe_ws_client::ObserveWsDialConfig {
+                                        expected_origin: Some(origin_for_thread),
+                                        ..client_transport::observe_ws_client::ObserveWsDialConfig::default()
+                                    };
+                                    let res = client_transport::observe_ws_client::stream_observe_ws(
+                                        &ws_url_for_thread,
+                                        &ticket_for_thread,
+                                        &dial_cfg,
+                                        || {},
+                                        || {
+                                            if ws_cancel.load(Ordering::Acquire) {
+                                                return client_transport::observe_ws_client::ObserveWsPollControl::Cancel;
+                                            }
+                                            if let Ok(cmd) = ws_cmd_rx.try_recv() {
+                                                return client_transport::observe_ws_client::ObserveWsPollControl::SendCommand(cmd);
+                                            }
+                                            client_transport::observe_ws_client::ObserveWsPollControl::Continue
+                                        },
+                                        |incoming| {
+                                            if ws_cancel.load(Ordering::Acquire) {
+                                                return false;
+                                            }
+                                            let id_snap = match id_thread.lock() { Ok(g) => g.clone(), Err(p) => p.into_inner().clone() };
+                                            match incoming {
+                                                client_transport::observe_ws_client::ObserveWsIncoming::Binary(raw_frame) => {
+                                                    let _ = obs_tx_thread.send((
+                                                        id_snap,
+                                                        ObserveBridgeEvent::BinaryFrame {
+                                                            session_epoch,
+                                                            session_id: sid_for_thread.clone(),
+                                                            subscription_id: sub_for_thread.clone(),
+                                                            raw_frame,
+                                                        },
+                                                    ));
+                                                }
+                                                client_transport::observe_ws_client::ObserveWsIncoming::Text(status_json) => {
+                                                    let _ = obs_tx_thread.send((
+                                                        id_snap,
+                                                        ObserveBridgeEvent::StatusFrame {
+                                                            session_epoch,
+                                                            session_id: sid_for_thread.clone(),
+                                                            subscription_id: sub_for_thread.clone(),
+                                                            status_json,
+                                                        },
+                                                    ));
+                                                }
+                                            }
+                                            ctx_thread.request_repaint();
+                                            true
+                                        },
+                                    );
+                                    if let Err(err) = res {
+                                        let id_snap = match id_thread.lock() { Ok(g) => g.clone(), Err(p) => p.into_inner().clone() };
+                                        let _ = obs_tx_thread.send((
+                                            id_snap,
+                                            ObserveBridgeEvent::WsDisconnected {
+                                                session_epoch,
+                                                session_id: sid_for_thread,
+                                                reason: err.to_string(),
+                                            },
+                                        ));
+                                        ctx_thread.request_repaint();
+                                    }
+                                });
+
                             send_observe(ObserveBridgeEvent::SubscriptionStarted {
                                 session_epoch,
                                 session_id: req.session_id,
@@ -2773,6 +3020,58 @@ fn run_worker_loop(
                     ctx.request_repaint();
                 }
             }
+            BridgeCommand::ObserveControl {
+                session_epoch,
+                command,
+            } => {
+                if session_epoch < min_session_epoch.load(Ordering::SeqCst) {
+                    continue;
+                }
+                if let Some(ref tx) = active_observe_cmd_tx {
+                    let _ = tx.send(command);
+                }
+                if command == client_transport::ObserveClientCommand::Close {
+                    cancel_observe_stream(
+                        &mut active_observe_ws_cancel,
+                        &mut active_observe_cmd_tx,
+                    );
+                }
+            }
+            BridgeCommand::ObserveReconnect { session_epoch } => {
+                if session_epoch < min_session_epoch.load(Ordering::SeqCst) {
+                    continue;
+                }
+                if let Some(c) = &client {
+                    let policy = client_runtime::observe::ObserveReconnectPolicy::default();
+                    match observe_lifecycle.prepare_reconnect(c, session_epoch, &policy) {
+                        Ok(Some((_delay, req))) => {
+                            cancel_observe_stream(
+                                &mut active_observe_ws_cancel,
+                                &mut active_observe_cmd_tx,
+                            );
+                            send_observe(ObserveBridgeEvent::SubscriptionStarted {
+                                session_epoch,
+                                session_id: req.session_id,
+                                subscription_id: req.subscription_id,
+                                tab_id: observe_lifecycle.active_tab_id.clone().unwrap_or_default(),
+                                ws_url: req.ws_url,
+                            });
+                        }
+                        Ok(None) => {
+                            send_observe(ObserveBridgeEvent::WsDisconnected {
+                                session_epoch,
+                                session_id: observe_lifecycle
+                                    .session_id
+                                    .clone()
+                                    .unwrap_or_default(),
+                                reason: "RECONNECT_BOUND_OR_FENCED".to_string(),
+                            });
+                        }
+                        Err(e) => send_err(&event_tx, session_epoch, "observe_reconnect", e),
+                    }
+                    ctx.request_repaint();
+                }
+            }
             BridgeCommand::ObserveClose {
                 session_epoch,
                 session_id,
@@ -2781,6 +3080,7 @@ fn run_worker_loop(
                 if session_epoch < min_session_epoch.load(Ordering::SeqCst) {
                     continue;
                 }
+                cancel_observe_stream(&mut active_observe_ws_cancel, &mut active_observe_cmd_tx);
                 if let Some(c) = &client {
                     observe_lifecycle.session_id = Some(session_id);
                     observe_lifecycle.subscription_id = Some(subscription_id);
@@ -2872,6 +3172,23 @@ fn run_worker_loop(
                     ctx.request_repaint();
                 }
             }
+        }
+        let post_revoke_epoch = event_tx.take_revoked_epoch();
+        if post_revoke_epoch > 0 {
+            if let Some(cancel) = active_sse_cancel.take() {
+                cancel.store(true, Ordering::SeqCst);
+            }
+            cancel_observe_stream(&mut active_observe_ws_cancel, &mut active_observe_cmd_tx);
+            if let Some(c) = client.take() {
+                c.purge_credentials();
+            }
+            v2_client = None;
+            let new_min_epoch = min_session_epoch
+                .fetch_max(post_revoke_epoch, Ordering::SeqCst)
+                .max(post_revoke_epoch);
+            observe_lifecycle.on_session_epoch_changed(new_min_epoch);
+            rotate_bridge_identity(&active_identity, String::new());
+            ctx.request_repaint();
         }
     }
 }
@@ -3152,25 +3469,18 @@ fn list_watches_compat(c: &ProductClient) -> Result<Vec<WatchDto>, TransportErro
 }
 
 fn send_err(tx: &IdentityEventSender, session_epoch: u64, context: &str, err: TransportError) {
-    match err {
-        TransportError::HttpStatus {
-            status: 401 | 403,
-            message,
-            ..
-        } => {
-            tx.mark_revoked(session_epoch);
-            let _ = tx.send(BridgeEvent::Unauthenticated {
-                session_epoch,
-                reason: message,
-            });
-        }
-        other => {
-            let _ = tx.send(BridgeEvent::Error {
-                session_epoch,
-                context: context.to_string(),
-                message: other.to_string(),
-            });
-        }
+    if err.is_session_revocation() {
+        tx.mark_revoked(session_epoch);
+        let _ = tx.send(BridgeEvent::Unauthenticated {
+            session_epoch,
+            reason: err.to_string(),
+        });
+    } else {
+        let _ = tx.send(BridgeEvent::Error {
+            session_epoch,
+            context: context.to_string(),
+            message: err.to_string(),
+        });
     }
 }
 
@@ -4576,6 +4886,7 @@ mod tests {
                 200,
                 serde_json::to_vec(&json!({
                     "schemaVersion": "1.0",
+                    "accepted": true,
                     "status": "APPLIED",
                     "sequence": 1,
                     "deduplicated": false,
@@ -4716,7 +5027,7 @@ mod tests {
         });
         assert!(wait_for_obs(&|ev| matches!(
             ev,
-            ObserveBridgeEvent::TakeoverInputApplied { response, .. } if response.status.as_deref() == Some("APPLIED")
+            ObserveBridgeEvent::TakeoverInputApplied { response, .. } if response.status == "APPLIED"
         )));
 
         // Re-sending the exact same idempotency_key must be rejected locally (no duplicate input).
