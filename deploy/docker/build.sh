@@ -137,13 +137,21 @@ if [ "$VERIFY_ENTRYPOINTS" = "1" ]; then
   fi
   verify_entrypoint cell       "import os, aiagent_sandbox.supervisor, aiagent_sandbox.browser_debug_worker, playwright.async_api, importlib.util; assert importlib.util.find_spec('psycopg') is None and os.path.isdir('/opt/pw-browsers')"
   verify_entrypoint device-gateway "import os, importlib.resources, importlib.util, json, device_gateway.server, device_gateway.wss, nacl, websockets, psycopg, jsonschema; assert os.getuid() == 10001; assert importlib.util.find_spec('playwright') is None; files = importlib.resources.files('device_gateway.schemas'); assert json.loads((files / 'device-connection-v1.schema.json').read_text(encoding='utf-8')) and json.loads((files / 'device-pairing-v3.schema.json').read_text(encoding='utf-8'))"
-  echo "[verify-entrypoint] $(img_name device-gateway) (read-only + production default-off)"
+  echo "[verify-entrypoint] $(img_name device-gateway) (read-only + production gates & AIAGENT_UNLOCK_ALL=0 default-off)"
   set +e
   dg_out=$(run_docker run --rm --read-only --tmpfs /tmp --network none "$(img_name device-gateway)" 2>&1)
   dg_rc=$?
   set -e
-  if [ "$dg_rc" -ne 2 ] || ! echo "$dg_out" | grep -q "DEVICE_PRODUCTION_DISABLED"; then
-    echo "ERROR: device-gateway default-off verification failed (rc=$dg_rc, out=$dg_out)" >&2
+  if [ "$dg_rc" -ne 2 ] || ! echo "$dg_out" | grep -Eq "DEVICE_PRODUCTION_DISABLED|production gates unmet"; then
+    echo "ERROR: device-gateway production gate verification failed (rc=$dg_rc, out=$dg_out)" >&2
+    exit 1
+  fi
+  set +e
+  dg_off_out=$(run_docker run --rm --read-only --tmpfs /tmp --network none -e AIAGENT_UNLOCK_ALL=0 "$(img_name device-gateway)" 2>&1)
+  dg_off_rc=$?
+  set -e
+  if [ "$dg_off_rc" -ne 2 ] || ! echo "$dg_off_out" | grep -q "DEVICE_PRODUCTION_DISABLED"; then
+    echo "ERROR: device-gateway default-off verification failed (rc=$dg_off_rc, out=$dg_off_out)" >&2
     exit 1
   fi
   if [ "$BUILD_ASR" = "1" ]; then

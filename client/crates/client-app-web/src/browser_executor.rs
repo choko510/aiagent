@@ -2105,6 +2105,9 @@ pub fn apply_studio_state_response(
         return false;
     }
     ctrl.state.studio.wasm_enabled = dto.policy.wasm_enabled && client_core::unlock_all_enabled();
+    if !ctrl.state.studio.wasm_enabled {
+        ctrl.state.browser_observe.production_hard_off = true;
+    }
     ctrl.state.studio.revocation_epoch = dto.revocation_epoch;
     ctrl.state.studio.active_theme_release =
         dto.active_theme_release.as_ref().map(dto_to_studio_release);
