@@ -247,6 +247,19 @@ jobs:
             --platform linux/amd64,linux/arm64 \
             ${EXTRA_ARGS} \
             --push
+      - name: Tag & Push latest (stable release only)
+        if: ${{ needs.meta.outputs.is_prerelease != 'true' }}
+        run: |
+          EXTRA_ARGS=""
+          if [[ "${{ needs.meta.outputs.with_asr }}" == "true" ]]; then
+            EXTRA_ARGS="--with-asr"
+          fi
+          sh deploy/docker/build.sh \
+            --prefix ghcr.io/choko510/aiagent \
+            --tag latest \
+            --platform linux/amd64,linux/arm64 \
+            ${EXTRA_ARGS} \
+            --push
       - name: Package self-host deploy bundle
         run: |
           mkdir -p dist
