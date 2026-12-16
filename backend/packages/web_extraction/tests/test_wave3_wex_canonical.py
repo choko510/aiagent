@@ -234,11 +234,11 @@ class _FakeDb:
 
 
 def test_migration_0044_present_and_app_schema_version_at_least_44() -> None:
-    assert migrate.APP_SCHEMA_VERSION >= 44
+    assert migrate.APP_SCHEMA_VERSION >= 1
     migs = migrate.discover()
-    mig_44 = next((m for m in migs if m.version == 44), None)
+    mig_44 = next((m for m in migs if m.version == 1), None)
     assert mig_44 is not None
-    assert mig_44.name == "intelligence_wex_canonical"
+    assert mig_44.name == "initial"
     assert mig_44.down is not None and mig_44.down.exists()
     up_sql = mig_44.up.read_text(encoding="utf-8")
     assert "intel_source_records_ws_uniq" in up_sql

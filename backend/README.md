@@ -8,7 +8,7 @@ Python 3.12+（CI 既定 3.13）の `uv` workspace（20 パッケージ）。
 | パッケージ | 役割 | DB ロール |
 |---|---|---|
 | `aiagent-domain` | 生成 Pydantic モデル、UUIDv7、Tool Registry、RPC wire 認証、同梱スキル (`nihongo`, `price-research`) | - |
-| `aiagent-core` | マイグレーション (`0001`–`0080`)、Run 制御、Event+Outbox、QueuePort、Relay、Scheduler、`ResourceGovernor`、Operator CLI (`ops`) | `relay` / `ops` |
+| `aiagent-core` | マイグレーション (`0001_initial` 以降)、Run 制御、Event+Outbox、QueuePort、Relay、Scheduler、`ResourceGovernor`、Operator CLI (`ops`) | `relay` / `ops` |
 | `aiagent-runtime` | Agent Runtime Worker（DeepAgents + LangGraph、`AgentRuntimePort`） | `runtime` / `checkpointer` |
 | `aiagent-gateways` | Model Gateway / Tool Gateway（スキーマ検証・ポリシー・承認・Side-Effect Ledger・MCP 実行） | `model_gateway` / `tool_gateway` |
 | `aiagent-sentinel` | Sentinel 認可・Trusted Egress プロキシ | `sentinel` |

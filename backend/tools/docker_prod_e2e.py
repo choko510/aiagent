@@ -102,7 +102,7 @@ REQUIRED_IMAGES: tuple[str, ...] = ("api", "runtime", "gateways", "sentinel", "m
 _MIGRATION_PREFIX_RE = re.compile(r"^(\d+)_.*\.up\.sql$")
 
 
-def discover_expected_schema_version(repo_root: Path | None = None, *, fallback: int = 62) -> int:
+def discover_expected_schema_version(repo_root: Path | None = None, *, fallback: int = 1) -> int:
     """Dynamically discover the highest migration integer in `backend/migrations/*.up.sql` (R3-05)."""
     root = repo_root if repo_root is not None else Path(__file__).resolve().parents[2]
     mig_dir = root / "backend" / "migrations"

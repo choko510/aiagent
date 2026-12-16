@@ -17,7 +17,7 @@ Python バックエンド（FastAPI / DeepAgents + LangGraph / PostgreSQL + pgve
 |---|---|---|---|
 | **Backend** | Python 3.12+ (`uv` workspace, 20 パッケージ) | [`backend/`](backend/README.md) | FastAPI 公開 API、Agent Runtime、Model/Tool Gateway、Sentinel、Sandbox Supervisor、Browser、Memory、Skills、Automation、Connectors、Development |
 | **Contracts** | JSON Schema (正本) → Pydantic v2 / 型生成 | `contracts/` | 共有ドメインモデル (`contracts/domain/v1/`)・UI IR (`contracts/ui/v1/`) |
-| **Database** | PostgreSQL 16 + pgvector | `backend/packages/core/` | 状態・イベント・Outbox・キュー・記憶・監査ログの永続化（Migrations `0001`–`0080`） |
+| **Database** | PostgreSQL 16 + pgvector | `backend/packages/core/` | 状態・イベント・Outbox・キュー・記憶・監査ログの永続化（ベースライン `0001_initial`） |
 | **Clients** | Rust 2024 (`egui` / WASM / JNI / C-FFI) | `client/` | Web/WASM・Windows・Android・iOS クライアント（12 クレート）＋ Windows 専用 Local Device Agent（7 クレート） |
 | **Deployment** | Docker Compose / Ingress / Legacy 2VM KVM | [`deploy/`](deploy/README.md) | Docker-First 標準構成（`core-2g` / `standard-4g` / `expanded-8g`）、Ingress テンプレート、Operator CLI (`aiagent-ops`) |
 

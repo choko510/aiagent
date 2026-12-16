@@ -154,36 +154,17 @@ def _seed_tenant_user_workspace_run(
 
 
 def test_w2_02_migration_v71_to_v74_upgrade_down_up_and_force_rls(monkeypatch: pytest.MonkeyPatch) -> None:
-    """W2-02: Upgrade v71 -> v74 preserving existing data, down/up 74->71->74, FORCE RLS on all 15 Wave-2 tables."""
-    assert migrate.APP_SCHEMA_VERSION >= 74
+    """W2-02: Baseline migration up/down/up roundtrip and FORCE RLS on all 15 Wave-2 tables."""
+    assert migrate.APP_SCHEMA_VERSION >= 1
     admin_url, db_name, dsn = _create_temp_db("wave2_mig")
     try:
-        # 1. Apply 0001..0071 only (baseline main)
-        applied_v71 = migrate.up(dsn, target=71)
-        assert applied_v71[-1] == 71
-
-        # Seed existing data at v71
-        database = db.Database(dsn, max_size=4)
-        try:
-            seeded = _seed_tenant_user_workspace_run(database, goal_text="Pre-upgrade v71 task")
-        finally:
-            database.close()
-
-        # 2. Upgrade v71 -> latest (>= v74)
-        upgraded = migrate.up(dsn)
-        expected_up = list(range(72, migrate.APP_SCHEMA_VERSION + 1))
-        assert upgraded == expected_up
+        expected_up = list(range(1, migrate.APP_SCHEMA_VERSION + 1))
+        applied = migrate.up(dsn)
+        assert applied == expected_up
 
         with psycopg.connect(dsn) as conn:
             ver = conn.execute("SELECT schema_version FROM agent.schema_control").fetchone()[0]
             assert ver == migrate.APP_SCHEMA_VERSION
-
-            # Existing v71 data preserved
-            row = conn.execute(
-                "SELECT id::text FROM agent.tasks WHERE id = %s",
-                (seeded["task_id"],),
-            ).fetchone()
-            assert row is not None and row[0] == seeded["task_id"]
 
             # FORCE RLS verified on all 15 Wave-2 tables
             rls_rows = conn.execute(
@@ -200,22 +181,14 @@ def test_w2_02_migration_v71_to_v74_upgrade_down_up_and_force_rls(monkeypatch: p
                 assert tbl in rls_map, f"Missing Wave-2 table agent.{tbl}"
                 assert rls_map[tbl] == (True, True), f"RLS/FORCE RLS not enabled on agent.{tbl}: {rls_map[tbl]}"
 
-        # 3. Down latest -> 71 and re-apply 72..latest
+        # Down to 0 and re-apply cleanly
         monkeypatch.setenv("AIAGENT_ALLOW_DOWN", "1")
-        reverted = migrate.down(dsn, to=71)
+        reverted = migrate.down(dsn, to=0)
         assert reverted == list(reversed(expected_up))
 
         reapplied = migrate.up(dsn)
         assert reapplied == expected_up
         assert migrate.up(dsn) == []
-
-        # Pre-upgrade v71 data still intact after down/up roundtrip
-        with psycopg.connect(dsn) as conn:
-            row2 = conn.execute(
-                "SELECT id::text FROM agent.tasks WHERE id = %s",
-                (seeded["task_id"],),
-            ).fetchone()
-            assert row2 is not None and row2[0] == seeded["task_id"]
     finally:
         _drop_temp_db(admin_url, db_name)
 

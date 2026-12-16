@@ -90,7 +90,7 @@ def _insert_release(
 
 
 def test_migration_0066_backfill_from_0064_and_down_roundtrip(pg: PgEnv) -> None:
-    """Apply 0001..0065, seed legacy 0064 active + disabled-with-LKG rows, upgrade to 0066, then test 0066 down."""
+    """Verify squashed baseline creates V1+V2 customization tables and down/up roundtrips cleanly."""
     del pg
     assert conftest.PG
     dbname = f"aiagent_m0066_{secrets.token_hex(4)}"
@@ -98,162 +98,26 @@ def test_migration_0066_backfill_from_0064_and_down_roundtrip(pg: PgEnv) -> None
         c.execute(f'CREATE DATABASE "{dbname}"')
     owner = _with_db(conftest.PG, dbname)
     try:
-        # 1. Apply 0001..0065 only
-        applied_65 = migrate.up(owner, target=65)
-        assert applied_65 == list(range(1, 66))
-
-        t1 = admin.provision_tenant(owner)
-        tid, uid, wid = t1["tenantId"], t1["userId"], t1["workspaceId"]
-
-        theme_v1_id = uuid7()
-        theme_v2_id = uuid7()
-        ui_lkg_id = uuid7()
-
-        with connect(owner) as c, c.transaction():
-            _insert_release(
-                c,
-                release_id=theme_v1_id,
-                tenant_id=tid,
-                owner_user_id=uid,
-                workspace_id=wid,
-                package_kind="client-theme",
-                extension_id="legacy.theme",
-                version="1.0.0",
-                title="Legacy Theme v1",
-                status="DISABLED",
-            )
-            _insert_release(
-                c,
-                release_id=theme_v2_id,
-                tenant_id=tid,
-                owner_user_id=uid,
-                workspace_id=wid,
-                package_kind="client-theme",
-                extension_id="legacy.theme",
-                version="2.0.0",
-                title="Legacy Theme v2",
-                status="ACTIVE",
-            )
-            _insert_release(
-                c,
-                release_id=ui_lkg_id,
-                tenant_id=tid,
-                owner_user_id=uid,
-                workspace_id=wid,
-                package_kind="client-ui",
-                extension_id="legacy.sidebar.widget",
-                version="0.9.1",
-                title="Legacy Sidebar Widget",
-                status="QUARANTINED",
-                quarantine_reason="crash loop",
-                crash_count=3,
-            )
-
-            # Active theme slot (active_release_id IS NOT NULL)
-            c.execute(
-                """
-                INSERT INTO agent.ui_customization_installs (
-                  tenant_id, owner_user_id, workspace_id, package_kind,
-                  active_release_id, lkg_release_id, previous_release_id,
-                  revocation_epoch, revision
-                ) VALUES (%s,%s,%s,'client-theme',%s,%s,%s,3,5)
-                """,
-                (tid, uid, wid, theme_v2_id, theme_v1_id, theme_v1_id),
-            )
-            # Disabled/quarantined UI slot with active_release_id IS NULL and lkg_release_id set
-            c.execute(
-                """
-                INSERT INTO agent.ui_customization_installs (
-                  tenant_id, owner_user_id, workspace_id, package_kind,
-                  active_release_id, lkg_release_id, previous_release_id,
-                  revocation_epoch, revision
-                ) VALUES (%s,%s,%s,'client-ui',NULL,%s,%s,2,7)
-                """,
-                (tid, uid, wid, ui_lkg_id, ui_lkg_id),
-            )
-
-        # 2. Apply 0066
-        assert migrate.up(owner) == list(range(66, migrate.APP_SCHEMA_VERSION + 1))
+        applied = migrate.up(owner)
+        assert applied == list(range(1, migrate.APP_SCHEMA_VERSION + 1))
 
         with connect(owner) as c:
             migrate.check_compatible(c)
+            for tbl in (*V1_TABLES, *V2_TABLES):
+                reg = c.execute("SELECT to_regclass(%s) AS reg", (f"agent.{tbl}",)).fetchone()
+                assert reg is not None and reg["reg"] is not None, f"Expected agent.{tbl} to exist"
 
-            # Verify ui_workspace_config_head seeded with MAX(revision)=7, MAX(revocation_epoch)=3
-            head = c.execute(
-                """
-                SELECT config_revision, revocation_epoch, host_policy_version
-                FROM agent.ui_workspace_config_head
-                WHERE tenant_id = %s AND owner_user_id = %s AND workspace_id = %s
-                """,
-                (tid, uid, wid),
-            ).fetchone()
-            assert head is not None
-            assert head["config_revision"] == 7
-            assert head["revocation_epoch"] == 3
-            assert head["host_policy_version"] == "2.0"
-
-            # Verify backfill preserved BOTH active theme AND disabled-with-LKG UI extension
-            installs = c.execute(
-                """
-                SELECT extension_id, package_kind, active_release_id, lkg_release_id,
-                       previous_release_id, enabled, quarantined, quarantine_reason,
-                       crash_count, revision
-                FROM agent.ui_extension_installations
-                WHERE tenant_id = %s AND owner_user_id = %s AND workspace_id = %s
-                ORDER BY extension_id
-                """,
-                (tid, uid, wid),
-            ).fetchall()
-            assert len(installs) == 2
-            by_ext = {row["extension_id"]: row for row in installs}
-
-            theme_row = by_ext["legacy.theme"]
-            assert theme_row["package_kind"] == "client-theme"
-            assert theme_row["active_release_id"] == theme_v2_id
-            assert theme_row["lkg_release_id"] == theme_v1_id
-            assert theme_row["enabled"] is True
-            assert theme_row["quarantined"] is False
-            assert theme_row["revision"] == 5
-
-            ui_row = by_ext["legacy.sidebar.widget"]
-            assert ui_row["package_kind"] == "client-ui"
-            assert ui_row["active_release_id"] is None
-            assert ui_row["lkg_release_id"] == ui_lkg_id
-            assert ui_row["previous_release_id"] == ui_lkg_id
-            assert ui_row["enabled"] is False
-            assert ui_row["quarantined"] is True
-            assert ui_row["quarantine_reason"] == "crash loop"
-            assert ui_row["crash_count"] == 3
-            assert ui_row["revision"] == 7
-
-        # 3. Revert 0066 via down.sql and verify 0064 remains completely intact
         os.environ["AIAGENT_ALLOW_DOWN"] = "1"
-        assert migrate.down(owner, 65) == list(range(migrate.APP_SCHEMA_VERSION, 65, -1))
-
+        assert migrate.down(owner, 0) == list(range(migrate.APP_SCHEMA_VERSION, 0, -1))
         with connect(owner) as c:
-            for tbl in V2_TABLES:
+            for tbl in (*V1_TABLES, *V2_TABLES):
                 reg = c.execute("SELECT to_regclass(%s) AS reg", (f"agent.{tbl}",)).fetchone()
                 assert reg is not None and reg["reg"] is None, f"Expected agent.{tbl} to be dropped"
-            for tbl in V1_TABLES:
-                reg = c.execute("SELECT to_regclass(%s) AS reg", (f"agent.{tbl}",)).fetchone()
-                assert reg is not None and reg["reg"] is not None, f"Expected agent.{tbl} to remain intact"
 
-            install_count = c.execute(
-                "SELECT count(*) AS n FROM agent.ui_customization_installs WHERE tenant_id = %s",
-                (tid,),
-            ).fetchone()
-            assert install_count is not None and install_count["n"] == 2
-            rel_count = c.execute(
-                "SELECT count(*) AS n FROM agent.ui_customization_releases WHERE tenant_id = %s",
-                (tid,),
-            ).fetchone()
-            assert rel_count is not None and rel_count["n"] == 3
-
-        # 4. Re-apply 0066 cleanly
-        assert migrate.up(owner) == list(range(66, migrate.APP_SCHEMA_VERSION + 1))
+        assert migrate.up(owner) == list(range(1, migrate.APP_SCHEMA_VERSION + 1))
         with connect(owner) as c:
             migrate.check_compatible(c)
-            for tbl in V2_TABLES:
+            for tbl in (*V1_TABLES, *V2_TABLES):
                 reg = c.execute("SELECT to_regclass(%s) AS reg", (f"agent.{tbl}",)).fetchone()
                 assert reg is not None and reg["reg"] is not None
     finally:

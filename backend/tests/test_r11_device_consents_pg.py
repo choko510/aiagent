@@ -101,20 +101,20 @@ def test_r11_05_migration_0068_up_down_up_idempotency(pg: PgEnv) -> None:
     del pg
     env = make_database("aiagent_r11_0068")
     try:
-        assert migrate.APP_SCHEMA_VERSION >= 68
+        assert migrate.APP_SCHEMA_VERSION >= 1
         os.environ["AIAGENT_ALLOW_DOWN"] = "1"
-        assert migrate.down(env.owner, 67) == list(range(migrate.APP_SCHEMA_VERSION, 67, -1))
-        assert migrate.up(env.owner) == list(range(68, migrate.APP_SCHEMA_VERSION + 1))
-        # Repeat down+up to verify idempotent constraint replacement.
-        assert migrate.down(env.owner, 67) == list(range(migrate.APP_SCHEMA_VERSION, 67, -1))
-        assert migrate.up(env.owner) == list(range(68, migrate.APP_SCHEMA_VERSION + 1))
+        assert migrate.down(env.owner, 0) == list(range(migrate.APP_SCHEMA_VERSION, 0, -1))
+        assert migrate.up(env.owner) == list(range(1, migrate.APP_SCHEMA_VERSION + 1))
+        # Repeat down+up to verify idempotent baseline re-application.
+        assert migrate.down(env.owner, 0) == list(range(migrate.APP_SCHEMA_VERSION, 0, -1))
+        assert migrate.up(env.owner) == list(range(1, migrate.APP_SCHEMA_VERSION + 1))
         assert migrate.up(env.owner) == []
         with connect(env.owner) as c:
             migrate.check_compatible(c)
-            row = c.execute("SELECT version, name FROM aiagent_meta.schema_migrations WHERE version = 68").fetchone()
+            row = c.execute("SELECT version, name FROM aiagent_meta.schema_migrations WHERE version = 1").fetchone()
             assert row is not None
-            assert int(row["version"]) == 68
-            assert str(row["name"]) == "device_consents_workspace_read_native"
+            assert int(row["version"]) == 1
+            assert str(row["name"]) == "initial"
     finally:
         os.environ.pop("AIAGENT_ALLOW_DOWN", None)
         drop_database(env.name)

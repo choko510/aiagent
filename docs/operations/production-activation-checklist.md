@@ -31,7 +31,7 @@
 ## 3. Database Migrations, Backup & Restore
 
 1. **Forward-Only マイグレーション**:
-   - `0001`–`0080`（現行 `APP_SCHEMA_VERSION = 80`）を順次適用する。適用済みマイグレーションは絶対に改変しない。
+   - ベースライン `0001_initial`（現行 `APP_SCHEMA_VERSION = 1`）以降を順次適用する。適用済みマイグレーションは絶対に改変しない。
    - 実行前に `./deploy/scripts/aiagent-ops --dsn-file deploy/compose/secrets/migrate_dsn upgrade --dry-run` で差分を確認する。
 2. **暗号化バックアップと隔離リストア**:
    - バックアップは `aiagent_core.ops.backup()`（AES-256-GCM + `manifest.hmac`）で取得する。

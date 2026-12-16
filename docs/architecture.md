@@ -14,7 +14,7 @@ aiagent-md は **Python-first Backend**、**PostgreSQL + pgvector**、**Rust-onl
      [aiagent-api (FastAPI, Tenant RLS)] ◄──► [Windows Device Gateway (opt-in)]
                 │                                        ▲
                 ▼                                        │ Signed WSS / Ed25519
-     [PostgreSQL 16 + pgvector (Migrations 0001..0080)]  │
+     [PostgreSQL 16 + pgvector (Baseline 0001_initial)]  │
                 │                                [Windows Local Device Agent]
                 ▼
      [aiagent-runtime (DeepAgents + LangGraph Worker)]
@@ -43,7 +43,7 @@ aiagent-md は **Python-first Backend**、**PostgreSQL + pgvector**、**Rust-onl
 | パッケージ | 責務 |
 |---|---|
 | `aiagent-domain` | 生成 Pydantic モデル (`contracts/domain/v1/` 由来)、UUIDv7、Tool Registry、RPC wire 認証、同梱スキル (`nihongo`, `price-research`) |
-| `aiagent-core` | DB マイグレーション (`0001`–`0080`)、Run/Task 制御、Event/Outbox、QueuePort、Relay、Scheduler、`ResourceGovernor`、Capability Gate、Telemetry/Metrics、Operator CLI (`ops`) |
+| `aiagent-core` | DB マイグレーション (`0001_initial` 以降)、Run/Task 制御、Event/Outbox、QueuePort、Relay、Scheduler、`ResourceGovernor`、Capability Gate、Telemetry/Metrics、Operator CLI (`ops`) |
 | `aiagent-runtime` | DeepAgents + LangGraph ベースの Agent Runtime Worker、`AgentRuntimePort`、チェックポイント復旧、サブエージェント委譲 |
 | `aiagent-gateways` | Model Gateway / Tool Gateway（スキーマ検証、ポリシー・予算評価、承認、Side-Effect Ledger、MCP 実行） |
 | `aiagent-sentinel` | 外部操作認可・Trusted Egress プロキシ・SSRF 防御 |
@@ -80,5 +80,5 @@ aiagent-md は **Python-first Backend**、**PostgreSQL + pgvector**、**Rust-onl
 ## 4. 契約とデータベース管理
 
 - **共有型契約**: `contracts/domain/v1/*.schema.json` が唯一の正本。変更後は `backend/tools/gen_contracts.py` を再実行し、CI で差分 0 を保証する。
-- **スキーマバージョン**: `APP_SCHEMA_VERSION = 80`（`0001`–`0080`）。マイグレーションは forward-only とし、ロールバックが必要な場合は [docs/operations/backup-and-restore.md](operations/backup-and-restore.md) の隔離リストア手順に従う。
+- **スキーマバージョン**: `APP_SCHEMA_VERSION = 1`（ベースライン `0001_initial`）。マイグレーションは forward-only とし、ロールバックが必要な場合は [docs/operations/backup-and-restore.md](operations/backup-and-restore.md) の隔離リストア手順に従う。
 - **プライバシーデータ管理**: ユーザーデータを保持する全テーブルの分類・保持期間・DSAR/消去対象は [docs/operations/privacy-data-inventory.json](operations/privacy-data-inventory.json) で管理し、テストでスキーマとの整合性を検証する。

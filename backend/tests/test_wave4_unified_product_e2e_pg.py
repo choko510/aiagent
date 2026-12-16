@@ -1648,12 +1648,12 @@ def test_scenario_e_unified_migrations_rls_privacy_dsar_erasure_and_core2g_postu
     """Scenario E: v80->v77->v80 roundtrip, RLS isolation, Privacy DSAR/Hold/Erasure, core-2g."""
     url, db, role_urls = w4_db
 
-    # 1) APP_SCHEMA_VERSION == 80 & migration round-trip v80 -> v77 -> v80
-    assert migrate.APP_SCHEMA_VERSION == 80
+    # 1) APP_SCHEMA_VERSION == 1 & migration round-trip v1 -> v0 -> v1
+    assert migrate.APP_SCHEMA_VERSION == 1
     prev_allow = os.environ.get("AIAGENT_ALLOW_DOWN")
     os.environ["AIAGENT_ALLOW_DOWN"] = "1"
     try:
-        migrate.down(url, to=77)
+        migrate.down(url, to=0)
         migrate.up(url)
     finally:
         if prev_allow is None:
@@ -1662,11 +1662,11 @@ def test_scenario_e_unified_migrations_rls_privacy_dsar_erasure_and_core2g_postu
             os.environ["AIAGENT_ALLOW_DOWN"] = prev_allow
 
     status_rows = migrate.status(url)
-    assert max(v for v, _name, st in status_rows if st == "applied") == 80
+    assert max(v for v, _name, st in status_rows if st == "applied") == 1
 
     # 2) Privacy inventory JSON parity (store_id & implemented_tables)
     repo_root = Path(__file__).resolve().parents[2]
-    inv_path = repo_root / "docs" / "19-production-foundation-camp-k" / "privacy-data-inventory.json"
+    inv_path = repo_root / "docs" / "operations" / "privacy-data-inventory.json"
     inv_data = json.loads(inv_path.read_text(encoding="utf-8"))
     json_store_ids = {entry["store_id"] for entry in inv_data["stores"]}
     code_store_ids = {entry.store_id for entry in privacy.PRIVACY_DATA_INVENTORY}

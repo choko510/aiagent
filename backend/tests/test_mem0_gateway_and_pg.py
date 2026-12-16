@@ -437,13 +437,17 @@ def test_migration_0041_up_down_force_rls_and_grants(
         ).fetchone()
         assert priv is not None and not priv["api_sel"] and not priv["gw_sel"] and not priv["gw_jobs"]
 
-    # Roundtrip down to 46 and back up cleanly on disposable DB.
+    # Roundtrip down to 0 and back up cleanly on an isolated disposable DB.
+    from conftest import drop_database, make_database
+
+    env_rt = make_database("aiagent_mem0_rt")
     os.environ["AIAGENT_ALLOW_DOWN"] = "1"
     try:
-        assert migrate.down(pg.owner, 46) == list(range(migrate.APP_SCHEMA_VERSION, 46, -1))
-        assert migrate.up(pg.owner) == list(range(47, migrate.APP_SCHEMA_VERSION + 1))
+        assert migrate.down(env_rt.owner, 0) == list(range(migrate.APP_SCHEMA_VERSION, 0, -1))
+        assert migrate.up(env_rt.owner) == list(range(1, migrate.APP_SCHEMA_VERSION + 1))
     finally:
         os.environ.pop("AIAGENT_ALLOW_DOWN", None)
+        drop_database(env_rt.name)
 
     # Cross-owner RLS isolation on memory_index_jobs under aiagent_api.
     other = admin.provision_tenant(pg.owner)

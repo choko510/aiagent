@@ -20,7 +20,7 @@
 2. **Rust-only UI（React 再導入禁止）**: Web/WASM・Windows・Android・iOS クライアントはすべて `client/` の Rust ワークスペースで実装する。`web/` ディレクトリや React / Vite 等の JS フレームワークを再導入しないこと（`.github/ci/check_no_react_product.py` で CI 検証）。
 3. **Windows-only Local Device Agent**: ローカルデバイス操作クレート (`client/windows/*`) は Windows 専用であり、非 Windows ビルドターゲットに依存させない。
 4. **契約の単一正本**: 共有型は `contracts/domain/v1/*.schema.json` を正本とし、`backend/tools/gen_contracts.py` で生成する。生成ファイルを手編集して二重定義しない。
-5. **マイグレーションの不変性**: PostgreSQL マイグレーション（`0001`–`0080`）は forward-only。適用済みマイグレーションを書き換えず、スキーマ変更時は新しい連番マイグレーションを追加する。
+5. **マイグレーションの不変性**: PostgreSQL マイグレーション（ベースライン `0001_initial` 以降）は forward-only。適用済みマイグレーションを書き換えず、スキーマ変更時は新しい連番マイグレーションを追加する。
 6. **プライバシーインベントリの同期**: ユーザーデータを保持するテーブルを追加・変更した場合は、`docs/operations/privacy-data-inventory.json` を同期し、関連するプライバシーライフサイクルテストを通す。
 7. **同梱スキルの整合性**: `backend/packages/domain/src/aiagent_domain/skills/nihongo/` はビルド時に SHA-256 検証される読み取り専用バンドル。更新は `backend/tools/sync_nihongo.py` を経由し、手動編集しない。
 

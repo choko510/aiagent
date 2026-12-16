@@ -93,10 +93,10 @@ def _upload_admit(
 
 
 def test_r7_migration_0072_and_schema_version() -> None:
-    assert migrate.APP_SCHEMA_VERSION >= 74
+    assert migrate.APP_SCHEMA_VERSION >= 1
     migrations = migrate.discover()
     assert migrations[-1].version == migrate.APP_SCHEMA_VERSION
-    mig_g = next(m for m in migrations if m.version == 73 and m.name == "camp_g_canonical_evidence")
+    mig_g = next(m for m in migrations if m.version == 1 and m.name == "initial")
     assert mig_g.down is not None and mig_g.down.exists()
 
     up_sql = mig_g.up.read_text(encoding="utf-8")

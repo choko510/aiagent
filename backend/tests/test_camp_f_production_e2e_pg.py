@@ -121,7 +121,7 @@ def _test_crypto() -> CredentialVaultCrypto:
 
 def test_r13_01_production_capability_gate_and_x_v2_isolation() -> None:
     """Scenario 1: Unconfigured/unallowed providers fail closed; X v2 write isolated."""
-    assert migrate.APP_SCHEMA_VERSION >= 75
+    assert migrate.APP_SCHEMA_VERSION >= 1
 
     assert connector_availability_decision(profile="production", env={"AIAGENT_CONNECTORS_ENABLED": "1"}) == (
         False,

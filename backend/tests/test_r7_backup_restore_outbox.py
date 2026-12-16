@@ -261,9 +261,7 @@ def test_compose_egress_and_checklist_reconciled() -> None:
     for dest in ("anthropic", "openai", "gemini", "message-receiver"):
         assert dest in egress["destinations"]
 
-    checklist = (repo_root / "docs/operations/production-activation-checklist.md").read_text(
-        encoding="utf-8"
-    )
+    checklist = (repo_root / "docs/operations/production-activation-checklist.md").read_text(encoding="utf-8")
     assert "ResourceGovernor" in checklist
     assert "aiagent_core.telemetry" in checklist
     assert "aiagent_core.metrics" in checklist
