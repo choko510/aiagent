@@ -1,4 +1,4 @@
-name: Docker-first Self-hosting CI
+name: Docker & Compose CI
 
 on:
   pull_request:
@@ -6,36 +6,62 @@ on:
       - "deploy/**"
       - ".dockerignore"
       - "backend/packages/core/src/aiagent_core/**"
+      - "backend/packages/domain/src/aiagent_domain/**"
+      - "backend/packages/runtime/src/aiagent_runtime/**"
       - "backend/packages/multimodal/**"
       - "backend/packages/sandbox/**"
       - "backend/packages/sentinel/**"
       - "backend/packages/browser/**"
       - "backend/packages/memory/**"
+      - "backend/packages/development/**"
       - "backend/tools/**"
       - "backend/tests/test_docker_first_*.py"
       - "backend/tests/test_docker_prod_e2e_harness.py"
       - "backend/tests/test_r11_production_deployment_wiring.py"
+      - "backend/tests/test_compose_isolation.py"
       - "backend/device_gateway/**"
       - "backend/packages/api/src/aiagent_api/**"
       - "backend/packages/gateways/src/aiagent_gateways/**"
       - "docs/operations/**"
-      - ".github/workflows/docker-first-ci.yml"
+      - ".github/workflows/docker-ci.yml"
       - ".github/ci/docker-first-images.hcl"
   workflow_dispatch:
+    inputs:
+      run_all_e2e:
+        description: "Run all optional heavy E2E suites (Installer, Universal Connectivity, ASR, Cell Dev Toolchain, Compose Isolation)"
+        required: false
+        default: false
+        type: boolean
+      run_arm64:
+        description: "Run QEMU linux/arm64 cross-build verification"
+        required: false
+        default: false
+        type: boolean
+      run_bench:
+        description: "Run full-stack Docker Compose mixed-workload benchmark"
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: read
 
 concurrency:
-  group: docker-first-ci-${{ github.ref }}
+  group: docker-ci-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
-  docker-first-scope:
-    name: Determine Docker-first E2E scope
+  docker-scope:
+    name: Determine Docker CI scope
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     outputs:
       run_installer_e2e: ${{ steps.scope.outputs.run_installer_e2e }}
+      run_universal_e2e: ${{ steps.scope.outputs.run_universal_e2e }}
+      run_asr_e2e: ${{ steps.scope.outputs.run_asr_e2e }}
+      run_arm64: ${{ steps.scope.outputs.run_arm64 }}
+      run_cell_dev_toolchain: ${{ steps.scope.outputs.run_cell_dev_toolchain }}
+      run_compose_isolation: ${{ steps.scope.outputs.run_compose_isolation }}
       run_bench: ${{ steps.scope.outputs.run_bench }}
     steps:
       - uses: actions/checkout@v4
@@ -44,23 +70,42 @@ jobs:
       - id: scope
         env:
           PR_BASE: ${{ github.event.pull_request.base.sha }}
+          IN_ALL: ${{ inputs.run_all_e2e || 'false' }}
+          IN_ARM64: ${{ inputs.run_arm64 || 'false' }}
+          IN_BENCH: ${{ inputs.run_bench || 'false' }}
         run: |
-          if [ "${{ github.event_name }}" != "pull_request" ] || [ -z "$PR_BASE" ]; then
-            echo "run_installer_e2e=true" >> "$GITHUB_OUTPUT"
-            echo "run_bench=true" >> "$GITHUB_OUTPUT"
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            echo "run_installer_e2e=${IN_ALL}" >> "$GITHUB_OUTPUT"
+            echo "run_universal_e2e=${IN_ALL}" >> "$GITHUB_OUTPUT"
+            echo "run_asr_e2e=${IN_ALL}" >> "$GITHUB_OUTPUT"
+            echo "run_arm64=${IN_ARM64}" >> "$GITHUB_OUTPUT"
+            echo "run_cell_dev_toolchain=${IN_ALL}" >> "$GITHUB_OUTPUT"
+            echo "run_compose_isolation=true" >> "$GITHUB_OUTPUT"
+            echo "run_bench=${IN_BENCH}" >> "$GITHUB_OUTPUT"
             exit 0
           fi
+
           CHANGED=$(git diff --name-only "$PR_BASE" HEAD 2>/dev/null || echo "")
-          if [ -z "$CHANGED" ] || echo "$CHANGED" | grep -qE '^(deploy/scripts/|deploy/compose/|backend/tools/docker_installer_e2e\.py|\.github/workflows/docker-first-ci\.yml)'; then
-            echo "run_installer_e2e=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "run_installer_e2e=false" >> "$GITHUB_OUTPUT"
-          fi
+          match_or_empty() {
+            if [ -z "$CHANGED" ] || echo "$CHANGED" | grep -qE "$1"; then
+              echo "true"
+            else
+              echo "false"
+            fi
+          }
+
+          echo "run_installer_e2e=$(match_or_empty '^(deploy/scripts/|deploy/compose/|backend/tools/docker_installer_e2e\.py|\.github/workflows/docker-ci\.yml)')" >> "$GITHUB_OUTPUT"
+          echo "run_universal_e2e=$(match_or_empty '^(backend/device_gateway/|client/windows/|deploy/|backend/tools/docker_universal_connectivity_e2e\.py|\.github/workflows/docker-ci\.yml)')" >> "$GITHUB_OUTPUT"
+          echo "run_asr_e2e=$(match_or_empty '^(backend/packages/multimodal/|deploy/docker/Dockerfile\.asr|deploy/compose/compose\.asr\.yaml|backend/tools/docker_asr_product_e2e\.py|\.github/workflows/docker-ci\.yml)')" >> "$GITHUB_OUTPUT"
+          echo "run_arm64=$(match_or_empty '^(deploy/docker/Dockerfile($|\.device-gateway)|deploy/docker/build\.sh|\.github/workflows/docker-ci\.yml)')" >> "$GITHUB_OUTPUT"
+          echo "run_cell_dev_toolchain=$(match_or_empty '^(deploy/docker/Dockerfile\.cell|backend/packages/development/|backend/packages/sandbox/|\.github/workflows/docker-ci\.yml)')" >> "$GITHUB_OUTPUT"
+          echo "run_compose_isolation=$(match_or_empty '^(deploy/|backend/packages/(domain|runtime|gateways|sentinel)/|backend/tests/test_compose_isolation\.py|\.github/workflows/docker-ci\.yml)')" >> "$GITHUB_OUTPUT"
           echo "run_bench=false" >> "$GITHUB_OUTPUT"
 
   docker-first-lint-unit-pg:
-    name: Docker-first Lint, Unit, Security & PG16 Integration
+    name: Docker-first Unit, Security & PG16 Integration
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     services:
       postgres:
         image: pgvector/pgvector:pg16@sha256:e6d8e5e37ceb25639628e11ca011b90ff6f2b7beb9c2698b2575f3b0038a4c30
@@ -85,37 +130,6 @@ jobs:
       - name: Sync backend workspace
         working-directory: backend
         run: uv sync --frozen
-      - name: Ruff lint & format check on Docker-first modules
-        working-directory: backend
-        run: |
-          uv run ruff check \
-            packages/core/src/aiagent_core/config.py \
-            packages/core/src/aiagent_core/docker_attestation.py \
-            packages/core/src/aiagent_core/platform_doctor.py \
-            packages/core/src/aiagent_core/rpc.py \
-            packages/core/src/aiagent_core/ops.py \
-            packages/core/src/aiagent_core/resources.py \
-            packages/core/src/aiagent_core/recovery_observability.py \
-            packages/sandbox/src/aiagent_sandbox/docker_lifecycle.py \
-            packages/sandbox/src/aiagent_sandbox/supervisor.py \
-            packages/browser/src/aiagent_browser/lifecycle_manager.py \
-            packages/browser/src/aiagent_browser/worker.py \
-            packages/browser/src/aiagent_browser/service.py \
-            packages/memory/src/aiagent_memory/lazy_runtime.py \
-            packages/memory/src/aiagent_memory/mem0_adapter.py \
-            packages/memory/src/aiagent_memory/managed_mem0.py \
-            tools/docker_soak_bench.py \
-            tools/docker_compose_bench.py \
-            tools/docker_prod_e2e.py \
-            tools/docker_installer_e2e.py \
-            tools/docker_universal_connectivity_e2e.py \
-            tools/docker_asr_product_e2e.py \
-            tools/mock_llm_provider.py \
-            tests/test_docker_first_security.py \
-            tests/test_docker_first_optimization.py \
-            tests/test_docker_first_platform_ops.py \
-            tests/test_docker_prod_e2e_harness.py \
-            tests/test_r11_production_deployment_wiring.py
       - name: Run Docker-first, Security, Ops, Migration & Regression Tests
         working-directory: backend
         env:
@@ -140,6 +154,7 @@ jobs:
   docker-first-compose-validation:
     name: Docker Compose, Seccomp & Installer Validation
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
       - name: Generate temporary secrets & egress config for Compose validation
@@ -239,7 +254,7 @@ jobs:
       - name: Sync backend workspace (for E2E harness)
         working-directory: backend
         run: uv sync --frozen
-      - name: Allow unprivileged user namespaces for cell netns (Ubuntu 24.04 AppArmor)
+      - name: Allow unprivileged user namespaces for cell netns
         run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - uses: docker/setup-buildx-action@v3
       - name: Restore Compose Stack Images from GHA Cache
@@ -266,21 +281,22 @@ jobs:
           cat /tmp/r1-04-prod-e2e-report.json
       - name: Run Real SearXNG Optional Container Acceptance (CAMP-D R18-05)
         run: |
-          backend/.venv/bin/python backend/tools/verify_searxng_container_e2e.py             --out /tmp/r18-05-searxng-container-e2e.json
+          backend/.venv/bin/python backend/tools/verify_searxng_container_e2e.py --out /tmp/r18-05-searxng-container-e2e.json
       - name: Upload R1-04 & R18-05 Production E2E Evidence
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: docker-first-r1-prod-e2e-evidence
+          retention-days: 7
           path: |
             /tmp/r1-04-prod-e2e-report.json
             /tmp/r18-05-searxng-container-e2e.json
           if-no-files-found: warn
 
-  docker-first-installer-e2e:
-    name: Real User-Facing Installer E2E (R2-05)
-    needs: [docker-first-scope, docker-first-build-images]
-    if: needs.docker-first-scope.outputs.run_installer_e2e == 'true'
+  docker-compose-isolation:
+    name: Compose Network Isolation & Nihongo Bundle Gate
+    needs: [docker-scope, docker-first-build-images]
+    if: needs.docker-scope.outputs.run_compose_isolation == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -290,10 +306,144 @@ jobs:
           version: "0.12.3"
           enable-cache: true
           cache-dependency-glob: backend/uv.lock
-      - name: Sync backend workspace (for Installer E2E harness)
+      - name: Sync backend workspace
+        working-directory: backend
+        run: uv sync --locked
+      - name: Allow unprivileged user namespaces for cell netns
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      - uses: docker/setup-buildx-action@v3
+      - name: Restore aiagent/all & aiagent/cell from GHA Cache as :dev
+        uses: docker/bake-action@v6
+        env:
+          DOCKER_BUILD_SUMMARY: "false"
+          TAG: dev
+          AIAGENT_IMAGE_PREFIX: aiagent
+        with:
+          source: .
+          files: .github/ci/docker-first-images.hcl
+          targets: |
+            all
+            cell
+          set: "*.cache-to="
+          load: true
+          push: false
+      - name: Require both local images before starting Compose
+        run: docker image inspect aiagent/all:dev aiagent/cell:dev >/dev/null
+      - name: Pinned nihongo bundle is verified, embedded as Lite and served read-only
+        run: |
+          docker run --rm --network none --entrypoint python aiagent/all:dev -c '
+          import hashlib, os
+          from aiagent_domain.tools import (
+              NIHONGO_AUTHORITY_BOUNDARY, SKILLS_DIR, packaged_nihongo_full, packaged_nihongo_lite,
+              packaged_skill_texts,
+          )
+          from aiagent_gateways.model_gateway import context_system_prompt
+          from aiagent_gateways.tool_gateway import _grounded_packaged_skill_read
+          from aiagent_runtime.agent import SYSTEM_PROMPT, _fs_backend
+          from deepagents.middleware.filesystem import _prepare_read_window, _truncate_paginated_read
+
+          skill = SKILLS_DIR / "nihongo"
+          files = sorted((p for p in skill.rglob("*") if p.is_file()), key=lambda p: p.relative_to(skill).as_posix())
+          assert len(files) == 25 and sum(p.stat().st_size for p in files) == 112849
+          assert not (skill / "WEB.md").exists() and not (skill / "scripts").exists()
+          assert not any(p.suffix in {".py", ".sh", ".js"} for p in skill.rglob("*"))
+          assert all(not os.access(p, os.W_OK) for p in [*files, *skill.rglob("*")])
+
+          def fingerprint():
+              digest = hashlib.sha256()
+              for path in files:
+                  rel = path.relative_to(skill).as_posix()
+                  digest.update(rel.encode("utf-8") + b"\0" + hashlib.sha256(path.read_bytes()).digest())
+              return digest.hexdigest()
+
+          assert fingerprint() == "6b8d5a9fbaf9f2135cc79920bc93a39df65433cee89a35951b33226911037ad8"
+          all_text = "".join(packaged_skill_texts())
+          assert "yomiyasu" not in all_text.lower()
+          assert (skill / "references" / "marketing-copy.md").is_file()
+          assert (skill / "references" / "technical-writing.md").is_file()
+          assert (skill / "references" / "register.md").is_file()
+          assert "version: \"3.1.1\"" in (skill / "SKILL.md").read_text(encoding="utf-8")
+          assert (skill / "LICENSE").is_file()
+
+          lite = packaged_nihongo_lite()
+          full = packaged_nihongo_full()
+          assert lite in SYSTEM_PROMPT and full not in SYSTEM_PROMPT
+          assert NIHONGO_AUTHORITY_BOUNDARY in SYSTEM_PROMPT
+          assert SYSTEM_PROMPT.index(lite) < SYSTEM_PROMPT.index(NIHONGO_AUTHORITY_BOUNDARY)
+          assert "marketing-copy.md" in SYSTEM_PROMPT
+          context_lite = context_system_prompt()
+          assert NIHONGO_AUTHORITY_BOUNDARY in context_lite
+          assert context_lite.index(lite) < context_lite.index(NIHONGO_AUTHORITY_BOUNDARY)
+          assert full in context_system_prompt(full=True)
+
+          def read_all(path, limit):
+              offset = 0
+              for _ in range(20):
+                  result = _fs_backend().read(path, offset=offset, limit=limit)
+                  assert result.file_data is not None and not result.error
+                  normalized, body = _prepare_read_window(result, result.file_data["content"], offset)
+                  rendered = _truncate_paginated_read(body, path, normalized, None)
+                  assert _grounded_packaged_skill_read(rendered, {"file_path": path, "offset": offset, "limit": limit})
+                  assert normalized.start_line == offset + 1
+                  if normalized.next_offset is None:
+                      return offset
+                  assert normalized.next_offset > offset
+                  offset = normalized.next_offset
+              raise AssertionError("pagination did not finish")
+
+          assert read_all("/skills/nihongo/SKILL.md", 20) > 0
+          assert read_all("/skills/nihongo/references/technical-writing.md", 20) > 0
+          '
+      - name: Compose network isolation gate (dev topology)
+        run: |
+          sudo sh deploy/scripts/gen-secrets.sh
+          export AIAGENT_MEMORY_TOMBSTONE_VOLUME=aiagentdev-memory-tombstones
+          docker volume create "$AIAGENT_MEMORY_TOMBSTONE_VOLUME"
+          docker run --rm --user 0:0 -v "$AIAGENT_MEMORY_TOMBSTONE_VOLUME:/data" aiagent/all:dev chown 10001:10001 /data
+          docker compose -p aiagentdev -f deploy/compose/compose.yaml -f deploy/compose/compose.dev.yaml \
+            run --rm --no-deps --entrypoint python migrate -m aiagent_core.admin memory-tombstone-init
+          health_override="$(mktemp)"
+          trap 'rm -f "$health_override"' EXIT
+          cat > "$health_override" <<'YAML'
+          services:
+            api:
+              healthcheck: {interval: 2s, retries: 45}
+            edge:
+              healthcheck: {interval: 2s, retries: 45}
+            relay:
+              healthcheck: {interval: 2s, start_period: 20s, start_interval: 1s, retries: 30}
+            runtime:
+              healthcheck: {interval: 2s, start_period: 20s, start_interval: 1s, retries: 30}
+            model-gateway:
+              healthcheck: {interval: 2s, start_period: 20s, start_interval: 1s, retries: 30}
+            tool-gateway:
+              healthcheck: {interval: 2s, start_period: 20s, start_interval: 1s, retries: 30}
+            sentinel:
+              healthcheck: {interval: 2s, start_period: 20s, start_interval: 1s, retries: 30}
+          YAML
+          docker compose -p aiagentdev -f deploy/compose/compose.yaml -f deploy/compose/compose.dev.yaml -f "$health_override" up -d --wait
+          cd backend && AIAGENT_COMPOSE_PROJECT=aiagentdev uv run pytest -q -rA -p no:cacheprovider tests/test_compose_isolation.py
+      - name: Compose logs on failure
+        if: failure()
+        run: docker compose -p aiagentdev -f deploy/compose/compose.yaml -f deploy/compose/compose.dev.yaml logs --no-color | tail -300
+
+  docker-first-installer-e2e:
+    name: Real User-Facing Installer E2E (R2-05)
+    needs: [docker-scope, docker-first-build-images]
+    if: needs.docker-scope.outputs.run_installer_e2e == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          version: "0.12.3"
+          enable-cache: true
+          cache-dependency-glob: backend/uv.lock
+      - name: Sync backend workspace
         working-directory: backend
         run: uv sync --frozen
-      - name: Allow unprivileged user namespaces for cell netns (Ubuntu 24.04 AppArmor)
+      - name: Allow unprivileged user namespaces for cell netns
         run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - uses: docker/setup-buildx-action@v3
       - name: Restore Compose Stack Images from GHA Cache
@@ -309,7 +459,7 @@ jobs:
           set: "*.cache-to="
           load: true
           push: false
-      - name: Run Real User-Facing Installer E2E (R2-05 — install.sh + aiagent-ops lifecycle)
+      - name: Run Real User-Facing Installer E2E (R2-05)
         run: |
           backend/.venv/bin/python backend/tools/docker_installer_e2e.py \
             --profile core-2g \
@@ -323,15 +473,16 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: docker-first-r2-installer-e2e-evidence
+          retention-days: 7
           path: /tmp/r2-05-installer-e2e-report.json
           if-no-files-found: warn
 
-  docker-first-compose-bench:
-    name: Real Full-Stack Docker Compose Mixed-Workload Benchmark (R1-07 / R2-06)
-    needs: [docker-first-scope, docker-first-build-images]
-    if: needs.docker-first-scope.outputs.run_bench == 'true'
+  docker-universal-connectivity-e2e:
+    name: Real Distribution Universal Connectivity Product E2E (R11-Final)
+    needs: [docker-scope, docker-first-build-images]
+    if: needs.docker-scope.outputs.run_universal_e2e == 'true'
     runs-on: ubuntu-24.04
-    timeout-minutes: 25
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v6
@@ -339,82 +490,21 @@ jobs:
           version: "0.12.3"
           enable-cache: true
           cache-dependency-glob: backend/uv.lock
-      - name: Sync backend workspace (for benchmark harness)
+      - name: Sync backend workspace
         working-directory: backend
         run: uv sync --frozen
-      - name: Allow unprivileged user namespaces for cell netns (Ubuntu 24.04 AppArmor)
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: client
+      - name: Build real device_wss_client binary
+        working-directory: client
+        run: |
+          cargo build --package aiagent-device-drivers --features integration-fixture --example device_wss_client --locked
+          test -x target/debug/examples/device_wss_client
+      - name: Allow unprivileged user namespaces for cell netns
         run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - uses: docker/setup-buildx-action@v3
       - name: Restore Compose Stack Images from GHA Cache
-        uses: docker/bake-action@v6
-        env:
-          DOCKER_BUILD_SUMMARY: "false"
-          TAG: ci
-          AIAGENT_IMAGE_PREFIX: aiagent
-        with:
-          source: .
-          files: .github/ci/docker-first-images.hcl
-          targets: compose-stack
-          set: "*.cache-to="
-          load: true
-          push: false
-      - name: Run Real Full-Stack Docker Compose Mixed-Workload Benchmark (R1-07 / R2-06)
-        run: |
-          sudo sh deploy/scripts/gen-secrets.sh
-          sudo sh -c "printf '%s' 'sk-ant-bench-local-only-00000000000000000000000000000000' > deploy/compose/secrets/anthropic_api_key && chown 0:10001 deploy/compose/secrets/anthropic_api_key && chmod 0440 deploy/compose/secrets/anthropic_api_key"
-          cp -n deploy/compose/egress.json.example deploy/compose/egress.json || true
-          mkdir -p deploy/compose/attestation
-          printf '{}\n' > deploy/compose/isolation.json
-          chmod 644 deploy/compose/isolation.json
-          if [ "${{ github.event_name }}" = "pull_request" ]; then
-            BENCH_PROFILES="core-2g"
-            BENCH_DURATION="15"
-          else
-            BENCH_PROFILES="core-2g,standard-4g,expanded-8g"
-            BENCH_DURATION="25"
-          fi
-          TAG=ci AIAGENT_IMAGE_PREFIX=aiagent backend/.venv/bin/python backend/tools/docker_compose_bench.py \
-            --profiles "$BENCH_PROFILES" \
-            --workload-mode mixed \
-            --provider-fixture \
-            --duration-s "$BENCH_DURATION" \
-            --sample-interval-s 1.5 \
-            --idle-reclaim-wait-s 5 \
-            --postgres-user postgres \
-            --output-json /tmp/r1-07-compose-bench.json
-          cat /tmp/r1-07-compose-bench.json
-      - name: Upload R1-07 Benchmark Evidence
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: docker-first-r1-bench-evidence
-          path: /tmp/r1-07-compose-bench.json
-          if-no-files-found: warn
-
-  docker-universal-connectivity-e2e:
-    name: Real Distribution Universal Connectivity Product E2E & core-2g Benchmark (R11-Final)
-    needs: docker-first-build-images
-    runs-on: ubuntu-24.04
-    timeout-minutes: 35
-    steps:
-      - uses: actions/checkout@v4
-      - uses: astral-sh/setup-uv@v6
-        with:
-          version: "0.12.3"
-          enable-cache: true
-          cache-dependency-glob: backend/uv.lock
-      - name: Sync backend workspace (for Universal Connectivity E2E harness)
-        working-directory: backend
-        run: uv sync --frozen
-      - name: Install Rust toolchain & build real device_wss_client binary
-        working-directory: client
-        run: |
-          cargo build --target-dir /tmp/r11-cargo-target --package aiagent-device-drivers --features integration-fixture --example device_wss_client --locked
-          test -x /tmp/r11-cargo-target/debug/examples/device_wss_client
-      - name: Allow unprivileged user namespaces for cell netns (Ubuntu 24.04 AppArmor)
-        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
-      - uses: docker/setup-buildx-action@v3
-      - name: Restore Compose Stack Images (incl. device-gateway) from GHA Cache
         uses: docker/bake-action@v6
         env:
           DOCKER_BUILD_SUMMARY: "false"
@@ -429,7 +519,7 @@ jobs:
           push: false
       - name: Run Mandatory 20-Step Real Product Universal Connectivity E2E (HF-01..HF-05)
         env:
-          AIAGENT_RUST_WSS_CLIENT: /tmp/r11-cargo-target/debug/examples/device_wss_client
+          AIAGENT_RUST_WSS_CLIENT: ${{ github.workspace }}/client/target/debug/examples/device_wss_client
           AIAGENT_REQUIRE_RUST_WSS_CLIENT: "1"
         run: |
           backend/.venv/bin/python backend/tools/docker_universal_connectivity_e2e.py \
@@ -440,11 +530,12 @@ jobs:
             --bench-out /tmp/r11-resource-benchmark.json
           cat /tmp/r11-product-e2e-report.json
           cat /tmp/r11-resource-benchmark.json
-      - name: Upload R11 Universal Connectivity Product E2E & core-2g Benchmark Evidence
+      - name: Upload R11 Universal Connectivity Evidence
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: r11-universal-connectivity-evidence
+          retention-days: 7
           path: |
             /tmp/r11-product-e2e-report.json
             /tmp/r11-resource-benchmark.json
@@ -452,12 +543,18 @@ jobs:
 
   docker-asr-product-e2e:
     name: Docker ASR Product E2E (Worker RPC + Real API + 768 MiB / 1 vCPU Stress)
+    needs: docker-scope
+    if: needs.docker-scope.outputs.run_asr_e2e == 'true'
     runs-on: ubuntu-24.04
-    timeout-minutes: 40
+    timeout-minutes: 35
     steps:
       - uses: actions/checkout@v4
-      - uses: astral-sh/setup-uv@v5
-      - name: Sync backend workspace (for R12 Docker ASR Product E2E harness)
+      - uses: astral-sh/setup-uv@v6
+        with:
+          version: "0.12.3"
+          enable-cache: true
+          cache-dependency-glob: backend/uv.lock
+      - name: Sync backend workspace
         working-directory: backend
         run: uv sync --frozen
       - uses: docker/setup-buildx-action@v3
@@ -524,14 +621,11 @@ jobs:
             aiagent/asr:ci
           for i in $(seq 1 30); do
             status=$(docker inspect -f '{{.State.Health.Status}}' asr-e2e-worker 2>/dev/null || echo starting)
-            echo "asr-e2e-worker health ($i/30): $status"
-            if [ "$status" = "healthy" ]; then
-              break
-            fi
+            if [ "$status" = "healthy" ]; then break; fi
             sleep 2
           done
           [ "$(docker inspect -f '{{.State.Health.Status}}' asr-e2e-worker)" = "healthy" ]
-      - name: Run Direct Worker RPC Probe from aiagent/api:ci (Auth, Memory, Failover & Recovery)
+      - name: Run Direct Worker RPC Probe from aiagent/api:ci
         run: |
           run_api_probe() {
             phase="$1"
@@ -549,21 +643,15 @@ jobs:
               -e AIAGENT_API_ASR_RPC_KEY_FILE=/run/secrets/api_asr_rpc_key \
               -e E2E_PHASE="$phase" \
               --entrypoint python aiagent/api:ci - <<'PYEOF'
-          import asyncio
-          import importlib.util
-          import json
-          import os
-          import sys
+          import asyncio, importlib.util, json, os, sys
           from pathlib import Path
-
           from aiagent_core.rpc import RpcClient
           from aiagent_domain.rpcwire import RpcAuthError
           from aiagent_multimodal.asr.contracts import AsrError, AsrErrorCode
           from aiagent_multimodal.asr.rpc_client import RemoteAsrClient, load_rpc_key_from_env
 
-          assert "onnxruntime" not in sys.modules, "onnxruntime must not be loaded in api container"
-          assert importlib.util.find_spec("onnxruntime") is None, "onnxruntime must not be installed in api container"
-
+          assert "onnxruntime" not in sys.modules
+          assert importlib.util.find_spec("onnxruntime") is None
           endpoint = os.environ["AIAGENT_ASR_WORKER_ENDPOINT"]
           key = load_rpc_key_from_env()
           wav_bytes = Path("/tmp/sample_ja.wav").read_bytes()
@@ -578,88 +666,52 @@ jobs:
                           await bad_raw.call("asr.health", {})
                           raise AssertionError("Unauthenticated RPC call unexpectedly succeeded")
                       except RpcAuthError:
-                          print("[e2e] Unauthenticated RPC rejected with RpcAuthError")
-
+                          pass
                       health = await client.health()
-                      assert health.get("status") == "ready", f"Unexpected worker health: {health}"
-                      assert isinstance(health.get("pid"), int) and health["pid"] > 0, f"Invalid worker pid: {health}"
-                      print("[e2e] Worker health:", json.dumps(health))
-
-                      job = await client.transcribe_sync(
-                          wav_bytes,
-                          "sample_ja.wav",
-                          tenant_id="ci-tenant",
-                          user_id="ci-user",
-                          language="ja",
-                      )
-                      assert job.get("state") == "completed", f"Unexpected job result: {job}"
+                      assert health.get("status") == "ready" and isinstance(health.get("pid"), int) and health["pid"] > 0
+                      job = await client.transcribe_sync(wav_bytes, "sample_ja.wav", tenant_id="ci-tenant", user_id="ci-user", language="ja")
                       res = job.get("result") or {}
-                      assert res.get("model_id") == "kanaria-v1.0-int8", f"Unexpected model_id: {res}"
-                      assert float(res.get("duration_seconds", 0.0)) > 0.0, f"Invalid duration: {res}"
-                      print("[e2e] Transcription completed:", json.dumps(res, ensure_ascii=False))
+                      assert job.get("state") == "completed" and res.get("model_id") == "kanaria-v1.0-int8" and float(res.get("duration_seconds", 0.0)) > 0.0
                   elif phase == "offline":
                       try:
-                          await client.transcribe_sync(
-                              wav_bytes,
-                              "sample_ja.wav",
-                              tenant_id="ci-tenant",
-                              user_id="ci-user",
-                              language="ja",
-                              timeout_seconds=10.0,
-                          )
-                          raise AssertionError("Expected WORKER_UNAVAILABLE when asr-worker is stopped")
+                          await client.transcribe_sync(wav_bytes, "sample_ja.wav", tenant_id="ci-tenant", user_id="ci-user", language="ja", timeout_seconds=10.0)
+                          raise AssertionError("Expected WORKER_UNAVAILABLE")
                       except AsrError as exc:
-                          assert exc.code is AsrErrorCode.WORKER_UNAVAILABLE, f"Expected WORKER_UNAVAILABLE, got {exc.code}"
-                          print(f"[e2e] Worker stopped -> {exc.code.value} (no in-process fallback)")
+                          assert exc.code is AsrErrorCode.WORKER_UNAVAILABLE
                   elif phase == "recovered":
                       health = await client.health()
-                      assert health.get("status") == "ready", f"Worker did not recover: {health}"
-                      job = await client.transcribe_sync(
-                          wav_bytes,
-                          "sample_ja.wav",
-                          tenant_id="ci-tenant",
-                          user_id="ci-user",
-                          language="ja",
-                      )
-                      assert job.get("state") == "completed", f"Recovery transcription failed: {job}"
-                      print("[e2e] Worker recovered cleanly after restart")
+                      assert health.get("status") == "ready"
+                      job = await client.transcribe_sync(wav_bytes, "sample_ja.wav", tenant_id="ci-tenant", user_id="ci-user", language="ja")
+                      assert job.get("state") == "completed"
                   else:
                       raise ValueError(f"Unknown phase: {phase}")
               finally:
                   await client.close()
-
-              assert "onnxruntime" not in sys.modules, "onnxruntime leaked into api sys.modules"
+              assert "onnxruntime" not in sys.modules
 
           asyncio.run(main())
           PYEOF
           }
 
           run_api_probe online
-
           docker exec asr-e2e-worker python -c "
           from pathlib import Path
           cur = int(Path('/sys/fs/cgroup/memory.current').read_text().strip())
           peak_p = Path('/sys/fs/cgroup/memory.peak')
           peak = int(peak_p.read_text().strip()) if peak_p.is_file() else cur
           limit = 768 * 1024 * 1024
-          print(f'[e2e] asr-worker cgroup memory: current={cur / (1024*1024):.1f} MiB, peak={peak / (1024*1024):.1f} MiB, limit=768.0 MiB')
-          assert cur <= limit and peak <= limit, f'Memory exceeded 768 MiB limit: current={cur}, peak={peak}'
+          assert cur <= limit and peak <= limit, f'Memory exceeded 768 MiB: current={cur}, peak={peak}'
           "
-
           docker stop asr-e2e-worker
           run_api_probe offline
-
           docker start asr-e2e-worker
           for i in $(seq 1 30); do
-            status=$(docker inspect -f '{{.State.Health.Status}}' asr-e2e-worker 2>/dev/null || echo starting)
-            if [ "$status" = "healthy" ]; then
-              break
-            fi
+            if [ "$(docker inspect -f '{{.State.Health.Status}}' asr-e2e-worker 2>/dev/null || echo starting)" = "healthy" ]; then break; fi
             sleep 2
           done
           [ "$(docker inspect -f '{{.State.Health.Status}}' asr-e2e-worker)" = "healthy" ]
           run_api_probe recovered
-      - name: Teardown Direct RPC Probe worker before Full Product E2E
+      - name: Teardown Direct RPC Probe worker
         run: |
           docker rm -f asr-e2e-worker 2>/dev/null || true
           docker network rm asr-e2e-net 2>/dev/null || true
@@ -678,12 +730,9 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: r12-docker-asr-product-e2e-evidence
+          retention-days: 7
           path: /tmp/r12-docker-asr-product-e2e.json
           if-no-files-found: warn
-      - name: Dump ASR worker logs on failure
-        if: failure()
-        run: |
-          docker logs --tail 100 asr-e2e-worker 2>&1 || true
       - name: Cleanup ASR E2E containers and network
         if: always()
         run: |
@@ -692,7 +741,10 @@ jobs:
 
   docker-first-build-arm64:
     name: Docker Cross-Build Verification (linux/arm64, no-push)
+    needs: docker-scope
+    if: needs.docker-scope.outputs.run_arm64 == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
       - uses: docker/setup-qemu-action@v3
@@ -715,7 +767,8 @@ jobs:
 
   docker-first-cell-dev-toolchain-smoke:
     name: Optional Dev Cell Image Smoke (SCIP Py/TS/Rust + noul-testlint 0.1.1)
-    needs: docker-first-build-images
+    needs: [docker-scope, docker-first-build-images]
+    if: needs.docker-scope.outputs.run_cell_dev_toolchain == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -734,7 +787,7 @@ jobs:
           set: "*.cache-to="
           load: true
           push: false
-      - name: Verify default core-2g cell image stays lean (zero SCIP/ntlint bloat)
+      - name: Verify default core-2g cell image stays lean
         run: |
           docker run --rm --network none --entrypoint sh aiagent/cell:ci -c '
             test ! -e /usr/local/lib/aiagent-ntlint
@@ -749,7 +802,7 @@ jobs:
             --build-arg CELL_RUNTIME_IMAGE=aiagent/cell:ci \
             -t aiagent/cell-dev-toolchain:ci \
             .
-      - name: Real SCIP Py/TS/Rust + noul-testlint 0.1.1 Scan + Env Template Reuse inside cell-dev-toolchain (FINAL-03)
+      - name: Real SCIP Py/TS/Rust + noul-testlint 0.1.1 Scan + Env Template Reuse (FINAL-03)
         run: |
           mkdir -p /tmp/w4-cell-smoke-out
           chmod 777 /tmp/w4-cell-smoke-out
@@ -759,39 +812,25 @@ jobs:
             -v "$PWD/backend/packages/development/scripts/ntlint_cell_fixture/mock_provider.mjs:/tmp/mock_provider.mjs:ro" \
             --entrypoint sh aiagent/cell-dev-toolchain:ci -c '
             set -eux
-            python3 -c "import json; m=json.load(open(\"/usr/local/lib/aiagent-dev-toolchain-manifest.json\")); assert m[\"profile\"]==\"cell-dev-toolchain\"; assert m[\"versions\"][\"noul-testlint\"]==\"0.1.1\"; assert len(m[\"digests\"])==6; print(json.dumps(m))"
-            /usr/local/bin/node --version
-            /usr/local/bin/rust-analyzer --version
+            python3 -c "import json; m=json.load(open(\"/usr/local/lib/aiagent-dev-toolchain-manifest.json\")); assert m[\"profile\"]==\"cell-dev-toolchain\"; assert m[\"versions\"][\"noul-testlint\"]==\"0.1.1\"; assert len(m[\"digests\"])==6"
             mkdir -p /tmp/scip-smoke/py /tmp/scip-smoke/ts /tmp/scip-smoke/rs/src
-
-            # 1) Real SCIP Python index
             printf "def greet(name: str) -> str:\n    return f\"hi {name}\"\n" > /tmp/scip-smoke/py/app.py
             (cd /tmp/scip-smoke/py && /usr/local/bin/node /usr/local/lib/scip-python/index.js index --project-name smoke --project-version 0.1.0 --output /tmp/scip-smoke/py/index.scip)
             test -s /tmp/scip-smoke/py/index.scip
-
-            # 2) Real SCIP TypeScript index
             printf "{\"compilerOptions\":{\"target\":\"ES2020\",\"module\":\"CommonJS\"}}\n" > /tmp/scip-smoke/ts/tsconfig.json
             printf "export function add(a: number, b: number): number { return a + b; }\n" > /tmp/scip-smoke/ts/index.ts
             (cd /tmp/scip-smoke/ts && /usr/local/bin/node /usr/local/lib/scip-typescript/node_modules/@sourcegraph/scip-typescript/dist/src/main.js index --output /tmp/scip-smoke/ts/index.scip)
             test -s /tmp/scip-smoke/ts/index.scip
-
-            # 3) FINAL-03: Real Rust SCIP index via rust-analyzer scip (offline rust-project.json)
             printf "{\"crates\":[{\"root_module\":\"src/lib.rs\",\"edition\":\"2021\",\"deps\":[]}]}\n" > /tmp/scip-smoke/rs/rust-project.json
             printf "pub fn add(a: i32, b: i32) -> i32 { a + b }\n" > /tmp/scip-smoke/rs/src/lib.rs
             (cd /tmp/scip-smoke/rs && /usr/local/bin/rust-analyzer scip . --output /tmp/scip-smoke/rs/index.scip)
             test -s /tmp/scip-smoke/rs/index.scip
-
-            # 4a) FINAL-03: Real noul-testlint 0.1.1 dry-run estimate (NOT --help only!)
             (cd /synthetic && /usr/local/bin/node --openssl-config=/dev/null /usr/local/lib/aiagent-ntlint/node_modules/noul-testlint/dist/main.mjs check test_sample.py --dry-run --arm bare --cache none > /out/ntlint-dry-run.txt)
             test -s /out/ntlint-dry-run.txt
-
-            # 4b) FINAL-03: Real noul-testlint 0.1.1 full JSONL scan via offline loopback fixture provider
             NTLINT_RC=0
             /usr/local/bin/node /tmp/mock_provider.mjs > /out/ntlint-real-scan.jsonl || NTLINT_RC=$?
             echo "$NTLINT_RC" > /out/ntlint-real-scan.exit
             test -s /out/ntlint-real-scan.jsonl
-
-            # 5) FINAL-03: Real Environment Template build -> SHA-256 archive -> offline restore & test reuse inside Cell
             mkdir -p /tmp/env-tpl/site-packages/w4_tpl_pkg /tmp/cell-restore/env /tmp/cell-restore/work
             printf "def compute(x: int) -> int:\n    return x * 2\n" > /tmp/env-tpl/site-packages/w4_tpl_pkg/__init__.py
             tar -C /tmp/env-tpl -czf /tmp/env-tpl/template.tar.gz site-packages
@@ -805,32 +844,76 @@ jobs:
             cp /tmp/scip-smoke/ts/index.scip /out/ts.index.scip
             cp /tmp/scip-smoke/rs/index.scip /out/rs.index.scip
           '
-          # Verify real noul-testlint 0.1.1 dry-run + JSONL report parse through canonical Python Reviewer parsers
           PYTHONPATH=backend/packages/development/src:backend/packages/core/src:backend/packages/domain/src python3 - <<'PYEOF'
           from pathlib import Path
           from aiagent_development.ntlint_dry_run import parse_ntlint_dry_run
           from aiagent_development.ntlint_report import parse_ntlint_jsonl
 
-          dry_raw = Path("/tmp/w4-cell-smoke-out/ntlint-dry-run.txt").read_text(encoding="utf-8")
-          dry_res = parse_ntlint_dry_run(dry_raw, exit_code=0, timed_out=False, truncated=False, expected_files=1)
+          dry_res = parse_ntlint_dry_run(Path("/tmp/w4-cell-smoke-out/ntlint-dry-run.txt").read_text(encoding="utf-8"), exit_code=0, timed_out=False, truncated=False, expected_files=1)
           assert dry_res.status == "ESTIMATED" and dry_res.files == 1 and dry_res.tests >= 1, dry_res
-          print("noul-testlint 0.1.1 dry-run OK:", dry_res)
-
-          scan_raw = Path("/tmp/w4-cell-smoke-out/ntlint-real-scan.jsonl").read_text(encoding="utf-8")
           scan_rc = int(Path("/tmp/w4-cell-smoke-out/ntlint-real-scan.exit").read_text(encoding="utf-8").strip())
-          print("noul-testlint 0.1.1 real JSONL output (rc=%d): %s" % (scan_rc, scan_raw[:500]))
           sha = "a" * 40
-          report = parse_ntlint_jsonl(
-              scan_raw,
-              exit_code=scan_rc,
-              source_sha=sha,
-              expected_sha=sha,
-              allowed_paths=("test_sample.py",),
-          )
+          report = parse_ntlint_jsonl(Path("/tmp/w4-cell-smoke-out/ntlint-real-scan.jsonl").read_text(encoding="utf-8"), exit_code=scan_rc, source_sha=sha, expected_sha=sha, allowed_paths=("test_sample.py",))
           assert report.status == "REVIEW_REQUIRED" and report.verdicts >= 1 and len(report.findings) >= 1, report
-          print("Reviewer parse_ntlint_jsonl OK:", report)
           for name in ("py.index.scip", "ts.index.scip", "rs.index.scip"):
-              sz = Path(f"/tmp/w4-cell-smoke-out/{name}").stat().st_size
-              assert sz > 0, f"Empty SCIP index: {name}"
-              print(f"Verified {name}: {sz} bytes")
+              assert Path(f"/tmp/w4-cell-smoke-out/{name}").stat().st_size > 0
           PYEOF
+
+  docker-first-compose-bench:
+    name: Real Full-Stack Docker Compose Mixed-Workload Benchmark (Opt-In)
+    needs: [docker-scope, docker-first-build-images]
+    if: needs.docker-scope.outputs.run_bench == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          version: "0.12.3"
+          enable-cache: true
+          cache-dependency-glob: backend/uv.lock
+      - name: Sync backend workspace
+        working-directory: backend
+        run: uv sync --frozen
+      - name: Allow unprivileged user namespaces for cell netns
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      - uses: docker/setup-buildx-action@v3
+      - name: Restore Compose Stack Images from GHA Cache
+        uses: docker/bake-action@v6
+        env:
+          DOCKER_BUILD_SUMMARY: "false"
+          TAG: ci
+          AIAGENT_IMAGE_PREFIX: aiagent
+        with:
+          source: .
+          files: .github/ci/docker-first-images.hcl
+          targets: compose-stack
+          set: "*.cache-to="
+          load: true
+          push: false
+      - name: Run Real Full-Stack Docker Compose Mixed-Workload Benchmark (R1-07 / R2-06)
+        run: |
+          sudo sh deploy/scripts/gen-secrets.sh
+          sudo sh -c "printf '%s' 'sk-ant-bench-local-only-00000000000000000000000000000000' > deploy/compose/secrets/anthropic_api_key && chown 0:10001 deploy/compose/secrets/anthropic_api_key && chmod 0440 deploy/compose/secrets/anthropic_api_key"
+          cp -n deploy/compose/egress.json.example deploy/compose/egress.json || true
+          mkdir -p deploy/compose/attestation
+          printf '{}\n' > deploy/compose/isolation.json
+          chmod 644 deploy/compose/isolation.json
+          TAG=ci AIAGENT_IMAGE_PREFIX=aiagent backend/.venv/bin/python backend/tools/docker_compose_bench.py \
+            --profiles "core-2g,standard-4g,expanded-8g" \
+            --workload-mode mixed \
+            --provider-fixture \
+            --duration-s 25 \
+            --sample-interval-s 1.5 \
+            --idle-reclaim-wait-s 5 \
+            --postgres-user postgres \
+            --output-json /tmp/r1-07-compose-bench.json
+          cat /tmp/r1-07-compose-bench.json
+      - name: Upload R1-07 Benchmark Evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: docker-first-r1-bench-evidence
+          retention-days: 7
+          path: /tmp/r1-07-compose-bench.json
+          if-no-files-found: warn

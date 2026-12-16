@@ -1,0 +1,786 @@
+name: Client CI (Rust Web / Desktop / Windows / Mobile)
+
+on:
+  pull_request:
+    paths:
+      - "client/**"
+      - "contracts/ui/**"
+      - "ui-shared/**"
+      - "backend/device_gateway/**"
+      - "backend/packages/api/src/aiagent_api/app.py"
+      - "backend/packages/api/src/aiagent_api/idempotency_receipt_routes.py"
+      - "backend/packages/api/src/aiagent_api/ui_customization_v2_routes.py"
+      - "backend/packages/core/src/aiagent_core/ui_customization_v2.py"
+      - "backend/tests/test_rust_web_*.py"
+      - "backend/tests/test_r11_*.py"
+      - "backend/tests/test_r12_*.py"
+      - "backend/tests/r11_required_flows.json"
+      - "backend/tests/test_ui_wave4_mobile_and_policy_e2e.py"
+      - "deploy/docker/Dockerfile.rust-web"
+      - ".github/ci/check_no_react_product.py"
+      - ".github/workflows/client-ci.yml"
+  workflow_dispatch:
+    inputs:
+      run_windows_arm64:
+        description: "Include Windows ARM64 cross-clippy check"
+        required: false
+        default: false
+        type: boolean
+      run_ios_sim:
+        description: "Run macOS iOS XCFramework / simulator build (10x runner cost)"
+        required: false
+        default: false
+        type: boolean
+      run_soak_60m:
+        description: "Run R12-06 60-minute integrated soak test"
+        required: false
+        default: false
+        type: boolean
+      soak_duration_minutes:
+        description: "Duration in minutes for R12-06 soak test"
+        required: false
+        default: "60"
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: client-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  UI_CRATES_ARGS: >-
+    -p client-ui-model
+    -p client-theme
+    -p client-core
+    -p client-view-model
+    -p client-transport
+    -p client-runtime
+    -p client-app-web
+    -p client-mobile-shell
+    -p client-app-android
+    -p client-app-ios
+
+jobs:
+  client-scope:
+    name: Determine Client CI scope
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      run_core_web: ${{ steps.scope.outputs.run_core_web }}
+      run_android: ${{ steps.scope.outputs.run_android }}
+      run_device_linux: ${{ steps.scope.outputs.run_device_linux }}
+      run_windows_pkg: ${{ steps.scope.outputs.run_windows_pkg }}
+      run_windows_device_e2e: ${{ steps.scope.outputs.run_windows_device_e2e }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+      - id: scope
+        env:
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            echo "run_core_web=true" >> "$GITHUB_OUTPUT"
+            echo "run_android=true" >> "$GITHUB_OUTPUT"
+            echo "run_device_linux=true" >> "$GITHUB_OUTPUT"
+            echo "run_windows_pkg=true" >> "$GITHUB_OUTPUT"
+            echo "run_windows_device_e2e=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          CHANGED=$(git diff --name-only "$PR_BASE" HEAD 2>/dev/null || echo "")
+          match_or_empty() {
+            if [ -z "$CHANGED" ] || echo "$CHANGED" | grep -qE "$1"; then
+              echo "true"
+            else
+              echo "false"
+            fi
+          }
+
+          echo "run_core_web=$(match_or_empty '^(client/crates/|client/Cargo\.(toml|lock)|contracts/ui/|ui-shared/|backend/packages/api/|backend/packages/core/src/aiagent_core/ui_customization_v2\.py|backend/tests/test_(rust_web|r11_|r12_|ui_)|backend/tests/r11_required_flows\.json|deploy/docker/Dockerfile\.rust-web|\.github/ci/check_no_react_product\.py|\.github/workflows/client-ci\.yml)')" >> "$GITHUB_OUTPUT"
+          echo "run_android=$(match_or_empty '^(client/android/|client/crates/client-(app-android|mobile-shell|core|runtime|transport|ui-model|view-model|theme)/|client/scripts/build-android-apk\.sh|client/Cargo\.(toml|lock)|\.github/workflows/client-ci\.yml)')" >> "$GITHUB_OUTPUT"
+          echo "run_device_linux=$(match_or_empty '^(client/windows/|client/contracts/|client/fixtures/|client/Cargo\.(toml|lock)|backend/device_gateway/|\.github/workflows/client-ci\.yml)')" >> "$GITHUB_OUTPUT"
+          echo "run_windows_pkg=$(match_or_empty '^(client/windows/|client/tauri/|client/crates/client-app-web/|client/contracts/|client/fixtures/|client/scripts/|client/Cargo\.(toml|lock)|backend/device_gateway/|\.github/workflows/client-ci\.yml)')" >> "$GITHUB_OUTPUT"
+          echo "run_windows_device_e2e=$(match_or_empty '^(client/windows/|client/Cargo\.(toml|lock)|backend/device_gateway/|\.github/workflows/client-ci\.yml)')" >> "$GITHUB_OUTPUT"
+
+  rust-core-linux:
+    name: Rust Core & 10 UI Crates (Tests / Clippy / Release Guard)
+    needs: client-scope
+    if: needs.client-scope.outputs.run_core_web == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: client
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: client
+      - name: Verify zero React product code (R10 guard)
+        working-directory: .
+        run: python3 .github/ci/check_no_react_product.py
+      - name: Verify platform dependency isolation
+        working-directory: .
+        run: python3 client/scripts/verify-platform-isolation.py
+      - name: Run 10 UI crate tests (default strict HTTPS features)
+        run: cargo test ${{ env.UI_CRATES_ARGS }} --locked
+      - name: Run 10 UI crate tests (loopback-http live transport tests)
+        run: cargo test ${{ env.UI_CRATES_ARGS }} --locked --features client-runtime/allow-loopback-http,client-app-android/allow-loopback-http,client-app-ios/allow-loopback-http
+      - name: Clippy on 10 UI crates (strict -D warnings)
+        run: cargo clippy ${{ env.UI_CRATES_ARGS }} --all-targets --locked -- -D warnings
+      - name: Release check (strict HTTPS fail-closed across desktop/runtime/mobile)
+        run: cargo check --release --locked -p client-runtime -p client-app-web -p client-app-android -p client-app-ios
+      - name: Negative release check (allow-loopback-http must fail in release)
+        run: |
+          if cargo check --release --locked -p client-transport --features allow-loopback-http; then
+            echo "ERROR: allow-loopback-http compiled in release mode!"
+            exit 1
+          fi
+
+  rust-web-wasm:
+    name: Web Rust/WASM Clippy, Bundle Build & Size Budget
+    needs: client-scope
+    if: needs.client-scope.outputs.run_core_web == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: client
+      - name: Cache wasm-bindgen-cli 0.2.130
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/wasm-bindgen-0.2.130
+          key: wasm-bindgen-0.2.130-${{ runner.os }}-${{ runner.arch }}
+      - name: Install wasm-bindgen-cli 0.2.130 (matches Cargo.lock)
+        run: |
+          mkdir -p "$HOME/.cache/wasm-bindgen-0.2.130"
+          if [ ! -x "$HOME/.cache/wasm-bindgen-0.2.130/wasm-bindgen" ]; then
+            curl -fsSL \
+              https://github.com/wasm-bindgen/wasm-bindgen/releases/download/0.2.130/wasm-bindgen-0.2.130-x86_64-unknown-linux-musl.tar.gz \
+              | tar -xz -C /tmp
+            mv /tmp/wasm-bindgen-0.2.130-x86_64-unknown-linux-musl/wasm-bindgen "$HOME/.cache/wasm-bindgen-0.2.130/wasm-bindgen"
+          fi
+          sudo cp "$HOME/.cache/wasm-bindgen-0.2.130/wasm-bindgen" /usr/local/bin/wasm-bindgen
+          wasm-bindgen --version
+      - name: Clippy, Runnable WASM Bundle Build & Size Budget Guard
+        working-directory: client
+        run: |
+          cargo clippy --target wasm32-unknown-unknown -p client-app-web -p client-mobile-shell --locked -- -D warnings
+          bash -n scripts/build-web-wasm.sh
+          ./scripts/build-web-wasm.sh --out-dir dist/rust-web
+          DIST="dist/rust-web"
+          test -f "$DIST/index.html"
+          test -f "$DIST/bootstrap.mjs"
+          test -f "$DIST/app.css"
+          test -f "$DIST/pkg/client_app_web.js"
+          test -f "$DIST/pkg/client_app_web_bg.wasm"
+          ! grep -qi "react-dom" "$DIST/index.html"
+          ! grep -q "/assets/index-" "$DIST/index.html"
+          RAW_BYTES=$(wc -c < "$DIST/pkg/client_app_web_bg.wasm")
+          GZIP_BYTES=$(gzip -c "$DIST/pkg/client_app_web_bg.wasm" | wc -c)
+          echo "WASM raw bytes: $RAW_BYTES (<= 5350000), gzip bytes: $GZIP_BYTES (<= 1350000)"
+          test "$RAW_BYTES" -le 5350000
+          test "$GZIP_BYTES" -le 1350000
+      - name: Upload built Rust/WASM bundle
+        uses: actions/upload-artifact@v4
+        with:
+          name: rust-web-dist-${{ github.sha }}
+          path: client/dist/rust-web
+          retention-days: 1
+
+  rust-web-e2e:
+    name: Web Rust/WASM PG15+Chromium E2E (R8, R11 Parity & R12 Safety)
+    needs: rust-web-wasm
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    services:
+      postgres:
+        image: pgvector/pgvector:pg15
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: pw
+          POSTGRES_DB: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd="pg_isready -U postgres"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: rust-web-dist-${{ github.sha }}
+          path: client/dist/rust-web
+      - uses: astral-sh/setup-uv@v6
+        with:
+          version: "0.12.3"
+          enable-cache: true
+          cache-dependency-glob: backend/uv.lock
+      - name: Cache Playwright Chromium browser
+        id: pw-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ hashFiles('backend/uv.lock') }}
+      - name: Run Combined Web Rust/WASM E2E (Routes, CUI-T18, R8, R11 & R12)
+        working-directory: backend
+        env:
+          CI: "true"
+          AIAGENT_TEST_PG_URL: "postgresql://postgres:pw@127.0.0.1:5432/postgres"
+          AIAGENT_RUST_WEB_DIST_DIR: "../client/dist/rust-web"
+          AIAGENT_R8_E2E_OUT: "/tmp/r8-web-full-e2e.json"
+          AIAGENT_R8_PERF_OUT: "/tmp/r8-web-performance.json"
+        run: |
+          uv sync --frozen
+          uv run pytest tests/test_rust_web_route.py -v
+          uv run pytest tests/test_ui_wave4_mobile_and_policy_e2e.py -k "test_cui_t18_structured_dependency_audit_regressions" -v
+          for attempt in 1 2 3; do
+            if [ "${{ steps.pw-cache.outputs.cache-hit }}" = "true" ]; then
+              uv run playwright install-deps chromium && break
+            else
+              uv run playwright install chromium --with-deps && break
+            fi
+            sleep 5
+          done
+          uv run pytest tests/test_rust_web_pg_e2e.py -v -rs --junitxml=/tmp/rust-web-pg-e2e.xml
+          uv run pytest tests/test_rust_web_v2_pg_e2e.py -v -rs --junitxml=/tmp/rust-web-v2-pg-e2e.xml
+          uv run pytest tests/test_idempotency_receipt_api.py tests/test_r11_final_api_contracts.py tests/test_r11_idempotency_lock_e2e.py tests/test_r11_product_parity_pg_e2e.py tests/test_r11_legacy_regression_recovery_pg_e2e.py -v -rs --junitxml=/tmp/r11-e2e.xml
+          uv run pytest tests/test_r12_consent_receipt_and_unresolved_ops.py tests/test_r12_final_unified_safety_e2e.py -v -rs --junitxml=/tmp/r12-final-e2e.xml
+          uv run python - << 'PYEOF'
+          import json, pathlib, xml.etree.ElementTree as ET
+          from tests.test_rust_web_pg_e2e import REQUIRED_R8_FLOW_IDS
+          for xml_path, min_tests in (
+              ("/tmp/rust-web-pg-e2e.xml", 1),
+              ("/tmp/rust-web-v2-pg-e2e.xml", 1),
+              ("/tmp/r11-e2e.xml", 20),
+              ("/tmp/r12-final-e2e.xml", 15),
+          ):
+              root = ET.parse(xml_path).getroot()
+              suites = [root] if root.tag == "testsuite" else list(root.findall("testsuite"))
+              total = sum(int(s.attrib.get("tests", 0)) for s in suites)
+              skipped = sum(int(s.attrib.get("skipped", 0)) for s in suites)
+              failures = sum(int(s.attrib.get("failures", 0)) for s in suites)
+              errors = sum(int(s.attrib.get("errors", 0)) for s in suites)
+              assert total >= min_tests and skipped == 0 and failures == 0 and errors == 0, (xml_path, total, skipped, failures, errors)
+          report = json.loads(pathlib.Path("/tmp/r8-web-full-e2e.json").read_text(encoding="utf-8"))
+          flows = report.get("flows", {})
+          assert all(flows.get(fid) == "PASSED" for fid in REQUIRED_R8_FLOW_IDS), flows
+          assert report.get("allFlowsPassed") is True and report.get("pageErrorCount", 1) == 0
+          print("RUST_WEB_COMBINED_E2E_PASS")
+          PYEOF
+
+  rust-android-debug:
+    name: Android JNI (cargo-ndk) & Gradle Debug APK Build
+    needs: client-scope
+    if: needs.client-scope.outputs.run_android == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android,x86_64-linux-android
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: client
+      - name: Verify platform dependency isolation (Android)
+        run: python3 client/scripts/verify-platform-isolation.py
+      - name: Cache cargo-ndk binary
+        id: cargo-ndk-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cargo/bin/cargo-ndk
+          key: cargo-ndk-${{ runner.os }}-${{ runner.arch }}-v1
+      - name: Install cargo-ndk
+        if: steps.cargo-ndk-cache.outputs.cache-hit != 'true'
+        run: command -v cargo-ndk >/dev/null 2>&1 || cargo install cargo-ndk --locked
+      - name: Cache Gradle dependencies
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: gradle-${{ runner.os }}-${{ hashFiles('client/android/**/*.gradle*', 'client/android/gradle/wrapper/gradle-wrapper.properties') }}
+          restore-keys: |
+            gradle-${{ runner.os }}-
+      - name: Build Android JNI libraries & Gradle Debug APK
+        working-directory: client
+        run: |
+          bash -n scripts/build-android-apk.sh
+          cargo ndk -t arm64-v8a -t x86_64 -o android/app/src/main/jniLibs build --release --locked -p client-app-android
+          cd android
+          ./gradlew assembleDebug --no-daemon
+          APK="app/build/outputs/apk/debug/app-debug.apk"
+          test -f "$APK"
+          unzip -l "$APK" | grep "lib/arm64-v8a/libclient_app_android.so"
+          unzip -l "$APK" | grep "lib/x86_64/libclient_app_android.so"
+
+  device-linux-core:
+    name: Device Agent Linux Core & Gateway Pairing E2E
+    needs: client-scope
+    if: needs.client-scope.outputs.run_device_linux == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: device-test-only
+          POSTGRES_DB: device_gateway_test
+        ports: ['5432:5432']
+        options: --health-cmd "pg_isready -U postgres" --health-interval 2s --health-timeout 2s --health-retries 30
+    env:
+      RUSTC_WRAPPER: sccache
+      SCCACHE_GHA_ENABLED: 'true'
+      CARGO_INCREMENTAL: '0'
+    defaults:
+      run:
+        working-directory: client
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - name: Set up Rust compiler cache
+        uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
+        with:
+          version: v0.21.0
+      - name: Cache Cargo dependencies
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/cache
+            ~/.cargo/registry/index
+            ~/.cargo/git/db
+          key: cargo-${{ runner.os }}-${{ runner.arch }}-stable-${{ hashFiles('client/Cargo.lock', 'client/tauri/Cargo.lock') }}
+      - name: Host-independent device contract lint, tests & WSS fixture build
+        run: |
+          set -euo pipefail
+          cargo fmt --all -- --check
+          cargo clippy -p aiagent-device-core -p aiagent-device-exec -p aiagent-device-drivers -p aiagent-device-transport -p aiagent-device-ipc -p client-device-bridge -p aiagent-device-service --all-targets --locked -- -D warnings
+          cargo test -p aiagent-device-core -p aiagent-device-exec -p aiagent-device-drivers -p aiagent-device-transport -p aiagent-device-ipc -p client-device-bridge -p aiagent-device-service --locked
+          cargo build -p aiagent-device-drivers --example device_wss_client --features integration-fixture --locked
+      - uses: astral-sh/setup-uv@v6
+        with:
+          version: '0.12.3'
+          enable-cache: true
+      - name: Pairing transactions and tenant/owner RLS (test schema)
+        working-directory: .
+        env:
+          AIAGENT_DEVICE_TEST_ADMIN_DSN: postgresql://postgres:device-test-only@127.0.0.1:5432/device_gateway_test
+          AIAGENT_REQUIRE_RUST_WSS_CLIENT: '1'
+          PYTEST_DISABLE_PLUGIN_AUTOLOAD: '1'
+        run: |
+          set -euo pipefail
+          uv run --isolated --no-project --python 3.13 --with-requirements backend/device_gateway/requirements-test.lock \
+            python -m pytest -c backend/device_gateway/tests/pytest.ini backend/device_gateway/tests/test_r8_rust_gateway_e2e.py -q --junitxml=r8-rust-wss-e2e.xml
+          python3 -c '
+          import xml.etree.ElementTree as ET
+          suite = ET.parse("r8-rust-wss-e2e.xml").getroot().find("testsuite")
+          assert suite is not None
+          assert int(suite.attrib["tests"]) >= 4 and int(suite.attrib["skipped"]) == 0 and int(suite.attrib["failures"]) == 0 and int(suite.attrib["errors"]) == 0, suite.attrib
+          '
+          uv run --isolated --no-project --python 3.13 --with-requirements backend/device_gateway/requirements-test.lock \
+            python -m pytest -c backend/device_gateway/tests/pytest.ini backend/device_gateway/tests -q
+      - name: Gateway lint & strict mypy
+        working-directory: .
+        run: |
+          python3 backend/tools/verify_device_gates_sync.py
+          uv run --isolated --no-project --python 3.13 --with ruff==0.17.4 ruff check backend/device_gateway
+          uv run --isolated --no-project --python 3.13 --with mypy==2.4.1 --with-requirements backend/device_gateway/requirements-test.lock \
+            python -m mypy --strict --follow-imports=skip --ignore-missing-imports \
+            backend/device_gateway/pairing.py backend/device_gateway/connections.py backend/device_gateway/wss.py backend/device_gateway/maintenance.py
+
+  windows-build-and-package:
+    name: Windows Build, Tauri Unified Packaging & Real-Binary Product E2E
+    needs: client-scope
+    if: needs.client-scope.outputs.run_windows_pkg == 'true'
+    runs-on: windows-latest
+    timeout-minutes: 45
+    env:
+      RUSTC_WRAPPER: sccache
+      SCCACHE_GHA_ENABLED: 'true'
+      CARGO_INCREMENTAL: '0'
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16'
+      CARGO_PROFILE_RELEASE_LTO: 'off'
+    defaults:
+      run:
+        working-directory: client
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+          targets: wasm32-unknown-unknown
+      - name: Set up Rust compiler cache
+        uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
+        with:
+          version: v0.21.0
+      - name: Cache Cargo dependencies
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/cache
+            ~/.cargo/registry/index
+            ~/.cargo/git/db
+          key: cargo-${{ runner.os }}-${{ runner.arch }}-stable-${{ hashFiles('client/Cargo.lock', 'client/tauri/Cargo.lock') }}
+      - name: Cache wasm-bindgen-cli 0.2.130
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/wasm-bindgen-0.2.130
+          key: wasm-bindgen-0.2.130-${{ runner.os }}-${{ runner.arch }}
+      - name: Ensure Rust formatting & lint Windows device/desktop/Tauri crates
+        env:
+          AIAGENT_TAURI_ALLOW_EMPTY_DIST: '1'
+        run: |
+          cargo fmt --all -- --check
+          cargo clippy -p aiagent-device-core -p aiagent-device-exec -p aiagent-device-drivers -p aiagent-device-transport -p aiagent-device-ipc -p client-device-bridge -p aiagent-device-service --all-targets --locked -- -D warnings
+          cargo build -p aiagent-device-service --bin aiagent-device --locked
+          cargo test -p aiagent-device-core -p aiagent-device-exec -p aiagent-device-drivers -p aiagent-device-transport -p aiagent-device-ipc -p client-device-bridge -p aiagent-device-service --locked
+          cargo fmt --manifest-path tauri/Cargo.toml --all -- --check
+          cargo clippy --manifest-path tauri/Cargo.toml --all-targets --locked -- -D warnings
+          cargo test --manifest-path tauri/Cargo.toml --locked
+      - name: Optional Windows ARM64 cross-clippy (dispatch opt-in)
+        if: github.event_name == 'workflow_dispatch' && inputs.run_windows_arm64 == true
+        run: |
+          rustup target add aarch64-pc-windows-msvc
+          cargo clippy -p aiagent-device-exec -p aiagent-device-ipc -p client-device-bridge --all-targets --locked --target aarch64-pc-windows-msvc -- -D warnings
+      - name: Build Web/WASM bundle for Tauri v2
+        shell: bash
+        run: ./scripts/ci-build-tauri-web-dist.sh
+      - name: Unified Windows portable packaging (aiagent.exe + aiagent-device.exe + manifest + SBOM)
+        shell: pwsh
+        run: |
+          ./windows/packaging/package-unified-windows.ps1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $zip = "dist/aiagent-windows-x86_64.zip"
+          if (-not (Test-Path $zip)) { throw "Expected unified package not found: $zip" }
+          $manifest = Get-Content -Raw "dist/aiagent-windows-x86_64/manifest.json" | ConvertFrom-Json
+          if ([int]$manifest.ipc_protocol_version -ne 1) { throw "Unexpected IPC_PROTOCOL_VERSION: $($manifest.ipc_protocol_version)" }
+      - name: Real-Binary Windows Product E2E (CLI contract, Named Pipes, install/upgrade/uninstall)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $TempRoot = Join-Path $env:TEMP ("aiagent-r11-e2e-" + [guid]::NewGuid().ToString("N"))
+          $ExtractDir = Join-Path $TempRoot "extract"
+          $InstallDir = Join-Path $TempRoot "install"
+          New-Item -ItemType Directory -Force -Path $ExtractDir | Out-Null
+          try {
+            $env:AIAGENT_DEVICE_JOURNAL_PATH = Join-Path $InstallDir "data\journal.db"
+            Expand-Archive -Path "dist/aiagent-windows-x86_64.zip" -DestinationPath $ExtractDir -Force
+            & (Join-Path $ExtractDir "install-user.ps1") -InstallDir $InstallDir -EnableStartup
+            if ($LASTEXITCODE -and $LASTEXITCODE -ne 0) { throw "install-user.ps1 failed with exit code $LASTEXITCODE" }
+            $AgentExe = Join-Path $InstallDir "bin\aiagent-device.exe"
+            $GuiExe = Join-Path $InstallDir "bin\aiagent.exe"
+            if (-not (Test-Path $AgentExe)) { throw "Missing installed agent binary: $AgentExe" }
+            if (-not (Test-Path $GuiExe)) { throw "Missing installed GUI binary: $GuiExe" }
+
+            $RunKeyPath = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Run"
+            $RunVal = (Get-ItemProperty -Path $RunKeyPath -Name "AiAgentDeviceService" -ErrorAction Stop).AiAgentDeviceService
+            $ExpectedRunVal = "`"$AgentExe`" --mode headless"
+            if ($RunVal -ne $ExpectedRunVal) { throw "HKCU Run mismatch: expected '$ExpectedRunVal', got '$RunVal'" }
+
+            $pBogus = Start-Process -FilePath $AgentExe -ArgumentList @("--bogus-flag") -NoNewWindow -Wait -PassThru
+            if ($pBogus.ExitCode -ne 2) { throw "Expected exit code 2 for --bogus-flag, got $($pBogus.ExitCode)" }
+            $pUiOnly = Start-Process -FilePath $AgentExe -ArgumentList @("--mode", "ui_only") -NoNewWindow -Wait -PassThru
+            if ($pUiOnly.ExitCode -ne 2) { throw "Expected exit code 2 for --mode ui_only, got $($pUiOnly.ExitCode)" }
+
+            $ModeCases = @(,@("--mode", "unified"),@("--mode", "headless"),@("--headless"))
+            foreach ($modeArgs in $ModeCases) {
+              $label = ($modeArgs -join " ")
+              $proc = Start-Process -FilePath $AgentExe -ArgumentList $modeArgs -WorkingDirectory (Join-Path $InstallDir "bin") -PassThru
+              try {
+                $deadline = (Get-Date).AddSeconds(10)
+                $foundMain = $false; $foundEstop = $false
+                while ((Get-Date) -lt $deadline) {
+                  if ($proc.HasExited) { throw "aiagent-device.exe ($label) exited prematurely: $($proc.ExitCode)" }
+                  $pipes = [System.IO.Directory]::GetFiles("\\.\pipe\")
+                  $foundMain = [bool]($pipes | Where-Object { $_ -like "*\aiagent-device-v1-*" } | Select-Object -First 1)
+                  $foundEstop = [bool]($pipes | Where-Object { $_ -like "*\aiagent-device-estop-v1-*" } | Select-Object -First 1)
+                  if ($foundMain -and $foundEstop) { break }
+                  Start-Sleep -Milliseconds 250
+                }
+                if (-not ($foundMain -and $foundEstop)) { throw "Named pipes not observed for $label" }
+              } finally {
+                if (-not $proc.HasExited) { Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue; $null = $proc.WaitForExit(5000) }
+                Start-Sleep -Milliseconds 300
+              }
+            }
+
+            $SentinelFile = Join-Path (Join-Path $InstallDir "data") "r11-upgrade-sentinel.txt"
+            Set-Content -Path $SentinelFile -Value "preserve-me-r11" -Encoding UTF8
+            & (Join-Path $ExtractDir "install-user.ps1") -InstallDir $InstallDir -EnableStartup
+            if (-not (Test-Path $SentinelFile)) { throw "Upgrade did not preserve seeded data file" }
+            & (Join-Path $InstallDir "uninstall-user.ps1") -InstallDir $InstallDir
+            if (Test-Path (Join-Path $InstallDir "bin")) { throw "uninstall-user.ps1 did not remove bin/" }
+            if (-not (Test-Path $SentinelFile)) { throw "uninstall-user.ps1 did not preserve user data without -PurgeData" }
+            if ($null -ne (Get-ItemProperty -Path $RunKeyPath -Name "AiAgentDeviceService" -ErrorAction SilentlyContinue)) { throw "HKCU Run entry remained" }
+            Push-Location $InstallDir
+            try { & (Join-Path $InstallDir "uninstall-user.ps1") -InstallDir $InstallDir -PurgeData } finally { Pop-Location -ErrorAction SilentlyContinue }
+            if (Test-Path $InstallDir) { throw "uninstall-user.ps1 -PurgeData did not remove $InstallDir" }
+          } finally {
+            Remove-Item Env:AIAGENT_DEVICE_JOURNAL_PATH -ErrorAction SilentlyContinue
+            Get-Process -Name "aiagent-device" -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+            Remove-ItemProperty -Path "HKCU:\Software\Microsoft\Windows\CurrentVersion\Run" -Name "AiAgentDeviceService" -ErrorAction SilentlyContinue
+            if (Test-Path $TempRoot) { Remove-Item -Path $TempRoot -Recurse -Force -ErrorAction SilentlyContinue }
+          }
+      - name: Emit Windows artifact sizes JSON
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $GuiPath = "dist/aiagent-windows-x86_64/aiagent.exe"
+          $AgentPath = "dist/aiagent-windows-x86_64/aiagent-device.exe"
+          $ZipPath = "dist/aiagent-windows-x86_64.zip"
+          $Report = [ordered]@{
+            git_sha = $env:GITHUB_SHA
+            runner_os = $env:RUNNER_OS
+            target = "x86_64-pc-windows-msvc"
+            generated_at_utc = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
+            artifacts = [ordered]@{
+              "aiagent.exe" = [ordered]@{ bytes = (Get-Item $GuiPath).Length; sha256 = (Get-FileHash -Path $GuiPath -Algorithm SHA256).Hash.ToLowerInvariant() }
+              "aiagent-device.exe" = [ordered]@{ bytes = (Get-Item $AgentPath).Length; sha256 = (Get-FileHash -Path $AgentPath -Algorithm SHA256).Hash.ToLowerInvariant() }
+              "aiagent-windows-x86_64.zip" = [ordered]@{ bytes = (Get-Item $ZipPath).Length; sha256 = (Get-FileHash -Path $ZipPath -Algorithm SHA256).Hash.ToLowerInvariant() }
+            }
+          }
+          $Report | ConvertTo-Json -Depth 6 | Set-Content -Path "dist/windows-artifact-sizes.json" -Encoding UTF8
+      - name: Upload Windows artifact sizes JSON
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-artifact-sizes-${{ github.sha }}
+          retention-days: 7
+          path: client/dist/windows-artifact-sizes.json
+          if-no-files-found: error
+
+  windows-device-e2e:
+    name: Windows DPAPI & Device Gateway E2E
+    needs: client-scope
+    if: needs.client-scope.outputs.run_windows_device_e2e == 'true'
+    runs-on: windows-2022
+    timeout-minutes: 30
+    env:
+      RUSTC_WRAPPER: sccache
+      SCCACHE_GHA_ENABLED: 'true'
+      CARGO_INCREMENTAL: '0'
+    defaults:
+      run:
+        working-directory: client
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - name: Set up Rust compiler cache
+        uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
+        with:
+          version: v0.21.0
+      - name: Cache Cargo dependencies
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/cache
+            ~/.cargo/registry/index
+            ~/.cargo/git/db
+          key: cargo-${{ runner.os }}-${{ runner.arch }}-stable-${{ hashFiles('client/Cargo.lock', 'client/tauri/Cargo.lock') }}
+      - name: Build and lint the debug-only Windows integration fixture
+        run: |
+          cargo clippy -p aiagent-device-core --example cross_gateway_fixture --features integration-fixture --locked -- -D warnings
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo build -p aiagent-device-core --example cross_gateway_fixture --features integration-fixture --locked
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - uses: astral-sh/setup-uv@v6
+        with:
+          version: '0.12.3'
+          enable-cache: true
+      - name: Start isolated Windows PostgreSQL fixture
+        working-directory: .
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Set-Service -Name 'postgresql-x64-14' -StartupType Manual
+          Start-Service -Name 'postgresql-x64-14'
+          $env:PGPASSWORD = 'root'
+          & "$env:PGBIN\createdb.exe" -h 127.0.0.1 -U postgres device_gateway_test
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Windows DPAPI to Python TLS and PostgreSQL
+        working-directory: .
+        env:
+          AIAGENT_DEVICE_TEST_ADMIN_DSN: postgresql://postgres:root@127.0.0.1:5432/device_gateway_test
+          AIAGENT_RUST_TEST_CLIENT: ${{ github.workspace }}\client\target\debug\examples\cross_gateway_fixture.exe
+          PYTEST_DISABLE_PLUGIN_AUTOLOAD: '1'
+        run: |
+          $ErrorActionPreference = 'Stop'
+          uv run --isolated --no-project --python 3.13 --with-requirements backend/device_gateway/requirements-test.lock \
+            python -m pytest -c backend/device_gateway/tests/pytest.ini backend/device_gateway/tests/test_pairing_pg.py::test_windows_rust_dpapi_client_to_python_gateway -q --junitxml=windows-device-e2e.xml
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          [xml]$report = Get-Content -Raw windows-device-e2e.xml
+          $suite = $report.testsuites.testsuite
+          if ([int]$suite.tests -ne 1 -or [int]$suite.skipped -ne 0 -or [int]$suite.failures -ne 0 -or [int]$suite.errors -ne 0) { throw 'Windows cross-process test did not pass exactly once' }
+      - name: Release builds must reject test CA
+        run: |
+          $checks = @(
+            @('aiagent-device-core', 'integration-fixture', 'test-ca must not be enabled in release builds'),
+            @('aiagent-device-core', 'simulator-recovery', 'simulator-recovery must not be enabled in release builds'),
+            @('aiagent-device-service', 'integration-fixture', '(test-ca|integration-fixture) must not be enabled in release builds'),
+            @('aiagent-device-service', 'simulator-recovery', 'simulator-recovery must not be enabled in release builds'),
+            @('aiagent-device-transport', 'test-ca', 'test-ca must not be enabled in release builds')
+          )
+          foreach ($c in $checks) {
+            $output = cargo check -p $c[0] --release --features $c[1] --locked 2>&1 | Out-String
+            if ($LASTEXITCODE -eq 0 -or $output -notmatch $c[2]) { throw "Expected compile guard not observed for $($c[0])/$($c[1])" }
+            $LASTEXITCODE = 0
+          }
+      - name: Preserve Windows integration result
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-device-e2e-${{ github.sha }}
+          retention-days: 7
+          path: windows-device-e2e.xml
+          if-no-files-found: warn
+
+  rust-ios-sim:
+    name: iOS C-FFI & Unsigned XCFramework / Simulator Build (Opt-In)
+    if: github.event_name == 'workflow_dispatch' && inputs.run_ios_sim == true
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-ios,aarch64-apple-ios-sim
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: client
+      - name: Verify platform dependency isolation (iOS)
+        run: python3 client/scripts/verify-platform-isolation.py
+      - name: Build XCFramework & Unsigned iOS Simulator App
+        working-directory: client
+        run: |
+          bash -n scripts/build-ios-xcframework.sh
+          ./scripts/build-ios-xcframework.sh
+      - name: Emit & upload iOS artifact sizes JSON
+        working-directory: client
+        run: |
+          python3 - << 'PYEOF'
+          import datetime, hashlib, json, os
+          from pathlib import Path
+          def sha256_file(path: Path) -> str:
+              h = hashlib.sha256()
+              with path.open("rb") as f:
+                  for chunk in iter(lambda: f.read(65536), b""): h.update(chunk)
+              return h.hexdigest()
+          artifacts = {}
+          for target in ("aarch64-apple-ios", "aarch64-apple-ios-sim"):
+              lib = Path("target") / target / "release" / "libclient_app_ios.a"
+              if lib.is_file():
+                  artifacts[f"{target}/libclient_app_ios.a"] = {"bytes": lib.stat().st_size, "sha256": sha256_file(lib)}
+          for xcfw in (Path("ios/Frameworks/ClientAppIosFFI.xcframework"), Path("dist/ios/ClientAppIosFFI.xcframework"), Path("ios/ClientAppIosFFI.xcframework"), Path("dist/ClientAppIosFFI.xcframework")):
+              if xcfw.exists():
+                  artifacts["ClientAppIosFFI.xcframework"] = {"path": str(xcfw), "bytes": sum(p.stat().st_size for p in xcfw.rglob("*") if p.is_file())}
+                  break
+          out_dir = Path("dist"); out_dir.mkdir(parents=True, exist_ok=True)
+          (out_dir / "ios-artifact-sizes.json").write_text(json.dumps({"git_sha": os.environ.get("GITHUB_SHA", ""), "runner_os": os.environ.get("RUNNER_OS", ""), "generated_at_utc": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"), "artifacts": artifacts}, indent=2) + "\n", encoding="utf-8")
+          PYEOF
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rust-ios-artifact-sizes-${{ github.sha }}
+          retention-days: 7
+          path: client/dist/ios-artifact-sizes.json
+          if-no-files-found: error
+
+  soak-60m:
+    name: R12-06 60-Minute Integrated Soak Test (Opt-In)
+    if: github.event_name == 'workflow_dispatch' && inputs.run_soak_60m == true
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    services:
+      postgres:
+        image: pgvector/pgvector:pg15
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: pw
+          POSTGRES_DB: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd="pg_isready -U postgres"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: client
+      - name: Cache wasm-bindgen-cli 0.2.130
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/wasm-bindgen-0.2.130
+          key: wasm-bindgen-0.2.130-${{ runner.os }}-${{ runner.arch }}
+      - name: Install wasm-bindgen-cli 0.2.130
+        run: |
+          mkdir -p "$HOME/.cache/wasm-bindgen-0.2.130"
+          if [ ! -x "$HOME/.cache/wasm-bindgen-0.2.130/wasm-bindgen" ]; then
+            curl -fsSL https://github.com/wasm-bindgen/wasm-bindgen/releases/download/0.2.130/wasm-bindgen-0.2.130-x86_64-unknown-linux-musl.tar.gz | tar -xz -C /tmp
+            mv /tmp/wasm-bindgen-0.2.130-x86_64-unknown-linux-musl/wasm-bindgen "$HOME/.cache/wasm-bindgen-0.2.130/wasm-bindgen"
+          fi
+          sudo cp "$HOME/.cache/wasm-bindgen-0.2.130/wasm-bindgen" /usr/local/bin/wasm-bindgen
+      - name: Build Runnable Rust/WASM Bundle
+        working-directory: client
+        run: ./scripts/build-web-wasm.sh --out-dir dist/rust-web
+      - uses: astral-sh/setup-uv@v6
+        with:
+          version: "0.12.3"
+          enable-cache: true
+          cache-dependency-glob: backend/uv.lock
+      - name: Cache Playwright Chromium browser
+        id: pw-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ hashFiles('backend/uv.lock') }}
+      - name: Run R12-06 Integrated Soak Test
+        working-directory: backend
+        env:
+          CI: "true"
+          AIAGENT_TEST_PG_URL: "postgresql://postgres:pw@127.0.0.1:5432/postgres"
+          AIAGENT_RUST_WEB_DIST_DIR: "../client/dist/rust-web"
+        run: |
+          uv sync --frozen
+          if [ "${{ steps.pw-cache.outputs.cache-hit }}" = "true" ]; then
+            uv run playwright install-deps chromium
+          else
+            uv run playwright install chromium --with-deps
+          fi
+          uv run python scripts/run_r12_soak_60m.py \
+            --duration-minutes "${{ inputs.soak_duration_minutes || '60' }}" \
+            --output-json /tmp/r12-soak-60m.json
+      - name: Upload R12-06 Soak JSON Report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: r12-soak-60m-report
+          retention-days: 7
+          path: /tmp/r12-soak-60m.json
+          if-no-files-found: warn

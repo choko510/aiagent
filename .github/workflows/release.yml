@@ -30,6 +30,7 @@ concurrency:
 jobs:
   meta:
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     outputs:
       tag: ${{ steps.calc.outputs.tag }}
       version_name: ${{ steps.calc.outputs.version_name }}
@@ -138,6 +139,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: release-windows-${{ matrix.arch }}
+          retention-days: 1
           path: |
             dist/aiagent-windows-${{ matrix.arch }}-${{ needs.meta.outputs.tag }}-portable.zip
             dist/aiagent-windows-${{ matrix.arch }}-${{ needs.meta.outputs.tag }}-setup.exe
@@ -145,16 +147,33 @@ jobs:
   build-web-wasm:
     needs: meta
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: wasm32-unknown-unknown
-      - name: Install wasm-bindgen-cli
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: client
+      - name: Cache wasm-bindgen-cli
+        id: wb-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/wasm-bindgen-cli
+          key: wasm-bindgen-cli-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('client/Cargo.lock') }}
+      - name: Install prebuilt wasm-bindgen-cli (matches Cargo.lock)
         run: |
           WBG_VER=$(python3 -c 'import tomllib; d=tomllib.load(open("client/Cargo.lock","rb")); print(next(p["version"] for p in d["package"] if p["name"]=="wasm-bindgen"))')
-          cargo install --locked wasm-bindgen-cli --version "${WBG_VER}"
+          mkdir -p "$HOME/.cache/wasm-bindgen-cli/${WBG_VER}"
+          if [ ! -x "$HOME/.cache/wasm-bindgen-cli/${WBG_VER}/wasm-bindgen" ]; then
+            curl -fsSL \
+              "https://github.com/wasm-bindgen/wasm-bindgen/releases/download/${WBG_VER}/wasm-bindgen-${WBG_VER}-x86_64-unknown-linux-musl.tar.gz" \
+              | tar -xz -C /tmp
+            mv "/tmp/wasm-bindgen-${WBG_VER}-x86_64-unknown-linux-musl/wasm-bindgen" "$HOME/.cache/wasm-bindgen-cli/${WBG_VER}/wasm-bindgen"
+          fi
+          sudo cp "$HOME/.cache/wasm-bindgen-cli/${WBG_VER}/wasm-bindgen" /usr/local/bin/wasm-bindgen
+          wasm-bindgen --version
       - name: Build Web/WASM bundle
         run: |
           bash client/scripts/build-web-wasm.sh --out-dir dist/rust-web
@@ -162,12 +181,13 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: release-web-wasm
+          retention-days: 1
           path: dist/aiagent-rust-web-${{ needs.meta.outputs.tag }}.tar.gz
 
   build-android:
     needs: meta
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-java@v4
@@ -177,8 +197,27 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-linux-android,x86_64-linux-android
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: client
+      - name: Cache cargo-ndk binary
+        id: cargo-ndk-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cargo/bin/cargo-ndk
+          key: cargo-ndk-${{ runner.os }}-${{ runner.arch }}-v1
       - name: Install cargo-ndk
-        run: cargo install --locked cargo-ndk
+        if: steps.cargo-ndk-cache.outputs.cache-hit != 'true'
+        run: command -v cargo-ndk >/dev/null 2>&1 || cargo install --locked cargo-ndk
+      - name: Cache Gradle dependencies
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: gradle-${{ runner.os }}-${{ hashFiles('client/android/**/*.gradle*', 'client/android/gradle/wrapper/gradle-wrapper.properties') }}
+          restore-keys: |
+            gradle-${{ runner.os }}-
       - name: Decode Keystore & Build Signed Release APK
         env:
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
@@ -203,17 +242,21 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: release-android
+          retention-days: 1
           path: dist/aiagent-android-${{ needs.meta.outputs.tag }}.apk
 
   build-ios:
     needs: meta
     runs-on: macos-latest
-    timeout-minutes: 45
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-apple-ios
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: client
       - name: Build Unsigned iOS IPA
         run: |
           mkdir -p dist
@@ -222,6 +265,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: release-ios
+          retention-days: 1
           path: dist/aiagent-ios-${{ needs.meta.outputs.tag }}-unsigned.ipa
 
   publish-docker:
@@ -270,11 +314,13 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: release-selfhost
+          retention-days: 1
           path: dist/aiagent-selfhost-deploy-${{ needs.meta.outputs.tag }}.tar.gz
 
   publish-release:
     needs: [meta, build-windows, build-web-wasm, build-android, build-ios, publish-docker]
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     permissions:
       contents: write
       id-token: write

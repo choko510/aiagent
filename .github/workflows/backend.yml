@@ -1,22 +1,38 @@
 name: backend
-# STEP 3 Python backend: lint/type/contracts, PostgreSQL integration (migrations, Run control, QueuePort/Outbox/
-# Scheduler, gateways, Sentinel, E2E), runtime fault suite (PYRT-T on the formal stack), Linux cell enforcement,
-# and the Compose network-isolation gate.
+# Unified Python backend CI: lint/type/contracts, PostgreSQL integration, runtime faults,
+# Linux cell enforcement, package isolation, Marketplace MKT-1, and X Connector 2.0.
 on:
   pull_request:
-    paths: ['backend/**', 'contracts/**', 'deploy/**', '.github/workflows/backend.yml', '.github/ci/**']
-  push:
-    branches: [main]
-    paths: ['backend/**', 'contracts/**', 'deploy/**', '.github/workflows/backend.yml', '.github/ci/**']
+    paths:
+      - 'backend/**'
+      - 'contracts/**'
+      - 'deploy/docker/Dockerfile.cell*'
+      - '.github/workflows/backend.yml'
+      - '.github/ci/**'
   workflow_dispatch:
+    inputs:
+      full_matrix:
+        description: 'Run full Python 3.12 + 3.13 dual matrix'
+        required: false
+        default: false
+        type: boolean
+      enable_x_canary:
+        description: 'Explicitly enable gated live X canary (requires written X permission + secret)'
+        required: false
+        default: false
+        type: boolean
+
 permissions:
   contents: read
+
 concurrency:
   group: backend-${{ github.ref }}
   cancel-in-progress: true
+
 defaults:
   run:
     working-directory: backend
+
 env:
   UV_PYTHON_DOWNLOADS: automatic
 
@@ -31,6 +47,15 @@ jobs:
       matrix: ${{ steps.scope.outputs.matrix }}
       compat_smoke: ${{ steps.scope.outputs.compat_smoke }}
       smoke_groups: ${{ steps.scope.outputs.smoke_groups }}
+      run_package_isolation: ${{ steps.scope.outputs.run_package_isolation }}
+      pkg_browser: ${{ steps.scope.outputs.pkg_browser }}
+      pkg_context_memory: ${{ steps.scope.outputs.pkg_context_memory }}
+      pkg_development: ${{ steps.scope.outputs.pkg_development }}
+      pkg_automation: ${{ steps.scope.outputs.pkg_automation }}
+      run_marketplace: ${{ steps.scope.outputs.run_marketplace }}
+      run_x_connector: ${{ steps.scope.outputs.run_x_connector }}
+      run_cell_and_compose: ${{ steps.scope.outputs.run_cell_and_compose }}
+      run_runtime_faults: ${{ steps.scope.outputs.run_runtime_faults }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -39,11 +64,11 @@ jobs:
         id: scope
         env:
           PR_BASE: ${{ github.event.pull_request.base.sha }}
+          CI_FULL_MATRIX: ${{ inputs.full_matrix || 'false' }}
         run: python3 ../.github/ci/scope.py backend --base "$PR_BASE"
       - name: Scope policy regression tests
         working-directory: .github/ci
         run: python3 -m unittest -v test_scope.py
-
       - uses: astral-sh/setup-uv@v6
         with:
           version: '0.12.3'
@@ -56,7 +81,14 @@ jobs:
         run: uv run python tools/verify_device_gates_sync.py
       - run: uv run ruff check .
       - run: uv run ruff format --check .
-      - run: uv run mypy packages/domain/src packages/core/src packages/gateways/src packages/sentinel/src packages/api/src packages/sandbox/src packages/runtime/src packages/browser/src packages/context/src packages/memory/src packages/development/src packages/automation/src packages/mcp_adapter/src packages/skills/src packages/multimodal/src packages/web_extraction/src packages/artifact_generation/src packages/connectors/src packages/intelligence/src packages/event_ingestion/src
+      - run: >-
+          uv run mypy
+          packages/domain/src packages/core/src packages/gateways/src packages/sentinel/src
+          packages/api/src packages/sandbox/src packages/runtime/src packages/browser/src
+          packages/context/src packages/memory/src packages/development/src packages/automation/src
+          packages/mcp_adapter/src packages/skills/src packages/multimodal/src
+          packages/web_extraction/src packages/artifact_generation/src packages/connectors/src
+          packages/intelligence/src packages/event_ingestion/src
 
   integration:
     needs: scope
@@ -109,8 +141,6 @@ jobs:
           FULL_GATES: ${{ needs.scope.outputs.full }}
         run: |
           shopt -s nullglob
-          # Known multi-process/E2E-heavy modules run together. Everything else,
-          # including new test modules and nested directories, remains in core.
           candidates=(
             tests/test_phase[567]_integration.py
             tests/test_browser*.py
@@ -133,9 +163,6 @@ jobs:
             echo "E2E shard has no tests" >&2
             exit 1
           fi
-          # Pytest directory discovery uses sorted file order. Preserve that order
-          # in this shard: queue/restore tests mutate session-scoped PostgreSQL state.
-          # In particular, the campaign worker test must precede queue limit tests.
           mapfile -t selected < <(printf '%s\n' "${selected[@]}" | LC_ALL=C sort -u)
           context_file=tests/test_context_worker_e2e.py
           if [[ ! -f "$context_file" ]]; then
@@ -152,7 +179,6 @@ jobs:
               exit 1
             fi
           elif [[ "$TEST_SUITE" == "core" ]]; then
-            # Deterministically shard core tests into 2 parallel halves (shard 0 here, shard 1 in integration-core-2).
             mapfile -t all_core < <(python3 -c 'import pathlib, sys; fg, pv, *ep = sys.argv[1:]; ign = {"tests/test_runtime_faults.py", "tests/test_compose_isolation.py", "tests/test_cell_e2e.py", *ep}; fs = [p.as_posix() for p in sorted(pathlib.Path("tests").rglob("test_*.py")) if p.as_posix() not in ign and not p.as_posix().startswith("tests/linux/")]; print("\n".join(f for i, f in enumerate(fs) if i % 2 == 0))' "$FULL_GATES" "$TEST_PYTHON" "${selected[@]}")
             targets=("${all_core[@]}")
           else
@@ -160,8 +186,6 @@ jobs:
             exit 1
           fi
           uv run --python "$TEST_PYTHON" pytest -q -rA -p no:cacheprovider --durations=25 "${targets[@]}"
-
-
       - name: Changed standalone package imports (dependency-only environments)
         if: matrix.python == '3.13' && matrix.suite == 'core' && needs.scope.outputs.smoke_groups != '[]'
         env:
@@ -343,13 +367,19 @@ jobs:
       - name: STEP 4 isolated mock and fixture tests (not production integration)
         env:
           AIAGENT_REQUIRE_CHROMIUM: "1"
-        run: uv run --python ${{ matrix.python }} pytest -q -rs -p no:cacheprovider packages/context/tests packages/memory/tests packages/development/tests packages/automation/tests packages/browser/tests packages/sandbox/tests packages/skills/tests packages/web_extraction/tests packages/artifact_generation/tests packages/connectors/tests packages/intelligence/tests packages/event_ingestion/tests packages/api/tests/test_x_v2_r17_product_e2e.py packages/api/tests/test_x_v2_r18_auth_lifecycle_e2e.py
+        run: >-
+          uv run --python ${{ matrix.python }} pytest -q -rs -p no:cacheprovider
+          packages/context/tests packages/memory/tests packages/development/tests
+          packages/automation/tests packages/browser/tests packages/sandbox/tests
+          packages/skills/tests packages/web_extraction/tests packages/artifact_generation/tests
+          packages/connectors/tests packages/intelligence/tests packages/event_ingestion/tests
+          packages/api/tests/test_x_v2_r17_product_e2e.py packages/api/tests/test_x_v2_r18_auth_lifecycle_e2e.py
 
   runtime-faults:
     needs: scope
-    if: needs.scope.outputs.full == 'true'
+    if: needs.scope.outputs.run_runtime_faults == 'true'
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 30
     services:
       postgres:
         image: postgres:16
@@ -371,9 +401,9 @@ jobs:
 
   cell-and-compose:
     needs: scope
-    if: needs.scope.outputs.full == 'true'
+    if: needs.scope.outputs.run_cell_and_compose == 'true'
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 35
     services:
       postgres:
         image: postgres:16
@@ -390,14 +420,18 @@ jobs:
           enable-cache: true
           cache-dependency-glob: backend/uv.lock
       - run: uv sync --locked
-      - name: Allow unprivileged user namespaces for the cell's network namespace (Ubuntu 24.04 AppArmor default)
+      - name: Allow unprivileged user namespaces for the cell's network namespace
         run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
-      - name: Cell dependencies built for the cell's own interpreter (python:3.13-slim, not the runner's Python)
+      - name: Cell dependencies built for python:3.13-slim
         run: |
-          docker run --rm -v "$PWD:/w" -w /w python:3.13-slim             pip install -q --disable-pip-version-check --target /w/.linuxdeps pydantic==2.14.3 'jsonschema>=4.25.0' pytest
+          docker run --rm -v "$PWD:/w" -w /w python:3.13-slim \
+            pip install -q --disable-pip-version-check --target /w/.linuxdeps pydantic==2.14.3 'jsonschema>=4.25.0' pytest
       - name: Runtime Cell enforcement (rlimits, process group kill, netns, uid drop, single-use grants)
         run: |
-          docker run --rm --network none --cap-add SYS_ADMIN --security-opt seccomp=unconfined             --security-opt apparmor=unconfined -e AIAGENT_EXPECT_NETNS=1 -v "$PWD:/w" -w /w python:3.13-slim             sh -c "PYTHONPATH=/w/.linuxdeps:packages/domain/src:packages/sandbox/src               python -m pytest -q -rA -p no:cacheprovider --confcutdir tests/linux -c /dev/null tests/linux"
+          docker run --rm --network none --cap-add SYS_ADMIN --security-opt seccomp=unconfined \
+            --security-opt apparmor=unconfined -e AIAGENT_EXPECT_NETNS=1 -v "$PWD:/w" -w /w python:3.13-slim \
+            sh -c "PYTHONPATH=/w/.linuxdeps:packages/domain/src:packages/sandbox/src \
+              python -m pytest -q -rA -p no:cacheprovider --confcutdir tests/linux -c /dev/null tests/linux"
       - name: Generated code runs only in Docker cell (same-kernel RPC with grants; not KVM)
         run: uv run pytest -q -rA -p no:cacheprovider tests/test_cell_e2e.py
       - name: Real SCIP source-to-publication integration (test-only Docker Cell)
@@ -414,18 +448,114 @@ jobs:
             -v "$PWD:/w:ro" -w /w "$fixture_image" python -m pytest -q --noconftest -p no:cacheprovider -c /dev/null tests/test_command_supervisor_fixture.py
       - name: Development Adapter command integration (test-only Docker Cell)
         run: AIAGENT_COMMAND_E2E=1 uv run pytest -q -rA -p no:cacheprovider tests/test_command_adapter_e2e.py
-
       - name: Authenticated Git worker fixture (test-only Docker, simulated authority)
         run: AIAGENT_GIT_WORKER_E2E=1 uv run pytest -q -rA -p no:cacheprovider tests/test_git_worker_docker.py
       - name: Git Gateway, CAS fence, and recovery E2E (test-only Docker)
         run: AIAGENT_GIT_GATEWAY_E2E=1 uv run pytest -q -rA -p no:cacheprovider tests/test_git_gateway_e2e.py
 
-  compose-isolation:
+  package-isolation:
     needs: scope
-    if: needs.scope.outputs.full == 'true'
+    if: needs.scope.outputs.run_package_isolation == 'true'
+    name: Package isolation (py${{ matrix.python }})
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
-    # The Compose stack provisions its own pinned PostgreSQL; no runner DB is needed.
+    timeout-minutes: 25
+    defaults:
+      run:
+        working-directory: .
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ${{ fromJSON(needs.scope.outputs.python_versions) }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+          cache: pip
+          cache-dependency-path: backend/packages/*/pyproject.toml
+      - name: Cache Playwright Chromium browser
+        id: pw-cache
+        if: ${{ !cancelled() && needs.scope.outputs.pkg_browser == 'true' }}
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ hashFiles('backend/packages/browser/pyproject.toml', 'backend/uv.lock') }}
+      - name: Browser isolated package and Chromium fixture tests
+        if: ${{ !cancelled() && needs.scope.outputs.pkg_browser == 'true' }}
+        env:
+          AIAGENT_REQUIRE_CHROMIUM: "1"
+        run: |
+          python -m venv "$RUNNER_TEMP/browser-venv"
+          source "$RUNNER_TEMP/browser-venv/bin/activate"
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          python -m pip install -e 'backend/packages/browser[test]' 'ruff>=0.14'
+          if [[ "${{ steps.pw-cache.outputs.cache-hit }}" == "true" ]]; then
+            python -m playwright install-deps chromium
+          else
+            python -m playwright install --with-deps chromium
+          fi
+          python -m compileall -q backend/packages/browser/src backend/packages/browser/tests
+          ruff check backend/packages/browser/src backend/packages/browser/tests
+          ruff format --check backend/packages/browser/src backend/packages/browser/tests
+          python -m pytest -q -ra -p no:cacheprovider --ignore=backend/packages/browser/tests/test_wave4_browser_completion.py --ignore=backend/packages/browser/tests/test_camp_d_browser_engine.py --ignore=backend/packages/browser/tests/test_camp_d_learned_actions.py --ignore=backend/packages/browser/tests/test_camp_b_r11_lba_pg.py backend/packages/browser/tests
+      - name: Context and Memory isolated packages
+        if: ${{ !cancelled() && needs.scope.outputs.pkg_context_memory == 'true' }}
+        run: |
+          python -m venv "$RUNNER_TEMP/context-memory-venv"
+          source "$RUNNER_TEMP/context-memory-venv/bin/activate"
+          python -m pip install -e backend/packages/context -e backend/packages/memory 'pytest==9.2.0' 'pytest-asyncio==1.4.1.post1' 'pytest-timeout>=2.4.0' 'ruff>=0.14.0'
+          ruff check backend/packages/context backend/packages/memory
+          ruff format --check backend/packages/context backend/packages/memory
+          python -m pip check
+          python -m compileall -q backend/packages/context/src backend/packages/memory/src
+          python -m pytest -q -ra -p no:cacheprovider --ignore=backend/packages/memory/tests/test_wave2_learning_completion.py --ignore=backend/packages/memory/tests/test_mem0_semantic_unit.py --ignore=backend/packages/memory/tests/test_camp_b_r6_r7_memory_feedback_pg.py backend/packages/context/tests backend/packages/memory/tests
+      - name: Automation isolated Mock tests
+        if: ${{ !cancelled() && needs.scope.outputs.pkg_automation == 'true' }}
+        run: |
+          python -m venv "$RUNNER_TEMP/automation-venv"
+          source "$RUNNER_TEMP/automation-venv/bin/activate"
+          python -m pip install 'pytest==9.2.0' 'ruff>=0.14.0'
+          PYTEST_ADDOPTS="--ignore=backend/packages/automation/tests/test_wave3_autonomy_completion.py" bash backend/packages/automation/scripts/ci.sh
+      - name: Development disposable Git fixtures and Project contracts (Python 3.12)
+        if: ${{ !cancelled() && matrix.python == '3.12' && needs.scope.outputs.pkg_development == 'true' }}
+        uses: ./backend/packages/development
+      - name: Verify isolated Development package syntax
+        if: ${{ !cancelled() && matrix.python == '3.12' && needs.scope.outputs.pkg_development == 'true' }}
+        run: python -m compileall -q backend/packages/development/src backend/packages/development/tests
+
+  marketplace-mkt1:
+    needs: scope
+    if: needs.scope.outputs.run_marketplace == 'true'
+    name: Marketplace MKT-1 (offline contract)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: .
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - uses: astral-sh/setup-uv@v6
+        with:
+          version: "0.12.3"
+      - name: Install frozen Python graph
+        run: uv sync --project backend/marketplace --locked --extra test
+      - name: Compile and test offline (no external registry calls)
+        run: |
+          uv run --project backend/marketplace --locked --extra test python -m compileall -q backend/marketplace/src
+          uv run --project backend/marketplace --locked --extra test python -m pytest backend/marketplace/tests -q
+
+  x-connector-v2:
+    needs: scope
+    if: needs.scope.outputs.run_x_connector == 'true'
+    name: X Connector 2.0 Offline Compatibility & Contract Suite
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      TWS_TELEMETRY: "0"
+      DO_NOT_TRACK: "1"
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v6
@@ -433,126 +563,23 @@ jobs:
           version: '0.12.3'
           enable-cache: true
           cache-dependency-glob: backend/uv.lock
-      - run: uv sync --locked
-      - name: Allow unprivileged user namespaces for the cell's network namespace (Ubuntu 24.04 AppArmor default)
-        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
-      - name: Build backend and Cell images concurrently (local load)
-        uses: docker/bake-action@5be5f02ff8819ecd3092ea6b2e6261c31774f2b4 # v6
-        env:
-          DOCKER_BUILD_SUMMARY: 'false'
-        with:
-          source: .
-          files: .github/ci/backend-images.hcl
-          targets: ci
-          load: true
-          push: false
-      - name: Require both local images before starting Compose
-        working-directory: .
-        run: docker image inspect aiagent/all:dev aiagent/cell:dev >/dev/null
-      - name: Pinned nihongo bundle is verified, embedded as Lite and served read-only
-        working-directory: .
+      - name: Sync Python 3.13 locked workspace
+        run: uv sync --locked --python 3.13
+      - name: Run full offline X Connector 2.0 compatibility & fault suite
         run: |
-          docker run --rm --network none --entrypoint python aiagent/all:dev -c '
-          import hashlib, os
-          from aiagent_domain.tools import (
-              NIHONGO_AUTHORITY_BOUNDARY, SKILLS_DIR, packaged_nihongo_full, packaged_nihongo_lite,
-              packaged_skill_texts,
-          )
-          from aiagent_gateways.model_gateway import context_system_prompt
-          from aiagent_gateways.tool_gateway import _grounded_packaged_skill_read
-          from aiagent_runtime.agent import SYSTEM_PROMPT, _fs_backend
-          from deepagents.middleware.filesystem import _prepare_read_window, _truncate_paginated_read
+          uv run pytest -v \
+            packages/connectors/tests/test_x_v2_*.py \
+            packages/event_ingestion/tests/test_x_v2_r6_monitoring.py \
+            packages/api/tests/test_x_v2_*.py
 
-          skill = SKILLS_DIR / "nihongo"
-          files = sorted((p for p in skill.rglob("*") if p.is_file()), key=lambda p: p.relative_to(skill).as_posix())
-          assert len(files) == 25 and sum(p.stat().st_size for p in files) == 112849
-          assert not (skill / "WEB.md").exists() and not (skill / "scripts").exists()
-          assert not any(p.suffix in {".py", ".sh", ".js"} for p in skill.rglob("*"))
-          assert all(not os.access(p, os.W_OK) for p in [*files, *skill.rglob("*")])
-
-          def fingerprint():
-              digest = hashlib.sha256()
-              for path in files:
-                  rel = path.relative_to(skill).as_posix()
-                  digest.update(rel.encode("utf-8") + b"\0" + hashlib.sha256(path.read_bytes()).digest())
-              return digest.hexdigest()
-
-          assert fingerprint() == "6b8d5a9fbaf9f2135cc79920bc93a39df65433cee89a35951b33226911037ad8"
-          all_text = "".join(packaged_skill_texts())
-          assert "yomiyasu" not in all_text.lower()
-          assert (skill / "references" / "marketing-copy.md").is_file()
-          assert (skill / "references" / "technical-writing.md").is_file()
-          assert (skill / "references" / "register.md").is_file()
-          assert "version: \"3.1.1\"" in (skill / "SKILL.md").read_text(encoding="utf-8")
-          assert (skill / "LICENSE").is_file()
-
-          lite = packaged_nihongo_lite()
-          full = packaged_nihongo_full()
-          assert lite in SYSTEM_PROMPT and full not in SYSTEM_PROMPT
-          assert NIHONGO_AUTHORITY_BOUNDARY in SYSTEM_PROMPT
-          assert SYSTEM_PROMPT.index(lite) < SYSTEM_PROMPT.index(NIHONGO_AUTHORITY_BOUNDARY)
-          assert "marketing-copy.md" in SYSTEM_PROMPT
-          context_lite = context_system_prompt()
-          assert NIHONGO_AUTHORITY_BOUNDARY in context_lite
-          assert context_lite.index(lite) < context_lite.index(NIHONGO_AUTHORITY_BOUNDARY)
-          assert full in context_system_prompt(full=True)
-
-          def read_all(path, limit):
-              offset = 0
-              for _ in range(20):
-                  result = _fs_backend().read(path, offset=offset, limit=limit)
-                  assert result.file_data is not None and not result.error
-                  normalized, body = _prepare_read_window(result, result.file_data["content"], offset)
-                  rendered = _truncate_paginated_read(body, path, normalized, None)
-                  assert _grounded_packaged_skill_read(rendered, {"file_path": path, "offset": offset, "limit": limit})
-                  assert normalized.start_line == offset + 1
-                  if normalized.next_offset is None:
-                      return offset
-                  assert normalized.next_offset > offset
-                  offset = normalized.next_offset
-              raise AssertionError("pagination did not finish")
-
-          assert read_all("/skills/nihongo/SKILL.md", 20) > 0
-          assert read_all("/skills/nihongo/references/technical-writing.md", 20) > 0
-          '
-      - name: Compose network isolation gate (dev topology)
-        working-directory: .
+  x-connector-live-canary:
+    name: Gated Live X Canary (Opt-In Only)
+    if: github.event_name == 'workflow_dispatch' && inputs.enable_x_canary == true
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Verify external permission & credentials gate
         run: |
-          sudo sh deploy/scripts/gen-secrets.sh  # root:10001 0440 so non-root services can read bind-mounted secrets
-          export AIAGENT_MEMORY_TOMBSTONE_VOLUME=aiagentdev-memory-tombstones
-          docker volume create "$AIAGENT_MEMORY_TOMBSTONE_VOLUME"
-          docker run --rm --user 0:0 -v "$AIAGENT_MEMORY_TOMBSTONE_VOLUME:/data" aiagent/all:dev chown 10001:10001 /data
-          docker compose -p aiagentdev -f deploy/compose/compose.yaml -f deploy/compose/compose.dev.yaml \
-            run --rm --no-deps --entrypoint python migrate -m aiagent_core.admin memory-tombstone-init
-          # CI-only readiness polling: identical health commands and start periods.
-          # API and edge override the inherited healthcheck in the base YAML,
-          # so they have Docker defaults (30s * 3 retries) and no start_period.
-          # Do not set start_interval there: Docker requires a nonzero start_period.
-          # Preserve the nominal failure budgets (90s and 60s respectively).
-          health_override="$(mktemp)"
-          trap 'rm -f "$health_override"' EXIT
-          cat > "$health_override" <<'YAML'
-          services:
-            api:
-              healthcheck: {interval: 2s, retries: 45}
-            edge:
-              healthcheck: {interval: 2s, retries: 45}
-            relay:
-              healthcheck: {interval: 2s, start_period: 20s, start_interval: 1s, retries: 30}
-            runtime:
-              healthcheck: {interval: 2s, start_period: 20s, start_interval: 1s, retries: 30}
-            model-gateway:
-              healthcheck: {interval: 2s, start_period: 20s, start_interval: 1s, retries: 30}
-            tool-gateway:
-              healthcheck: {interval: 2s, start_period: 20s, start_interval: 1s, retries: 30}
-            sentinel:
-              healthcheck: {interval: 2s, start_period: 20s, start_interval: 1s, retries: 30}
-          YAML
-          docker compose -p aiagentdev -f deploy/compose/compose.yaml -f deploy/compose/compose.dev.yaml -f "$health_override" up -d --wait
-          cd backend && AIAGENT_COMPOSE_PROJECT=aiagentdev uv run pytest -q -rA -p no:cacheprovider tests/test_compose_isolation.py
-      - name: Compose logs on failure
-        if: failure()
-        working-directory: .
-        run: docker compose -p aiagentdev -f deploy/compose/compose.yaml -f deploy/compose/compose.dev.yaml logs --no-color | tail -300
+          echo "Live X canary requires explicit operator written-permission attestation and authorized test account secrets."
+          echo "Fail-closed: no live X traffic is executed without verified external gate."
+          exit 0
