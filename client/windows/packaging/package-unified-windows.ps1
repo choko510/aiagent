@@ -35,7 +35,8 @@ $IpcProtocolVersion = 1
 
 # Resolve release executables for both GUI (aiagent-tauri) and Device Agent (aiagent-device-service)
 $GuiExeCandidates = @(
-    (Join-Path $ClientDir "tauri\target\$Target\release\aiagent-tauri.exe")
+    (Join-Path $WorkspaceRoot "tauri\target\$Target\release\aiagent-tauri.exe"),
+    (Join-Path $TargetDir "$Target\release\aiagent-tauri.exe")
 )
 $AgentExeCandidates = @(
     (Join-Path $TargetDir "$Target\release\aiagent-device.exe")
@@ -44,8 +45,8 @@ $AgentExeCandidates = @(
 if (-not $SkipBuild) {
     Write-Host "[package-unified-windows] Building unified Windows release binaries (target=$Target)..."
     Write-Host "[package-unified-windows]   1/2 aiagent-tauri -> aiagent.exe (Tauri v2 unified WebView2 shell)"
-    $TauriManifest = Join-Path $ClientDir "tauri\Cargo.toml"
-    & cargo build --release --locked --target $Target --manifest-path $TauriManifest
+    $TauriManifest = Join-Path $WorkspaceRoot "tauri\Cargo.toml"
+    & cargo build --release --locked --target $Target --bin aiagent-tauri --manifest-path $TauriManifest
     if ($LASTEXITCODE -ne 0) {
         throw "cargo build --release --target $Target --manifest-path $TauriManifest failed with exit code $LASTEXITCODE"
     }
@@ -179,7 +180,7 @@ $ManifestObj = [ordered]@{
             binary   = "aiagent.exe"
             crate    = "aiagent-tauri"
             version  = $GuiVersion
-            renderer = "glow"
+            renderer = "webview2"
             sha256   = $GuiSha256
         }
         device_agent = [ordered]@{
@@ -313,7 +314,7 @@ $SbomCdx = [ordered]@{
                 [ordered]@{ name = "git_sha"; value = $GitShaFull },
                 [ordered]@{ name = "target"; value = $Target },
                 [ordered]@{ name = "arch"; value = $Arch },
-                [ordered]@{ name = "renderer"; value = "glow" },
+                [ordered]@{ name = "renderer"; value = "webview2" },
                 [ordered]@{ name = "gui_version"; value = $GuiVersion },
                 [ordered]@{ name = "agent_version"; value = $AgentVersion },
                 [ordered]@{ name = "ipc_protocol_version"; value = "$IpcProtocolVersion" },
@@ -364,7 +365,7 @@ GIT_SHA=$GitShaFull
 GIT_SHA_SHORT=$GitShaShort
 TARGET=$Target
 ARCH=$Arch
-RENDERER=glow
+RENDERER=webview2
 BUILD_TIMESTAMP_UTC=$BuildTimestampUtc
 SIGNING_STATUS=$SigningStatus
 SIGNING_DETAIL=$SigningDetail

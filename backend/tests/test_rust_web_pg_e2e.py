@@ -1260,7 +1260,13 @@ def test_pg_chromium_rust_wasm_web_full_ui_e2e_and_perf(
                 await r8_chan.wait_for(timeout=15000)
                 await page.route("**/v1/ui/channels/*/stream*", _sse_401)
                 if await page.locator("#v8-login-view").is_hidden():
-                    await r8_chan.click()
+                    try:
+                        await r8_chan.click(timeout=3000)
+                    except Exception:
+                        # 401 on the already-opening channel stream may purge the channel list
+                        # and navigate to #v8-login-view mid-click.
+                        if await page.locator("#v8-login-view").is_hidden():
+                            raise
                 await page.locator("#v8-login-view:not([hidden])").wait_for(timeout=15000)
                 await page.unroute("**/v1/ui/channels/*/stream*")
                 assert await page.locator("#v8-message-list .v8-msg").count() == 0
