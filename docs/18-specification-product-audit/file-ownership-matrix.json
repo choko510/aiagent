@@ -1,0 +1,118 @@
+{
+  "campaign_id": "SPEC-AUDIT-01",
+  "audited_commit": "64cc9948cdb4f5ebab8084e2358809a7da663ceb",
+  "generated_at_utc": "2026-12-10T17:47:20.556346+00:00",
+  "shared_file_conflict_policy": "Each shared high-contention file has a designated Wave owner and merge-window sequencing rule to prevent rebase conflicts.",
+  "shared_files": [
+    {
+      "category": "Composition Root",
+      "path": "backend/packages/api/src/aiagent_api/app.py",
+      "primary_owner": "CAMP-K",
+      "secondary_contributors": [
+        "CAMP-A",
+        "CAMP-C",
+        "CAMP-H"
+      ],
+      "coordination_rule": "Modular router/lifespan registry pattern introduced in Wave 1 (CAMP-K); downstream waves register via dedicated module hooks."
+    },
+    {
+      "category": "API App Registration",
+      "path": "backend/packages/api/src/aiagent_api/*_routes.py",
+      "primary_owner": "Domain Campaign",
+      "secondary_contributors": [
+        "CAMP-I"
+      ],
+      "coordination_rule": "Each campaign owns its domain route file exclusively."
+    },
+    {
+      "category": "Tool Registry",
+      "path": "backend/packages/domain/src/aiagent_domain/tools.py",
+      "primary_owner": "CAMP-A",
+      "secondary_contributors": [
+        "CAMP-D",
+        "CAMP-F",
+        "CAMP-H"
+      ],
+      "coordination_rule": "Append-only enum/tool entries; coordinated at Wave boundaries."
+    },
+    {
+      "category": "DB Migration",
+      "path": "backend/migrations/",
+      "primary_owner": "Orchestrator / Release Train",
+      "secondary_contributors": [
+        "CAMP-H(0067)",
+        "CAMP-K(0068)",
+        "CAMP-A(0069)",
+        "CAMP-G(0070)",
+        "CAMP-B(0071)",
+        "CAMP-C(0072)",
+        "CAMP-E(0073)"
+      ],
+      "coordination_rule": "Strict sequential migration number reservation; PR #172 reserves 0067."
+    },
+    {
+      "category": "APP_SCHEMA_VERSION",
+      "path": "backend/packages/core/src/aiagent_core/migrate.py",
+      "primary_owner": "Orchestrator / Release Train",
+      "secondary_contributors": [
+        "All migration-bearing campaigns"
+      ],
+      "coordination_rule": "Bumped only at merge-train integration to match highest sequential migration."
+    },
+    {
+      "category": "Lockfile (Python)",
+      "path": "backend/uv.lock",
+      "primary_owner": "CAMP-G",
+      "secondary_contributors": [
+        "CAMP-K",
+        "CAMP-H"
+      ],
+      "coordination_rule": "Regenerated via `uv lock` at Wave integration gate."
+    },
+    {
+      "category": "Lockfile (Rust)",
+      "path": "client-ui-rs/Cargo.lock & device-client/Cargo.lock",
+      "primary_owner": "CAMP-I / CAMP-J",
+      "secondary_contributors": [],
+      "coordination_rule": "Separate Rust workspaces; zero cross-wave contention."
+    },
+    {
+      "category": "Docker Compose",
+      "path": "deploy/compose.yaml & deploy/Dockerfile.api",
+      "primary_owner": "CAMP-K",
+      "secondary_contributors": [
+        "CAMP-G",
+        "CAMP-J"
+      ],
+      "coordination_rule": "CAMP-K establishes prod env flags (Wave 1), CAMP-G adds OCR/pdfplumber (Wave 2), CAMP-J adds rust-web-dist (Wave 4)."
+    },
+    {
+      "category": "CI Workflow",
+      "path": ".github/workflows/",
+      "primary_owner": "CAMP-K",
+      "secondary_contributors": [
+        "CAMP-H",
+        "CAMP-I"
+      ],
+      "coordination_rule": "Centralized gate updates per Wave."
+    },
+    {
+      "category": "Runtime Common Contract",
+      "path": "backend/packages/runtime/src/aiagent_runtime/worker.py",
+      "primary_owner": "CAMP-A",
+      "secondary_contributors": [
+        "CAMP-B"
+      ],
+      "coordination_rule": "CAMP-A completes Wave 2 before CAMP-B adds hook/skill dispatch in Wave 3."
+    },
+    {
+      "category": "UI Common Contract",
+      "path": "client-ui-rs/crates/client-core/",
+      "primary_owner": "CAMP-I",
+      "secondary_contributors": [
+        "PR #173"
+      ],
+      "coordination_rule": "Sequenced in Wave 5 after backend contracts stabilize."
+    }
+  ]
+}

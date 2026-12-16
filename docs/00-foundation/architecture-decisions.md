@@ -316,6 +316,17 @@ P1はSealed Original/Redacted Projection、Protected-only A0/A2、Historical/Cur
 | `docs/16-app-development/README.md` | C | OpenHands SDK等の統合はSTEP 2で検証 |
 | `docs/16-app-development/code-intelligence-and-adaptive-testing.md` | B | 対象プロジェクトの言語サポート一覧（TS/JS含む） |
 | `docs/16-app-development/semantic-test-quality.md` | B | 上流ntlintの対象言語と隔離Cell内Node CLI。BackendはPython-firstを維持 |
+| `docs/18-specification-product-audit/baseline.md` | B | 仕様対プロダクト監査ベースライン（旧TS記述・履歴の集計記録、採用方針ではない） |
+| `docs/18-specification-product-audit/dependency-reality-audit.md` | B | 依存実態監査（旧TS/Node候補および隔離Cell内Nodeツールの記録、BackendはPython-firstを維持） |
+| `docs/18-specification-product-audit/domains/r1_agent_a_notes.md` | B | R1仕様抽出メモ（ADR-036以前の旧TS/Node仕様参照の履歴記録） |
+| `docs/18-specification-product-audit/domains/r1_agent_b_notes.md` | B | R1仕様抽出メモ（旧TS/Node・Python sidecar記述の履歴記録） |
+| `docs/18-specification-product-audit/domains/r1_agent_c_notes.md` | B | R1仕様抽出メモ（旧TS/Node OSS候補参照の履歴記録） |
+| `docs/18-specification-product-audit/domains/r9_software_factory_audit.md` | B | R9 Software Factory監査（対象プロジェクト言語としてのTypeScriptおよび隔離Cell内解析ツールの記述） |
+| `docs/18-specification-product-audit/findings-by-domain.md` | B | ドメイン別監査所見（隔離Cell内Node.jsツールおよび旧仕様差分の記録） |
+| `docs/18-specification-product-audit/findings-by-severity.md` | B | 重大度別監査所見（隔離Cell内Node.jsツールおよび旧仕様差分の記録） |
+| `docs/18-specification-product-audit/reviews/reviewer_c.md` | B | 独立レビューC記録（隔離Cell内Node.jsツール・旧仕様参照の監査メモ） |
+| `docs/18-specification-product-audit/specification-conflicts.md` | B | 仕様矛盾一覧（ADR-036〜040による旧TS/Node仕様の置換・矛盾記録、採用方針ではない） |
+| `docs/18-specification-product-audit/unimplemented-oss-integrations.md` | B | 未実装OSS統合一覧（隔離Cell内Node.jsツール参照の監査記録、BackendはPython-firstを維持） |
 
 ## ADR-041: Rust製ユーザー所有Device ClientとCua Driverの分離統合（2026-11-10）
 

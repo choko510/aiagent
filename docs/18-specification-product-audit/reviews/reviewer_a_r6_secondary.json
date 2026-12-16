@@ -1,0 +1,83 @@
+{
+  "reviewer_id": "reviewer-a",
+  "audited_commit": "64cc9948cdb4f5ebab8084e2358809a7da663ceb",
+  "reviews": [
+    {
+      "finding_id": "SPEC-GAP-0044",
+      "role": "SECONDARY",
+      "review_verdict": "CONFIRMED",
+      "recommended_severity": "P1",
+      "recommended_confidence": "CONFIRMED",
+      "counterevidence_checked": [
+        "Inspected backend/packages/connectors/src/aiagent_connectors/service.py:51-59: connector_availability_decision() unconditionally returns (False, 'CONNECTORS_PRODUCTION_DISABLED') when prof == 'production', even when AIAGENT_CONNECTORS_ENABLED=1",
+        "Inspected backend/packages/gateways/src/aiagent_gateways/executors.py:438-443: skips registering out['connector'] = ConnectorToolExecutor(...) whenever connector_availability_decision() returns False",
+        "Confirmed dev/test profile wiring works when AIAGENT_CONNECTORS_ENABLED=1, but zero production override or conditional activation path exists"
+      ],
+      "rationale": "CONFIRMED (P1): Connector Framework is unconditionally hard-disabled in production profile across both API routes and ToolGateway executor registration, blocking all 7 built-in providers."
+    },
+    {
+      "finding_id": "SPEC-GAP-0047",
+      "role": "SECONDARY",
+      "review_verdict": "CONFIRMED",
+      "recommended_severity": "P1",
+      "recommended_confidence": "CONFIRMED",
+      "counterevidence_checked": [
+        "Inspected backend/packages/connectors/src/aiagent_connectors/credentials.py:120-124: SecretMaterial.egress_headers() injects api_key only into HTTP headers (no ?key= query-parameter injection path)",
+        "Inspected backend/packages/connectors/src/aiagent_connectors/adapters.py:1046-1070: amazon_keepa manifest declares only get_product (/product) with additionalProperties: False and domain/asin/stats — no /search or /query operation",
+        "Confirmed negative sentinel conversion (-1, -2 -> None) works, but live Keepa auth (?key=), keyword search, CSV price history, condition/offer normalization, and token pre-reservation are missing"
+      ],
+      "rationale": "CONFIRMED (P1): Amazon/Keepa connector cannot authenticate against live Keepa API (?key= query parameter unsupported), lacks keyword search and CSV history/offer parsing, and performs no token pre-reservation."
+    },
+    {
+      "finding_id": "SPEC-GAP-0049",
+      "role": "SECONDARY",
+      "review_verdict": "CONFIRMED",
+      "recommended_severity": "P1",
+      "recommended_confidence": "CONFIRMED",
+      "counterevidence_checked": [
+        "Ran case-insensitive grep for 'buyback' across backend/packages/connectors/: ZERO_MATCHES",
+        "Verified downstream buyback quote risk modeling exists in backend/packages/intelligence/, but zero Buyback Price Provider connector manifests, adapters, or merchant parsers exist in connectors"
+      ],
+      "rationale": "CONFIRMED (P1): Dedicated Buyback Price Provider connector is completely absent (SPEC_ONLY) on main HEAD 64cc9948."
+    },
+    {
+      "finding_id": "SPEC-GAP-0050",
+      "role": "SECONDARY",
+      "review_verdict": "CONFIRMED",
+      "recommended_severity": "P1",
+      "recommended_confidence": "CONFIRMED",
+      "counterevidence_checked": [
+        "Inspected backend/packages/connectors/src/aiagent_connectors/adapters.py:1132-1162: hotel_research manifest hardcodes origin='https://test.api.amadeus.com' and declares only search_hotel_offers (/v3/shopping/hotel-offers requiring pre-known hotelIds)",
+        "Confirmed credential_type='oauth2' uses Authorization Code PKCE flow against a non-existent Amadeus /authorize endpoint instead of Amadeus v1 client_credentials",
+        "Confirmed no city/geocode hotel lookup, no non-Amadeus providers, and missing parking/fee/cancellation structured normalization"
+      ],
+      "rationale": "CONFIRMED (P1): Hotel Research connector hardcodes Amadeus sandbox origin with a broken OAuth grant type, lacks city/geo lookup and secondary providers, and omits required parking/fee/cancellation fields."
+    },
+    {
+      "finding_id": "SPEC-GAP-0052",
+      "role": "SECONDARY",
+      "review_verdict": "CONFIRMED",
+      "recommended_severity": "P1",
+      "recommended_confidence": "CONFIRMED",
+      "counterevidence_checked": [
+        "Inspected backend/packages/api/src/aiagent_api/completion_routes.py:460-484: POST /v1/channels/telegram/inbound handles only /task and /cancel and raises HTTP 400 'unsupported telegram command' at line 481 for /approve, /reject, /pause, and /resume",
+        "Ran grep for TelegramBidirectionalAdapter across backend/packages/: only defined at connectors/telegram_adapter.py:43 and called in test_wave5_integrations_completion.py:25 (0 production callers)",
+        "Confirmed outbound one-way Telegram notifications exist in core/notifications.py and PG pairing/dedup tables exist, but real Bot API webhook/poller and bidirectional approval/control commands are missing"
+      ],
+      "rationale": "CONFIRMED (P1): Telegram inbound channel lacks a real Bot API webhook/poller, drops /approve, /reject, /pause, and /resume with HTTP 400 in production, and leaves TelegramBidirectionalAdapter as test-only dead code."
+    },
+    {
+      "finding_id": "SPEC-GAP-0053",
+      "role": "SECONDARY",
+      "review_verdict": "RECLASSIFIED_IN_OPEN_PR",
+      "recommended_severity": "P2",
+      "recommended_confidence": "CONFIRMED",
+      "counterevidence_checked": [
+        "Inspected backend/packages/connectors/src/aiagent_connectors/adapters.py:1086-1110 at fixed main HEAD 64cc9948: x_research only declares official API v2 search_recent",
+        "Verified git diff 64cc9948cdb4f5ebab8084e2358809a7da663ceb..a6b2f6760ae12a381a842321f26fe96f624a1eef (Open PR #172 HEAD): adds full aiagent_connectors/x_v2/* (twifork_adapter, twscrape_adapter, auth_lifecycle, browser_handoff_bridge, sentinel_transport, agent_tools, write_controller, etc.), x_connector_routes.py, migration 0067, and E2E test suites",
+        "Confirmed specification_status=PROVISIONAL and branch_status=IN_OPEN_PR"
+      ],
+      "rationale": "RECLASSIFIED_IN_OPEN_PR (P2): Verified directly against both main HEAD 64cc9948 (absent) and PR #172 HEAD a6b2f6760ae12a381a842321f26fe96f624a1eef (complete X Connector 2.0 backend stack implemented). Correctly tracked as IN_OPEN_PR / P2 to prevent duplicate campaign work."
+    }
+  ]
+}

@@ -1,0 +1,707 @@
+{
+  "domain": "R11-device-deployment",
+  "audited_commit": "64cc9948cdb4f5ebab8084e2358809a7da663ceb",
+  "audited_branch": "audit/spec-to-product-exhaustive",
+  "findings": [
+    {
+      "finding_id": "SPEC-GAP-R11-001",
+      "title": "Local device real drivers, pairing, and management APIs are hard-disabled in production and device-gateway is omitted from production Compose",
+      "domain": "R11-device-deployment",
+      "severity": "P1",
+      "confidence": "HIGH",
+      "requirement_ids": [
+        "LDC-REQ-01",
+        "LDC-REQ-02",
+        "LDC-REQ-03",
+        "BE-52",
+        "BE-54"
+      ],
+      "specification_status": "ACTIVE_REQUIRED",
+      "implementation_status": "IMPLEMENTED_DEV_ONLY",
+      "reachability_status": "PRODUCTION_DISABLED",
+      "verification_status": "INTEGRATION_TESTED_NON_PROD",
+      "branch_status": "ON_MAIN",
+      "final_classification": "PRODUCTION_DISABLED",
+      "expected_behavior": "In production, operators who explicitly enable local device execution should be able to deploy device-gateway, pair/approve devices, manage consents, and route admitted device tool intents to enrolled devices (fail-closed by default, opt-in when preconditions are met).",
+      "actual_behavior": "device_real_drivers_enabled() unconditionally returns (False, 'DEVICE_PRODUCTION_DISABLED') whenever AIAGENT_PROFILE=production even if AIAGENT_DEVICE_REAL_DRIVERS_ENABLED=1. Nine device management endpoints in device_routes.py return HTTP 503 DEVICE_MANAGEMENT_DISABLED_IN_PRODUCTION in production. backend/device_gateway/server.py refuses to run in production, and deploy/compose/compose.yaml omits device-gateway completely (even as an optional profile).",
+      "root_cause": "Intentional Phase-1/PR-#170 production kill-switches remain hard-coded across device_executor.py, device_routes.py, device_gateway/server.py, and ops.py, and no production Compose service definition exists for device-gateway.",
+      "user_visible_impact": "End users running the production Docker-first stack cannot pair, list, consent, pause/resume, or execute any tool on a local device; only GET /capabilities (reporting productionReady=false), emergency-stop, and revoke respond.",
+      "specification_evidence": [
+        "docs/16-app-development/local-device-rust-client.md:234-265 (LDC-1..LDC-4, LDC-REQ-01..03)",
+        "docs/17-backend-completion/requirements-traceability.md:58-60 (BE-52, BE-54)"
+      ],
+      "implementation_evidence": [
+        "backend/packages/gateways/src/aiagent_gateways/device_executor.py:90-98 (device_real_drivers_enabled returns False/DEVICE_PRODUCTION_DISABLED for profile=='production')",
+        "backend/packages/gateways/src/aiagent_gateways/executors.py:390-411 (build_default_executors omits out['device'] unless dev_ok and AIAGENT_DEVICE_GATEWAY_ENDPOINT)",
+        "backend/packages/api/src/aiagent_api/device_routes.py:194-196,221,235,273,302,379,407,462,476,603 (_require_non_production_management raises 503)",
+        "backend/device_gateway/server.py:3-5 (explicitly refuses AIAGENT_PROFILE=production)",
+        "deploy/compose/compose.yaml (no device-gateway service or optional profile)"
+      ],
+      "composition_evidence": [
+        "build_default_executors() -> device_real_drivers_enabled(profile) -> False in production -> DeviceExecutor never registered in ToolGateway",
+        "FastAPI device_routes -> _require_non_production_management() -> HTTP 503 in production"
+      ],
+      "test_evidence": [
+        "backend/tests/test_device_executor_and_routes.py:451-458,883-990 (asserts production hard-off and 503 on management routes)",
+        "backend/tests/test_device_native_exec_integration.py:105-115 (asserts DEVICE_PRODUCTION_DISABLED)"
+      ],
+      "caller_callee": [
+        "aiagent_gateways.executors.build_default_executors -> aiagent_gateways.device_executor.device_real_drivers_enabled",
+        "aiagent_api.device_routes.* -> aiagent_api.device_routes._require_non_production_management"
+      ],
+      "reproduction_steps": [
+        "Set AIAGENT_PROFILE=production and AIAGENT_DEVICE_REAL_DRIVERS_ENABLED=1.",
+        "Call GET /v1/devices or POST /v1/devices/pair/start -> HTTP 503 DEVICE_MANAGEMENT_DISABLED_IN_PRODUCTION.",
+        "Inspect deploy/compose/compose.yaml -> no device-gateway service exists."
+      ],
+      "counterevidence": [
+        "Emergency stop (POST /v1/devices/{device_id}/emergency-stop), revoke (POST /v1/devices/{device_id}/revoke), and GET /v1/devices/capabilities remain reachable in production.",
+        "In non-production dev/integration mode, the full signed native read-only path works end-to-end."
+      ],
+      "existing_prs": [
+        "PR #170 (Fastsh Native Device Execution, intentionally scoped to non-prod production-hard-off)"
+      ],
+      "external_gates": [
+        "EXT-DEV-WIN-HOST"
+      ],
+      "suggested_remediation": "Add an opt-in production device-gateway profile in deploy/compose/compose.yaml (with TLS + mTLS/Ed25519 + attestation checks) and gate production enablement on explicit operator opt-in + verified prerequisites rather than an unconditional profile=='production' block once LDC-4 production acceptance gates pass.",
+      "acceptance_criteria": [
+        "Opt-in device-gateway profile boots cleanly under compose.yaml with hardened non-root/read-only posture.",
+        "With opt-in enabled and attestation valid, pairing/consent/dispatch succeed for authorized owners while remaining fail-closed by default."
+      ],
+      "candidate_campaign": "DEVICE-PROD-ACTIVATION",
+      "review_status": "PENDING",
+      "reviewer_ids": [],
+      "audited_commit": "64cc9948cdb4f5ebab8084e2358809a7da663ceb"
+    },
+    {
+      "finding_id": "SPEC-GAP-R11-002",
+      "title": "Local/Cloud device routing (LocalCloudRouter) and cross-device task handoff (CrossDeviceHandoffManager) are unwired in-memory libraries with no DB persistence or workspace transfer",
+      "domain": "R11-device-deployment",
+      "severity": "P1",
+      "confidence": "HIGH",
+      "requirement_ids": [
+        "BE-52",
+        "BE-53",
+        "LDC-REQ-04",
+        "LDC-REQ-05"
+      ],
+      "specification_status": "ACTIVE_REQUIRED",
+      "implementation_status": "LIBRARY_ONLY",
+      "reachability_status": "UNREACHABLE_FROM_RUNTIME",
+      "verification_status": "UNIT_TEST_ONLY",
+      "branch_status": "ON_MAIN",
+      "final_classification": "LIBRARY_ONLY",
+      "expected_behavior": "Tool dispatch should advertise live device capabilities into a persistent router, select a suitable online device or fall back to cloud/pause on disconnect, and support durable cross-device task handoff with workspace state/artifact transfer and CAS fencing.",
+      "actual_behavior": "LocalCloudRouter (device_routing.py:61-116) and CrossDeviceHandoffManager (device_routing.py:132-182) use pure in-memory Python dicts/sets with zero PostgreSQL persistence, zero workspace file sync/transfer, and zero API endpoints. RpcDeviceDispatcher.__init__ (device_dispatch.py:440-441) instantiates both on self.router and self.handoff_manager, and line 452 only reads self.router._emergency_stopped; .route(), .register(), .emergency_stop(), and .handoff() are never called anywhere outside backend/tests/test_wave7_device_completion.py. GatewayDeviceRegistry.update_capabilities() (device_gateway/server.py:72-95) stores capabilities in-memory without feeding LocalCloudRouter or PG.",
+      "root_cause": "Wave 7 backend completion implemented routing and handoff as standalone pure-Python dataclasses/managers and instantiated them on RpcDeviceDispatcher without wiring them into DeviceExecutor, API routes, DB tables, or Device Gateway capability updates.",
+      "user_visible_impact": "Automatic local-vs-cloud routing, disconnect fallback, and cross-device task handoff do not function in the live product; device targeting requires explicit device_id and handoff cannot transfer workspaces or survive restarts.",
+      "specification_evidence": [
+        "docs/17-backend-completion/requirements-traceability.md:58-59 (BE-52 Local/Cloud Routing, BE-53 Cross-device Task Handoff)",
+        "docs/17-backend-completion/waves/wave-07.md:1-18"
+      ],
+      "implementation_evidence": [
+        "backend/packages/gateways/src/aiagent_gateways/device_routing.py:61-116 (LocalCloudRouter in-memory only)",
+        "backend/packages/gateways/src/aiagent_gateways/device_routing.py:132-182 (CrossDeviceHandoffManager in-memory only, no workspace sync)",
+        "backend/packages/gateways/src/aiagent_gateways/device_dispatch.py:440-452 (RpcDeviceDispatcher instantiates router/handoff_manager, only reads _emergency_stopped)",
+        "backend/device_gateway/server.py:72-95 (GatewayDeviceRegistry.update_capabilities in-memory only)"
+      ],
+      "composition_evidence": [
+        "git grep across backend/packages/ confirms zero production callers of LocalCloudRouter.route(), CrossDeviceHandoffManager.register(), or CrossDeviceHandoffManager.handoff()."
+      ],
+      "test_evidence": [
+        "backend/tests/test_wave7_device_completion.py:18-138 (direct unit instantiation of LocalCloudRouter and CrossDeviceHandoffManager; no DB, no API, no DeviceExecutor integration)"
+      ],
+      "caller_callee": [
+        "RpcDeviceDispatcher.__init__ -> LocalCloudRouter() [instantiated, .route() uncalled]",
+        "RpcDeviceDispatcher.__init__ -> CrossDeviceHandoffManager() [instantiated, .handoff() uncalled]"
+      ],
+      "reproduction_steps": [
+        "Search backend/packages/ for .route( or .handoff( on LocalCloudRouter / CrossDeviceHandoffManager -> 0 production call sites.",
+        "Inspect device_routing.py -> no SQL/DB imports and no file/artifact transfer logic."
+      ],
+      "counterevidence": [
+        "RpcDeviceDispatcher.dispatch() checks self.router._emergency_stopped (line 452), and PG-backed device_identities/device_consents/device_dispatches exist for explicit single-device dispatch."
+      ],
+      "existing_prs": [
+        "PR #162 (Backend Completion Wave 7)"
+      ],
+      "external_gates": [],
+      "suggested_remediation": "Persist advertised device capabilities and online heartbeats in PostgreSQL, wire LocalCloudRouter.route() into DeviceExecutor/ToolGateway selection with disconnect fallback, and implement PG-backed CrossDeviceHandoffManager API endpoints with encrypted workspace bundle/artifact handoff.",
+      "acceptance_criteria": [
+        "Device capability advertisements persist to PG and drive live LocalCloudRouter selection + disconnect fallback.",
+        "Cross-device handoff transfers checkpoint + workspace artifact references across devices with CAS fencing and survives process restart."
+      ],
+      "candidate_campaign": "DEVICE-ROUTING-HANDOFF",
+      "review_status": "PENDING",
+      "reviewer_ids": [],
+      "audited_commit": "64cc9948cdb4f5ebab8084e2358809a7da663ceb"
+    },
+    {
+      "finding_id": "SPEC-GAP-R11-003",
+      "title": "Interactive GUI, CUA, Chrome, Build, and ADB write drivers are unwired from live WSS Gateway dispatch and DesktopInput has no concrete OS driver",
+      "domain": "R11-device-deployment",
+      "severity": "P1",
+      "confidence": "HIGH",
+      "requirement_ids": [
+        "LDC-REQ-06",
+        "LDC-REQ-07",
+        "LDC-REQ-08",
+        "LDC-REQ-09",
+        "LDC-REQ-10",
+        "LDC-REQ-11",
+        "BE-54"
+      ],
+      "specification_status": "ACTIVE_REQUIRED",
+      "implementation_status": "PARTIALLY_WIRED",
+      "reachability_status": "UNREACHABLE_FROM_WSS_GATEWAY",
+      "verification_status": "UNIT_TEST_ONLY",
+      "branch_status": "ON_MAIN",
+      "final_classification": "PARTIALLY_WIRED",
+      "expected_behavior": "Admitted WSS gateway dispatches for ROI capture, CUA actions, Chrome extension actions, scoped build recipes, Android ADB logcat/install/launch, and project discovery should execute through the corresponding host drivers when locally authorized.",
+      "actual_behavior": "gateway_dispatch.rs:970-1039 (execute_readonly_or_scoped_snapshot) only executes DesktopEnumerateWindows, ProjectDiscover (which only validates workspaceId and returns static metadata without calling discover_projects()), AndroidListDevices, and the 12 PR #170 native read-only workspace operations. All other declared operations (DesktopCaptureRoi, DesktopInput, CuaGetWindowState, CuaAction, ChromeTabInspect, ChromeAction, BuildRecipe, AndroidLogcatReadonly, AndroidInstall, AndroidLaunch) unconditionally return Err(GateError::DriverFailed('OPERATION_REQUIRES_HOST_DRIVER_OPT_IN')), even though runtime.rs already implements capture_roi (:618), run_cua_action (:674), run_chrome_action (:730), run_build_recipe (:759), and run_adb_install (:823). Furthermore, DesktopInput has no concrete Win32/OS input driver implementation anywhere in device-drivers.",
+      "root_cause": "PR #170 wired only the 12 fastsh-derived read-only workspace operations into GatewayDispatchHandler, leaving previously written driver methods in runtime.rs disconnected from the live WSS dispatch switch and leaving DesktopInput unimplemented.",
+      "user_visible_impact": "Even in dev/integration mode with an enrolled device, live gateway dispatches for GUI ROI capture, CUA actions, Chrome tab/action control, build recipes, and ADB install/launch/logcat always fail with OPERATION_REQUIRES_HOST_DRIVER_OPT_IN.",
+      "specification_evidence": [
+        "docs/16-app-development/local-device-rust-client.md:110-155,235-261 (LDC-2..LDC-5, LDC-REQ-06..11)"
+      ],
+      "implementation_evidence": [
+        "device-client/crates/device-drivers/src/gateway_dispatch.rs:970-1039 (execute_readonly_or_scoped_snapshot match arm falls through to OPERATION_REQUIRES_HOST_DRIVER_OPT_IN)",
+        "device-client/crates/device-drivers/src/gateway_dispatch.rs:985-998 (ProjectDiscover does not call device-core::discovery::discover_projects)",
+        "device-client/crates/device-drivers/src/runtime.rs:618,674,730,759,823 (implemented driver methods uncalled by gateway_dispatch.rs)",
+        "device-client/crates/device-drivers/src/authority_gate.rs:57 (DesktopInput declared, no OS driver implementation)"
+      ],
+      "composition_evidence": [
+        "WSS GatewayDispatchHandler::handle_envelope -> execute_readonly_or_scoped_snapshot -> rejects all non-readonly/interactive ops with OPERATION_REQUIRES_HOST_DRIVER_OPT_IN."
+      ],
+      "test_evidence": [
+        "device-client/crates/device-drivers/tests/native_product_path_e2e.rs (covers only the 12 native read-only ops + stop/revoke/cancel; does not test live WSS dispatch of CUA/Chrome/Build/ADB write ops)"
+      ],
+      "caller_callee": [
+        "GatewayDispatchHandler::handle_envelope -> execute_readonly_or_scoped_snapshot -> DeviceRuntime::execute_native_workspace_readonly (wired)",
+        "DeviceRuntime::{capture_roi, run_cua_action, run_chrome_action, run_build_recipe, run_adb_install} [not called from GatewayDispatchHandler]"
+      ],
+      "reproduction_steps": [
+        "Send a signed WSS dispatch envelope for DesktopCaptureRoi, CuaAction, ChromeAction, BuildRecipe, or AndroidInstall.",
+        "Observe GateError::DriverFailed('OPERATION_REQUIRES_HOST_DRIVER_OPT_IN') from gateway_dispatch.rs:1036."
+      ],
+      "counterevidence": [
+        "All 12 native read-only workspace operations (native_read_file..native_batch_readonly), DesktopEnumerateWindows, and AndroidListDevices are wired through GatewayDispatchHandler."
+      ],
+      "existing_prs": [
+        "PR #170"
+      ],
+      "external_gates": [
+        "EXT-DEV-WIN-HOST",
+        "EXT-DEV-ANDROID-USB",
+        "EXT-DEV-CUA-CHROME"
+      ],
+      "suggested_remediation": "Wire ProjectDiscover to device_core::discovery::discover_projects, route opted-in local driver operations (DesktopCaptureRoi, Cua*, Chrome*, BuildRecipe, Android*) through GatewayDispatchHandler gated by explicit per-capability local policy + signed consent, and implement a scoped Win32/OS input driver for DesktopInput with foreground/background lease enforcement.",
+      "acceptance_criteria": [
+        "ProjectDiscover returns real workspace discovery results from device-core.",
+        "Opted-in CUA, Chrome, Build, ROI capture, and ADB operations execute via GatewayDispatchHandler with signed receipts and fail closed when local opt-in is off."
+      ],
+      "candidate_campaign": "DEVICE-DRIVER-WIRING",
+      "review_status": "PENDING",
+      "reviewer_ids": [],
+      "audited_commit": "64cc9948cdb4f5ebab8084e2358809a7da663ceb"
+    },
+    {
+      "finding_id": "SPEC-GAP-R11-004",
+      "title": "Production Docker api image and compose.yaml omit the Rust/WASM Web UI bundle (rust-web-dist)",
+      "domain": "R11-device-deployment",
+      "severity": "P1",
+      "confidence": "HIGH",
+      "requirement_ids": [
+        "DEP-013",
+        "R10-RUST-WEB-DEFAULT"
+      ],
+      "specification_status": "ACTIVE_REQUIRED",
+      "implementation_status": "MISSING_PACKAGING_WIRING",
+      "reachability_status": "UNREACHABLE_IN_PROD_COMPOSE",
+      "verification_status": "UNVERIFIED_IN_PROD_COMPOSE",
+      "branch_status": "ON_MAIN",
+      "final_classification": "PACKAGING_GAP",
+      "expected_behavior": "Booting the standard Docker-first production stack (deploy/compose/compose.yaml) should serve the default Rust/WASM Web UI from the api service at http://127.0.0.1:8080/.",
+      "actual_behavior": "deploy/docker/Dockerfile and deploy/docker/build.sh (lines 105-114) never invoke deploy/docker/Dockerfile.rust-web or copy /opt/aiagent/rust-web-dist into the api image. deploy/compose/compose.yaml:162-200 neither sets AIAGENT_RUST_WEB_DIST_DIR nor mounts a rust-web-dist volume (only compose.dev.yaml:18-21 does). Consequently, aiagent_api.app._resolve_rust_web_dist_dir() (app.py:525-538) returns None inside the production api container, so GET / and /rust-web/ do not serve the Web UI.",
+      "root_cause": "Dockerfile.rust-web was added as a standalone scratch-output builder in R10 without integrating its output stage into deploy/docker/Dockerfile's api target or deploy/docker/build.sh / deploy/compose/compose.yaml.",
+      "user_visible_impact": "A user installing and starting the production Docker-first stack via install.sh gets a healthy API backend on :8080 but no served Web UI at / unless they manually build client-ui-rs and create a custom compose override.",
+      "specification_evidence": [
+        "deploy/README.md:40 (documents api serving Rust/WASM Web UI by default on http://127.0.0.1:8080/)",
+        "docs/10-infrastructure/docker-deployment.md:51,89 (API serves static UI + FastAPI API)"
+      ],
+      "implementation_evidence": [
+        "deploy/docker/Dockerfile:12-45 (no COPY of rust-web-dist into runtime-base or api target)",
+        "deploy/docker/Dockerfile.rust-web:1-35 (standalone builder producing /opt/aiagent/rust-web-dist, unreferenced by build.sh or Dockerfile)",
+        "deploy/docker/build.sh:103-114 (builds api, runtime, gateways, sentinel, migrate, cell; omits Dockerfile.rust-web)",
+        "deploy/compose/compose.yaml:162-200 (api service has no AIAGENT_RUST_WEB_DIST_DIR env or rust-web-dist mount)",
+        "backend/packages/api/src/aiagent_api/app.py:525-538 (_resolve_rust_web_dist_dir falls back to repo-relative client-ui-rs/dist/rust-web which does not exist in container, returning None)"
+      ],
+      "composition_evidence": [
+        "compose.yaml -> api container -> create_app() -> _resolve_rust_web_dist_dir() -> None -> Web UI routes not mounted."
+      ],
+      "test_evidence": [
+        "backend/tests/test_rust_web_route.py (passes temporary dist dir in-process; does not verify production Docker api image contains rust-web-dist)"
+      ],
+      "caller_callee": [
+        "aiagent_api.app.create_app -> _resolve_rust_web_dist_dir"
+      ],
+      "reproduction_steps": [
+        "Build images with sh deploy/docker/build.sh.",
+        "Inspect api image for /opt/aiagent/rust-web-dist or client-ui-rs/dist/rust-web -> absent.",
+        "Start deploy/compose/compose.yaml and request GET http://127.0.0.1:8080/ -> Web UI bundle not mounted."
+      ],
+      "counterevidence": [
+        "compose.dev.yaml:18-21 mounts ../../client-ui-rs/dist/rust-web:/opt/aiagent/rust-web-dist:ro for dev workflows when built locally."
+      ],
+      "existing_prs": [
+        "PR #168 (Rust/WASM Web UI)",
+        "PR #169 (Docker-first)"
+      ],
+      "external_gates": [],
+      "suggested_remediation": "Integrate Dockerfile.rust-web as a build stage (or build-context artifact) copied into /opt/aiagent/rust-web-dist in the api image in deploy/docker/Dockerfile + build.sh, and set AIAGENT_RUST_WEB_DIST_DIR=/opt/aiagent/rust-web-dist on the api service in deploy/compose/compose.yaml.",
+      "acceptance_criteria": [
+        "sh deploy/docker/build.sh produces an api image containing /opt/aiagent/rust-web-dist/index.html.",
+        "Production compose.yaml serves the Rust/WASM Web UI at http://127.0.0.1:8080/ with HTTP 200."
+      ],
+      "candidate_campaign": "DOCKER-WEBUI-PACKAGING",
+      "review_status": "PENDING",
+      "reviewer_ids": [],
+      "audited_commit": "64cc9948cdb4f5ebab8084e2358809a7da663ceb"
+    },
+    {
+      "finding_id": "SPEC-GAP-R11-005",
+      "title": "Automation watch auto-dispatch and event-ingestion auto-workers are unconditionally hard-disabled in production relay and ops.py",
+      "domain": "R11-device-deployment",
+      "severity": "P2",
+      "confidence": "HIGH",
+      "requirement_ids": [
+        "DEP-009",
+        "AUT-WATCH-PROD",
+        "EVT-WORKER-PROD"
+      ],
+      "specification_status": "ACTIVE_REQUIRED",
+      "implementation_status": "IMPLEMENTED_DEV_ONLY",
+      "reachability_status": "PRODUCTION_DISABLED",
+      "verification_status": "UNIT_AND_DEV_TESTED",
+      "branch_status": "ON_MAIN",
+      "final_classification": "PRODUCTION_DISABLED",
+      "expected_behavior": "Optional background workers (WatchRunner for watch auto-dispatch and EventWorkerSupervisor for event ingestion) should be off by default in production and start when operators explicitly enable their opt-in flags and satisfy resource/profile feasibility.",
+      "actual_behavior": "relay_main.py:25-83 (_build_optional_runners) wraps both WatchRunner and EventWorkerSupervisor in `if prof != 'production':`, making it impossible to start them in production even when AIAGENT_WATCH_AUTO_DISPATCH_ENABLED=1 and AIAGENT_EVENT_INGESTION_AUTO_WORKER=1 are set. ops.py:1076-1142 marks both `production_allowed=False`, and ops.py:3032-3038 explicitly overwrites both env vars to '0' during `start()` in production.",
+      "root_cause": "Production hardening in ops.py and relay_main.py hard-coded optional automation/event workers as non-production-only rather than implementing precondition-gated opt-in (unlike semantic_memory which ops.py:3026 gates via semantic_memory_availability_decision).",
+      "user_visible_impact": "Production self-hosted deployments cannot run automated watch dispatch or event-ingestion background workers; operators setting the documented feature flags silently get them forced back to 0.",
+      "specification_evidence": [
+        "docs/10-infrastructure/docker-deployment.md:85 (DEP-009 durable worker restart)",
+        "backend/packages/core/src/aiagent_core/ops.py:3025 (comment contrasting R6-A precondition-gated semantic_memory with hard-off workers)"
+      ],
+      "implementation_evidence": [
+        "backend/packages/core/src/aiagent_core/relay_main.py:25-83 (_build_optional_runners checks `if prof != 'production':`)",
+        "backend/packages/core/src/aiagent_core/ops.py:1076-1142 (evaluate_features sets production_allowed=False for watch_auto_dispatch and event_ingestion)",
+        "backend/packages/core/src/aiagent_core/ops.py:3032-3038 (start() overwrites AIAGENT_WATCH_AUTO_DISPATCH_ENABLED, AIAGENT_EVENT_INGESTION_ENABLED, AIAGENT_EVENT_INGESTION_AUTO_WORKER to '0')"
+      ],
+      "composition_evidence": [
+        "compose.yaml relay service -> python -m aiagent_core.relay_main -> _build_optional_runners() -> returns [] in production."
+      ],
+      "test_evidence": [
+        "ops.py and relay_main.py dev/unit tests validate non-prod runner startup and prod hard-off."
+      ],
+      "caller_callee": [
+        "aiagent_core.relay_main.main -> _build_optional_runners",
+        "aiagent_core.ops.start -> eff_env[hard_off] = '0'"
+      ],
+      "reproduction_steps": [
+        "Set AIAGENT_PROFILE=production, AIAGENT_WATCH_AUTO_DISPATCH_ENABLED=1, AIAGENT_EVENT_INGESTION_ENABLED=1, AIAGENT_EVENT_INGESTION_AUTO_WORKER=1.",
+        "Run aiagent-ops start or relay_main -> both runners are suppressed and evaluate_features reports WATCH_AUTO_DISPATCH_PRODUCTION_DISABLED / EVENT_INGESTION_PRODUCTION_DISABLED."
+      ],
+      "counterevidence": [
+        "OutboxRelay and Scheduler DO run in production inside the relay service; only WatchRunner and EventWorkerSupervisor are hard-off."
+      ],
+      "existing_prs": [
+        "PR #169"
+      ],
+      "external_gates": [],
+      "suggested_remediation": "Replace unconditional `prof != 'production'` blocks with precondition-checked availability functions (matching semantic_memory_availability_decision + resources.optional_workers_allowed()) so standard-4g/expanded-8g production profiles can opt in safely while core-2g stays off.",
+      "acceptance_criteria": [
+        "Opt-in watch_auto_dispatch and event_ingestion workers start in production on standard-4g/expanded-8g profiles when preconditions pass, and remain fail-closed off by default."
+      ],
+      "candidate_campaign": "PROD-OPTIONAL-WORKERS",
+      "review_status": "PENDING",
+      "reviewer_ids": [],
+      "audited_commit": "64cc9948cdb4f5ebab8084e2358809a7da663ceb"
+    },
+    {
+      "finding_id": "SPEC-GAP-R11-006",
+      "title": "Non-Windows (Linux and macOS) local device client lacks secure credential storage, native GUI window/capture driver, OS directory watcher, and macOS pinned exec",
+      "domain": "R11-device-deployment",
+      "severity": "P2",
+      "confidence": "HIGH",
+      "requirement_ids": [
+        "LDC-REQ-01",
+        "LDC-REQ-12",
+        "LDC-REQ-13",
+        "LDC-REQ-14",
+        "LDC-6"
+      ],
+      "specification_status": "ACTIVE_REQUIRED",
+      "implementation_status": "PARTIALLY_IMPLEMENTED",
+      "reachability_status": "PLATFORM_BLOCKED_NON_WINDOWS",
+      "verification_status": "FAIL_CLOSED_TESTED",
+      "branch_status": "ON_MAIN",
+      "final_classification": "PARTIALLY_IMPLEMENTED",
+      "expected_behavior": "Local Device Client should support Windows, macOS, and Linux with platform-native secure key storage (DPAPI / macOS Keychain / Linux Secret Service), interactive desktop inspection/capture, file watching, and pinned command execution.",
+      "actual_behavior": "DpapiIdentityProvider (wss_runtime.rs:124-174) fails closed with SECURE_IDENTITY_STORE_UNSUPPORTED on all non-Windows platforms (no macOS Keychain or Linux Secret Service backend). win32_driver.rs:916-951 returns UnsupportedPlatform on Linux/macOS with no X11/Wayland or macOS ScreenCaptureKit driver. device-exec/src/cache/watcher.rs:40-54 only implements ReadDirectoryChangesW on Windows (non-Windows falls back to active=false stat validation). device-exec/src/windows/unix_runner.rs:183-203 fails closed on macOS/BSD (NON_LINUX_UNIX_PINNED_EXEC_UNSUPPORTED_EXTERNAL_GATE), though Linux IS implemented via memfd_create + F_ADD_SEALS.",
+      "root_cause": "Implementation prioritized Windows 11 (LDC-1..5) and Linux memfd_create for PR #170, deferring LDC-6 (macOS signed daemon + Linux compositor matrix + non-Windows credential stores).",
+      "user_visible_impact": "Linux and macOS users cannot use Tauri's enrolled WSS identity store (connect_enrolled_dpapi) or desktop window enumeration/ROI capture; macOS users also cannot run pinned native subprocess execution.",
+      "specification_evidence": [
+        "docs/16-app-development/local-device-rust-client.md:240 (LDC-6 macOS signed app-owned daemon, Linux compositor matrix)"
+      ],
+      "implementation_evidence": [
+        "device-client/crates/device-drivers/src/wss_runtime.rs:124-174 (DpapiIdentityProvider fails closed on non-Windows)",
+        "device-client/crates/device-drivers/src/win32_driver.rs:916-951 (UnsupportedPlatform on non-Windows)",
+        "device-client/crates/device-exec/src/cache/watcher.rs:40-54 (Windows ReadDirectoryChangesW only; non-Windows stat-validated fallback)",
+        "device-client/crates/device-exec/src/windows/unix_runner.rs:183-203 (macOS/BSD fails closed; Linux implemented)"
+      ],
+      "composition_evidence": [
+        "src-tauri/src/lib.rs:1437 (connect_enrolled_dpapi) -> DpapiIdentityProvider -> fails closed on Linux/macOS."
+      ],
+      "test_evidence": [
+        "Rust unit tests verify fail-closed error codes on non-Windows targets."
+      ],
+      "caller_callee": [
+        "TauriAppState::connect_enrolled_dpapi -> DpapiIdentityProvider::load_or_create"
+      ],
+      "reproduction_steps": [
+        "Invoke connect_enrolled_dpapi or DesktopEnumerateWindows on Linux/macOS -> returns SECURE_IDENTITY_STORE_UNSUPPORTED / UnsupportedPlatform."
+      ],
+      "counterevidence": [
+        "All 12 PR #170 pure-Rust native workspace read-only operations and Linux memfd_create pinned exec work portably on Linux."
+      ],
+      "existing_prs": [
+        "PR #170"
+      ],
+      "external_gates": [
+        "EXT-DEV-MACOS-LINUX"
+      ],
+      "suggested_remediation": "Implement KeychainIdentityProvider (macOS) and SecretServiceIdentityProvider (Linux) behind IdentityProvider trait, add inotify/FSEvents watcher backends in device-exec/cache/watcher.rs, and implement LDC-6 macOS ScreenCaptureKit + Linux X11/Wayland portal drivers.",
+      "acceptance_criteria": [
+        "Enrollment and WSS reconnect succeed using native OS secret stores on Windows, macOS, and Linux.",
+        "Desktop window enumeration and ROI capture operate on supported macOS and Linux desktop sessions."
+      ],
+      "candidate_campaign": "DEVICE-LDC6-CROSS-PLATFORM",
+      "review_status": "PENDING",
+      "reviewer_ids": [],
+      "audited_commit": "64cc9948cdb4f5ebab8084e2358809a7da663ceb"
+    },
+    {
+      "finding_id": "SPEC-GAP-R11-007",
+      "title": "Wave 8 HostResourceGovernor (BE-56) is instantiated on ResourceGovernor._host_governor but never invoked in any production path",
+      "domain": "R11-device-deployment",
+      "severity": "P2",
+      "confidence": "HIGH",
+      "requirement_ids": [
+        "BE-56",
+        "DEP-006"
+      ],
+      "specification_status": "ACTIVE_REQUIRED",
+      "implementation_status": "INITIALIZED_ONLY",
+      "reachability_status": "DEAD_FIELD",
+      "verification_status": "UNIT_TEST_ONLY",
+      "branch_status": "ON_MAIN",
+      "final_classification": "INITIALIZED_ONLY",
+      "expected_behavior": "Either HostResourceGovernor's admission/kill/queue-depth controls should be actively invoked by ResourceGovernor during admission/evaluation, or redundant governor code should be consolidated into ResourceGovernor.",
+      "actual_behavior": "backend/packages/core/src/aiagent_core/resources.py:846 instantiates `self._host_governor = HostResourceGovernor(ResourceLimits())` inside ResourceGovernor.__init__, but `git grep _host_governor backend/packages/` confirms it is never read or called anywhere in production code. Meanwhile, ResourceGovernor itself implements and enforces real cgroup v2 / RSS / PSI admission control and leak detection.",
+      "root_cause": "Wave 8 added resource_governor.py (HostResourceGovernor) alongside the already-wired resources.py (ResourceGovernor) and only attached it as an unused attribute on ResourceGovernor.__init__.",
+      "user_visible_impact": "HostResourceGovernor-specific limits (e.g., max_queue_depth, explicit kill-order selection) are never enforced at runtime; tests passing against HostResourceGovernor directly give false confidence that those rules are active in production.",
+      "specification_evidence": [
+        "docs/17-backend-completion/requirements-traceability.md:62 (BE-56 Resource Governor / OOM / Leak)"
+      ],
+      "implementation_evidence": [
+        "backend/packages/core/src/aiagent_core/resources.py:29,846 (imports and instantiates self._host_governor, never calls it)",
+        "backend/packages/core/src/aiagent_core/resource_governor.py:53 (HostResourceGovernor)"
+      ],
+      "composition_evidence": [
+        "git grep _host_governor backend/packages/ -> single line: resources.py:846."
+      ],
+      "test_evidence": [
+        "backend/tests/test_wave8_security_reliability.py:40, test_r1_product_e2e_pg.py:223, test_wave9_e2e_acceptance.py:308 (all instantiate HostResourceGovernor directly rather than exercising it via ResourceGovernor)"
+      ],
+      "caller_callee": [
+        "ResourceGovernor.__init__ -> HostResourceGovernor(ResourceLimits()) [unused attribute]"
+      ],
+      "reproduction_steps": [
+        "Run `git grep -n _host_governor backend/packages/` -> only resources.py:846 appears."
+      ],
+      "counterevidence": [
+        "ResourceGovernor in resources.py IS actively wired into api/app.py, runtime/worker.py, gateways/servers.py, tool_gateway.py, model_gateway.py, and relay_main.py with real cgroup v2, RSS, PSI, and LeakDetector logic."
+      ],
+      "existing_prs": [
+        "PR #162"
+      ],
+      "external_gates": [],
+      "suggested_remediation": "Consolidate HostResourceGovernor's queue-depth and priority-eviction checks into ResourceGovernor.evaluate()/admit() (or delegate explicitly from ResourceGovernor) and remove dead duplicate logic.",
+      "acceptance_criteria": [
+        "Single active resource governor path enforces RAM/cgroup/PSI, queue depth, and leak recycling with zero unused governor instances."
+      ],
+      "candidate_campaign": "RUNTIME-RESOURCE-CONSOLIDATION",
+      "review_status": "PENDING",
+      "reviewer_ids": [],
+      "audited_commit": "64cc9948cdb4f5ebab8084e2358809a7da663ceb"
+    },
+    {
+      "finding_id": "SPEC-GAP-R11-008",
+      "title": "Deployment documentation (deploy/README.md, docker-deployment.md) and ops.py env var name drift from PR #169 Docker-first contract and device_executor.py",
+      "domain": "R11-device-deployment",
+      "severity": "P2",
+      "confidence": "HIGH",
+      "requirement_ids": [
+        "ADR-043",
+        "DEP-019",
+        "DEP-023"
+      ],
+      "specification_status": "ACTIVE_REQUIRED",
+      "implementation_status": "DOC_AND_CONFIG_DRIFT",
+      "reachability_status": "OPERATOR_CONFUSION",
+      "verification_status": "STATIC_INSPECTION",
+      "branch_status": "ON_MAIN",
+      "final_classification": "DOCUMENTATION_DRIFT",
+      "expected_behavior": "Deployment docs and ops.py should consistently reflect ADR-043 (Docker-first as default production standard, KVM as Legacy Isolation Profile), Rust/WASM Web UI (not React), and the exact runtime env var names checked by code.",
+      "actual_behavior": "1) deploy/README.md:6-10,51-67,88 still states 2-VM KVM/QEMU + /etc/aiagent/isolation.json (verify-topology.sh) is the mandatory Production default, contradicting ADR-043 and compose.yaml (AIAGENT_DEPLOYMENT_MODE=docker, /run/aiagent/attestation:ro). 2) deploy/README.md:112 and ops.py:3036 reference AIAGENT_DEVICE_ENABLED=0, whereas device_executor.py:90-98 and executors.py:390 check AIAGENT_DEVICE_REAL_DRIVERS_ENABLED. 3) docs/10-infrastructure/docker-deployment.md:7,51,95 still mandates 2-VM KVM and references React static UI without an ADR-043 supersession header.",
+      "root_cause": "PR #169 added docs/10-infrastructure/docker-first/* and updated compose.yaml/ops.py without updating legacy deploy/README.md and docs/10-infrastructure/docker-deployment.md, and ops.py retained the older AIAGENT_DEVICE_ENABLED env var name.",
+      "user_visible_impact": "Operators following deploy/README.md are misled into configuring obsolete 2-VM KVM steps for standard production and setting/checking the wrong device feature env var name.",
+      "specification_evidence": [
+        "docs/10-infrastructure/docker-first/ADR-043-docker-first-selfhosting.md (supersedes ADR-018 as default production standard)"
+      ],
+      "implementation_evidence": [
+        "deploy/README.md:6-10,51-67,88,112",
+        "docs/10-infrastructure/docker-deployment.md:7,51,95",
+        "backend/packages/core/src/aiagent_core/ops.py:3036 (forces AIAGENT_DEVICE_ENABLED='0' instead of AIAGENT_DEVICE_REAL_DRIVERS_ENABLED)",
+        "backend/packages/gateways/src/aiagent_gateways/device_executor.py:90-98 (reads AIAGENT_DEVICE_REAL_DRIVERS_ENABLED)"
+      ],
+      "composition_evidence": [
+        "ops.py:3036 sets AIAGENT_DEVICE_ENABLED='0', which is not the variable read by device_executor.py:90-98 (though device_executor.py still fails closed via profile=='production')."
+      ],
+      "test_evidence": [],
+      "caller_callee": [
+        "aiagent_core.ops.start -> sets AIAGENT_DEVICE_ENABLED='0' (mismatched with device_executor.device_real_drivers_enabled)"
+      ],
+      "reproduction_steps": [
+        "Compare deploy/README.md:6-10,112 against ADR-043-docker-first-selfhosting.md and device_executor.py:90-98."
+      ],
+      "counterevidence": [
+        "docs/10-infrastructure/docker-first/README.md and installation-guide.md accurately document the Docker-first workflow."
+      ],
+      "existing_prs": [
+        "PR #169"
+      ],
+      "external_gates": [],
+      "suggested_remediation": "Update deploy/README.md and add an ADR-043 supersession notice to docs/10-infrastructure/docker-deployment.md; align ops.py:3036 and deploy/README.md:112 to AIAGENT_DEVICE_REAL_DRIVERS_ENABLED.",
+      "acceptance_criteria": [
+        "deploy/README.md leads with Docker-first production setup and clearly labels KVM as Legacy Isolation Profile.",
+        "ops.py and docs reference AIAGENT_DEVICE_REAL_DRIVERS_ENABLED consistently."
+      ],
+      "candidate_campaign": "DOCS-AND-ENV-ALIGNMENT",
+      "review_status": "PENDING",
+      "reviewer_ids": [],
+      "audited_commit": "64cc9948cdb4f5ebab8084e2358809a7da663ceb"
+    },
+    {
+      "finding_id": "SPEC-GAP-R11-009",
+      "title": "Tauri Local Device Client initializes in simulator/OnlineMock mode with mock build/Android policy flags until explicitly enrolled",
+      "domain": "R11-device-deployment",
+      "severity": "P3",
+      "confidence": "HIGH",
+      "requirement_ids": [
+        "LDC-REQ-01",
+        "LDC-REQ-14"
+      ],
+      "specification_status": "ACTIVE_REQUIRED",
+      "implementation_status": "SIMULATOR_DEFAULT_WITH_OPT_IN_REAL_WSS",
+      "reachability_status": "USER_VISIBLE_IN_TAURI",
+      "verification_status": "UNIT_TESTED",
+      "branch_status": "ON_MAIN",
+      "final_classification": "SIMULATOR_DEFAULT",
+      "expected_behavior": "Production Tauri builds should default to an unpaired real-device posture without mock tenant/owner IDs or mock build/Android policy toggles exposed in the primary runtime state.",
+      "actual_behavior": "device-client/src-tauri/src/lib.rs:154,186-230,590-620,919-929,1021-1032 initializes UiState with simulator_scope() ('local-mock-tenant'/'local-mock-owner'), journal path 'aiagent-device-mock/journal.db', ConnectionPhase::OnlineMock, and allow_mock_build/allow_mock_android toggles. Real gateway attachment (attach_gateway_runtime / start_wss_connection_with_provider) is available via start_device_pairing/complete_device_pairing/connect_gateway, but simulator scaffolding remains compiled into default non-test builds.",
+      "root_cause": "LDC-1 simulator scaffolding was kept in src-tauri/src/lib.rs while real WSS enrollment/dispatch was layered alongside it.",
+      "user_visible_impact": "Operators launching the Tauri desktop app see simulator-labeled defaults ('aiagent-device-mock/journal.db', 'LOCAL_MOCK_ONLY', mock build/Android flags) until completing real pairing.",
+      "specification_evidence": [
+        "docs/16-app-development/local-device-rust-client.md:235,242 (LDC-1..4 rollout boundary)"
+      ],
+      "implementation_evidence": [
+        "device-client/src-tauri/src/lib.rs:154,186-212 (simulator_scope, aiagent-device-mock/journal.db)",
+        "device-client/src-tauri/src/lib.rs:590-620,1021-1032 (allow_mock_build, allow_mock_android)",
+        "device-client/src-tauri/src/lib.rs:929,1099,1109 (OnlineMock / LOCAL_MOCK_ONLY)"
+      ],
+      "composition_evidence": [
+        "lib.rs::run() -> UiState::open_default() -> initializes simulator_scope() and calls try_autostart_enrolled_wss() if already enrolled."
+      ],
+      "test_evidence": [
+        "device-client/src-tauri/src/lib.rs:2141-2650 (tests both simulator fail-closed behavior and real gateway runtime attachment)"
+      ],
+      "caller_callee": [
+        "src_tauri::run -> UiState::open_default -> simulator_scope"
+      ],
+      "reproduction_steps": [
+        "Inspect src-tauri/src/lib.rs:186-230 -> default journal path is aiagent-device-mock/journal.db with local-mock-tenant."
+      ],
+      "counterevidence": [
+        "Unpaired simulator state strictly fails closed and never authorizes external device actions; real pairing + WSS runtime IS wired via start_device_pairing, complete_device_pairing, and connect_gateway."
+      ],
+      "existing_prs": [
+        "PR #170"
+      ],
+      "external_gates": [
+        "EXT-DEV-WIN-HOST"
+      ],
+      "suggested_remediation": "Gate simulator_scope(), OnlineMock, and allow_mock_* toggles behind a Cargo feature flag (e.g. `#[cfg(feature = \"simulator\")]`) and use production data paths (`aiagent-device/journal.db`) by default.",
+      "acceptance_criteria": [
+        "Default release builds of device-client contain zero mock tenant IDs, mock journal paths, or mock driver toggles."
+      ],
+      "candidate_campaign": "DEVICE-TAURI-RELEASE-HARDENING",
+      "review_status": "PENDING",
+      "reviewer_ids": [],
+      "audited_commit": "64cc9948cdb4f5ebab8084e2358809a7da663ceb"
+    }
+  ],
+  "verified_implementations": [
+    {
+      "area": "Docker-First Production Compose & Container Hardening (PR #169)",
+      "status": "VERIFIED",
+      "evidence": [
+        "deploy/compose/compose.yaml (6 logical networks: db/rpc/sandbox-rpc/web internal:true, egress sentinel-only, edge 127.0.0.1; non-root 10001:10001, read_only:true, cap_drop:[ALL], no-new-privileges, seccomp-cell.json; pgvector:pg16 & python:3.13-slim pinned by digest)",
+        "deploy/compose/compose.{core-2g,standard-4g,standard-8g,expanded-8g,kvm-legacy}.yaml (resource profile overlays and legacy KVM isolation profile)",
+        "deploy/docker/build.sh (multi-arch linux/amd64,linux/arm64 OCI build with entrypoint verification)"
+      ]
+    },
+    {
+      "area": "Two-Phase Signed Docker Isolation Attestation, Drift Detection & Fail-Closed Preflight",
+      "status": "VERIFIED",
+      "evidence": [
+        "backend/packages/core/src/aiagent_core/ops.py:935-983,1271-1321,1772-2025,2215-2685,3738-4535 (verify_attestation_file, verify_production_preflight, run_docker_attest, cold_bootstrap, check_docker_attestation_drift, renew_docker_attestation, atomic revocation & monotonic generation floor)",
+        "deploy/scripts/install.sh, install.ps1, gen-secrets.sh, aiagent-ops.py (cold bootstrap avoiding circular attestation deadlock; upgrade-safe secret generation)"
+      ]
+    },
+    {
+      "area": "Backup, Manifest-Verified Isolated Restore & Operator-Controlled Upgrade",
+      "status": "VERIFIED",
+      "evidence": [
+        "backend/packages/core/src/aiagent_core/ops.py:3267-3720 (upgrade, backup with pg_custom/logical-json + SHA-256 manifest + secret-free enforcement, restore requiring --ack-isolated-target + fresh empty DB + full SHA-256 verification)",
+        "ops.py:5390-5585 (operator-controlled update lifecycle with CONTAINER_RECREATED attestation revocation and post-update full-runtime re-attestation)"
+      ]
+    },
+    {
+      "area": "PR #170 Fastsh-Derived Native Device Execution (device-exec)",
+      "status": "VERIFIED",
+      "evidence": [
+        "device-client/crates/device-exec/src/native/mod.rs & builtins/* (all 12 read-only workspace operations: native_read_file, native_read_file_range, native_search_text, native_find_files, native_list_directory, native_file_metadata, native_count_lines, native_disk_usage, native_sort_lines, native_unique_lines, native_compare_files, native_batch_readonly)",
+        "device-client/crates/device-exec/src/security.rs (WorkspacePathFence, symlink/reparse rejection), cache/* (ScopedWorkspaceCache), encoding.rs (BOM/codepage decoding), windows/runner.rs (CreateProcessW + Job Object), windows/unix_runner.rs (Linux memfd_create + F_ADD_SEALS)"
+      ]
+    },
+    {
+      "area": "Cryptographic Device Authority, Fencing & Signed Receipt Verification",
+      "status": "VERIFIED",
+      "evidence": [
+        "backend/packages/gateways/src/aiagent_gateways/device_dispatch.py:115-234,371-419 (Ed25519 CLOUD_GRANT/START_PERMIT signing + verify_device_signed_receipt + payload SHA-256 binding)",
+        "device-client/crates/device-drivers/src/authority_gate.rs & gateway_dispatch.rs (grant/permit/epoch/lease fencing, SQLite LocalJournalFence, Ed25519 receipt signing)",
+        "backend/tests/test_device_native_exec_integration.py:284-550 & device-client/crates/device-drivers/tests/native_product_path_e2e.rs (real cross-process signed dispatch roundtrip, replay/tamper rejection, mid-execution stop & disconnect)"
+      ]
+    },
+    {
+      "area": "Local & Cloud Emergency Stop / Pause / Revoke Controls",
+      "status": "VERIFIED",
+      "evidence": [
+        "device-client/crates/device-drivers/src/gateway_dispatch.rs:72-235 (lock-free GatewayControlHandle cancelling in-flight CancelTokens on local Pause/Stop/Revoke/Disconnect)",
+        "backend/packages/api/src/aiagent_api/device_routes.py (POST /emergency-stop and POST /revoke remain reachable even in production with audit logging)"
+      ]
+    },
+    {
+      "area": "Cgroup v2 / RSS / PSI ResourceGovernor & LeakDetector",
+      "status": "VERIFIED",
+      "evidence": [
+        "backend/packages/core/src/aiagent_core/resources.py:212-1190 (ResourceProfile, read_cgroup_v2, read_process_snapshot, enforce_startup_feasibility, LeakDetector, ResourceGovernor wired into api, runtime/worker.py, gateways, and relay_main.py)"
+      ]
+    }
+  ],
+  "external_gates": [
+    {
+      "gate_id": "EXT-DEV-WIN-HOST",
+      "classification": "IMPLEMENTED_WITH_EXTERNAL_GATES",
+      "scope": "Real Windows 11 physical/VM host verification for DPAPI key sealing, Win32 Job Object + CreateProcessW, ReadDirectoryChangesW watcher, and interactive desktop enumeration/ROI capture.",
+      "code_evidence": [
+        "device-client/crates/device-drivers/src/wss_runtime.rs:124-174",
+        "device-client/crates/device-drivers/src/win32_driver.rs",
+        "device-client/crates/device-exec/src/windows/runner.rs"
+      ],
+      "blocking_reason": "Requires live Windows 11 desktop session hardware/VM (cannot be executed on headless Linux x86_64 sandbox)."
+    },
+    {
+      "gate_id": "EXT-DEV-ANDROID-USB",
+      "classification": "IMPLEMENTED_WITH_EXTERNAL_GATES",
+      "scope": "Physical Android device over USB with real adb binary for serial/package fencing, logcat, install, and launch (BE-54).",
+      "code_evidence": [
+        "device-client/crates/device-drivers/src/project_adb.rs",
+        "device-client/crates/device-drivers/src/runtime.rs:823"
+      ],
+      "blocking_reason": "Requires physical Android hardware attached via USB (also requires wiring into gateway_dispatch.rs per SPEC-GAP-R11-003)."
+    },
+    {
+      "gate_id": "EXT-DEV-CUA-CHROME",
+      "classification": "IMPLEMENTED_WITH_EXTERNAL_GATES",
+      "scope": "Live Cua MCP server binary and Chrome Native Messaging host extension on an interactive desktop OS.",
+      "code_evidence": [
+        "device-client/crates/device-drivers/src/cua_driver.rs",
+        "device-client/crates/device-drivers/src/chrome_driver.rs"
+      ],
+      "blocking_reason": "Requires real desktop browser + Cua binary (also requires wiring into gateway_dispatch.rs per SPEC-GAP-R11-003)."
+    },
+    {
+      "gate_id": "EXT-DEV-MACOS-LINUX",
+      "classification": "EXTERNAL_GATE_AND_MISSING_CODE",
+      "scope": "Signed macOS app-owned daemon (codesign/notarization/Keychain/ScreenCaptureKit) and Linux Wayland/X11 compositor matrix (LDC-6).",
+      "code_evidence": [
+        "docs/16-app-development/local-device-rust-client.md:240"
+      ],
+      "blocking_reason": "Both missing non-Windows driver/keychain implementations (SPEC-GAP-R11-006) and Apple/Linux desktop hardware gates."
+    },
+    {
+      "gate_id": "EXT-DOCKER-LIVE-LLM",
+      "classification": "IMPLEMENTED_WITH_EXTERNAL_GATES",
+      "scope": "Docker-first production E2E against live paid external LLM providers, Connectors, and MCP servers through Sentinel egress proxy.",
+      "code_evidence": [
+        "docs/10-infrastructure/docker-first/external-gates.md:18"
+      ],
+      "blocking_reason": "CI R1-04 (20/20 PASS) and R2-05 (7/7 PASS) verified real TLS egress via Sentinel using local fixtures; paid external API credentials are an external operator gate."
+    }
+  ],
+  "superseded_notes": [
+    {
+      "superseded_requirement_ids": [
+        "ADR-018",
+        "DEP-019",
+        "DEP-021",
+        "DEP-023"
+      ],
+      "status": "SUPERSEDED",
+      "superseded_by": "docs/10-infrastructure/docker-first/ADR-043-docker-first-selfhosting.md (PR #169)",
+      "summary": "Mandatory 2-VM KVM/QEMU topology (Trusted Control VM + Untrusted Execution VM) and host /etc/aiagent/isolation.json as the sole production standard were formally superseded by ADR-043. Docker-first self-hosting (deploy/compose/compose.yaml + signed two-phase Docker isolation attestation) is now the default production standard, while KVM/QEMU is retained as an optional Legacy Isolation Profile (deploy/compose/compose.kvm-legacy.yaml + deploy/kvm/*). Absence of mandatory KVM in default production is NOT a gap."
+    }
+  ],
+  "test_integrity_notes": [
+    {
+      "test_file": "backend/tests/test_wave7_device_completion.py",
+      "observation": "Tests LocalCloudRouter and CrossDeviceHandoffManager only as isolated in-memory unit objects; masks the fact that neither class is wired to PostgreSQL, API routes, DeviceExecutor, or workspace transfer (SPEC-GAP-R11-002)."
+    },
+    {
+      "test_file": "backend/tests/test_wave8_security_reliability.py & test_r1_product_e2e_pg.py & test_wave9_e2e_acceptance.py",
+      "observation": "Directly instantiate HostResourceGovernor in tests, masking the fact that ResourceGovernor._host_governor (resources.py:846) is never called in production paths (SPEC-GAP-R11-007)."
+    },
+    {
+      "test_file": "backend/tests/test_device_native_exec_integration.py & device-client/crates/device-drivers/tests/native_product_path_e2e.rs",
+      "observation": "High-integrity cross-process integration tests exercising real Ed25519 grant/permit signing, HMAC RPC, real Rust device-exec binary execution, signed receipt verification, replay rejection, and mid-execution stop/disconnect—strictly scoped to non-production dev mode and the 12 native read-only ops."
+    },
+    {
+      "test_file": "backend/tests/test_rust_web_route.py",
+      "observation": "Verifies FastAPI static serving of Rust/WASM Web UI using a synthetic temp directory, which did not catch that deploy/docker/Dockerfile and compose.yaml omit rust-web-dist from the production api image (SPEC-GAP-R11-004)."
+    }
+  ]
+}

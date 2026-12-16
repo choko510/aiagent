@@ -1,0 +1,333 @@
+{
+  "audit_id": "SPEC-AUDIT-01-R13-DEAD-CODE",
+  "audited_commit": "64cc9948cdb4f5ebab8084e2358809a7da663ceb",
+  "audited_branch": "audit/spec-to-product-exhaustive",
+  "audit_timestamp_utc": "2026-12-10T17:32:00Z",
+  "scope": "Cross-cutting AST + call-graph verification across 361 Python production modules (backend/packages/*/src/) and 172 Rust production files (client-ui-rs/, device-client/), excluding ABCs, Protocols, and legitimate test harnesses.",
+  "summary": {
+    "initialized_only_production_attributes": 25,
+    "test_only_or_uncalled_production_methods": 9,
+    "non_persisted_in_memory_durable_stores": 12,
+    "rust_allow_dead_code_count": 0,
+    "rust_verified_unused_production_stubs": 0
+  },
+  "initialized_only_services": [
+    {
+      "id": "DEAD-001",
+      "file": "backend/packages/runtime/src/aiagent_runtime/worker.py",
+      "line": 62,
+      "owner_class": "RuntimeWorker",
+      "attribute": "cost_tracer",
+      "instantiated_type": "ObservabilityCostTracer",
+      "classification": "INITIALIZED_ONLY",
+      "domain_ref": "R3",
+      "verification": "Assigned in RuntimeWorker.__init__ and never read or invoked anywhere in worker.py or production runtime."
+    },
+    {
+      "id": "DEAD-002",
+      "file": "backend/packages/runtime/src/aiagent_runtime/worker.py",
+      "line": 63,
+      "owner_class": "RuntimeWorker",
+      "attribute": "incarnation_fence",
+      "instantiated_type": "RestoreIncarnationFence",
+      "classification": "INITIALIZED_ONLY",
+      "domain_ref": "R3",
+      "verification": "Assigned in RuntimeWorker.__init__; restore incarnation checks are performed via SQL in _stale_reason, never via self.incarnation_fence."
+    },
+    {
+      "id": "DEAD-003",
+      "file": "backend/packages/runtime/src/aiagent_runtime/worker.py",
+      "line": 64,
+      "owner_class": "RuntimeWorker",
+      "attribute": "result_verifier",
+      "instantiated_type": "ResultVerifier",
+      "classification": "INITIALIZED_ONLY",
+      "domain_ref": "R3 (SPEC-GAP-R3-002)",
+      "verification": "R7-05 removed the fake ResultVerifier call from handle() but left self.result_verifier initialized and unused."
+    },
+    {
+      "id": "DEAD-004",
+      "file": "backend/packages/runtime/src/aiagent_runtime/worker.py",
+      "line": 66,
+      "owner_class": "RuntimeWorker",
+      "attribute": "loop_guard",
+      "instantiated_type": "ExplorationLoopGuard",
+      "classification": "INITIALIZED_ONLY",
+      "domain_ref": "R3 (SPEC-GAP-R3-001)",
+      "verification": "Assigned in RuntimeWorker.__init__ and never called during execution segments."
+    },
+    {
+      "id": "DEAD-005",
+      "file": "backend/packages/runtime/src/aiagent_runtime/worker.py",
+      "line": 67,
+      "owner_class": "RuntimeWorker",
+      "attribute": "subagent_coordinator",
+      "instantiated_type": "SubagentCoordinator",
+      "classification": "INITIALIZED_ONLY",
+      "domain_ref": "R3 (SPEC-GAP-R3-004)",
+      "verification": "Initialized with empty parent_allowed_tools=frozenset() and never referenced again."
+    },
+    {
+      "id": "DEAD-006",
+      "file": "backend/packages/runtime/src/aiagent_runtime/worker.py",
+      "line": 68,
+      "owner_class": "RuntimeWorker",
+      "attribute": "_plan_cls",
+      "instantiated_type": "tuple(GoalSpec, PlanStep, ExecutionPlan)",
+      "classification": "INITIALIZED_ONLY",
+      "domain_ref": "R3 (SPEC-GAP-R3-001)",
+      "verification": "Class-reference tuple stored solely to prevent unused-import lint errors; never instantiated."
+    },
+    {
+      "id": "DEAD-007",
+      "file": "backend/packages/runtime/src/aiagent_runtime/worker.py",
+      "line": 69,
+      "owner_class": "RuntimeWorker",
+      "attribute": "_pipeline_cls",
+      "instantiated_type": "tuple(PipelineStep, PipelineCheckpoint, SandboxToolPipeline)",
+      "classification": "INITIALIZED_ONLY",
+      "domain_ref": "R3 (SPEC-GAP-R3-005)",
+      "verification": "Class-reference tuple stored solely to prevent unused-import lint errors; never instantiated."
+    },
+    {
+      "id": "DEAD-008",
+      "file": "backend/packages/skills/src/aiagent_skills/registry.py",
+      "line": 362,
+      "owner_class": "SkillRegistry",
+      "attribute": "self_improvement",
+      "instantiated_type": "SelfImprovingSkillEngine",
+      "classification": "INITIALIZED_ONLY",
+      "domain_ref": "R4 (SPEC-GAP-R4-001)",
+      "verification": "Only referenced by record_experience_and_propose(), which itself has zero production callers; SkillRegistry is recreated per request in app.py:863."
+    },
+    {
+      "id": "DEAD-009",
+      "file": "backend/packages/skills/src/aiagent_skills/registry.py",
+      "line": 363,
+      "owner_class": "SkillRegistry",
+      "attribute": "hooks",
+      "instantiated_type": "BoundedHookDispatcher",
+      "classification": "INITIALIZED_ONLY",
+      "domain_ref": "R4 (SPEC-GAP-R4-004)",
+      "verification": "Zero production calls to register() or dispatch() anywhere in the repository."
+    },
+    {
+      "id": "DEAD-010",
+      "file": "backend/packages/browser/src/aiagent_browser/service.py",
+      "line": 134,
+      "owner_class": "BrowserSessionService",
+      "attribute": "_learned_actions",
+      "instantiated_type": "LearnedBrowserActionEngine",
+      "classification": "INITIALIZED_ONLY",
+      "domain_ref": "R4 (SPEC-GAP-R4-007) / R5 (SPEC-GAP-R5-003)",
+      "verification": "Instantiated in __init__ and never referenced anywhere in service.py or production code."
+    },
+    {
+      "id": "DEAD-011",
+      "file": "backend/packages/browser/src/aiagent_browser/service.py",
+      "line": 135,
+      "owner_class": "BrowserSessionService",
+      "attribute": "_jev_adapter",
+      "instantiated_type": "JevAdvisoryAdapter",
+      "classification": "INITIALIZED_ONLY",
+      "domain_ref": "R5",
+      "verification": "Instantiated in __init__ and never invoked in any browser operation."
+    },
+    {
+      "id": "DEAD-012",
+      "file": "backend/packages/web_extraction/src/aiagent_web_extraction/service.py",
+      "line": 982,
+      "owner_class": "WebExtractionService",
+      "attribute": "search_router",
+      "instantiated_type": "SearchRouter",
+      "classification": "INITIALIZED_ONLY",
+      "domain_ref": "R5 (SPEC-GAP-R5-002)",
+      "verification": "Instantiated in __init__ and never called; production search uses ToolGateway SearchExecutor instead."
+    },
+    {
+      "id": "DEAD-013",
+      "file": "backend/packages/web_extraction/src/aiagent_web_extraction/service.py",
+      "line": 983,
+      "owner_class": "WebExtractionService",
+      "attribute": "lightpanda",
+      "instantiated_type": "LightpandaAdapter",
+      "classification": "INITIALIZED_ONLY",
+      "domain_ref": "R5",
+      "verification": "Instantiated in __init__ and never called by WebExtractionService."
+    },
+    {
+      "id": "DEAD-014",
+      "file": "backend/packages/web_extraction/src/aiagent_web_extraction/service.py",
+      "line": 984,
+      "owner_class": "WebExtractionService",
+      "attribute": "scrapling",
+      "instantiated_type": "ScraplingAdapter",
+      "classification": "INITIALIZED_ONLY",
+      "domain_ref": "R5",
+      "verification": "Instantiated in __init__ and never called by WebExtractionService."
+    },
+    {
+      "id": "DEAD-015",
+      "file": "backend/packages/intelligence/src/aiagent_intelligence/service.py",
+      "line": 56,
+      "owner_class": "IntelligenceService",
+      "attribute": "discovery_planner",
+      "instantiated_type": "AutonomousDiscoveryPlanner",
+      "classification": "INITIALIZED_ONLY",
+      "domain_ref": "R7 (SPEC-GAP-R7-001)",
+      "verification": "Instantiated in __init__ and never referenced in run_radar or any other method."
+    },
+    {
+      "id": "DEAD-016",
+      "file": "backend/packages/artifact_generation/src/aiagent_artifact_generation/service.py",
+      "line": 102,
+      "owner_class": "ArtifactGenerationService",
+      "attribute": "version_store",
+      "instantiated_type": "ArtifactVersionStore",
+      "classification": "INITIALIZED_ONLY",
+      "domain_ref": "R8",
+      "verification": "Instantiated in __init__ (in-memory dict); canonical versioning uses self.store (Postgres) instead."
+    },
+    {
+      "id": "DEAD-017",
+      "file": "backend/packages/development/src/aiagent_development/orchestrator.py",
+      "line": 413,
+      "owner_class": "BoundedWorkScheduler",
+      "attribute": "patch_tournament, cross_repo, review_preferences, env_templates, perf_guard",
+      "instantiated_type": "ParallelPatchTournament / CrossRepoCoordinator / ReviewPreferenceLearner / CloudEnvironmentTemplateRegistry / PerformanceRegressionGuard",
+      "classification": "INITIALIZED_ONLY",
+      "domain_ref": "R9 (SPEC-GAP-R9-003..006)",
+      "verification": "All 5 attributes (lines 413-417) are instantiated in BoundedWorkScheduler.__init__ and never accessed in BoundedWorkScheduler."
+    },
+    {
+      "id": "DEAD-018",
+      "file": "backend/packages/development/src/aiagent_development/orchestrator.py",
+      "line": 497,
+      "owner_class": "AutonomousDevelopmentOrchestrator",
+      "attribute": "cross_repo, env_templates",
+      "instantiated_type": "CrossRepoCoordinator / CloudEnvironmentTemplateRegistry",
+      "classification": "INITIALIZED_ONLY",
+      "domain_ref": "R9 (SPEC-GAP-R9-004, SPEC-GAP-R9-006)",
+      "verification": "Lines 497 and 499 instantiate CrossRepoCoordinator (with empty allowed_repos=frozenset()) and CloudEnvironmentTemplateRegistry; never invoked in run_cycle()."
+    },
+    {
+      "id": "DEAD-019",
+      "file": "backend/packages/gateways/src/aiagent_gateways/device_dispatch.py",
+      "line": 441,
+      "owner_class": "RpcDeviceDispatcher",
+      "attribute": "handoff_manager",
+      "instantiated_type": "CrossDeviceHandoffManager",
+      "classification": "INITIALIZED_ONLY",
+      "domain_ref": "R11 (SPEC-GAP-R11-002)",
+      "verification": "Instantiated in RpcDeviceDispatcher.__init__ and never invoked in dispatch_to_device or anywhere in gateways."
+    },
+    {
+      "id": "DEAD-020",
+      "file": "backend/packages/core/src/aiagent_core/resources.py",
+      "line": 846,
+      "owner_class": "ResourceGovernor",
+      "attribute": "_host_governor",
+      "instantiated_type": "HostResourceGovernor",
+      "classification": "INITIALIZED_ONLY",
+      "domain_ref": "R3 / R13",
+      "verification": "Instantiated in ResourceGovernor.__init__ and never read by ResourceGovernor.admit() or pressure checks."
+    }
+  ],
+  "uncalled_or_test_only_production_methods": [
+    {
+      "id": "UNCALLED-001",
+      "symbol": "RuntimeWorker._run_post_task_memory_extraction",
+      "file": "backend/packages/runtime/src/aiagent_runtime/worker.py",
+      "line": 325,
+      "production_callers": [],
+      "test_callers": ["backend/tests/test_r5_test_first_acceptance_pg.py:257"],
+      "reason": "Legacy R5-2 synchronous extraction method unhooked in R7-02 when durable outbox -> MemoryExtractionWorker replaced it."
+    },
+    {
+      "id": "UNCALLED-002",
+      "symbol": "SkillRegistry.record_experience_and_propose",
+      "file": "backend/packages/skills/src/aiagent_skills/registry.py",
+      "line": 365,
+      "production_callers": [],
+      "test_callers": ["backend/tests/test_r7_execution_closure_pg.py:335"],
+      "reason": "Added for R6-C C-03 / R7-07 with zero production callers."
+    },
+    {
+      "id": "UNCALLED-003",
+      "symbol": "BrowserSessionService.save_learned_action_pg & replay_learned_action_pg",
+      "file": "backend/packages/browser/src/aiagent_browser/service.py",
+      "line": 738,
+      "production_callers": [],
+      "test_callers": ["backend/tests/test_r7_execution_closure_pg.py:300,311,322"],
+      "reason": "Added for R7-07 with zero production callers and zero API/ToolGateway routes."
+    },
+    {
+      "id": "UNCALLED-004",
+      "symbol": "AutonomousDevelopmentOrchestrator.execute_patch_tournament",
+      "file": "backend/packages/development/src/aiagent_development/orchestrator.py",
+      "line": 685,
+      "production_callers": [],
+      "test_callers": ["backend/tests/test_r1_product_e2e_pg.py"],
+      "reason": "Public wrapper on orchestrator never called by run_cycle() or any API route."
+    },
+    {
+      "id": "UNCALLED-005",
+      "symbol": "load_pinned_mem0_prompts()['procedural']",
+      "file": "backend/packages/memory/src/aiagent_memory/managed_mem0.py",
+      "line": 133,
+      "production_callers": [],
+      "test_callers": [],
+      "reason": "PROCEDURAL_MEMORY_SYSTEM_PROMPT is loaded into dict but never selected by MemoryExtractionWorker."
+    }
+  ],
+  "non_persisted_in_memory_durable_stores": [
+    {
+      "symbol": "SelfImprovingSkillEngine",
+      "file": "backend/packages/skills/src/aiagent_skills/self_improvement.py:75",
+      "fields": ["_candidates", "_active_by_name", "_revoked_digests"],
+      "impact": "Candidates, approvals, and revocations vanish on process restart or per-request SkillRegistry reconstruction."
+    },
+    {
+      "symbol": "BoundedHookDispatcher",
+      "file": "backend/packages/skills/src/aiagent_skills/self_improvement.py:185",
+      "fields": ["_hooks"],
+      "impact": "Registered hooks are lost on restart and never shared across API/runtime/gateway processes."
+    },
+    {
+      "symbol": "LearnedBrowserActionEngine",
+      "file": "backend/packages/browser/src/aiagent_browser/learned_actions.py:110",
+      "fields": ["_recipes"],
+      "impact": "In-memory recipe store disconnected from agent.learned_browser_actions PG table."
+    },
+    {
+      "symbol": "ArtifactVersionStore",
+      "file": "backend/packages/artifact_generation/src/aiagent_artifact_generation/versioning_and_deckcraft.py:64",
+      "fields": ["_versions"],
+      "impact": "In-memory artifact version map unused by Postgres-backed ArtifactGenerationService."
+    },
+    {
+      "symbol": "CloudEnvironmentTemplateRegistry",
+      "file": "backend/packages/development/src/aiagent_development/advanced_factory.py:207",
+      "fields": ["_templates", "_cache_by_digest"],
+      "impact": "Environment templates and revocations exist only in RAM."
+    },
+    {
+      "symbol": "CrossDeviceHandoffManager",
+      "file": "backend/packages/gateways/src/aiagent_gateways/device_routing.py:132",
+      "fields": ["_records"],
+      "impact": "Handoff state and CAS versions are RAM-only and not persisted to PostgreSQL."
+    },
+    {
+      "symbol": "ReliabilityTracker",
+      "file": "backend/packages/intelligence/src/aiagent_intelligence/reliability.py:189",
+      "fields": ["_receipts", "_claims", "_admissions", "_revisions"],
+      "impact": "Reliability tracking state is non-persistent."
+    },
+    {
+      "symbol": "NotificationIntelligenceEngine",
+      "file": "backend/packages/event_ingestion/src/aiagent_event_ingestion/notification_intelligence.py:57",
+      "fields": ["_seen_by_dest", "_digest_queues"],
+      "impact": "In-memory notification dedup/digest state (distinct from PostgresNotificationDigestStore used by API)."
+    }
+  ]
+}

@@ -1,0 +1,786 @@
+{
+  "domain": "R4 — Memory, Experience Learning & Skill Evolution",
+  "campaign_id": "SPEC-AUDIT-01",
+  "audited_commit": "64cc9948cdb4f5ebab8084e2358809a7da663ceb",
+  "audited_branch": "audit/spec-to-product-exhaustive",
+  "audit_timestamp_utc": "2026-12-10T17:20:00Z",
+  "specifications_audited": [
+    "docs/06-memory-skills/memory-data-model.md",
+    "docs/06-memory-skills/memory-retrieval-and-update.md",
+    "docs/06-memory-skills/self-improving-skills.md",
+    "docs/06-memory-skills/skill-lifecycle.md",
+    "docs/06-memory-skills/skill-lifecycle-implementation.md",
+    "docs/06-memory-skills/plugins-recipes-and-hooks.md",
+    "docs/14-adaptive-experience/feedback-learning.md",
+    "docs/14-adaptive-experience/learned-browser-actions.md",
+    "docs/17-backend-completion/r3-mem0-audit.md",
+    "docs/17-backend-completion/r6-residual-closure-evidence.md",
+    "docs/17-backend-completion/r7-execution-closure-evidence.md"
+  ],
+  "capability_distinction_matrix": {
+    "mem0_conversational_memory": {
+      "implementation_status": "CONCRETE_IMPLEMENTED",
+      "reachability_status": "PRODUCTION_CONDITIONAL",
+      "verification_status": "INTEGRATION_TESTED",
+      "final_classification": "IMPLEMENTED_WITH_EXTERNAL_GATES",
+      "summary": "Durable post-task extraction (control.py:903-935 -> agent.outbox_messages -> QueuePort -> MemoryExtractionWorker in servers.py:1190-1192 -> agent.memory_records + agent.memory_index_jobs -> pgvector) and runtime retrieval (adapter.py:295-355 -> memory.semantic.retrieve RPC) are genuinely wired. Default-OFF and fail-closed in production pending 16-condition ProductionMem0ActivationContext + real LLM/embedding providers."
+    },
+    "feedback_preference_learning": {
+      "implementation_status": "CONCRETE_IMPLEMENTED",
+      "reachability_status": "PRODUCT_REACHABLE",
+      "verification_status": "PRODUCT_PATH_TESTED",
+      "final_classification": "PARTIAL_GAP",
+      "summary": "PostgreSQL-backed PostgresFeedbackLearningStore (agent.feedback_learning_entries, migration 0053) with CAS versioning, undo, and deterministic scope resolution is wired into API (/v1/feedback-learning, /resolve, /undo) and runtime prompt injection (adapter.py:242-293,441). Partial gaps: PROJECT/WATCH scopes unvalidated and never resolved/injected; no DB application audit trail, TTL/expiry, or tombstone reconciliation."
+    },
+    "procedural_memory": {
+      "implementation_status": "SKELETON_ONLY",
+      "reachability_status": "UNREACHABLE",
+      "verification_status": "NOT_TESTED",
+      "final_classification": "PARTIAL_GAP",
+      "summary": "MemoryKind defines PROCEDURAL_HINT, VERIFIED_APPROACH, FAILURE_LESSON and load_pinned_mem0_prompts loads PROCEDURAL_MEMORY_SYSTEM_PROMPT, but zero production callers invoke the procedural prompt or persist procedural experience."
+    },
+    "formal_skill_lifecycle": {
+      "implementation_status": "CONCRETE_IMPLEMENTED",
+      "reachability_status": "PRODUCT_REACHABLE",
+      "verification_status": "PRODUCT_PATH_TESTED",
+      "final_classification": "COMPLETE",
+      "summary": "MKT-2 Skill Lifecycle (migration 0031, PostgresSkillStore, SkillRegistry, 19 HTTP routes in aiagent_api/skills.py, ToolGateway SkillToolExecutor in executors.py:377-382, tool.list_run_skills RPC, adapter.py:429) supports ingest, quarantine, scan, approval, install, enable, run pinning, read-only disclosure, disable, rollback, and revocation with live-run invalidation."
+    },
+    "executable_skill_self_improvement": {
+      "implementation_status": "SKELETON_ONLY",
+      "reachability_status": "INITIALIZED_ONLY",
+      "verification_status": "UNIT_TESTED",
+      "final_classification": "MAJOR_GAP",
+      "summary": "SelfImprovingSkillEngine is purely in-memory, instantiated per-request inside SkillRegistry.__init__ (registry.py:362), with zero DB tables, zero API routes, zero production callers of record_experience_and_propose(), arithmetic-only evaluate_candidate(), and zero promotion/reuse/rollback integration with SkillLifecycle."
+    },
+    "learned_browser_actions": {
+      "implementation_status": "PARTIALLY_IMPLEMENTED",
+      "reachability_status": "INITIALIZED_ONLY",
+      "verification_status": "UNIT_TESTED",
+      "final_classification": "MAJOR_GAP",
+      "summary": "agent.learned_browser_actions table exists (migration 0058) and LearnedBrowserActionEngine is initialized in BrowserSessionService.__init__ (service.py:134), but neither self._learned_actions nor save_learned_action_pg/replay_learned_action_pg has any production caller or API route. PG helpers bypass read-only/forbidden action checks, RunSessionFence, and per-step Gateway re-authorization."
+    },
+    "plugin_lifecycle": {
+      "implementation_status": "SPEC_ONLY",
+      "reachability_status": "UNREACHABLE",
+      "verification_status": "NOT_TESTED",
+      "final_classification": "MAJOR_GAP",
+      "summary": "PluginManifestV1, PluginBinding, signature/digest verification, quarantine/approval/enable/rollback lifecycle, and API routes (docs/06-memory-skills/plugins-recipes-and-hooks.md PLG-001..PLG-017) do not exist in production code."
+    },
+    "agent_recipes": {
+      "implementation_status": "SKELETON_ONLY",
+      "reachability_status": "UNREACHABLE",
+      "verification_status": "NOT_TESTED",
+      "final_classification": "MAJOR_GAP",
+      "summary": "Only an inert recipe_steps: tuple[str, ...] field on in-memory SkillCandidate exists. Zero DB persistence, zero RecipeV1 schema validation, zero DAG topological executor, and zero Tool Gateway recipe execution (distinct from Software Factory ntlint/scip fixed CLI recipes)."
+    },
+    "agent_hooks": {
+      "implementation_status": "SKELETON_ONLY",
+      "reachability_status": "INITIALIZED_ONLY",
+      "verification_status": "UNIT_TESTED",
+      "final_classification": "MAJOR_GAP",
+      "summary": "BoundedHookDispatcher is instantiated at SkillRegistry.__init__ (registry.py:363) with zero registration API, zero DB persistence, zero runtime lifecycle dispatch calls (before_task_plan, before_tool_prepare, after_tool_observed, before_result_publish, after_run_finalized), and no priority/deny/restrict semantics."
+    }
+  },
+  "learning_loop_stages": [
+    {
+      "stage_number": 1,
+      "stage_name": "Task Execution",
+      "status": "PRODUCT_REACHABLE",
+      "mem0_conversational": "Wired via RuntimeWorker + RuntimeAdapter (backend/packages/runtime/src/aiagent_runtime/worker.py, adapter.py).",
+      "skill_self_improvement": "Normal task execution runs, but emits zero signals to SelfImprovingSkillEngine.",
+      "evidence": [
+        "backend/packages/runtime/src/aiagent_runtime/adapter.py:386-455",
+        "backend/packages/core/src/aiagent_core/control.py:893-935"
+      ]
+    },
+    {
+      "stage_number": 2,
+      "stage_name": "Verified Outcome",
+      "status": "PARTIALLY_WIRED",
+      "mem0_conversational": "control.py:903-906 gates memory_extract outbox enqueue on target == 'SUCCEEDED' and result_event_id is not None.",
+      "skill_self_improvement": "SelfImprovingSkillEngine.extract_candidate checks exp.verified_success (self_improvement.py:85), but nothing in runtime verifies task outcome and constructs a TaskExperience.",
+      "evidence": [
+        "backend/packages/core/src/aiagent_core/control.py:903-935",
+        "backend/packages/skills/src/aiagent_skills/self_improvement.py:84-86"
+      ]
+    },
+    {
+      "stage_number": 3,
+      "stage_name": "Experience Extraction",
+      "status": "PARTIALLY_WIRED",
+      "mem0_conversational": "Wired for conversational user facts via control.py:922-935 -> OutboxRelay -> QueuePort('memory_extract') -> MemoryExtractionWorker (memory_indexer.py:676-960) using mem0ai USER_MEMORY_EXTRACTION_PROMPT.",
+      "skill_self_improvement": "UNREACHABLE. Zero automatic extraction of task traces/tool trajectories into skill candidates or procedural memory (PROCEDURAL_MEMORY_SYSTEM_PROMPT unused).",
+      "evidence": [
+        "backend/packages/gateways/src/aiagent_gateways/memory_indexer.py:794-821",
+        "backend/packages/memory/src/aiagent_memory/managed_mem0.py:125-134",
+        "backend/packages/skills/src/aiagent_skills/registry.py:365-393"
+      ]
+    },
+    {
+      "stage_number": 4,
+      "stage_name": "Candidate Generation",
+      "status": "PARTIALLY_WIRED",
+      "mem0_conversational": "Wired via ManagedMem0Extractor.extract_candidates() in MemoryExtractionWorker (memory_indexer.py:855,937) and POST /v1/memory/managed/extract (completion_routes.py:537).",
+      "skill_self_improvement": "UNREACHABLE. SkillRegistry.record_experience_and_propose() (registry.py:365-393) wraps SelfImprovingSkillEngine.extract_candidate() with hardcoded empty capability sets and steps=('execute',), and has ZERO production callers.",
+      "evidence": [
+        "backend/packages/memory/src/aiagent_memory/managed_mem0.py:248-324",
+        "backend/packages/skills/src/aiagent_skills/registry.py:365-393",
+        "backend/packages/skills/src/aiagent_skills/self_improvement.py:84-112"
+      ]
+    },
+    {
+      "stage_number": 5,
+      "stage_name": "Candidate Persistence",
+      "status": "PARTIALLY_WIRED",
+      "mem0_conversational": "Persisted durably to agent.memory_extraction_executions (encrypted facts), agent.memory_extraction_idempotency, agent.memory_records, and agent.memory_index_jobs (migrations 0006, 0047, 0060, 0061, 0062).",
+      "skill_self_improvement": "UNIMPLEMENTED. SelfImprovingSkillEngine stores candidates only in self._candidates dict in RAM (self_improvement.py:79). Because app.py:863 constructs a new SkillRegistry per request, state is discarded immediately.",
+      "evidence": [
+        "backend/packages/skills/src/aiagent_skills/self_improvement.py:78-82",
+        "backend/packages/api/src/aiagent_api/app.py:858-870"
+      ]
+    },
+    {
+      "stage_number": 6,
+      "stage_name": "Security Evaluation",
+      "status": "SKELETON_ONLY",
+      "mem0_conversational": "Regex secret/injection filter in managed_mem0.py:23-29,187-188 plus trusted_source & server-verified consent checks.",
+      "skill_self_improvement": "Only 4 naive regexes (_POISON_PATTERNS, self_improvement.py:12-17) and a subset check on caller-supplied capabilities. Never invokes aiagent_skills/scanner.py, validation.py, or manifest/bundle lint.",
+      "evidence": [
+        "backend/packages/skills/src/aiagent_skills/self_improvement.py:12-17,87-99",
+        "backend/packages/memory/src/aiagent_memory/managed_mem0.py:23-29,284-290"
+      ]
+    },
+    {
+      "stage_number": 7,
+      "stage_name": "Replay / Regression Evaluation",
+      "status": "STUB_OR_NOOP",
+      "mem0_conversational": "N/A for conversational facts (offline benchmark scripts exist in docs/17-backend-completion/r3-memory-benchmark.json).",
+      "skill_self_improvement": "STUB/ARITHMETIC ONLY. evaluate_candidate() (self_improvement.py:114-152) merely checks learned_quality >= baseline_quality on caller-passed floats and computes percentage deltas. Zero fixture loading, zero deterministic replay, zero regression suite, zero sandboxed execution, zero production callers.",
+      "evidence": [
+        "backend/packages/skills/src/aiagent_skills/self_improvement.py:114-152"
+      ]
+    },
+    {
+      "stage_number": 8,
+      "stage_name": "Human Review",
+      "status": "UNREACHABLE",
+      "mem0_conversational": "No human review queue or approval endpoint for APPROVAL_REQUIRED / DELETE / SUPERSEDE candidates (completion_routes.py:554 hardcodes explicit_human_approved=False).",
+      "skill_self_improvement": "UNREACHABLE. approve_and_release() (self_improvement.py:154-165) is an in-memory method with zero API route, zero DB approval receipt, and zero UI/CLI surface.",
+      "evidence": [
+        "backend/packages/skills/src/aiagent_skills/self_improvement.py:154-165",
+        "backend/packages/api/src/aiagent_api/completion_routes.py:550-555"
+      ]
+    },
+    {
+      "stage_number": 9,
+      "stage_name": "Skill Lifecycle Promotion",
+      "status": "UNREACHABLE",
+      "mem0_conversational": "N/A (canonical memory writes to agent.memory_records; feedback writes to agent.feedback_learning_entries).",
+      "skill_self_improvement": "UNIMPLEMENTED. approve_and_release() only appends candidate_id to self._active_by_name in RAM. Never generates a Skill bundle/manifest, never calls SkillRegistry.ingest_bundle/approve/install/enable, and never writes to agent.skill_releases or agent.skill_installations.",
+      "evidence": [
+        "backend/packages/skills/src/aiagent_skills/self_improvement.py:162-165",
+        "backend/packages/skills/src/aiagent_skills/registry.py:362-393"
+      ]
+    },
+    {
+      "stage_number": 10,
+      "stage_name": "Future Task Retrieval",
+      "status": "PARTIALLY_WIRED",
+      "mem0_conversational": "WIRED. RuntimeAdapter._load_canonical_memory_prompt() (adapter.py:295-355,442) retrieves server-authorized canonical owner memory via memory.semantic.retrieve RPC; _load_feedback_prompt() (adapter.py:242-293,441) loads user/workspace/task feedback from PG.",
+      "skill_self_improvement": "DISCONNECTED. SkillToolExecutor.list_run_skills() (skill_executor.py:76-157) retrieves only formally installed/enabled SkillLifecycle entries from PostgresSkillStore, never SelfImprovingSkillEngine candidates.",
+      "evidence": [
+        "backend/packages/runtime/src/aiagent_runtime/adapter.py:242-355,429,441-442",
+        "backend/packages/gateways/src/aiagent_gateways/skill_executor.py:76-157"
+      ]
+    },
+    {
+      "stage_number": 11,
+      "stage_name": "Actual Reuse",
+      "status": "PARTIALLY_WIRED",
+      "mem0_conversational": "WIRED. Retrieved canonical memory and feedback preferences are injected into the system prompt of subsequent runs (adapter.py:441-442).",
+      "skill_self_improvement": "UNREACHABLE. No self-improved skill candidate can ever be retrieved or executed by a subsequent task. Learned browser actions are likewise never replayed in production.",
+      "evidence": [
+        "backend/packages/runtime/src/aiagent_runtime/adapter.py:429,441-442",
+        "backend/packages/browser/src/aiagent_browser/service.py:134,738-807"
+      ]
+    },
+    {
+      "stage_number": 12,
+      "stage_name": "Measured Improvement",
+      "status": "SPEC_ONLY",
+      "mem0_conversational": "Offline benchmark JSONs exist (r3-memory-benchmark.json, r4-bilingual-memory-benchmark.json), but no online runtime telemetry tracks quality/cost delta of memory reuse.",
+      "skill_self_improvement": "UNIMPLEMENTED. Zero production telemetry comparing baseline vs skill-assisted task quality, LLM calls, or cost.",
+      "evidence": [
+        "backend/packages/skills/src/aiagent_skills/self_improvement.py:114-152",
+        "docs/17-backend-completion/r3-memory-benchmark.json"
+      ]
+    },
+    {
+      "stage_number": 13,
+      "stage_name": "Rollback if Degraded",
+      "status": "PARTIALLY_WIRED",
+      "mem0_conversational": "Canonical memory supports revoke + external tombstone log + restore reconciliation (memory_writer.py:345, memory_tombstones.py, memory_restore.py). Feedback supports CAS undo (feedback_learning.py:376). Formal Skill Lifecycle supports rollback/revoke with live-run invalidation (registry.py:935,1052; skill_executor.py:144-150).",
+      "skill_self_improvement": "UNREACHABLE. SelfImprovingSkillEngine.revoke_and_rollback() (self_improvement.py:167-176) mutates only in-memory dicts and never propagates to SkillRegistry, DB, or active runs. Zero automatic degradation detection or auto-rollback.",
+      "evidence": [
+        "backend/packages/skills/src/aiagent_skills/self_improvement.py:167-179",
+        "backend/packages/core/src/aiagent_core/memory_writer.py:345-428",
+        "backend/packages/core/src/aiagent_core/memory_restore.py:212-240",
+        "backend/packages/gateways/src/aiagent_gateways/skill_executor.py:144-152"
+      ]
+    }
+  ],
+  "findings": [
+    {
+      "finding_id": "SPEC-GAP-R4-001",
+      "title": "SelfImprovingSkillEngine is in-memory only and completely unreachable from production execution paths",
+      "severity": "P1",
+      "confidence": "CONFIRMED",
+      "specification_status": "ACTIVE_REQUIRED",
+      "implementation_status": "SKELETON_ONLY",
+      "reachability_status": "INITIALIZED_ONLY",
+      "verification_status": "UNIT_TESTED",
+      "branch_status": "ON_MAIN",
+      "final_classification": "MAJOR_GAP",
+      "spec_refs": [
+        "docs/06-memory-skills/self-improving-skills.md#4-requirements",
+        "docs/06-memory-skills/self-improving-skills.md#5-内部契約--型",
+        "docs/06-memory-skills/self-improving-skills.md#7-アルゴリズム"
+      ],
+      "requirement_ids": ["SSK-001", "SSK-002", "SSK-004", "SSK-005", "SSK-008", "SSK-009", "SSK-011", "BE-10"],
+      "file_locations": [
+        "backend/packages/skills/src/aiagent_skills/self_improvement.py:75-112",
+        "backend/packages/skills/src/aiagent_skills/registry.py:362,365-393",
+        "backend/packages/api/src/aiagent_api/app.py:858-870"
+      ],
+      "symbols": [
+        "SelfImprovingSkillEngine",
+        "SelfImprovingSkillEngine.extract_candidate",
+        "SkillRegistry.record_experience_and_propose"
+      ],
+      "caller_callee": {
+        "production_callers": [],
+        "test_callers": [
+          "backend/tests/test_r7_execution_closure_pg.py:335",
+          "backend/packages/memory/tests/test_wave2_learning_completion.py:191-199",
+          "backend/tests/test_wave9_e2e_acceptance.py:167"
+        ],
+        "callees": [
+          "SelfImprovingSkillEngine.extract_candidate (in-memory dict insert)"
+        ]
+      },
+      "composition_evidence": "SkillRegistry.__init__ (registry.py:362) instantiates SelfImprovingSkillEngine() storing candidates in RAM dicts (self._candidates, self._active_by_name, self._revoked_digests). app.py:858-870 constructs a fresh SkillRegistry per request via registry_factory, so any in-memory candidate is immediately lost. Zero DB migrations or tables exist for skill_candidates or experience_records. Zero runtime/worker/API code calls record_experience_and_propose(). Moreover, record_experience_and_propose() hardcodes requested_capabilities=frozenset(), baseline_capabilities=frozenset(), and steps=('execute',), stripping real task trace and capability context.",
+      "test_evidence": "R6-C C-03 and R7-07 marked this CODE_ACCEPTED based solely on test_r7_execution_closure_pg.py:333-341 (which constructs SkillRegistry(store=None, quarantine=None) and only asserts outcome_verified=False raises SkillGovernanceError) and unit tests in test_wave2_learning_completion.py and test_wave9_e2e_acceptance.py.",
+      "root_cause": "In-memory prototype class was attached to SkillRegistry without DB schema, outbox/worker trigger after verified task completion, or API surface.",
+      "remediation_direction": "Add PostgreSQL tables for skill learning candidates/revisions/evaluations with RLS, trigger candidate extraction asynchronously from verified terminal task outcomes (analogous to memory_extract outbox), and persist immutable candidate manifests."
+    },
+    {
+      "finding_id": "SPEC-GAP-R4-002",
+      "title": "Self-improving skill evaluation is a trivial numeric comparison with zero replay, regression, or security lint execution",
+      "severity": "P1",
+      "confidence": "CONFIRMED",
+      "specification_status": "ACTIVE_REQUIRED",
+      "implementation_status": "STUB_OR_NOOP",
+      "reachability_status": "TEST_ONLY",
+      "verification_status": "UNIT_TESTED",
+      "branch_status": "ON_MAIN",
+      "final_classification": "MAJOR_GAP",
+      "spec_refs": [
+        "docs/06-memory-skills/self-improving-skills.md#4-requirements",
+        "docs/06-memory-skills/self-improving-skills.md#7-アルゴリズム"
+      ],
+      "requirement_ids": ["SSK-003", "SSK-006", "SSK-010", "SSK-014", "SSK-015", "BE-15"],
+      "file_locations": [
+        "backend/packages/skills/src/aiagent_skills/self_improvement.py:12-17,114-152"
+      ],
+      "symbols": [
+        "SelfImprovingSkillEngine.evaluate_candidate",
+        "LearningEvaluation",
+        "_POISON_PATTERNS"
+      ],
+      "caller_callee": {
+        "production_callers": [],
+        "test_callers": [
+          "backend/packages/memory/tests/test_wave2_learning_completion.py:200-208",
+          "backend/tests/test_wave9_e2e_acceptance.py:168-176"
+        ],
+        "callees": []
+      },
+      "composition_evidence": "evaluate_candidate() accepts caller-supplied floats/ints (learned_quality, baseline_quality, learned_llm_calls, baseline_llm_calls, learned_cost_micro_usd, baseline_cost_micro_usd) and computes non_inferior = learned_quality >= baseline_quality plus two percentage formulas. It executes zero fixtures, zero sandboxed deterministic replay, zero regression comparisons, zero irreversible-tool guards, and zero calls to aiagent_skills/scanner.py or validation.py. Poisoning defense is limited to 4 regexes (_POISON_PATTERNS).",
+      "test_evidence": "test_wave2_learning_completion.py:200-211 and test_wave9_e2e_acceptance.py:168-177 pass hardcoded numbers (e.g., 0.95 vs 0.90) directly into evaluate_candidate() and assert the arithmetic output.",
+      "root_cause": "Evaluation stage was implemented as a pure arithmetic data-transfer helper rather than a sandboxed replay/regression evaluation harness.",
+      "remediation_direction": "Implement a bounded, sandboxed evaluation runner that executes static manifest/security scanning (reusing aiagent_skills/scanner.py), deterministic mock-tool fixture replay (blocking irreversible actions), and baseline-vs-candidate regression comparison with persisted verdicts."
+    },
+    {
+      "finding_id": "SPEC-GAP-R4-003",
+      "title": "No human review surface, formal Skill Lifecycle promotion, runtime reuse, or rollback propagation for self-improved skills",
+      "severity": "P1",
+      "confidence": "CONFIRMED",
+      "specification_status": "ACTIVE_REQUIRED",
+      "implementation_status": "SKELETON_ONLY",
+      "reachability_status": "TEST_ONLY",
+      "verification_status": "UNIT_TESTED",
+      "branch_status": "ON_MAIN",
+      "final_classification": "MAJOR_GAP",
+      "spec_refs": [
+        "docs/06-memory-skills/self-improving-skills.md#4-requirements",
+        "docs/06-memory-skills/self-improving-skills.md#6-シーケンスと状態遷移"
+      ],
+      "requirement_ids": ["SSK-007", "SSK-008", "SSK-012", "SSK-013", "BE-10", "BE-15"],
+      "file_locations": [
+        "backend/packages/skills/src/aiagent_skills/self_improvement.py:154-179",
+        "backend/packages/api/src/aiagent_api/skills.py:253-1060",
+        "backend/packages/gateways/src/aiagent_gateways/skill_executor.py:76-157"
+      ],
+      "symbols": [
+        "SelfImprovingSkillEngine.approve_and_release",
+        "SelfImprovingSkillEngine.revoke_and_rollback",
+        "SelfImprovingSkillEngine.is_revoked"
+      ],
+      "caller_callee": {
+        "production_callers": [],
+        "test_callers": [
+          "backend/packages/memory/tests/test_wave2_learning_completion.py:215-223",
+          "backend/tests/test_wave9_e2e_acceptance.py:178-179"
+        ],
+        "callees": []
+      },
+      "composition_evidence": "approve_and_release() only sets cand.status = APPROVED_RELEASED and appends candidate_id to self._active_by_name in memory; revoke_and_rollback() only mutates self._revoked_digests and self._active_by_name. Neither method interacts with PostgresSkillStore, SkillRegistry.ingest_bundle/approve/install/enable/rollback/revoke, or SkillToolExecutor. No HTTP endpoints exist in aiagent_api/skills.py to list, review, approve, reject, promote, or withdraw self-improvement candidates.",
+      "test_evidence": "Only unit tests call approve_and_release() and revoke_and_rollback() directly on an isolated SelfImprovingSkillEngine instance; no test verifies promotion into agent.skill_releases or reuse via tool.list_run_skills.",
+      "root_cause": "SelfImprovingSkillEngine was built in isolation from the production MKT-2 SkillRegistry/PostgresSkillStore lifecycle.",
+      "remediation_direction": "Expose review/approval/rejection API endpoints backed by PG CAS state, promote approved candidates into SkillLifecycle via SkillRegistry.ingest_bundle (installed disabled by default per SSK-007), and bridge rollback/revocation to SkillRegistry.rollback/revoke."
+    },
+    {
+      "finding_id": "SPEC-GAP-R4-004",
+      "title": "Agent Hooks (BoundedHookDispatcher) are initialized only with zero registration API, persistence, or runtime lifecycle dispatch",
+      "severity": "P1",
+      "confidence": "CONFIRMED",
+      "specification_status": "ACTIVE_REQUIRED",
+      "implementation_status": "SKELETON_ONLY",
+      "reachability_status": "INITIALIZED_ONLY",
+      "verification_status": "UNIT_TESTED",
+      "branch_status": "ON_MAIN",
+      "final_classification": "MAJOR_GAP",
+      "spec_refs": [
+        "docs/06-memory-skills/plugins-recipes-and-hooks.md#4-requirements",
+        "docs/06-memory-skills/plugins-recipes-and-hooks.md#51-hook-deterministic-order"
+      ],
+      "requirement_ids": ["PLG-003", "PLG-005", "PLG-010", "PLG-012", "PLG-014", "BE-12"],
+      "file_locations": [
+        "backend/packages/skills/src/aiagent_skills/self_improvement.py:182-212",
+        "backend/packages/skills/src/aiagent_skills/registry.py:363"
+      ],
+      "symbols": [
+        "BoundedHookDispatcher",
+        "BoundedHookDispatcher.register",
+        "BoundedHookDispatcher.dispatch",
+        "SkillRegistry.hooks"
+      ],
+      "caller_callee": {
+        "production_callers": [],
+        "test_callers": [
+          "backend/packages/memory/tests/test_wave2_learning_completion.py:226-233"
+        ],
+        "callees": []
+      },
+      "composition_evidence": "SkillRegistry.__init__ (registry.py:363) instantiates self.hooks = BoundedHookDispatcher(), but neither .hooks.register() nor .hooks.dispatch() is called anywhere in backend/packages/api, runtime, gateways, or skills. There is no DB table for hooks, no HTTP API to register/enable/disable hooks, no snapshot pinning of hook sets per run, no deterministic priority/lexicographical ordering, and no before_task_plan / before_tool_prepare / after_tool_observed / before_result_publish / after_run_finalized lifecycle integration or deny/restrict enforcement.",
+      "test_evidence": "Only test_wave2_learning_completion.py:226-233 instantiates BoundedHookDispatcher directly and tests re-entrancy blocking on a synthetic _loop_hook.",
+      "root_cause": "Recursion/amplification guard was implemented as a standalone utility class and attached to SkillRegistry without wiring into runtime or ToolGateway execution hooks.",
+      "remediation_direction": "Persist hook bindings in PostgreSQL, pin active hook set digest per run, and dispatch deterministic ordered hooks at before_task_plan, before_tool_prepare, after_tool_observed, before_result_publish, and after_run_finalized with fail-closed deny/restrict enforcement."
+    },
+    {
+      "finding_id": "SPEC-GAP-R4-005",
+      "title": "Agent Recipes have no persistence, schema validation, DAG executor, or Tool Gateway execution path",
+      "severity": "P1",
+      "confidence": "CONFIRMED",
+      "specification_status": "ACTIVE_REQUIRED",
+      "implementation_status": "SKELETON_ONLY",
+      "reachability_status": "UNREACHABLE",
+      "verification_status": "NOT_TESTED",
+      "branch_status": "ON_MAIN",
+      "final_classification": "MAJOR_GAP",
+      "spec_refs": [
+        "docs/06-memory-skills/plugins-recipes-and-hooks.md#4-requirements",
+        "docs/06-memory-skills/plugins-recipes-and-hooks.md#5-type--api-proposal",
+        "docs/06-memory-skills/plugins-recipes-and-hooks.md#6-シーケンス--state"
+      ],
+      "requirement_ids": ["PLG-003", "PLG-006", "PLG-011", "PLG-014", "BE-11"],
+      "file_locations": [
+        "backend/packages/skills/src/aiagent_skills/self_improvement.py:51,105"
+      ],
+      "symbols": [
+        "SkillCandidate.recipe_steps"
+      ],
+      "caller_callee": {
+        "production_callers": [],
+        "test_callers": [],
+        "callees": []
+      },
+      "composition_evidence": "Despite self_improvement.py:1 docstring claiming 'Agent Recipes (BE-11)', the only artifact is a passive tuple[str, ...] field named recipe_steps on in-memory SkillCandidate. There is no RecipeV1 schema, no DB table (agent.execution_recipe_approvals in migration 0013 is exclusively for Software Factory ntlint/scip fixed CLI recipes), no DAG topological sorter, no input-binding validator, no run leaseEpoch/goalRevision re-check before step execution, and no Tool Gateway step runner.",
+      "test_evidence": "Zero tests exercise Agent Recipe persistence, validation, or execution.",
+      "root_cause": "BE-11 was conflated with the recipe_steps metadata field on SkillCandidate.",
+      "remediation_direction": "Implement RecipeV1 storage, strict JSON-pointer input binding validation (no eval), acyclic DAG execution through ToolGateway with per-step RunFence/goalRevision re-checks, and Evidence recording."
+    },
+    {
+      "finding_id": "SPEC-GAP-R4-006",
+      "title": "Plugin Lifecycle (manifest, signature/digest verification, quarantine, approval, enable/rollback) is completely unimplemented",
+      "severity": "P1",
+      "confidence": "CONFIRMED",
+      "specification_status": "ACTIVE_REQUIRED",
+      "implementation_status": "SPEC_ONLY",
+      "reachability_status": "UNREACHABLE",
+      "verification_status": "NOT_TESTED",
+      "branch_status": "ON_MAIN",
+      "final_classification": "MAJOR_GAP",
+      "spec_refs": [
+        "docs/06-memory-skills/plugins-recipes-and-hooks.md#4-requirements",
+        "docs/06-memory-skills/plugins-recipes-and-hooks.md#5-type--api-proposal",
+        "docs/06-memory-skills/plugins-recipes-and-hooks.md#6-シーケンス--state"
+      ],
+      "requirement_ids": ["PLG-001", "PLG-002", "PLG-004", "PLG-007", "PLG-008", "PLG-009", "PLG-013", "PLG-015"],
+      "file_locations": [
+        "backend/packages/skills/src/aiagent_skills/",
+        "backend/packages/api/src/aiagent_api/skills.py",
+        "backend/packages/api/src/aiagent_api/marketplace_routes.py"
+      ],
+      "symbols": [],
+      "caller_callee": {
+        "production_callers": [],
+        "test_callers": [],
+        "callees": []
+      },
+      "composition_evidence": "While Skills (MKT-2, migration 0031), MCP servers (migration 0030), and UI Customization v2 extensions (migration 0066) have dedicated registries, the distinct Plugin Bundle/Lifecycle specified in docs/06-memory-skills/plugins-recipes-and-hooks.md (bundling skills/recipes/hooks with PluginManifestV1, Ed25519 signature verification, harnessApiRange SemVer checks, PluginBinding CAS states, and operator vs user scope isolation) has zero DB tables, zero Python modules, and zero HTTP routes.",
+      "test_evidence": "Zero tests exist for Plugin Lifecycle.",
+      "root_cause": "Implementation stopped at Skill Lifecycle (MKT-2) and MCP Registry without implementing the Plugin Bundle/Lifecycle layer.",
+      "remediation_direction": "Implement PluginManifestV1 parser/verifier, PostgreSQL plugin release/binding tables with CAS & RLS, quarantine/review/install-disabled/enable/rollback routes, and linking of bundled skills/recipes/hooks."
+    },
+    {
+      "finding_id": "SPEC-GAP-R4-007",
+      "title": "Learned Browser Actions are unreachable in production and PG helpers bypass read-only allowlist, RunSessionFence, and per-step Gateway re-authorization",
+      "severity": "P1",
+      "confidence": "CONFIRMED",
+      "specification_status": "ACTIVE_REQUIRED",
+      "implementation_status": "PARTIALLY_IMPLEMENTED",
+      "reachability_status": "INITIALIZED_ONLY",
+      "verification_status": "UNIT_TESTED",
+      "branch_status": "ON_MAIN",
+      "final_classification": "MAJOR_GAP",
+      "spec_refs": [
+        "docs/14-adaptive-experience/learned-browser-actions.md#4-要件全mustは14のtestへ対応",
+        "docs/14-adaptive-experience/learned-browser-actions.md#9-セキュリティprivacy",
+        "docs/14-adaptive-experience/learned-browser-actions.md#18-round-4--no-unverified-interactive-replay--post-trap"
+      ],
+      "requirement_ids": ["LBA-001", "LBA-002", "LBA-003", "LBA-004", "LBA-005", "BE-09"],
+      "file_locations": [
+        "backend/packages/browser/src/aiagent_browser/learned_actions.py:110-202",
+        "backend/packages/browser/src/aiagent_browser/service.py:134,738-807",
+        "backend/migrations/0058_r6_memory_and_c_closure.up.sql:89-115"
+      ],
+      "symbols": [
+        "LearnedBrowserActionEngine",
+        "BrowserSessionService._learned_actions",
+        "BrowserSessionService.save_learned_action_pg",
+        "BrowserSessionService.replay_learned_action_pg"
+      ],
+      "caller_callee": {
+        "production_callers": [],
+        "test_callers": [
+          "backend/tests/test_r7_execution_closure_pg.py:300,311,322",
+          "backend/packages/memory/tests/test_wave2_learning_completion.py:111-164",
+          "backend/tests/test_wave9_e2e_acceptance.py:135-159"
+        ],
+        "callees": [
+          "agent.learned_browser_actions SQL INSERT/SELECT"
+        ]
+      },
+      "composition_evidence": "BrowserSessionService.__init__ (service.py:134) creates self._learned_actions = LearnedBrowserActionEngine(), which is NEVER referenced again anywhere in service.py or any other module. Meanwhile, save_learned_action_pg (service.py:738-775) and replay_learned_action_pg (service.py:777-807) have ZERO production callers and ZERO API/ToolGateway routes. Critically, save_learned_action_pg does NOT validate steps against READ_ONLY_ACTIONS or FORBIDDEN_REPLAY_ACTIONS (allowing mutating actions like click/submit to be saved), and replay_learned_action_pg does NOT check RunSessionFence, does NOT perform per-step Gateway re-authorization, does NOT mark drifted recipes stale in DB, and does NOT execute any browser step (it only returns a dict with steps).",
+      "test_evidence": "test_r7_execution_closure_pg.py:298-331 bypasses __init__ via BrowserSessionService.__new__(BrowserSessionService), directly saves a mutating step ({'op': 'click', 'selector': '#search-btn'}, action_name='submit_search') into PG, and asserts replay_learned_action_pg returns 'REPLAY_READY'—proving the security allowlist was bypassed.",
+      "root_cause": "R7-07 added raw PG CRUD helpers onto BrowserSessionService disconnected from LearnedBrowserActionEngine's safety checks and disconnected from browser execution/API routes.",
+      "remediation_direction": "Unify LearnedBrowserActionEngine with PostgreSQL storage, enforce READ_ONLY_ACTIONS/FORBIDDEN_REPLAY_ACTIONS on both write and replay, require active RunSessionFence + per-step ToolGateway authorization during actual browser replay, persist stale invalidation on DOM drift, and wire into BrowserSessionService/ToolGateway execution."
+    },
+    {
+      "finding_id": "SPEC-GAP-R4-008",
+      "title": "Procedural Memory extraction (PROCEDURAL_MEMORY_SYSTEM_PROMPT and procedural MemoryKinds) is defined but never invoked",
+      "severity": "P2",
+      "confidence": "CONFIRMED",
+      "specification_status": "ACTIVE_RECOMMENDED",
+      "implementation_status": "SKELETON_ONLY",
+      "reachability_status": "UNREACHABLE",
+      "verification_status": "NOT_TESTED",
+      "branch_status": "ON_MAIN",
+      "final_classification": "PARTIAL_GAP",
+      "spec_refs": [
+        "docs/06-memory-skills/memory-data-model.md#51-意味分類",
+        "docs/17-backend-completion/r3-mem0-audit.md#1-pinned-version-decision"
+      ],
+      "requirement_ids": ["MEM-R3-A", "MEM-DATA-PROCEDURAL"],
+      "file_locations": [
+        "backend/packages/memory/src/aiagent_memory/managed_mem0.py:48-50,133",
+        "backend/packages/gateways/src/aiagent_gateways/memory_indexer.py:794-795"
+      ],
+      "symbols": [
+        "MemoryKind.PROCEDURAL_HINT",
+        "MemoryKind.VERIFIED_APPROACH",
+        "MemoryKind.FAILURE_LESSON",
+        "_import_pinned_mem0_prompts"
+      ],
+      "caller_callee": {
+        "production_callers": [],
+        "test_callers": [],
+        "callees": []
+      },
+      "composition_evidence": "managed_mem0.py:133 loads mem0_prompts.PROCEDURAL_MEMORY_SYSTEM_PROMPT under key 'procedural', and MemoryKind declares PROCEDURAL_HINT, VERIFIED_APPROACH, and FAILURE_LESSON. However, MemoryExtractionWorker.run_once (memory_indexer.py:795) exclusively selects prompts['user_extraction'], and no production code ever invokes prompts['procedural'] or classifies verified task trajectories into procedural memory.",
+      "test_evidence": "Zero tests verify procedural memory extraction or retrieval.",
+      "root_cause": "Mem0 integration focused on conversational user-fact extraction and left procedural prompt/kinds unused.",
+      "remediation_direction": "Add an explicit, consented procedural-memory extraction path for verified task trajectories distinct from conversational facts, with separate retrieval weighting and provenance."
+    },
+    {
+      "finding_id": "SPEC-GAP-R4-009",
+      "title": "Background Mem0 extraction passes empty existing_entries={} (bypassing preference conflict checks) and managed extract lacks human approval workflow",
+      "severity": "P2",
+      "confidence": "CONFIRMED",
+      "specification_status": "ACTIVE_REQUIRED",
+      "implementation_status": "PARTIALLY_IMPLEMENTED",
+      "reachability_status": "PRODUCTION_CONDITIONAL",
+      "verification_status": "INTEGRATION_TESTED",
+      "branch_status": "ON_MAIN",
+      "final_classification": "PARTIAL_GAP",
+      "spec_refs": [
+        "docs/06-memory-skills/memory-retrieval-and-update.md#4-requirement-table",
+        "docs/17-backend-completion/r3-mem0-audit.md#2-20-feature-capability-audit-mem0ai221-oss-source-verified"
+      ],
+      "requirement_ids": ["MEM-R3-B", "MEM-R3-D", "MEM-CONFLICT"],
+      "file_locations": [
+        "backend/packages/gateways/src/aiagent_gateways/memory_indexer.py:855-867,937-949",
+        "backend/packages/api/src/aiagent_api/completion_routes.py:550-555",
+        "backend/packages/memory/src/aiagent_memory/managed_mem0.py:292-302,343-346"
+      ],
+      "symbols": [
+        "MemoryExtractionWorker.run_once",
+        "ManagedMem0Extractor.extract_candidates",
+        "ManagedMem0Extractor.apply_consented_candidates_to_pg"
+      ],
+      "caller_callee": {
+        "production_callers": [
+          "backend/packages/gateways/src/aiagent_gateways/servers.py:1191 (MemoryExtractionWorker.run_loop)",
+          "backend/packages/api/src/aiagent_api/completion_routes.py:484 (POST /v1/memory/managed/extract)"
+        ],
+        "callees": [
+          "ManagedMem0Extractor.extract_candidates",
+          "ManagedMem0Extractor.apply_consented_candidates_to_pg"
+        ]
+      },
+      "composition_evidence": "In MemoryExtractionWorker.run_once (memory_indexer.py:866,948), ext.extract_candidates() is called with existing_entries={}, so conflict resolution against existing explicit user preferences (managed_mem0.py:292-301) never runs in background extraction (and DEFAULT_UPDATE_MEMORY_PROMPT is never invoked). Additionally, POST /v1/memory/managed/extract (completion_routes.py:551-555) hardcodes explicit_human_approved=False for safety (preventing client spoofing), but no server-side pending-candidate store or human approval endpoint exists, making APPROVAL_REQUIRED mode and DELETE/SUPERSEDE ops unreachable in production.",
+      "test_evidence": "test_r6_memory_and_autonomy_pg.py and test_r9_actual_service_e2e_pg.py verify durable commit and idempotency for ADD candidates, but do not exercise background preference-conflict rejection or human-approved UPDATE/DELETE promotion.",
+      "root_cause": "R6-A safety fix removed client-supplied explicit_human_approved without adding a server-side approval queue, and MemoryExtractionWorker omitted loading existing preferences before extract_candidates().",
+      "remediation_direction": "Load active owner preferences before extract_candidates() in MemoryExtractionWorker and add a persisted pending-candidate review/approval table and endpoint for APPROVAL_REQUIRED, DELETE, and SUPERSEDE operations."
+    },
+    {
+      "finding_id": "SPEC-GAP-R4-010",
+      "title": "Feedback Learning omits PROJECT/WATCH scope validation & runtime injection, and lacks DB application audit, expiry, and tombstone reconciliation",
+      "severity": "P2",
+      "confidence": "CONFIRMED",
+      "specification_status": "ACTIVE_REQUIRED",
+      "implementation_status": "PARTIALLY_IMPLEMENTED",
+      "reachability_status": "PRODUCT_REACHABLE",
+      "verification_status": "INTEGRATION_TESTED",
+      "branch_status": "ON_MAIN",
+      "final_classification": "PARTIAL_GAP",
+      "spec_refs": [
+        "docs/14-adaptive-experience/feedback-learning.md#4-mustshouldlater要件",
+        "docs/14-adaptive-experience/feedback-learning.md#7-アルゴリズム優先順位undo"
+      ],
+      "requirement_ids": ["FBL-SCOPE", "FBL-AUDIT", "FBL-TTL", "BE-08"],
+      "file_locations": [
+        "backend/packages/memory/src/aiagent_memory/feedback_learning.py:238-262,482-530",
+        "backend/packages/api/src/aiagent_api/completion_routes.py:182-222",
+        "backend/packages/runtime/src/aiagent_runtime/adapter.py:242-293",
+        "backend/migrations/0053_backend_completion_durable.up.sql:5-24"
+      ],
+      "symbols": [
+        "PostgresFeedbackLearningStore.validate_scope_ownership",
+        "RuntimeAdapter._load_feedback_prompt",
+        "resolve_feedback"
+      ],
+      "caller_callee": {
+        "production_callers": [
+          "backend/packages/api/src/aiagent_api/completion_routes.py:152,192,227",
+          "backend/packages/runtime/src/aiagent_runtime/adapter.py:441"
+        ],
+        "callees": [
+          "agent.feedback_learning_entries SQL"
+        ]
+      },
+      "composition_evidence": "agent.feedback_learning_entries allows scopes ('task','watch','project','workspace','user'), and FeedbackScope defines all five. However: (1) validate_scope_ownership (feedback_learning.py:238-262) only validates USER, WORKSPACE, and TASK, leaving PROJECT/WATCH scope_ids unvalidated; (2) _load_feedback_prompt (adapter.py:264-271) and GET /v1/feedback-learning/resolve (completion_routes.py:187-205) only query user/workspace/task, so project/watch feedback is never applied at runtime; (3) PostgresFeedbackLearningStore has no persisted application audit log (unlike in-memory FeedbackLearningStore._applications), no expires_at column, and no integration with memory_tombstones/memory_restore.",
+      "test_evidence": "test_wave2_learning_completion.py tests all scopes and application_history only against the in-memory FeedbackLearningStore, not PostgresFeedbackLearningStore or RuntimeAdapter.",
+      "root_cause": "PG migration and runtime wiring implemented the core user/workspace/task subset while leaving project/watch scopes, application audit, and TTL/tombstone integration incomplete.",
+      "remediation_direction": "Add PROJECT/WATCH ownership checks and resolution in API/runtime, persist feedback application audit records, add optional expires_at filtering, and include feedback revocations in restore reconciliation."
+    },
+    {
+      "finding_id": "SPEC-GAP-R4-011",
+      "title": "Orphaned legacy synchronous RuntimeWorker._run_post_task_memory_extraction method remains in production code",
+      "severity": "P3",
+      "confidence": "CONFIRMED",
+      "specification_status": "SUPERSEDED",
+      "implementation_status": "CONCRETE_IMPLEMENTED",
+      "reachability_status": "TEST_ONLY",
+      "verification_status": "INTEGRATION_TESTED",
+      "branch_status": "ON_MAIN",
+      "final_classification": "PARTIAL_GAP",
+      "spec_refs": [
+        "docs/17-backend-completion/r7-execution-closure-evidence.md#defect-closure-matrix-r7-01r7-08"
+      ],
+      "requirement_ids": ["R7-02"],
+      "file_locations": [
+        "backend/packages/runtime/src/aiagent_runtime/worker.py:325-445"
+      ],
+      "symbols": [
+        "RuntimeWorker._run_post_task_memory_extraction"
+      ],
+      "caller_callee": {
+        "production_callers": [],
+        "test_callers": [
+          "backend/tests/test_r5_test_first_acceptance_pg.py:257"
+        ],
+        "callees": [
+          "ManagedMem0Extractor.extract_candidates",
+          "ManagedMem0Extractor.apply_consented_candidates_to_pg"
+        ]
+      },
+      "composition_evidence": "R7-02 removed the call to _run_post_task_memory_extraction from RuntimeWorker.handle() in favor of the durable outbox -> MemoryExtractionWorker pipeline (control.py:903-935, servers.py:1190-1192), but left the 120-line method in worker.py. Notably, the legacy method writes to PostgresFeedbackLearningStore whereas the production MemoryExtractionWorker writes to canonical agent.memory_records, creating architectural confusion and test drift.",
+      "test_evidence": "test_r5_test_first_acceptance_pg.py:257 still tests this dead method directly.",
+      "root_cause": "Legacy method was unhooked in R7-02 without deleting it or migrating its test.",
+      "remediation_direction": "Remove RuntimeWorker._run_post_task_memory_extraction and align R5 tests with the durable outbox + MemoryExtractionWorker path."
+    }
+  ],
+  "verified_implementations": [
+    {
+      "id": "VERIFIED-R4-001",
+      "name": "Durable Post-Task Mem0 Extraction & Semantic Indexing Pipeline",
+      "classification": "IMPLEMENTED_WITH_EXTERNAL_GATES",
+      "reachability": "PRODUCTION_CONDITIONAL",
+      "evidence": [
+        "backend/packages/core/src/aiagent_core/control.py:903-935 (transactional outbox enqueue on SUCCEEDED)",
+        "backend/packages/gateways/src/aiagent_gateways/servers.py:1083-1114,1184-1192 (composition root starting MemoryIndexWorker and build_memory_extraction_worker)",
+        "backend/packages/gateways/src/aiagent_gateways/memory_indexer.py:676-1022 (MemoryExtractionWorker with PG execution leases, encrypted facts, idempotency, canonical commit, and index job enqueue)",
+        "backend/migrations/0047_mem0_semantic_index.up.sql, 0060_r8_idempotent_memory_commit.up.sql, 0061_r9_extraction_idempotency_and_authority.up.sql, 0062_r9_final_safety_hotfix.up.sql",
+        "backend/tests/test_r6_memory_and_autonomy_pg.py, test_r8_final_executable_acceptance_pg.py, test_r9_actual_service_e2e_pg.py"
+      ],
+      "notes": "Genuinely wired end-to-end with fail-closed default-OFF production gating (16-precondition ProductionMem0ActivationContext + AIAGENT_MEMORY_AUTOSAVE_OPT_IN=1) and real external LLM/embedding provider gates."
+    },
+    {
+      "id": "VERIFIED-R4-002",
+      "name": "Canonical Memory Writer, Consent, External Tombstone Log & Restore Reconciliation",
+      "classification": "COMPLETE",
+      "reachability": "PRODUCT_REACHABLE",
+      "evidence": [
+        "backend/packages/core/src/aiagent_core/memory_writer.py:207-1044",
+        "backend/packages/core/src/aiagent_core/memory_tombstones.py:112-437",
+        "backend/packages/core/src/aiagent_core/memory_restore.py:212-240",
+        "backend/packages/api/src/aiagent_api/app.py:1274-1465 (12 memory & consent HTTP routes)",
+        "backend/packages/runtime/src/aiagent_runtime/adapter.py:295-355,442 (server-authorized canonical owner memory retrieval via memory.semantic.retrieve RPC)",
+        "backend/migrations/0006_step4_context_memory.up.sql"
+      ],
+      "notes": "Full encrypted artifact storage, revision history, consent gating, append-only tombstone sealing, restore incarnation reconciliation, and workspace-isolated semantic/keyword retrieval."
+    },
+    {
+      "id": "VERIFIED-R4-003",
+      "name": "Formal Skill Lifecycle (MKT-2) with Quarantine, Approval, Run Pinning & ToolGateway Disclosure",
+      "classification": "COMPLETE",
+      "reachability": "PRODUCT_REACHABLE",
+      "evidence": [
+        "backend/migrations/0031_skill_lifecycle.up.sql (8 skill lifecycle tables)",
+        "backend/packages/skills/src/aiagent_skills/registry.py, pg_store.py, lifecycle.py, scanner.py, quarantine.py",
+        "backend/packages/api/src/aiagent_api/skills.py:253-1060 (19 HTTP routes including ingest, approvals, install, enable, disable, update, rollback, remove, revoke, pin)",
+        "backend/packages/gateways/src/aiagent_gateways/executors.py:377-382 (SkillToolExecutor wired in ToolGateway)",
+        "backend/packages/gateways/src/aiagent_gateways/skill_executor.py:24-255 (list_run_skills pinning & live revocation enforcement)",
+        "backend/packages/gateways/src/aiagent_gateways/servers.py:263,479 (tool.list_run_skills RPC)",
+        "backend/packages/runtime/src/aiagent_runtime/adapter.py:429 (runtime calls list_run_skills)"
+      ],
+      "notes": "Complete production lifecycle for externally/manually ingested skills, including live-run revocation/rollback enforcement. Completely separate from the unimplemented SelfImprovingSkillEngine."
+    },
+    {
+      "id": "VERIFIED-R4-004",
+      "name": "PostgreSQL Feedback Learning Core (User/Workspace/Task Scopes)",
+      "classification": "PARTIAL_GAP",
+      "reachability": "PRODUCT_REACHABLE",
+      "evidence": [
+        "backend/migrations/0053_backend_completion_durable.up.sql:5-27",
+        "backend/packages/memory/src/aiagent_memory/feedback_learning.py:232-530",
+        "backend/packages/api/src/aiagent_api/completion_routes.py:149-247 (/v1/feedback-learning, /resolve, /undo)",
+        "backend/packages/api/src/aiagent_api/app.py:711-716 (router mounted in composition root)",
+        "backend/packages/runtime/src/aiagent_runtime/adapter.py:242-293,441 (deterministic prompt injection)"
+      ],
+      "notes": "Core user/workspace/task CRUD, CAS versioning, undo, and runtime injection are genuinely production-reachable (see SPEC-GAP-R4-010 for remaining scope/audit/expiry gaps)."
+    }
+  ],
+  "dead_code_candidates": [
+    {
+      "symbol": "SkillRegistry.record_experience_and_propose",
+      "location": "backend/packages/skills/src/aiagent_skills/registry.py:365-393",
+      "reason": "Zero production callers; only invoked by backend/tests/test_r7_execution_closure_pg.py:335."
+    },
+    {
+      "symbol": "SelfImprovingSkillEngine (and SkillRegistry.self_improvement)",
+      "location": "backend/packages/skills/src/aiagent_skills/self_improvement.py:75-180; registry.py:362",
+      "reason": "Instantiated per-request in SkillRegistry.__init__ with zero production callers for extract_candidate, evaluate_candidate, approve_and_release, revoke_and_rollback, or is_revoked."
+    },
+    {
+      "symbol": "BoundedHookDispatcher (and SkillRegistry.hooks)",
+      "location": "backend/packages/skills/src/aiagent_skills/self_improvement.py:185-212; registry.py:363",
+      "reason": "Initialized in SkillRegistry.__init__ with zero production calls to register() or dispatch()."
+    },
+    {
+      "symbol": "BrowserSessionService._learned_actions (LearnedBrowserActionEngine)",
+      "location": "backend/packages/browser/src/aiagent_browser/service.py:134; learned_actions.py:110-202",
+      "reason": "Initialized in BrowserSessionService.__init__ and never referenced anywhere in production."
+    },
+    {
+      "symbol": "BrowserSessionService.save_learned_action_pg & replay_learned_action_pg",
+      "location": "backend/packages/browser/src/aiagent_browser/service.py:738-807",
+      "reason": "Zero production callers; only invoked by backend/tests/test_r7_execution_closure_pg.py:300,311,322."
+    },
+    {
+      "symbol": "RuntimeWorker._run_post_task_memory_extraction",
+      "location": "backend/packages/runtime/src/aiagent_runtime/worker.py:325-445",
+      "reason": "Superseded by durable outbox + MemoryExtractionWorker in R7-02; zero production callers; only called by test_r5_test_first_acceptance_pg.py:257."
+    },
+    {
+      "symbol": "load_pinned_mem0_prompts()['procedural'] & MemoryKind.{PROCEDURAL_HINT,VERIFIED_APPROACH,FAILURE_LESSON}",
+      "location": "backend/packages/memory/src/aiagent_memory/managed_mem0.py:48-50,133",
+      "reason": "Never referenced or invoked in any production extraction or retrieval path."
+    },
+    {
+      "symbol": "FeedbackLearningStore (in-memory)",
+      "location": "backend/packages/memory/src/aiagent_memory/feedback_learning.py:73-219",
+      "reason": "Production uses PostgresFeedbackLearningStore exclusively; in-memory class is used only by unit tests (and its _hash_payload static helper)."
+    }
+  ],
+  "test_integrity_notes": [
+    {
+      "file": "backend/tests/test_r7_execution_closure_pg.py:291-343",
+      "issue": "False-positive acceptance test for R7-07 (Learned Browser Actions & Self-Improving Skills).",
+      "details": "Constructs BrowserSessionService via __new__() bypassing __init__, inserts a mutating 'click'/'submit_search' step directly via save_learned_action_pg (bypassing READ_ONLY_ACTIONS/FORBIDDEN_REPLAY_ACTIONS), and constructs SkillRegistry(store=None, quarantine=None) only to assert outcome_verified=False raises SkillGovernanceError. Proves neither production reachability nor security enforcement."
+    },
+    {
+      "file": "backend/packages/memory/tests/test_wave2_learning_completion.py:167-234",
+      "issue": "In-memory unit test masquerading as BE-10/BE-11/BE-12/BE-15 completion proof.",
+      "details": "Tests SelfImprovingSkillEngine and BoundedHookDispatcher entirely in RAM with hardcoded numeric evaluation inputs (0.95 vs 0.90, 2 vs 6 LLM calls). Does not touch PG, API, SkillRegistry, or Runtime."
+    },
+    {
+      "file": "backend/tests/test_wave9_e2e_acceptance.py:162-180",
+      "issue": "Mislabeled 'e2e' test (test_e2e_04_skill_improvement_lifecycle).",
+      "details": "Instantiates in-memory SelfImprovingSkillEngine() directly with hardcoded floats (0.96 vs 0.92). Zero E2E coverage of DB, API, SkillLifecycle, or runtime reuse."
+    },
+    {
+      "file": "backend/tests/test_r5_test_first_acceptance_pg.py:257",
+      "issue": "Tests dead legacy method RuntimeWorker._run_post_task_memory_extraction.",
+      "details": "Exercises a method that was unhooked from RuntimeWorker.handle() in R7-02."
+    },
+    {
+      "file": "backend/tests/test_r6_memory_and_autonomy_pg.py, test_r8_final_executable_acceptance_pg.py, test_r9_actual_service_e2e_pg.py",
+      "issue": "Genuine high-integrity PG integration tests for Mem0.",
+      "details": "These tests legitimately exercise the real composition-root factory (servers.build_memory_extraction_worker), PG RLS/least-privilege roles, outbox relay, idempotency, encrypted facts, and canonical memory retrieval."
+    }
+  ]
+}

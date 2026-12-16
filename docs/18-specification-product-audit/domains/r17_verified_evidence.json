@@ -1,0 +1,2403 @@
+{
+  "campaign_id": "SPEC-AUDIT-01-R17",
+  "task": "R17-02 Requirement Evidence Integrity",
+  "audited_commit": "64cc9948cdb4f5ebab8084e2358809a7da663ceb",
+  "policy_note": "Only requirements with concrete, codebase-verified file:line + symbol + caller/callee + composition + test evidence are listed here. Requirements with overlapping confirmed findings are flagged in finding_overlaps so the Orchestrator never overwrites finding-driven classifications. All remaining requirements not covered by concrete evidence or a Finding should be honestly classified as UNCONFIRMED.",
+  "summary": {
+    "total_verified_evidence_records": 61,
+    "total_distinct_requirements_with_concrete_evidence": 269,
+    "clean_verified_requirements_without_finding_overlap": 239,
+    "verified_core_with_overlapping_finding": 30,
+    "test_execution_status_counts": {
+      "PRIOR_CI_RECORDED": 28,
+      "STATIC_EXISTENCE_ONLY": 33
+    },
+    "canonical_total_requirements": 1726
+  },
+  "verified_evidence": [
+    {
+      "evidence_id": "VER-R3-001",
+      "source_audit": "r3_runtime_audit.json",
+      "area": "Fenced Run Claim, Lease Epoch, Heartbeat & Restore Incarnation Fence",
+      "file_path": "backend/packages/core/src/aiagent_core/control.py",
+      "line_start": 143,
+      "line_end": 231,
+      "symbol": "claim_run",
+      "caller": "aiagent_runtime.worker.RuntimeWorker.handle (backend/packages/runtime/src/aiagent_runtime/worker.py:169)",
+      "callee": "aiagent_core.control.{claim_run, heartbeat, check_current}",
+      "production_composition": "compose.yaml worker service -> python -m aiagent_runtime.worker -> RuntimeWorker.handle -> PostgreSQL agent.runs lease fencing",
+      "test_file": "backend/tests/test_control.py",
+      "test_ids": [
+        "test_submit_is_atomic_and_idempotent",
+        "test_rollback_leaves_nothing",
+        "test_claim_fencing_and_stale_worker",
+        "test_expired_or_wrong_owner_claim_cannot_be_admitted_or_renewed",
+        "test_cancel_wins_over_completion",
+        "test_cancel_idle_run_is_immediate",
+        "test_stale_goal_refused",
+        "test_head_cas_concurrent_appends_and_hash_chain"
+      ],
+      "test_execution_status": "PRIOR_CI_RECORDED",
+      "requirement_ids": [
+        "CPR-3",
+        "CPR-4",
+        "STR-6"
+      ],
+      "clean_verified_requirement_ids": [
+        "CPR-3",
+        "STR-6"
+      ],
+      "finding_overlaps": {
+        "CPR-4": [
+          "SPEC-GAP-0022"
+        ]
+      },
+      "audited_commit": "64cc9948cdb4f5ebab8084e2358809a7da663ceb"
+    },
+    {
+      "evidence_id": "VER-R3-002",
+      "source_audit": "r3_runtime_audit.json",
+      "area": "Append-Only Hash-Chained Checkpoint HEAD (CAS) & Fail-Closed LangGraph Cache Rebuild",
+      "file_path": "backend/packages/core/src/aiagent_core/control.py",
+      "line_start": 451,
+      "line_end": 476,
+      "symbol": "append_head",
+      "caller": "aiagent_runtime.adapter.DeepAgentsRuntime.run_segment (backend/packages/runtime/src/aiagent_runtime/adapter.py:386)",
+      "callee": "aiagent_core.control.{append_head, verify_head_chain, set_framework_ref}",
+      "production_composition": "compose.yaml worker -> DeepAgentsRuntime.run_segment -> PostgreSQL agent.checkpoints hash-chained HEAD CAS",
+      "test_file": "backend/tests/test_runtime_faults.py",
+      "test_ids": [
+        "test_t01_model_gateway_killed_after_provider_answer",
+        "test_t01b_worker_killed_after_read_tool_ack",
+        "test_t01c_worker_killed_after_claim_redelivered",
+        "test_t02a_reject",
+        "test_t02b_expired_approval",
+        "test_t02c_resume_without_decision_does_not_execute",
+        "test_t02d_wrong_request_hash_refused",
+        "test_t03a_steer_while_waiting_rejects_old_intent"
+      ],
+      "test_execution_status": "PRIOR_CI_RECORDED",
+      "requirement_ids": [
+        "CPR-1",
+        "CPR-3",
+        "CPR-4",
+        "CPR-9",
+        "CPR-10"
+      ],
+      "clean_verified_requirement_ids": [
+        "CPR-1",
+        "CPR-3",
+        "CPR-9",
+        "CPR-10"
+      ],
+      "finding_overlaps": {
+        "CPR-4": [
+          "SPEC-GAP-0022"
+        ]
+      },
+      "audited_commit": "64cc9948cdb4f5ebab8084e2358809a7da663ceb"
+    },
+    {
+      "evidence_id": "VER-R3-003",
+      "source_audit": "r3_runtime_audit.json",
+      "area": "Cancel, Pause, Resume & Goal Revision Steer Control Plane",
+      "file_path": "backend/packages/core/src/aiagent_core/commands.py",
+      "line_start": 335,
+      "line_end": 424,
+      "symbol": "steer",
+      "caller": "aiagent_api.app (backend/packages/api/src/aiagent_api/app.py:1233-1248)",
+      "callee": "aiagent_core.commands.{steer, cancel, pause, resume}",
+      "production_composition": "compose.yaml api -> FastAPI /v1/tasks/{id}/{steer,cancel,pause,resume} -> PostgreSQL agent.tasks/runs",
+      "test_file": "backend/tests/test_runtime_pause_revocation.py",
+      "test_ids": [
+        "test_running_pause_then_resume_acks_without_retry_or_dlq",
+        "test_revoked_before_claim_acks_with_audit_not_dlq",
+        "test_gateway_rejections_have_distinct_runtime_outcomes",
+        "test_paused_redelivery_preserves_unresolved_effect_and_acks",
+        "test_pause_cancel_worker_kill_queue_redelivery_settles_without_dlq"
+      ],
+      "test_execution_status": "PRIOR_CI_RECORDED",
+      "requirement_ids": [
+        "STR-2",
+        "STR-3",
+        "STR-4",
+        "STR-5",
+        "STR-6",
+        "STR-7",
+        "STR-10"
+      ],
+      "clean_verified_requirement_ids": [
+        "STR-2",
+        "STR-3",
+        "STR-4",
+        "STR-5",
+        "STR-6",
+        "STR-7",
+        "STR-10"
+      ],
+      "finding_overlaps": {},
+      "audited_commit": "64cc9948cdb4f5ebab8084e2358809a7da663ceb"
+    },
+    {
+      "evidence_id": "VER-R3-004",
+      "source_audit": "r3_runtime_audit.json",
+      "area": "Tool Execution Gateway, Owner Approval Binding & Durable Side-Effect Ledger (UNKNOWN Barrier)",
+      "file_path": "backend/packages/gateways/src/aiagent_gateways/tool_gateway.py",
+      "line_start": 1458,
+      "line_end": 1825,
+      "symbol": "_submit_sync",
+      "caller": "aiagent_gateways.servers.build_tool_server (backend/packages/gateways/src/aiagent_gateways/servers.py:224)",
+      "callee": "ToolGateway.{_submit_sync, _final_admission, _dispatch}",
+      "production_composition": "compose.yaml tool-gateway -> HMAC RPC tool.submit -> PostgreSQL agent.tool_calls/approvals/side_effect_ledger",
+      "test_file": "backend/tests/test_runtime_faults.py",
+      "test_ids": [
+        "test_t01_model_gateway_killed_after_provider_answer",
+        "test_t01b_worker_killed_after_read_tool_ack",
+        "test_t01c_worker_killed_after_claim_redelivered",
+        "test_t02a_reject",
+        "test_t02b_expired_approval",
+        "test_t02c_resume_without_decision_does_not_execute",
+        "test_t02d_wrong_request_hash_refused",
+        "test_t03a_steer_while_waiting_rejects_old_intent"
+      ],
+      "test_execution_status": "PRIOR_CI_RECORDED",
+      "requirement_ids": [
+        "CPR-2",
+        "CPR-5",
+        "CPR-6",
+        "CPR-7",
+        "GW-001",
+        "LED-001",
+        "APV-001"
+      ],
+      "clean_verified_requirement_ids": [
+        "CPR-2",
+        "CPR-5",
+        "CPR-6",
+        "CPR-7",
+        "GW-001",
+        "LED-001",
+        "APV-001"
+      ],
+      "finding_overlaps": {},
+      "audited_commit": "64cc9948cdb4f5ebab8084e2358809a7da663ceb"
+    },
+    {
+      "evidence_id": "VER-R3-005",
+      "source_audit": "r3_runtime_audit.json",
+      "area": "Model Gateway Admission, Weighted Routing, Circuit Breaker & Token/Call/Micro-USD Budget Reservation",
+      "file_path": "backend/packages/gateways/src/aiagent_gateways/model_gateway.py",
+      "line_start": 972,
+      "line_end": 1039,
+      "symbol": "complete",
+      "caller": "aiagent_gateways.servers.build_model_server (backend/packages/gateways/src/aiagent_gateways/servers.py:45)",
+      "callee": "aiagent_gateways.router.{RouteBreaker, select_ordered_routes}",
+      "production_composition": "compose.yaml model-gateway -> HMAC RPC model.complete -> PostgreSQL budget reservation + Sentinel egress",
+      "test_file": "backend/tests/test_wave4_models.py",
+      "test_ids": [
+        "test_mod_t01_compat_http_stream_tool_usage_and_fake_distinction",
+        "test_mod_t02_fail_closed_zero_send_gates",
+        "test_mod_t03_partial_stream_429_fallback_recheck_and_unknown_no_resend",
+        "test_mod_t04_api_selection_rejection_and_restart_consistency",
+        "test_mod_03_thinking_and_output_limit_parameter_translation"
+      ],
+      "test_execution_status": "PRIOR_CI_RECORDED",
+      "requirement_ids": [
+        "BDG-001",
+        "BDG-002",
+        "BDG-004",
+        "BDG-005",
+        "BDG-009",
+        "BDG-012",
+        "MRT-002",
+        "MRT-004",
+        "MRT-005",
+        "MRT-009",
+        "MRT-010",
+        "MRT-012"
+      ],
+      "clean_verified_requirement_ids": [
+        "BDG-001",
+        "BDG-002",
+        "BDG-004",
+        "BDG-005",
+        "BDG-009",
+        "BDG-012",
+        "MRT-002",
+        "MRT-004",
+        "MRT-005",
+        "MRT-009",
+        "MRT-010",
+        "MRT-012"
+      ],
+      "finding_overlaps": {},
+      "audited_commit": "64cc9948cdb4f5ebab8084e2358809a7da663ceb"
+    },
+    {
+      "evidence_id": "VER-R3-006",
+      "source_audit": "r3_runtime_audit.json",
+      "area": "DeepAgents Process Isolation, No-Credential Runtime & Grounded Internal Result Admission",
+      "file_path": "backend/packages/runtime/src/aiagent_runtime/agent.py",
+      "line_start": 913,
+      "line_end": 958,
+      "symbol": "build_graph",
+      "caller": "aiagent_runtime.adapter.DeepAgentsRuntime.run_segment",
+      "callee": "aiagent_runtime.agent.{GatewayChatModel, InternalResultAdmission}",
+      "production_composition": "compose.yaml worker (zero provider secrets) -> GatewayChatModel RPC -> model-gateway/tool-gateway",
+      "test_file": "backend/tests/test_runtime_faults.py",
+      "test_ids": [
+        "test_t01_model_gateway_killed_after_provider_answer",
+        "test_t01b_worker_killed_after_read_tool_ack",
+        "test_t01c_worker_killed_after_claim_redelivered",
+        "test_t02a_reject",
+        "test_t02b_expired_approval",
+        "test_t02c_resume_without_decision_does_not_execute",
+        "test_t02d_wrong_request_hash_refused",
+        "test_t03a_steer_while_waiting_rejects_old_intent"
+      ],
+      "test_execution_status": "PRIOR_CI_RECORDED",
+      "requirement_ids": [
+        "SUB-003"
+      ],
+      "clean_verified_requirement_ids": [
+        "SUB-003"
+      ],
+      "finding_overlaps": {},
+      "audited_commit": "64cc9948cdb4f5ebab8084e2358809a7da663ceb"
+    },
+    {
+      "evidence_id": "VER-R3-007",
+      "source_audit": "r3_runtime_audit.json",
+      "area": "Opt-In Server-Side Context Compaction (Raw-First Durability, Polarity Audit, Tombstone Check, HEAD CAS)",
+      "file_path": "backend/packages/context/src/aiagent_context/compaction.py",
+      "line_start": 157,
+      "line_end": 206,
+      "symbol": "audit_proposal",
+      "caller": "aiagent_gateways.model_gateway.ModelGateway.compact_context (model_gateway.py:1194)",
+      "callee": "aiagent_context.compaction.{ContextService, audit_proposal}",
+      "production_composition": "compose.yaml worker -> model.context_compact RPC -> model-gateway -> ContextService",
+      "test_file": "backend/tests/test_context_worker_e2e.py",
+      "test_ids": [
+        "test_normal_worker_uses_owner_granted_context",
+        "test_context_policy_off_keeps_step3_path",
+        "test_memory_consent_withdrawal_disables_context_without_sending",
+        "test_stale_context_before_send_never_reaches_provider",
+        "test_cross_owner_cannot_touch_memory",
+        "test_memory_revision_history_and_update",
+        "test_context_unknown_barrier_survives_gateway_restart",
+        "test_restore_requires_reconciliation_before_memory"
+      ],
+      "test_execution_status": "PRIOR_CI_RECORDED",
+      "requirement_ids": [
+        "CTX-003",
+        "CTX-006",
+        "CTX-007",
+        "CTX-009",
+        "CTX-010",
+        "CTX-011"
+      ],
+      "clean_verified_requirement_ids": [
+        "CTX-003",
+        "CTX-006",
+        "CTX-007",
+        "CTX-009",
+        "CTX-010",
+        "CTX-011"
+      ],
+      "finding_overlaps": {},
+      "audited_commit": "64cc9948cdb4f5ebab8084e2358809a7da663ceb"
+    },
+    {
+      "evidence_id": "VER-R3-008",
+      "source_audit": "r3_runtime_audit.json",
+      "area": "Isolated Single-Step Sandbox Execution Supervisor (Signed Grants, Landlock, Namespaces, RLIMITs)",
+      "file_path": "backend/packages/sandbox/src/aiagent_sandbox/supervisor.py",
+      "line_start": 192,
+      "line_end": 210,
+      "symbol": "_run_with_revocation",
+      "caller": "compose.yaml cell service (python -m aiagent_sandbox.supervisor)",
+      "callee": "aiagent_sandbox.grant + Landlock/cgroup v2 child process",
+      "production_composition": "compose.yaml cell service on internal sandbox-rpc network -> seccomp-cell.json + Landlock + HMAC RPC",
+      "test_file": "backend/packages/sandbox/tests/test_git_worker_rpc.py",
+      "test_ids": [
+        "test_local_git_cas_guard_serializes_watchdog_cancellation",
+        "test_read_only_python_projection_worker_stream_is_source_and_scope_bound",
+        "test_real_socket_git_worker_uses_scoped_grant_and_durable_journal"
+      ],
+      "test_execution_status": "STATIC_EXISTENCE_ONLY",
+      "requirement_ids": [
+        "SBOX-002",
+        "CELL-002"
+      ],
+      "clean_verified_requirement_ids": [
+        "SBOX-002",
+        "CELL-002"
+      ],
+      "finding_overlaps": {},
+      "audited_commit": "64cc9948cdb4f5ebab8084e2358809a7da663ceb"
+    },
+    {
+      "evidence_id": "VER-R3-009",
+      "source_audit": "r3_runtime_audit.json",
+      "area": "DB-Verified Persistent Goal Settlement & SIGKILL Orphan Reconciliation",
+      "file_path": "backend/packages/runtime/src/aiagent_runtime/worker.py",
+      "line_start": 473,
+      "line_end": 712,
+      "symbol": "_settle_persistent_goal_verified",
+      "caller": "aiagent_runtime.worker.RuntimeWorker.{_maybe_reconcile_goals, _finish}",
+      "callee": "aiagent_runtime.worker.reconcile_pending_goal_settlements",
+      "production_composition": "compose.yaml worker startup loop & terminal segment settlement -> PostgreSQL persistent goal ledger",
+      "test_file": "backend/tests/test_r4_real_mem0_and_goal_closure_pg.py",
+      "test_ids": [
+        "test_r4_mt01_mt07_mt08_real_conversation_gateway_extraction_and_canonical_consent",
+        "test_r4_mt11_japanese_english_cjk_retrieval_and_no_unrelated_recency_injection",
+        "test_r4_mt12_mt13_unified_server_derived_production_activation_and_revocation",
+        "test_r4_at02_at07_at08_verified_cost_ledger_settlement_and_goal_kind_completion"
+      ],
+      "test_execution_status": "PRIOR_CI_RECORDED",
+      "requirement_ids": [
+        "BDG-004",
+        "BDG-012",
+        "GOL-006"
+      ],
+      "clean_verified_requirement_ids": [
+        "BDG-004",
+        "BDG-012",
+        "GOL-006"
+      ],
+      "finding_overlaps": {},
+      "audited_commit": "64cc9948cdb4f5ebab8084e2358809a7da663ceb"
+    },
+    {
+      "evidence_id": "VER-R4-001",
+      "source_audit": "r4_memory_skills_audit.json",
+      "area": "Durable Post-Task Mem0 Extraction & Semantic Indexing Pipeline",
+      "file_path": "backend/packages/gateways/src/aiagent_gateways/memory_indexer.py",
+      "line_start": 514,
+      "line_end": 1021,
+      "symbol": "MemoryExtractionWorker",
+      "caller": "aiagent_gateways.servers (servers.py:1083-1192) triggered by control.py:903-935 outbox",
+      "callee": "aiagent_core.memory_writer + MemoryIndexWorker",
+      "production_composition": "compose.yaml model-gateway/tool-gateway -> MemoryExtractionWorker & MemoryIndexWorker (PG leases + pgvector)",
+      "test_file": "backend/tests/test_r4_real_mem0_and_goal_closure_pg.py",
+      "test_ids": [
+        "test_r4_mt01_mt07_mt08_real_conversation_gateway_extraction_and_canonical_consent",
+        "test_r4_mt11_japanese_english_cjk_retrieval_and_no_unrelated_recency_injection",
+        "test_r4_mt12_mt13_unified_server_derived_production_activation_and_revocation",
+        "test_r4_at02_at07_at08_verified_cost_ledger_settlement_and_goal_kind_completion"
+      ],
+      "test_execution_status": "PRIOR_CI_RECORDED",
+      "requirement_ids": [
+        "MEM-RET-007",
+        "MEM-RET-009",
+        "MEM-RET-011",
+        "MEM-DATA-013"
+      ],
+      "clean_verified_requirement_ids": [
+        "MEM-RET-007",
+        "MEM-RET-009",
+        "MEM-RET-011",
+        "MEM-DATA-013"
+      ],
+      "finding_overlaps": {},
+      "audited_commit": "64cc9948cdb4f5ebab8084e2358809a7da663ceb"
+    },
+    {
+      "evidence_id": "VER-R4-002",
+      "source_audit": "r4_memory_skills_audit.json",
+      "area": "Canonical Memory Writer, Consent, External Tombstone Log & Restore Reconciliation",
+      "file_path": "backend/packages/core/src/aiagent_core/memory_writer.py",
+      "line_start": 27,
+      "line_end": 32,
+      "symbol": "_bind",
+      "caller": "aiagent_api.app & aiagent_gateways.memory_indexer",
+      "callee": "aiagent_core.memory_tombstones + aiagent_core.memory_restore",
+      "production_composition": "compose.yaml api/gateways -> PostgreSQL canonical memory tables + mounted memory_tombstones volume",
+      "test_file": "backend/tests/test_r6_memory_and_autonomy_pg.py",
+      "test_ids": [
+        "test_r6a_a03_real_mem0_string_facts_and_fenced_json_normalization",
+        "test_r6a_a05_ops_conditional_production_activation_preserves_other_hard_offs",
+        "test_r6a_a06_api_never_trusts_client_explicit_human_approved",
+        "test_r6b_b01_b02_b03_automatic_worker_startup_recovery_budget_binding_and_periodic_interval",
+        "test_r6b_b02_missing_usage_record_for_billed_attempt_is_pending_not_zero",
+        "test_r6c_c07_queue_backpressure_enforced_when_configured",
+        "test_r6a_a02_finish_segment_enqueues_durable_memory_extract_outbox_and_relays_to_queue",
+        "test_r6a_a01_a02_memory_extraction_worker_persists_canonical_memory_records_and_index_jobs"
+      ],
+      "test_execution_status": "PRIOR_CI_RECORDED",
+      "requirement_ids": [
+        "MEM-DATA-001",
+        "MEM-DATA-002",
+        "MEM-DATA-006",
+        "MEM-DATA-007",
+        "MEM-DATA-008",
+        "MEM-DATA-009",
+        "MEM-DATA-010",
+        "MEM-DATA-012",
+        "MEM-DATA-017",
+        "MEM-RET-001",
+        "MEM-RET-002",
+        "MEM-RET-006"
+      ],
+      "clean_verified_requirement_ids": [
+        "MEM-DATA-001",
+        "MEM-DATA-002",
+        "MEM-DATA-006",
+        "MEM-DATA-007",
+        "MEM-DATA-008",
+        "MEM-DATA-009",
+        "MEM-DATA-010",
+        "MEM-DATA-012",
+        "MEM-DATA-017",
+        "MEM-RET-001",
+        "MEM-RET-002",
+        "MEM-RET-006"
+      ],
+      "finding_overlaps": {},
+      "audited_commit": "64cc9948cdb4f5ebab8084e2358809a7da663ceb"
+    },
+    {
+      "evidence_id": "VER-R4-003",
+      "source_audit": "r4_memory_skills_audit.json",
+      "area": "Formal Skill Lifecycle (MKT-2) with Quarantine, Approval, Run Pinning & ToolGateway Disclosure",
+      "file_path": "backend/packages/api/src/aiagent_api/skills.py",
+      "line_start": 40,
+      "line_end": 41,
+      "symbol": "_Strict",
+      "caller": "aiagent_api.app.create_app",
+      "callee": "aiagent_skills.{registry, pg_store, lifecycle, scanner, quarantine}",
+      "production_composition": "compose.yaml api -> 19 /v1/skills/* routes -> PostgreSQL 0031_skill_lifecycle tables",
+      "test_file": "backend/packages/skills/tests/test_clawhub_and_pinned_github.py",
+      "test_ids": [
+        "test_parse_pinned_github_locator_requires_40hex_sha",
+        "test_resolve_clawhub_zip_with_owner_and_digest_verification",
+        "test_resolve_clawhub_public_github_handoff_resolves_pinned_repo",
+        "test_resolve_clawhub_rejects_owner_mismatch_malware_and_tampered_digest",
+        "test_github_resolver_resolves_pinned_commit_subpath"
+      ],
+      "test_execution_status": "STATIC_EXISTENCE_ONLY",
+      "requirement_ids": [
+        "SKL-LIFE-001",
+        "SKL-LIFE-002",
+        "SKL-LIFE-003",
+        "SKL-LIFE-004",
+        "SKL-LIFE-005",
+        "SKL-LIFE-008"
+      ],
+      "clean_verified_requirement_ids": [
+        "SKL-LIFE-001",
+        "SKL-LIFE-002",
+        "SKL-LIFE-003",
+        "SKL-LIFE-004",
+        "SKL-LIFE-005",
+        "SKL-LIFE-008"
+      ],
+      "finding_overlaps": {},
+      "audited_commit": "64cc9948cdb4f5ebab8084e2358809a7da663ceb"
+    },
+    {
+      "evidence_id": "VER-R4-004",
+      "source_audit": "r4_memory_skills_audit.json",
+      "area": "PostgreSQL Feedback Learning Core (User/Workspace/Task Scopes)",
+      "file_path": "backend/packages/memory/src/aiagent_memory/feedback_learning.py",
+      "line_start": 232,
+      "line_end": 529,
+      "symbol": "PostgresFeedbackLearningStore",
+      "caller": "aiagent_api.completion_routes (/v1/feedback-learning, /resolve, /undo)",
+      "callee": "PostgreSQL 0053_backend_completion_durable feedback_learning tables",
+      "production_composition": "compose.yaml api -> completion_routes.py -> PostgresFeedbackLearningStore",
+      "test_file": "backend/tests/test_r1_product_e2e_pg.py",
+      "test_ids": [
+        "test_db_integration_feedback_learning_pg_restart_cas_undo_and_rls",
+        "test_db_integration_notification_intelligence_pg_outbox_required_invariant",
+        "test_component_real_git_worktree_parallel_patch_tournament",
+        "test_component_real_subprocess_resource_governor_rss"
+      ],
+      "test_execution_status": "PRIOR_CI_RECORDED",
+      "requirement_ids": [
+        "FBL-001",
+        "FBL-006",
+        "FBL-007",
+        "FBL-008",
+        "MEM-DATA-022"
+      ],
+      "clean_verified_requirement_ids": [
+        "FBL-001",
+        "FBL-006",
+        "FBL-007",
+        "FBL-008",
+        "MEM-DATA-022"
+      ],
+      "finding_overlaps": {},
+      "audited_commit": "64cc9948cdb4f5ebab8084e2358809a7da663ceb"
+    },
+    {
+      "evidence_id": "VER-R5-001",
+      "source_audit": "r5_browser_search_audit.json",
+      "area": "SSRF-safe HTTP Fetch Executor",
+      "file_path": "backend/packages/gateways/src/aiagent_gateways/web_fetch.py",
+      "line_start": 522,
+      "line_end": 586,
+      "symbol": "HttpFetchExecutor",
+      "caller": "aiagent_gateways.executors.build_default_executors (executors.py:345)",
+      "callee": "web_fetch.{parse_safe_http_url, resolve_and_vet_url, safe_http_get}",
+      "production_composition": "compose.yaml tool-gateway -> HttpFetchExecutor -> Sentinel egress proxy",
+      "test_file": "backend/packages/web_extraction/tests/test_e2e_fetch_gateway_and_api.py",
+      "test_ids": [
+        "test_http_fixture_fetch_once_then_extract_offline_returns_grounded_evidence",
+        "test_default_flag_off_and_production_fail_closed_and_profile_unchanged",
+        "test_api_extraction_routes_owner_scoped_and_cancel"
+      ],
+      "test_execution_status": "STATIC_EXISTENCE_ONLY",
+      "requirement_ids": [
+        "FETCH-001",
+        "FETCH-002",
+        "FETCH-003",
+        "FETCH-004"
+      ],
+      "clean_verified_requirement_ids": [
+        "FETCH-001",
+        "FETCH-002",
+        "FETCH-003",
+        "FETCH-004"
+      ],
+      "finding_overlaps": {},
+      "audited_commit": "64cc9948cdb4f5ebab8084e2358809a7da663ceb"
+    },
+    {
+      "evidence_id": "VER-R5-002",
+      "source_audit": "r5_browser_search_audit.json",
+      "area": "PostgreSQL-fenced Browser Session Authority & Lifecycle",
+      "file_path": "backend/packages/browser/src/aiagent_browser/pg_fence.py",
+      "line_start": 25,
+      "line_end": 226,
+      "symbol": "PostgresFencePort",
+      "caller": "aiagent_browser.lifecycle_manager.OnDemandBrowserManager -> PlaywrightBrowserWorker",
+      "callee": "PostgreSQL browser_sessions fencing + Playwright worker",
+      "production_composition": "compose.yaml tool-gateway -> OnDemandBrowserManager -> PlaywrightBrowserWorker",
+      "test_file": "backend/packages/browser/tests/test_sessions.py",
+      "test_ids": [
+        "test_create_navigate_observe_and_private_password",
+        "test_cross_scope_task_tenant_owner_are_invisible",
+        "test_stale_epoch_goal_and_concurrent_claim",
+        "test_concurrent_page_operation_is_serial",
+        "test_cancel_fences_inflight_result",
+        "test_takeover_rejects_old_agent",
+        "test_fixture_redirect_hops_and_ssrf_fail_closed",
+        "test_gateway_denial_and_side_effects"
+      ],
+      "test_execution_status": "STATIC_EXISTENCE_ONLY",
+      "requirement_ids": [
+        "BSESS-001",
+        "BSESS-002",
+        "BSESS-003"
+      ],
+      "clean_verified_requirement_ids": [
+        "BSESS-001",
+        "BSESS-002",
+        "BSESS-003"
+      ],
+      "finding_overlaps": {},
+      "audited_commit": "64cc9948cdb4f5ebab8084e2358809a7da663ceb"
+    },
+    {
+      "evidence_id": "VER-R5-003",
+      "source_audit": "r5_browser_search_audit.json",
+      "area": "Isolated Offline Web Extraction Subprocess & Parser Core (Dev/Non-Prod)",
+      "file_path": "backend/packages/web_extraction/src/aiagent_web_extraction/worker.py",
+      "line_start": 77,
+      "line_end": 289,
+      "symbol": "SubprocessWebExtractionWorker",
+      "caller": "aiagent_web_extraction.service.WebExtractionService",
+      "callee": "aiagent_web_extraction.extractor.extract_document",
+      "production_composition": "Non-prod / dev profile via WebExtractionService (hard-disabled in production per SPEC-GAP-0039)",
+      "test_file": "backend/packages/web_extraction/tests/test_extractor_core.py",
+      "test_ids": [
+        "test_static_article_strips_noise_and_keeps_provenance",
+        "test_product_html_separates_item_price_and_shipping_fee",
+        "test_ambiguous_currency_symbol_does_not_guess_iso_code",
+        "test_json_ld_vs_dom_contradiction_preserved_and_duplicate_json_keys_flagged",
+        "test_table_colspan_rowspan_conservative_warnings_and_truncation",
+        "test_missing_field_stays_unknown_never_zero_even_on_http_403",
+        "test_shift_jis_and_malformed_html_and_partial_dynamic",
+        "test_xxe_dtd_not_resolved_and_selector_limits_enforced"
+      ],
+      "test_execution_status": "STATIC_EXISTENCE_ONLY",
+      "requirement_ids": [
+        "SCR-002",
+        "SCR-006",
+        "SCR-009",
+        "SCR-010",
+        "SCR-013"
+      ],
+      "clean_verified_requirement_ids": [
+        "SCR-002",
+        "SCR-009",
+        "SCR-010",
+        "SCR-013"
+      ],
+      "finding_overlaps": {
+        "SCR-006": [
+          "SPEC-GAP-0039"
+        ]
+      },
+      "audited_commit": "64cc9948cdb4f5ebab8084e2358809a7da663ceb"
+    },
+    {
+      "evidence_id": "VER-R5-004",
+      "source_audit": "r5_browser_search_audit.json",
+      "area": "Source Evidence & Grounded Locator Verification",
+      "file_path": "backend/packages/web_extraction/src/aiagent_web_extraction/adapters.py",
+      "line_start": 533,
+      "line_end": 536,
+      "symbol": "verify_locator_against_bytes",
+      "caller": "aiagent_intelligence.evidence_resolver (evidence_resolver.py:278-710)",
+      "callee": "adapters.{to_evidence_records, to_observation_records, resolve_locator_node_against_bytes}",
+      "production_composition": "WebExtraction adapters -> EvidenceResolver locator byte-verification",
+      "test_file": "backend/packages/web_extraction/tests/test_wave3_wex_canonical.py",
+      "test_ids": [
+        "test_migration_0044_present_and_app_schema_version_at_least_44",
+        "test_encrypted_artifact_plaintext_backwards_compat_ttl_revoke_gc_and_persistent_jobs",
+        "test_browser_sink_records_server_browser_and_canonical_observation_port"
+      ],
+      "test_execution_status": "STATIC_EXISTENCE_ONLY",
+      "requirement_ids": [
+        "EXT-005",
+        "SCR-006"
+      ],
+      "clean_verified_requirement_ids": [
+        "EXT-005"
+      ],
+      "finding_overlaps": {
+        "SCR-006": [
+          "SPEC-GAP-0039"
+        ]
+      },
+      "audited_commit": "64cc9948cdb4f5ebab8084e2358809a7da663ceb"
+    },
+    {
+      "evidence_id": "VER-R5-005",
+      "source_audit": "r5_browser_search_audit.json",
+      "area": "Browser Live Observation Architecture & Cross-Process RPC Relay (Non-Production)",
+      "file_path": "backend/packages/browser/src/aiagent_browser/live_observe.py",
+      "line_start": 315,
+      "line_end": 896,
+      "symbol": "LiveObservationManager",
+      "caller": "aiagent_api.browser_observe_routes -> gateways/servers.py:392-476",
+      "callee": "live_observe.{LiveObservationManager, PrivacyGate}",
+      "production_composition": "Non-prod RPC relay (production hard-off per SPEC-GAP-0037; client disconnected per SPEC-GAP-0084)",
+      "test_file": "backend/tests/test_browser_observe_api.py",
+      "test_ids": [
+        "test_flag_off_returns_503_and_preserves_existing_routes",
+        "test_cross_tenant_and_same_tenant_cross_owner_isolation",
+        "test_ws_rejects_query_ticket_bad_origin_and_all_viewer_inputs",
+        "test_real_local_http_streaming_scroll_tab_switch_privacy_and_revocation",
+        "test_slow_consumer_backpressure_and_lease_loss_disconnects",
+        "test_cookie_csrf_enforcement_and_no_secret_leakage",
+        "test_blo02_pre_send_drops_mismatched_tab_or_stale_page_generation_and_blo01_unwired_reason",
+        "test_production_hard_off_enforced_on_http_and_ws_and_unwired_default_hub"
+      ],
+      "test_execution_status": "STATIC_EXISTENCE_ONLY",
+      "requirement_ids": [
+        "BLO-003",
+        "BLO-006",
+        "BLO-008",
+        "BLO-009"
+      ],
+      "clean_verified_requirement_ids": [
+        "BLO-003",
+        "BLO-006",
+        "BLO-008",
+        "BLO-009"
+      ],
+      "finding_overlaps": {},
+      "audited_commit": "64cc9948cdb4f5ebab8084e2358809a7da663ceb"
+    },
+    {
+      "evidence_id": "VER-R5-006",
+      "source_audit": "r5_browser_search_audit.json",
+      "area": "Backend DB-Fenced Human Takeover Lifecycle & Encrypted StorageState Restore",
+      "file_path": "backend/packages/gateways/src/aiagent_gateways/browser_executor.py",
+      "line_start": 929,
+      "line_end": 951,
+      "symbol": "_sync_takeover_resume_if_needed",
+      "caller": "aiagent_api.app (app.py:1687-2172 takeover/{start,authenticate,complete,abort})",
+      "callee": "browser_executor._sync_takeover_resume_if_needed + encrypted storage_state",
+      "production_composition": "compose.yaml api + tool-gateway -> PostgreSQL takeover state + encrypted StorageState",
+      "test_file": "backend/packages/browser/tests/test_sessions.py",
+      "test_ids": [
+        "test_create_navigate_observe_and_private_password",
+        "test_cross_scope_task_tenant_owner_are_invisible",
+        "test_stale_epoch_goal_and_concurrent_claim",
+        "test_concurrent_page_operation_is_serial",
+        "test_cancel_fences_inflight_result",
+        "test_takeover_rejects_old_agent",
+        "test_fixture_redirect_hops_and_ssrf_fail_closed",
+        "test_gateway_denial_and_side_effects"
+      ],
+      "test_execution_status": "STATIC_EXISTENCE_ONLY",
+      "requirement_ids": [
+        "HND-002",
+        "HND-004",
+        "HND-013"
+      ],
+      "clean_verified_requirement_ids": [
+        "HND-002",
+        "HND-004",
+        "HND-013"
+      ],
+      "finding_overlaps": {},
+      "audited_commit": "64cc9948cdb4f5ebab8084e2358809a7da663ceb"
+    },
+    {
+      "evidence_id": "VER-R5-007",
+      "source_audit": "r5_browser_search_audit.json",
+      "area": "Challenge Detection (Login / CAPTCHA Fail-Closed Transition)",
+      "file_path": "backend/packages/browser/src/aiagent_browser/worker.py",
+      "line_start": 355,
+      "line_end": 366,
+      "symbol": "_detect_challenge",
+      "caller": "aiagent_browser.service.BrowserService",
+      "callee": "PlaywrightBrowserWorker._detect_challenge",
+      "production_composition": "compose.yaml tool-gateway -> PlaywrightBrowserWorker fail-closed challenge transition",
+      "test_file": "backend/packages/browser/tests/test_sessions.py",
+      "test_ids": [
+        "test_create_navigate_observe_and_private_password",
+        "test_cross_scope_task_tenant_owner_are_invisible",
+        "test_stale_epoch_goal_and_concurrent_claim",
+        "test_concurrent_page_operation_is_serial",
+        "test_cancel_fences_inflight_result",
+        "test_takeover_rejects_old_agent",
+        "test_fixture_redirect_hops_and_ssrf_fail_closed",
+        "test_gateway_denial_and_side_effects"
+      ],
+      "test_execution_status": "STATIC_EXISTENCE_ONLY",
+      "requirement_ids": [
+        "HND-001",
+        "HND-022"
+      ],
+      "clean_verified_requirement_ids": [
+        "HND-001"
+      ],
+      "finding_overlaps": {
+        "HND-022": [
+          "SPEC-GAP-0038"
+        ]
+      },
+      "audited_commit": "64cc9948cdb4f5ebab8084e2358809a7da663ceb"
+    },
+    {
+      "evidence_id": "VER-R6-001",
+      "source_audit": "r6_connectors_audit.json",
+      "area": "Connector Static Manifest Discovery, Validation & Scoped Lifecycle Registry",
+      "file_path": "backend/packages/connectors/src/aiagent_connectors/registry.py",
+      "line_start": 153,
+      "line_end": 468,
+      "symbol": "ConnectorRegistry",
+      "caller": "aiagent_connectors.service.ConnectorService",
+      "callee": "registry.{discover_static_manifests, validate_manifest_payload, resolve_for_execution}",
+      "production_composition": "ConnectorService registry (dev/test enabled; prod hard-disabled per SPEC-GAP-0044)",
+      "test_file": "backend/packages/connectors/tests/test_connectors_security_and_lifecycle.py",
+      "test_ids": [
+        "test_discovery_zero_network_and_rejects_invalid_manifests",
+        "test_lifecycle_fencing_and_write_disabled_by_default",
+        "test_declared_providers_fail_closed_without_credentials_or_tos",
+        "test_keepa_negative_sentinels_never_fabricated_and_hotel_tracks_missing_fees",
+        "test_cross_owner_credential_isolation_secret_redaction_and_scope_checks",
+        "test_oauth_pkce_state_scope_validation_and_single_flight_refresh",
+        "test_production_availability_gate_requires_attestation"
+      ],
+      "test_execution_status": "STATIC_EXISTENCE_ONLY",
+      "requirement_ids": [
+        "CON-FW-001",
+        "CON-FW-004",
+        "CON-FW-015",
+        "AUD-CON-001"
+      ],
+      "clean_verified_requirement_ids": [
+        "CON-FW-001",
+        "CON-FW-004",
+        "AUD-CON-001"
+      ],
+      "finding_overlaps": {
+        "CON-FW-015": [
+          "SPEC-GAP-0044"
+        ]
+      },
+      "audited_commit": "64cc9948cdb4f5ebab8084e2358809a7da663ceb"
+    },
+    {
+      "evidence_id": "VER-R6-002",
+      "source_audit": "r6_connectors_audit.json",
+      "area": "AES-256-GCM Credential Vault, OAuth2 PKCE & Single-Flight Refresh",
+      "file_path": "backend/packages/connectors/src/aiagent_connectors/credentials.py",
+      "line_start": 139,
+      "line_end": 240,
+      "symbol": "CredentialVaultCrypto",
+      "caller": "aiagent_connectors.credentials.VaultConnectorCredentialBroker",
+      "callee": "credentials.{SecretMaterial, single_flight_refresh, start_authorization, complete_callback}",
+      "production_composition": "Connector Credential Vault + PostgreSQL encrypted secrets (OAuth redirect mismatch per SPEC-GAP-0046)",
+      "test_file": "backend/packages/connectors/tests/test_connectors_live_e2e.py",
+      "test_ids": [
+        "test_https_oauth_pkce_vault_readonly_refresh_cas_and_revoke_e2e",
+        "test_drive_gmail_adapters_unknown_refresh_and_production_hard_off"
+      ],
+      "test_execution_status": "STATIC_EXISTENCE_ONLY",
+      "requirement_ids": [
+        "CON-FW-005",
+        "CON-FW-011",
+        "PRD-022"
+      ],
+      "clean_verified_requirement_ids": [
+        "PRD-022"
+      ],
+      "finding_overlaps": {
+        "CON-FW-005": [
+          "SPEC-GAP-0046"
+        ],
+        "CON-FW-011": [
+          "SPEC-GAP-0046"
+        ]
+      },
+      "audited_commit": "64cc9948cdb4f5ebab8084e2358809a7da663ceb"
+    },
+    {
+      "evidence_id": "VER-R6-003",
+      "source_audit": "r6_connectors_audit.json",
+      "area": "Sentinel-Enforced Connector Egress Transport & Gateway Tool Mediation",
+      "file_path": "backend/packages/gateways/src/aiagent_gateways/connector_executor.py",
+      "line_start": 36,
+      "line_end": 253,
+      "symbol": "ConnectorToolExecutor",
+      "caller": "aiagent_gateways.tool_gateway.ToolGateway",
+      "callee": "aiagent_connectors.dispatcher.ForwardProxyConnectorTransport.send",
+      "production_composition": "tool-gateway -> ConnectorToolExecutor -> Sentinel forward proxy (prod hard-off per SPEC-GAP-0044)",
+      "test_file": "backend/packages/connectors/tests/test_connectors_egress_e2e.py",
+      "test_ids": [
+        "test_e2e_paginated_fetch_via_local_sentinel_and_egress_proxy",
+        "test_e2e_429_retry_redirects_cursor_loop_and_github_readonly"
+      ],
+      "test_execution_status": "STATIC_EXISTENCE_ONLY",
+      "requirement_ids": [
+        "CON-FW-003",
+        "CON-FW-006",
+        "CON-FW-010",
+        "AUD-CON-002",
+        "SENT-001"
+      ],
+      "clean_verified_requirement_ids": [
+        "CON-FW-006",
+        "CON-FW-010",
+        "AUD-CON-002",
+        "SENT-001"
+      ],
+      "finding_overlaps": {
+        "CON-FW-003": [
+          "SPEC-GAP-0044"
+        ]
+      },
+      "audited_commit": "64cc9948cdb4f5ebab8084e2358809a7da663ceb"
+    },
+    {
+      "evidence_id": "VER-R6-004",
+      "source_audit": "r6_connectors_audit.json",
+      "area": "MCP Adapter Streamable HTTP SDK, Schema Validation, Postgres Authority & Rust UI (auth_mode=none)",
+      "file_path": "backend/packages/gateways/src/aiagent_gateways/mcp_executor.py",
+      "line_start": 706,
+      "line_end": 816,
+      "symbol": "mcp_from_env",
+      "caller": "aiagent_gateways.executors.build_default_executors & api/marketplace_routes.py",
+      "callee": "aiagent_mcp_adapter.{sdk_transport.SdkSession, egress.ForwardProxyEgress} + mcp_authority.PostgresMcpAuthority",
+      "production_composition": "compose.yaml tool-gateway -> MCP Streamable HTTP via Sentinel forward proxy",
+      "test_file": "backend/tests/test_connector_mcp_live_pg.py",
+      "test_ids": [
+        "test_0041_sentinel_grants_and_mcp_credential_rls",
+        "test_0041_pg_sentinel_control_permit_and_cas_refresh_non_resurrection"
+      ],
+      "test_execution_status": "PRIOR_CI_RECORDED",
+      "requirement_ids": [
+        "MCP-002",
+        "MCP-003",
+        "MCP-004",
+        "MCP-005",
+        "MCP-007",
+        "MCP-008",
+        "MCP-009",
+        "MCP-010",
+        "MCP-011",
+        "MCP-013",
+        "MCP-014",
+        "MCP-015"
+      ],
+      "clean_verified_requirement_ids": [
+        "MCP-002",
+        "MCP-003",
+        "MCP-004",
+        "MCP-005",
+        "MCP-007",
+        "MCP-008",
+        "MCP-009",
+        "MCP-010",
+        "MCP-011",
+        "MCP-013",
+        "MCP-014"
+      ],
+      "finding_overlaps": {
+        "MCP-015": [
+          "SPEC-GAP-0072"
+        ]
+      },
+      "audited_commit": "64cc9948cdb4f5ebab8084e2358809a7da663ceb"
+    },
+    {
+      "evidence_id": "VER-R6-005",
+      "source_audit": "r6_connectors_audit.json",
+      "area": "Outbound Telegram Notification Delivery & GitHub Webhook/PR Channels",
+      "file_path": "backend/packages/core/src/aiagent_core/notifications.py",
+      "line_start": 1011,
+      "line_end": 1792,
+      "symbol": "NotificationDeliveryWorker",
+      "caller": "aiagent_core.notifications + aiagent_gateways.dev_github_executor.DevGitHubPrExecutor",
+      "callee": "Telegram sendMessage via Sentinel + GitHubWebhookAdapter",
+      "production_composition": "compose.yaml api/tool-gateway -> outbound Telegram & GitHub PR dispatch",
+      "test_file": "backend/packages/event_ingestion/tests/test_event_ingestion.py",
+      "test_ids": [
+        "test_github_signed_webhook_10x_duplicate_creates_single_task_and_isolates_untrusted_payload",
+        "test_signature_failures_timestamp_expiry_collision_and_oversized_payload",
+        "test_key_rotation_grace_window_and_standard_webhook_signature",
+        "test_worker_lease_recovery_retry_dead_letter_and_pause_revoke_fencing",
+        "test_x_numeric_id_enforcement_gmail_fail_closed_and_production_gate",
+        "test_scheme_separation_replay_dedupe_lease_fencing_and_secret_ring_fail_closed"
+      ],
+      "test_execution_status": "STATIC_EXISTENCE_ONLY",
+      "requirement_ids": [
+        "TG-007",
+        "TG-009",
+        "TG-010"
+      ],
+      "clean_verified_requirement_ids": [
+        "TG-007",
+        "TG-009",
+        "TG-010"
+      ],
+      "finding_overlaps": {},
+      "audited_commit": "64cc9948cdb4f5ebab8084e2358809a7da663ceb"
+    },
+    {
+      "evidence_id": "VER-R7-001",
+      "source_audit": "r7_automation_discovery_audit.json",
+      "area": "Transactional Outbox Relay & DB-Clock Cron Scheduler Engine",
+      "file_path": "backend/packages/core/src/aiagent_core/scheduler.py",
+      "line_start": 132,
+      "line_end": 324,
+      "symbol": "Scheduler",
+      "caller": "aiagent_core.relay_main.main_async (relay_main.py:87)",
+      "callee": "scheduler.{due_slots, choose, Scheduler.tick} + OutboxRelay.run_once",
+      "production_composition": "compose.yaml relay service -> PostgreSQL FOR UPDATE SKIP LOCKED + schedule_occurrences",
+      "test_file": "backend/tests/test_queue_outbox_scheduler.py",
+      "test_ids": [
+        "test_enqueue_dedupe_and_allowlist",
+        "test_attempt_fence_stale_ack_is_noop",
+        "test_heartbeat_prevents_redelivery",
+        "test_retry_backoff_then_dead_letter",
+        "test_non_retryable_goes_to_dlq_immediately",
+        "test_worker_kill_redelivery_and_poison_quarantine",
+        "test_pause_resume_and_cancel",
+        "test_concurrent_workers_each_job_once"
+      ],
+      "test_execution_status": "PRIOR_CI_RECORDED",
+      "requirement_ids": [
+        "SCH-001",
+        "SCH-003",
+        "SCH-004",
+        "SCH-005",
+        "SCH-007",
+        "SCH-009",
+        "SCH-012"
+      ],
+      "clean_verified_requirement_ids": [
+        "SCH-003",
+        "SCH-004",
+        "SCH-005",
+        "SCH-007",
+        "SCH-009",
+        "SCH-012"
+      ],
+      "finding_overlaps": {
+        "SCH-001": [
+          "SPEC-GAP-0062"
+        ]
+      },
+      "audited_commit": "64cc9948cdb4f5ebab8084e2358809a7da663ceb"
+    },
+    {
+      "evidence_id": "VER-R7-002",
+      "source_audit": "r7_automation_discovery_audit.json",
+      "area": "Persistent Goal CRUD, Automated Task Dispatch, Budget Sleep & Crash-Safe Cost Settlement",
+      "file_path": "backend/packages/automation/src/aiagent_automation/persistent_goal.py",
+      "line_start": 231,
+      "line_end": 613,
+      "symbol": "PostgresPersistentGoalStore",
+      "caller": "aiagent_api.completion_routes (/v1/goals) + relay_main.py -> Scheduler._tick_persistent_goals",
+      "callee": "PostgresPersistentGoalStore + RuntimeWorker._settle_persistent_goal_verified",
+      "production_composition": "compose.yaml api + relay + worker -> PostgreSQL persistent_goals tables",
+      "test_file": "backend/tests/test_r4_real_mem0_and_goal_closure_pg.py",
+      "test_ids": [
+        "test_r4_mt01_mt07_mt08_real_conversation_gateway_extraction_and_canonical_consent",
+        "test_r4_mt11_japanese_english_cjk_retrieval_and_no_unrelated_recency_injection",
+        "test_r4_mt12_mt13_unified_server_derived_production_activation_and_revocation",
+        "test_r4_at02_at07_at08_verified_cost_ledger_settlement_and_goal_kind_completion"
+      ],
+      "test_execution_status": "PRIOR_CI_RECORDED",
+      "requirement_ids": [
+        "GOL-002",
+        "GOL-004",
+        "GOL-005",
+        "GOL-006",
+        "GOL-008",
+        "GOL-013"
+      ],
+      "clean_verified_requirement_ids": [
+        "GOL-002",
+        "GOL-004",
+        "GOL-005",
+        "GOL-006",
+        "GOL-008",
+        "GOL-013"
+      ],
+      "finding_overlaps": {},
+      "audited_commit": "64cc9948cdb4f5ebab8084e2358809a7da663ceb"
+    },
+    {
+      "evidence_id": "VER-R7-003",
+      "source_audit": "r7_automation_discovery_audit.json",
+      "area": "Notification Bindings (AES-GCM Encrypted), Consent Validation, Transactional Outbox & UNKNOWN-Safe Ledger",
+      "file_path": "backend/packages/core/src/aiagent_core/notifications.py",
+      "line_start": 459,
+      "line_end": 640,
+      "symbol": "enqueue_notification_tx",
+      "caller": "aiagent_api.app (app.py:2870-3180 /v1/notifications/*)",
+      "callee": "notifications.{encrypt_binding_secret, compute_quiet_until, enqueue_notification_tx}",
+      "production_composition": "compose.yaml api -> PostgreSQL notification_bindings & attempt ledger (auto-worker prod hard-off per SPEC-GAP-0057)",
+      "test_file": "backend/tests/test_watch_event_live_pg.py",
+      "test_ids": [
+        "test_pg_signed_http_to_event_worker_supervisor_and_dedupe",
+        "test_pg_watch_runner_end_to_end_same_tx_outbox_and_relay_isolation"
+      ],
+      "test_execution_status": "PRIOR_CI_RECORDED",
+      "requirement_ids": [
+        "NOT-001",
+        "NOT-002",
+        "NOT-003",
+        "NOT-004",
+        "NOT-006",
+        "NOT-008",
+        "NOT-012",
+        "NOT-013",
+        "NOT-015",
+        "NOT-016"
+      ],
+      "clean_verified_requirement_ids": [
+        "NOT-001",
+        "NOT-002",
+        "NOT-004",
+        "NOT-006",
+        "NOT-008",
+        "NOT-012",
+        "NOT-013",
+        "NOT-015",
+        "NOT-016"
+      ],
+      "finding_overlaps": {
+        "NOT-003": [
+          "SPEC-GAP-0061"
+        ]
+      },
+      "audited_commit": "64cc9948cdb4f5ebab8084e2358809a7da663ceb"
+    },
+    {
+      "evidence_id": "VER-R7-004",
+      "source_audit": "r7_automation_discovery_audit.json",
+      "area": "Entity Resolution, Source Reliability Profiles, Trend Fusion & Decision Risk Engine",
+      "file_path": "backend/packages/api/src/aiagent_api/intelligence_routes.py",
+      "line_start": 32,
+      "line_end": 33,
+      "symbol": "_Strict",
+      "caller": "aiagent_api.app.create_app (/v1/intelligence/*) & aiagent_gateways.intelligence_executor",
+      "callee": "aiagent_intelligence.{entity_resolution, reliability, trend_fusion, decision_risk}",
+      "production_composition": "compose.yaml api + tool-gateway -> PostgreSQL intelligence tables",
+      "test_file": "backend/packages/intelligence/tests/test_entity_resolution.py",
+      "test_ids": [
+        "test_normalization_and_gtin_checksum_and_url_redaction",
+        "test_same_model_and_capacity_across_two_sites_merges_without_fake_probability",
+        "test_hard_vetoes_reject_capacity_condition_bundle_and_gtin_conflicts",
+        "test_entity_kind_separation_hotel_and_person_homonym_never_auto_merged",
+        "test_blocking_cap_and_manual_override_cas_and_stale_invalidation"
+      ],
+      "test_execution_status": "STATIC_EXISTENCE_ONLY",
+      "requirement_ids": [
+        "ER-001",
+        "ER-004",
+        "ER-007",
+        "ER-010",
+        "SRC-001",
+        "SRC-005",
+        "SRC-007",
+        "TRND-002",
+        "TRND-006",
+        "RISK-001",
+        "RISK-003",
+        "RISK-006",
+        "RISK-008",
+        "RISK-009"
+      ],
+      "clean_verified_requirement_ids": [
+        "ER-001",
+        "ER-004",
+        "ER-007",
+        "ER-010",
+        "SRC-001",
+        "SRC-005",
+        "SRC-007",
+        "TRND-002",
+        "TRND-006",
+        "RISK-001",
+        "RISK-003",
+        "RISK-006",
+        "RISK-008",
+        "RISK-009"
+      ],
+      "finding_overlaps": {},
+      "audited_commit": "64cc9948cdb4f5ebab8084e2358809a7da663ceb"
+    },
+    {
+      "evidence_id": "VER-R7-005",
+      "source_audit": "r7_automation_discovery_audit.json",
+      "area": "Event Ingestion Webhook Ingress, Raw-Bytes HMAC Verification & Durable Cursor Persistence (Non-Prod)",
+      "file_path": "backend/packages/event_ingestion/src/aiagent_event_ingestion/store.py",
+      "line_start": 1024,
+      "line_end": 1929,
+      "symbol": "PostgresEventIngestionStore",
+      "caller": "aiagent_api.event_routes (/v1/events/*)",
+      "callee": "hmac_verify + PostgresEventIngestionStore.{update_cursor_state, settle_receipt_tx}",
+      "production_composition": "api event_routes -> PostgreSQL event_ingestion tables (auto-worker prod hard-off per SPEC-GAP-0057)",
+      "test_file": "backend/tests/test_event_ingestion_api.py",
+      "test_ids": [
+        "test_event_routes_flag_off_lifecycle_owner_isolation_and_webhook_e2e",
+        "test_event_auto_worker_mode_dispatches_in_background",
+        "test_lifespan_shutdown_waits_for_inflight_worker_before_closing_db"
+      ],
+      "test_execution_status": "STATIC_EXISTENCE_ONLY",
+      "requirement_ids": [
+        "EDA-004",
+        "EDA-005",
+        "EDA-006",
+        "EDA-008",
+        "EDA-009",
+        "EDA-012"
+      ],
+      "clean_verified_requirement_ids": [
+        "EDA-004",
+        "EDA-005",
+        "EDA-006",
+        "EDA-009",
+        "EDA-012"
+      ],
+      "finding_overlaps": {
+        "EDA-008": [
+          "SPEC-GAP-0057"
+        ]
+      },
+      "audited_commit": "64cc9948cdb4f5ebab8084e2358809a7da663ceb"
+    },
+    {
+      "evidence_id": "VER-R7-006",
+      "source_audit": "r7_automation_discovery_audit.json",
+      "area": "Watch Lifecycle CRUD & Change Intelligence Typed Snapshot Diffing (Non-Prod / Manual)",
+      "file_path": "backend/packages/automation/src/aiagent_automation/change_store.py",
+      "line_start": 579,
+      "line_end": 1077,
+      "symbol": "PostgresChangeStore",
+      "caller": "aiagent_api.app (/v1/watches) & aiagent_api.change_routes",
+      "callee": "aiagent_automation.{watch, change_intelligence, change_store}",
+      "production_composition": "api watches & change routes -> PostgreSQL (auto-dispatch prod hard-off per SPEC-GAP-0057/0098)",
+      "test_file": "backend/tests/test_change_intelligence_api.py",
+      "test_ids": [
+        "test_flag_off_returns_503_and_keeps_existing_watches_intact",
+        "test_change_routes_end_to_end_detail_preview_evaluate_rebaseline_and_isolation",
+        "test_change_routes_runtime_auto_watch_wiring_and_production_hard_off"
+      ],
+      "test_execution_status": "STATIC_EXISTENCE_ONLY",
+      "requirement_ids": [
+        "WAT-002",
+        "WAT-005",
+        "WAT-007",
+        "CHG-001",
+        "CHG-003",
+        "CHG-004",
+        "CHG-006",
+        "CHG-007"
+      ],
+      "clean_verified_requirement_ids": [
+        "WAT-002",
+        "WAT-005",
+        "WAT-007",
+        "CHG-001",
+        "CHG-003",
+        "CHG-004",
+        "CHG-006",
+        "CHG-007"
+      ],
+      "finding_overlaps": {},
+      "audited_commit": "64cc9948cdb4f5ebab8084e2358809a7da663ceb"
+    },
+    {
+      "evidence_id": "VER-R8-001",
+      "source_audit": "r8_artifact_multimodal_audit.json",
+      "area": "Multi-Format Artifact Renderers (DOCX, XLSX, PPTX, PDF, PNG/SVG Charts, CSP-hardened HTML)",
+      "file_path": "backend/packages/artifact_generation/src/aiagent_artifact_generation/renderers.py",
+      "line_start": 849,
+      "line_end": 882,
+      "symbol": "render_plan",
+      "caller": "aiagent_artifact_generation.worker.SubprocessArtifactWorker",
+      "callee": "renderers.{PythonPptxDeckRenderer, render_docx, render_xlsx, render_pdf}",
+      "production_composition": "SubprocessArtifactWorker (prod hard-disabled per SPEC-GAP-0066)",
+      "test_file": "backend/packages/artifact_generation/tests/test_artifact_generation.py",
+      "test_ids": [
+        "test_generate_and_reopen_japanese_docx_with_admitted_image",
+        "test_generate_xlsx_with_formulas_and_injection_sanitization",
+        "test_generate_3_slide_pptx_and_partial_revision_preserves_v1_and_v2",
+        "test_generate_pdf_png_svg_and_csp_html",
+        "test_negative_security_and_isolation_cases",
+        "test_worker_timeout_and_cancel_never_publish_done_or_partial",
+        "test_availability_flag_default_off_and_production_fail_closed",
+        "test_art_idempotency_conflict_concurrent_revisions_lost_ack_and_fence"
+      ],
+      "test_execution_status": "STATIC_EXISTENCE_ONLY",
+      "requirement_ids": [
+        "EVD-014"
+      ],
+      "clean_verified_requirement_ids": [
+        "EVD-014"
+      ],
+      "finding_overlaps": {},
+      "audited_commit": "64cc9948cdb4f5ebab8084e2358809a7da663ceb"
+    },
+    {
+      "evidence_id": "VER-R8-002",
+      "source_audit": "r8_artifact_multimodal_audit.json",
+      "area": "Independent Post-Write Structural Artifact Inspector & Active-Content Rejection",
+      "file_path": "backend/packages/artifact_generation/src/aiagent_artifact_generation/inspector.py",
+      "line_start": 733,
+      "line_end": 758,
+      "symbol": "inspect_artifact",
+      "caller": "aiagent_artifact_generation.service.ArtifactGenerationService",
+      "callee": "inspector.{_verify_ooxml_archive_safe, _inspect_docx, _inspect_xlsx}",
+      "production_composition": "ArtifactGenerationService post-write verification gate",
+      "test_file": "backend/packages/artifact_generation/tests/test_api_and_security.py",
+      "test_ids": [
+        "test_api_flag_off_and_production_fail_closed",
+        "test_api_end_to_end_generate_preview_download_revise_and_owner_fencing",
+        "test_gateway_executor_requires_enabled_and_admission_context",
+        "test_api_capabilities_and_gateway_reconcile_lost_ack"
+      ],
+      "test_execution_status": "STATIC_EXISTENCE_ONLY",
+      "requirement_ids": [
+        "EVD-001",
+        "EVD-014"
+      ],
+      "clean_verified_requirement_ids": [
+        "EVD-014"
+      ],
+      "finding_overlaps": {
+        "EVD-001": [
+          "SPEC-GAP-0066"
+        ]
+      },
+      "audited_commit": "64cc9948cdb4f5ebab8084e2358809a7da663ceb"
+    },
+    {
+      "evidence_id": "VER-R8-003",
+      "source_audit": "r8_artifact_multimodal_audit.json",
+      "area": "Persistent Owner-Scoped Artifact Storage, Encrypted Blobs & Immutable Version Lineage",
+      "file_path": "backend/packages/artifact_generation/src/aiagent_artifact_generation/service.py",
+      "line_start": 403,
+      "line_end": 465,
+      "symbol": "revise",
+      "caller": "aiagent_api.artifact_gen_routes",
+      "callee": "aiagent_artifact_generation.store.PostgresArtifactGenerationStore + contracts.apply_partial_revision",
+      "production_composition": "PostgreSQL 0034_artifact_generation tables with RLS (prod hard-off per SPEC-GAP-0066)",
+      "test_file": "backend/tests/test_wave4_artifacts_evidence.py",
+      "test_ids": [
+        "test_art_t01_real_pdf_xlsx_image_evidence_and_cross_owner_denial",
+        "test_art_t01_capabilities_lists_supported_and_unsupported_formats",
+        "test_art_t02_five_formats_real_generation_readback_revision_and_roundtrip_rejection",
+        "test_art_t03_malicious_zip_macro_oversize_revoke_and_gc",
+        "test_art_t03_resource_governor_backpressure_csp_and_production_hard_off",
+        "test_art_t04_local_http_fetch_canonical_observation_intelligence_and_wave3_invariants"
+      ],
+      "test_execution_status": "PRIOR_CI_RECORDED",
+      "requirement_ids": [
+        "EVD-001",
+        "EVD-007",
+        "EVD-012"
+      ],
+      "clean_verified_requirement_ids": [
+        "EVD-007",
+        "EVD-012"
+      ],
+      "finding_overlaps": {
+        "EVD-001": [
+          "SPEC-GAP-0066"
+        ]
+      },
+      "audited_commit": "64cc9948cdb4f5ebab8084e2358809a7da663ceb"
+    },
+    {
+      "evidence_id": "VER-R8-004",
+      "source_audit": "r8_artifact_multimodal_audit.json",
+      "area": "Safe Multimodal Ingestion Pipeline (Chunked Upload, Magic/MIME, Archive/XML Gates, RLS Persistence)",
+      "file_path": "backend/packages/api/src/aiagent_api/multimodal_api.py",
+      "line_start": 47,
+      "line_end": 399,
+      "symbol": "build_router",
+      "caller": "aiagent_api.app.create_app (/v1/multimodal/*)",
+      "callee": "aiagent_multimodal.{detection, archive_gate, xml_gate, service.MultimodalService}",
+      "production_composition": "PostgreSQL 0032_multimodal_ingestion tables with RLS (prod hard-off per SPEC-GAP-0066)",
+      "test_file": "backend/tests/test_multimodal_api.py",
+      "test_ids": [
+        "test_upload_parse_answer_over_http",
+        "test_production_surface_is_disabled_even_with_inprocess_optin",
+        "test_production_gate_rejects_before_reading_a_large_body",
+        "test_multimodal_http_default_jail_encryption_and_purge"
+      ],
+      "test_execution_status": "STATIC_EXISTENCE_ONLY",
+      "requirement_ids": [
+        "MMI-001",
+        "MMI-002",
+        "MMI-003",
+        "MMI-004",
+        "MMI-005",
+        "MMI-006",
+        "MMI-008",
+        "MMI-009",
+        "MMI-010",
+        "MMI-011",
+        "MMI-012",
+        "MMI-013",
+        "MMI-015",
+        "MMI-016",
+        "MMI-018",
+        "MMI-019",
+        "MMI-020"
+      ],
+      "clean_verified_requirement_ids": [
+        "MMI-002",
+        "MMI-003",
+        "MMI-004",
+        "MMI-005",
+        "MMI-006",
+        "MMI-008",
+        "MMI-009",
+        "MMI-010",
+        "MMI-011",
+        "MMI-012",
+        "MMI-013",
+        "MMI-015",
+        "MMI-016",
+        "MMI-018",
+        "MMI-019",
+        "MMI-020"
+      ],
+      "finding_overlaps": {
+        "MMI-001": [
+          "SPEC-GAP-0066"
+        ]
+      },
+      "audited_commit": "64cc9948cdb4f5ebab8084e2358809a7da663ceb"
+    },
+    {
+      "evidence_id": "VER-R8-005",
+      "source_audit": "r8_artifact_multimodal_audit.json",
+      "area": "DeckCraft Pinned Binary SHA-256 Verification & Fail-Closed Fallback to python-pptx",
+      "file_path": "backend/packages/artifact_generation/src/aiagent_artifact_generation/renderers.py",
+      "line_start": 283,
+      "line_end": 328,
+      "symbol": "deck_backend_status",
+      "caller": "aiagent_artifact_generation.renderers.render_plan",
+      "callee": "renderers.{deck_backend_status, DeckCraftSlotRenderer, PythonPptxDeckRenderer}",
+      "production_composition": "render_plan auto-selects DeckCraft when SHA-256 verified else falls back to python-pptx",
+      "test_file": "backend/packages/artifact_generation/tests/test_artifact_generation.py",
+      "test_ids": [
+        "test_generate_and_reopen_japanese_docx_with_admitted_image",
+        "test_generate_xlsx_with_formulas_and_injection_sanitization",
+        "test_generate_3_slide_pptx_and_partial_revision_preserves_v1_and_v2",
+        "test_generate_pdf_png_svg_and_csp_html",
+        "test_negative_security_and_isolation_cases",
+        "test_worker_timeout_and_cancel_never_publish_done_or_partial",
+        "test_availability_flag_default_off_and_production_fail_closed",
+        "test_art_idempotency_conflict_concurrent_revisions_lost_ack_and_fence"
+      ],
+      "test_execution_status": "STATIC_EXISTENCE_ONLY",
+      "requirement_ids": [
+        "AUD-TL-002.b"
+      ],
+      "clean_verified_requirement_ids": [
+        "AUD-TL-002.b"
+      ],
+      "finding_overlaps": {},
+      "audited_commit": "64cc9948cdb4f5ebab8084e2358809a7da663ceb"
+    },
+    {
+      "evidence_id": "VER-R8-006",
+      "source_audit": "r8_artifact_multimodal_audit.json",
+      "area": "Rust Client UI Reachability for Multimodal 3-Step Upload, Artifact Download, Preview & Q&A",
+      "file_path": "client-ui-rs/crates/client-app-web/src/browser_executor.rs",
+      "line_start": 1,
+      "line_end": 50,
+      "symbol": "BrowserExecutor",
+      "caller": "client-ui-rs/crates/client-app-web/src/workspace/console.rs",
+      "callee": "/v1/multimodal/uploads + /v1/artifacts/*",
+      "production_composition": "Rust/WASM Web UI client-app-web",
+      "test_file": "client-ui-rs/crates/client-app-web/tests/web_app_tests.rs",
+      "test_ids": [
+        "production_startup_has_zero_sample_data_and_shows_explicit_login_view",
+        "incremental_dom_patch_preserves_composer_focus_ime_and_binds_listeners_once",
+        "v8_dom_projection_covers_all_sections_trusted_shell_and_aria",
+        "virtualized_10k_messages_renders_bounded_slice_and_updates_on_scroll",
+        "theme_switching_supports_dark_light_and_warm_light_with_css_vars",
+        "japanese_ime_composition_and_safari_grace_window_guard_enter_submit",
+        "cui_t18_negative_tests_reject_dynamic_wasm_eval_inline_style_and_script_injection",
+        "browser_capability_fallback_routes_unsupported_browsers_to_static_recovery"
+      ],
+      "test_execution_status": "STATIC_EXISTENCE_ONLY",
+      "requirement_ids": [
+        "MMI-001",
+        "MMI-018"
+      ],
+      "clean_verified_requirement_ids": [
+        "MMI-018"
+      ],
+      "finding_overlaps": {
+        "MMI-001": [
+          "SPEC-GAP-0066"
+        ]
+      },
+      "audited_commit": "64cc9948cdb4f5ebab8084e2358809a7da663ceb"
+    },
+    {
+      "evidence_id": "VER-R9-001",
+      "source_audit": "r9_software_factory_audit.json",
+      "area": "Project, Cycle, Design/Demo Decision, and Integration Receipt API & PostgreSQL Persistence",
+      "file_path": "backend/packages/api/src/aiagent_api/development_routes.py",
+      "line_start": 89,
+      "line_end": 1710,
+      "symbol": "register_development_routes",
+      "caller": "aiagent_api.app.create_app (app.py:3190-3193)",
+      "callee": "aiagent_development.{store.PostgresDevStore, pg_store.PostgresCycleStore}",
+      "production_composition": "compose.yaml api -> development_routes.py -> PostgreSQL agent.verify_dev_repository_binding",
+      "test_file": "backend/tests/test_wave4_development_acceptance.py",
+      "test_ids": [
+        "test_dev_t01_end_to_end_local_git_cell_review_repair_and_awaiting_approval",
+        "test_dev_t02_preview_verification_and_authority_boundaries",
+        "test_dev_t03_stop_budget_exceeded_and_unknown_commit_reconciliation",
+        "test_dev_t04_bounded_campaign_parallel_park_dedup_and_pressure_drain",
+        "test_dev_t05_production_git_hard_off_and_fixture_boundary"
+      ],
+      "test_execution_status": "PRIOR_CI_RECORDED",
+      "requirement_ids": [
+        "DEV-REQ-01",
+        "DEV-REQ-03",
+        "DEV-REQ-04",
+        "DEV-REQ-12",
+        "DEV-REQ-18"
+      ],
+      "clean_verified_requirement_ids": [
+        "DEV-REQ-01",
+        "DEV-REQ-03",
+        "DEV-REQ-04",
+        "DEV-REQ-12",
+        "DEV-REQ-18"
+      ],
+      "finding_overlaps": {},
+      "audited_commit": "64cc9948cdb4f5ebab8084e2358809a7da663ceb"
+    },
+    {
+      "evidence_id": "VER-R9-002",
+      "source_audit": "r9_software_factory_audit.json",
+      "area": "PR Creation Dispatch, Reconciliation & PR Guardian via ToolGateway RPC",
+      "file_path": "backend/packages/development/src/aiagent_development/pr_guardian.py",
+      "line_start": 296,
+      "line_end": 609,
+      "symbol": "PrGuardian",
+      "caller": "aiagent_api.development_routes (development_routes.py:1260,1543,1608) -> ToolGateway RPC",
+      "callee": "pr_guardian.evaluate_pr_checks + github_egress.canonical_pr_request",
+      "production_composition": "compose.yaml api -> tool-gateway RPC (tool.dev_pr_dispatch, tool.reconcile)",
+      "test_file": "backend/packages/development/tests/test_phase7_modules.py",
+      "test_ids": [
+        "test_dev14_adaptive_testing_separates_impacted_and_mandatory_and_falls_back",
+        "test_dev12_reproduction_lab_enforces_fail_pass_pair_and_detects_flaky",
+        "test_dev03_design_preferences_reject_legacy_demo_choice_and_sanitize",
+        "test_dev11_pr_guardian_evaluation_and_repair_ceiling",
+        "test_round5_pr_guardian_status_page1_50_items_and_untrusted_base_ref",
+        "test_dev_review_j03_j04_hardening"
+      ],
+      "test_execution_status": "STATIC_EXISTENCE_ONLY",
+      "requirement_ids": [
+        "DEV-REQ-09",
+        "DEV-REQ-13",
+        "DEV-REQ-19"
+      ],
+      "clean_verified_requirement_ids": [
+        "DEV-REQ-13",
+        "DEV-REQ-19"
+      ],
+      "finding_overlaps": {
+        "DEV-REQ-09": [
+          "SPEC-GAP-0074"
+        ]
+      },
+      "audited_commit": "64cc9948cdb4f5ebab8084e2358809a7da663ceb"
+    },
+    {
+      "evidence_id": "VER-R9-003",
+      "source_audit": "r9_software_factory_audit.json",
+      "area": "Autonomous Browser Debugger & Preview Broker Capability Routing",
+      "file_path": "backend/packages/development/src/aiagent_development/browser_debugger.py",
+      "line_start": 266,
+      "line_end": 328,
+      "symbol": "AutonomousBrowserDebugger",
+      "caller": "aiagent_api.development_routes (development_routes.py:974,1025,1114) -> ToolGateway.dispatch_preview_debug",
+      "callee": "pg_store.PreviewBroker + browser_debugger.run_sandbox_cell_preview_debug_async",
+      "production_composition": "compose.yaml api -> tool-gateway (signed PreviewCapability tokens)",
+      "test_file": "backend/tests/test_wave4_development_acceptance.py",
+      "test_ids": [
+        "test_dev_t01_end_to_end_local_git_cell_review_repair_and_awaiting_approval",
+        "test_dev_t02_preview_verification_and_authority_boundaries",
+        "test_dev_t03_stop_budget_exceeded_and_unknown_commit_reconciliation",
+        "test_dev_t04_bounded_campaign_parallel_park_dedup_and_pressure_drain",
+        "test_dev_t05_production_git_hard_off_and_fixture_boundary"
+      ],
+      "test_execution_status": "PRIOR_CI_RECORDED",
+      "requirement_ids": [
+        "DEV-REQ-06",
+        "DEV-REQ-14"
+      ],
+      "clean_verified_requirement_ids": [
+        "DEV-REQ-06",
+        "DEV-REQ-14"
+      ],
+      "finding_overlaps": {},
+      "audited_commit": "64cc9948cdb4f5ebab8084e2358809a7da663ceb"
+    },
+    {
+      "evidence_id": "VER-R9-004",
+      "source_audit": "r9_software_factory_audit.json",
+      "area": "Canonical DevelopmentWorkflow State Machine & Triple Independent Same-SHA Review Gate",
+      "file_path": "backend/packages/development/src/aiagent_development/workflow.py",
+      "line_start": 38,
+      "line_end": 418,
+      "symbol": "DevelopmentWorkflow",
+      "caller": "aiagent_development.factory.MultiReviewerRunner",
+      "callee": "contracts.{Cycle, RunFence, ExecutionEvidence, ReviewVerdict}",
+      "production_composition": "DevelopmentWorkflow state machine & review gate",
+      "test_file": "backend/packages/development/tests/test_workflow.py",
+      "test_ids": [
+        "test_complete_code_ready_but_never_auto_push",
+        "test_post_commit_explicit_snapshot_rejects_receipt_without_revision",
+        "test_branch_cas_conflict_no_silent_overwrite",
+        "test_obsolete_review_and_changed_head_rejected",
+        "test_path_traversal_rejected",
+        "test_symlink_escape_is_rejected",
+        "test_unapproved_push_and_pr_refused",
+        "test_cancel_or_lost_fence_cannot_commit"
+      ],
+      "test_execution_status": "STATIC_EXISTENCE_ONLY",
+      "requirement_ids": [
+        "DEV-REQ-02",
+        "DEV-REQ-07",
+        "DEV-REQ-16"
+      ],
+      "clean_verified_requirement_ids": [],
+      "finding_overlaps": {
+        "DEV-REQ-02": [
+          "SPEC-GAP-0074"
+        ],
+        "DEV-REQ-07": [
+          "SPEC-GAP-0074"
+        ],
+        "DEV-REQ-16": [
+          "SPEC-GAP-0082"
+        ]
+      },
+      "audited_commit": "64cc9948cdb4f5ebab8084e2358809a7da663ceb"
+    },
+    {
+      "evidence_id": "VER-R9-005",
+      "source_audit": "r9_software_factory_audit.json",
+      "area": "Isolated Git Commit Worker, CAS Fence & Confirmed Receipt Recovery (Test Profile)",
+      "file_path": "backend/packages/development/src/aiagent_development/git_commit_worker.py",
+      "line_start": 26,
+      "line_end": 218,
+      "symbol": "IsolatedGitCommitWorker",
+      "caller": "aiagent_gateways.git_commit_dispatch",
+      "callee": "aiagent_development.workspace_authority + git_provider_adapter",
+      "production_composition": "Test/dev profile via git_commit_dispatch -> sandbox git worker",
+      "test_file": "backend/packages/sandbox/tests/test_git_worker_rpc.py",
+      "test_ids": [
+        "test_local_git_cas_guard_serializes_watchdog_cancellation",
+        "test_read_only_python_projection_worker_stream_is_source_and_scope_bound",
+        "test_real_socket_git_worker_uses_scoped_grant_and_durable_journal"
+      ],
+      "test_execution_status": "STATIC_EXISTENCE_ONLY",
+      "requirement_ids": [
+        "DEV-REQ-01",
+        "DEV-REQ-09",
+        "DEV-REQ-13"
+      ],
+      "clean_verified_requirement_ids": [
+        "DEV-REQ-01",
+        "DEV-REQ-13"
+      ],
+      "finding_overlaps": {
+        "DEV-REQ-09": [
+          "SPEC-GAP-0074"
+        ]
+      },
+      "audited_commit": "64cc9948cdb4f5ebab8084e2358809a7da663ceb"
+    },
+    {
+      "evidence_id": "VER-R9-006",
+      "source_audit": "r9_software_factory_audit.json",
+      "area": "SCIP B1 Protobuf Decoder & Git Proof Verification + ntlint Dry-Run Pipeline (Non-Production)",
+      "file_path": "backend/packages/development/src/aiagent_development/code_intelligence/scip_decode_worker.py",
+      "line_start": 20,
+      "line_end": 21,
+      "symbol": "ResourceLimit",
+      "caller": "aiagent_api.development_routes (ntlint dry-run) & scip_navigation",
+      "callee": "code_intelligence.scip_pb2",
+      "production_composition": "Non-prod SCIP decode & ntlint dry-run (binaries absent from Dockerfile.cell per SPEC-GAP-0008/0009)",
+      "test_file": "backend/packages/development/tests/test_code_intelligence_scip.py",
+      "test_ids": [
+        "test_official_python_indexer_binary",
+        "test_typed_ranges_local_symbols_relationships",
+        "test_scope_stale_corruption_and_fallback",
+        "test_malformed_indexes_rejected",
+        "test_corrupt_binary_and_resource_limit",
+        "test_source_stale_versions_and_auth_fail_closed",
+        "test_non_ascii_unspecified_encoding_never_guessed",
+        "test_navigation_fallback_for_partial_and_unresolved"
+      ],
+      "test_execution_status": "STATIC_EXISTENCE_ONLY",
+      "requirement_ids": [
+        "DEV-REQ-21",
+        "AUD-DEV-001"
+      ],
+      "clean_verified_requirement_ids": [],
+      "finding_overlaps": {
+        "DEV-REQ-21": [
+          "SPEC-GAP-0079"
+        ],
+        "AUD-DEV-001": [
+          "SPEC-GAP-0080"
+        ]
+      },
+      "audited_commit": "64cc9948cdb4f5ebab8084e2358809a7da663ceb"
+    },
+    {
+      "evidence_id": "VER-R10-001",
+      "source_audit": "r10_client_customization_audit.json",
+      "area": "Web Rust/WASM Client & Spaces/Chat/Workspace Hub (React Retired)",
+      "file_path": "client-ui-rs/crates/client-app-web/src/lib.rs",
+      "line_start": 7771,
+      "line_end": 7811,
+      "symbol": "start",
+      "caller": "aiagent_api.app (/ and /rust-web routes) -> client-app-web WASM bundle",
+      "callee": "client-app-web::{browser_executor, customization_v2_ui, workspace}",
+      "production_composition": "Served by FastAPI when rust-web-dist is present (packaging gap in prod compose per SPEC-GAP-0097)",
+      "test_file": "backend/tests/test_rust_web_route.py",
+      "test_ids": [
+        "test_rust_web_served_on_root_by_default_without_feature_flag",
+        "test_static_recovery_always_available_and_explicit_disable_respected"
+      ],
+      "test_execution_status": "PRIOR_CI_RECORDED",
+      "requirement_ids": [
+        "AUD-UI-001",
+        "AUD-UI-002",
+        "AUD-UI-003",
+        "AUD-UI-009"
+      ],
+      "clean_verified_requirement_ids": [
+        "AUD-UI-001",
+        "AUD-UI-002",
+        "AUD-UI-003",
+        "AUD-UI-009"
+      ],
+      "finding_overlaps": {},
+      "audited_commit": "64cc9948cdb4f5ebab8084e2358809a7da663ceb"
+    },
+    {
+      "evidence_id": "VER-R10-002",
+      "source_audit": "r10_client_customization_audit.json",
+      "area": "Customization Platform 2.0 Core Engine (Extension Host, Compatibility, Capability Engine, LKG/Safe Start)",
+      "file_path": "client-ui-rs/crates/client-core/src/extension_host.rs",
+      "line_start": 196,
+      "line_end": 236,
+      "symbol": "ExtensionHost",
+      "caller": "client-app-web / client-app-desktop / client-app-android / client-app-ios",
+      "callee": "client-core::{capability_engine, compatibility, reference_extensions} + client-theme::{recovery, safe_start}",
+      "production_composition": "Shared Rust client-core crate compiled into all 4 clients",
+      "test_file": "backend/tests/test_r12_final_unified_safety_e2e.py",
+      "test_ids": [
+        "test_r12_final_unified_safety_real_browser_e2e",
+        "test_r12_final_wildcard_extension_immunity_pg15",
+        "test_r12_final_cross_extension_isolation_and_mandatory_extension_id_pg15",
+        "test_r12_final_long_key_collision_prevention_pg15",
+        "test_r12_final_compound_context_compact_partial_success_and_recovery_pg15",
+        "test_r12_final_v2_capability_response_lost_reload_receipt_chromium_e2e"
+      ],
+      "test_execution_status": "PRIOR_CI_RECORDED",
+      "requirement_ids": [
+        "AUD-CP2-001",
+        "AUD-CP2-002",
+        "AUD-CP2-003",
+        "AUD-CP2-004",
+        "AUD-CP2-005",
+        "AUD-CP2-006",
+        "AUD-CP2-007",
+        "AUD-CP2-008",
+        "AUD-CP2-009",
+        "AUD-CP2-010"
+      ],
+      "clean_verified_requirement_ids": [
+        "AUD-CP2-001",
+        "AUD-CP2-002",
+        "AUD-CP2-003",
+        "AUD-CP2-004",
+        "AUD-CP2-005",
+        "AUD-CP2-006",
+        "AUD-CP2-007",
+        "AUD-CP2-008",
+        "AUD-CP2-009",
+        "AUD-CP2-010"
+      ],
+      "finding_overlaps": {},
+      "audited_commit": "64cc9948cdb4f5ebab8084e2358809a7da663ceb"
+    },
+    {
+      "evidence_id": "VER-R10-003",
+      "source_audit": "r10_client_customization_audit.json",
+      "area": "Stable Operation Identity & Generic Idempotency Receipt API (R11-Final / R12-03)",
+      "file_path": "backend/packages/api/src/aiagent_api/idempotency_receipt_routes.py",
+      "line_start": 39,
+      "line_end": 40,
+      "symbol": "_iso",
+      "caller": "aiagent_api.app.create_app (GET /v1/idempotency/receipts/{key}) + client-core/src/idempotency.rs",
+      "callee": "PostgreSQL idempotency_receipts + client PersistedIdempotencyState v3",
+      "production_composition": "compose.yaml api -> idempotency_receipt_routes.py",
+      "test_file": "backend/tests/test_r11_idempotency_lock_e2e.py",
+      "test_ids": [
+        "test_backend_commit_response_lost_deduplicates_only_when_idempotency_key_is_stable",
+        "test_web_executor_separates_logical_operation_ids_from_ui_generation_and_boot_nonce",
+        "test_chat_timeline_guards_evicted_runs_against_cursorless_run_state_resurrection",
+        "test_r11_idempotency_lock_real_browser_reload_nav_doubleclick_multitab"
+      ],
+      "test_execution_status": "PRIOR_CI_RECORDED",
+      "requirement_ids": [
+        "AUD-UI-007",
+        "AUD-UI-008"
+      ],
+      "clean_verified_requirement_ids": [
+        "AUD-UI-007",
+        "AUD-UI-008"
+      ],
+      "finding_overlaps": {},
+      "audited_commit": "64cc9948cdb4f5ebab8084e2358809a7da663ceb"
+    },
+    {
+      "evidence_id": "VER-R10-004",
+      "source_audit": "r10_client_customization_audit.json",
+      "area": "Production Skills & MCP Marketplace Backend (marketplace_routes.py & skills.py)",
+      "file_path": "backend/packages/api/src/aiagent_api/marketplace_routes.py",
+      "line_start": 933,
+      "line_end": 1891,
+      "symbol": "register_marketplace_routes",
+      "caller": "aiagent_api.app.create_app",
+      "callee": "Sentinel-enforced egress, approval gating, digest pinning",
+      "production_composition": "compose.yaml api -> marketplace_routes.py (duplicated standalone backend/marketplace/ per SPEC-GAP-0092)",
+      "test_file": "backend/tests/test_api_console_routes.py",
+      "test_ids": [
+        "test_console_list_routes_enforce_owner_isolation"
+      ],
+      "test_execution_status": "STATIC_EXISTENCE_ONLY",
+      "requirement_ids": [
+        "MKT-3",
+        "MKT-4",
+        "MKT-5"
+      ],
+      "clean_verified_requirement_ids": [
+        "MKT-3",
+        "MKT-4",
+        "MKT-5"
+      ],
+      "finding_overlaps": {},
+      "audited_commit": "64cc9948cdb4f5ebab8084e2358809a7da663ceb"
+    },
+    {
+      "evidence_id": "VER-R10-005",
+      "source_audit": "r10_client_customization_audit.json",
+      "area": "Native Mobile Secret Stores (Android Keystore & iOS Keychain)",
+      "file_path": "client-ui-rs/ios/AiAgentSpaces/KeychainSecretStore.swift",
+      "line_start": 12,
+      "line_end": 52,
+      "symbol": "KeychainSecretStore",
+      "caller": "client-app-android (KeystoreSecretStore.kt) & client-app-ios (KeychainSecretStore.swift)",
+      "callee": "Android Keystore / iOS Keychain kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly",
+      "production_composition": "Native mobile shell secret adapters bound to Rust client-app-{android,ios}",
+      "test_file": "client-ui-rs/crates/client-app-ios/tests/ios_session_isolation_tests.rs",
+      "test_ids": [
+        "a01_01_origin_a_to_b_to_a_rejects_delayed_response_from_first_a",
+        "a01_02_origin_a_to_b_to_a_rejects_delayed_sse_chunk_from_first_a",
+        "a01_03_twelve_consecutive_origin_switches_never_contaminate_active_session",
+        "a01_04_same_request_id_collision_across_sessions_rejected",
+        "a01_05_transport_instance_mismatch_rejected_even_with_same_session_and_origin",
+        "a01_06_origin_mismatch_rejected_even_with_same_ids_and_generation",
+        "a01_07_generation_mismatch_rejected_after_background_cancel",
+        "a01_08_mid_auth_switch_from_a_to_b_never_authenticates_b"
+      ],
+      "test_execution_status": "STATIC_EXISTENCE_ONLY",
+      "requirement_ids": [
+        "AUD-UI-005",
+        "AUD-UI-006"
+      ],
+      "clean_verified_requirement_ids": [
+        "AUD-UI-005",
+        "AUD-UI-006"
+      ],
+      "finding_overlaps": {},
+      "audited_commit": "64cc9948cdb4f5ebab8084e2358809a7da663ceb"
+    },
+    {
+      "evidence_id": "VER-R11-001",
+      "source_audit": "r11_device_deployment_audit.json",
+      "area": "Docker-First Production Compose & Container Hardening (PR #169)",
+      "file_path": "deploy/compose/compose.yaml",
+      "line_start": 7,
+      "line_end": 37,
+      "symbol": "services",
+      "caller": "deploy/scripts/install.sh & deploy/scripts/aiagent-ops.py",
+      "callee": "6 logical networks (db/rpc/sandbox-rpc/web internal:true, egress, edge), non-root 10001:10001, read_only, cap_drop:[ALL], seccomp-cell.json",
+      "production_composition": "Primary production deployment stack (ADR-043) + compose.{core-2g,standard-4g,standard-8g,expanded-8g,kvm-legacy}.yaml",
+      "test_file": "backend/tests/test_docker_first_optimization.py",
+      "test_ids": [
+        "test_canonical_docker_first_resource_profile_aliases",
+        "test_on_demand_browser_manager_isolation_takeover_protection_and_idle_zero",
+        "test_browser_worker_on_demand_wiring_idle_reap_and_shutdown",
+        "test_lazy_memory_cache_and_extraction_dedup",
+        "test_mem0_adapter_lazy_init_bounded_cache_and_invalidation",
+        "test_managed_mem0_extraction_dedup_and_hybrid_cache_wiring",
+        "test_sandbox_lifecycle_manager_env_lease_and_expired_reap",
+        "test_in_process_microbenchmark_classification_and_no_fabricated_llm_fields"
+      ],
+      "test_execution_status": "PRIOR_CI_RECORDED",
+      "requirement_ids": [
+        "AUD-INF-001",
+        "AUD-INF-003",
+        "AUD-INF-004",
+        "AUD-INF-005",
+        "AUD-INF-006",
+        "AUD-INF-007",
+        "DEP-002",
+        "DEP-004",
+        "DEP-005",
+        "DEP-010",
+        "DEP-011",
+        "DEP-015"
+      ],
+      "clean_verified_requirement_ids": [
+        "AUD-INF-001",
+        "AUD-INF-003",
+        "AUD-INF-004",
+        "AUD-INF-005",
+        "AUD-INF-006",
+        "AUD-INF-007",
+        "DEP-002",
+        "DEP-004",
+        "DEP-005",
+        "DEP-011",
+        "DEP-015"
+      ],
+      "finding_overlaps": {
+        "DEP-010": [
+          "SPEC-GAP-0011"
+        ]
+      },
+      "audited_commit": "64cc9948cdb4f5ebab8084e2358809a7da663ceb"
+    },
+    {
+      "evidence_id": "VER-R11-002",
+      "source_audit": "r11_device_deployment_audit.json",
+      "area": "Two-Phase Signed Docker Isolation Attestation, Drift Detection & Fail-Closed Preflight",
+      "file_path": "backend/packages/core/src/aiagent_core/ops.py",
+      "line_start": 1772,
+      "line_end": 2026,
+      "symbol": "run_docker_attest",
+      "caller": "deploy/scripts/install.sh -> aiagent-ops.py -> ops.{cold_bootstrap, start, renew_docker_attestation}",
+      "callee": "aiagent_core.docker_attestation + config.verify_isolation_attestation",
+      "production_composition": "Host operator CLI -> signed /run/aiagent/attestation/isolation.json verified by every container",
+      "test_file": "backend/tests/test_docker_first_optimization.py",
+      "test_ids": [
+        "test_canonical_docker_first_resource_profile_aliases",
+        "test_on_demand_browser_manager_isolation_takeover_protection_and_idle_zero",
+        "test_browser_worker_on_demand_wiring_idle_reap_and_shutdown",
+        "test_lazy_memory_cache_and_extraction_dedup",
+        "test_mem0_adapter_lazy_init_bounded_cache_and_invalidation",
+        "test_managed_mem0_extraction_dedup_and_hybrid_cache_wiring",
+        "test_sandbox_lifecycle_manager_env_lease_and_expired_reap",
+        "test_in_process_microbenchmark_classification_and_no_fabricated_llm_fields"
+      ],
+      "test_execution_status": "PRIOR_CI_RECORDED",
+      "requirement_ids": [
+        "AUD-INF-002",
+        "DEP-023"
+      ],
+      "clean_verified_requirement_ids": [
+        "AUD-INF-002"
+      ],
+      "finding_overlaps": {
+        "DEP-023": [
+          "SPEC-GAP-0101"
+        ]
+      },
+      "audited_commit": "64cc9948cdb4f5ebab8084e2358809a7da663ceb"
+    },
+    {
+      "evidence_id": "VER-R11-003",
+      "source_audit": "r11_device_deployment_audit.json",
+      "area": "Backup, Manifest-Verified Isolated Restore & Operator-Controlled Upgrade",
+      "file_path": "backend/packages/core/src/aiagent_core/ops.py",
+      "line_start": 3608,
+      "line_end": 3716,
+      "symbol": "restore",
+      "caller": "deploy/scripts/aiagent-ops.py ({backup, restore, upgrade})",
+      "callee": "ops.{backup, restore, upgrade} + admin.quarantine_after_restore()",
+      "production_composition": "Operator CLI -> pg_custom/logical-json + SHA-256 manifest + --ack-isolated-target fresh DB restore",
+      "test_file": "backend/tests/test_r11_restored_backend_regressions.py",
+      "test_ids": [
+        "test_ux_backend_deadline_validation_and_system_status_secret_free",
+        "test_ux_pg_tasks_search_pagination_deadline_approval_and_system_status"
+      ],
+      "test_execution_status": "STATIC_EXISTENCE_ONLY",
+      "requirement_ids": [
+        "REC-006",
+        "REC-007",
+        "REC-008",
+        "REC-017"
+      ],
+      "clean_verified_requirement_ids": [
+        "REC-006",
+        "REC-008",
+        "REC-017"
+      ],
+      "finding_overlaps": {
+        "REC-007": [
+          "SPEC-GAP-0111",
+          "SPEC-GAP-0112"
+        ]
+      },
+      "audited_commit": "64cc9948cdb4f5ebab8084e2358809a7da663ceb"
+    },
+    {
+      "evidence_id": "VER-R11-004",
+      "source_audit": "r11_device_deployment_audit.json",
+      "area": "PR #170 Fastsh-Derived Native Device Execution (device-exec) & Cryptographic Authority/Receipt Verification",
+      "file_path": "device-client/crates/device-exec/src/native/mod.rs",
+      "line_start": 1,
+      "line_end": 50,
+      "symbol": "execute_native_op",
+      "caller": "device_dispatch.py (Ed25519 CLOUD_GRANT/START_PERMIT) -> gateway_dispatch.rs -> device-exec",
+      "callee": "device-exec::{security.WorkspacePathFence, cache, builtins/*, windows/{runner,unix_runner}}",
+      "production_composition": "Dev/integration cross-process signed path (prod hard-disabled per SPEC-GAP-0094)",
+      "test_file": "backend/tests/test_device_native_exec_integration.py",
+      "test_ids": [
+        "test_native_ops_registered_under_workspace_read_native_and_hide_upstream_details",
+        "test_native_drivers_default_off_and_production_hard_off",
+        "test_bind_request_requires_workspace_and_payload_and_hashes_payload",
+        "test_validate_consent_scope_enforces_allowed_workspace_ids",
+        "test_r5_product_path_native_read_and_batch_signed_roundtrip",
+        "test_r5_product_path_mid_execution_local_stop_and_disconnect_handling",
+        "test_r5_product_path_rejects_unsigned_receipt_when_rpc_dispatcher_requires_sig",
+        "test_r7_full_product_path_hmac_rpc_signed_dispatch_replay_auth_stop_disconnect"
+      ],
+      "test_execution_status": "PRIOR_CI_RECORDED",
+      "requirement_ids": [
+        "LDC-REQ-15",
+        "LDC-REQ-16",
+        "LDC-REQ-23"
+      ],
+      "clean_verified_requirement_ids": [
+        "LDC-REQ-15",
+        "LDC-REQ-16",
+        "LDC-REQ-23"
+      ],
+      "finding_overlaps": {},
+      "audited_commit": "64cc9948cdb4f5ebab8084e2358809a7da663ceb"
+    },
+    {
+      "evidence_id": "VER-R11-005",
+      "source_audit": "r11_device_deployment_audit.json",
+      "area": "Local & Cloud Emergency Stop / Pause / Revoke Controls",
+      "file_path": "device-client/crates/device-drivers/src/gateway_dispatch.rs",
+      "line_start": 72,
+      "line_end": 112,
+      "symbol": "GatewayControlHandle",
+      "caller": "src-tauri/src/lib.rs & api/device_routes.py (POST /emergency-stop, /revoke)",
+      "callee": "GatewayControlHandle lock-free CancelToken cancellation + PG audit log",
+      "production_composition": "Production-reachable /v1/devices/{id}/{emergency-stop,revoke} + local Tauri lock-free stop",
+      "test_file": "backend/tests/test_device_executor_and_routes.py",
+      "test_ids": [
+        "test_tool_registry_and_flags_default_off",
+        "test_ed25519_grant_permit_signing_and_registry",
+        "test_device_executor_fencing_replay_expiry_stop_and_unknown",
+        "test_device_routes_lifecycle_and_cross_owner_denial",
+        "test_ldc02_registry_binds_exact_dispatch_id_and_rejects_mismatched_receipt",
+        "test_r2_02_unwired_device_executor_and_factory_fail_closed",
+        "test_production_admin_gate_blocks_management_but_allows_emergency_stop_and_revoke",
+        "test_cross_process_rpc_signed_dispatch_and_receipt_rejection"
+      ],
+      "test_execution_status": "PRIOR_CI_RECORDED",
+      "requirement_ids": [
+        "LDC-REQ-30"
+      ],
+      "clean_verified_requirement_ids": [
+        "LDC-REQ-30"
+      ],
+      "finding_overlaps": {},
+      "audited_commit": "64cc9948cdb4f5ebab8084e2358809a7da663ceb"
+    },
+    {
+      "evidence_id": "VER-R11-006",
+      "source_audit": "r11_device_deployment_audit.json",
+      "area": "Cgroup v2 / RSS / PSI ResourceGovernor & LeakDetector",
+      "file_path": "backend/packages/core/src/aiagent_core/resources.py",
+      "line_start": 814,
+      "line_end": 1185,
+      "symbol": "ResourceGovernor",
+      "caller": "api/app.py, runtime/worker.py, gateways/servers.py, relay_main.py",
+      "callee": "resources.{read_cgroup_v2, read_process_snapshot, enforce_startup_feasibility, LeakDetector}",
+      "production_composition": "Wired across all production Python services (note _host_governor dead field per SPEC-GAP-0100 and gateway admit refresh per SPEC-GAP-0106)",
+      "test_file": "backend/tests/test_r11_restored_backend_regressions.py",
+      "test_ids": [
+        "test_ux_backend_deadline_validation_and_system_status_secret_free",
+        "test_ux_pg_tasks_search_pagination_deadline_approval_and_system_status"
+      ],
+      "test_execution_status": "STATIC_EXISTENCE_ONLY",
+      "requirement_ids": [
+        "DEP-006"
+      ],
+      "clean_verified_requirement_ids": [],
+      "finding_overlaps": {
+        "DEP-006": [
+          "SPEC-GAP-0100"
+        ]
+      },
+      "audited_commit": "64cc9948cdb4f5ebab8084e2358809a7da663ceb"
+    },
+    {
+      "evidence_id": "VER-R12-001",
+      "source_audit": "r12_security_infra_audit.json",
+      "area": "PostgreSQL Row-Level Security (RLS) & Per-Process Least-Privilege Roles",
+      "file_path": "backend/migrations/0005_roles_grants_rls.up.sql",
+      "line_start": 151,
+      "line_end": 158,
+      "symbol": "ENABLE ROW LEVEL SECURITY",
+      "caller": "compose.yaml migrate service -> PostgreSQL 16 migrations (150/158 agent.* tables RLS-enabled)",
+      "callee": "Per-role DB credentials (api_dsn, runtime_dsn, model_dsn, tool_dsn, relay_dsn, sentinel_dsn)",
+      "production_composition": "compose.yaml migrate -> PostgreSQL RLS enforcement on all tenant tables",
+      "test_file": "backend/tests/test_docker_first_security.py",
+      "test_ids": [
+        "test_docker_attestation_valid_and_signed",
+        "test_docker_attestation_rejects_security_violations",
+        "test_production_preflight_supports_docker_and_legacy_kvm",
+        "test_rpc_hardening_auth_limits_and_public_bind_rejection",
+        "test_sandbox_lifecycle_isolation_backpressure_and_orphan_cleanup",
+        "test_p0_unsigned_attestation_and_kvm_downgrade_rejected_in_docker_mode",
+        "test_p1_strict_container_posture_checks",
+        "test_r1_05_attestation_binding_fields_and_mismatch_rejection"
+      ],
+      "test_execution_status": "STATIC_EXISTENCE_ONLY",
+      "requirement_ids": [
+        "AUTH-001",
+        "AUTH-005",
+        "DB-001"
+      ],
+      "clean_verified_requirement_ids": [
+        "AUTH-005",
+        "DB-001"
+      ],
+      "finding_overlaps": {
+        "AUTH-001": [
+          "SPEC-GAP-0109"
+        ]
+      },
+      "audited_commit": "64cc9948cdb4f5ebab8084e2358809a7da663ceb"
+    },
+    {
+      "evidence_id": "VER-R12-002",
+      "source_audit": "r12_security_infra_audit.json",
+      "area": "Authentication, Session CSRF Protection & WebSocket Ticket Binding",
+      "file_path": "backend/packages/api/src/aiagent_api/app.py",
+      "line_start": 541,
+      "line_end": 3358,
+      "symbol": "create_app",
+      "caller": "FastAPI scope dependency (app.py:681-708) & browser_observe_routes.py:1398-1455",
+      "callee": "agent.resolve_api_token / agent.resolve_web_session + hmac.compare_digest CSRF check",
+      "production_composition": "compose.yaml api -> Bearer/Cookie auth + same-origin CSRF + WS subprotocol ticket",
+      "test_file": "backend/tests/test_command_authority.py",
+      "test_ids": [
+        "test_command_grant_binds_exact_recipe_argv_and_test_id",
+        "test_command_receipt_withholds_output_and_rejects_tampering",
+        "test_unattested_command_execution_is_unavailable_in_production"
+      ],
+      "test_execution_status": "STATIC_EXISTENCE_ONLY",
+      "requirement_ids": [
+        "AUTH-001",
+        "AUTH-002",
+        "AUTH-003",
+        "AUTH-004"
+      ],
+      "clean_verified_requirement_ids": [
+        "AUTH-003",
+        "AUTH-004"
+      ],
+      "finding_overlaps": {
+        "AUTH-001": [
+          "SPEC-GAP-0109"
+        ],
+        "AUTH-002": [
+          "SPEC-GAP-0109"
+        ]
+      },
+      "audited_commit": "64cc9948cdb4f5ebab8084e2358809a7da663ceb"
+    },
+    {
+      "evidence_id": "VER-R12-003",
+      "source_audit": "r12_security_infra_audit.json",
+      "area": "Sentinel Permit Authority & Trusted Egress Forward Proxy (SSRF / DNS-Rebinding Defense)",
+      "file_path": "backend/packages/sentinel/src/aiagent_sentinel/egress.py",
+      "line_start": 46,
+      "line_end": 365,
+      "symbol": "EgressProxy",
+      "caller": "compose.yaml sentinel service (port 3128 / 7103)",
+      "callee": "authority.EgressConfig.from_json + vet_addresses + single-use HMAC permits + egress_http.py denial proofs",
+      "production_composition": "compose.yaml sentinel (only service attached to egress network)",
+      "test_file": "backend/tests/test_sentinel_egress.py",
+      "test_ids": [
+        "test_private_and_special_addresses_blocked",
+        "test_public_addresses_allowed",
+        "test_bad_hostnames_rejected",
+        "test_one_private_answer_rejects_whole_destination",
+        "test_allow_private_forbidden_in_production",
+        "test_permit_allows_bound_destination_once",
+        "test_permit_single_use",
+        "test_revocation_or_cancel_after_permit_blocks_send"
+      ],
+      "test_execution_status": "PRIOR_CI_RECORDED",
+      "requirement_ids": [
+        "SENT-001",
+        "SENT-002",
+        "EGR-001",
+        "EGR-002",
+        "EGR-003",
+        "DEP-008"
+      ],
+      "clean_verified_requirement_ids": [
+        "SENT-001",
+        "SENT-002",
+        "EGR-002",
+        "EGR-003",
+        "DEP-008"
+      ],
+      "finding_overlaps": {
+        "EGR-001": [
+          "SPEC-GAP-0108"
+        ]
+      },
+      "audited_commit": "64cc9948cdb4f5ebab8084e2358809a7da663ceb"
+    },
+    {
+      "evidence_id": "VER-R12-004",
+      "source_audit": "r12_security_infra_audit.json",
+      "area": "Docker-First Isolation Attestation & Live Runtime Admission Control",
+      "file_path": "backend/packages/core/src/aiagent_core/config.py",
+      "line_start": 322,
+      "line_end": 454,
+      "symbol": "verify_isolation_attestation",
+      "caller": "api, worker, model-gateway, tool-gateway, sentinel, relay startup & admission gates",
+      "callee": "config.{verify_isolation_attestation, check_untrusted_admission_allowed, require_untrusted_admission}",
+      "production_composition": "Every production container mounts /run/aiagent/attestation:ro and verifies Ed25519 signature + generation floor",
+      "test_file": "backend/tests/test_docker_first_optimization.py",
+      "test_ids": [
+        "test_canonical_docker_first_resource_profile_aliases",
+        "test_on_demand_browser_manager_isolation_takeover_protection_and_idle_zero",
+        "test_browser_worker_on_demand_wiring_idle_reap_and_shutdown",
+        "test_lazy_memory_cache_and_extraction_dedup",
+        "test_mem0_adapter_lazy_init_bounded_cache_and_invalidation",
+        "test_managed_mem0_extraction_dedup_and_hybrid_cache_wiring",
+        "test_sandbox_lifecycle_manager_env_lease_and_expired_reap",
+        "test_in_process_microbenchmark_classification_and_no_fabricated_llm_fields"
+      ],
+      "test_execution_status": "PRIOR_CI_RECORDED",
+      "requirement_ids": [
+        "CELL-001",
+        "DEP-001",
+        "DEP-002"
+      ],
+      "clean_verified_requirement_ids": [
+        "DEP-002"
+      ],
+      "finding_overlaps": {
+        "CELL-001": [
+          "SPEC-GAP-0111"
+        ],
+        "DEP-001": [
+          "SPEC-GAP-0106",
+          "SPEC-GAP-0107",
+          "SPEC-GAP-0108",
+          "SPEC-GAP-0111"
+        ]
+      },
+      "audited_commit": "64cc9948cdb4f5ebab8084e2358809a7da663ceb"
+    },
+    {
+      "evidence_id": "VER-R12-005",
+      "source_audit": "r12_security_infra_audit.json",
+      "area": "Untrusted Execution Cell Isolation & Seccomp/Cgroup Hardening",
+      "file_path": "backend/packages/sandbox/src/aiagent_sandbox/supervisor.py",
+      "line_start": 1512,
+      "line_end": 1562,
+      "symbol": "main",
+      "caller": "compose.yaml cell service (lines 318-347)",
+      "callee": "deploy/docker/seccomp-cell.json + Landlock + cgroup v2 delegation + HMAC RPC",
+      "production_composition": "compose.yaml cell on internal sandbox-rpc network (no DB, no Internet, no secrets)",
+      "test_file": "backend/packages/sandbox/tests/test_git_worker_rpc.py",
+      "test_ids": [
+        "test_local_git_cas_guard_serializes_watchdog_cancellation",
+        "test_read_only_python_projection_worker_stream_is_source_and_scope_bound",
+        "test_real_socket_git_worker_uses_scoped_grant_and_durable_journal"
+      ],
+      "test_execution_status": "STATIC_EXISTENCE_ONLY",
+      "requirement_ids": [
+        "CELL-001",
+        "CELL-002",
+        "SBOX-001",
+        "SBOX-002"
+      ],
+      "clean_verified_requirement_ids": [
+        "CELL-002",
+        "SBOX-002"
+      ],
+      "finding_overlaps": {
+        "CELL-001": [
+          "SPEC-GAP-0111"
+        ],
+        "SBOX-001": [
+          "SPEC-GAP-0108"
+        ]
+      },
+      "audited_commit": "64cc9948cdb4f5ebab8084e2358809a7da663ceb"
+    },
+    {
+      "evidence_id": "VER-R12-006",
+      "source_audit": "r12_security_infra_audit.json",
+      "area": "Stream Privacy Gate & Secret-Free Audit Trail",
+      "file_path": "backend/packages/gateways/src/aiagent_gateways/privacy.py",
+      "line_start": 37,
+      "line_end": 112,
+      "symbol": "StreamPrivacyGate",
+      "caller": "model_gateway.py & aiagent_core.audit.record_audit",
+      "callee": "StreamPrivacyGate secret masking + audit.py _FORBIDDEN_DETAIL_KEYS / _SECRET_VALUE_RE",
+      "production_composition": "compose.yaml model-gateway + all services writing to agent.audit_records",
+      "test_file": "backend/tests/test_gateways.py",
+      "test_ids": [
+        "test_rpc_rejects_wrong_key_unknown_caller_replay_and_acl",
+        "test_rpc_tampered_body_rejected",
+        "test_model_admission_fence_goal_tenant_cancel",
+        "test_model_gateway_rejects_expired_run_lease",
+        "test_model_policy_surface_and_consent",
+        "test_model_budget_exhaustion",
+        "test_token_estimate_includes_system_prompt_and_tool_schemas",
+        "test_token_estimate_uses_routed_provider_models"
+      ],
+      "test_execution_status": "STATIC_EXISTENCE_ONLY",
+      "requirement_ids": [
+        "PRIV-002",
+        "PRIV-010",
+        "INJ-013",
+        "OBS-003",
+        "OBS-014",
+        "DEP-007"
+      ],
+      "clean_verified_requirement_ids": [
+        "PRIV-002",
+        "PRIV-010",
+        "INJ-013",
+        "OBS-003",
+        "OBS-014",
+        "DEP-007"
+      ],
+      "finding_overlaps": {},
+      "audited_commit": "64cc9948cdb4f5ebab8084e2358809a7da663ceb"
+    },
+    {
+      "evidence_id": "VER-R12-007",
+      "source_audit": "r12_security_infra_audit.json",
+      "area": "Transactional Outbox Fencing & File-Mounted Secrets Enforcement in Production",
+      "file_path": "backend/packages/core/src/aiagent_core/relay.py",
+      "line_start": 33,
+      "line_end": 105,
+      "symbol": "OutboxRelay",
+      "caller": "aiagent_core.relay_main.main_async & aiagent_core.config.secret (config.py:92-111)",
+      "callee": "PostgreSQL FOR UPDATE SKIP LOCKED + relay_lease_epoch + restore_incarnation + <NAME>_FILE enforcement",
+      "production_composition": "compose.yaml relay + all production services enforcing _FILE secrets",
+      "test_file": "backend/tests/test_queue_outbox_scheduler.py",
+      "test_ids": [
+        "test_enqueue_dedupe_and_allowlist",
+        "test_attempt_fence_stale_ack_is_noop",
+        "test_heartbeat_prevents_redelivery",
+        "test_retry_backoff_then_dead_letter",
+        "test_non_retryable_goes_to_dlq_immediately",
+        "test_worker_kill_redelivery_and_poison_quarantine",
+        "test_pause_resume_and_cancel",
+        "test_concurrent_workers_each_job_once"
+      ],
+      "test_execution_status": "PRIOR_CI_RECORDED",
+      "requirement_ids": [
+        "JQ-001",
+        "REC-006",
+        "REC-007",
+        "REC-008",
+        "REC-017",
+        "DEP-007",
+        "PRIV-002"
+      ],
+      "clean_verified_requirement_ids": [
+        "REC-006",
+        "REC-008",
+        "REC-017",
+        "DEP-007",
+        "PRIV-002"
+      ],
+      "finding_overlaps": {
+        "JQ-001": [
+          "SPEC-GAP-0112"
+        ],
+        "REC-007": [
+          "SPEC-GAP-0111",
+          "SPEC-GAP-0112"
+        ]
+      },
+      "audited_commit": "64cc9948cdb4f5ebab8084e2358809a7da663ceb"
+    }
+  ]
+}

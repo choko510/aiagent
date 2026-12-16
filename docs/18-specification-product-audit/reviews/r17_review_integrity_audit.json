@@ -1,0 +1,566 @@
+{
+  "task_id": "R17-05",
+  "title": "Independent Review Integrity & P0 SPEC-GAP-0107 Deep Verification",
+  "audited_commit": "64cc9948cdb4f5ebab8084e2358809a7da663ceb",
+  "branch": "audit/spec-to-product-exhaustive",
+  "review_integrity_checks": {
+    "total_findings": 116,
+    "total_review_records_in_review_results": 184,
+    "individual_reviewer_counts": {
+      "reviewer-a": 57,
+      "reviewer-b": 58,
+      "reviewer-c": 69
+    },
+    "individual_sum_matches_review_results": true,
+    "unreviewed_findings_count": 0,
+    "missing_reviewer_id_in_review_results_count": 0,
+    "duplicate_reviewer_ids_per_finding_count": 0,
+    "self_review_violations_count": 0,
+    "p0_p1_with_fewer_than_2_reviewers_count": 0,
+    "verdict_reflection_discrepancies_count": 0,
+    "counterevidence_preservation_failures_count": 0,
+    "rounds_reviewed_by_reviewer": {
+      "reviewer-a": {
+        "R10": 7,
+        "R11": 4,
+        "R12": 5,
+        "R13": 3,
+        "R2": 7,
+        "R3": 10,
+        "R4": 11,
+        "R7": 10
+      },
+      "reviewer-b": {
+        "R3": 5,
+        "R4": 7,
+        "R5": 10,
+        "R6": 11,
+        "R7": 7,
+        "R8": 8,
+        "R9": 10
+      },
+      "reviewer-c": {
+        "R10": 11,
+        "R11": 9,
+        "R12": 10,
+        "R13": 4,
+        "R2": 12,
+        "R5": 6,
+        "R6": 6,
+        "R8": 4,
+        "R9": 7
+      }
+    },
+    "reviewer_severity_splits_count": 6,
+    "all_splits_consistently_followed_primary": true,
+    "reviewer_severity_splits": [
+      {
+        "finding_id": "SPEC-GAP-0036",
+        "source_round": "R5",
+        "final_severity": "P2",
+        "primary_reviewer": "reviewer-b",
+        "primary_recommended_severity": "P2",
+        "reviewer_severities": {
+          "reviewer-b": "P2",
+          "reviewer-c": "P1"
+        },
+        "verdicts": {
+          "reviewer-b": "MODIFIED_SEVERITY",
+          "reviewer-c": "CONFIRMED"
+        },
+        "followed_primary": true
+      },
+      {
+        "finding_id": "SPEC-GAP-0058",
+        "source_round": "R7",
+        "final_severity": "P1",
+        "primary_reviewer": "reviewer-a",
+        "primary_recommended_severity": "P1",
+        "reviewer_severities": {
+          "reviewer-a": "P1",
+          "reviewer-b": "P2"
+        },
+        "verdicts": {
+          "reviewer-a": "RECLASSIFIED_IN_OPEN_PR",
+          "reviewer-b": "RECLASSIFIED_IN_OPEN_PR"
+        },
+        "followed_primary": true
+      },
+      {
+        "finding_id": "SPEC-GAP-0059",
+        "source_round": "R7",
+        "final_severity": "P1",
+        "primary_reviewer": "reviewer-a",
+        "primary_recommended_severity": "P1",
+        "reviewer_severities": {
+          "reviewer-a": "P1",
+          "reviewer-b": "P2"
+        },
+        "verdicts": {
+          "reviewer-a": "CONFIRMED",
+          "reviewer-b": "MODIFIED_SEVERITY"
+        },
+        "followed_primary": true
+      },
+      {
+        "finding_id": "SPEC-GAP-0078",
+        "source_round": "R9",
+        "final_severity": "P1",
+        "primary_reviewer": "reviewer-b",
+        "primary_recommended_severity": "P1",
+        "reviewer_severities": {
+          "reviewer-b": "P1",
+          "reviewer-c": "P2"
+        },
+        "verdicts": {
+          "reviewer-b": "CONFIRMED",
+          "reviewer-c": "MODIFIED_SEVERITY"
+        },
+        "followed_primary": true
+      },
+      {
+        "finding_id": "SPEC-GAP-0086",
+        "source_round": "R10",
+        "final_severity": "P2",
+        "primary_reviewer": "reviewer-c",
+        "primary_recommended_severity": "P2",
+        "reviewer_severities": {
+          "reviewer-a": "P1",
+          "reviewer-c": "P2"
+        },
+        "verdicts": {
+          "reviewer-a": "CONFIRMED",
+          "reviewer-c": "MODIFIED_SEVERITY"
+        },
+        "followed_primary": true
+      },
+      {
+        "finding_id": "SPEC-GAP-0103",
+        "source_round": "R12",
+        "final_severity": "P2",
+        "primary_reviewer": "reviewer-c",
+        "primary_recommended_severity": "P2",
+        "reviewer_severities": {
+          "reviewer-a": "P0",
+          "reviewer-c": "P2"
+        },
+        "verdicts": {
+          "reviewer-a": "MODIFIED_SEVERITY",
+          "reviewer-c": "MODIFIED_SEVERITY"
+        },
+        "followed_primary": true
+      }
+    ],
+    "spec_status_override_not_applied_count": 3,
+    "spec_status_override_not_applied": [
+      {
+        "finding_id": "SPEC-GAP-0059",
+        "source_round": "R7",
+        "findings_spec_status": "ACTIVE_REQUIRED",
+        "reviewer_recommended_spec_status": {
+          "reviewer-b": "DEFERRED"
+        }
+      },
+      {
+        "finding_id": "SPEC-GAP-0103",
+        "source_round": "R12",
+        "findings_spec_status": "MUST",
+        "reviewer_recommended_spec_status": {
+          "reviewer-a": "ACTIVE_REQUIRED"
+        }
+      },
+      {
+        "finding_id": "SPEC-GAP-0107",
+        "source_round": "R12",
+        "findings_spec_status": "MUST",
+        "reviewer_recommended_spec_status": {
+          "reviewer-a": "ACTIVE_REQUIRED"
+        }
+      }
+    ],
+    "non_canonical_enum_findings_count": 30,
+    "non_canonical_enum_counts_by_round": {
+      "R2": 11,
+      "R11": 9,
+      "R12": 10
+    },
+    "non_canonical_enum_findings": [
+      {
+        "finding_id": "SPEC-GAP-0001",
+        "source_round": "R2",
+        "non_canonical_fields": {
+          "implementation_status": "STUB_OR_MOCK",
+          "reachability_status": "GATED_OFF"
+        }
+      },
+      {
+        "finding_id": "SPEC-GAP-0002",
+        "source_round": "R2",
+        "non_canonical_fields": {
+          "implementation_status": "STUB_OR_MOCK"
+        }
+      },
+      {
+        "finding_id": "SPEC-GAP-0003",
+        "source_round": "R2",
+        "non_canonical_fields": {
+          "implementation_status": "STUB_OR_MOCK"
+        }
+      },
+      {
+        "finding_id": "SPEC-GAP-0004",
+        "source_round": "R2",
+        "non_canonical_fields": {
+          "implementation_status": "NOT_IMPLEMENTED",
+          "verification_status": "NOT_VERIFIED"
+        }
+      },
+      {
+        "finding_id": "SPEC-GAP-0005",
+        "source_round": "R2",
+        "non_canonical_fields": {
+          "implementation_status": "PARTIAL",
+          "reachability_status": "REACHABLE_FAILS_IN_CONTAINER",
+          "verification_status": "NOT_VERIFIED"
+        }
+      },
+      {
+        "finding_id": "SPEC-GAP-0006",
+        "source_round": "R2",
+        "non_canonical_fields": {
+          "implementation_status": "PARTIAL",
+          "reachability_status": "REACHABLE_FAILS_IN_CONTAINER"
+        }
+      },
+      {
+        "finding_id": "SPEC-GAP-0007",
+        "source_round": "R2",
+        "non_canonical_fields": {
+          "implementation_status": "NOT_IMPLEMENTED",
+          "verification_status": "NOT_VERIFIED"
+        }
+      },
+      {
+        "finding_id": "SPEC-GAP-0008",
+        "source_round": "R2",
+        "non_canonical_fields": {
+          "implementation_status": "PARTIAL",
+          "reachability_status": "REACHABLE_FAILS_IN_CONTAINER"
+        }
+      },
+      {
+        "finding_id": "SPEC-GAP-0010",
+        "source_round": "R2",
+        "non_canonical_fields": {
+          "implementation_status": "PARTIAL",
+          "reachability_status": "GATED_OFF"
+        }
+      },
+      {
+        "finding_id": "SPEC-GAP-0011",
+        "source_round": "R2",
+        "non_canonical_fields": {
+          "implementation_status": "PARTIAL",
+          "reachability_status": "REQUIRES_EXTERNAL_CONFIG"
+        }
+      },
+      {
+        "finding_id": "SPEC-GAP-0012",
+        "source_round": "R2",
+        "non_canonical_fields": {
+          "implementation_status": "PARTIAL",
+          "reachability_status": "UNUSED_EXTRA",
+          "verification_status": "NOT_VERIFIED"
+        }
+      },
+      {
+        "finding_id": "SPEC-GAP-0094",
+        "source_round": "R11",
+        "non_canonical_fields": {
+          "implementation_status": "IMPLEMENTED_DEV_ONLY",
+          "verification_status": "INTEGRATION_TESTED_NON_PROD"
+        }
+      },
+      {
+        "finding_id": "SPEC-GAP-0095",
+        "source_round": "R11",
+        "non_canonical_fields": {
+          "reachability_status": "UNREACHABLE_FROM_RUNTIME",
+          "verification_status": "UNIT_TEST_ONLY"
+        }
+      },
+      {
+        "finding_id": "SPEC-GAP-0096",
+        "source_round": "R11",
+        "non_canonical_fields": {
+          "implementation_status": "PARTIALLY_WIRED",
+          "reachability_status": "UNREACHABLE_FROM_WSS_GATEWAY",
+          "verification_status": "UNIT_TEST_ONLY"
+        }
+      },
+      {
+        "finding_id": "SPEC-GAP-0097",
+        "source_round": "R11",
+        "non_canonical_fields": {
+          "implementation_status": "MISSING_PACKAGING_WIRING",
+          "reachability_status": "UNREACHABLE_IN_PROD_COMPOSE",
+          "verification_status": "UNVERIFIED_IN_PROD_COMPOSE"
+        }
+      },
+      {
+        "finding_id": "SPEC-GAP-0098",
+        "source_round": "R11",
+        "non_canonical_fields": {
+          "implementation_status": "IMPLEMENTED_DEV_ONLY",
+          "verification_status": "UNIT_AND_DEV_TESTED"
+        }
+      },
+      {
+        "finding_id": "SPEC-GAP-0099",
+        "source_round": "R11",
+        "non_canonical_fields": {
+          "reachability_status": "PLATFORM_BLOCKED_NON_WINDOWS",
+          "verification_status": "FAIL_CLOSED_TESTED"
+        }
+      },
+      {
+        "finding_id": "SPEC-GAP-0100",
+        "source_round": "R11",
+        "non_canonical_fields": {
+          "implementation_status": "INITIALIZED_ONLY",
+          "reachability_status": "DEAD_FIELD",
+          "verification_status": "UNIT_TEST_ONLY"
+        }
+      },
+      {
+        "finding_id": "SPEC-GAP-0101",
+        "source_round": "R11",
+        "non_canonical_fields": {
+          "implementation_status": "DOC_AND_CONFIG_DRIFT",
+          "reachability_status": "OPERATOR_CONFUSION",
+          "verification_status": "STATIC_INSPECTION"
+        }
+      },
+      {
+        "finding_id": "SPEC-GAP-0102",
+        "source_round": "R11",
+        "non_canonical_fields": {
+          "implementation_status": "SIMULATOR_DEFAULT_WITH_OPT_IN_REAL_WSS",
+          "reachability_status": "USER_VISIBLE_IN_TAURI"
+        }
+      },
+      {
+        "finding_id": "SPEC-GAP-0103",
+        "source_round": "R12",
+        "non_canonical_fields": {
+          "specification_status": "MUST",
+          "verification_status": "CONFIRMED",
+          "branch_status": "PRESENT_ON_HEAD"
+        }
+      },
+      {
+        "finding_id": "SPEC-GAP-0104",
+        "source_round": "R12",
+        "non_canonical_fields": {
+          "specification_status": "MUST",
+          "implementation_status": "NOT_IMPLEMENTED",
+          "verification_status": "CONFIRMED",
+          "branch_status": "PRESENT_ON_HEAD"
+        }
+      },
+      {
+        "finding_id": "SPEC-GAP-0105",
+        "source_round": "R12",
+        "non_canonical_fields": {
+          "specification_status": "MUST",
+          "reachability_status": "NOT_WIRED",
+          "verification_status": "CONFIRMED",
+          "branch_status": "PRESENT_ON_HEAD"
+        }
+      },
+      {
+        "finding_id": "SPEC-GAP-0106",
+        "source_round": "R12",
+        "non_canonical_fields": {
+          "specification_status": "MUST",
+          "verification_status": "CONFIRMED",
+          "branch_status": "PRESENT_ON_HEAD"
+        }
+      },
+      {
+        "finding_id": "SPEC-GAP-0107",
+        "source_round": "R12",
+        "non_canonical_fields": {
+          "specification_status": "MUST",
+          "verification_status": "CONFIRMED",
+          "branch_status": "PRESENT_ON_HEAD"
+        }
+      },
+      {
+        "finding_id": "SPEC-GAP-0108",
+        "source_round": "R12",
+        "non_canonical_fields": {
+          "specification_status": "MUST",
+          "verification_status": "CONFIRMED",
+          "branch_status": "PRESENT_ON_HEAD"
+        }
+      },
+      {
+        "finding_id": "SPEC-GAP-0109",
+        "source_round": "R12",
+        "non_canonical_fields": {
+          "specification_status": "MUST",
+          "verification_status": "CONFIRMED",
+          "branch_status": "PRESENT_ON_HEAD"
+        }
+      },
+      {
+        "finding_id": "SPEC-GAP-0110",
+        "source_round": "R12",
+        "non_canonical_fields": {
+          "specification_status": "MUST",
+          "verification_status": "CONFIRMED",
+          "branch_status": "PRESENT_ON_HEAD"
+        }
+      },
+      {
+        "finding_id": "SPEC-GAP-0111",
+        "source_round": "R12",
+        "non_canonical_fields": {
+          "specification_status": "MUST",
+          "verification_status": "CONFIRMED",
+          "branch_status": "PRESENT_ON_HEAD"
+        }
+      },
+      {
+        "finding_id": "SPEC-GAP-0112",
+        "source_round": "R12",
+        "non_canonical_fields": {
+          "specification_status": "MUST",
+          "verification_status": "CONFIRMED",
+          "branch_status": "PRESENT_ON_HEAD"
+        }
+      }
+    ]
+  },
+  "p0_spec_gap_0107_deep_verification": {
+    "finding_id": "SPEC-GAP-0107",
+    "verdict": "CONFIRMED_P0",
+    "audited_commit": "64cc9948cdb4f5ebab8084e2358809a7da663ceb",
+    "production_guard_present_anywhere_in_call_chain": false,
+    "fault_switch_definitions": [
+      {
+        "file": "backend/packages/core/src/aiagent_core/relay.py",
+        "lines": "28-30",
+        "symbol": "_fault(point: str)",
+        "mechanism": "if point in os.environ.get('AIAGENT_FAULT', '').split(','): os._exit(137)",
+        "affected_daemon": "outbox-relay (OutboxRelay)",
+        "call_sites": [
+          {
+            "file": "backend/packages/core/src/aiagent_core/relay.py",
+            "line": 93,
+            "point": "relay_after_claim"
+          },
+          {
+            "file": "backend/packages/core/src/aiagent_core/relay.py",
+            "line": 102,
+            "point": "relay_after_publish"
+          }
+        ]
+      },
+      {
+        "file": "backend/packages/gateways/src/aiagent_gateways/model_gateway.py",
+        "lines": "184-186",
+        "symbol": "fault(point: str)",
+        "mechanism": "if point in os.environ.get('AIAGENT_FAULT', '').split(','): os._exit(137)",
+        "affected_daemon": "model-gateway (ModelGateway)",
+        "call_sites": [
+          {
+            "file": "backend/packages/gateways/src/aiagent_gateways/model_gateway.py",
+            "line": 1030,
+            "point": "model_after_response"
+          },
+          {
+            "file": "backend/packages/gateways/src/aiagent_gateways/model_gateway.py",
+            "line": 1464,
+            "point": "context_after_admit"
+          },
+          {
+            "file": "backend/packages/gateways/src/aiagent_gateways/model_gateway.py",
+            "line": 1467,
+            "point": "context_after_provider"
+          }
+        ]
+      },
+      {
+        "file": "backend/packages/gateways/src/aiagent_gateways/tool_gateway.py",
+        "lines": "89-91",
+        "symbol": "fault(point: str)",
+        "mechanism": "if point in os.environ.get('AIAGENT_FAULT', '').split(','): os._exit(137)",
+        "affected_daemon": "tool-gateway (ToolGateway)",
+        "call_sites": [
+          {
+            "file": "backend/packages/gateways/src/aiagent_gateways/tool_gateway.py",
+            "line": 2285,
+            "point": "gateway_before_send"
+          },
+          {
+            "file": "backend/packages/gateways/src/aiagent_gateways/tool_gateway.py",
+            "line": 2312,
+            "point": "gateway_after_send"
+          }
+        ]
+      },
+      {
+        "file": "backend/packages/runtime/src/aiagent_runtime/agent.py",
+        "lines": "81-84",
+        "symbol": "fault(point: str)",
+        "mechanism": "if point in os.environ.get('AIAGENT_FAULT', '').split(','): os._exit(137)",
+        "affected_daemon": "runtime-worker (RuntimeWorker / DeepAgentsRuntime / agent)",
+        "call_sites": [
+          {
+            "file": "backend/packages/runtime/src/aiagent_runtime/agent.py",
+            "line": 204,
+            "point": "runtime_after_model"
+          },
+          {
+            "file": "backend/packages/runtime/src/aiagent_runtime/agent.py",
+            "line": 334,
+            "point": "after_tool_ack:{name}"
+          },
+          {
+            "file": "backend/packages/runtime/src/aiagent_runtime/adapter.py",
+            "line": 501,
+            "point": "before_segment_return"
+          },
+          {
+            "file": "backend/packages/runtime/src/aiagent_runtime/worker.py",
+            "line": 223,
+            "point": "worker_after_claim"
+          },
+          {
+            "file": "backend/packages/runtime/src/aiagent_runtime/worker.py",
+            "line": 306,
+            "point": "worker_before_ack"
+          },
+          {
+            "file": "backend/packages/runtime/src/aiagent_runtime/worker.py",
+            "line": 773,
+            "point": "worker_before_finish"
+          }
+        ]
+      }
+    ],
+    "total_fault_definitions": 4,
+    "total_live_kill_points": 13,
+    "non_fault_os_exit_occurrences_verified_benign": [
+      "backend/packages/core/src/aiagent_core/docker_attestation.py:1174,1304,1483 (embedded helper script strings)",
+      "backend/packages/sandbox/src/aiagent_sandbox/supervisor.py:66..148,613..656 (forked sandbox child launcher / fail-closed namespace/seccomp child exit)",
+      "backend/packages/sandbox/tests/fixtures/serve_git_worker.py:22 (test fixture only)"
+    ],
+    "trigger_conditions": "Any container env, .env file, orchestration config, or inherited process environment setting AIAGENT_FAULT to a comma-separated list matching any of the 13 named kill points immediately invokes os._exit(137) under AIAGENT_PROFILE=production. Zero env stripping or profile checks exist in backend/packages/core/src/aiagent_core/config.py, deploy/compose/compose.yaml, or any daemon entrypoint.",
+    "blast_radius": "Immediate ungraceful SIGKILL-equivalent termination (exit code 137) of OutboxRelay, ModelGateway, ToolGateway, and RuntimeWorker processes across all tenants served by the daemon\u2014bypassing Python finally blocks, DB connection pool teardown, graceful shutdown handlers, lease release, and in-flight side-effect reconciliation, deliberately stranding tool intents in SENDING/UNKNOWN state (gateway_after_send) or leaving committed model responses uncheckpointed (model_after_response).",
+    "p0_justification": "Meets P0 criteria (critical production availability, safety, and operational integrity): a test-only process-termination backdoor is live in production across all 4 core backend daemons with 13 trigger points and zero config.profile() != 'production' guard.",
+    "recommended_remediation": "Guard all four fault()/_fault() helpers with `if config.profile() == 'production': return` (or require explicit non-production `AIAGENT_PROFILE == 'test'`), and reject startup in `config.py` if `AIAGENT_FAULT` is non-empty when `AIAGENT_PROFILE == 'production'`."
+  }
+}

@@ -1,0 +1,155 @@
+{
+  "reviewer_id": "reviewer-c",
+  "audited_commit": "64cc9948cdb4f5ebab8084e2358809a7da663ceb",
+  "generated_at": "2026-12-10T17:42:52.684524+00:00",
+  "safety_attestation": "All commands were read-only local repository inspections; zero product files were modified, zero external paid APIs or production databases were contacted.",
+  "checks": [
+    {
+      "id": "REPRO-C-01",
+      "finding_ids": [
+        "SPEC-GAP-0107"
+      ],
+      "purpose": "Verify whether AIAGENT_FAULT -> os._exit(137) is unguarded in production modules",
+      "command": "grep -rn -A3 'AIAGENT_FAULT' backend/packages/ | grep -v '/tests/'",
+      "exit_code": 0,
+      "stdout": "backend/packages/core/src/aiagent_core/relay.py:29:    if point in os.environ.get(\"AIAGENT_FAULT\", \"\").split(\",\"):\nbackend/packages/core/src/aiagent_core/relay.py-30-        os._exit(137)\nbackend/packages/core/src/aiagent_core/relay.py-31-\nbackend/packages/core/src/aiagent_core/relay.py-32-\n--\nbackend/packages/gateways/src/aiagent_gateways/model_gateway.py:185:    if point in os.environ.get(\"AIAGENT_FAULT\", \"\").split(\",\"):\nbackend/packages/gateways/src/aiagent_gateways/model_gateway.py-186-        os._exit(137)\nbackend/packages/gateways/src/aiagent_gateways/model_gateway.py-187-\nbackend/packages/gateways/src/aiagent_gateways/model_gateway.py-188-\n--\nbackend/packages/gateways/src/aiagent_gateways/tool_gateway.py:90:    if point in os.environ.get(\"AIAGENT_FAULT\", \"\").split(\",\"):\nbackend/packages/gateways/src/aiagent_gateways/tool_gateway.py-91-        os._exit(137)\nbackend/packages/gateways/src/aiagent_gateways/tool_gateway.py-92-\nbackend/packages/gateways/src/aiagent_gateways/tool_gateway.py-93-\n--\nbackend/packages/runtime/src/aiagent_runtime/agent.py:82:    \"\"\"Fault injection: abrupt process death (like SIGKILL/OOM) at a named point. AIAGENT_FAULT=p1,p2.\"\"\"\nbackend/packages/runtime/src/aiagent_runtime/agent.py:83:    if point in os.environ.get(\"AIAGENT_FAULT\", \"\").split(\",\"):\nbackend/packages/runtime/src/aiagent_runtime/agent.py-84-        os._exit(137)\nbackend/packages/runtime/src/aiagent_runtime/agent.py-85-\nbackend/packages/runtime/src/aiagent_runtime/agent.py-86-",
+      "stderr": "",
+      "observation": "Unguarded os._exit(137) triggered by AIAGENT_FAULT env var in 4 production modules (relay.py:28-30, model_gateway.py:184-186, tool_gateway.py:89-91, agent.py:81-84) with zero profile=='test' check. Escalated to P0."
+    },
+    {
+      "id": "REPRO-C-02",
+      "finding_ids": [
+        "SPEC-GAP-0103"
+      ],
+      "purpose": "Verify whether missing model pricing is fail-closed in production (require_known_rates) vs $0/free bypass",
+      "command": "nl -ba backend/packages/gateways/src/aiagent_gateways/model_gateway.py | sed -n '418,430p;580,606p;625,638p'",
+      "exit_code": 0,
+      "stdout": "418\t        )\n   419\t        self.catalog = catalog if catalog is not None else _default_catalog(providers, routes)\n   420\t        self.require_known_rates = (\n   421\t            bool(require_known_rates)\n   422\t            if require_known_rates is not None\n   423\t            else (\n   424\t                config.profile() == \"production\"\n   425\t                or os.environ.get(\"AIAGENT_MODEL_REQUIRE_KNOWN_RATES\", \"\").strip() == \"1\"\n   426\t            )\n   427\t        )\n   428\t        self.require_provider_hard_cap = bool(require_provider_hard_cap) or (\n   429\t            os.environ.get(\"AIAGENT_MODEL_REQUIRE_PROVIDER_HARD_CAP\", \"\").strip() == \"1\"\n   430\t        )\n   580\t            return \"MODEL_DISABLED\"\n   581\t        rate = self.catalog.resolve_rate(req.model, route, self.route_rates)\n   582\t        req_known = self.require_known_rates or (entry.require_known_rate if entry is not None else False)\n   583\t        req_hard_cap = self.require_provider_hard_cap or (\n   584\t            entry.require_provider_hard_cap if entry is not None else False\n   585\t        )\n   586\t        rej = route_rejection_reason(\n   587\t            route,\n   588\t            self.providers,\n   589\t            self.consent,\n   590\t            tenant_id=req.claim.tenant_id,\n   591\t            requires_tools=bool(req.tools),\n   592\t            context_chars=msg_chars,\n   593\t            requires_structured_output=req.require_structured_output,\n   594\t            requires_image=req.require_image,\n   595\t            requires_reasoning=req.require_reasoning\n   596\t            or req.reasoning_effort is not None\n   597\t            or req.thinking_budget_tokens is not None,\n   598\t            requested_max_output_tokens=req.max_output_tokens,\n   599\t            route_rate=rate,\n   600\t            require_known_rates=req_known,\n   601\t            require_provider_hard_cap=req_hard_cap,\n   602\t        )\n   603\t        if rej is not None:\n   604\t            return rej\n   605\t        provider = self.providers[route.provider]\n   606\t        cap = resolve_route_capability(route, provider)\n   625\t        effective_run_limit = min(limits) if limits else None\n   626\t        if effective_run_limit is None and self.daily_micro_usd_limit is None:\n   627\t            return False\n   628\t        rate = self.catalog.resolve_rate(req.model, route, self.route_rates)\n   629\t        if rate is None:\n   630\t            return False\n   631\t        out_bound = self._effective_output_bound(req)\n   632\t        ",
+      "stderr": "",
+      "observation": "model_gateway.py:420-427 sets require_known_rates=True by default in production; router.py:165-166 rejects unpriced external routes with PRICE_UNKNOWN before _cost_budget_exceeded(). Fail-open $0 bug only affects non-production profiles, external_recipient=False local routes, or missing post-call token counts. Downgraded P1 -> P2."
+    },
+    {
+      "id": "REPRO-C-03",
+      "finding_ids": [
+        "SPEC-GAP-0115",
+        "SPEC-GAP-0037",
+        "SPEC-GAP-0039",
+        "SPEC-GAP-0044",
+        "SPEC-GAP-0066",
+        "SPEC-GAP-0074",
+        "SPEC-GAP-0094",
+        "SPEC-GAP-0098"
+      ],
+      "purpose": "Inventory all *_PRODUCTION_DISABLED hard-blocks across backend/packages/",
+      "command": "grep -rn 'PRODUCTION_DISABLED' backend/packages/ | grep -v '/tests/'",
+      "exit_code": 0,
+      "stdout": "backend/packages/api/src/aiagent_api/browser_observe_routes.py:1019:            return False, \"BROWSER_LIVE_OBSERVE_PRODUCTION_DISABLED\"\nbackend/packages/api/src/aiagent_api/change_routes.py:38:        return False, \"CHANGE_INTELLIGENCE_PRODUCTION_DISABLED\"\nbackend/packages/api/src/aiagent_api/marketplace_routes.py:100:        return False, \"MARKETPLACE_PRODUCTION_DISABLED\"\nbackend/packages/api/src/aiagent_api/marketplace_routes.py:1356:            raise HTTPException(503, detail={\"error\": \"MCP_VAULT_PRODUCTION_DISABLED\"})\nbackend/packages/api/src/aiagent_api/marketplace_routes.py:1821:            raise HTTPException(503, detail={\"error\": \"MCP_VAULT_PRODUCTION_DISABLED\"})\nbackend/packages/api/src/aiagent_api/mcp_registry.py:230:        return False, \"MCP_VAULT_PRODUCTION_DISABLED\"\nbackend/packages/api/src/aiagent_api/multimodal_api.py:43:        return JSONResponse({\"detail\": {\"error\": \"MMI_PRODUCTION_DISABLED\"}}, status_code=503)\nbackend/packages/artifact_generation/src/aiagent_artifact_generation/contracts.py:92:        return False, \"ARTGEN_PRODUCTION_DISABLED\"\nbackend/packages/automation/src/aiagent_automation/watch_runner.py:74:        return False, \"WATCH_AUTO_DISPATCH_PRODUCTION_DISABLED\"\nbackend/packages/browser/src/aiagent_browser/live_observe.py:41:        return False, \"BROWSER_LIVE_OBSERVE_PRODUCTION_DISABLED\"\nbackend/packages/connectors/src/aiagent_connectors/service.py:58:        return False, \"CONNECTORS_PRODUCTION_DISABLED\"\nbackend/packages/core/src/aiagent_core/config.py:753:            return False, \"MEMORY_SEMANTIC_PRODUCTION_DISABLED\"\nbackend/packages/core/src/aiagent_core/config.py:792:        return False, \"MEMORY_AUTOSAVE_PRODUCTION_DISABLED\"\nbackend/packages/core/src/aiagent_core/ops.py:1091:            reason=\"WATCH_AUTO_DISPATCH_PRODUCTION_DISABLED\",\nbackend/packages/core/src/aiagent_core/ops.py:1121:            reason=\"EVENT_INGESTION_PRODUCTION_DISABLED\",\nbackend/packages/core/src/aiagent_core/ops.py:1219:        reason=\"DEVICE_PRODUCTION_DISABLED\"\nbackend/packages/event_ingestion/src/aiagent_event_ingestion/contracts.py:111:        return False, \"EVENT_INGESTION_PRODUCTION_DISABLED\"\nbackend/packages/gateways/src/aiagent_gateways/device_executor.py:97:        return False, \"DEVICE_PRODUCTION_DISABLED\"\nbackend/packages/gateways/src/aiagent_gateways/mcp_executor.py:700:        return False, \"MCP_VAULT_PRODUCTION_DISABLED\"\nbackend/packages/gateways/src/aiagent_gateways/memory_indexer.py:326:                raise SafeStop(\"FAKE_EMBE",
+      "stderr": "grep: backend/packages/artifact_generation/src/aiagent_artifact_generation/__pycache__/contracts.cpython-311.pyc: binary file matches\ngrep: backend/packages/core/src/aiagent_core/__pycache__/config.cpython-311.pyc: binary file matches",
+      "observation": "Confirmed 13 distinct backend subsystems unconditionally hard-disabled in production profile across API routes and core domain services."
+    },
+    {
+      "id": "REPRO-C-04",
+      "finding_ids": [
+        "SPEC-GAP-0005",
+        "SPEC-GAP-0006",
+        "SPEC-GAP-0008",
+        "SPEC-GAP-0009",
+        "SPEC-GAP-0010",
+        "SPEC-GAP-0011",
+        "SPEC-GAP-0097"
+      ],
+      "purpose": "Inspect Dockerfiles and compose.yaml vs compose.dev.yaml for missing extras/binaries/rust-web-dist/searxng",
+      "command": "grep -nE 'uv export|tesseract|scip|ntlint|deckcraft|rust-web-dist|searxng' deploy/docker/Dockerfile deploy/docker/Dockerfile.cell deploy/docker/Dockerfile.rust-web deploy/compose/compose.yaml deploy/compose/compose.dev.yaml || true",
+      "exit_code": 0,
+      "stdout": "deploy/docker/Dockerfile:23:RUN uv export --locked --no-dev --no-hashes --no-editable $(for p in ${PACKAGES}; do printf -- \"--package %s \" \"$p\"; done) \\\ndeploy/docker/Dockerfile.rust-web:32:RUN bash /src/client-ui-rs/scripts/build-web-wasm.sh --out-dir /opt/aiagent/rust-web-dist\ndeploy/docker/Dockerfile.rust-web:34:FROM scratch AS rust-web-dist\ndeploy/docker/Dockerfile.rust-web:35:COPY --from=rust-web-builder /opt/aiagent/rust-web-dist /opt/aiagent/rust-web-dist\ndeploy/compose/compose.dev.yaml:18:      AIAGENT_RUST_WEB_DIST_DIR: ${AIAGENT_RUST_WEB_DIST_DIR:-/opt/aiagent/rust-web-dist}\ndeploy/compose/compose.dev.yaml:21:      - \"${AIAGENT_RUST_WEB_DIST_HOST_DIR:-../../client-ui-rs/dist/rust-web}:/opt/aiagent/rust-web-dist:ro\"",
+      "stderr": "",
+      "observation": "Dockerfile uses uv export without --extra pdf (no pdfplumber); Dockerfile.cell omits tesseract-ocr, scip-python, nodejs, ntlint, deckcraft; rust-web-dist is mounted only in compose.dev.yaml and omitted from production compose.yaml alongside searxng."
+    },
+    {
+      "id": "REPRO-C-05",
+      "finding_ids": [
+        "SPEC-GAP-0007",
+        "SPEC-GAP-0104"
+      ],
+      "purpose": "Verify absence of OpenTelemetry SDK, /metrics endpoint, and unwired ObservabilityCostTracer",
+      "command": "grep -rn 'opentelemetry' pyproject.toml backend/packages/*/pyproject.toml 2>/dev/null; grep -rn 'ObservabilityCostTracer' backend/packages/ | grep -v '/tests/'",
+      "exit_code": 0,
+      "stdout": "backend/packages/core/src/aiagent_core/recovery_observability.py:146:class ObservabilityCostTracer:\nbackend/packages/runtime/src/aiagent_runtime/worker.py:25:from aiagent_core.recovery_observability import ObservabilityCostTracer, RestoreIncarnationFence\nbackend/packages/runtime/src/aiagent_runtime/worker.py:62:        self.cost_tracer = ObservabilityCostTracer()",
+      "stderr": "",
+      "observation": "Zero opentelemetry dependencies in pyproject.toml; zero /metrics routes; ObservabilityCostTracer is only instantiated at worker.py:62 with zero method invocations."
+    },
+    {
+      "id": "REPRO-C-06",
+      "finding_ids": [
+        "SPEC-GAP-0001",
+        "SPEC-GAP-0002",
+        "SPEC-GAP-0003"
+      ],
+      "purpose": "Check specification status of Jev, Lightpanda, and Scrapling adapters",
+      "command": "head -n 12 docs/04-web-browser/jev-adapter.md docs/04-web-browser/http-fetch.md",
+      "exit_code": 0,
+      "stdout": "==> docs/04-web-browser/jev-adapter.md <==\n# Jev Judgment Adapter — Detailed Implementation Specification\n\n> Owner CHAT_04 | Path `docs/04-web-browser/jev-adapter.md` | **Draft / [PROVISIONAL]** | Revision 0.1 | Source main b45d4e989998663a00ef09673e69ae1f4191f00d | Research 2026-10-30 JST | Implementation/tests **not run**.\n\n## 0. 結論・採用と却下\nJevはページの次の操作を判断する補助エンジンであり、BrowserSessionのOwnerではない。最新版ソースを確認すると`NavigateOptions.page?: Page`と`transport?: JevTransport`により既存Playwright Pageの注入が可能。これを使ってもJevのinternal navigate loopが勝手にTool approvalを通過しないよう、**読み取り判断と実行権限を分離する境界**を用意する。\n- **採用**: Jevへの既存Page注入をBrowser Worker内に限定し、予算/モデルproviderは有界transportとして渡す。副作用のあるJev内アクションをGatewayで逐次承認できないならread-only/experimentモードのみに制限。\n- **却下**: Jev CLI/MCPの独立Browser起動を同一Sessionとして扱う、injected Pageへcookie seed/録画を指定する、JevのconfidenceをPolicy承認として扱う。\n- **非目標**: BrowserSessionリースや認可の独立実装、認証壁の自動突破、実測していない速度向上の保証。\n\n## 1. 責務 / Scenario\n既存Playwrightの`navigate`は内部ループで複数Actionを起こしうる。現行公開NavigateOptionsの文面からは各actionに外部Approval middlewareを挟める保証がないため、未検証のままfull-navigationをAgentの自由操作に使用しない。副作用を持つactionは04-04の明示コマンドとして再表現しGatewayで再承認する。\n\n==> docs/04-web-browser/http-fetch.md <==\n# Safe HTTP Fetch — Detailed Implementation Specification\n\n> Owner: CHAT_04 | Canonical path: `docs/04-web-browser/http-fetch.md` | Status **Draft / PROVISIONAL** | Revision 0.1 | Research date 2026-10-30 JST | Source main `b45d4e989998663a00ef09673e69ae1f4191f00d`  \n> Dependencies: Search Router / CHAT_03 Tool Gateway / CHAT_09 network-egress-and-ssrf / CHAT_10 Artifact Store / CHAT_13 change-intelligence. **Implementation and application tests not run.**\n\n## 0. 結論と採用案\n\nWeb調査では、検索候補URLの取得が最も広いネットワーク侵入面になる。**Redirectごとに送信先を再評価し、DNS解決結果と実接続先を一致させる**。Fetcherはread-onlyのHTTP GET/HEADをデフォルトとする。Contentを時間・サイズ・MIMEで制限し、元URL・最終URL・取得時刻・HTTP metadataを保持する。取得不能とデータ0を分離。\n\n**採用案:** TSの明示的FetcherとPolicy-enforced transport、redirect手動追跡、固定されたDNS-resolution→connect、streaming byte cap、conditional GET/cache；Scraplingは専用sidecarの抽出選択肢。\n**却下案:** 自動redirect+自由URLのglobal fetch（TOCTOU/SSRF）、Browser first、静的HTMLをLLMへ丸投げ、Curl外部CLIやhost shell。\n**明確な非目標:** BrowserのContext/Cookie操作、外部副作用POST、CSS/XPath抽出、Watch閾値判定、robots.txtの法的効果の判定。",
+      "stderr": "",
+      "observation": "jev-adapter.md:3 is Draft / [PROVISIONAL] (EXPERIMENTAL); http-fetch.md:10 marks Scrapling as optional sidecar (ACTIVE_OPTIONAL). Downgraded Jev/Lightpanda to DOWNGRADED_TO_EXPERIMENTAL (P3) and Scrapling to MODIFIED_SEVERITY (P2)."
+    },
+    {
+      "id": "REPRO-C-07",
+      "finding_ids": [
+        "SPEC-GAP-0073",
+        "SPEC-GAP-0075",
+        "SPEC-GAP-0076",
+        "SPEC-GAP-0077",
+        "SPEC-GAP-0078",
+        "SPEC-GAP-0079"
+      ],
+      "purpose": "Check PROVISIONAL header on DEV-13..DEV-19 software factory specs and live no-op in _apply_perf_guard",
+      "command": "head -n 5 docs/16-app-development/advanced-software-factory.md docs/16-app-development/code-intelligence-and-adaptive-testing.md",
+      "exit_code": 0,
+      "stdout": "==> docs/16-app-development/advanced-software-factory.md <==\n# DEV-15〜19 — Advanced Software Factory Extensions\n\n> **Draft / PROVISIONAL**。調査 2026-11-09。全機能は追加仕様案であり、サーバー/Agent本体の実装、VM隔離、CI、GitHub・モデルproviderの実接続試験は未実施。DEV-01/02/04/05/07/08/10とCHAT_01〜11の共有正本を拡張し、独立したTask/Approval/Tool/Evidence/DBを重複作成しない。\n\n## 0. 既存機能との関係と外部調査\n\n==> docs/16-app-development/code-intelligence-and-adaptive-testing.md <==\n# DEV-13 / DEV-14 — Code Intelligence & Adaptive Testing\n\n> **Draft / PROVISIONAL**, 2026-11-09。コードインデックス、LSP、SCIP、test runnerの実装/実測は未着手。本書は既存DEV-01（Workspace/Git）、DEV-06（Browser）、DEV-07（Review）、CHAT_02 Context、CHAT_11 QAへ接続する能力提案であり、別のCanonical Task/Artifact/Access/DB定義を設けない。\n\n## 1. 研究上の判断",
+      "stderr": "",
+      "observation": "Both docs explicitly carry 'Draft / PROVISIONAL' headers stating features are future proposals. Downgraded SPEC-GAP-0075..0079 from P1 to P2; retained SPEC-GAP-0073 as P1 due to live self-referential no-op in orchestrator.py:661-683."
+    },
+    {
+      "id": "REPRO-C-08",
+      "finding_ids": [
+        "SPEC-GAP-0034"
+      ],
+      "purpose": "Verify MockSearchExecutor silent fallback in production when AIAGENT_SEARCH_URL is unset",
+      "command": "nl -ba backend/packages/gateways/src/aiagent_gateways/executors.py | sed -n '330,348p'",
+      "exit_code": 0,
+      "stdout": "330\t\n   331\t    search_url = os.environ.get(\"AIAGENT_SEARCH_URL\")\n   332\t    if search_url:\n   333\t        search_exec: Executor = SearchRouterExecutor(\n   334\t            search_url,\n   335\t            backend_kind=os.environ.get(\"AIAGENT_SEARCH_BACKEND\", \"searxng\"),\n   336\t            api_key=secret(\"AIAGENT_SEARCH_API_KEY\", required=False),\n   337\t            proxy=proxy_url,\n   338\t            allow_private_addrs=allow_priv,\n   339\t        )\n   340\t    else:\n   341\t        search_exec = MockSearchExecutor()\n   342\t\n   343\t    out: dict[str, Executor] = {\n   344\t        \"mock_search\": search_exec,\n   345\t        \"http_fetch\": HttpFetchExecutor(proxy=proxy_url, allow_private_addrs=allow_priv),\n   346\t    }\n   347\t    bf = browser_from_env(db)\n   348\t    if bf is not None:",
+      "stderr": "",
+      "observation": "executors.py:331-345 unconditionally returns MockSearchExecutor() when AIAGENT_SEARCH_URL is empty with no profile != 'production' guard."
+    },
+    {
+      "id": "REPRO-C-09",
+      "finding_ids": [
+        "SPEC-GAP-0083",
+        "SPEC-GAP-0091",
+        "SPEC-GAP-0095",
+        "SPEC-GAP-0096",
+        "SPEC-GAP-0100"
+      ],
+      "purpose": "Verify unwired WindowsCredentialStoreAdapter, egui placeholders, LocalCloudRouter/CrossDeviceHandoffManager, gateway_dispatch.rs, and HostResourceGovernor",
+      "command": "grep -rn 'WindowsCredentialStoreAdapter' client-ui-rs/crates/; grep -rn 'LocalCloudRouter\\|CrossDeviceHandoffManager' backend/packages/ | grep -v '/tests/'; grep -rn '_host_governor' backend/packages/ | grep -v '/tests/'",
+      "exit_code": 0,
+      "stdout": "client-ui-rs/crates/client-transport/src/lib.rs:62:    SECRET_KEY_SESSION_COOKIE, SecretStore, SecretStoreBackend, WindowsCredentialStoreAdapter,\nclient-ui-rs/crates/client-transport/src/secret_store.rs:168:pub struct WindowsCredentialStoreAdapter {\nclient-ui-rs/crates/client-transport/src/secret_store.rs:173:impl WindowsCredentialStoreAdapter {\nclient-ui-rs/crates/client-transport/src/secret_store.rs:187:                \"WindowsCredentialStoreAdapter requires DPAPI current-user scope and no plaintext fallback\".to_string(),\nclient-ui-rs/crates/client-transport/src/secret_store.rs:209:impl fmt::Debug for WindowsCredentialStoreAdapter {\nclient-ui-rs/crates/client-transport/src/secret_store.rs:211:        f.debug_struct(\"WindowsCredentialStoreAdapter\")\nclient-ui-rs/crates/client-transport/src/secret_store.rs:218:impl SecretStore for WindowsCredentialStoreAdapter {\nbackend/packages/gateways/src/aiagent_gateways/device_dispatch.py:21:from .device_routing import CrossDeviceHandoffManager, LocalCloudRouter\nbackend/packages/gateways/src/aiagent_gateways/device_dispatch.py:440:        self.router = LocalCloudRouter()\nbackend/packages/gateways/src/aiagent_gateways/device_dispatch.py:441:        self.handoff_manager = CrossDeviceHandoffManager()\nbackend/packages/gateways/src/aiagent_gateways/device_routing.py:61:class LocalCloudRouter:\nbackend/packages/gateways/src/aiagent_gateways/device_routing.py:132:class CrossDeviceHandoffManager:\nbackend/packages/core/src/aiagent_core/resources.py:846:        self._host_governor = HostResourceGovernor(ResourceLimits())",
+      "stderr": "",
+      "observation": "Confirmed WindowsCredentialStoreAdapter has 0 callers in client-app-desktop; LocalCloudRouter & CrossDeviceHandoffManager are initialized-only at device_dispatch.py:440-441; _host_governor is initialized-only at core/resources.py:846."
+    },
+    {
+      "id": "REPRO-C-10",
+      "finding_ids": [
+        "SPEC-GAP-0108",
+        "SPEC-GAP-0109",
+        "SPEC-GAP-0112"
+      ],
+      "purpose": "Verify fail-open AIAGENT_PROFILE='development' defaults, unauthenticated /capabilities endpoints, and OutboxRelay RESTORE_STALE infinite retry",
+      "command": "grep -rn -A1 '@router.get(\"/capabilities\")' backend/packages/api/src/aiagent_api/artifact_gen_routes.py backend/packages/api/src/aiagent_api/extraction_routes.py backend/packages/api/src/aiagent_api/multimodal_api.py; nl -ba backend/packages/core/src/aiagent_core/relay.py | sed -n '78,97p'",
+      "exit_code": 0,
+      "stdout": "backend/packages/api/src/aiagent_api/artifact_gen_routes.py:148:    @router.get(\"/capabilities\")\nbackend/packages/api/src/aiagent_api/artifact_gen_routes.py-149-    async def capabilities() -> JSONResponse:\n--\nbackend/packages/api/src/aiagent_api/extraction_routes.py:154:    @router.get(\"/capabilities\")\nbackend/packages/api/src/aiagent_api/extraction_routes.py-155-    async def capabilities() -> JSONResponse:\n--\nbackend/packages/api/src/aiagent_api/multimodal_api.py:158:    @router.get(\"/capabilities\")\nbackend/packages/api/src/aiagent_api/multimodal_api.py-159-    async def capabilities() -> JSONResponse:\n    78\t                cur = c.execute(\n    79\t                    \"UPDATE agent.outbox_messages SET relay_lease_until=NULL, last_error_code=%s,\"\n    80\t                    \" next_attempt_at = now() + make_interval(secs => least(300, 2 ^ least(dispatch_attempts, 8)))\"\n    81\t                    \" WHERE tenant_id=%s AND id=%s AND relay_lease_epoch=%s AND relay_owner_ref=%s AND dispatched_at IS NULL\",\n    82\t                    (error, m.tenant_id, m.id, m.relay_fence, self.owner),\n    83\t                )\n    84\t            return cur.rowcount == 1\n    85\t\n    86\t    def run_once(self) -> int:\n    87\t        if not config.check_untrusted_admission_allowed(\"relay\").allowed:\n    88\t            return 0\n    89\t        inc_row = self.db.one(\"SELECT restore_incarnation FROM agent.schema_control\")\n    90\t        assert inc_row is not None\n    91\t        n = 0\n    92\t        for m in self.claim_batch():\n    93\t            _fault(\"relay_after_claim\")\n    94\t            if m.incarnation != inc_row[\"restore_incarnation\"]:\n    95\t                self.mark(m, error=\"RESTORE_STALE\")  # kept for audit, never dispatched\n    96\t                continue\n    97\t            try:",
+      "stderr": "",
+      "observation": "Confirmed 3 /capabilities endpoints lack Scope auth dependency; confirmed OutboxRelay.mark(m, error='RESTORE_STALE') leaves dispatched_at IS NULL and reschedules <= 300s indefinitely."
+    }
+  ]
+}

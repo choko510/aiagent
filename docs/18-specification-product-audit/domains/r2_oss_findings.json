@@ -1,0 +1,636 @@
+{
+  "domain": "R2-oss-dependencies",
+  "audited_commit": "64cc9948cdb4f5ebab8084e2358809a7da663ceb",
+  "findings": [
+    {
+      "finding_id": "SPEC-GAP-R2-001",
+      "title": "Jev Browser (jev-browser) is an adapter without upstream binary, library, or IPC transport",
+      "domain": "R2-oss-dependencies",
+      "severity": "P1",
+      "confidence": "CONFIRMED",
+      "requirement_ids": [
+        "BE-44",
+        "AUD-INF-018"
+      ],
+      "specification_status": "EXPERIMENTAL",
+      "implementation_status": "STUB_OR_MOCK",
+      "reachability_status": "GATED_OFF",
+      "verification_status": "UNIT_TESTED",
+      "branch_status": "ON_MAIN",
+      "expected_behavior": "When Jev advisory mode is enabled, BrowserService obtains advisory action proposals from jev-browser and filters them fail-closed before execution.",
+      "actual_behavior": "JevAdvisoryAdapter in backend/packages/browser/src/aiagent_browser/jev_adapter.py (87 lines) is a pure-Python allowlist filter over caller-supplied ActionProposal lists. Zero jev-browser package, binary, or IPC connection exists.",
+      "root_cause": "Only the local policy filter stub was implemented behind AIAGENT_JEV_ADAPTER_ENABLED=0 without packaging or connecting upstream jev-browser.",
+      "user_visible_impact": "Enabling AIAGENT_JEV_ADAPTER_ENABLED=1 provides no real Jev browser advisory proposals.",
+      "specification_evidence": [
+        "docs/04-browser/ and docs/17-backend-completion/ (Jev advisory integration)"
+      ],
+      "implementation_evidence": [
+        "backend/packages/browser/src/aiagent_browser/jev_adapter.py:1-87",
+        "backend/packages/browser/src/aiagent_browser/service.py:35,135"
+      ],
+      "composition_evidence": [
+        "deploy/docker/Dockerfile and Dockerfile.cell contain zero jev-browser packages or binaries"
+      ],
+      "test_evidence": [
+        "backend/packages/browser/tests/test_wave4_browser_completion.py tests the Python filter in isolation without upstream jev-browser"
+      ],
+      "reproduction_steps": [
+        "Inspect backend/packages/browser/src/aiagent_browser/jev_adapter.py",
+        "Search pyproject.toml, uv.lock, and deploy/docker/* for jev-browser (0 matches)"
+      ],
+      "counterevidence": [
+        "Spec marks Jev as experimental/optional advisory layer, not mandatory for core Playwright browsing"
+      ],
+      "existing_prs": [],
+      "external_gates": [],
+      "suggested_remediation": "Either integrate and pin the real jev-browser runtime behind Sentinel/Cell isolation or formally reclassify Jev as DEFERRED/REJECTED in specs and remove the misleading adapter.",
+      "acceptance_criteria": [
+        "Either real jev-browser generates proposals in an integration test, or spec/code explicitly marks Jev deferred and removes dead adapter stub."
+      ],
+      "candidate_campaign": "R2-OSS-REALITY-CLOSURE",
+      "review_status": "PENDING",
+      "reviewer_ids": [],
+      "audited_commit": "64cc9948cdb4f5ebab8084e2358809a7da663ceb"
+    },
+    {
+      "finding_id": "SPEC-GAP-R2-002",
+      "title": "Lightpanda adapter only implements shutil.which probe with zero CDP/launch/fetch implementation and no Docker binary",
+      "domain": "R2-oss-dependencies",
+      "severity": "P1",
+      "confidence": "CONFIRMED",
+      "requirement_ids": [
+        "BE-45",
+        "AUD-INF-019"
+      ],
+      "specification_status": "EXPERIMENTAL",
+      "implementation_status": "STUB_OR_MOCK",
+      "reachability_status": "UNREACHABLE",
+      "verification_status": "UNIT_TESTED",
+      "branch_status": "ON_MAIN",
+      "expected_behavior": "LightpandaAdapter launches or connects to Lightpanda headless browser for lightweight web extraction with fallback to Playwright/httpx.",
+      "actual_behavior": "LightpandaAdapter in backend/packages/web_extraction/src/aiagent_web_extraction/search_and_adapters.py only implements probe() calling shutil.which('lightpanda'), gated by AIAGENT_LIGHTPANDA_ENABLED=0. No process launch, CDP client, or fetch path exists, and no Lightpanda binary is installed in Docker/Cell images.",
+      "root_cause": "Only availability probing was implemented; actual browser execution and container packaging were omitted.",
+      "user_visible_impact": "Lightpanda cannot execute any web extraction even if AIAGENT_LIGHTPANDA_ENABLED=1 is set.",
+      "specification_evidence": [
+        "docs/04-browser/ and docs/17-backend-completion/ (Lightpanda optional lightweight browser)"
+      ],
+      "implementation_evidence": [
+        "backend/packages/web_extraction/src/aiagent_web_extraction/search_and_adapters.py"
+      ],
+      "composition_evidence": [
+        "deploy/docker/Dockerfile and Dockerfile.cell omit lightpanda binary"
+      ],
+      "test_evidence": [
+        "backend/packages/browser/tests/test_wave4_browser_completion.py only checks probe() flag behavior"
+      ],
+      "reproduction_steps": [
+        "Inspect LightpandaAdapter in backend/packages/web_extraction/src/aiagent_web_extraction/search_and_adapters.py",
+        "Search deploy/docker/* for lightpanda (0 matches)"
+      ],
+      "counterevidence": [
+        "Lightpanda is explicitly optional/experimental; Playwright + Chromium handles browser automation"
+      ],
+      "existing_prs": [],
+      "external_gates": [],
+      "suggested_remediation": "Either wire real Lightpanda CDP execution + pinned binary in Dockerfile.cell or formally mark Lightpanda DEFERRED and remove the probe-only stub.",
+      "acceptance_criteria": [
+        "Real Lightpanda page render test passes in Cell image, OR spec/code formally defers Lightpanda."
+      ],
+      "candidate_campaign": "R2-OSS-REALITY-CLOSURE",
+      "review_status": "PENDING",
+      "reviewer_ids": [],
+      "audited_commit": "64cc9948cdb4f5ebab8084e2358809a7da663ceb"
+    },
+    {
+      "finding_id": "SPEC-GAP-R2-003",
+      "title": "Scrapling adapter is a static arithmetic stub with zero scrapling package dependency or import",
+      "domain": "R2-oss-dependencies",
+      "severity": "P1",
+      "confidence": "CONFIRMED",
+      "requirement_ids": [
+        "BE-46",
+        "AUD-INF-020"
+      ],
+      "specification_status": "ACTIVE_OPTIONAL",
+      "implementation_status": "STUB_OR_MOCK",
+      "reachability_status": "UNREACHABLE",
+      "verification_status": "UNIT_TESTED",
+      "branch_status": "ON_MAIN",
+      "expected_behavior": "When AIAGENT_SCRAPLING_ENABLED=1, web_extraction uses Scrapling's adaptive selector engine to survive DOM layout changes.",
+      "actual_behavior": "ScraplingAdapter in backend/packages/web_extraction/src/aiagent_web_extraction/search_and_adapters.py only exposes an enabled flag and static compare_with_baseline() arithmetic. scrapling is absent from pyproject.toml and uv.lock; zero scrapling imports exist.",
+      "root_cause": "Dependency was never added to backend/packages/web_extraction/pyproject.toml and adaptive extraction was never wired.",
+      "user_visible_impact": "Adaptive DOM selector recovery via Scrapling is non-functional; extraction relies exclusively on static lxml/bs4/cssselect selectors.",
+      "specification_evidence": [
+        "docs/04-browser/web-extraction specs and docs/17-backend-completion/"
+      ],
+      "implementation_evidence": [
+        "backend/packages/web_extraction/src/aiagent_web_extraction/search_and_adapters.py",
+        "backend/packages/web_extraction/pyproject.toml"
+      ],
+      "composition_evidence": [
+        "backend/uv.lock contains 0 occurrences of scrapling"
+      ],
+      "test_evidence": [
+        "backend/packages/browser/tests/test_wave4_browser_completion.py only tests flag/arithmetic helper"
+      ],
+      "reproduction_steps": [
+        "Search backend/uv.lock and backend/packages/web_extraction for scrapling"
+      ],
+      "counterevidence": [
+        "Baseline lxml + beautifulsoup4 + cssselect extraction is real and tested"
+      ],
+      "existing_prs": [],
+      "external_gates": [],
+      "suggested_remediation": "Add scrapling as an explicit dependency and wire its Adaptor into web_extraction behind Sentinel, or reclassify Scrapling as CANDIDATE_ONLY and delete the stub.",
+      "acceptance_criteria": [
+        "Either real Scrapling adaptive relocation test passes on mutated HTML, or Scrapling is removed from adopted specs and code."
+      ],
+      "candidate_campaign": "R2-OSS-REALITY-CLOSURE",
+      "review_status": "PENDING",
+      "reviewer_ids": [],
+      "audited_commit": "64cc9948cdb4f5ebab8084e2358809a7da663ceb"
+    },
+    {
+      "finding_id": "SPEC-GAP-R2-004",
+      "title": "TwiFork and twscrape (X Connector 2.0) are absent from main HEAD and blocked in open PR #172",
+      "domain": "R2-oss-dependencies",
+      "severity": "P1",
+      "confidence": "CONFIRMED",
+      "requirement_ids": [
+        "CONN-X-01",
+        "CONN-X-02"
+      ],
+      "specification_status": "ACTIVE_OPTIONAL",
+      "implementation_status": "NOT_IMPLEMENTED",
+      "reachability_status": "UNREACHABLE",
+      "verification_status": "NOT_VERIFIED",
+      "branch_status": "IN_OPEN_PR",
+      "expected_behavior": "X Connector 2.0 provides dual-provider read-only X/Twitter retrieval via TwiFork (primary) and twscrape (secondary) plus Official X API.",
+      "actual_behavior": "0 occurrences of twifork or twscrape exist on main HEAD 64cc9948cdb4f5ebab8084e2358809a7da663ceb. The full 92-file implementation (migration 0067) resides unmerged in Open PR #172 (head 34a20a587da021a246bdd5809fba9582cd5a64dd) with status X_CONNECTOR_BLOCKED_INTERNAL_INTEGRATION.",
+      "root_cause": "PR #172 has not been merged into main due to internal integration blockers.",
+      "user_visible_impact": "No TwiFork or twscrape X/Twitter connector is available on main.",
+      "specification_evidence": [
+        "docs/05-connectors/ X Connector 2.0 specs"
+      ],
+      "implementation_evidence": [
+        "grep for twifork|twscrape across /tmp/aiagent-md at HEAD 64cc9948 returns 0 hits"
+      ],
+      "composition_evidence": [
+        "backend/uv.lock has 0 occurrences of twscrape or twifork"
+      ],
+      "test_evidence": [
+        "0 tests on main"
+      ],
+      "reproduction_steps": [
+        "git show 64cc9948:backend/uv.lock | grep -i twscrape",
+        "Inspect /tmp/pr172_detail.json"
+      ],
+      "counterevidence": [
+        "Implementation exists in open PR #172 rather than being unstarted"
+      ],
+      "existing_prs": [
+        "#172 (feat(connectors): X Connector 2.0 — Dual Provider Integration (TwiFork + twscrape + Official X API))"
+      ],
+      "external_gates": [
+        "X_CONNECTOR_BLOCKED_INTERNAL_INTEGRATION"
+      ],
+      "suggested_remediation": "Resolve internal integration blockers on PR #172 and merge with Sentinel-routed live/mock verification.",
+      "acceptance_criteria": [
+        "PR #172 merged to main with TwiFork/twscrape provider tests passing."
+      ],
+      "candidate_campaign": "R2-OSS-REALITY-CLOSURE",
+      "review_status": "PENDING",
+      "reviewer_ids": [],
+      "audited_commit": "64cc9948cdb4f5ebab8084e2358809a7da663ceb"
+    },
+    {
+      "finding_id": "SPEC-GAP-R2-005",
+      "title": "Tesseract OCR binary is missing from production Docker/Cell images and has zero automated tests",
+      "domain": "R2-oss-dependencies",
+      "severity": "P1",
+      "confidence": "CONFIRMED",
+      "requirement_ids": [
+        "MMI-OCR-01",
+        "AUD-MM-005"
+      ],
+      "specification_status": "ACTIVE_REQUIRED",
+      "implementation_status": "PARTIAL",
+      "reachability_status": "REACHABLE_FAILS_IN_CONTAINER",
+      "verification_status": "NOT_VERIFIED",
+      "branch_status": "ON_MAIN",
+      "expected_behavior": "Multimodal image and scanned-PDF parsers perform local offline OCR via Tesseract (including Japanese/English) inside production containers.",
+      "actual_behavior": "TesseractOcr in backend/packages/multimodal/src/aiagent_multimodal/ocr/tesseract.py invokes 'tesseract' via subprocess, but neither deploy/docker/Dockerfile nor Dockerfile.cell installs tesseract-ocr or language traineddata. Every container OCR call raises TesseractUnavailable. Additionally, 0 test files in backend/ test TesseractOcr.",
+      "root_cause": "apt-get install tesseract-ocr (and tesseract-ocr-jpn/eng) was omitted from Dockerfiles and no test coverage was added.",
+      "user_visible_impact": "Scanned PDFs and image attachments return zero OCR text in all Docker-first production deployments.",
+      "specification_evidence": [
+        "docs/15-multimodal/15-01 (local OCR requirement)"
+      ],
+      "implementation_evidence": [
+        "backend/packages/multimodal/src/aiagent_multimodal/ocr/tesseract.py:29-66",
+        "backend/packages/multimodal/src/aiagent_multimodal/parsers/image.py:209",
+        "backend/packages/multimodal/src/aiagent_multimodal/parsers/pdf.py:269"
+      ],
+      "composition_evidence": [
+        "deploy/docker/Dockerfile and Dockerfile.cell contain 0 references to tesseract"
+      ],
+      "test_evidence": [
+        "grep for tesseract across backend/**/test_*.py returns 0 test files"
+      ],
+      "reproduction_steps": [
+        "Inspect deploy/docker/Dockerfile and deploy/docker/Dockerfile.cell for tesseract-ocr",
+        "Run ImageParser/PdfParser with OCR enabled inside built Docker image"
+      ],
+      "counterevidence": [
+        "TesseractOcr adapter degrades gracefully by catching TesseractUnavailable instead of crashing"
+      ],
+      "existing_prs": [],
+      "external_gates": [],
+      "suggested_remediation": "Install tesseract-ocr, tesseract-ocr-eng, and tesseract-ocr-jpn in deploy/docker/Dockerfile (api/gateways/all) and add an automated OCR test using a small PNG fixture.",
+      "acceptance_criteria": [
+        "docker run ... which tesseract succeeds with jpn+eng traineddata",
+        "Automated pytest verifies TesseractOcr extracts text and bounding boxes from a real PNG fixture."
+      ],
+      "candidate_campaign": "R2-OSS-REALITY-CLOSURE",
+      "review_status": "PENDING",
+      "reviewer_ids": [],
+      "audited_commit": "64cc9948cdb4f5ebab8084e2358809a7da663ceb"
+    },
+    {
+      "finding_id": "SPEC-GAP-R2-006",
+      "title": "pdfplumber optional extra is omitted from Dockerfile uv export, disabling native PDF text/table extraction in production images",
+      "domain": "R2-oss-dependencies",
+      "severity": "P1",
+      "confidence": "CONFIRMED",
+      "requirement_ids": [
+        "MMI-PDF-01",
+        "AUD-MM-003"
+      ],
+      "specification_status": "ACTIVE_REQUIRED",
+      "implementation_status": "PARTIAL",
+      "reachability_status": "REACHABLE_FAILS_IN_CONTAINER",
+      "verification_status": "UNIT_TESTED",
+      "branch_status": "ON_MAIN",
+      "expected_behavior": "Production containers extract native text and tables from PDF attachments using pdfplumber after preflight validation.",
+      "actual_behavior": "backend/packages/multimodal/pyproject.toml declares pdfplumber only under [project.optional-dependencies] pdf = ['pdfplumber>=0.11.10,<0.12']. deploy/docker/Dockerfile:23 executes `uv export --locked --no-dev --no-hashes --no-editable --package ...` without `--extra pdf` (or `--all-extras`), so pdfplumber is NOT installed in production Docker images.",
+      "root_cause": "pdfplumber was modeled as an optional extra while the Docker build script exports only default package dependencies.",
+      "user_visible_impact": "PDF uploads in production Docker deployments fail to extract native text and tables, degrading silently to empty text + warning.",
+      "specification_evidence": [
+        "docs/15-multimodal/15-01 §6, §8 (PDF native text & table extraction)"
+      ],
+      "implementation_evidence": [
+        "backend/packages/multimodal/pyproject.toml",
+        "backend/packages/multimodal/src/aiagent_multimodal/parsers/pdf.py:94,117"
+      ],
+      "composition_evidence": [
+        "deploy/docker/Dockerfile:23 (`uv export --locked --no-dev --no-hashes --no-editable` omits `--extra pdf`)"
+      ],
+      "test_evidence": [
+        "backend/tests/test_multimodal_core.py passes in dev venv where extras are installed, masking Docker omission"
+      ],
+      "reproduction_steps": [
+        "Inspect deploy/docker/Dockerfile line 23",
+        "Verify `uv export --locked --no-dev --package aiagent-multimodal` omits pdfplumber"
+      ],
+      "counterevidence": [
+        "pdfplumber==0.11.11 is present in backend/uv.lock and works in dev environments that install [pdf]"
+      ],
+      "existing_prs": [],
+      "external_gates": [],
+      "suggested_remediation": "Promote pdfplumber to a core dependency of aiagent-multimodal (or pass `--extra pdf` in Dockerfile) and add a `build.sh` entrypoint assertion `import pdfplumber`.",
+      "acceptance_criteria": [
+        "Built api/all Docker images pass `python -c 'import pdfplumber'` and extract text/tables from a sample PDF."
+      ],
+      "candidate_campaign": "R2-OSS-REALITY-CLOSURE",
+      "review_status": "PENDING",
+      "reviewer_ids": [],
+      "audited_commit": "64cc9948cdb4f5ebab8084e2358809a7da663ceb"
+    },
+    {
+      "finding_id": "SPEC-GAP-R2-007",
+      "title": "OpenTelemetry SDK and instrumentation are completely absent (opentelemetry-api is transitive-only with zero imports)",
+      "domain": "R2-oss-dependencies",
+      "severity": "P1",
+      "confidence": "CONFIRMED",
+      "requirement_ids": [
+        "INF-OBS-01",
+        "AUD-INF-008"
+      ],
+      "specification_status": "ACTIVE_REQUIRED",
+      "implementation_status": "NOT_IMPLEMENTED",
+      "reachability_status": "UNREACHABLE",
+      "verification_status": "NOT_VERIFIED",
+      "branch_status": "ON_MAIN",
+      "expected_behavior": "Backend services emit OpenTelemetry traces and metrics correlating run_id/task_id across API, runtime, gateways, and Sentinel.",
+      "actual_behavior": "Neither opentelemetry-api nor opentelemetry-sdk is declared in any pyproject.toml. opentelemetry-api==1.45.2 appears in backend/uv.lock solely as a transitive dependency; opentelemetry-sdk is absent; grep across backend/packages/ finds 0 imports and 0 tests.",
+      "root_cause": "Observability was implemented only with structured JSON logging and PostgreSQL audit tables without wiring OpenTelemetry.",
+      "user_visible_impact": "Operators cannot export OTLP distributed traces or OpenTelemetry metrics from self-hosted deployments.",
+      "specification_evidence": [
+        "docs/10-infrastructure/ observability and OpenTelemetry specifications"
+      ],
+      "implementation_evidence": [
+        "0 imports of opentelemetry across backend/packages/"
+      ],
+      "composition_evidence": [
+        "backend/uv.lock has opentelemetry-api==1.45.2 (transitive) and 0 occurrences of opentelemetry-sdk"
+      ],
+      "test_evidence": [
+        "0 test files reference opentelemetry"
+      ],
+      "reproduction_steps": [
+        "grep -rn 'opentelemetry' backend/packages/",
+        "grep -n 'opentelemetry-sdk' backend/uv.lock"
+      ],
+      "counterevidence": [
+        "Structured JSON logging and DB audit records exist for basic diagnostics"
+      ],
+      "existing_prs": [],
+      "external_gates": [],
+      "suggested_remediation": "Add opentelemetry-api, opentelemetry-sdk, and opentelemetry-exporter-otlp to aiagent-core and instrument FastAPI, runtime worker, gateways, and Sentinel (or formally downgrade OTel to OPTIONAL/DEFERRED in specs).",
+      "acceptance_criteria": [
+        "OTLP spans emitted across API -> runtime -> gateway in integration test when OTEL_EXPORTER_OTLP_ENDPOINT is set."
+      ],
+      "candidate_campaign": "R2-OSS-REALITY-CLOSURE",
+      "review_status": "PENDING",
+      "reviewer_ids": [],
+      "audited_commit": "64cc9948cdb4f5ebab8084e2358809a7da663ceb"
+    },
+    {
+      "finding_id": "SPEC-GAP-R2-008",
+      "title": "SCIP indexer (scip-python 0.6.8) and Node.js runtime are absent from Dockerfile.cell",
+      "domain": "R2-oss-dependencies",
+      "severity": "P2",
+      "confidence": "CONFIRMED",
+      "requirement_ids": [
+        "DEV-13",
+        "AUD-DEV-006"
+      ],
+      "specification_status": "ACTIVE_REQUIRED",
+      "implementation_status": "PARTIAL",
+      "reachability_status": "REACHABLE_FAILS_IN_CONTAINER",
+      "verification_status": "UNIT_TESTED",
+      "branch_status": "ON_MAIN",
+      "expected_behavior": "Cell containers pre-provision Node.js and scip-python 0.6.8 on a read-only mount so DEV-13 can generate and decode SCIP indexes.",
+      "actual_behavior": "scip_decode_worker.py and scip_pb2.py genuinely decode SCIP protobufs, and indexer_recipe.py defines fixed paths `/usr/local/bin/node` and `/usr/local/lib/scip-python/index.js` (0.6.8). However, deploy/docker/Dockerfile.cell installs ONLY Python, pydantic, jsonschema, and playwright+chromium — neither Node.js nor scip-python is provisioned.",
+      "root_cause": "Cell image build was never updated to bundle the pinned scip-python Node toolchain.",
+      "user_visible_impact": "Live SCIP index generation fails inside shipped Cell containers; only pre-built `.scip` files can be decoded.",
+      "specification_evidence": [
+        "docs/16-app-development/ DEV-13 SCIP code intelligence spec"
+      ],
+      "implementation_evidence": [
+        "backend/packages/development/src/aiagent_development/code_intelligence/indexer_recipe.py:19-53"
+      ],
+      "composition_evidence": [
+        "deploy/docker/Dockerfile.cell contains 0 references to node or scip-python"
+      ],
+      "test_evidence": [
+        "backend/packages/development/tests/test_code_intelligence_*.py (16 test files) test decoder and recipe digests using synthetic protobufs/tempdirs"
+      ],
+      "reproduction_steps": [
+        "Inspect deploy/docker/Dockerfile.cell",
+        "Compare against paths hardcoded in indexer_recipe.py lines 19-21"
+      ],
+      "counterevidence": [
+        "SCIP protobuf decoding and symbol navigation work cleanly when given an existing index.scip"
+      ],
+      "existing_prs": [],
+      "external_gates": [],
+      "suggested_remediation": "Provision pinned Node.js + scip-python 0.6.8 on a read-only path in Dockerfile.cell (or a dedicated dev-cell target) and add a Cell container smoke test.",
+      "acceptance_criteria": [
+        "Cell image verifies `/usr/local/bin/node` and `/usr/local/lib/scip-python/index.js` digest and indexes a sample Python repo."
+      ],
+      "candidate_campaign": "R2-OSS-REALITY-CLOSURE",
+      "review_status": "PENDING",
+      "reviewer_ids": [],
+      "audited_commit": "64cc9948cdb4f5ebab8084e2358809a7da663ceb"
+    },
+    {
+      "finding_id": "SPEC-GAP-R2-009",
+      "title": "ntlint (noul-testlint 0.1.1) binary is absent from Dockerfile.cell and ntlint_provider is unregistered with ToolGateway and refused by Sentinel",
+      "domain": "R2-oss-dependencies",
+      "severity": "P2",
+      "confidence": "CONFIRMED",
+      "requirement_ids": [
+        "DEV-15",
+        "AUD-DEV-008"
+      ],
+      "specification_status": "ACTIVE_OPTIONAL",
+      "implementation_status": "LIBRARY_ONLY",
+      "reachability_status": "UNREACHABLE",
+      "verification_status": "UNIT_TESTED",
+      "branch_status": "ON_MAIN",
+      "expected_behavior": "DEV-15 test-quality linting executes pinned noul-testlint 0.1.1 inside a read-only Cell toolchain behind ToolGateway.",
+      "actual_behavior": "ntlint_toolchain.py expects `/usr/local/bin/node` and `/usr/local/lib/aiagent-ntlint/node_modules/noul-testlint/dist/main.mjs` (absent from Dockerfile.cell). Furthermore, backend/packages/gateways/src/aiagent_gateways/ntlint_provider.py explicitly states: 'This internal building block is not registered with ToolGateway or a Cell... The ntlint ToolSpec currently has no egress destination, so the real Sentinel refuses this path.'",
+      "root_cause": "ntlint implementation stopped at internal library/report/toolchain-hashing modules without Cell image provisioning or ToolGateway registration.",
+      "user_visible_impact": "ntlint test-quality linting cannot be executed in production development workflows.",
+      "specification_evidence": [
+        "docs/16-app-development/ DEV-15 ntlint spec"
+      ],
+      "implementation_evidence": [
+        "backend/packages/gateways/src/aiagent_gateways/ntlint_provider.py:1-30",
+        "backend/packages/development/src/aiagent_development/ntlint_toolchain.py:15-68"
+      ],
+      "composition_evidence": [
+        "deploy/docker/Dockerfile.cell contains 0 references to noul-testlint or aiagent-ntlint"
+      ],
+      "test_evidence": [
+        "32 test files in backend/ test ntlint recipe/report/disclosure/provider contracts with mocks/fixtures, 0 live binary runs"
+      ],
+      "reproduction_steps": [
+        "Read docstring of backend/packages/gateways/src/aiagent_gateways/ntlint_provider.py",
+        "Inspect deploy/docker/Dockerfile.cell"
+      ],
+      "counterevidence": [
+        "Spec treats ntlint as an optional/gated DEV-15 capability; dry-run and report parsing are thoroughly unit-tested"
+      ],
+      "existing_prs": [],
+      "external_gates": [],
+      "suggested_remediation": "Bundle pinned noul-testlint 0.1.1 in the dev Cell image and register ntlint execution as a local Cell tool (no external egress needed) in ToolGateway.",
+      "acceptance_criteria": [
+        "Cell image passes measure_ntlint_toolchain()",
+        "ToolGateway executes ntlint on a sample test suite inside Cell."
+      ],
+      "candidate_campaign": "R2-OSS-REALITY-CLOSURE",
+      "review_status": "PENDING",
+      "reviewer_ids": [],
+      "audited_commit": "64cc9948cdb4f5ebab8084e2358809a7da663ceb"
+    },
+    {
+      "finding_id": "SPEC-GAP-R2-010",
+      "title": "DeckCraft MCP binary is absent from Docker/Cell images; production PPTX generation always falls back to python-pptx",
+      "domain": "R2-oss-dependencies",
+      "severity": "P2",
+      "confidence": "CONFIRMED",
+      "requirement_ids": [
+        "BE-37",
+        "AUD-INF-017"
+      ],
+      "specification_status": "ACTIVE_OPTIONAL",
+      "implementation_status": "PARTIAL",
+      "reachability_status": "GATED_OFF",
+      "verification_status": "UNIT_TESTED",
+      "branch_status": "ON_MAIN",
+      "expected_behavior": "Optional DeckCraft MCP renderer can be enabled via pinned binary for enhanced PPTX deck generation.",
+      "actual_behavior": "DeckCraftSlotRenderer in renderers.py implements real SHA-256 verification and stdio JSON-RPC invocation when AIAGENT_DECKCRAFT_MCP_BIN, AIAGENT_DECKCRAFT_MCP_SHA256, and AIAGENT_DECKCRAFT_ISOLATED=1 are set. However, no DeckCraft binary is packaged in Dockerfile or Dockerfile.cell, and no live upstream DeckCraft compatibility test exists; production always uses python-pptx.",
+      "root_cause": "Upstream DeckCraft binary packaging and digest pinning were deferred to operator provisioning.",
+      "user_visible_impact": "Users always receive python-pptx rendered decks unless an operator manually builds, pins, and mounts a DeckCraft binary.",
+      "specification_evidence": [
+        "docs/03-tools/deckcraft-mcp-roadmap.md",
+        "docs/17-backend-completion/ BE-37"
+      ],
+      "implementation_evidence": [
+        "backend/packages/artifact_generation/src/aiagent_artifact_generation/renderers.py:284-465",
+        "backend/packages/artifact_generation/src/aiagent_artifact_generation/versioning_and_deckcraft.py:29-48"
+      ],
+      "composition_evidence": [
+        "deploy/docker/Dockerfile and Dockerfile.cell contain 0 references to deckcraft"
+      ],
+      "test_evidence": [
+        "test_artifact_generation.py and test_wave5_integrations_completion.py test DeckCraftSlotRenderer with fake local scripts, not upstream DeckCraft"
+      ],
+      "reproduction_steps": [
+        "Inspect deploy/docker/Dockerfile* for deckcraft",
+        "Call deck_backend_status() in default container (returns deckcraftReady=False)"
+      ],
+      "counterevidence": [
+        "Fail-closed fallback to PythonPptxDeckRenderer (python-pptx 1.0.2) is clean, honest, and fully functional"
+      ],
+      "existing_prs": [],
+      "external_gates": [],
+      "suggested_remediation": "Either ship an optional pinned DeckCraft image target and run upstream compatibility verification, or document DeckCraft as bring-your-own-binary optional plugin.",
+      "acceptance_criteria": [
+        "Upstream DeckCraft MCP binary verified end-to-end OR roadmap explicitly documents BYO-binary status."
+      ],
+      "candidate_campaign": "R2-OSS-REALITY-CLOSURE",
+      "review_status": "PENDING",
+      "reviewer_ids": [],
+      "audited_commit": "64cc9948cdb4f5ebab8084e2358809a7da663ceb"
+    },
+    {
+      "finding_id": "SPEC-GAP-R2-011",
+      "title": "SearXNG service container is omitted from deploy/compose/compose.yaml despite searxng being the default AIAGENT_SEARCH_BACKEND",
+      "domain": "R2-oss-dependencies",
+      "severity": "P2",
+      "confidence": "CONFIRMED",
+      "requirement_ids": [
+        "INF-SEARCH-01",
+        "AUD-INF-012"
+      ],
+      "specification_status": "ACTIVE_REQUIRED",
+      "implementation_status": "PARTIAL",
+      "reachability_status": "REQUIRES_EXTERNAL_CONFIG",
+      "verification_status": "INTEGRATION_TESTED",
+      "branch_status": "ON_MAIN",
+      "expected_behavior": "Self-hosted Docker Compose deployment includes an out-of-the-box SearXNG service (or documented profile) matching the default AIAGENT_SEARCH_BACKEND=searxng.",
+      "actual_behavior": "SearchRouterExecutor in web_fetch.py genuinely implements SearXNG JSON and Brave Search API over Sentinel, and executors.py defaults AIAGENT_SEARCH_BACKEND to 'searxng'. However, deploy/compose/compose.yaml defines zero searxng service, so web search does not work out of the box in Docker Compose without an external search server or Brave API key.",
+      "root_cause": "Compose stack omitted a searxng container/profile during Docker-first consolidation.",
+      "user_visible_impact": "Fresh self-hosted Docker Compose deployments have no working web search until the operator provisions an external SearXNG instance or Brave Search API key.",
+      "specification_evidence": [
+        "docs/10-infrastructure/ Docker-first self-hosting & web search specs"
+      ],
+      "implementation_evidence": [
+        "backend/packages/gateways/src/aiagent_gateways/web_fetch.py:589-671",
+        "backend/packages/gateways/src/aiagent_gateways/executors.py:335"
+      ],
+      "composition_evidence": [
+        "deploy/compose/compose.yaml contains 0 occurrences of searxng"
+      ],
+      "test_evidence": [
+        "backend/tests/test_phase5_integration.py tests SearchRouterExecutor against local mock HTTP server"
+      ],
+      "reproduction_steps": [
+        "grep -i searx deploy/compose/compose.yaml (0 matches)"
+      ],
+      "counterevidence": [
+        "SearchRouterExecutor itself is fully implemented and works when AIAGENT_SEARCH_URL points to SearXNG or Brave"
+      ],
+      "existing_prs": [],
+      "external_gates": [],
+      "suggested_remediation": "Add an optional `searxng` service (e.g. under `profiles: [search]` or default stack) with pinned digest and Sentinel egress allowlist in deploy/compose/compose.yaml.",
+      "acceptance_criteria": [
+        "`docker compose --profile search up` brings up SearXNG and SearchRouterExecutor returns live search results through Sentinel."
+      ],
+      "candidate_campaign": "R2-OSS-REALITY-CLOSURE",
+      "review_status": "PENDING",
+      "reviewer_ids": [],
+      "audited_commit": "64cc9948cdb4f5ebab8084e2358809a7da663ceb"
+    },
+    {
+      "finding_id": "SPEC-GAP-R2-012",
+      "title": "Multimodal Pillow optional extra has zero direct imports in aiagent-multimodal while PyMuPDF/PaddleOCR remain spec-only candidates",
+      "domain": "R2-oss-dependencies",
+      "severity": "P3",
+      "confidence": "CONFIRMED",
+      "requirement_ids": [
+        "MMI-IMG-01"
+      ],
+      "specification_status": "ACTIVE_OPTIONAL",
+      "implementation_status": "PARTIAL",
+      "reachability_status": "UNUSED_EXTRA",
+      "verification_status": "NOT_VERIFIED",
+      "branch_status": "ON_MAIN",
+      "expected_behavior": "Declared optional dependencies in aiagent-multimodal correspond to real code paths, and unchosen candidates (PyMuPDF, PaddleOCR) are clearly marked as non-adopted.",
+      "actual_behavior": "backend/packages/multimodal/pyproject.toml declares `image = ['Pillow>=12.2,<14']` and `__init__.py` claims Pillow is lazily imported, yet 0 files in aiagent_multimodal/src import PIL/Pillow (image parsing uses pure-Python header inspection). PyMuPDF and PaddleOCR have 0 occurrences in code or lockfiles.",
+      "root_cause": "Multimodal image parser was implemented in pure Python after the optional extra was declared.",
+      "user_visible_impact": "Minor packaging/documentation inaccuracy; no runtime breakage since pure-Python header parsing works.",
+      "specification_evidence": [
+        "docs/15-multimodal/15-01"
+      ],
+      "implementation_evidence": [
+        "backend/packages/multimodal/pyproject.toml",
+        "backend/packages/multimodal/src/aiagent_multimodal/__init__.py:11-12"
+      ],
+      "composition_evidence": [
+        "backend/uv.lock includes pillow==13.0.0 transitively via matplotlib/reportlab"
+      ],
+      "test_evidence": [
+        "0 direct PIL tests in multimodal"
+      ],
+      "reproduction_steps": [
+        "grep -rn 'PIL\\|Pillow' backend/packages/multimodal/src/"
+      ],
+      "counterevidence": [
+        "Pure-Python image header parsing avoids Pillow CVE attack surface on untrusted uploads"
+      ],
+      "existing_prs": [],
+      "external_gates": [],
+      "suggested_remediation": "Remove the unused `[image]` Pillow extra and stale docstring reference in aiagent-multimodal (or wire Pillow only if image transcoding is required), and mark PyMuPDF/PaddleOCR explicitly as CANDIDATE_ONLY in docs/15-multimodal.",
+      "acceptance_criteria": [
+        "aiagent-multimodal pyproject.toml and docstrings accurately reflect actual imported libraries."
+      ],
+      "candidate_campaign": "R2-OSS-REALITY-CLOSURE",
+      "review_status": "PENDING",
+      "reviewer_ids": [],
+      "audited_commit": "64cc9948cdb4f5ebab8084e2358809a7da663ceb"
+    }
+  ],
+  "verified_implementations": [
+    "DeepAgents Python 0.7.34 (REAL_INTEGRATED in aiagent_runtime/agent.py & adapter.py)",
+    "LangGraph 1.2.20 & langgraph-checkpoint-postgres 3.2.0 (REAL_INTEGRATED via AsyncPostgresSaver + StrictSerializer)",
+    "Mem0 mem0ai 2.2.1 (REAL_INTEGRATED narrow semantic adapter with telemetry neutralized & PG+pgvector backend)",
+    "Playwright Python 1.65.0 + Chromium (REAL_INTEGRATED in PlaywrightBrowserWorker & Dockerfile/Dockerfile.cell)",
+    "Official MCP Python SDK 2.3.0 + httpx2 2.16.0 (REAL_INTEGRATED Streamable HTTP over Sentinel)",
+    "PostgreSQL 16 + pgvector + psycopg 3.3.8 (REAL_INTEGRATED SoT with digest-pinned pgvector/pgvector:pg16)",
+    "APScheduler 3.11.3 (REAL_INTEGRATED CronTrigger per ADR-039)",
+    "Brave Web Search API (REAL_INTEGRATED in SearchRouterExecutor over Sentinel)",
+    "egui 0.38.0 / eframe 0.38.0 / wasm-bindgen 0.2.130 (REAL_INTEGRATED Rust UI + Dockerfile.rust-web)",
+    "Tauri 2.12.5 + rusqlite 0.32.1 (REAL_INTEGRATED device-client shell)",
+    "Cua Driver external pinned `cua-driver mcp` subprocess (REAL_INTEGRATED in device-drivers/src/runtime.rs)",
+    "fastsh native Rust derivation (REPLACED_EQUIVALENT in device-client/crates/device-exec)",
+    "AnIT012/nihongo (REAL_INTEGRATED build-time sync + SYSTEM_PROMPT injection)",
+    "Document generation stack: python-docx 1.2.0, python-pptx 1.0.2, openpyxl 3.1.5, XlsxWriter 3.3.5, ReportLab 4.5.1, Matplotlib 3.11.2, Jinja2 (REAL_INTEGRATED)",
+    "Web extraction baseline: lxml 6.2.1, beautifulsoup4 4.15.0, cssselect 1.6.0 (REAL_INTEGRATED)",
+    "Keepa, Amadeus, Telegram direct Sentinel-compliant HTTP adapters (REPLACED_EQUIVALENT)"
+  ],
+  "dead_code_candidates": [
+    "backend/packages/browser/src/aiagent_browser/jev_adapter.py (JevAdvisoryAdapter — no upstream jev-browser)",
+    "backend/packages/web_extraction/src/aiagent_web_extraction/search_and_adapters.py (LightpandaAdapter & ScraplingAdapter — probe/arithmetic stubs only)",
+    "backend/packages/gateways/src/aiagent_gateways/ntlint_provider.py (explicitly unregistered with ToolGateway and refused by Sentinel)"
+  ],
+  "test_integrity_notes": [
+    "backend/packages/browser/tests/test_wave4_browser_completion.py tests JevAdvisoryAdapter, LightpandaAdapter, and ScraplingAdapter only as Python flag/filter stubs with zero upstream OSS packages or binaries.",
+    "backend/packages/artifact_generation/tests/test_wave5_integrations_completion.py tests DeckCraftSlotRenderer using a synthetic local script rather than an upstream DeckCraft binary.",
+    "backend/packages/development/tests/test_ntlint_*.py (32 files) and test_code_intelligence_*.py (16 files) verify recipes, reports, and SCIP decoding thoroughly, but never test live Node/scip-python/noul-testlint execution inside Dockerfile.cell.",
+    "backend/tests/test_multimodal_core.py passes in local dev venv where optional [pdf] extra is installed, hiding the fact that deploy/docker/Dockerfile omits --extra pdf.",
+    "TesseractOcr and OpenTelemetry have 0 automated tests across the entire repository."
+  ]
+}

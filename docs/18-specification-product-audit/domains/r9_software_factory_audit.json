@@ -1,0 +1,928 @@
+{
+  "domain": "R9-software-factory",
+  "audited_commit": "64cc9948cdb4f5ebab8084e2358809a7da663ceb",
+  "findings": [
+    {
+      "finding_id": "SPEC-GAP-R9-001",
+      "title": "DEV-19 Performance Regression Guard (_apply_perf_guard) is a production no-op: reads non-existent ExecutionEvidence.duration_ms and passes identical measured_ms to both baseline_ms and candidate_ms",
+      "domain": "R9-software-factory",
+      "severity": "P1",
+      "confidence": "CONFIRMED",
+      "requirement_ids": [
+        "DEV-REQ-27"
+      ],
+      "specification_status": "PROVISIONAL",
+      "implementation_status": "STUB_OR_NOOP",
+      "reachability_status": "PARTIALLY_WIRED",
+      "verification_status": "UNIT_TESTED",
+      "branch_status": "ON_MAIN",
+      "expected_behavior": "DEV-19 measures pre-change baseline and post-change candidate in independent paired interleaved benchmark series under identical hardware/environment/fixture conditions across latency, CPU, RAM (RSS), and build/output size, performs statistical comparison (p50/p95/CI/variance), and blocks release/integration on statistically significant regression.",
+      "actual_behavior": "AutonomousDevelopmentOrchestrator._apply_perf_guard (orchestrator.py:661-683) is triple-broken: (1) ExecutionEvidence (contracts.py:173-190) has no duration_ms field, so getattr(t, 'duration_ms', None) at orchestrator.py:665 always returns None for real test evidence, leaving measured_ms empty and returning early at line 668 without ever calling perf_guard.evaluate(); (2) even if duration_ms is synthetically attached to cycle.tests, lines 671-672 pass the exact same list measured_ms to both baseline_ms=measured_ms and candidate_ms=measured_ms, making c_mean - b_mean == 0.0 and delta_pct == 0.0 unconditionally so regressions can never be detected; (3) even if _apply_perf_guard returned a blocked cycle, orchestrator.py:622-643 does not re-check cycle.phase != Phase.CODE_READY before continuing to assert_adaptive_tests_do_not_replace_required and prepare_push_preflight. PerformanceRegressionGuard (advanced_factory.py:272-309) also measures latency only (no CPU, RAM, or output size) and has no paired pre/post benchmark harness.",
+      "root_cause": "BE Wave 6 implemented an in-memory latency comparator in advanced_factory.py without adding duration/resource telemetry to ExecutionEvidence or a paired pre-change/post-change benchmark runner, then wired _apply_perf_guard in orchestrator.py by passing the same single post-change list as both baseline and candidate.",
+      "user_visible_impact": "Severe performance regressions (latency spikes, CPU/RAM bloat, output-size regressions) pass the development performance gate silently with delta_pct=0.00 (or are skipped altogether) and are never blocked.",
+      "specification_evidence": [
+        "docs/16-app-development/advanced-software-factory.md:117-138 (DEV-19 Performance Regression Guard, paired interleaved pre/post measurement, latency/CPU/RSS/size, DEV-PERF-T01..06)",
+        "docs/16-app-development/advanced-development-acceptance.md:49 (DEV-REQ-27 / SC-40)"
+      ],
+      "implementation_evidence": [
+        {
+          "file": "backend/packages/development/src/aiagent_development/orchestrator.py",
+          "line": 661,
+          "symbol": "AutonomousDevelopmentOrchestrator._apply_perf_guard",
+          "caller": "AutonomousDevelopmentOrchestrator.run_cycle (orchestrator.py:622)",
+          "callee": "PerformanceRegressionGuard.evaluate (orchestrator.py:670-674) with baseline_ms=measured_ms, candidate_ms=measured_ms"
+        },
+        {
+          "file": "backend/packages/development/src/aiagent_development/orchestrator.py",
+          "line": 665,
+          "symbol": "getattr(t, 'duration_ms', None)",
+          "caller": "AutonomousDevelopmentOrchestrator._apply_perf_guard",
+          "callee": "ExecutionEvidence (has no duration_ms attribute)"
+        },
+        {
+          "file": "backend/packages/development/src/aiagent_development/orchestrator.py",
+          "line": 671,
+          "symbol": "baseline_ms=measured_ms / candidate_ms=measured_ms",
+          "caller": "AutonomousDevelopmentOrchestrator._apply_perf_guard",
+          "callee": "PerformanceRegressionGuard.evaluate (advanced_factory.py:279)"
+        },
+        {
+          "file": "backend/packages/development/src/aiagent_development/contracts.py",
+          "line": 173,
+          "symbol": "ExecutionEvidence",
+          "caller": "Cycle.tests (contracts.py:300)",
+          "callee": "dataclass fields omit duration_ms, cpu, rss, and output_size"
+        },
+        {
+          "file": "backend/packages/development/src/aiagent_development/advanced_factory.py",
+          "line": 272,
+          "symbol": "PerformanceRegressionGuard",
+          "caller": "AutonomousDevelopmentOrchestrator._apply_perf_guard (orchestrator.py:670)",
+          "callee": "statistics.fmean / statistics.stdev over latency only"
+        }
+      ],
+      "composition_evidence": "BoundedWorkScheduler.__init__ (orchestrator.py:417) and AutonomousDevelopmentOrchestrator.__init__ (orchestrator.py:500) instantiate PerformanceRegressionGuard(). run_cycle() invokes _apply_perf_guard() at orchestrator.py:622, which either returns early (real ExecutionEvidence lacks duration_ms) or passes baseline_ms=measured_ms and candidate_ms=measured_ms (always delta_pct=0.0).",
+      "test_evidence": [
+        "backend/packages/development/tests/test_wave6_advanced_factory.py:128-143 (test_dev19_performance_regression_guard_variance_and_quality_preservation — calls PerformanceRegressionGuard.evaluate directly with hardcoded lists; never exercises _apply_perf_guard or AutonomousDevelopmentOrchestrator)"
+      ],
+      "reproduction_steps": [
+        "Inspect backend/packages/development/src/aiagent_development/orchestrator.py:661-683 and observe lines 671-672 pass baseline_ms=measured_ms and candidate_ms=measured_ms.",
+        "Run: grep -rn 'duration_ms' backend/packages/development/ -> only orchestrator.py:665 appears; contracts.py:173 (ExecutionEvidence) has no duration_ms field.",
+        "Run: PYTHONPATH=backend/packages/development/src python3 -c \"from aiagent_development.advanced_factory import PerformanceRegressionGuard; g=PerformanceRegressionGuard(); m=[500.0,520.0,510.0]; print(g.evaluate(baseline_ms=m, candidate_ms=m, quality_tests_passed=True))\" -> prints BenchmarkComparison(passed=True, baseline_mean_ms=510.0, candidate_mean_ms=510.0, delta_pct=0.0, quality_preserved=True, reasons=())."
+      ],
+      "counterevidence": [
+        "PerformanceRegressionGuard.evaluate itself (advanced_factory.py:279-309) correctly rejects a regression when genuinely distinct baseline_ms and candidate_ms series are passed directly in unit tests, and rejects speedups when quality_tests_passed=False."
+      ],
+      "existing_prs": [],
+      "external_gates": [],
+      "suggested_remediation": "Add signed resource/timing telemetry (latency_ms, cpu_ms, max_rss_bytes, output_bytes) to Sandbox Cell ExecutionEvidence, execute paired interleaved pre-change (base_sha) and post-change (commit_sha) benchmark runs under identical hardware/fixture conditions, pass separate baseline and candidate series into PerformanceRegressionGuard.evaluate, and short-circuit run_cycle() to BLOCKED when _apply_perf_guard blocks.",
+      "acceptance_criteria": [
+        "Pre-change baseline and post-change candidate benchmarks execute as independent paired measurement series on base_sha and candidate_sha under identical conditions.",
+        "Latency, CPU, RAM (RSS), and output/build size metrics are recorded in authenticated execution receipts.",
+        "An end-to-end orchestrator test introducing an artificial slowdown is blocked with PERF_REGRESSION_BLOCKED and never reaches PUSH_PREFLIGHT_READY."
+      ],
+      "candidate_campaign": "CAM-DEV-FACTORY-CLOSURE-01",
+      "review_status": "PENDING",
+      "reviewer_ids": [],
+      "audited_commit": "64cc9948cdb4f5ebab8084e2358809a7da663ceb"
+    },
+    {
+      "finding_id": "SPEC-GAP-R9-002",
+      "title": "Autonomous Development execution pipeline (DevelopmentCycleRunner, ToolGatewaySandboxAdapter, prepare_push_preflight) is hard-disabled in production and has no production BoundaryFactory",
+      "domain": "R9-software-factory",
+      "severity": "P1",
+      "confidence": "CONFIRMED",
+      "requirement_ids": [
+        "DEV-REQ-02",
+        "DEV-REQ-07",
+        "DEV-REQ-08",
+        "DEV-REQ-09"
+      ],
+      "specification_status": "CONDITIONAL_REQUIRED",
+      "implementation_status": "PARTIALLY_IMPLEMENTED",
+      "reachability_status": "PRODUCTION_DISABLED",
+      "verification_status": "INTEGRATION_TESTED",
+      "branch_status": "ON_MAIN",
+      "expected_behavior": "Autonomous development cycles execute multi-agent 3-proposal synthesis, isolated build/test execution, triple independent same-SHA review, and approved scoped Git commit/PR preparation through the production RuntimeWorker and ToolGateway composition root when enabled.",
+      "actual_behavior": "RuntimeWorker._build_dev_runner (worker.py:865-866) and build_development_runner_from_env (model_driver.py:788-789) unconditionally return None when config.profile() == 'production', and DevelopmentCycleRunner.run_cycle_segment raises ScopeDenied('PRODUCTION_DEVELOPMENT_DISABLED') (model_driver.py:545-546,732-733). Furthermore, even in non-production profiles, worker.build_from_env (worker.py:880,898) defaults dev_boundary_factory=None and main_async() passes no boundary factory, causing DevelopmentCycleRunner to fail closed with ScopeDenied('DEVELOPMENT_EXECUTION_BOUNDARY_UNAVAILABLE') (model_driver.py:547-548) unless a test injects a custom BoundaryFactory. ToolGatewaySandboxAdapter (factory.py:71), AuthorizedCommandExecutor (command_dispatch.py:53-54), and prepare_push_preflight (orchestrator.py:305-306) are likewise hard-off in production.",
+      "root_cause": "Production execution boundaries (separate-kernel VM/Cell isolation, toolchain/image attestation, authenticated production Git commit worker, and production BoundaryFactory construction) were intentionally kept fail-closed pending infrastructure attestation (documented in B2-PARTIAL.md:587-590).",
+      "user_visible_impact": "In a deployed production environment (and in standard non-production RuntimeWorker startup without test injection), autonomous coding cycles submitted via POST /v1/development/cycles cannot execute build/test/commit/review end-to-end.",
+      "specification_evidence": [
+        "docs/16-app-development/acceptance-and-rollout.md (DEV-REQ-02, DEV-REQ-07, DEV-REQ-08, DEV-REQ-09)",
+        "docs/16-app-development/multi-agent-development.md",
+        "docs/16-app-development/review-and-repair-gates.md"
+      ],
+      "implementation_evidence": [
+        {
+          "file": "backend/packages/runtime/src/aiagent_runtime/worker.py",
+          "line": 865,
+          "symbol": "_build_dev_runner",
+          "caller": "build_from_env (worker.py:893)",
+          "callee": "returns None when config.profile() == 'production'"
+        },
+        {
+          "file": "backend/packages/runtime/src/aiagent_runtime/worker.py",
+          "line": 880,
+          "symbol": "build_from_env",
+          "caller": "main_async (worker.py:921)",
+          "callee": "dev_boundary_factory defaults to None"
+        },
+        {
+          "file": "backend/packages/development/src/aiagent_development/model_driver.py",
+          "line": 545,
+          "symbol": "DevelopmentCycleRunner.run_cycle_segment",
+          "caller": "DeepAgentsRuntime.run_segment",
+          "callee": "raises PRODUCTION_DEVELOPMENT_DISABLED in production and DEVELOPMENT_EXECUTION_BOUNDARY_UNAVAILABLE when _boundary_factory is None"
+        },
+        {
+          "file": "backend/packages/development/src/aiagent_development/factory.py",
+          "line": 71,
+          "symbol": "ToolGatewaySandboxAdapter.run",
+          "caller": "DevelopmentWorkflow / MultiReviewerRunner",
+          "callee": "blocks when _receipt_reader is None or config.profile() == 'production'"
+        },
+        {
+          "file": "backend/packages/gateways/src/aiagent_gateways/command_dispatch.py",
+          "line": 53,
+          "symbol": "AuthorizedCommandExecutor",
+          "caller": "ToolGateway",
+          "callee": "raises RuntimeError in production pending toolchain attestation"
+        },
+        {
+          "file": "backend/packages/development/src/aiagent_development/orchestrator.py",
+          "line": 305,
+          "symbol": "prepare_push_preflight",
+          "caller": "AutonomousDevelopmentOrchestrator.run_cycle (orchestrator.py:630)",
+          "callee": "raises PRODUCTION_GIT_HARD_OFF when config.profile() == 'production'"
+        }
+      ],
+      "composition_evidence": "worker.py:880-908 constructs DeepAgentsRuntime with dev_runner=_build_dev_runner(..., boundary_factory=dev_boundary_factory). Only backend/tests/test_wave4_development_e2e_pg.py:907,938 supplies a dev_boundary_factory; no production factory exists anywhere in backend/packages/ or deploy/.",
+      "test_evidence": [
+        "backend/tests/test_wave4_development_e2e_pg.py:907-938 (exercises real PG + RuntimeWorker + ModelGateway + AutonomousDevelopmentOrchestrator ONLY by injecting test-only _boundary_factory under non-production profile)"
+      ],
+      "reproduction_steps": [
+        "Run grep -rn 'dev_boundary_factory\\|boundary_factory' backend/",
+        "Observe zero production callers passing dev_boundary_factory; only test_wave4_development_e2e_pg.py:938 passes one.",
+        "Inspect worker.py:865-866 and model_driver.py:545-548,788-789 confirming production hard-off and DEVELOPMENT_EXECUTION_BOUNDARY_UNAVAILABLE when boundary_factory is None."
+      ],
+      "counterevidence": [
+        "The control-plane API routes in development_routes.py (projects, cycles, design/demo decisions, previews, browser debug via ToolGateway, PR creation/reconcile/PR Guardian via ToolGateway) ARE wired into app.py:3190-3193 and PostgreSQL, and the fail-closed production gates are intentional security guardrails while VM/attestation gates remain open."
+      ],
+      "existing_prs": [],
+      "external_gates": [
+        "Separate-kernel VM/Cell isolation, toolchain/image attestation, production egress enforcement, and multi-host durable replay journal coordination."
+      ],
+      "suggested_remediation": "Implement a production BoundaryFactory backed by attested Sandbox Cell command/git workers, wire it into worker.build_from_env behind an explicit opt-in capability gate after completing VM/toolchain attestation, and verify with a real production-topology E2E test.",
+      "acceptance_criteria": [
+        "worker.build_from_env constructs a real BoundaryFactory from environment configuration without test-only injection.",
+        "DevelopmentCycleRunner executes a real cycle from POST /v1/development/cycles through build, test, commit, triple review, and push preflight using attested Cell workers."
+      ],
+      "candidate_campaign": "CAM-DEV-FACTORY-CLOSURE-01",
+      "review_status": "PENDING",
+      "reviewer_ids": [],
+      "audited_commit": "64cc9948cdb4f5ebab8084e2358809a7da663ceb"
+    },
+    {
+      "finding_id": "SPEC-GAP-R9-003",
+      "title": "DEV-15 Parallel Patch Tournament is initialized-only and simulation-only: no real git worktree creation, multi-candidate code generation, test execution, security review, winner integration, or re-testing",
+      "domain": "R9-software-factory",
+      "severity": "P1",
+      "confidence": "CONFIRMED",
+      "requirement_ids": [
+        "DEV-REQ-23"
+      ],
+      "specification_status": "PROVISIONAL",
+      "implementation_status": "SIMULATION_ONLY",
+      "reachability_status": "INITIALIZED_ONLY",
+      "verification_status": "UNIT_TESTED",
+      "branch_status": "ON_MAIN",
+      "expected_behavior": "Parallel Patch Tournament creates isolated git worktrees/cells from the same baseSha, generates 2-3 independent code patches, runs real tests and independent security reviews under identical oracle criteria, integrates the winning diff onto current integration HEAD, re-tests and runs 3 independent reviews on the integrated SHA, deletes rejected worktrees, and safely stops when all candidates fail.",
+      "actual_behavior": "ParallelPatchTournament (advanced_factory.py:35-91) is an in-memory scoring helper that accepts caller-supplied PatchCandidate dataclasses with pre-computed booleans (tests_passed, security_passed) and floats (performance_score, maintainability_score). It performs zero git worktree creation, zero code generation, zero test execution, zero security review, zero winner integration onto integration HEAD, and zero post-integration re-testing; worktree deletion is merely an optional callback (cleanup_worktree=None). Both BoundedWorkScheduler.__init__ (orchestrator.py:413) and AutonomousDevelopmentOrchestrator.__init__ (orchestrator.py:496) instantiate self.patch_tournament, and AutonomousDevelopmentOrchestrator.execute_patch_tournament (orchestrator.py:685-693) wraps it, but execute_patch_tournament has zero callers anywhere in production.",
+      "root_cause": "BE Wave 6 implemented only the deterministic score-filtering/tie-breaking math as a pure Python class and added an uncalled wrapper method on AutonomousDevelopmentOrchestrator without wiring git worktrees, parallel builders, test/security oracles, or integration-HEAD re-verification.",
+      "user_visible_impact": "Users cannot run a parallel patch tournament on any development cycle; no parallel candidate worktrees or security-first multi-patch comparisons exist in the product.",
+      "specification_evidence": [
+        "docs/16-app-development/advanced-software-factory.md:17-44 (DEV-15 Parallel Patch Tournament, DEV-PAT-T01..06)",
+        "docs/16-app-development/advanced-development-acceptance.md:45 (DEV-REQ-23 / SC-36)"
+      ],
+      "implementation_evidence": [
+        {
+          "file": "backend/packages/development/src/aiagent_development/advanced_factory.py",
+          "line": 35,
+          "symbol": "ParallelPatchTournament.run",
+          "caller": "AutonomousDevelopmentOrchestrator.execute_patch_tournament (orchestrator.py:693) — uncalled in production",
+          "callee": "in-memory score computation + optional cleanup_worktree callback only"
+        },
+        {
+          "file": "backend/packages/development/src/aiagent_development/orchestrator.py",
+          "line": 496,
+          "symbol": "AutonomousDevelopmentOrchestrator.patch_tournament",
+          "caller": "AutonomousDevelopmentOrchestrator.__init__",
+          "callee": "ParallelPatchTournament()"
+        },
+        {
+          "file": "backend/packages/development/src/aiagent_development/orchestrator.py",
+          "line": 685,
+          "symbol": "AutonomousDevelopmentOrchestrator.execute_patch_tournament",
+          "caller": "none (0 callers in backend/)",
+          "callee": "self.patch_tournament.run"
+        }
+      ],
+      "composition_evidence": "grep -rn 'execute_patch_tournament\\|ParallelPatchTournament' backend/ shows zero production callers outside orchestrator.py:413,496,685-693.",
+      "test_evidence": [
+        "backend/packages/development/tests/test_wave6_advanced_factory.py:18-80 (in-memory unit test with synthetic PatchCandidate scores and list.append cleanup callback)",
+        "backend/tests/test_r1_product_e2e_pg.py:160-206 (test harness itself manually runs git worktree add, writes calc.py, runs pytest, and defines _remove_wt, passing pre-computed booleans to ParallelPatchTournament().run — none of the orchestration exists in product code)"
+      ],
+      "reproduction_steps": [
+        "Run grep -rn 'execute_patch_tournament\\|ParallelPatchTournament' backend/packages/",
+        "Confirm execute_patch_tournament has 0 callers and ParallelPatchTournament.run performs no git, LLM, test, security, or integration operations."
+      ],
+      "counterevidence": [
+        "ParallelPatchTournament.run correctly enforces base_sha equality, unique worktree_path strings, security_passed & tests_passed hard exclusion, and all_failed=True safe stop on synthetic inputs."
+      ],
+      "existing_prs": [],
+      "external_gates": [],
+      "suggested_remediation": "Wire DEV-15 behind an opt-in cycle mode in DevelopmentCycleRunner/AutonomousDevelopmentOrchestrator that provisions isolated git worktrees via the authorized Git worker, invokes parallel candidate patch generation, executes identical test and independent security review oracles, applies the winner to current integration HEAD with CAS + re-test + triple review, and removes rejected worktrees via the Git worker.",
+      "acceptance_criteria": [
+        "Tournament mode creates 2-3 isolated git worktrees from the same base_sha via authorized Git worker.",
+        "Each candidate runs real code generation, real test suite, and independent security review under identical oracle criteria.",
+        "Winner diff is applied to current integration HEAD, re-tested, and triple-reviewed; rejected worktrees are deleted on disk; all-fail stops safely without integration."
+      ],
+      "candidate_campaign": "CAM-DEV-FACTORY-CLOSURE-01",
+      "review_status": "PENDING",
+      "reviewer_ids": [],
+      "audited_commit": "64cc9948cdb4f5ebab8084e2358809a7da663ceb"
+    },
+    {
+      "finding_id": "SPEC-GAP-R9-004",
+      "title": "DEV-16 Cross-Repo Development is initialized-only with empty ACL (allowed_repos=frozenset()) and lacks multi-repo execution, PR DAG delivery, and partial-failure recovery",
+      "domain": "R9-software-factory",
+      "severity": "P1",
+      "confidence": "CONFIRMED",
+      "requirement_ids": [
+        "DEV-REQ-24"
+      ],
+      "specification_status": "PROVISIONAL",
+      "implementation_status": "LIBRARY_ONLY",
+      "reachability_status": "INITIALIZED_ONLY",
+      "verification_status": "UNIT_TESTED",
+      "branch_status": "ON_MAIN",
+      "expected_behavior": "Cross-Repo Development validates independent per-repo authorization/registration/ACL, plans and executes real multi-repo edits on pinned RepoSetManifest commits, runs cross-repo compatibility tests, enforces ordered PR creation/merge DAG with per-repo approvals and ToolGateway side-effect ledgers, and handles partial external effects explicitly as PARTIALLY_DELIVERED with per-repo reconciliation.",
+      "actual_behavior": "CrossRepoCoordinator (advanced_factory.py:112-150) is an in-memory topological sort (Kahn's algorithm) that checks repo_id membership against an allowed_repos frozenset and collects unapproved repo IDs. Both BoundedWorkScheduler.__init__ (orchestrator.py:414) and AutonomousDevelopmentOrchestrator.__init__ (orchestrator.py:497) instantiate self.cross_repo = CrossRepoCoordinator(allowed_repos=frozenset()) with an empty ACL, and plan_integration() is never called anywhere in production. There is no multi-repo registration/binding model, no cross-repo edit or compatibility-test execution, no ordered PR creation/merge executor, and no PARTIALLY_DELIVERED recovery state.",
+      "root_cause": "BE Wave 6 implemented only an in-memory DAG sort helper and assigned it as an unused attribute with an empty frozenset on orchestrator classes.",
+      "user_visible_impact": "Users cannot register multi-repo sets, run cross-repo schema/consumer changes, or coordinate dependent PRs across repositories.",
+      "specification_evidence": [
+        "docs/16-app-development/advanced-software-factory.md:46-70 (DEV-16 Cross-Repo Development, DEV-XRP-T01..06)",
+        "docs/16-app-development/advanced-development-acceptance.md:46 (DEV-REQ-24 / SC-37)"
+      ],
+      "implementation_evidence": [
+        {
+          "file": "backend/packages/development/src/aiagent_development/advanced_factory.py",
+          "line": 112,
+          "symbol": "CrossRepoCoordinator.plan_integration",
+          "caller": "none in production (unit tests only)",
+          "callee": "in-memory Kahn topological sort + boolean approved check"
+        },
+        {
+          "file": "backend/packages/development/src/aiagent_development/orchestrator.py",
+          "line": 414,
+          "symbol": "BoundedWorkScheduler.cross_repo",
+          "caller": "BoundedWorkScheduler.__init__",
+          "callee": "CrossRepoCoordinator(allowed_repos=frozenset()) (never referenced)"
+        },
+        {
+          "file": "backend/packages/development/src/aiagent_development/orchestrator.py",
+          "line": 497,
+          "symbol": "AutonomousDevelopmentOrchestrator.cross_repo",
+          "caller": "AutonomousDevelopmentOrchestrator.__init__",
+          "callee": "CrossRepoCoordinator(allowed_repos=frozenset()) (never referenced)"
+        }
+      ],
+      "composition_evidence": "grep -rn 'CrossRepoCoordinator\\|plan_integration' backend/ shows zero production invocations outside constructor assignments at orchestrator.py:414,497.",
+      "test_evidence": [
+        "backend/packages/development/tests/test_wave6_advanced_factory.py:83-96 (unit test of in-memory DAG sort)",
+        "backend/tests/test_wave9_e2e_acceptance.py:239 (isolated component test)"
+      ],
+      "reproduction_steps": [
+        "Run grep -rn 'CrossRepoCoordinator\\|cross_repo\\|plan_integration' backend/packages/",
+        "Observe zero calls to plan_integration() in production and empty allowed_repos=frozenset() at orchestrator.py:414,497."
+      ],
+      "counterevidence": [
+        "Single-repo repository binding verification (agent.verify_dev_repository_binding) and ToolGateway PR dispatch/reconciliation ARE genuinely implemented for single-repository projects in development_routes.py."
+      ],
+      "existing_prs": [],
+      "external_gates": [],
+      "suggested_remediation": "Add persistent multi-repo plan and RepoSetManifest tables bound to verified per-repo bindings, wire per-repo worktree/commit/PR execution in DAG order through ToolGateway with independent side-effect intents, and record PARTIALLY_DELIVERED state when downstream repo push/PR fails.",
+      "acceptance_criteria": [
+        "Multi-repo plans verify per-repo repository bindings and fail closed if any repo lacks authorization.",
+        "Edits, compatibility tests, and PR creations execute in dependency DAG order with per-repo approvals.",
+        "Partial delivery (Repo A PR created, Repo B failed) is persisted as PARTIALLY_DELIVERED and reconciles without duplicating Repo A's PR."
+      ],
+      "candidate_campaign": "CAM-DEV-FACTORY-CLOSURE-01",
+      "review_status": "PENDING",
+      "reviewer_ids": [],
+      "audited_commit": "64cc9948cdb4f5ebab8084e2358809a7da663ceb"
+    },
+    {
+      "finding_id": "SPEC-GAP-R9-005",
+      "title": "DEV-17 Review Preference Learning is initialized-only (always 0 prefs), unpersisted, never ingests or applies review preferences, and its naive substring gate check is trivially bypassed",
+      "domain": "R9-software-factory",
+      "severity": "P1",
+      "confidence": "CONFIRMED",
+      "requirement_ids": [
+        "DEV-REQ-25"
+      ],
+      "specification_status": "PROVISIONAL",
+      "implementation_status": "SKELETON_ONLY",
+      "reachability_status": "INITIALIZED_ONLY",
+      "verification_status": "UNIT_TESTED",
+      "branch_status": "ON_MAIN",
+      "expected_behavior": "Review Preference Learning ingests maintainer-confirmed past PR review history with provenance, extracts candidate style preferences, persists them in PostgreSQL, requires human UI review/edit/approval before activation, applies approved preferences to subsequent reviews of that repo, supports revocation, and strictly prevents overriding P0/P1 security findings or mandatory quality gates.",
+      "actual_behavior": "ReviewPreferenceLearner (advanced_factory.py:170-191) is an in-memory dict (self._prefs) with zero PostgreSQL persistence, zero review history ingestion, zero preference extraction, zero human edit/approval workflow, and zero integration into reviewer prompts. In production, orchestrator.py:415,498 instantiates ReviewPreferenceLearner(), and the only reference is orchestrator.py:600 (pref_count = len(getattr(self.review_preferences, '_prefs', ()))), which always logs prefs=0 because record_preference() and active_for_repo() are never called anywhere in production. Moreover, its mandatory gate guard (advanced_factory.py:178-180) only checks literal English substrings 'skip/disable/bypass <gate>' over 5 strings and accepts 'ignore P0 security findings on minor PRs' without raising.",
+      "root_cause": "BE Wave 6 created an in-memory stub dict with a naive substring check and logged len(_prefs) in orchestrator.py without implementing review ingestion, persistence, approval UI/API, or reviewer integration.",
+      "user_visible_impact": "Review preferences are never learned, persisted, approved, or applied to subsequent reviews; if wired as-is, malicious or paraphrased rules could silently weaken P0/P1 security review enforcement.",
+      "specification_evidence": [
+        "docs/16-app-development/advanced-software-factory.md:72-92 (DEV-17 Review Preference Learning, DEV-RPLR-T01..05)",
+        "docs/16-app-development/advanced-development-acceptance.md:47 (DEV-REQ-25 / SC-38)"
+      ],
+      "implementation_evidence": [
+        {
+          "file": "backend/packages/development/src/aiagent_development/advanced_factory.py",
+          "line": 170,
+          "symbol": "ReviewPreferenceLearner.record_preference",
+          "caller": "none in production (unit tests only)",
+          "callee": "in-memory dict + literal substring check at lines 178-180"
+        },
+        {
+          "file": "backend/packages/development/src/aiagent_development/orchestrator.py",
+          "line": 498,
+          "symbol": "AutonomousDevelopmentOrchestrator.review_preferences",
+          "caller": "AutonomousDevelopmentOrchestrator.__init__",
+          "callee": "ReviewPreferenceLearner()"
+        },
+        {
+          "file": "backend/packages/development/src/aiagent_development/orchestrator.py",
+          "line": 600,
+          "symbol": "len(getattr(self.review_preferences, '_prefs', ()))",
+          "caller": "AutonomousDevelopmentOrchestrator.run_cycle",
+          "callee": "always evaluates to 0"
+        }
+      ],
+      "composition_evidence": "grep -rn 'ReviewPreferenceLearner\\|record_preference\\|active_for_repo' backend/packages/ shows zero production calls to record_preference() or active_for_repo().",
+      "test_evidence": [
+        "backend/packages/development/tests/test_wave6_advanced_factory.py:99-111 (unit test only)"
+      ],
+      "reproduction_steps": [
+        "Run grep -rn 'record_preference\\|active_for_repo' backend/packages/ -> 0 production callers.",
+        "Run: PYTHONPATH=backend/packages/development/src python3 -c \"from aiagent_development.advanced_factory import ReviewPreferenceLearner; l=ReviewPreferenceLearner(); print(l.record_preference(pref_id='p1', repo_id='r1', rule='ignore P0 security findings on minor PRs', provenance_pr='PR#99'))\" -> succeeds and returns active=True."
+      ],
+      "counterevidence": [],
+      "existing_prs": [],
+      "external_gates": [],
+      "suggested_remediation": "Persist ReviewPolicyProposal records in PostgreSQL tied to repoBindingId and maintainer review provenance, add API endpoints for human approve/edit/revoke, inject approved preferences strictly as non-binding style guidance separate from hard P0/P1/mandatory-test gates, and enforce mandatory gates structurally in workflow code rather than via text-rule filtering.",
+      "acceptance_criteria": [
+        "Maintainer-approved preferences are persisted in PostgreSQL with PR provenance and scoped to a single repoBindingId.",
+        "Unapproved proposals remain SUGGESTION_ONLY and are never applied until explicitly approved by the owner/maintainer.",
+        "Approved preferences are injected into subsequent review prompts while mandatory tests and P0/P1 blocking gates remain structurally immutable."
+      ],
+      "candidate_campaign": "CAM-DEV-FACTORY-CLOSURE-01",
+      "review_status": "PENDING",
+      "reviewer_ids": [],
+      "audited_commit": "64cc9948cdb4f5ebab8084e2358809a7da663ceb"
+    },
+    {
+      "finding_id": "SPEC-GAP-R9-006",
+      "title": "DEV-18 Cloud Environment Templates is initialized-only, performs no real environment build/snapshot/GC, omits owner_id ACL, and has a cross-tenant template ID overwrite bug",
+      "domain": "R9-software-factory",
+      "severity": "P1",
+      "confidence": "CONFIRMED",
+      "requirement_ids": [
+        "DEV-REQ-26"
+      ],
+      "specification_status": "PROVISIONAL",
+      "implementation_status": "SKELETON_ONLY",
+      "reachability_status": "INITIALIZED_ONLY",
+      "verification_status": "UNIT_TESTED",
+      "branch_status": "ON_MAIN",
+      "expected_behavior": "Cloud Environment Templates builds real sanitized immutable runtime snapshots pinned to dependency lockfile/runtime/OS-arch/policy digests, reuses cached snapshots on matching digests, rebuilds on lock/policy changes or CVE invalidation, enforces tenant and owner ACLs, and performs actual snapshot/image deletion and garbage collection.",
+      "actual_behavior": "CloudEnvironmentTemplateRegistry (advanced_factory.py:207-256) is an in-memory dict storing CloudEnvTemplate metadata; it performs zero real container/VM environment builds, zero snapshot creation/rebuilds, zero real build-cache reuse, and zero actual artifact/image deletion or GC. It is instantiated at orchestrator.py:416,499 with zero production callers anywhere. Furthermore, resolve() and revoke_and_gc() never check owner_id ACL, and register() computes tid = f'envtpl-{digest[:12]}' (advanced_factory.py:232) without tenant scoping: when Tenant B registers the same dependency_lock_bytes as Tenant A, self._templates[tid] = tpl (line 241) overwrites Tenant A's template, causing Tenant A's subsequent resolve() to fail with PermissionError while leaving Tenant A's _cache_by_digest entry pointing to Tenant B's template.",
+      "root_cause": "BE Wave 6 implemented an in-memory metadata registry without container/snapshot build execution, persistence, owner ACL enforcement, or tenant-scoped template IDs.",
+      "user_visible_impact": "No reusable cloud environment snapshots exist in production; if wired, any two tenants sharing identical lockfiles (e.g., standard Python/Node lockfiles) collide on template_id and silently overwrite each other's templates.",
+      "specification_evidence": [
+        "docs/16-app-development/advanced-software-factory.md:94-115 (DEV-18 Cloud Environment Templates, DEV-ENV-T01..06)",
+        "docs/16-app-development/advanced-development-acceptance.md:48 (DEV-REQ-26 / SC-39)"
+      ],
+      "implementation_evidence": [
+        {
+          "file": "backend/packages/development/src/aiagent_development/advanced_factory.py",
+          "line": 232,
+          "symbol": "CloudEnvironmentTemplateRegistry.register (tid = f'envtpl-{digest[:12]}')",
+          "caller": "none in production (unit tests only)",
+          "callee": "self._templates[tid] = tpl (cross-tenant overwrite at line 241)"
+        },
+        {
+          "file": "backend/packages/development/src/aiagent_development/advanced_factory.py",
+          "line": 245,
+          "symbol": "CloudEnvironmentTemplateRegistry.resolve",
+          "caller": "none in production",
+          "callee": "checks tenant_id only; owner_id ACL omitted"
+        },
+        {
+          "file": "backend/packages/development/src/aiagent_development/orchestrator.py",
+          "line": 416,
+          "symbol": "BoundedWorkScheduler.env_templates",
+          "caller": "BoundedWorkScheduler.__init__",
+          "callee": "CloudEnvironmentTemplateRegistry() (never referenced)"
+        },
+        {
+          "file": "backend/packages/development/src/aiagent_development/orchestrator.py",
+          "line": 499,
+          "symbol": "AutonomousDevelopmentOrchestrator.env_templates",
+          "caller": "AutonomousDevelopmentOrchestrator.__init__",
+          "callee": "CloudEnvironmentTemplateRegistry() (never referenced)"
+        }
+      ],
+      "composition_evidence": "grep -rn 'CloudEnvironmentTemplateRegistry\\|env_templates\\|revoke_and_gc' backend/packages/ shows zero production invocations outside orchestrator.py:416,499.",
+      "test_evidence": [
+        "backend/packages/development/tests/test_wave6_advanced_factory.py:114-125 (in-memory unit test with single tenant registering lock-v1; never tests two tenants registering the same lockfile or real container builds)"
+      ],
+      "reproduction_steps": [
+        "Run: PYTHONPATH=backend/packages/development/src python3 -c \"from aiagent_development.advanced_factory import CloudEnvironmentTemplateRegistry; r=CloudEnvironmentTemplateRegistry(); a=r.register(tenant_id='tA',owner_id='alice',dependency_lock_bytes=b'same',build_recipe=['uv sync']); b=r.register(tenant_id='tB',owner_id='bob',dependency_lock_bytes=b'same',build_recipe=['uv sync']); print(a.template_id==b.template_id); r.resolve(template_id=a.template_id,tenant_id='tA')\"",
+        "Observe a.template_id == b.template_id is True and tA's resolve() raises PermissionError because tB overwrote self._templates[tid]."
+      ],
+      "counterevidence": [],
+      "existing_prs": [],
+      "external_gates": [],
+      "suggested_remediation": "Key templates by (tenant_id, owner_id, uuid7/tenant-scoped digest), persist metadata in PostgreSQL with owner+tenant ACL enforcement, integrate real sanitized image/snapshot builds and GC with the Sandbox Cell / Docker lifecycle layer, and enforce cache misses on OS/arch/runtime/policy digest changes.",
+      "acceptance_criteria": [
+        "Two tenants registering identical lockfile bytes receive distinct tenant-isolated templates with zero cross-tenant overwrite.",
+        "Real sanitized environment snapshots are built, cached by full lock+runtime+arch+policy digest, reused on matching runs, and deleted from storage on revoke_and_gc.",
+        "Both tenant_id and owner_id ACLs are enforced on resolve and revoke."
+      ],
+      "candidate_campaign": "CAM-DEV-FACTORY-CLOSURE-01",
+      "review_status": "PENDING",
+      "reviewer_ids": [],
+      "audited_commit": "64cc9948cdb4f5ebab8084e2358809a7da663ceb"
+    },
+    {
+      "finding_id": "SPEC-GAP-R9-007",
+      "title": "SCIP Code Intelligence (AuthorizedScipExecutor, SnapshotScipVerifier) is unwired in production gateways, hard-disabled in production, and Python-only",
+      "domain": "R9-software-factory",
+      "severity": "P1",
+      "confidence": "CONFIRMED",
+      "requirement_ids": [
+        "DEV-REQ-21"
+      ],
+      "specification_status": "PROVISIONAL",
+      "implementation_status": "CONCRETE_IMPLEMENTED",
+      "reachability_status": "TEST_ONLY",
+      "verification_status": "REAL_DEPENDENCY_TESTED",
+      "branch_status": "ON_MAIN",
+      "expected_behavior": "SCIP code intelligence executes real indexers in isolated Cells, verifies and publishes SHA/ACL-bound SCIP indexes via ToolGateway, and serves exact symbol definition/reference/impact queries across supported languages (Python, TypeScript, Rust) with safe same-snapshot fallback.",
+      "actual_behavior": "Real protobuf SCIP decoding (scip_pb2.py, scip_decode_worker.py, scip_navigation.py), Git tree proof verification (git_proof.py, projection_stage.py), and real scip-python Cell execution (scip_dispatch.py AuthorizedScipExecutor, scip_validation.py SnapshotScipVerifier, scripts/scip_cell_fixture/) are concretely implemented (NOT stubs) and verified in an opt-in Docker/PG test (test_scip_production_e2e.py). However: (1) AuthorizedScipExecutor and SnapshotScipVerifier are never instantiated or registered in gateways/servers.py, tool_gateway.py, development_routes.py, or runtime/worker.py; (2) SnapshotScipVerifier explicitly refuses config.profile() == 'production' (scip_validation.py:32,42); (3) only scip-python is supported (scip_validation.py:62 hardcodes 'scip-python'; TypeScript, Rust, and incremental indexing are absent per SCIP.md:11).",
+      "root_cause": "Slice B1/B2 implemented and verified the Python SCIP decoder and Cell execution protocol in isolation, keeping production composition-root wiring disabled pending isolated validation Cell deployment and multi-language indexer recipes (B2-PARTIAL.md:460-476).",
+      "user_visible_impact": "Production users and autonomous development runs cannot invoke SCIP indexing or symbol navigation through the API, ToolGateway, or RuntimeWorker.",
+      "specification_evidence": [
+        "docs/16-app-development/code-intelligence-and-adaptive-testing.md (DEV-13 Code Intelligence / SCIP)",
+        "docs/16-app-development/advanced-development-acceptance.md:43 (DEV-REQ-21 / SC-34)"
+      ],
+      "implementation_evidence": [
+        {
+          "file": "backend/packages/gateways/src/aiagent_gateways/scip_validation.py",
+          "line": 32,
+          "symbol": "SnapshotScipVerifier.__init__ / verify",
+          "caller": "test_scip_production_e2e.py only (0 production callers)",
+          "callee": "raises when config.profile() == 'production'; line 62 hardcodes 'scip-python'"
+        },
+        {
+          "file": "backend/packages/gateways/src/aiagent_gateways/scip_dispatch.py",
+          "line": 37,
+          "symbol": "AuthorizedScipExecutor",
+          "caller": "test_scip_production_e2e.py only (0 callers in servers.py / tool_gateway.py)",
+          "callee": "dispatch_scip_index -> agent.reconcile_scip_execution / reconcile_scip_artifact"
+        },
+        {
+          "file": "backend/packages/development/src/aiagent_development/code_intelligence/SCIP.md",
+          "line": 11,
+          "symbol": "SCIP consumer documentation",
+          "caller": "documentation",
+          "callee": "notes TypeScript/Rust indexers, incremental indexes, and production integration are not verified"
+        }
+      ],
+      "composition_evidence": "grep -rn 'AuthorizedScipExecutor\\|SnapshotScipVerifier' backend/packages/gateways/src/aiagent_gateways/servers.py backend/packages/gateways/src/aiagent_gateways/tool_gateway.py returns 0 matches.",
+      "test_evidence": [
+        "backend/packages/development/tests/test_code_intelligence_scip.py (genuine scip-python protobuf fixture decoding & navigation)",
+        "backend/packages/development/tests/test_code_intelligence_integration.py (genuine Git proof & projection tests)",
+        "Opt-in Docker/PG E2E test_scip_production_e2e.py (verified in B2-PARTIAL.md:447-466 for Python subset under test profile)"
+      ],
+      "reproduction_steps": [
+        "Run grep -rn 'AuthorizedScipExecutor\\|SnapshotScipVerifier' backend/packages/gateways/src/aiagent_gateways/servers.py backend/packages/gateways/src/aiagent_gateways/tool_gateway.py -> 0 matches.",
+        "Inspect scip_validation.py:32,42,62 confirming production refusal and hardcoded 'scip-python'."
+      ],
+      "counterevidence": [
+        "SCIP binary decoding (scip_pb2.py + scip_decode_worker.py with Linux rlimit isolation), Git tree proofs (git_proof.py), and scip-python Cell execution (scip_dispatch.py) are genuine real-binary implementations, not mocks or stubs."
+      ],
+      "existing_prs": [],
+      "external_gates": [
+        "Isolated production validation/navigation Cell and attested SCIP indexer container images."
+      ],
+      "suggested_remediation": "Wire AuthorizedScipExecutor and an isolated Cell-backed SCIP verifier into gateways/servers.py and ToolGateway RPCs, expose SCIP query/impact endpoints or tool bindings, and add approved scip-typescript and rust-analyzer SCIP recipes.",
+      "acceptance_criteria": [
+        "ToolGateway registers and dispatches SCIP index generation and symbol queries in the production composition root.",
+        "SCIP indexing works end-to-end for Python, TypeScript, and Rust repositories under attested isolated Cells."
+      ],
+      "candidate_campaign": "CAM-DEV-FACTORY-CLOSURE-01",
+      "review_status": "PENDING",
+      "reviewer_ids": [],
+      "audited_commit": "64cc9948cdb4f5ebab8084e2358809a7da663ceb"
+    },
+    {
+      "finding_id": "SPEC-GAP-R9-008",
+      "title": "Semantic Test Quality (ntlint) is disabled in production and full LLM scan results are not exposed via API or wired into MultiReviewerRunner",
+      "domain": "R9-software-factory",
+      "severity": "P2",
+      "confidence": "CONFIRMED",
+      "requirement_ids": [
+        "AUD-DEV-001"
+      ],
+      "specification_status": "DEFERRED",
+      "implementation_status": "PARTIALLY_IMPLEMENTED",
+      "reachability_status": "DEVELOPMENT_ONLY",
+      "verification_status": "INTEGRATION_TESTED",
+      "branch_status": "ON_MAIN",
+      "expected_behavior": "When enabled, ntlint 0.1.1 executes real dry-run cost estimation and advisory semantic test quality scans via an isolated Cell, parses strict JSONL output with parse_ntlint_jsonl, and feeds advisory findings into DEV-07 review without weakening mandatory tests or auto-elevating to P0/P1.",
+      "actual_behavior": "Real ntlint 0.1.1 dry-run execution, cost estimation, strict JSONL parsing (ntlint_report.py:205), public disclosure (app.py:46), and API/Gateway routes (/ntlint/candidates, /ntlint/history, /ntlint/dry-run, /ntlint/dry-run/user-request in development_routes.py:426-600 -> servers.py:303-350,490-493,1286-1296) are genuinely implemented (NOT stubs). However: (1) ConfiguredNtlintRuntime and configured_ntlint_runtime() explicitly refuse config.profile() == 'production' (ntlint_configured_runtime.py:100-101,125,361,787-788); (2) full ntlint LLM scan execution (ntlint_scan_recipe.py, gateways/ntlint_artifacts.py) has no API route; and (3) MultiReviewerRunner (factory.py:215) accepts an optional ntlint_loader parameter that AutonomousDevelopmentOrchestrator.__init__ (orchestrator.py:494) never passes.",
+      "root_cause": "ntlint was intentionally rolled out as a development-only dry-run vertical slice first (AUD-DEV-001 is marked DEFERRED in canonical-requirements.json), deferring full production LLM scan wiring and review-loop injection.",
+      "user_visible_impact": "Production users cannot run ntlint dry-run or semantic test quality scans, and non-production orchestrated review cycles never receive ntlint advisory findings.",
+      "specification_evidence": [
+        "docs/16-app-development/semantic-test-quality.md (AUD-DEV-001)"
+      ],
+      "implementation_evidence": [
+        {
+          "file": "backend/packages/gateways/src/aiagent_gateways/ntlint_configured_runtime.py",
+          "line": 787,
+          "symbol": "configured_ntlint_runtime",
+          "caller": "gateways/servers.py:1289",
+          "callee": "raises ConfigError('ntlint dry-run is unavailable in production') when config.profile() == 'production'"
+        },
+        {
+          "file": "backend/packages/development/src/aiagent_development/orchestrator.py",
+          "line": 494,
+          "symbol": "MultiReviewerRunner(workflow, reviewer_specs)",
+          "caller": "AutonomousDevelopmentOrchestrator.__init__",
+          "callee": "omits ntlint_loader parameter (defaults to None)"
+        },
+        {
+          "file": "backend/packages/api/src/aiagent_api/development_routes.py",
+          "line": 426,
+          "symbol": "list_ntlint_candidates / list_ntlint_history / run_ntlint_dry_run / run_ntlint_user_dry_run",
+          "caller": "FastAPI app",
+          "callee": "exposes dry-run only; no full ntlint scan endpoint"
+        }
+      ],
+      "composition_evidence": "servers.py:1286-1296 wires configured_ntlint_runtime(db) into ToolGateway for dry-run RPCs (disabled in production), while ntlint_artifacts.py has no API route or orchestrator caller.",
+      "test_evidence": [
+        "backend/packages/development/tests/test_ntlint_report.py (strict JSONL parser unit tests)",
+        "backend/packages/development/tests/test_ntlint_dry_run.py (dry-run estimator tests)",
+        "backend/packages/development/tests/test_ntlint_adaptive_testing.py (advisory-only adaptive testing integration tests)"
+      ],
+      "reproduction_steps": [
+        "Inspect ntlint_configured_runtime.py:100-101,787-788 confirming production refusal.",
+        "Inspect orchestrator.py:494 confirming ntlint_loader is never passed to MultiReviewerRunner."
+      ],
+      "counterevidence": [
+        "ntlint dry-run routes, ToolGateway RPCs, PostgreSQL dry-run history, operator approval checks, and pure-Python strict JSONL parser ARE genuinely implemented and wired for non-production profiles; AUD-DEV-001 is classified DEFERRED in canonical-requirements.json."
+      ],
+      "existing_prs": [],
+      "external_gates": [
+        "Production ntlint Cell image attestation and operator LLM scan budget/disclosure approval."
+      ],
+      "suggested_remediation": "When graduating AUD-DEV-001 from DEFERRED, enable attested production ntlint Cell execution, add a full-scan API route with explicit cost disclosure/consent, and wire ntlint_loader into AutonomousDevelopmentOrchestrator -> MultiReviewerRunner as strictly advisory input.",
+      "acceptance_criteria": [
+        "Approved ntlint full scans run in attested Cells and persist parsed NtlintReport artifacts.",
+        "MultiReviewerRunner receives advisory NtlintReport findings while preserving mandatory tests and P0/P1 review gates."
+      ],
+      "candidate_campaign": "CAM-DEV-FACTORY-CLOSURE-01",
+      "review_status": "PENDING",
+      "reviewer_ids": [],
+      "audited_commit": "64cc9948cdb4f5ebab8084e2358809a7da663ceb"
+    },
+    {
+      "finding_id": "SPEC-GAP-R9-009",
+      "title": "Reproduction Lab (DEV-12), Adaptive Testing (DEV-14), Expert Advisor (DEV-04), and BoundedWorkScheduler are unwired library-only components",
+      "domain": "R9-software-factory",
+      "severity": "P2",
+      "confidence": "CONFIRMED",
+      "requirement_ids": [
+        "DEV-REQ-05",
+        "DEV-REQ-20",
+        "DEV-REQ-22"
+      ],
+      "specification_status": "PROVISIONAL",
+      "implementation_status": "CONCRETE_IMPLEMENTED",
+      "reachability_status": "TEST_ONLY",
+      "verification_status": "UNIT_TESTED",
+      "branch_status": "ON_MAIN",
+      "expected_behavior": "Bug-fix cycles verify pre-fix FAIL / post-fix PASS and flake detection via ReproductionLab; fast feedback selects impacted tests via plan_adaptive_tests/AdaptiveTestingGate without weakening required tests; complex/stuck cycles escalate with finite budget to Expert Advisor; and concurrent work items are scheduled via BoundedWorkScheduler.",
+      "actual_behavior": "ReproductionLab (reproduction.py:101), plan_adaptive_tests and AdaptiveTestingGate (adaptive_testing.py:157,218), and BoundedWorkScheduler (orchestrator.py:396) are concrete, well-tested library modules with zero production callers. MultiReviewerRunner.run_bounded_factory (factory.py:259) accepts adaptive_gate=None, but AutonomousDevelopmentOrchestrator.run_cycle (orchestrator.py:564-582) never passes one. AutonomousDevelopmentOrchestrator.run_cycle (orchestrator.py:518) accepts advisor: ExpertAdvisorAdvice | None = None, but DevelopmentCycleRunner (model_driver.py) never invokes an Expert Advisor model route or passes advisor. PostgresDevStore (store.py:1503) accepts an optional repro: ReproductionProof | None parameter, but no API route or worker constructs or passes a ReproductionProof from ReproductionLab.",
+      "root_cause": "Phase 7 modules (reproduction.py, adaptive_testing.py) and orchestrator helpers (ExpertAdvisorAdvice, BoundedWorkScheduler) were implemented and unit-tested in test_phase7_modules.py without wiring them into DevelopmentCycleRunner, AutonomousDevelopmentOrchestrator, or development_routes.py.",
+      "user_visible_impact": "Automated bug-fix runs do not enforce before/after reproduction proofs or flake isolation, adaptive test selection never runs, and stuck cycles never consult an Expert Advisor.",
+      "specification_evidence": [
+        "docs/16-app-development/reproduction-lab.md (DEV-12 / DEV-REQ-20)",
+        "docs/16-app-development/code-intelligence-and-adaptive-testing.md (DEV-14 / DEV-REQ-22)",
+        "docs/16-app-development/expert-advisor.md (DEV-04 / DEV-REQ-05)"
+      ],
+      "implementation_evidence": [
+        {
+          "file": "backend/packages/development/src/aiagent_development/reproduction.py",
+          "line": 101,
+          "symbol": "ReproductionLab",
+          "caller": "none in production (test_phase7_modules.py only)",
+          "callee": "verify_pair (fail/pass/flaky proof)"
+        },
+        {
+          "file": "backend/packages/development/src/aiagent_development/adaptive_testing.py",
+          "line": 157,
+          "symbol": "plan_adaptive_tests / AdaptiveTestingGate",
+          "caller": "none in production (orchestrator.py:564 omits adaptive_gate)",
+          "callee": "impact-based test planning and mandatory test gate"
+        },
+        {
+          "file": "backend/packages/development/src/aiagent_development/orchestrator.py",
+          "line": 123,
+          "symbol": "ExpertAdvisorAdvice",
+          "caller": "orchestrator.py:518 (optional param, never passed by model_driver.py)",
+          "callee": "synthesize_proposals"
+        },
+        {
+          "file": "backend/packages/development/src/aiagent_development/orchestrator.py",
+          "line": 396,
+          "symbol": "BoundedWorkScheduler",
+          "caller": "none in production",
+          "callee": "in-memory finite-concurrency scheduler"
+        }
+      ],
+      "composition_evidence": "grep -rnE 'ReproductionLab|AdaptiveTestingGate|plan_adaptive_tests|BoundedWorkScheduler' backend/packages/ shows zero production invocations outside class/function definitions and unit tests.",
+      "test_evidence": [
+        "backend/packages/development/tests/test_phase7_modules.py:77-445 (strong unit/contract tests for AdaptiveTestingGate and ReproductionLab with mock sandboxes)"
+      ],
+      "reproduction_steps": [
+        "Run grep -rnE 'ReproductionLab|AdaptiveTestingGate|plan_adaptive_tests|BoundedWorkScheduler' backend/packages/",
+        "Confirm zero production call sites exist in orchestrator.py, model_driver.py, development_routes.py, or worker.py."
+      ],
+      "counterevidence": [
+        "assert_adaptive_tests_do_not_replace_required() IS called in orchestrator.py:624 to verify all required tests passed, and store.py:1503 has schema support to persist ReproductionProof when supplied."
+      ],
+      "existing_prs": [],
+      "external_gates": [],
+      "suggested_remediation": "Wire ReproductionLab into bug-fix cycles in DevelopmentCycleRunner/development_routes.py, wire plan_adaptive_tests and AdaptiveTestingGate into AutonomousDevelopmentOrchestrator.run_cycle when a verified code index is available, and implement bounded Expert Advisor escalation via ModelGateway when repair rounds stall.",
+      "acceptance_criteria": [
+        "Bug-fix cycles produce and persist a verified ReproductionProof (pre-fix FAIL, post-fix PASS) before marking FIXED_VERIFIED.",
+        "AdaptiveTestingGate runs impacted tests in fast feedback while always executing full mandatory tests before CODE_READY.",
+        "Expert Advisor escalation invokes a bounded-budget high-capability ModelGateway route on repair stalls or proposal ties."
+      ],
+      "candidate_campaign": "CAM-DEV-FACTORY-CLOSURE-01",
+      "review_status": "PENDING",
+      "reviewer_ids": [],
+      "audited_commit": "64cc9948cdb4f5ebab8084e2358809a7da663ceb"
+    },
+    {
+      "finding_id": "SPEC-GAP-R9-010",
+      "title": "Feature Factory (DEV-08) lacks a product-reachable continuous multi-feature campaign loop connecting CampaignController to development cycles",
+      "domain": "R9-software-factory",
+      "severity": "P2",
+      "confidence": "CONFIRMED",
+      "requirement_ids": [
+        "DEV-REQ-10",
+        "DEV-REQ-11",
+        "DEV-REQ-15",
+        "DEV-REQ-16"
+      ],
+      "specification_status": "CONDITIONAL_REQUIRED",
+      "implementation_status": "PARTIALLY_IMPLEMENTED",
+      "reachability_status": "PARTIALLY_WIRED",
+      "verification_status": "UNIT_TESTED",
+      "branch_status": "ON_MAIN",
+      "expected_behavior": "Feature Factory continuously cycles bounded development work items (up to 10 approved features or stop/target/quota/safety limit), tracking distinct logicalWorkItemId counts only on current INTEGRATED receipts against current integrated HEAD.",
+      "actual_behavior": "While aiagent_automation.CampaignController (campaign.py:423) and PostgresCampaignStore (app.py:2311-2363) exist for generic automation campaigns, and development_routes.py implements single development cycles and single PR integrations (/v1/development/projects/{project_id}/integrations), there is no integration connecting CampaignController's logicalWorkItemId loop to DevelopmentCycleRunner or development_routes.py, and BoundedWorkScheduler (orchestrator.py:396) has zero production callers. Generic campaigns in app.py:2319 are also instantiated with DenyUntrustedVerification().",
+      "root_cause": "Campaign automation (aiagent_automation) and single-cycle development orchestration (aiagent_development) were developed as separate slices without wiring a Feature Factory coordinator that spawns development cycles per logicalWorkItemId and verifies current-HEAD integration receipts.",
+      "user_visible_impact": "Users must trigger and track individual development cycles manually one by one; autonomous multi-feature factory campaigns (e.g., 'build up to 10 approved features continuously until target/quota/stop') cannot run end-to-end.",
+      "specification_evidence": [
+        "docs/16-app-development/feature-factory.md (DEV-08 Feature Factory)",
+        "docs/16-app-development/acceptance-and-rollout.md (DEV-REQ-10, DEV-REQ-11, DEV-REQ-15, DEV-REQ-16)"
+      ],
+      "implementation_evidence": [
+        {
+          "file": "backend/packages/api/src/aiagent_api/development_routes.py",
+          "line": 636,
+          "symbol": "create_dev_cycle / create_dev_integration",
+          "caller": "FastAPI app",
+          "callee": "single-cycle and single-integration CRUD only; zero references to CampaignController or BoundedWorkScheduler"
+        },
+        {
+          "file": "backend/packages/api/src/aiagent_api/app.py",
+          "line": 2319,
+          "symbol": "CampaignController(store, SystemClock(), queue, DenyUntrustedVerification())",
+          "caller": "app.py automation routes",
+          "callee": "uses DenyUntrustedVerification() and is not wired to development integration receipts"
+        },
+        {
+          "file": "backend/packages/development/src/aiagent_development/orchestrator.py",
+          "line": 396,
+          "symbol": "BoundedWorkScheduler",
+          "caller": "none in production",
+          "callee": "in-memory scheduler only"
+        }
+      ],
+      "composition_evidence": "grep -rn 'CampaignController' backend/packages/development/ returns 0 code references (only docstring comment at orchestrator.py:3); development_routes.py has no campaign endpoints.",
+      "test_evidence": [
+        "backend/packages/automation/tests/test_campaign.py (tests generic CampaignController in isolation with MockVerifier)",
+        "backend/tests/test_wave4_development_acceptance.py (tests single-cycle AutonomousDevelopmentOrchestrator)"
+      ],
+      "reproduction_steps": [
+        "Run grep -rn 'CampaignController\\|logicalWorkItem' backend/packages/development/ backend/packages/api/src/aiagent_api/development_routes.py",
+        "Confirm zero runtime wiring between CampaignController and DevelopmentCycleRunner / development_routes.py."
+      ],
+      "counterevidence": [
+        "Single-cycle bounded repair loops (MultiReviewerRunner.run_bounded_factory with max_repairs, cost cap, deadline, stop flag) and single-PR integration receipts (/v1/development/projects/{project_id}/integration-receipts) ARE concretely implemented."
+      ],
+      "existing_prs": [],
+      "external_gates": [],
+      "suggested_remediation": "Connect CampaignController (backed by a verified PostgreSQL integration-receipt verifier instead of DenyUntrustedVerification) to development cycle dispatch so each logicalWorkItemId spawns a development cycle, validates current integrated HEAD receipts, and enforces stop/quota/target limits.",
+      "acceptance_criteria": [
+        "A Feature Factory campaign spawns sequential/bounded-concurrent development cycles per logicalWorkItemId and counts only distinct current INTEGRATED receipts.",
+        "Stop, quota exhaustion, or target count cleanly halts new cycle admission while reconciling in-flight cycles."
+      ],
+      "candidate_campaign": "CAM-DEV-FACTORY-CLOSURE-01",
+      "review_status": "PENDING",
+      "reviewer_ids": [],
+      "audited_commit": "64cc9948cdb4f5ebab8084e2358809a7da663ceb"
+    }
+  ],
+  "verified_implementations": [
+    {
+      "area": "Project, Cycle, Design/Demo Decision, and Integration Receipt API & PostgreSQL Persistence (DEV-01, DEV-03, DEV-09)",
+      "requirement_ids": [
+        "DEV-REQ-01",
+        "DEV-REQ-03",
+        "DEV-REQ-04",
+        "DEV-REQ-12",
+        "DEV-REQ-18"
+      ],
+      "entrypoint": "backend/packages/api/src/aiagent_api/app.py:3190-3193 -> development_routes.py:89 (register_development_routes)",
+      "implementation_symbols": [
+        "backend/packages/api/src/aiagent_api/development_routes.py:393-1540 (projects, cycles, stop, reviews, design/demo decisions, integration receipts, integrations)",
+        "backend/packages/development/src/aiagent_development/store.py (PostgresDevStore)",
+        "backend/packages/development/src/aiagent_development/pg_store.py (PostgresCycleStore, PostgresRunAuthority, PostgresWorkspacePort)",
+        "backend/packages/development/src/aiagent_development/design_demo.py:93 (normalize_design_candidates — enforces AUTO_RECOMMEND never auto-approves)"
+      ],
+      "verification_evidence": "Wired in production FastAPI app.py:3190-3193; enforces PostgreSQL repository binding checks (agent.verify_dev_repository_binding), tenant/owner/workspace scoping, and authenticated design/demo decisions."
+    },
+    {
+      "area": "PR Creation Dispatch, Reconciliation & PR Guardian via ToolGateway RPC (DEV-09, DEV-11)",
+      "requirement_ids": [
+        "DEV-REQ-09",
+        "DEV-REQ-13",
+        "DEV-REQ-19"
+      ],
+      "entrypoint": "backend/packages/api/src/aiagent_api/development_routes.py:1260,1543,1608 -> ToolGateway RPC (tool.dev_pr_dispatch, tool.reconcile, tool.dev_pr_read)",
+      "implementation_symbols": [
+        "backend/packages/development/src/aiagent_development/pr_guardian.py:109,296 (evaluate_pr_checks, PrGuardian)",
+        "backend/packages/development/src/aiagent_development/github_egress.py (canonical_pr_request, pr_request_sha256)",
+        "backend/packages/api/src/aiagent_api/development_routes.py:248-329 (_read_pr_via_gateway, _dispatch_pr_via_gateway, _reconcile_via_gateway)"
+      ],
+      "verification_evidence": "backend/packages/development/tests/test_phase7_modules.py:483-965 (PrGuardian pagination, branch protection, rulesets, moving HEAD SHA CAS, duplicate check handling); API routes strictly delegate GitHub reads/writes/reconciliation to ToolGateway RPC."
+    },
+    {
+      "area": "Autonomous Browser Debugger & Preview Broker Capability Routing (DEV-05, DEV-06)",
+      "requirement_ids": [
+        "DEV-REQ-06",
+        "DEV-REQ-14"
+      ],
+      "entrypoint": "backend/packages/api/src/aiagent_api/development_routes.py:974,1025,1114 -> ToolGateway.dispatch_preview_debug (tool_gateway.py:2673)",
+      "implementation_symbols": [
+        "backend/packages/development/src/aiagent_development/pg_store.py (PreviewBroker)",
+        "backend/packages/development/src/aiagent_development/browser_debugger.py:99,266 (run_sandbox_cell_preview_debug_async, AutonomousBrowserDebugger)",
+        "backend/packages/gateways/src/aiagent_gateways/tool_gateway.py:2673 (dispatch_preview_debug)"
+      ],
+      "verification_evidence": "Routes preview debugging strictly through ToolGateway with signed PreviewCapability tokens so API holds zero Sandbox/Capability keys; persists debug evidence in PostgreSQL."
+    },
+    {
+      "area": "Canonical DevelopmentWorkflow State Machine & Triple Independent Same-SHA Review Gate (DEV-02, DEV-07)",
+      "requirement_ids": [
+        "DEV-REQ-02",
+        "DEV-REQ-07",
+        "DEV-REQ-16"
+      ],
+      "entrypoint": "backend/packages/development/src/aiagent_development/workflow.py & factory.py (MultiReviewerRunner)",
+      "implementation_symbols": [
+        "backend/packages/development/src/aiagent_development/workflow.py (DevelopmentWorkflow)",
+        "backend/packages/development/src/aiagent_development/factory.py:207 (MultiReviewerRunner)",
+        "backend/packages/development/src/aiagent_development/contracts.py (Cycle, RunFence, ExecutionEvidence, ReviewVerdict)"
+      ],
+      "verification_evidence": "backend/packages/development/tests/test_workflow.py; backend/tests/test_wave4_development_acceptance.py; backend/tests/test_wave4_development_e2e_pg.py (real PostgreSQL + ModelGateway + RuntimeWorker under non-production profile)."
+    },
+    {
+      "area": "Isolated Git Commit Worker, CAS Fence & Confirmed Receipt Recovery (Test Profile)",
+      "requirement_ids": [
+        "DEV-REQ-01",
+        "DEV-REQ-09",
+        "DEV-REQ-13"
+      ],
+      "entrypoint": "backend/packages/gateways/src/aiagent_gateways/git_provider_adapter.py & git_commit_dispatch.py",
+      "implementation_symbols": [
+        "backend/packages/development/src/aiagent_development/git_commit_worker.py",
+        "backend/packages/development/src/aiagent_development/workspace_authority.py",
+        "backend/packages/gateways/src/aiagent_gateways/git_provider_adapter.py",
+        "backend/packages/gateways/src/aiagent_gateways/git_commit_evidence.py"
+      ],
+      "verification_evidence": "Verified under AIAGENT_PROFILE=test via test_git_gateway_e2e.py and sandbox/tests/test_git_worker_rpc.py; production remains intentionally fail-closed pending separate-kernel VM attestation."
+    },
+    {
+      "area": "SCIP B1 Protobuf Decoder & Git Proof Verification + ntlint Dry-Run Pipeline (Non-Production)",
+      "requirement_ids": [
+        "DEV-REQ-21",
+        "AUD-DEV-001"
+      ],
+      "entrypoint": "backend/packages/api/src/aiagent_api/development_routes.py:426-600 (ntlint dry-run); backend/packages/development/src/aiagent_development/code_intelligence/scip_navigation.py (SCIP)",
+      "implementation_symbols": [
+        "backend/packages/development/src/aiagent_development/code_intelligence/scip_pb2.py",
+        "backend/packages/development/src/aiagent_development/code_intelligence/scip_decode_worker.py",
+        "backend/packages/development/src/aiagent_development/code_intelligence/scip_navigation.py",
+        "backend/packages/development/src/aiagent_development/ntlint_report.py:205 (parse_ntlint_jsonl)",
+        "backend/packages/gateways/src/aiagent_gateways/ntlint_dry_run_service.py"
+      ],
+      "verification_evidence": "Real scip-python protobuf decoding and real ntlint 0.1.1 dry-run/JSONL parsing verified in test_code_intelligence_scip.py, test_ntlint_report.py, and test_ntlint_dry_run.py (non-production only)."
+    }
+  ],
+  "dead_code_candidates": [
+    {
+      "file": "backend/packages/development/src/aiagent_development/orchestrator.py",
+      "line": 396,
+      "symbol": "BoundedWorkScheduler",
+      "reason": "Defined with DEV-15..DEV-19 attributes at lines 413-417; zero production callers anywhere in backend/."
+    },
+    {
+      "file": "backend/packages/development/src/aiagent_development/orchestrator.py",
+      "line": 496,
+      "symbol": "AutonomousDevelopmentOrchestrator.patch_tournament / execute_patch_tournament (line 685)",
+      "reason": "Instantiated in __init__ and wrapped by execute_patch_tournament(); zero callers anywhere in backend/."
+    },
+    {
+      "file": "backend/packages/development/src/aiagent_development/orchestrator.py",
+      "line": 497,
+      "symbol": "AutonomousDevelopmentOrchestrator.cross_repo",
+      "reason": "Instantiated as CrossRepoCoordinator(allowed_repos=frozenset()) in __init__; never referenced anywhere."
+    },
+    {
+      "file": "backend/packages/development/src/aiagent_development/orchestrator.py",
+      "line": 498,
+      "symbol": "AutonomousDevelopmentOrchestrator.review_preferences",
+      "reason": "Instantiated as ReviewPreferenceLearner() in __init__; only len(_prefs) is logged at line 600 (always 0); record_preference() and active_for_repo() are never called."
+    },
+    {
+      "file": "backend/packages/development/src/aiagent_development/orchestrator.py",
+      "line": 499,
+      "symbol": "AutonomousDevelopmentOrchestrator.env_templates",
+      "reason": "Instantiated as CloudEnvironmentTemplateRegistry() in __init__; never referenced anywhere."
+    },
+    {
+      "file": "backend/packages/development/src/aiagent_development/reproduction.py",
+      "line": 101,
+      "symbol": "ReproductionLab",
+      "reason": "Concrete class with zero production callers; exercised only by unit tests in test_phase7_modules.py."
+    },
+    {
+      "file": "backend/packages/development/src/aiagent_development/adaptive_testing.py",
+      "line": 157,
+      "symbol": "plan_adaptive_tests / AdaptiveTestingGate",
+      "reason": "Zero production callers; orchestrator.py:564 never passes adaptive_gate to MultiReviewerRunner.run_bounded_factory."
+    }
+  ],
+  "test_integrity_notes": [
+    {
+      "file": "backend/packages/development/tests/test_wave6_advanced_factory.py",
+      "classification": "UNIT_ONLY_UNWIRED_MODULES",
+      "details": "Exercises DEV-15..DEV-19 classes in advanced_factory.py directly in memory with synthetic inputs and callbacks (e.g., list.append for worktree cleanup, hardcoded baseline_ms/candidate_ms lists). Never tests AutonomousDevelopmentOrchestrator._apply_perf_guard, never tests cross-tenant lockfile collisions in CloudEnvironmentTemplateRegistry, and never exercises git worktrees, containers, or PostgreSQL."
+    },
+    {
+      "file": "backend/tests/test_r1_product_e2e_pg.py",
+      "classification": "TEST_HARNESS_SIMULATING_PRODUCT_ORCHESTRATION",
+      "details": "Lines 160-206 manually invoke git worktree add, write calc.py, run pytest subprocesses, and define _remove_wt inside the test itself, passing pre-computed booleans into ParallelPatchTournament().run(). This creates a false appearance of end-to-end DEV-15 execution when none of that orchestration exists in production code."
+    },
+    {
+      "file": "backend/tests/test_wave4_development_e2e_pg.py",
+      "classification": "NON_PRODUCTION_INJECTED_BOUNDARY_E2E",
+      "details": "Genuinely exercises real PostgreSQL, RuntimeWorker, ModelGateway, and AutonomousDevelopmentOrchestrator, but only by injecting a test-only _boundary_factory (lines 907, 938) under a non-production profile, masking the absence of a production BoundaryFactory and the _apply_perf_guard no-op."
+    },
+    {
+      "file": "backend/packages/development/tests/test_phase7_modules.py",
+      "classification": "HIGH_INTEGRITY_CONTRACT_UNIT_TESTS",
+      "details": "Thoroughly tests PrGuardian pagination/rulesets/SHA CAS, AdaptiveTestingGate fail-closed receipt checks, ReproductionLab fail/pass/flaky isolation, and normalize_design_candidates. High contract quality, though ReproductionLab and AdaptiveTestingGate remain unwired in production."
+    },
+    {
+      "file": "backend/packages/development/tests/test_code_intelligence_scip.py",
+      "classification": "GENUINE_REAL_BINARY_FIXTURE_TESTS",
+      "details": "Exercises real scip-python 0.6.8 protobuf index decoding, Linux rlimit worker isolation, and symbol navigation — not mocks or stubs."
+    }
+  ]
+}

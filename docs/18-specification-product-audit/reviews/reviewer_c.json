@@ -1,0 +1,908 @@
+{
+  "reviewer_id": "reviewer-c",
+  "audited_commit": "64cc9948cdb4f5ebab8084e2358809a7da663ceb",
+  "reviews": [
+    {
+      "finding_id": "SPEC-GAP-0001",
+      "role": "PRIMARY",
+      "review_verdict": "DOWNGRADED_TO_EXPERIMENTAL",
+      "recommended_severity": "P3",
+      "recommended_confidence": "CONFIRMED",
+      "recommended_spec_status": "EXPERIMENTAL",
+      "counterevidence_checked": [
+        "docs/04-web-browser/jev-adapter.md:3 explicitly marks spec as Draft / [PROVISIONAL]",
+        "Playwright browser engine is active primary browser backend; Jev is an experimental future adapter",
+        "Checked backend/packages/browser/ for any upstream Jev binary or IPC transport"
+      ],
+      "rationale": "Adapter stub is real, but docs/04-web-browser/jev-adapter.md:3 explicitly labels Jev Draft / [PROVISIONAL] (EXPERIMENTAL) and Playwright fulfills active browser requirements. Rating an experimental adapter stub as P1 inflates release risk; downgraded to DOWNGRADED_TO_EXPERIMENTAL (P3)."
+    },
+    {
+      "finding_id": "SPEC-GAP-0002",
+      "role": "PRIMARY",
+      "review_verdict": "DOWNGRADED_TO_EXPERIMENTAL",
+      "recommended_severity": "P3",
+      "recommended_confidence": "CONFIRMED",
+      "recommended_spec_status": "EXPERIMENTAL",
+      "counterevidence_checked": [
+        "Verified specification_status is EXPERIMENTAL across docs/04-web-browser/",
+        "Playwright provides the concrete active browser automation backend",
+        "Checked backend/packages/browser/ for Lightpanda CDP launch/fetch implementation"
+      ],
+      "rationale": "Confirmed Lightpanda only probes shutil.which with no CDP launch/fetch implementation, but it is an EXPERIMENTAL optional browser engine rather than an active production requirement. Downgraded to DOWNGRADED_TO_EXPERIMENTAL (P3)."
+    },
+    {
+      "finding_id": "SPEC-GAP-0003",
+      "role": "PRIMARY",
+      "review_verdict": "MODIFIED_SEVERITY",
+      "recommended_severity": "P2",
+      "recommended_confidence": "CONFIRMED",
+      "recommended_spec_status": "ACTIVE_OPTIONAL",
+      "counterevidence_checked": [
+        "docs/04-web-browser/http-fetch.md:10 defines Scrapling as an optional sidecar (ACTIVE_OPTIONAL)",
+        "aiagent_web_extraction already provides real HTML/DOM extraction without Scrapling",
+        "Verified pyproject.toml has no scrapling dependency and adapter returns static arithmetic stub"
+      ],
+      "rationale": "Confirmed Scrapling adapter is a static arithmetic stub with zero scrapling dependency, which is poor code hygiene. However, http-fetch.md:10 specifies Scrapling as an optional sidecar and native extraction exists; downgraded from P1 to P2."
+    },
+    {
+      "finding_id": "SPEC-GAP-0004",
+      "role": "PRIMARY",
+      "review_verdict": "RECLASSIFIED_IN_OPEN_PR",
+      "recommended_severity": "P2",
+      "recommended_confidence": "CONFIRMED",
+      "recommended_spec_status": "ACTIVE_OPTIONAL",
+      "counterevidence_checked": [
+        "Checked /tmp/pr172_detail.json confirming Open PR #172 actively implements X Connector 2.0 (TwiFork/twscrape)",
+        "Verified main HEAD 64cc9948 lacks twscrape/TwiFork dependencies",
+        "Confirmed specification_status is ACTIVE_OPTIONAL"
+      ],
+      "rationale": "TwiFork/twscrape is absent on main HEAD but actively under implementation in Open PR #172. Reclassified as RECLASSIFIED_IN_OPEN_PR and adjusted severity from P1 to P2 to avoid duplicate work and reflect ACTIVE_OPTIONAL status."
+    },
+    {
+      "finding_id": "SPEC-GAP-0005",
+      "role": "PRIMARY",
+      "review_verdict": "CONFIRMED",
+      "recommended_severity": "P1",
+      "recommended_confidence": "CONFIRMED",
+      "recommended_spec_status": null,
+      "counterevidence_checked": [
+        "Inspected deploy/docker/Dockerfile and deploy/docker/Dockerfile.cell (REPRO-C-04)",
+        "Verified neither image installs tesseract-ocr apt package",
+        "Checked pyproject.toml and multimodal OCR fallback paths"
+      ],
+      "rationale": "Confirmed via Dockerfile and Dockerfile.cell inspection (REPRO-C-04): tesseract-ocr is completely absent from production container images, breaking required OCR ingestion in Docker-first deployments."
+    },
+    {
+      "finding_id": "SPEC-GAP-0006",
+      "role": "PRIMARY",
+      "review_verdict": "CONFIRMED",
+      "recommended_severity": "P1",
+      "recommended_confidence": "CONFIRMED",
+      "recommended_spec_status": null,
+      "counterevidence_checked": [
+        "Inspected deploy/docker/Dockerfile uv export command (REPRO-C-04)",
+        "Confirmed uv export --locked --no-dev --no-hashes --no-editable omits --extra pdf / pdfplumber",
+        "Checked for alternate PDF text/table extraction libraries bundled in Dockerfile"
+      ],
+      "rationale": "Confirmed (REPRO-C-04): production Dockerfile omits the pdf optional extra during uv export, silently disabling pdfplumber native PDF text/table extraction in production containers."
+    },
+    {
+      "finding_id": "SPEC-GAP-0007",
+      "role": "PRIMARY",
+      "review_verdict": "CONFIRMED",
+      "recommended_severity": "P1",
+      "recommended_confidence": "CONFIRMED",
+      "recommended_spec_status": null,
+      "counterevidence_checked": [
+        "Searched root pyproject.toml and all backend/packages/*/pyproject.toml for opentelemetry (REPRO-C-05)",
+        "Checked for alternate OTLP exporters or instrumentation hooks in backend/packages/",
+        "Cross-checked with SPEC-GAP-0104"
+      ],
+      "rationale": "Confirmed (REPRO-C-05): zero opentelemetry-sdk or instrumentation packages are declared in any pyproject.toml and zero tracing exporters exist in backend code. Overlaps closely with SPEC-GAP-0104 (recommended merge in synthesis)."
+    },
+    {
+      "finding_id": "SPEC-GAP-0008",
+      "role": "PRIMARY",
+      "review_verdict": "CONFIRMED",
+      "recommended_severity": "P2",
+      "recommended_confidence": "CONFIRMED",
+      "recommended_spec_status": null,
+      "counterevidence_checked": [
+        "Inspected deploy/docker/Dockerfile.cell (REPRO-C-04)",
+        "Verified only pydantic, jsonschema, playwright, libatomic1 are installed — no nodejs or scip-python"
+      ],
+      "rationale": "Confirmed (REPRO-C-04): Dockerfile.cell omits both Node.js and scip-python, preventing SCIP indexing inside cell containers. P2 severity is appropriate given DEV-13 SCIP is PROVISIONAL."
+    },
+    {
+      "finding_id": "SPEC-GAP-0009",
+      "role": "PRIMARY",
+      "review_verdict": "CONFIRMED",
+      "recommended_severity": "P2",
+      "recommended_confidence": "CONFIRMED",
+      "recommended_spec_status": null,
+      "counterevidence_checked": [
+        "Inspected deploy/docker/Dockerfile.cell for ntlint/noul-testlint (REPRO-C-04)",
+        "Verified ACTIVE_OPTIONAL specification status"
+      ],
+      "rationale": "Confirmed (REPRO-C-04): ntlint binary is absent from Dockerfile.cell and ntlint_provider is library-only. P2 matches ACTIVE_OPTIONAL status."
+    },
+    {
+      "finding_id": "SPEC-GAP-0010",
+      "role": "PRIMARY",
+      "review_verdict": "CONFIRMED",
+      "recommended_severity": "P2",
+      "recommended_confidence": "CONFIRMED",
+      "recommended_spec_status": null,
+      "counterevidence_checked": [
+        "Inspected deploy/docker/Dockerfile and Dockerfile.cell for deckcraft (REPRO-C-04)",
+        "Verified fallback python-pptx path exists and DeckCraft is ACTIVE_OPTIONAL"
+      ],
+      "rationale": "Confirmed (REPRO-C-04): DeckCraft MCP binary is not packaged in Docker/Cell images, so PPTX generation always falls back. P2 is accurate for ACTIVE_OPTIONAL."
+    },
+    {
+      "finding_id": "SPEC-GAP-0011",
+      "role": "PRIMARY",
+      "review_verdict": "CONFIRMED",
+      "recommended_severity": "P2",
+      "recommended_confidence": "CONFIRMED",
+      "recommended_spec_status": null,
+      "counterevidence_checked": [
+        "Inspected deploy/compose/compose.yaml and compose.dev.yaml for searxng service (REPRO-C-04)",
+        "Verified searxng is absent from production compose.yaml"
+      ],
+      "rationale": "Confirmed (REPRO-C-04): SearXNG service container is missing from deploy/compose/compose.yaml despite being the default self-hosted search provider, contributing directly to SPEC-GAP-0034."
+    },
+    {
+      "finding_id": "SPEC-GAP-0012",
+      "role": "PRIMARY",
+      "review_verdict": "CONFIRMED",
+      "recommended_severity": "P3",
+      "recommended_confidence": "CONFIRMED",
+      "recommended_spec_status": null,
+      "counterevidence_checked": [
+        "Checked backend/packages/multimodal/ pyproject.toml extras and imports",
+        "Confirmed PyMuPDF/Pillow packaging mismatch is minor hygiene"
+      ],
+      "rationale": "Confirmed minor dependency hygiene issue: Pillow optional extra has no direct imports in aiagent-multimodal. P3 is appropriate."
+    },
+    {
+      "finding_id": "SPEC-GAP-0034",
+      "role": "SECONDARY",
+      "review_verdict": "CONFIRMED",
+      "recommended_severity": "P1",
+      "recommended_confidence": "CONFIRMED",
+      "recommended_spec_status": null,
+      "counterevidence_checked": [
+        "Inspected backend/packages/gateways/src/aiagent_gateways/executors.py:331-345 (REPRO-C-08)",
+        "Checked for any config.profile() == 'production' guard in _build_search_executor",
+        "Checked deploy/compose/compose.yaml for default AIAGENT_SEARCH_URL"
+      ],
+      "rationale": "Confirmed (REPRO-C-08): executors.py:331-345 unconditionally returns MockSearchExecutor() when AIAGENT_SEARCH_URL is unset with zero production profile guard, causing silent fabricated search results in production."
+    },
+    {
+      "finding_id": "SPEC-GAP-0035",
+      "role": "SECONDARY",
+      "review_verdict": "CONFIRMED",
+      "recommended_severity": "P1",
+      "recommended_confidence": "CONFIRMED",
+      "recommended_spec_status": null,
+      "counterevidence_checked": [
+        "Verified SearchRouter vs SearchRouterExecutor wiring in backend/packages/gateways/",
+        "Confirmed multi-provider SearchRouter is unwired in production composition"
+      ],
+      "rationale": "Confirmed: production search uses single-provider SearchRouterExecutor while the multi-provider SearchRouter with dedup/filtering remains unwired dead code."
+    },
+    {
+      "finding_id": "SPEC-GAP-0036",
+      "role": "SECONDARY",
+      "review_verdict": "CONFIRMED",
+      "recommended_severity": "P1",
+      "recommended_confidence": "CONFIRMED",
+      "recommended_spec_status": null,
+      "counterevidence_checked": [
+        "Checked docs/14-adaptive-experience/learned-browser-actions.md",
+        "Verified learned browser action engine and PG methods have no production runtime callers"
+      ],
+      "rationale": "Confirmed: Learned Browser Actions exist only as isolated engine/repository code with zero production selection, recording, re-authorization, or replay wiring."
+    },
+    {
+      "finding_id": "SPEC-GAP-0037",
+      "role": "SECONDARY",
+      "review_verdict": "CONFIRMED",
+      "recommended_severity": "P1",
+      "recommended_confidence": "CONFIRMED",
+      "recommended_spec_status": null,
+      "counterevidence_checked": [
+        "Verified PRODUCTION_DISABLED guard in browser_observe_routes.py:1019 and browser/live_observe.py:41 (REPRO-C-03)",
+        "Checked for any production opt-in override flag"
+      ],
+      "rationale": "Confirmed (REPRO-C-03): Browser Live Observation is unconditionally hard-disabled in production profile at both API and service layers."
+    },
+    {
+      "finding_id": "SPEC-GAP-0038",
+      "role": "SECONDARY",
+      "review_verdict": "CONFIRMED",
+      "recommended_severity": "P1",
+      "recommended_confidence": "CONFIRMED",
+      "recommended_spec_status": null,
+      "counterevidence_checked": [
+        "Checked browser takeover routes and client-app-web browser_executor.rs",
+        "Verified absence of interactive browser control channel, one-time tickets, and CapSolver gate"
+      ],
+      "rationale": "Confirmed: Human Takeover / Login Handoff lacks interactive control transport, UI-to-API authenticate wiring, and one-time ticket verification."
+    },
+    {
+      "finding_id": "SPEC-GAP-0039",
+      "role": "SECONDARY",
+      "review_verdict": "CONFIRMED",
+      "recommended_severity": "P1",
+      "recommended_confidence": "CONFIRMED",
+      "recommended_spec_status": null,
+      "counterevidence_checked": [
+        "Verified PRODUCTION_DISABLED guard in web_extraction/service.py:54 (REPRO-C-03)",
+        "Checked for production enablement flag"
+      ],
+      "rationale": "Confirmed (REPRO-C-03): Web Extraction Engine is unconditionally hard-disabled in production profile."
+    },
+    {
+      "finding_id": "SPEC-GAP-0044",
+      "role": "SECONDARY",
+      "review_verdict": "CONFIRMED",
+      "recommended_severity": "P1",
+      "recommended_confidence": "CONFIRMED",
+      "recommended_spec_status": null,
+      "counterevidence_checked": [
+        "Verified CONNECTORS_PRODUCTION_DISABLED in backend/packages/connectors/src/aiagent_connectors/service.py:58 (REPRO-C-03)",
+        "Checked for any production override env var"
+      ],
+      "rationale": "Confirmed (REPRO-C-03): Connector Framework is hard-disabled in production profile, blocking all live connectors regardless of credentials."
+    },
+    {
+      "finding_id": "SPEC-GAP-0047",
+      "role": "SECONDARY",
+      "review_verdict": "CONFIRMED",
+      "recommended_severity": "P1",
+      "recommended_confidence": "CONFIRMED",
+      "recommended_spec_status": null,
+      "counterevidence_checked": [
+        "Verified Keepa connector auth header vs Keepa API ?key= query parameter requirement",
+        "Confirmed missing keyword search and price history operations"
+      ],
+      "rationale": "Confirmed: Amazon/Keepa connector sends auth in header rather than ?key= query param, guaranteeing live Keepa auth failure, and omits required operations."
+    },
+    {
+      "finding_id": "SPEC-GAP-0049",
+      "role": "SECONDARY",
+      "review_verdict": "CONFIRMED",
+      "recommended_severity": "P1",
+      "recommended_confidence": "CONFIRMED",
+      "recommended_spec_status": null,
+      "counterevidence_checked": [
+        "Searched backend/packages/connectors/ for any buyback price provider implementation or alias",
+        "Confirmed zero implementation exists on main HEAD"
+      ],
+      "rationale": "Confirmed: Dedicated Buyback Price Provider connector is completely absent (SPEC_ONLY)."
+    },
+    {
+      "finding_id": "SPEC-GAP-0050",
+      "role": "SECONDARY",
+      "review_verdict": "CONFIRMED",
+      "recommended_severity": "P1",
+      "recommended_confidence": "CONFIRMED",
+      "recommended_spec_status": null,
+      "counterevidence_checked": [
+        "Verified Hotel Research connector hardcodes Amadeus sandbox origin and sends broken OAuth grant type",
+        "Confirmed no secondary hotel providers exist"
+      ],
+      "rationale": "Confirmed: Hotel Research connector cannot function in production due to hardcoded Amadeus test/sandbox origin and broken OAuth grant flow."
+    },
+    {
+      "finding_id": "SPEC-GAP-0052",
+      "role": "SECONDARY",
+      "review_verdict": "CONFIRMED",
+      "recommended_severity": "P1",
+      "recommended_confidence": "CONFIRMED",
+      "recommended_spec_status": null,
+      "counterevidence_checked": [
+        "Verified Telegram adapter lacks real Bot API webhook/poller and drops /approve, /reject, /pause, /resume commands",
+        "Checked backend/packages/api/ and gateways/ for alternate Telegram webhook endpoints"
+      ],
+      "rationale": "Confirmed: Telegram inbound channel has no live Bot API webhook/poller and fails to route approval/control commands."
+    },
+    {
+      "finding_id": "SPEC-GAP-0053",
+      "role": "SECONDARY",
+      "review_verdict": "RECLASSIFIED_IN_OPEN_PR",
+      "recommended_severity": "P2",
+      "recommended_confidence": "CONFIRMED",
+      "recommended_spec_status": "PROVISIONAL",
+      "counterevidence_checked": [
+        "Verified /tmp/pr172_detail.json confirms Open PR #172 actively implements X Connector 2.0",
+        "Confirmed specification_status is PROVISIONAL and branch_status is IN_OPEN_PR"
+      ],
+      "rationale": "X Connector 2.0 is PROVISIONAL and actively being implemented in Open PR #172. Reclassified to RECLASSIFIED_IN_OPEN_PR and downgraded P1 -> P2 to reflect PR #172 ownership and avoid duplicate work."
+    },
+    {
+      "finding_id": "SPEC-GAP-0065",
+      "role": "SECONDARY",
+      "review_verdict": "CONFIRMED",
+      "recommended_severity": "P1",
+      "recommended_confidence": "CONFIRMED",
+      "recommended_spec_status": null,
+      "counterevidence_checked": [
+        "Inspected artifact_generation/service.py:276-284",
+        "Verified InspectionReportV1 has no summary field, repair_fn is omitted, and _repaired_pages is discarded"
+      ],
+      "rationale": "Confirmed: inspect_and_repair_artifact() is a silent production no-op that passes [request.format] instead of inspection defects, omits repair_fn, and discards repaired pages."
+    },
+    {
+      "finding_id": "SPEC-GAP-0066",
+      "role": "SECONDARY",
+      "review_verdict": "CONFIRMED",
+      "recommended_severity": "P1",
+      "recommended_confidence": "CONFIRMED",
+      "recommended_spec_status": null,
+      "counterevidence_checked": [
+        "Verified PRODUCTION_DISABLED guards in artifact_generation/contracts.py:92, multimodal_api.py:43, multimodal/limits.py:24 (REPRO-C-03)"
+      ],
+      "rationale": "Confirmed (REPRO-C-03): Both Artifact Generation and Multimodal Ingestion are unconditionally hard-disabled in production profile."
+    },
+    {
+      "finding_id": "SPEC-GAP-0067",
+      "role": "SECONDARY",
+      "review_verdict": "CONFIRMED",
+      "recommended_severity": "P1",
+      "recommended_confidence": "CONFIRMED",
+      "recommended_spec_status": null,
+      "counterevidence_checked": [
+        "Verified client-app-web/src/workspace/console.rs:637-640 and workspace_contracts.rs:2023-2040",
+        "Confirmed user revision prompt is dropped and artifact is regenerated identically"
+      ],
+      "rationale": "Confirmed: Web UI artifact revision form silently ignores the user's revision instruction and lacks version history/diffing."
+    },
+    {
+      "finding_id": "SPEC-GAP-0068",
+      "role": "SECONDARY",
+      "review_verdict": "CONFIRMED",
+      "recommended_severity": "P1",
+      "recommended_confidence": "CONFIRMED",
+      "recommended_spec_status": null,
+      "counterevidence_checked": [
+        "Checked backend/packages/core/ and migrations for canonical PG Observation persistence",
+        "Verified unified Evidence & Observation lifecycle lacks PG backing store"
+      ],
+      "rationale": "Confirmed: Canonical Evidence & Observation lifecycle (EVD-001..EVD-015) lacks PostgreSQL Observation persistence."
+    },
+    {
+      "finding_id": "SPEC-GAP-0073",
+      "role": "SECONDARY",
+      "review_verdict": "CONFIRMED",
+      "recommended_severity": "P1",
+      "recommended_confidence": "CONFIRMED",
+      "recommended_spec_status": "PROVISIONAL",
+      "counterevidence_checked": [
+        "Inspected backend/packages/development/src/aiagent_development/orchestrator.py:661-683",
+        "Checked docs/16-app-development/advanced-software-factory.md:3 (Draft / PROVISIONAL)",
+        "Confirmed _apply_perf_guard is actively invoked in live orchestrator and reads non-existent ExecutionEvidence.duration_ms / compares measured_ms against itself"
+      ],
+      "rationale": "Although DEV-19 is in a Draft / PROVISIONAL spec, _apply_perf_guard is actively called in the live orchestrator and always passes silently due to a non-existent attribute read and self-comparison (measured_ms vs measured_ms). Retained as CONFIRMED P1 silent gate defect."
+    },
+    {
+      "finding_id": "SPEC-GAP-0074",
+      "role": "SECONDARY",
+      "review_verdict": "CONFIRMED",
+      "recommended_severity": "P1",
+      "recommended_confidence": "CONFIRMED",
+      "recommended_spec_status": null,
+      "counterevidence_checked": [
+        "Verified autonomous development execution pipeline production disablement and unwired ToolGatewaySandboxAdapter (REPRO-C-03)"
+      ],
+      "rationale": "Confirmed: Core Autonomous Development execution pipeline cannot run in production due to unwired adapters and production gates."
+    },
+    {
+      "finding_id": "SPEC-GAP-0075",
+      "role": "SECONDARY",
+      "review_verdict": "MODIFIED_SEVERITY",
+      "recommended_severity": "P2",
+      "recommended_confidence": "CONFIRMED",
+      "recommended_spec_status": "PROVISIONAL",
+      "counterevidence_checked": [
+        "Read docs/16-app-development/advanced-software-factory.md:3 (REPRO-C-07): explicitly labeled 'Draft / PROVISIONAL — 追加仕様案'",
+        "Verified ParallelPatchTournament in advanced_factory.py:35-91 is simulation-only"
+      ],
+      "rationale": "Implementation gap is confirmed (simulation-only helper with no git worktrees), but docs/16-app-development/advanced-software-factory.md:3 explicitly marks DEV-15 as a Draft / PROVISIONAL future extension proposal. Downgraded P1 -> P2."
+    },
+    {
+      "finding_id": "SPEC-GAP-0076",
+      "role": "SECONDARY",
+      "review_verdict": "MODIFIED_SEVERITY",
+      "recommended_severity": "P2",
+      "recommended_confidence": "CONFIRMED",
+      "recommended_spec_status": "PROVISIONAL",
+      "counterevidence_checked": [
+        "Read docs/16-app-development/advanced-software-factory.md:3 (REPRO-C-07): explicitly labeled 'Draft / PROVISIONAL'",
+        "Verified CrossRepoCoordinator has empty allowed_repos and no production callers"
+      ],
+      "rationale": "Gap confirmed (initialized-only with empty ACL), but DEV-16 is explicitly a Draft / PROVISIONAL extension proposal in advanced-software-factory.md:3. Downgraded P1 -> P2."
+    },
+    {
+      "finding_id": "SPEC-GAP-0077",
+      "role": "SECONDARY",
+      "review_verdict": "MODIFIED_SEVERITY",
+      "recommended_severity": "P2",
+      "recommended_confidence": "CONFIRMED",
+      "recommended_spec_status": "PROVISIONAL",
+      "counterevidence_checked": [
+        "Read docs/16-app-development/advanced-software-factory.md:3 (REPRO-C-07): explicitly labeled 'Draft / PROVISIONAL'",
+        "Verified ReviewPreferenceLearner is an unpersisted in-memory dict"
+      ],
+      "rationale": "Gap confirmed (skeleton-only in-memory dict), but DEV-17 is explicitly a Draft / PROVISIONAL extension proposal in advanced-software-factory.md:3. Downgraded P1 -> P2."
+    },
+    {
+      "finding_id": "SPEC-GAP-0078",
+      "role": "SECONDARY",
+      "review_verdict": "MODIFIED_SEVERITY",
+      "recommended_severity": "P2",
+      "recommended_confidence": "CONFIRMED",
+      "recommended_spec_status": "PROVISIONAL",
+      "counterevidence_checked": [
+        "Read docs/16-app-development/advanced-software-factory.md:3 (REPRO-C-07): explicitly labeled 'Draft / PROVISIONAL'",
+        "Verified CloudEnvironmentTemplateRegistry performs no real container/VM builds"
+      ],
+      "rationale": "Gap confirmed (in-memory registry only), but DEV-18 is explicitly a Draft / PROVISIONAL extension proposal in advanced-software-factory.md:3. Downgraded P1 -> P2."
+    },
+    {
+      "finding_id": "SPEC-GAP-0079",
+      "role": "SECONDARY",
+      "review_verdict": "MODIFIED_SEVERITY",
+      "recommended_severity": "P2",
+      "recommended_confidence": "CONFIRMED",
+      "recommended_spec_status": "PROVISIONAL",
+      "counterevidence_checked": [
+        "Read docs/16-app-development/code-intelligence-and-adaptive-testing.md:3 (REPRO-C-07): explicitly labeled 'Draft / PROVISIONAL'",
+        "Verified AuthorizedScipExecutor and SnapshotScipVerifier exist concretely but are unwired in production"
+      ],
+      "rationale": "Unwired status confirmed, but DEV-13 Code Intelligence (SCIP) is explicitly a Draft / PROVISIONAL proposal in code-intelligence-and-adaptive-testing.md:3 (and Dockerfile.cell omits scip-python per SPEC-GAP-0008). Downgraded P1 -> P2."
+    },
+    {
+      "finding_id": "SPEC-GAP-0083",
+      "role": "PRIMARY",
+      "review_verdict": "CONFIRMED",
+      "recommended_severity": "P1",
+      "recommended_confidence": "CONFIRMED",
+      "recommended_spec_status": null,
+      "counterevidence_checked": [
+        "Grepped WindowsCredentialStoreAdapter across client-ui-rs/crates/ (REPRO-C-09)",
+        "Verified implementation exists in client-transport/src/secret_store.rs:168-218 and lib.rs:62, with zero callers in client-app-desktop"
+      ],
+      "rationale": "Confirmed (REPRO-C-09): WindowsCredentialStoreAdapter is implemented and re-exported in client-transport but never attached in client-app-desktop, leaving desktop credentials unpersisted in OS credential store."
+    },
+    {
+      "finding_id": "SPEC-GAP-0084",
+      "role": "PRIMARY",
+      "review_verdict": "CONFIRMED",
+      "recommended_severity": "P1",
+      "recommended_confidence": "CONFIRMED",
+      "recommended_spec_status": null,
+      "counterevidence_checked": [
+        "Verified all 6 browser_observe_routes.py streaming endpoints have zero callers across Web/Desktop/Android/iOS crates",
+        "Confirmed client-app-web only polls text snapshot endpoint"
+      ],
+      "rationale": "Confirmed: Browser Live Observation streaming API (6/6 routes) is completely disconnected from all 4 Rust client applications."
+    },
+    {
+      "finding_id": "SPEC-GAP-0085",
+      "role": "PRIMARY",
+      "review_verdict": "CONFIRMED",
+      "recommended_severity": "P1",
+      "recommended_confidence": "CONFIRMED",
+      "recommended_spec_status": null,
+      "counterevidence_checked": [
+        "Checked docs/08-interfaces/rust-mobile-progress/feature-parity.md confirming Rust-only supersedes TS/Web and defines parity targets across Desktop/Web/Android/iOS",
+        "Verified client-app-desktop/src/workspace_links.rs delegates Workspace Hub features to external web browser links"
+      ],
+      "rationale": "Confirmed: Desktop, Android, and iOS lack native Workspace Hub screens (Marketplace/Connectors/Devices/Radar/Extraction) and rely on web handoff links or omit them."
+    },
+    {
+      "finding_id": "SPEC-GAP-0086",
+      "role": "PRIMARY",
+      "review_verdict": "MODIFIED_SEVERITY",
+      "recommended_severity": "P2",
+      "recommended_confidence": "HIGH_CONFIDENCE",
+      "recommended_spec_status": null,
+      "counterevidence_checked": [
+        "Verified completion_routes.py (0/15) and change_routes.py (0/4) truly lack UI callers",
+        "Checked whether 166/309 unexposed routes include internal/admin/webhook/health/capability endpoints and overlap with SPEC-GAP-0084, 0085, 0087, 0088"
+      ],
+      "rationale": "Real UI coverage gap confirmed, but raw 166/309 denominator mixes operational/webhook/admin/internal routes with user-facing endpoints, and the critical user-facing deficits are already tracked as P1 in SPEC-GAP-0084/0085/0087/0088. Downgraded P1 -> P2 to avoid double-counting P1 severity."
+    },
+    {
+      "finding_id": "SPEC-GAP-0087",
+      "role": "PRIMARY",
+      "review_verdict": "CONFIRMED",
+      "recommended_severity": "P1",
+      "recommended_confidence": "HIGH_CONFIDENCE",
+      "recommended_spec_status": null,
+      "counterevidence_checked": [
+        "Verified ui_customization_v2_routes.py endpoints vs client-transport/src/customization_v2.rs",
+        "Confirmed 11/28 /v1/ui/v2/* routes have zero client callers"
+      ],
+      "rationale": "Confirmed: Customization Platform 2.0 leaves 11/28 backend endpoints (including reference extensions, compose preview, release export, capability receipts/reconcile) unwired in all clients."
+    },
+    {
+      "finding_id": "SPEC-GAP-0088",
+      "role": "PRIMARY",
+      "review_verdict": "CONFIRMED",
+      "recommended_severity": "P1",
+      "recommended_confidence": "HIGH_CONFIDENCE",
+      "recommended_spec_status": null,
+      "counterevidence_checked": [
+        "Checked MainActivity.kt:1185-1195 (Android) and SpacesWebView.swift:167-190 (iOS)",
+        "Confirmed mobile clients wire core v2 lifecycle but omit quarantine and marketplace browse/install"
+      ],
+      "rationale": "Confirmed: Android and iOS clients lack Customization 2.0 quarantine and marketplace browse/install flows required by customization-platform-v2/feature-parity.md."
+    },
+    {
+      "finding_id": "SPEC-GAP-0089",
+      "role": "PRIMARY",
+      "review_verdict": "MODIFIED_SEVERITY",
+      "recommended_severity": "P2",
+      "recommended_confidence": "CONFIRMED",
+      "recommended_spec_status": null,
+      "counterevidence_checked": [
+        "Verified implementation_status is CONCRETE_IMPLEMENTED with build-ios-xcframework.sh, build-android-apk.sh, and Xcode/Gradle projects present",
+        "Distinguished external hardware/macOS/Xcode/signing verification gates from missing product code per audit methodology"
+      ],
+      "rationale": "Confirmed that physical device, macOS/Xcode iOS build, and release-signing gates have not been executed. However, implementation_status is CONCRETE_IMPLEMENTED — this is an external environment/hardware verification gate rather than missing product code. Downgraded P1 -> P2."
+    },
+    {
+      "finding_id": "SPEC-GAP-0090",
+      "role": "PRIMARY",
+      "review_verdict": "CONFIRMED",
+      "recommended_severity": "P2",
+      "recommended_confidence": "HIGH_CONFIDENCE",
+      "recommended_spec_status": null,
+      "counterevidence_checked": [
+        "Checked client-transport/src/product_http.rs and routes.rs against FastAPI backend routes",
+        "Confirmed mismatched paths (e.g. /v1/auth/login vs /v1/auth/session) would 404 if invoked"
+      ],
+      "rationale": "Confirmed: 20 dead/mismatched route constants and ProductClient methods in client-transport would 404 against the FastAPI backend. P2 is appropriate since active flows use working paths."
+    },
+    {
+      "finding_id": "SPEC-GAP-0091",
+      "role": "PRIMARY",
+      "review_verdict": "CONFIRMED",
+      "recommended_severity": "P2",
+      "recommended_confidence": "CONFIRMED",
+      "recommended_spec_status": null,
+      "counterevidence_checked": [
+        "Inspected client-render-egui/src/catalog.rs:580 ('[Artifact Placeholder]') and v2_renderer.rs:428 ('[Image: ...]')",
+        "Checked for any texture/image decoder in client-render-egui"
+      ],
+      "rationale": "Confirmed: Desktop egui renderer renders image and artifact nodes strictly as text/crossed-line placeholders with no image decoding."
+    },
+    {
+      "finding_id": "SPEC-GAP-0092",
+      "role": "PRIMARY",
+      "review_verdict": "CONFIRMED",
+      "recommended_severity": "P2",
+      "recommended_confidence": "HIGH_CONFIDENCE",
+      "recommended_spec_status": null,
+      "counterevidence_checked": [
+        "Verified standalone backend/marketplace/ package is disconnected from main FastAPI app",
+        "Confirmed ACTIVE_RECOMMENDED status"
+      ],
+      "rationale": "Confirmed architectural duplication/orphan package: standalone backend/marketplace/ is unwired from the main FastAPI application. P2 is accurate."
+    },
+    {
+      "finding_id": "SPEC-GAP-0093",
+      "role": "PRIMARY",
+      "review_verdict": "CONFIRMED",
+      "recommended_severity": "P2",
+      "recommended_confidence": "HIGH_CONFIDENCE",
+      "recommended_spec_status": null,
+      "counterevidence_checked": [
+        "Checked desktop Customization 2.0 marketplace listing wiring and web unresolved-surface placeholder",
+        "Confirmed partial implementation"
+      ],
+      "rationale": "Confirmed: Desktop Customization 2.0 marketplace listing is unwired and Web displays unresolved-surface placeholders. P2 is appropriate."
+    },
+    {
+      "finding_id": "SPEC-GAP-0094",
+      "role": "PRIMARY",
+      "review_verdict": "CONFIRMED",
+      "recommended_severity": "P1",
+      "recommended_confidence": "CONFIRMED",
+      "recommended_spec_status": null,
+      "counterevidence_checked": [
+        "Verified PRODUCTION_DISABLED guard in device_executor.py:97 (REPRO-C-03)",
+        "Checked Docker-first ADR (docs/10-infrastructure/docker-first/) — local device pairing remains ACTIVE_REQUIRED"
+      ],
+      "rationale": "Confirmed (REPRO-C-03): Local device real drivers, pairing, and management APIs are hard-disabled in production profile."
+    },
+    {
+      "finding_id": "SPEC-GAP-0095",
+      "role": "PRIMARY",
+      "review_verdict": "CONFIRMED",
+      "recommended_severity": "P1",
+      "recommended_confidence": "CONFIRMED",
+      "recommended_spec_status": null,
+      "counterevidence_checked": [
+        "Grepped LocalCloudRouter and CrossDeviceHandoffManager across backend/packages/ (REPRO-C-09)",
+        "Confirmed both are instantiated only at device_dispatch.py:440-441 and never invoked anywhere"
+      ],
+      "rationale": "Confirmed (REPRO-C-09): LocalCloudRouter and CrossDeviceHandoffManager are constructor-only dead attributes on device_dispatch.py:440-441 with zero runtime callers."
+    },
+    {
+      "finding_id": "SPEC-GAP-0096",
+      "role": "PRIMARY",
+      "review_verdict": "CONFIRMED",
+      "recommended_severity": "P1",
+      "recommended_confidence": "CONFIRMED",
+      "recommended_spec_status": null,
+      "counterevidence_checked": [
+        "Inspected device-client/crates/device-drivers/src/gateway_dispatch.rs:971-1020",
+        "Confirmed execute_readonly_or_scoped_snapshot only executes DesktopEnumerateWindows, static ProjectDiscover, and AndroidListDevices, falling through to OPERATION_REQUIRES_HOST_DRIVER_OPT_IN for write/GUI/CUA/Chrome/Build/ADB operations"
+      ],
+      "rationale": "Confirmed: Live WSS gateway dispatch in gateway_dispatch.rs:971-1039 leaves interactive GUI, CUA, Chrome, Build, and ADB write drivers unwired."
+    },
+    {
+      "finding_id": "SPEC-GAP-0097",
+      "role": "PRIMARY",
+      "review_verdict": "CONFIRMED",
+      "recommended_severity": "P1",
+      "recommended_confidence": "CONFIRMED",
+      "recommended_spec_status": null,
+      "counterevidence_checked": [
+        "Inspected deploy/docker/Dockerfile, Dockerfile.rust-web:32-35, compose.yaml, and compose.dev.yaml (REPRO-C-04)",
+        "Verified rust-web-dist is built by Dockerfile.rust-web and mounted ONLY in compose.dev.yaml:18,21, completely omitted from production compose.yaml and api Dockerfile"
+      ],
+      "rationale": "Confirmed (REPRO-C-04): Production Docker api image and deploy/compose/compose.yaml completely omit the Rust/WASM Web UI bundle (rust-web-dist), making the default Docker-first production deployment ship without a Web UI."
+    },
+    {
+      "finding_id": "SPEC-GAP-0098",
+      "role": "PRIMARY",
+      "review_verdict": "CONFIRMED",
+      "recommended_severity": "P2",
+      "recommended_confidence": "CONFIRMED",
+      "recommended_spec_status": null,
+      "counterevidence_checked": [
+        "Verified PRODUCTION_DISABLED guards in automation/watch_runner.py:74 and event_ingestion/contracts.py:111 (REPRO-C-03)"
+      ],
+      "rationale": "Confirmed (REPRO-C-03): Automation watch auto-dispatch and event-ingestion auto-workers are unconditionally hard-disabled in production profile."
+    },
+    {
+      "finding_id": "SPEC-GAP-0099",
+      "role": "PRIMARY",
+      "review_verdict": "CONFIRMED",
+      "recommended_severity": "P2",
+      "recommended_confidence": "HIGH_CONFIDENCE",
+      "recommended_spec_status": null,
+      "counterevidence_checked": [
+        "Checked device-client credential store and native driver support for Linux/macOS vs Windows",
+        "Confirmed non-Windows local device clients lack secure OS credential storage"
+      ],
+      "rationale": "Confirmed: Linux and macOS local device clients lack secure OS credential storage and native driver parity with Windows. P2 is appropriate."
+    },
+    {
+      "finding_id": "SPEC-GAP-0100",
+      "role": "PRIMARY",
+      "review_verdict": "CONFIRMED",
+      "recommended_severity": "P2",
+      "recommended_confidence": "CONFIRMED",
+      "recommended_spec_status": null,
+      "counterevidence_checked": [
+        "Grepped _host_governor across backend/packages/ (REPRO-C-09)",
+        "Confirmed ResourceGovernor._host_governor is instantiated only at core/resources.py:846 and never called"
+      ],
+      "rationale": "Confirmed (REPRO-C-09): HostResourceGovernor is initialized-only at core/resources.py:846 with zero runtime invocations (overlaps with SPEC-GAP-0106; recommend merging in synthesis)."
+    },
+    {
+      "finding_id": "SPEC-GAP-0101",
+      "role": "PRIMARY",
+      "review_verdict": "CONFIRMED",
+      "recommended_severity": "P2",
+      "recommended_confidence": "HIGH_CONFIDENCE",
+      "recommended_spec_status": null,
+      "counterevidence_checked": [
+        "Checked deploy/README.md, docs/10-infrastructure/docker-deployment.md, and core/ops.py env var names",
+        "Verified Docker-first ADR applies and doc/config drift exists"
+      ],
+      "rationale": "Confirmed: Deployment documentation and ops.py env var names have drifted from compose.yaml and Dockerfiles. P2 is appropriate."
+    },
+    {
+      "finding_id": "SPEC-GAP-0102",
+      "role": "PRIMARY",
+      "review_verdict": "CONFIRMED",
+      "recommended_severity": "P3",
+      "recommended_confidence": "HIGH_CONFIDENCE",
+      "recommended_spec_status": null,
+      "counterevidence_checked": [
+        "Verified Tauri local device client defaults to simulator/OnlineMock mode with opt-in real WSS"
+      ],
+      "rationale": "Confirmed: Tauri local device client initializes in simulator/OnlineMock mode by default with explicit opt-in for real WSS. P3 is appropriate."
+    },
+    {
+      "finding_id": "SPEC-GAP-0103",
+      "role": "PRIMARY",
+      "review_verdict": "MODIFIED_SEVERITY",
+      "recommended_severity": "P2",
+      "recommended_confidence": "CONFIRMED",
+      "recommended_spec_status": null,
+      "counterevidence_checked": [
+        "Inspected backend/packages/gateways/src/aiagent_gateways/model_gateway.py:420-427,581-604,625-638 (REPRO-C-02)",
+        "Inspected router.py:165-166 route_rejection_reason",
+        "Verified require_known_rates defaults to True in production (config.profile() == 'production'), blocking unpriced external routes with PRICE_UNKNOWN BEFORE _cost_budget_exceeded() runs"
+      ],
+      "rationale": "CRITICAL ADVERSARIAL FALSIFICATION (REPRO-C-02): The original P1 claim (and P0 escalation hypothesis) overstates production impact. In production, model_gateway.py:420-427 sets require_known_rates=True by default, and router.py:165-166 rejects unpriced external routes fail-closed with PRICE_UNKNOWN before _cost_budget_exceeded() executes. The fail-open $0/free bug (model_gateway.py:629-633) applies ONLY to non-production profiles, local external_recipient=False routes, or missing post-call token counts. Downgraded P1 -> P2."
+    },
+    {
+      "finding_id": "SPEC-GAP-0104",
+      "role": "PRIMARY",
+      "review_verdict": "CONFIRMED",
+      "recommended_severity": "P1",
+      "recommended_confidence": "CONFIRMED",
+      "recommended_spec_status": null,
+      "counterevidence_checked": [
+        "Grepped opentelemetry, /metrics, and ObservabilityCostTracer across backend/packages/ (REPRO-C-05)",
+        "Verified zero OTel deps, zero /metrics route, and ObservabilityCostTracer is initialized-only at worker.py:62"
+      ],
+      "rationale": "Confirmed (REPRO-C-05): No OpenTelemetry tracing or Prometheus /metrics exporter exists, and ObservabilityCostTracer is dead initialized-only code at worker.py:62. Overlaps with SPEC-GAP-0007."
+    },
+    {
+      "finding_id": "SPEC-GAP-0105",
+      "role": "PRIMARY",
+      "review_verdict": "CONFIRMED",
+      "recommended_severity": "P1",
+      "recommended_confidence": "CONFIRMED",
+      "recommended_spec_status": null,
+      "counterevidence_checked": [
+        "Checked backend/packages/ for legal_hold, dsar, data_export, deletion_manifest, retention_sweep",
+        "Confirmed only memory tombstones and manual per-feature purge endpoints exist; no unified DSAR export or legal hold"
+      ],
+      "rationale": "Confirmed: No user/tenant DSAR export, durable multi-store erasure workflow, legal hold, or global retention sweep exists despite MUST privacy requirements."
+    },
+    {
+      "finding_id": "SPEC-GAP-0106",
+      "role": "PRIMARY",
+      "review_verdict": "CONFIRMED",
+      "recommended_severity": "P1",
+      "recommended_confidence": "CONFIRMED",
+      "recommended_spec_status": null,
+      "counterevidence_checked": [
+        "Verified core/resources.py:846 _host_governor is never called (REPRO-C-09)",
+        "Verified ResourceGovernor.admit() does not refresh host pressure in model/tool gateways"
+      ],
+      "rationale": "Confirmed (REPRO-C-09): ResourceGovernor.admit() never refreshes host pressure and _host_governor is dead code, leaving production admission control blind to host exhaustion."
+    },
+    {
+      "finding_id": "SPEC-GAP-0107",
+      "role": "PRIMARY",
+      "review_verdict": "MODIFIED_SEVERITY",
+      "recommended_severity": "P0",
+      "recommended_confidence": "CONFIRMED",
+      "recommended_spec_status": null,
+      "counterevidence_checked": [
+        "Grepped AIAGENT_FAULT across backend/packages/ (REPRO-C-01)",
+        "Verified ZERO config.profile() == 'test' guard in all 4 production modules: core/relay.py:28-30, gateways/model_gateway.py:184-186, gateways/tool_gateway.py:89-91, runtime/agent.py:81-84",
+        "Verified os._exit(137) immediately terminates the process bypassing cleanup/finally handlers"
+      ],
+      "rationale": "ESCALATED P1 -> P0 (REPRO-C-01): Test fault-injection kill switch (AIAGENT_FAULT -> os._exit(137)) is completely unguarded in production profile across 4 core backend daemons (relay, model_gateway, tool_gateway, agent). Any accidental env carryover or env-injection causes abrupt SIGKILL-equivalent process termination in production."
+    },
+    {
+      "finding_id": "SPEC-GAP-0108",
+      "role": "PRIMARY",
+      "review_verdict": "CONFIRMED",
+      "recommended_severity": "P2",
+      "recommended_confidence": "CONFIRMED",
+      "recommended_spec_status": null,
+      "counterevidence_checked": [
+        "Grepped AIAGENT_PROFILE defaults across backend/packages/ (REPRO-C-10)",
+        "Confirmed core/config.py:56 defaults to 'production' while change_routes.py:36, artifact_generation/contracts.py:90, browser/live_observe.py:39, browser/worker.py:141, core/ops.py:815, intelligence/contracts.py:112 default to 'development'"
+      ],
+      "rationale": "Confirmed: Fail-open AIAGENT_PROFILE='development' defaults exist across multiple newer packages, contradicting core/config.py's fail-closed 'production' default. P2 is appropriate."
+    },
+    {
+      "finding_id": "SPEC-GAP-0109",
+      "role": "PRIMARY",
+      "review_verdict": "CONFIRMED",
+      "recommended_severity": "P2",
+      "recommended_confidence": "CONFIRMED",
+      "recommended_spec_status": null,
+      "counterevidence_checked": [
+        "Inspected artifact_gen_routes.py:148-149, extraction_routes.py:154-155, multimodal_api.py:42,158-159 (REPRO-C-10)",
+        "Contrasted with /v1/step4/capabilities, /v1/devices/capabilities, /v1/events/capabilities which all enforce Scope auth"
+      ],
+      "rationale": "Confirmed (REPRO-C-10): Three /capabilities endpoints lack Scope authentication (and multimodal_api.py:42 explicitly exempts /v1/multimodal/capabilities), disclosing runtime profile and feature flags without auth. P2 is accurate."
+    },
+    {
+      "finding_id": "SPEC-GAP-0110",
+      "role": "PRIMARY",
+      "review_verdict": "CONFIRMED",
+      "recommended_severity": "P2",
+      "recommended_confidence": "HIGH_CONFIDENCE",
+      "recommended_spec_status": null,
+      "counterevidence_checked": [
+        "Checked backup/restore helpers in backend/packages/core/ops.py and deploy/scripts/",
+        "Confirmed backup bundles lack cryptographic signatures/encryption and automated WAL/PITR"
+      ],
+      "rationale": "Confirmed: Backup bundles are unencrypted/unsigned and lack WAL/PITR automation. P2 is appropriate."
+    },
+    {
+      "finding_id": "SPEC-GAP-0111",
+      "role": "PRIMARY",
+      "review_verdict": "CONFIRMED",
+      "recommended_severity": "P2",
+      "recommended_confidence": "HIGH_CONFIDENCE",
+      "recommended_spec_status": null,
+      "counterevidence_checked": [
+        "Checked deploy/compose/compose.yaml, gen-secrets.sh, and cell service configuration",
+        "Confirmed configuration contradictions across compose and runbooks"
+      ],
+      "rationale": "Confirmed: Configuration and runbook contradictions exist across compose.yaml, gen-secrets.sh, and cell service docs. P2 is accurate."
+    },
+    {
+      "finding_id": "SPEC-GAP-0112",
+      "role": "PRIMARY",
+      "review_verdict": "CONFIRMED",
+      "recommended_severity": "P3",
+      "recommended_confidence": "CONFIRMED",
+      "recommended_spec_status": null,
+      "counterevidence_checked": [
+        "Inspected backend/packages/core/src/aiagent_core/relay.py:78-96 (REPRO-C-10)",
+        "Confirmed self.mark(m, error='RESTORE_STALE') leaves dispatched_at IS NULL and reschedules next_attempt_at <= 300s indefinitely"
+      ],
+      "rationale": "Confirmed (REPRO-C-10): OutboxRelay never retires RESTORE_STALE rows, causing indefinite 300-second polling churn. P3 is appropriate."
+    },
+    {
+      "finding_id": "SPEC-GAP-0113",
+      "role": "PRIMARY",
+      "review_verdict": "CONFIRMED",
+      "recommended_severity": "P1",
+      "recommended_confidence": "CONFIRMED",
+      "recommended_spec_status": null,
+      "counterevidence_checked": [
+        "Spot-checked 4 representative initialized-only attributes: LocalCloudRouter (device_dispatch.py:440), CrossDeviceHandoffManager (device_dispatch.py:441), _host_governor (core/resources.py:846), ObservabilityCostTracer (runtime/worker.py:62) (REPRO-C-05, REPRO-C-09)"
+      ],
+      "rationale": "Confirmed systemic cross-cutting finding: multiple independently verified attributes are instantiated in __init__ with zero runtime callers, creating false-positive composition coverage."
+    },
+    {
+      "finding_id": "SPEC-GAP-0114",
+      "role": "PRIMARY",
+      "review_verdict": "CONFIRMED",
+      "recommended_severity": "P1",
+      "recommended_confidence": "CONFIRMED",
+      "recommended_spec_status": null,
+      "counterevidence_checked": [
+        "Independently verified inspect_and_repair_artifact() no-op (SPEC-GAP-0065) and _apply_perf_guard() self-referential no-op (SPEC-GAP-0073)"
+      ],
+      "rationale": "Confirmed systemic production no-op / self-referential gate pattern across Runtime, Artifact Generation, and Development orchestrators."
+    },
+    {
+      "finding_id": "SPEC-GAP-0115",
+      "role": "PRIMARY",
+      "review_verdict": "CONFIRMED",
+      "recommended_severity": "P1",
+      "recommended_confidence": "CONFIRMED",
+      "recommended_spec_status": null,
+      "counterevidence_checked": [
+        "Executed repo-wide grep for PRODUCTION_DISABLED across backend/packages/ (REPRO-C-03)",
+        "Verified all 13 distinct backend subsystems are unconditionally hard-disabled in production profile"
+      ],
+      "rationale": "Confirmed (REPRO-C-03): 13 core backend subsystems remain unconditionally hard-disabled in production profile, representing the single largest systemic production-readiness blocker."
+    },
+    {
+      "finding_id": "SPEC-GAP-0116",
+      "role": "PRIMARY",
+      "review_verdict": "CONFIRMED",
+      "recommended_severity": "P2",
+      "recommended_confidence": "CONFIRMED",
+      "recommended_spec_status": null,
+      "counterevidence_checked": [
+        "Checked backend/packages/*/tests/ for live PostgreSQL integration test coverage and mock/stub dominance",
+        "Confirmed test suite relies heavily on in-memory fakes and constructor-only assertions"
+      ],
+      "rationale": "Confirmed: Systemic test integrity gap (absence of live PG integration tests and reliance on constructor/fake assertions) explains how initialized-only attributes and production no-ops passed CI. P2 is appropriate."
+    }
+  ]
+}

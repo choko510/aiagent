@@ -1,0 +1,1269 @@
+{
+  "domain": "R6-connectors",
+  "audited_commit": "64cc9948cdb4f5ebab8084e2358809a7da663ceb",
+  "provider_matrix": [
+    {
+      "provider_id": "connector_framework_https_json",
+      "display_name": "Connector Framework, Credential Broker, OAuth2 PKCE & Generic HTTPS JSON",
+      "spec_docs": [
+        "docs/05-connectors/connector-framework.md"
+      ],
+      "spec_operations": [
+        "static manifest discovery (zero network/code exec)",
+        "stage/review/activate/publish/disable/revoke lifecycle",
+        "credential vault store/rotate/revoke",
+        "OAuth2 PKCE start/callback + single-flight refresh",
+        "Sentinel-enforced read-only HTTPS dispatch with multi-worker quota/budget and evidence"
+      ],
+      "manifest_operations": [
+        "dynamic static manifests via make_https_json_manifest (GET read-only)"
+      ],
+      "http_sdk_calls": "Real HTTP via ForwardProxyConnectorTransport -> send_via_forward_proxy_raw -> Sentinel EgressProxy (dispatcher.py:119-197).",
+      "auth_authz": "AES-256-GCM CredentialVaultCrypto + VaultConnectorCredentialBroker + OAuthPkceFlowManager + Sentinel permit issuer + owner/tenant/workspace RLS.",
+      "pagination": "Cursor/page/Link-header pagination with max_pages, max_items, max_bytes, cursor-loop detection (dispatcher.py:635-722).",
+      "token_quota_budget": "In-memory per-process OperationRateLimiter only (dispatcher.py:246-297); no multi-worker PostgreSQL quota sharing or cost/unit reservation ledger.",
+      "data_normalization": "GenericHttpsJsonAdapter dotted-path mapping into NormalizedObservation with missing_fields and claim_kind='observed'.",
+      "evidence": "EvidenceRef with SHA-256 raw_digests, redacted source_url, fetched_at, event_at; raw response artifact storage not wired.",
+      "runtime_tool_registration": "Registered as connector_invoke_readonly (domain/tools.py:496, runtime/agent.py:515, runtime/adapter.py:438) backed by ConnectorToolExecutor (gateways/executors.py:443).",
+      "api_surface": "13 routes under /v1/connectors/* (connector_routes.py:126-401).",
+      "ui_surface": "Rust Web UI Connectors console subtab (client-app-web/src/workspace/console.rs:675, lib.rs:6840, browser_executor.rs:11440).",
+      "connect_disconnect_reauth": "API key/session bind, OAuth start/callback (POST JSON only; redirect URI mismatch with UI), enable/disable/revoke; no standalone GET OAuth redirect handler.",
+      "production_enablement": "HARD-DISABLED in production: connector_availability_decision() returns (False, 'CONNECTORS_PRODUCTION_DISABLED') whenever profile=='production' (service.py:57-58).",
+      "final_classification": "MAJOR_GAP",
+      "finding_ids": [
+        "SPEC-GAP-R6-001",
+        "SPEC-GAP-R6-002",
+        "SPEC-GAP-R6-003"
+      ]
+    },
+    {
+      "provider_id": "github_public_and_readonly",
+      "display_name": "GitHub Public & Authenticated Read-Only (+ dev_github_pr & GitHub Webhook)",
+      "spec_docs": [
+        "docs/05-connectors/connector-framework.md",
+        "docs/13-event-ingestion/event-driven-agent.md"
+      ],
+      "spec_operations": [
+        "read-only repo/releases/issues metadata",
+        "governed PR creation/query (dev_github_pr)",
+        "HMAC-verified GitHub webhook ingress"
+      ],
+      "manifest_operations": [
+        "github_public: get_repo, list_releases, list_issues, get_issue (credential_type=none)",
+        "github_readonly: get_repo, list_releases, list_issues, get_issue (credential_type=oauth2)"
+      ],
+      "http_sdk_calls": "Real HTTPS GET to https://api.github.com via Sentinel Forward Proxy (adapters.py:841-877); DevGitHubPrExecutor posts/queries PRs (dev_github_executor.py:190-610).",
+      "auth_authz": "github_public: none; github_readonly: OAuth2 PKCE (repo:status, read:user); dev_github_pr: project-bound GitHub token; webhook: HMAC-SHA256.",
+      "pagination": "RFC 5988 Link header rel='next' page extraction with origin verification (adapters.py:56-84,290-295).",
+      "token_quota_budget": "Per-process OperationRateLimiter only; honors 429 Retry-After.",
+      "data_normalization": "GitHubPublicReadonlyAdapter normalizes repo/releases/issues and explicitly flags is_pull_request (adapters.py:257,281).",
+      "evidence": "NormalizedObservation + EvidenceRef + html_url + updated_at.",
+      "runtime_tool_registration": "Exposed via connector_invoke_readonly when published (non-prod only due to SPEC-GAP-R6-001); dev_github_pr registered separately in ToolGateway.",
+      "api_surface": "/v1/connectors/providers/github_public|github_readonly/* and /v1/events/ingress/{subscription_ref}.",
+      "ui_surface": "Generic Connectors tab in client-app-web.",
+      "connect_disconnect_reauth": "OAuth2 PKCE start/callback/revoke supported in service/API (subject to OAuth client env vars and SPEC-GAP-R6-003).",
+      "production_enablement": "Blocked in production by CONNECTOR_PRODUCTION_DISABLED (service.py:57-58) plus external GitHub OAuth app credentials for github_readonly.",
+      "final_classification": "IMPLEMENTED_WITH_EXTERNAL_GATES",
+      "finding_ids": [
+        "SPEC-GAP-R6-001",
+        "SPEC-GAP-R6-003"
+      ]
+    },
+    {
+      "provider_id": "google_drive",
+      "display_name": "Google Drive (Read-only Metadata)",
+      "spec_docs": [
+        "docs/05-connectors/connector-framework.md"
+      ],
+      "spec_operations": [
+        "read-only Drive file listing and file metadata/content inspection"
+      ],
+      "manifest_operations": [
+        "list_files (GET /drive/v3/files)",
+        "get_file (GET /drive/v3/files/{file_id})"
+      ],
+      "http_sdk_calls": "Real HTTPS GET to https://www.googleapis.com via Sentinel Forward Proxy (adapters.py:879-951).",
+      "auth_authz": "OAuth2 PKCE (https://www.googleapis.com/auth/drive.readonly).",
+      "pagination": "Cursor pagination via pageToken / nextPageToken (adapters.py:382,906).",
+      "token_quota_budget": "Per-process OperationRateLimiter only.",
+      "data_normalization": "GoogleDriveReadonlyAdapter extracts id, name, mimeType, modifiedTime, size, trashed, redacted webViewLink (adapters.py:312-388); no file body download/export.",
+      "evidence": "NormalizedObservation + EvidenceRef + modifiedTime.",
+      "runtime_tool_registration": "Exposed via connector_invoke_readonly when published (non-prod only).",
+      "api_surface": "/v1/connectors/providers/google_drive/*.",
+      "ui_surface": "Generic Connectors tab in client-app-web.",
+      "connect_disconnect_reauth": "OAuth2 PKCE + single-flight refresh + revoke (subject to SPEC-GAP-R6-003 and Google OAuth client env config).",
+      "production_enablement": "Blocked in production by CONNECTOR_PRODUCTION_DISABLED (service.py:57-58) + external Google OAuth app credentials/verification.",
+      "final_classification": "IMPLEMENTED_WITH_EXTERNAL_GATES",
+      "finding_ids": [
+        "SPEC-GAP-R6-001",
+        "SPEC-GAP-R6-003"
+      ]
+    },
+    {
+      "provider_id": "google_gmail",
+      "display_name": "Google Gmail (Read-only + Automatic Monitoring/Polling)",
+      "spec_docs": [
+        "docs/05-connectors/connector-framework.md",
+        "docs/13-event-ingestion/event-driven-agent.md"
+      ],
+      "spec_operations": [
+        "read-only message search/get",
+        "disabled send_message write guard",
+        "automatic Gmail history polling / event monitoring (EDA-018, DEFERRED in spec)"
+      ],
+      "manifest_operations": [
+        "list_messages (GET /gmail/v1/users/me/messages)",
+        "get_message (GET /gmail/v1/users/me/messages/{message_id})",
+        "send_message_disabled (POST, read_only=False, enabled_by_default=False)"
+      ],
+      "http_sdk_calls": "Real HTTPS GET to https://gmail.googleapis.com via Sentinel Forward Proxy (adapters.py:953-1044). Zero live HTTP implementation for Gmail History polling.",
+      "auth_authz": "OAuth2 PKCE (https://www.googleapis.com/auth/gmail.readonly). Write op hard-disabled by registry.",
+      "pagination": "Cursor pagination via pageToken / nextPageToken (adapters.py:451,980).",
+      "token_quota_budget": "Per-process OperationRateLimiter only.",
+      "data_normalization": "GoogleGmailReadonlyAdapter extracts snippet, labelIds, internalDate, and 5 safe headers (subject/from/to/date/message-id); full body parts not decoded.",
+      "evidence": "NormalizedObservation + EvidenceRef + Date header.",
+      "runtime_tool_registration": "Exposed via connector_invoke_readonly when published (non-prod only).",
+      "api_surface": "/v1/connectors/providers/google_gmail/*.",
+      "ui_surface": "Generic Connectors tab in client-app-web.",
+      "connect_disconnect_reauth": "OAuth2 PKCE + single-flight refresh + revoke (subject to SPEC-GAP-R6-003 and Google OAuth app verification).",
+      "production_enablement": "Blocked in production by CONNECTOR_PRODUCTION_DISABLED + Google OAuth verification; automatic polling is completely unwired (zero GmailReadClient implementation, empty connector_pollers in EventWorkerSupervisor).",
+      "final_classification": "PARTIAL_GAP",
+      "finding_ids": [
+        "SPEC-GAP-R6-001",
+        "SPEC-GAP-R6-003",
+        "SPEC-GAP-R6-008"
+      ]
+    },
+    {
+      "provider_id": "amazon_keepa",
+      "display_name": "Amazon Product/History via Keepa API",
+      "spec_docs": [
+        "docs/05-connectors/amazon-keepa.md"
+      ],
+      "spec_operations": [
+        "ASIN/GTIN lookup with full price history CSV, offers/buybox/condition/seller",
+        "keyword/product search (Keepa /search, /query)",
+        "token cost pre-reservation and tokensConsumed reconciliation"
+      ],
+      "manifest_operations": [
+        "get_product (GET /product with domain, asin, stats=[30,90,180] ONLY)"
+      ],
+      "http_sdk_calls": "Declared HTTPS GET to https://api.keepa.com/product via Sentinel Forward Proxy, BUT SecretMaterial.egress_headers() sends api_key in HTTP header instead of Keepa's required ?key= query parameter.",
+      "auth_authz": "credential_type='api_key' (header-only injection fails live Keepa auth).",
+      "pagination": "None (max_pages=1, max_items=10).",
+      "token_quota_budget": "Reads tokensLeft from response only (adapters.py:493-494); NO pre-request token cost reservation, NO tokensConsumed reconciliation, NO unknown-quota block (AMK-004, AMK-011).",
+      "data_normalization": "Preserves -1/-2 sentinels as None + missing_fields for stats.current[0..1] ONLY; missing CSV price history series, currency/tax, condition/used/buybox/seller/coupon/shipping/points separation.",
+      "evidence": "NormalizedObservation + EvidenceRef (no history_source / effectiveAt separation).",
+      "runtime_tool_registration": "Exposed via connector_invoke_readonly when published (non-prod only).",
+      "api_surface": "/v1/connectors/providers/amazon_keepa/*.",
+      "ui_surface": "Generic Connectors tab in client-app-web.",
+      "connect_disconnect_reauth": "API key bind/disable/revoke.",
+      "production_enablement": "Blocked by header-vs-query auth bug, missing operations/normalization/token ledger, CONNECTOR_PRODUCTION_DISABLED, and paid Keepa API key external gate.",
+      "final_classification": "MAJOR_GAP",
+      "finding_ids": [
+        "SPEC-GAP-R6-001",
+        "SPEC-GAP-R6-004"
+      ]
+    },
+    {
+      "provider_id": "amazon_creators_api",
+      "display_name": "Amazon Creators API (PA-API 5 Replacement)",
+      "spec_docs": [
+        "docs/05-connectors/amazon-keepa.md"
+      ],
+      "spec_operations": [
+        "official Amazon catalog search / item lookup with distinct provenance from Keepa (AMK-001, AMK-002, AMK-003, AMK-007)"
+      ],
+      "manifest_operations": [],
+      "http_sdk_calls": "None (not implemented).",
+      "auth_authz": "None (not implemented).",
+      "pagination": "None.",
+      "token_quota_budget": "None.",
+      "data_normalization": "None.",
+      "evidence": "None.",
+      "runtime_tool_registration": "None.",
+      "api_surface": "None.",
+      "ui_surface": "None.",
+      "connect_disconnect_reauth": "None.",
+      "production_enablement": "Spec-only; requires implementation plus Amazon Associates / Creators API entitlement external gate.",
+      "final_classification": "PARTIAL_GAP",
+      "finding_ids": [
+        "SPEC-GAP-R6-005"
+      ]
+    },
+    {
+      "provider_id": "buyback_price_providers",
+      "display_name": "Dedicated Buyback Price Provider(s)",
+      "spec_docs": [
+        "docs/05-connectors/buyback-price-providers.md"
+      ],
+      "spec_operations": [
+        "authorized buyback merchant price lookup (advertised-max vs firm offer)",
+        "JAN/capacity/color/region/seal/condition preservation",
+        "selector-drift quarantine & reliability metrics (BBP-001..014)"
+      ],
+      "manifest_operations": [],
+      "http_sdk_calls": "None (zero buyback connector adapters or manifests exist; only downstream intelligence risk/evidence logic in backend/packages/intelligence/).",
+      "auth_authz": "None.",
+      "pagination": "None.",
+      "token_quota_budget": "None.",
+      "data_normalization": "No connector-side buyback parser; intelligence/evidence_resolver.py only validates generic records.",
+      "evidence": "None at connector layer.",
+      "runtime_tool_registration": "None.",
+      "api_surface": "None.",
+      "ui_surface": "None.",
+      "connect_disconnect_reauth": "None.",
+      "production_enablement": "Spec-only; requires dedicated provider implementation plus merchant ToS/robots/partner authorization external gate.",
+      "final_classification": "MAJOR_GAP",
+      "finding_ids": [
+        "SPEC-GAP-R6-006"
+      ]
+    },
+    {
+      "provider_id": "hotel_research",
+      "display_name": "Hotel Research (Amadeus v3 & Additional OTA Providers)",
+      "spec_docs": [
+        "docs/05-connectors/hotel-research.md"
+      ],
+      "spec_operations": [
+        "hotel search by location/dates/occupancy (adults+children+rooms+booker country)",
+        "offer availability & preview with fee completeness, parking separation, structured cancellation freeUntil",
+        "multi-provider support beyond sandbox Amadeus"
+      ],
+      "manifest_operations": [
+        "search_hotel_offers (GET https://test.api.amadeus.com/v3/shopping/hotel-offers requiring pre-known hotelIds ONLY)"
+      ],
+      "http_sdk_calls": "Declared HTTPS GET to sandbox https://test.api.amadeus.com only; OAuth config points to non-existent /v1/security/oauth2/authorize instead of Amadeus client_credentials grant.",
+      "auth_authz": "Broken OAuth2 PKCE config for Amadeus (Amadeus Self-Service API requires client_credentials, not authorization_code PKCE).",
+      "pagination": "None (max_pages=1, max_items=50).",
+      "token_quota_budget": "Per-process OperationRateLimiter only.",
+      "data_normalization": "Extracts hotel_id, name, offer_id, check_in/out, guests, total_price, currency, raw taxes, raw cancellation_policy; missing parking normalization (HTL-005), mandatory/onsite/conditional fee breakdown (HTL-004), structured freeUntil/penalty parsing (HTL-006), child ages/booker country (HTL-002), and city-to-hotelId lookup.",
+      "evidence": "NormalizedObservation + EvidenceRef (missing search vs availability vs preview timestamp separation).",
+      "runtime_tool_registration": "Exposed via connector_invoke_readonly when published (non-prod only).",
+      "api_surface": "/v1/connectors/providers/hotel_research/*.",
+      "ui_surface": "Generic Connectors tab in client-app-web.",
+      "connect_disconnect_reauth": "Broken OAuth2 flow for Amadeus; no client_credentials support.",
+      "production_enablement": "Blocked by sandbox-only origin, broken OAuth grant type, missing city lookup/normalization/providers, CONNECTOR_PRODUCTION_DISABLED, and Amadeus/OTA partner credentials external gate.",
+      "final_classification": "MAJOR_GAP",
+      "finding_ids": [
+        "SPEC-GAP-R6-001",
+        "SPEC-GAP-R6-007"
+      ]
+    },
+    {
+      "provider_id": "telegram_channel",
+      "display_name": "Telegram External Channel (Inbound Commands & Outbound Notifications)",
+      "spec_docs": [
+        "docs/08-interfaces/channel-adapters-telegram.md",
+        "docs/00-foundation/product-requirements.md",
+        "docs/03-tools/tool-approval-and-policy.md"
+      ],
+      "spec_operations": [
+        "Bot API webhook POST /api/channels/telegram/{botRef}/webhook with X-Telegram-Bot-Api-Secret-Token or fenced getUpdates poller",
+        "one-time web-authenticated pairing + immediate unpair/revoke",
+        "bidirectional commands: /task, /approve, /reject, /cancel, /pause, /resume with CAS & outbound Bot API replies",
+        "outbound Telegram alert delivery via sendMessage"
+      ],
+      "manifest_operations": [
+        "Not a connector manifest; API routes in completion_routes.py:387-481 + outbound worker in notifications.py:1428-1450"
+      ],
+      "http_sdk_calls": "Outbound notifications call real https://api.telegram.org/bot<token>/sendMessage (notifications.py:1447). Inbound has ZERO Telegram Bot API webhook/getUpdates integration and ZERO outbound reply calls.",
+      "auth_authz": "Inbound route /v1/channels/telegram/inbound requires internal user API Scope (not Telegram webhook secret token). Dead TelegramBidirectionalAdapter is in-memory only.",
+      "pagination": "N/A (no getUpdates offset poller implemented).",
+      "token_quota_budget": "Outbound notifications have NotificationDeliveryWorker rate/quiet-hours/retry; inbound has none.",
+      "data_normalization": "completion_routes.py parses only /task and /cancel; /approve, /reject, /pause, /resume return HTTP 400.",
+      "evidence": "PostgreSQL agent.telegram_pairing_challenges, agent.telegram_pairings, agent.telegram_seen_updates + notification receipts.",
+      "runtime_tool_registration": "N/A (channel adapter, not LLM tool).",
+      "api_surface": "POST /v1/channels/telegram/pairing/challenge, /pairing/complete, /inbound (missing webhook, missing unpair/revoke).",
+      "ui_surface": "None in client-ui-rs/.",
+      "connect_disconnect_reauth": "Pairing challenge/complete persisted in PG; NO unpair/revoke API route or UI.",
+      "production_enablement": "Outbound Telegram alerts work with external bot token + chat ID; inbound Bot API integration and /approve|/reject|/pause|/resume product paths are missing.",
+      "final_classification": "MAJOR_GAP",
+      "finding_ids": [
+        "SPEC-GAP-R6-009"
+      ]
+    },
+    {
+      "provider_id": "x_research",
+      "display_name": "X Research (Official API v2 on main; X Connector 2.0 TwiFork+twscrape in Open PR #172)",
+      "spec_docs": [
+        "docs/05-connectors/x-research.md"
+      ],
+      "spec_operations": [
+        "TwiFork default read provider + twscrape fallback + Official API v2",
+        "human browser-handoff session auth (XRS-016..018)",
+        "past24h UTC half-open window, repost/quote/reply provenance dedup, stable User ID polling monitor"
+      ],
+      "manifest_operations": [
+        "On main: search_recent (GET https://api.x.com/2/tweets/search/recent, tos_approved=False) ONLY",
+        "In Open PR #172: full x_v2 TwiFork + twscrape + official API + browser handoff + x_v2_monitor"
+      ],
+      "http_sdk_calls": "On main: official API v2 search_recent only (blocked by tos_approved=False & CONNECTOR_PRODUCTION_DISABLED). In PR #172: SentinelHttpxTransport for TwiFork/twscrape/official X.",
+      "auth_authz": "On main: OAuth2 PKCE only (no browser-handoff session capture). In PR #172: BrowserHandoffBridge + pending_verify credential isolation + Sentinel authority.",
+      "pagination": "On main: next_token cursor only (max_pages=3). In PR #172: provider-native cursors + coverage tracking.",
+      "token_quota_budget": "On main: per-process OperationRateLimiter. In PR #172: bounded poll intervals + RunFence.",
+      "data_normalization": "On main: id, author_id, text, created_at, public_metrics only (no repost/quote/reply graph). In PR #172: full X Research normalization.",
+      "evidence": "NormalizedObservation + EvidenceRef.",
+      "runtime_tool_registration": "On main: connector_invoke_readonly only. In PR #172: dedicated x_v2/agent_tools.py wired into runtime/agent.py.",
+      "api_surface": "On main: /v1/connectors/providers/x_research/*. In PR #172: /v1/connectors/x/* (x_connector_routes.py).",
+      "ui_surface": "Generic Connectors tab only (PR #172 notes dedicated /v1/connectors/x/* Rust UI screen as remaining internal gate).",
+      "connect_disconnect_reauth": "On main: OAuth2 only. In PR #172: full browser-handoff login/re-login/revoke lifecycle.",
+      "production_enablement": "X Connector 2.0 is actively in Open PR #172 (branch integration/x-connector-v2, 163/163 PG15 tests passing); external gates: X Corp written authorization, live x.com browser handoff, live Sentinel egress soak.",
+      "final_classification": "IN_OPEN_PR",
+      "finding_ids": [
+        "SPEC-GAP-R6-010"
+      ]
+    },
+    {
+      "provider_id": "mcp_connector",
+      "display_name": "MCP Connector Adapter (Streamable HTTP SDK + Registry + Authority)",
+      "spec_docs": [
+        "docs/03-tools/mcp-adapter.md",
+        "docs/03-tools/mcp-adapter-implementation.md",
+        "docs/03-tools/mcp-adapter-security.md"
+      ],
+      "spec_operations": [
+        "initialize + protocol negotiation",
+        "bounded tools/list pagination + schema validation + atomic snapshot publish",
+        "Gateway-mediated tools/call with Sentinel egress, tenant credentials, and approval-gated write tools"
+      ],
+      "manifest_operations": [
+        "Dynamic per-provider discovered tools pinned in PostgresMcpAuthority"
+      ],
+      "http_sdk_calls": "Real official MCP Python SDK (SdkStreamableHttpTransport -> EgressHttpTransport -> ForwardProxyEgress -> Sentinel EgressProxy).",
+      "auth_authz": "SentinelControlPermitIssuer + PostgresMcpAuthority RLS + VaultMcpCredentialBroker (non-prod only) / RefusingCredentialBroker (prod).",
+      "pagination": "Full opaque cursor traversal bounded by AdapterLimits (MAX_PAGES=64, MAX_TOOLS=128).",
+      "token_quota_budget": "Finite timeouts, response/text/SSE byte ceilings, MAX_SESSIONS=64, MAX_CONCURRENT_CALLS=2 (config.py:23-37).",
+      "data_normalization": "normalization.py normalizes Content/structuredContent/isError with result_fingerprint and secret redaction.",
+      "evidence": "Snapshot digests, tool_revision pinning, safe telemetry refs, side-effect ledger integration.",
+      "runtime_tool_registration": "Wired via McpToolExecutor in ToolGateway when AIAGENT_MCP_ENABLED=1 & MCP_ADAPTER_ENABLED=1.",
+      "api_surface": "11 routes under /v1/mcp/providers/* in marketplace_routes.py:1512-1820.",
+      "ui_surface": "Full Rust Web UI contracts in client-app-web/src/workspace_contracts.rs:1100-1528 and client-transport/src/routes.rs:294,351,418.",
+      "connect_disconnect_reauth": "register/discover/approve/pin/enable/disable/revoke/upgrade/credentials routes implemented.",
+      "production_enablement": "Read-only auth_mode='none' static MCP is production-capable behind flags + Sentinel; Vault-authenticated MCP (auth_mode!='none') and write MCP tools (allow_write_tools=True) are HARD-OFF in production (mcp_executor.py:699-700,731-732,780-781).",
+      "final_classification": "PARTIAL_GAP",
+      "finding_ids": [
+        "SPEC-GAP-R6-011"
+      ]
+    }
+  ],
+  "findings": [
+    {
+      "finding_id": "SPEC-GAP-R6-001",
+      "title": "Connector Framework is hard-disabled in production profile (CONNECTORS_PRODUCTION_DISABLED), blocking all 7 built-in providers",
+      "domain": "R6-connectors",
+      "severity": "P1",
+      "confidence": "CONFIRMED",
+      "requirement_ids": [
+        "CON-FW-002",
+        "CON-FW-003",
+        "CON-FW-007",
+        "CON-FW-015"
+      ],
+      "specification_status": "ACTIVE_REQUIRED",
+      "implementation_status": "CONCRETE_IMPLEMENTED",
+      "reachability_status": "PRODUCTION_DISABLED",
+      "verification_status": "INTEGRATION_TESTED",
+      "branch_status": "ON_MAIN",
+      "expected_behavior": "Published, compliance-approved, and credentialed connectors can be enabled and invoked in production when operators configure required vault keys, Sentinel egress proxy, and feature flags, rather than being unconditionally hardcoded off for profile=='production'.",
+      "actual_behavior": "connector_availability_decision() in service.py:51-59 unconditionally returns (False, 'CONNECTORS_PRODUCTION_DISABLED') whenever profile == 'production', even when AIAGENT_CONNECTORS_ENABLED=1, vault keys, and Sentinel egress proxy are configured. This blocks both /v1/connectors/* API routes (connector_routes.py:118-133) and ConnectorToolExecutor registration in ToolGateway (executors.py:438-443).",
+      "root_cause": "Intentional Wave-level fail-closed hard-off gate left in service.py:57-58 ('production hard-off while foundation/OAuth remain unverified') without an operator attestation or verified production activation path.",
+      "user_visible_impact": "In any production deployment, GET /v1/connectors/providers returns enabled=false with empty providers=[], all connector control endpoints return HTTP 503 CONNECTORS_PRODUCTION_DISABLED, and runtime agents cannot discover or invoke any connector (GitHub, Drive, Gmail, Keepa, Hotel, X).",
+      "specification_evidence": [
+        "docs/05-connectors/connector-framework.md:98 (CON-FW-002 capability/eligibility distinction)",
+        "docs/05-connectors/connector-framework.md:103 (CON-FW-007 compliance/entitlement gating per provider)"
+      ],
+      "implementation_evidence": [
+        {
+          "file": "backend/packages/connectors/src/aiagent_connectors/service.py",
+          "line": 51,
+          "symbol": "connector_availability_decision",
+          "caller": "connector_routes.py:119,129; gateways/executors.py:438; connector_executor.py:91,109,165",
+          "callee": "returns (False, 'CONNECTORS_PRODUCTION_DISABLED') when prof == 'production' (line 57-58)"
+        },
+        {
+          "file": "backend/packages/gateways/src/aiagent_gateways/executors.py",
+          "line": 438,
+          "symbol": "build_executors",
+          "caller": "ToolGateway composition root",
+          "callee": "skips out['connector'] = ConnectorToolExecutor(...) when connector_availability_decision() is False"
+        },
+        {
+          "file": "backend/packages/api/src/aiagent_api/connector_routes.py",
+          "line": 118,
+          "symbol": "_require_enabled",
+          "caller": "all /v1/connectors/* mutating/detail routes",
+          "callee": "raises HTTPException(503, detail={'error': 'CONNECTORS_PRODUCTION_DISABLED'})"
+        }
+      ],
+      "composition_evidence": "app.py:3223 registers connector_routes and executors.py:438 conditionally wires ConnectorToolExecutor; both call connector_availability_decision(profile=config.profile()), which returns False in production.",
+      "test_evidence": [
+        "backend/packages/connectors/tests/test_connectors_live_e2e.py:705 (test_drive_gmail_adapters_unknown_refresh_and_production_hard_off explicitly asserts production returns CONNECTORS_PRODUCTION_DISABLED)",
+        "backend/packages/connectors/tests/test_connectors_security_and_lifecycle.py:502 (test_production_availability_gate_requires_attestation)"
+      ],
+      "reproduction_steps": [
+        "Set AIAGENT_PROFILE=production and AIAGENT_CONNECTORS_ENABLED=1.",
+        "Call connector_availability_decision(profile='production') or GET /v1/connectors/providers.",
+        "Observe (False, 'CONNECTORS_PRODUCTION_DISABLED') and HTTP 503 on all mutating connector routes."
+      ],
+      "counterevidence": [
+        "In non-production profiles (dev/test) with AIAGENT_CONNECTORS_ENABLED=1, the entire ConnectorService, PostgresConnectorStore, VaultConnectorCredentialBroker, Sentinel egress, API routes, and ConnectorToolExecutor are concretely wired and verified by test_connectors_live_e2e.py."
+      ],
+      "existing_prs": [],
+      "external_gates": [
+        "Live production OAuth client credentials and Sentinel egress proxy deployment verification per provider."
+      ],
+      "suggested_remediation": "Replace the unconditional profile=='production' hard-off with explicit prerequisite attestation checks (vault key ring configured, AIAGENT_CONNECTOR_OAUTH_STATE_KEY configured, Sentinel egress proxy + permit issuer wired, per-provider compliance & credential readiness) after closing SPEC-GAP-R6-002 and SPEC-GAP-R6-003.",
+      "acceptance_criteria": [
+        "With AIAGENT_PROFILE=production, AIAGENT_CONNECTORS_ENABLED=1, valid vault/OAuth state keys, and Sentinel proxy wired, connector_availability_decision returns (True, 'OK') while unconfigured/unapproved providers still fail closed individually.",
+        "Missing vault keys, missing OAuth state key, or missing Sentinel permit issuer continue to fail closed in production."
+      ],
+      "candidate_campaign": "CAM-CONNECTORS-PROD-CLOSURE-01",
+      "review_status": "PENDING",
+      "reviewer_ids": [],
+      "audited_commit": "64cc9948cdb4f5ebab8084e2358809a7da663ceb"
+    },
+    {
+      "finding_id": "SPEC-GAP-R6-002",
+      "title": "Connector quota/rate limiting is process-local in-memory only (OperationRateLimiter) with no cross-worker PostgreSQL quota sharing, cost-unit reservation/settlement, or raw-response artifact persistence",
+      "domain": "R6-connectors",
+      "severity": "P2",
+      "confidence": "CONFIRMED",
+      "requirement_ids": [
+        "CON-FW-008",
+        "CON-FW-009",
+        "CON-FW-018",
+        "CON-FW-025"
+      ],
+      "specification_status": "ACTIVE_REQUIRED",
+      "implementation_status": "PARTIALLY_IMPLEMENTED",
+      "reachability_status": "PARTIALLY_WIRED",
+      "verification_status": "UNIT_TESTED",
+      "branch_status": "ON_MAIN",
+      "expected_behavior": "All worker replicas share a durable quota and 429 Retry-After cooldown store so concurrent multi-worker requests cannot exceed provider limits; paid/unit-billed operations atomically reserve quota pre-send and transition RESERVED->RELEASED_PRE_SEND or RESERVED->SETTLED/UNKNOWN_CONSUMED without refunding uncertain sends; raw responses are persisted as size-bounded provenance artifacts.",
+      "actual_behavior": "OperationRateLimiter (dispatcher.py:246-297) stores request timestamps (_hits) and 429 cooldowns (_cooldown_until) in plain Python dicts/deques inside each ConnectorDispatcher instance. Multi-worker deployments (multiple API/worker pods or processes) do not share rate windows or 429 cooldowns, and there is no PostgreSQL quota/cost reservation ledger or raw response artifact sink (only SHA-256 digests in EvidenceRef).",
+      "root_cause": "AI-05 implemented a single-process OperationRateLimiter without adding PostgreSQL quota/cooldown tables or integrating a provider-unit settlement ledger.",
+      "user_visible_impact": "In multi-worker deployments, concurrent tasks can overshoot provider rate limits and billed token budgets (e.g., Keepa/Amadeus), and 429 Retry-After signals observed by one worker are invisible to other workers.",
+      "specification_evidence": [
+        "docs/05-connectors/connector-framework.md:104 (CON-FW-008 multi-worker quota reservation & shared 429 Retry-After)",
+        "docs/05-connectors/connector-framework.md:114 (CON-FW-018 size-bounded raw response artifact with provenance)",
+        "docs/05-connectors/connector-framework.md:566,581 (CON-FW-025 atomic quota state transitions RESERVED->SETTLED/UNKNOWN_CONSUMED)"
+      ],
+      "implementation_evidence": [
+        {
+          "file": "backend/packages/connectors/src/aiagent_connectors/dispatcher.py",
+          "line": 246,
+          "symbol": "OperationRateLimiter",
+          "caller": "ConnectorDispatcher.__init__ -> ConnectorDispatcher.execute (line 669)",
+          "callee": "in-memory dict self._hits and self._cooldown_until only"
+        },
+        {
+          "file": "backend/packages/connectors/src/aiagent_connectors/store.py",
+          "line": 574,
+          "symbol": "PostgresConnectorStore",
+          "caller": "ConnectorService / ConnectorToolExecutor",
+          "callee": "no quota reservation, shared cooldown, or cost-unit ledger methods"
+        }
+      ],
+      "composition_evidence": "ConnectorService.__init__ (service.py:111) instantiates ConnectorDispatcher with default in-memory OperationRateLimiter(); each API/worker process gets an isolated limiter.",
+      "test_evidence": [
+        "backend/packages/connectors/tests/test_connectors_egress_e2e.py:323 (single-process 429 retry test only; no multi-worker concurrency quota test CON-FW-T08)"
+      ],
+      "reproduction_steps": [
+        "Inspect OperationRateLimiter in backend/packages/connectors/src/aiagent_connectors/dispatcher.py:246-297.",
+        "Confirm self._hits and self._cooldown_until are instance-local dicts with no DB persistence."
+      ],
+      "counterevidence": [
+        "Single-process window rate limiting, 429 Retry-After header parsing with retry_after_cap_s, max_pages/max_items/max_bytes/deadline_s bounds, and SHA-256 raw_digests ARE implemented in dispatcher.py."
+      ],
+      "existing_prs": [],
+      "external_gates": [],
+      "suggested_remediation": "Back OperationRateLimiter and provider-unit quota/cooldown state with PostgreSQL atomic reservation/settlement tables (scoped by tenant/owner/workspace/provider) and wire an optional bounded raw-response artifact sink.",
+      "acceptance_criteria": [
+        "Two concurrent worker processes sharing PostgreSQL cannot exceed requests_per_window or send during another worker's recorded 429 Retry-After cooldown (CON-FW-T08).",
+        "Billed/token-metered calls record RESERVED -> SETTLED or UNKNOWN_CONSUMED atomically and never refund uncertain post-send outcomes (CON-FW-T27/T33)."
+      ],
+      "candidate_campaign": "CAM-CONNECTORS-PROD-CLOSURE-01",
+      "review_status": "PENDING",
+      "reviewer_ids": [],
+      "audited_commit": "64cc9948cdb4f5ebab8084e2358809a7da663ceb"
+    },
+    {
+      "finding_id": "SPEC-GAP-R6-003",
+      "title": "OAuth callback redirect URI mismatch between Rust Web UI and backend manifests/routes; no GET browser redirect landing handler",
+      "domain": "R6-connectors",
+      "severity": "P2",
+      "confidence": "CONFIRMED",
+      "requirement_ids": [
+        "CON-FW-005",
+        "CON-FW-011",
+        "CON-FW-019"
+      ],
+      "specification_status": "ACTIVE_REQUIRED",
+      "implementation_status": "PARTIALLY_IMPLEMENTED",
+      "reachability_status": "PARTIALLY_WIRED",
+      "verification_status": "INTEGRATION_TESTED",
+      "branch_status": "ON_MAIN",
+      "expected_behavior": "Initiating OAuth from the Web UI sends a redirectUri accepted by the backend allowlist, and when the external OAuth provider redirects the user's browser back with ?code=...&state=..., a web landing route captures the parameters and completes POST /v1/connectors/providers/{provider_id}/oauth/callback.",
+      "actual_behavior": "client-app-web/src/browser_executor.rs:11450 constructs redirectUri as '{origin}/v1/connectors/providers/{target_id}/oauth/callback', which is rejected by every built-in manifest's default allowed_redirect_uris=('https://localhost/v1/connectors/oauth/callback',) (adapters.py:867,941,1034,1120,1169) unless overridden via AIAGENT_CONNECTOR_OAUTH_REDIRECT_URIS. Moreover, /v1/connectors/providers/{provider_id}/oauth/callback is registered ONLY as a POST JSON endpoint (connector_routes.py:327), so a browser GET redirect from GitHub/Google/X returns HTTP 405 Method Not Allowed.",
+      "root_cause": "Backend OAuth callback was designed as a SPA-invoked authenticated POST JSON endpoint, while browser_executor.rs passed the backend API POST path directly as the browser redirectUri without a GET landing page or SPA callback route.",
+      "user_visible_impact": "Clicking OAuth Start in the Web UI either fails immediately with REDIRECT_URI_NOT_ALLOWED or, if allowlisted, lands the browser on HTTP 405 Method Not Allowed after returning from the OAuth provider.",
+      "specification_evidence": [
+        "docs/05-connectors/connector-framework.md:101,107 (CON-FW-005/011 OAuth credential lifecycle)",
+        "docs/05-connectors/connector-framework.md:115 (CON-FW-019 management UI diagnostics and connection lifecycle)"
+      ],
+      "implementation_evidence": [
+        {
+          "file": "client-ui-rs/crates/client-app-web/src/browser_executor.rs",
+          "line": 11450,
+          "symbol": "connector_oauth_start handler",
+          "caller": "client-app-web UI action dispatch",
+          "callee": "formats cb = '{origin}/v1/connectors/providers/{target_id}/oauth/callback' and sends to /oauth/start"
+        },
+        {
+          "file": "backend/packages/connectors/src/aiagent_connectors/adapters.py",
+          "line": 867,
+          "symbol": "build_builtin_manifests",
+          "caller": "BUILTIN_STATIC_MANIFESTS",
+          "callee": "allowed_redirect_uris=('https://localhost/v1/connectors/oauth/callback',) (also lines 941, 1034, 1120, 1169)"
+        },
+        {
+          "file": "backend/packages/api/src/aiagent_api/connector_routes.py",
+          "line": 327,
+          "symbol": "complete_connector_oauth",
+          "caller": "FastAPI POST /v1/connectors/providers/{provider_id}/oauth/callback",
+          "callee": "accepts POST JSON only; no GET callback route"
+        }
+      ],
+      "composition_evidence": "Web UI calls POST /oauth/start with a redirectUri pointing at a POST-only API route that does not match manifest defaults.",
+      "test_evidence": [
+        "backend/packages/connectors/tests/test_connectors_live_e2e.py:426,502-525 (tests POST /oauth/start and POST /oauth/callback programmatically with 'https://localhost/v1/connectors/oauth/callback', bypassing browser GET redirect)"
+      ],
+      "reproduction_steps": [
+        "Inspect client-ui-rs/crates/client-app-web/src/browser_executor.rs:11450 vs adapters.py:867,941,1034,1120,1169.",
+        "Inspect connector_routes.py:327 confirming only @app.post exists for /v1/connectors/providers/{provider_id}/oauth/callback."
+      ],
+      "counterevidence": [
+        "Programmatic API-driven OAuth PKCE start + callback + single-flight refresh + encrypted vault storage IS thoroughly implemented and E2E-tested in test_connectors_live_e2e.py."
+      ],
+      "existing_prs": [],
+      "external_gates": [
+        "External OAuth provider redirect URI registration (GitHub/Google/X developer consoles)."
+      ],
+      "suggested_remediation": "Route browser OAuth redirects to a dedicated SPA callback path (e.g., {origin}/connectors/oauth/callback), parse code/state/provider in client-app-web, and submit authenticated POST /v1/connectors/providers/{provider_id}/oauth/callback with CSRF/Bearer auth; align default manifest redirect URI documentation and env configuration.",
+      "acceptance_criteria": [
+        "Browser OAuth start -> provider redirect -> SPA callback -> POST /v1/connectors/providers/{provider_id}/oauth/callback completes end-to-end without 405 or REDIRECT_URI_NOT_ALLOWED."
+      ],
+      "candidate_campaign": "CAM-CONNECTORS-PROD-CLOSURE-01",
+      "review_status": "PENDING",
+      "reviewer_ids": [],
+      "audited_commit": "64cc9948cdb4f5ebab8084e2358809a7da663ceb"
+    },
+    {
+      "finding_id": "SPEC-GAP-R6-004",
+      "title": "Amazon/Keepa connector fails live Keepa authentication (header vs ?key= query param) and lacks keyword search, CSV price-history parsing, condition/offer normalization, and token pre-reservation ledger",
+      "domain": "R6-connectors",
+      "severity": "P1",
+      "confidence": "CONFIRMED",
+      "requirement_ids": [
+        "AMK-003",
+        "AMK-004",
+        "AMK-005",
+        "AMK-006",
+        "AMK-007",
+        "AMK-011",
+        "AMK-012"
+      ],
+      "specification_status": "CONDITIONAL_REQUIRED",
+      "implementation_status": "PARTIALLY_IMPLEMENTED",
+      "reachability_status": "PRODUCTION_DISABLED",
+      "verification_status": "UNIT_TESTED",
+      "branch_status": "ON_MAIN",
+      "expected_behavior": "Keepa connector authenticates via Keepa's required ?key=<secret> query parameter (injected by Credential Broker and redacted in all logs/evidence), supports ASIN/GTIN lookup AND keyword/product search, parses Keepa CSV price/stock history with timestamps/currency/tax/series-gaps and condition/buybox/seller separation, and pre-reserves max token cost in a durable ledger reconciled against tokensConsumed.",
+      "actual_behavior": "1) SecretMaterial.egress_headers() (credentials.py:120-124) only injects api_key as an HTTP header (default Authorization: Bearer <key>); Keepa's https://api.keepa.com/product API requires ?key=<API_KEY> in the query string, and get_product's input_schema has additionalProperties: False with only domain/asin/stats. 2) Only get_product (/product) is declared—no keyword search (/search) or Product Finder (/query). 3) AmazonKeepaReadonlyAdapter.extract_page (adapters.py:480-532) reads only stats.current[0] and stats.current[1] and outOfStockPercentage90—it never parses Keepa csv history arrays, buybox/used/condition/seller/offers, currency/tax, or coupon/shipping/points flags. 4) Token quota is only passively read from tokensLeft after the call (adapters.py:493-494), with zero pre-request token reservation or tokensConsumed reconciliation.",
+      "root_cause": "Minimal Keepa adapter scaffold was added in AI-05 to demonstrate negative-sentinel (-1/-2) preservation without implementing Keepa's query-param auth mechanism, CSV history decoder, search endpoints, or token-accounting ledger.",
+      "user_visible_impact": "Even if connectors are enabled, live Keepa API calls fail authentication (missing ?key= query param), users cannot search Amazon products by keyword via Keepa, historical price trends and used/buybox/condition breakdowns are unavailable, and Keepa token spend cannot be pre-budgeted or reconciled.",
+      "specification_evidence": [
+        "docs/05-connectors/amazon-keepa.md:6 (Keepa query string key redaction & distinct provenance)",
+        "docs/05-connectors/amazon-keepa.md:33-37,41-42 (AMK-003..007, AMK-011..012 MUST requirements)"
+      ],
+      "implementation_evidence": [
+        {
+          "file": "backend/packages/connectors/src/aiagent_connectors/adapters.py",
+          "line": 463,
+          "symbol": "AmazonKeepaReadonlyAdapter.extract_page",
+          "caller": "ConnectorDispatcher.execute",
+          "callee": "only reads stats.current[0..1] and outOfStockPercentage90; no CSV history, buybox, condition, offers, or tokensConsumed accounting"
+        },
+        {
+          "file": "backend/packages/connectors/src/aiagent_connectors/adapters.py",
+          "line": 1046,
+          "symbol": "build_builtin_manifests.amazon_keepa",
+          "caller": "BUILTIN_STATIC_MANIFESTS",
+          "callee": "only declares get_product (/product) with domain/asin/stats; no /search or /query operation"
+        },
+        {
+          "file": "backend/packages/connectors/src/aiagent_connectors/credentials.py",
+          "line": 120,
+          "symbol": "SecretMaterial.egress_headers",
+          "caller": "VaultConnectorCredentialBroker.build_auth_headers",
+          "callee": "injects api_key into HTTP headers only; no query-parameter secret injection mechanism"
+        }
+      ],
+      "composition_evidence": "ConnectorDispatcher.execute (dispatcher.py:688-722) builds URL via build_operation_target and injects credentials only via headers returned by broker.build_auth_headers().",
+      "test_evidence": [
+        "backend/packages/connectors/tests/test_connectors_security_and_lifecycle.py:271-288 (unit-tests extract_page with synthetic JSON dict only; never tests live Keepa query auth, CSV history, search, or token reservation)"
+      ],
+      "reproduction_steps": [
+        "Inspect adapters.py:480-532 and 1046-1084.",
+        "Inspect credentials.py:117-136 confirming api_key is never added to query parameters."
+      ],
+      "counterevidence": [
+        "Negative Keepa sentinels (-1, -2) ARE properly converted to None and recorded in missing_fields rather than fabricated as 0 price (adapters.py:507-514), and redact_url_secrets() already supports redacting ?key= in URLs."
+      ],
+      "existing_prs": [],
+      "external_gates": [
+        "Paid Keepa API subscription key required for live Keepa API verification."
+      ],
+      "suggested_remediation": "Add broker-managed query-parameter credential injection (with guaranteed URL redaction in Sentinel/logs/evidence), implement Keepa /search and /product history/offers CSV parsing with explicit condition/buybox/tax/currency/unknown fields, and implement PostgreSQL token pre-reservation + tokensConsumed settlement.",
+      "acceptance_criteria": [
+        "Keepa /product and /search requests inject ?key= inside the broker/transport layer without exposing the key in logs, prompts, or EvidenceRef.source_url.",
+        "Keepa CSV price history arrays decode timestamps, currency, and series gaps without fabricating current buybox/stock/coupon values.",
+        "Token cost is pre-reserved before egress and reconciled against response tokensConsumed (unknown quota fails closed)."
+      ],
+      "candidate_campaign": "CAM-COMMERCE-TRAVEL-CONNECTORS-01",
+      "review_status": "PENDING",
+      "reviewer_ids": [],
+      "audited_commit": "64cc9948cdb4f5ebab8084e2358809a7da663ceb"
+    },
+    {
+      "finding_id": "SPEC-GAP-R6-005",
+      "title": "Amazon Creators API connector (PA-API 5 replacement) is completely absent (SPEC_ONLY)",
+      "domain": "R6-connectors",
+      "severity": "P2",
+      "confidence": "CONFIRMED",
+      "requirement_ids": [
+        "AMK-001",
+        "AMK-002",
+        "AMK-003",
+        "AMK-007"
+      ],
+      "specification_status": "CONDITIONAL_REQUIRED",
+      "implementation_status": "SPEC_ONLY",
+      "reachability_status": "UNREACHABLE",
+      "verification_status": "NOT_TESTED",
+      "branch_status": "ABSENT",
+      "expected_behavior": "Amazon Creators API is declared as a separate conditional connector provider (distinct from Keepa in version, endpoint, credentials, and provenance claims), remaining disabled until Amazon Associates/Creators API entitlement is verified.",
+      "actual_behavior": "Zero manifests, adapters, auth handlers, schemas, or tests exist anywhere in backend/packages/ for Amazon Creators API (or PA-API 5).",
+      "root_cause": "Only a minimal Keepa scaffold was implemented in AI-05; Amazon Creators API was never implemented.",
+      "user_visible_impact": "Users with authorized Amazon Associates / Creators API credentials cannot fetch official current Amazon catalog offers or cross-verify Keepa historical data against Amazon's official catalog API.",
+      "specification_evidence": [
+        "docs/05-connectors/amazon-keepa.md:6,20 (Amazon Creators API replaces PA-API 5 as distinct Source B)",
+        "docs/05-connectors/amazon-keepa.md:31-32,37 (AMK-001, AMK-002, AMK-007)"
+      ],
+      "implementation_evidence": [
+        {
+          "file": "backend/packages/connectors/src/aiagent_connectors/adapters.py",
+          "line": 1181,
+          "symbol": "build_builtin_manifests",
+          "caller": "BUILTIN_STATIC_MANIFESTS",
+          "callee": "contains only 7 manifests (github_public, github_readonly, google_drive, google_gmail, amazon_keepa, x_research, hotel_research); no amazon_creators manifest"
+        }
+      ],
+      "composition_evidence": "grep -ri 'creators_api|amazon_creators|paapi' backend/packages/ returns zero matches.",
+      "test_evidence": [
+        "None (no tests exist)."
+      ],
+      "reproduction_steps": [
+        "Run grep -rnI -i 'creators_api\\|amazon_creators\\|paapi' backend/packages/.",
+        "Observe zero matches."
+      ],
+      "counterevidence": [
+        "AMK-001/002 are CONDITIONAL_REQUIRED gated on confirmed Amazon Creators API entitlement, so keeping the provider disabled until entitlement exists is expected—however, the provider implementation itself is completely absent."
+      ],
+      "existing_prs": [],
+      "external_gates": [
+        "Amazon Associates / Creators API account entitlement and signed partner credentials required for live execution."
+      ],
+      "suggested_remediation": "Implement a compliance-gated (tos_approved=False by default) amazon_creators static manifest and adapter separate from amazon_keepa with distinct provenance claims and current-offer vs history separation.",
+      "acceptance_criteria": [
+        "amazon_creators manifest is registered separately from amazon_keepa, fails closed without entitlement/credentials, and emits provenance distinct from Keepa history."
+      ],
+      "candidate_campaign": "CAM-COMMERCE-TRAVEL-CONNECTORS-01",
+      "review_status": "PENDING",
+      "reviewer_ids": [],
+      "audited_commit": "64cc9948cdb4f5ebab8084e2358809a7da663ceb"
+    },
+    {
+      "finding_id": "SPEC-GAP-R6-006",
+      "title": "Dedicated Buyback Price Provider connector is completely absent (SPEC_ONLY)",
+      "domain": "R6-connectors",
+      "severity": "P1",
+      "confidence": "CONFIRMED",
+      "requirement_ids": [
+        "BBP-001",
+        "BBP-002",
+        "BBP-003",
+        "BBP-004",
+        "BBP-005",
+        "BBP-006",
+        "BBP-007",
+        "BBP-008",
+        "BBP-009",
+        "BBP-010",
+        "BBP-011",
+        "BBP-012"
+      ],
+      "specification_status": "CONDITIONAL_REQUIRED",
+      "implementation_status": "SPEC_ONLY",
+      "reachability_status": "UNREACHABLE",
+      "verification_status": "NOT_TESTED",
+      "branch_status": "ABSENT",
+      "expected_behavior": "A dedicated Buyback Price Provider connector retrieves authorized buyback merchant quotes through Gateway/Broker/Browser authority, distinguishing advertised maximum ('up to') from firm offers, preserving JAN/capacity/color/region/seal/accessory/condition, quarantining selector drift, and recording parser version + raw receipt.",
+      "actual_behavior": "Zero buyback connector manifests, adapters, merchant parsers, or selector-drift quarantine logic exist in backend/packages/connectors/. Only downstream risk/evidence scoring logic exists in backend/packages/intelligence/ (evidence_resolver.py, decision_risk.py, opportunity_radar.py) operating on externally supplied records.",
+      "root_cause": "Buyback connector provider was omitted from AI-05 Connector Framework implementation and BE Wave 0-9 completion.",
+      "user_visible_impact": "Users cannot run automated buyback price checks or arbitrage watches against any buyback merchant via a governed connector.",
+      "specification_evidence": [
+        "docs/05-connectors/buyback-price-providers.md:58-71 (BBP-001..BBP-014 MUST/SHOULD/LATER requirements)"
+      ],
+      "implementation_evidence": [
+        {
+          "file": "backend/packages/connectors/src/aiagent_connectors/adapters.py",
+          "line": 1181,
+          "symbol": "build_builtin_manifests",
+          "caller": "BUILTIN_STATIC_MANIFESTS",
+          "callee": "no buyback price provider manifest or adapter"
+        }
+      ],
+      "composition_evidence": "grep -ri 'buyback|kaitori|janpara|iosys' backend/packages/connectors/ returns zero matches.",
+      "test_evidence": [
+        "None at connector layer (intelligence tests use synthetic in-memory 'buyback_beta' fixture dicts in backend/packages/intelligence/tests/test_api_and_gateway_integration.py:37)."
+      ],
+      "reproduction_steps": [
+        "Run grep -rnI -i 'buyback\\|kaitori\\|janpara\\|iosys' backend/packages/connectors/.",
+        "Observe zero matches."
+      ],
+      "counterevidence": [
+        "Downstream buyback quote risk modeling (advertised cap vs firm quote, buyback_condition_verified checks) IS implemented in backend/packages/intelligence/src/aiagent_intelligence/evidence_resolver.py:80-84,357-374 and decision_risk.py:312-315,455-466."
+      ],
+      "existing_prs": [],
+      "external_gates": [
+        "Target buyback merchant ToS, robots.txt, and partner API/feed authorization required before live production activation."
+      ],
+      "suggested_remediation": "Implement a compliance-gated BuybackPriceProvider connector framework adapter with strict advertised-max vs firm-offer schema, JAN/variant/condition preservation, parser-versioned receipts, and selector-drift quarantine feeding into aiagent_intelligence.",
+      "acceptance_criteria": [
+        "Buyback connector manifest/adapter is registered, fails closed without ToS/robots approval, preserves JAN/capacity/color/seal/condition and advertised-max vs firm-offer semantics, and quarantines parser/selector drift instead of returning 0 price."
+      ],
+      "candidate_campaign": "CAM-COMMERCE-TRAVEL-CONNECTORS-01",
+      "review_status": "PENDING",
+      "reviewer_ids": [],
+      "audited_commit": "64cc9948cdb4f5ebab8084e2358809a7da663ceb"
+    },
+    {
+      "finding_id": "SPEC-GAP-R6-007",
+      "title": "Hotel Research connector is hardcoded to Amadeus sandbox origin with broken OAuth grant type, lacks city/geo hotel lookup and non-Amadeus providers, and omits parking/fee/cancellation normalization",
+      "domain": "R6-connectors",
+      "severity": "P1",
+      "confidence": "CONFIRMED",
+      "requirement_ids": [
+        "HTL-001",
+        "HTL-002",
+        "HTL-003",
+        "HTL-004",
+        "HTL-005",
+        "HTL-006",
+        "HTL-007",
+        "HTL-014"
+      ],
+      "specification_status": "CONDITIONAL_REQUIRED",
+      "implementation_status": "PARTIALLY_IMPLEMENTED",
+      "reachability_status": "PRODUCTION_DISABLED",
+      "verification_status": "UNIT_TESTED",
+      "branch_status": "ON_MAIN",
+      "expected_behavior": "Hotel Research supports production Amadeus (using OAuth2 client_credentials) plus additional authorized hotel/OTA providers, resolves hotels by location/dates/adult-child-room occupancy/booker country, separates parking existence/cost/availability/reservation, classifies mandatory/onsite/conditional fees, and normalizes cancellation freeUntil/penalty terms without inventing missing fields.",
+      "actual_behavior": "1) hotel_research manifest (adapters.py:1132-1179) hardcodes sandbox origin https://test.api.amadeus.com and declares authorization_url='https://test.api.amadeus.com/v1/security/oauth2/authorize' for Authorization Code PKCE, whereas Amadeus Self-Service API v1 uses client_credentials POST /v1/security/oauth2/token (no /authorize endpoint exists) and OAuthPkceFlowManager does not support client_credentials. 2) Only search_hotel_offers (/v3/shopping/hotel-offers requiring pre-known hotelIds) is declared—no city/geocode hotel list endpoint and zero providers beyond Amadeus. 3) HotelResearchReadonlyAdapter.extract_page (adapters.py:607-665) does not extract or separate parking fields (HTL-005), mandatory/onsite/conditional fee completeness (HTL-004), structured cancellation freeUntil/penalty fields (HTL-006, only passes raw policies.get('cancellation')), child ages/booker country (HTL-002), or search/availability/preview timestamps (HTL-007).",
+      "root_cause": "Minimal Amadeus v3 sandbox manifest was added in AI-05 to satisfy basic schema/redaction tests without verifying Amadeus's client_credentials OAuth flow, hotel discovery workflow, or HTL-002..007 normalization schemas.",
+      "user_visible_impact": "Hotel research cannot authenticate against Amadeus in reality, cannot search hotels by destination city without pre-known Amadeus hotelIds, cannot compare across non-Amadeus OTAs, and cannot answer parking, resort/onsite fee, or free-cancellation deadline constraints reliably.",
+      "specification_evidence": [
+        "docs/05-connectors/hotel-research.md:63-70,76 (HTL-001..008, HTL-014 requirements)"
+      ],
+      "implementation_evidence": [
+        {
+          "file": "backend/packages/connectors/src/aiagent_connectors/adapters.py",
+          "line": 1132,
+          "symbol": "build_builtin_manifests.hotel_research",
+          "caller": "BUILTIN_STATIC_MANIFESTS",
+          "callee": "origin='https://test.api.amadeus.com', non-existent authorize URL, search_hotel_offers only (no city/geo lookup)"
+        },
+        {
+          "file": "backend/packages/connectors/src/aiagent_connectors/adapters.py",
+          "line": 607,
+          "symbol": "HotelResearchReadonlyAdapter.extract_page",
+          "caller": "ConnectorDispatcher.execute",
+          "callee": "omits parking, mandatory/onsite/conditional fee breakdown, structured freeUntil cancellation, and child/booker-country fields"
+        }
+      ],
+      "composition_evidence": "Only hotel_research (Amadeus sandbox) is registered in BUILTIN_STATIC_MANIFESTS; no client_credentials grant exists in credentials.py.",
+      "test_evidence": [
+        "backend/packages/connectors/tests/test_connectors_security_and_lifecycle.py:289-316 (unit-tests extract_page with a single synthetic Amadeus offer dict only)"
+      ],
+      "reproduction_steps": [
+        "Inspect adapters.py:1132-1179 for sandbox origin and non-existent Amadeus /authorize URL.",
+        "Inspect adapters.py:607-665 confirming zero parking or structured fee/cancellation normalization."
+      ],
+      "counterevidence": [
+        "HotelResearchReadonlyAdapter DOES track missing 'taxes' and 'cancellation_policy' in missing_fields, redacts url_hint secrets, and enforces read-only no-booking semantics (HTL-008)."
+      ],
+      "existing_prs": [],
+      "external_gates": [
+        "Amadeus production API credentials and partner agreements for additional hotel/OTA providers."
+      ],
+      "suggested_remediation": "Add OAuth2 client_credentials support in CredentialBroker, configure production Amadeus origin + city/geocode hotel list operation, normalize parking/fees/cancellation/occupancy fields per HTL-002..007, and add at least one secondary authorized hotel provider.",
+      "acceptance_criteria": [
+        "Amadeus connector authenticates via OAuth2 client_credentials against configurable production/sandbox origin and supports city/geocode -> hotel offers lookup.",
+        "Normalized hotel offers expose explicit parking (exists/cost/availability/reservation), fee completeness (base/tax/mandatory/onsite/conditional), and cancellation (freeUntil/penalty/unknown) without fabrication."
+      ],
+      "candidate_campaign": "CAM-COMMERCE-TRAVEL-CONNECTORS-01",
+      "review_status": "PENDING",
+      "reviewer_ids": [],
+      "audited_commit": "64cc9948cdb4f5ebab8084e2358809a7da663ceb"
+    },
+    {
+      "finding_id": "SPEC-GAP-R6-008",
+      "title": "Gmail automatic monitoring/polling is unwired (Protocol-only GmailReadClient, no History API operation, empty connector_pollers in EventWorkerSupervisor)",
+      "domain": "R6-connectors",
+      "severity": "P2",
+      "confidence": "CONFIRMED",
+      "requirement_ids": [
+        "EDA-018",
+        "CON-FW-026"
+      ],
+      "specification_status": "DEFERRED",
+      "implementation_status": "LIBRARY_ONLY",
+      "reachability_status": "UNREACHABLE",
+      "verification_status": "MOCK_TESTED",
+      "branch_status": "ON_MAIN",
+      "expected_behavior": "When Gmail event monitoring is enabled, EventWorkerSupervisor polls authorized Gmail subscriptions via a concrete Gmail History API client through the Connector/Gateway boundary, deduplicates messages, persists historyId cursors, and dispatches normalized email_received events.",
+      "actual_behavior": "1) GmailConnectorPollAdapter (event_ingestion/adapters.py:497-599) accepts an abstract GmailReadClient Protocol (adapters.py:487-494) that has ZERO concrete implementation anywhere in the repository. 2) google_gmail connector manifest (connectors/adapters.py:953-1044) exposes only list_messages and get_message (no /gmail/v1/users/me/history operation). 3) Neither app.py:624,634 nor relay_main.py:77 passes connector_pollers to EventWorkerSupervisor, so service_worker.py:255 ('if not self.connector_pollers: return') always short-circuits as a no-op.",
+      "root_cause": "EDA-018 was marked DEFERRED in docs/13-event-ingestion/event-driven-agent.md; a partial GmailConnectorPollAdapter shell was added in event_ingestion/adapters.py without a real GmailReadClient or supervisor composition wiring.",
+      "user_visible_impact": "Creating a Gmail connector_poll event subscription in PostgreSQL never polls Gmail or triggers event-driven agent runs; Gmail can only be queried on-demand via connector_invoke_readonly (and only in non-prod).",
+      "specification_evidence": [
+        "docs/13-event-ingestion/event-driven-agent.md (EDA-018 DEFERRED: approved Gmail/Webhook provider adapter on same contract)",
+        "docs/05-connectors/connector-framework.md:567 (CON-FW-026 EventSubscription calls must route through Gateway)"
+      ],
+      "implementation_evidence": [
+        {
+          "file": "backend/packages/event_ingestion/src/aiagent_event_ingestion/adapters.py",
+          "line": 487,
+          "symbol": "GmailReadClient / GmailConnectorPollAdapter",
+          "caller": "tests only (test_event_ingestion.py:427)",
+          "callee": "Protocol with zero concrete implementations"
+        },
+        {
+          "file": "backend/packages/event_ingestion/src/aiagent_event_ingestion/service_worker.py",
+          "line": 254,
+          "symbol": "EventWorkerSupervisor._poll_connectors_for_tenant",
+          "caller": "EventWorkerSupervisor.run_poll_cycle",
+          "callee": "returns immediately at line 255 because self.connector_pollers is always {}"
+        },
+        {
+          "file": "backend/packages/api/src/aiagent_api/app.py",
+          "line": 624,
+          "symbol": "EventWorkerSupervisor instantiation",
+          "caller": "create_app lifespan",
+          "callee": "does not pass connector_pollers (same in relay_main.py:77)"
+        }
+      ],
+      "composition_evidence": "Both app.py:624,634 and relay_main.py:77 construct EventWorkerSupervisor without connector_pollers; grep confirms zero production callers of GmailConnectorPollAdapter.",
+      "test_evidence": [
+        "backend/packages/event_ingestion/tests/test_event_ingestion.py:427 (only tests GmailConnectorPollAdapter(authenticated=False) returning AUTH_REQUIRED)"
+      ],
+      "reproduction_steps": [
+        "Run grep -rnI 'GmailConnectorPollAdapter\\|GmailReadClient\\|connector_pollers' backend/packages/.",
+        "Observe zero concrete GmailReadClient implementations and zero connector_pollers arguments passed in app.py or relay_main.py."
+      ],
+      "counterevidence": [
+        "EDA-018 is explicitly classified as DEFERRED in the specification, and on-demand read-only Gmail list_messages/get_message IS implemented in aiagent_connectors/adapters.py:394-460."
+      ],
+      "existing_prs": [],
+      "external_gates": [
+        "Google OAuth2 app verification for gmail.readonly scope."
+      ],
+      "suggested_remediation": "When activating EDA-018, add a Gmail history.list operation to google_gmail, implement a Gateway-mediated GmailReadClient, and wire connector_pollers into EventWorkerSupervisor in app.py and relay_main.py.",
+      "acceptance_criteria": [
+        "EventWorkerSupervisor polls enabled Gmail subscriptions via Gateway/Sentinel using historyId cursors, deduplicates message IDs, and dispatches email_received events without secret exposure."
+      ],
+      "candidate_campaign": "CAM-EVENT-POLLERS-01",
+      "review_status": "PENDING",
+      "reviewer_ids": [],
+      "audited_commit": "64cc9948cdb4f5ebab8084e2358809a7da663ceb"
+    },
+    {
+      "finding_id": "SPEC-GAP-R6-009",
+      "title": "Telegram inbound channel lacks real Bot API webhook/poller, drops /approve, /reject, /pause, /resume in product path, and leaves TelegramBidirectionalAdapter as dead test-only code",
+      "domain": "R6-connectors",
+      "severity": "P1",
+      "confidence": "CONFIRMED",
+      "requirement_ids": [
+        "TG-001",
+        "TG-002",
+        "TG-003",
+        "TG-004",
+        "TG-006",
+        "TG-008",
+        "APV-006",
+        "APV-010",
+        "HITL-009",
+        "AUTH-015",
+        "PRD-018"
+      ],
+      "specification_status": "ACTIVE_REQUIRED",
+      "implementation_status": "PARTIALLY_IMPLEMENTED",
+      "reachability_status": "PARTIALLY_WIRED",
+      "verification_status": "INTEGRATION_TESTED",
+      "branch_status": "ON_MAIN",
+      "expected_behavior": "Telegram inbound updates arrive via a real Bot API webhook (POST /api/channels/telegram/{botRef}/webhook with X-Telegram-Bot-Api-Secret-Token verification) or fenced getUpdates poller, bind to paired Telegram numeric users with immediate unpair/revoke, execute /task, /approve, /reject, /cancel, /pause, /resume against the shared Command/Approval ledgers with CAS, and send confirmation replies via Bot API.",
+      "actual_behavior": "1) completion_routes.py:436-481 exposes POST /v1/channels/telegram/inbound requiring internal API user Scope (not Telegram Bot API webhook secret verification or getUpdates polling) and sends ZERO outbound replies back to Telegram. 2) completion_routes.py:466-481 ONLY handles /task and /cancel; /approve, /reject, /pause, and /resume all hit line 481 and raise HTTP 400 'unsupported telegram command'. 3) TelegramBidirectionalAdapter (connectors/telegram_adapter.py:43-110), which parses all 6 commands in memory, is dead/test-only code never imported in production. 4) There is NO unpair/revoke API route in completion_routes.py and ZERO Telegram UI screens in client-ui-rs/.",
+      "root_cause": "BE-36 originally added in-memory TelegramBidirectionalAdapter in wave 5; R2 closure added minimal PostgreSQL pairing + /task + /cancel routes in completion_routes.py without implementing real Telegram Bot API webhook/poller ingress, approval/pause/resume routing, unpair endpoint, or UI.",
+      "user_visible_impact": "Users cannot control tasks or approve/reject high-risk tool actions from a real Telegram chat; even calling the internal /v1/channels/telegram/inbound API rejects /approve, /reject, /pause, and /resume with HTTP 400.",
+      "specification_evidence": [
+        "docs/08-interfaces/channel-adapters-telegram.md:58-68 (TG-001..TG-011 MUST requirements)",
+        "docs/08-interfaces/channel-adapters-telegram.md:74-76 (Bot API webhook X-Telegram-Bot-Api-Secret-Token & fenced getUpdates long polling)",
+        "docs/03-tools/tool-approval-and-policy.md (APV-006, APV-010 atomic Web/Telegram approval ledger)"
+      ],
+      "implementation_evidence": [
+        {
+          "file": "backend/packages/api/src/aiagent_api/completion_routes.py",
+          "line": 436,
+          "symbol": "telegram_inbound",
+          "caller": "POST /v1/channels/telegram/inbound",
+          "callee": "handles only /task (line 466) and /cancel (line 473); raises HTTP 400 at line 481 for /approve, /reject, /pause, /resume"
+        },
+        {
+          "file": "backend/packages/connectors/src/aiagent_connectors/telegram_adapter.py",
+          "line": 43,
+          "symbol": "TelegramBidirectionalAdapter",
+          "caller": "test_wave5_integrations_completion.py:25 ONLY (zero production callers)",
+          "callee": "in-memory dicts _paired and _seen_update_ids"
+        }
+      ],
+      "composition_evidence": "app.py mounts completion_routes (/v1/channels/telegram/pairing/challenge, /pairing/complete, /inbound) without Bot API webhook/poller or /approve|/reject|/pause|/resume handlers; telegram_adapter.py is unreferenced in production; client-ui-rs has zero /v1/channels/telegram calls.",
+      "test_evidence": [
+        "backend/packages/artifact_generation/tests/test_wave5_integrations_completion.py:24-46 (tests dead in-memory TelegramBidirectionalAdapter, claiming BE-36 pass)",
+        "backend/tests/test_r2_actual_integration_pg.py:99-115,306-365 (tests /v1/channels/telegram/inbound only for /task, /cancel, and duplicate update_id)"
+      ],
+      "reproduction_steps": [
+        "Inspect completion_routes.py:466-481 and observe /approve, /reject, /pause, /resume fall through to HTTP 400.",
+        "Run grep -rnI 'TelegramBidirectionalAdapter' backend/packages/ and observe zero production references.",
+        "Run grep -rnI '/v1/channels/telegram' client-ui-rs/ and observe zero UI references."
+      ],
+      "counterevidence": [
+        "Outbound one-way Telegram alert delivery IS concretely implemented in backend/packages/core/src/aiagent_core/notifications.py:294-298,1428-1450 (encrypts botToken/chatId, sends POST https://api.telegram.org/bot<token>/sendMessage via NotificationDeliveryWorker and Sentinel egress).",
+        "PostgreSQL tables agent.telegram_pairing_challenges, agent.telegram_pairings, and agent.telegram_seen_updates DO enforce persistent pairing and update_id deduplication for /task and /cancel."
+      ],
+      "existing_prs": [],
+      "external_gates": [
+        "Real Telegram Bot token, webhook HTTPS domain, and live Telegram chat ID required for live Bot API verification."
+      ],
+      "suggested_remediation": "Implement POST /api/channels/telegram/{botRef}/webhook (with X-Telegram-Bot-Api-Secret-Token verification) or a fenced getUpdates worker, wire /approve, /reject, /pause, /resume to shared Approval/Command CAS services with outbound sendMessage replies, add POST /v1/channels/telegram/pairing/revoke + Rust UI pairing controls, and remove dead in-memory TelegramBidirectionalAdapter.",
+      "acceptance_criteria": [
+        "Webhook verifies X-Telegram-Bot-Api-Secret-Token in constant time and rejects unpaired chats before task/approval mutation.",
+        "/approve, /reject, /pause, /resume, /cancel, /task execute against PostgreSQL Approval/Command CAS services and send redacted status replies via Bot API.",
+        "Unpair/revoke endpoint immediately blocks subsequent Telegram commands and is accessible from Rust UI."
+      ],
+      "candidate_campaign": "CAM-TELEGRAM-BIDIRECTIONAL-01",
+      "review_status": "PENDING",
+      "reviewer_ids": [],
+      "audited_commit": "64cc9948cdb4f5ebab8084e2358809a7da663ceb"
+    },
+    {
+      "finding_id": "SPEC-GAP-R6-010",
+      "title": "X Connector 2.0 (TwiFork + twscrape + Browser Handoff + Stable-ID Monitoring) is absent on main HEAD but actively implemented in Open PR #172",
+      "domain": "R6-connectors",
+      "severity": "P1",
+      "confidence": "CONFIRMED",
+      "requirement_ids": [
+        "XRS-001",
+        "XRS-002",
+        "XRS-003",
+        "XRS-004",
+        "XRS-005",
+        "XRS-006",
+        "XRS-007",
+        "XRS-008",
+        "XRS-009",
+        "XRS-013",
+        "XRS-016",
+        "XRS-017",
+        "XRS-018"
+      ],
+      "specification_status": "PROVISIONAL",
+      "implementation_status": "PARTIALLY_IMPLEMENTED",
+      "reachability_status": "PRODUCTION_DISABLED",
+      "verification_status": "INTEGRATION_TESTED",
+      "branch_status": "IN_OPEN_PR",
+      "expected_behavior": "X Research defaults to TwiFork (with twscrape/Official API options), authenticates via human official-screen browser handoff without agent password/cookie entry (XRS-016..018), preserves repost/quote/reply provenance and UTC [start,end) windows, and polls monitored accounts by stable X User ID with deduplication.",
+      "actual_behavior": "On fixed main HEAD (64cc9948cdb4f5ebab8084e2358809a7da663ceb), x_research (adapters.py:1086-1130) provides only a single compliance-gated (tos_approved=False) official X API v2 search_recent operation without TwiFork, twscrape, browser handoff, or stable-ID polling. HOWEVER, Open PR #172 (branch integration/x-connector-v2, HEAD 3e4dcc9482dc0254188efbcd13eafccf99449ca8) actively implements the complete X Connector 2.0 stack (aiagent_connectors/x_v2/*, x_connector_routes.py, x_v2_monitor.py, migration 0067, 163/163 PG15 tests passing, 0 P0/P1/P2 across 3 reviewers). Remaining items inside PR #172 are dedicated /v1/connectors/x/* UI screen wiring in client-ui-rs/ and external X Corp written authorization / live canary gates.",
+      "root_cause": "X Connector 2.0 development is in-flight on draft PR #172 and has not yet merged to main.",
+      "user_visible_impact": "Not yet available on main; do NOT launch duplicate development—track merge closure and Rust UI screen wiring on PR #172.",
+      "specification_evidence": [
+        "docs/05-connectors/x-research.md:41-58 (XRS-001..XRS-018 MUST/SHOULD/LATER requirements)"
+      ],
+      "implementation_evidence": [
+        {
+          "file": "backend/packages/connectors/src/aiagent_connectors/adapters.py",
+          "line": 1086,
+          "symbol": "build_builtin_manifests.x_research",
+          "caller": "BUILTIN_STATIC_MANIFESTS",
+          "callee": "official API v2 search_recent only with tos_approved=False on main"
+        },
+        {
+          "file": "/tmp/pr172_detail.json",
+          "line": 1,
+          "symbol": "PR #172 (integration/x-connector-v2)",
+          "caller": "Open draft PR against main",
+          "callee": "adds aiagent_connectors/x_v2/{twifork_adapter,twscrape_adapter,auth_lifecycle,browser_handoff_bridge,sentinel_transport,agent_tools,...}.py, x_connector_routes.py, x_v2_monitor.py, 0067 migration"
+        }
+      ],
+      "composition_evidence": "On main, x_v2 does not exist; in PR #172, x_v2 is wired into app.py, connector_executor.py, intelligence_executor.py, runtime/agent.py, relay_main.py, service_worker.py, and sentinel/authority.py.",
+      "test_evidence": [
+        "PR #172 statusCheckRollup: all backend/rust/x-connector-v2-compat CI checks SUCCESS; 163/163 PG15 tests passing including test_x_v2_r17_product_e2e.py and test_x_v2_r18_auth_lifecycle_e2e.py."
+      ],
+      "reproduction_steps": [
+        "Inspect adapters.py:1086-1130 on main HEAD 64cc9948cdb4f5ebab8084e2358809a7da663ceb.",
+        "Inspect /tmp/pr172_detail.json confirming active implementation on PR #172."
+      ],
+      "counterevidence": [
+        "Actively implemented in Open PR #172; classified IN_OPEN_PR specifically to prevent duplicate campaign work."
+      ],
+      "existing_prs": [
+        "#172"
+      ],
+      "external_gates": [
+        "X Corp written authorization for unofficial providers (TwiFork/twscrape), live x.com browser handoff verification, live Sentinel egress soak, and live 429/GraphQL drift monitoring."
+      ],
+      "suggested_remediation": "Complete PR #172's remaining internal gate (dedicated /v1/connectors/x/* UI screen wiring in client-ui-rs/) and merge PR #172 rather than creating a new X connector campaign.",
+      "acceptance_criteria": [
+        "PR #172 merged cleanly to main with dedicated Rust UI controls for /v1/connectors/x/* and fail-closed compliance gates intact."
+      ],
+      "candidate_campaign": "MERGE-PR-172-X-CONNECTOR-V2",
+      "review_status": "PENDING",
+      "reviewer_ids": [],
+      "audited_commit": "64cc9948cdb4f5ebab8084e2358809a7da663ceb"
+    },
+    {
+      "finding_id": "SPEC-GAP-R6-011",
+      "title": "MCP Connector hard-disables Vault-authenticated MCP providers (auth_mode != 'none') and approval-gated write MCP tools in production",
+      "domain": "R6-connectors",
+      "severity": "P2",
+      "confidence": "CONFIRMED",
+      "requirement_ids": [
+        "MCP-001",
+        "MCP-006",
+        "AUD-TL-001.b"
+      ],
+      "specification_status": "ACTIVE_REQUIRED",
+      "implementation_status": "CONCRETE_IMPLEMENTED",
+      "reachability_status": "PRODUCTION_DISABLED",
+      "verification_status": "INTEGRATION_TESTED",
+      "branch_status": "ON_MAIN",
+      "expected_behavior": "Admin-approved MCP providers with tenant-scoped credentials (bearer/api_key_header) and approval-gated write tools with independent effect verifiers can be enabled in production once vault keys and Sentinel egress are configured.",
+      "actual_behavior": "mcp_vault_availability_decision() (mcp_executor.py:694-703) returns (False, 'MCP_VAULT_PRODUCTION_DISABLED') in production, and mcp_from_env() (mcp_executor.py:731-732,777-781) raises ConfigError('mcp_write_tools_forbidden_in_production') and ConfigError('mcp_vault_credentials_forbidden_in_production') when profile=='production'. Only unauthenticated (auth_mode='none') static read-only MCP servers can run in production.",
+      "root_cause": "Wave 3 compatibility policy hardcoded Vault MCP credentials and MCP write tools off in production (mcp_executor.py:719-720).",
+      "user_visible_impact": "In production, users cannot connect authenticated remote MCP servers (Bearer/API key) or execute approval-gated MCP write tools, even though the underlying SDK transport, VaultMcpCredentialBroker, PostgresMcpAuthority, API, and Rust UI are already implemented.",
+      "specification_evidence": [
+        "docs/03-tools/mcp-adapter.md:67,72 (MCP-001 tenant-specific credentials, MCP-006 Gateway approval/ledger tools/call)"
+      ],
+      "implementation_evidence": [
+        {
+          "file": "backend/packages/gateways/src/aiagent_gateways/mcp_executor.py",
+          "line": 694,
+          "symbol": "mcp_vault_availability_decision",
+          "caller": "mcp_from_env (line 800)",
+          "callee": "returns (False, 'MCP_VAULT_PRODUCTION_DISABLED') when eff_profile == 'production'"
+        },
+        {
+          "file": "backend/packages/gateways/src/aiagent_gateways/mcp_executor.py",
+          "line": 731,
+          "symbol": "mcp_from_env",
+          "caller": "ToolGateway executor factory",
+          "callee": "raises ConfigError for allow_write_tools (line 732) and cfg.auth_mode != 'none' (line 781) in production"
+        }
+      ],
+      "composition_evidence": "mcp_from_env (mcp_executor.py:706-816) wires SdkStreamableHttpTransport, ForwardProxyEgress, PostgresMcpAuthority, and VaultMcpCredentialBroker, but blocks Vault auth and write tools when profile=='production'.",
+      "test_evidence": [
+        "backend/tests/test_connector_mcp_live_pg.py and backend/tests/mcp_adapter/ verify MCP SDK, authority, and vault flows in non-production profiles."
+      ],
+      "reproduction_steps": [
+        "Inspect mcp_executor.py:694-703, 731-732, 777-781."
+      ],
+      "counterevidence": [
+        "Unauthenticated (auth_mode='none') read-only MCP servers using the real official MCP Python SDK over Sentinel Forward Proxy ARE production-enabled when AIAGENT_MCP_ENABLED=1, MCP_ADAPTER_ENABLED=1, 0030 migration, and AIAGENT_EGRESS_PROXY are configured."
+      ],
+      "existing_prs": [],
+      "external_gates": [
+        "Real authenticated remote MCP server endpoints and credentials for live production soak."
+      ],
+      "suggested_remediation": "Allow VaultMcpCredentialBroker in production when AIAGENT_MCP_KEYS/AIAGENT_CONNECTOR_KEYS + Sentinel egress + RLS are verified, and define explicit production rollout criteria for approval-gated write MCP tools with independent write_effect_verifier.",
+      "acceptance_criteria": [
+        "Authenticated read-only MCP providers (bearer/api_key_header) operate in production when vault keys and Sentinel proxy are configured, while failing closed when keys are absent."
+      ],
+      "candidate_campaign": "CAM-CONNECTORS-PROD-CLOSURE-01",
+      "review_status": "PENDING",
+      "reviewer_ids": [],
+      "audited_commit": "64cc9948cdb4f5ebab8084e2358809a7da663ceb"
+    }
+  ],
+  "verified_implementations": [
+    {
+      "area": "Connector Static Manifest Discovery, Validation & Scoped Lifecycle Registry",
+      "requirement_ids": [
+        "CON-FW-001",
+        "CON-FW-004",
+        "CON-FW-015",
+        "AUD-CON-001"
+      ],
+      "entrypoint": "backend/packages/connectors/src/aiagent_connectors/registry.py:91 (discover_static_manifests) & 153 (ConnectorRegistry)",
+      "implementation_symbols": [
+        "backend/packages/connectors/src/aiagent_connectors/registry.py:35 (validate_manifest_payload)",
+        "backend/packages/connectors/src/aiagent_connectors/registry.py:191-314 (stage/review/activate/publish/disable/revoke)",
+        "backend/packages/connectors/src/aiagent_connectors/registry.py:431 (resolve_for_execution)",
+        "backend/packages/connectors/src/aiagent_connectors/store.py:574 (PostgresConnectorStore)"
+      ],
+      "verification_evidence": "backend/packages/connectors/tests/test_connectors_security_and_lifecycle.py:70-200; backend/packages/connectors/tests/test_connectors_api_and_gateway.py:120-260 (INTEGRATION_TESTED)"
+    },
+    {
+      "area": "AES-256-GCM Credential Vault, OAuth2 PKCE & Single-Flight Refresh",
+      "requirement_ids": [
+        "CON-FW-005",
+        "CON-FW-011",
+        "PLG-015"
+      ],
+      "entrypoint": "backend/packages/connectors/src/aiagent_connectors/credentials.py:139 (CredentialVaultCrypto), 497 (VaultConnectorCredentialBroker), 1053 (OAuthPkceFlowManager)",
+      "implementation_symbols": [
+        "backend/packages/connectors/src/aiagent_connectors/credentials.py:48 (SecretMaterial with register_secret)",
+        "backend/packages/connectors/src/aiagent_connectors/credentials.py:685 (single_flight_refresh)",
+        "backend/packages/connectors/src/aiagent_connectors/credentials.py:1145-1212 (start_authorization, complete_callback)"
+      ],
+      "verification_evidence": "backend/packages/connectors/tests/test_connectors_live_e2e.py:230-700; test_connectors_security_and_lifecycle.py:321-500 (INTEGRATION_TESTED)"
+    },
+    {
+      "area": "Sentinel-Enforced Connector Egress Transport & Gateway Tool Mediation",
+      "requirement_ids": [
+        "CON-FW-003",
+        "CON-FW-006",
+        "CON-FW-010",
+        "AUD-CON-002",
+        "SENT-001"
+      ],
+      "entrypoint": "backend/packages/gateways/src/aiagent_gateways/connector_executor.py:36 (ConnectorToolExecutor) -> backend/packages/connectors/src/aiagent_connectors/dispatcher.py:119 (ForwardProxyConnectorTransport)",
+      "implementation_symbols": [
+        "backend/packages/connectors/src/aiagent_connectors/dispatcher.py:139 (ForwardProxyConnectorTransport.send)",
+        "backend/packages/connectors/src/aiagent_connectors/dispatcher.py:451 (_validate_redirect_url)",
+        "backend/packages/gateways/src/aiagent_gateways/connector_executor.py:99 (destination_for_tool), 164 (execute)",
+        "backend/packages/runtime/src/aiagent_runtime/agent.py:515 (connector_invoke_readonly)"
+      ],
+      "verification_evidence": "backend/packages/connectors/tests/test_connectors_egress_e2e.py:223-420 (PRODUCT_PATH_TESTED with LocalSentinel + EgressProxy)"
+    },
+    {
+      "area": "MCP Adapter Streamable HTTP SDK, Schema Validation, Postgres Authority & Rust UI",
+      "requirement_ids": [
+        "MCP-002",
+        "MCP-003",
+        "MCP-004",
+        "MCP-005",
+        "MCP-007",
+        "MCP-008",
+        "MCP-009",
+        "MCP-010",
+        "MCP-011",
+        "MCP-013",
+        "MCP-014",
+        "MCP-015"
+      ],
+      "entrypoint": "backend/packages/gateways/src/aiagent_gateways/mcp_executor.py:706 (mcp_from_env) & backend/packages/api/src/aiagent_api/marketplace_routes.py:1512 (/v1/mcp/providers/*)",
+      "implementation_symbols": [
+        "backend/packages/mcp_adapter/src/aiagent_mcp_adapter/sdk_transport.py:81 (SdkSession / SdkStreamableHttpTransport)",
+        "backend/packages/mcp_adapter/src/aiagent_mcp_adapter/egress.py (ForwardProxyEgress / EgressHttpTransport)",
+        "backend/packages/gateways/src/aiagent_gateways/mcp_authority.py (PostgresMcpAuthority)",
+        "client-ui-rs/crates/client-app-web/src/workspace_contracts.rs:1100-1528 (MCP UI contracts)"
+      ],
+      "verification_evidence": "backend/tests/mcp_adapter/ and backend/tests/test_connector_mcp_live_pg.py (PRODUCT_PATH_TESTED for read-only auth_mode=none)"
+    },
+    {
+      "area": "Outbound Telegram Notification Delivery & GitHub Webhook/PR Channels",
+      "requirement_ids": [
+        "TG-007",
+        "TG-009",
+        "TG-010"
+      ],
+      "entrypoint": "backend/packages/core/src/aiagent_core/notifications.py:1428 (NotificationDeliveryWorker telegram sendMessage) & backend/packages/gateways/src/aiagent_gateways/dev_github_executor.py:190 (DevGitHubPrExecutor)",
+      "implementation_symbols": [
+        "backend/packages/core/src/aiagent_core/notifications.py:294-298,1428-1450",
+        "backend/packages/event_ingestion/src/aiagent_event_ingestion/adapters.py:49 (GitHubWebhookAdapter)",
+        "backend/packages/gateways/src/aiagent_gateways/dev_github_executor.py:190-610 (DevGitHubPrExecutor)"
+      ],
+      "verification_evidence": "backend/packages/event_ingestion/tests/test_event_ingestion.py; notification worker delivery tests"
+    }
+  ],
+  "external_gates": [
+    {
+      "provider_or_area": "github_readonly",
+      "gate": "GitHub OAuth App client_id/client_secret and registered callback URL for live OAuth2 exchange."
+    },
+    {
+      "provider_or_area": "google_drive & google_gmail",
+      "gate": "Google Cloud OAuth2 client credentials and Google OAuth app verification for drive.readonly / gmail.readonly scopes."
+    },
+    {
+      "provider_or_area": "amazon_keepa",
+      "gate": "Paid Keepa API subscription key (after fixing ?key= query-param auth bug SPEC-GAP-R6-004)."
+    },
+    {
+      "provider_or_area": "amazon_creators_api",
+      "gate": "Amazon Associates / Creators API partner entitlement and credentials (after implementing provider SPEC-GAP-R6-005)."
+    },
+    {
+      "provider_or_area": "buyback_price_providers",
+      "gate": "Merchant ToS / robots.txt / partner feed authorization for target buyback merchants (after implementing provider SPEC-GAP-R6-006)."
+    },
+    {
+      "provider_or_area": "hotel_research",
+      "gate": "Amadeus production Self-Service/Enterprise API credentials and secondary OTA partner agreements (after fixing client_credentials & normalization SPEC-GAP-R6-007)."
+    },
+    {
+      "provider_or_area": "telegram_channel",
+      "gate": "Real Telegram BotFather bot token, public HTTPS webhook domain (or getUpdates poller), and live chat ID."
+    },
+    {
+      "provider_or_area": "x_research (PR #172)",
+      "gate": "X Corp written authorization for unofficial providers (TwiFork/twscrape), live x.com browser handoff, live Sentinel egress soak, and live 429/GraphQL drift monitoring."
+    },
+    {
+      "provider_or_area": "mcp_connector",
+      "gate": "Live authenticated remote Streamable HTTP MCP server endpoints for production soak."
+    }
+  ],
+  "test_integrity_notes": [
+    {
+      "file": "backend/packages/artifact_generation/tests/test_wave5_integrations_completion.py",
+      "classification": "UNIT_ONLY_DEAD_MODULE",
+      "details": "test_be36_telegram_bidirectional_pairing_replay_and_commands (lines 24-46) tests TelegramBidirectionalAdapter (/approve, /reject, /cancel, /pause, /resume) in isolation in memory. TelegramBidirectionalAdapter is never imported by any production module, and the real API route completion_routes.py:436-481 rejects /approve, /reject, /pause, and /resume with HTTP 400."
+    },
+    {
+      "file": "backend/packages/connectors/tests/test_connectors_security_and_lifecycle.py",
+      "classification": "SYNTHETIC_ADAPTER_UNIT_ONLY",
+      "details": "test_keepa_negative_sentinels_never_fabricated_and_hotel_tracks_missing_fees (lines 271-316) calls extract_page() directly with small synthetic JSON dicts, masking the real Keepa ?key= query-param authentication bug, missing Keepa CSV history/search, and Amadeus non-existent /authorize OAuth endpoint."
+    },
+    {
+      "file": "backend/packages/event_ingestion/tests/test_event_ingestion.py",
+      "classification": "UNWIRED_POLLER_MOCK_ONLY",
+      "details": "Line 427 tests GmailConnectorPollAdapter(authenticated=False) in isolation; no test verifies EventWorkerSupervisor polling Gmail or any concrete GmailReadClient implementation."
+    },
+    {
+      "file": "backend/packages/connectors/tests/test_connectors_live_e2e.py",
+      "classification": "GENUINE_LOCAL_E2E_WITH_NONPROD_SCOPE",
+      "details": "Exercises real FastAPI + PostgreSQL + LocalSentinel + EgressProxy + mock HTTPS OAuth/API server for OAuth PKCE, vault encryption, single-flight refresh, and revocation. However, it programmatically posts to /oauth/callback (missing the Rust UI GET redirect mismatch) and explicitly asserts that production profile fails closed with CONNECTORS_PRODUCTION_DISABLED."
+    }
+  ]
+}

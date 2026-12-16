@@ -1,0 +1,928 @@
+{
+  "domain": "R7-automation-discovery",
+  "audited_commit": "64cc9948cdb4f5ebab8084e2358809a7da663ceb",
+  "findings": [
+    {
+      "finding_id": "SPEC-GAP-R7-001",
+      "title": "Opportunity Radar lacks autonomous discovery loop; SearchFetchRadarAdapter only processes pre-passed data and AutonomousDiscoveryPlanner is initialized-only dead wiring",
+      "domain": "R7-automation-discovery",
+      "severity": "P1",
+      "confidence": "CONFIRMED",
+      "requirement_ids": [
+        "RAD-001",
+        "RAD-002",
+        "RAD-003",
+        "RAD-004",
+        "RAD-011",
+        "RAD-014",
+        "RAD-015"
+      ],
+      "specification_status": "ACTIVE_REQUIRED",
+      "implementation_status": "PARTIALLY_IMPLEMENTED",
+      "reachability_status": "PARTIALLY_WIRED",
+      "verification_status": "UNIT_TESTED",
+      "branch_status": "ON_MAIN",
+      "expected_behavior": "Opportunity Radar executes an autonomous bounded discovery pipeline: Persistent Goal -> Discovery Plan -> Authorized Search -> Authorized Fetch -> Candidate Discovery -> Verification -> Ranking -> Coverage Evaluation -> Next Discovery Plan, discovering previously unknown candidates across authorized providers with explicit coverage gap reporting and iterative re-planning.",
+      "actual_behavior": "SearchFetchRadarAdapter (opportunity_radar.py:103-142) performs zero network I/O, zero search execution, zero HTTP fetch, and zero candidate discovery; fetch_slot() only looks up slot.query in caller-supplied in-memory dicts (search_payloads, fetch_payloads, records_by_slot_query). Both production entrypoints — POST /v1/intelligence/radar/plan (intelligence_routes.py:291-295) and IntelligenceToolExecutor action='radar' (intelligence_executor.py:171) — construct SearchFetchRadarAdapter strictly from pre-passed request/tool inputs. IntelligenceService.__init__ assigns self.discovery_planner = AutonomousDiscoveryPlanner() (service.py:56), which is never called anywhere in production. No component connects Persistent Goals to DiscoveryPlan generation, authorized search/fetch execution, coverage gap evaluation, or next-iteration discovery planning.",
+      "root_cause": "Opportunity Radar was implemented as a synchronous scoring/verification filter over caller-supplied records, and BE-18..20 added a standalone in-memory AutonomousDiscoveryPlanner class bound as an unused attribute on IntelligenceService without integrating SearchRouter, WebFetch/WEX, or PersistentGoal scheduling.",
+      "user_visible_impact": "Users cannot run autonomous opportunity discovery to find unknown deals, listings, or candidates; Opportunity Radar can only score and rank records already fetched and passed in by the caller.",
+      "specification_evidence": [
+        "docs/12-intelligence/opportunity-radar.md (RAD-001..RAD-020 MUST requirements for bounded frontier discovery, authorized provider admission, coverage evaluation, and iterative exploration)"
+      ],
+      "implementation_evidence": [
+        {
+          "file": "backend/packages/intelligence/src/aiagent_intelligence/opportunity_radar.py",
+          "line": 103,
+          "symbol": "SearchFetchRadarAdapter.fetch_slot",
+          "caller": "execute_discovery_plan <- IntelligenceService.run_radar",
+          "callee": "in-memory dict lookup (records_by_slot_query, search_payloads, fetch_payloads) only; zero search/fetch I/O"
+        },
+        {
+          "file": "backend/packages/api/src/aiagent_api/intelligence_routes.py",
+          "line": 291,
+          "symbol": "run_radar_plan",
+          "caller": "POST /v1/intelligence/radar/plan",
+          "callee": "SearchFetchRadarAdapter(search_payloads=body.search_payloads, fetch_payloads=body.fetch_payloads, records_by_slot_query=records_by_query)"
+        },
+        {
+          "file": "backend/packages/gateways/src/aiagent_gateways/intelligence_executor.py",
+          "line": 171,
+          "symbol": "IntelligenceToolExecutor._run_sync",
+          "caller": "ToolGateway -> intelligence tool (action='radar')",
+          "callee": "SearchFetchRadarAdapter(records_by_slot_query={query: parsed_records})"
+        },
+        {
+          "file": "backend/packages/intelligence/src/aiagent_intelligence/service.py",
+          "line": 56,
+          "symbol": "IntelligenceService.__init__.discovery_planner",
+          "caller": "IntelligenceService.__init__",
+          "callee": "AutonomousDiscoveryPlanner() (never called anywhere in production)"
+        },
+        {
+          "file": "backend/packages/intelligence/src/aiagent_intelligence/autonomous_radar.py",
+          "line": 42,
+          "symbol": "AutonomousDiscoveryPlanner",
+          "caller": "none in production (unit tests only)",
+          "callee": "in-memory build_plan / cache_evidence"
+        }
+      ],
+      "composition_evidence": "backend/packages/api/src/aiagent_api/intelligence_routes.py:154 constructs IntelligenceService(store=PostgresIntelligenceStore(get_db())); backend/packages/gateways/src/aiagent_gateways/executors.py:449 wires IntelligenceToolExecutor; neither composition root injects any live search/fetch provider adapter or autonomous discovery loop.",
+      "test_evidence": [
+        "backend/packages/intelligence/tests/test_decision_risk_and_radar.py:407-540 (unit tests passing synthetic pre-populated SearchFetchRadarAdapter payloads)",
+        "backend/packages/automation/tests/test_wave3_autonomy_completion.py:85-103 (unit test of standalone in-memory AutonomousDiscoveryPlanner)"
+      ],
+      "reproduction_steps": [
+        "Inspect backend/packages/intelligence/src/aiagent_intelligence/opportunity_radar.py:103-142 and observe SearchFetchRadarAdapter.fetch_slot performs no HTTP/search calls.",
+        "Run grep -rn 'discovery_planner\\|AutonomousDiscoveryPlanner' backend/packages/ and confirm zero production invocations outside IntelligenceService.__init__ (service.py:56).",
+        "Inspect intelligence_routes.py:291-295 and intelligence_executor.py:171 confirming only caller-supplied records/payloads are passed."
+      ],
+      "counterevidence": [
+        "Deterministic candidate deduplication, entity-resolution gating, DecisionRisk evaluation, coverage ratio calculation, and PostgresIntelligenceStore radar outcome persistence ARE genuinely implemented in opportunity_radar.py:213-551 and intelligence/store.py:243+ for caller-supplied records."
+      ],
+      "existing_prs": [],
+      "external_gates": [],
+      "suggested_remediation": "Implement an authorized live RadarProviderAdapter backed by SearchRouter + safe_http_get/WEX (subject to ToolGateway/Sentinel admission and budgets), wire AutonomousDiscoveryPlanner into a persistent Goal-driven discovery workflow that persists frontier/coverage state in PostgreSQL, and schedule iterative re-discovery from coverage gaps.",
+      "acceptance_criteria": [
+        "A Persistent Goal triggers a DiscoveryPlan that executes real authorized Search + Fetch calls via ToolGateway/SearchRouter rather than reading caller-supplied dicts.",
+        "Coverage gaps and user feedback exclusions persist across cycles in PostgreSQL and deterministically shape the next DiscoveryPlan.",
+        "Zero unapproved external writes, purchases, or Watch mutations occur during autonomous discovery."
+      ],
+      "candidate_campaign": "CAM-AUTONOMY-DISCOVERY-01",
+      "review_status": "PENDING",
+      "reviewer_ids": [],
+      "audited_commit": "64cc9948cdb4f5ebab8084e2358809a7da663ceb"
+    },
+    {
+      "finding_id": "SPEC-GAP-R7-002",
+      "title": "Persistent Goal loop lacks LLM-free idle heartbeat, next-action planning, and feedback reflection; Scheduler blindly re-dispatches static objective every interval",
+      "domain": "R7-automation-discovery",
+      "severity": "P1",
+      "confidence": "CONFIRMED",
+      "requirement_ids": [
+        "GOL-001",
+        "GOL-003",
+        "GOL-007",
+        "GOL-010",
+        "GOL-011"
+      ],
+      "specification_status": "ACTIVE_REQUIRED",
+      "implementation_status": "PARTIALLY_IMPLEMENTED",
+      "reachability_status": "PARTIALLY_WIRED",
+      "verification_status": "INTEGRATION_TESTED",
+      "branch_status": "ON_MAIN",
+      "expected_behavior": "Persistent Goals execute a zero-LLM deterministic heartbeat when no state change or wake reason exists (GOL-001, GOL-003), deduplicate logical wake events (GOL-007), auto-pause after bounded consecutive failures (GOL-010), plan concrete next actions based on prior completed cycles and fresh observations (GOL-011), and reflect user feedback into subsequent exploration.",
+      "actual_behavior": "Scheduler._tick_persistent_goals (scheduler.py:218-315) blindly dispatches a full LLM Task via create_task_tx on every next_eval_at interval (default 60s for until_stopped/one_shot, 300s for periodic) using the static objective + constraints_json text. It never checks last_state_fingerprint, never queries agent.persistent_goal_events for logical event deduplication, never tracks consecutive failures to auto-pause, never reads prior cycle results to plan next actions, and never injects feedback-learning preferences. Meanwhile, PostgresPersistentGoalStore.evaluate_and_dispatch (persistent_goal.py:400-529) — which implements fingerprint idle-noop and logical_event_key deduplication — and DeterministicHeartbeatLoop (persistent_goal.py:124-228) have zero production callers.",
+      "root_cause": "R2-C wired a minimal SQL polling loop directly into Scheduler._tick_persistent_goals bypassing PostgresPersistentGoalStore.evaluate_and_dispatch, without building a cycle-to-cycle planner, observation/fingerprint evaluator, or consecutive-failure circuit breaker.",
+      "user_visible_impact": "An active until_stopped or unachieved Persistent Goal repeatedly launches full LLM tasks with the exact same static prompt every 60 seconds even when nothing has changed, burning budget until sleeping_budget without progressing a multi-step plan or incorporating user feedback.",
+      "specification_evidence": [
+        "docs/07-automation/heartbeat-and-goal-loop.md (GOL-001 zero-LLM idle heartbeat, GOL-003 no wake reason -> 0 tasks, GOL-007 logical event dedup, GOL-010 consecutive failure auto-pause, GOL-011 prior observation/freshness check before replanning)"
+      ],
+      "implementation_evidence": [
+        {
+          "file": "backend/packages/core/src/aiagent_core/scheduler.py",
+          "line": 218,
+          "symbol": "Scheduler._tick_persistent_goals",
+          "caller": "Scheduler.tick (scheduler.py:215) <- relay_main.py:135",
+          "callee": "commands.create_task_tx (blindly dispatches static objective every next_eval_at without fingerprint/event/failure/planning checks)"
+        },
+        {
+          "file": "backend/packages/automation/src/aiagent_automation/persistent_goal.py",
+          "line": 400,
+          "symbol": "PostgresPersistentGoalStore.evaluate_and_dispatch",
+          "caller": "none in production (dead method)",
+          "callee": "checks last_state_fingerprint and agent.persistent_goal_events"
+        },
+        {
+          "file": "backend/packages/automation/src/aiagent_automation/persistent_goal.py",
+          "line": 124,
+          "symbol": "DeterministicHeartbeatLoop",
+          "caller": "none in production (unit tests only)",
+          "callee": "in-memory evaluate_tick"
+        }
+      ],
+      "composition_evidence": "relay_main.py:135 invokes Scheduler.tick() -> _tick_persistent_goals(); RuntimeWorker._finish (worker.py:772-805) calls _settle_bound_persistent_goal and worker.py:81 calls reconcile_pending_goal_settlements(); neither relay_main nor worker invokes evaluate_and_dispatch or any next-action planner / feedback resolver.",
+      "test_evidence": [
+        "backend/packages/automation/tests/test_wave3_autonomy_completion.py:24-82 (tests only unwired in-memory DeterministicHeartbeatLoop)",
+        "backend/tests/test_r4_real_mem0_and_goal_closure_pg.py:201 (tests Scheduler._tick_persistent_goals + RuntimeWorker settlement, without testing zero-LLM idle heartbeat or next-action planning)"
+      ],
+      "reproduction_steps": [
+        "Run grep -rn 'evaluate_and_dispatch\\|DeterministicHeartbeatLoop' backend/packages/ and confirm zero production callers.",
+        "Inspect backend/packages/core/src/aiagent_core/scheduler.py:218-315 confirming no last_state_fingerprint check, no consecutive-failure pause, no prior-cycle outcome read, and no feedback lookup."
+      ],
+      "counterevidence": [
+        "Persistent Goal CRUD API (/v1/goals), automatic Task creation via create_task_tx, active_task_id overlap prevention, budget exhaustion transition to sleeping_budget, scope_active & deadline enforcement, and RuntimeWorker DB-verified cost settlement + SIGKILL orphan reconciliation (worker.py:480-770) ARE genuinely implemented and PostgreSQL-verified."
+      ],
+      "existing_prs": [],
+      "external_gates": [],
+      "suggested_remediation": "Route Scheduler._tick_persistent_goals through PostgresPersistentGoalStore.evaluate_and_dispatch (requiring a real state fingerprint change or wake event before creating an LLM Task), persist consecutive-failure counters for bounded auto-pause, and inject prior cycle summaries + resolved PostgresFeedbackLearningStore preferences into next-action planning.",
+      "acceptance_criteria": [
+        "Unchanged state fingerprint on heartbeat tick produces 0 LLM calls and 0 new Tasks in PostgreSQL.",
+        "Consecutive task failures beyond configured threshold automatically pause the Persistent Goal with an explicit reason.",
+        "Completed cycle outputs and user feedback preferences are persisted and reflected in the next planned Task."
+      ],
+      "candidate_campaign": "CAM-AUTONOMY-DISCOVERY-01",
+      "review_status": "PENDING",
+      "reviewer_ids": [],
+      "audited_commit": "64cc9948cdb4f5ebab8084e2358809a7da663ceb"
+    },
+    {
+      "finding_id": "SPEC-GAP-R7-003",
+      "title": "Event Ingestion, Watch Auto-Dispatch, Change Intelligence, and Notification Auto-Worker are permanently hard-disabled in production (profile == 'production')",
+      "domain": "R7-automation-discovery",
+      "severity": "P1",
+      "confidence": "CONFIRMED",
+      "requirement_ids": [
+        "EDA-001",
+        "EDA-008",
+        "WAT-001",
+        "WAT-013",
+        "CHG-008",
+        "NOT-005"
+      ],
+      "specification_status": "ACTIVE_REQUIRED",
+      "implementation_status": "CONCRETE_IMPLEMENTED",
+      "reachability_status": "PRODUCTION_DISABLED",
+      "verification_status": "INTEGRATION_TESTED",
+      "branch_status": "ON_MAIN",
+      "expected_behavior": "Operators can enable Event Ingestion, Watch Auto-Dispatch, Change Intelligence, and Notification Outbox delivery in production via explicit configuration/prerequisites rather than having them permanently unreachable behind hardcoded profile != 'production' checks.",
+      "actual_behavior": "Four core automation subsystems contain hardcoded production kill-switches that cannot be overridden by any environment variable or config: (1) relay_main.py:43 wraps both WatchRunner and EventWorkerSupervisor in `if prof != 'production':`; (2) event_ingestion_availability_decision (contracts.py:98-112) explicitly discards `allow_production` (`del allow_production`) and unconditionally returns `(False, 'EVENT_INGESTION_PRODUCTION_DISABLED')` when profile=='production'; (3) watch_auto_dispatch_availability_decision (watch_runner.py:63-75) unconditionally returns `(False, 'WATCH_AUTO_DISPATCH_PRODUCTION_DISABLED')` in production; (4) change_intelligence_availability_decision (change_routes.py:32-38) unconditionally returns `(False, 'CHANGE_INTELLIGENCE_PRODUCTION_DISABLED')` in production; (5) NotificationDeliveryWorker's background loop in app.py:640-659 is gated by `config.profile() != 'production'`, and relay_main.py has no notification delivery loop at all, leaving queued outbox notifications undelivered in production unless manually triggered via HTTP.",
+      "root_cause": "Safety-first development gates were hardcoded as `profile == 'production'` denials during staged rollout and never converted to prerequisite-verified production activation gates (unlike Memory's server-derived activation gate).",
+      "user_visible_impact": "In any production deployment (AIAGENT_PROFILE=production), /v1/events/* and /v1/watches/{id}/changes/* return HTTP 503, scheduled Watches never auto-dispatch, external events never run background workers, and queued Notification Outbox items are never automatically delivered.",
+      "specification_evidence": [
+        "docs/13-event-ingestion/event-driven-agent.md (EDA-001..EDA-015)",
+        "docs/07-automation/watch-lifecycle.md (WAT-001..WAT-015)",
+        "docs/13-event-ingestion/change-intelligence.md (CHG-001..CHG-015)",
+        "docs/07-automation/notification-outbox.md (NOT-005 restart recovery and durable outbox delivery)"
+      ],
+      "implementation_evidence": [
+        {
+          "file": "backend/packages/core/src/aiagent_core/relay_main.py",
+          "line": 43,
+          "symbol": "_build_optional_runners",
+          "caller": "relay_main.main_async (relay_main.py:101)",
+          "callee": "if prof != 'production': (returns None, None in production)"
+        },
+        {
+          "file": "backend/packages/event_ingestion/src/aiagent_event_ingestion/contracts.py",
+          "line": 98,
+          "symbol": "event_ingestion_availability_decision",
+          "caller": "event_routes.py:129,167,180; app.py:619; relay_main.py:74; service_worker.py:98",
+          "callee": "returns (False, 'EVENT_INGESTION_PRODUCTION_DISABLED') for profile=='production'"
+        },
+        {
+          "file": "backend/packages/automation/src/aiagent_automation/watch_runner.py",
+          "line": 63,
+          "symbol": "watch_auto_dispatch_availability_decision",
+          "caller": "relay_main.py:51; watch_runner.py:216",
+          "callee": "returns (False, 'WATCH_AUTO_DISPATCH_PRODUCTION_DISABLED') for profile=='production'"
+        },
+        {
+          "file": "backend/packages/api/src/aiagent_api/change_routes.py",
+          "line": 32,
+          "symbol": "change_intelligence_availability_decision",
+          "caller": "change_routes.py:45 (_require_enabled)",
+          "callee": "returns (False, 'CHANGE_INTELLIGENCE_PRODUCTION_DISABLED') for profile=='production'"
+        },
+        {
+          "file": "backend/packages/api/src/aiagent_api/app.py",
+          "line": 640,
+          "symbol": "lifespan._notify_loop",
+          "caller": "create_app lifespan",
+          "callee": "gated by config.profile() != 'production'; no production NotificationDeliveryWorker loop in relay_main.py or compose.yaml"
+        }
+      ],
+      "composition_evidence": "deploy/compose/compose.yaml:193,226 runs api (aiagent_api.app) and relay (aiagent_core.relay_main); in production profile, neither process starts WatchRunner, EventWorkerSupervisor, or NotificationDeliveryWorker.",
+      "test_evidence": [
+        "backend/tests/test_watch_event_live_pg.py:26-40 (forces AIAGENT_PROFILE='test' to bypass production hard-off)",
+        "backend/packages/event_ingestion/tests/test_event_ingestion.py:363-365 (explicitly asserts EVENT_INGESTION_PRODUCTION_DISABLED)",
+        "backend/tests/test_change_intelligence_api.py:294 (explicitly asserts production hard-off)"
+      ],
+      "reproduction_steps": [
+        "Set AIAGENT_PROFILE=production with AIAGENT_EVENT_INGESTION_ENABLED=1, AIAGENT_WATCH_AUTO_DISPATCH_ENABLED=1, AIAGENT_CHANGE_INTELLIGENCE_ENABLED=1, AIAGENT_NOTIFICATION_AUTO_WORKER=1.",
+        "Call event_ingestion_availability_decision(profile='production'), watch_auto_dispatch_availability_decision(profile='production'), change_intelligence_availability_decision(profile='production') — all return False.",
+        "Inspect relay_main.py:43 and app.py:641 confirming prof != 'production' blocks all three background workers."
+      ],
+      "counterevidence": [
+        "In non-production profiles (development/test), WatchRunner, EventWorkerSupervisor (webhook path), Change Intelligence routes, and NotificationDeliveryWorker auto-loop are genuinely implemented and verified against PostgreSQL."
+      ],
+      "existing_prs": [],
+      "external_gates": [
+        "Production activation requires real secret rings (AIAGENT_NOTIFICATION_SECRET_KEYS, AIAGENT_EVENT_INGESTION_SECRET_KEYS), egress proxy/Sentinel permit verification, and staging soak validation."
+      ],
+      "suggested_remediation": "Replace hardcoded profile=='production' denials with server-derived prerequisite checks (valid key rings, Sentinel/egress config, DB grants, explicit opt-in flag) and host NotificationDeliveryWorker in relay_main.py or a dedicated compose worker service.",
+      "acceptance_criteria": [
+        "Production profile can activate WatchRunner, EventWorkerSupervisor, Change Intelligence, and NotificationDeliveryWorker when verified prerequisites and config flags are present, while remaining fail-closed when prerequisites are missing.",
+        "Queued Notification Outbox items are automatically delivered in production without manual HTTP dispatch calls."
+      ],
+      "candidate_campaign": "CAM-AUTONOMY-DISCOVERY-01",
+      "review_status": "PENDING",
+      "reviewer_ids": [],
+      "audited_commit": "64cc9948cdb4f5ebab8084e2358809a7da663ceb"
+    },
+    {
+      "finding_id": "SPEC-GAP-R7-004",
+      "title": "X event monitoring (XConnectorPollAdapter / XReadClient) has no concrete client, credential retrieval, or composition wiring on main (in-flight in Open PR #172)",
+      "domain": "R7-automation-discovery",
+      "severity": "P1",
+      "confidence": "CONFIRMED",
+      "requirement_ids": [
+        "EDA-002",
+        "EDA-003",
+        "EDA-007",
+        "EDA-011"
+      ],
+      "specification_status": "ACTIVE_REQUIRED",
+      "implementation_status": "SKELETON_ONLY",
+      "reachability_status": "UNREACHABLE",
+      "verification_status": "MOCK_TESTED",
+      "branch_status": "IN_OPEN_PR",
+      "expected_behavior": "X event subscriptions poll user timelines via a real authenticated read-only X client with stable numeric user_id enforcement, durable cursor persistence, credential retrieval via Sentinel/vault, and bounded backoff on 401/403/429/5xx.",
+      "actual_behavior": "On main HEAD 64cc9948cdb4f5ebab8084e2358809a7da663ceb, XConnectorPollAdapter (adapters.py:352-484) defines only a XReadClient Protocol (adapters.py:342) with zero concrete implementations, zero credential-store retrieval, and zero wiring in EventWorkerSupervisor composition roots. Open PR #172 ('X Connector 2.0', headRefOid in /tmp/pr172_detail.json, currently marked X_CONNECTOR_BLOCKED_INTERNAL_INTEGRATION) adds x_v2_monitor.py (+1797 lines), x_v2_pg_store.py (+654 lines), service_worker.py (+58 lines), and relay_main.py (+41 lines) to implement X event monitoring.",
+      "root_cause": "X Connector 2.0 monitoring implementation lives in unmerged Open PR #172 and has not been merged to main.",
+      "user_visible_impact": "On main, X connector_poll event subscriptions cannot fetch any X posts or emit external events.",
+      "specification_evidence": [
+        "docs/13-event-ingestion/event-driven-agent.md (EDA-002 stable X user ID and post_kind classification, EDA-003 transport entitlement/credential verification, EDA-007 durable cursor advancement)"
+      ],
+      "implementation_evidence": [
+        {
+          "file": "backend/packages/event_ingestion/src/aiagent_event_ingestion/adapters.py",
+          "line": 342,
+          "symbol": "XReadClient / XConnectorPollAdapter",
+          "caller": "none in production on main (unit tests only)",
+          "callee": "Protocol only; no concrete implementation on main"
+        },
+        {
+          "file": "backend/packages/event_ingestion/src/aiagent_event_ingestion/service_worker.py",
+          "line": 96,
+          "symbol": "EventWorkerSupervisor.connector_pollers",
+          "caller": "app.py:624,634; relay_main.py:77",
+          "callee": "always {} on main"
+        }
+      ],
+      "composition_evidence": "Neither app.py:624,634 nor relay_main.py:77 passes any X poller to EventWorkerSupervisor on main. Open PR #172 modifies relay_main.py (+41) and service_worker.py (+58) and adds x_v2_monitor.py (+1797) and x_v2_pg_store.py (+654).",
+      "test_evidence": [
+        "backend/packages/event_ingestion/tests/test_event_ingestion.py:398-425 (tests XConnectorPollAdapter with authenticated=False and fake stub client only)",
+        "/tmp/pr172_detail.json (lists backend/packages/event_ingestion/tests/test_x_v2_r6_monitoring.py in Open PR #172)"
+      ],
+      "reproduction_steps": [
+        "Run grep -rn 'XConnectorPollAdapter\\|XReadClient' backend/packages/ on main HEAD 64cc9948cdb4f5ebab8084e2358809a7da663ceb and observe zero production callers or implementations.",
+        "Inspect /tmp/pr172_detail.json confirming x_v2_monitor.py, x_v2_pg_store.py, and service_worker.py/relay_main.py wiring exist only in Open PR #172."
+      ],
+      "counterevidence": [
+        "XConnectorPollAdapter's normalization logic (post_kind reply/repost/quote classification, numeric snowflake ID validation, partial-page cursor preservation) is implemented in adapters.py:352-484, and full X v2 monitoring is actively developed in Open PR #172."
+      ],
+      "existing_prs": [
+        "#172"
+      ],
+      "external_gates": [
+        "Live X polling requires valid X account/API credentials and Sentinel egress authorization."
+      ],
+      "suggested_remediation": "Resolve remaining integration blockers in PR #172, merge x_v2_monitor.py + x_v2_pg_store.py + relay_main/service_worker wiring into main, and verify real PostgreSQL cursor persistence and subscription stop fencing.",
+      "acceptance_criteria": [
+        "PR #172 X monitoring is merged into main and wired into EventWorkerSupervisor/relay_main with credential retrieval via Sentinel.",
+        "Poll cursor persists across restarts in PostgreSQL and subscription pause/delete halts further polling."
+      ],
+      "candidate_campaign": "CAM-X-CONNECTOR-MERGE-01",
+      "review_status": "PENDING",
+      "reviewer_ids": [],
+      "audited_commit": "64cc9948cdb4f5ebab8084e2358809a7da663ceb"
+    },
+    {
+      "finding_id": "SPEC-GAP-R7-005",
+      "title": "EventWorkerSupervisor connector_pollers is never populated in any composition root and GmailConnectorPollAdapter has zero concrete client or credential retrieval",
+      "domain": "R7-automation-discovery",
+      "severity": "P1",
+      "confidence": "CONFIRMED",
+      "requirement_ids": [
+        "EDA-001",
+        "EDA-003",
+        "EDA-007",
+        "EDA-011"
+      ],
+      "specification_status": "ACTIVE_REQUIRED",
+      "implementation_status": "SKELETON_ONLY",
+      "reachability_status": "UNREACHABLE",
+      "verification_status": "MOCK_TESTED",
+      "branch_status": "ON_MAIN",
+      "expected_behavior": "EventWorkerSupervisor composition roots construct and inject concrete ConnectorPollPort implementations (including Gmail history polling backed by user OAuth credentials retrieved through the connector credential vault/Sentinel) so connector_poll subscriptions execute real read-only polling and persist cursors.",
+      "actual_behavior": "Every production/non-prod composition root — app.py:624,634 and relay_main.py:77 — constructs EventWorkerSupervisor without passing `connector_pollers`, so `self.connector_pollers` is always `{}` and `_poll_connectors_for_tenant` (service_worker.py:254-278) returns immediately at line 255. GmailConnectorPollAdapter (adapters.py:497-599) defines only a `GmailReadClient` Protocol (adapters.py:487) with zero concrete Gmail API client implementation, zero OAuth credential retrieval, and zero references in PR #172 either.",
+      "root_cause": "PollCoordinator and GmailConnectorPollAdapter were built as protocol-only abstractions without wiring them to the Gmail connector OAuth client or injecting them in app.py / relay_main.py.",
+      "user_visible_impact": "Users who create a Gmail connector_poll event subscription receive zero events indefinitely; no polling occurs, no credentials are retrieved, and no cursor advances.",
+      "specification_evidence": [
+        "docs/13-event-ingestion/event-driven-agent.md (EDA-001, EDA-003, EDA-007, EDA-011 connector polling, credential verification, and durable cursor persistence)"
+      ],
+      "implementation_evidence": [
+        {
+          "file": "backend/packages/api/src/aiagent_api/app.py",
+          "line": 624,
+          "symbol": "lifespan -> EventWorkerSupervisor",
+          "caller": "create_app lifespan (app.py:624, 634)",
+          "callee": "EventWorkerSupervisor(..., connector_pollers omitted -> {})"
+        },
+        {
+          "file": "backend/packages/core/src/aiagent_core/relay_main.py",
+          "line": 77,
+          "symbol": "_build_optional_runners -> EventWorkerSupervisor",
+          "caller": "relay_main.main_async",
+          "callee": "EventWorkerSupervisor(..., connector_pollers omitted -> {})"
+        },
+        {
+          "file": "backend/packages/event_ingestion/src/aiagent_event_ingestion/service_worker.py",
+          "line": 255,
+          "symbol": "EventWorkerSupervisor._poll_connectors_for_tenant",
+          "caller": "EventWorkerSupervisor.run_poll_cycle (service_worker.py:332)",
+          "callee": "if not self.connector_pollers or self._db is None: return (always early-returns)"
+        },
+        {
+          "file": "backend/packages/event_ingestion/src/aiagent_event_ingestion/adapters.py",
+          "line": 487,
+          "symbol": "GmailReadClient / GmailConnectorPollAdapter",
+          "caller": "none in production (unit tests only)",
+          "callee": "Protocol only; zero concrete implementation"
+        }
+      ],
+      "composition_evidence": "app.py:624,634 and relay_main.py:77 never pass connector_pollers; service_worker.py:255 short-circuits whenever connector_pollers is empty.",
+      "test_evidence": [
+        "backend/packages/event_ingestion/tests/test_event_ingestion.py:427 (calls GmailConnectorPollAdapter(authenticated=False).poll directly in unit test)",
+        "backend/packages/event_ingestion/tests/test_service_worker.py:83,124,150,157 (all construct EventWorkerSupervisor without connector_pollers)"
+      ],
+      "reproduction_steps": [
+        "Run grep -rn 'connector_pollers\\|GmailConnectorPollAdapter\\|GmailReadClient' backend/packages/.",
+        "Confirm connector_pollers is never passed in app.py or relay_main.py, and GmailReadClient has no concrete implementation."
+      ],
+      "counterevidence": [
+        "PollCoordinator (adapters.py:602-654) and PostgresEventIngestionStore.update_cursor_state (store.py:1376-1405) DO genuinely implement cursor persistence and backoff once a concrete ConnectorPollPort is supplied."
+      ],
+      "existing_prs": [],
+      "external_gates": [
+        "Live Gmail history polling requires Google OAuth client credentials and user-granted gmail.readonly consent."
+      ],
+      "suggested_remediation": "Implement a concrete GmailReadClient backed by the Gmail connector's OAuth token vault + Sentinel egress, and build/inject connector_pollers in both relay_main.py and app.py composition roots.",
+      "acceptance_criteria": [
+        "EventWorkerSupervisor composition roots inject concrete connector_pollers.",
+        "GmailConnectorPollAdapter fetches real history pages using per-owner OAuth credentials, persists historyId cursor in agent.event_subscriptions.cursor_json, and fails closed with AUTH_REQUIRED when revoked."
+      ],
+      "candidate_campaign": "CAM-AUTONOMY-DISCOVERY-01",
+      "review_status": "PENDING",
+      "reviewer_ids": [],
+      "audited_commit": "64cc9948cdb4f5ebab8084e2358809a7da663ceb"
+    },
+    {
+      "finding_id": "SPEC-GAP-R7-006",
+      "title": "Endless Run Campaign cannot advance past Cycle 1 in production; admit_cycle, complete_cycle, record_effect, and quota-wait transitions have zero production callers",
+      "domain": "R7-automation-discovery",
+      "severity": "P1",
+      "confidence": "CONFIRMED",
+      "requirement_ids": [
+        "AUD-AUT-001",
+        "AUD-AUT-002",
+        "AUD-AUT-003",
+        "AUD-AUT-004"
+      ],
+      "specification_status": "ACTIVE_REQUIRED",
+      "implementation_status": "LIBRARY_ONLY",
+      "reachability_status": "PARTIALLY_WIRED",
+      "verification_status": "UNIT_TESTED",
+      "branch_status": "ON_MAIN",
+      "expected_behavior": "An Endless Run Campaign automatically executes bounded multi-cycle loops (Cycle 1..N up to StopPolicy max_cycles/target_count/budget/deadline), recording cycle completion, effect reconciliation, quota-wait parking/resume, and next-cycle reservation/dispatch as child Tasks complete.",
+      "actual_behavior": "POST /v1/campaigns (app.py:2322-2392) creates a Campaign in agent.automation_campaigns via PostgresCampaignStore and dispatches only Cycle 1 via ctrl.dispatch_pending(campaign_id) (app.py:2380). Neither RuntimeWorker._finish (worker.py:772-818), nor Scheduler.tick (scheduler.py:136-216), nor relay_main.py ever calls CampaignController.admit_cycle, advance_phase, complete_cycle, record_effect, pause_quota, resume_quota, or dispatch_pending upon child Task completion. Consequently, a Campaign can never progress past Cycle 1 in production.",
+      "root_cause": "API routes wired campaign creation and manual pause/resume/stop/steer controls, but the runtime/worker settlement hook for child Tasks (analogous to _settle_bound_persistent_goal) was never implemented for Campaigns.",
+      "user_visible_impact": "Users creating a multi-cycle Endless Run Campaign see Cycle 1 dispatched and then the campaign stalls permanently after Cycle 1 finishes without advancing to Cycle 2 or completing.",
+      "specification_evidence": [
+        "docs/07-automation/endless-run-campaign.md (AUD-AUT-001..AUD-AUT-004 bounded multi-cycle execution, CycleReceiptV2, QuotaWaitReceiptV1, logicalWorkItemId)"
+      ],
+      "implementation_evidence": [
+        {
+          "file": "backend/packages/api/src/aiagent_api/app.py",
+          "line": 2380,
+          "symbol": "create_campaign",
+          "caller": "POST /v1/campaigns",
+          "callee": "ctrl.dispatch_pending(campaign_id) (dispatches cycle 1 only)"
+        },
+        {
+          "file": "backend/packages/automation/src/aiagent_automation/campaign.py",
+          "line": 677,
+          "symbol": "CampaignController.complete_cycle (and admit_cycle:572, record_effect:641, pause_quota:898, resume_quota:915)",
+          "caller": "none in production (test_campaign.py only)",
+          "callee": "state machine transitions and next-cycle reservation"
+        },
+        {
+          "file": "backend/packages/runtime/src/aiagent_runtime/worker.py",
+          "line": 772,
+          "symbol": "RuntimeWorker._finish",
+          "caller": "RuntimeWorker.handle",
+          "callee": "settles persistent_goals only; zero campaign settlement or next-cycle dispatch"
+        }
+      ],
+      "composition_evidence": "app.py:2312-2446 instantiates CampaignController only inside HTTP request handlers; relay_main.py and worker.py never import or invoke CampaignController or PostgresCampaignStore.",
+      "test_evidence": [
+        "backend/packages/automation/tests/test_campaign.py:67-430 (unit tests driving CampaignController manually with SqliteHarnessStore)",
+        "backend/tests/test_wave4_automation_acceptance.py (API-level tests)"
+      ],
+      "reproduction_steps": [
+        "Run grep -rn 'complete_cycle\\|admit_cycle\\|record_effect\\|pause_quota\\|resume_quota' backend/packages/.",
+        "Confirm zero calls exist outside campaign.py and test_campaign.py."
+      ],
+      "counterevidence": [
+        "Campaign state machine invariants, PostgresCampaignStore serialization, PostgresQueueDispatch atomic task creation, and API CRUD/pause/resume/stop/steer/SSE endpoints (app.py:2173-2446) ARE genuinely implemented."
+      ],
+      "existing_prs": [],
+      "external_gates": [],
+      "suggested_remediation": "Bind child Tasks created by PostgresQueueDispatch to their (campaign_id, cycle_id), add a RuntimeWorker settlement & reconciliation hook calling CampaignController.complete_cycle + dispatch_pending (and pause_quota on 429/quota exhaustion), and schedule quota-wait resume ticks in relay_main.py.",
+      "acceptance_criteria": [
+        "Completing Cycle 1's child Task in RuntimeWorker automatically settles Cycle 1, reserves Cycle 2, and dispatches Cycle 2 until target_count or StopPolicy limit is reached.",
+        "Quota exhaustion parks the campaign in QUOTA_WAIT with retry_after_utc and automatically resumes after the backoff window."
+      ],
+      "candidate_campaign": "CAM-AUTONOMY-DISCOVERY-01",
+      "review_status": "PENDING",
+      "reviewer_ids": [],
+      "audited_commit": "64cc9948cdb4f5ebab8084e2358809a7da663ceb"
+    },
+    {
+      "finding_id": "SPEC-GAP-R7-007",
+      "title": "External Event -> Task -> Notification E2E chain is broken: event-triggered Task completion never enqueues a user notification",
+      "domain": "R7-automation-discovery",
+      "severity": "P1",
+      "confidence": "CONFIRMED",
+      "requirement_ids": [
+        "EDA-014",
+        "EDA-015",
+        "NOT-003"
+      ],
+      "specification_status": "ACTIVE_REQUIRED",
+      "implementation_status": "PARTIALLY_IMPLEMENTED",
+      "reachability_status": "PARTIALLY_WIRED",
+      "verification_status": "INTEGRATION_TESTED",
+      "branch_status": "ON_MAIN",
+      "expected_behavior": "An external event (webhook or connector poll) that passes filter rules dispatches a bounded Task and, upon Task completion/findings, traces through to user notification delivery (External Event -> Task -> Evidence -> Notification Outbox) with idempotent deduplication.",
+      "actual_behavior": "PostgresEventIngestionStore.settle_receipt_tx (store.py:1817) creates a canonical Task via commands.create_task_tx with trigger_key='event:<sub_id>:g<gen>:<provider>:<delivery_id>'. However, neither EventIngestionWorker nor RuntimeWorker._finish (worker.py:772-818) ever calls notifications.enqueue_notification_tx when an event-triggered Task completes. Only Watch/Change Intelligence (change_store.py:904) and manual API endpoints (app.py:2814,3034; completion_routes.py:365) call enqueue_notification_tx.",
+      "root_cause": "Event Ingestion stopped at Task/Run creation in settle_receipt_tx and never wired a post-run notification hook or subscription notification binding reference.",
+      "user_visible_impact": "Even in non-production with webhooks enabled, an external event can spawn a Task, but the user is never automatically notified of the event or Task result.",
+      "specification_evidence": [
+        "docs/13-event-ingestion/event-driven-agent.md (EDA-014 sourcePost -> Event -> Task -> Evidence -> Notification end-to-end traceability, EDA-015 no duplicate notification on replay)"
+      ],
+      "implementation_evidence": [
+        {
+          "file": "backend/packages/event_ingestion/src/aiagent_event_ingestion/store.py",
+          "line": 1817,
+          "symbol": "PostgresEventIngestionStore.settle_receipt_tx",
+          "caller": "EventIngestionWorker.process_one <- EventWorkerSupervisor.run_poll_cycle",
+          "callee": "commands.create_task_tx (no notification binding or post-task notification enqueue)"
+        },
+        {
+          "file": "backend/packages/runtime/src/aiagent_runtime/worker.py",
+          "line": 772,
+          "symbol": "RuntimeWorker._finish",
+          "caller": "RuntimeWorker.handle",
+          "callee": "zero calls to notifications.enqueue_notification_tx"
+        }
+      ],
+      "composition_evidence": "grep -rn 'enqueue_notification_tx' backend/packages/ shows callers only in app.py:2814,3034, completion_routes.py:365, and change_store.py:904 — none in event_ingestion or runtime.",
+      "test_evidence": [
+        "backend/tests/test_watch_event_live_pg.py (tests Watch -> Notification Outbox separately from Event -> Task dispatch; does not test Event -> Task -> Notification E2E)"
+      ],
+      "reproduction_steps": [
+        "Run grep -rn 'enqueue_notification_tx' backend/packages/ and confirm zero calls from event_ingestion or runtime.",
+        "Inspect event_ingestion/store.py:1815-1866 and runtime/worker.py:772-818."
+      ],
+      "counterevidence": [
+        "Webhook ingress -> HMAC verification -> IngressReceipt -> EventWorkerSupervisor -> settle_receipt_tx -> canonical Task creation AND subscription stop fencing (sub.status != 'enabled' / generation mismatch at store.py:1695-1714) ARE genuinely implemented in PostgreSQL (when enabled in non-prod)."
+      ],
+      "existing_prs": [],
+      "external_gates": [],
+      "suggested_remediation": "Associate optional notification_binding_id with Event Subscriptions (re-verified at delivery time) and enqueue an idempotent NotificationIntent via NotificationIntelligenceEngine + notifications.enqueue_notification_tx when an event-triggered Task reaches terminal status.",
+      "acceptance_criteria": [
+        "External webhook/poll event -> Task execution -> terminal completion atomically enqueues an idempotent NotificationIntent with source provenance.",
+        "Replaying the same delivery_id or restarting workers produces zero duplicate notifications."
+      ],
+      "candidate_campaign": "CAM-AUTONOMY-DISCOVERY-01",
+      "review_status": "PENDING",
+      "reviewer_ids": [],
+      "audited_commit": "64cc9948cdb4f5ebab8084e2358809a7da663ceb"
+    },
+    {
+      "finding_id": "SPEC-GAP-R7-008",
+      "title": "Recurring Scheduler (agent.schedules) has no HTTP API endpoints; create_schedule and Scheduler.disable are unreachable by users/clients",
+      "domain": "R7-automation-discovery",
+      "severity": "P2",
+      "confidence": "CONFIRMED",
+      "requirement_ids": [
+        "SCH-001",
+        "SCH-002",
+        "SCH-008"
+      ],
+      "specification_status": "ACTIVE_REQUIRED",
+      "implementation_status": "CONCRETE_IMPLEMENTED",
+      "reachability_status": "TEST_ONLY",
+      "verification_status": "PRODUCT_PATH_TESTED",
+      "branch_status": "ON_MAIN",
+      "expected_behavior": "Authenticated users can create, list, update, pause, and disable recurring cron or one-shot schedules with IANA timezone and catch-up policies through the API, which persist to agent.schedules and fire via Scheduler.tick().",
+      "actual_behavior": "While Scheduler.tick() (scheduler.py:136-216) runs continuously in relay_main.py:135 and has solid PostgreSQL-backed cron/DST/catchup/idempotency logic, create_schedule() (scheduler.py:91) and Scheduler.disable() (scheduler.py:317) have zero HTTP API routes anywhere in backend/packages/api/. No /v1/schedules endpoint exists.",
+      "root_cause": "Core scheduler engine was built and tested at the Python/PostgreSQL layer in STEP 3, while API routes were later added only for Watches (/v1/watches), Campaigns (/v1/campaigns), and Persistent Goals (/v1/goals) without exposing /v1/schedules.",
+      "user_visible_impact": "End users and UI clients cannot create, view, pause, or disable standalone recurring cron/one-shot schedules.",
+      "specification_evidence": [
+        "docs/07-automation/scheduler-and-recurring-tasks.md (SCH-001..SCH-015 schedule registration, owner/tenant authz, pause/cancel/revision)"
+      ],
+      "implementation_evidence": [
+        {
+          "file": "backend/packages/core/src/aiagent_core/scheduler.py",
+          "line": 91,
+          "symbol": "create_schedule / Scheduler.disable (line 317)",
+          "caller": "backend/tests/test_queue_outbox_scheduler.py only (zero API callers)",
+          "callee": "INSERT/UPDATE agent.schedules"
+        }
+      ],
+      "composition_evidence": "relay_main.py:100,135 runs Scheduler(db).tick(), but grep -rn 'create_schedule\\|/v1/schedules' backend/packages/api/ returns zero matches.",
+      "test_evidence": [
+        "backend/tests/test_queue_outbox_scheduler.py:301-490 (PostgreSQL integration tests calling create_schedule and Scheduler directly in Python)"
+      ],
+      "reproduction_steps": [
+        "Run grep -rn 'create_schedule\\|/schedules' backend/packages/api/ and confirm zero routes exist."
+      ],
+      "counterevidence": [
+        "Scheduler.tick() itself is wired in relay_main.py:135 and actively ticks both agent.schedules and agent.persistent_goals in production."
+      ],
+      "existing_prs": [],
+      "external_gates": [],
+      "suggested_remediation": "Expose authenticated tenant/owner-scoped CRUD and pause/resume/disable routes under /v1/schedules backed by aiagent_core.scheduler (or formally document via ADR if Persistent Goals with cron_expr supersede standalone /v1/schedules).",
+      "acceptance_criteria": [
+        "Authenticated users can create, list, pause/resume, and disable cron/one-shot schedules via /v1/schedules with owner/workspace scope enforcement.",
+        "Created schedules fire via relay_main.py Scheduler.tick() and stop firing immediately after disable."
+      ],
+      "candidate_campaign": "CAM-AUTONOMY-DISCOVERY-01",
+      "review_status": "PENDING",
+      "reviewer_ids": [],
+      "audited_commit": "64cc9948cdb4f5ebab8084e2358809a7da663ceb"
+    },
+    {
+      "finding_id": "SPEC-GAP-R7-009",
+      "title": "Notification Intelligence digest queue is never flushed/delivered (flush_pending_digest is dead code) and Watch/Change/API senders bypass NotificationIntelligenceEngine",
+      "domain": "R7-automation-discovery",
+      "severity": "P2",
+      "confidence": "CONFIRMED",
+      "requirement_ids": [
+        "NIR-001",
+        "NIR-004",
+        "NIR-008",
+        "NIR-009",
+        "NIR-012"
+      ],
+      "specification_status": "ACTIVE_REQUIRED",
+      "implementation_status": "PARTIALLY_IMPLEMENTED",
+      "reachability_status": "PARTIALLY_WIRED",
+      "verification_status": "UNIT_TESTED",
+      "branch_status": "ON_MAIN",
+      "expected_behavior": "Notifications pass through Notification Intelligence (priority, quiet hours with IANA TZ, deduplication, digest grouping), deferred digest rows are periodically flushed into Notification Outbox when quiet hours end, and suppression/defer decisions are durable and explainable.",
+      "actual_behavior": "POST /v1/notifications/evaluate (completion_routes.py:342-385) inserts deferred items into agent.notification_digest_queue via PostgresNotificationDigestStore.enqueue, but PostgresNotificationDigestStore.flush_pending_digest (notification_intelligence.py:208-221) has ZERO callers anywhere in production — deferred digests remain stranded in agent.notification_digest_queue forever and are never sent to notifications.enqueue_notification_tx. Furthermore, Watch/Change notifications (change_store.py:904) and direct notification routes (app.py:2814,3034) call notifications.enqueue_notification_tx directly, bypassing NotificationIntelligenceEngine entirely. Also, NotificationIntelligenceEngine._in_quiet_hours relies on caller-supplied integer `local_hour` rather than IANA TZ calculation.",
+      "root_cause": "R1-C added PostgresNotificationDigestStore and /v1/notifications/evaluate as a standalone endpoint without adding a background digest-flush scheduler or routing existing Watch/Change notification producers through it.",
+      "user_visible_impact": "Notifications deferred during quiet hours via /v1/notifications/evaluate are silently stranded and never delivered as a digest; Watch/Change notifications do not benefit from Notification Intelligence ranking or digest grouping.",
+      "specification_evidence": [
+        "docs/13-event-ingestion/notification-intelligence.md (NIR-001, NIR-004 IANA TZ quiet windows, NIR-008 digest grouping, NIR-009 durable non-silent deferral)"
+      ],
+      "implementation_evidence": [
+        {
+          "file": "backend/packages/event_ingestion/src/aiagent_event_ingestion/notification_intelligence.py",
+          "line": 208,
+          "symbol": "PostgresNotificationDigestStore.flush_pending_digest",
+          "caller": "none in production (dead code)",
+          "callee": "UPDATE agent.notification_digest_queue SET flushed_at = now()"
+        },
+        {
+          "file": "backend/packages/api/src/aiagent_api/completion_routes.py",
+          "line": 358,
+          "symbol": "evaluate_notification",
+          "caller": "POST /v1/notifications/evaluate",
+          "callee": "enqueues to notification_outbox only when dec.action == DELIVER_NOW; DEFER_DIGEST rows are never flushed"
+        },
+        {
+          "file": "backend/packages/automation/src/aiagent_automation/change_store.py",
+          "line": 904,
+          "symbol": "PostgresChangeStore.evaluate_snapshot_tx",
+          "caller": "WatchRunner / change_routes.py",
+          "callee": "notifications.enqueue_notification_tx directly (bypasses NotificationIntelligenceEngine)"
+        }
+      ],
+      "composition_evidence": "grep -rn 'flush_pending_digest' backend/packages/ shows only the definition at notification_intelligence.py:208.",
+      "test_evidence": [
+        "backend/packages/automation/tests/test_wave3_autonomy_completion.py:114-145 (tests in-memory NotificationIntelligenceEngine.flush_digest only)"
+      ],
+      "reproduction_steps": [
+        "Run grep -rn 'flush_pending_digest' backend/packages/ and observe zero callers.",
+        "Call POST /v1/notifications/evaluate during quiet hours (local_hour=23) with user_required=False and observe the row sits in agent.notification_digest_queue with flushed_at=NULL indefinitely."
+      ],
+      "counterevidence": [
+        "Core notifications.py (compute_quiet_until at notifications.py:189-221) DOES implement IANA TZ quiet-hours calculation for direct NotificationDeliveryWorker retries, and POST /v1/notifications/evaluate DOES preserve user_required alerts and write durable rows to agent.notification_digest_queue."
+      ],
+      "existing_prs": [],
+      "external_gates": [],
+      "suggested_remediation": "Add a periodic digest-flush job in relay_main.py that evaluates binding IANA quiet-hours exit, calls flush_pending_digest, and enqueues grouped digest summaries into notifications.enqueue_notification_tx; route Watch/Change and Event notification producers through NotificationIntelligenceEngine.",
+      "acceptance_criteria": [
+        "Deferred digest notifications are automatically flushed into agent.notification_outbox once the binding's IANA TZ quiet window ends.",
+        "Watch, Change, and Event notifications pass through NotificationIntelligenceEngine while preserving user_required non-suppression."
+      ],
+      "candidate_campaign": "CAM-AUTONOMY-DISCOVERY-01",
+      "review_status": "PENDING",
+      "reviewer_ids": [],
+      "audited_commit": "64cc9948cdb4f5ebab8084e2358809a7da663ceb"
+    },
+    {
+      "finding_id": "SPEC-GAP-R7-010",
+      "title": "IntelligenceService.run_radar invokes in-memory EventOrderingGuard but discards its return value, providing no actual duplicate/out-of-order rejection",
+      "domain": "R7-automation-discovery",
+      "severity": "P2",
+      "confidence": "CONFIRMED",
+      "requirement_ids": [
+        "RAD-012",
+        "RAD-013",
+        "TRND-004"
+      ],
+      "specification_status": "ACTIVE_REQUIRED",
+      "implementation_status": "STUB_OR_NOOP",
+      "reachability_status": "PARTIALLY_WIRED",
+      "verification_status": "UNIT_TESTED",
+      "branch_status": "ON_MAIN",
+      "expected_behavior": "Duplicate or out-of-order revision/event executions are deterministically rejected using durable state across restarts.",
+      "actual_behavior": "IntelligenceService.run_radar (service.py:816-820) calls `self.event_ordering.accept(stream_id=plan.plan_id, event_id=f'{plan.plan_id}:r{plan.goal_revision}', sequence=int(plan.goal_revision))` and completely ignores the boolean return value, proceeding unconditionally to execute_discovery_plan(). Moreover, EventOrderingGuard (autonomous_radar.py:25-39) stores `_last_seq_by_stream` and `_seen_ids` only in process memory, which resets on every restart and is not shared across workers.",
+      "root_cause": "Wiring call was added to satisfy superficial reference checks without handling the rejection return value or backing the guard with PostgreSQL.",
+      "user_visible_impact": "Stale or duplicate radar plan revisions are not rejected by EventOrderingGuard and can overwrite or re-execute out of order.",
+      "specification_evidence": [
+        "docs/12-intelligence/opportunity-radar.md (RAD-012 goalRevision re-verification, RAD-013 idempotent frontier/candidate handling)",
+        "docs/12-intelligence/trend-fusion.md (TRND-004 out-of-order protection)"
+      ],
+      "implementation_evidence": [
+        {
+          "file": "backend/packages/intelligence/src/aiagent_intelligence/service.py",
+          "line": 816,
+          "symbol": "IntelligenceService.run_radar",
+          "caller": "intelligence_routes.py:298; intelligence_executor.py:172",
+          "callee": "self.event_ordering.accept(...) (boolean return value ignored)"
+        },
+        {
+          "file": "backend/packages/intelligence/src/aiagent_intelligence/autonomous_radar.py",
+          "line": 25,
+          "symbol": "EventOrderingGuard",
+          "caller": "IntelligenceService.run_radar",
+          "callee": "in-memory dict/set only"
+        }
+      ],
+      "composition_evidence": "IntelligenceService.__init__ (service.py:57) instantiates in-memory EventOrderingGuard() per service instance.",
+      "test_evidence": [
+        "backend/packages/automation/tests/test_wave3_autonomy_completion.py:104-112 (unit-tests EventOrderingGuard directly in isolation)"
+      ],
+      "reproduction_steps": [
+        "Inspect backend/packages/intelligence/src/aiagent_intelligence/service.py:816-822 and observe the return value of self.event_ordering.accept(...) is not checked."
+      ],
+      "counterevidence": [
+        "execute_discovery_plan itself checks `current_goal_revision != plan.goal_revision` when current_goal_revision is explicitly passed (opportunity_radar.py:239)."
+      ],
+      "existing_prs": [],
+      "external_gates": [],
+      "suggested_remediation": "Enforce monotonic goal_revision / idempotency directly in PostgresIntelligenceStore.save_radar_outcome (CAS / unique constraint) and check or remove the unused in-memory EventOrderingGuard.",
+      "acceptance_criteria": [
+        "Out-of-order or stale goal_revision radar executions are rejected durably across restarts in PostgreSQL."
+      ],
+      "candidate_campaign": "CAM-AUTONOMY-DISCOVERY-01",
+      "review_status": "PENDING",
+      "reviewer_ids": [],
+      "audited_commit": "64cc9948cdb4f5ebab8084e2358809a7da663ceb"
+    }
+  ],
+  "verified_implementations": [
+    {
+      "area": "Transactional Outbox Relay & DB-Clock Cron Scheduler Engine",
+      "requirement_ids": [
+        "SCH-001",
+        "SCH-003",
+        "SCH-004",
+        "SCH-005",
+        "SCH-007",
+        "SCH-009",
+        "SCH-012"
+      ],
+      "entrypoint": "backend/packages/core/src/aiagent_core/relay_main.py:87 (main_async) -> Scheduler.tick (scheduler.py:136) + OutboxRelay.run_once",
+      "implementation_symbols": [
+        "backend/packages/core/src/aiagent_core/scheduler.py:41 (due_slots binary search)",
+        "backend/packages/core/src/aiagent_core/scheduler.py:74 (choose skip/latest/all_bounded)",
+        "backend/packages/core/src/aiagent_core/scheduler.py:136 (Scheduler.tick with FOR UPDATE SKIP LOCKED + schedule_occurrences)",
+        "backend/packages/core/src/aiagent_core/relay_main.py:135 (production relay tick loop)"
+      ],
+      "verification_evidence": "backend/tests/test_queue_outbox_scheduler.py:301-490 (PRODUCT_PATH_TESTED with PostgreSQL; note API exposure gap in SPEC-GAP-R7-008)"
+    },
+    {
+      "area": "Persistent Goal CRUD, Automated Task Dispatch, Budget Sleep & Crash-Safe Cost Settlement",
+      "requirement_ids": [
+        "GOL-002",
+        "GOL-004",
+        "GOL-005",
+        "GOL-006",
+        "GOL-008",
+        "GOL-013"
+      ],
+      "entrypoint": "backend/packages/api/src/aiagent_api/completion_routes.py:248-340 (/v1/goals) + relay_main.py:135 -> Scheduler._tick_persistent_goals + RuntimeWorker._finish",
+      "implementation_symbols": [
+        "backend/packages/automation/src/aiagent_automation/persistent_goal.py:231 (PostgresPersistentGoalStore CRUD/CAS/cancel)",
+        "backend/packages/core/src/aiagent_core/scheduler.py:218 (Scheduler._tick_persistent_goals)",
+        "backend/packages/runtime/src/aiagent_runtime/worker.py:480 (_settle_persistent_goal_verified)",
+        "backend/packages/runtime/src/aiagent_runtime/worker.py:725 (reconcile_pending_goal_settlements)"
+      ],
+      "verification_evidence": "backend/tests/test_r4_real_mem0_and_goal_closure_pg.py:201; backend/tests/test_r6_memory_and_autonomy_pg.py:249 (PRODUCT_PATH_TESTED with PostgreSQL; note idle-heartbeat/planning gap in SPEC-GAP-R7-002)"
+    },
+    {
+      "area": "Notification Bindings (AES-GCM Encrypted), Consent Validation, Transactional Outbox & UNKNOWN-Safe Attempt Ledger",
+      "requirement_ids": [
+        "NOT-001",
+        "NOT-002",
+        "NOT-003",
+        "NOT-004",
+        "NOT-006",
+        "NOT-008",
+        "NOT-012",
+        "NOT-013",
+        "NOT-015",
+        "NOT-016"
+      ],
+      "entrypoint": "backend/packages/api/src/aiagent_api/app.py:2870-3180 (/v1/notifications/*)",
+      "implementation_symbols": [
+        "backend/packages/core/src/aiagent_core/notifications.py:98 (encrypt_binding_secret / decrypt_binding_secret)",
+        "backend/packages/core/src/aiagent_core/notifications.py:189 (compute_quiet_until IANA TZ)",
+        "backend/packages/core/src/aiagent_core/notifications.py:459 (enqueue_notification_tx)",
+        "backend/packages/core/src/aiagent_core/notifications.py:1011 (NotificationDeliveryWorker)"
+      ],
+      "verification_evidence": "backend/tests/test_watch_event_live_pg.py (PostgreSQL integration tests; note production auto-worker hard-off in SPEC-GAP-R7-003)"
+    },
+    {
+      "area": "Entity Resolution, Source Reliability Profiles, Trend Fusion & Decision Risk Engine (API + Tool Gateway + PostgreSQL)",
+      "requirement_ids": [
+        "ER-001",
+        "ER-004",
+        "ER-007",
+        "ER-010",
+        "SRC-001",
+        "SRC-005",
+        "SRC-007",
+        "TRND-002",
+        "TRND-006",
+        "RISK-001",
+        "RISK-003",
+        "RISK-006",
+        "RISK-008",
+        "RISK-009"
+      ],
+      "entrypoint": "backend/packages/api/src/aiagent_api/intelligence_routes.py:175-248 (/v1/intelligence/*) & backend/packages/gateways/src/aiagent_gateways/intelligence_executor.py:1",
+      "implementation_symbols": [
+        "backend/packages/intelligence/src/aiagent_intelligence/entity_resolution.py",
+        "backend/packages/intelligence/src/aiagent_intelligence/reliability.py",
+        "backend/packages/intelligence/src/aiagent_intelligence/trend_fusion.py",
+        "backend/packages/intelligence/src/aiagent_intelligence/decision_risk.py",
+        "backend/packages/intelligence/src/aiagent_intelligence/store.py:243 (PostgresIntelligenceStore)"
+      ],
+      "verification_evidence": "backend/packages/intelligence/tests/test_entity_resolution.py; test_reliability_and_trend.py; test_decision_risk_and_radar.py; test_api_and_gateway_integration.py; test_wave3_canonical_e2e.py"
+    },
+    {
+      "area": "Event Ingestion Webhook Ingress, Raw-Bytes HMAC Verification, Subscription Stop Fencing & Durable Cursor Persistence (Non-Prod)",
+      "requirement_ids": [
+        "EDA-004",
+        "EDA-005",
+        "EDA-006",
+        "EDA-008",
+        "EDA-009",
+        "EDA-012"
+      ],
+      "entrypoint": "backend/packages/api/src/aiagent_api/event_routes.py:164-550 (/v1/events/*)",
+      "implementation_symbols": [
+        "backend/packages/event_ingestion/src/aiagent_event_ingestion/hmac_verify.py",
+        "backend/packages/event_ingestion/src/aiagent_event_ingestion/store.py:1376 (PostgresEventIngestionStore.update_cursor_state)",
+        "backend/packages/event_ingestion/src/aiagent_event_ingestion/store.py:1651 (PostgresEventIngestionStore.settle_receipt_tx)",
+        "backend/packages/event_ingestion/src/aiagent_event_ingestion/service_worker.py:70 (EventWorkerSupervisor)"
+      ],
+      "verification_evidence": "backend/tests/test_event_ingestion_api.py; backend/tests/test_watch_event_live_pg.py (PostgreSQL integration tests in profile='test'; note production hard-off in SPEC-GAP-R7-003 and missing pollers in SPEC-GAP-R7-004/005)"
+    },
+    {
+      "area": "Watch Lifecycle CRUD & Change Intelligence Typed Snapshot Diffing (Non-Prod / Manual Evaluation)",
+      "requirement_ids": [
+        "WAT-002",
+        "WAT-005",
+        "WAT-007",
+        "CHG-001",
+        "CHG-003",
+        "CHG-004",
+        "CHG-006",
+        "CHG-007"
+      ],
+      "entrypoint": "backend/packages/api/src/aiagent_api/app.py:2198,2450-2850 (/v1/watches) & backend/packages/api/src/aiagent_api/change_routes.py:249-380",
+      "implementation_symbols": [
+        "backend/packages/automation/src/aiagent_automation/watch.py",
+        "backend/packages/automation/src/aiagent_automation/change_intelligence.py",
+        "backend/packages/automation/src/aiagent_automation/change_store.py (PostgresChangeStore)",
+        "backend/packages/automation/src/aiagent_automation/watch_runner.py (WatchRunner / WexWatchObservationCollector)"
+      ],
+      "verification_evidence": "backend/tests/test_change_intelligence_api.py; backend/tests/test_watch_event_live_pg.py (PostgreSQL integration tests in profile='test'; note production hard-off in SPEC-GAP-R7-003)"
+    }
+  ],
+  "dead_code_candidates": [
+    {
+      "file": "backend/packages/intelligence/src/aiagent_intelligence/service.py",
+      "line": 56,
+      "symbol": "IntelligenceService.discovery_planner (AutonomousDiscoveryPlanner)",
+      "reason": "Initialized in IntelligenceService.__init__ with zero references or calls anywhere in production."
+    },
+    {
+      "file": "backend/packages/automation/src/aiagent_automation/persistent_goal.py",
+      "line": 124,
+      "symbol": "DeterministicHeartbeatLoop / PersistentGoal (in-memory)",
+      "reason": "Standalone in-memory heartbeat loop tested only in test_wave3_autonomy_completion.py; never imported or invoked in production."
+    },
+    {
+      "file": "backend/packages/automation/src/aiagent_automation/persistent_goal.py",
+      "line": 400,
+      "symbol": "PostgresPersistentGoalStore.evaluate_and_dispatch / settle_task_idempotent (line 531)",
+      "reason": "PostgreSQL heartbeat dispatch and settlement methods have zero production callers because Scheduler._tick_persistent_goals and RuntimeWorker._settle_persistent_goal_verified use separate inline SQL."
+    },
+    {
+      "file": "backend/packages/event_ingestion/src/aiagent_event_ingestion/notification_intelligence.py",
+      "line": 208,
+      "symbol": "PostgresNotificationDigestStore.flush_pending_digest",
+      "reason": "Zero callers anywhere in production or tests; deferred digest rows are never flushed."
+    },
+    {
+      "file": "backend/packages/automation/src/aiagent_automation/campaign.py",
+      "line": 677,
+      "symbol": "CampaignController.complete_cycle / admit_cycle (572) / record_effect (641) / pause_quota (898) / resume_quota (915)",
+      "reason": "Zero production callers outside test_campaign.py; production campaigns cannot advance past cycle 1."
+    },
+    {
+      "file": "backend/packages/event_ingestion/src/aiagent_event_ingestion/adapters.py",
+      "line": 352,
+      "symbol": "XConnectorPollAdapter / GmailConnectorPollAdapter (line 497)",
+      "reason": "Zero production instantiations on main; EventWorkerSupervisor.connector_pollers is always empty {}."
+    },
+    {
+      "file": "backend/packages/core/src/aiagent_core/scheduler.py",
+      "line": 91,
+      "symbol": "create_schedule / Scheduler.disable (line 317)",
+      "reason": "Zero callers in backend/packages/api/; only invoked from backend/tests/test_queue_outbox_scheduler.py."
+    }
+  ],
+  "test_integrity_notes": [
+    {
+      "file": "backend/packages/automation/tests/test_wave3_autonomy_completion.py",
+      "classification": "UNIT_ONLY_UNWIRED_MODULES",
+      "details": "Docstring labels this file as 'Wave 3 Gate integration tests: Persistent Goal, Zero-LLM Idle Heartbeat, Autonomous Radar, and Notification Intelligence (BE-16..22)', but every test exercises only unwired in-memory classes (DeterministicHeartbeatLoop, AutonomousDiscoveryPlanner, EventOrderingGuard, NotificationIntelligenceEngine) with zero PostgreSQL, Scheduler, RuntimeWorker, API, or NotificationDeliveryWorker execution."
+    },
+    {
+      "file": "backend/packages/intelligence/tests/test_decision_risk_and_radar.py",
+      "classification": "PRE_FETCHED_ADAPTER_ONLY",
+      "details": "Radar tests pass pre-populated dicts into SearchFetchRadarAdapter (line 407) and never verify live search, HTTP fetch, autonomous candidate discovery, or iterative re-planning."
+    },
+    {
+      "file": "backend/tests/test_watch_event_live_pg.py",
+      "classification": "NON_PROD_PROFILE_OVERRIDE",
+      "details": "Forces AIAGENT_PROFILE='test' (line 26) to bypass hardcoded production kill-switches in WatchRunner, EventWorkerSupervisor, Change Intelligence, and NotificationDeliveryWorker, and tests Watch->Notification separately from Event->Task without covering Event->Task->Notification E2E or real connector polling."
+    },
+    {
+      "file": "backend/packages/event_ingestion/tests/test_service_worker.py",
+      "classification": "EMPTY_CONNECTOR_POLLERS",
+      "details": "All EventWorkerSupervisor tests instantiate the supervisor without connector_pollers (lines 83, 124, 150, 157), leaving _poll_connectors_for_tenant completely unexercised against any real or concrete poll adapter."
+    }
+  ]
+}

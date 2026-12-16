@@ -1,0 +1,1236 @@
+{
+  "audit_id": "SPEC-AUDIT-01-R2",
+  "agent": "wave5-agent-a",
+  "audited_commit": "64cc9948cdb4f5ebab8084e2358809a7da663ceb",
+  "branch": "audit/spec-to-product-exhaustive",
+  "total_oss_audited": 37,
+  "verdict_summary": {
+    "REAL_INTEGRATED": 16,
+    "ADAPTER_WITHOUT_UPSTREAM": 3,
+    "PARTIALLY_INTEGRATED": 7,
+    "REPLACED_EQUIVALENT": 3,
+    "IN_OPEN_PR": 2,
+    "CANDIDATE_ONLY": 5,
+    "SPEC_ONLY": 1
+  },
+  "entries": [
+    {
+      "oss_name": "DeepAgents Python",
+      "spec_adoption_status": "ADOPTED_REQUIRED",
+      "purpose": "Primary agent orchestration harness (planning, middleware, summarization, tool-call loop) behind GatewayChatModel and ToolGateway",
+      "planned_capabilities": [
+        "create_deep_agent harness loop",
+        "StateBackend / FilesystemBackend / CompositeBackend virtual state",
+        "Summarization middleware & harness profile registration",
+        "Gateway-mediated LLM and tool dispatch"
+      ],
+      "declared_dependency_version": "deepagents==0.7.34 (backend/packages/runtime/pyproject.toml)",
+      "in_lockfile": "backend/uv.lock: deepagents==0.7.34",
+      "docker_image_or_binary": "Included in runtime and all Docker images via uv export (--package aiagent-runtime)",
+      "import_or_launch_sites": [
+        "backend/packages/runtime/src/aiagent_runtime/agent.py",
+        "backend/packages/runtime/src/aiagent_runtime/adapter.py"
+      ],
+      "adapter_implementation": "DeepAgentsRuntime in aiagent_runtime/adapter.py wraps create_deep_agent with GatewayChatModel, ToolGateway, and StrictSerializer",
+      "transport_connection": "In-process Python library; all model/tool I/O routed over internal RPC to LLMGateway/ToolGateway",
+      "production_execution_path": "aiagent_runtime.worker:build_from_env() -> DeepAgentsRuntime -> create_deep_agent()",
+      "fallback_behavior": "Fail-closed; no alternate agent loop fallback",
+      "feature_flag": "None (always active in runtime worker)",
+      "real_tests": [
+        "backend/tests/test_r2_actual_integration_pg.py",
+        "backend/tests/test_combined_surface.py",
+        "backend/tests/test_gateways.py",
+        "backend/tests/test_device_executor_and_routes.py"
+      ],
+      "upstream_compat_verified": true,
+      "unimplemented_adopted_capabilities": [],
+      "intentionally_excluded_capabilities": [
+        "GeneralPurposeSubagentProfile (disabled: enabled=False)",
+        "Direct host shell execution",
+        "Direct host filesystem access outside virtual CompositeBackend",
+        "Direct provider API calls bypassing LLMGateway"
+      ],
+      "license_and_maintenance": "MIT (LangChain / DeepAgents); pinned exact version 0.7.34",
+      "branch_status": "ON_MAIN",
+      "verdict": "REAL_INTEGRATED"
+    },
+    {
+      "oss_name": "LangGraph & langgraph-checkpoint-postgres",
+      "spec_adoption_status": "ADOPTED_REQUIRED",
+      "purpose": "Durable graph execution, human-in-the-loop interrupts (interrupt/Command), and PostgreSQL-backed derived checkpoint cache",
+      "planned_capabilities": [
+        "Graph execution & interrupt/resume via langgraph.types.interrupt and Command",
+        "AsyncPostgresSaver derived checkpoint persistence on dedicated PG schema",
+        "StrictSerializer rejecting unsafe pickle/untrusted blobs"
+      ],
+      "declared_dependency_version": "langgraph==1.2.20, langgraph-checkpoint-postgres==3.2.0 (backend/packages/runtime/pyproject.toml)",
+      "in_lockfile": "backend/uv.lock: langgraph==1.2.20, langgraph-checkpoint==4.3.1, langgraph-checkpoint-postgres==3.2.0",
+      "docker_image_or_binary": "Included in runtime and all Docker images",
+      "import_or_launch_sites": [
+        "backend/packages/runtime/src/aiagent_runtime/adapter.py (AsyncPostgresSaver, GraphInterrupt, Command)",
+        "backend/packages/runtime/src/aiagent_runtime/agent.py (interrupt)"
+      ],
+      "adapter_implementation": "DeepAgentsRuntime initializes AsyncPostgresSaver(self.pool, serde=StrictSerializer()) without calling setup() (migrations own DDL)",
+      "transport_connection": "psycopg_pool AsyncConnectionPool -> PostgreSQL (AIAGENT_CHECKPOINTER_DSN)",
+      "production_execution_path": "aiagent_runtime.worker:build_from_env() -> DeepAgentsRuntime.open() -> AsyncPostgresSaver",
+      "fallback_behavior": "On DerivedStateMismatch or CheckpointRejected, discards derived LangGraph cache and rebuilds from canonical Checkpoint HEAD",
+      "feature_flag": "None (required in runtime worker)",
+      "real_tests": [
+        "backend/tests/test_runtime_faults.py",
+        "backend/tests/test_db_migrations.py",
+        "backend/tests/test_r2_actual_integration_pg.py"
+      ],
+      "upstream_compat_verified": true,
+      "unimplemented_adopted_capabilities": [],
+      "intentionally_excluded_capabilities": [
+        "LangGraph Store as authoritative memory (PostgreSQL canonical memory tables remain SoT)",
+        "AsyncPostgresSaver.setup() runtime DDL",
+        "Default pickle/unrestricted serde"
+      ],
+      "license_and_maintenance": "MIT (LangChain Inc.); pinned exact versions",
+      "branch_status": "ON_MAIN",
+      "verdict": "REAL_INTEGRATED"
+    },
+    {
+      "oss_name": "Mem0 (mem0ai)",
+      "spec_adoption_status": "ADOPTED_OPTIONAL",
+      "purpose": "Narrowly scoped semantic ranking/adapter layer over canonical PostgreSQL+pgvector memory (strictly non-authoritative)",
+      "planned_capabilities": [
+        "Semantic embedding/vector scoring via mem0 base contracts (EmbeddingBase, VectorStoreBase, OutputData, score_and_rank)",
+        "Strict telemetry neutralization (MEM0_TELEMETRY=false)",
+        "Production activation gate (ProductionMem0ActivationContext)"
+      ],
+      "declared_dependency_version": "mem0ai==2.2.1 (backend/packages/memory/pyproject.toml)",
+      "in_lockfile": "backend/uv.lock: mem0ai==2.2.1",
+      "docker_image_or_binary": "Included in api, runtime, and all Docker images via aiagent-memory",
+      "import_or_launch_sites": [
+        "backend/packages/memory/src/aiagent_memory/mem0_adapter.py"
+      ],
+      "adapter_implementation": "Lazy import of mem0.embeddings.base.EmbeddingBase, mem0.vector_stores.base.VectorStoreBase, OutputData, score_and_rank with telemetry hooks neutralized and PG/pgvector backend injection",
+      "transport_connection": "In-process Python adapter calling local PG+pgvector store and LLMGateway embeddings",
+      "production_execution_path": "Gated behind AIAGENT_MEMORY_SEMANTIC_ENABLED=1 AND ProductionMem0ActivationContext validation in production",
+      "fallback_behavior": "Default-OFF (AIAGENT_MEMORY_SEMANTIC_ENABLED=0); falls back cleanly to canonical PostgreSQL lexical/structured memory retrieval",
+      "feature_flag": "AIAGENT_MEMORY_SEMANTIC_ENABLED (default 0; hard-off in production unless activation gates pass)",
+      "real_tests": [
+        "backend/packages/memory/tests/test_mem0_semantic_unit.py",
+        "backend/tests/test_mem0_gateway_and_pg.py",
+        "backend/tests/test_r3_mem0_and_autonomy_pg.py",
+        "backend/tests/test_docker_first_optimization.py"
+      ],
+      "upstream_compat_verified": true,
+      "unimplemented_adopted_capabilities": [],
+      "intentionally_excluded_capabilities": [
+        "Mem0 autonomous add/update/delete mutation loop",
+        "SQLiteManager history database",
+        "Qdrant or external vector DB backends",
+        "Direct LLM/embedding provider API calls",
+        "Mem0 telemetry / PostHog reporting"
+      ],
+      "license_and_maintenance": "Apache-2.0 (Mem0 AI); pinned exact version 2.2.1",
+      "branch_status": "ON_MAIN",
+      "verdict": "REAL_INTEGRATED"
+    },
+    {
+      "oss_name": "Jev Browser (jev-browser)",
+      "spec_adoption_status": "EXPERIMENTAL",
+      "purpose": "Advisory browser action proposal engine for Playwright browser automation",
+      "planned_capabilities": [
+        "Advisory action proposal generation from page state via jev-browser",
+        "Fail-closed filtering of advisory proposals before execution"
+      ],
+      "declared_dependency_version": "NONE (absent from all pyproject.toml and Cargo.toml)",
+      "in_lockfile": "NONE",
+      "docker_image_or_binary": "NONE (absent from Dockerfile and Dockerfile.cell)",
+      "import_or_launch_sites": [
+        "backend/packages/browser/src/aiagent_browser/jev_adapter.py",
+        "backend/packages/browser/src/aiagent_browser/service.py:35,135"
+      ],
+      "adapter_implementation": "JevAdvisoryAdapter (87 lines) is a pure-Python allowlist filter over caller-supplied list[ActionProposal]; contains zero jev-browser SDK, CLI, or IPC calls",
+      "transport_connection": "NONE",
+      "production_execution_path": "Instantiated in BrowserService.__init__ as self._jev_adapter, disabled by default (AIAGENT_JEV_ADAPTER_ENABLED=0); never talks to jev-browser",
+      "fallback_behavior": "Returns empty proposal list / bypasses advisory filtering when disabled",
+      "feature_flag": "AIAGENT_JEV_ADAPTER_ENABLED (default 0)",
+      "real_tests": [
+        "backend/packages/browser/tests/test_wave4_browser_completion.py (unit-tests Python filter only, no upstream jev-browser)"
+      ],
+      "upstream_compat_verified": false,
+      "unimplemented_adopted_capabilities": [
+        "Upstream jev-browser binary/library installation",
+        "Live DOM/page-state proposal generation from jev-browser",
+        "Transport/IPC between BrowserService and jev-browser"
+      ],
+      "intentionally_excluded_capabilities": [
+        "Direct unapproved execution of advisory actions without BrowserService policy checks"
+      ],
+      "license_and_maintenance": "External experimental OSS; not vendored or locked",
+      "branch_status": "ON_MAIN",
+      "verdict": "ADAPTER_WITHOUT_UPSTREAM"
+    },
+    {
+      "oss_name": "Lightpanda",
+      "spec_adoption_status": "EXPERIMENTAL",
+      "purpose": "Lightweight headless browser engine for fast web extraction without full Chromium overhead",
+      "planned_capabilities": [
+        "Headless page fetch/render via Lightpanda CDP/CLI",
+        "Fallback to Playwright/Chromium on failure or incompatibility"
+      ],
+      "declared_dependency_version": "NONE (external binary expected on PATH)",
+      "in_lockfile": "NONE",
+      "docker_image_or_binary": "NONE (absent from Dockerfile and Dockerfile.cell)",
+      "import_or_launch_sites": [
+        "backend/packages/web_extraction/src/aiagent_web_extraction/search_and_adapters.py"
+      ],
+      "adapter_implementation": "LightpandaAdapter only implements probe() via shutil.which('lightpanda'); zero subprocess launch, CDP connection, or page fetch logic",
+      "transport_connection": "NONE",
+      "production_execution_path": "Not wired into any live fetch/extraction execution path; feature flag default-OFF",
+      "fallback_behavior": "probe() returns available=False; extraction stays on httpx/lxml/Playwright",
+      "feature_flag": "AIAGENT_LIGHTPANDA_ENABLED (default 0)",
+      "real_tests": [
+        "backend/packages/browser/tests/test_wave4_browser_completion.py (tests probe() flag/which check only)"
+      ],
+      "upstream_compat_verified": false,
+      "unimplemented_adopted_capabilities": [
+        "Lightpanda binary provisioning in Docker/Cell image",
+        "CDP or subprocess execution to fetch/render pages",
+        "Integration with web_extraction pipeline"
+      ],
+      "intentionally_excluded_capabilities": [
+        "Replacing Playwright for authenticated or interactive browser sessions"
+      ],
+      "license_and_maintenance": "AGPL-3.0 (Lightpanda); not installed or locked",
+      "branch_status": "ON_MAIN",
+      "verdict": "ADAPTER_WITHOUT_UPSTREAM"
+    },
+    {
+      "oss_name": "Scrapling",
+      "spec_adoption_status": "ADOPTED_OPTIONAL",
+      "purpose": "Adaptive HTML/DOM scraping and resilient selector extraction for web extraction pipeline",
+      "planned_capabilities": [
+        "Adaptive CSS/XPath element relocation on DOM drift",
+        "Structured web page extraction adapter"
+      ],
+      "declared_dependency_version": "NONE (absent from backend/packages/web_extraction/pyproject.toml)",
+      "in_lockfile": "NONE",
+      "docker_image_or_binary": "NONE",
+      "import_or_launch_sites": [
+        "backend/packages/web_extraction/src/aiagent_web_extraction/search_and_adapters.py"
+      ],
+      "adapter_implementation": "ScraplingAdapter only exposes enabled flag (AIAGENT_SCRAPLING_ENABLED=0) and static compare_with_baseline() arithmetic; zero scrapling import or execution. Actual HTML parsing uses lxml + beautifulsoup4 + cssselect",
+      "transport_connection": "NONE",
+      "production_execution_path": "Never executed; web_extraction uses lxml/beautifulsoup4/cssselect",
+      "fallback_behavior": "Baseline lxml/bs4/cssselect extractor is always active",
+      "feature_flag": "AIAGENT_SCRAPLING_ENABLED (default 0)",
+      "real_tests": [
+        "backend/packages/browser/tests/test_wave4_browser_completion.py (tests flag & arithmetic helper only)"
+      ],
+      "upstream_compat_verified": false,
+      "unimplemented_adopted_capabilities": [
+        "scrapling package dependency and import",
+        "Adaptive selector matching via Scrapling Adaptor/Fetcher"
+      ],
+      "intentionally_excluded_capabilities": [
+        "Scrapling stealth/anti-bot bypass fetchers (all egress must go through Sentinel)"
+      ],
+      "license_and_maintenance": "BSD-3-Clause (D4Vinci/Scrapling); not declared or locked",
+      "branch_status": "ON_MAIN",
+      "verdict": "ADAPTER_WITHOUT_UPSTREAM"
+    },
+    {
+      "oss_name": "SearXNG",
+      "spec_adoption_status": "ADOPTED_REQUIRED",
+      "purpose": "Self-hosted metasearch engine providing JSON web search results behind Sentinel egress",
+      "planned_capabilities": [
+        "HTTP JSON search query execution (?q=...&format=json) via Sentinel",
+        "Result normalization, secret redaction, and UNTRUSTED_SEARCH_RESULTS tagging",
+        "Self-hosted deployment option in Docker Compose"
+      ],
+      "declared_dependency_version": "External HTTP service (queried via httpx==0.28.1)",
+      "in_lockfile": "NONE (external service)",
+      "docker_image_or_binary": "ABSENT from deploy/compose/compose.yaml (no searxng service container defined)",
+      "import_or_launch_sites": [
+        "backend/packages/gateways/src/aiagent_gateways/web_fetch.py (SearchRouterExecutor)",
+        "backend/packages/gateways/src/aiagent_gateways/executors.py:335"
+      ],
+      "adapter_implementation": "SearchRouterExecutor in web_fetch.py implements real SearXNG JSON API client over safe_http_get + Sentinel proxy",
+      "transport_connection": "HTTPS/HTTP GET to AIAGENT_SEARCH_URL via Sentinel Trusted Egress Proxy",
+      "production_execution_path": "executors.py registers SearchRouterExecutor when AIAGENT_SEARCH_URL is set (AIAGENT_SEARCH_BACKEND defaults to 'searxng')",
+      "fallback_behavior": "Search tool unavailable unless AIAGENT_SEARCH_URL is configured (or switched to brave backend)",
+      "feature_flag": "AIAGENT_SEARCH_BACKEND=searxng (default), AIAGENT_SEARCH_URL",
+      "real_tests": [
+        "backend/tests/test_phase5_integration.py",
+        "backend/packages/intelligence/tests/test_api_and_gateway_integration.py",
+        "backend/packages/intelligence/tests/test_decision_risk_and_radar.py"
+      ],
+      "upstream_compat_verified": true,
+      "unimplemented_adopted_capabilities": [
+        "Out-of-the-box SearXNG service definition in deploy/compose/compose.yaml"
+      ],
+      "intentionally_excluded_capabilities": [
+        "Unproxied direct internet search bypassing Sentinel"
+      ],
+      "license_and_maintenance": "AGPL-3.0 (SearXNG); external container service",
+      "branch_status": "ON_MAIN",
+      "verdict": "PARTIALLY_INTEGRATED"
+    },
+    {
+      "oss_name": "Brave Web Search API",
+      "spec_adoption_status": "ADOPTED_OPTIONAL",
+      "purpose": "Managed web search API fallback/alternative to SearXNG behind Sentinel egress",
+      "planned_capabilities": [
+        "Brave Web Search REST API (?q=...&count=10 with X-Subscription-Token header)",
+        "Response parsing of data['web']['results'] and UNTRUSTED_SEARCH_RESULTS boundary"
+      ],
+      "declared_dependency_version": "External HTTPS API (queried via httpx==0.28.1)",
+      "in_lockfile": "NONE (external API)",
+      "docker_image_or_binary": "N/A (external SaaS API)",
+      "import_or_launch_sites": [
+        "backend/packages/gateways/src/aiagent_gateways/web_fetch.py:622-652 (SearchRouterExecutor)"
+      ],
+      "adapter_implementation": "SearchRouterExecutor supports backend_kind='brave' with X-Subscription-Token header and web.results parsing over Sentinel",
+      "transport_connection": "HTTPS GET via Sentinel Trusted Egress Proxy",
+      "production_execution_path": "Enabled when AIAGENT_SEARCH_BACKEND=brave, AIAGENT_SEARCH_URL, and API key secret are configured",
+      "fallback_behavior": "Requires explicit env configuration; no automatic runtime failover from SearXNG to Brave",
+      "feature_flag": "AIAGENT_SEARCH_BACKEND=brave",
+      "real_tests": [
+        "backend/packages/intelligence/tests/test_decision_risk_and_radar.py"
+      ],
+      "upstream_compat_verified": true,
+      "unimplemented_adopted_capabilities": [],
+      "intentionally_excluded_capabilities": [
+        "Brave AI summarizer / direct unproxied calls"
+      ],
+      "license_and_maintenance": "Commercial API (Brave Software); API key external gate",
+      "branch_status": "ON_MAIN",
+      "verdict": "REAL_INTEGRATED"
+    },
+    {
+      "oss_name": "DeckCraft MCP",
+      "spec_adoption_status": "ADOPTED_OPTIONAL",
+      "purpose": "Exchangeable headless MCP presentation/PPTX renderer with SHA-256 binary pinning and isolated execution",
+      "planned_capabilities": [
+        "SHA-256 pinned headless DeckCraft CLI/MCP worker launch",
+        "JSON-RPC slide deck rendering to PPTX",
+        "Fail-closed fallback to python-pptx when unconfigured"
+      ],
+      "declared_dependency_version": "NONE (external binary via AIAGENT_DECKCRAFT_MCP_BIN + AIAGENT_DECKCRAFT_MCP_SHA256)",
+      "in_lockfile": "NONE",
+      "docker_image_or_binary": "ABSENT from deploy/docker/Dockerfile and Dockerfile.cell",
+      "import_or_launch_sites": [
+        "backend/packages/artifact_generation/src/aiagent_artifact_generation/renderers.py:284-465 (DeckCraftSlotRenderer)",
+        "backend/packages/artifact_generation/src/aiagent_artifact_generation/versioning_and_deckcraft.py:29-48"
+      ],
+      "adapter_implementation": "DeckCraftSlotRenderer implements real SHA-256 verification and JSON-RPC subprocess protocol; PythonPptxDeckRenderer handles active rendering",
+      "transport_connection": "Local stdio JSON-RPC to pinned binary (when provisioned)",
+      "production_execution_path": "Fails closed when AIAGENT_DECKCRAFT_MCP_BIN/SHA256/ISOLATED are unset; active backend in production images is always python-pptx",
+      "fallback_behavior": "Explicitly reports deckcraftReady=False and falls back to PythonPptxDeckRenderer (python-pptx==1.0.2)",
+      "feature_flag": "AIAGENT_DECKCRAFT_MCP_BIN, AIAGENT_DECKCRAFT_MCP_SHA256, AIAGENT_DECKCRAFT_ISOLATED=1",
+      "real_tests": [
+        "backend/packages/artifact_generation/tests/test_artifact_generation.py",
+        "backend/packages/artifact_generation/tests/test_wave5_integrations_completion.py",
+        "backend/tests/test_wave9_e2e_acceptance.py (tested with fake local script, not upstream DeckCraft binary)"
+      ],
+      "upstream_compat_verified": false,
+      "unimplemented_adopted_capabilities": [
+        "Pre-provisioned pinned DeckCraft binary in Docker/Cell image",
+        "Upstream DeckCraft MCP live compatibility test"
+      ],
+      "intentionally_excluded_capabilities": [
+        "Unverified / unpinned runtime download of DeckCraft"
+      ],
+      "license_and_maintenance": "External OSS MCP server; no pinned binary artifact in repo",
+      "branch_status": "ON_MAIN",
+      "verdict": "PARTIALLY_INTEGRATED"
+    },
+    {
+      "oss_name": "SCIP (Sourcegraph Code Intelligence Protocol & scip-python)",
+      "spec_adoption_status": "ADOPTED_REQUIRED",
+      "purpose": "Precise symbol indexing, cross-file navigation, and impact analysis for AI software development workflows (DEV-13)",
+      "planned_capabilities": [
+        "Official scip.proto Protobuf decoding in resource-bounded worker subprocess",
+        "Symbol definition/reference navigation and impact analysis",
+        "Pre-provisioned scip-python (0.6.8) indexer execution in Cell container"
+      ],
+      "declared_dependency_version": "protobuf==6.33.6 (backend/packages/development/pyproject.toml); scip-python==0.6.8 referenced in indexer_recipe.py",
+      "in_lockfile": "backend/uv.lock: protobuf==6.33.6 (scip-python NOT in any lockfile)",
+      "docker_image_or_binary": "ABSENT from deploy/docker/Dockerfile.cell (neither /usr/local/bin/node nor /usr/local/lib/scip-python/index.js is installed)",
+      "import_or_launch_sites": [
+        "backend/packages/development/src/aiagent_development/code_intelligence/scip_pb2.py",
+        "backend/packages/development/src/aiagent_development/code_intelligence/scip_decode_worker.py",
+        "backend/packages/development/src/aiagent_development/code_intelligence/scip_navigation.py",
+        "backend/packages/development/src/aiagent_development/code_intelligence/indexer_recipe.py"
+      ],
+      "adapter_implementation": "Complete Protobuf decoder (scip_decode_worker.py with RLIMIT_AS/CPU), scip_navigation.py, impact.py, and fixed argv recipe in indexer_recipe.py",
+      "transport_connection": "Subprocess isolation for decode worker; Cell execution expected for scip-python indexing",
+      "production_execution_path": "Decoding pre-generated .scip files works; live indexing in shipped Dockerfile.cell fails because Node + scip-python are not installed",
+      "fallback_behavior": "Fail-closed on missing/writable toolchain paths",
+      "feature_flag": "None (DEV-13 code intelligence pipeline)",
+      "real_tests": [
+        "backend/packages/development/tests/test_code_intelligence_scip.py",
+        "backend/packages/development/tests/test_code_intelligence_recipe.py",
+        "backend/packages/development/tests/test_code_intelligence_capture.py",
+        "backend/packages/development/tests/test_code_intelligence_scip_ranges.py"
+      ],
+      "upstream_compat_verified": true,
+      "unimplemented_adopted_capabilities": [
+        "Pre-provisioned Node.js + scip-python 0.6.8 installation in deploy/docker/Dockerfile.cell"
+      ],
+      "intentionally_excluded_capabilities": [
+        "Runtime npm/pip installation of SCIP indexers inside sandbox"
+      ],
+      "license_and_maintenance": "Apache-2.0 (Sourcegraph scip / scip-python); decoder pinned, indexer binary missing from image",
+      "branch_status": "ON_MAIN",
+      "verdict": "PARTIALLY_INTEGRATED"
+    },
+    {
+      "oss_name": "ntlint (noul-testlint 0.1.1)",
+      "spec_adoption_status": "ADOPTED_OPTIONAL",
+      "purpose": "Static test-quality linter for AI-generated tests in development workflows (DEV-15)",
+      "planned_capabilities": [
+        "Read-only Cell toolchain measurement of noul-testlint 0.1.1",
+        "Test-lint report parsing, disclosure, and adaptive testing integration",
+        "Gateway/Cell execution behind ToolGateway"
+      ],
+      "declared_dependency_version": "NONE in package manifests (NTLINT_VERSION='0.1.1' hardcoded in ntlint_recipe.py)",
+      "in_lockfile": "NONE",
+      "docker_image_or_binary": "ABSENT from deploy/docker/Dockerfile.cell (neither /usr/local/bin/node nor /usr/local/lib/aiagent-ntlint is installed)",
+      "import_or_launch_sites": [
+        "backend/packages/development/src/aiagent_development/ntlint_toolchain.py",
+        "backend/packages/development/src/aiagent_development/ntlint_recipe.py",
+        "backend/packages/development/src/aiagent_development/ntlint_report.py",
+        "backend/packages/gateways/src/aiagent_gateways/ntlint_provider.py"
+      ],
+      "adapter_implementation": "Full recipe/report/disclosure/toolchain measurement modules exist, BUT ntlint_provider.py explicitly documents it is NOT registered with ToolGateway or a Cell and Sentinel refuses its ToolSpec",
+      "transport_connection": "Unwired (no ToolGateway registration or Cell execution)",
+      "production_execution_path": "Not reachable in production: unregistered in ToolGateway, no Sentinel egress destination, and noul-testlint absent from Dockerfile.cell",
+      "fallback_behavior": "Fail-closed; development workflow runs without ntlint execution",
+      "feature_flag": "None (internal building block only)",
+      "real_tests": [
+        "backend/packages/development/tests/test_ntlint_recipe.py",
+        "backend/packages/development/tests/test_ntlint_adaptive_testing.py",
+        "backend/packages/development/tests/test_ntlint_dry_run.py",
+        "backend/tests/test_ntlint_provider.py (32 test files using synthetic fixtures/reports, zero live noul-testlint binary runs)"
+      ],
+      "upstream_compat_verified": false,
+      "unimplemented_adopted_capabilities": [
+        "Pre-provisioned Node.js + noul-testlint 0.1.1 in Dockerfile.cell",
+        "Registration of ntlint_provider with ToolGateway and Cell execution path"
+      ],
+      "intentionally_excluded_capabilities": [
+        "Runtime npm download of noul-testlint",
+        "Network egress during linting"
+      ],
+      "license_and_maintenance": "External npm package (noul-testlint 0.1.1); not locked or packaged in image",
+      "branch_status": "ON_MAIN",
+      "verdict": "PARTIALLY_INTEGRATED"
+    },
+    {
+      "oss_name": "fastsh (Native Device Exec — selective Rust derivation)",
+      "spec_adoption_status": "ADOPTED_REQUIRED",
+      "purpose": "High-performance native process execution, read-only workspace builtins, workspace cache, and DAG batch executor in device-client",
+      "planned_capabilities": [
+        "Native process runner without shell injection (Unix/Windows)",
+        "Typed read-only workspace builtins (fs_ops, search, text_ops, diff) using cap-std, grep-searcher, ignore",
+        "WorkspacePathFence, symlink/reparse verification, and DAG batch execution"
+      ],
+      "declared_dependency_version": "Native Rust crate aiagent-device-exec (device-client/crates/device-exec/Cargo.toml) using cap-std, grep-searcher, ignore",
+      "in_lockfile": "device-client/Cargo.lock: cap-std==4.0.3, grep-searcher==0.1.18, ignore==0.4.35",
+      "docker_image_or_binary": "Compiled directly into device-client native binary (PR #170 merged)",
+      "import_or_launch_sites": [
+        "device-client/crates/device-exec/src/lib.rs",
+        "device-client/crates/device-exec/src/runner.rs",
+        "device-client/crates/device-exec/src/unix_runner.rs",
+        "device-client/crates/device-exec/src/batch.rs"
+      ],
+      "adapter_implementation": "Selective fastsh-derived pure-Rust implementation inside aiagent-device-exec (intentionally not wrapping an external fastsh CLI binary)",
+      "transport_connection": "In-process Rust crate invoked by device-client",
+      "production_execution_path": "device-client -> aiagent-device-exec::execute_native_operation / execute_batch",
+      "fallback_behavior": "Fail-closed on path fence or executable pin violation",
+      "feature_flag": "None (always compiled into device-client)",
+      "real_tests": [
+        "device-client/crates/device-exec unit & integration tests (Rust cargo test)"
+      ],
+      "upstream_compat_verified": true,
+      "unimplemented_adopted_capabilities": [],
+      "intentionally_excluded_capabilities": [
+        "Arbitrary shell scripting / upstream fastsh interactive shell features",
+        "External fastsh binary dependency"
+      ],
+      "license_and_maintenance": "First-party Rust implementation inspired by fastsh patterns (MIT/Apache-2.0 deps)",
+      "branch_status": "ON_MAIN",
+      "verdict": "REPLACED_EQUIVALENT"
+    },
+    {
+      "oss_name": "TwiFork (PawiX25/twifork)",
+      "spec_adoption_status": "ADOPTED_OPTIONAL",
+      "purpose": "Primary non-API X/Twitter read provider in X Connector 2.0 (dual-provider architecture)",
+      "planned_capabilities": [
+        "Read-only X/Twitter timeline/search/user retrieval via TwiFork",
+        "Dual-provider failover with twscrape and Official X API"
+      ],
+      "declared_dependency_version": "NONE on main HEAD 64cc9948 (implemented in open PR #172)",
+      "in_lockfile": "NONE on main HEAD 64cc9948",
+      "docker_image_or_binary": "NONE on main HEAD 64cc9948",
+      "import_or_launch_sites": [],
+      "adapter_implementation": "0 occurrences on main HEAD 64cc9948; full integration exists on open PR #172 (head 34a20a58, 92 files, migration 0067)",
+      "transport_connection": "NONE on main (PR #172 routes through Sentinel egress)",
+      "production_execution_path": "Not present on main",
+      "fallback_behavior": "N/A on main",
+      "feature_flag": "N/A on main (X Connector 2.0 in PR #172)",
+      "real_tests": [],
+      "upstream_compat_verified": false,
+      "unimplemented_adopted_capabilities": [
+        "Merge and internal integration unblock of PR #172 (currently X_CONNECTOR_BLOCKED_INTERNAL_INTEGRATION)"
+      ],
+      "intentionally_excluded_capabilities": [
+        "Write/posting mutations via unofficial scrapers"
+      ],
+      "license_and_maintenance": "External OSS (PawiX25/twifork); pending PR #172",
+      "branch_status": "IN_OPEN_PR",
+      "verdict": "IN_OPEN_PR"
+    },
+    {
+      "oss_name": "twscrape",
+      "spec_adoption_status": "ADOPTED_OPTIONAL",
+      "purpose": "Secondary fallback X/Twitter read provider in X Connector 2.0",
+      "planned_capabilities": [
+        "Secondary read-only X/Twitter scraping fallback behind TwiFork",
+        "Account-pool/session-managed query execution via Sentinel"
+      ],
+      "declared_dependency_version": "NONE on main HEAD 64cc9948 (implemented in open PR #172)",
+      "in_lockfile": "NONE on main HEAD 64cc9948",
+      "docker_image_or_binary": "NONE on main HEAD 64cc9948",
+      "import_or_launch_sites": [],
+      "adapter_implementation": "0 occurrences on main HEAD 64cc9948; exists on open PR #172 (head 34a20a58)",
+      "transport_connection": "NONE on main",
+      "production_execution_path": "Not present on main",
+      "fallback_behavior": "N/A on main",
+      "feature_flag": "N/A on main",
+      "real_tests": [],
+      "upstream_compat_verified": false,
+      "unimplemented_adopted_capabilities": [
+        "Merge and integration of PR #172"
+      ],
+      "intentionally_excluded_capabilities": [
+        "Write/posting actions"
+      ],
+      "license_and_maintenance": "MIT (vladkens/twscrape); pending PR #172",
+      "branch_status": "IN_OPEN_PR",
+      "verdict": "IN_OPEN_PR"
+    },
+    {
+      "oss_name": "Playwright Python + Chromium",
+      "spec_adoption_status": "ADOPTED_REQUIRED",
+      "purpose": "Sandboxed headless browser automation, live observation, DOM privacy gating, and Cell browser debugging",
+      "planned_capabilities": [
+        "Headless Chromium launch with chromium_sandbox=True",
+        "Tenant-isolated BrowserContext reuse and idle Chromium reaping",
+        "DOM privacy gate, bounded JPEG screenshots, and strict locator actions"
+      ],
+      "declared_dependency_version": "playwright>=1.55,<2 (backend/packages/browser/pyproject.toml); playwright==1.65.0 (deploy/docker/Dockerfile.cell)",
+      "in_lockfile": "backend/uv.lock: playwright==1.65.0",
+      "docker_image_or_binary": "Installed with Chromium at /opt/pw-browsers in gateways, all, and cell Docker images (verified by deploy/docker/build.sh)",
+      "import_or_launch_sites": [
+        "backend/packages/browser/src/aiagent_browser/worker.py (PlaywrightBrowserWorker)",
+        "backend/packages/sandbox/src/aiagent_sandbox/browser_debug_worker.py"
+      ],
+      "adapter_implementation": "PlaywrightBrowserWorker owns all BrowserContext/Page handles; never exposes raw Playwright objects to agents",
+      "transport_connection": "Local Playwright Node driver -> Chromium CDP",
+      "production_execution_path": "gateways / cell -> PlaywrightBrowserWorker -> async_playwright().start() -> chromium.launch()",
+      "fallback_behavior": "Fail-closed with BROWSER_START_BLOCKED error code if Chromium binary/sandbox is unavailable",
+      "feature_flag": "INSTALL_BROWSER=1 (Docker build arg); AIAGENT_BROWSER_CHROMIUM_EXECUTABLE",
+      "real_tests": [
+        "backend/packages/browser/tests/test_playwright_fixture.py",
+        "backend/packages/browser/tests/test_live_observation.py",
+        "backend/tests/test_browser_integration.py",
+        "backend/tests/test_browser_observe_api.py"
+      ],
+      "upstream_compat_verified": true,
+      "unimplemented_adopted_capabilities": [],
+      "intentionally_excluded_capabilities": [
+        "Agent-facing raw Playwright Page/Locator handles",
+        "Non-Chromium engines (Firefox/WebKit)",
+        "Unproxied arbitrary network egress outside Sentinel"
+      ],
+      "license_and_maintenance": "Apache-2.0 (Microsoft); locked 1.65.0",
+      "branch_status": "ON_MAIN",
+      "verdict": "REAL_INTEGRATED"
+    },
+    {
+      "oss_name": "Official MCP Python SDK (mcp)",
+      "spec_adoption_status": "ADOPTED_REQUIRED",
+      "purpose": "Streamable HTTP Model Context Protocol client transport routed strictly through Sentinel egress",
+      "planned_capabilities": [
+        "MCP ClientSession over Streamable HTTP (streamable_http_client)",
+        "Custom httpx2 client bound to EgressHttpTransport (Sentinel)",
+        "Tool discovery and bounded tool invocation"
+      ],
+      "declared_dependency_version": "mcp==2.3.0, httpx2>=2.16,<3 (backend/packages/mcp_adapter/pyproject.toml)",
+      "in_lockfile": "backend/uv.lock: mcp==2.3.0, httpx2==2.16.0",
+      "docker_image_or_binary": "Included in gateways and all Docker images",
+      "import_or_launch_sites": [
+        "backend/packages/mcp_adapter/src/aiagent_mcp_adapter/sdk_transport.py",
+        "backend/packages/gateways/src/aiagent_gateways/mcp_executor.py"
+      ],
+      "adapter_implementation": "sdk_transport.py wraps mcp.ClientSession and streamable_http_client with Sentinel-enforced EgressHttpTransport",
+      "transport_connection": "Streamable HTTP (HTTPS) through Sentinel Trusted Egress Proxy",
+      "production_execution_path": "executors.py -> mcp_from_env() -> McpExecutor -> sdk_transport.py -> mcp.ClientSession",
+      "fallback_behavior": "Fail-closed if MCP server not registered or Sentinel denies egress",
+      "feature_flag": "Configured MCP server endpoints in DB/env",
+      "real_tests": [
+        "backend/packages/mcp_adapter/tests/ (36 test files across backend referencing MCP)"
+      ],
+      "upstream_compat_verified": true,
+      "unimplemented_adopted_capabilities": [],
+      "intentionally_excluded_capabilities": [
+        "MCP stdio transport (blocked in backend gateways for sandbox isolation)",
+        "MCP sampling (server-initiated LLM calls)",
+        "MCP roots & elicitation",
+        "Untrusted server-supplied instructions injected into system prompt"
+      ],
+      "license_and_maintenance": "MIT (Model Context Protocol / Anthropic); pinned 2.3.0",
+      "branch_status": "ON_MAIN",
+      "verdict": "REAL_INTEGRATED"
+    },
+    {
+      "oss_name": "Tesseract OCR",
+      "spec_adoption_status": "ADOPTED_REQUIRED",
+      "purpose": "Local offline OCR engine for scanned PDF pages and image attachments (multimodal intake 15-01)",
+      "planned_capabilities": [
+        "Local stdin/stdout TSV OCR extraction with bounding boxes and confidence scores",
+        "Multi-language OCR (e.g. jpn+eng) with timeout and output-size bounds"
+      ],
+      "declared_dependency_version": "NONE (invokes system binary 'tesseract' via subprocess; pytesseract not used)",
+      "in_lockfile": "NONE",
+      "docker_image_or_binary": "ABSENT from deploy/docker/Dockerfile and Dockerfile.cell (tesseract-ocr apt package not installed)",
+      "import_or_launch_sites": [
+        "backend/packages/multimodal/src/aiagent_multimodal/ocr/tesseract.py",
+        "backend/packages/multimodal/src/aiagent_multimodal/parsers/image.py:209",
+        "backend/packages/multimodal/src/aiagent_multimodal/parsers/pdf.py:269"
+      ],
+      "adapter_implementation": "TesseractOcr runs subprocess.run(['tesseract', 'stdin', 'stdout', '-l', languages, '--psm', '6', 'tsv']) and parses TSV regions",
+      "transport_connection": "Local subprocess stdin/stdout",
+      "production_execution_path": "ImageParser / PdfParser -> TesseractOcr() -> raises TesseractUnavailable('tesseract binary is not installed') in production Docker images",
+      "fallback_behavior": "Catches TesseractUnavailable and degrades with warning (no OCR text extracted)",
+      "feature_flag": "Policy-gated OCR activation in ParseInput",
+      "real_tests": [],
+      "upstream_compat_verified": false,
+      "unimplemented_adopted_capabilities": [
+        "Install tesseract-ocr (and language packs e.g. tesseract-ocr-jpn, tesseract-ocr-eng) in Dockerfile",
+        "Automated integration tests exercising TesseractOcr"
+      ],
+      "intentionally_excluded_capabilities": [
+        "Cloud OCR APIs bypassing local privacy boundary"
+      ],
+      "license_and_maintenance": "Apache-2.0 (Tesseract OCR); system binary missing from container",
+      "branch_status": "ON_MAIN",
+      "verdict": "PARTIALLY_INTEGRATED"
+    },
+    {
+      "oss_name": "pdfplumber",
+      "spec_adoption_status": "ADOPTED_REQUIRED",
+      "purpose": "Native PDF text and table extraction with bounding-box provenance (multimodal intake 15-01)",
+      "planned_capabilities": [
+        "Native PDF text block extraction with normalized bboxes",
+        "PDF table extraction after active-content preflight"
+      ],
+      "declared_dependency_version": "Optional extra pdf = ['pdfplumber>=0.11.10,<0.12'] (backend/packages/multimodal/pyproject.toml)",
+      "in_lockfile": "backend/uv.lock: pdfplumber==0.11.11",
+      "docker_image_or_binary": "OMITTED from production Docker images: deploy/docker/Dockerfile:23 runs uv export without --extra pdf",
+      "import_or_launch_sites": [
+        "backend/packages/multimodal/src/aiagent_multimodal/parsers/pdf.py:94,117"
+      ],
+      "adapter_implementation": "PdfParser lazily imports pdfplumber inside parse() after preflight_pdf(); degrades when ImportError occurs",
+      "transport_connection": "In-process Python library",
+      "production_execution_path": "In production Docker containers, import pdfplumber raises ModuleNotFoundError because --extra pdf is not exported in Dockerfile",
+      "fallback_behavior": "Degrades to warning / no native PDF text extraction when pdfplumber is missing",
+      "feature_flag": "Optional package extra [pdf]",
+      "real_tests": [
+        "backend/tests/test_multimodal_core.py",
+        "backend/tests/test_wave4_artifacts_evidence.py"
+      ],
+      "upstream_compat_verified": true,
+      "unimplemented_adopted_capabilities": [
+        "Include pdfplumber in production Dockerfile uv export (or promote from optional extra to core dependency)"
+      ],
+      "intentionally_excluded_capabilities": [
+        "Executing PDF JavaScript, launch actions, XFA, or embedded files"
+      ],
+      "license_and_maintenance": "MIT (jsvine/pdfplumber); locked 0.11.11",
+      "branch_status": "ON_MAIN",
+      "verdict": "PARTIALLY_INTEGRATED"
+    },
+    {
+      "oss_name": "Pillow (PIL)",
+      "spec_adoption_status": "ADOPTED_OPTIONAL",
+      "purpose": "Image decoding/inspection extra for multimodal intake and transitive image support for matplotlib/reportlab",
+      "planned_capabilities": [
+        "Optional image handling extra in aiagent-multimodal",
+        "Raster image support for artifact generation (matplotlib/reportlab)"
+      ],
+      "declared_dependency_version": "Optional extra image = ['Pillow>=12.2,<14'] (backend/packages/multimodal/pyproject.toml)",
+      "in_lockfile": "backend/uv.lock: pillow==13.0.0 (also transitive dep of matplotlib/reportlab)",
+      "docker_image_or_binary": "Installed transitively where artifact_generation is present; omitted from pure multimodal export",
+      "import_or_launch_sites": [
+        "0 direct PIL imports in backend/packages/multimodal/src (used transitively by matplotlib/reportlab)"
+      ],
+      "adapter_implementation": "Multimodal image parser inspects raw binary headers (PNG/JPEG/WebP) in pure Python without importing PIL",
+      "transport_connection": "In-process Python library (transitive)",
+      "production_execution_path": "Transitive only via matplotlib/reportlab in artifact_generation",
+      "fallback_behavior": "Pure-Python header parser handles multimodal images directly",
+      "feature_flag": "Optional package extra [image]",
+      "real_tests": [],
+      "upstream_compat_verified": true,
+      "unimplemented_adopted_capabilities": [],
+      "intentionally_excluded_capabilities": [],
+      "license_and_maintenance": "MIT-CMU (Pillow); locked 13.0.0",
+      "branch_status": "ON_MAIN",
+      "verdict": "PARTIALLY_INTEGRATED"
+    },
+    {
+      "oss_name": "PyMuPDF (fitz)",
+      "spec_adoption_status": "CANDIDATE_EVALUATED_ONLY",
+      "purpose": "Alternative high-speed PDF parsing/rendering library evaluated in multimodal specs",
+      "planned_capabilities": [
+        "PDF text/page rendering (superseded in implementation by pdfplumber + pure-Python preflight)"
+      ],
+      "declared_dependency_version": "NONE",
+      "in_lockfile": "NONE",
+      "docker_image_or_binary": "NONE",
+      "import_or_launch_sites": [],
+      "adapter_implementation": "NONE (0 occurrences in backend/packages/)",
+      "transport_connection": "NONE",
+      "production_execution_path": "None (pdfplumber chosen instead)",
+      "fallback_behavior": "N/A",
+      "feature_flag": "None",
+      "real_tests": [],
+      "upstream_compat_verified": false,
+      "unimplemented_adopted_capabilities": [],
+      "intentionally_excluded_capabilities": [
+        "AGPL-3.0 licensing avoided in favor of MIT pdfplumber"
+      ],
+      "license_and_maintenance": "AGPL-3.0 / Commercial (Artifex)",
+      "branch_status": "ON_MAIN",
+      "verdict": "CANDIDATE_ONLY"
+    },
+    {
+      "oss_name": "PaddleOCR",
+      "spec_adoption_status": "CANDIDATE_EVALUATED_ONLY",
+      "purpose": "Alternative neural OCR engine evaluated for Japanese/complex document OCR",
+      "planned_capabilities": [
+        "Optional future Japanese OCR engine candidate"
+      ],
+      "declared_dependency_version": "NONE",
+      "in_lockfile": "NONE",
+      "docker_image_or_binary": "NONE",
+      "import_or_launch_sites": [],
+      "adapter_implementation": "NONE (0 occurrences in backend/packages/)",
+      "transport_connection": "NONE",
+      "production_execution_path": "None",
+      "fallback_behavior": "N/A",
+      "feature_flag": "None",
+      "real_tests": [],
+      "upstream_compat_verified": false,
+      "unimplemented_adopted_capabilities": [],
+      "intentionally_excluded_capabilities": [
+        "Heavy PaddlePaddle runtime footprint in default Docker image"
+      ],
+      "license_and_maintenance": "Apache-2.0 (Baidu PaddlePaddle)",
+      "branch_status": "ON_MAIN",
+      "verdict": "CANDIDATE_ONLY"
+    },
+    {
+      "oss_name": "PostgreSQL 16 + pgvector + psycopg 3",
+      "spec_adoption_status": "ADOPTED_REQUIRED",
+      "purpose": "Canonical System of Record (SoT) relational database, vector similarity search, transactional outbox, and job locking",
+      "planned_capabilities": [
+        "PostgreSQL 16 with pgvector extension",
+        "psycopg 3 + psycopg_pool connection pooling",
+        "RLS tenant isolation, FOR UPDATE SKIP LOCKED scheduling, and vector similarity search"
+      ],
+      "declared_dependency_version": "psycopg[binary]==3.3.8, psycopg-pool==3.3.3 (backend/packages/core/pyproject.toml)",
+      "in_lockfile": "backend/uv.lock: psycopg==3.3.8, psycopg-pool==3.3.3",
+      "docker_image_or_binary": "deploy/compose/compose.yaml: pgvector/pgvector:pg16@sha256:e6d8e5e37ceb25639628e11ca011b90ff6f2b7beb9c2698b2575f3b0038a4c30",
+      "import_or_launch_sites": [
+        "backend/packages/core/src/aiagent_core/db.py",
+        "backend/packages/memory/src/aiagent_memory/mem0_adapter.py",
+        "backend/packages/runtime/src/aiagent_runtime/adapter.py"
+      ],
+      "adapter_implementation": "Database pool wrapper in aiagent_core/db.py with role separation, migrations, and pgvector SQL queries (no separate Python pgvector package required)",
+      "transport_connection": "TCP/TLS PostgreSQL protocol on internal db network (br-aiagent-db)",
+      "production_execution_path": "Core data layer for api, runtime, gateways, migrate, and memory",
+      "fallback_behavior": "Fail-closed (system cannot start without healthy PostgreSQL)",
+      "feature_flag": "None (mandatory)",
+      "real_tests": [
+        "backend/tests/test_db_migrations.py",
+        "backend/tests/test_r2_actual_integration_pg.py",
+        "backend/tests/test_mem0_gateway_and_pg.py",
+        "backend/tests/test_r3_mem0_and_autonomy_pg.py"
+      ],
+      "upstream_compat_verified": true,
+      "unimplemented_adopted_capabilities": [],
+      "intentionally_excluded_capabilities": [
+        "Separate vector database (Qdrant/Pinecone) — consolidated into pgvector"
+      ],
+      "license_and_maintenance": "PostgreSQL License (PG & pgvector), LGPL-3.0 (psycopg 3); digest-pinned PG image",
+      "branch_status": "ON_MAIN",
+      "verdict": "REAL_INTEGRATED"
+    },
+    {
+      "oss_name": "APScheduler",
+      "spec_adoption_status": "ADOPTED_REQUIRED",
+      "purpose": "Cron expression and IANA timezone next-fire calculation (ADR-039)",
+      "planned_capabilities": [
+        "CronTrigger parsing and timezone-aware next-fire-time calculation"
+      ],
+      "declared_dependency_version": "apscheduler>=3.11,<4 (backend/packages/core/pyproject.toml)",
+      "in_lockfile": "backend/uv.lock: apscheduler==3.11.3",
+      "docker_image_or_binary": "Included in api, runtime, and all Docker images via aiagent-core",
+      "import_or_launch_sites": [
+        "backend/packages/core/src/aiagent_core/scheduler.py (CronTrigger)"
+      ],
+      "adapter_implementation": "Uses apscheduler.triggers.cron.CronTrigger strictly for cron/TZ math while PostgreSQL owns persistence and locking",
+      "transport_connection": "In-process Python library",
+      "production_execution_path": "aiagent_core.scheduler -> CronTrigger.from_crontab() -> agent.schedule_occurrences",
+      "fallback_behavior": "Fail-closed on invalid cron/timezone",
+      "feature_flag": "None (always active)",
+      "real_tests": [
+        "Exercised indirectly via automation/schedule tests (0 direct apscheduler-named unit tests)"
+      ],
+      "upstream_compat_verified": true,
+      "unimplemented_adopted_capabilities": [],
+      "intentionally_excluded_capabilities": [
+        "APScheduler JobStore / BackgroundScheduler / AsyncIOScheduler executors (intentionally replaced by PostgreSQL FOR UPDATE SKIP LOCKED per ADR-039)"
+      ],
+      "license_and_maintenance": "MIT (Alex Gronholm); locked 3.11.3",
+      "branch_status": "ON_MAIN",
+      "verdict": "REAL_INTEGRATED"
+    },
+    {
+      "oss_name": "egui / eframe (Rust Desktop & Mobile UI)",
+      "spec_adoption_status": "ADOPTED_REQUIRED",
+      "purpose": "Primary Rust-only cross-platform desktop UI (and WASM/Android architecture) superseding legacy React/TS web UI",
+      "planned_capabilities": [
+        "Native Rust desktop GUI via eframe/egui",
+        "WASM web frontend via wasm-bindgen + Dockerfile.rust-web",
+        "Android JNI bridge crate"
+      ],
+      "declared_dependency_version": "egui 0.38.x, eframe 0.38.x, wasm-bindgen 0.2.x, reqwest 0.12.x, jni 0.22.x (client-ui-rs/Cargo.toml)",
+      "in_lockfile": "client-ui-rs/Cargo.lock: egui==0.38.0, eframe==0.38.0, wasm-bindgen==0.2.130, reqwest==0.12.28, jni==0.22.4",
+      "docker_image_or_binary": "deploy/docker/Dockerfile.rust-web (zero Node.js/npm/React)",
+      "import_or_launch_sites": [
+        "client-ui-rs/crates/app-desktop/",
+        "client-ui-rs/crates/app-web/",
+        "client-ui-rs/crates/app-android/"
+      ],
+      "adapter_implementation": "Full multi-crate Rust workspace (client-ui-rs) connecting to backend API over reqwest/HTTP+SSE",
+      "transport_connection": "HTTPS/HTTP + SSE via reqwest",
+      "production_execution_path": "Desktop binary (eframe), Web WASM container (Dockerfile.rust-web), Android JNI",
+      "fallback_behavior": "None (canonical UI surface)",
+      "feature_flag": "None",
+      "real_tests": [
+        "client-ui-rs cargo test suite"
+      ],
+      "upstream_compat_verified": true,
+      "unimplemented_adopted_capabilities": [],
+      "intentionally_excluded_capabilities": [
+        "Node.js / Vite / React frontend runtime (superseded)"
+      ],
+      "license_and_maintenance": "MIT/Apache-2.0 (emilk/egui); locked 0.38.0",
+      "branch_status": "ON_MAIN",
+      "verdict": "REAL_INTEGRATED"
+    },
+    {
+      "oss_name": "Tauri 2",
+      "spec_adoption_status": "ADOPTED_REQUIRED",
+      "purpose": "Local Desktop Device Client application shell bridging OS drivers, WSS daemon, and tray/window lifecycle",
+      "planned_capabilities": [
+        "Tauri 2 desktop runtime wrapper for device-client",
+        "Local SQLite state (rusqlite) and WSS connection to backend"
+      ],
+      "declared_dependency_version": "tauri 2.x (device-client/src-tauri/Cargo.toml)",
+      "in_lockfile": "device-client/Cargo.lock: tauri==2.12.5, rusqlite==0.32.1, tokio-tungstenite==0.28.0",
+      "docker_image_or_binary": "Native desktop installer/binary (device-client/src-tauri)",
+      "import_or_launch_sites": [
+        "device-client/src-tauri/src/main.rs",
+        "device-client/src-tauri/src/lib.rs"
+      ],
+      "adapter_implementation": "Tauri 2 shell wrapping device-drivers, device-exec, and WSS client",
+      "transport_connection": "WSS (tokio-tungstenite) to backend gateway",
+      "production_execution_path": "device-client/src-tauri/src/main.rs -> tauri::Builder",
+      "fallback_behavior": "None (canonical desktop device agent)",
+      "feature_flag": "None",
+      "real_tests": [
+        "device-client cargo test suite"
+      ],
+      "upstream_compat_verified": true,
+      "unimplemented_adopted_capabilities": [],
+      "intentionally_excluded_capabilities": [
+        "Arbitrary unrestricted Tauri shell plugin"
+      ],
+      "license_and_maintenance": "MIT/Apache-2.0 (Tauri Programme); locked 2.12.5",
+      "branch_status": "ON_MAIN",
+      "verdict": "REAL_INTEGRATED"
+    },
+    {
+      "oss_name": "Cua Driver (cua-driver mcp)",
+      "spec_adoption_status": "ADOPTED_OPTIONAL",
+      "purpose": "OS GUI desktop automation driver invoked via pinned external MCP subprocess in device-client",
+      "planned_capabilities": [
+        "Pinned binary launch of `cua-driver mcp` subprocess",
+        "Window-targeted typed calls gated by CuaPolicy and authority gate"
+      ],
+      "declared_dependency_version": "NONE (intentionally external binary; cua-driver-sdk excluded per spec)",
+      "in_lockfile": "NONE (external binary)",
+      "docker_image_or_binary": "External host binary verified by pin before spawn",
+      "import_or_launch_sites": [
+        "device-client/crates/device-drivers/src/cua_driver.rs",
+        "device-client/crates/device-drivers/src/runtime.rs:697"
+      ],
+      "adapter_implementation": "CuaMcpSession::spawn_pinned(pin, &['mcp'], DEFAULT_CUA_DEADLINE) with validate_cua_target_and_call() policy enforcement",
+      "transport_connection": "Local stdio MCP JSON-RPC to pinned cua-driver binary",
+      "production_execution_path": "device-client runtime.rs -> CuaMcpSession::spawn_pinned() when host binary is pinned and authorized",
+      "fallback_behavior": "Fail-closed if cua-driver binary is absent or fails hash/pin check",
+      "feature_flag": "Device driver policy & binary pin configuration",
+      "real_tests": [
+        "device-client/crates/device-drivers Rust tests"
+      ],
+      "upstream_compat_verified": true,
+      "unimplemented_adopted_capabilities": [],
+      "intentionally_excluded_capabilities": [
+        "Embedding cua-driver-sdk crate directly",
+        "Unconstrained full-screen mouse/keyboard takeover without window target policy"
+      ],
+      "license_and_maintenance": "MIT (trycua/cua); external host binary",
+      "branch_status": "ON_MAIN",
+      "verdict": "REAL_INTEGRATED"
+    },
+    {
+      "oss_name": "OpenTelemetry Python (API & SDK)",
+      "spec_adoption_status": "ADOPTED_REQUIRED",
+      "purpose": "Distributed tracing, metrics, and structured telemetry export across API, runtime, gateways, and Sentinel",
+      "planned_capabilities": [
+        "OTLP trace/metric instrumentation across FastAPI, worker, and gateways",
+        "Correlation of run_id/task_id/trace_id across service boundaries"
+      ],
+      "declared_dependency_version": "NONE (neither opentelemetry-api nor opentelemetry-sdk is declared in any pyproject.toml)",
+      "in_lockfile": "backend/uv.lock: opentelemetry-api==1.45.2 (TRANSITIVE ONLY; opentelemetry-sdk ABSENT)",
+      "docker_image_or_binary": "No OTLP exporter/collector or SDK packaged",
+      "import_or_launch_sites": [],
+      "adapter_implementation": "NONE (0 imports of opentelemetry across backend/packages/)",
+      "transport_connection": "NONE",
+      "production_execution_path": "None — system relies solely on JSON structured logging and DB audit events",
+      "fallback_behavior": "No telemetry spans/metrics emitted",
+      "feature_flag": "None",
+      "real_tests": [],
+      "upstream_compat_verified": false,
+      "unimplemented_adopted_capabilities": [
+        "Declare opentelemetry-api, opentelemetry-sdk, and opentelemetry-exporter-otlp",
+        "Instrument FastAPI, runtime worker, gateways, and Sentinel spans/metrics"
+      ],
+      "intentionally_excluded_capabilities": [
+        "Logging raw secrets or untrusted PII payloads inside span attributes"
+      ],
+      "license_and_maintenance": "Apache-2.0 (CNCF OpenTelemetry); SDK missing",
+      "branch_status": "ON_MAIN",
+      "verdict": "SPEC_ONLY"
+    },
+    {
+      "oss_name": "AnIT012/nihongo",
+      "spec_adoption_status": "ADOPTED_REQUIRED",
+      "purpose": "Japanese language quality & natural-writing guidance synchronized at Docker build time and injected into agent system prompt",
+      "planned_capabilities": [
+        "Build-time sync via tools/sync_nihongo.py",
+        "Prompt injection into SYSTEM_PROMPT in aiagent_runtime/agent.py"
+      ],
+      "declared_dependency_version": "Vendored/synced asset via tools/sync_nihongo.py",
+      "in_lockfile": "N/A (prompt asset)",
+      "docker_image_or_binary": "Synced at build time in deploy/docker/Dockerfile (RUN python ./tools/sync_nihongo.py)",
+      "import_or_launch_sites": [
+        "deploy/docker/Dockerfile",
+        "backend/packages/runtime/src/aiagent_runtime/agent.py"
+      ],
+      "adapter_implementation": "tools/sync_nihongo.py + prompt loader in aiagent_runtime/agent.py",
+      "transport_connection": "Build-time asset sync; runtime local file read",
+      "production_execution_path": "Baked into Docker image -> loaded into SYSTEM_PROMPT",
+      "fallback_behavior": "Deterministic bundled fallback when offline",
+      "feature_flag": "None (always active)",
+      "real_tests": [
+        "backend/packages/skills/tests/test_lifecycle.py",
+        "backend/tests/test_context_integration.py",
+        "backend/tests/test_gateways.py"
+      ],
+      "upstream_compat_verified": true,
+      "unimplemented_adopted_capabilities": [],
+      "intentionally_excluded_capabilities": [
+        "Runtime network fetch of prompt rules"
+      ],
+      "license_and_maintenance": "Open-source prompt ruleset (AnIT012/nihongo)",
+      "branch_status": "ON_MAIN",
+      "verdict": "REAL_INTEGRATED"
+    },
+    {
+      "oss_name": "FastAPI, Uvicorn, Pydantic v2, httpx",
+      "spec_adoption_status": "ADOPTED_REQUIRED",
+      "purpose": "Core HTTP API server, SSE streaming, schema validation, and Sentinel-proxied HTTP client",
+      "planned_capabilities": [
+        "REST + SSE API surface (FastAPI + Uvicorn)",
+        "Strict Pydantic v2 contract validation",
+        "SSRF-safe httpx client routed through Sentinel"
+      ],
+      "declared_dependency_version": "fastapi>=0.120, uvicorn>=0.38, pydantic==2.14.3, httpx==0.28.1",
+      "in_lockfile": "backend/uv.lock: fastapi==0.162.2, uvicorn==0.54.0, pydantic==2.14.3, httpx==0.28.1",
+      "docker_image_or_binary": "Included in api, gateways, runtime, and all Docker images",
+      "import_or_launch_sites": [
+        "backend/packages/api/src/aiagent_api/app.py",
+        "backend/packages/gateways/src/aiagent_gateways/web_fetch.py"
+      ],
+      "adapter_implementation": "Core backend web framework and HTTP client layer",
+      "transport_connection": "HTTP/HTTPS + SSE",
+      "production_execution_path": "Primary production HTTP stack",
+      "fallback_behavior": "None (mandatory)",
+      "feature_flag": "None",
+      "real_tests": [
+        "Extensive backend test suite (test_combined_surface.py, test_gateways.py, etc.)"
+      ],
+      "upstream_compat_verified": true,
+      "unimplemented_adopted_capabilities": [],
+      "intentionally_excluded_capabilities": [],
+      "license_and_maintenance": "MIT/BSD; locked in uv.lock",
+      "branch_status": "ON_MAIN",
+      "verdict": "REAL_INTEGRATED"
+    },
+    {
+      "oss_name": "Document Generation Stack (python-docx, python-pptx, openpyxl, XlsxWriter, ReportLab, Matplotlib, Jinja2)",
+      "spec_adoption_status": "ADOPTED_REQUIRED",
+      "purpose": "Deterministic generation of DOCX, PPTX, XLSX, PDF, chart PNG, and HTML artifacts with Japanese font handling",
+      "planned_capabilities": [
+        "DOCX generation with East-Asia font styling (python-docx)",
+        "16:9 PPTX slide generation (python-pptx)",
+        "XLSX workbook creation/validation (XlsxWriter, openpyxl)",
+        "PDF generation with Japanese CID/TTFont (ReportLab) & charts (Matplotlib)"
+      ],
+      "declared_dependency_version": "python-docx>=1.1.2,<2; python-pptx>=1.0.2,<2; openpyxl>=3.1.5,<4; XlsxWriter>=3.2.0,<4; reportlab>=4.2.5,<5; matplotlib>=3.9.2,<4; Jinja2>=3.1.4,<4",
+      "in_lockfile": "backend/uv.lock: python-docx==1.2.0, python-pptx==1.0.2, openpyxl==3.1.5, xlsxwriter==3.3.5, reportlab==4.5.1, matplotlib==3.11.2, jinja2 locked",
+      "docker_image_or_binary": "Included in gateways/api/all Docker images via aiagent-artifact-generation",
+      "import_or_launch_sites": [
+        "backend/packages/artifact_generation/src/aiagent_artifact_generation/renderers.py:18-38"
+      ],
+      "adapter_implementation": "Isolated deterministic renderers in renderers.py with Japanese font setup and bounded output validation",
+      "transport_connection": "In-process Python libraries",
+      "production_execution_path": "ArtifactGenerationService -> renderers.py",
+      "fallback_behavior": "python-pptx is active fallback when DeckCraft MCP is unconfigured",
+      "feature_flag": "None (always active)",
+      "real_tests": [
+        "backend/packages/artifact_generation/tests/test_artifact_generation.py",
+        "backend/packages/artifact_generation/tests/test_wave5_integrations_completion.py"
+      ],
+      "upstream_compat_verified": true,
+      "unimplemented_adopted_capabilities": [],
+      "intentionally_excluded_capabilities": [
+        "External font/network fetching during rendering"
+      ],
+      "license_and_maintenance": "MIT/BSD/PSF; all locked in uv.lock",
+      "branch_status": "ON_MAIN",
+      "verdict": "REAL_INTEGRATED"
+    },
+    {
+      "oss_name": "lxml, BeautifulSoup4, cssselect",
+      "spec_adoption_status": "ADOPTED_REQUIRED",
+      "purpose": "Baseline deterministic HTML/DOM parsing and CSS selector extraction in web_extraction",
+      "planned_capabilities": [
+        "Safe HTML parsing and readable text extraction",
+        "CSS selector structured extraction"
+      ],
+      "declared_dependency_version": "lxml>=6.0.0, beautifulsoup4>=4.13.0, cssselect>=1.3.0 (backend/packages/web_extraction/pyproject.toml)",
+      "in_lockfile": "backend/uv.lock: lxml==6.2.1, beautifulsoup4==4.15.0, cssselect==1.6.0",
+      "docker_image_or_binary": "Included in gateways and all Docker images",
+      "import_or_launch_sites": [
+        "backend/packages/web_extraction/src/aiagent_web_extraction/"
+      ],
+      "adapter_implementation": "Primary HTML extraction backend used in production",
+      "transport_connection": "In-process Python libraries",
+      "production_execution_path": "web_extraction pipeline",
+      "fallback_behavior": "Serves as baseline fallback when optional Scrapling/Lightpanda are absent",
+      "feature_flag": "None",
+      "real_tests": [
+        "backend/packages/web_extraction/tests/"
+      ],
+      "upstream_compat_verified": true,
+      "unimplemented_adopted_capabilities": [],
+      "intentionally_excluded_capabilities": [
+        "XML external entity (XXE) resolution"
+      ],
+      "license_and_maintenance": "BSD/MIT; locked in uv.lock",
+      "branch_status": "ON_MAIN",
+      "verdict": "REAL_INTEGRATED"
+    },
+    {
+      "oss_name": "Keepa SDK (akaszynski/keepa) & Amadeus SDK (amadeus-python)",
+      "spec_adoption_status": "ADOPTED_OPTIONAL",
+      "purpose": "Amazon price-history (Keepa) and travel/flight (Amadeus) external connector integrations",
+      "planned_capabilities": [
+        "Read-only Keepa product/price queries over Sentinel",
+        "Amadeus OAuth2 & flight/travel API queries over Sentinel"
+      ],
+      "declared_dependency_version": "NONE (third-party SDKs not installed; implemented via direct Sentinel-proxied HTTP adapters)",
+      "in_lockfile": "NONE",
+      "docker_image_or_binary": "N/A (HTTP REST adapters in aiagent-connectors)",
+      "import_or_launch_sites": [
+        "backend/packages/connectors/src/aiagent_connectors/adapters.py:463,1051,1137"
+      ],
+      "adapter_implementation": "AmazonKeepaReadonlyAdapter (https://api.keepa.com) and Amadeus OAuth2/REST adapter (https://test.api.amadeus.com) implemented directly over Sentinel HTTP transport",
+      "transport_connection": "HTTPS via Sentinel Trusted Egress Proxy",
+      "production_execution_path": "aiagent_connectors.dispatcher -> adapters.py",
+      "fallback_behavior": "Fail-closed without API credentials",
+      "feature_flag": "Connector credential registration",
+      "real_tests": [
+        "backend/packages/connectors/tests/test_connectors_security_and_lifecycle.py",
+        "backend/packages/connectors/tests/test_connectors_live_e2e.py"
+      ],
+      "upstream_compat_verified": true,
+      "unimplemented_adopted_capabilities": [],
+      "intentionally_excluded_capabilities": [
+        "Unproxied third-party Python SDK HTTP clients bypassing Sentinel"
+      ],
+      "license_and_maintenance": "Replaced by first-party Sentinel-compliant HTTP adapters",
+      "branch_status": "ON_MAIN",
+      "verdict": "REPLACED_EQUIVALENT"
+    },
+    {
+      "oss_name": "Telegram Bot Libraries (python-telegram-bot / aiogram)",
+      "spec_adoption_status": "ADOPTED_OPTIONAL",
+      "purpose": "Bidirectional Telegram messaging connector & command verification",
+      "planned_capabilities": [
+        "HMAC-verified Telegram command parsing and reply dispatch"
+      ],
+      "declared_dependency_version": "NONE (implemented via first-party TelegramBidirectionalAdapter + httpx)",
+      "in_lockfile": "NONE",
+      "docker_image_or_binary": "N/A",
+      "import_or_launch_sites": [
+        "backend/packages/connectors/src/aiagent_connectors/telegram_adapter.py"
+      ],
+      "adapter_implementation": "TelegramBidirectionalAdapter with HMAC verification and direct Bot API HTTP transport",
+      "transport_connection": "HTTPS webhook/Bot API via Sentinel",
+      "production_execution_path": "aiagent_connectors.telegram_adapter",
+      "fallback_behavior": "Disabled unless Telegram connector configured",
+      "feature_flag": "Telegram connector configuration",
+      "real_tests": [
+        "backend/tests/test_phase6_integration.py",
+        "backend/tests/test_r1_product_e2e_pg.py"
+      ],
+      "upstream_compat_verified": true,
+      "unimplemented_adopted_capabilities": [],
+      "intentionally_excluded_capabilities": [
+        "Long-polling daemon outside Sentinel egress controls"
+      ],
+      "license_and_maintenance": "Replaced by first-party adapter",
+      "branch_status": "ON_MAIN",
+      "verdict": "REPLACED_EQUIVALENT"
+    },
+    {
+      "oss_name": "Docker Engine + Compose v2 (superseding KVM/QEMU/libvirt/Firecracker)",
+      "spec_adoption_status": "ADOPTED_REQUIRED",
+      "purpose": "Primary self-hosting deployment, network isolation (db/rpc/egress), and sandboxed Cell container runtime",
+      "planned_capabilities": [
+        "Multi-service Docker Compose stack with internal networks",
+        "Dedicated hardened Cell container image (Dockerfile.cell)"
+      ],
+      "declared_dependency_version": "Docker / Compose v2 (deploy/compose/compose.yaml, deploy/docker/*)",
+      "in_lockfile": "N/A (infrastructure)",
+      "docker_image_or_binary": "deploy/docker/Dockerfile, Dockerfile.cell, Dockerfile.rust-web, deploy/compose/compose.yaml",
+      "import_or_launch_sites": [
+        "deploy/compose/compose.yaml",
+        "deploy/docker/build.sh"
+      ],
+      "adapter_implementation": "Complete Docker-first self-hosting stack (PR #169 merged); supersedes KVM/QEMU/Firecracker for standard self-hosting",
+      "transport_connection": "Docker bridge internal networks (br-aiagent-db, rpc, egress)",
+      "production_execution_path": "docker compose up via deploy/compose/compose.yaml",
+      "fallback_behavior": "None (mandatory self-hosting runtime)",
+      "feature_flag": "None",
+      "real_tests": [
+        "backend/tests/test_docker_first_optimization.py",
+        "deploy/compose/compose.prod-e2e.test.yaml"
+      ],
+      "upstream_compat_verified": true,
+      "unimplemented_adopted_capabilities": [],
+      "intentionally_excluded_capabilities": [
+        "KVM/QEMU/libvirt/AF_VSOCK mandatory host requirement (superseded by Docker-first ADR)"
+      ],
+      "license_and_maintenance": "Apache-2.0 (Docker/Moby)",
+      "branch_status": "ON_MAIN",
+      "verdict": "REAL_INTEGRATED"
+    },
+    {
+      "oss_name": "Headroom / Caveman / RTK (Context Compression & Filtering OSS)",
+      "spec_adoption_status": "CANDIDATE_EVALUATED_ONLY",
+      "purpose": "Token/context compression, AX-only read projection, and CLI output filtering candidates evaluated in architecture specs",
+      "planned_capabilities": [
+        "Optional future context compression / AX projection / CLI output filtering"
+      ],
+      "declared_dependency_version": "NONE",
+      "in_lockfile": "NONE",
+      "docker_image_or_binary": "NONE",
+      "import_or_launch_sites": [],
+      "adapter_implementation": "NONE (only mention of 'headroom' in providers.py:142 is an ordinary English word in a comment)",
+      "transport_connection": "NONE",
+      "production_execution_path": "None (DeepAgents summarization middleware handles context compaction)",
+      "fallback_behavior": "N/A",
+      "feature_flag": "None",
+      "real_tests": [],
+      "upstream_compat_verified": false,
+      "unimplemented_adopted_capabilities": [],
+      "intentionally_excluded_capabilities": [],
+      "license_and_maintenance": "Evaluated OSS candidates; not adopted into lockfile",
+      "branch_status": "ON_MAIN",
+      "verdict": "CANDIDATE_ONLY"
+    },
+    {
+      "oss_name": "Crawl4AI",
+      "spec_adoption_status": "CANDIDATE_EVALUATED_ONLY",
+      "purpose": "Markdown web crawling/extraction library evaluated alongside Scrapling",
+      "planned_capabilities": [
+        "Optional future markdown extraction candidate"
+      ],
+      "declared_dependency_version": "NONE",
+      "in_lockfile": "NONE",
+      "docker_image_or_binary": "NONE",
+      "import_or_launch_sites": [],
+      "adapter_implementation": "NONE (0 occurrences in backend/packages/)",
+      "transport_connection": "NONE",
+      "production_execution_path": "None",
+      "fallback_behavior": "N/A",
+      "feature_flag": "None",
+      "real_tests": [],
+      "upstream_compat_verified": false,
+      "unimplemented_adopted_capabilities": [],
+      "intentionally_excluded_capabilities": [],
+      "license_and_maintenance": "Apache-2.0 (unclecode/crawl4ai); candidate only",
+      "branch_status": "ON_MAIN",
+      "verdict": "CANDIDATE_ONLY"
+    },
+    {
+      "oss_name": "Evaluated / Rejected / Superseded OSS Ecosystem (Graphiti, DBOS, Temporal, Celery, Dramatiq, pg-boss, BullMQ, Apprise, Splink, River, Evidently, React/Vite/Node UI, Fastify, Better Auth, OpenClaw, Mastra, PydanticAI, OpenHands, Letta, Hermes, Tweepy)",
+      "spec_adoption_status": "REJECTED",
+      "purpose": "Alternative frameworks/libraries evaluated in ADRs and explicitly rejected or superseded in favor of Python/FastAPI/DeepAgents/LangGraph/PostgreSQL/Rust UI",
+      "planned_capabilities": [],
+      "declared_dependency_version": "NONE",
+      "in_lockfile": "NONE",
+      "docker_image_or_binary": "NONE",
+      "import_or_launch_sites": [],
+      "adapter_implementation": "NONE (intentionally absent; verified 0 occurrences in pyproject.toml/uv.lock/Cargo.lock)",
+      "transport_connection": "NONE",
+      "production_execution_path": "None",
+      "fallback_behavior": "N/A",
+      "feature_flag": "None",
+      "real_tests": [],
+      "upstream_compat_verified": false,
+      "unimplemented_adopted_capabilities": [],
+      "intentionally_excluded_capabilities": [
+        "All capabilities intentionally excluded by ADRs (Python/DeepAgents/PG/Rust-only consolidation)"
+      ],
+      "license_and_maintenance": "Various; explicitly rejected or superseded in specs",
+      "branch_status": "ON_MAIN",
+      "verdict": "CANDIDATE_ONLY"
+    }
+  ]
+}

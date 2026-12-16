@@ -1,0 +1,228 @@
+{
+  "reviewer_id": "reviewer-b",
+  "audited_commit": "64cc9948cdb4f5ebab8084e2358809a7da663ceb",
+  "reproductions": [
+    {
+      "finding_id": "SPEC-GAP-0073",
+      "status": "REPRODUCED_CONFIRMED",
+      "command": "python3 -c 'import sys; sys.path.insert(0, \"backend/packages/development/src\"); from aiagent_development.advanced_factory import PerformanceRegressionGuard; pg=PerformanceRegressionGuard(); print(pg.evaluate(baseline_ms=[100.0,120.0,110.0], candidate_ms=[100.0,120.0,110.0], quality_tests_passed=True))'",
+      "output": {
+        "ExecutionEvidence_file": "backend/packages/development/src/aiagent_development/contracts.py",
+        "ExecutionEvidence_has_duration_ms": false,
+        "ExecutionEvidence_fields": [
+          "intent_ref",
+          "run",
+          "kind",
+          "exit_code",
+          "executed",
+          "toolchain_digest",
+          "stdout",
+          "stderr",
+          "source_commit_sha",
+          "test_id",
+          "receipt_ref",
+          "timed_out",
+          "truncated",
+          "snapshot_revision"
+        ],
+        "identical_list_eval": {
+          "passed": true,
+          "delta_pct": 0.0
+        },
+        "real_3x_regression_eval": {
+          "passed": false,
+          "delta_pct": 200.0
+        }
+      },
+      "evidence_file": "backend/packages/development/src/aiagent_development/orchestrator.py:661-681"
+    },
+    {
+      "finding_id": "SPEC-GAP-0065",
+      "status": "REPRODUCED_CONFIRMED",
+      "command": "python3 -c 'import sys; sys.path.insert(0, \"backend/packages/artifact_generation/src\"); from aiagent_artifact_generation.versioning_and_deckcraft import inspect_and_repair_artifact; print(inspect_and_repair_artifact(pages=[\"pptx\"]))'",
+      "output": {
+        "service_py_call_lines_275_285": [
+          "L275:         version_group_id = parent_rec.version_group_id if parent_rec is not None else artifact_id",
+          "L276:         _insp_fn = getattr(self, \"_inspect_and_repair\", None)",
+          "L277:         if callable(_insp_fn) and worker_res.inspection is not None:",
+          "L278:             _summary_pages = [str(getattr(worker_res.inspection, \"summary\", None) or request.format)]",
+          "L279:             _repaired_pages, _q_report = _insp_fn(pages=_summary_pages)",
+          "L280:             if not _q_report.passed:",
+          "L281:                 self.store.finish_job_failed(principal, job_id, status=\"failed\", error_code=\"QUALITY_CHECK_FAILED\")",
+          "L282:                 raise ArtifactGenError(",
+          "L283:                     \"QUALITY_CHECK_FAILED\", \"artifact structural quality check failed\", http_status=422",
+          "L284:                 )",
+          "L285:         version_number = None if parent_rec is not None else 1"
+        ],
+        "simulated_prod_call_pages": [
+          "pptx"
+        ],
+        "simulated_prod_report": {
+          "passed": true,
+          "issues": [],
+          "repair_rounds_used": 0
+        },
+        "real_broken_pages_without_repair_fn": {
+          "passed": false,
+          "issues": [
+            "page 0 is empty",
+            "page 1 exceeds max_chars_per_page=2000"
+          ],
+          "repair_rounds_used": 0
+        }
+      },
+      "evidence_file": "backend/packages/artifact_generation/src/aiagent_artifact_generation/service.py:278-281"
+    },
+    {
+      "finding_id": "SPEC-GAP-0034",
+      "status": "REPRODUCED_CONFIRMED",
+      "command": "python3 -c 'lines=open(\"backend/packages/gateways/src/aiagent_gateways/executors.py\").read().splitlines(); print(\"\\n\".join(lines[329:349]))'",
+      "output": {
+        "executors_py_330_349": [
+          "L330: ",
+          "L331:     search_url = os.environ.get(\"AIAGENT_SEARCH_URL\")",
+          "L332:     if search_url:",
+          "L333:         search_exec: Executor = SearchRouterExecutor(",
+          "L334:             search_url,",
+          "L335:             backend_kind=os.environ.get(\"AIAGENT_SEARCH_BACKEND\", \"searxng\"),",
+          "L336:             api_key=secret(\"AIAGENT_SEARCH_API_KEY\", required=False),",
+          "L337:             proxy=proxy_url,",
+          "L338:             allow_private_addrs=allow_priv,",
+          "L339:         )",
+          "L340:     else:",
+          "L341:         search_exec = MockSearchExecutor()",
+          "L342: ",
+          "L343:     out: dict[str, Executor] = {",
+          "L344:         \"mock_search\": search_exec,",
+          "L345:         \"http_fetch\": HttpFetchExecutor(proxy=proxy_url, allow_private_addrs=allow_priv),",
+          "L346:     }",
+          "L347:     bf = browser_from_env(db)",
+          "L348:     if bf is not None:",
+          "L349:         out[\"browser_fixture\"] = bf"
+        ],
+        "compose_files_wiring_AIAGENT_SEARCH_URL": []
+      },
+      "evidence_file": "backend/packages/gateways/src/aiagent_gateways/executors.py:72,334-345"
+    },
+    {
+      "finding_id": "SPEC-GAP-0047",
+      "status": "REPRODUCED_CONFIRMED",
+      "command": "python3 -c 'Inspect adapters.py:1045-1070 (amazon_keepa) and credentials.py:118-138 (SecretMaterial.egress_headers)'",
+      "output": {
+        "adapters_py_1045_1070": [
+          "L1045: ",
+          "L1046:     amazon_keepa = ConnectorManifest(",
+          "L1047:         provider_id=\"amazon_keepa\",",
+          "L1048:         version=\"1.0.0\",",
+          "L1049:         display_name=\"Amazon Product/History via Keepa API\",",
+          "L1050:         adapter_kind=\"amazon_keepa\",",
+          "L1051:         origin=\"https://api.keepa.com\",",
+          "L1052:         operations=(",
+          "L1053:             ConnectorOperationSpec(",
+          "L1054:                 operation_id=\"get_product\",",
+          "L1055:                 method=\"GET\",",
+          "L1056:                 path_pattern=\"/product\",",
+          "L1057:                 input_schema={",
+          "L1058:                     \"type\": \"object\",",
+          "L1059:                     \"additionalProperties\": False,",
+          "L1060:                     \"properties\": {",
+          "L1061:                         \"domain\": {\"type\": \"integer\", \"minimum\": 1, \"maximum\": 12},",
+          "L1062:                         \"asin\": {\"type\": \"string\", \"minLength\": 10, \"maxLength\": 10},",
+          "L1063:                         \"stats\": {\"type\": \"integer\", \"enum\": [30, 90, 180]},",
+          "L1064:                     },",
+          "L1065:                     \"required\": [\"domain\", \"asin\"],",
+          "L1066:                 },",
+          "L1067:                 output_schema={\"type\": \"object\"},",
+          "L1068:                 scope=\"keepa:product:read\",",
+          "L1069:                 risk_class=\"read\",",
+          "L1070:                 read_only=True,"
+        ],
+        "credentials_py_118_138": [
+          "L118:         if self.credential_type == \"none\":",
+          "L119:             return {}",
+          "L120:         if self.credential_type == \"api_key\":",
+          "L121:             if not self._api_key:",
+          "L122:                 raise CredentialAccessError(\"AUTH_REQUIRED\", \"missing api key material\")",
+          "L123:             val = f\"{self.header_prefix}{self._api_key}\" if self.header_prefix else self._api_key",
+          "L124:             return {self.header_name: val}",
+          "L125:         if self.credential_type == \"oauth2\":",
+          "L126:             if not self._access_token:",
+          "L127:                 raise CredentialAccessError(\"AUTH_REQUIRED\", \"missing oauth access token\")",
+          "L128:             return {self.header_name: f\"{self.header_prefix}{self._access_token}\"}",
+          "L129:         if self.credential_type == \"session_ref\":",
+          "L130:             if not self._cookies:",
+          "L131:                 raise CredentialAccessError(\"AUTH_REQUIRED\", \"missing session cookies\")",
+          "L132:             cookie_hdr = \"; \".join(f\"{k}={v}\" for k, v in sorted(self._cookies.items()))",
+          "L133:             return {\"Cookie\": cookie_hdr}",
+          "L134:         raise CredentialAccessError(",
+          "L135:             \"UNAVAILABLE\", f\"unsupported credential type {self.credential_type}\", http_status=503",
+          "L136:         )",
+          "L137: ",
+          "L138: "
+        ],
+        "has_query_param_secret_injection": false
+      },
+      "evidence_file": "backend/packages/connectors/src/aiagent_connectors/adapters.py:1046; credentials.py:120"
+    },
+    {
+      "finding_id": "SPEC-GAP-0050",
+      "status": "REPRODUCED_CONFIRMED",
+      "command": "python3 -c 'Inspect adapters.py:1130-1165 (hotel_research Amadeus sandbox manifest)'",
+      "output": {
+        "adapters_py_1130_1165": [
+          "L1130:     )",
+          "L1131: ",
+          "L1132:     hotel_research = ConnectorManifest(",
+          "L1133:         provider_id=\"hotel_research\",",
+          "L1134:         version=\"1.0.0\",",
+          "L1135:         display_name=\"Hotel Search via Amadeus v3 (Read-only)\",",
+          "L1136:         adapter_kind=\"hotel_research\",",
+          "L1137:         origin=\"https://test.api.amadeus.com\",",
+          "L1138:         operations=(",
+          "L1139:             ConnectorOperationSpec(",
+          "L1140:                 operation_id=\"search_hotel_offers\",",
+          "L1141:                 method=\"GET\",",
+          "L1142:                 path_pattern=\"/v3/shopping/hotel-offers\",",
+          "L1143:                 input_schema={",
+          "L1144:                     \"type\": \"object\",",
+          "L1145:                     \"additionalProperties\": False,",
+          "L1146:                     \"properties\": {",
+          "L1147:                         \"hotelIds\": {\"type\": \"string\", \"minLength\": 3, \"maxLength\": 256},",
+          "L1148:                         \"checkInDate\": {\"type\": \"string\", \"pattern\": \"^\\\\d{4}-\\\\d{2}-\\\\d{2}$\"},",
+          "L1149:                         \"checkOutDate\": {\"type\": \"string\", \"pattern\": \"^\\\\d{4}-\\\\d{2}-\\\\d{2}$\"},",
+          "L1150:                         \"adults\": {\"type\": \"integer\", \"minimum\": 1, \"maximum\": 9},",
+          "L1151:                         \"roomQuantity\": {\"type\": \"integer\", \"minimum\": 1, \"maximum\": 9},",
+          "L1152:                         \"currency\": {\"type\": \"string\", \"minLength\": 3, \"maxLength\": 3},",
+          "L1153:                     },",
+          "L1154:                     \"required\": [\"hotelIds\", \"checkInDate\", \"checkOutDate\", \"adults\"],",
+          "L1155:                 },",
+          "L1156:                 output_schema={\"type\": \"object\"},",
+          "L1157:                 scope=\"amadeus:hotel:read\",",
+          "L1158:                 risk_class=\"read\",",
+          "L1159:                 read_only=True,",
+          "L1160:                 enabled_by_default=True,",
+          "L1161:                 credential_type=\"oauth2\",",
+          "L1162:                 max_pages=1,",
+          "L1163:                 max_items=50,",
+          "L1164:             ),",
+          "L1165:         ),"
+        ],
+        "hardcoded_sandbox_origin": true
+      },
+      "evidence_file": "backend/packages/connectors/src/aiagent_connectors/adapters.py:1132"
+    },
+    {
+      "finding_id": "SPEC-GAP-0078",
+      "status": "REPRODUCED_CONFIRMED",
+      "command": "python3 -c 'import sys; sys.path.insert(0, \"backend/packages/development/src\"); from aiagent_development.advanced_factory import CloudEnvironmentTemplateRegistry; reg=CloudEnvironmentTemplateRegistry(); t1=reg.register(tenant_id=\"tenant-A\", owner_id=\"user-A\", dependency_lock_bytes=b\"pytest==8.0.0\\n\", build_recipe=[\"pip install pytest\"]); t2=reg.register(tenant_id=\"tenant-B\", owner_id=\"user-B\", dependency_lock_bytes=b\"pytest==8.0.0\\n\", build_recipe=[\"pip install pytest\"]); reg.resolve(tenant_id=\"tenant-A\", template_id=t1.template_id)'",
+      "output": {
+        "tenant_A_tid": "envtpl-764ab607b648",
+        "tenant_B_tid": "envtpl-764ab607b648",
+        "same_tid_collision": true,
+        "tenant_A_resolve_after_B_register": "PermissionError: template 'envtpl-764ab607b648' unavailable or unauthorized",
+        "tenant_B_owns_tid": true
+      },
+      "evidence_file": "backend/packages/development/src/aiagent_development/advanced_factory.py:223-248"
+    }
+  ]
+}

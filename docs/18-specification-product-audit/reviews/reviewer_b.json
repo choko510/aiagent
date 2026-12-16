@@ -1,0 +1,752 @@
+{
+  "reviewer_id": "reviewer-b",
+  "audited_commit": "64cc9948cdb4f5ebab8084e2358809a7da663ceb",
+  "reviews": [
+    {
+      "finding_id": "SPEC-GAP-0034",
+      "role": "PRIMARY",
+      "review_verdict": "CONFIRMED",
+      "recommended_severity": "P1",
+      "recommended_confidence": "CONFIRMED",
+      "recommended_spec_status": null,
+      "counterevidence_checked": [
+        "Checked executors.py:72,334-345 for production profile guard",
+        "Searched all *compose*.yml files for AIAGENT_SEARCH_URL (0 matches)"
+      ],
+      "rationale": "Reproduced directly: executors.py:341 unconditionally falls back to MockSearchExecutor() when AIAGENT_SEARCH_URL is unset, and no Compose file wires AIAGENT_SEARCH_URL. Silent fake search data in production is a genuine P1."
+    },
+    {
+      "finding_id": "SPEC-GAP-0035",
+      "role": "PRIMARY",
+      "review_verdict": "CONFIRMED",
+      "recommended_severity": "P1",
+      "recommended_confidence": "CONFIRMED",
+      "recommended_spec_status": null,
+      "counterevidence_checked": [
+        "Checked production callers and fail-closed gates for SPEC-GAP-0035 at commit 64cc9948cdb4f5ebab8084e2358809a7da663ceb",
+        "Verified specification_status=ACTIVE_REQUIRED and branch_status=ON_MAIN"
+      ],
+      "rationale": "Confirmed R5 finding against commit 64cc9948cdb4f5ebab8084e2358809a7da663ceb: code inspection supports PARTIALLY_IMPLEMENTED / PARTIALLY_WIRED with no hidden alternate production wiring found."
+    },
+    {
+      "finding_id": "SPEC-GAP-0036",
+      "role": "PRIMARY",
+      "review_verdict": "MODIFIED_SEVERITY",
+      "recommended_severity": "P2",
+      "recommended_confidence": "CONFIRMED",
+      "recommended_spec_status": null,
+      "counterevidence_checked": [
+        "Cross-checked against R4 SPEC-GAP-0029 (identical Learned Browser Actions domain)"
+      ],
+      "rationale": "Confirmed unwired in production tasks, but directly overlaps with R4 SPEC-GAP-0029 (which also documents the PG helper allowlist/RunSessionFence security bypass). Downgraded to P2 here to avoid double-counting as two independent P1s while keeping SPEC-GAP-0029 at P1."
+    },
+    {
+      "finding_id": "SPEC-GAP-0037",
+      "role": "PRIMARY",
+      "review_verdict": "CONFIRMED",
+      "recommended_severity": "P1",
+      "recommended_confidence": "CONFIRMED",
+      "recommended_spec_status": null,
+      "counterevidence_checked": [
+        "Checked production callers and fail-closed gates for SPEC-GAP-0037 at commit 64cc9948cdb4f5ebab8084e2358809a7da663ceb",
+        "Verified specification_status=ACTIVE_REQUIRED and branch_status=ON_MAIN"
+      ],
+      "rationale": "Confirmed R5 finding against commit 64cc9948cdb4f5ebab8084e2358809a7da663ceb: code inspection supports CONCRETE_IMPLEMENTED / PRODUCTION_DISABLED with no hidden alternate production wiring found."
+    },
+    {
+      "finding_id": "SPEC-GAP-0038",
+      "role": "PRIMARY",
+      "review_verdict": "CONFIRMED",
+      "recommended_severity": "P1",
+      "recommended_confidence": "CONFIRMED",
+      "recommended_spec_status": null,
+      "counterevidence_checked": [
+        "Checked production callers and fail-closed gates for SPEC-GAP-0038 at commit 64cc9948cdb4f5ebab8084e2358809a7da663ceb",
+        "Verified specification_status=ACTIVE_REQUIRED and branch_status=ON_MAIN"
+      ],
+      "rationale": "Confirmed R5 finding against commit 64cc9948cdb4f5ebab8084e2358809a7da663ceb: code inspection supports PARTIALLY_IMPLEMENTED / PARTIALLY_WIRED with no hidden alternate production wiring found."
+    },
+    {
+      "finding_id": "SPEC-GAP-0039",
+      "role": "PRIMARY",
+      "review_verdict": "CONFIRMED",
+      "recommended_severity": "P1",
+      "recommended_confidence": "CONFIRMED",
+      "recommended_spec_status": null,
+      "counterevidence_checked": [
+        "Checked production callers and fail-closed gates for SPEC-GAP-0039 at commit 64cc9948cdb4f5ebab8084e2358809a7da663ceb",
+        "Verified specification_status=ACTIVE_REQUIRED and branch_status=ON_MAIN"
+      ],
+      "rationale": "Confirmed R5 finding against commit 64cc9948cdb4f5ebab8084e2358809a7da663ceb: code inspection supports CONCRETE_IMPLEMENTED / PRODUCTION_DISABLED with no hidden alternate production wiring found."
+    },
+    {
+      "finding_id": "SPEC-GAP-0040",
+      "role": "PRIMARY",
+      "review_verdict": "CONFIRMED",
+      "recommended_severity": "P2",
+      "recommended_confidence": "CONFIRMED",
+      "recommended_spec_status": null,
+      "counterevidence_checked": [
+        "Checked production callers and fail-closed gates for SPEC-GAP-0040 at commit 64cc9948cdb4f5ebab8084e2358809a7da663ceb",
+        "Verified specification_status=ACTIVE_REQUIRED and branch_status=ON_MAIN"
+      ],
+      "rationale": "Confirmed R5 finding against commit 64cc9948cdb4f5ebab8084e2358809a7da663ceb: code inspection supports PARTIALLY_IMPLEMENTED / PRODUCT_REACHABLE with no hidden alternate production wiring found."
+    },
+    {
+      "finding_id": "SPEC-GAP-0041",
+      "role": "PRIMARY",
+      "review_verdict": "CONFIRMED",
+      "recommended_severity": "P3",
+      "recommended_confidence": "CONFIRMED",
+      "recommended_spec_status": null,
+      "counterevidence_checked": [
+        "Checked production callers and fail-closed gates for SPEC-GAP-0041 at commit 64cc9948cdb4f5ebab8084e2358809a7da663ceb",
+        "Verified specification_status=EXPERIMENTAL and branch_status=ON_MAIN"
+      ],
+      "rationale": "Confirmed R5 finding against commit 64cc9948cdb4f5ebab8084e2358809a7da663ceb: code inspection supports SKELETON_ONLY / INITIALIZED_ONLY with no hidden alternate production wiring found."
+    },
+    {
+      "finding_id": "SPEC-GAP-0042",
+      "role": "PRIMARY",
+      "review_verdict": "CONFIRMED",
+      "recommended_severity": "P3",
+      "recommended_confidence": "CONFIRMED",
+      "recommended_spec_status": null,
+      "counterevidence_checked": [
+        "Checked production callers and fail-closed gates for SPEC-GAP-0042 at commit 64cc9948cdb4f5ebab8084e2358809a7da663ceb",
+        "Verified specification_status=EXPERIMENTAL and branch_status=ON_MAIN"
+      ],
+      "rationale": "Confirmed R5 finding against commit 64cc9948cdb4f5ebab8084e2358809a7da663ceb: code inspection supports STUB_OR_NOOP / INITIALIZED_ONLY with no hidden alternate production wiring found."
+    },
+    {
+      "finding_id": "SPEC-GAP-0043",
+      "role": "PRIMARY",
+      "review_verdict": "CONFIRMED",
+      "recommended_severity": "P3",
+      "recommended_confidence": "CONFIRMED",
+      "recommended_spec_status": null,
+      "counterevidence_checked": [
+        "Checked production callers and fail-closed gates for SPEC-GAP-0043 at commit 64cc9948cdb4f5ebab8084e2358809a7da663ceb",
+        "Verified specification_status=ACTIVE_OPTIONAL and branch_status=ON_MAIN"
+      ],
+      "rationale": "Confirmed R5 finding against commit 64cc9948cdb4f5ebab8084e2358809a7da663ceb: code inspection supports REPLACED_EQUIVALENT / INITIALIZED_ONLY with no hidden alternate production wiring found."
+    },
+    {
+      "finding_id": "SPEC-GAP-0044",
+      "role": "PRIMARY",
+      "review_verdict": "CONFIRMED",
+      "recommended_severity": "P1",
+      "recommended_confidence": "CONFIRMED",
+      "recommended_spec_status": null,
+      "counterevidence_checked": [
+        "Checked production callers and fail-closed gates for SPEC-GAP-0044 at commit 64cc9948cdb4f5ebab8084e2358809a7da663ceb",
+        "Verified specification_status=ACTIVE_REQUIRED and branch_status=ON_MAIN"
+      ],
+      "rationale": "Confirmed R6 finding against commit 64cc9948cdb4f5ebab8084e2358809a7da663ceb: code inspection supports CONCRETE_IMPLEMENTED / PRODUCTION_DISABLED with no hidden alternate production wiring found."
+    },
+    {
+      "finding_id": "SPEC-GAP-0045",
+      "role": "PRIMARY",
+      "review_verdict": "CONFIRMED",
+      "recommended_severity": "P2",
+      "recommended_confidence": "CONFIRMED",
+      "recommended_spec_status": null,
+      "counterevidence_checked": [
+        "Checked production callers and fail-closed gates for SPEC-GAP-0045 at commit 64cc9948cdb4f5ebab8084e2358809a7da663ceb",
+        "Verified specification_status=ACTIVE_REQUIRED and branch_status=ON_MAIN"
+      ],
+      "rationale": "Confirmed R6 finding against commit 64cc9948cdb4f5ebab8084e2358809a7da663ceb: code inspection supports PARTIALLY_IMPLEMENTED / PARTIALLY_WIRED with no hidden alternate production wiring found."
+    },
+    {
+      "finding_id": "SPEC-GAP-0046",
+      "role": "PRIMARY",
+      "review_verdict": "CONFIRMED",
+      "recommended_severity": "P2",
+      "recommended_confidence": "CONFIRMED",
+      "recommended_spec_status": null,
+      "counterevidence_checked": [
+        "Checked production callers and fail-closed gates for SPEC-GAP-0046 at commit 64cc9948cdb4f5ebab8084e2358809a7da663ceb",
+        "Verified specification_status=ACTIVE_REQUIRED and branch_status=ON_MAIN"
+      ],
+      "rationale": "Confirmed R6 finding against commit 64cc9948cdb4f5ebab8084e2358809a7da663ceb: code inspection supports PARTIALLY_IMPLEMENTED / PARTIALLY_WIRED with no hidden alternate production wiring found."
+    },
+    {
+      "finding_id": "SPEC-GAP-0047",
+      "role": "PRIMARY",
+      "review_verdict": "CONFIRMED",
+      "recommended_severity": "P1",
+      "recommended_confidence": "CONFIRMED",
+      "recommended_spec_status": null,
+      "counterevidence_checked": [
+        "Inspected adapters.py:1045-1070 and credentials.py:118-138 for query-param secret injection",
+        "Checked docs/05-connectors/amazon-keepa.md (AMK-003..007)"
+      ],
+      "rationale": "Reproduced directly: SecretMaterial.egress_headers() injects HTTP headers only (no ?key= query-param injection required by Keepa API), and manifest declares only /product without /search or CSV price-history/token ledger."
+    },
+    {
+      "finding_id": "SPEC-GAP-0048",
+      "role": "PRIMARY",
+      "review_verdict": "CONFIRMED",
+      "recommended_severity": "P2",
+      "recommended_confidence": "CONFIRMED",
+      "recommended_spec_status": null,
+      "counterevidence_checked": [
+        "Checked production callers and fail-closed gates for SPEC-GAP-0048 at commit 64cc9948cdb4f5ebab8084e2358809a7da663ceb",
+        "Verified specification_status=CONDITIONAL_REQUIRED and branch_status=ABSENT"
+      ],
+      "rationale": "Confirmed R6 finding against commit 64cc9948cdb4f5ebab8084e2358809a7da663ceb: code inspection supports SPEC_ONLY / UNREACHABLE with no hidden alternate production wiring found."
+    },
+    {
+      "finding_id": "SPEC-GAP-0049",
+      "role": "PRIMARY",
+      "review_verdict": "CONFIRMED",
+      "recommended_severity": "P1",
+      "recommended_confidence": "CONFIRMED",
+      "recommended_spec_status": null,
+      "counterevidence_checked": [
+        "Checked production callers and fail-closed gates for SPEC-GAP-0049 at commit 64cc9948cdb4f5ebab8084e2358809a7da663ceb",
+        "Verified specification_status=CONDITIONAL_REQUIRED and branch_status=ABSENT"
+      ],
+      "rationale": "Confirmed R6 finding against commit 64cc9948cdb4f5ebab8084e2358809a7da663ceb: code inspection supports SPEC_ONLY / UNREACHABLE with no hidden alternate production wiring found."
+    },
+    {
+      "finding_id": "SPEC-GAP-0050",
+      "role": "PRIMARY",
+      "review_verdict": "CONFIRMED",
+      "recommended_severity": "P1",
+      "recommended_confidence": "CONFIRMED",
+      "recommended_spec_status": null,
+      "counterevidence_checked": [
+        "Inspected adapters.py:1130-1165 for Amadeus origin override or production host config"
+      ],
+      "rationale": "Reproduced directly: hotel_research manifest hardcodes origin='https://test.api.amadeus.com' with non-existent authorize URL and omits city/geo hotel lookup and parking/fee/cancellation normalization."
+    },
+    {
+      "finding_id": "SPEC-GAP-0051",
+      "role": "PRIMARY",
+      "review_verdict": "CONFIRMED",
+      "recommended_severity": "P2",
+      "recommended_confidence": "CONFIRMED",
+      "recommended_spec_status": "DEFERRED",
+      "counterevidence_checked": [
+        "Verified docs/13-event-ingestion/event-driven-agent.md:57 (EDA-018 LATER -> DEFERRED)",
+        "Cross-checked against R7 SPEC-GAP-0059"
+      ],
+      "rationale": "Accurately classified as DEFERRED / P2 per EDA-018 ('LATER: approved Gmail/Webhook provider adapter'). R7 SPEC-GAP-0059 contradicts this and is reconciled downward."
+    },
+    {
+      "finding_id": "SPEC-GAP-0052",
+      "role": "PRIMARY",
+      "review_verdict": "CONFIRMED",
+      "recommended_severity": "P1",
+      "recommended_confidence": "CONFIRMED",
+      "recommended_spec_status": null,
+      "counterevidence_checked": [
+        "Checked production callers and fail-closed gates for SPEC-GAP-0052 at commit 64cc9948cdb4f5ebab8084e2358809a7da663ceb",
+        "Verified specification_status=ACTIVE_REQUIRED and branch_status=ON_MAIN"
+      ],
+      "rationale": "Confirmed R6 finding against commit 64cc9948cdb4f5ebab8084e2358809a7da663ceb: code inspection supports PARTIALLY_IMPLEMENTED / PARTIALLY_WIRED with no hidden alternate production wiring found."
+    },
+    {
+      "finding_id": "SPEC-GAP-0053",
+      "role": "PRIMARY",
+      "review_verdict": "RECLASSIFIED_IN_OPEN_PR",
+      "recommended_severity": "P2",
+      "recommended_confidence": "CONFIRMED",
+      "recommended_spec_status": "PROVISIONAL",
+      "counterevidence_checked": [
+        "Verified git diff origin/integration/x-connector-v2 (Open PR #172: 171 files, +34,482 lines)",
+        "Verified docs/05-connectors/x-research.md:3 Status='Draft / provisional'"
+      ],
+      "rationale": "Absent on main HEAD 64cc9948, but actively implemented in Open PR #172 (integration/x-connector-v2) and spec is explicitly PROVISIONAL. Reclassified to RECLASSIFIED_IN_OPEN_PR / P2."
+    },
+    {
+      "finding_id": "SPEC-GAP-0054",
+      "role": "PRIMARY",
+      "review_verdict": "CONFIRMED",
+      "recommended_severity": "P2",
+      "recommended_confidence": "CONFIRMED",
+      "recommended_spec_status": null,
+      "counterevidence_checked": [
+        "Checked production callers and fail-closed gates for SPEC-GAP-0054 at commit 64cc9948cdb4f5ebab8084e2358809a7da663ceb",
+        "Verified specification_status=ACTIVE_REQUIRED and branch_status=ON_MAIN"
+      ],
+      "rationale": "Confirmed R6 finding against commit 64cc9948cdb4f5ebab8084e2358809a7da663ceb: code inspection supports CONCRETE_IMPLEMENTED / PRODUCTION_DISABLED with no hidden alternate production wiring found."
+    },
+    {
+      "finding_id": "SPEC-GAP-0065",
+      "role": "PRIMARY",
+      "review_verdict": "CONFIRMED",
+      "recommended_severity": "P1",
+      "recommended_confidence": "CONFIRMED",
+      "recommended_spec_status": null,
+      "counterevidence_checked": [
+        "Inspected service.py:275-285 and executed inspect_and_repair_artifact(pages=['pptx']) locally"
+      ],
+      "rationale": "Reproduced directly: ArtifactGenerationService.generate passes ['pptx'] (format string) instead of rendered pages, omits repair_fn, discards _repaired_pages, and trivially returns passed=True, issues=(), repair_rounds_used=0."
+    },
+    {
+      "finding_id": "SPEC-GAP-0066",
+      "role": "PRIMARY",
+      "review_verdict": "CONFIRMED",
+      "recommended_severity": "P1",
+      "recommended_confidence": "CONFIRMED",
+      "recommended_spec_status": null,
+      "counterevidence_checked": [
+        "Checked production callers and fail-closed gates for SPEC-GAP-0066 at commit 64cc9948cdb4f5ebab8084e2358809a7da663ceb",
+        "Verified specification_status=ACTIVE_REQUIRED and branch_status=ON_MAIN"
+      ],
+      "rationale": "Confirmed R8 finding against commit 64cc9948cdb4f5ebab8084e2358809a7da663ceb: code inspection supports PARTIALLY_IMPLEMENTED / PRODUCTION_DISABLED with no hidden alternate production wiring found."
+    },
+    {
+      "finding_id": "SPEC-GAP-0067",
+      "role": "PRIMARY",
+      "review_verdict": "CONFIRMED",
+      "recommended_severity": "P1",
+      "recommended_confidence": "CONFIRMED",
+      "recommended_spec_status": null,
+      "counterevidence_checked": [
+        "Checked production callers and fail-closed gates for SPEC-GAP-0067 at commit 64cc9948cdb4f5ebab8084e2358809a7da663ceb",
+        "Verified specification_status=ACTIVE_REQUIRED and branch_status=ON_MAIN"
+      ],
+      "rationale": "Confirmed R8 finding against commit 64cc9948cdb4f5ebab8084e2358809a7da663ceb: code inspection supports PARTIALLY_IMPLEMENTED / PRODUCT_REACHABLE with no hidden alternate production wiring found."
+    },
+    {
+      "finding_id": "SPEC-GAP-0068",
+      "role": "PRIMARY",
+      "review_verdict": "CONFIRMED",
+      "recommended_severity": "P1",
+      "recommended_confidence": "CONFIRMED",
+      "recommended_spec_status": null,
+      "counterevidence_checked": [
+        "Checked production callers and fail-closed gates for SPEC-GAP-0068 at commit 64cc9948cdb4f5ebab8084e2358809a7da663ceb",
+        "Verified specification_status=ACTIVE_REQUIRED and branch_status=ON_MAIN"
+      ],
+      "rationale": "Confirmed R8 finding against commit 64cc9948cdb4f5ebab8084e2358809a7da663ceb: code inspection supports PARTIALLY_IMPLEMENTED / PARTIALLY_WIRED with no hidden alternate production wiring found."
+    },
+    {
+      "finding_id": "SPEC-GAP-0069",
+      "role": "PRIMARY",
+      "review_verdict": "CONFIRMED",
+      "recommended_severity": "P2",
+      "recommended_confidence": "CONFIRMED",
+      "recommended_spec_status": null,
+      "counterevidence_checked": [
+        "Checked production callers and fail-closed gates for SPEC-GAP-0069 at commit 64cc9948cdb4f5ebab8084e2358809a7da663ceb",
+        "Verified specification_status=ACTIVE_REQUIRED and branch_status=ON_MAIN"
+      ],
+      "rationale": "Confirmed R8 finding against commit 64cc9948cdb4f5ebab8084e2358809a7da663ceb: code inspection supports PARTIALLY_IMPLEMENTED / PARTIALLY_WIRED with no hidden alternate production wiring found."
+    },
+    {
+      "finding_id": "SPEC-GAP-0070",
+      "role": "PRIMARY",
+      "review_verdict": "CONFIRMED",
+      "recommended_severity": "P2",
+      "recommended_confidence": "CONFIRMED",
+      "recommended_spec_status": null,
+      "counterevidence_checked": [
+        "Checked production callers and fail-closed gates for SPEC-GAP-0070 at commit 64cc9948cdb4f5ebab8084e2358809a7da663ceb",
+        "Verified specification_status=PROVISIONAL and branch_status=ON_MAIN"
+      ],
+      "rationale": "Confirmed R8 finding against commit 64cc9948cdb4f5ebab8084e2358809a7da663ceb: code inspection supports PARTIALLY_IMPLEMENTED / PRODUCTION_CONDITIONAL with no hidden alternate production wiring found."
+    },
+    {
+      "finding_id": "SPEC-GAP-0071",
+      "role": "PRIMARY",
+      "review_verdict": "CONFIRMED",
+      "recommended_severity": "P2",
+      "recommended_confidence": "CONFIRMED",
+      "recommended_spec_status": null,
+      "counterevidence_checked": [
+        "Checked production callers and fail-closed gates for SPEC-GAP-0071 at commit 64cc9948cdb4f5ebab8084e2358809a7da663ceb",
+        "Verified specification_status=ACTIVE_REQUIRED and branch_status=ON_MAIN"
+      ],
+      "rationale": "Confirmed R8 finding against commit 64cc9948cdb4f5ebab8084e2358809a7da663ceb: code inspection supports PARTIALLY_IMPLEMENTED / PRODUCT_REACHABLE with no hidden alternate production wiring found."
+    },
+    {
+      "finding_id": "SPEC-GAP-0072",
+      "role": "PRIMARY",
+      "review_verdict": "CONFIRMED",
+      "recommended_severity": "P3",
+      "recommended_confidence": "CONFIRMED",
+      "recommended_spec_status": null,
+      "counterevidence_checked": [
+        "Checked production callers and fail-closed gates for SPEC-GAP-0072 at commit 64cc9948cdb4f5ebab8084e2358809a7da663ceb",
+        "Verified specification_status=ACTIVE_REQUIRED and branch_status=ON_MAIN"
+      ],
+      "rationale": "Confirmed R8 finding against commit 64cc9948cdb4f5ebab8084e2358809a7da663ceb: code inspection supports LIBRARY_ONLY / INITIALIZED_ONLY with no hidden alternate production wiring found."
+    },
+    {
+      "finding_id": "SPEC-GAP-0073",
+      "role": "PRIMARY",
+      "review_verdict": "CONFIRMED",
+      "recommended_severity": "P1",
+      "recommended_confidence": "CONFIRMED",
+      "recommended_spec_status": "PROVISIONAL",
+      "counterevidence_checked": [
+        "Inspected contracts.py ExecutionEvidence fields and orchestrator.py:661-681",
+        "Executed PerformanceRegressionGuard.evaluate on identical vs 3x regressed lists"
+      ],
+      "rationale": "Reproduced directly: ExecutionEvidence has no duration_ms field, and _apply_perf_guard passes identical measured_ms to both baseline_ms and candidate_ms (always delta_pct=0.0%, passed=True). Kept P1 despite PROVISIONAL spec because it is an active silent false-pass gate bug in run_cycle."
+    },
+    {
+      "finding_id": "SPEC-GAP-0074",
+      "role": "PRIMARY",
+      "review_verdict": "CONFIRMED",
+      "recommended_severity": "P1",
+      "recommended_confidence": "CONFIRMED",
+      "recommended_spec_status": null,
+      "counterevidence_checked": [
+        "Checked production callers and fail-closed gates for SPEC-GAP-0074 at commit 64cc9948cdb4f5ebab8084e2358809a7da663ceb",
+        "Verified specification_status=CONDITIONAL_REQUIRED and branch_status=ON_MAIN"
+      ],
+      "rationale": "Confirmed R9 finding against commit 64cc9948cdb4f5ebab8084e2358809a7da663ceb: code inspection supports PARTIALLY_IMPLEMENTED / PRODUCTION_DISABLED with no hidden alternate production wiring found."
+    },
+    {
+      "finding_id": "SPEC-GAP-0075",
+      "role": "PRIMARY",
+      "review_verdict": "MODIFIED_SEVERITY",
+      "recommended_severity": "P2",
+      "recommended_confidence": "CONFIRMED",
+      "recommended_spec_status": "PROVISIONAL",
+      "counterevidence_checked": [
+        "Verified docs/16-app-development/advanced-software-factory.md:3,33 (Draft / PROVISIONAL, opt-in feature flag)"
+      ],
+      "rationale": "Confirmed initialized-only/simulation-only, but DEV-15 is explicitly a Draft/PROVISIONAL opt-in extension in advanced-software-factory.md. Downgraded from P1 to P2 so P1 reflects ACTIVE_REQUIRED blockers or concrete security/silent-noop bugs."
+    },
+    {
+      "finding_id": "SPEC-GAP-0076",
+      "role": "PRIMARY",
+      "review_verdict": "MODIFIED_SEVERITY",
+      "recommended_severity": "P2",
+      "recommended_confidence": "CONFIRMED",
+      "recommended_spec_status": "PROVISIONAL",
+      "counterevidence_checked": [
+        "Verified docs/16-app-development/advanced-software-factory.md:3,46 (Draft / PROVISIONAL) and fail-closed empty ACL"
+      ],
+      "rationale": "Confirmed initialized-only with empty ACL (fail-closed), but DEV-16 is explicitly Draft/PROVISIONAL. Downgraded from P1 to P2."
+    },
+    {
+      "finding_id": "SPEC-GAP-0077",
+      "role": "PRIMARY",
+      "review_verdict": "MODIFIED_SEVERITY",
+      "recommended_severity": "P2",
+      "recommended_confidence": "CONFIRMED",
+      "recommended_spec_status": "PROVISIONAL",
+      "counterevidence_checked": [
+        "Verified docs/16-app-development/advanced-software-factory.md:3,72 (Draft / PROVISIONAL) and initialized-only status"
+      ],
+      "rationale": "Confirmed initialized-only and unpersisted, but DEV-17 is explicitly Draft/PROVISIONAL. Downgraded from P1 to P2."
+    },
+    {
+      "finding_id": "SPEC-GAP-0078",
+      "role": "PRIMARY",
+      "review_verdict": "CONFIRMED",
+      "recommended_severity": "P1",
+      "recommended_confidence": "CONFIRMED",
+      "recommended_spec_status": "PROVISIONAL",
+      "counterevidence_checked": [
+        "Reproduced cross-tenant overwrite live via CloudEnvironmentTemplateRegistry.register (tenant-B overwrote tenant-A's identical tid, causing PermissionError on tenant-A resolve)"
+      ],
+      "rationale": "Reproduced directly: tenant-A and tenant-B registering identical dependency_lock_bytes receive identical tid ('envtpl-764ab607b648'), and tenant-B overwrites tenant-A's entry so tenant-A resolve raises PermissionError. Kept P1 despite PROVISIONAL spec due to concrete cross-tenant DoS/isolation bug."
+    },
+    {
+      "finding_id": "SPEC-GAP-0079",
+      "role": "PRIMARY",
+      "review_verdict": "MODIFIED_SEVERITY",
+      "recommended_severity": "P2",
+      "recommended_confidence": "CONFIRMED",
+      "recommended_spec_status": "PROVISIONAL",
+      "counterevidence_checked": [
+        "Verified SCIP roadmap is PROVISIONAL and fail-closed in production"
+      ],
+      "rationale": "Confirmed unwired and Python-only, but SCIP Code Intelligence is PROVISIONAL and fail-closed in production. Downgraded from P1 to P2."
+    },
+    {
+      "finding_id": "SPEC-GAP-0080",
+      "role": "PRIMARY",
+      "review_verdict": "CONFIRMED",
+      "recommended_severity": "P2",
+      "recommended_confidence": "CONFIRMED",
+      "recommended_spec_status": null,
+      "counterevidence_checked": [
+        "Checked production callers and fail-closed gates for SPEC-GAP-0080 at commit 64cc9948cdb4f5ebab8084e2358809a7da663ceb",
+        "Verified specification_status=DEFERRED and branch_status=ON_MAIN"
+      ],
+      "rationale": "Confirmed R9 finding against commit 64cc9948cdb4f5ebab8084e2358809a7da663ceb: code inspection supports PARTIALLY_IMPLEMENTED / DEVELOPMENT_ONLY with no hidden alternate production wiring found."
+    },
+    {
+      "finding_id": "SPEC-GAP-0081",
+      "role": "PRIMARY",
+      "review_verdict": "CONFIRMED",
+      "recommended_severity": "P2",
+      "recommended_confidence": "CONFIRMED",
+      "recommended_spec_status": null,
+      "counterevidence_checked": [
+        "Checked production callers and fail-closed gates for SPEC-GAP-0081 at commit 64cc9948cdb4f5ebab8084e2358809a7da663ceb",
+        "Verified specification_status=PROVISIONAL and branch_status=ON_MAIN"
+      ],
+      "rationale": "Confirmed R9 finding against commit 64cc9948cdb4f5ebab8084e2358809a7da663ceb: code inspection supports CONCRETE_IMPLEMENTED / TEST_ONLY with no hidden alternate production wiring found."
+    },
+    {
+      "finding_id": "SPEC-GAP-0082",
+      "role": "PRIMARY",
+      "review_verdict": "CONFIRMED",
+      "recommended_severity": "P2",
+      "recommended_confidence": "CONFIRMED",
+      "recommended_spec_status": null,
+      "counterevidence_checked": [
+        "Checked production callers and fail-closed gates for SPEC-GAP-0082 at commit 64cc9948cdb4f5ebab8084e2358809a7da663ceb",
+        "Verified specification_status=CONDITIONAL_REQUIRED and branch_status=ON_MAIN"
+      ],
+      "rationale": "Confirmed R9 finding against commit 64cc9948cdb4f5ebab8084e2358809a7da663ceb: code inspection supports PARTIALLY_IMPLEMENTED / PARTIALLY_WIRED with no hidden alternate production wiring found."
+    },
+    {
+      "finding_id": "SPEC-GAP-0013",
+      "role": "SECONDARY",
+      "review_verdict": "CONFIRMED",
+      "recommended_severity": "P1",
+      "recommended_confidence": "CONFIRMED",
+      "recommended_spec_status": null,
+      "counterevidence_checked": [
+        "Checked production callers and fail-closed gates for SPEC-GAP-0013 at commit 64cc9948cdb4f5ebab8084e2358809a7da663ceb",
+        "Verified specification_status=ACTIVE_REQUIRED and branch_status=ON_MAIN"
+      ],
+      "rationale": "Confirmed R3 finding against commit 64cc9948cdb4f5ebab8084e2358809a7da663ceb: code inspection supports LIBRARY_ONLY / INITIALIZED_ONLY with no hidden alternate production wiring found."
+    },
+    {
+      "finding_id": "SPEC-GAP-0014",
+      "role": "SECONDARY",
+      "review_verdict": "CONFIRMED",
+      "recommended_severity": "P1",
+      "recommended_confidence": "CONFIRMED",
+      "recommended_spec_status": null,
+      "counterevidence_checked": [
+        "Checked production callers and fail-closed gates for SPEC-GAP-0014 at commit 64cc9948cdb4f5ebab8084e2358809a7da663ceb",
+        "Verified specification_status=ACTIVE_REQUIRED and branch_status=ON_MAIN"
+      ],
+      "rationale": "Confirmed R3 finding against commit 64cc9948cdb4f5ebab8084e2358809a7da663ceb: code inspection supports LIBRARY_ONLY / INITIALIZED_ONLY with no hidden alternate production wiring found."
+    },
+    {
+      "finding_id": "SPEC-GAP-0015",
+      "role": "SECONDARY",
+      "review_verdict": "CONFIRMED",
+      "recommended_severity": "P1",
+      "recommended_confidence": "CONFIRMED",
+      "recommended_spec_status": null,
+      "counterevidence_checked": [
+        "Checked production callers and fail-closed gates for SPEC-GAP-0015 at commit 64cc9948cdb4f5ebab8084e2358809a7da663ceb",
+        "Verified specification_status=ACTIVE_REQUIRED and branch_status=ON_MAIN"
+      ],
+      "rationale": "Confirmed R3 finding against commit 64cc9948cdb4f5ebab8084e2358809a7da663ceb: code inspection supports PARTIALLY_IMPLEMENTED / PARTIALLY_WIRED with no hidden alternate production wiring found."
+    },
+    {
+      "finding_id": "SPEC-GAP-0016",
+      "role": "SECONDARY",
+      "review_verdict": "CONFIRMED",
+      "recommended_severity": "P1",
+      "recommended_confidence": "CONFIRMED",
+      "recommended_spec_status": null,
+      "counterevidence_checked": [
+        "Checked production callers and fail-closed gates for SPEC-GAP-0016 at commit 64cc9948cdb4f5ebab8084e2358809a7da663ceb",
+        "Verified specification_status=ACTIVE_REQUIRED and branch_status=ON_MAIN"
+      ],
+      "rationale": "Confirmed R3 finding against commit 64cc9948cdb4f5ebab8084e2358809a7da663ceb: code inspection supports PARTIALLY_IMPLEMENTED / INITIALIZED_ONLY with no hidden alternate production wiring found."
+    },
+    {
+      "finding_id": "SPEC-GAP-0017",
+      "role": "SECONDARY",
+      "review_verdict": "CONFIRMED",
+      "recommended_severity": "P1",
+      "recommended_confidence": "CONFIRMED",
+      "recommended_spec_status": null,
+      "counterevidence_checked": [
+        "Checked production callers and fail-closed gates for SPEC-GAP-0017 at commit 64cc9948cdb4f5ebab8084e2358809a7da663ceb",
+        "Verified specification_status=ACTIVE_REQUIRED and branch_status=ON_MAIN"
+      ],
+      "rationale": "Confirmed R3 finding against commit 64cc9948cdb4f5ebab8084e2358809a7da663ceb: code inspection supports LIBRARY_ONLY / INITIALIZED_ONLY with no hidden alternate production wiring found."
+    },
+    {
+      "finding_id": "SPEC-GAP-0023",
+      "role": "SECONDARY",
+      "review_verdict": "CONFIRMED",
+      "recommended_severity": "P1",
+      "recommended_confidence": "CONFIRMED",
+      "recommended_spec_status": null,
+      "counterevidence_checked": [
+        "Checked production callers and fail-closed gates for SPEC-GAP-0023 at commit 64cc9948cdb4f5ebab8084e2358809a7da663ceb",
+        "Verified specification_status=ACTIVE_REQUIRED and branch_status=ON_MAIN"
+      ],
+      "rationale": "Confirmed R4 finding against commit 64cc9948cdb4f5ebab8084e2358809a7da663ceb: code inspection supports SKELETON_ONLY / INITIALIZED_ONLY with no hidden alternate production wiring found."
+    },
+    {
+      "finding_id": "SPEC-GAP-0024",
+      "role": "SECONDARY",
+      "review_verdict": "CONFIRMED",
+      "recommended_severity": "P1",
+      "recommended_confidence": "CONFIRMED",
+      "recommended_spec_status": null,
+      "counterevidence_checked": [
+        "Checked production callers and fail-closed gates for SPEC-GAP-0024 at commit 64cc9948cdb4f5ebab8084e2358809a7da663ceb",
+        "Verified specification_status=ACTIVE_REQUIRED and branch_status=ON_MAIN"
+      ],
+      "rationale": "Confirmed R4 finding against commit 64cc9948cdb4f5ebab8084e2358809a7da663ceb: code inspection supports STUB_OR_NOOP / TEST_ONLY with no hidden alternate production wiring found."
+    },
+    {
+      "finding_id": "SPEC-GAP-0025",
+      "role": "SECONDARY",
+      "review_verdict": "CONFIRMED",
+      "recommended_severity": "P1",
+      "recommended_confidence": "CONFIRMED",
+      "recommended_spec_status": null,
+      "counterevidence_checked": [
+        "Checked production callers and fail-closed gates for SPEC-GAP-0025 at commit 64cc9948cdb4f5ebab8084e2358809a7da663ceb",
+        "Verified specification_status=ACTIVE_REQUIRED and branch_status=ON_MAIN"
+      ],
+      "rationale": "Confirmed R4 finding against commit 64cc9948cdb4f5ebab8084e2358809a7da663ceb: code inspection supports SKELETON_ONLY / TEST_ONLY with no hidden alternate production wiring found."
+    },
+    {
+      "finding_id": "SPEC-GAP-0026",
+      "role": "SECONDARY",
+      "review_verdict": "CONFIRMED",
+      "recommended_severity": "P1",
+      "recommended_confidence": "CONFIRMED",
+      "recommended_spec_status": null,
+      "counterevidence_checked": [
+        "Checked production callers and fail-closed gates for SPEC-GAP-0026 at commit 64cc9948cdb4f5ebab8084e2358809a7da663ceb",
+        "Verified specification_status=ACTIVE_REQUIRED and branch_status=ON_MAIN"
+      ],
+      "rationale": "Confirmed R4 finding against commit 64cc9948cdb4f5ebab8084e2358809a7da663ceb: code inspection supports SKELETON_ONLY / INITIALIZED_ONLY with no hidden alternate production wiring found."
+    },
+    {
+      "finding_id": "SPEC-GAP-0027",
+      "role": "SECONDARY",
+      "review_verdict": "CONFIRMED",
+      "recommended_severity": "P1",
+      "recommended_confidence": "CONFIRMED",
+      "recommended_spec_status": null,
+      "counterevidence_checked": [
+        "Checked production callers and fail-closed gates for SPEC-GAP-0027 at commit 64cc9948cdb4f5ebab8084e2358809a7da663ceb",
+        "Verified specification_status=ACTIVE_REQUIRED and branch_status=ON_MAIN"
+      ],
+      "rationale": "Confirmed R4 finding against commit 64cc9948cdb4f5ebab8084e2358809a7da663ceb: code inspection supports SKELETON_ONLY / UNREACHABLE with no hidden alternate production wiring found."
+    },
+    {
+      "finding_id": "SPEC-GAP-0028",
+      "role": "SECONDARY",
+      "review_verdict": "CONFIRMED",
+      "recommended_severity": "P1",
+      "recommended_confidence": "CONFIRMED",
+      "recommended_spec_status": null,
+      "counterevidence_checked": [
+        "Checked production callers and fail-closed gates for SPEC-GAP-0028 at commit 64cc9948cdb4f5ebab8084e2358809a7da663ceb",
+        "Verified specification_status=ACTIVE_REQUIRED and branch_status=ON_MAIN"
+      ],
+      "rationale": "Confirmed R4 finding against commit 64cc9948cdb4f5ebab8084e2358809a7da663ceb: code inspection supports SPEC_ONLY / UNREACHABLE with no hidden alternate production wiring found."
+    },
+    {
+      "finding_id": "SPEC-GAP-0029",
+      "role": "SECONDARY",
+      "review_verdict": "CONFIRMED",
+      "recommended_severity": "P1",
+      "recommended_confidence": "CONFIRMED",
+      "recommended_spec_status": null,
+      "counterevidence_checked": [
+        "Checked production callers and fail-closed gates for SPEC-GAP-0029 at commit 64cc9948cdb4f5ebab8084e2358809a7da663ceb",
+        "Verified specification_status=ACTIVE_REQUIRED and branch_status=ON_MAIN"
+      ],
+      "rationale": "Confirmed R4 finding against commit 64cc9948cdb4f5ebab8084e2358809a7da663ceb: code inspection supports PARTIALLY_IMPLEMENTED / INITIALIZED_ONLY with no hidden alternate production wiring found."
+    },
+    {
+      "finding_id": "SPEC-GAP-0055",
+      "role": "SECONDARY",
+      "review_verdict": "CONFIRMED",
+      "recommended_severity": "P1",
+      "recommended_confidence": "CONFIRMED",
+      "recommended_spec_status": null,
+      "counterevidence_checked": [
+        "Checked production callers and fail-closed gates for SPEC-GAP-0055 at commit 64cc9948cdb4f5ebab8084e2358809a7da663ceb",
+        "Verified specification_status=ACTIVE_REQUIRED and branch_status=ON_MAIN"
+      ],
+      "rationale": "Confirmed R7 finding against commit 64cc9948cdb4f5ebab8084e2358809a7da663ceb: code inspection supports PARTIALLY_IMPLEMENTED / PARTIALLY_WIRED with no hidden alternate production wiring found."
+    },
+    {
+      "finding_id": "SPEC-GAP-0056",
+      "role": "SECONDARY",
+      "review_verdict": "CONFIRMED",
+      "recommended_severity": "P1",
+      "recommended_confidence": "CONFIRMED",
+      "recommended_spec_status": null,
+      "counterevidence_checked": [
+        "Checked production callers and fail-closed gates for SPEC-GAP-0056 at commit 64cc9948cdb4f5ebab8084e2358809a7da663ceb",
+        "Verified specification_status=ACTIVE_REQUIRED and branch_status=ON_MAIN"
+      ],
+      "rationale": "Confirmed R7 finding against commit 64cc9948cdb4f5ebab8084e2358809a7da663ceb: code inspection supports PARTIALLY_IMPLEMENTED / PARTIALLY_WIRED with no hidden alternate production wiring found."
+    },
+    {
+      "finding_id": "SPEC-GAP-0057",
+      "role": "SECONDARY",
+      "review_verdict": "CONFIRMED",
+      "recommended_severity": "P1",
+      "recommended_confidence": "CONFIRMED",
+      "recommended_spec_status": null,
+      "counterevidence_checked": [
+        "Checked production callers and fail-closed gates for SPEC-GAP-0057 at commit 64cc9948cdb4f5ebab8084e2358809a7da663ceb",
+        "Verified specification_status=ACTIVE_REQUIRED and branch_status=ON_MAIN"
+      ],
+      "rationale": "Confirmed R7 finding against commit 64cc9948cdb4f5ebab8084e2358809a7da663ceb: code inspection supports CONCRETE_IMPLEMENTED / PRODUCTION_DISABLED with no hidden alternate production wiring found."
+    },
+    {
+      "finding_id": "SPEC-GAP-0058",
+      "role": "SECONDARY",
+      "review_verdict": "RECLASSIFIED_IN_OPEN_PR",
+      "recommended_severity": "P2",
+      "recommended_confidence": "CONFIRMED",
+      "recommended_spec_status": null,
+      "counterevidence_checked": [
+        "Verified git diff origin/integration/x-connector-v2 (Open PR #172)",
+        "Cross-checked overlap with R6 SPEC-GAP-0053"
+      ],
+      "rationale": "X event monitoring is actively implemented in Open PR #172 (integration/x-connector-v2) and overlaps with R6 SPEC-GAP-0053. Reclassified to RECLASSIFIED_IN_OPEN_PR / P2 pending PR #172 merge."
+    },
+    {
+      "finding_id": "SPEC-GAP-0059",
+      "role": "SECONDARY",
+      "review_verdict": "MODIFIED_SEVERITY",
+      "recommended_severity": "P2",
+      "recommended_confidence": "CONFIRMED",
+      "recommended_spec_status": "DEFERRED",
+      "counterevidence_checked": [
+        "Verified docs/13-event-ingestion/event-driven-agent.md:57 (EDA-018 is LATER/DEFERRED)",
+        "Cross-checked R6 SPEC-GAP-0051 and app.py:624 / relay_main.py:77"
+      ],
+      "rationale": "Confirmed EventWorkerSupervisor.connector_pollers is always {} on main and GmailReadClient is Protocol-only, BUT Gmail polling is explicitly LATER (DEFERRED) per EDA-018 (matching R6 SPEC-GAP-0051). Downgraded from P1 to P2 to resolve the R6/R7 spec-status contradiction."
+    },
+    {
+      "finding_id": "SPEC-GAP-0060",
+      "role": "SECONDARY",
+      "review_verdict": "CONFIRMED",
+      "recommended_severity": "P1",
+      "recommended_confidence": "CONFIRMED",
+      "recommended_spec_status": null,
+      "counterevidence_checked": [
+        "Checked production callers and fail-closed gates for SPEC-GAP-0060 at commit 64cc9948cdb4f5ebab8084e2358809a7da663ceb",
+        "Verified specification_status=ACTIVE_REQUIRED and branch_status=ON_MAIN"
+      ],
+      "rationale": "Confirmed R7 finding against commit 64cc9948cdb4f5ebab8084e2358809a7da663ceb: code inspection supports LIBRARY_ONLY / PARTIALLY_WIRED with no hidden alternate production wiring found."
+    },
+    {
+      "finding_id": "SPEC-GAP-0061",
+      "role": "SECONDARY",
+      "review_verdict": "CONFIRMED",
+      "recommended_severity": "P1",
+      "recommended_confidence": "CONFIRMED",
+      "recommended_spec_status": null,
+      "counterevidence_checked": [
+        "Checked production callers and fail-closed gates for SPEC-GAP-0061 at commit 64cc9948cdb4f5ebab8084e2358809a7da663ceb",
+        "Verified specification_status=ACTIVE_REQUIRED and branch_status=ON_MAIN"
+      ],
+      "rationale": "Confirmed R7 finding against commit 64cc9948cdb4f5ebab8084e2358809a7da663ceb: code inspection supports PARTIALLY_IMPLEMENTED / PARTIALLY_WIRED with no hidden alternate production wiring found."
+    }
+  ]
+}

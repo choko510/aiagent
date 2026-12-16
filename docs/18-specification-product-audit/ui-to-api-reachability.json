@@ -1,0 +1,2201 @@
+{
+  "audit_domain": "R10-client-customization",
+  "audited_commit": "64cc9948cdb4f5ebab8084e2358809a7da663ceb",
+  "summary": {
+    "total_backend_routes": 309,
+    "exposed_in_any_ui": 143,
+    "exposed_percentage": 46.3,
+    "unexposed_in_any_ui": 166,
+    "unexposed_percentage": 53.7,
+    "platform_route_coverage": {
+      "web_wasm": 112,
+      "desktop_egui": 67,
+      "android_jni_webview": 60,
+      "ios_ffi_wkwebview": 42
+    },
+    "mismatched_client_route_symbols": 20,
+    "active_production_404_routes": 0
+  },
+  "by_module": {
+    "app.py": {
+      "total_routes": 70,
+      "exposed_any_ui": 38,
+      "web": 28,
+      "desktop": 15,
+      "android": 15,
+      "ios": 7,
+      "unexposed_routes": [
+        {
+          "method": "GET",
+          "path": "/readyz",
+          "source": "backend/packages/api/src/aiagent_api/app.py:1024"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/resources",
+          "source": "backend/packages/api/src/aiagent_api/app.py:1045"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/tasks/{task_id}/stream",
+          "source": "backend/packages/api/src/aiagent_api/app.py:1217"
+        },
+        {
+          "method": "POST",
+          "path": "/v1/tasks/{task_id}/memory/source",
+          "source": "backend/packages/api/src/aiagent_api/app.py:1274"
+        },
+        {
+          "method": "POST",
+          "path": "/v1/tasks/{task_id}/memory",
+          "source": "backend/packages/api/src/aiagent_api/app.py:1312"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/tasks/{task_id}/memory",
+          "source": "backend/packages/api/src/aiagent_api/app.py:1352"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/tasks/{task_id}/memory/{memory_id}/revisions",
+          "source": "backend/packages/api/src/aiagent_api/app.py:1357"
+        },
+        {
+          "method": "PATCH",
+          "path": "/v1/tasks/{task_id}/memory/{memory_id}",
+          "source": "backend/packages/api/src/aiagent_api/app.py:1364"
+        },
+        {
+          "method": "DELETE",
+          "path": "/v1/tasks/{task_id}/memory/{memory_id}",
+          "source": "backend/packages/api/src/aiagent_api/app.py:1383"
+        },
+        {
+          "method": "POST",
+          "path": "/v1/memory/consents/{recipient}",
+          "source": "backend/packages/api/src/aiagent_api/app.py:1396"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/memory/consents/{recipient}/revisions",
+          "source": "backend/packages/api/src/aiagent_api/app.py:1406"
+        },
+        {
+          "method": "DELETE",
+          "path": "/v1/memory/consents/{recipient}",
+          "source": "backend/packages/api/src/aiagent_api/app.py:1411"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/memory/semantic/status",
+          "source": "backend/packages/api/src/aiagent_api/app.py:1451"
+        },
+        {
+          "method": "POST",
+          "path": "/v1/browser/sessions/{session_id}/takeover/start",
+          "source": "backend/packages/api/src/aiagent_api/app.py:1687"
+        },
+        {
+          "method": "POST",
+          "path": "/v1/browser/sessions/{session_id}/takeover/authenticate",
+          "source": "backend/packages/api/src/aiagent_api/app.py:1740"
+        },
+        {
+          "method": "POST",
+          "path": "/v1/browser/sessions/{session_id}/takeover/complete",
+          "source": "backend/packages/api/src/aiagent_api/app.py:2066"
+        },
+        {
+          "method": "POST",
+          "path": "/v1/browser/sessions/{session_id}/takeover/abort",
+          "source": "backend/packages/api/src/aiagent_api/app.py:2141"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/campaigns/{campaign_id}",
+          "source": "backend/packages/api/src/aiagent_api/app.py:2263"
+        },
+        {
+          "method": "POST",
+          "path": "/v1/campaigns/{campaign_id}/{action}",
+          "source": "backend/packages/api/src/aiagent_api/app.py:2398"
+        },
+        {
+          "method": "POST",
+          "path": "/v1/notifications/bindings/{binding_id}/consent",
+          "source": "backend/packages/api/src/aiagent_api/app.py:2916"
+        },
+        {
+          "method": "POST",
+          "path": "/v1/notifications/bindings/{binding_id}/opt-out",
+          "source": "backend/packages/api/src/aiagent_api/app.py:2939"
+        },
+        {
+          "method": "DELETE",
+          "path": "/v1/notifications/bindings/{binding_id}",
+          "source": "backend/packages/api/src/aiagent_api/app.py:2955"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/notifications/{notification_id}/attempts",
+          "source": "backend/packages/api/src/aiagent_api/app.py:3128"
+        },
+        {
+          "method": "POST",
+          "path": "/v1/notifications/{notification_id}/reconcile",
+          "source": "backend/packages/api/src/aiagent_api/app.py:3142"
+        },
+        {
+          "method": "GET",
+          "path": "/",
+          "source": "backend/packages/api/src/aiagent_api/app.py:3319"
+        },
+        {
+          "method": "GET",
+          "path": "/app.css",
+          "source": "backend/packages/api/src/aiagent_api/app.py:3327"
+        },
+        {
+          "method": "GET",
+          "path": "/bootstrap.mjs",
+          "source": "backend/packages/api/src/aiagent_api/app.py:3331"
+        },
+        {
+          "method": "GET",
+          "path": "/fallback-nomodule.js",
+          "source": "backend/packages/api/src/aiagent_api/app.py:3335"
+        },
+        {
+          "method": "GET",
+          "path": "/pkg/{asset_path:path}",
+          "source": "backend/packages/api/src/aiagent_api/app.py:3339"
+        },
+        {
+          "method": "GET",
+          "path": "/rust-web",
+          "source": "backend/packages/api/src/aiagent_api/app.py:3343"
+        },
+        {
+          "method": "GET",
+          "path": "/rust-web",
+          "source": "backend/packages/api/src/aiagent_api/app.py:3344"
+        },
+        {
+          "method": "GET",
+          "path": "/rust-web/{asset_path:path}",
+          "source": "backend/packages/api/src/aiagent_api/app.py:3354"
+        }
+      ]
+    },
+    "artifact_gen_routes.py": {
+      "total_routes": 8,
+      "exposed_any_ui": 3,
+      "web": 3,
+      "desktop": 1,
+      "android": 1,
+      "ios": 1,
+      "unexposed_routes": [
+        {
+          "method": "GET",
+          "path": "/v1/artifacts/generated/capabilities",
+          "source": "backend/packages/api/src/aiagent_api/artifact_gen_routes.py:148"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/artifacts/generated/{artifact_id}",
+          "source": "backend/packages/api/src/aiagent_api/artifact_gen_routes.py:217"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/artifacts/generated/{artifact_id}/preview",
+          "source": "backend/packages/api/src/aiagent_api/artifact_gen_routes.py:226"
+        },
+        {
+          "method": "POST",
+          "path": "/v1/artifacts/generated/{artifact_id}/revise",
+          "source": "backend/packages/api/src/aiagent_api/artifact_gen_routes.py:267"
+        },
+        {
+          "method": "DELETE",
+          "path": "/v1/artifacts/generated/{artifact_id}",
+          "source": "backend/packages/api/src/aiagent_api/artifact_gen_routes.py:290"
+        }
+      ]
+    },
+    "browser_observe_routes.py": {
+      "total_routes": 6,
+      "exposed_any_ui": 0,
+      "web": 0,
+      "desktop": 0,
+      "android": 0,
+      "ios": 0,
+      "unexposed_routes": [
+        {
+          "method": "GET",
+          "path": "/v1/browser/sessions/{session_id}/live-observation",
+          "source": "backend/packages/api/src/aiagent_api/browser_observe_routes.py:1041"
+        },
+        {
+          "method": "POST",
+          "path": "/v1/browser/sessions/{session_id}/observations",
+          "source": "backend/packages/api/src/aiagent_api/browser_observe_routes.py:1107"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/browser/sessions/{session_id}/observations/{subscription_id}",
+          "source": "backend/packages/api/src/aiagent_api/browser_observe_routes.py:1266"
+        },
+        {
+          "method": "POST",
+          "path": "/v1/browser/sessions/{session_id}/observations/{subscription_id}/tab",
+          "source": "backend/packages/api/src/aiagent_api/browser_observe_routes.py:1309"
+        },
+        {
+          "method": "POST",
+          "path": "/v1/browser/sessions/{session_id}/observations/{subscription_id}/close",
+          "source": "backend/packages/api/src/aiagent_api/browser_observe_routes.py:1372"
+        },
+        {
+          "method": "WEBSOCKET",
+          "path": "/v1/browser/sessions/{session_id}/observations/{subscription_id}/frames",
+          "source": "backend/packages/api/src/aiagent_api/browser_observe_routes.py:1397"
+        }
+      ]
+    },
+    "change_routes.py": {
+      "total_routes": 4,
+      "exposed_any_ui": 0,
+      "web": 0,
+      "desktop": 0,
+      "android": 0,
+      "ios": 0,
+      "unexposed_routes": [
+        {
+          "method": "GET",
+          "path": "/v1/watches/{watch_id}/changes",
+          "source": "backend/packages/api/src/aiagent_api/change_routes.py:249"
+        },
+        {
+          "method": "POST",
+          "path": "/v1/watches/{watch_id}/changes/preview",
+          "source": "backend/packages/api/src/aiagent_api/change_routes.py:277"
+        },
+        {
+          "method": "POST",
+          "path": "/v1/watches/{watch_id}/changes/evaluate",
+          "source": "backend/packages/api/src/aiagent_api/change_routes.py:310"
+        },
+        {
+          "method": "POST",
+          "path": "/v1/watches/{watch_id}/changes/rebaseline",
+          "source": "backend/packages/api/src/aiagent_api/change_routes.py:353"
+        }
+      ]
+    },
+    "completion_routes.py": {
+      "total_routes": 15,
+      "exposed_any_ui": 0,
+      "web": 0,
+      "desktop": 0,
+      "android": 0,
+      "ios": 0,
+      "unexposed_routes": [
+        {
+          "method": "POST",
+          "path": "/v1/feedback-learning",
+          "source": "backend/packages/api/src/aiagent_api/completion_routes.py:149"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/feedback-learning/resolve",
+          "source": "backend/packages/api/src/aiagent_api/completion_routes.py:182"
+        },
+        {
+          "method": "POST",
+          "path": "/v1/feedback-learning/undo",
+          "source": "backend/packages/api/src/aiagent_api/completion_routes.py:224"
+        },
+        {
+          "method": "POST",
+          "path": "/v1/goals",
+          "source": "backend/packages/api/src/aiagent_api/completion_routes.py:248"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/goals/{goal_id}",
+          "source": "backend/packages/api/src/aiagent_api/completion_routes.py:267"
+        },
+        {
+          "method": "PATCH",
+          "path": "/v1/goals/{goal_id}",
+          "source": "backend/packages/api/src/aiagent_api/completion_routes.py:280"
+        },
+        {
+          "method": "POST",
+          "path": "/v1/goals/{goal_id}/pause",
+          "source": "backend/packages/api/src/aiagent_api/completion_routes.py:296"
+        },
+        {
+          "method": "POST",
+          "path": "/v1/goals/{goal_id}/resume",
+          "source": "backend/packages/api/src/aiagent_api/completion_routes.py:309"
+        },
+        {
+          "method": "POST",
+          "path": "/v1/goals/{goal_id}/cancel",
+          "source": "backend/packages/api/src/aiagent_api/completion_routes.py:322"
+        },
+        {
+          "method": "POST",
+          "path": "/v1/notifications/evaluate",
+          "source": "backend/packages/api/src/aiagent_api/completion_routes.py:342"
+        },
+        {
+          "method": "POST",
+          "path": "/v1/channels/telegram/pairing/challenge",
+          "source": "backend/packages/api/src/aiagent_api/completion_routes.py:387"
+        },
+        {
+          "method": "POST",
+          "path": "/v1/channels/telegram/pairing/complete",
+          "source": "backend/packages/api/src/aiagent_api/completion_routes.py:402"
+        },
+        {
+          "method": "POST",
+          "path": "/v1/channels/telegram/inbound",
+          "source": "backend/packages/api/src/aiagent_api/completion_routes.py:436"
+        },
+        {
+          "method": "POST",
+          "path": "/v1/memory/managed/extract",
+          "source": "backend/packages/api/src/aiagent_api/completion_routes.py:483"
+        },
+        {
+          "method": "POST",
+          "path": "/v1/memory/managed/retrieve",
+          "source": "backend/packages/api/src/aiagent_api/completion_routes.py:571"
+        }
+      ]
+    },
+    "connector_routes.py": {
+      "total_routes": 13,
+      "exposed_any_ui": 2,
+      "web": 2,
+      "desktop": 0,
+      "android": 0,
+      "ios": 0,
+      "unexposed_routes": [
+        {
+          "method": "GET",
+          "path": "/v1/connectors/providers/{provider_id}",
+          "source": "backend/packages/api/src/aiagent_api/connector_routes.py:161"
+        },
+        {
+          "method": "POST",
+          "path": "/v1/connectors/providers/{provider_id}/review",
+          "source": "backend/packages/api/src/aiagent_api/connector_routes.py:185"
+        },
+        {
+          "method": "POST",
+          "path": "/v1/connectors/providers/{provider_id}/activate",
+          "source": "backend/packages/api/src/aiagent_api/connector_routes.py:204"
+        },
+        {
+          "method": "POST",
+          "path": "/v1/connectors/providers/{provider_id}/publish",
+          "source": "backend/packages/api/src/aiagent_api/connector_routes.py:221"
+        },
+        {
+          "method": "POST",
+          "path": "/v1/connectors/providers/{provider_id}/enable",
+          "source": "backend/packages/api/src/aiagent_api/connector_routes.py:238"
+        },
+        {
+          "method": "POST",
+          "path": "/v1/connectors/providers/{provider_id}/disable",
+          "source": "backend/packages/api/src/aiagent_api/connector_routes.py:248"
+        },
+        {
+          "method": "POST",
+          "path": "/v1/connectors/providers/{provider_id}/revoke",
+          "source": "backend/packages/api/src/aiagent_api/connector_routes.py:258"
+        },
+        {
+          "method": "POST",
+          "path": "/v1/connectors/providers/{provider_id}/credentials",
+          "source": "backend/packages/api/src/aiagent_api/connector_routes.py:269"
+        },
+        {
+          "method": "POST",
+          "path": "/v1/connectors/providers/{provider_id}/oauth/start",
+          "source": "backend/packages/api/src/aiagent_api/connector_routes.py:309"
+        },
+        {
+          "method": "POST",
+          "path": "/v1/connectors/providers/{provider_id}/oauth/callback",
+          "source": "backend/packages/api/src/aiagent_api/connector_routes.py:327"
+        },
+        {
+          "method": "POST",
+          "path": "/v1/connectors/providers/{provider_id}/test",
+          "source": "backend/packages/api/src/aiagent_api/connector_routes.py:360"
+        }
+      ]
+    },
+    "development_routes.py": {
+      "total_routes": 23,
+      "exposed_any_ui": 7,
+      "web": 7,
+      "desktop": 0,
+      "android": 0,
+      "ios": 0,
+      "unexposed_routes": [
+        {
+          "method": "GET",
+          "path": "/v1/development/projects/{project_id}/cycles/{cycle_id}/ntlint/candidates",
+          "source": "backend/packages/api/src/aiagent_api/development_routes.py:426"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/development/projects/{project_id}/cycles/{cycle_id}/ntlint/history",
+          "source": "backend/packages/api/src/aiagent_api/development_routes.py:476"
+        },
+        {
+          "method": "POST",
+          "path": "/v1/development/projects/{project_id}/cycles/{cycle_id}/ntlint/dry-run",
+          "source": "backend/packages/api/src/aiagent_api/development_routes.py:585"
+        },
+        {
+          "method": "POST",
+          "path": "/v1/development/projects/{project_id}/cycles/{cycle_id}/ntlint/dry-run/user-request",
+          "source": "backend/packages/api/src/aiagent_api/development_routes.py:595"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/development/projects/{project_id}",
+          "source": "backend/packages/api/src/aiagent_api/development_routes.py:605"
+        },
+        {
+          "method": "POST",
+          "path": "/v1/development/cycles/{cycle_id}/stop",
+          "source": "backend/packages/api/src/aiagent_api/development_routes.py:843"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/development/cycles/{cycle_id}/reviews",
+          "source": "backend/packages/api/src/aiagent_api/development_routes.py:860"
+        },
+        {
+          "method": "POST",
+          "path": "/v1/development/cycles/{cycle_id}/design",
+          "source": "backend/packages/api/src/aiagent_api/development_routes.py:891"
+        },
+        {
+          "method": "POST",
+          "path": "/v1/development/cycles/{cycle_id}/previews",
+          "source": "backend/packages/api/src/aiagent_api/development_routes.py:974"
+        },
+        {
+          "method": "POST",
+          "path": "/v1/development/previews/{lease_id}/commands",
+          "source": "backend/packages/api/src/aiagent_api/development_routes.py:1025"
+        },
+        {
+          "method": "POST",
+          "path": "/v1/development/cycles/{cycle_id}/debug",
+          "source": "backend/packages/api/src/aiagent_api/development_routes.py:1114"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/development/cycles/{cycle_id}/debug-evidence",
+          "source": "backend/packages/api/src/aiagent_api/development_routes.py:1213"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/development/projects/{project_id}/integration-receipts",
+          "source": "backend/packages/api/src/aiagent_api/development_routes.py:1234"
+        },
+        {
+          "method": "POST",
+          "path": "/v1/development/projects/{project_id}/integrations",
+          "source": "backend/packages/api/src/aiagent_api/development_routes.py:1260"
+        },
+        {
+          "method": "POST",
+          "path": "/v1/development/prs/{pr_record_id}/reconcile",
+          "source": "backend/packages/api/src/aiagent_api/development_routes.py:1543"
+        },
+        {
+          "method": "POST",
+          "path": "/v1/development/prs/{pr_record_id}/guardian-check",
+          "source": "backend/packages/api/src/aiagent_api/development_routes.py:1608"
+        }
+      ]
+    },
+    "device_routes.py": {
+      "total_routes": 12,
+      "exposed_any_ui": 2,
+      "web": 2,
+      "desktop": 0,
+      "android": 0,
+      "ios": 0,
+      "unexposed_routes": [
+        {
+          "method": "GET",
+          "path": "/v1/devices/capabilities",
+          "source": "backend/packages/api/src/aiagent_api/device_routes.py:198"
+        },
+        {
+          "method": "POST",
+          "path": "/v1/devices/pair/attach",
+          "source": "backend/packages/api/src/aiagent_api/device_routes.py:271"
+        },
+        {
+          "method": "POST",
+          "path": "/v1/devices/pair/approve",
+          "source": "backend/packages/api/src/aiagent_api/device_routes.py:300"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/devices/{device_id}",
+          "source": "backend/packages/api/src/aiagent_api/device_routes.py:377"
+        },
+        {
+          "method": "POST",
+          "path": "/v1/devices/{device_id}/consents",
+          "source": "backend/packages/api/src/aiagent_api/device_routes.py:405"
+        },
+        {
+          "method": "POST",
+          "path": "/v1/devices/{device_id}/pause",
+          "source": "backend/packages/api/src/aiagent_api/device_routes.py:460"
+        },
+        {
+          "method": "POST",
+          "path": "/v1/devices/{device_id}/resume",
+          "source": "backend/packages/api/src/aiagent_api/device_routes.py:474"
+        },
+        {
+          "method": "POST",
+          "path": "/v1/devices/{device_id}/emergency-stop",
+          "source": "backend/packages/api/src/aiagent_api/device_routes.py:587"
+        },
+        {
+          "method": "POST",
+          "path": "/v1/devices/{device_id}/revoke",
+          "source": "backend/packages/api/src/aiagent_api/device_routes.py:594"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/devices/{device_id}/dispatches",
+          "source": "backend/packages/api/src/aiagent_api/device_routes.py:601"
+        }
+      ]
+    },
+    "event_routes.py": {
+      "total_routes": 14,
+      "exposed_any_ui": 2,
+      "web": 2,
+      "desktop": 0,
+      "android": 0,
+      "ios": 0,
+      "unexposed_routes": [
+        {
+          "method": "GET",
+          "path": "/v1/events/capabilities",
+          "source": "backend/packages/api/src/aiagent_api/event_routes.py:164"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/events/subscriptions/{subscription_id}",
+          "source": "backend/packages/api/src/aiagent_api/event_routes.py:258"
+        },
+        {
+          "method": "PATCH",
+          "path": "/v1/events/subscriptions/{subscription_id}",
+          "source": "backend/packages/api/src/aiagent_api/event_routes.py:274"
+        },
+        {
+          "method": "POST",
+          "path": "/v1/events/subscriptions/{subscription_id}/enable",
+          "source": "backend/packages/api/src/aiagent_api/event_routes.py:343"
+        },
+        {
+          "method": "POST",
+          "path": "/v1/events/subscriptions/{subscription_id}/pause",
+          "source": "backend/packages/api/src/aiagent_api/event_routes.py:351"
+        },
+        {
+          "method": "POST",
+          "path": "/v1/events/subscriptions/{subscription_id}/resume",
+          "source": "backend/packages/api/src/aiagent_api/event_routes.py:359"
+        },
+        {
+          "method": "DELETE",
+          "path": "/v1/events/subscriptions/{subscription_id}",
+          "source": "backend/packages/api/src/aiagent_api/event_routes.py:367"
+        },
+        {
+          "method": "POST",
+          "path": "/v1/events/subscriptions/{subscription_id}/rotate-secret",
+          "source": "backend/packages/api/src/aiagent_api/event_routes.py:375"
+        },
+        {
+          "method": "POST",
+          "path": "/v1/events/subscriptions/{subscription_id}/dry-run",
+          "source": "backend/packages/api/src/aiagent_api/event_routes.py:405"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/events/subscriptions/{subscription_id}/deliveries",
+          "source": "backend/packages/api/src/aiagent_api/event_routes.py:431"
+        },
+        {
+          "method": "POST",
+          "path": "/v1/events/subscriptions/{subscription_id}/dispatch-pending",
+          "source": "backend/packages/api/src/aiagent_api/event_routes.py:464"
+        },
+        {
+          "method": "POST",
+          "path": "/v1/events/ingress/{subscription_ref}",
+          "source": "backend/packages/api/src/aiagent_api/event_routes.py:483"
+        }
+      ]
+    },
+    "extraction_routes.py": {
+      "total_routes": 10,
+      "exposed_any_ui": 2,
+      "web": 2,
+      "desktop": 0,
+      "android": 0,
+      "ios": 0,
+      "unexposed_routes": [
+        {
+          "method": "GET",
+          "path": "/v1/web-extraction/capabilities",
+          "source": "backend/packages/api/src/aiagent_api/extraction_routes.py:154"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/web-extraction/artifacts/{artifact_id}",
+          "source": "backend/packages/api/src/aiagent_api/extraction_routes.py:240"
+        },
+        {
+          "method": "POST",
+          "path": "/v1/web-extraction/artifacts/{artifact_id}/revoke",
+          "source": "backend/packages/api/src/aiagent_api/extraction_routes.py:249"
+        },
+        {
+          "method": "POST",
+          "path": "/v1/web-extraction/artifacts/{artifact_id}/extract",
+          "source": "backend/packages/api/src/aiagent_api/extraction_routes.py:258"
+        },
+        {
+          "method": "POST",
+          "path": "/v1/web-extraction/jobs",
+          "source": "backend/packages/api/src/aiagent_api/extraction_routes.py:286"
+        },
+        {
+          "method": "POST",
+          "path": "/v1/web-extraction/jobs/{job_id}/run",
+          "source": "backend/packages/api/src/aiagent_api/extraction_routes.py:299"
+        },
+        {
+          "method": "POST",
+          "path": "/v1/web-extraction/jobs/{job_id}/cancel",
+          "source": "backend/packages/api/src/aiagent_api/extraction_routes.py:314"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/web-extraction/jobs/{job_id}",
+          "source": "backend/packages/api/src/aiagent_api/extraction_routes.py:323"
+        }
+      ]
+    },
+    "idempotency_receipt_routes.py": {
+      "total_routes": 1,
+      "exposed_any_ui": 1,
+      "web": 1,
+      "desktop": 1,
+      "android": 1,
+      "ios": 1,
+      "unexposed_routes": []
+    },
+    "intelligence_routes.py": {
+      "total_routes": 8,
+      "exposed_any_ui": 4,
+      "web": 4,
+      "desktop": 0,
+      "android": 0,
+      "ios": 0,
+      "unexposed_routes": [
+        {
+          "method": "GET",
+          "path": "/v1/intelligence/analyses/{analysis_id}",
+          "source": "backend/packages/api/src/aiagent_api/intelligence_routes.py:213"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/intelligence/mappings",
+          "source": "backend/packages/api/src/aiagent_api/intelligence_routes.py:221"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/intelligence/reliability",
+          "source": "backend/packages/api/src/aiagent_api/intelligence_routes.py:243"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/intelligence/radar/{plan_id}",
+          "source": "backend/packages/api/src/aiagent_api/intelligence_routes.py:308"
+        }
+      ]
+    },
+    "marketplace_routes.py": {
+      "total_routes": 20,
+      "exposed_any_ui": 7,
+      "web": 7,
+      "desktop": 0,
+      "android": 0,
+      "ios": 0,
+      "unexposed_routes": [
+        {
+          "method": "GET",
+          "path": "/v1/marketplace/status",
+          "source": "backend/packages/api/src/aiagent_api/marketplace_routes.py:1081"
+        },
+        {
+          "method": "GET",
+          "path": "/api/v1/marketplace/items",
+          "source": "backend/packages/api/src/aiagent_api/marketplace_routes.py:1120"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/marketplace/items/{item_id}",
+          "source": "backend/packages/api/src/aiagent_api/marketplace_routes.py:1131"
+        },
+        {
+          "method": "GET",
+          "path": "/api/v1/marketplace/items/{item_id}",
+          "source": "backend/packages/api/src/aiagent_api/marketplace_routes.py:1132"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/mcp/providers/{provider_id}",
+          "source": "backend/packages/api/src/aiagent_api/marketplace_routes.py:1534"
+        },
+        {
+          "method": "POST",
+          "path": "/v1/mcp/providers/{provider_id}/approve",
+          "source": "backend/packages/api/src/aiagent_api/marketplace_routes.py:1580"
+        },
+        {
+          "method": "POST",
+          "path": "/v1/mcp/providers/{provider_id}/pin",
+          "source": "backend/packages/api/src/aiagent_api/marketplace_routes.py:1610"
+        },
+        {
+          "method": "POST",
+          "path": "/v1/mcp/providers/{provider_id}/enable",
+          "source": "backend/packages/api/src/aiagent_api/marketplace_routes.py:1640"
+        },
+        {
+          "method": "POST",
+          "path": "/v1/mcp/providers/{provider_id}/disable",
+          "source": "backend/packages/api/src/aiagent_api/marketplace_routes.py:1680"
+        },
+        {
+          "method": "POST",
+          "path": "/v1/mcp/providers/{provider_id}/revoke",
+          "source": "backend/packages/api/src/aiagent_api/marketplace_routes.py:1704"
+        },
+        {
+          "method": "POST",
+          "path": "/v1/mcp/providers/{provider_id}/upgrade",
+          "source": "backend/packages/api/src/aiagent_api/marketplace_routes.py:1726"
+        },
+        {
+          "method": "POST",
+          "path": "/v1/mcp/providers/{provider_id}/discover",
+          "source": "backend/packages/api/src/aiagent_api/marketplace_routes.py:1755"
+        },
+        {
+          "method": "POST",
+          "path": "/v1/mcp/providers/{provider_id}/credentials",
+          "source": "backend/packages/api/src/aiagent_api/marketplace_routes.py:1810"
+        }
+      ]
+    },
+    "model_routes.py": {
+      "total_routes": 3,
+      "exposed_any_ui": 1,
+      "web": 1,
+      "desktop": 1,
+      "android": 1,
+      "ios": 1,
+      "unexposed_routes": [
+        {
+          "method": "GET",
+          "path": "/v1/models/health",
+          "source": "backend/packages/api/src/aiagent_api/model_routes.py:247"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/tasks/{task_id}/usage",
+          "source": "backend/packages/api/src/aiagent_api/model_routes.py:252"
+        }
+      ]
+    },
+    "multimodal_api.py": {
+      "total_routes": 14,
+      "exposed_any_ui": 7,
+      "web": 5,
+      "desktop": 3,
+      "android": 3,
+      "ios": 1,
+      "unexposed_routes": [
+        {
+          "method": "POST",
+          "path": "/v1/multimodal/artifacts/{artifact_id}/jobs",
+          "source": "backend/packages/api/src/aiagent_api/multimodal_api.py:272"
+        },
+        {
+          "method": "POST",
+          "path": "/v1/multimodal/jobs/{job_id}/run",
+          "source": "backend/packages/api/src/aiagent_api/multimodal_api.py:314"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/multimodal/jobs/{job_id}",
+          "source": "backend/packages/api/src/aiagent_api/multimodal_api.py:351"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/multimodal/artifacts/{artifact_id}/context",
+          "source": "backend/packages/api/src/aiagent_api/multimodal_api.py:365"
+        },
+        {
+          "method": "POST",
+          "path": "/v1/multimodal/artifacts/{artifact_id}/answer",
+          "source": "backend/packages/api/src/aiagent_api/multimodal_api.py:374"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/multimodal/jobs/{job_id}/citations",
+          "source": "backend/packages/api/src/aiagent_api/multimodal_api.py:383"
+        },
+        {
+          "method": "POST",
+          "path": "/v1/multimodal/maintenance/purge",
+          "source": "backend/packages/api/src/aiagent_api/multimodal_api.py:391"
+        }
+      ]
+    },
+    "skills.py": {
+      "total_routes": 19,
+      "exposed_any_ui": 14,
+      "web": 14,
+      "desktop": 0,
+      "android": 0,
+      "ios": 0,
+      "unexposed_routes": [
+        {
+          "method": "GET",
+          "path": "/v1/skills",
+          "source": "backend/packages/api/src/aiagent_api/skills.py:253"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/skills/search",
+          "source": "backend/packages/api/src/aiagent_api/skills.py:260"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/extensions/skills/installations/{installation_id}",
+          "source": "backend/packages/api/src/aiagent_api/skills.py:280"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/extensions/skills/releases/{release_id}",
+          "source": "backend/packages/api/src/aiagent_api/skills.py:316"
+        },
+        {
+          "method": "POST",
+          "path": "/v1/extensions/skills/installations/{installation_id}/pin",
+          "source": "backend/packages/api/src/aiagent_api/skills.py:1035"
+        }
+      ]
+    },
+    "ui_customization_routes.py": {
+      "total_routes": 12,
+      "exposed_any_ui": 9,
+      "web": 5,
+      "desktop": 8,
+      "android": 7,
+      "ios": 7,
+      "unexposed_routes": [
+        {
+          "method": "POST",
+          "path": "/v1/ui/studio/releases/{release_id}/disable",
+          "source": "backend/packages/api/src/aiagent_api/ui_customization_routes.py:356"
+        },
+        {
+          "method": "POST",
+          "path": "/v1/ui/studio/releases/{release_id}/quarantine",
+          "source": "backend/packages/api/src/aiagent_api/ui_customization_routes.py:363"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/ui/studio/releases/{release_id}/export",
+          "source": "backend/packages/api/src/aiagent_api/ui_customization_routes.py:420"
+        }
+      ]
+    },
+    "ui_customization_v2_routes.py": {
+      "total_routes": 28,
+      "exposed_any_ui": 17,
+      "web": 17,
+      "desktop": 14,
+      "android": 8,
+      "ios": 8,
+      "unexposed_routes": [
+        {
+          "method": "GET",
+          "path": "/v1/ui/v2/reference-extensions",
+          "source": "backend/packages/api/src/aiagent_api/ui_customization_v2_routes.py:175"
+        },
+        {
+          "method": "POST",
+          "path": "/v1/ui/v2/compose/preview",
+          "source": "backend/packages/api/src/aiagent_api/ui_customization_v2_routes.py:260"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/ui/v2/releases/{release_id}/export",
+          "source": "backend/packages/api/src/aiagent_api/ui_customization_v2_routes.py:355"
+        },
+        {
+          "method": "POST",
+          "path": "/v1/ui/v2/releases/import",
+          "source": "backend/packages/api/src/aiagent_api/ui_customization_v2_routes.py:361"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/ui/v2/kv/{extension_id}",
+          "source": "backend/packages/api/src/aiagent_api/ui_customization_v2_routes.py:437"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/ui/v2/kv/{extension_id}/{key}",
+          "source": "backend/packages/api/src/aiagent_api/ui_customization_v2_routes.py:448"
+        },
+        {
+          "method": "PUT",
+          "path": "/v1/ui/v2/kv/{extension_id}/{key}",
+          "source": "backend/packages/api/src/aiagent_api/ui_customization_v2_routes.py:461"
+        },
+        {
+          "method": "DELETE",
+          "path": "/v1/ui/v2/kv/{extension_id}/{key}",
+          "source": "backend/packages/api/src/aiagent_api/ui_customization_v2_routes.py:480"
+        },
+        {
+          "method": "POST",
+          "path": "/v1/ui/v2/marketplace/publish",
+          "source": "backend/packages/api/src/aiagent_api/ui_customization_v2_routes.py:491"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/ui/v2/capabilities/receipts/{operation_key}",
+          "source": "backend/packages/api/src/aiagent_api/ui_customization_v2_routes.py:619"
+        },
+        {
+          "method": "POST",
+          "path": "/v1/ui/v2/capabilities/reconcile",
+          "source": "backend/packages/api/src/aiagent_api/ui_customization_v2_routes.py:645"
+        }
+      ]
+    },
+    "ui_spaces_routes.py": {
+      "total_routes": 29,
+      "exposed_any_ui": 27,
+      "web": 12,
+      "desktop": 24,
+      "android": 24,
+      "ios": 16,
+      "unexposed_routes": [
+        {
+          "method": "POST",
+          "path": "/v1/ui/channels/{channel_id}/studio-reply",
+          "source": "backend/packages/api/src/aiagent_api/ui_spaces_routes.py:4516"
+        },
+        {
+          "method": "POST",
+          "path": "/v1/ui/proposals/{proposal_id}/dismiss",
+          "source": "backend/packages/api/src/aiagent_api/ui_spaces_routes.py:4899"
+        }
+      ]
+    }
+  },
+  "mismatched_client_routes": [
+    {
+      "symbol": "ProductClient::login / ROUTE_AUTH_LOGIN",
+      "client_path": "POST /v1/auth/login",
+      "client_location": "client-ui-rs/crates/client-transport/src/product_http.rs:257-259, routes.rs:18",
+      "backend_actual": "POST /v1/auth/session (app.py)",
+      "prod_callers": 0,
+      "status": "DEAD_MISMATCH"
+    },
+    {
+      "symbol": "ProductClient::create_standalone_channel / ROUTE_CHANNELS_STANDALONE",
+      "client_path": "POST /v1/channels",
+      "client_location": "client-ui-rs/crates/client-transport/src/product_http.rs:450-462, routes.rs:24",
+      "backend_actual": "POST /v1/ui/spaces/{space_id}/channels (ui_spaces_routes.py)",
+      "prod_callers": 0,
+      "status": "DEAD_MISMATCH"
+    },
+    {
+      "symbol": "ROUTE_NOTIFICATIONS_OUTBOX",
+      "client_path": "/v1/notifications/outbox",
+      "client_location": "client-ui-rs/crates/client-transport/src/routes.rs:285",
+      "backend_actual": "GET /v1/notifications (app.py)",
+      "prod_callers": 0,
+      "status": "DEAD_MISMATCH"
+    },
+    {
+      "symbol": "ROUTE_NOTIFICATIONS_SEND",
+      "client_path": "/v1/notifications/send",
+      "client_location": "client-ui-rs/crates/client-transport/src/routes.rs:424",
+      "backend_actual": "POST /v1/notifications & POST /v1/notifications/dispatch (app.py)",
+      "prod_callers": 0,
+      "status": "DEAD_MISMATCH"
+    },
+    {
+      "symbol": "ROUTE_DEVELOPMENT_NTLINT_CANDIDATES",
+      "client_path": "/v1/development/ntlint/candidates",
+      "client_location": "client-ui-rs/crates/client-transport/src/routes.rs:291",
+      "backend_actual": "/v1/development/projects/{project_id}/cycles/{cycle_id}/ntlint/candidates (development_routes.py)",
+      "prod_callers": 0,
+      "status": "DEAD_MISMATCH"
+    },
+    {
+      "symbol": "ROUTE_MARKETPLACE_INSTALL_SKILL",
+      "client_path": "/v1/marketplace/skills/install",
+      "client_location": "client-ui-rs/crates/client-transport/src/routes.rs:413",
+      "backend_actual": "POST /v1/marketplace/skills/stage & POST /v1/extensions/skills/releases/{release_id}/install",
+      "prod_callers": 0,
+      "status": "DEAD_MISMATCH"
+    },
+    {
+      "symbol": "ROUTE_SKILLS_STAGE_GITHUB",
+      "client_path": "/v1/extensions/skills/stage/github",
+      "client_location": "client-ui-rs/crates/client-transport/src/routes.rs:414",
+      "backend_actual": "POST /v1/extensions/skills/ingest-source (skills.py)",
+      "prod_callers": 0,
+      "status": "DEAD_MISMATCH"
+    },
+    {
+      "symbol": "ROUTE_SKILLS_STAGE_CLAWHUB",
+      "client_path": "/v1/extensions/skills/stage/clawhub",
+      "client_location": "client-ui-rs/crates/client-transport/src/routes.rs:415",
+      "backend_actual": "POST /v1/extensions/skills/ingest-source (skills.py)",
+      "prod_callers": 0,
+      "status": "DEAD_MISMATCH"
+    },
+    {
+      "symbol": "ROUTE_SKILLS_STAGE_ZIP",
+      "client_path": "/v1/extensions/skills/stage/zip",
+      "client_location": "client-ui-rs/crates/client-transport/src/routes.rs:416",
+      "backend_actual": "POST /v1/extensions/skills/ingest (skills.py)",
+      "prod_callers": 0,
+      "status": "DEAD_MISMATCH"
+    },
+    {
+      "symbol": "ROUTE_SKILLS_INGEST_JOBS",
+      "client_path": "/v1/extensions/skills/ingest/jobs",
+      "client_location": "client-ui-rs/crates/client-transport/src/routes.rs:417",
+      "backend_actual": "GET /v1/marketplace/jobs/{job_id} (marketplace_routes.py)",
+      "prod_callers": 0,
+      "status": "DEAD_MISMATCH"
+    },
+    {
+      "symbol": "ROUTE_MCP_DISCOVER",
+      "client_path": "/v1/mcp/discover",
+      "client_location": "client-ui-rs/crates/client-transport/src/routes.rs:418",
+      "backend_actual": "POST /v1/mcp/providers/discover (marketplace_routes.py)",
+      "prod_callers": 0,
+      "status": "DEAD_MISMATCH"
+    },
+    {
+      "symbol": "ROUTE_APPROVALS",
+      "client_path": "/v1/approvals",
+      "client_location": "client-ui-rs/crates/client-transport/src/routes.rs:419",
+      "backend_actual": "Only POST /v1/approvals/{approval_id}/decision exists (app.py); list via /v1/ui/activity",
+      "prod_callers": 0,
+      "status": "DEAD_MISMATCH"
+    },
+    {
+      "symbol": "ROUTE_LIVE_SESSIONS",
+      "client_path": "/v1/live/sessions",
+      "client_location": "client-ui-rs/crates/client-transport/src/routes.rs:420",
+      "backend_actual": "/v1/browser/sessions/{session_id}/live-observation & /observations (browser_observe_routes.py)",
+      "prod_callers": 0,
+      "status": "DEAD_MISMATCH"
+    },
+    {
+      "symbol": "ROUTE_WEB_EXTRACTION_EXTRACT",
+      "client_path": "/v1/web-extraction/extract",
+      "client_location": "client-ui-rs/crates/client-transport/src/routes.rs:421",
+      "backend_actual": "/v1/web-extraction/artifacts/{artifact_id}/extract (extraction_routes.py)",
+      "prod_callers": 0,
+      "status": "DEAD_MISMATCH"
+    },
+    {
+      "symbol": "ROUTE_INTELLIGENCE_RADAR",
+      "client_path": "/v1/intelligence/radar",
+      "client_location": "client-ui-rs/crates/client-transport/src/routes.rs:423",
+      "backend_actual": "/v1/intelligence/radar/plan & /v1/intelligence/radar/{plan_id} (intelligence_routes.py)",
+      "prod_callers": 0,
+      "status": "DEAD_MISMATCH"
+    },
+    {
+      "symbol": "ROUTE_CHANGE_SNAPSHOTS",
+      "client_path": "/v1/changes/snapshots",
+      "client_location": "client-ui-rs/crates/client-transport/src/routes.rs:425",
+      "backend_actual": "/v1/watches/{watch_id}/changes (change_routes.py)",
+      "prod_callers": 0,
+      "status": "DEAD_MISMATCH"
+    },
+    {
+      "symbol": "ROUTE_EVENT_DELIVERIES",
+      "client_path": "/v1/events/deliveries",
+      "client_location": "client-ui-rs/crates/client-transport/src/routes.rs:426",
+      "backend_actual": "/v1/events/subscriptions/{subscription_id}/deliveries (event_routes.py)",
+      "prod_callers": 0,
+      "status": "DEAD_MISMATCH"
+    },
+    {
+      "symbol": "ROUTE_MEMORY_ITEMS",
+      "client_path": "/v1/memory/items",
+      "client_location": "client-ui-rs/crates/client-transport/src/routes.rs:427",
+      "backend_actual": "/v1/tasks/{task_id}/memory (app.py)",
+      "prod_callers": 0,
+      "status": "DEAD_MISMATCH"
+    },
+    {
+      "symbol": "route_connector_action",
+      "client_path": "/v1/connectors/{connector_id}/{action}",
+      "client_location": "client-ui-rs/crates/client-transport/src/routes.rs:336",
+      "backend_actual": "/v1/connectors/providers/{provider_id}/{action} (connector_routes.py)",
+      "prod_callers": 0,
+      "status": "DEAD_MISMATCH"
+    },
+    {
+      "symbol": "route_extension_skill_action",
+      "client_path": "/v1/extensions/skills/{skill_id}/{action}",
+      "client_location": "client-ui-rs/crates/client-transport/src/routes.rs:346",
+      "backend_actual": "/v1/extensions/skills/installations/{installation_id}/{action} (skills.py)",
+      "prod_callers": 0,
+      "status": "DEAD_MISMATCH"
+    }
+  ],
+  "unexposed_backend_endpoints_count": 166,
+  "unexposed_backend_endpoints": [
+    {
+      "method": "GET",
+      "path": "/readyz",
+      "source": "backend/packages/api/src/aiagent_api/app.py:1024",
+      "module": "app.py"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/resources",
+      "source": "backend/packages/api/src/aiagent_api/app.py:1045",
+      "module": "app.py"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/tasks/{task_id}/stream",
+      "source": "backend/packages/api/src/aiagent_api/app.py:1217",
+      "module": "app.py"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/tasks/{task_id}/memory/source",
+      "source": "backend/packages/api/src/aiagent_api/app.py:1274",
+      "module": "app.py"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/tasks/{task_id}/memory",
+      "source": "backend/packages/api/src/aiagent_api/app.py:1312",
+      "module": "app.py"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/tasks/{task_id}/memory",
+      "source": "backend/packages/api/src/aiagent_api/app.py:1352",
+      "module": "app.py"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/tasks/{task_id}/memory/{memory_id}/revisions",
+      "source": "backend/packages/api/src/aiagent_api/app.py:1357",
+      "module": "app.py"
+    },
+    {
+      "method": "PATCH",
+      "path": "/v1/tasks/{task_id}/memory/{memory_id}",
+      "source": "backend/packages/api/src/aiagent_api/app.py:1364",
+      "module": "app.py"
+    },
+    {
+      "method": "DELETE",
+      "path": "/v1/tasks/{task_id}/memory/{memory_id}",
+      "source": "backend/packages/api/src/aiagent_api/app.py:1383",
+      "module": "app.py"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/memory/consents/{recipient}",
+      "source": "backend/packages/api/src/aiagent_api/app.py:1396",
+      "module": "app.py"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/memory/consents/{recipient}/revisions",
+      "source": "backend/packages/api/src/aiagent_api/app.py:1406",
+      "module": "app.py"
+    },
+    {
+      "method": "DELETE",
+      "path": "/v1/memory/consents/{recipient}",
+      "source": "backend/packages/api/src/aiagent_api/app.py:1411",
+      "module": "app.py"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/memory/semantic/status",
+      "source": "backend/packages/api/src/aiagent_api/app.py:1451",
+      "module": "app.py"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/browser/sessions/{session_id}/takeover/start",
+      "source": "backend/packages/api/src/aiagent_api/app.py:1687",
+      "module": "app.py"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/browser/sessions/{session_id}/takeover/authenticate",
+      "source": "backend/packages/api/src/aiagent_api/app.py:1740",
+      "module": "app.py"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/browser/sessions/{session_id}/takeover/complete",
+      "source": "backend/packages/api/src/aiagent_api/app.py:2066",
+      "module": "app.py"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/browser/sessions/{session_id}/takeover/abort",
+      "source": "backend/packages/api/src/aiagent_api/app.py:2141",
+      "module": "app.py"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/campaigns/{campaign_id}",
+      "source": "backend/packages/api/src/aiagent_api/app.py:2263",
+      "module": "app.py"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/campaigns/{campaign_id}/{action}",
+      "source": "backend/packages/api/src/aiagent_api/app.py:2398",
+      "module": "app.py"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/notifications/bindings/{binding_id}/consent",
+      "source": "backend/packages/api/src/aiagent_api/app.py:2916",
+      "module": "app.py"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/notifications/bindings/{binding_id}/opt-out",
+      "source": "backend/packages/api/src/aiagent_api/app.py:2939",
+      "module": "app.py"
+    },
+    {
+      "method": "DELETE",
+      "path": "/v1/notifications/bindings/{binding_id}",
+      "source": "backend/packages/api/src/aiagent_api/app.py:2955",
+      "module": "app.py"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/notifications/{notification_id}/attempts",
+      "source": "backend/packages/api/src/aiagent_api/app.py:3128",
+      "module": "app.py"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/notifications/{notification_id}/reconcile",
+      "source": "backend/packages/api/src/aiagent_api/app.py:3142",
+      "module": "app.py"
+    },
+    {
+      "method": "GET",
+      "path": "/",
+      "source": "backend/packages/api/src/aiagent_api/app.py:3319",
+      "module": "app.py"
+    },
+    {
+      "method": "GET",
+      "path": "/app.css",
+      "source": "backend/packages/api/src/aiagent_api/app.py:3327",
+      "module": "app.py"
+    },
+    {
+      "method": "GET",
+      "path": "/bootstrap.mjs",
+      "source": "backend/packages/api/src/aiagent_api/app.py:3331",
+      "module": "app.py"
+    },
+    {
+      "method": "GET",
+      "path": "/fallback-nomodule.js",
+      "source": "backend/packages/api/src/aiagent_api/app.py:3335",
+      "module": "app.py"
+    },
+    {
+      "method": "GET",
+      "path": "/pkg/{asset_path:path}",
+      "source": "backend/packages/api/src/aiagent_api/app.py:3339",
+      "module": "app.py"
+    },
+    {
+      "method": "GET",
+      "path": "/rust-web",
+      "source": "backend/packages/api/src/aiagent_api/app.py:3343",
+      "module": "app.py"
+    },
+    {
+      "method": "GET",
+      "path": "/rust-web",
+      "source": "backend/packages/api/src/aiagent_api/app.py:3344",
+      "module": "app.py"
+    },
+    {
+      "method": "GET",
+      "path": "/rust-web/{asset_path:path}",
+      "source": "backend/packages/api/src/aiagent_api/app.py:3354",
+      "module": "app.py"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/artifacts/generated/capabilities",
+      "source": "backend/packages/api/src/aiagent_api/artifact_gen_routes.py:148",
+      "module": "artifact_gen_routes.py"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/artifacts/generated/{artifact_id}",
+      "source": "backend/packages/api/src/aiagent_api/artifact_gen_routes.py:217",
+      "module": "artifact_gen_routes.py"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/artifacts/generated/{artifact_id}/preview",
+      "source": "backend/packages/api/src/aiagent_api/artifact_gen_routes.py:226",
+      "module": "artifact_gen_routes.py"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/artifacts/generated/{artifact_id}/revise",
+      "source": "backend/packages/api/src/aiagent_api/artifact_gen_routes.py:267",
+      "module": "artifact_gen_routes.py"
+    },
+    {
+      "method": "DELETE",
+      "path": "/v1/artifacts/generated/{artifact_id}",
+      "source": "backend/packages/api/src/aiagent_api/artifact_gen_routes.py:290",
+      "module": "artifact_gen_routes.py"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/browser/sessions/{session_id}/live-observation",
+      "source": "backend/packages/api/src/aiagent_api/browser_observe_routes.py:1041",
+      "module": "browser_observe_routes.py"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/browser/sessions/{session_id}/observations",
+      "source": "backend/packages/api/src/aiagent_api/browser_observe_routes.py:1107",
+      "module": "browser_observe_routes.py"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/browser/sessions/{session_id}/observations/{subscription_id}",
+      "source": "backend/packages/api/src/aiagent_api/browser_observe_routes.py:1266",
+      "module": "browser_observe_routes.py"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/browser/sessions/{session_id}/observations/{subscription_id}/tab",
+      "source": "backend/packages/api/src/aiagent_api/browser_observe_routes.py:1309",
+      "module": "browser_observe_routes.py"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/browser/sessions/{session_id}/observations/{subscription_id}/close",
+      "source": "backend/packages/api/src/aiagent_api/browser_observe_routes.py:1372",
+      "module": "browser_observe_routes.py"
+    },
+    {
+      "method": "WEBSOCKET",
+      "path": "/v1/browser/sessions/{session_id}/observations/{subscription_id}/frames",
+      "source": "backend/packages/api/src/aiagent_api/browser_observe_routes.py:1397",
+      "module": "browser_observe_routes.py"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/watches/{watch_id}/changes",
+      "source": "backend/packages/api/src/aiagent_api/change_routes.py:249",
+      "module": "change_routes.py"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/watches/{watch_id}/changes/preview",
+      "source": "backend/packages/api/src/aiagent_api/change_routes.py:277",
+      "module": "change_routes.py"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/watches/{watch_id}/changes/evaluate",
+      "source": "backend/packages/api/src/aiagent_api/change_routes.py:310",
+      "module": "change_routes.py"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/watches/{watch_id}/changes/rebaseline",
+      "source": "backend/packages/api/src/aiagent_api/change_routes.py:353",
+      "module": "change_routes.py"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/feedback-learning",
+      "source": "backend/packages/api/src/aiagent_api/completion_routes.py:149",
+      "module": "completion_routes.py"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/feedback-learning/resolve",
+      "source": "backend/packages/api/src/aiagent_api/completion_routes.py:182",
+      "module": "completion_routes.py"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/feedback-learning/undo",
+      "source": "backend/packages/api/src/aiagent_api/completion_routes.py:224",
+      "module": "completion_routes.py"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/goals",
+      "source": "backend/packages/api/src/aiagent_api/completion_routes.py:248",
+      "module": "completion_routes.py"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/goals/{goal_id}",
+      "source": "backend/packages/api/src/aiagent_api/completion_routes.py:267",
+      "module": "completion_routes.py"
+    },
+    {
+      "method": "PATCH",
+      "path": "/v1/goals/{goal_id}",
+      "source": "backend/packages/api/src/aiagent_api/completion_routes.py:280",
+      "module": "completion_routes.py"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/goals/{goal_id}/pause",
+      "source": "backend/packages/api/src/aiagent_api/completion_routes.py:296",
+      "module": "completion_routes.py"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/goals/{goal_id}/resume",
+      "source": "backend/packages/api/src/aiagent_api/completion_routes.py:309",
+      "module": "completion_routes.py"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/goals/{goal_id}/cancel",
+      "source": "backend/packages/api/src/aiagent_api/completion_routes.py:322",
+      "module": "completion_routes.py"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/notifications/evaluate",
+      "source": "backend/packages/api/src/aiagent_api/completion_routes.py:342",
+      "module": "completion_routes.py"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/channels/telegram/pairing/challenge",
+      "source": "backend/packages/api/src/aiagent_api/completion_routes.py:387",
+      "module": "completion_routes.py"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/channels/telegram/pairing/complete",
+      "source": "backend/packages/api/src/aiagent_api/completion_routes.py:402",
+      "module": "completion_routes.py"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/channels/telegram/inbound",
+      "source": "backend/packages/api/src/aiagent_api/completion_routes.py:436",
+      "module": "completion_routes.py"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/memory/managed/extract",
+      "source": "backend/packages/api/src/aiagent_api/completion_routes.py:483",
+      "module": "completion_routes.py"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/memory/managed/retrieve",
+      "source": "backend/packages/api/src/aiagent_api/completion_routes.py:571",
+      "module": "completion_routes.py"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/connectors/providers/{provider_id}",
+      "source": "backend/packages/api/src/aiagent_api/connector_routes.py:161",
+      "module": "connector_routes.py"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/connectors/providers/{provider_id}/review",
+      "source": "backend/packages/api/src/aiagent_api/connector_routes.py:185",
+      "module": "connector_routes.py"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/connectors/providers/{provider_id}/activate",
+      "source": "backend/packages/api/src/aiagent_api/connector_routes.py:204",
+      "module": "connector_routes.py"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/connectors/providers/{provider_id}/publish",
+      "source": "backend/packages/api/src/aiagent_api/connector_routes.py:221",
+      "module": "connector_routes.py"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/connectors/providers/{provider_id}/enable",
+      "source": "backend/packages/api/src/aiagent_api/connector_routes.py:238",
+      "module": "connector_routes.py"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/connectors/providers/{provider_id}/disable",
+      "source": "backend/packages/api/src/aiagent_api/connector_routes.py:248",
+      "module": "connector_routes.py"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/connectors/providers/{provider_id}/revoke",
+      "source": "backend/packages/api/src/aiagent_api/connector_routes.py:258",
+      "module": "connector_routes.py"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/connectors/providers/{provider_id}/credentials",
+      "source": "backend/packages/api/src/aiagent_api/connector_routes.py:269",
+      "module": "connector_routes.py"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/connectors/providers/{provider_id}/oauth/start",
+      "source": "backend/packages/api/src/aiagent_api/connector_routes.py:309",
+      "module": "connector_routes.py"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/connectors/providers/{provider_id}/oauth/callback",
+      "source": "backend/packages/api/src/aiagent_api/connector_routes.py:327",
+      "module": "connector_routes.py"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/connectors/providers/{provider_id}/test",
+      "source": "backend/packages/api/src/aiagent_api/connector_routes.py:360",
+      "module": "connector_routes.py"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/development/projects/{project_id}/cycles/{cycle_id}/ntlint/candidates",
+      "source": "backend/packages/api/src/aiagent_api/development_routes.py:426",
+      "module": "development_routes.py"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/development/projects/{project_id}/cycles/{cycle_id}/ntlint/history",
+      "source": "backend/packages/api/src/aiagent_api/development_routes.py:476",
+      "module": "development_routes.py"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/development/projects/{project_id}/cycles/{cycle_id}/ntlint/dry-run",
+      "source": "backend/packages/api/src/aiagent_api/development_routes.py:585",
+      "module": "development_routes.py"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/development/projects/{project_id}/cycles/{cycle_id}/ntlint/dry-run/user-request",
+      "source": "backend/packages/api/src/aiagent_api/development_routes.py:595",
+      "module": "development_routes.py"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/development/projects/{project_id}",
+      "source": "backend/packages/api/src/aiagent_api/development_routes.py:605",
+      "module": "development_routes.py"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/development/cycles/{cycle_id}/stop",
+      "source": "backend/packages/api/src/aiagent_api/development_routes.py:843",
+      "module": "development_routes.py"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/development/cycles/{cycle_id}/reviews",
+      "source": "backend/packages/api/src/aiagent_api/development_routes.py:860",
+      "module": "development_routes.py"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/development/cycles/{cycle_id}/design",
+      "source": "backend/packages/api/src/aiagent_api/development_routes.py:891",
+      "module": "development_routes.py"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/development/cycles/{cycle_id}/previews",
+      "source": "backend/packages/api/src/aiagent_api/development_routes.py:974",
+      "module": "development_routes.py"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/development/previews/{lease_id}/commands",
+      "source": "backend/packages/api/src/aiagent_api/development_routes.py:1025",
+      "module": "development_routes.py"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/development/cycles/{cycle_id}/debug",
+      "source": "backend/packages/api/src/aiagent_api/development_routes.py:1114",
+      "module": "development_routes.py"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/development/cycles/{cycle_id}/debug-evidence",
+      "source": "backend/packages/api/src/aiagent_api/development_routes.py:1213",
+      "module": "development_routes.py"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/development/projects/{project_id}/integration-receipts",
+      "source": "backend/packages/api/src/aiagent_api/development_routes.py:1234",
+      "module": "development_routes.py"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/development/projects/{project_id}/integrations",
+      "source": "backend/packages/api/src/aiagent_api/development_routes.py:1260",
+      "module": "development_routes.py"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/development/prs/{pr_record_id}/reconcile",
+      "source": "backend/packages/api/src/aiagent_api/development_routes.py:1543",
+      "module": "development_routes.py"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/development/prs/{pr_record_id}/guardian-check",
+      "source": "backend/packages/api/src/aiagent_api/development_routes.py:1608",
+      "module": "development_routes.py"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/devices/capabilities",
+      "source": "backend/packages/api/src/aiagent_api/device_routes.py:198",
+      "module": "device_routes.py"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/devices/pair/attach",
+      "source": "backend/packages/api/src/aiagent_api/device_routes.py:271",
+      "module": "device_routes.py"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/devices/pair/approve",
+      "source": "backend/packages/api/src/aiagent_api/device_routes.py:300",
+      "module": "device_routes.py"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/devices/{device_id}",
+      "source": "backend/packages/api/src/aiagent_api/device_routes.py:377",
+      "module": "device_routes.py"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/devices/{device_id}/consents",
+      "source": "backend/packages/api/src/aiagent_api/device_routes.py:405",
+      "module": "device_routes.py"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/devices/{device_id}/pause",
+      "source": "backend/packages/api/src/aiagent_api/device_routes.py:460",
+      "module": "device_routes.py"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/devices/{device_id}/resume",
+      "source": "backend/packages/api/src/aiagent_api/device_routes.py:474",
+      "module": "device_routes.py"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/devices/{device_id}/emergency-stop",
+      "source": "backend/packages/api/src/aiagent_api/device_routes.py:587",
+      "module": "device_routes.py"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/devices/{device_id}/revoke",
+      "source": "backend/packages/api/src/aiagent_api/device_routes.py:594",
+      "module": "device_routes.py"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/devices/{device_id}/dispatches",
+      "source": "backend/packages/api/src/aiagent_api/device_routes.py:601",
+      "module": "device_routes.py"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/events/capabilities",
+      "source": "backend/packages/api/src/aiagent_api/event_routes.py:164",
+      "module": "event_routes.py"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/events/subscriptions/{subscription_id}",
+      "source": "backend/packages/api/src/aiagent_api/event_routes.py:258",
+      "module": "event_routes.py"
+    },
+    {
+      "method": "PATCH",
+      "path": "/v1/events/subscriptions/{subscription_id}",
+      "source": "backend/packages/api/src/aiagent_api/event_routes.py:274",
+      "module": "event_routes.py"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/events/subscriptions/{subscription_id}/enable",
+      "source": "backend/packages/api/src/aiagent_api/event_routes.py:343",
+      "module": "event_routes.py"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/events/subscriptions/{subscription_id}/pause",
+      "source": "backend/packages/api/src/aiagent_api/event_routes.py:351",
+      "module": "event_routes.py"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/events/subscriptions/{subscription_id}/resume",
+      "source": "backend/packages/api/src/aiagent_api/event_routes.py:359",
+      "module": "event_routes.py"
+    },
+    {
+      "method": "DELETE",
+      "path": "/v1/events/subscriptions/{subscription_id}",
+      "source": "backend/packages/api/src/aiagent_api/event_routes.py:367",
+      "module": "event_routes.py"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/events/subscriptions/{subscription_id}/rotate-secret",
+      "source": "backend/packages/api/src/aiagent_api/event_routes.py:375",
+      "module": "event_routes.py"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/events/subscriptions/{subscription_id}/dry-run",
+      "source": "backend/packages/api/src/aiagent_api/event_routes.py:405",
+      "module": "event_routes.py"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/events/subscriptions/{subscription_id}/deliveries",
+      "source": "backend/packages/api/src/aiagent_api/event_routes.py:431",
+      "module": "event_routes.py"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/events/subscriptions/{subscription_id}/dispatch-pending",
+      "source": "backend/packages/api/src/aiagent_api/event_routes.py:464",
+      "module": "event_routes.py"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/events/ingress/{subscription_ref}",
+      "source": "backend/packages/api/src/aiagent_api/event_routes.py:483",
+      "module": "event_routes.py"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/web-extraction/capabilities",
+      "source": "backend/packages/api/src/aiagent_api/extraction_routes.py:154",
+      "module": "extraction_routes.py"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/web-extraction/artifacts/{artifact_id}",
+      "source": "backend/packages/api/src/aiagent_api/extraction_routes.py:240",
+      "module": "extraction_routes.py"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/web-extraction/artifacts/{artifact_id}/revoke",
+      "source": "backend/packages/api/src/aiagent_api/extraction_routes.py:249",
+      "module": "extraction_routes.py"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/web-extraction/artifacts/{artifact_id}/extract",
+      "source": "backend/packages/api/src/aiagent_api/extraction_routes.py:258",
+      "module": "extraction_routes.py"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/web-extraction/jobs",
+      "source": "backend/packages/api/src/aiagent_api/extraction_routes.py:286",
+      "module": "extraction_routes.py"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/web-extraction/jobs/{job_id}/run",
+      "source": "backend/packages/api/src/aiagent_api/extraction_routes.py:299",
+      "module": "extraction_routes.py"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/web-extraction/jobs/{job_id}/cancel",
+      "source": "backend/packages/api/src/aiagent_api/extraction_routes.py:314",
+      "module": "extraction_routes.py"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/web-extraction/jobs/{job_id}",
+      "source": "backend/packages/api/src/aiagent_api/extraction_routes.py:323",
+      "module": "extraction_routes.py"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/intelligence/analyses/{analysis_id}",
+      "source": "backend/packages/api/src/aiagent_api/intelligence_routes.py:213",
+      "module": "intelligence_routes.py"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/intelligence/mappings",
+      "source": "backend/packages/api/src/aiagent_api/intelligence_routes.py:221",
+      "module": "intelligence_routes.py"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/intelligence/reliability",
+      "source": "backend/packages/api/src/aiagent_api/intelligence_routes.py:243",
+      "module": "intelligence_routes.py"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/intelligence/radar/{plan_id}",
+      "source": "backend/packages/api/src/aiagent_api/intelligence_routes.py:308",
+      "module": "intelligence_routes.py"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/marketplace/status",
+      "source": "backend/packages/api/src/aiagent_api/marketplace_routes.py:1081",
+      "module": "marketplace_routes.py"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/marketplace/items",
+      "source": "backend/packages/api/src/aiagent_api/marketplace_routes.py:1120",
+      "module": "marketplace_routes.py"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/marketplace/items/{item_id}",
+      "source": "backend/packages/api/src/aiagent_api/marketplace_routes.py:1131",
+      "module": "marketplace_routes.py"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/marketplace/items/{item_id}",
+      "source": "backend/packages/api/src/aiagent_api/marketplace_routes.py:1132",
+      "module": "marketplace_routes.py"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/mcp/providers/{provider_id}",
+      "source": "backend/packages/api/src/aiagent_api/marketplace_routes.py:1534",
+      "module": "marketplace_routes.py"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/mcp/providers/{provider_id}/approve",
+      "source": "backend/packages/api/src/aiagent_api/marketplace_routes.py:1580",
+      "module": "marketplace_routes.py"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/mcp/providers/{provider_id}/pin",
+      "source": "backend/packages/api/src/aiagent_api/marketplace_routes.py:1610",
+      "module": "marketplace_routes.py"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/mcp/providers/{provider_id}/enable",
+      "source": "backend/packages/api/src/aiagent_api/marketplace_routes.py:1640",
+      "module": "marketplace_routes.py"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/mcp/providers/{provider_id}/disable",
+      "source": "backend/packages/api/src/aiagent_api/marketplace_routes.py:1680",
+      "module": "marketplace_routes.py"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/mcp/providers/{provider_id}/revoke",
+      "source": "backend/packages/api/src/aiagent_api/marketplace_routes.py:1704",
+      "module": "marketplace_routes.py"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/mcp/providers/{provider_id}/upgrade",
+      "source": "backend/packages/api/src/aiagent_api/marketplace_routes.py:1726",
+      "module": "marketplace_routes.py"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/mcp/providers/{provider_id}/discover",
+      "source": "backend/packages/api/src/aiagent_api/marketplace_routes.py:1755",
+      "module": "marketplace_routes.py"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/mcp/providers/{provider_id}/credentials",
+      "source": "backend/packages/api/src/aiagent_api/marketplace_routes.py:1810",
+      "module": "marketplace_routes.py"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/models/health",
+      "source": "backend/packages/api/src/aiagent_api/model_routes.py:247",
+      "module": "model_routes.py"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/tasks/{task_id}/usage",
+      "source": "backend/packages/api/src/aiagent_api/model_routes.py:252",
+      "module": "model_routes.py"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/multimodal/artifacts/{artifact_id}/jobs",
+      "source": "backend/packages/api/src/aiagent_api/multimodal_api.py:272",
+      "module": "multimodal_api.py"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/multimodal/jobs/{job_id}/run",
+      "source": "backend/packages/api/src/aiagent_api/multimodal_api.py:314",
+      "module": "multimodal_api.py"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/multimodal/jobs/{job_id}",
+      "source": "backend/packages/api/src/aiagent_api/multimodal_api.py:351",
+      "module": "multimodal_api.py"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/multimodal/artifacts/{artifact_id}/context",
+      "source": "backend/packages/api/src/aiagent_api/multimodal_api.py:365",
+      "module": "multimodal_api.py"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/multimodal/artifacts/{artifact_id}/answer",
+      "source": "backend/packages/api/src/aiagent_api/multimodal_api.py:374",
+      "module": "multimodal_api.py"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/multimodal/jobs/{job_id}/citations",
+      "source": "backend/packages/api/src/aiagent_api/multimodal_api.py:383",
+      "module": "multimodal_api.py"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/multimodal/maintenance/purge",
+      "source": "backend/packages/api/src/aiagent_api/multimodal_api.py:391",
+      "module": "multimodal_api.py"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/skills",
+      "source": "backend/packages/api/src/aiagent_api/skills.py:253",
+      "module": "skills.py"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/skills/search",
+      "source": "backend/packages/api/src/aiagent_api/skills.py:260",
+      "module": "skills.py"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/extensions/skills/installations/{installation_id}",
+      "source": "backend/packages/api/src/aiagent_api/skills.py:280",
+      "module": "skills.py"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/extensions/skills/releases/{release_id}",
+      "source": "backend/packages/api/src/aiagent_api/skills.py:316",
+      "module": "skills.py"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/extensions/skills/installations/{installation_id}/pin",
+      "source": "backend/packages/api/src/aiagent_api/skills.py:1035",
+      "module": "skills.py"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/ui/studio/releases/{release_id}/disable",
+      "source": "backend/packages/api/src/aiagent_api/ui_customization_routes.py:356",
+      "module": "ui_customization_routes.py"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/ui/studio/releases/{release_id}/quarantine",
+      "source": "backend/packages/api/src/aiagent_api/ui_customization_routes.py:363",
+      "module": "ui_customization_routes.py"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/ui/studio/releases/{release_id}/export",
+      "source": "backend/packages/api/src/aiagent_api/ui_customization_routes.py:420",
+      "module": "ui_customization_routes.py"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/ui/v2/reference-extensions",
+      "source": "backend/packages/api/src/aiagent_api/ui_customization_v2_routes.py:175",
+      "module": "ui_customization_v2_routes.py"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/ui/v2/compose/preview",
+      "source": "backend/packages/api/src/aiagent_api/ui_customization_v2_routes.py:260",
+      "module": "ui_customization_v2_routes.py"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/ui/v2/releases/{release_id}/export",
+      "source": "backend/packages/api/src/aiagent_api/ui_customization_v2_routes.py:355",
+      "module": "ui_customization_v2_routes.py"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/ui/v2/releases/import",
+      "source": "backend/packages/api/src/aiagent_api/ui_customization_v2_routes.py:361",
+      "module": "ui_customization_v2_routes.py"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/ui/v2/kv/{extension_id}",
+      "source": "backend/packages/api/src/aiagent_api/ui_customization_v2_routes.py:437",
+      "module": "ui_customization_v2_routes.py"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/ui/v2/kv/{extension_id}/{key}",
+      "source": "backend/packages/api/src/aiagent_api/ui_customization_v2_routes.py:448",
+      "module": "ui_customization_v2_routes.py"
+    },
+    {
+      "method": "PUT",
+      "path": "/v1/ui/v2/kv/{extension_id}/{key}",
+      "source": "backend/packages/api/src/aiagent_api/ui_customization_v2_routes.py:461",
+      "module": "ui_customization_v2_routes.py"
+    },
+    {
+      "method": "DELETE",
+      "path": "/v1/ui/v2/kv/{extension_id}/{key}",
+      "source": "backend/packages/api/src/aiagent_api/ui_customization_v2_routes.py:480",
+      "module": "ui_customization_v2_routes.py"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/ui/v2/marketplace/publish",
+      "source": "backend/packages/api/src/aiagent_api/ui_customization_v2_routes.py:491",
+      "module": "ui_customization_v2_routes.py"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/ui/v2/capabilities/receipts/{operation_key}",
+      "source": "backend/packages/api/src/aiagent_api/ui_customization_v2_routes.py:619",
+      "module": "ui_customization_v2_routes.py"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/ui/v2/capabilities/reconcile",
+      "source": "backend/packages/api/src/aiagent_api/ui_customization_v2_routes.py:645",
+      "module": "ui_customization_v2_routes.py"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/ui/channels/{channel_id}/studio-reply",
+      "source": "backend/packages/api/src/aiagent_api/ui_spaces_routes.py:4516",
+      "module": "ui_spaces_routes.py"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/ui/proposals/{proposal_id}/dismiss",
+      "source": "backend/packages/api/src/aiagent_api/ui_spaces_routes.py:4899",
+      "module": "ui_spaces_routes.py"
+    }
+  ]
+}

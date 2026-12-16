@@ -1,0 +1,644 @@
+{
+  "domain": "R12-security-infra",
+  "audited_commit": "64cc9948cdb4f5ebab8084e2358809a7da663ceb",
+  "findings": [
+    {
+      "finding_id": "SPEC-GAP-R12-001",
+      "title": "Missing model pricing metadata treated as $0/free, bypassing run and daily micro-USD budget caps",
+      "domain": "R12-security-infra",
+      "severity": "P1",
+      "confidence": "HIGH",
+      "requirement_ids": ["OBS-006", "OBS-007", "OBS-008"],
+      "specification_status": "MUST",
+      "implementation_status": "PARTIALLY_IMPLEMENTED",
+      "reachability_status": "PRODUCT_REACHABLE",
+      "verification_status": "CONFIRMED",
+      "branch_status": "PRESENT_ON_HEAD",
+      "expected_behavior": "Estimated, observed, and billed model costs must be distinguished; unknown pricing or usage must never be coerced to zero (OBS-006), effective price revision metadata must be preserved (OBS-007), and pre-call budget checks must fail closed rather than allow unpriced calls to bypass micro-USD limits (OBS-008).",
+      "actual_behavior": "In ModelGateway._cost_budget_exceeded(), when catalog.resolve_rate() returns None, the method immediately returns False, bypassing both run_micro_usd_limit and daily_micro_usd_limit. Across multiple call sites, missing rate or usage estimates are coerced to 0 via `or 0` / `if rate is not None else 0`. Additionally, default production deploy/compose/compose.yaml omits AIAGENT_MODEL_RATES_JSON, AIAGENT_RUN_MAX_MICRO_USD, and AIAGENT_DAILY_MAX_MICRO_USD.",
+      "root_cause": "ModelGateway._cost_budget_exceeded() treats missing rate metadata as non-blocking (return False) and falls back to 0 micro-USD in cost reservation/settlement, while default production Compose does not supply rate tables or micro-USD budget env vars.",
+      "user_visible_impact": "Operators configuring micro-USD spend limits can experience unbounded spend on any model lacking a rate entry in AIAGENT_MODEL_RATES_JSON, and cost ledgers record 0 instead of an explicit unknown-cost status.",
+      "specification_evidence": [
+        "docs/10-infrastructure/observability-and-cost-tracing.md:65 (OBS-006: Estimate/observed provider usage/billed amount distinguished; unknown never becomes zero)",
+        "docs/10-infrastructure/observability-and-cost-tracing.md:66 (OBS-007: Effective price revision/currency/unit/time/provider/model preserved)",
+        "docs/10-infrastructure/observability-and-cost-tracing.md:67 (OBS-008: Usage pending/confirmed cost + reservation reconciled without bypassing pre-call budget)"
+      ],
+      "implementation_evidence": [
+        "backend/packages/gateways/src/aiagent_gateways/model_gateway.py:615-668 (ModelGateway._cost_budget_exceeded -> lines 628-633: `if rate is None: return False`, `est_cost = rate.estimate_micro_usd(in_est, out_bound) or 0`; called by ModelGateway._admit at line 796)",
+        "backend/packages/gateways/src/aiagent_gateways/model_gateway.py:2217,2275,2669,2855,3080,3165 (coerces missing rate/estimate to 0 in completion, memory extraction, and embedding paths)",
+        "backend/packages/gateways/src/aiagent_gateways/router.py:35-50 (ModelRate.estimate_micro_usd returns None when input_tokens or output_tokens is None)"
+      ],
+      "composition_evidence": [
+        "deploy/compose/compose.yaml:250-275 (model-gateway service sets neither AIAGENT_MODEL_RATES_JSON nor AIAGENT_RUN_MAX_MICRO_USD / AIAGENT_DAILY_MAX_MICRO_USD)",
+        "deploy/compose/compose.prod-e2e.test.yaml:34 (only test overlay sets AIAGENT_MODEL_RATES_JSON)"
+      ],
+      "test_evidence": [
+        "No production test verifies that an unpriced model fails closed when AIAGENT_RUN_MAX_MICRO_USD or AIAGENT_DAILY_MAX_MICRO_USD is configured."
+      ],
+      "reproduction_steps": [
+        "1. Configure ModelGateway with AIAGENT_RUN_MAX_MICRO_USD=1000 and an active model route whose model_key is absent from AIAGENT_MODEL_RATES_JSON.",
+        "2. Submit a task targeting that model.",
+        "3. Observe ModelGateway._cost_budget_exceeded() returns False at model_gateway.py:629-630 and admits the call without cost reservation, recording 0 or NULL cost."
+      ],
+      "counterevidence": [
+        "When a model rate IS configured in AIAGENT_MODEL_RATES_JSON and input/output tokens are present, _cost_budget_exceeded() enforces both run and daily micro-USD caps, and token/call-count budgets still apply independently."
+      ],
+      "existing_prs": [],
+      "external_gates": [],
+      "suggested_remediation": "Fail closed in ModelGateway._cost_budget_exceeded() when a micro-USD cap is active and rate is None (return COST_RATE_UNKNOWN error), persist an explicit cost_status ('ESTIMATED', 'OBSERVED', 'UNKNOWN') rather than coercing None to 0, and ship a default rate table/policy check in compose.yaml.",
+      "acceptance_criteria": [
+        "When AIAGENT_RUN_MAX_MICRO_USD or AIAGENT_DAILY_MAX_MICRO_USD is set, calls to models without a verified rate entry are rejected with a typed budget/pricing error.",
+        "Unknown usage or pricing never writes 0 as a confirmed micro-USD cost; cost_status explicitly distinguishes ESTIMATED, OBSERVED, and UNKNOWN."
+      ],
+      "candidate_campaign": "R12-security-infra-remediation",
+      "review_status": "PENDING",
+      "reviewer_ids": [],
+      "audited_commit": "64cc9948cdb4f5ebab8084e2358809a7da663ceb"
+    },
+    {
+      "finding_id": "SPEC-GAP-R12-002",
+      "title": "No OpenTelemetry tracing or Prometheus /metrics exporter; ObservabilityCostTracer is dead code masked by BE-60 external gate",
+      "domain": "R12-security-infra",
+      "severity": "P1",
+      "confidence": "HIGH",
+      "requirement_ids": ["OBS-001", "OBS-002", "OBS-010", "OBS-011", "OBS-017"],
+      "specification_status": "MUST",
+      "implementation_status": "NOT_IMPLEMENTED",
+      "reachability_status": "INITIALIZED_ONLY",
+      "verification_status": "CONFIRMED",
+      "branch_status": "PRESENT_ON_HEAD",
+      "expected_behavior": "API, queue, model, tool, browser, watch, and outbox operations must emit bounded causal spans with stable trace correlation (OBS-001, OBS-002), bounded-cardinality metrics (OBS-011), non-blocking exporter backpressure (OBS-010), and a replaceable/opt-out OTel backend (OBS-017).",
+      "actual_behavior": "Zero OpenTelemetry instrumentation or Prometheus /metrics endpoints exist in backend/packages/*/src/. ObservabilityCostTracer (recovery_observability.py:146) is instantiated on RuntimeWorker.cost_tracer (worker.py:62) but never receives .record() calls and is never exposed via any endpoint. Meanwhile, docs/17-backend-completion/production-activation-checklist.md:23,29 cites BE-60 ('24h/72h continuous soak test with Prometheus/RSS tracking') as PARKED_EXTERNAL and instructs operators to monitor ObservabilityCostTracer p50/p95 metrics, masking the absence of instrumentation.",
+      "root_cause": "ObservabilityCostTracer was implemented as a standalone unit-tested class without wiring into RuntimeWorker/API/Gateways, and neither OpenTelemetry nor Prometheus exporters were added to the production composition root.",
+      "user_visible_impact": "Production operators have no distributed trace correlation across services, no Prometheus scrape endpoint for alerting/soak monitoring, and no live p50/p95 latency or cost aggregation metrics.",
+      "specification_evidence": [
+        "docs/10-infrastructure/observability-and-cost-tracing.md:60-61 (OBS-001, OBS-002: stable trace correlation and bounded causal spans across API/queue/model/tool/browser/watch/outbox)",
+        "docs/10-infrastructure/observability-and-cost-tracing.md:69-70 (OBS-010, OBS-011: bounded exporter queue and bounded-cardinality metrics)",
+        "docs/17-backend-completion/production-activation-checklist.md:23,29 (BE-60 external gate cites Prometheus/RSS tracking; runbook cites ObservabilityCostTracer)"
+      ],
+      "implementation_evidence": [
+        "backend/packages/core/src/aiagent_core/recovery_observability.py:146-176 (ObservabilityCostTracer class: 0 production callers of .record() or .summary())",
+        "backend/packages/runtime/src/aiagent_runtime/worker.py:62 (RuntimeWorker.__init__ sets `self.cost_tracer = ObservabilityCostTracer()` with no further references)",
+        "Repo-wide search of backend/packages/*/src/ for opentelemetry/prometheus returns 0 matches"
+      ],
+      "composition_evidence": [
+        "backend/packages/api/src/aiagent_api/app.py (exposes /healthz, /readyz, /v1/resources, /v1/system/status, but no /metrics endpoint and no OTel middleware)",
+        "backend/packages/core/src/aiagent_core/service.py (Lifecycle health server exposes /healthz and /readyz only)"
+      ],
+      "test_evidence": [
+        "backend/packages/runtime/tests/test_wave1_runtime_completion.py tests ObservabilityCostTracer in isolation rather than via RuntimeWorker execution."
+      ],
+      "reproduction_steps": [
+        "1. Search backend/packages/*/src/ for `opentelemetry`, `prometheus`, or `/metrics` routes.",
+        "2. Search backend/packages/ for `.cost_tracer` and confirm only worker.py:62 assigns it with zero `.record()` or `.summary()` invocations."
+      ],
+      "counterevidence": [
+        "Durable DB usage rows (agent.cost_usage_records, agent.model_attempts) and /v1/tasks/{task_id}/usage (model_routes.py:253) DO work, and /v1/resources exposes live cgroup/RSS projections."
+      ],
+      "existing_prs": [],
+      "external_gates": ["BE-60 (falsely masks missing Prometheus/OTel instrumentation as a soak-host-only prerequisite)"],
+      "suggested_remediation": "Wire bounded OpenTelemetry span propagation (opt-out capable, secret-redacted) across API, Outbox/Queue, RuntimeWorker, ModelGateway, and ToolGateway; expose a bounded-cardinality /metrics endpoint on internal health ports; and either wire or remove the dead ObservabilityCostTracer.",
+      "acceptance_criteria": [
+        "Trace correlation IDs propagate across API -> Outbox -> Queue -> RuntimeWorker -> ModelGateway/ToolGateway.",
+        "Internal health servers expose bounded-cardinality Prometheus metrics (or OTLP metrics) verified by integration tests."
+      ],
+      "candidate_campaign": "R12-security-infra-remediation",
+      "review_status": "PENDING",
+      "reviewer_ids": [],
+      "audited_commit": "64cc9948cdb4f5ebab8084e2358809a7da663ceb"
+    },
+    {
+      "finding_id": "SPEC-GAP-R12-003",
+      "title": "No user/tenant DSAR export, durable multi-store erasure workflow, legal hold, or global retention GC worker",
+      "domain": "R12-security-infra",
+      "severity": "P1",
+      "confidence": "HIGH",
+      "requirement_ids": ["PRIV-001", "PRIV-003", "PRIV-004", "PRIV-006", "PRIV-008", "PRIV-011", "PRIV-012", "PRIV-014"],
+      "specification_status": "MUST",
+      "implementation_status": "PARTIALLY_IMPLEMENTED",
+      "reachability_status": "NOT_WIRED",
+      "verification_status": "CONFIRMED",
+      "branch_status": "PRESENT_ON_HEAD",
+      "expected_behavior": "Owners must be able to trigger authenticated, CSRF-protected data export (encrypted, time-limited, secret-free manifest; PRIV-003, PRIV-012) and durable deletion with an operation ID, immutable manifest, tombstone, and verified multi-store sweep across DB, Blob, Browser storage, Memory, Evidence, Trace, search/cache, and notifications/outbox (PRIV-004, PRIV-006, PRIV-008), alongside bounded legal holds (PRIV-014) and a background retention GC sweeper (PRIV-011).",
+      "actual_behavior": "Memory tombstones (memory_tombstones.py, memory_restore.py) and manual per-feature artifact purge endpoints (e.g., POST /v1/multimodal/maintenance/purge, ArtifactGenStore.purge_expired) exist, as does agent.gc_terminal_runs() in SQL. However, there is no user/tenant DSAR export API, no durable cross-store deletion operation/manifest workflow, no legal-hold table or enforcement, and no scheduled retention GC daemon running in production Compose.",
+      "root_cause": "Privacy/retention primitives were built per-subsystem (memory tombstones, multimodal/artgen TTL) without a unified privacy orchestration service, export API, deletion manifest table, or background retention worker.",
+      "user_visible_impact": "Users cannot self-service export or erase all personal data across stores, expired records outside manual purge calls accumulate indefinitely, and legal holds cannot be formally recorded or audited.",
+      "specification_evidence": [
+        "docs/09-security/privacy-audit-and-retention.md:83-99 (PRIV-001, PRIV-003, PRIV-004, PRIV-006, PRIV-008, PRIV-011, PRIV-012, PRIV-014)"
+      ],
+      "implementation_evidence": [
+        "Repo-wide search of backend/packages/*/src/ for legal_hold, dsar, data_export, deletion_manifest, retention_sweep returns 0 implementations",
+        "backend/packages/api/src/aiagent_api/multimodal_api.py:391-395 (manual per-principal purge_expired endpoint only)",
+        "backend/packages/artifact_generation/src/aiagent_artifact_generation/store.py:1285 (purge_expired method exists but no background scheduler invokes it)",
+        "backend/packages/core/src/aiagent_core/memory_tombstones.py (covers memory tombstones and restore suppression only)"
+      ],
+      "composition_evidence": [
+        "deploy/compose/compose.yaml (no retention-gc service or scheduled GC task configured)",
+        "backend/packages/api/src/aiagent_api/app.py (no /v1/privacy/export or /v1/privacy/delete routes)"
+      ],
+      "test_evidence": [
+        "Tests cover memory tombstone restore suppression and per-module artifact expiry, but no E2E test exercises full-scope user export or cross-store deletion completion."
+      ],
+      "reproduction_steps": [
+        "1. Inspect backend/packages/api/src/aiagent_api/ routes for any user/tenant data export or cross-store deletion endpoints.",
+        "2. Inspect deploy/compose/compose.yaml and relay_main.py to confirm no retention GC sweeper runs periodically."
+      ],
+      "counterevidence": [
+        "Memory tombstones (memory_tombstones.py + memory_restore.py) strongly enforce PRIV-005/PRIV-009 for Memory revocation and restore suppression, and audit.py strongly enforces PRIV-002/PRIV-010 redaction."
+      ],
+      "existing_prs": [],
+      "external_gates": [],
+      "suggested_remediation": "Implement a durable PrivacyService with owner-authenticated export/deletion APIs, immutable deletion manifests, cross-store sweep verification (DB, blobs, browser storage, memory, notifications, outbox), bounded legal-hold records, and a scheduled retention GC loop.",
+      "acceptance_criteria": [
+        "Owner can initiate encrypted, time-limited, secret-free data export and durable cross-store deletion with verifiable completion status.",
+        "A bounded background retention sweeper purges expired records across all data classes on schedule."
+      ],
+      "candidate_campaign": "R12-security-infra-remediation",
+      "review_status": "PENDING",
+      "reviewer_ids": [],
+      "audited_commit": "64cc9948cdb4f5ebab8084e2358809a7da663ceb"
+    },
+    {
+      "finding_id": "SPEC-GAP-R12-004",
+      "title": "ResourceGovernor.admit() does not refresh pressure in model/tool gateways and HostResourceGovernor is dead code",
+      "domain": "R12-security-infra",
+      "severity": "P1",
+      "confidence": "HIGH",
+      "requirement_ids": ["DEP-001", "REC-016"],
+      "specification_status": "MUST",
+      "implementation_status": "PARTIALLY_IMPLEMENTED",
+      "reachability_status": "PARTIALLY_WIRED",
+      "verification_status": "CONFIRMED",
+      "branch_status": "PRESENT_ON_HEAD",
+      "expected_behavior": "Resource Governor must actively evaluate memory, CPU, FD, and queue-depth pressure before admitting heavy operations across all services (API, RuntimeWorker, ModelGateway, ToolGateway), shedding load promptly before OOM.",
+      "actual_behavior": "HostResourceGovernor (resource_governor.py:53, which implements CPU, FD, queue-depth, and worker RSS leak checks) is initialized as self._host_governor at resources.py:846 and never called anywhere. Meanwhile, the active ResourceGovernor.admit() (resources.py:990-1059) checks self._pressure without invoking self.evaluate(); in model_gateway.py (lines 1937, 2695, 3114) and tool_gateway.py (line 2052), evaluate()/current_decision() is never called on RPC admission, so pressure updates rely solely on Docker's 15-second /readyz healthcheck poll (service.py:53, compose.yaml:45).",
+      "root_cause": "HostResourceGovernor was bolted onto ResourceGovernor.__init__ without delegation, and ResourceGovernor.admit() assumes an external loop calls evaluate() rather than refreshing via current_decision(max_age_s=1.0).",
+      "user_visible_impact": "During rapid memory spikes on model-gateway or tool-gateway, ResourceGovernor.admit() continues admitting heavy calls for up to 15 seconds (or indefinitely if /readyz is not polled), risking container OOM kills instead of clean 429/503 shedding; CPU and FD limits in HostResourceGovernor are never enforced.",
+      "specification_evidence": [
+        "docs/17-backend-completion/production-activation-checklist.md:29 (explicitly instructs monitoring HostResourceGovernor admission rejections)",
+        "docs/10-infrastructure/docker-deployment.md (bounded memory/CPU/PID resource governance and OOM shedding)"
+      ],
+      "implementation_evidence": [
+        "backend/packages/core/src/aiagent_core/resources.py:846 (`self._host_governor = HostResourceGovernor(ResourceLimits())` — 0 callers of `_host_governor` anywhere in repo)",
+        "backend/packages/core/src/aiagent_core/resources.py:990-1059 (ResourceGovernor.admit reads `self._pressure` without calling `self.evaluate()` or `self.current_decision()`)",
+        "backend/packages/gateways/src/aiagent_gateways/model_gateway.py:1937,2695,3114 and tool_gateway.py:2052 (call `self.governor.admit(...)` without ever calling `evaluate()` or `current_decision()`)"
+      ],
+      "composition_evidence": [
+        "backend/packages/core/src/aiagent_core/service.py:53 (`Lifecycle.ready()` calls `self.governor.current_decision()` only when `/readyz` is queried)",
+        "deploy/compose/compose.yaml:45 (Docker healthcheck polls `/readyz` every 15s)"
+      ],
+      "test_evidence": [
+        "Unit tests call `ResourceGovernor.evaluate()` manually before `admit()`, masking the stale `_pressure` gap in gateway RPC paths."
+      ],
+      "reproduction_steps": [
+        "1. Instantiate ModelGateway or ToolGateway with a ResourceGovernor whose snapshot_provider reports 96% memory usage.",
+        "2. Invoke a gateway RPC that calls `self.governor.admit(...)` without first polling `/readyz`.",
+        "3. Observe `self._pressure` remains 'NORMAL' and `admit()` succeeds instead of raising ResourceExhaustedError."
+      ],
+      "counterevidence": [
+        "RuntimeWorker (worker.py:119), WatchRunner (watch_runner.py:461), NotificationWorker (notifications.py:1771), EventWorkerSupervisor (service_worker.py:295), and API POST /v1/tasks (app.py:1066) DO call `can_claim()` or `current_decision()`, and `admit()` DOES enforce per-class concurrency and per-owner fairness limits."
+      ],
+      "existing_prs": [],
+      "external_gates": [],
+      "suggested_remediation": "Invoke `self.current_decision(max_age_s=1.0)` at the start of `ResourceGovernor.admit()`, integrate FD/CPU/queue-depth checks or remove the dead `HostResourceGovernor` class, and add gateway integration tests verifying shedding under synthetic memory pressure without `/readyz` polling.",
+      "acceptance_criteria": [
+        "ResourceGovernor.admit() refreshes pressure state within max_age_s=1.0 without relying on external /readyz polling.",
+        "No dead HostResourceGovernor attribute remains; all documented limits (RAM, concurrency, fairness, FD/CPU if retained) are enforced on admission."
+      ],
+      "candidate_campaign": "R12-security-infra-remediation",
+      "review_status": "PENDING",
+      "reviewer_ids": [],
+      "audited_commit": "64cc9948cdb4f5ebab8084e2358809a7da663ceb"
+    },
+    {
+      "finding_id": "SPEC-GAP-R12-005",
+      "title": "Test fault-injection kill switch (AIAGENT_FAULT -> os._exit(137)) is active in production profile",
+      "domain": "R12-security-infra",
+      "severity": "P1",
+      "confidence": "HIGH",
+      "requirement_ids": ["DEP-001", "REC-012"],
+      "specification_status": "MUST",
+      "implementation_status": "PARTIALLY_IMPLEMENTED",
+      "reachability_status": "PRODUCT_REACHABLE",
+      "verification_status": "CONFIRMED",
+      "branch_status": "PRESENT_ON_HEAD",
+      "expected_behavior": "Test-only fault injection hooks must be strictly disabled when AIAGENT_PROFILE=production so test/dev knobs cannot leak into or destabilize production processes.",
+      "actual_behavior": "Four core services (`relay.py:28-30`, `model_gateway.py:184-186`, `tool_gateway.py:89-91`, `runtime/agent.py:81-84`) unconditionally read `os.environ.get('AIAGENT_FAULT', '')` and call `os._exit(137)` without checking `config.profile() != 'production'`.",
+      "root_cause": "Crash-recovery fault-injection helpers were written directly in production modules for test harnesses without a profile guard.",
+      "user_visible_impact": "If AIAGENT_FAULT is accidentally set or inherited in a production environment, critical control-plane and gateway services immediately hard-kill themselves with exit code 137 mid-transaction.",
+      "specification_evidence": [
+        "docs/10-infrastructure/docker-deployment.md (strict separation of test/development hooks from production profile)"
+      ],
+      "implementation_evidence": [
+        "backend/packages/core/src/aiagent_core/relay.py:28-30 (`_fault`: calls `os._exit(137)` with no profile check)",
+        "backend/packages/gateways/src/aiagent_gateways/model_gateway.py:184-186 (`fault`: calls `os._exit(137)` with no profile check)",
+        "backend/packages/gateways/src/aiagent_gateways/tool_gateway.py:89-91 (`fault`: calls `os._exit(137)` with no profile check)",
+        "backend/packages/runtime/src/aiagent_runtime/agent.py:81-84 (`fault`: calls `os._exit(137)` with no profile check)"
+      ],
+      "composition_evidence": [
+        "All four functions are called inline during normal request/relay/agent execution paths in production containers."
+      ],
+      "test_evidence": [
+        "Crash recovery tests set AIAGENT_FAULT in test profile, but no test asserts that AIAGENT_FAULT is ignored under AIAGENT_PROFILE=production."
+      ],
+      "reproduction_steps": [
+        "1. Start relay, model-gateway, tool-gateway, or runtime with `AIAGENT_PROFILE=production` and `AIAGENT_FAULT=relay_after_claim` (or another named fault point).",
+        "2. Trigger a normal operation reaching that point and observe the process abruptly exits with code 137."
+      ],
+      "counterevidence": [
+        "compose.yaml does not set AIAGENT_FAULT by default, so an operator or deployment script must inject the env var for it to trigger."
+      ],
+      "existing_prs": [],
+      "external_gates": [],
+      "suggested_remediation": "Guard all `fault()`/`_fault()` helpers with `if config.profile() != 'test': return` (and log/reject non-empty `AIAGENT_FAULT` at startup in `config.require_production_safety`).",
+      "acceptance_criteria": [
+        "Under AIAGENT_PROFILE=production, setting AIAGENT_FAULT is either rejected at startup or strictly ignored without calling os._exit(137)."
+      ],
+      "candidate_campaign": "R12-security-infra-remediation",
+      "review_status": "PENDING",
+      "reviewer_ids": [],
+      "audited_commit": "64cc9948cdb4f5ebab8084e2358809a7da663ceb"
+    },
+    {
+      "finding_id": "SPEC-GAP-R12-006",
+      "title": "Fail-open AIAGENT_PROFILE defaults ('development') across 7 newer packages and unguarded AIAGENT_WEB_FETCH_ALLOW_PRIVATE in watch_runner",
+      "domain": "R12-security-infra",
+      "severity": "P2",
+      "confidence": "HIGH",
+      "requirement_ids": ["DEP-001", "EGR-001", "SBOX-001"],
+      "specification_status": "MUST",
+      "implementation_status": "PARTIALLY_IMPLEMENTED",
+      "reachability_status": "PRODUCT_REACHABLE",
+      "verification_status": "CONFIRMED",
+      "branch_status": "PRESENT_ON_HEAD",
+      "expected_behavior": "All packages must inherit aiagent_core.config.profile()'s fail-closed default ('production') when AIAGENT_PROFILE is unset, and private-IP SSRF exemptions must never be parsed in production.",
+      "actual_behavior": "Seven modules default unset AIAGENT_PROFILE to 'development' instead of 'production' (change_routes.py:36, artifact_generation/contracts.py:90, browser/live_observe.py:39, browser/worker.py:141, intelligence/contracts.py:112, multimodal/limits.py:22, multimodal/service.py:436, web_extraction/service.py:48,118), and sandbox/supervisor.py:1530 checks `os.environ.get('AIAGENT_PROFILE') == 'production'` (disabling require_browser_cgroup if unset). Separately, automation/watch_runner.py:369-371 parses AIAGENT_WEB_FETCH_ALLOW_PRIVATE without checking `profile != 'production'`.",
+      "root_cause": "Newer packages read `os.environ.get('AIAGENT_PROFILE', 'development')` directly instead of calling `aiagent_core.config.profile()`, creating fail-open drift whenever `AIAGENT_PROFILE` is omitted.",
+      "user_visible_impact": "If a container or CLI invocation omits AIAGENT_PROFILE (relying on config.py's production default), production hard-offs for optional features and browser cgroup enforcement silently weaken to development mode.",
+      "specification_evidence": [
+        "docs/10-infrastructure/docker-deployment.md (fail-closed production defaults)",
+        "docs/09-security/network-egress-and-ssrf.md (private IP allowlists forbidden in production)"
+      ],
+      "implementation_evidence": [
+        "backend/packages/core/src/aiagent_core/config.py:56 (canonical fail-closed default: `e.get('AIAGENT_PROFILE', 'production')`)",
+        "backend/packages/api/src/aiagent_api/change_routes.py:36 (defaults to 'development')",
+        "backend/packages/artifact_generation/src/aiagent_artifact_generation/contracts.py:90 (defaults to 'development')",
+        "backend/packages/browser/src/aiagent_browser/live_observe.py:39 and worker.py:141 (defaults to 'development')",
+        "backend/packages/intelligence/src/aiagent_intelligence/contracts.py:112 (defaults to 'development')",
+        "backend/packages/multimodal/src/aiagent_multimodal/limits.py:22 and service.py:436 (defaults to 'development')",
+        "backend/packages/web_extraction/src/aiagent_web_extraction/service.py:48,118 (defaults to 'development')",
+        "backend/packages/sandbox/src/aiagent_sandbox/supervisor.py:1530 (`'1' if os.environ.get('AIAGENT_PROFILE') == 'production' else '0'`)",
+        "backend/packages/automation/src/aiagent_automation/watch_runner.py:369-371 (parses AIAGENT_WEB_FETCH_ALLOW_PRIVATE without `prof != 'production'` check)"
+      ],
+      "composition_evidence": [
+        "app.py explicitly passes `profile=config.profile()` to several routers, mitigating the default on API routes, but direct service/worker/CLI calls and sandbox/supervisor.py are not protected if AIAGENT_PROFILE is unset."
+      ],
+      "test_evidence": [
+        "Unit tests explicitly set AIAGENT_PROFILE='production' or pass profile='production', not testing unset AIAGENT_PROFILE."
+      ],
+      "reproduction_steps": [
+        "1. Run Python with AIAGENT_PROFILE unset and AIAGENT_CHANGE_INTELLIGENCE_ENABLED=1.",
+        "2. Call `change_intelligence_availability_decision()` and observe it returns `(True, 'OK')` while `config.profile()` returns `'production'`."
+      ],
+      "counterevidence": [
+        "compose.yaml explicitly sets `AIAGENT_PROFILE: ${AIAGENT_PROFILE:-production}`, and Sentinel's EgressConfig.from_json(..., production=True) independently blocks `allow_private` in production."
+      ],
+      "existing_prs": [],
+      "external_gates": [],
+      "suggested_remediation": "Replace all direct `os.environ.get('AIAGENT_PROFILE', 'development')` reads with `config.profile()` (or fail-closed `'production'` default) and gate `AIAGENT_WEB_FETCH_ALLOW_PRIVATE` in `watch_runner.py:369` on `prof != 'production'`.",
+      "acceptance_criteria": [
+        "Every availability gate and sandbox supervisor defaults to 'production' when AIAGENT_PROFILE is unset.",
+        "watch_runner.py ignores AIAGENT_WEB_FETCH_ALLOW_PRIVATE when profile == 'production'."
+      ],
+      "candidate_campaign": "R12-security-infra-remediation",
+      "review_status": "PENDING",
+      "reviewer_ids": [],
+      "audited_commit": "64cc9948cdb4f5ebab8084e2358809a7da663ceb"
+    },
+    {
+      "finding_id": "SPEC-GAP-R12-007",
+      "title": "Three /capabilities endpoints are unauthenticated and disclose runtime profile, isolation backend, and parser metadata",
+      "domain": "R12-security-infra",
+      "severity": "P2",
+      "confidence": "HIGH",
+      "requirement_ids": ["AUTH-001", "AUTH-002"],
+      "specification_status": "MUST",
+      "implementation_status": "PARTIALLY_IMPLEMENTED",
+      "reachability_status": "PRODUCT_REACHABLE",
+      "verification_status": "CONFIRMED",
+      "branch_status": "PRESENT_ON_HEAD",
+      "expected_behavior": "All `/v1/*` operational and capability projection endpoints must require authentication (consistent with `/v1/step4/capabilities`, `/v1/devices/capabilities`, `/v1/events/capabilities`, `/v1/resources`, and `/v1/system/status`).",
+      "actual_behavior": "GET /v1/artifacts/generated/capabilities (artifact_gen_routes.py:149), GET /v1/web-extraction/capabilities (extraction_routes.py:155), and GET /v1/multimodal/capabilities (multimodal_api.py:159, also exempted in production_gate at multimodal_api.py:42) accept unauthenticated requests and return runtime profile, isolation label, deck backend status, parser name/version, and resource governance flags.",
+      "root_cause": "The three capability handlers omitted the `p: P` (`Depends(scope)`) parameter that all sibling routes in the same routers enforce.",
+      "user_visible_impact": "Unauthenticated callers with network reachability to the edge/API can fingerprint internal backend deployment profile, isolation mode, and installed optional tooling.",
+      "specification_evidence": [
+        "docs/09-security/authentication-and-user-isolation.md (AUTH-001/AUTH-002: authenticated access required for all API projections)"
+      ],
+      "implementation_evidence": [
+        "backend/packages/api/src/aiagent_api/artifact_gen_routes.py:149 (`async def capabilities()` — missing `p: P`)",
+        "backend/packages/api/src/aiagent_api/extraction_routes.py:155 (`async def capabilities()` — missing `p: P`)",
+        "backend/packages/api/src/aiagent_api/multimodal_api.py:42,159 (`async def capabilities()` — missing `p: P` and explicitly exempted in `production_gate`)"
+      ],
+      "composition_evidence": [
+        "Mounted on production FastAPI app via app.py:719-754."
+      ],
+      "test_evidence": [
+        "Existing route tests call `/capabilities` without auth headers."
+      ],
+      "reproduction_steps": [
+        "1. Send an unauthenticated `GET /v1/web-extraction/capabilities` or `GET /v1/artifacts/generated/capabilities` request.",
+        "2. Observe HTTP 200 with JSON disclosing `profile`, `isolation`, `parserName`, `parserVersion`, and `deckBackends`."
+      ],
+      "counterevidence": [
+        "None of the three endpoints expose secrets, user data, or mutating actions; they return static/runtime capability metadata only."
+      ],
+      "existing_prs": [],
+      "external_gates": [],
+      "suggested_remediation": "Add `_: P` (`Depends(scope)`) to all three `/capabilities` endpoints so they match `/v1/step4/capabilities`, `/v1/devices/capabilities`, and `/v1/events/capabilities`.",
+      "acceptance_criteria": [
+        "Unauthenticated requests to `/v1/artifacts/generated/capabilities`, `/v1/web-extraction/capabilities`, and `/v1/multimodal/capabilities` return HTTP 401."
+      ],
+      "candidate_campaign": "R12-security-infra-remediation",
+      "review_status": "PENDING",
+      "reviewer_ids": [],
+      "audited_commit": "64cc9948cdb4f5ebab8084e2358809a7da663ceb"
+    },
+    {
+      "finding_id": "SPEC-GAP-R12-008",
+      "title": "Backup bundles lack cryptographic signature/encryption and WAL/PITR management",
+      "domain": "R12-security-infra",
+      "severity": "P2",
+      "confidence": "HIGH",
+      "requirement_ids": ["REC-001", "REC-004", "REC-016"],
+      "specification_status": "MUST",
+      "implementation_status": "PARTIALLY_IMPLEMENTED",
+      "reachability_status": "PRODUCT_REACHABLE",
+      "verification_status": "CONFIRMED",
+      "branch_status": "PRESENT_ON_HEAD",
+      "expected_behavior": "Backups must support base backup + WAL archiving for approved PITR timestamps (REC-001), detect WAL gaps/corruption (REC-016), and verify cryptographic signature/authentication and encryption to reject tampered backups (REC-004).",
+      "actual_behavior": "ops.backup() (ops.py:3479-3607) and ops.restore() (ops.py:3608-3730) produce and verify a plaintext `pg_dump --format=custom` (or logical JSON) bundle with an unkeyed `manifest.sha256` checksum. An attacker with write access to the backup directory can rewrite both `db.dump` and `manifest.sha256` undetected, backup contents are not encrypted at rest, and no WAL archiving or PITR restore workflow exists.",
+      "root_cause": "ops.backup()/restore() implemented basic snapshot integrity via SHA-256 checksums without keyed HMAC/Ed25519 manifest signing, bundle encryption, or pg_basebackup/WAL archiving.",
+      "user_visible_impact": "Backups cannot recover to arbitrary point-in-time timestamps between snapshots, lack confidentiality protection at rest for DB dumps, and rely on unkeyed hashes rather than cryptographic signatures against tampering.",
+      "specification_evidence": [
+        "docs/10-infrastructure/backup-upgrade-and-recovery.md:83 (REC-001: Postgres base backup + required WAL range for approved restore timestamp)",
+        "docs/10-infrastructure/backup-upgrade-and-recovery.md:86 (REC-004: verify checksum and signature/auth/encryption, reject tampered backup)",
+        "docs/10-infrastructure/backup-upgrade-and-recovery.md:98 (REC-016: detect DB/WAL/Artifact Store capacity, corruption, and WAL gaps)"
+      ],
+      "implementation_evidence": [
+        "backend/packages/core/src/aiagent_core/ops.py:3479-3607 (`backup`: runs `pg_dump --format=custom` and writes unkeyed `manifest.sha256`, no encryption or signature)",
+        "backend/packages/core/src/aiagent_core/ops.py:3608-3730 (`restore`: verifies `manifest.sha256` and file hashes only)"
+      ],
+      "composition_evidence": [
+        "deploy/compose/compose.yaml:120-149 (`postgres` service has no `archive_mode=on` or `archive_command` configured)"
+      ],
+      "test_evidence": [
+        "Backup/restore tests verify manifest.sha256 tamper rejection when manifest.json is edited without updating manifest.sha256, but do not test cryptographic signatures or PITR WAL replay."
+      ],
+      "reproduction_steps": [
+        "1. Inspect `ops.py:3479-3675` and `deploy/compose/compose.yaml:120-149`.",
+        "2. Confirm backup artifacts are unencrypted, signed only with unkeyed SHA-256, and Postgres has no WAL archiving configured."
+      ],
+      "counterevidence": [
+        "ops.restore() DOES strongly enforce `--ack-isolated-target`, refuses overwriting a live database, checks artifact SHA-256s, and runs `admin.quarantine_after_restore()` to bump `restore_incarnation` and pause dispatch (REC-006, REC-007, REC-008, REC-017)."
+      ],
+      "existing_prs": [],
+      "external_gates": [],
+      "suggested_remediation": "Sign backup manifests with an operator key (Ed25519 or HMAC-SHA256) verified during restore, encrypt DB dumps at rest with AEAD using an operator backup key, and add WAL archiving/PITR support (or explicitly scope single-node self-host docs to snapshot-only RPO).",
+      "acceptance_criteria": [
+        "ops.restore() rejects any backup bundle whose cryptographic manifest signature fails verification.",
+        "DB dump files in backup bundles are encrypted at rest and WAL/PITR capability or explicit RPO contract is verified."
+      ],
+      "candidate_campaign": "R12-security-infra-remediation",
+      "review_status": "PENDING",
+      "reviewer_ids": [],
+      "audited_commit": "64cc9948cdb4f5ebab8084e2358809a7da663ceb"
+    },
+    {
+      "finding_id": "SPEC-GAP-R12-009",
+      "title": "Configuration and runbook contradictions across compose.yaml, gen-secrets.sh, cell service, and production-activation-checklist.md",
+      "domain": "R12-security-infra",
+      "severity": "P2",
+      "confidence": "HIGH",
+      "requirement_ids": ["DEP-001", "CELL-001", "REC-007"],
+      "specification_status": "MUST",
+      "implementation_status": "PARTIALLY_IMPLEMENTED",
+      "reachability_status": "PRODUCT_REACHABLE",
+      "verification_status": "CONFIRMED",
+      "branch_status": "PRESENT_ON_HEAD",
+      "expected_behavior": "Startup configs (`deploy/compose/compose.yaml`), secret generators (`gen-secrets.sh`), egress templates, and operational runbooks must be mutually consistent with production code paths.",
+      "actual_behavior": "Multiple config/runbook contradictions exist: (1) `compose.yaml:318-347` (`cell`) does not mount `attestation` or `attestation_verify_key`, so `sandbox/supervisor.py` performs no independent live attestation check (relying solely on `tool-gateway`); (2) `gen-secrets.sh:215-218` generates `openai_api_key`, `gemini_api_key`, and `openai_compat_api_key`, but `compose.yaml:250-275` (`model-gateway`) mounts only `anthropic_api_key`; (3) `deploy/compose/egress.json.example` defines only `anthropic` and `message-receiver`, omitting `web-fetch` and other providers; (4) `production-activation-checklist.md:26-29` instructs operators to invoke dead/uncalled classes (`evaluate_production_preflight`, `RestoreIncarnationFence.bump_incarnation_on_restore()`, `HostResourceGovernor`, `ObservabilityCostTracer`) instead of the real production mechanisms (`aiagent-ops`, `admin.quarantine_after_restore`, `ResourceGovernor`).",
+      "root_cause": "Deploy templates and Wave 17 completion runbooks drifted from the actual Docker-first production composition root.",
+      "user_visible_impact": "Operators following the runbook or default Compose files encounter missing provider secret mounts, missing egress entries, and non-existent/dead operational procedures during incident recovery.",
+      "specification_evidence": [
+        "docs/17-backend-completion/production-activation-checklist.md:26-29 (cites dead preflight, RestoreIncarnationFence, HostResourceGovernor, ObservabilityCostTracer)",
+        "docs/10-infrastructure/docker-deployment.md (consistent secret/egress/attestation wiring)"
+      ],
+      "implementation_evidence": [
+        "deploy/compose/compose.yaml:250-275 (model-gateway mounts only anthropic_api_key)",
+        "deploy/compose/compose.yaml:318-347 (cell omits attestation mount and attestation_verify_key)",
+        "deploy/scripts/gen-secrets.sh:215-218 (generates openai_api_key, gemini_api_key, openai_compat_api_key)",
+        "deploy/compose/egress.json.example:1-7 (only anthropic and message-receiver)",
+        "backend/packages/core/src/aiagent_core/recovery_observability.py:58,110,146 (`evaluate_production_preflight`, `RestoreIncarnationFence`, `ObservabilityCostTracer` have 0 production callers)"
+      ],
+      "composition_evidence": [
+        "backend/packages/core/src/aiagent_core/ops.py:3693 (`admin.quarantine_after_restore()` is the actual production restore incarnation mechanism, not `RestoreIncarnationFence`)"
+      ],
+      "test_evidence": [
+        "Production E2E tests use `compose.prod-e2e.test.yaml` overrides rather than stock `compose.yaml` + `egress.json.example`."
+      ],
+      "reproduction_steps": [
+        "1. Compare `deploy/scripts/gen-secrets.sh:215-218` against `deploy/compose/compose.yaml:250-275`.",
+        "2. Search `backend/packages/*/src/` for callers of `evaluate_production_preflight` and `bump_incarnation_on_restore` (0 callers)."
+      ],
+      "counterevidence": [
+        "In production, `cell` is isolated on the internal `sandbox-rpc` network reachable only from `tool-gateway`, which enforces live attestation before dialing."
+      ],
+      "existing_prs": [],
+      "external_gates": [],
+      "suggested_remediation": "Align `compose.yaml` provider secrets and `egress.json.example` with `gen-secrets.sh`, optionally mount read-only attestation into `cell` for defense-in-depth, and rewrite `production-activation-checklist.md` to reference real `aiagent-ops` and `ResourceGovernor` procedures while removing dead classes.",
+      "acceptance_criteria": [
+        "Every operational procedure in `production-activation-checklist.md` maps 1-to-1 to an active production CLI/code path.",
+        "`compose.yaml`, `gen-secrets.sh`, and `egress.json.example` are consistent for all supported providers and egress destinations."
+      ],
+      "candidate_campaign": "R12-security-infra-remediation",
+      "review_status": "PENDING",
+      "reviewer_ids": [],
+      "audited_commit": "64cc9948cdb4f5ebab8084e2358809a7da663ceb"
+    },
+    {
+      "finding_id": "SPEC-GAP-R12-010",
+      "title": "OutboxRelay never permanently retires RESTORE_STALE rows, causing indefinite 300-second reclaim loops",
+      "domain": "R12-security-infra",
+      "severity": "P3",
+      "confidence": "HIGH",
+      "requirement_ids": ["JQ-001", "REC-007"],
+      "specification_status": "MUST",
+      "implementation_status": "PARTIALLY_IMPLEMENTED",
+      "reachability_status": "PRODUCT_REACHABLE",
+      "verification_status": "CONFIRMED",
+      "branch_status": "PRESENT_ON_HEAD",
+      "expected_behavior": "Outbox rows minted under an older restore incarnation must never be dispatched and should be cleanly retired/quarantined so they do not permanently occupy relay claim batches.",
+      "actual_behavior": "In OutboxRelay.run_once() (relay.py:94-96), rows with `m.incarnation != inc_row['restore_incarnation']` call `self.mark(m, error='RESTORE_STALE')`. Because `mark(..., error=...)` (relay.py:78-84) leaves `dispatched_at IS NULL` and reschedules `next_attempt_at` up to 300s later, stale rows are safely never published but are re-claimed every 300 seconds indefinitely, consuming relay batch slots.",
+      "root_cause": "`OutboxRelay.mark()` lacks a terminal dead-letter/quarantine status (or `dispatched_at` / `retired_at` column) for `RESTORE_STALE` rows.",
+      "user_visible_impact": "After a restore with many pre-restore outbox rows, the relay permanently wastes DB write IOPS and batch slots re-claiming and incrementing `dispatch_attempts` on un-dispatchable rows every 5 minutes.",
+      "specification_evidence": [
+        "docs/10-infrastructure/job-queue-and-outbox.md (bounded retry and dead-letter/terminal handling)",
+        "docs/10-infrastructure/backup-upgrade-and-recovery.md:89 (REC-007: post-restore stale job quarantine)"
+      ],
+      "implementation_evidence": [
+        "backend/packages/core/src/aiagent_core/relay.py:78-84 (`mark` with `error` leaves `dispatched_at IS NULL` and sets `next_attempt_at` <= 300s)",
+        "backend/packages/core/src/aiagent_core/relay.py:94-96 (calls `self.mark(m, error='RESTORE_STALE')` and continues)"
+      ],
+      "composition_evidence": [
+        "deploy/compose/compose.yaml:222-231 (`relay` service runs `python -m aiagent_core.relay_main` continuously)"
+      ],
+      "test_evidence": [
+        "Restore tests assert that stale outbox rows are not published, but do not check whether they stop being reclaimed after the first scan."
+      ],
+      "reproduction_steps": [
+        "1. Insert an outbox row with `restore_incarnation=1` while `agent.schema_control.restore_incarnation=2`.",
+        "2. Run `OutboxRelay.run_once()`, advance clock by 300s, and run again; observe the row is re-claimed and `dispatch_attempts` increments endlessly."
+      ],
+      "counterevidence": [
+        "No duplicate or stale dispatch occurs because `m.incarnation != inc_row['restore_incarnation']` blocks `publish()` on every claim."
+      ],
+      "existing_prs": [],
+      "external_gates": [],
+      "suggested_remediation": "Mark `RESTORE_STALE` rows terminally (e.g., set `retired_at = now()` or exclude `last_error_code = 'RESTORE_STALE'` in `claim_batch()`).",
+      "acceptance_criteria": [
+        "Pre-restore outbox rows are quarantined once and never re-claimed in subsequent `OutboxRelay.run_once()` iterations."
+      ],
+      "candidate_campaign": "R12-security-infra-remediation",
+      "review_status": "PENDING",
+      "reviewer_ids": [],
+      "audited_commit": "64cc9948cdb4f5ebab8084e2358809a7da663ceb"
+    }
+  ],
+  "verified_implementations": [
+    {
+      "area": "PostgreSQL Row-Level Security (RLS) & Per-Process Least-Privilege Roles",
+      "requirement_ids": ["AUTH-001", "AUTH-005", "DB-001"],
+      "evidence": [
+        "backend/migrations/0005_roles_grants_rls.up.sql:146-158 (enables RLS with `api_tenant` policy across core tables)",
+        "150/158 `agent.*` tables across 77 `.up.sql` migrations have `ENABLE ROW LEVEL SECURITY`; the only 2 tenant-scoped tables without RLS (`agent.api_credentials`, `agent.egress_receipts`) are accessed exclusively via `SECURITY DEFINER` (`agent.resolve_api_token`) or `aiagent_sentinel` role."
+      ]
+    },
+    {
+      "area": "Authentication, Session CSRF Protection & WebSocket Ticket Binding",
+      "requirement_ids": ["AUTH-001", "AUTH-002", "AUTH-003", "AUTH-004"],
+      "evidence": [
+        "backend/packages/api/src/aiagent_api/app.py:681-708 (`scope` dependency enforces Bearer token via `agent.resolve_api_token` or HttpOnly/SameSite session cookie via `agent.resolve_web_session` plus same-origin and constant-time `hmac.compare_digest` CSRF validation on POST/PUT/PATCH/DELETE)",
+        "backend/packages/api/src/aiagent_api/browser_observe_routes.py:1398-1455 (rejects query-param tokens, enforces same-origin in production/cookie mode, verifies subprotocol ticket and web session tenant/owner binding)"
+      ]
+    },
+    {
+      "area": "Sentinel Permit Authority & Trusted Egress Forward Proxy (SSRF / DNS-Rebinding Defense)",
+      "requirement_ids": ["SENT-001", "SENT-002", "EGR-001", "EGR-002", "EGR-003"],
+      "evidence": [
+        "backend/packages/sentinel/src/aiagent_sentinel/authority.py:184-217 (`EgressConfig.from_json`: forbids `allow_private` in production, restricts static egress to `model_gateway`, restricts wildcard host to read-only permit `web-fetch`)",
+        "backend/packages/sentinel/src/aiagent_sentinel/egress.py:94-250 (verifies live attestation, enforces single-use HMAC permits bound to method/host/port/path/body_sha256, forbids `CONNECT` for non-model identities, resolves DNS inside proxy, vets IPs via `vet_addresses`, dials vetted IP directly)",
+        "backend/packages/core/src/aiagent_core/egress_http.py:50-228 (validates HMAC-authenticated Sentinel denial proofs and separates pre-send vs post-send errors)"
+      ]
+    },
+    {
+      "area": "Docker-First Isolation Attestation & Live Runtime Admission Control",
+      "requirement_ids": ["CELL-001", "DEP-001", "DEP-002"],
+      "evidence": [
+        "backend/packages/core/src/aiagent_core/config.py:125-633 (`verify_isolation_attestation`, `check_untrusted_admission_allowed`, `require_untrusted_admission`: Ed25519 verify key separation, atomic directory mount `/run/aiagent/attestation`, generation floor + persisted high-water mark against replay/rollback, requires `FULL_RUNTIME_VERIFIED` in production)",
+        "deploy/scripts/gen-secrets.sh:220-340 (generates Ed25519 keypair with `attestation_signing_key` strictly `0600` operator-only and never mounted into containers)"
+      ]
+    },
+    {
+      "area": "Untrusted Execution Cell Isolation & Seccomp/Cgroup Hardening",
+      "requirement_ids": ["CELL-001", "CELL-002", "SBOX-001", "SBOX-002"],
+      "evidence": [
+        "deploy/compose/compose.yaml:318-347 (`cell` isolated on internal `sandbox-rpc` network with no DB, no Internet, no provider secrets, read-only rootfs, private cgroup namespace)",
+        "deploy/docker/seccomp-cell.json (`SCMP_ACT_ERRNO` default-deny profile restricting `mount(2)` strictly to `MS_REMOUNT` flags `46`/`2097198`)",
+        "backend/packages/sandbox/src/aiagent_sandbox/supervisor.py:1515-1555 (Landlock + cgroup v2 delegation + HMAC RPC authentication)"
+      ]
+    },
+    {
+      "area": "Production Hard-Offs for Unattested Optional Features",
+      "requirement_ids": ["SBOX-001", "DEP-001"],
+      "evidence": [
+        "backend/packages/api/src/aiagent_api/multimodal_api.py:33-44 (`production_gate` HTTP middleware mounted at `app.py:675-676` rejects `/v1/multimodal/*` with 503 before body consumption)",
+        "Fail-closed production hard-offs verified in `connectors/service.py:51`, `marketplace_routes.py:89`, `watch_runner.py:63`, `artifact_generation/contracts.py:75`, `browser/live_observe.py:34`, `change_routes.py:32`, and `step4_gate.py`"
+      ]
+    },
+    {
+      "area": "Connector & MCP Credential Vaulting and Egress-Time Injection",
+      "requirement_ids": ["INJ-004", "INJ-005", "INJ-011"],
+      "evidence": [
+        "backend/packages/connectors/src/aiagent_connectors/credentials.py:48-182 (`SecretMaterial` sealed wrapper + log redaction registration, `CredentialVaultCrypto` AES-256-GCM bound via canonical AAD)",
+        "backend/packages/mcp_adapter/src/aiagent_mcp_adapter/egress.py:120-290 (`ForwardProxyEgress` strict forward-proxy framing, `Set-Cookie`/`Proxy-Authorization` stripping, verified proxy denial proofs)"
+      ]
+    },
+    {
+      "area": "Stream Privacy Gate & Secret-Free Audit Trail",
+      "requirement_ids": ["PRIV-002", "PRIV-010", "INJ-013", "OBS-003", "OBS-014"],
+      "evidence": [
+        "backend/packages/gateways/src/aiagent_gateways/privacy.py:38-90 (`StreamPrivacyGate` drops private reasoning, buffers/validates tool-call JSON against fixed schemas, masks registered secrets)",
+        "backend/packages/core/src/aiagent_core/audit.py:13-92 (`record_audit` enforces `_FORBIDDEN_DETAIL_KEYS` and `_SECRET_VALUE_RE` before inserting into `agent.audit_records`)"
+      ]
+    },
+    {
+      "area": "Transactional Outbox Fencing & Post-Restore Quarantine",
+      "requirement_ids": ["JQ-001", "REC-006", "REC-007", "REC-008", "REC-017"],
+      "evidence": [
+        "backend/packages/core/src/aiagent_core/relay.py:33-105 (`FOR UPDATE SKIP LOCKED`, `relay_lease_epoch` fencing, `restore_incarnation` check before publish)",
+        "backend/packages/core/src/aiagent_core/ops.py:3608-3730 (`restore` requires `--ack-isolated-target`, refuses live non-empty DB, verifies dump/artifact SHA-256, invokes `admin.quarantine_after_restore()` to bump `restore_incarnation` and pause dispatch)"
+      ]
+    },
+    {
+      "area": "File-Mounted Secrets Enforcement in Production",
+      "requirement_ids": ["DEP-001", "PRIV-002"],
+      "evidence": [
+        "backend/packages/core/src/aiagent_core/config.py:92-111 (`config.secret()` rejects inline secret environment variables in `production`, requiring `<NAME>_FILE`)"
+      ]
+    }
+  ],
+  "external_gates": [
+    {
+      "gate_id": "BE-24",
+      "component": "Lightpanda Browser Adapter",
+      "claimed_rationale": "lightpanda binary absent in host/container image",
+      "rationale_holds": true,
+      "assessment": "Holds; feature is default-off and fail-closed (`AIAGENT_LIGHTPANDA_ENABLED=0`)."
+    },
+    {
+      "gate_id": "BE-30..32,36",
+      "component": "Live External APIs / Telegram Bot Credentials",
+      "claimed_rationale": "Commercial API keys and Telegram bot credentials not provisioned in CI/sandbox",
+      "rationale_holds": true,
+      "assessment": "Holds for live external smoke tests; contract/egress/HMAC paths are implemented."
+    },
+    {
+      "gate_id": "BE-54",
+      "component": "Real-Device Drivers (Cua/Win32/ADB)",
+      "claimed_rationale": "Physical Windows/Android/USB host devices unavailable in sandbox/CI",
+      "rationale_holds": true,
+      "assessment": "Holds; real drivers remain fail-closed behind `AIAGENT_DEVICE_REAL_DRIVERS_ENABLED`."
+    },
+    {
+      "gate_id": "BE-55",
+      "component": "Legacy Two-VM KVM Topology",
+      "claimed_rationale": "/dev/kvm hardware virtualization unavailable in sandbox",
+      "rationale_holds": true,
+      "assessment": "Holds for legacy KVM profile; superseded as standard deployment by Docker-first isolation attestation (ADR-043)."
+    },
+    {
+      "gate_id": "BE-60",
+      "component": "24h/72h Continuous Soak Test with Prometheus/RSS Tracking",
+      "claimed_rationale": "Long-lived staging host required",
+      "rationale_holds": false,
+      "assessment": "MASKS MISSING CODE (SPEC-GAP-R12-002): Zero Prometheus `/metrics` endpoint or OpenTelemetry exporter exists in `backend/packages/*/src/`, and `ObservabilityCostTracer` is dead code."
+    }
+  ],
+  "test_integrity_notes": [
+    "Unit tests in `test_wave1_runtime_completion.py` test `HostResourceGovernor`, `RestoreIncarnationFence`, `ObservabilityCostTracer`, and `evaluate_production_preflight` directly in isolation, creating false confidence when none of those four symbols are invoked in production execution paths.",
+    "ResourceGovernor tests invoke `evaluate()` manually before `admit()`, masking the stale `_pressure` gap on `model-gateway` and `tool-gateway` RPC admission paths (SPEC-GAP-R12-004).",
+    "Production E2E tests (`compose.prod-e2e.test.yaml`) inject `AIAGENT_MODEL_RATES_JSON` and explicit `AIAGENT_PROFILE=production`, masking missing default rate/budget config in stock `compose.yaml` (SPEC-GAP-R12-001) and fail-open `'development'` defaults when `AIAGENT_PROFILE` is unset (SPEC-GAP-R12-006).",
+    "Crash-recovery tests rely on `AIAGENT_FAULT` without asserting that `AIAGENT_FAULT` is rejected or disabled under `AIAGENT_PROFILE=production` (SPEC-GAP-R12-005).",
+    "Strong positive test integrity: real PostgreSQL RLS, Sentinel forward-proxy SSRF/DNS-rebinding, Ed25519 attestation rollback/revocation, and memory tombstone restore-suppression tests exercise live PostgreSQL and real socket proxies."
+  ]
+}

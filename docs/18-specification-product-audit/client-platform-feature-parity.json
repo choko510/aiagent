@@ -1,0 +1,244 @@
+{
+  "audit_domain": "R10-client-customization",
+  "audited_commit": "64cc9948cdb4f5ebab8084e2358809a7da663ceb",
+  "platforms": {
+    "web": {
+      "crate": "client-ui-rs/crates/client-app-web",
+      "build_target": "wasm32-unknown-unknown",
+      "shell": "client-ui-rs/crates/client-app-web/web-shell/index.html",
+      "build_verified": true,
+      "real_runtime_verified": true,
+      "verification_evidence": "Headless Chromium + PG15 live E2E tests (test_rust_web_pg_e2e.py, R12 PG15+Chromium E2E)",
+      "external_gates": [
+        "60-minute continuous multi-extension soak on dedicated host"
+      ]
+    },
+    "desktop": {
+      "crate": "client-ui-rs/crates/client-app-desktop",
+      "build_target": "x86_64-pc-windows-msvc / x86_64-unknown-linux-gnu",
+      "shell": "egui native window (shell.rs)",
+      "build_verified": true,
+      "real_runtime_verified": false,
+      "verification_evidence": "Linux cargo test + Windows CI release/packaging build smoke (run 48532252210); NO physical Windows 11 GUI/IME/DPI/Authenticode acceptance",
+      "external_gates": [
+        "Windows 11 GUI interactive acceptance (MS-IME, DPI 125-200%, clipboard, drag-drop)",
+        "Windows Authenticode signing"
+      ]
+    },
+    "android": {
+      "crate": "client-ui-rs/crates/client-app-android",
+      "build_target": "aarch64-linux-android (JNI via cargo-ndk) + Kotlin Gradle APK",
+      "shell": "client-ui-rs/android/app/src/main/java/com/aiagent/spaces/MainActivity.kt + WebView",
+      "build_verified": true,
+      "real_runtime_verified": false,
+      "verification_evidence": "Linux host unit/contract tests + CI cargo-ndk & Gradle Debug APK build; NO Android Emulator/KVM or physical device execution",
+      "external_gates": [
+        "Physical Android API 33+/34+ device E2E",
+        "Signed release AAB/APK & Google Play review"
+      ]
+    },
+    "ios": {
+      "crate": "client-ui-rs/crates/client-app-ios",
+      "build_target": "aarch64-apple-ios / aarch64-apple-ios-sim (C-FFI XCFramework) + SwiftUI/WKWebView",
+      "shell": "client-ui-rs/ios/AiAgentSpaces/ (SpacesWebView.swift, RustBridge.swift, IosTransportAdapter.swift)",
+      "build_verified": false,
+      "real_runtime_verified": false,
+      "verification_evidence": "Linux host Rust FFI/session-isolation unit tests only; ZERO macOS/Xcode compilation, XCFramework link, Simulator, or physical iPhone verification",
+      "external_gates": [
+        "macOS 15 + Xcode 16 XCFramework build & link",
+        "iOS Simulator & physical iPhone E2E",
+        "App Store / TestFlight signing & review"
+      ]
+    }
+  },
+  "feature_matrix": [
+    {
+      "feature": "Auth & Session Management (/v1/auth/session)",
+      "web": "PRODUCT_REACHABLE",
+      "desktop": "PRODUCT_REACHABLE",
+      "android": "PRODUCT_REACHABLE",
+      "ios": "PRODUCT_REACHABLE",
+      "notes": "Session cookie + CSRF on Web; bearer/session on Desktop/Mobile"
+    },
+    {
+      "feature": "OS Persistent SecretStore (Credential Manager / Keystore / Keychain)",
+      "web": "NOT_APPLICABLE",
+      "desktop": "STUB_OR_NOOP",
+      "android": "CONCRETE_IMPLEMENTED",
+      "ios": "CONCRETE_IMPLEMENTED",
+      "notes": "Android KeystoreSecretStore.kt & iOS KeychainSecretStore.swift wired; Desktop WindowsCredentialStoreAdapter has zero PlatformSecretBridge implementation (memory-only)"
+    },
+    {
+      "feature": "Personal Chat (CRUD, streaming SSE, history pagination)",
+      "web": "PRODUCT_REACHABLE",
+      "desktop": "PRODUCT_REACHABLE",
+      "android": "PRODUCT_REACHABLE",
+      "ios": "PRODUCT_REACHABLE",
+      "notes": "SSE streaming with HF-01 epoch/channel fencing on Web"
+    },
+    {
+      "feature": "Spaces, Channels, Threads & Notes",
+      "web": "PRODUCT_REACHABLE",
+      "desktop": "PRODUCT_REACHABLE",
+      "android": "PRODUCT_REACHABLE",
+      "ios": "PARTIALLY_WIRED",
+      "notes": "Full CRUD on Web/Desktop/Android; iOS worker implements Spaces/Channels/Chat/Activity/Approvals/Studio v2 with subset of thread/note mutations via mobile-shell"
+    },
+    {
+      "feature": "Activity Feed & Approval Decisions (/v1/approvals/{id}/decision)",
+      "web": "PRODUCT_REACHABLE",
+      "desktop": "PRODUCT_REACHABLE",
+      "android": "PRODUCT_REACHABLE",
+      "ios": "PRODUCT_REACHABLE",
+      "notes": "Idempotency-Key + OutcomeUnknown classification enforced across all 4 clients"
+    },
+    {
+      "feature": "Task Dashboard & Task Controls (steer/pause/resume/cancel)",
+      "web": "PRODUCT_REACHABLE",
+      "desktop": "PARTIALLY_WIRED",
+      "android": "PARTIALLY_WIRED",
+      "ios": "PARTIALLY_WIRED",
+      "notes": "Full Console Tasks view on Web; Desktop/Mobile wire task control actions & activity feed, Desktop links full Console to Web (/?tab=console&sub=tasks)"
+    },
+    {
+      "feature": "Watch Dashboard (create/list/pause/resume/retire/trigger/delete)",
+      "web": "PRODUCT_REACHABLE",
+      "desktop": "PARTIALLY_WIRED",
+      "android": "PARTIALLY_WIRED",
+      "ios": "PARTIALLY_WIRED",
+      "notes": "Watch change-history endpoints (/v1/watches/{id}/changes*) unexposed on all 4 platforms"
+    },
+    {
+      "feature": "Browser Takeover (start/complete/abort)",
+      "web": "PRODUCT_REACHABLE",
+      "desktop": "UNREACHABLE",
+      "android": "UNREACHABLE",
+      "ios": "UNREACHABLE",
+      "notes": "Only Web wires takeover start/complete/abort and snapshot observation (/v1/browser/sessions/{id}/observation)"
+    },
+    {
+      "feature": "Browser Live Observation Frame Streaming (browser_observe_routes.py)",
+      "web": "UNREACHABLE",
+      "desktop": "PARTIALLY_WIRED",
+      "android": "PARTIALLY_WIRED",
+      "ios": "PARTIALLY_WIRED",
+      "notes": "Desktop/Mobile implement ObserveFrameDecoder & WS viewer, but NONE of the 4 clients call POST /v1/browser/sessions/{id}/observations or /live-observation to create subscriptions"
+    },
+    {
+      "feature": "Multimodal Uploads & Jobs",
+      "web": "PRODUCT_REACHABLE",
+      "desktop": "PARTIALLY_WIRED",
+      "android": "PARTIALLY_WIRED",
+      "ios": "PARTIALLY_WIRED",
+      "notes": "3-step chunked upload wired on all 4; multimodal job listing/cancel & artifact Q&A only on Web"
+    },
+    {
+      "feature": "Artifact Preview & Download",
+      "web": "PRODUCT_REACHABLE",
+      "desktop": "PARTIALLY_WIRED",
+      "android": "PRODUCT_REACHABLE",
+      "ios": "PRODUCT_REACHABLE",
+      "notes": "Desktop egui Generative UI Image/Artifact nodes render crossed-line placeholders only (catalog.rs:536-584)"
+    },
+    {
+      "feature": "Generative UI IR v1 & v2 Renderer + Declarative Forms",
+      "web": "PRODUCT_REACHABLE",
+      "desktop": "PRODUCT_REACHABLE",
+      "android": "PRODUCT_REACHABLE",
+      "ios": "PRODUCT_REACHABLE",
+      "notes": "Input, TextArea, Select, Toggle, Slider, Form wired with scoped isolation across all 4 renderers"
+    },
+    {
+      "feature": "Customization Studio 2.0 (Generate, Patch, Approve, Activate, Revoke, Rollback, LKG, Sync)",
+      "web": "PRODUCT_REACHABLE",
+      "desktop": "PRODUCT_REACHABLE",
+      "android": "PRODUCT_REACHABLE",
+      "ios": "PRODUCT_REACHABLE",
+      "notes": "Core lifecycle wired across all 4; Compose Preview, Export/Import, KV Storage, Publish, Reconcile unwired on all 4"
+    },
+    {
+      "feature": "Customization 2.0 Quarantine & Marketplace Browse/Install",
+      "web": "PRODUCT_REACHABLE",
+      "desktop": "PARTIALLY_WIRED",
+      "android": "UNREACHABLE",
+      "ios": "UNREACHABLE",
+      "notes": "Web wires quarantine + marketplace list/install; Desktop wires quarantine + install (not list); Android/iOS wire neither"
+    },
+    {
+      "feature": "Trusted Consent & Idempotency Receipts (R12-01 / R12-03)",
+      "web": "PRODUCT_REACHABLE",
+      "desktop": "PRODUCT_REACHABLE",
+      "android": "PRODUCT_REACHABLE",
+      "ios": "PRODUCT_REACHABLE",
+      "notes": "Server-computed ConfirmationPreview + session-bound confirm + GET /v1/idempotency/receipts/{key} wired on all 4"
+    },
+    {
+      "feature": "Skills & MCP Marketplace (backend/packages/api/marketplace_routes.py & skills.py)",
+      "web": "PRODUCT_REACHABLE",
+      "desktop": "UNREACHABLE",
+      "android": "UNREACHABLE",
+      "ios": "UNREACHABLE",
+      "notes": "Web-only (Desktop workspace_links.rs redirects to /?tab=marketplace)"
+    },
+    {
+      "feature": "Connectors Management (/v1/connectors/*)",
+      "web": "PARTIALLY_WIRED",
+      "desktop": "UNREACHABLE",
+      "android": "UNREACHABLE",
+      "ios": "UNREACHABLE",
+      "notes": "Web wires 2/13 connector endpoints; Desktop/Mobile 0/13"
+    },
+    {
+      "feature": "Device Pairing & Management (/v1/devices/*)",
+      "web": "PARTIALLY_WIRED",
+      "desktop": "UNREACHABLE",
+      "android": "UNREACHABLE",
+      "ios": "UNREACHABLE",
+      "notes": "Web wires 2/12 device endpoints; Desktop redirects to /?tab=console&sub=device"
+    },
+    {
+      "feature": "Development / ntlint Cycles (/v1/development/*)",
+      "web": "PARTIALLY_WIRED",
+      "desktop": "UNREACHABLE",
+      "android": "UNREACHABLE",
+      "ios": "UNREACHABLE",
+      "notes": "Web wires 7/23 development endpoints; Desktop redirects to /?tab=console&sub=development"
+    },
+    {
+      "feature": "Intelligence Radar & Web Extraction",
+      "web": "PARTIALLY_WIRED",
+      "desktop": "UNREACHABLE",
+      "android": "UNREACHABLE",
+      "ios": "UNREACHABLE",
+      "notes": "Web wires 4/8 intelligence & 2/10 extraction endpoints; Desktop/Mobile 0"
+    },
+    {
+      "feature": "Notifications Center & Campaigns / Events",
+      "web": "PARTIALLY_WIRED",
+      "desktop": "UNREACHABLE",
+      "android": "UNREACHABLE",
+      "ios": "UNREACHABLE",
+      "notes": "Web wires notifications & campaign SSE; Desktop/Mobile 0"
+    },
+    {
+      "feature": "Goals, Feedback Learning, Telegram Channels & Managed Memory (completion_routes.py)",
+      "web": "UNREACHABLE",
+      "desktop": "UNREACHABLE",
+      "android": "UNREACHABLE",
+      "ios": "UNREACHABLE",
+      "notes": "0/15 completion_routes.py endpoints exposed in any client UI"
+    }
+  ],
+  "parity_metrics": {
+    "total_features_audited": 22,
+    "web_full_or_partial": 19,
+    "web_full": 12,
+    "desktop_full_or_partial": 13,
+    "desktop_full": 6,
+    "android_full_or_partial": 13,
+    "android_full": 7,
+    "ios_full_or_partial": 13,
+    "ios_full": 6,
+    "all_four_platforms_parity_count": 7
+  }
+}

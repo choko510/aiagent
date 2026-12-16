@@ -1,0 +1,802 @@
+{
+  "domain": "R8-artifact-multimodal",
+  "audited_commit": "64cc9948cdb4f5ebab8084e2358809a7da663ceb",
+  "findings": [
+    {
+      "finding_id": "SPEC-GAP-R8-001",
+      "title": "inspect_and_repair_artifact() is a production no-op: passes format name string instead of rendered pages, omits repair_fn, discards output, and performs zero visual QA or re-render/re-inspect loop",
+      "domain": "R8-artifact-multimodal",
+      "severity": "P1",
+      "confidence": "CONFIRMED",
+      "requirement_ids": [
+        "BE-39",
+        "DCM-T02",
+        "DCM-T07"
+      ],
+      "specification_status": "ACTIVE_REQUIRED",
+      "implementation_status": "STUB_OR_NOOP",
+      "reachability_status": "PARTIALLY_WIRED",
+      "verification_status": "UNIT_TESTED",
+      "branch_status": "ON_MAIN",
+      "expected_behavior": "Generated artifacts undergo structural and visual quality inspection (detecting layout overflow, empty pages, overlap, or font/chart breakage), invoke a bounded automated repair loop on failing pages/slides, re-render the actual artifact file, and re-inspect the regenerated output before declaring completion.",
+      "actual_behavior": "ArtifactGenerationService.__init__ binds self._inspect_and_repair = inspect_and_repair_artifact (service.py:104). In generate() (service.py:276-284), it computes _summary_pages = [str(getattr(worker_res.inspection, 'summary', None) or request.format)]. Because InspectionReportV1 (contracts.py:675-698) has no 'summary' attribute, getattr always returns None and falls back to [request.format] (e.g. ['pptx']). It then calls inspect_and_repair_artifact(pages=_summary_pages) without passing repair_fn (defaults to None). Since inspect_and_repair_artifact (versioning_and_deckcraft.py:149-172) only checks non-empty strings and len(page) <= 2000, a 3-4 character format name unconditionally passes (passed=True, repair_rounds_used=0). Even if repair_fn were supplied, _repaired_pages is discarded, worker_res.content is never mutated or re-rendered, and visual_qa_performed is hardcoded False across DOCX, XLSX, PPTX, and PDF inspectors.",
+      "root_cause": "BE Wave 5 added inspect_and_repair_artifact() as an in-memory string-length helper in versioning_and_deckcraft.py and wired a superficial call into service.py:276-284 without connecting it to actual rendered pages, visual rasterization, a repair callback, or a worker re-render/re-inspect cycle.",
+      "user_visible_impact": "Visual defects (overlapping text boxes, truncated CJK text, broken table/chart layout) are never detected or automatically repaired; structural quality checks beyond inspector.py's post-write text/shape presence check are bypassed by a guaranteed-passing format-string check.",
+      "specification_evidence": [
+        "docs/03-tools/deckcraft-mcp-roadmap.md:94-96 (structural inspection, visual inspection via render_slide, bounded repair of failing slides, and re-verification)",
+        "docs/17-backend-completion/waves/wave-05.md:10 (BE-39 inspect_and_repair_artifact bounded structural quality repair loop)",
+        "docs/17-backend-completion/r1-wiring-audit.md:22 (claims inspect_and_repair_artifact is wired in aiagent_artifact_generation.service)"
+      ],
+      "implementation_evidence": [
+        {
+          "file": "backend/packages/artifact_generation/src/aiagent_artifact_generation/service.py",
+          "line": 104,
+          "symbol": "ArtifactGenerationService.__init__._inspect_and_repair",
+          "caller": "ArtifactGenerationService.__init__",
+          "callee": "inspect_and_repair_artifact"
+        },
+        {
+          "file": "backend/packages/artifact_generation/src/aiagent_artifact_generation/service.py",
+          "line": 278,
+          "symbol": "ArtifactGenerationService.generate._summary_pages",
+          "caller": "ArtifactGenerationService.generate",
+          "callee": "getattr(worker_res.inspection, 'summary', None) or request.format (always falls back to request.format; repair_fn omitted; _repaired_pages discarded)"
+        },
+        {
+          "file": "backend/packages/artifact_generation/src/aiagent_artifact_generation/versioning_and_deckcraft.py",
+          "line": 149,
+          "symbol": "inspect_and_repair_artifact",
+          "caller": "ArtifactGenerationService.generate (service.py:279)",
+          "callee": "len(page) > max_chars_per_page / page.strip() check only"
+        },
+        {
+          "file": "backend/packages/artifact_generation/src/aiagent_artifact_generation/contracts.py",
+          "line": 675,
+          "symbol": "InspectionReportV1",
+          "caller": "inspector.py",
+          "callee": "no .summary field; visual_qa_performed defaults to False"
+        },
+        {
+          "file": "backend/packages/artifact_generation/src/aiagent_artifact_generation/inspector.py",
+          "line": 565,
+          "symbol": "_inspect_pptx (and _inspect_docx:398, _inspect_xlsx:475, _inspect_pdf:615)",
+          "caller": "inspect_artifact (inspector.py:733)",
+          "callee": "visual_preview_available=False, visual_qa_performed=False"
+        }
+      ],
+      "composition_evidence": "backend/packages/api/src/aiagent_api/artifact_gen_routes.py:92 and backend/packages/gateways/src/aiagent_gateways/artifact_gen_executor.py:83 instantiate ArtifactGenerationService, which unconditionally executes the no-op check at service.py:276-284 on every generate() call.",
+      "test_evidence": [
+        "backend/packages/artifact_generation/tests/test_wave5_integrations_completion.py:85-91 (calls inspect_and_repair_artifact directly with synthetic strings and a mock lambda repair_fn; never calls ArtifactGenerationService.generate)"
+      ],
+      "reproduction_steps": [
+        "Inspect backend/packages/artifact_generation/src/aiagent_artifact_generation/service.py:276-284 and contracts.py:675-698.",
+        "Confirm InspectionReportV1 defines no 'summary' attribute, so _summary_pages evaluates to [request.format].",
+        "Confirm inspect_and_repair_artifact is invoked without repair_fn, _repaired_pages is unused, and worker.execute() is never re-invoked."
+      ],
+      "counterevidence": [
+        "Real post-write structural re-open verification DOES execute inside SubprocessArtifactWorker via inspector.py:inspect_artifact() (re-opening DOCX with python-docx, XLSX with openpyxl, PPTX with python-pptx, PDF raw streams/ToUnicode CMaps, PNG with Pillow, SVG XML, and HTML CSP/script checks, failing closed with VERIFICATION_FAILED if expected text/shapes/formulas are missing or active content is present)."
+      ],
+      "existing_prs": [],
+      "external_gates": [],
+      "suggested_remediation": "Pass actual per-page/per-slide extracted content and structural metrics into quality inspection, implement a real plan-level repair_fn that adjusts overflowing/empty blocks or slides, re-execute self.worker.execute() and inspect_artifact() on repaired plans up to max_repairs rounds, and add optional headless raster preview + visual QA when a PDF/Office rasterizer is attested.",
+      "acceptance_criteria": [
+        "ArtifactGenerationService.generate() inspects actual per-page/slide content rather than request.format.",
+        "When a structural or visual defect is injected, repair_fn mutates the plan, re-renders the artifact via SubprocessArtifactWorker, and re-runs inspect_artifact() before committing.",
+        "An end-to-end test verifies that a repaired artifact's persisted bytes differ from the broken initial render and pass independent re-open inspection."
+      ],
+      "candidate_campaign": "CAM-ARTIFACT-MULTIMODAL-01",
+      "review_status": "PENDING",
+      "reviewer_ids": [],
+      "audited_commit": "64cc9948cdb4f5ebab8084e2358809a7da663ceb"
+    },
+    {
+      "finding_id": "SPEC-GAP-R8-002",
+      "title": "Artifact Generation and Multimodal Ingestion are hard-disabled in production profile (ARTGEN_PRODUCTION_DISABLED / MMI_PRODUCTION_DISABLED) due to unattested worker isolation",
+      "domain": "R8-artifact-multimodal",
+      "severity": "P1",
+      "confidence": "CONFIRMED",
+      "requirement_ids": [
+        "MMI-014",
+        "MMI-001",
+        "EVD-001"
+      ],
+      "specification_status": "ACTIVE_REQUIRED",
+      "implementation_status": "PARTIALLY_IMPLEMENTED",
+      "reachability_status": "PRODUCTION_DISABLED",
+      "verification_status": "PRODUCT_PATH_TESTED",
+      "branch_status": "ON_MAIN",
+      "expected_behavior": "In production, untrusted multimodal ingestion and artifact generation execute inside an attested, non-root, no-network, read-only-rootfs, cgroup-bounded isolated worker cell and are reachable by authenticated users and Agent Runtime tasks.",
+      "actual_behavior": "Both artgen_availability_decision() (contracts.py:75-93) and mmi_availability_decision() (limits.py:16-29) unconditionally return False when profile == 'production' ('ARTGEN_PRODUCTION_DISABLED' and 'MMI_PRODUCTION_DISABLED'). In production, multimodal_api.production_gate (multimodal_api.py:33-44) short-circuits all /v1/multimodal/* endpoints with HTTP 503, artifact_gen_routes.get_service() (artifact_gen_routes.py:66-69) returns HTTP 503, and ToolGateway / ModelGateway / MultimodalToolExecutor / ArtifactGenToolExecutor disable both tools. Even in non-production, Artifact Generation defaults to off (AIAGENT_ARTIFACT_GEN_ENABLED='0').",
+      "root_cause": "SubprocessArtifactWorker (worker.py:96) and SubprocessJailParserExecutor (jail_executor.py:53 + _worker.py:27) implement process-level isolation (python -I, scrubbed env, POSIX RLIMITs, optional Linux prctl/Landlock), but container/VM-level no-network/non-root/read-only-rootfs/cgroup attestation has not been integrated, so both surfaces intentionally fail closed in production.",
+      "user_visible_impact": "In any production deployment (AIAGENT_PROFILE=production), users and agents cannot upload/parse multimodal files or generate DOCX/XLSX/PPTX/PDF/HTML/chart artifacts; all endpoints return 503.",
+      "specification_evidence": [
+        "docs/15-multimodal/multimodal-ingestion.md:78 (MMI-014: no-network/non-root/read-only/resource-limited short-lived jail; fail closed if unavailable)",
+        "docs/15-multimodal/implementation-report.md:75-78 (acknowledges real parser jail with seccomp/cgroup/no-network is not yet verified)",
+        "docs/03-tools/deckcraft-mcp-roadmap.md:59-62 (isolated execution worker with no internet, non-root, read-only rootfs, cgroup limits)"
+      ],
+      "implementation_evidence": [
+        {
+          "file": "backend/packages/artifact_generation/src/aiagent_artifact_generation/contracts.py",
+          "line": 75,
+          "symbol": "artgen_availability_decision",
+          "caller": "artifact_gen_routes.py:67, artifact_gen_executor.py:92, tool_gateway.py:1594, model_gateway.py:547",
+          "callee": "returns (False, 'ARTGEN_PRODUCTION_DISABLED') when eff_profile == 'production' (del attested_worker_env)"
+        },
+        {
+          "file": "backend/packages/multimodal/src/aiagent_multimodal/limits.py",
+          "line": 16,
+          "symbol": "mmi_availability_decision",
+          "caller": "multimodal_api.py:76, multimodal_executor.py:39, tool_gateway.py:1597, model_gateway.py:503",
+          "callee": "returns (False, 'MMI_PRODUCTION_DISABLED') when eff_profile == 'production'"
+        },
+        {
+          "file": "backend/packages/api/src/aiagent_api/multimodal_api.py",
+          "line": 33,
+          "symbol": "production_gate",
+          "caller": "app.py middleware (profile == 'production')",
+          "callee": "JSONResponse({'detail': {'error': 'MMI_PRODUCTION_DISABLED'}}, status_code=503)"
+        },
+        {
+          "file": "backend/packages/multimodal/src/aiagent_multimodal/_worker.py",
+          "line": 27,
+          "symbol": "_apply_posix_confinement",
+          "caller": "_worker.main (spawned by SubprocessJailParserExecutor)",
+          "callee": "RLIMIT_CORE/CPU/FSIZE/NOFILE/AS + optional Linux prctl/Landlock (no network namespace or cgroup enforcement)"
+        }
+      ],
+      "composition_evidence": "backend/packages/api/src/aiagent_api/app.py:723 mounts multimodal and artifact_gen routers, and backend/packages/gateways/src/aiagent_gateways/executors.py:383,427 registers executors, all gated by mmi_availability_decision / artgen_availability_decision.",
+      "test_evidence": [
+        "backend/tests/test_wave4_artifacts_evidence.py:13 (ART-T03 explicitly tests and asserts production hard-off denial for both artgen and mmi)",
+        "backend/tests/test_multimodal_api.py (verifies 503 MMI_PRODUCTION_DISABLED under production profile)"
+      ],
+      "reproduction_steps": [
+        "Call artgen_availability_decision(profile='production', enabled_env='1') -> returns (False, 'ARTGEN_PRODUCTION_DISABLED').",
+        "Call mmi_availability_decision(profile='production', tool_enabled=True) -> returns (False, 'MMI_PRODUCTION_DISABLED')."
+      ],
+      "counterevidence": [
+        "Fail-closed behavior in production is an intentional security guardrail while container/VM-level isolation is pending; in development/test profiles with explicit flags, full PostgreSQL + encrypted blob + subprocess worker pipelines operate end-to-end."
+      ],
+      "existing_prs": [],
+      "external_gates": [
+        "Attested isolated worker container/VM deployment with no-network namespace, non-root UID, read-only rootfs, seccomp/Landlock, and cgroup CPU/RSS/PID limits."
+      ],
+      "suggested_remediation": "Run artifact_generation and multimodal parser workers inside the Docker/Linux isolated runtime cell (no-network, non-root, read-only rootfs, cgroup limits, attested broker RPC) and unlock production availability only when broker-attested worker health is verified.",
+      "acceptance_criteria": [
+        "Isolated worker cell enforces no-network, non-root, read-only rootfs, and cgroup memory/CPU/PID caps verified by negative tests.",
+        "Production profile enables /v1/multimodal/* and /v1/artifacts/generated/* only when the attested worker cell is reachable and fails closed if attestation is absent."
+      ],
+      "candidate_campaign": "CAM-ARTIFACT-MULTIMODAL-01",
+      "review_status": "PENDING",
+      "reviewer_ids": [],
+      "audited_commit": "64cc9948cdb4f5ebab8084e2358809a7da663ceb"
+    },
+    {
+      "finding_id": "SPEC-GAP-R8-003",
+      "title": "Web UI artifact revision silently ignores user instruction and regenerates an identical copy; UI lacks version history, version comparison, and slide/page-level editing",
+      "domain": "R8-artifact-multimodal",
+      "severity": "P1",
+      "confidence": "CONFIRMED",
+      "requirement_ids": [
+        "BE-38",
+        "DCM-T02"
+      ],
+      "specification_status": "ACTIVE_REQUIRED",
+      "implementation_status": "PARTIALLY_IMPLEMENTED",
+      "reachability_status": "PRODUCT_REACHABLE",
+      "verification_status": "CONTRACT_TESTED",
+      "branch_status": "ON_MAIN",
+      "expected_behavior": "Users can retrieve generated artifacts, inspect version history, compare versions, and perform targeted page/slide-level revisions (e.g. 'revise slide 3') while preserving previous immutable versions.",
+      "actual_behavior": "1) In client-ui-rs/crates/client-app-web/src/workspace/console.rs:637-640 and lib.rs:6794-6828, submitting the revision form (#v8-artifact-revise-form) calls build_artifact_revise_request(cur_title, &prompt) (workspace_contracts.rs:2023-2040), which sends the EXISTING unchanged title plus instruction and omits plan and slideUpdates. On the backend, apply_partial_revision() (contracts.py:635-665) NEVER reads revision.instruction (zero occurrences of '.instruction' in backend/packages/artifact_generation/src/), so the backend silently regenerates a byte-identical copy of the parent artifact as v2. 2) The UI never calls GET /v1/artifacts/generated/{id} (which returns the versions[] lineage), provides zero version-history switcher or version diff/comparison UI, provides zero slideUpdates/page-edit UI, and renders previews only inside escaped <pre> text (console.rs:636) rather than sandboxed HTML/image preview. 3) Backend apply_partial_revision() supports slideUpdates only for pptx; DOCX, PDF, XLSX, and HTML have no page/block/sheet-level partial patch contract.",
+      "root_cause": "The Web UI form was wired to RevisionRequestV1 using an unused free-text 'instruction' field without an LLM/planner translation step or structured slide/block patch UI, and version-lineage API responses were never bound into ProductWorkspaceState.",
+      "user_visible_impact": "Clicking '改訂版を生成 (Revise)' in the Web Console after entering a revision prompt produces a new version with unchanged content; users cannot browse version history, compare v1 vs v2, or edit a single slide/page from the UI.",
+      "specification_evidence": [
+        "docs/03-tools/deckcraft-mcp-roadmap.md:12,98,112 (preserve prior versions on edit, 'revise only slide 3', version management and partial diff UI)",
+        "docs/17-backend-completion/waves/wave-05.md:10 (BE-38 immutable version lineage and incremental page/slide edits)"
+      ],
+      "implementation_evidence": [
+        {
+          "file": "client-ui-rs/crates/client-app-web/src/workspace/console.rs",
+          "line": 637,
+          "symbol": "render_artifacts_subtab (#v8-artifact-revise-form)",
+          "caller": "console workspace renderer",
+          "callee": "renders single instruction input and <pre> preview; no version history or comparison UI"
+        },
+        {
+          "file": "client-ui-rs/crates/client-app-web/src/lib.rs",
+          "line": 6794,
+          "symbol": "v8-artifact-revise-form submit handler",
+          "caller": "DOM form submit",
+          "callee": "workspace_contracts::build_artifact_revise_request(cur_title, &prompt) -> POST /v1/artifacts/generated/{aid}/revise"
+        },
+        {
+          "file": "client-ui-rs/crates/client-app-web/src/workspace_contracts.rs",
+          "line": 2023,
+          "symbol": "build_artifact_revise_request",
+          "caller": "lib.rs:6812",
+          "callee": "emits {schemaVersion, title: cur_title, instruction, editMode: 'plan_regeneration'} without plan or slideUpdates"
+        },
+        {
+          "file": "backend/packages/artifact_generation/src/aiagent_artifact_generation/contracts.py",
+          "line": 635,
+          "symbol": "apply_partial_revision",
+          "caller": "ArtifactGenerationService.revise (service.py:437)",
+          "callee": "ignores revision.instruction completely; supports slideUpdates only for pptx"
+        }
+      ],
+      "composition_evidence": "Web Console -> POST /v1/artifacts/generated/{id}/revise -> artifact_gen_routes.py:268 -> ArtifactGenerationService.revise (service.py:403) -> apply_partial_revision (contracts.py:635). Backend GET /v1/artifacts/generated/{id} (artifact_gen_routes.py:218) returns versions[] but has no Web UI caller.",
+      "test_evidence": [
+        "client-ui-rs/crates/client-app-web/src/workspace_contracts.rs:2284 (unit-tests JSON serialization of build_artifact_revise_request without verifying backend content change)",
+        "backend/packages/artifact_generation/tests/test_artifact_generation.py (tests slideUpdates on PPTX via direct API/service calls, not via instruction-only Web UI payload)"
+      ],
+      "reproduction_steps": [
+        "Run grep -rn '\\.instruction\\b' backend/packages/artifact_generation/src/ -> returns 0 matches.",
+        "Inspect lib.rs:6794-6828 and workspace_contracts.rs:2023-2040 confirming only unchanged cur_title and instruction are sent.",
+        "Inspect console.rs:610-673 confirming no version history list, version comparison view, or slide-level patch form exists."
+      ],
+      "counterevidence": [
+        "Backend immutable versioning (version_group_id, version_number, parent_artifact_id, parent SHA-256 CAS, overwrite approval gate) and PPTX slideUpdates partial revision ARE genuinely implemented in PostgresArtifactGenStore + service.revise() + contracts.apply_partial_revision().",
+        "Web/iOS/Android clients DO reach artifact list, preview, safe download (/v1/artifacts/generated/{id}/download), delete, and 3-step chunked multimodal upload."
+      ],
+      "existing_prs": [],
+      "external_gates": [],
+      "suggested_remediation": "Either reject instruction-only revise requests when no plan/slideUpdates/changed title is supplied (or route natural-language revision instructions through the Agent Task/planner to produce a structured plan/slideUpdates diff), add block/sheet partial patch support for DOCX/PDF/XLSX/HTML, and wire GET /v1/artifacts/generated/{id} into the Web Console to display version history, version diff comparison, and slide/page editing controls.",
+      "acceptance_criteria": [
+        "Submitting a revision from the Web UI produces a measurably changed v2 artifact (or creates a tracked revision task) while keeping v1 immutable and retrievable.",
+        "Web UI displays all versions in versionGroupId, allows switching/comparing two versions, and supports targeted slide/page edits.",
+        "Preview renders sandboxed HTML/images appropriately rather than raw escaped <pre> text."
+      ],
+      "candidate_campaign": "CAM-ARTIFACT-MULTIMODAL-01",
+      "review_status": "PENDING",
+      "reviewer_ids": [],
+      "audited_commit": "64cc9948cdb4f5ebab8084e2358809a7da663ceb"
+    },
+    {
+      "finding_id": "SPEC-GAP-R8-004",
+      "title": "Unified canonical Evidence & Observation lifecycle (EVD-001..EVD-015) lacks PostgreSQL Observation/Evidence authority tables; multimodal ingestion stores MmiOutcomeV1 JSON instead of separated Artifact -> Observation -> Evidence entities",
+      "domain": "R8-artifact-multimodal",
+      "severity": "P1",
+      "confidence": "CONFIRMED",
+      "requirement_ids": [
+        "EVD-002",
+        "EVD-003",
+        "EVD-008",
+        "EVD-010",
+        "EVD-013"
+      ],
+      "specification_status": "ACTIVE_REQUIRED",
+      "implementation_status": "PARTIALLY_IMPLEMENTED",
+      "reachability_status": "PARTIALLY_WIRED",
+      "verification_status": "INTEGRATION_TESTED",
+      "branch_status": "ON_MAIN",
+      "expected_behavior": "Artifact, Observation, and Evidence are persisted as separate UUIDv7-identified entities in PostgreSQL with distinct lifecycles, immutable re-extraction lineage, distinct observedAt/fetchedAt/publishedAt/validUntil timestamps, and claim-level supports/refutes contradiction relations.",
+      "actual_behavior": "PostgreSQL migrations define domain-siloed artifact tables (mmi_artifacts, generated_artifacts, web_extraction_artifacts, context_artifacts, execution_artifacts, git_patch_artifacts, dev_*_artifacts) but zero canonical agent.observations or agent.evidence tables. Multimodal ingestion persists MmiOutcomeV1 candidates as an opaque JSON blob (outcome_json) inside agent.mmi_parse_jobs (0032_multimodal_ingestion.up.sql:55) without creating separate ObservationV1 or EvidenceV1 records or claim-level supports/refutes contradiction links. Domain-local Evidence/Observation classes exist independently in connectors, intelligence, web_extraction, automation, and runtime without a unified PostgreSQL Evidence authority.",
+      "root_cause": "Each package implemented its own local artifact/observation contract without a shared CHAT_01 PostgreSQL persistence schema for canonical ObservationV1 and EvidenceV1.",
+      "user_visible_impact": "Cross-source contradiction tracking (e.g., an uploaded PDF invoice contradicting a fetched web price) and unified claim-to-evidence provenance queries cannot be executed against a single authoritative Evidence store.",
+      "specification_evidence": [
+        "docs/01-contracts/evidence-artifact-contracts.md:7,41-55 (EVD-001..EVD-015: separate Artifact/Observation/Evidence IDs and lifecycles, supports/refutes contradictions, immutable re-extraction lineage)",
+        "docs/15-multimodal/multimodal-ingestion.md:9,57,216 (MMI emits internal MmiOutcomeV1 which must commit canonical CHAT_01 Observation/Evidence/Artifact records in one DB TX)"
+      ],
+      "implementation_evidence": [
+        {
+          "file": "backend/migrations/0032_multimodal_ingestion.up.sql",
+          "line": 55,
+          "symbol": "agent.mmi_parse_jobs",
+          "caller": "PostgresStore (multimodal/store.py)",
+          "callee": "persists outcome_json/citations_json inline; no agent.observations or agent.evidence table exists in backend/migrations/"
+        },
+        {
+          "file": "backend/packages/multimodal/src/aiagent_multimodal/pipeline.py",
+          "line": 136,
+          "symbol": "Pipeline.process",
+          "caller": "MultimodalService.run_job (multimodal/service.py)",
+          "callee": "extract_candidates -> verify_candidates -> MmiOutcomeV1 dict (no ObservationV1/EvidenceV1 emission)"
+        },
+        {
+          "file": "backend/packages/intelligence/src/aiagent_intelligence/evidence_resolver.py",
+          "line": 520,
+          "symbol": "CanonicalEvidenceResolver",
+          "caller": "intelligence package",
+          "callee": "domain-local resolver not backed by unified multimodal/generated-artifact Evidence tables"
+        }
+      ],
+      "composition_evidence": "MultimodalService (multimodal/service.py) commits only to agent.mmi_artifacts and agent.mmi_parse_jobs; ArtifactGenerationService commits only to agent.generated_artifacts and agent.generated_artifact_jobs.",
+      "test_evidence": [
+        "backend/tests/test_wave4_artifacts_evidence.py:143-250 (verifies multimodal candidates/citations and WEX->Intelligence adapters separately in memory, not a unified PG Evidence/Observation table)"
+      ],
+      "reproduction_steps": [
+        "Run grep -rn 'CREATE TABLE' backend/migrations/ | grep -iE 'evidence|observ|citation' -> returns only execution_command_receipts; zero observations or evidence tables exist.",
+        "Inspect multimodal/pipeline.py:136-160 confirming only MmiOutcomeV1 JSON is returned."
+      ],
+      "counterevidence": [
+        "Immutable SHA-256 artifact bytes, tenant/owner RLS isolation, retention/expiry/revocation, orphan blob GC, and independent locator re-verification (EVD-001, EVD-006, EVD-007, EVD-011, EVD-012) ARE concretely implemented for both mmi_artifacts and generated_artifacts.",
+        "Money decimal-string + ISO currency + unknown-tax preservation (EVD-004, EVD-009) IS concretely implemented in aiagent_multimodal/extraction/normalization.py."
+      ],
+      "existing_prs": [],
+      "external_gates": [],
+      "suggested_remediation": "Introduce canonical PostgreSQL agent.observations and agent.evidence tables (with tenant/owner RLS, UUIDv7 IDs, distinct timestamps, and supports/refutes claim edges) and project verified MmiCandidate / WEX / Connector outputs into them atomically on commit.",
+      "acceptance_criteria": [
+        "Multimodal parse commit atomically persists immutable Observation and Evidence rows linked to source_artifact_id with locator provenance.",
+        "Contradictory observations from two sources (e.g., PDF vs Web) produce opposing supports/refutes Evidence records surfaced to the caller."
+      ],
+      "candidate_campaign": "CAM-ARTIFACT-MULTIMODAL-01",
+      "review_status": "PENDING",
+      "reviewer_ids": [],
+      "audited_commit": "64cc9948cdb4f5ebab8084e2358809a7da663ceb"
+    },
+    {
+      "finding_id": "SPEC-GAP-R8-005",
+      "title": "External Vision fallback (MMI-017) is unimplemented and Agent Runtime cannot invoke multimodal file ingestion via Tool Gateway (read-only over pre-parsed artifacts only)",
+      "domain": "R8-artifact-multimodal",
+      "severity": "P2",
+      "confidence": "CONFIRMED",
+      "requirement_ids": [
+        "MMI-017",
+        "MMI-X03"
+      ],
+      "specification_status": "ACTIVE_REQUIRED",
+      "implementation_status": "PARTIALLY_IMPLEMENTED",
+      "reachability_status": "PARTIALLY_WIRED",
+      "verification_status": "INTEGRATION_TESTED",
+      "branch_status": "ON_MAIN",
+      "expected_behavior": "1) When local parsing/OCR leaves fields unresolved and policy + budget + user consent allow external vision, the pipeline sends minimal redacted crops (<=3 crops, <=4MP, <=$0.20) through Model Gateway and independently re-anchors proposals. 2) Agent Runtime can invoke read-only multimodal ingestion through Tool Gateway with Run lease fencing.",
+      "actual_behavior": "1) MmiRequestV1.allow_external_vision (contracts.py:385) and MmiLimits.max_vision_crops/tokens/cost_usd (limits.py:74-76) are defined and included in canonical_parse_key, but Pipeline.process() (pipeline.py:91-160) never reads allow_external_vision or invokes any vision model/gateway. /v1/multimodal/capabilities explicitly reports externalVision: false (multimodal_api.py:164). 2) MultimodalToolExecutor (multimodal_executor.py:27-120) only queries already-admitted, already-parsed agent.mmi_artifacts via retrieve() and deterministic extractive grounded_answer(); it cannot trigger ingestion/parsing of an uploaded or fetched artifact from an Agent Run.",
+      "root_cause": "External vision privacy/cost gateway integration (MMI-IMPL-06) and Agent Tool Gateway ingest_file_readonly dispatch were deferred during initial multimodal ingestion implementation (explicitly noted in docs/15-multimodal/implementation-report.md:79-82).",
+      "user_visible_impact": "Scanned or visual-table documents where Tesseract OCR is unavailable or low-confidence cannot escalate to privacy-gated vision models, and Agent Tasks cannot autonomously parse newly fetched PDF/image/XLSX artifacts without manual UI upload+job execution.",
+      "specification_evidence": [
+        "docs/15-multimodal/multimodal-ingestion.md:81,225,255-257 (MMI-017: privacy/budget-gated redacted crop vision fallback)",
+        "docs/15-multimodal/multimodal-ingestion.md:419 (MMI-X03: read-only ingestion tool via Tool Gateway with Run fencing)",
+        "docs/15-multimodal/implementation-report.md:79-82 (confirms external vision gateway and Tool Gateway ingest_file_readonly are unimplemented)"
+      ],
+      "implementation_evidence": [
+        {
+          "file": "backend/packages/multimodal/src/aiagent_multimodal/contracts.py",
+          "line": 385,
+          "symbol": "MmiRequestV1.allow_external_vision",
+          "caller": "MultimodalService / canonical_parse_key",
+          "callee": "never read in Pipeline.process (pipeline.py:91-160)"
+        },
+        {
+          "file": "backend/packages/api/src/aiagent_api/multimodal_api.py",
+          "line": 164,
+          "symbol": "capabilities.externalVision",
+          "caller": "GET /v1/multimodal/capabilities",
+          "callee": "hardcoded False"
+        },
+        {
+          "file": "backend/packages/gateways/src/aiagent_gateways/multimodal_executor.py",
+          "line": 27,
+          "symbol": "MultimodalToolExecutor",
+          "caller": "ToolGateway (executors.py:389)",
+          "callee": "only queries existing succeeded mmi_parse_jobs; does not invoke MultimodalService.start_parse/run_job"
+        }
+      ],
+      "composition_evidence": "executors.py:387-389 wires MultimodalToolExecutor for read-only retrieval/QA of pre-parsed artifacts; no external vision provider or ingest_file_readonly tool is registered in ToolGateway.",
+      "test_evidence": [
+        "backend/tests/test_multimodal_core.py (verifies local parsers and canonical_parse_key distinction for allow_external_vision; no vision gateway test)"
+      ],
+      "reproduction_steps": [
+        "Run grep -rn 'allow_external_vision' backend/packages/multimodal/src/ -> appears only in contracts.py, never in pipeline.py or service.py.",
+        "Inspect backend/packages/gateways/src/aiagent_gateways/multimodal_executor.py confirming only retrieve() and grounded_answer() are called."
+      ],
+      "counterevidence": [
+        "Fail-closed privacy posture is preserved: no user-uploaded image is ever sent to external vision APIs without consent, and Agent Runtime CAN read/query already-parsed multimodal artifacts attached to the workspace/task via MultimodalToolExecutor."
+      ],
+      "existing_prs": [],
+      "external_gates": [
+        "External vision model provider pricing/retention attestation and consent policy wiring via ModelGateway."
+      ],
+      "suggested_remediation": "Wire an opt-in redacted-crop vision adapter through ModelGateway (enforcing privacy consent, budget reservation, <=3 crops, and independent re-verification) and expose a fenced ingest_file_readonly action in MultimodalToolExecutor.",
+      "acceptance_criteria": [
+        "When allowExternalVision=true with valid consent and budget, Pipeline sends <=3 EXIF-stripped redacted crops via ModelGateway and marks proposals unverified until re-anchored.",
+        "When consent or budget is absent, external vision calls remain 0 and outcome reports LOCAL_ONLY / MODEL_BUDGET.",
+        "Agent Runtime can invoke fenced read-only ingestion on an admitted artifact via ToolGateway."
+      ],
+      "candidate_campaign": "CAM-ARTIFACT-MULTIMODAL-01",
+      "review_status": "PENDING",
+      "reviewer_ids": [],
+      "audited_commit": "64cc9948cdb4f5ebab8084e2358809a7da663ceb"
+    },
+    {
+      "finding_id": "SPEC-GAP-R8-006",
+      "title": "DeckCraft MCP backend has real stdio JSON-RPC renderer and SHA-256 binary gate, but lacks upstream v0.16.0 tool-schema alignment, .deckcraft/PDF/PNG outputs, Gateway mediation, and live binary verification",
+      "domain": "R8-artifact-multimodal",
+      "severity": "P2",
+      "confidence": "CONFIRMED",
+      "requirement_ids": [
+        "BE-37",
+        "DCM-T01",
+        "DCM-T02",
+        "DCM-T03",
+        "DCM-T04"
+      ],
+      "specification_status": "PROVISIONAL",
+      "implementation_status": "PARTIALLY_IMPLEMENTED",
+      "reachability_status": "PRODUCTION_CONDITIONAL",
+      "verification_status": "EXTERNAL_GATED",
+      "branch_status": "ON_MAIN",
+      "expected_behavior": "Headless DeckCraft MCP runs in an isolated worker cell mediated by MCP Adapter + Tool Gateway, uses pinned SHA-256 binary verification, invokes upstream DeckCraft MCP tools (new_presentation, add_slide, add_text_box, set_text, insert_picture, insert_table, insert_chart, inspect_document, inspect_slide, render_slide, save_presentation, export), and persists .deckcraft editable source, .pptx, .pdf, and PNG previews.",
+      "actual_behavior": "A real exchangeable DeckRenderer protocol, PythonPptxDeckRenderer fallback (renderers.py:135-280), real env SHA-256 + symlink + isolation check (deck_backend_status at renderers.py:283-328), and real headless stdio JSON-RPC 2.0 client (DeckCraftSlotRenderer at renderers.py:331-466) ARE implemented. However: (1) DeckCraftSlotRenderer.render() (renderers.py:423-449) passes compound slide fields (title/subtitle/bullets/table/chart/imagePath) directly to add_slide rather than upstream DeckCraft v0.16.0 tool calls (add_text_box, set_text, insert_table, insert_chart, insert_picture); (2) it never calls inspect_document, inspect_slide, render_slide, or save_presentation, so no .deckcraft editable source, .pdf export, or PNG previews are produced; (3) it spawns subprocess.Popen directly inside renderers.py:399 bypassing aiagent_mcp_adapter, ToolGateway, and Side-Effect Ledger; and (4) it has never been executed against a real upstream deckcraft-cli v0.16.0 release binary (Phase 0-4 remain unverified).",
+      "root_cause": "DeckCraftSlotRenderer was implemented as an internal worker-side JSON-RPC adapter targeting a simplified add_slide schema while docs/03-tools/deckcraft-mcp-roadmap.md remains Draft/PROVISIONAL and no upstream DeckCraft Linux binary is bundled in CI/runtime.",
+      "user_visible_impact": "Default PPTX generation works reliably via PythonPptxDeckRenderer, but enabling a real upstream deckcraft-cli v0.16.0 binary will likely fail tool-schema validation on add_slide and will not produce .deckcraft editable sources or slide PNG previews.",
+      "specification_evidence": [
+        "docs/03-tools/deckcraft-mcp-roadmap.md:3-6 (Draft / PROVISIONAL roadmap; Phase 0-4 TODO; Phase 5 existing PPTX edit DEFERRED)",
+        "docs/03-tools/deckcraft-mcp-roadmap.md:60 (all DeckCraft MCP calls must traverse MCP Adapter + Tool Gateway + Side-effect Ledger)",
+        "docs/03-tools/deckcraft-mcp-roadmap.md:79,94-97 (25 upstream tools including add_text_box/set_text/insert_table/insert_chart/inspect_slide/render_slide/save_presentation/export)"
+      ],
+      "implementation_evidence": [
+        {
+          "file": "backend/packages/artifact_generation/src/aiagent_artifact_generation/renderers.py",
+          "line": 283,
+          "symbol": "deck_backend_status",
+          "caller": "render_plan (renderers.py:862), artifact_gen_routes.py:151",
+          "callee": "verifies AIAGENT_DECKCRAFT_MCP_BIN + AIAGENT_DECKCRAFT_MCP_SHA256 + AIAGENT_DECKCRAFT_ISOLATED; fails closed to python-pptx"
+        },
+        {
+          "file": "backend/packages/artifact_generation/src/aiagent_artifact_generation/renderers.py",
+          "line": 331,
+          "symbol": "DeckCraftSlotRenderer.render",
+          "caller": "render_plan (renderers.py:863,875)",
+          "callee": "direct subprocess.Popen stdio JSON-RPC calling initialize -> new_presentation -> add_slide (custom args) -> export (pptx only)"
+        }
+      ],
+      "composition_evidence": "SubprocessArtifactWorker passes AIAGENT_DECKCRAFT_MCP_BIN/SHA256/ISOLATED through _ENV_ALLOWLIST (worker.py:42-44) into render_plan(), which selects DeckCraftSlotRenderer only when deck_backend_status()['deckcraftReady'] is True.",
+      "test_evidence": [
+        "backend/packages/artifact_generation/tests/test_artifact_generation.py (tests DeckCraftSlotRenderer fail-closed behavior and python-pptx fallback; no real deckcraft-cli v0.16.0 binary execution)"
+      ],
+      "reproduction_steps": [
+        "Inspect renderers.py:389-449 and compare MCP tool names/arguments against docs/03-tools/deckcraft-mcp-roadmap.md:79.",
+        "Confirm inspect_document, inspect_slide, render_slide, and save_presentation are never called and aiagent_mcp_adapter is not imported."
+      ],
+      "counterevidence": [
+        "Real PPTX generation via PythonPptxDeckRenderer (16:9, East Asian font tags, native charts, tables, images, speaker notes) and strict SHA-256 binary pinning with fail-closed fallback ARE genuinely implemented and tested."
+      ],
+      "existing_prs": [],
+      "external_gates": [
+        "Pinned upstream deckcraft-cli v0.16.0 Linux headless binary + SHA-256 digest + CJK font pack verification (Phase 0/1)."
+      ],
+      "suggested_remediation": "Validate against a pinned deckcraft-cli v0.16.0 binary (Phase 0), align DeckCraftSlotRenderer (or MCP Adapter integration) to real upstream tool schemas including inspect_slide/render_slide/save_presentation, and route tool calls through MCP Adapter + ToolGateway.",
+      "acceptance_criteria": [
+        "DCM-T01/T02/T03 pass against a pinned real deckcraft-cli binary in an isolated worker, producing verified .deckcraft, .pptx, .pdf, and PNG previews.",
+        "Disallowed DeckCraft tools (run_command arbitrary params, GUI tools) are blocked at MCP Adapter / ToolGateway."
+      ],
+      "candidate_campaign": "CAM-ARTIFACT-MULTIMODAL-01",
+      "review_status": "PENDING",
+      "reviewer_ids": [],
+      "audited_commit": "64cc9948cdb4f5ebab8084e2358809a7da663ceb"
+    },
+    {
+      "finding_id": "SPEC-GAP-R8-007",
+      "title": "Image OCR does not inverse-transform EXIF-oriented coordinates to source pixel space (MMI-007), and document quality detection (MMI-022) is unimplemented",
+      "domain": "R8-artifact-multimodal",
+      "severity": "P2",
+      "confidence": "CONFIRMED",
+      "requirement_ids": [
+        "MMI-007",
+        "MMI-022"
+      ],
+      "specification_status": "ACTIVE_REQUIRED",
+      "implementation_status": "PARTIALLY_IMPLEMENTED",
+      "reachability_status": "PRODUCT_REACHABLE",
+      "verification_status": "UNIT_TESTED",
+      "branch_status": "ON_MAIN",
+      "expected_behavior": "Image OCR handles EXIF orientation by normalizing pixel orientation and inverse-transforming OCR bounding boxes back to source pixel coordinates with a versioned transformId (MMI-007); conditional document quality checks (skew, blur, resolution) guide OCR preprocessing (MMI-022, SHOULD).",
+      "actual_behavior": "ImageParser._run_ocr() (parsers/image.py:208-255) detects non-1 EXIF orientation, appends warning 'OCR_COORDINATES_EXIF_UNCORRECTED' (line 223), and normalizes Tesseract TSV coordinates directly against raw (width_px, height_px) using transform_id='ocr:raw-pixels:1' without applying EXIF orientation or inverse-mapping bboxes. No skew/blur/resolution quality detector exists.",
+      "root_cause": "ImageParser intentionally avoided Pillow bitmap rotation in the stdlib-only core path and emitted a warning instead of implementing EXIF coordinate inverse transformation.",
+      "user_visible_impact": "OCR bounding-box highlights on rotated smartphone/JPEG photos (EXIF orientation 3/6/8) do not align with the actual text location in the original image.",
+      "specification_evidence": [
+        "docs/15-multimodal/multimodal-ingestion.md:71,138 (MMI-007: handle EXIF orientation, record OCR bbox/language/uncertainty, inverse-transform to source pixels)",
+        "docs/15-multimodal/multimodal-ingestion.md:86 (MMI-022 SHOULD: document quality detection for skew/blur/resolution)"
+      ],
+      "implementation_evidence": [
+        {
+          "file": "backend/packages/multimodal/src/aiagent_multimodal/parsers/image.py",
+          "line": 222,
+          "symbol": "ImageParser._run_ocr",
+          "caller": "ImageParser.parse (parsers/image.py:202)",
+          "callee": "emits OCR_COORDINATES_EXIF_UNCORRECTED; normalizes raw Tesseract coords without EXIF inverse transform"
+        },
+        {
+          "file": "backend/packages/multimodal/src/aiagent_multimodal/ocr/tesseract.py",
+          "line": 70,
+          "symbol": "TesseractOcr.run",
+          "caller": "ImageParser._run_ocr (parsers/image.py:216)",
+          "callee": "hardcodes transform_id='ocr:raw-pixels:1'"
+        }
+      ],
+      "composition_evidence": "DEFAULT_REGISTRY dispatches PNG/JPEG/WebP artifacts to ImageParser inside SubprocessJailParserExecutor.",
+      "test_evidence": [
+        "backend/tests/test_multimodal_core.py (tests JPEG EXIF orientation detection; does not verify EXIF-rotated OCR bbox inverse mapping)"
+      ],
+      "reproduction_steps": [
+        "Inspect backend/packages/multimodal/src/aiagent_multimodal/parsers/image.py:222-235 and verify OCR_COORDINATES_EXIF_UNCORRECTED is emitted without bbox coordinate transformation."
+      ],
+      "counterevidence": [
+        "ImageParser accurately parses JPEG EXIF orientation headers before decoding (preventing decompression bombs), strips EXIF location metadata from model-facing payloads, caps OCR regions at max_ocr_regions=20, records language pack SHA-256 digest, and never promotes OCR confidence to verified/anchored status."
+      ],
+      "existing_prs": [],
+      "external_gates": [
+        "System tesseract binary + jpn/eng traineddata language packs for live OCR execution."
+      ],
+      "suggested_remediation": "When Pillow is available and exif_orientation != 1, transpose the image before OCR and apply the exact inverse affine transform to map Tesseract TSV boxes back to source pixel coordinates with an explicit transform_id (e.g. 'ocr:exif-inv-{orientation}:1').",
+      "acceptance_criteria": [
+        "OCR bounding boxes on EXIF orientation 3, 6, and 8 JPEG fixtures map back to exact source pixel coordinates within tolerance.",
+        "EXIF GPS/metadata remains stripped from all model-facing and API-facing outputs."
+      ],
+      "candidate_campaign": "CAM-ARTIFACT-MULTIMODAL-01",
+      "review_status": "PENDING",
+      "reviewer_ids": [],
+      "audited_commit": "64cc9948cdb4f5ebab8084e2358809a7da663ceb"
+    },
+    {
+      "finding_id": "SPEC-GAP-R8-008",
+      "title": "Dead Wave-5 attributes on ArtifactGenerationService: self.version_store and self.deckcraft_probe are initialized-only dead code duplicating real PG store and renderer verification",
+      "domain": "R8-artifact-multimodal",
+      "severity": "P3",
+      "confidence": "CONFIRMED",
+      "requirement_ids": [
+        "BE-37",
+        "BE-38"
+      ],
+      "specification_status": "ACTIVE_REQUIRED",
+      "implementation_status": "LIBRARY_ONLY",
+      "reachability_status": "INITIALIZED_ONLY",
+      "verification_status": "UNIT_TESTED",
+      "branch_status": "ON_MAIN",
+      "expected_behavior": "Production services should use a single authoritative implementation for artifact versioning and DeckCraft binary verification without dead initialized-only shadow objects.",
+      "actual_behavior": "ArtifactGenerationService.__init__ (service.py:102-103) assigns self.version_store = ArtifactVersionStore() and self.deckcraft_probe = verify_deckcraft_binary(binary_path=None, expected_sha256=None). Neither attribute is ever read or invoked anywhere in backend/packages/. Real immutable versioning is handled by PostgresArtifactGenStore (store.py / agent.generated_artifacts) and real DeckCraft binary verification is handled by deck_backend_status() (renderers.py:283-328).",
+      "root_cause": "BE Wave 5 added versioning_and_deckcraft.py as an in-memory module and attached unused attributes to ArtifactGenerationService.__init__ to satisfy superficial wiring checks.",
+      "user_visible_impact": "No direct user impact because real PG versioning and renderers.py DeckCraft verification are active, but creates maintenance confusion and masks the real versioning/DeckCraft code paths.",
+      "specification_evidence": [
+        "docs/17-backend-completion/waves/wave-05.md:10 (BE-37, BE-38)",
+        "docs/17-backend-completion/r1-wiring-audit.md:22 (cites ArtifactVersionStore / verify_deckcraft_binary as wired into service.py)"
+      ],
+      "implementation_evidence": [
+        {
+          "file": "backend/packages/artifact_generation/src/aiagent_artifact_generation/service.py",
+          "line": 102,
+          "symbol": "ArtifactGenerationService.version_store",
+          "caller": "ArtifactGenerationService.__init__",
+          "callee": "ArtifactVersionStore() (0 production references)"
+        },
+        {
+          "file": "backend/packages/artifact_generation/src/aiagent_artifact_generation/service.py",
+          "line": 103,
+          "symbol": "ArtifactGenerationService.deckcraft_probe",
+          "caller": "ArtifactGenerationService.__init__",
+          "callee": "verify_deckcraft_binary(binary_path=None, expected_sha256=None) (hardcoded None; 0 production references)"
+        }
+      ],
+      "composition_evidence": "service.py:102-103 instantiates both objects on every ArtifactGenerationService creation; zero methods in service.py, artifact_gen_routes.py, or artifact_gen_executor.py reference them.",
+      "test_evidence": [
+        "backend/packages/artifact_generation/tests/test_wave5_integrations_completion.py:48-82 (unit-tests ArtifactVersionStore and verify_deckcraft_binary in isolation)"
+      ],
+      "reproduction_steps": [
+        "Run grep -rn 'version_store\\|deckcraft_probe' backend/packages/ -> only lines 102 and 103 of service.py appear."
+      ],
+      "counterevidence": [
+        "PostgresArtifactGenStore (0034_artifact_generation.up.sql) and renderers.deck_backend_status() already implement persistent versioning and env-driven DeckCraft SHA-256 verification."
+      ],
+      "existing_prs": [],
+      "external_gates": [],
+      "suggested_remediation": "Remove dead self.version_store and self.deckcraft_probe from ArtifactGenerationService.__init__ (and consolidate or deprecate duplicate in-memory helpers in versioning_and_deckcraft.py in favor of PostgresArtifactGenStore and renderers.deck_backend_status).",
+      "acceptance_criteria": [
+        "No initialized-only dead attributes remain on ArtifactGenerationService.",
+        "Single authoritative code path handles DeckCraft binary verification and artifact version persistence."
+      ],
+      "candidate_campaign": "CAM-ARTIFACT-MULTIMODAL-01",
+      "review_status": "PENDING",
+      "reviewer_ids": [],
+      "audited_commit": "64cc9948cdb4f5ebab8084e2358809a7da663ceb"
+    }
+  ],
+  "verified_implementations": [
+    {
+      "area": "Real Multi-Format Artifact Renderers (DOCX, XLSX, PPTX, PDF, PNG/SVG Charts, CSP-hardened HTML) with Japanese Font Handling & Formula-Injection Sanitization",
+      "requirement_ids": [
+        "BE-37",
+        "BE-38",
+        "EVD-014"
+      ],
+      "entrypoint": "backend/packages/artifact_generation/src/aiagent_artifact_generation/worker.py:96 (SubprocessArtifactWorker) -> renderers.py:849 (render_plan)",
+      "implementation_symbols": [
+        "backend/packages/artifact_generation/src/aiagent_artifact_generation/renderers.py:135 (PythonPptxDeckRenderer — 16:9 PPTX, a:ea/a:cs CJK fonts, tables, CategoryChartData native charts, images, speaker notes)",
+        "backend/packages/artifact_generation/src/aiagent_artifact_generation/renderers.py:475 (render_docx — python-docx, w:eastAsia CJK font, headings, paragraphs, tables, embedded images)",
+        "backend/packages/artifact_generation/src/aiagent_artifact_generation/renderers.py:542 (render_xlsx — XlsxWriter, typed cells, formulas, native charts, CSV/formula injection sanitization)",
+        "backend/packages/artifact_generation/src/aiagent_artifact_generation/renderers.py:628,651 (_resolve_pdf_cjk_font, render_pdf — ReportLab with TTF CJK embedding or HeiseiKakuGo-W5 CID fallback)",
+        "backend/packages/artifact_generation/src/aiagent_artifact_generation/renderers.py:725 (render_chart_image — matplotlib Agg PNG/SVG with CJK font discovery and SVG DTD/metadata stripping)",
+        "backend/packages/artifact_generation/src/aiagent_artifact_generation/renderers.py:831 (render_html — Jinja2 autoescape + strict CSP default-src 'none' + Japanese CSS stack)"
+      ],
+      "verification_evidence": "backend/packages/artifact_generation/tests/test_artifact_generation.py; backend/tests/test_wave4_artifacts_evidence.py (ART-T02) — PRODUCT_PATH_TESTED in non-production profile"
+    },
+    {
+      "area": "Independent Post-Write Structural Artifact Inspector & Active-Content Rejection",
+      "requirement_ids": [
+        "EVD-001",
+        "EVD-014",
+        "DCM-T03",
+        "DCM-T08"
+      ],
+      "entrypoint": "backend/packages/artifact_generation/src/aiagent_artifact_generation/inspector.py:733 (inspect_artifact)",
+      "implementation_symbols": [
+        "backend/packages/artifact_generation/src/aiagent_artifact_generation/inspector.py:57 (_verify_ooxml_archive_safe — blocks vbaProject.bin, ActiveX, OLE, DTD/ENTITY, external .rels, path traversal, size bombs)",
+        "backend/packages/artifact_generation/src/aiagent_artifact_generation/inspector.py:357 (_inspect_docx — re-opens via python-docx and verifies expected text & inline shapes)",
+        "backend/packages/artifact_generation/src/aiagent_artifact_generation/inspector.py:410 (_inspect_xlsx — re-opens via openpyxl and verifies sheets, rows, and formula count)",
+        "backend/packages/artifact_generation/src/aiagent_artifact_generation/inspector.py:488 (_inspect_pptx — re-opens via python-pptx and verifies slide count, titles, tables, charts, pictures, speaker notes)",
+        "backend/packages/artifact_generation/src/aiagent_artifact_generation/inspector.py:571 (_inspect_pdf — verifies %PDF/%%EOF, forbids JS/Launch/OpenAction/EmbeddedFile/URI, decodes ToUnicode CMaps)",
+        "backend/packages/artifact_generation/src/aiagent_artifact_generation/inspector.py:622,659,693 (_inspect_png, _inspect_svg, _inspect_html)"
+      ],
+      "verification_evidence": "backend/packages/artifact_generation/tests/test_artifact_generation.py; backend/packages/artifact_generation/tests/test_api_and_security.py; backend/tests/test_wave4_artifacts_evidence.py (ART-T02/T03)"
+    },
+    {
+      "area": "Persistent Owner-Scoped Artifact Storage, Encrypted-at-Rest Blobs/Metadata, Immutable Version Lineage & PPTX Slide-Level Revision (Backend)",
+      "requirement_ids": [
+        "EVD-001",
+        "EVD-007",
+        "EVD-012",
+        "BE-38"
+      ],
+      "entrypoint": "backend/packages/artifact_generation/src/aiagent_artifact_generation/service.py:177 (generate) & 403 (revise) -> store.py (PostgresArtifactGenStore)",
+      "implementation_symbols": [
+        "backend/migrations/0034_artifact_generation.up.sql:3,37 (agent.generated_artifacts, agent.generated_artifact_jobs with RLS and UNIQUE(tenant_id, version_group_id, version_number))",
+        "backend/packages/artifact_generation/src/aiagent_artifact_generation/service.py:403 (revise — preserves parent artifact immutably, checks expectedParentSha256 CAS, rejects in-place round-trip editing, enforces overwrite confirmation)",
+        "backend/packages/artifact_generation/src/aiagent_artifact_generation/contracts.py:635 (apply_partial_revision — non-mutating PPTX slideUpdates patch)",
+        "backend/packages/gateways/src/aiagent_gateways/artifact_gen_executor.py:41 (ArtifactGenToolExecutor — Run lease/goal_revision fencing before & during commit TX + idempotent query())"
+      ],
+      "verification_evidence": "backend/packages/artifact_generation/tests/test_api_and_security.py; backend/tests/test_wave4_artifacts_evidence.py (ART-T02/T03)"
+    },
+    {
+      "area": "Safe Multimodal Ingestion Pipeline (Chunked Upload, Magic/MIME Detection, Archive/XML Gates, Parsers, Normalization, Independent Verification & RLS Persistence)",
+      "requirement_ids": [
+        "MMI-001",
+        "MMI-002",
+        "MMI-003",
+        "MMI-004",
+        "MMI-005",
+        "MMI-006",
+        "MMI-008",
+        "MMI-009",
+        "MMI-010",
+        "MMI-011",
+        "MMI-012",
+        "MMI-013",
+        "MMI-015",
+        "MMI-016",
+        "MMI-018",
+        "MMI-019",
+        "MMI-020"
+      ],
+      "entrypoint": "backend/packages/api/src/aiagent_api/multimodal_api.py:47 (build_router) -> multimodal/service.py (MultimodalService) -> multimodal/pipeline.py:91",
+      "implementation_symbols": [
+        "backend/migrations/0032_multimodal_ingestion.up.sql:4-55 (mmi_upload_sessions, mmi_upload_chunks, mmi_artifacts, mmi_parse_jobs with RLS)",
+        "backend/packages/multimodal/src/aiagent_multimodal/detection.py (magic/MIME/polyglot detection)",
+        "backend/packages/multimodal/src/aiagent_multimodal/archive_gate.py & xml_gate.py (ZIP Slip, symlink, duplicate NFKC, nested archive, ratio/entry/total/depth budgets, XXE/DTD/external rel denial)",
+        "backend/packages/multimodal/src/aiagent_multimodal/parsers/{pdf,image,csv,xlsx,docx,pptx}.py (format parsers with normalized locators and active-content rejection)",
+        "backend/packages/multimodal/src/aiagent_multimodal/extraction/normalization.py (decimal-string money, ISO currency, unknown tax/effective-price handling without converting failures to 0)",
+        "backend/packages/multimodal/src/aiagent_multimodal/verification.py (independent source byte re-verification; OCR kept unverified)",
+        "backend/packages/multimodal/src/aiagent_multimodal/jail_executor.py:53 & _worker.py:27 (SubprocessJailParserExecutor with python -I, scrubbed env, POSIX RLIMITs, SIGKILL on timeout/cancel)"
+      ],
+      "verification_evidence": "backend/tests/test_multimodal_core.py; backend/tests/test_multimodal_service.py; backend/tests/test_multimodal_api.py; backend/tests/test_multimodal_pg.py; backend/tests/test_wave4_artifacts_evidence.py (ART-T01/T03)"
+    },
+    {
+      "area": "DeckCraft Pinned Binary SHA-256 Verification & Exchangeable Deck Backend Slot (Fail-Closed to python-pptx)",
+      "requirement_ids": [
+        "BE-37"
+      ],
+      "entrypoint": "backend/packages/artifact_generation/src/aiagent_artifact_generation/renderers.py:283 (deck_backend_status) & 331 (DeckCraftSlotRenderer)",
+      "implementation_symbols": [
+        "backend/packages/artifact_generation/src/aiagent_artifact_generation/renderers.py:283 (deck_backend_status — verifies AIAGENT_DECKCRAFT_MCP_BIN non-symlink file, 64-hex SHA-256 digest, and AIAGENT_DECKCRAFT_ISOLATED flag)",
+        "backend/packages/artifact_generation/src/aiagent_artifact_generation/renderers.py:331 (DeckCraftSlotRenderer — stdio JSON-RPC 2.0 client with --automation-read-root / --automation-write-root)",
+        "backend/packages/artifact_generation/src/aiagent_artifact_generation/renderers.py:861 (render_plan — auto-selects DeckCraft when ready, else falls back to python-pptx with explicit DECKCRAFT_UNCONFIGURED_FALLBACK_PYTHON_PPTX warning)"
+      ],
+      "verification_evidence": "backend/packages/artifact_generation/tests/test_artifact_generation.py (fail-closed fallback & status reporting verified; live DeckCraft binary remains external-gated)"
+    },
+    {
+      "area": "Rust Client UI Reachability for Multimodal 3-Step Upload, Artifact Download, Preview & Multimodal Q&A",
+      "requirement_ids": [
+        "MMI-001",
+        "MMI-018"
+      ],
+      "entrypoint": "client-ui-rs/crates/client-app-web/src/browser_executor.rs & workspace/console.rs",
+      "implementation_symbols": [
+        "client-ui-rs/crates/client-app-web/src/browser_executor.rs:412,442,462,13260 (3-step chunked /v1/multimodal/uploads with per-chunk SHA-256)",
+        "client-ui-rs/crates/client-app-web/src/browser_executor.rs:474,11426 (artifact download & preview)",
+        "client-ui-rs/crates/client-app-web/src/browser_executor.rs:10320,11535 (multimodal job create/run/cancel, context retrieval, grounded Q&A)",
+        "client-ui-rs/crates/client-app-ios/src/session.rs:103,160 & client-app-android/tests/android_bridge_tests.rs:948 (mobile 3-step multimodal upload & artifact download)"
+      ],
+      "verification_evidence": "client-ui-rs/crates/client-app-web/tests/web_app_tests.rs; client-ui-rs/crates/client-app-ios/tests/ios_session_isolation_tests.rs; client-ui-rs/crates/client-app-android/tests/android_bridge_tests.rs"
+    }
+  ],
+  "non_violations_and_out_of_scope": [
+    {
+      "topic": "Audio and Video Ingestion / Analysis",
+      "classification": "NOT_APPLICABLE",
+      "specification_status": "NOT_SPECIFIED",
+      "rationale": "Canonical multimodal specification (docs/15-multimodal/multimodal-ingestion.md:15-22, 98) defines v1 MmiFormat strictly as pdf, png, jpeg, webp, csv, tsv, xlsx, docx, and pptx. Neither docs/15-multimodal/multimodal-ingestion.md nor docs/01-contracts/evidence-artifact-contracts.md requires audio or video ingestion/transcription/analysis. The only mention in R8 specs is docs/03-tools/deckcraft-mcp-roadmap.md:38 (upstream DeckCraft issue #74 on PPTX media playback options, explicitly marked MVP non-goal). Absence of audio/video analysis is NOT a spec violation."
+    },
+    {
+      "topic": "Existing Uploaded PPTX Round-Trip In-Place Editing (DeckCraft Phase 5)",
+      "classification": "DEFERRED",
+      "specification_status": "DEFERRED",
+      "rationale": "docs/03-tools/deckcraft-mcp-roadmap.md:14,34,113 explicitly defers existing PPTX editing to Phase 5 until lossless SmartArt/OLE/media preservation can be verified. ArtifactGenerationService.revise() (service.py:420-425) intentionally rejects non-plan_regeneration edit modes with ROUND_TRIP_EDIT_UNSUPPORTED (HTTP 422)."
+    },
+    {
+      "topic": "Apache Tika Adapter, DOCX Page Rendering, Legacy Office (.doc/.xls/.ppt), Calibrated OCR Confidence (MMI-024)",
+      "classification": "DEFERRED",
+      "specification_status": "DEFERRED",
+      "rationale": "Explicitly classified as LATER in docs/15-multimodal/multimodal-ingestion.md:88 (MMI-024) and intentionally rejected in multimodal_api.py:156 (_unsupported_formats)."
+    }
+  ],
+  "oss_reality_notes": [
+    {
+      "library": "python-docx, XlsxWriter, openpyxl, python-pptx, reportlab, matplotlib, Jinja2, Pillow",
+      "location": "backend/packages/artifact_generation/pyproject.toml:6-16",
+      "status": "CONCRETE_USED",
+      "details": "All 7 artifact formats (docx, xlsx, pptx, pdf, png, svg, html) are rendered and independently re-opened using real OSS libraries inside SubprocessArtifactWorker. ReportLab falls back to HeiseiKakuGo-W5 CID font (non-embedded) when no local CJK TTF is installed, and matplotlib falls back to DejaVu Sans (ASCII-only) if no system CJK font is present, recording honest font_status and warnings."
+    },
+    {
+      "library": "pdfplumber & Pillow (optional extras)",
+      "location": "backend/packages/multimodal/pyproject.toml:8-12",
+      "status": "OPTIONAL_DEPENDENCY",
+      "details": "aiagent-multimodal core depends only on stdlib + cryptography==50.0.2. Native PDF text/table extraction requires optional extra pdfplumber>=0.11.10,<0.12 (when absent, PdfParser degrades honestly to partial + PDF_TEXT_EXTRACTION_UNAVAILABLE). Note: docs/15-multimodal/multimodal-ingestion.md:11 recommended ExcelJS (Node) for XLSX, whereas the implementation uses a pure-Python ZIP+XML gate + allowlisted OOXML parser (parsers/xlsx.py) with no Node runtime dependency (valid equivalent)."
+    },
+    {
+      "library": "Tesseract OCR (external binary)",
+      "location": "backend/packages/multimodal/src/aiagent_multimodal/ocr/tesseract.py:29-101",
+      "status": "EXTERNAL_BINARY_OPTIONAL",
+      "details": "Invoked via fixed argument list ['tesseract', 'stdin', 'stdout', '-l', languages, '--psm', '6', 'tsv'] with timeout and 4 MiB output cap; records TESSDATA_PREFIX traineddata SHA-256 digest when available, degrades cleanly to LOCAL_OCR_UNAVAILABLE when binary is absent."
+    },
+    {
+      "library": "DeckCraft CLI (storytold/deckcraft v0.16.0)",
+      "location": "backend/packages/artifact_generation/src/aiagent_artifact_generation/renderers.py:283-466",
+      "status": "EXTERNAL_BINARY_UNVERIFIED",
+      "details": "Not bundled in repo or Docker image; gated by AIAGENT_DECKCRAFT_MCP_BIN + AIAGENT_DECKCRAFT_MCP_SHA256 + AIAGENT_DECKCRAFT_ISOLATED. Falls back cleanly to python-pptx when unconfigured or mismatched. Upstream v0.16.0 MCP tool schemas have not been live-tested against DeckCraftSlotRenderer."
+    }
+  ],
+  "dead_code_candidates": [
+    {
+      "file": "backend/packages/artifact_generation/src/aiagent_artifact_generation/service.py",
+      "line": 102,
+      "symbol": "ArtifactGenerationService.version_store",
+      "reason": "Instantiates ArtifactVersionStore() in __init__; zero production references anywhere in backend/packages/."
+    },
+    {
+      "file": "backend/packages/artifact_generation/src/aiagent_artifact_generation/service.py",
+      "line": 103,
+      "symbol": "ArtifactGenerationService.deckcraft_probe",
+      "reason": "Calls verify_deckcraft_binary(binary_path=None, expected_sha256=None) in __init__; zero production references anywhere in backend/packages/."
+    },
+    {
+      "file": "backend/packages/artifact_generation/src/aiagent_artifact_generation/service.py",
+      "line": 276,
+      "symbol": "ArtifactGenerationService.generate._inspect_and_repair call",
+      "reason": "Production no-op: passes [request.format] without repair_fn and discards _repaired_pages."
+    }
+  ],
+  "test_integrity_notes": [
+    {
+      "file": "backend/packages/artifact_generation/tests/test_wave5_integrations_completion.py",
+      "classification": "UNIT_ONLY_UNWIRED_MODULES",
+      "details": "Tests verify_deckcraft_binary(), ArtifactVersionStore, and inspect_and_repair_artifact() (with a synthetic mock lambda repair_fn) directly in memory without ever instantiating ArtifactGenerationService, SubprocessArtifactWorker, or PostgresArtifactGenStore. This masked both the dead service.py:102-103 attributes and the service.py:276-284 no-op quality repair call."
+    },
+    {
+      "file": "backend/packages/artifact_generation/tests/test_artifact_generation.py",
+      "classification": "GENUINE_PRODUCT_PATH_COMPONENT",
+      "details": "Exercises real DOCX/XLSX/PPTX/PDF/PNG/SVG/HTML rendering inside SubprocessArtifactWorker, independent post-write re-open inspection, CJK text roundtrip, PPTX slideUpdates revision, and active-content rejection."
+    },
+    {
+      "file": "backend/packages/artifact_generation/tests/test_api_and_security.py",
+      "classification": "GENUINE_API_SECURITY_INTEGRATION",
+      "details": "Exercises FastAPI artifact_gen_routes with auth/owner fencing, CSP/nosniff download headers, overwrite confirmation, revocation, and idempotency."
+    },
+    {
+      "file": "backend/tests/test_wave4_artifacts_evidence.py",
+      "classification": "HIGH_INTEGRITY_IN_MEMORY_ACCEPTANCE",
+      "details": "Exercises real SubprocessArtifactWorker and SubprocessJailParserExecutor with real PDF/XLSX/PNG/DOCX/PPTX/HTML fixtures, ZIP-bomb/traversal/macro attacks, cancel/revoke/GC, ResourceGovernor backpressure, and production hard-off denial. Uses InMemoryArtifactGenStore and InMemoryMmiStore rather than PostgreSQL."
+    },
+    {
+      "file": "backend/tests/test_multimodal_pg.py",
+      "classification": "GENUINE_DB_INTEGRATION",
+      "details": "Exercises real PostgreSQL RLS, tenant/owner isolation, chunked upload idempotency, parse job lease CAS, and revocation against migration 0032_multimodal_ingestion."
+    }
+  ]
+}

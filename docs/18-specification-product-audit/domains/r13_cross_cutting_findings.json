@@ -1,0 +1,202 @@
+{
+  "domain": "R13 — Cross-Cutting Dead Code, No-op, False Completion & Test Integrity",
+  "campaign_id": "SPEC-AUDIT-01",
+  "audited_commit": "64cc9948cdb4f5ebab8084e2358809a7da663ceb",
+  "audited_branch": "audit/spec-to-product-exhaustive",
+  "audit_timestamp_utc": "2026-12-10T17:32:00Z",
+  "findings": [
+    {
+      "finding_id": "SPEC-GAP-R13-001",
+      "title": "Systemic constructor-only wiring anti-pattern: 25 initialized-only service attributes across 9 backend packages never invoked in production",
+      "severity": "P1",
+      "confidence": "CONFIRMED",
+      "specification_status": "ACTIVE_REQUIRED",
+      "implementation_status": "SKELETON_ONLY",
+      "reachability_status": "INITIALIZED_ONLY",
+      "verification_status": "UNIT_TESTED",
+      "branch_status": "ON_MAIN",
+      "final_classification": "MAJOR_GAP",
+      "spec_refs": [
+        "docs/18-specification-product-audit/audit-methodology.md#core-audit-principles",
+        "docs/17-backend-completion/r6-residual-closure-evidence.md#1-package-status-ledger"
+      ],
+      "requirement_ids": ["R6-C", "AUDIT-REACHABILITY"],
+      "file_locations": [
+        "backend/packages/runtime/src/aiagent_runtime/worker.py:62-69",
+        "backend/packages/skills/src/aiagent_skills/registry.py:362-363",
+        "backend/packages/browser/src/aiagent_browser/service.py:134-135",
+        "backend/packages/web_extraction/src/aiagent_web_extraction/service.py:982-984",
+        "backend/packages/intelligence/src/aiagent_intelligence/service.py:56",
+        "backend/packages/artifact_generation/src/aiagent_artifact_generation/service.py:102",
+        "backend/packages/development/src/aiagent_development/orchestrator.py:413-417,497-500",
+        "backend/packages/gateways/src/aiagent_gateways/device_dispatch.py:441",
+        "backend/packages/core/src/aiagent_core/resources.py:846"
+      ],
+      "symbols": [
+        "RuntimeWorker.{cost_tracer,incarnation_fence,result_verifier,loop_guard,subagent_coordinator,_plan_cls,_pipeline_cls}",
+        "SkillRegistry.{self_improvement,hooks}",
+        "BrowserSessionService.{_learned_actions,_jev_adapter}",
+        "WebExtractionService.{search_router,lightpanda,scrapling}",
+        "IntelligenceService.discovery_planner",
+        "ArtifactGenerationService.version_store",
+        "BoundedWorkScheduler.{patch_tournament,cross_repo,review_preferences,env_templates,perf_guard}",
+        "AutonomousDevelopmentOrchestrator.{cross_repo,env_templates}",
+        "RpcDeviceDispatcher.handoff_manager",
+        "ResourceGovernor._host_governor"
+      ],
+      "caller_callee": {
+        "production_callers": [],
+        "test_callers": ["Component/unit tests instantiate these classes directly outside the production services"],
+        "callees": []
+      },
+      "composition_evidence": "Automated AST scan of all 361 production Python files confirmed 25 attributes instantiated in __init__ (including class-reference tuples _plan_cls and _pipeline_cls in worker.py:68-69) with zero attribute loads in their owning classes or production callers.",
+      "test_evidence": "See docs/18-specification-product-audit/dead-code-and-unused-integrations.json and false-completion-cases.md.",
+      "root_cause": "Wave 6/7 closure patches added constructor instantiations to satisfy static wiring audits without connecting the services to runtime execution, persistence, or API routes.",
+      "remediation_direction": "Either genuinely integrate each capability into its production execution/persistence path with real product-path E2E tests, or remove the dead constructor wiring and track the capability honestly as unimplemented."
+    },
+    {
+      "finding_id": "SPEC-GAP-R13-002",
+      "title": "Systemic production no-op & self-referential gate pattern across Runtime, Artifact Generation, and Software Factory",
+      "severity": "P1",
+      "confidence": "CONFIRMED",
+      "specification_status": "ACTIVE_REQUIRED",
+      "implementation_status": "STUB_OR_NOOP",
+      "reachability_status": "PARTIALLY_WIRED",
+      "verification_status": "MOCK_TESTED",
+      "branch_status": "ON_MAIN",
+      "final_classification": "MAJOR_GAP",
+      "spec_refs": [
+        "docs/17-backend-completion/r7-execution-closure-evidence.md#defect-closure-matrix-r7-01r7-08"
+      ],
+      "requirement_ids": ["R7-05", "R6-C"],
+      "file_locations": [
+        "backend/packages/development/src/aiagent_development/orchestrator.py:661-683",
+        "backend/packages/artifact_generation/src/aiagent_artifact_generation/service.py:276-286",
+        "backend/packages/runtime/src/aiagent_runtime/worker.py:242-249",
+        "backend/packages/skills/src/aiagent_skills/self_improvement.py:114-152",
+        "backend/packages/browser/src/aiagent_browser/service.py:777-807"
+      ],
+      "symbols": [
+        "AutonomousDevelopmentOrchestrator._apply_perf_guard",
+        "ArtifactGenerationService.generate",
+        "RuntimeWorker.handle",
+        "SelfImprovingSkillEngine.evaluate_candidate",
+        "BrowserSessionService.replay_learned_action_pg"
+      ],
+      "caller_callee": {
+        "production_callers": [
+          "orchestrator.py:run_cycle -> _apply_perf_guard",
+          "artifact_generation/service.py:generate -> _inspect_and_repair",
+          "runtime/worker.py:handle -> middleware_chain.run"
+        ],
+        "test_callers": [
+          "backend/tests/test_r7_execution_closure_pg.py",
+          "backend/packages/memory/tests/test_wave2_learning_completion.py"
+        ],
+        "callees": [
+          "perf_guard.evaluate(baseline_ms=measured_ms, candidate_ms=measured_ms)",
+          "inspect_and_repair_artifact(pages=[request.format])",
+          "BudgetGuardMiddleware (with budget=0, spent=0)"
+        ]
+      },
+      "composition_evidence": "Five safety/quality gates in production code are effective no-ops: (1) _apply_perf_guard compares measured_ms to itself and reads non-existent duration_ms; (2) _inspect_and_repair receives [request.format] instead of rendered pages and discards _repaired_pages; (3) MiddlewareChain receives default zero budget/spent; (4) evaluate_candidate is pure float arithmetic; (5) replay_learned_action_pg returns step dicts without executing or authorizing them.",
+      "test_evidence": "R7-05 claimed these no-ops were fixed, yet fixed HEAD still contains all 5 no-op behaviors. See noop-and-placeholder-findings.json.",
+      "root_cause": "R7-05 replaced literal placeholder lines with syntactically live calls that still pass degenerate/self-referential inputs or discard outputs.",
+      "remediation_direction": "Wire real inputs (actual baseline vs candidate timings, rendered artifact pages, real run budget/spent from DB, sandboxed skill replay, and real ToolGateway browser step execution) and add negative regression tests that assert failure when limits/quality are breached."
+    },
+    {
+      "finding_id": "SPEC-GAP-R13-003",
+      "title": "13 core backend subsystems remain unconditionally hard-disabled in production profile (*_PRODUCTION_DISABLED) without conditional activation paths",
+      "severity": "P1",
+      "confidence": "CONFIRMED",
+      "specification_status": "ACTIVE_REQUIRED",
+      "implementation_status": "CONCRETE_IMPLEMENTED",
+      "reachability_status": "PRODUCTION_DISABLED",
+      "verification_status": "INTEGRATION_TESTED",
+      "branch_status": "ON_MAIN",
+      "final_classification": "MAJOR_GAP",
+      "spec_refs": [
+        "docs/17-backend-completion/production-activation-checklist.md",
+        "docs/17-backend-completion/r6-residual-closure-evidence.md"
+      ],
+      "requirement_ids": ["PROD-ACTIVATION"],
+      "file_locations": [
+        "backend/packages/artifact_generation/src/aiagent_artifact_generation/contracts.py:92",
+        "backend/packages/browser/src/aiagent_browser/live_observe.py:41",
+        "backend/packages/api/src/aiagent_api/change_routes.py:38",
+        "backend/packages/connectors/src/aiagent_connectors/service.py:58",
+        "backend/packages/gateways/src/aiagent_gateways/device_executor.py:97",
+        "backend/packages/event_ingestion/src/aiagent_event_ingestion/contracts.py:111",
+        "backend/packages/intelligence/src/aiagent_intelligence/contracts.py:114",
+        "backend/packages/api/src/aiagent_api/marketplace_routes.py:100",
+        "backend/packages/api/src/aiagent_api/mcp_registry.py:230",
+        "backend/packages/multimodal/src/aiagent_multimodal/limits.py:24",
+        "backend/packages/runtime/src/aiagent_runtime/adapter.py:391",
+        "backend/packages/automation/src/aiagent_automation/watch_runner.py:74",
+        "backend/packages/web_extraction/src/aiagent_web_extraction/service.py:54"
+      ],
+      "symbols": [
+        "ARTGEN_PRODUCTION_DISABLED",
+        "BROWSER_LIVE_OBSERVE_PRODUCTION_DISABLED",
+        "CHANGE_INTELLIGENCE_PRODUCTION_DISABLED",
+        "CONNECTORS_PRODUCTION_DISABLED",
+        "DEVICE_PRODUCTION_DISABLED",
+        "EVENT_INGESTION_PRODUCTION_DISABLED",
+        "INTELLIGENCE_PRODUCTION_DISABLED",
+        "MARKETPLACE_PRODUCTION_DISABLED",
+        "MCP_VAULT_PRODUCTION_DISABLED",
+        "MMI_PRODUCTION_DISABLED",
+        "PRODUCTION_DEVELOPMENT_DISABLED",
+        "WATCH_AUTO_DISPATCH_PRODUCTION_DISABLED",
+        "WEB_EXTRACTION_PRODUCTION_DISABLED"
+      ],
+      "caller_callee": {
+        "production_callers": ["All corresponding API routes, ToolGateway executors, and RuntimeAdapter check profile == 'production' and immediately return 503/CANCELLED/False"],
+        "test_callers": ["Tests run under AIAGENT_PROFILE=test or development"],
+        "callees": []
+      },
+      "composition_evidence": "Unlike Mem0 (which implements a 16-precondition conditional production activation gate), 13 other major subsystems unconditionally return *_PRODUCTION_DISABLED whenever AIAGENT_PROFILE=production, rendering them unreachable in production deployments despite PR #162 CODE_ACCEPTED labels.",
+      "test_evidence": "See noop-and-placeholder-findings.json (permanently_disabled_production_feature_flags).",
+      "root_cause": "Fail-closed development safety guards were never upgraded to verified conditional production activation gates after backend implementation.",
+      "remediation_direction": "Define explicit, auditable conditional production activation contracts (modeled on ProductionMem0ActivationContext) for each production-ready subsystem once its P1 security/wiring gaps are closed."
+    },
+    {
+      "finding_id": "SPEC-GAP-R13-004",
+      "title": "Test integrity gap: zero PG integration tests across all 13 package test suites, constructor bypasses (__new__), and mislabeled in-memory 'E2E' tests",
+      "severity": "P2",
+      "confidence": "CONFIRMED",
+      "specification_status": "ACTIVE_REQUIRED",
+      "implementation_status": "PARTIALLY_IMPLEMENTED",
+      "reachability_status": "TEST_ONLY",
+      "verification_status": "MOCK_TESTED",
+      "branch_status": "ON_MAIN",
+      "final_classification": "PARTIAL_GAP",
+      "spec_refs": [
+        "docs/18-specification-product-audit/audit-methodology.md#core-audit-principles",
+        "docs/17-backend-completion/r1-wiring-audit.md#2-test-classification-audit-r1-g"
+      ],
+      "requirement_ids": ["TEST-INTEGRITY"],
+      "file_locations": [
+        "backend/tests/test_r7_execution_closure_pg.py:298-341",
+        "backend/tests/test_wave9_e2e_acceptance.py:162-195",
+        "backend/packages/memory/tests/test_wave2_learning_completion.py:32-234",
+        "backend/tests/test_r5_test_first_acceptance_pg.py:257"
+      ],
+      "symbols": [
+        "test_r7_07_learned_browser_actions_pg_and_skill_unverified_rejected",
+        "test_e2e_04_skill_improvement_lifecycle",
+        "test_be10_11_12_15_self_improving_skills_governance_eval_rollback_and_hooks",
+        "test_r5_2_runtime_worker_autonomous_post_task_memory_extraction_via_model_gateway"
+      ],
+      "caller_callee": {
+        "production_callers": [],
+        "test_callers": ["pytest CI suite"],
+        "callees": ["BrowserSessionService.__new__", "SkillRegistry(store=None)", "SelfImprovingSkillEngine()", "RuntimeWorker._run_post_task_memory_extraction"]
+      },
+      "composition_evidence": "Profiling all 209 Python test files (1,486 tests) revealed 0 PostgreSQL tests in package-level suites, 6 __new__() constructor bypasses across test files, tests targeting dead methods (worker._run_post_task_memory_extraction), and in-memory unit tests named 'e2e_acceptance' or '*_completion' that allowed 25 initialized-only attributes and 5 production no-ops to pass CI.",
+      "test_evidence": "See docs/18-specification-product-audit/test-integrity-audit.md.",
+      "root_cause": "Acceptance gates validated library unit tests and bypassed composition roots rather than enforcing end-to-end product-path execution from API/Worker/Gateway through PostgreSQL.",
+      "remediation_direction": "Add a CI AST check banning initialized-only attributes and __new__() bypasses in acceptance tests, remove dead-method tests, and require real composition-root + PostgreSQL product-path tests for every closure claim."
+    }
+  ]
+}

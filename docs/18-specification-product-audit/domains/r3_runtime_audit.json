@@ -1,0 +1,954 @@
+{
+  "domain": "R3-runtime",
+  "audited_commit": "64cc9948cdb4f5ebab8084e2358809a7da663ceb",
+  "findings": [
+    {
+      "finding_id": "SPEC-GAP-R3-001",
+      "title": "Goal & Planner (GoalSpec, ExecutionPlan, ExplorationLoopGuard) are initialized-only dead wiring; production runtime lacks structured constraints, DAG planning, replanning, and loop guard",
+      "domain": "R3-runtime",
+      "severity": "P1",
+      "confidence": "CONFIRMED",
+      "requirement_ids": [
+        "GPL-1",
+        "GPL-2",
+        "GPL-4",
+        "GPL-5",
+        "GPL-6",
+        "GPL-7",
+        "GPL-9",
+        "GPL-10"
+      ],
+      "specification_status": "ACTIVE_REQUIRED",
+      "implementation_status": "LIBRARY_ONLY",
+      "reachability_status": "INITIALIZED_ONLY",
+      "verification_status": "UNIT_TESTED",
+      "branch_status": "ON_MAIN",
+      "expected_behavior": "Tasks persist structured immutable GoalSnapshots/TypedGoalAnchors separating hard constraints from soft preferences with normalized money/date/timezone/quantity values; the runtime generates bounded DAG ExecutionPlans with mid-run replanning on steer/failure and enforces ExplorationLoopGuard against repetitive non-productive tool calls.",
+      "actual_behavior": "RuntimeWorker.__init__ assigns self.loop_guard = ExplorationLoopGuard() (worker.py:66) and self._plan_cls = (GoalSpec, PlanStep, ExecutionPlan) (worker.py:68), neither of which is ever invoked anywhere in production code. Database schema agent.task_goal_revisions (0001_core.up.sql:95-105) and commands.create_task_tx / commands.steer (commands.py:165-169, 349-353) store only raw goal_text and goal_sha256. DeepAgentsRuntime.run_segment (adapter.py:386-526) invokes a free-form DeepAgents/LangGraph ReAct loop directly over raw transcript messages without DAG planning, replanning, or loop-guard checks.",
+      "root_cause": "BE Wave 1 added standalone in-memory dataclasses in aiagent_runtime/planner.py and bound them as unused attributes on RuntimeWorker.__init__ to satisfy superficial wiring checks, without integrating them into DeepAgentsRuntime.run_segment, ToolGateway, or PostgreSQL goal schemas.",
+      "user_visible_impact": "Users cannot declare machine-enforced hard constraints vs soft preferences; the agent can silently relax constraints, enter repetitive tool-call loops until hitting max_tool_calls/recursion_limit, and cannot expose or replan structured step DAGs on mid-run steer.",
+      "specification_evidence": [
+        "docs/02-runtime/goal-and-planner.md:33-42 (GPL-1..GPL-10 MUST requirements)",
+        "docs/02-runtime/goal-and-planner.md:168-200 (TypedGoalAnchor, ConditionValue, GoalCondition P0 specification)"
+      ],
+      "implementation_evidence": [
+        {
+          "file": "backend/packages/runtime/src/aiagent_runtime/worker.py",
+          "line": 66,
+          "symbol": "RuntimeWorker.__init__.loop_guard",
+          "caller": "RuntimeWorker.__init__",
+          "callee": "ExplorationLoopGuard() (never called again)"
+        },
+        {
+          "file": "backend/packages/runtime/src/aiagent_runtime/worker.py",
+          "line": 68,
+          "symbol": "RuntimeWorker.__init__._plan_cls",
+          "caller": "RuntimeWorker.__init__",
+          "callee": "(GoalSpec, PlanStep, ExecutionPlan) tuple literal (never referenced)"
+        },
+        {
+          "file": "backend/packages/runtime/src/aiagent_runtime/planner.py",
+          "line": 36,
+          "symbol": "GoalSpec / PlanStep / ExplorationLoopGuard / ExecutionPlan",
+          "caller": "none in production (unit tests only)",
+          "callee": "in-memory dataclass methods"
+        },
+        {
+          "file": "backend/packages/core/src/aiagent_core/commands.py",
+          "line": 165,
+          "symbol": "create_task_tx",
+          "caller": "commands.submit_task -> app.py:1077",
+          "callee": "INSERT INTO agent.task_goal_revisions (goal_text, goal_sha256 only)"
+        },
+        {
+          "file": "backend/migrations/0001_core.up.sql",
+          "line": 95,
+          "symbol": "agent.task_goal_revisions",
+          "caller": "PostgreSQL schema",
+          "callee": "stores only goal_text and goal_sha256; no structured constraint columns"
+        }
+      ],
+      "composition_evidence": "backend/packages/runtime/src/aiagent_runtime/worker.py:880-917 (build_from_env) constructs RuntimeWorker and DeepAgentsRuntime; DeepAgentsRuntime.run_segment (adapter.py:386-526) never receives or invokes ExecutionPlan, GoalSpec, or ExplorationLoopGuard.",
+      "test_evidence": [
+        "backend/packages/runtime/tests/test_wave1_runtime_completion.py:48-108 (test_be01_planner_dag_replan_loop_guard_and_control — direct unit test of planner.py only)",
+        "backend/tests/test_wave9_e2e_acceptance.py:88-105 (test_e2e_01_general_web_research — isolated component test, explicitly reclassified as COMPONENT at line 1)"
+      ],
+      "reproduction_steps": [
+        "Run grep -rnE 'GoalSpec|PlanStep|ExecutionPlan|ExplorationLoopGuard|_plan_cls|loop_guard' backend/packages/",
+        "Observe zero runtime invocations outside planner.py definitions and worker.py:66,68 attribute assignments.",
+        "Inspect backend/migrations/0001_core.up.sql:95-105 and commands.py:165-169 confirming only raw goal_text is persisted."
+      ],
+      "counterevidence": [
+        "Immutable goal revision numbers (goal_revision CAS) and steer-driven revision increments ARE genuinely implemented in PostgreSQL via agent.task_goal_revisions (0001_core.up.sql:95-107, trigger goal_revisions_append_only at line 462) and commands.steer (commands.py:335-424), and LangGraph recursion_limit=60 (adapter.py:193) + ToolGateway max_tool_calls (tool_gateway.py:1710-1730) provide coarse outer bounds."
+      ],
+      "existing_prs": [],
+      "external_gates": [],
+      "suggested_remediation": "Persist structured TypedGoalAnchor/hard constraints alongside goal_text in task_goal_revisions (via additive migration), wire ExplorationLoopGuard into gateway_tool/ToolGateway per run, and integrate ExecutionPlan generation/replanning into DeepAgentsRuntime.run_segment (or document an ADR if DeepAgents ReAct replaces explicit DAG planning while retaining deterministic constraint and loop-guard enforcement).",
+      "acceptance_criteria": [
+        "Hard constraints and soft preferences are persisted in PostgreSQL per goal_revision and passed as trusted non-compactable anchors.",
+        "ExplorationLoopGuard blocks >max_identical_actions repeated identical tool calls in a real RuntimeWorker + ToolGateway E2E test.",
+        "Mid-run steer updates structured goal constraints and triggers plan/replan state transition without silently relaxing hard constraints."
+      ],
+      "candidate_campaign": "CAM-RUNTIME-CLOSURE-01",
+      "review_status": "PENDING",
+      "reviewer_ids": [],
+      "audited_commit": "64cc9948cdb4f5ebab8084e2358809a7da663ceb"
+    },
+    {
+      "finding_id": "SPEC-GAP-R3-002",
+      "title": "ResultVerifier is initialized-only; LLM final text directly transitions runs to SUCCEEDED without independent verification",
+      "domain": "R3-runtime",
+      "severity": "P1",
+      "confidence": "CONFIRMED",
+      "requirement_ids": [
+        "RVF-1",
+        "RVF-2",
+        "RVF-3",
+        "RVF-4",
+        "RVF-5",
+        "RVF-6",
+        "RVF-7",
+        "RVF-8",
+        "RVF-9",
+        "RVF-10",
+        "GPL-8"
+      ],
+      "specification_status": "ACTIVE_REQUIRED",
+      "implementation_status": "LIBRARY_ONLY",
+      "reachability_status": "INITIALIZED_ONLY",
+      "verification_status": "UNIT_TESTED",
+      "branch_status": "ON_MAIN",
+      "expected_behavior": "A run must never transition to SUCCEEDED based solely on an LLM completion claim or tool exitCode=0; an independent ResultVerifier must evaluate each goal criterion against grounded EvidenceRecords (digest, source URL, observedAt), check hard constraints and unresolved side effects, and produce VERIFIED/PARTIAL/UNKNOWN/REJECTED before terminal CAS commit.",
+      "actual_behavior": "RuntimeWorker.__init__ creates self.result_verifier = ResultVerifier() (worker.py:64), which is never called anywhere in production. DeepAgentsRuntime.run_segment treats any trailing assistant message with no tool_calls (adapter.py:137-138, 504-506: final_in_head(head)) as SegmentOutcome('FINAL', text=head[-1]['content']), and RuntimeWorker._finish immediately commits control.finish_segment(self.db, claim, 'SUCCEEDED', result_text=o.text) (worker.py:775-778).",
+      "root_cause": "ResultVerifier in outcome_check.py was implemented as an isolated in-memory helper in BE Wave 1 and assigned to self.result_verifier in RuntimeWorker.__init__ without wiring it into RuntimeWorker._finish or persisting verification reports/evidence stores.",
+      "user_visible_impact": "An ungrounded or hallucinated LLM final message (or a sandbox script printing 'success' without satisfying goal criteria) is immediately marked SUCCEEDED and delivered to the user as a verified result.",
+      "specification_evidence": [
+        "docs/02-runtime/result-verifier.md:33-42 (RVF-1..RVF-10 MUST requirements)",
+        "docs/02-runtime/result-verifier.md:164-166 (Separation of sandbox.exec exitCode=0 / LLM claim from Goal success)",
+        "docs/02-runtime/goal-and-planner.md:40 (GPL-8: never finalize SUCCESS without Verifier)"
+      ],
+      "implementation_evidence": [
+        {
+          "file": "backend/packages/runtime/src/aiagent_runtime/worker.py",
+          "line": 64,
+          "symbol": "RuntimeWorker.__init__.result_verifier",
+          "caller": "RuntimeWorker.__init__",
+          "callee": "ResultVerifier() (never called)"
+        },
+        {
+          "file": "backend/packages/runtime/src/aiagent_runtime/adapter.py",
+          "line": 137,
+          "symbol": "final_in_head",
+          "caller": "DeepAgentsRuntime.run_segment (adapter.py:475,486,490,504)",
+          "callee": "checks only head[-1]['kind'] == 'assistant' and not head[-1].get('tool_calls')"
+        },
+        {
+          "file": "backend/packages/runtime/src/aiagent_runtime/worker.py",
+          "line": 775,
+          "symbol": "RuntimeWorker._finish",
+          "caller": "RuntimeWorker.handle (worker.py:305)",
+          "callee": "control.finish_segment(self.db, claim, 'SUCCEEDED', result_text=o.text) directly on o.status == 'FINAL'"
+        },
+        {
+          "file": "backend/packages/runtime/src/aiagent_runtime/outcome_check.py",
+          "line": 50,
+          "symbol": "ResultVerifier.verify",
+          "caller": "none in production (tests only)",
+          "callee": "in-memory criterion/evidence check"
+        }
+      ],
+      "composition_evidence": "build_from_env (worker.py:880-917) instantiates RuntimeWorker with self.result_verifier = ResultVerifier(), but neither RuntimeWorker.handle/_finish nor DeepAgentsRuntime.run_segment invokes ResultVerifier.verify().",
+      "test_evidence": [
+        "backend/packages/runtime/tests/test_wave1_runtime_completion.py:159-208 (test_be03_result_verifier_unknown_partial_rejected_verified — unit test only)",
+        "backend/tests/test_wave9_e2e_acceptance.py:99-105 (component test only)"
+      ],
+      "reproduction_steps": [
+        "Run grep -rnE 'ResultVerifier|result_verifier|outcome_check' backend/packages/",
+        "Confirm zero calls to .verify() in production code.",
+        "Inspect worker.py:775-778 and adapter.py:504-506 showing FINAL assistant text transitions directly to SUCCEEDED."
+      ],
+      "counterevidence": [
+        "Unresolved external side effects (SENDING/UNKNOWN in agent.tool_intents) DO block transition to CANCELLED/PAUSED and route to WAITING_RECONCILIATION via control._has_unresolved_effects (control.py:341-350, 820-833), and ToolGateway returns UNKNOWN_EFFECT on unresolved writes (adapter.py:507-508, worker.py:781-782). Persistent goal one_shot settlement also checks achievement_criteria_json substrings in worker.py:615-633."
+      ],
+      "existing_prs": [],
+      "external_gates": [],
+      "suggested_remediation": "Invoke ResultVerifier.verify() in RuntimeWorker before committing SUCCEEDED (mapping VERIFIED -> SUCCEEDED, PARTIAL -> PARTIAL, UNKNOWN/REJECTED -> PARTIAL/FAILED or bounded replan), sourcing evidence records from committed tool_intents/artifacts and hard constraints from task_goal_revisions, and persist VerificationReport bound to goal_revision and lease_epoch.",
+      "acceptance_criteria": [
+        "A run with ungrounded claims or violated hard constraints cannot transition to SUCCEEDED in a real RuntimeWorker + PostgreSQL E2E test.",
+        "VerificationReport is persisted with goal_revision and lease_epoch and surfaced via GET /v1/tasks/{task_id}."
+      ],
+      "candidate_campaign": "CAM-RUNTIME-CLOSURE-01",
+      "review_status": "PENDING",
+      "reviewer_ids": [],
+      "audited_commit": "64cc9948cdb4f5ebab8084e2358809a7da663ceb"
+    },
+    {
+      "finding_id": "SPEC-GAP-R3-003",
+      "title": "RuntimeWorker.middleware_chain is a production no-op (BudgetGuardMiddleware receives budget_micro_usd=None; 5 of 6 phases and PolicyGuardMiddleware never execute)",
+      "domain": "R3-runtime",
+      "severity": "P1",
+      "confidence": "CONFIRMED",
+      "requirement_ids": [
+        "MWL-001",
+        "MWL-002",
+        "MWL-005",
+        "MWL-006",
+        "MWL-007",
+        "MWL-008"
+      ],
+      "specification_status": "ACTIVE_REQUIRED",
+      "implementation_status": "PARTIALLY_IMPLEMENTED",
+      "reachability_status": "PARTIALLY_WIRED",
+      "verification_status": "UNIT_TESTED",
+      "branch_status": "ON_MAIN",
+      "expected_behavior": "Registered middleware hooks execute in fixed deterministic lifecycle order (beforeRun/beforePlan -> beforeModel -> afterModel -> beforeTool -> afterTool -> beforeVerify -> afterVerify -> afterRun, plus error/cancel) with real run budget/policy context and persisted execution attempt tracking.",
+      "actual_behavior": "RuntimeWorker.__init__ creates self.middleware_chain = MiddlewareChain([BudgetGuardMiddleware()]) (worker.py:65); PolicyGuardMiddleware is never imported or registered in production. At worker.py:242-249, RuntimeWorker._exec_segment invokes middleware_chain.run() ONLY for MiddlewarePhase.BEFORE_PLAN with MiddlewareContext(run_id=claim.run_id, tenant_id=claim.tenant_id, phase=MiddlewarePhase.BEFORE_PLAN), omitting budget_micro_usd (defaults to None) and spent_micro_usd (defaults to 0). Because BudgetGuardMiddleware.handle (middleware.py:90-101) checks `ctx.budget_micro_usd is not None and ctx.spent_micro_usd >= ctx.budget_micro_usd`, it unconditionally returns allow=True in production. Phases BEFORE_TOOL, AFTER_TOOL, BEFORE_VERIFY, ON_ERROR, ON_CANCEL are never invoked anywhere in production.",
+      "root_cause": "RuntimeWorker wired a single call site to middleware_chain.run() in _exec_segment without loading actual run spend/budget from PostgreSQL or hooking tool/verify/error/cancel phases into DeepAgentsRuntime.",
+      "user_visible_impact": "The custom MiddlewareChain provides zero actual enforcement or lifecycle observability in production; any future middleware registered for BEFORE_TOOL, AFTER_TOOL, BEFORE_VERIFY, ON_ERROR, or ON_CANCEL will silently never run.",
+      "specification_evidence": [
+        "docs/02-runtime/middleware-lifecycle.md:35-42 (MWL-001..MWL-008 MUST requirements)",
+        "docs/02-runtime/middleware-lifecycle.md:51-52 (HookStage lifecycle phases)"
+      ],
+      "implementation_evidence": [
+        {
+          "file": "backend/packages/runtime/src/aiagent_runtime/worker.py",
+          "line": 65,
+          "symbol": "RuntimeWorker.__init__.middleware_chain",
+          "caller": "RuntimeWorker.__init__",
+          "callee": "MiddlewareChain([BudgetGuardMiddleware()])"
+        },
+        {
+          "file": "backend/packages/runtime/src/aiagent_runtime/worker.py",
+          "line": 242,
+          "symbol": "RuntimeWorker.handle._exec_segment",
+          "caller": "RuntimeWorker.handle",
+          "callee": "self.middleware_chain.run(MiddlewareContext(run_id=..., tenant_id=..., phase=BEFORE_PLAN)) with budget_micro_usd=None"
+        },
+        {
+          "file": "backend/packages/runtime/src/aiagent_runtime/middleware.py",
+          "line": 90,
+          "symbol": "BudgetGuardMiddleware.handle",
+          "caller": "MiddlewareChain.run",
+          "callee": "returns allow=True whenever ctx.budget_micro_usd is None"
+        },
+        {
+          "file": "backend/packages/runtime/src/aiagent_runtime/middleware.py",
+          "line": 51,
+          "symbol": "PolicyGuardMiddleware",
+          "caller": "none in production (unit tests only)",
+          "callee": "unused"
+        }
+      ],
+      "composition_evidence": "worker.py:65,242-249 is the sole production call site for MiddlewareChain; build_graph (agent.py:925-929) uses LangChain/DeepAgents AgentMiddleware (FilesystemMiddleware, SummarizationMiddleware, InternalResultAdmission) independently of aiagent_runtime.middleware.",
+      "test_evidence": [
+        "backend/packages/runtime/tests/test_wave1_runtime_completion.py:211-249 (test_be06_middleware_chain_priority_and_fail_closed — unit test passing explicit spent_micro_usd/budget_micro_usd directly to MiddlewareChain)"
+      ],
+      "reproduction_steps": [
+        "Inspect worker.py:242-249 and middleware.py:90-101.",
+        "Observe MiddlewareContext does not populate spent_micro_usd or budget_micro_usd, so BudgetGuardMiddleware always returns allow=True.",
+        "Run grep -rn 'MiddlewarePhase\\.' backend/packages/ and observe only BEFORE_PLAN is referenced in worker.py."
+      ],
+      "counterevidence": [
+        "Real budget enforcement (token_budget, max_model_calls, max_cost_micro_usd) IS performed server-side in ModelGateway._admit (model_gateway.py:792-799) and ToolGateway._submit_sync (tool_gateway.py:1710-1730), and LangChain AgentMiddleware (InternalResultAdmission, FilesystemMiddleware, SummarizationMiddleware) DOES execute inside DeepAgents (agent.py:925-929)."
+      ],
+      "existing_prs": [],
+      "external_gates": [],
+      "suggested_remediation": "Populate spent_micro_usd and budget_micro_usd from DB run state in RuntimeWorker before BEFORE_PLAN, bridge BEFORE_TOOL/AFTER_TOOL/ON_ERROR/ON_CANCEL/BEFORE_VERIFY phases into DeepAgents AgentMiddleware and RuntimeWorker._finish, or consolidate onto a single unified middleware lifecycle contract with real product-path tests.",
+      "acceptance_criteria": [
+        "BudgetGuardMiddleware rejects a run whose DB spent_micro_usd >= budget_micro_usd at BEFORE_PLAN in an E2E RuntimeWorker test.",
+        "All declared MiddlewarePhase hooks fire in deterministic order during a real run segment and fail closed on hook error."
+      ],
+      "candidate_campaign": "CAM-RUNTIME-CLOSURE-01",
+      "review_status": "PENDING",
+      "reviewer_ids": [],
+      "audited_commit": "64cc9948cdb4f5ebab8084e2358809a7da663ceb"
+    },
+    {
+      "finding_id": "SPEC-GAP-R3-004",
+      "title": "Subagent delegation lacks independent child Task/Run creation, atomic budget reservation, and SubagentCoordinator enforcement (SubagentCoordinator is dead wiring; DeepAgents runs only a single hardcoded in-process 'researcher')",
+      "domain": "R3-runtime",
+      "severity": "P1",
+      "confidence": "CONFIRMED",
+      "requirement_ids": [
+        "SUB-002",
+        "SUB-004",
+        "SUB-005",
+        "SUB-006",
+        "SUB-008",
+        "SUB-009",
+        "SUB-010",
+        "SUB-011",
+        "SUB-013",
+        "BDG-007"
+      ],
+      "specification_status": "ACTIVE_REQUIRED",
+      "implementation_status": "PARTIALLY_IMPLEMENTED",
+      "reachability_status": "INITIALIZED_ONLY",
+      "verification_status": "INTEGRATION_TESTED",
+      "branch_status": "ON_MAIN",
+      "expected_behavior": "Subagent delegation creates an independent child Task/Run (with parent_task_id, its own runId/leaseEpoch/goalRevision), atomically reserves child budget from parent budget, enforces finite depth/count/concurrency caps, propagates parent cancel/steer/revocation, and returns machine-verifiable evidence checked by parent ResultVerifier.",
+      "actual_behavior": "RuntimeWorker.__init__ initializes self.subagent_coordinator = SubagentCoordinator(parent_allowed_tools=frozenset(), limits=SubagentLimits()) (worker.py:67), which is never invoked anywhere in production. Production subagent delegation executes solely through DeepAgents create_deep_agent(..., subagents=specs) (agent.py:930-958), which hardcodes a single optional 'researcher' subagent (only when 'search' is in PROFILE_TOOLS[profile]). That subagent runs in-process inside the parent's RunCtx/Claim on stream='subagent:researcher': it creates NO child Task/Run DB row (agent.tasks.parent_task_id is never written anywhere in backend/packages/), reserves NO separate child budget, enforces NO SubagentLimits (max_depth/max_concurrent/max_total_subagents/max_micro_usd), and returns unstructured text to the parent without ResultVerifier validation.",
+      "root_cause": "STEP 2 DeepAgents integration (docs/02-runtime/subagent-delegation.md:339-343) explicitly deferred child Task/Run spawning to STEP 3, while BE Wave 1 implemented SubagentCoordinator as a standalone in-memory class in subagent.py and attached it unused to RuntimeWorker.__init__.",
+      "user_visible_impact": "Only a hardcoded read-only 'researcher' subagent exists in production; multi-role delegation, per-child budget isolation, independent child run lifecycle/cancellation/observability, and SubagentLimits enforcement are absent.",
+      "specification_evidence": [
+        "docs/02-runtime/subagent-delegation.md:54-66 (SUB-001..SUB-013 MUST requirements)",
+        "docs/02-runtime/subagent-delegation.md:339-343 (STEP 2 DeepAgents subagent integration rules and deferred child Task/Run gap)",
+        "docs/02-runtime/budget-and-limits.md:41 (BDG-007: parent-child budget reservation)"
+      ],
+      "implementation_evidence": [
+        {
+          "file": "backend/packages/runtime/src/aiagent_runtime/worker.py",
+          "line": 67,
+          "symbol": "RuntimeWorker.__init__.subagent_coordinator",
+          "caller": "RuntimeWorker.__init__",
+          "callee": "SubagentCoordinator(parent_allowed_tools=frozenset(), limits=SubagentLimits()) (never called)"
+        },
+        {
+          "file": "backend/packages/runtime/src/aiagent_runtime/agent.py",
+          "line": 930,
+          "symbol": "build_graph",
+          "caller": "DeepAgentsRuntime.run_segment (adapter.py:456, 464)",
+          "callee": "create_deep_agent(..., subagents=[{'name': 'researcher', ...}])"
+        },
+        {
+          "file": "backend/packages/runtime/src/aiagent_runtime/agent.py",
+          "line": 854,
+          "symbol": "InternalResultAdmission.awrap_tool_call",
+          "caller": "LangGraph tool node for DeepAgents 'task' tool",
+          "callee": "rc.gw.tool.call('tool.record_internal', ...)"
+        },
+        {
+          "file": "backend/packages/gateways/src/aiagent_gateways/tool_gateway.py",
+          "line": 2440,
+          "symbol": "ToolGateway.record_internal",
+          "caller": "InternalResultAdmission via RPC",
+          "callee": "verifies content matches final assistant entry in subagent:* stream of parent HEAD"
+        },
+        {
+          "file": "backend/migrations/0001_core.up.sql",
+          "line": 85,
+          "symbol": "agent.tasks.parent_task_id",
+          "caller": "never written in backend/packages/",
+          "callee": "FK exists in schema only"
+        }
+      ],
+      "composition_evidence": "Exact production execution path: RuntimeWorker.handle -> DeepAgentsRuntime.run_segment -> build_graph -> create_deep_agent(subagents=[researcher]) -> LLM calls DeepAgents built-in 'task' tool -> in-process researcher graph executes GatewayChatModel(gw_stream='subagent:researcher') -> ModelGateway._admit (blocks 'task' tool on subagent:* at model_gateway.py:775-776) -> InternalResultAdmission -> ToolGateway.record_internal (grounds result in parent HEAD). SubagentCoordinator is never invoked on this path.",
+      "test_evidence": [
+        "backend/tests/test_runtime_faults.py:429-446 (test_t09_subagent_child_result_admitted — proves DeepAgents in-process researcher path on parent run_id)",
+        "backend/packages/runtime/tests/test_wave1_runtime_completion.py:110-157 (test_be02_subagent_delegation_limits_privilege_and_cancel — unit test of unused SubagentCoordinator)"
+      ],
+      "reproduction_steps": [
+        "Run grep -rn 'SubagentCoordinator\\|subagent_coordinator' backend/packages/ and confirm zero invocations in production.",
+        "Run grep -rn 'parent_task_id' backend/packages/ and confirm zero INSERT/UPDATE statements write parent_task_id.",
+        "Inspect agent.py:930-946 confirming only a single hardcoded 'researcher' subagent spec exists."
+      ],
+      "counterevidence": [
+        "DeepAgents integration DOES provide genuine security properties for the hardcoded 'researcher' subagent: general-purpose subagent is disabled (agent.py:76-78), tool surface is narrowed to read-only (agent.py:938), recursive delegation ('task' tool) is blocked by ModelGateway on subagent:* streams (model_gateway.py:775-776), child calls are fenced by parent Claim/cancel/budget in ModelGateway/ToolGateway, and child results are grounded in parent HEAD via InternalResultAdmission + ToolGateway.record_internal (tested in test_runtime_faults.py:429-446)."
+      ],
+      "existing_prs": [],
+      "external_gates": [],
+      "suggested_remediation": "Either wire SubagentCoordinator into a gateway-backed child Task/Run spawner writing agent.tasks.parent_task_id with atomic child budget reservation and independent lease claims, or formally ratify DeepAgents in-process subagents via an ADR while wiring SubagentLimits (max_concurrent, max_total_subagents, per-subagent budget cap) and cancellation propagation into the DeepAgents subagent path and removing dead SubagentCoordinator wiring.",
+      "acceptance_criteria": [
+        "Subagent spawns enforce max_depth, max_concurrent, max_total_subagents, and child budget caps on the real production path.",
+        "If child Task/Run architecture is retained, child rows populate agent.tasks.parent_task_id with atomic parent budget reservation and independent run claims verified in PG E2E tests."
+      ],
+      "candidate_campaign": "CAM-RUNTIME-CLOSURE-01",
+      "review_status": "PENDING",
+      "reviewer_ids": [],
+      "audited_commit": "64cc9948cdb4f5ebab8084e2358809a7da663ceb"
+    },
+    {
+      "finding_id": "SPEC-GAP-R3-005",
+      "title": "Sandboxed Tool Pipelines (SandboxToolPipeline) are initialized-only dead code with zero production execution path",
+      "domain": "R3-runtime",
+      "severity": "P1",
+      "confidence": "CONFIRMED",
+      "requirement_ids": [
+        "PIP-001",
+        "PIP-002",
+        "PIP-003",
+        "PIP-004",
+        "PIP-005",
+        "PIP-006",
+        "PIP-007",
+        "PIP-008",
+        "PIP-009",
+        "PIP-015"
+      ],
+      "specification_status": "ACTIVE_REQUIRED",
+      "implementation_status": "LIBRARY_ONLY",
+      "reachability_status": "INITIALIZED_ONLY",
+      "verification_status": "UNIT_TESTED",
+      "branch_status": "ON_MAIN",
+      "expected_behavior": "Multi-step declarative sandbox tool DAGs compile with cycle/type/fanout checks, authorize every step through Tool Gateway (never bypassing policy/approval/ledger), persist per-step checkpoints/outputs before downstream dispatch, and resume safely on worker restart.",
+      "actual_behavior": "RuntimeWorker.__init__ assigns self._pipeline_cls = (PipelineStep, PipelineCheckpoint, SandboxToolPipeline) (worker.py:69) and never instantiates or invokes SandboxToolPipeline. There is no tool stub in agent.py:STUBS, no RPC handler in ToolGateway, and no API endpoint in app.py that constructs or executes a SandboxToolPipeline. PipelineCheckpoint is an in-memory dataclass with no PostgreSQL persistence.",
+      "root_cause": "BE Wave 1 implemented SandboxToolPipeline in aiagent_runtime/pipelines.py with in-memory callbacks and bound the classes to an unused tuple attribute on RuntimeWorker without wiring a tool/API entrypoint or durable checkpoint storage.",
+      "user_visible_impact": "Agents and users cannot execute multi-step declarative sandbox tool DAG pipelines; every sandbox command must be proposed individually as a separate LLM turn via sandbox_exec.",
+      "specification_evidence": [
+        "docs/03-tools/sandboxed-tool-pipelines.md:60-75 (PIP-001..PIP-016 MUST requirements)"
+      ],
+      "implementation_evidence": [
+        {
+          "file": "backend/packages/runtime/src/aiagent_runtime/worker.py",
+          "line": 69,
+          "symbol": "RuntimeWorker.__init__._pipeline_cls",
+          "caller": "RuntimeWorker.__init__",
+          "callee": "(PipelineStep, PipelineCheckpoint, SandboxToolPipeline) tuple literal (never referenced)"
+        },
+        {
+          "file": "backend/packages/runtime/src/aiagent_runtime/pipelines.py",
+          "line": 59,
+          "symbol": "SandboxToolPipeline.run",
+          "caller": "none in production (unit tests only)",
+          "callee": "in-memory authorize/execute callbacks"
+        }
+      ],
+      "composition_evidence": "Zero callers in backend/packages/api/, backend/packages/gateways/, or backend/packages/runtime/ (except worker.py:69 dead tuple assignment).",
+      "test_evidence": [
+        "backend/packages/runtime/tests/test_wave1_runtime_completion.py:252-321 (test_be07_sandbox_tool_pipeline_gateway_checkpoint_resume_and_cleanup — unit test with mock callbacks)",
+        "backend/tests/test_wave9_e2e_acceptance.py:269-296 (component test with mock callbacks)"
+      ],
+      "reproduction_steps": [
+        "Run grep -rnE 'SandboxToolPipeline|PipelineStep|PipelineCheckpoint|_pipeline_cls' backend/packages/",
+        "Confirm zero instantiations or .run() calls exist in any production module."
+      ],
+      "counterevidence": [
+        "Single-step sandbox command execution (`sandbox_exec`) IS concretely implemented and product-reachable via ToolGateway -> SandboxSupervisor (backend/packages/sandbox/src/aiagent_sandbox/supervisor.py) with signed single-use grants, Landlock, PID/net namespace isolation, and Docker lifecycle management."
+      ],
+      "existing_prs": [],
+      "external_gates": [],
+      "suggested_remediation": "Expose a declarative read-only pipeline tool or runtime execution path backed by ToolGateway authorization, PostgreSQL-persisted PipelineCheckpoint rows, and ResourceGovernor admission; or formally supersede PIP-001..016 via ADR if single-step sandbox_exec + LangGraph is the chosen production architecture.",
+      "acceptance_criteria": [
+        "A multi-step sandbox DAG can be submitted and executed through ToolGateway authorization with durable PG checkpoints surviving worker restart in an E2E test."
+      ],
+      "candidate_campaign": "CAM-RUNTIME-CLOSURE-01",
+      "review_status": "PENDING",
+      "reviewer_ids": [],
+      "audited_commit": "64cc9948cdb4f5ebab8084e2358809a7da663ceb"
+    },
+    {
+      "finding_id": "SPEC-GAP-R3-006",
+      "title": "Default context compaction uses unaudited free-form LLM summarization, and opt-in structured compaction carries only raw goal_text without typed hard-constraint anchors",
+      "domain": "R3-runtime",
+      "severity": "P2",
+      "confidence": "CONFIRMED",
+      "requirement_ids": [
+        "CTX-001",
+        "CTX-002",
+        "CTX-004",
+        "CTX-005",
+        "CTX-008"
+      ],
+      "specification_status": "ACTIVE_REQUIRED",
+      "implementation_status": "PARTIALLY_IMPLEMENTED",
+      "reachability_status": "PRODUCTION_CONDITIONAL",
+      "verification_status": "INTEGRATION_TESTED",
+      "branch_status": "ON_MAIN",
+      "expected_behavior": "Compaction always preserves policy and goal hard constraints (dates, party size, currency/money, timezone, exclusions) as non-compactable typed trusted anchors, keeps source refs/hashes/observedAt in summaries, forbids summary-invented facts, and invalidates stale summaries on goal steer.",
+      "actual_behavior": "Two compaction paths exist: (1) In the default path (when per-task opt-in context_policy + Memory consent is not enabled), agent.py:895-903,927 uses DeepAgents create_summarization_middleware with _summarizer('main') calling call_model(..., 'summarize', 'Summarize the conversation.', ...) — a free-form LLM summary with no anchor protection, no source hash/observedAt audit, and no anti-hallucination gate. (2) In the opt-in server-side path (ModelGateway.compact_context, model_gateway.py:1194-1398), ContextService + HybridCompactionPipeline DOES enforce raw-first durability, byte-span exact-quote polarity auditing, and HEAD CAS, but line 1337 constructs only a single untyped Anchor(AnchorKind.GOAL_REF, f'goal:{claim.goal_revision}', str(task['goal_text'])) — none of the typed AnchorKind values (CONSTRAINT, EXCLUSION, DATE_TIME, PARTY_SIZE, MONEY, TIMEZONE, PENDING_EFFECT, APPROVAL in aiagent_context/models.py:56-66) are populated in production.",
+      "root_cause": "Structured GoalSnapshot/TypedGoalAnchor persistence is missing (SPEC-GAP-R3-001), so compact_context can only pass raw goal_text as GOAL_REF; meanwhile, the default non-Context-policy execution path falls back to DeepAgents' unverified prompt-based summarizer.",
+      "user_visible_impact": "Default runs without explicit Context Policy opt-in can lose constraints or evidence provenance during long-conversation summarization; even opt-in compacted runs lack structured typed anchors for money/date/timezone/exclusion invariants.",
+      "specification_evidence": [
+        "docs/02-runtime/context-manager-and-compaction.md:32-40 (CTX-001, CTX-002, CTX-004, CTX-005, CTX-008)",
+        "docs/02-runtime/context-manager-and-compaction.md:533-568 (18.18 P0: Semantic Fact entailment and Typed Goal Anchor)"
+      ],
+      "implementation_evidence": [
+        {
+          "file": "backend/packages/runtime/src/aiagent_runtime/agent.py",
+          "line": 895,
+          "symbol": "_summarizer",
+          "caller": "build_graph -> create_summarization_middleware (agent.py:927,942)",
+          "callee": "call_model(rc, 'summarize', 'Summarize the conversation.', to_neutral(messages), [])"
+        },
+        {
+          "file": "backend/packages/gateways/src/aiagent_gateways/model_gateway.py",
+          "line": 1337,
+          "symbol": "ModelGateway.compact_context",
+          "caller": "servers.py:91 (model.context_compact RPC) <- adapter.py:423, agent.py:316",
+          "callee": "ContextRequest(..., anchors=(Anchor(AnchorKind.GOAL_REF, ...),))"
+        },
+        {
+          "file": "backend/packages/context/src/aiagent_context/models.py",
+          "line": 56,
+          "symbol": "AnchorKind",
+          "caller": "aiagent_context/compaction.py",
+          "callee": "defines CONSTRAINT, EXCLUSION, DATE_TIME, PARTY_SIZE, MONEY, TIMEZONE, PENDING_EFFECT, APPROVAL (unused in model_gateway.py)"
+        }
+      ],
+      "composition_evidence": "adapter.py:420-433 calls context_eligible -> maybe_compact_context -> model.context_compact RPC; if context_policy is not enabled for the task, context_head is None and DeepAgents' SummarizationMiddleware handles compaction via _summarizer('main').",
+      "test_evidence": [
+        "backend/tests/test_context_worker_e2e.py:155-257 (verifies opt-in ContextPolicy compaction path)",
+        "backend/tests/test_runtime_faults.py:535-550 (test_t09b_compaction_keeps_raw_head — verifies DeepAgents summarize keeps raw HEAD intact, but does not audit summary content or typed anchors)"
+      ],
+      "reproduction_steps": [
+        "Inspect agent.py:895-903 and 927 showing free-form 'Summarize the conversation.' prompt.",
+        "Inspect model_gateway.py:1337 confirming only AnchorKind.GOAL_REF is passed to ContextRequest."
+      ],
+      "counterevidence": [
+        "Opt-in server-side ContextService + HybridCompactionPipeline (compaction.py:157-480, model_gateway.py:1194-1398) IS concretely implemented with raw-first artifact storage, exact-quote polarity preservation checks, Heuristic/LLM-gated NLI verification, token budgeting, tombstone checks, and HEAD CAS. DeepAgents summarization is non-mutating on canonical HEAD."
+      ],
+      "existing_prs": [],
+      "external_gates": [],
+      "suggested_remediation": "Populate typed AnchorKind entries (CONSTRAINT, EXCLUSION, DATE_TIME, MONEY, TIMEZONE, APPROVAL, PENDING_EFFECT) in ModelGateway.compact_context from persisted GoalSnapshot and active tool_intents/approvals, and route default compaction through the audited excerpt/hybrid pipeline or enforce anchor injection on summarize streams.",
+      "acceptance_criteria": [
+        "ModelGateway.compact_context populates typed anchors beyond GOAL_REF from persisted structured goal constraints and pending approvals.",
+        "Default-path compaction preserves hard constraints and never fabricates ungrounded prices or approvals."
+      ],
+      "candidate_campaign": "CAM-RUNTIME-CLOSURE-01",
+      "review_status": "PENDING",
+      "reviewer_ids": [],
+      "audited_commit": "64cc9948cdb4f5ebab8084e2358809a7da663ceb"
+    },
+    {
+      "finding_id": "SPEC-GAP-R3-007",
+      "title": "Control commands (steer, cancel, pause, resume, decide_approval) omit Idempotency-Key and If-Match receipt semantics",
+      "domain": "R3-runtime",
+      "severity": "P2",
+      "confidence": "CONFIRMED",
+      "requirement_ids": [
+        "STR-1",
+        "STR-8"
+      ],
+      "specification_status": "ACTIVE_REQUIRED",
+      "implementation_status": "PARTIALLY_IMPLEMENTED",
+      "reachability_status": "PRODUCT_REACHABLE",
+      "verification_status": "INTEGRATION_TESTED",
+      "branch_status": "ON_MAIN",
+      "expected_behavior": "All task control commands (steer, cancel, pause, resume) accept auth + Idempotency-Key + If-Match and return a deterministic receipt; replaying the same Idempotency-Key with the same body returns the original receipt, while a different body returns 409.",
+      "actual_behavior": "POST /v1/tasks (app.py:1064-1085, commands.py:295,317) implements Idempotency-Key via _idem_begin/_idem_end with 409 on payload mismatch. However, POST /v1/tasks/{task_id}/steer (app.py:1233-1236), /cancel (1238-1240), /pause (1242-1244), /resume (1246-1248), and POST /v1/approvals/{approval_id}/decision (1250-1261) do NOT accept Idempotency-Key or If-Match headers and do not persist idempotency receipts. Retrying a network-timed-out steer request with the same expected_goal_revision fails with 409 GOAL_REVISION_CONFLICT instead of returning the original receipt.",
+      "root_cause": "commands._idem_begin/_idem_end were only wired into commands.submit_task and not into steer, cancel, pause, resume, or decide_approval.",
+      "user_visible_impact": "Mobile/desktop clients retrying steer or approval decisions after a transient network drop receive spurious 409 conflicts instead of idempotent receipts, complicating client reconciliation.",
+      "specification_evidence": [
+        "docs/02-runtime/steer-queue-pause-resume.md:35 (STR-1: Command returns unique receipt with auth + Idempotency-Key + If-Match)",
+        "docs/02-runtime/steer-queue-pause-resume.md:42 (STR-8: Same command key replay returns same receipt, different body returns 409)"
+      ],
+      "implementation_evidence": [
+        {
+          "file": "backend/packages/api/src/aiagent_api/app.py",
+          "line": 1233,
+          "symbol": "steer / cancel / pause / resume / decide",
+          "caller": "FastAPI HTTP routes",
+          "callee": "commands.steer / cancel / pause / resume / decide_approval (no idempotency_key or if_match parameter)"
+        },
+        {
+          "file": "backend/packages/core/src/aiagent_core/commands.py",
+          "line": 335,
+          "symbol": "steer",
+          "caller": "app.py:1236",
+          "callee": "no _idem_begin / _idem_end call"
+        }
+      ],
+      "composition_evidence": "app.py:1065 passes idempotency_key to commands.submit_task, whereas app.py:1233-1261 omit idempotency_key and if_match on all control endpoints.",
+      "test_evidence": [
+        "backend/tests/test_control.py:34-53 (test_submit_is_atomic_and_idempotent — tests idempotency on submit_task only)"
+      ],
+      "reproduction_steps": [
+        "Inspect app.py:1233-1261 and commands.py:335-620.",
+        "Call POST /v1/tasks/{id}/steer twice with identical body and Idempotency-Key header; observe 409 GOAL_REVISION_CONFLICT on the second call."
+      ],
+      "counterevidence": [
+        "Optimistic concurrency via expected_goal_revision (steer) and expected_record_version + request_sha256 (decide_approval) IS enforced in commands.py:346,580-583, and cancel/pause are state-checked."
+      ],
+      "existing_prs": [],
+      "external_gates": [],
+      "suggested_remediation": "Accept optional/required Idempotency-Key (and If-Match mapping to expected_goal_revision/record_version) on steer, cancel, pause, resume, and decide_approval endpoints and wrap their transactions with _idem_begin/_idem_end.",
+      "acceptance_criteria": [
+        "Replaying steer/cancel/pause/resume/decide_approval with the same Idempotency-Key and identical body returns the original 200 receipt; a different body with the same key returns 409 IDEMPOTENCY_KEY_REUSED."
+      ],
+      "candidate_campaign": "CAM-RUNTIME-CLOSURE-01",
+      "review_status": "PENDING",
+      "reviewer_ids": [],
+      "audited_commit": "64cc9948cdb4f5ebab8084e2358809a7da663ceb"
+    },
+    {
+      "finding_id": "SPEC-GAP-R3-008",
+      "title": "Tool Registry is a static in-memory dictionary (TOOLS/PROFILE_TOOLS); dynamic versioned provider registry and discovery lifecycle apply only to MCP/capability add-ons",
+      "domain": "R3-runtime",
+      "severity": "P2",
+      "confidence": "CONFIRMED",
+      "requirement_ids": [
+        "TRG-001",
+        "TRG-002",
+        "TRG-004",
+        "TRG-005"
+      ],
+      "specification_status": "ACTIVE_REQUIRED",
+      "implementation_status": "PARTIALLY_IMPLEMENTED",
+      "reachability_status": "PRODUCT_REACHABLE",
+      "verification_status": "INTEGRATION_TESTED",
+      "branch_status": "ON_MAIN",
+      "expected_behavior": "Tool Registry manages versioned tool contracts and provider lifecycle states (REGISTERED/ACTIVE/DEPRECATED/REVOKED) with schema validation, deterministic surface digests, and dynamic discovery without code redeployment.",
+      "actual_behavior": "Core tools are hardcoded in a static Python dictionary TOOLS and static PROFILE_TOOLS in backend/packages/domain/src/aiagent_domain/tools.py:45-595, mirrored by a static STUBS dictionary in backend/packages/runtime/src/aiagent_runtime/agent.py:701-718. Dynamic per-run discovery exists for MCP tools (tool.list_mcp_tools -> make_mcp_tools, agent.py:839-851) and feature-flagged capability tools (list_run_skills, list_run_connectors, list_run_capabilities), but there is no unified DB-backed versioned Tool Registry or provider lifecycle state machine for core tools.",
+      "root_cause": "Core tools were defined statically during STEP 2/3 Python-first vertical slice and later extended ad-hoc with separate RPC discovery methods for MCP, skills, connectors, and next-wave capabilities.",
+      "user_visible_impact": "Core tool definitions, risk classes, and profile allowlists cannot be dynamically deprecated, revoked, or discovered per tenant/workspace without modifying and redeploying backend code.",
+      "specification_evidence": [
+        "docs/03-tools/tool-registry-and-discovery.md:79-107 (Section 4 requirements)",
+        "docs/03-tools/tool-registry-and-discovery.md:213-227 (Section 6.1 Provider lifecycle)"
+      ],
+      "implementation_evidence": [
+        {
+          "file": "backend/packages/domain/src/aiagent_domain/tools.py",
+          "line": 45,
+          "symbol": "TOOLS / PROFILE_TOOLS",
+          "caller": "agent.py:make_tools, model_gateway.py:_admit, tool_gateway.py:_submit_sync",
+          "callee": "static module-level dict"
+        },
+        {
+          "file": "backend/packages/runtime/src/aiagent_runtime/agent.py",
+          "line": 701,
+          "symbol": "STUBS",
+          "caller": "agent.py:make_tools, adapter.py:434-440",
+          "callee": "static dict of @tool functions"
+        }
+      ],
+      "composition_evidence": "model_gateway.py:695 and tool_gateway.py:1641 both read static PROFILE_TOOLS, supplemented by dynamic DB checks for MCP, skills, multimodal, connectors, and next-wave tools.",
+      "test_evidence": [
+        "backend/tests/test_runtime_faults.py:663-671 (verifies tool surface isolation and allowlist enforcement)"
+      ],
+      "reproduction_steps": [
+        "Inspect backend/packages/domain/src/aiagent_domain/tools.py:45-595 and backend/packages/runtime/src/aiagent_runtime/agent.py:701-718."
+      ],
+      "counterevidence": [
+        "MCP tool registration/revocation IS dynamically backed by PostgreSQL via aiagent_api/mcp_registry.py and ToolGateway.list_mcp_tools (tool_gateway.py:1139-1158), and surface_digest() (tools.py:601) computes deterministic digests."
+      ],
+      "existing_prs": [],
+      "external_gates": [],
+      "suggested_remediation": "Unify core, MCP, connector, and capability tool metadata behind a single versioned registry projection with per-tenant/workspace enable/disable/revocation state and a unified discovery endpoint.",
+      "acceptance_criteria": [
+        "Operators can disable/revoke a tool version dynamically without code deployment, and ModelGateway/ToolGateway enforce revocation on the next admission."
+      ],
+      "candidate_campaign": "CAM-RUNTIME-CLOSURE-02",
+      "review_status": "PENDING",
+      "reviewer_ids": [],
+      "audited_commit": "64cc9948cdb4f5ebab8084e2358809a7da663ceb"
+    },
+    {
+      "finding_id": "SPEC-GAP-R3-009",
+      "title": "Model Router Capability metadata omits provenance (observedAt, source, version) and route_rejection_reason does not fail closed on UNVERIFIED capabilities",
+      "domain": "R3-runtime",
+      "severity": "P2",
+      "confidence": "CONFIRMED",
+      "requirement_ids": [
+        "MRT-001",
+        "MRT-003"
+      ],
+      "specification_status": "ACTIVE_REQUIRED",
+      "implementation_status": "PARTIALLY_IMPLEMENTED",
+      "reachability_status": "PRODUCT_REACHABLE",
+      "verification_status": "INTEGRATION_TESTED",
+      "branch_status": "ON_MAIN",
+      "expected_behavior": "Provider capability metadata persists observedAt, source, version, and verification state; unknown or unverified required capabilities fail closed or explicitly downgrade rather than assuming support.",
+      "actual_behavior": "Capability (backend/packages/gateways/src/aiagent_gateways/providers.py:113-130) includes `verified: bool = False` and `verification_status: str = 'UNVERIFIED'`, but lacks `observed_at`, `source`, and `version` fields (unlike RouteRates in router.py:32-33). Furthermore, route_rejection_reason() (router.py:125-170) checks boolean capability flags (cap.tools, cap.structured_output, cap.image, cap.reasoning, cap.streaming) without checking `cap.verified` or `cap.verification_status`, allowing routes with `verified=False` to be selected for tool/structured-output calls.",
+      "root_cause": "Capability verification fields were added for catalog projection (router.py:356-357) without enforcing a fail-closed check in route_rejection_reason or recording provenance timestamps/sources.",
+      "user_visible_impact": "A misconfigured or newly added OpenAI-compatible model route with unverified capability metadata can be dispatched for tool-calling or structured-output runs and fail mid-run at the provider.",
+      "specification_evidence": [
+        "docs/02-runtime/model-router.md:32 (MRT-001: Capability metadata stores observedAt/source/version and verification state)",
+        "docs/02-runtime/model-router.md:34 (MRT-003: Unknown capability fails closed or explicitly downgrades)"
+      ],
+      "implementation_evidence": [
+        {
+          "file": "backend/packages/gateways/src/aiagent_gateways/providers.py",
+          "line": 113,
+          "symbol": "Capability",
+          "caller": "router.py:resolve_route_capability",
+          "callee": "has verified/verification_status, lacks observed_at/source/version"
+        },
+        {
+          "file": "backend/packages/gateways/src/aiagent_gateways/router.py",
+          "line": 125,
+          "symbol": "route_rejection_reason",
+          "caller": "model_gateway.py:_route_rejection (model_gateway.py:577), router.py:project_for_user",
+          "callee": "checks cap.tools/structured_output/image/reasoning/streaming but ignores cap.verified"
+        }
+      ],
+      "composition_evidence": "ModelGateway._admit (model_gateway.py:782) calls _route_rejection -> route_rejection_reason on every model completion admission.",
+      "test_evidence": [
+        "backend/tests/test_wave4_models.py (verifies capability flags, circuit breaker, consent, and rate checks)"
+      ],
+      "reproduction_steps": [
+        "Inspect providers.py:113-130 and router.py:125-170.",
+        "Pass a Route whose Capability has tools=True, verified=False, verification_status='UNVERIFIED' to route_rejection_reason(..., requires_tools=True); observe it returns None (admitted)."
+      ],
+      "counterevidence": [
+        "Model Router DOES concretely implement weighted route ordering, RouteBreaker circuit breaking, capability flag matching, max_context_chars/max_output_tokens bounds, recipient consent checks, optional require_known_rates / require_provider_hard_cap gates, and RouteRates observed_at/source metadata (router.py:23-170)."
+      ],
+      "existing_prs": [],
+      "external_gates": [],
+      "suggested_remediation": "Add observed_at, source, and version fields to Capability, and add a fail-closed check in route_rejection_reason (configurable for dev/fake, mandatory in production) rejecting unverified capabilities for required features.",
+      "acceptance_criteria": [
+        "Capability records include observedAt, source, version, and verification_status in /v1/models catalog output.",
+        "Production routing rejects routes with UNVERIFIED capability when requires_tools or requires_structured_output is True."
+      ],
+      "candidate_campaign": "CAM-RUNTIME-CLOSURE-02",
+      "review_status": "PENDING",
+      "reviewer_ids": [],
+      "audited_commit": "64cc9948cdb4f5ebab8084e2358809a7da663ceb"
+    },
+    {
+      "finding_id": "SPEC-GAP-R3-010",
+      "title": "Dead production attributes and orphaned method on RuntimeWorker (cost_tracer, incarnation_fence, _run_post_task_memory_extraction)",
+      "domain": "R3-runtime",
+      "severity": "P3",
+      "confidence": "CONFIRMED",
+      "requirement_ids": [
+        "CPR-4",
+        "OBS-001"
+      ],
+      "specification_status": "ACTIVE_RECOMMENDED",
+      "implementation_status": "STUB_OR_NOOP",
+      "reachability_status": "INITIALIZED_ONLY",
+      "verification_status": "UNIT_TESTED",
+      "branch_status": "ON_MAIN",
+      "expected_behavior": "Production worker attributes and helper methods should be wired into active execution paths or removed to avoid misleading wiring-audit claims.",
+      "actual_behavior": "RuntimeWorker.__init__ initializes self.cost_tracer = ObservabilityCostTracer() (worker.py:62) and self.incarnation_fence = RestoreIncarnationFence() (worker.py:63) without ever reading or calling them. Additionally, RuntimeWorker._run_post_task_memory_extraction (worker.py:325-445) is defined on RuntimeWorker but has zero callers anywhere in the repository (post-task memory extraction is instead enqueued via outbox_messages topic='memory_extract' inside control.finish_segment at control.py:903-935).",
+      "root_cause": "Incremental refactors moved restore fencing to PostgreSQL (control.claim_run / _stale_reason) and memory extraction to an outbox worker while leaving earlier in-worker attributes and methods behind.",
+      "user_visible_impact": "No direct user breakage (DB-level restore incarnation fencing works properly), but creates maintenance hazard and false-positive wiring signals during audits.",
+      "specification_evidence": [
+        "docs/02-runtime/runtime-host-and-session.md:117-120 (Observability / bounded budget)",
+        "docs/02-runtime/checkpoint-and-recovery.md:38 (CPR-4: stale epoch/incarnation fencing)"
+      ],
+      "implementation_evidence": [
+        {
+          "file": "backend/packages/runtime/src/aiagent_runtime/worker.py",
+          "line": 62,
+          "symbol": "RuntimeWorker.__init__.cost_tracer",
+          "caller": "RuntimeWorker.__init__",
+          "callee": "ObservabilityCostTracer() (never called)"
+        },
+        {
+          "file": "backend/packages/runtime/src/aiagent_runtime/worker.py",
+          "line": 63,
+          "symbol": "RuntimeWorker.__init__.incarnation_fence",
+          "caller": "RuntimeWorker.__init__",
+          "callee": "RestoreIncarnationFence() (never called)"
+        },
+        {
+          "file": "backend/packages/runtime/src/aiagent_runtime/worker.py",
+          "line": 325,
+          "symbol": "RuntimeWorker._run_post_task_memory_extraction",
+          "caller": "none anywhere in backend/",
+          "callee": "dead method"
+        }
+      ],
+      "composition_evidence": "grep across backend/ shows zero call sites for cost_tracer, incarnation_fence, or _run_post_task_memory_extraction on RuntimeWorker.",
+      "test_evidence": [
+        "backend/tests/test_wave8_security_reliability.py:79 (unit-tests RestoreIncarnationFence and ObservabilityCostTracer directly, not via RuntimeWorker)"
+      ],
+      "reproduction_steps": [
+        "Run grep -rnE 'cost_tracer|incarnation_fence|_run_post_task_memory_extraction' backend/"
+      ],
+      "counterevidence": [
+        "PostgreSQL-level restore_incarnation fencing IS actively enforced in worker._stale_reason (worker.py:460-461), control.claim_run (control.py:157-158, 190-191), and control.check_current (control.py:318-322), verified by test_control.py:287."
+      ],
+      "existing_prs": [],
+      "external_gates": [],
+      "suggested_remediation": "Remove dead incarnation_fence and _run_post_task_memory_extraction from RuntimeWorker (or wire cost_tracer into segment completion metrics) and add a lint/CI check preventing unused initialized-only worker attributes.",
+      "acceptance_criteria": [
+        "Every attribute initialized on RuntimeWorker.__init__ is invoked on the production execution path."
+      ],
+      "candidate_campaign": "CAM-RUNTIME-CLOSURE-02",
+      "review_status": "PENDING",
+      "reviewer_ids": [],
+      "audited_commit": "64cc9948cdb4f5ebab8084e2358809a7da663ceb"
+    }
+  ],
+  "verified_implementations": [
+    {
+      "area": "Fenced Run Claim, Lease Epoch, Heartbeat & Restore Incarnation Fence",
+      "requirement_ids": ["CPR-3", "CPR-4", "STR-6"],
+      "entrypoint": "backend/packages/runtime/src/aiagent_runtime/worker.py:920 (main_async) -> RuntimeWorker.handle (worker.py:169)",
+      "implementation_symbols": [
+        "backend/packages/core/src/aiagent_core/control.py:143 (claim_run)",
+        "backend/packages/core/src/aiagent_core/control.py:248 (heartbeat)",
+        "backend/packages/core/src/aiagent_core/control.py:295 (check_current)",
+        "backend/packages/runtime/src/aiagent_runtime/worker.py:447 (_stale_reason)",
+        "backend/packages/runtime/src/aiagent_runtime/worker.py:819 (_heartbeat)"
+      ],
+      "verification_evidence": "backend/tests/test_control.py:79-132,287-301; backend/tests/test_runtime_faults.py:86-95 (PRODUCT_PATH_TESTED with PostgreSQL)"
+    },
+    {
+      "area": "Append-Only Hash-Chained Checkpoint HEAD (CAS) & Fail-Closed LangGraph Derived Cache Rebuild",
+      "requirement_ids": ["CPR-1", "CPR-3", "CPR-4", "CPR-9", "CPR-10"],
+      "entrypoint": "backend/packages/runtime/src/aiagent_runtime/adapter.py:386 (DeepAgentsRuntime.run_segment)",
+      "implementation_symbols": [
+        "backend/packages/core/src/aiagent_core/control.py:451 (append_head)",
+        "backend/packages/core/src/aiagent_core/control.py:637 (verify_head_chain)",
+        "backend/packages/core/src/aiagent_core/control.py:681 (framework_ref / set_framework_ref / discard_framework_ref)",
+        "backend/packages/runtime/src/aiagent_runtime/adapter.py:114 (verify_against_head)",
+        "backend/packages/runtime/src/aiagent_runtime/adapter.py:199 (_settle_pending)",
+        "backend/packages/runtime/src/aiagent_runtime/serde.py:70 (StrictSerializer)"
+      ],
+      "verification_evidence": "backend/tests/test_control.py:168-234; backend/tests/test_runtime_faults.py:189-252 (PRODUCT_PATH_TESTED with fault injection and PostgreSQL)"
+    },
+    {
+      "area": "Cancel, Pause, Resume & Goal Revision Steer Control Plane",
+      "requirement_ids": ["STR-2", "STR-3", "STR-4", "STR-5", "STR-6", "STR-7", "STR-10"],
+      "entrypoint": "backend/packages/api/src/aiagent_api/app.py:1233-1248 -> aiagent_core/commands.py",
+      "implementation_symbols": [
+        "backend/packages/core/src/aiagent_core/commands.py:335 (steer)",
+        "backend/packages/core/src/aiagent_core/commands.py:427 (cancel)",
+        "backend/packages/core/src/aiagent_core/commands.py:485 (pause)",
+        "backend/packages/core/src/aiagent_core/commands.py:519 (resume)",
+        "backend/packages/core/src/aiagent_core/control.py:353 (settle_stopped)",
+        "backend/packages/core/src/aiagent_core/control.py:787 (finish_segment)"
+      ],
+      "verification_evidence": "backend/tests/test_control.py:133-167,302-400; backend/tests/test_runtime_faults.py:154-188,605-662; backend/tests/test_runtime_pause_revocation.py:68-210 (PRODUCT_PATH_TESTED)"
+    },
+    {
+      "area": "Tool Execution Gateway, Owner Approval Binding & Durable Side-Effect Ledger (UNKNOWN Barrier)",
+      "requirement_ids": ["CPR-2", "CPR-5", "CPR-6", "CPR-7"],
+      "entrypoint": "backend/packages/gateways/src/aiagent_gateways/servers.py:224 (build_tool_server) -> tool_gateway.py:1181 (submit); app.py:1250 -> commands.decide_approval",
+      "implementation_symbols": [
+        "backend/packages/gateways/src/aiagent_gateways/tool_gateway.py:1458 (_submit_sync)",
+        "backend/packages/gateways/src/aiagent_gateways/tool_gateway.py:1883 (_final_admission)",
+        "backend/packages/gateways/src/aiagent_gateways/tool_gateway.py:1992 (_dispatch)",
+        "backend/packages/core/src/aiagent_core/commands.py:555 (decide_approval)"
+      ],
+      "verification_evidence": "backend/tests/test_runtime_faults.py:96-188,253-428,553-565 (PRODUCT_PATH_TESTED with SIGKILL fault injection)"
+    },
+    {
+      "area": "Model Gateway Admission, Weighted Routing, Circuit Breaker, Recipient Consent & Token/Call/Micro-USD Budget Reservation",
+      "requirement_ids": ["BDG-001", "BDG-002", "BDG-004", "BDG-005", "BDG-009", "BDG-012", "MRT-002", "MRT-004", "MRT-005", "MRT-009", "MRT-010", "MRT-012"],
+      "entrypoint": "backend/packages/gateways/src/aiagent_gateways/servers.py:45 (build_model_server) -> model_gateway.py:972 (complete)",
+      "implementation_symbols": [
+        "backend/packages/gateways/src/aiagent_gateways/router.py:24 (RouteRates)",
+        "backend/packages/gateways/src/aiagent_gateways/router.py:66 (RouteBreaker)",
+        "backend/packages/gateways/src/aiagent_gateways/router.py:107 (select_ordered_routes)",
+        "backend/packages/gateways/src/aiagent_gateways/router.py:125 (route_rejection_reason)",
+        "backend/packages/gateways/src/aiagent_gateways/model_gateway.py:615 (_cost_budget_exceeded)",
+        "backend/packages/gateways/src/aiagent_gateways/model_gateway.py:670 (_admit)"
+      ],
+      "verification_evidence": "backend/tests/test_wave4_models.py; backend/tests/test_runtime_faults.py:54-68,566-590 (PRODUCT_PATH_TESTED)"
+    },
+    {
+      "area": "DeepAgents Process Isolation, No-Credential Runtime & Grounded Internal Result Admission",
+      "requirement_ids": ["SUB-003"],
+      "entrypoint": "backend/packages/runtime/src/aiagent_runtime/agent.py:913 (build_graph)",
+      "implementation_symbols": [
+        "backend/packages/runtime/src/aiagent_runtime/agent.py:76 (register_harness_profile disabling general_purpose_subagent)",
+        "backend/packages/runtime/src/aiagent_runtime/agent.py:273 (GatewayChatModel)",
+        "backend/packages/runtime/src/aiagent_runtime/agent.py:854 (InternalResultAdmission)",
+        "backend/packages/gateways/src/aiagent_gateways/tool_gateway.py:2440 (record_internal)"
+      ],
+      "verification_evidence": "backend/tests/test_runtime_faults.py:429-534,663-671 (PRODUCT_PATH_TESTED)"
+    },
+    {
+      "area": "Opt-In Server-Side Context Compaction (Raw-First Durability, Exact-Quote Polarity Audit, Tombstone Check, HEAD CAS)",
+      "requirement_ids": ["CTX-003", "CTX-006", "CTX-007", "CTX-009", "CTX-010", "CTX-011"],
+      "entrypoint": "backend/packages/runtime/src/aiagent_runtime/adapter.py:421-423 -> model.context_compact RPC -> model_gateway.py:1194 (compact_context)",
+      "implementation_symbols": [
+        "backend/packages/context/src/aiagent_context/compaction.py:157 (audit_proposal)",
+        "backend/packages/context/src/aiagent_context/compaction.py:276 (ContextService.compact / check_dispatch / dispatch_with_overflow_limit)",
+        "backend/packages/gateways/src/aiagent_gateways/model_gateway.py:1194 (compact_context)",
+        "backend/packages/gateways/src/aiagent_gateways/context_policy.py:32 (resolve_policy)"
+      ],
+      "verification_evidence": "backend/tests/test_context_worker_e2e.py:155-430; backend/tests/test_context_integration.py (PRODUCT_PATH_TESTED)"
+    },
+    {
+      "area": "Isolated Single-Step Sandbox Execution Supervisor (Signed Grants, Landlock, Namespaces, RLIMITs, Output/Timeout Kill)",
+      "requirement_ids": ["P0-4", "P0-6"],
+      "entrypoint": "backend/packages/sandbox/src/aiagent_sandbox/supervisor.py (python -m aiagent_sandbox.supervisor)",
+      "implementation_symbols": [
+        "backend/packages/sandbox/src/aiagent_sandbox/supervisor.py:152 (_bounded_output)",
+        "backend/packages/sandbox/src/aiagent_sandbox/supervisor.py:192 (_run_with_revocation)",
+        "backend/packages/sandbox/src/aiagent_sandbox/grant.py",
+        "backend/packages/sandbox/src/aiagent_sandbox/landlock.py",
+        "backend/packages/sandbox/src/aiagent_sandbox/docker_lifecycle.py"
+      ],
+      "verification_evidence": "backend/packages/sandbox/tests/test_git_worker_rpc.py; backend/packages/sandbox/tests/test_git_journal_integration.py"
+    },
+    {
+      "area": "DB-Verified Persistent Goal Settlement & SIGKILL Orphan Reconciliation",
+      "requirement_ids": ["BDG-004", "BDG-012"],
+      "entrypoint": "backend/packages/runtime/src/aiagent_runtime/worker.py:73 (_maybe_reconcile_goals) & 777 (_finish)",
+      "implementation_symbols": [
+        "backend/packages/runtime/src/aiagent_runtime/worker.py:473 (_settle_persistent_goal_verified)",
+        "backend/packages/runtime/src/aiagent_runtime/worker.py:725 (reconcile_pending_goal_settlements)"
+      ],
+      "verification_evidence": "Called on worker startup/loop and terminal segment completion; enforces 5-state cost summary and atomic reservation release."
+    }
+  ],
+  "dead_code_candidates": [
+    {
+      "file": "backend/packages/runtime/src/aiagent_runtime/worker.py",
+      "line": 68,
+      "symbol": "RuntimeWorker._plan_cls",
+      "reason": "Assigned tuple (GoalSpec, PlanStep, ExecutionPlan) in __init__; zero references anywhere in codebase."
+    },
+    {
+      "file": "backend/packages/runtime/src/aiagent_runtime/worker.py",
+      "line": 69,
+      "symbol": "RuntimeWorker._pipeline_cls",
+      "reason": "Assigned tuple (PipelineStep, PipelineCheckpoint, SandboxToolPipeline) in __init__; zero references anywhere in codebase."
+    },
+    {
+      "file": "backend/packages/runtime/src/aiagent_runtime/worker.py",
+      "line": 64,
+      "symbol": "RuntimeWorker.result_verifier",
+      "reason": "Instantiated ResultVerifier() in __init__; .verify() is never called in production."
+    },
+    {
+      "file": "backend/packages/runtime/src/aiagent_runtime/worker.py",
+      "line": 66,
+      "symbol": "RuntimeWorker.loop_guard",
+      "reason": "Instantiated ExplorationLoopGuard() in __init__; .record_and_check() is never called in production."
+    },
+    {
+      "file": "backend/packages/runtime/src/aiagent_runtime/worker.py",
+      "line": 67,
+      "symbol": "RuntimeWorker.subagent_coordinator",
+      "reason": "Instantiated SubagentCoordinator(parent_allowed_tools=frozenset()) in __init__; never invoked in production."
+    },
+    {
+      "file": "backend/packages/runtime/src/aiagent_runtime/worker.py",
+      "line": 62,
+      "symbol": "RuntimeWorker.cost_tracer",
+      "reason": "Instantiated ObservabilityCostTracer() in __init__; never read or called in worker.py."
+    },
+    {
+      "file": "backend/packages/runtime/src/aiagent_runtime/worker.py",
+      "line": 63,
+      "symbol": "RuntimeWorker.incarnation_fence",
+      "reason": "Instantiated RestoreIncarnationFence() in __init__; never read or called (DB restore_incarnation is used instead)."
+    },
+    {
+      "file": "backend/packages/runtime/src/aiagent_runtime/worker.py",
+      "line": 325,
+      "symbol": "RuntimeWorker._run_post_task_memory_extraction",
+      "reason": "120-line async method defined on RuntimeWorker with zero callers anywhere in backend/."
+    },
+    {
+      "file": "backend/packages/runtime/src/aiagent_runtime/middleware.py",
+      "line": 51,
+      "symbol": "PolicyGuardMiddleware",
+      "reason": "Never imported or registered in any production module; unit-tested only."
+    }
+  ],
+  "test_integrity_notes": [
+    {
+      "file": "backend/packages/runtime/tests/test_wave1_runtime_completion.py",
+      "classification": "UNIT_ONLY_UNWIRED_MODULES",
+      "details": "Tests planner.py (BE-01), subagent.py (BE-02), outcome_check.py (BE-03), middleware.py (BE-06), and pipelines.py (BE-07) in isolation with synthetic in-memory objects and mock callbacks. None of these tests exercise RuntimeWorker, DeepAgentsRuntime, ToolGateway, ModelGateway, or PostgreSQL; consequently, they passed even though 5 of 6 components are dead/initialized-only in production and the 6th (MiddlewareChain) is a production no-op."
+    },
+    {
+      "file": "backend/tests/test_wave9_e2e_acceptance.py",
+      "classification": "COMPONENT_MISNAMED_AS_E2E",
+      "details": "File name implies E2E acceptance, though line 1 now carries a reclassification comment ('Reclassified as COMPONENT in R1-G'). test_e2e_01_general_web_research and test_e2e_12..15 instantiate GoalSpec, ExecutionPlan, ResultVerifier, and SandboxToolPipeline directly in memory with mock lambdas and zero composition-root/DB/RPC wiring."
+    },
+    {
+      "file": "backend/tests/test_runtime_faults.py",
+      "classification": "GENUINE_PRODUCT_PATH_E2E",
+      "details": "Exercises real multi-process Stack (FastAPI API + PostgreSQL + ModelGateway + ToolGateway + RuntimeWorker + DeepAgentsRuntime) with SIGKILL fault injection across T01..T17 (claim fencing, approval binding, steer invalidation, checkpoint rebuild, UNKNOWN side-effect barrier, subagent researcher stream admission, and DeepAgents summarization). High test integrity for the core STEP 2/3 runtime slice."
+    },
+    {
+      "file": "backend/tests/test_control.py",
+      "classification": "GENUINE_DB_INTEGRATION",
+      "details": "Exercises real PostgreSQL transactions, RLS/tenant isolation, CAS head chains, lease fencing, restore incarnation fencing, and cancel/pause/resume/steer state transitions."
+    },
+    {
+      "file": "backend/tests/test_context_worker_e2e.py",
+      "classification": "GENUINE_PRODUCT_PATH_E2E",
+      "details": "Exercises real RuntimeWorker + ModelGateway + PostgreSQL opt-in Context Policy compaction, memory consent withdrawal, stale context rejection, and UNKNOWN dispatch barrier."
+    }
+  ]
+}

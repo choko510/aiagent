@@ -1,0 +1,159 @@
+{
+  "audit_id": "SPEC-AUDIT-01-R13-NOOP-PLACEHOLDERS",
+  "audited_commit": "64cc9948cdb4f5ebab8084e2358809a7da663ceb",
+  "audited_branch": "audit/spec-to-product-exhaustive",
+  "audit_timestamp_utc": "2026-12-10T17:32:00Z",
+  "summary": {
+    "verified_production_noops": 5,
+    "verified_production_mock_fallbacks": 1,
+    "verified_production_hard_disabled_subsystems": 15,
+    "false_positives_filtered_out": [
+      "HTML input placeholder='...' attributes in client-ui-rs (98 hits filtered)",
+      "Windows Win32 GetOverlappedResult dummy out-param in device-client/crates/device-exec (4 hits filtered)",
+      "PPTX XML slide placeholder parser in aiagent_multimodal/parsers/pptx.py (5 hits filtered)",
+      "psycopg sql.Placeholder() in aiagent_core/ops.py (1 hit filtered)",
+      "Intentional fault-injection test crash hooks in notifications.py and app.py (3 hits filtered)",
+      "Legitimate async-only LangChain _generate/_run NotImplementedError overrides in agent.py (2 hits filtered)"
+    ]
+  },
+  "production_noops_and_self_referential_checks": [
+    {
+      "id": "NOOP-001",
+      "pattern": "SELF_REFERENTIAL_COMPARISON_AND_MISSING_ATTR",
+      "severity": "P1",
+      "file": "backend/packages/development/src/aiagent_development/orchestrator.py",
+      "lines": "661-683",
+      "symbol": "AutonomousDevelopmentOrchestrator._apply_perf_guard",
+      "evidence": "Lines 670-674 call perf_guard.evaluate(baseline_ms=measured_ms, candidate_ms=measured_ms, ...), comparing measured_ms against itself (always 0.00% delta). Furthermore, line 665 reads getattr(t, 'duration_ms', None) on TestExecutionRecord which has no duration_ms field, so len(measured_ms) < 2 always returns early at line 669.",
+      "historical_claim": "R7-05 (r7-execution-closure-evidence.md:15) claimed: 'measured perf_guard.evaluate(...) via _apply_perf_guard'."
+    },
+    {
+      "id": "NOOP-002",
+      "pattern": "WRONG_INPUT_AND_DISCARDED_RETURN",
+      "severity": "P1",
+      "file": "backend/packages/artifact_generation/src/aiagent_artifact_generation/service.py",
+      "lines": "276-286",
+      "symbol": "ArtifactGenerationService.generate (_inspect_and_repair hook)",
+      "evidence": "Line 278 computes _summary_pages = [str(getattr(worker_res.inspection, 'summary', None) or request.format)]. Because worker_res.inspection has no 'summary' attribute, it always passes [request.format] (e.g. ['pdf']) instead of rendered page text, and line 279 discards _repaired_pages while line 287 stores unmodified worker_res.content.",
+      "historical_claim": "R7-05 (r7-execution-closure-evidence.md:15) claimed: 'Wired actual inspect_and_repair_artifact (failing closed on QUALITY_CHECK_FAILED)'."
+    },
+    {
+      "id": "NOOP-003",
+      "pattern": "ZERO_BUDGET_MIDDLEWARE_NOOP",
+      "severity": "P1",
+      "file": "backend/packages/runtime/src/aiagent_runtime/worker.py",
+      "lines": "242-249",
+      "symbol": "RuntimeWorker.handle (middleware_chain.run)",
+      "evidence": "Constructs MiddlewareContext(run_id=claim.run_id, tenant_id=claim.tenant_id, phase=MiddlewarePhase.BEFORE_PLAN) without setting budget_micro_usd or spent_micro_usd (both default to 0), so BudgetGuardMiddleware always allows execution and never enforces run budgets.",
+      "historical_claim": "R6-C C-01 (r6-residual-closure-evidence.md:13) claimed: 'MiddlewareChain (BEFORE_PLAN) invoked in RuntimeWorker.handle'."
+    },
+    {
+      "id": "NOOP-004",
+      "pattern": "ARITHMETIC_ONLY_EVALUATION_STUB",
+      "severity": "P1",
+      "file": "backend/packages/skills/src/aiagent_skills/self_improvement.py",
+      "lines": "114-152",
+      "symbol": "SelfImprovingSkillEngine.evaluate_candidate",
+      "evidence": "Performs only learned_quality >= baseline_quality and percentage arithmetic on caller-supplied floats/ints with zero replay, zero fixtures, and zero regression execution.",
+      "historical_claim": "BE-15 claimed completed via unit tests passing hardcoded numbers (0.95 vs 0.90)."
+    },
+    {
+      "id": "NOOP-005",
+      "pattern": "NON_EXECUTING_PG_REPLAY_STUB",
+      "severity": "P1",
+      "file": "backend/packages/browser/src/aiagent_browser/service.py",
+      "lines": "777-807",
+      "symbol": "BrowserSessionService.replay_learned_action_pg",
+      "evidence": "Only fetches a row from agent.learned_browser_actions, checks string equality on dom_fingerprint, and returns {'status': 'REPLAY_READY', 'steps': ...} without executing any browser action, checking RunSessionFence, enforcing READ_ONLY_ACTIONS/FORBIDDEN_REPLAY_ACTIONS, or re-authorizing via ToolGateway.",
+      "historical_claim": "R7-07 (r7-execution-closure-evidence.md:17) claimed closure of learned browser action persistence and replay."
+    }
+  ],
+  "production_mock_fallbacks": [
+    {
+      "id": "MOCK-FALLBACK-001",
+      "severity": "P1",
+      "file": "backend/packages/gateways/src/aiagent_gateways/executors.py",
+      "lines": "331-345",
+      "symbol": "default_executors",
+      "evidence": "When AIAGENT_SEARCH_URL is unset, default_executors() silently assigns search_exec = MockSearchExecutor() under 'mock_search' even when AIAGENT_PROFILE=production, returning synthetic fake search results to production agents instead of failing closed.",
+      "domain_ref": "R5 (SPEC-GAP-R5-001)"
+    }
+  ],
+  "permanently_disabled_production_feature_flags": [
+    {
+      "code": "ARTGEN_PRODUCTION_DISABLED",
+      "file": "backend/packages/artifact_generation/src/aiagent_artifact_generation/contracts.py:92",
+      "subsystem": "Artifact Generation (PDF/PPTX/XLSX/DOCX)"
+    },
+    {
+      "code": "BROWSER_LIVE_OBSERVE_PRODUCTION_DISABLED",
+      "file": "backend/packages/browser/src/aiagent_browser/live_observe.py:41",
+      "subsystem": "Browser Live Observation"
+    },
+    {
+      "code": "CHANGE_INTELLIGENCE_PRODUCTION_DISABLED",
+      "file": "backend/packages/api/src/aiagent_api/change_routes.py:38",
+      "subsystem": "Change Intelligence"
+    },
+    {
+      "code": "CONNECTORS_PRODUCTION_DISABLED",
+      "file": "backend/packages/connectors/src/aiagent_connectors/service.py:58",
+      "subsystem": "External Connectors (Gmail/Calendar/X/Amazon/Hotel/etc.)"
+    },
+    {
+      "code": "DEVICE_PRODUCTION_DISABLED",
+      "file": "backend/packages/gateways/src/aiagent_gateways/device_executor.py:97",
+      "subsystem": "Local Device Execution & Pairing"
+    },
+    {
+      "code": "EVENT_INGESTION_PRODUCTION_DISABLED",
+      "file": "backend/packages/event_ingestion/src/aiagent_event_ingestion/contracts.py:111",
+      "subsystem": "External Event Ingestion"
+    },
+    {
+      "code": "INTELLIGENCE_PRODUCTION_DISABLED",
+      "file": "backend/packages/intelligence/src/aiagent_intelligence/contracts.py:114",
+      "subsystem": "Opportunity Radar / Intelligence"
+    },
+    {
+      "code": "MARKETPLACE_PRODUCTION_DISABLED",
+      "file": "backend/packages/api/src/aiagent_api/marketplace_routes.py:100",
+      "subsystem": "Extension Marketplace"
+    },
+    {
+      "code": "MCP_VAULT_PRODUCTION_DISABLED",
+      "file": "backend/packages/api/src/aiagent_api/mcp_registry.py:230",
+      "subsystem": "MCP Credential Vault & External MCP"
+    },
+    {
+      "code": "MMI_PRODUCTION_DISABLED",
+      "file": "backend/packages/multimodal/src/aiagent_multimodal/limits.py:24",
+      "subsystem": "Multimodal Ingestion"
+    },
+    {
+      "code": "PRODUCTION_DEVELOPMENT_DISABLED",
+      "file": "backend/packages/runtime/src/aiagent_runtime/adapter.py:391",
+      "subsystem": "Autonomous Software Factory / Development Cycles"
+    },
+    {
+      "code": "WATCH_AUTO_DISPATCH_PRODUCTION_DISABLED",
+      "file": "backend/packages/automation/src/aiagent_automation/watch_runner.py:74",
+      "subsystem": "Watch Auto-Dispatch"
+    },
+    {
+      "code": "WEB_EXTRACTION_PRODUCTION_DISABLED",
+      "file": "backend/packages/web_extraction/src/aiagent_web_extraction/service.py:54",
+      "subsystem": "Web Extraction Engine"
+    },
+    {
+      "code": "MEMORY_SEMANTIC_PRODUCTION_DISABLED",
+      "file": "backend/packages/core/src/aiagent_core/config.py:753",
+      "subsystem": "Semantic Memory (conditional opt-in exists via 16-condition ProductionMem0ActivationContext)"
+    },
+    {
+      "code": "MEMORY_AUTOSAVE_PRODUCTION_DISABLED",
+      "file": "backend/packages/core/src/aiagent_core/config.py:792",
+      "subsystem": "Memory Autosave (conditional opt-in exists via AIAGENT_MEMORY_AUTOSAVE_OPT_IN=1)"
+    }
+  ]
+}

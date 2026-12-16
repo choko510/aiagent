@@ -1,0 +1,96 @@
+{
+  "reviewer_id": "reviewer-a",
+  "audited_commit": "64cc9948cdb4f5ebab8084e2358809a7da663ceb",
+  "reproductions": [
+    {
+      "repro_id": "REPRO-A-01",
+      "finding_id": "SPEC-GAP-0015",
+      "description": "Verify BudgetGuardMiddleware unconditionally returns allow=True when budget_micro_usd=None (matching worker.py:242-247)",
+      "command": "python3 -c \"import asyncio, importlib.util, sys; spec=importlib.util.spec_from_file_location('mw','backend/packages/runtime/src/aiagent_runtime/middleware.py'); m=importlib.util.module_from_spec(spec); sys.modules['mw']=m; spec.loader.exec_module(m); ctx=m.MiddlewareContext(run_id='r1', tenant_id='ten1', phase=m.MiddlewarePhase.BEFORE_PLAN); d=asyncio.run(m.MiddlewareChain([m.BudgetGuardMiddleware()]).run(ctx)); print('ctx.budget_micro_usd=', ctx.budget_micro_usd, 'decision=', d)\"",
+      "exit_code": 0,
+      "stdout": "ctx.budget_micro_usd= None decision= MiddlewareDecision(allow=True, middleware_name='chain', reason='', mutations={})",
+      "stderr": ""
+    },
+    {
+      "repro_id": "REPRO-A-02",
+      "finding_id": "SPEC-GAP-0013",
+      "description": "Verify RuntimeWorker._plan_cls, loop_guard, result_verifier, _pipeline_cls, subagent_coordinator have 0 production invocations",
+      "command": "grep -rnE '_plan_cls|_pipeline_cls|loop_guard|result_verifier|subagent_coordinator' backend/packages/runtime/src/aiagent_runtime/worker.py",
+      "exit_code": 0,
+      "stdout": "64:        self.result_verifier = ResultVerifier()\n66:        self.loop_guard = ExplorationLoopGuard()\n67:        self.subagent_coordinator = SubagentCoordinator(parent_allowed_tools=frozenset(), limits=SubagentLimits())\n68:        self._plan_cls = (GoalSpec, PlanStep, ExecutionPlan)\n69:        self._pipeline_cls = (PipelineStep, PipelineCheckpoint, SandboxToolPipeline)",
+      "stderr": ""
+    },
+    {
+      "repro_id": "REPRO-A-03",
+      "finding_id": "SPEC-GAP-0023",
+      "description": "Verify SelfImprovingSkillEngine stores candidates in an in-memory dict with trivial numeric comparison",
+      "command": "PYTHONPATH=backend/packages/skills/src python3 -c \"import inspect; from aiagent_skills.self_improvement import SelfImprovingSkillEngine; e=SelfImprovingSkillEngine(); print('attrs:', list(e.__dict__.keys())); print('methods:', [m for m in dir(e) if not m.startswith('_')])\"",
+      "exit_code": 0,
+      "stdout": "attrs: ['_candidates', '_active_by_name', '_revoked_digests', '_seq']\nmethods: ['approve_and_release', 'evaluate_candidate', 'extract_candidate', 'is_revoked', 'revoke_and_rollback']",
+      "stderr": ""
+    },
+    {
+      "repro_id": "REPRO-A-04",
+      "finding_id": "SPEC-GAP-0026",
+      "description": "Verify BoundedHookDispatcher has 0 registration/dispatch callers in production packages",
+      "command": "grep -rnE 'BoundedHookDispatcher|\\.hooks\\.' backend/packages/",
+      "exit_code": 0,
+      "stdout": "backend/packages/memory/tests/test_wave2_learning_completion.py:24:    BoundedHookDispatcher,\nbackend/packages/memory/tests/test_wave2_learning_completion.py:226:    dispatcher = BoundedHookDispatcher(max_depth=2, max_events=5)\nbackend/packages/skills/src/aiagent_skills/registry.py:69:from .self_improvement import BoundedHookDispatcher, SelfImprovingSkillEngine\nbackend/packages/skills/src/aiagent_skills/registry.py:363:        self.hooks = BoundedHookDispatcher()\nbackend/packages/skills/src/aiagent_skills/self_improvement.py:185:class BoundedHookDispatcher:",
+      "stderr": "grep: backend/packages/skills/src/aiagent_skills/__pycache__/self_improvement.cpython-311.pyc: binary file matches"
+    },
+    {
+      "repro_id": "REPRO-A-05",
+      "finding_id": "SPEC-GAP-0055",
+      "description": "Verify SearchFetchRadarAdapter only returns pre-populated in-memory records and performs no live search/fetch",
+      "command": "grep -n -A 20 'class SearchFetchRadarAdapter' backend/packages/intelligence/src/aiagent_intelligence/opportunity_radar.py",
+      "exit_code": 0,
+      "stdout": "103:class SearchFetchRadarAdapter:\n104-    \"\"\"Real input path wrapping existing search / http_fetch structured payloads into SourceRecords.\"\"\"\n105-\n106-    def __init__(\n107-        self,\n108-        *,\n109-        search_payloads: dict[str, dict[str, Any]] | None = None,\n110-        fetch_payloads: dict[str, dict[str, Any]] | None = None,\n111-        records_by_slot_query: dict[str, list[SourceRecord]] | None = None,\n112-    ) -> None:\n113-        self.search_payloads = search_payloads or {}\n114-        self.fetch_payloads = fetch_payloads or {}\n115-        self.records_by_slot_query = records_by_slot_query or {}\n116-\n117-    def fetch_slot(self, slot: DiscoverySlot, *, principal: Principal, max_items: int) -> list[SourceRecord]:\n118-        out: list[SourceRecord] = []\n119-        if slot.query in self.records_by_slot_query:\n120-            for rec in self.records_by_slot_query[slot.query][:max_items]:\n121-                rec.assert_principal(principal)\n122-                out.append(rec)\n123-        if slot.query in self.search_payloads:",
+      "stderr": ""
+    },
+    {
+      "repro_id": "REPRO-A-06",
+      "finding_id": "SPEC-GAP-0059",
+      "description": "Verify EventWorkerSupervisor.connector_pollers is never populated in any composition root",
+      "command": "grep -rn 'connector_pollers\\|EventWorkerSupervisor' backend/packages/",
+      "exit_code": 0,
+      "stdout": "backend/packages/api/src/aiagent_api/app.py:613:                EventWorkerSupervisor,\nbackend/packages/api/src/aiagent_api/app.py:624:                    event_supervisor = EventWorkerSupervisor(\nbackend/packages/api/src/aiagent_api/app.py:634:                    event_supervisor = EventWorkerSupervisor(\nbackend/packages/api/src/aiagent_api/event_routes.py:31:from aiagent_event_ingestion.service_worker import EventWorkerSupervisor, read_worker_health\nbackend/packages/api/src/aiagent_api/event_routes.py:110:    worker_supervisor_getter: Callable[[], EventWorkerSupervisor | None] | None = None,\nbackend/packages/core/src/aiagent_core/relay_main.py:32:    \"\"\"Lazily construct WatchRunner and EventWorkerSupervisor when feature flags are enabled (non-prod).\"\"\"\nbackend/packages/core/src/aiagent_core/relay_main.py:68:                EventWorkerSupervisor,\nbackend/packages/core/src/aiagent_core/relay_main.py:77:                event_supervisor = EventWorkerSupervisor(\nbackend/packages/event_ingestion/src/aiagent_event_ingestion/__init__.py:53:from .service_worker import EventWorkerSupervisor, WorkerHealthSnapshot, WorkerMode, read_worker_health\nbackend/packages/event_ingestion/src/aiagent_e",
+      "stderr": ""
+    },
+    {
+      "repro_id": "REPRO-A-07",
+      "finding_id": "SPEC-GAP-0060",
+      "description": "Verify CampaignController.admit_cycle and complete_cycle have 0 callers outside tests",
+      "command": "grep -rnE 'admit_cycle|complete_cycle' backend/packages/*/src/",
+      "exit_code": 0,
+      "stdout": "backend/packages/automation/src/aiagent_automation/campaign.py:572:    def admit_cycle(self, campaign_id: str, cycle_id: str, expected_control_version: int) -> bool:\nbackend/packages/automation/src/aiagent_automation/campaign.py:677:    def complete_cycle(",
+      "stderr": ""
+    },
+    {
+      "repro_id": "REPRO-A-08",
+      "finding_id": "SPEC-GAP-0107",
+      "description": "Verify AIAGENT_FAULT triggers os._exit(137) across 4 core services with zero production profile guard",
+      "command": "grep -rn -A 2 'AIAGENT_FAULT' backend/packages/*/src/",
+      "exit_code": 0,
+      "stdout": "backend/packages/core/src/aiagent_core/relay.py:29:    if point in os.environ.get(\"AIAGENT_FAULT\", \"\").split(\",\"):\nbackend/packages/core/src/aiagent_core/relay.py-30-        os._exit(137)\nbackend/packages/core/src/aiagent_core/relay.py-31-\n--\nbackend/packages/gateways/src/aiagent_gateways/model_gateway.py:185:    if point in os.environ.get(\"AIAGENT_FAULT\", \"\").split(\",\"):\nbackend/packages/gateways/src/aiagent_gateways/model_gateway.py-186-        os._exit(137)\nbackend/packages/gateways/src/aiagent_gateways/model_gateway.py-187-\n--\nbackend/packages/gateways/src/aiagent_gateways/tool_gateway.py:90:    if point in os.environ.get(\"AIAGENT_FAULT\", \"\").split(\",\"):\nbackend/packages/gateways/src/aiagent_gateways/tool_gateway.py-91-        os._exit(137)\nbackend/packages/gateways/src/aiagent_gateways/tool_gateway.py-92-\n--\nbackend/packages/runtime/src/aiagent_runtime/agent.py:82:    \"\"\"Fault injection: abrupt process death (like SIGKILL/OOM) at a named point. AIAGENT_FAULT=p1,p2.\"\"\"\nbackend/packages/runtime/src/aiagent_runtime/agent.py:83:    if point in os.environ.get(\"AIAGENT_FAULT\", \"\").split(\",\"):\nbackend/packages/runtime/src/aiagent_runtime/agent.py-84-        os._exit(137)\nbackend/pack",
+      "stderr": ""
+    },
+    {
+      "repro_id": "REPRO-A-09",
+      "finding_id": "SPEC-GAP-0103",
+      "description": "Verify ModelGateway._cost_budget_exceeded fails open (returns False) when model pricing rate is None",
+      "command": "sed -n '624,634p' backend/packages/gateways/src/aiagent_gateways/model_gateway.py",
+      "exit_code": 0,
+      "stdout": "limits = [x for x in (self.run_micro_usd_limit, run_max_cost_micro_usd) if x is not None]\n        effective_run_limit = min(limits) if limits else None\n        if effective_run_limit is None and self.daily_micro_usd_limit is None:\n            return False\n        rate = self.catalog.resolve_rate(req.model, route, self.route_rates)\n        if rate is None:\n            return False\n        out_bound = self._effective_output_bound(req)\n        in_est = max(0, est_tokens - out_bound)\n        est_cost = rate.estimate_micro_usd(in_est, out_bound) or 0",
+      "stderr": ""
+    },
+    {
+      "repro_id": "REPRO-A-10",
+      "finding_id": "SPEC-GAP-0005",
+      "description": "Verify deploy/docker/Dockerfile and deploy/compose/compose.yaml omit tesseract, pdfplumber extra, and rust-web-dist",
+      "command": "grep -rnE 'tesseract|pdfplumber|--extra|rust-web' deploy/docker/Dockerfile deploy/docker/build.sh deploy/compose/compose.yaml || echo 'ZERO_MATCHES'",
+      "exit_code": 0,
+      "stdout": "ZERO_MATCHES",
+      "stderr": ""
+    }
+  ]
+}

@@ -1,0 +1,374 @@
+{
+  "campaign_id": "SPEC-AUDIT-01",
+  "audited_commit": "64cc9948cdb4f5ebab8084e2358809a7da663ceb",
+  "generated_at_utc": "2026-12-10T17:47:20.556346+00:00",
+  "total_external_gates": 52,
+  "gates": [
+    {
+      "gate_id": "EXT-GATE-R10-01",
+      "platform": "Windows 11 Desktop",
+      "description": "Physical Windows 11 x64 interactive GUI acceptance (MS-IME composition, DPI 125-200%, clipboard, drag-drop upload, Credential Manager persistence, Authenticode signing).",
+      "runbook": "docs/08-interfaces/rust-mobile-progress/external-acceptance-runbook.md#1",
+      "source_domain": "R10-client-customization",
+      "reason": "Physical Windows 11 x64 interactive GUI acceptance (MS-IME composition, DPI 125-200%, clipboard, drag-drop upload, Credential Manager persistence, Authenticode signing)."
+    },
+    {
+      "gate_id": "EXT-GATE-R10-02",
+      "platform": "macOS / iOS",
+      "description": "macOS 15 + Xcode 16 XCFramework build & link (aarch64-apple-ios + sim), xcodebuild test on iOS Simulator, physical iPhone E2E (URLSession TLS, Keychain, WKWebView IME, background teardown), TestFlight/App Store signing.",
+      "runbook": "docs/08-interfaces/rust-mobile-progress/external-acceptance-runbook.md#2",
+      "source_domain": "R10-client-customization",
+      "reason": "macOS 15 + Xcode 16 XCFramework build & link (aarch64-apple-ios + sim), xcodebuild test on iOS Simulator, physical iPhone E2E (URLSession TLS, Keychain, WKWebView IME, background teardown), TestFlight/App Store signing."
+    },
+    {
+      "gate_id": "EXT-GATE-R10-03",
+      "platform": "Android",
+      "description": "Physical Android device (API 33+/34+) or KVM Emulator E2E (touch >=48dp, Keystore, background wipe, JNI stability), release keystore signed AAB/APK, Google Play review.",
+      "runbook": "docs/08-interfaces/rust-mobile-progress/external-acceptance-runbook.md#3",
+      "source_domain": "R10-client-customization",
+      "reason": "Physical Android device (API 33+/34+) or KVM Emulator E2E (touch >=48dp, Keystore, background wipe, JNI stability), release keystore signed AAB/APK, Google Play review."
+    },
+    {
+      "gate_id": "EXT-GATE-R10-04",
+      "platform": "Full-Stack Docker",
+      "description": "Docker Compose full-stack integration (#169 + #171) with PG15 migration 0066 and live LLM studio_invoker + capability adapters.",
+      "runbook": "docs/08-interfaces/customization-platform-v2/external-acceptance-runbook.md#4",
+      "source_domain": "R10-client-customization",
+      "reason": "Docker Compose full-stack integration (#169 + #171) with PG15 migration 0066 and live LLM studio_invoker + capability adapters."
+    },
+    {
+      "gate_id": "EXT-GATE-R10-05",
+      "platform": "Performance / Soak",
+      "description": "60-minute continuous multi-extension soak test (20 active extensions + 50/s event bursts + SSE streaming, frame p95 < 16.6ms, watchdog <= 30 updates/sec).",
+      "runbook": "docs/08-interfaces/customization-platform-v2/external-acceptance-runbook.md#5",
+      "source_domain": "R10-client-customization",
+      "reason": "60-minute continuous multi-extension soak test (20 active extensions + 50/s event bursts + SSE streaming, frame p95 < 16.6ms, watchdog <= 30 updates/sec)."
+    },
+    {
+      "gate_id": "EXT-DEV-WIN-HOST",
+      "classification": "IMPLEMENTED_WITH_EXTERNAL_GATES",
+      "scope": "Real Windows 11 physical/VM host verification for DPAPI key sealing, Win32 Job Object + CreateProcessW, ReadDirectoryChangesW watcher, and interactive desktop enumeration/ROI capture.",
+      "code_evidence": [
+        "device-client/crates/device-drivers/src/wss_runtime.rs:124-174",
+        "device-client/crates/device-drivers/src/win32_driver.rs",
+        "device-client/crates/device-exec/src/windows/runner.rs"
+      ],
+      "blocking_reason": "Requires live Windows 11 desktop session hardware/VM (cannot be executed on headless Linux x86_64 sandbox).",
+      "source_domain": "R11-device-deployment",
+      "reason": "Requires live external service credentials, billing, or physical hardware."
+    },
+    {
+      "gate_id": "EXT-DEV-ANDROID-USB",
+      "classification": "IMPLEMENTED_WITH_EXTERNAL_GATES",
+      "scope": "Physical Android device over USB with real adb binary for serial/package fencing, logcat, install, and launch (BE-54).",
+      "code_evidence": [
+        "device-client/crates/device-drivers/src/project_adb.rs",
+        "device-client/crates/device-drivers/src/runtime.rs:823"
+      ],
+      "blocking_reason": "Requires physical Android hardware attached via USB (also requires wiring into gateway_dispatch.rs per SPEC-GAP-R11-003).",
+      "source_domain": "R11-device-deployment",
+      "reason": "Requires live external service credentials, billing, or physical hardware."
+    },
+    {
+      "gate_id": "EXT-DEV-CUA-CHROME",
+      "classification": "IMPLEMENTED_WITH_EXTERNAL_GATES",
+      "scope": "Live Cua MCP server binary and Chrome Native Messaging host extension on an interactive desktop OS.",
+      "code_evidence": [
+        "device-client/crates/device-drivers/src/cua_driver.rs",
+        "device-client/crates/device-drivers/src/chrome_driver.rs"
+      ],
+      "blocking_reason": "Requires real desktop browser + Cua binary (also requires wiring into gateway_dispatch.rs per SPEC-GAP-R11-003).",
+      "source_domain": "R11-device-deployment",
+      "reason": "Requires live external service credentials, billing, or physical hardware."
+    },
+    {
+      "gate_id": "EXT-DEV-MACOS-LINUX",
+      "classification": "EXTERNAL_GATE_AND_MISSING_CODE",
+      "scope": "Signed macOS app-owned daemon (codesign/notarization/Keychain/ScreenCaptureKit) and Linux Wayland/X11 compositor matrix (LDC-6).",
+      "code_evidence": [
+        "docs/16-app-development/local-device-rust-client.md:240"
+      ],
+      "blocking_reason": "Both missing non-Windows driver/keychain implementations (SPEC-GAP-R11-006) and Apple/Linux desktop hardware gates.",
+      "source_domain": "R11-device-deployment",
+      "reason": "Requires live external service credentials, billing, or physical hardware."
+    },
+    {
+      "gate_id": "EXT-DOCKER-LIVE-LLM",
+      "classification": "IMPLEMENTED_WITH_EXTERNAL_GATES",
+      "scope": "Docker-first production E2E against live paid external LLM providers, Connectors, and MCP servers through Sentinel egress proxy.",
+      "code_evidence": [
+        "docs/10-infrastructure/docker-first/external-gates.md:18"
+      ],
+      "blocking_reason": "CI R1-04 (20/20 PASS) and R2-05 (7/7 PASS) verified real TLS egress via Sentinel using local fixtures; paid external API credentials are an external operator gate.",
+      "source_domain": "R11-device-deployment",
+      "reason": "Requires live external service credentials, billing, or physical hardware."
+    },
+    {
+      "gate_id": "BE-24",
+      "component": "Lightpanda Browser Adapter",
+      "claimed_rationale": "lightpanda binary absent in host/container image",
+      "rationale_holds": true,
+      "assessment": "Holds; feature is default-off and fail-closed (`AIAGENT_LIGHTPANDA_ENABLED=0`).",
+      "source_domain": "R12-security-infra",
+      "reason": "Requires live external service credentials, billing, or physical hardware."
+    },
+    {
+      "gate_id": "BE-30..32,36",
+      "component": "Live External APIs / Telegram Bot Credentials",
+      "claimed_rationale": "Commercial API keys and Telegram bot credentials not provisioned in CI/sandbox",
+      "rationale_holds": true,
+      "assessment": "Holds for live external smoke tests; contract/egress/HMAC paths are implemented.",
+      "source_domain": "R12-security-infra",
+      "reason": "Requires live external service credentials, billing, or physical hardware."
+    },
+    {
+      "gate_id": "BE-54",
+      "component": "Real-Device Drivers (Cua/Win32/ADB)",
+      "claimed_rationale": "Physical Windows/Android/USB host devices unavailable in sandbox/CI",
+      "rationale_holds": true,
+      "assessment": "Holds; real drivers remain fail-closed behind `AIAGENT_DEVICE_REAL_DRIVERS_ENABLED`.",
+      "source_domain": "R12-security-infra",
+      "reason": "Requires live external service credentials, billing, or physical hardware."
+    },
+    {
+      "gate_id": "BE-55",
+      "component": "Legacy Two-VM KVM Topology",
+      "claimed_rationale": "/dev/kvm hardware virtualization unavailable in sandbox",
+      "rationale_holds": true,
+      "assessment": "Holds for legacy KVM profile; superseded as standard deployment by Docker-first isolation attestation (ADR-043).",
+      "source_domain": "R12-security-infra",
+      "reason": "Requires live external service credentials, billing, or physical hardware."
+    },
+    {
+      "gate_id": "BE-60",
+      "component": "24h/72h Continuous Soak Test with Prometheus/RSS Tracking",
+      "claimed_rationale": "Long-lived staging host required",
+      "rationale_holds": false,
+      "assessment": "MASKS MISSING CODE (SPEC-GAP-R12-002): Zero Prometheus `/metrics` endpoint or OpenTelemetry exporter exists in `backend/packages/*/src/`, and `ObservabilityCostTracer` is dead code.",
+      "source_domain": "R12-security-infra",
+      "reason": "Requires live external service credentials, billing, or physical hardware."
+    },
+    {
+      "provider_or_area": "github_readonly",
+      "gate": "GitHub OAuth App client_id/client_secret and registered callback URL for live OAuth2 exchange.",
+      "source_domain": "R6-connectors",
+      "reason": "Requires live external service credentials, billing, or physical hardware."
+    },
+    {
+      "provider_or_area": "google_drive & google_gmail",
+      "gate": "Google Cloud OAuth2 client credentials and Google OAuth app verification for drive.readonly / gmail.readonly scopes.",
+      "source_domain": "R6-connectors",
+      "reason": "Requires live external service credentials, billing, or physical hardware."
+    },
+    {
+      "provider_or_area": "amazon_keepa",
+      "gate": "Paid Keepa API subscription key (after fixing ?key= query-param auth bug SPEC-GAP-R6-004).",
+      "source_domain": "R6-connectors",
+      "reason": "Requires live external service credentials, billing, or physical hardware."
+    },
+    {
+      "provider_or_area": "amazon_creators_api",
+      "gate": "Amazon Associates / Creators API partner entitlement and credentials (after implementing provider SPEC-GAP-R6-005).",
+      "source_domain": "R6-connectors",
+      "reason": "Requires live external service credentials, billing, or physical hardware."
+    },
+    {
+      "provider_or_area": "buyback_price_providers",
+      "gate": "Merchant ToS / robots.txt / partner feed authorization for target buyback merchants (after implementing provider SPEC-GAP-R6-006).",
+      "source_domain": "R6-connectors",
+      "reason": "Requires live external service credentials, billing, or physical hardware."
+    },
+    {
+      "provider_or_area": "hotel_research",
+      "gate": "Amadeus production Self-Service/Enterprise API credentials and secondary OTA partner agreements (after fixing client_credentials & normalization SPEC-GAP-R6-007).",
+      "source_domain": "R6-connectors",
+      "reason": "Requires live external service credentials, billing, or physical hardware."
+    },
+    {
+      "provider_or_area": "telegram_channel",
+      "gate": "Real Telegram BotFather bot token, public HTTPS webhook domain (or getUpdates poller), and live chat ID.",
+      "source_domain": "R6-connectors",
+      "reason": "Requires live external service credentials, billing, or physical hardware."
+    },
+    {
+      "provider_or_area": "x_research (PR #172)",
+      "gate": "X Corp written authorization for unofficial providers (TwiFork/twscrape), live x.com browser handoff, live Sentinel egress soak, and live 429/GraphQL drift monitoring.",
+      "source_domain": "R6-connectors",
+      "reason": "Requires live external service credentials, billing, or physical hardware."
+    },
+    {
+      "provider_or_area": "mcp_connector",
+      "gate": "Live authenticated remote Streamable HTTP MCP server endpoints for production soak.",
+      "source_domain": "R6-connectors",
+      "reason": "Requires live external service credentials, billing, or physical hardware."
+    },
+    {
+      "gate_id": "EG-025",
+      "source_domain": "R2",
+      "finding_id": "SPEC-GAP-0004",
+      "reason": "X_CONNECTOR_BLOCKED_INTERNAL_INTEGRATION"
+    },
+    {
+      "gate_id": "EG-026",
+      "source_domain": "R6",
+      "finding_id": "SPEC-GAP-0044",
+      "reason": "Live production OAuth client credentials and Sentinel egress proxy deployment verification per provider."
+    },
+    {
+      "gate_id": "EG-027",
+      "source_domain": "R6",
+      "finding_id": "SPEC-GAP-0046",
+      "reason": "External OAuth provider redirect URI registration (GitHub/Google/X developer consoles)."
+    },
+    {
+      "gate_id": "EG-028",
+      "source_domain": "R6",
+      "finding_id": "SPEC-GAP-0047",
+      "reason": "Paid Keepa API subscription key required for live Keepa API verification."
+    },
+    {
+      "gate_id": "EG-029",
+      "source_domain": "R6",
+      "finding_id": "SPEC-GAP-0048",
+      "reason": "Amazon Associates / Creators API account entitlement and signed partner credentials required for live execution."
+    },
+    {
+      "gate_id": "EG-030",
+      "source_domain": "R6",
+      "finding_id": "SPEC-GAP-0049",
+      "reason": "Target buyback merchant ToS, robots.txt, and partner API/feed authorization required before live production activation."
+    },
+    {
+      "gate_id": "EG-031",
+      "source_domain": "R6",
+      "finding_id": "SPEC-GAP-0050",
+      "reason": "Amadeus production API credentials and partner agreements for additional hotel/OTA providers."
+    },
+    {
+      "gate_id": "EG-032",
+      "source_domain": "R6",
+      "finding_id": "SPEC-GAP-0051",
+      "reason": "Google OAuth2 app verification for gmail.readonly scope."
+    },
+    {
+      "gate_id": "EG-033",
+      "source_domain": "R6",
+      "finding_id": "SPEC-GAP-0052",
+      "reason": "Real Telegram Bot token, webhook HTTPS domain, and live Telegram chat ID required for live Bot API verification."
+    },
+    {
+      "gate_id": "EG-034",
+      "source_domain": "R6",
+      "finding_id": "SPEC-GAP-0053",
+      "reason": "X Corp written authorization for unofficial providers (TwiFork/twscrape), live x.com browser handoff verification, live Sentinel egress soak, and live 429/GraphQL drift monitoring."
+    },
+    {
+      "gate_id": "EG-035",
+      "source_domain": "R6",
+      "finding_id": "SPEC-GAP-0054",
+      "reason": "Real authenticated remote MCP server endpoints and credentials for live production soak."
+    },
+    {
+      "gate_id": "EG-036",
+      "source_domain": "R7",
+      "finding_id": "SPEC-GAP-0057",
+      "reason": "Production activation requires real secret rings (AIAGENT_NOTIFICATION_SECRET_KEYS, AIAGENT_EVENT_INGESTION_SECRET_KEYS), egress proxy/Sentinel permit verification, and staging soak validation."
+    },
+    {
+      "gate_id": "EG-037",
+      "source_domain": "R7",
+      "finding_id": "SPEC-GAP-0058",
+      "reason": "Live X polling requires valid X account/API credentials and Sentinel egress authorization."
+    },
+    {
+      "gate_id": "EG-038",
+      "source_domain": "R7",
+      "finding_id": "SPEC-GAP-0059",
+      "reason": "Live Gmail history polling requires Google OAuth client credentials and user-granted gmail.readonly consent."
+    },
+    {
+      "gate_id": "EG-039",
+      "source_domain": "R8",
+      "finding_id": "SPEC-GAP-0066",
+      "reason": "Attested isolated worker container/VM deployment with no-network namespace, non-root UID, read-only rootfs, seccomp/Landlock, and cgroup CPU/RSS/PID limits."
+    },
+    {
+      "gate_id": "EG-040",
+      "source_domain": "R8",
+      "finding_id": "SPEC-GAP-0069",
+      "reason": "External vision model provider pricing/retention attestation and consent policy wiring via ModelGateway."
+    },
+    {
+      "gate_id": "EG-041",
+      "source_domain": "R8",
+      "finding_id": "SPEC-GAP-0070",
+      "reason": "Pinned upstream deckcraft-cli v0.16.0 Linux headless binary + SHA-256 digest + CJK font pack verification (Phase 0/1)."
+    },
+    {
+      "gate_id": "EG-042",
+      "source_domain": "R8",
+      "finding_id": "SPEC-GAP-0071",
+      "reason": "System tesseract binary + jpn/eng traineddata language packs for live OCR execution."
+    },
+    {
+      "gate_id": "EG-043",
+      "source_domain": "R9",
+      "finding_id": "SPEC-GAP-0074",
+      "reason": "Separate-kernel VM/Cell isolation, toolchain/image attestation, production egress enforcement, and multi-host durable replay journal coordination."
+    },
+    {
+      "gate_id": "EG-044",
+      "source_domain": "R9",
+      "finding_id": "SPEC-GAP-0079",
+      "reason": "Isolated production validation/navigation Cell and attested SCIP indexer container images."
+    },
+    {
+      "gate_id": "EG-045",
+      "source_domain": "R9",
+      "finding_id": "SPEC-GAP-0080",
+      "reason": "Production ntlint Cell image attestation and operator LLM scan budget/disclosure approval."
+    },
+    {
+      "gate_id": "EG-046",
+      "source_domain": "R10",
+      "finding_id": "SPEC-GAP-0083",
+      "reason": "Windows 11 host verification of DPAPI / Credential Manager"
+    },
+    {
+      "gate_id": "EG-047",
+      "source_domain": "R10",
+      "finding_id": "SPEC-GAP-0089",
+      "reason": "macOS 15 + Xcode 16 + Apple Developer signing"
+    },
+    {
+      "gate_id": "EG-048",
+      "source_domain": "R10",
+      "finding_id": "SPEC-GAP-0089",
+      "reason": "Physical iPhone (iOS 17+)"
+    },
+    {
+      "gate_id": "EG-049",
+      "source_domain": "R10",
+      "finding_id": "SPEC-GAP-0089",
+      "reason": "Physical Android device (API 33+/34+) + release keystore"
+    },
+    {
+      "gate_id": "EG-050",
+      "source_domain": "R10",
+      "finding_id": "SPEC-GAP-0089",
+      "reason": "Windows 11 x64 GUI host + Authenticode cert"
+    },
+    {
+      "gate_id": "EG-051",
+      "source_domain": "R10",
+      "finding_id": "SPEC-GAP-0089",
+      "reason": "Dedicated 60m soak host"
+    },
+    {
+      "gate_id": "EG-052",
+      "source_domain": "R12",
+      "finding_id": "SPEC-GAP-0104",
+      "reason": "BE-60 (falsely masks missing Prometheus/OTel instrumentation as a soak-host-only prerequisite)"
+    }
+  ]
+}

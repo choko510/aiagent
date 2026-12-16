@@ -1,0 +1,322 @@
+{
+  "audit_id": "SPEC-AUDIT-01-R2",
+  "audited_commit": "64cc9948cdb4f5ebab8084e2358809a7da663ceb",
+  "entries": [
+    {
+      "oss_name": "DeepAgents Python (0.7.34)",
+      "verdict": "REAL_INTEGRATED",
+      "upstream_used_in_production": [
+        "create_deep_agent",
+        "StateBackend",
+        "FilesystemBackend",
+        "CompositeBackend",
+        "create_summarization_middleware",
+        "register_harness_profile"
+      ],
+      "local_reimplemented_or_wrapped": [
+        "GatewayChatModel (routes LLM calls via LLMGateway)",
+        "ToolGateway tool wrapper",
+        "AnIT012/nihongo SYSTEM_PROMPT injection"
+      ],
+      "intentionally_excluded_not_a_defect": [
+        "GeneralPurposeSubagentProfile (enabled=False)",
+        "Direct shell execution",
+        "Host filesystem access",
+        "Direct provider SDK calls"
+      ],
+      "unimplemented_adopted_gaps": []
+    },
+    {
+      "oss_name": "LangGraph & langgraph-checkpoint-postgres (1.2.20 / 3.2.0)",
+      "verdict": "REAL_INTEGRATED",
+      "upstream_used_in_production": [
+        "AsyncPostgresSaver",
+        "langgraph.types.interrupt",
+        "langgraph.types.Command",
+        "GraphInterrupt"
+      ],
+      "local_reimplemented_or_wrapped": [
+        "StrictSerializer (rejects unsafe pickle/blobs)",
+        "Canonical Checkpoint HEAD reconciliation & DerivedStateMismatch recovery",
+        "Migration-owned DDL (setup() disabled)"
+      ],
+      "intentionally_excluded_not_a_defect": [
+        "LangGraph Store as authoritative memory",
+        "Runtime DDL via setup()",
+        "Pickle serialization"
+      ],
+      "unimplemented_adopted_gaps": []
+    },
+    {
+      "oss_name": "Mem0 (mem0ai 2.2.1)",
+      "verdict": "REAL_INTEGRATED",
+      "upstream_used_in_production": [
+        "EmbeddingBase",
+        "VectorStoreBase",
+        "OutputData",
+        "score_and_rank"
+      ],
+      "local_reimplemented_or_wrapped": [
+        "PG+pgvector custom VectorStore adapter",
+        "LLMGateway custom Embedding adapter",
+        "Telemetry neutralization (MEM0_TELEMETRY=false)",
+        "ProductionMem0ActivationContext gate"
+      ],
+      "intentionally_excluded_not_a_defect": [
+        "Mem0 autonomous add/update/delete",
+        "SQLiteManager",
+        "Qdrant backend",
+        "Direct OpenAI/LLM provider APIs",
+        "PostHog telemetry"
+      ],
+      "unimplemented_adopted_gaps": []
+    },
+    {
+      "oss_name": "APScheduler (3.11.3)",
+      "verdict": "REAL_INTEGRATED",
+      "upstream_used_in_production": [
+        "apscheduler.triggers.cron.CronTrigger"
+      ],
+      "local_reimplemented_or_wrapped": [
+        "PostgreSQL FOR UPDATE SKIP LOCKED occurrence scheduler (agent.schedule_occurrences)"
+      ],
+      "intentionally_excluded_not_a_defect": [
+        "APScheduler JobStore",
+        "BackgroundScheduler / AsyncIOScheduler executors (ADR-039)"
+      ],
+      "unimplemented_adopted_gaps": []
+    },
+    {
+      "oss_name": "Official MCP Python SDK (2.3.0)",
+      "verdict": "REAL_INTEGRATED",
+      "upstream_used_in_production": [
+        "mcp.ClientSession",
+        "mcp.client.streamable_http.streamable_http_client"
+      ],
+      "local_reimplemented_or_wrapped": [
+        "httpx2 EgressHttpTransport bound to Sentinel Trusted Egress Proxy",
+        "McpExecutor tool policy & approval wrapper"
+      ],
+      "intentionally_excluded_not_a_defect": [
+        "stdio transport in backend gateways",
+        "MCP sampling",
+        "MCP roots",
+        "MCP elicitation",
+        "Untrusted server instructions"
+      ],
+      "unimplemented_adopted_gaps": []
+    },
+    {
+      "oss_name": "Playwright Python + Chromium (1.65.0)",
+      "verdict": "REAL_INTEGRATED",
+      "upstream_used_in_production": [
+        "async_playwright",
+        "chromium.launch(headless=True, chromium_sandbox=True)",
+        "BrowserContext",
+        "Page",
+        "Route",
+        "screenshot"
+      ],
+      "local_reimplemented_or_wrapped": [
+        "PlaywrightBrowserWorker isolation boundary",
+        "BrowserLifecycleManager idle Chromium reaping",
+        "DOM privacy gate & cross-origin iframe checks"
+      ],
+      "intentionally_excluded_not_a_defect": [
+        "Agent-facing raw Playwright handles",
+        "Firefox/WebKit engines"
+      ],
+      "unimplemented_adopted_gaps": []
+    },
+    {
+      "oss_name": "Jev Browser",
+      "verdict": "ADAPTER_WITHOUT_UPSTREAM",
+      "upstream_used_in_production": [],
+      "local_reimplemented_or_wrapped": [
+        "JevAdvisoryAdapter pure-Python allowlist filter over caller-supplied proposals"
+      ],
+      "intentionally_excluded_not_a_defect": [
+        "Direct unapproved action execution"
+      ],
+      "unimplemented_adopted_gaps": [
+        "Upstream jev-browser binary/library",
+        "Live DOM-to-proposal generation",
+        "IPC transport"
+      ]
+    },
+    {
+      "oss_name": "Lightpanda",
+      "verdict": "ADAPTER_WITHOUT_UPSTREAM",
+      "upstream_used_in_production": [],
+      "local_reimplemented_or_wrapped": [
+        "LightpandaAdapter.probe() checking shutil.which('lightpanda')"
+      ],
+      "intentionally_excluded_not_a_defect": [
+        "Authenticated interactive sessions (Playwright remains primary)"
+      ],
+      "unimplemented_adopted_gaps": [
+        "Lightpanda binary in Docker/Cell",
+        "CDP/subprocess launch",
+        "Page fetch & extraction wiring"
+      ]
+    },
+    {
+      "oss_name": "Scrapling",
+      "verdict": "ADAPTER_WITHOUT_UPSTREAM",
+      "upstream_used_in_production": [],
+      "local_reimplemented_or_wrapped": [
+        "ScraplingAdapter static compare_with_baseline() arithmetic helper",
+        "lxml + beautifulsoup4 + cssselect baseline extraction"
+      ],
+      "intentionally_excluded_not_a_defect": [
+        "Unproxied anti-bot stealth fetchers bypassing Sentinel"
+      ],
+      "unimplemented_adopted_gaps": [
+        "scrapling dependency",
+        "Adaptive DOM selector matching"
+      ]
+    },
+    {
+      "oss_name": "DeckCraft MCP",
+      "verdict": "PARTIALLY_INTEGRATED",
+      "upstream_used_in_production": [],
+      "local_reimplemented_or_wrapped": [
+        "DeckCraftSlotRenderer JSON-RPC subprocess launcher + SHA-256 verification",
+        "PythonPptxDeckRenderer (python-pptx 1.0.2) active fallback"
+      ],
+      "intentionally_excluded_not_a_defect": [
+        "Unpinned runtime binary downloads"
+      ],
+      "unimplemented_adopted_gaps": [
+        "Provisioned pinned DeckCraft binary in Docker/Cell images",
+        "Upstream DeckCraft live compatibility verification"
+      ]
+    },
+    {
+      "oss_name": "SCIP & scip-python (0.6.8)",
+      "verdict": "PARTIALLY_INTEGRATED",
+      "upstream_used_in_production": [
+        "Official scip.proto schema compiled to scip_pb2.py",
+        "protobuf==6.33.6 decoder"
+      ],
+      "local_reimplemented_or_wrapped": [
+        "Resource-bounded scip_decode_worker.py",
+        "scip_navigation.py & impact.py",
+        "indexer_recipe.py fixed argv template"
+      ],
+      "intentionally_excluded_not_a_defect": [
+        "Runtime npm installation inside sandbox"
+      ],
+      "unimplemented_adopted_gaps": [
+        "Pre-provisioned /usr/local/bin/node and /usr/local/lib/scip-python/index.js in Dockerfile.cell"
+      ]
+    },
+    {
+      "oss_name": "ntlint (noul-testlint 0.1.1)",
+      "verdict": "PARTIALLY_INTEGRATED",
+      "upstream_used_in_production": [],
+      "local_reimplemented_or_wrapped": [
+        "ntlint_toolchain.py read-only file hasher",
+        "ntlint_report.py parser & disclosure",
+        "ntlint_provider.py (unregistered)"
+      ],
+      "intentionally_excluded_not_a_defect": [
+        "Runtime npm download",
+        "Network egress during linting"
+      ],
+      "unimplemented_adopted_gaps": [
+        "Pre-provisioned Node + noul-testlint 0.1.1 in Dockerfile.cell",
+        "ToolGateway registration & Cell execution wiring"
+      ]
+    },
+    {
+      "oss_name": "Tesseract OCR",
+      "verdict": "PARTIALLY_INTEGRATED",
+      "upstream_used_in_production": [],
+      "local_reimplemented_or_wrapped": [
+        "TesseractOcr fixed-binary subprocess adapter & TSV bbox parser"
+      ],
+      "intentionally_excluded_not_a_defect": [
+        "Cloud OCR APIs"
+      ],
+      "unimplemented_adopted_gaps": [
+        "tesseract-ocr (+ jpn/eng traineddata) installation in Dockerfile",
+        "Automated Tesseract integration tests"
+      ]
+    },
+    {
+      "oss_name": "pdfplumber (0.11.11)",
+      "verdict": "PARTIALLY_INTEGRATED",
+      "upstream_used_in_production": [
+        "pdfplumber.open() when optional extra [pdf] is installed locally"
+      ],
+      "local_reimplemented_or_wrapped": [
+        "Pure-Python preflight_pdf() active-content / encryption / page-limit gate"
+      ],
+      "intentionally_excluded_not_a_defect": [
+        "PDF JavaScript/XFA/Launch execution"
+      ],
+      "unimplemented_adopted_gaps": [
+        "Exporting --extra pdf (or making pdfplumber a required dep) in deploy/docker/Dockerfile"
+      ]
+    },
+    {
+      "oss_name": "SearXNG",
+      "verdict": "PARTIALLY_INTEGRATED",
+      "upstream_used_in_production": [
+        "SearXNG JSON search API (?q=...&format=json) via SearchRouterExecutor"
+      ],
+      "local_reimplemented_or_wrapped": [
+        "Sentinel-enforced SSRF-safe HTTP client + secret redaction + UNTRUSTED_SEARCH_RESULTS boundary"
+      ],
+      "intentionally_excluded_not_a_defect": [
+        "Direct unproxied search queries"
+      ],
+      "unimplemented_adopted_gaps": [
+        "SearXNG service container in deploy/compose/compose.yaml"
+      ]
+    },
+    {
+      "oss_name": "OpenTelemetry Python",
+      "verdict": "SPEC_ONLY",
+      "upstream_used_in_production": [],
+      "local_reimplemented_or_wrapped": [
+        "JSON structured logging + DB audit events (not OTLP)"
+      ],
+      "intentionally_excluded_not_a_defect": [
+        "Secret/PII leakage in span attributes"
+      ],
+      "unimplemented_adopted_gaps": [
+        "opentelemetry-sdk & OTLP exporter dependencies",
+        "Service-wide trace/metric instrumentation"
+      ]
+    },
+    {
+      "oss_name": "TwiFork & twscrape",
+      "verdict": "IN_OPEN_PR",
+      "upstream_used_in_production": [],
+      "local_reimplemented_or_wrapped": [
+        "None on main HEAD 64cc9948 (full dual-provider adapter in open PR #172)"
+      ],
+      "intentionally_excluded_not_a_defect": [
+        "Unofficial write/post mutations"
+      ],
+      "unimplemented_adopted_gaps": [
+        "Merge of PR #172 (currently X_CONNECTOR_BLOCKED_INTERNAL_INTEGRATION)"
+      ]
+    },
+    {
+      "oss_name": "fastsh (Native Device Exec)",
+      "verdict": "REPLACED_EQUIVALENT",
+      "upstream_used_in_production": [],
+      "local_reimplemented_or_wrapped": [
+        "Native Rust aiagent-device-exec crate using cap-std, grep-searcher, ignore, WorkspacePathFence, DAG batch runner"
+      ],
+      "intentionally_excluded_not_a_defect": [
+        "External fastsh CLI binary",
+        "Unrestricted interactive shell"
+      ],
+      "unimplemented_adopted_gaps": []
+    }
+  ]
+}

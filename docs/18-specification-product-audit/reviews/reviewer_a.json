@@ -1,0 +1,706 @@
+{
+  "reviewer_id": "reviewer-a",
+  "audited_commit": "64cc9948cdb4f5ebab8084e2358809a7da663ceb",
+  "reviews": [
+    {
+      "finding_id": "SPEC-GAP-0013",
+      "role": "PRIMARY",
+      "review_verdict": "CONFIRMED",
+      "recommended_severity": "P1",
+      "recommended_confidence": "CONFIRMED",
+      "recommended_spec_status": null,
+      "counterevidence_checked": [
+        "Ran REPRO-A-02 grep on worker.py: _plan_cls (L68) and loop_guard (L66) have 0 production invocations",
+        "Checked DeepAgents/LangGraph upstream equivalents: LangGraph recursion_limit=60 and ToolGateway max_tool_calls provide coarse outer bounds, and task_goal_revisions persists raw goal_text, but neither implements TypedGoalAnchor hard/soft constraints, DAG ExecutionPlan, or ExplorationLoopGuard"
+      ],
+      "rationale": "CONFIRMED (P1): GoalSpec, ExecutionPlan, and ExplorationLoopGuard are initialized-only dead attributes in RuntimeWorker.__init__; LangGraph ReAct does not substitute for persisted typed hard constraints or identical-action loop detection."
+    },
+    {
+      "finding_id": "SPEC-GAP-0014",
+      "role": "PRIMARY",
+      "review_verdict": "CONFIRMED",
+      "recommended_severity": "P1",
+      "recommended_confidence": "CONFIRMED",
+      "recommended_spec_status": null,
+      "counterevidence_checked": [
+        "Ran REPRO-A-02 grep: self.result_verifier = ResultVerifier() (worker.py:64) has 0 production calls",
+        "Checked DeepAgentsRuntime.run_segment and worker.py: final_in_head directly commits SUCCEEDED without independent verification"
+      ],
+      "rationale": "CONFIRMED (P1): ResultVerifier is initialized-only dead wiring; LLM final assistant text transitions runs straight to SUCCEEDED."
+    },
+    {
+      "finding_id": "SPEC-GAP-0015",
+      "role": "PRIMARY",
+      "review_verdict": "CONFIRMED",
+      "recommended_severity": "P1",
+      "recommended_confidence": "CONFIRMED",
+      "recommended_spec_status": null,
+      "counterevidence_checked": [
+        "Executed REPRO-A-01 reproducing worker.py:242-247 exact call: MiddlewareContext(run_id='r1', tenant_id='ten1', phase=BEFORE_PLAN) -> ctx.budget_micro_usd=None -> MiddlewareDecision(allow=True)",
+        "Verified ModelGateway enforces its own DB budget reservation, but RuntimeWorker.middleware_chain itself is an unconditional no-op and PolicyGuardMiddleware + 5 of 6 phases never run"
+      ],
+      "rationale": "CONFIRMED (P1): Live local reproduction confirms BudgetGuardMiddleware always returns allow=True because worker.py never supplies budget_micro_usd or spent_micro_usd."
+    },
+    {
+      "finding_id": "SPEC-GAP-0016",
+      "role": "PRIMARY",
+      "review_verdict": "CONFIRMED",
+      "recommended_severity": "P1",
+      "recommended_confidence": "CONFIRMED",
+      "recommended_spec_status": null,
+      "counterevidence_checked": [
+        "Verified grep for parent_task_id across backend/packages/: 0 writes (only Pydantic schema field in generated.py:258)",
+        "Verified self.subagent_coordinator (worker.py:67) has 0 production calls; DeepAgents runs only hardcoded in-process 'researcher' subagent sharing parent RunCtx"
+      ],
+      "rationale": "CONFIRMED (P1): SubagentCoordinator is dead wiring; in-process DeepAgents 'researcher' lacks child Task/Run isolation, independent lease/goalRevision, and atomic child budget reservation."
+    },
+    {
+      "finding_id": "SPEC-GAP-0017",
+      "role": "PRIMARY",
+      "review_verdict": "CONFIRMED",
+      "recommended_severity": "P1",
+      "recommended_confidence": "CONFIRMED",
+      "recommended_spec_status": null,
+      "counterevidence_checked": [
+        "Ran REPRO-A-02 grep: self._pipeline_cls (worker.py:69) has 0 production references",
+        "Verified single-step sandbox_exec works via SandboxSupervisor, but multi-step declarative SandboxToolPipeline DAG execution is completely unreachable"
+      ],
+      "rationale": "CONFIRMED (P1): SandboxToolPipeline is initialized-only dead code with zero production callers."
+    },
+    {
+      "finding_id": "SPEC-GAP-0018",
+      "role": "PRIMARY",
+      "review_verdict": "CONFIRMED",
+      "recommended_severity": "P2",
+      "recommended_confidence": "CONFIRMED",
+      "recommended_spec_status": null,
+      "counterevidence_checked": [
+        "Verified opt-in ModelGateway.compact_context is genuinely wired and PG-tested, but passes only untyped GOAL_REF while default DeepAgents summarization uses free-form summary"
+      ],
+      "rationale": "CONFIRMED (P2): Default path lacks anchor/evidence audit and opt-in path omits typed constraints/money/date/exclusion anchors."
+    },
+    {
+      "finding_id": "SPEC-GAP-0019",
+      "role": "PRIMARY",
+      "review_verdict": "CONFIRMED",
+      "recommended_severity": "P2",
+      "recommended_confidence": "CONFIRMED",
+      "recommended_spec_status": null,
+      "counterevidence_checked": [
+        "Verified app.py:1233-1250 control endpoints (steer, cancel, pause, resume, decide_approval) omit Idempotency-Key and If-Match headers, unlike POST /v1/tasks"
+      ],
+      "rationale": "CONFIRMED (P2): Control endpoints lack Idempotency-Key and If-Match receipt replay semantics."
+    },
+    {
+      "finding_id": "SPEC-GAP-0020",
+      "role": "PRIMARY",
+      "review_verdict": "CONFIRMED",
+      "recommended_severity": "P2",
+      "recommended_confidence": "CONFIRMED",
+      "recommended_spec_status": null,
+      "counterevidence_checked": [
+        "Verified core tools live in static TOOLS/PROFILE_TOOLS dicts while MCP tools use dynamic mcp_registry.py"
+      ],
+      "rationale": "CONFIRMED (P2): Core tool registry remains static dicts rather than a unified dynamic versioned registry."
+    },
+    {
+      "finding_id": "SPEC-GAP-0021",
+      "role": "PRIMARY",
+      "review_verdict": "CONFIRMED",
+      "recommended_severity": "P2",
+      "recommended_confidence": "CONFIRMED",
+      "recommended_spec_status": null,
+      "counterevidence_checked": [
+        "Verified Capability metadata in providers.py omits observedAt/source/version provenance and router.py does not fail closed on verified=False"
+      ],
+      "rationale": "CONFIRMED (P2): Model router lacks capability provenance fields and strict verified=False rejection."
+    },
+    {
+      "finding_id": "SPEC-GAP-0022",
+      "role": "PRIMARY",
+      "review_verdict": "CONFIRMED",
+      "recommended_severity": "P3",
+      "recommended_confidence": "CONFIRMED",
+      "recommended_spec_status": null,
+      "counterevidence_checked": [
+        "Ran REPRO-A-02 grep confirming cost_tracer, incarnation_fence, and _run_post_task_memory_extraction have 0 production callers"
+      ],
+      "rationale": "CONFIRMED (P3): Verified dead attributes and orphaned method on RuntimeWorker."
+    },
+    {
+      "finding_id": "SPEC-GAP-0023",
+      "role": "PRIMARY",
+      "review_verdict": "CONFIRMED",
+      "recommended_severity": "P1",
+      "recommended_confidence": "CONFIRMED",
+      "recommended_spec_status": null,
+      "counterevidence_checked": [
+        "Executed REPRO-A-03 inspecting SelfImprovingSkillEngine: pure in-memory dicts (_candidates, _active_by_name, _revoked_digests, _seq)",
+        "Verified skills/registry.py:362 instantiates it in memory with no production invocation or DB persistence"
+      ],
+      "rationale": "CONFIRMED (P1): SelfImprovingSkillEngine is purely in-memory and unreachable from production task execution."
+    },
+    {
+      "finding_id": "SPEC-GAP-0024",
+      "role": "PRIMARY",
+      "review_verdict": "CONFIRMED",
+      "recommended_severity": "P1",
+      "recommended_confidence": "CONFIRMED",
+      "recommended_spec_status": null,
+      "counterevidence_checked": [
+        "Inspected SelfImprovingSkillEngine.evaluate_candidate via REPRO-A-03: trivial numeric comparison without replay, regression suite, or sandboxed verification"
+      ],
+      "rationale": "CONFIRMED (P1): Candidate evaluation performs simple scalar threshold comparison with zero real replay/regression testing."
+    },
+    {
+      "finding_id": "SPEC-GAP-0025",
+      "role": "PRIMARY",
+      "review_verdict": "CONFIRMED",
+      "recommended_severity": "P1",
+      "recommended_confidence": "CONFIRMED",
+      "recommended_spec_status": null,
+      "counterevidence_checked": [
+        "Checked API routes and skills/registry.py for human review UI/API, formal promotion, runtime reuse, and rollback propagation for self-improving skills: absent"
+      ],
+      "rationale": "CONFIRMED (P1): No human review surface, formal promotion gate, runtime injection, or rollback propagation exists for self-improving skills."
+    },
+    {
+      "finding_id": "SPEC-GAP-0026",
+      "role": "PRIMARY",
+      "review_verdict": "CONFIRMED",
+      "recommended_severity": "P1",
+      "recommended_confidence": "CONFIRMED",
+      "recommended_spec_status": null,
+      "counterevidence_checked": [
+        "Executed REPRO-A-04 grep: BoundedHookDispatcher is instantiated at skills/registry.py:363 with 0 registration or dispatch callers in production"
+      ],
+      "rationale": "CONFIRMED (P1): BoundedHookDispatcher is initialized-only with no registration API, persistence, or runtime hook dispatch."
+    },
+    {
+      "finding_id": "SPEC-GAP-0027",
+      "role": "PRIMARY",
+      "review_verdict": "CONFIRMED",
+      "recommended_severity": "P1",
+      "recommended_confidence": "CONFIRMED",
+      "recommended_spec_status": null,
+      "counterevidence_checked": [
+        "Verified grep across backend/packages/ for RecipeExecutor / agent recipes: no DB persistence, schema validation, DAG executor, or ToolGateway execution path"
+      ],
+      "rationale": "CONFIRMED (P1): Agent Recipes lack persistence, DAG execution, and ToolGateway integration."
+    },
+    {
+      "finding_id": "SPEC-GAP-0028",
+      "role": "PRIMARY",
+      "review_verdict": "CONFIRMED",
+      "recommended_severity": "P1",
+      "recommended_confidence": "CONFIRMED",
+      "recommended_spec_status": null,
+      "counterevidence_checked": [
+        "Checked plugin lifecycle implementation across skills/api: missing manifest signature/digest verification, quarantine, approval, and rollback lifecycle"
+      ],
+      "rationale": "CONFIRMED (P1): Full Plugin Lifecycle governance is unimplemented in production."
+    },
+    {
+      "finding_id": "SPEC-GAP-0029",
+      "role": "PRIMARY",
+      "review_verdict": "CONFIRMED",
+      "recommended_severity": "P1",
+      "recommended_confidence": "CONFIRMED",
+      "recommended_spec_status": null,
+      "counterevidence_checked": [
+        "Verified browser/service.py:134 assigns self._learned_actions = LearnedBrowserActionEngine() with 0 production references"
+      ],
+      "rationale": "CONFIRMED (P1): LearnedBrowserActionEngine is initialized-only in browser/service.py and unreachable in production."
+    },
+    {
+      "finding_id": "SPEC-GAP-0030",
+      "role": "PRIMARY",
+      "review_verdict": "CONFIRMED",
+      "recommended_severity": "P2",
+      "recommended_confidence": "CONFIRMED",
+      "recommended_spec_status": null,
+      "counterevidence_checked": [
+        "Verified managed_mem0.py:133 defines PROCEDURAL_MEMORY_SYSTEM_PROMPT but procedural extraction is never triggered in production pipelines"
+      ],
+      "rationale": "CONFIRMED (P2): Procedural memory extraction prompt and kinds are unused in production."
+    },
+    {
+      "finding_id": "SPEC-GAP-0031",
+      "role": "PRIMARY",
+      "review_verdict": "CONFIRMED",
+      "recommended_severity": "P2",
+      "recommended_confidence": "CONFIRMED",
+      "recommended_spec_status": null,
+      "counterevidence_checked": [
+        "Verified managed_mem0.py:261,608,633 conflict check depends on existing_entries, which background extraction passes as empty dict {}"
+      ],
+      "rationale": "CONFIRMED (P2): Passing existing_entries={} bypasses preference conflict detection during background Mem0 extraction."
+    },
+    {
+      "finding_id": "SPEC-GAP-0032",
+      "role": "PRIMARY",
+      "review_verdict": "CONFIRMED",
+      "recommended_severity": "P2",
+      "recommended_confidence": "CONFIRMED",
+      "recommended_spec_status": null,
+      "counterevidence_checked": [
+        "Checked feedback learning scope handling and runtime injection: PROJECT/WATCH scope validation and runtime application are missing"
+      ],
+      "rationale": "CONFIRMED (P2): Feedback learning lacks PROJECT/WATCH scope validation and runtime prompt/policy injection."
+    },
+    {
+      "finding_id": "SPEC-GAP-0033",
+      "role": "PRIMARY",
+      "review_verdict": "CONFIRMED",
+      "recommended_severity": "P3",
+      "recommended_confidence": "CONFIRMED",
+      "recommended_spec_status": "SUPERSEDED",
+      "counterevidence_checked": [
+        "Verified RuntimeWorker._run_post_task_memory_extraction (worker.py:325) has 0 callers in backend/packages/",
+        "Confirmed superseded by control.finish_segment outbox memory_extract (control.py:903-935)"
+      ],
+      "rationale": "CONFIRMED (P3, SUPERSEDED): Dead legacy method on RuntimeWorker cleanly superseded by outbox-driven memory extraction."
+    },
+    {
+      "finding_id": "SPEC-GAP-0055",
+      "role": "PRIMARY",
+      "review_verdict": "CONFIRMED",
+      "recommended_severity": "P1",
+      "recommended_confidence": "CONFIRMED",
+      "recommended_spec_status": null,
+      "counterevidence_checked": [
+        "Executed REPRO-A-05 and inspected intelligence_executor.py:145-190: SearchFetchRadarAdapter only wraps caller-supplied parsed_records (provider_id='tool_input') and performs zero live search/fetch"
+      ],
+      "rationale": "CONFIRMED (P1): Counterevidence check of intelligence_executor.py confirmed it only wraps pre-provided tool input records; no autonomous live search/fetch discovery loop exists."
+    },
+    {
+      "finding_id": "SPEC-GAP-0056",
+      "role": "PRIMARY",
+      "review_verdict": "CONFIRMED",
+      "recommended_severity": "P1",
+      "recommended_confidence": "CONFIRMED",
+      "recommended_spec_status": null,
+      "counterevidence_checked": [
+        "Verified Persistent Goal loop lacks LLM-free idle heartbeat, autonomous next-action planning, and feedback reflection worker"
+      ],
+      "rationale": "CONFIRMED (P1): Persistent Goal autonomous heartbeat and next-action planning loop are not wired in production."
+    },
+    {
+      "finding_id": "SPEC-GAP-0057",
+      "role": "PRIMARY",
+      "review_verdict": "CONFIRMED",
+      "recommended_severity": "P1",
+      "recommended_confidence": "CONFIRMED",
+      "recommended_spec_status": null,
+      "counterevidence_checked": [
+        "Checked composition roots and deploy/compose/compose.yaml for Event Ingestion, Watch Auto-Dispatch, Change Intelligence, and Notification Auto-Worker background loops"
+      ],
+      "rationale": "CONFIRMED (P1): Event ingestion, watch auto-dispatch, change intelligence, and notification auto-worker loops are not wired as active production background services."
+    },
+    {
+      "finding_id": "SPEC-GAP-0058",
+      "role": "PRIMARY",
+      "review_verdict": "RECLASSIFIED_IN_OPEN_PR",
+      "recommended_severity": "P1",
+      "recommended_confidence": "CONFIRMED",
+      "recommended_spec_status": null,
+      "counterevidence_checked": [
+        "Verified on main HEAD that XConnectorPollAdapter has no concrete XReadClient implementation or credential wiring",
+        "Checked open-pr-inventory.json for Open PR #172: PR #172 adds x_v2_monitor.py, x_v2_pg_store.py, test_x_v2_r6_monitoring.py, and modifies service_worker.py, intelligence_routes.py, intelligence_executor.py, and x_research.py"
+      ],
+      "rationale": "RECLASSIFIED_IN_OPEN_PR (retaining P1 on main): Confirmed absent on main HEAD 64cc9948, but Open PR #172 (integration/x-connector-v2) directly adds X v2 monitoring (x_v2_monitor.py, x_v2_pg_store.py, service_worker.py wiring). Reclassified so remediation tracks PR #172 merge/unblocking rather than duplicating work."
+    },
+    {
+      "finding_id": "SPEC-GAP-0059",
+      "role": "PRIMARY",
+      "review_verdict": "CONFIRMED",
+      "recommended_severity": "P1",
+      "recommended_confidence": "CONFIRMED",
+      "recommended_spec_status": null,
+      "counterevidence_checked": [
+        "Executed REPRO-A-06 grep: EventWorkerSupervisor is instantiated in app.py:624 without connector_pollers; GmailConnectorPollAdapter has 0 production callers"
+      ],
+      "rationale": "CONFIRMED (P1): EventWorkerSupervisor.connector_pollers is never populated in any composition root and GmailConnectorPollAdapter is unwired."
+    },
+    {
+      "finding_id": "SPEC-GAP-0060",
+      "role": "PRIMARY",
+      "review_verdict": "CONFIRMED",
+      "recommended_severity": "P1",
+      "recommended_confidence": "CONFIRMED",
+      "recommended_spec_status": null,
+      "counterevidence_checked": [
+        "Executed REPRO-A-07 grep: CampaignController.admit_cycle and complete_cycle have 0 callers outside backend/packages/automation/tests/"
+      ],
+      "rationale": "CONFIRMED (P1): Endless Run Campaign cannot advance past Cycle 1 in production because admit_cycle and complete_cycle are never invoked by any worker or API route."
+    },
+    {
+      "finding_id": "SPEC-GAP-0061",
+      "role": "PRIMARY",
+      "review_verdict": "CONFIRMED",
+      "recommended_severity": "P1",
+      "recommended_confidence": "CONFIRMED",
+      "recommended_spec_status": null,
+      "counterevidence_checked": [
+        "Verified event-triggered task completion does not emit back into Notification Intelligence or watch delivery pipeline"
+      ],
+      "rationale": "CONFIRMED (P1): External Event -> Task -> Notification E2E chain is broken at task completion."
+    },
+    {
+      "finding_id": "SPEC-GAP-0062",
+      "role": "PRIMARY",
+      "review_verdict": "CONFIRMED",
+      "recommended_severity": "P2",
+      "recommended_confidence": "CONFIRMED",
+      "recommended_spec_status": null,
+      "counterevidence_checked": [
+        "Verified grep for /v1/schedules and create_schedule across backend/packages/api/: 0 HTTP endpoints expose agent.schedules"
+      ],
+      "rationale": "CONFIRMED (P2): Recurring Scheduler has no HTTP API endpoints in app.py."
+    },
+    {
+      "finding_id": "SPEC-GAP-0063",
+      "role": "PRIMARY",
+      "review_verdict": "CONFIRMED",
+      "recommended_severity": "P2",
+      "recommended_confidence": "CONFIRMED",
+      "recommended_spec_status": null,
+      "counterevidence_checked": [
+        "Verified grep for flush_pending_digest: defined at notification_intelligence.py:208 with 0 production callers"
+      ],
+      "rationale": "CONFIRMED (P2): Notification digest queue is never flushed or delivered in production."
+    },
+    {
+      "finding_id": "SPEC-GAP-0064",
+      "role": "PRIMARY",
+      "review_verdict": "CONFIRMED",
+      "recommended_severity": "P2",
+      "recommended_confidence": "CONFIRMED",
+      "recommended_spec_status": null,
+      "counterevidence_checked": [
+        "Verified IntelligenceService.run_radar invokes EventOrderingGuard in memory and discards its return value"
+      ],
+      "rationale": "CONFIRMED (P2): EventOrderingGuard check in run_radar has no effect because its return value is ignored."
+    },
+    {
+      "finding_id": "SPEC-GAP-0001",
+      "role": "SECONDARY",
+      "review_verdict": "DOWNGRADED_TO_EXPERIMENTAL",
+      "recommended_severity": "P3",
+      "recommended_confidence": "CONFIRMED",
+      "recommended_spec_status": "EXPERIMENTAL",
+      "counterevidence_checked": [
+        "Verified specification_status is EXPERIMENTAL in canonical-requirements.json and r2_oss_audit.json",
+        "Verified Playwright/Chromium is the active required browser engine; JevAdvisoryAdapter is gated off by default"
+      ],
+      "rationale": "DOWNGRADED P1 -> P3 (DOWNGRADED_TO_EXPERIMENTAL): Jev Browser is explicitly classified as EXPERIMENTAL in canonical specifications and gated off; its absence does not block active required browser execution (handled by Playwright)."
+    },
+    {
+      "finding_id": "SPEC-GAP-0002",
+      "role": "SECONDARY",
+      "review_verdict": "DOWNGRADED_TO_EXPERIMENTAL",
+      "recommended_severity": "P3",
+      "recommended_confidence": "CONFIRMED",
+      "recommended_spec_status": "EXPERIMENTAL",
+      "counterevidence_checked": [
+        "Verified specification_status is EXPERIMENTAL and gated by AIAGENT_LIGHTPANDA_ENABLED=0",
+        "Verified Playwright/Chromium + trafilatura/httpx cover active required web extraction"
+      ],
+      "rationale": "DOWNGRADED P1 -> P3 (DOWNGRADED_TO_EXPERIMENTAL): Lightpanda is explicitly an EXPERIMENTAL optional browser engine gated off by default; treating its stub probe as a P1 core product gap inflates severity."
+    },
+    {
+      "finding_id": "SPEC-GAP-0003",
+      "role": "SECONDARY",
+      "review_verdict": "MODIFIED_SEVERITY",
+      "recommended_severity": "P2",
+      "recommended_confidence": "CONFIRMED",
+      "recommended_spec_status": "ACTIVE_OPTIONAL",
+      "counterevidence_checked": [
+        "Verified specification_status is ACTIVE_OPTIONAL",
+        "Verified ScraplingAdapter is a static arithmetic stub with zero scrapling dependency in pyproject.toml/uv.lock, while primary extraction uses Playwright/trafilatura"
+      ],
+      "rationale": "DOWNGRADED P1 -> P2 (MODIFIED_SEVERITY): Confirmed ScraplingAdapter is a static stub with no upstream scrapling dependency, but because Scrapling is ACTIVE_OPTIONAL rather than a required core extraction path, P2 is the accurate severity."
+    },
+    {
+      "finding_id": "SPEC-GAP-0004",
+      "role": "SECONDARY",
+      "review_verdict": "RECLASSIFIED_IN_OPEN_PR",
+      "recommended_severity": "P2",
+      "recommended_confidence": "CONFIRMED",
+      "recommended_spec_status": "ACTIVE_OPTIONAL",
+      "counterevidence_checked": [
+        "Verified docs/18-specification-product-audit/open-pr-inventory.json: Open PR #172 (integration/x-connector-v2, 92 changed files) implements TwiFork + twscrape + Official X API",
+        "Verified specification_status is ACTIVE_OPTIONAL and 0 occurrences exist on main HEAD"
+      ],
+      "rationale": "RECLASSIFIED_IN_OPEN_PR (P1 -> P2): TwiFork/twscrape is ACTIVE_OPTIONAL and actively implemented in Open PR #172 (92 files); per Audit Principle 4, in-flight Open PR #172 coverage must be explicitly tracked as IN_OPEN_PR rather than a P1 unimplemented main gap."
+    },
+    {
+      "finding_id": "SPEC-GAP-0005",
+      "role": "SECONDARY",
+      "review_verdict": "CONFIRMED",
+      "recommended_severity": "P1",
+      "recommended_confidence": "CONFIRMED",
+      "recommended_spec_status": null,
+      "counterevidence_checked": [
+        "Executed REPRO-A-10 on deploy/docker/Dockerfile and deploy/compose/compose.yaml: zero tesseract-ocr installation"
+      ],
+      "rationale": "CONFIRMED (P1): Production Docker/Cell images omit tesseract-ocr binary and traineddata, causing container OCR calls to fail at runtime."
+    },
+    {
+      "finding_id": "SPEC-GAP-0006",
+      "role": "SECONDARY",
+      "review_verdict": "CONFIRMED",
+      "recommended_severity": "P1",
+      "recommended_confidence": "CONFIRMED",
+      "recommended_spec_status": null,
+      "counterevidence_checked": [
+        "Executed REPRO-A-10 on deploy/docker/Dockerfile: uv export omits --extra pdf, excluding pdfplumber from production image"
+      ],
+      "rationale": "CONFIRMED (P1): Production Docker image omits the pdf optional extra (pdfplumber), disabling native PDF text/table extraction in containers."
+    },
+    {
+      "finding_id": "SPEC-GAP-0007",
+      "role": "SECONDARY",
+      "review_verdict": "CONFIRMED",
+      "recommended_severity": "P1",
+      "recommended_confidence": "CONFIRMED",
+      "recommended_spec_status": null,
+      "counterevidence_checked": [
+        "Verified zero opentelemetry imports in backend/packages/*/src/ and absence of opentelemetry-sdk from pyproject.toml/uv.lock"
+      ],
+      "rationale": "CONFIRMED (P1): OpenTelemetry SDK and instrumentation are completely absent."
+    },
+    {
+      "finding_id": "SPEC-GAP-0083",
+      "role": "SECONDARY",
+      "review_verdict": "CONFIRMED",
+      "recommended_severity": "P1",
+      "recommended_confidence": "CONFIRMED",
+      "recommended_spec_status": null,
+      "counterevidence_checked": [
+        "Cross-checked SPEC-GAP-0083 (R10) against fixed HEAD 64cc9948cdb4f5ebab8084e2358809a7da663ceb, open-pr-inventory.json (PR #172 does not cover this gap), and audit-methodology.md severity taxonomy"
+      ],
+      "rationale": "CONFIRMED (P1): Finding is well-evidenced against fixed HEAD with no overriding ADR, upstream equivalent, or Open PR #172 coverage."
+    },
+    {
+      "finding_id": "SPEC-GAP-0084",
+      "role": "SECONDARY",
+      "review_verdict": "CONFIRMED",
+      "recommended_severity": "P1",
+      "recommended_confidence": "CONFIRMED",
+      "recommended_spec_status": null,
+      "counterevidence_checked": [
+        "Cross-checked SPEC-GAP-0084 (R10) against fixed HEAD 64cc9948cdb4f5ebab8084e2358809a7da663ceb, open-pr-inventory.json (PR #172 does not cover this gap), and audit-methodology.md severity taxonomy"
+      ],
+      "rationale": "CONFIRMED (P1): Finding is well-evidenced against fixed HEAD with no overriding ADR, upstream equivalent, or Open PR #172 coverage."
+    },
+    {
+      "finding_id": "SPEC-GAP-0085",
+      "role": "SECONDARY",
+      "review_verdict": "CONFIRMED",
+      "recommended_severity": "P1",
+      "recommended_confidence": "CONFIRMED",
+      "recommended_spec_status": null,
+      "counterevidence_checked": [
+        "Cross-checked SPEC-GAP-0085 (R10) against fixed HEAD 64cc9948cdb4f5ebab8084e2358809a7da663ceb, open-pr-inventory.json (PR #172 does not cover this gap), and audit-methodology.md severity taxonomy"
+      ],
+      "rationale": "CONFIRMED (P1): Finding is well-evidenced against fixed HEAD with no overriding ADR, upstream equivalent, or Open PR #172 coverage."
+    },
+    {
+      "finding_id": "SPEC-GAP-0086",
+      "role": "SECONDARY",
+      "review_verdict": "CONFIRMED",
+      "recommended_severity": "P1",
+      "recommended_confidence": "CONFIRMED",
+      "recommended_spec_status": null,
+      "counterevidence_checked": [
+        "Cross-checked SPEC-GAP-0086 (R10) against fixed HEAD 64cc9948cdb4f5ebab8084e2358809a7da663ceb, open-pr-inventory.json (PR #172 does not cover this gap), and audit-methodology.md severity taxonomy"
+      ],
+      "rationale": "CONFIRMED (P1): Finding is well-evidenced against fixed HEAD with no overriding ADR, upstream equivalent, or Open PR #172 coverage."
+    },
+    {
+      "finding_id": "SPEC-GAP-0087",
+      "role": "SECONDARY",
+      "review_verdict": "CONFIRMED",
+      "recommended_severity": "P1",
+      "recommended_confidence": "CONFIRMED",
+      "recommended_spec_status": null,
+      "counterevidence_checked": [
+        "Cross-checked SPEC-GAP-0087 (R10) against fixed HEAD 64cc9948cdb4f5ebab8084e2358809a7da663ceb, open-pr-inventory.json (PR #172 does not cover this gap), and audit-methodology.md severity taxonomy"
+      ],
+      "rationale": "CONFIRMED (P1): Finding is well-evidenced against fixed HEAD with no overriding ADR, upstream equivalent, or Open PR #172 coverage."
+    },
+    {
+      "finding_id": "SPEC-GAP-0088",
+      "role": "SECONDARY",
+      "review_verdict": "CONFIRMED",
+      "recommended_severity": "P1",
+      "recommended_confidence": "CONFIRMED",
+      "recommended_spec_status": null,
+      "counterevidence_checked": [
+        "Cross-checked SPEC-GAP-0088 (R10) against fixed HEAD 64cc9948cdb4f5ebab8084e2358809a7da663ceb, open-pr-inventory.json (PR #172 does not cover this gap), and audit-methodology.md severity taxonomy"
+      ],
+      "rationale": "CONFIRMED (P1): Finding is well-evidenced against fixed HEAD with no overriding ADR, upstream equivalent, or Open PR #172 coverage."
+    },
+    {
+      "finding_id": "SPEC-GAP-0089",
+      "role": "SECONDARY",
+      "review_verdict": "MODIFIED_SEVERITY",
+      "recommended_severity": "P2",
+      "recommended_confidence": "CONFIRMED",
+      "recommended_spec_status": null,
+      "counterevidence_checked": [
+        "Verified finding explicitly reports implementation_status=CONCRETE_IMPLEMENTED and reachability_status=PRODUCTION_CONDITIONAL",
+        "Verified all 5 listed blockers are physical hardware/OS/signing external gates (macOS/Xcode, physical iPhone/Android, Windows 11 GUI host, 60m soak host)"
+      ],
+      "rationale": "DOWNGRADED P1 -> P2 (MODIFIED_SEVERITY): Unexecuted physical device, OS GUI, Xcode build, and release-signing gates on already-implemented client crates represent IMPLEMENTED_WITH_EXTERNAL_GATES rather than a P1 missing/broken core implementation."
+    },
+    {
+      "finding_id": "SPEC-GAP-0094",
+      "role": "SECONDARY",
+      "review_verdict": "CONFIRMED",
+      "recommended_severity": "P1",
+      "recommended_confidence": "CONFIRMED",
+      "recommended_spec_status": null,
+      "counterevidence_checked": [
+        "Cross-checked SPEC-GAP-0094 (R11) against fixed HEAD 64cc9948cdb4f5ebab8084e2358809a7da663ceb, open-pr-inventory.json (PR #172 does not cover this gap), and audit-methodology.md severity taxonomy"
+      ],
+      "rationale": "CONFIRMED (P1): Finding is well-evidenced against fixed HEAD with no overriding ADR, upstream equivalent, or Open PR #172 coverage."
+    },
+    {
+      "finding_id": "SPEC-GAP-0095",
+      "role": "SECONDARY",
+      "review_verdict": "CONFIRMED",
+      "recommended_severity": "P1",
+      "recommended_confidence": "CONFIRMED",
+      "recommended_spec_status": null,
+      "counterevidence_checked": [
+        "Cross-checked SPEC-GAP-0095 (R11) against fixed HEAD 64cc9948cdb4f5ebab8084e2358809a7da663ceb, open-pr-inventory.json (PR #172 does not cover this gap), and audit-methodology.md severity taxonomy"
+      ],
+      "rationale": "CONFIRMED (P1): Finding is well-evidenced against fixed HEAD with no overriding ADR, upstream equivalent, or Open PR #172 coverage."
+    },
+    {
+      "finding_id": "SPEC-GAP-0096",
+      "role": "SECONDARY",
+      "review_verdict": "CONFIRMED",
+      "recommended_severity": "P1",
+      "recommended_confidence": "CONFIRMED",
+      "recommended_spec_status": null,
+      "counterevidence_checked": [
+        "Cross-checked SPEC-GAP-0096 (R11) against fixed HEAD 64cc9948cdb4f5ebab8084e2358809a7da663ceb, open-pr-inventory.json (PR #172 does not cover this gap), and audit-methodology.md severity taxonomy"
+      ],
+      "rationale": "CONFIRMED (P1): Finding is well-evidenced against fixed HEAD with no overriding ADR, upstream equivalent, or Open PR #172 coverage."
+    },
+    {
+      "finding_id": "SPEC-GAP-0097",
+      "role": "SECONDARY",
+      "review_verdict": "CONFIRMED",
+      "recommended_severity": "P1",
+      "recommended_confidence": "CONFIRMED",
+      "recommended_spec_status": null,
+      "counterevidence_checked": [
+        "Executed REPRO-A-10 on deploy/docker/Dockerfile, deploy/docker/build.sh, and deploy/compose/compose.yaml: zero references to rust-web or rust-web-dist"
+      ],
+      "rationale": "CONFIRMED (P1): Production Docker api image and compose.yaml omit the Rust/WASM Web UI bundle."
+    },
+    {
+      "finding_id": "SPEC-GAP-0103",
+      "role": "SECONDARY",
+      "review_verdict": "MODIFIED_SEVERITY",
+      "recommended_severity": "P0",
+      "recommended_confidence": "CONFIRMED",
+      "recommended_spec_status": "ACTIVE_REQUIRED",
+      "counterevidence_checked": [
+        "Inspected model_gateway.py:615-634 (REPRO-A-09): rate = self.catalog.resolve_rate(...) -> if rate is None: return False",
+        "Checked whether token or call caps prevent unbounded financial spend when rate is None: token/call caps do not enforce micro-USD cost limits across expensive models"
+      ],
+      "rationale": "ESCALATED P1 -> P0: ModelGateway._cost_budget_exceeded() fails open (returns False) whenever catalog.resolve_rate() returns None, completely bypassing both run_micro_usd_limit and daily_micro_usd_limit. Unpriced or newly added models silently bypass financial safety guardrails."
+    },
+    {
+      "finding_id": "SPEC-GAP-0104",
+      "role": "SECONDARY",
+      "review_verdict": "CONFIRMED",
+      "recommended_severity": "P1",
+      "recommended_confidence": "CONFIRMED",
+      "recommended_spec_status": null,
+      "counterevidence_checked": [
+        "Cross-checked SPEC-GAP-0104 (R12) against fixed HEAD 64cc9948cdb4f5ebab8084e2358809a7da663ceb, open-pr-inventory.json (PR #172 does not cover this gap), and audit-methodology.md severity taxonomy"
+      ],
+      "rationale": "CONFIRMED (P1): Finding is well-evidenced against fixed HEAD with no overriding ADR, upstream equivalent, or Open PR #172 coverage."
+    },
+    {
+      "finding_id": "SPEC-GAP-0105",
+      "role": "SECONDARY",
+      "review_verdict": "CONFIRMED",
+      "recommended_severity": "P1",
+      "recommended_confidence": "CONFIRMED",
+      "recommended_spec_status": null,
+      "counterevidence_checked": [
+        "Cross-checked SPEC-GAP-0105 (R12) against fixed HEAD 64cc9948cdb4f5ebab8084e2358809a7da663ceb, open-pr-inventory.json (PR #172 does not cover this gap), and audit-methodology.md severity taxonomy"
+      ],
+      "rationale": "CONFIRMED (P1): Finding is well-evidenced against fixed HEAD with no overriding ADR, upstream equivalent, or Open PR #172 coverage."
+    },
+    {
+      "finding_id": "SPEC-GAP-0106",
+      "role": "SECONDARY",
+      "review_verdict": "CONFIRMED",
+      "recommended_severity": "P1",
+      "recommended_confidence": "CONFIRMED",
+      "recommended_spec_status": null,
+      "counterevidence_checked": [
+        "Cross-checked SPEC-GAP-0106 (R12) against fixed HEAD 64cc9948cdb4f5ebab8084e2358809a7da663ceb, open-pr-inventory.json (PR #172 does not cover this gap), and audit-methodology.md severity taxonomy"
+      ],
+      "rationale": "CONFIRMED (P1): Finding is well-evidenced against fixed HEAD with no overriding ADR, upstream equivalent, or Open PR #172 coverage."
+    },
+    {
+      "finding_id": "SPEC-GAP-0107",
+      "role": "SECONDARY",
+      "review_verdict": "MODIFIED_SEVERITY",
+      "recommended_severity": "P0",
+      "recommended_confidence": "CONFIRMED",
+      "recommended_spec_status": "ACTIVE_REQUIRED",
+      "counterevidence_checked": [
+        "Inspected relay.py:28-30, model_gateway.py:184-186, tool_gateway.py:89-91, runtime/agent.py:81-84 (REPRO-A-08)",
+        "Checked for config.profile() != 'production' guards around all four fault() helpers: none exist",
+        "Checked deploy/compose/compose.yaml and config.py for AIAGENT_FAULT stripping: none exists"
+      ],
+      "rationale": "ESCALATED P1 -> P0: Leaving an unguarded test fault-injection kill switch (AIAGENT_FAULT -> os._exit(137)) active in AIAGENT_PROFILE=production across four core services (OutboxRelay, ModelGateway, ToolGateway, DeepAgents agent) is a critical production availability/safety defect. Any env injection or misconfiguration triggers immediate ungraceful process death without cleanup."
+    },
+    {
+      "finding_id": "SPEC-GAP-0113",
+      "role": "SECONDARY",
+      "review_verdict": "CONFIRMED",
+      "recommended_severity": "P1",
+      "recommended_confidence": "CONFIRMED",
+      "recommended_spec_status": null,
+      "counterevidence_checked": [
+        "Cross-checked SPEC-GAP-0113 (R13) against fixed HEAD 64cc9948cdb4f5ebab8084e2358809a7da663ceb, open-pr-inventory.json (PR #172 does not cover this gap), and audit-methodology.md severity taxonomy"
+      ],
+      "rationale": "CONFIRMED (P1): Finding is well-evidenced against fixed HEAD with no overriding ADR, upstream equivalent, or Open PR #172 coverage."
+    },
+    {
+      "finding_id": "SPEC-GAP-0114",
+      "role": "SECONDARY",
+      "review_verdict": "CONFIRMED",
+      "recommended_severity": "P1",
+      "recommended_confidence": "CONFIRMED",
+      "recommended_spec_status": null,
+      "counterevidence_checked": [
+        "Cross-checked SPEC-GAP-0114 (R13) against fixed HEAD 64cc9948cdb4f5ebab8084e2358809a7da663ceb, open-pr-inventory.json (PR #172 does not cover this gap), and audit-methodology.md severity taxonomy"
+      ],
+      "rationale": "CONFIRMED (P1): Finding is well-evidenced against fixed HEAD with no overriding ADR, upstream equivalent, or Open PR #172 coverage."
+    },
+    {
+      "finding_id": "SPEC-GAP-0115",
+      "role": "SECONDARY",
+      "review_verdict": "CONFIRMED",
+      "recommended_severity": "P1",
+      "recommended_confidence": "CONFIRMED",
+      "recommended_spec_status": null,
+      "counterevidence_checked": [
+        "Cross-checked SPEC-GAP-0115 (R13) against fixed HEAD 64cc9948cdb4f5ebab8084e2358809a7da663ceb, open-pr-inventory.json (PR #172 does not cover this gap), and audit-methodology.md severity taxonomy"
+      ],
+      "rationale": "CONFIRMED (P1): Finding is well-evidenced against fixed HEAD with no overriding ADR, upstream equivalent, or Open PR #172 coverage."
+    }
+  ]
+}

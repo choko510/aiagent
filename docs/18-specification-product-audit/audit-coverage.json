@@ -1,0 +1,182 @@
+{
+  "campaign_id": "SPEC-AUDIT-01",
+  "r17_remediation_applied": true,
+  "initial_audit_head": "64cc9948cdb4f5ebab8084e2358809a7da663ceb",
+  "final_audited_main_head": "64cc9948cdb4f5ebab8084e2358809a7da663ceb",
+  "generated_at_utc": "2026-12-10T18:03:39.679409+00:00",
+  "specification_coverage": {
+    "total_spec_documents": 298,
+    "numbered_docs_markdown": 257,
+    "spec_documents_read": 294,
+    "spec_read_rate_pct": 98.66,
+    "unread_spec_documents": 4
+  },
+  "requirement_coverage": {
+    "total_atomic_requirements": 1726,
+    "active_required_count": 1289,
+    "active_must_count": 1289,
+    "active_should_count": 109,
+    "classified_requirements": 1726,
+    "classification_rate_pct": 100.0,
+    "concretely_verified_requirements_count": 235,
+    "finding_linked_requirements_count": 389,
+    "unconfirmed_requirements_count": 991,
+    "unaudited_domains_count": 0
+  },
+  "product_completion_rates_explicit_denominators": {
+    "1_active_required_code_implementation_rate": {
+      "numerator": 252,
+      "denominator": 1289,
+      "pct": 19.55,
+      "rule": "implementation_status in {CONCRETE_IMPLEMENTED, UPSTREAM_PROVIDED, REPLACED_EQUIVALENT}"
+    },
+    "2_active_required_product_reachability_rate": {
+      "numerator": 259,
+      "denominator": 1289,
+      "pct": 20.09,
+      "rule": "reachability_status in {PRODUCT_REACHABLE, PRODUCTION_CONDITIONAL}"
+    },
+    "3_active_required_strict_product_path_verification_rate": {
+      "numerator": 131,
+      "denominator": 1289,
+      "pct": 10.16,
+      "rule": "verification_status in {PRODUCT_PATH_TESTED, REAL_DEPENDENCY_TESTED, LIVE_EXTERNAL_TESTED} (INTEGRATION_TESTED excluded per R17-04)"
+    },
+    "3b_active_required_integration_or_product_path_verification_rate": {
+      "numerator": 301,
+      "denominator": 1289,
+      "pct": 23.35,
+      "rule": "verification_status in {INTEGRATION_TESTED, PRODUCT_PATH_TESTED, REAL_DEPENDENCY_TESTED, LIVE_EXTERNAL_TESTED}"
+    },
+    "4_active_required_complete_including_external_gates_rate": {
+      "numerator": 221,
+      "denominator": 1289,
+      "pct": 17.15,
+      "rule": "final_classification in {COMPLETE, IMPLEMENTED_WITH_EXTERNAL_GATES} (requires concrete R17-02 symbol/line/test evidence)"
+    },
+    "5_optional_and_experimental_implementation_rate": {
+      "numerator": 2,
+      "denominator": 49,
+      "pct": 4.08,
+      "rule": "ACTIVE_OPTIONAL + EXPERIMENTAL with implementation_status in {CONCRETE_IMPLEMENTED, PARTIALLY_IMPLEMENTED, UPSTREAM_PROVIDED, REPLACED_EQUIVALENT}"
+    }
+  },
+  "axis_distributions": {
+    "specification_status": {
+      "ACTIVE_RECOMMENDED": 109,
+      "ACTIVE_REQUIRED": 1289,
+      "AMBIGUOUS": 2,
+      "CONDITIONAL_REQUIRED": 88,
+      "DEFERRED": 57,
+      "EXPERIMENTAL": 49,
+      "PROVISIONAL": 120,
+      "REJECTED": 2,
+      "SUPERSEDED": 10
+    },
+    "implementation_status": {
+      "CONCRETE_IMPLEMENTED": 273,
+      "LIBRARY_ONLY": 45,
+      "NOT_APPLICABLE": 12,
+      "PARTIALLY_IMPLEMENTED": 207,
+      "REPLACED_EQUIVALENT": 1,
+      "SIMULATION_ONLY": 1,
+      "SKELETON_ONLY": 34,
+      "SPEC_ONLY": 91,
+      "STUB_OR_NOOP": 24,
+      "UNCONFIRMED": 1038
+    },
+    "reachability_status": {
+      "DEVELOPMENT_ONLY": 1,
+      "INITIALIZED_ONLY": 91,
+      "PARTIALLY_WIRED": 101,
+      "PRODUCTION_CONDITIONAL": 20,
+      "PRODUCTION_DISABLED": 72,
+      "PRODUCT_REACHABLE": 262,
+      "TEST_ONLY": 19,
+      "UNCONFIRMED": 1038,
+      "UNREACHABLE": 122
+    },
+    "verification_status": {
+      "CONTRACT_TESTED": 6,
+      "EXTERNAL_GATED": 10,
+      "INTEGRATION_TESTED": 208,
+      "MOCK_TESTED": 8,
+      "NOT_TESTED": 146,
+      "PRODUCT_PATH_TESTED": 141,
+      "REAL_DEPENDENCY_TESTED": 1,
+      "UNCONFIRMED": 993,
+      "UNIT_TESTED": 213
+    },
+    "test_execution_status": {
+      "NOT_TESTED": 1137,
+      "PRIOR_CI_RECORDED": 153,
+      "STATIC_EXISTENCE_ONLY": 436
+    },
+    "branch_status": {
+      "ABSENT": 73,
+      "IN_OPEN_PR": 18,
+      "ON_MAIN": 1590,
+      "UNKNOWN": 45
+    },
+    "final_classification": {
+      "AMBIGUOUS": 2,
+      "COMPLETE": 227,
+      "CRITICAL_GAP": 3,
+      "DEFERRED": 57,
+      "EXPERIMENTAL": 49,
+      "IMPLEMENTED_WITH_EXTERNAL_GATES": 8,
+      "IN_OPEN_PR": 18,
+      "MAJOR_GAP": 257,
+      "PARTIAL_GAP": 102,
+      "REJECTED": 2,
+      "SUPERSEDED": 10,
+      "UNCONFIRMED": 991
+    }
+  },
+  "oss_audit_coverage": {
+    "oss_evaluated_count": 37,
+    "oss_audit_rate_pct": 100.0
+  },
+  "open_pr_coverage": {
+    "open_prs_at_freeze": 1,
+    "open_prs_at_r17_reconciliation": 2,
+    "pr_172_head": "a6b2f6760ae12a381a842321f26fe96f624a1eef",
+    "pr_173_head": "56c641f094f6421fd7b7fc9c393f46fd257e741f",
+    "open_pr_reconciliation_rate_pct": 100.0
+  },
+  "independent_review_coverage": {
+    "total_findings": 116,
+    "findings_independently_reviewed": 116,
+    "independent_review_rate_pct": 100.0,
+    "p0_p1_findings": 55,
+    "p0_p1_dual_independent_reviewed": 55,
+    "p0_p1_dual_review_rate_pct": 100.0
+  },
+  "findings_summary": {
+    "total": 116,
+    "by_severity": {
+      "P0": 1,
+      "P1": 54,
+      "P2": 50,
+      "P3": 11
+    },
+    "by_confidence": {
+      "CONFIRMED": 105,
+      "HIGH_CONFIDENCE": 11
+    },
+    "by_round": {
+      "R10": 11,
+      "R11": 9,
+      "R12": 10,
+      "R13": 4,
+      "R2": 12,
+      "R3": 10,
+      "R4": 11,
+      "R5": 10,
+      "R6": 11,
+      "R7": 10,
+      "R8": 8,
+      "R9": 10
+    }
+  }
+}

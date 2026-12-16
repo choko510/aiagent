@@ -1,0 +1,3187 @@
+{
+  "campaign_id": "SPEC-AUDIT-01",
+  "audited_commit": "64cc9948cdb4f5ebab8084e2358809a7da663ceb",
+  "generated_at_utc": "2026-12-10T17:21:07.302187+00:00",
+  "total_spec_files": 298,
+  "docs_read_count": 294,
+  "unread_spec_files_count": 4,
+  "unread_spec_files": [
+    "conformance/agent_runtime/results/bench-a-queue-win.json",
+    "conformance/agent_runtime/results/bench-a-runtime-win.json",
+    "conformance/agent_runtime/results/bench-b-queue-win.json",
+    "conformance/agent_runtime/results/bench-b-runtime-win.json"
+  ],
+  "documents": [
+    {
+      "path": "AGENTS.md",
+      "domain": "root",
+      "read_in_r1": true,
+      "extracted_req_count": 0,
+      "req_ids_sample": []
+    },
+    {
+      "path": "README.md",
+      "domain": "root",
+      "read_in_r1": true,
+      "extracted_req_count": 3,
+      "req_ids_sample": [
+        "AUD-FND-008.a",
+        "AUD-FND-008.b",
+        "AUD-FND-008.c"
+      ]
+    },
+    {
+      "path": "conformance/agent_runtime/README.md",
+      "domain": "conformance",
+      "read_in_r1": true,
+      "extracted_req_count": 1,
+      "req_ids_sample": [
+        "AUD-QA-002"
+      ]
+    },
+    {
+      "path": "conformance/agent_runtime/results/bench-a-queue-win.json",
+      "domain": "conformance",
+      "read_in_r1": false,
+      "extracted_req_count": 0,
+      "req_ids_sample": []
+    },
+    {
+      "path": "conformance/agent_runtime/results/bench-a-runtime-win.json",
+      "domain": "conformance",
+      "read_in_r1": false,
+      "extracted_req_count": 0,
+      "req_ids_sample": []
+    },
+    {
+      "path": "conformance/agent_runtime/results/bench-b-queue-win.json",
+      "domain": "conformance",
+      "read_in_r1": false,
+      "extracted_req_count": 0,
+      "req_ids_sample": []
+    },
+    {
+      "path": "conformance/agent_runtime/results/bench-b-runtime-win.json",
+      "domain": "conformance",
+      "read_in_r1": false,
+      "extracted_req_count": 0,
+      "req_ids_sample": []
+    },
+    {
+      "path": "contracts/domain/v1/approval-decision.schema.json",
+      "domain": "contracts",
+      "read_in_r1": true,
+      "extracted_req_count": 0,
+      "req_ids_sample": []
+    },
+    {
+      "path": "contracts/domain/v1/approval.schema.json",
+      "domain": "contracts",
+      "read_in_r1": true,
+      "extracted_req_count": 0,
+      "req_ids_sample": []
+    },
+    {
+      "path": "contracts/domain/v1/checkpoint.schema.json",
+      "domain": "contracts",
+      "read_in_r1": true,
+      "extracted_req_count": 0,
+      "req_ids_sample": []
+    },
+    {
+      "path": "contracts/domain/v1/common.schema.json",
+      "domain": "contracts",
+      "read_in_r1": true,
+      "extracted_req_count": 1,
+      "req_ids_sample": [
+        "AUD-CTR-001"
+      ]
+    },
+    {
+      "path": "contracts/domain/v1/context-policy.schema.json",
+      "domain": "contracts",
+      "read_in_r1": true,
+      "extracted_req_count": 0,
+      "req_ids_sample": []
+    },
+    {
+      "path": "contracts/domain/v1/domain-event.schema.json",
+      "domain": "contracts",
+      "read_in_r1": true,
+      "extracted_req_count": 0,
+      "req_ids_sample": []
+    },
+    {
+      "path": "contracts/domain/v1/effect-record.schema.json",
+      "domain": "contracts",
+      "read_in_r1": true,
+      "extracted_req_count": 0,
+      "req_ids_sample": []
+    },
+    {
+      "path": "contracts/domain/v1/goal-revision.schema.json",
+      "domain": "contracts",
+      "read_in_r1": true,
+      "extracted_req_count": 0,
+      "req_ids_sample": []
+    },
+    {
+      "path": "contracts/domain/v1/lease-fence.schema.json",
+      "domain": "contracts",
+      "read_in_r1": true,
+      "extracted_req_count": 0,
+      "req_ids_sample": []
+    },
+    {
+      "path": "contracts/domain/v1/memory-create.schema.json",
+      "domain": "contracts",
+      "read_in_r1": true,
+      "extracted_req_count": 0,
+      "req_ids_sample": []
+    },
+    {
+      "path": "contracts/domain/v1/memory-update.schema.json",
+      "domain": "contracts",
+      "read_in_r1": true,
+      "extracted_req_count": 0,
+      "req_ids_sample": []
+    },
+    {
+      "path": "contracts/domain/v1/outbox-message.schema.json",
+      "domain": "contracts",
+      "read_in_r1": true,
+      "extracted_req_count": 0,
+      "req_ids_sample": []
+    },
+    {
+      "path": "contracts/domain/v1/queue-job.schema.json",
+      "domain": "contracts",
+      "read_in_r1": true,
+      "extracted_req_count": 0,
+      "req_ids_sample": []
+    },
+    {
+      "path": "contracts/domain/v1/run-claim.schema.json",
+      "domain": "contracts",
+      "read_in_r1": true,
+      "extracted_req_count": 0,
+      "req_ids_sample": []
+    },
+    {
+      "path": "contracts/domain/v1/run.schema.json",
+      "domain": "contracts",
+      "read_in_r1": true,
+      "extracted_req_count": 0,
+      "req_ids_sample": []
+    },
+    {
+      "path": "contracts/domain/v1/task-steer.schema.json",
+      "domain": "contracts",
+      "read_in_r1": true,
+      "extracted_req_count": 0,
+      "req_ids_sample": []
+    },
+    {
+      "path": "contracts/domain/v1/task-submit.schema.json",
+      "domain": "contracts",
+      "read_in_r1": true,
+      "extracted_req_count": 0,
+      "req_ids_sample": []
+    },
+    {
+      "path": "contracts/domain/v1/task.schema.json",
+      "domain": "contracts",
+      "read_in_r1": true,
+      "extracted_req_count": 0,
+      "req_ids_sample": []
+    },
+    {
+      "path": "contracts/domain/v1/tenant-scope.schema.json",
+      "domain": "contracts",
+      "read_in_r1": true,
+      "extracted_req_count": 0,
+      "req_ids_sample": []
+    },
+    {
+      "path": "contracts/domain/v1/tool-intent.schema.json",
+      "domain": "contracts",
+      "read_in_r1": true,
+      "extracted_req_count": 0,
+      "req_ids_sample": []
+    },
+    {
+      "path": "contracts/domain/v1/tool-proposal.schema.json",
+      "domain": "contracts",
+      "read_in_r1": true,
+      "extracted_req_count": 0,
+      "req_ids_sample": []
+    },
+    {
+      "path": "contracts/muse/external-action-proposal.schema.json",
+      "domain": "contracts",
+      "read_in_r1": true,
+      "extracted_req_count": 0,
+      "req_ids_sample": []
+    },
+    {
+      "path": "contracts/muse/sandbox-exec-admission.schema.json",
+      "domain": "contracts",
+      "read_in_r1": true,
+      "extracted_req_count": 1,
+      "req_ids_sample": [
+        "AUD-CTR-002"
+      ]
+    },
+    {
+      "path": "contracts/muse/sandbox-exec-proposal.schema.json",
+      "domain": "contracts",
+      "read_in_r1": true,
+      "extracted_req_count": 0,
+      "req_ids_sample": []
+    },
+    {
+      "path": "contracts/ui/v1/action-intent.schema.json",
+      "domain": "contracts",
+      "read_in_r1": true,
+      "extracted_req_count": 0,
+      "req_ids_sample": []
+    },
+    {
+      "path": "contracts/ui/v1/catalog.v1.json",
+      "domain": "contracts",
+      "read_in_r1": true,
+      "extracted_req_count": 0,
+      "req_ids_sample": []
+    },
+    {
+      "path": "contracts/ui/v1/surface.schema.json",
+      "domain": "contracts",
+      "read_in_r1": true,
+      "extracted_req_count": 1,
+      "req_ids_sample": [
+        "AUD-CTR-003"
+      ]
+    },
+    {
+      "path": "contracts/ui/v1/theme.schema.json",
+      "domain": "contracts",
+      "read_in_r1": true,
+      "extracted_req_count": 0,
+      "req_ids_sample": []
+    },
+    {
+      "path": "contracts/ui_ir_v2_golden_fixtures.json",
+      "domain": "contracts",
+      "read_in_r1": true,
+      "extracted_req_count": 0,
+      "req_ids_sample": []
+    },
+    {
+      "path": "docs/00-foundation/README.md",
+      "domain": "00-foundation",
+      "read_in_r1": true,
+      "extracted_req_count": 0,
+      "req_ids_sample": []
+    },
+    {
+      "path": "docs/00-foundation/acceptance-scenarios.md",
+      "domain": "00-foundation",
+      "read_in_r1": true,
+      "extracted_req_count": 0,
+      "req_ids_sample": []
+    },
+    {
+      "path": "docs/00-foundation/architecture-decisions.md",
+      "domain": "00-foundation",
+      "read_in_r1": true,
+      "extracted_req_count": 6,
+      "req_ids_sample": [
+        "ADR-005",
+        "ADR-022",
+        "AUD-FND-009",
+        "AUD-FND-012",
+        "AUD-FND-013",
+        "AUD-RT-002"
+      ]
+    },
+    {
+      "path": "docs/00-foundation/architecture-rules.md",
+      "domain": "00-foundation",
+      "read_in_r1": true,
+      "extracted_req_count": 8,
+      "req_ids_sample": [
+        "AUD-FND-001",
+        "AUD-FND-002",
+        "AUD-FND-003",
+        "AUD-FND-004",
+        "AUD-FND-005",
+        "AUD-FND-006",
+        "AUD-FND-007",
+        "AUD-FND-010"
+      ]
+    },
+    {
+      "path": "docs/00-foundation/domain-glossary.md",
+      "domain": "00-foundation",
+      "read_in_r1": true,
+      "extracted_req_count": 0,
+      "req_ids_sample": []
+    },
+    {
+      "path": "docs/00-foundation/feature-expansion-2026-10.md",
+      "domain": "00-foundation",
+      "read_in_r1": true,
+      "extracted_req_count": 0,
+      "req_ids_sample": []
+    },
+    {
+      "path": "docs/00-foundation/product-requirements.md",
+      "domain": "00-foundation",
+      "read_in_r1": true,
+      "extracted_req_count": 39,
+      "req_ids_sample": [
+        "PRD-001",
+        "PRD-002",
+        "PRD-003",
+        "PRD-004",
+        "PRD-005",
+        "PRD-006",
+        "PRD-007",
+        "PRD-008",
+        "PRD-009",
+        "PRD-010"
+      ]
+    },
+    {
+      "path": "docs/00-foundation/project-brief.md",
+      "domain": "00-foundation",
+      "read_in_r1": true,
+      "extracted_req_count": 0,
+      "req_ids_sample": []
+    },
+    {
+      "path": "docs/00-foundation/research-protocol.md",
+      "domain": "00-foundation",
+      "read_in_r1": true,
+      "extracted_req_count": 0,
+      "req_ids_sample": []
+    },
+    {
+      "path": "docs/00-foundation/research-targets.md",
+      "domain": "00-foundation",
+      "read_in_r1": true,
+      "extracted_req_count": 0,
+      "req_ids_sample": []
+    },
+    {
+      "path": "docs/00-foundation/review-gates.md",
+      "domain": "00-foundation",
+      "read_in_r1": true,
+      "extracted_req_count": 0,
+      "req_ids_sample": []
+    },
+    {
+      "path": "docs/00-foundation/spec-index.md",
+      "domain": "00-foundation",
+      "read_in_r1": true,
+      "extracted_req_count": 0,
+      "req_ids_sample": []
+    },
+    {
+      "path": "docs/00-foundation/system-architecture.md",
+      "domain": "00-foundation",
+      "read_in_r1": true,
+      "extracted_req_count": 0,
+      "req_ids_sample": []
+    },
+    {
+      "path": "docs/01-contracts/core-domain-models.md",
+      "domain": "01-contracts",
+      "read_in_r1": true,
+      "extracted_req_count": 19,
+      "req_ids_sample": [
+        "DOM-001",
+        "DOM-002",
+        "DOM-003",
+        "DOM-004",
+        "DOM-005",
+        "DOM-006",
+        "DOM-007",
+        "DOM-008",
+        "DOM-009",
+        "DOM-010"
+      ]
+    },
+    {
+      "path": "docs/01-contracts/error-taxonomy.md",
+      "domain": "01-contracts",
+      "read_in_r1": true,
+      "extracted_req_count": 18,
+      "req_ids_sample": [
+        "ERR-001",
+        "ERR-002",
+        "ERR-003",
+        "ERR-004",
+        "ERR-005",
+        "ERR-006",
+        "ERR-007",
+        "ERR-008",
+        "ERR-009",
+        "ERR-010"
+      ]
+    },
+    {
+      "path": "docs/01-contracts/event-envelope-and-stream.md",
+      "domain": "01-contracts",
+      "read_in_r1": true,
+      "extracted_req_count": 15,
+      "req_ids_sample": [
+        "EVT-001",
+        "EVT-002",
+        "EVT-003",
+        "EVT-004",
+        "EVT-005",
+        "EVT-006",
+        "EVT-007",
+        "EVT-008",
+        "EVT-009",
+        "EVT-010"
+      ]
+    },
+    {
+      "path": "docs/01-contracts/evidence-artifact-contracts.md",
+      "domain": "01-contracts",
+      "read_in_r1": true,
+      "extracted_req_count": 19,
+      "req_ids_sample": [
+        "EVD-001",
+        "EVD-002",
+        "EVD-003",
+        "EVD-004",
+        "EVD-005",
+        "EVD-006",
+        "EVD-007",
+        "EVD-008",
+        "EVD-009",
+        "EVD-010"
+      ]
+    },
+    {
+      "path": "docs/01-contracts/task-run-state-machines.md",
+      "domain": "01-contracts",
+      "read_in_r1": true,
+      "extracted_req_count": 20,
+      "req_ids_sample": [
+        "SM-001",
+        "SM-002",
+        "SM-003",
+        "SM-004",
+        "SM-005",
+        "SM-006",
+        "SM-007",
+        "SM-008",
+        "SM-009",
+        "SM-010"
+      ]
+    },
+    {
+      "path": "docs/01-contracts/tool-io-schema.md",
+      "domain": "01-contracts",
+      "read_in_r1": true,
+      "extracted_req_count": 17,
+      "req_ids_sample": [
+        "TIO-001",
+        "TIO-002",
+        "TIO-003",
+        "TIO-004",
+        "TIO-005",
+        "TIO-006",
+        "TIO-007",
+        "TIO-008",
+        "TIO-009",
+        "TIO-010"
+      ]
+    },
+    {
+      "path": "docs/02-runtime/agent-loop.md",
+      "domain": "02-runtime",
+      "read_in_r1": true,
+      "extracted_req_count": 29,
+      "req_ids_sample": [
+        "LOOP-001",
+        "LOOP-002",
+        "LOOP-003",
+        "LOOP-004",
+        "LOOP-005",
+        "LOOP-006",
+        "LOOP-007",
+        "LOOP-008",
+        "LOOP-009",
+        "LOOP-010"
+      ]
+    },
+    {
+      "path": "docs/02-runtime/budget-and-limits.md",
+      "domain": "02-runtime",
+      "read_in_r1": true,
+      "extracted_req_count": 14,
+      "req_ids_sample": [
+        "BDG-001",
+        "BDG-002",
+        "BDG-003",
+        "BDG-004",
+        "BDG-005",
+        "BDG-006",
+        "BDG-007",
+        "BDG-008",
+        "BDG-009",
+        "BDG-010"
+      ]
+    },
+    {
+      "path": "docs/02-runtime/checkpoint-and-recovery.md",
+      "domain": "02-runtime",
+      "read_in_r1": true,
+      "extracted_req_count": 12,
+      "req_ids_sample": [
+        "CPR-1",
+        "CPR-2",
+        "CPR-3",
+        "CPR-4",
+        "CPR-5",
+        "CPR-6",
+        "CPR-7",
+        "CPR-8",
+        "CPR-9",
+        "CPR-10"
+      ]
+    },
+    {
+      "path": "docs/02-runtime/context-manager-and-compaction.md",
+      "domain": "02-runtime",
+      "read_in_r1": true,
+      "extracted_req_count": 17,
+      "req_ids_sample": [
+        "CTX-001",
+        "CTX-002",
+        "CTX-003",
+        "CTX-004",
+        "CTX-005",
+        "CTX-006",
+        "CTX-007",
+        "CTX-008",
+        "CTX-009",
+        "CTX-010"
+      ]
+    },
+    {
+      "path": "docs/02-runtime/goal-and-planner.md",
+      "domain": "02-runtime",
+      "read_in_r1": true,
+      "extracted_req_count": 12,
+      "req_ids_sample": [
+        "GPL-1",
+        "GPL-2",
+        "GPL-3",
+        "GPL-4",
+        "GPL-5",
+        "GPL-6",
+        "GPL-7",
+        "GPL-8",
+        "GPL-9",
+        "GPL-10"
+      ]
+    },
+    {
+      "path": "docs/02-runtime/middleware-lifecycle.md",
+      "domain": "02-runtime",
+      "read_in_r1": true,
+      "extracted_req_count": 13,
+      "req_ids_sample": [
+        "MWL-001",
+        "MWL-002",
+        "MWL-003",
+        "MWL-004",
+        "MWL-005",
+        "MWL-006",
+        "MWL-007",
+        "MWL-008",
+        "MWL-009",
+        "MWL-010"
+      ]
+    },
+    {
+      "path": "docs/02-runtime/model-router.md",
+      "domain": "02-runtime",
+      "read_in_r1": true,
+      "extracted_req_count": 15,
+      "req_ids_sample": [
+        "MRT-001",
+        "MRT-002",
+        "MRT-003",
+        "MRT-004",
+        "MRT-005",
+        "MRT-006",
+        "MRT-007",
+        "MRT-008",
+        "MRT-009",
+        "MRT-010"
+      ]
+    },
+    {
+      "path": "docs/02-runtime/result-verifier.md",
+      "domain": "02-runtime",
+      "read_in_r1": true,
+      "extracted_req_count": 12,
+      "req_ids_sample": [
+        "RVF-1",
+        "RVF-2",
+        "RVF-3",
+        "RVF-4",
+        "RVF-5",
+        "RVF-6",
+        "RVF-7",
+        "RVF-8",
+        "RVF-9",
+        "RVF-10"
+      ]
+    },
+    {
+      "path": "docs/02-runtime/runtime-host-and-session.md",
+      "domain": "02-runtime",
+      "read_in_r1": true,
+      "extracted_req_count": 12,
+      "req_ids_sample": [
+        "RHOST-001",
+        "RHOST-002",
+        "RHOST-003",
+        "RHOST-004",
+        "RHOST-005",
+        "RHOST-006",
+        "RHOST-007",
+        "RHOST-008",
+        "RHOST-009",
+        "RHOST-010"
+      ]
+    },
+    {
+      "path": "docs/02-runtime/sandbox-execution.md",
+      "domain": "02-runtime",
+      "read_in_r1": true,
+      "extracted_req_count": 3,
+      "req_ids_sample": [
+        "AUD-RT-003.a",
+        "AUD-RT-003.b",
+        "AUD-RT-003.c"
+      ]
+    },
+    {
+      "path": "docs/02-runtime/steer-queue-pause-resume.md",
+      "domain": "02-runtime",
+      "read_in_r1": true,
+      "extracted_req_count": 12,
+      "req_ids_sample": [
+        "STR-1",
+        "STR-2",
+        "STR-3",
+        "STR-4",
+        "STR-5",
+        "STR-6",
+        "STR-7",
+        "STR-8",
+        "STR-9",
+        "STR-10"
+      ]
+    },
+    {
+      "path": "docs/02-runtime/subagent-delegation.md",
+      "domain": "02-runtime",
+      "read_in_r1": true,
+      "extracted_req_count": 15,
+      "req_ids_sample": [
+        "SUB-001",
+        "SUB-002",
+        "SUB-003",
+        "SUB-004",
+        "SUB-005",
+        "SUB-006",
+        "SUB-007",
+        "SUB-008",
+        "SUB-009",
+        "SUB-010"
+      ]
+    },
+    {
+      "path": "docs/02-runtime/task-run-manager.md",
+      "domain": "02-runtime",
+      "read_in_r1": true,
+      "extracted_req_count": 14,
+      "req_ids_sample": [
+        "TRM-001",
+        "TRM-002",
+        "TRM-003",
+        "TRM-004",
+        "TRM-005",
+        "TRM-006",
+        "TRM-007",
+        "TRM-008",
+        "TRM-009",
+        "TRM-010"
+      ]
+    },
+    {
+      "path": "docs/03-tools/deckcraft-mcp-roadmap.md",
+      "domain": "03-tools",
+      "read_in_r1": true,
+      "extracted_req_count": 2,
+      "req_ids_sample": [
+        "AUD-TL-002.a",
+        "AUD-TL-002.b"
+      ]
+    },
+    {
+      "path": "docs/03-tools/mcp-adapter-implementation.md",
+      "domain": "03-tools",
+      "read_in_r1": true,
+      "extracted_req_count": 1,
+      "req_ids_sample": [
+        "AUD-TL-001.b"
+      ]
+    },
+    {
+      "path": "docs/03-tools/mcp-adapter-operations.md",
+      "domain": "03-tools",
+      "read_in_r1": true,
+      "extracted_req_count": 0,
+      "req_ids_sample": []
+    },
+    {
+      "path": "docs/03-tools/mcp-adapter-security.md",
+      "domain": "03-tools",
+      "read_in_r1": true,
+      "extracted_req_count": 1,
+      "req_ids_sample": [
+        "AUD-TL-001.a"
+      ]
+    },
+    {
+      "path": "docs/03-tools/mcp-adapter.md",
+      "domain": "03-tools",
+      "read_in_r1": true,
+      "extracted_req_count": 19,
+      "req_ids_sample": [
+        "MCP-001",
+        "MCP-002",
+        "MCP-003",
+        "MCP-004",
+        "MCP-005",
+        "MCP-006",
+        "MCP-007",
+        "MCP-008",
+        "MCP-009",
+        "MCP-010"
+      ]
+    },
+    {
+      "path": "docs/03-tools/sandboxed-tool-pipelines.md",
+      "domain": "03-tools",
+      "read_in_r1": true,
+      "extracted_req_count": 20,
+      "req_ids_sample": [
+        "PIP-001",
+        "PIP-002",
+        "PIP-003",
+        "PIP-004",
+        "PIP-005",
+        "PIP-006",
+        "PIP-007",
+        "PIP-008",
+        "PIP-009",
+        "PIP-010"
+      ]
+    },
+    {
+      "path": "docs/03-tools/side-effect-ledger.md",
+      "domain": "03-tools",
+      "read_in_r1": true,
+      "extracted_req_count": 18,
+      "req_ids_sample": [
+        "LED-001",
+        "LED-002",
+        "LED-003",
+        "LED-004",
+        "LED-005",
+        "LED-006",
+        "LED-007",
+        "LED-008",
+        "LED-009",
+        "LED-010"
+      ]
+    },
+    {
+      "path": "docs/03-tools/tool-approval-and-policy.md",
+      "domain": "03-tools",
+      "read_in_r1": true,
+      "extracted_req_count": 17,
+      "req_ids_sample": [
+        "APV-001",
+        "APV-002",
+        "APV-003",
+        "APV-004",
+        "APV-005",
+        "APV-006",
+        "APV-007",
+        "APV-008",
+        "APV-009",
+        "APV-010"
+      ]
+    },
+    {
+      "path": "docs/03-tools/tool-execution-gateway.md",
+      "domain": "03-tools",
+      "read_in_r1": true,
+      "extracted_req_count": 23,
+      "req_ids_sample": [
+        "GW-001",
+        "GW-002",
+        "GW-003",
+        "GW-004",
+        "GW-005",
+        "GW-006",
+        "GW-007",
+        "GW-008",
+        "GW-009",
+        "GW-010"
+      ]
+    },
+    {
+      "path": "docs/03-tools/tool-registry-and-discovery.md",
+      "domain": "03-tools",
+      "read_in_r1": true,
+      "extracted_req_count": 26,
+      "req_ids_sample": [
+        "TRD-001",
+        "TRD-002",
+        "TRD-003",
+        "TRD-004",
+        "TRD-005",
+        "TRD-006",
+        "TRD-007",
+        "TRD-008",
+        "TRD-009",
+        "TRD-010"
+      ]
+    },
+    {
+      "path": "docs/04-web-browser/browser-action-engine.md",
+      "domain": "04-web-browser",
+      "read_in_r1": true,
+      "extracted_req_count": 16,
+      "req_ids_sample": [
+        "BACT-001",
+        "BACT-002",
+        "BACT-003",
+        "BACT-004",
+        "BACT-005",
+        "BACT-006",
+        "BACT-007",
+        "BACT-008",
+        "BACT-009",
+        "BACT-010"
+      ]
+    },
+    {
+      "path": "docs/04-web-browser/browser-session-manager.md",
+      "domain": "04-web-browser",
+      "read_in_r1": true,
+      "extracted_req_count": 20,
+      "req_ids_sample": [
+        "BSESS-001",
+        "BSESS-002",
+        "BSESS-003",
+        "BSESS-004",
+        "BSESS-005",
+        "BSESS-006",
+        "BSESS-007",
+        "BSESS-008",
+        "BSESS-009",
+        "BSESS-010"
+      ]
+    },
+    {
+      "path": "docs/04-web-browser/data-extraction-and-normalization.md",
+      "domain": "04-web-browser",
+      "read_in_r1": true,
+      "extracted_req_count": 16,
+      "req_ids_sample": [
+        "EXT-001",
+        "EXT-002",
+        "EXT-003",
+        "EXT-004",
+        "EXT-005",
+        "EXT-006",
+        "EXT-007",
+        "EXT-008",
+        "EXT-009",
+        "EXT-010"
+      ]
+    },
+    {
+      "path": "docs/04-web-browser/http-fetch.md",
+      "domain": "04-web-browser",
+      "read_in_r1": true,
+      "extracted_req_count": 15,
+      "req_ids_sample": [
+        "FETCH-001",
+        "FETCH-002",
+        "FETCH-003",
+        "FETCH-004",
+        "FETCH-005",
+        "FETCH-006",
+        "FETCH-007",
+        "FETCH-008",
+        "FETCH-009",
+        "FETCH-010"
+      ]
+    },
+    {
+      "path": "docs/04-web-browser/jev-adapter.md",
+      "domain": "04-web-browser",
+      "read_in_r1": true,
+      "extracted_req_count": 14,
+      "req_ids_sample": [
+        "JEV-001",
+        "JEV-002",
+        "JEV-003",
+        "JEV-004",
+        "JEV-005",
+        "JEV-006",
+        "JEV-007",
+        "JEV-008",
+        "JEV-009",
+        "JEV-010"
+      ]
+    },
+    {
+      "path": "docs/04-web-browser/lightpanda-adapter.md",
+      "domain": "04-web-browser",
+      "read_in_r1": true,
+      "extracted_req_count": 14,
+      "req_ids_sample": [
+        "LP-001",
+        "LP-002",
+        "LP-003",
+        "LP-004",
+        "LP-005",
+        "LP-006",
+        "LP-007",
+        "LP-008",
+        "LP-009",
+        "LP-010"
+      ]
+    },
+    {
+      "path": "docs/04-web-browser/login-challenges-human-handoff.md",
+      "domain": "04-web-browser",
+      "read_in_r1": true,
+      "extracted_req_count": 24,
+      "req_ids_sample": [
+        "HND-001",
+        "HND-002",
+        "HND-003",
+        "HND-004",
+        "HND-005",
+        "HND-006",
+        "HND-007",
+        "HND-008",
+        "HND-009",
+        "HND-010"
+      ]
+    },
+    {
+      "path": "docs/04-web-browser/scrapling-sidecar.md",
+      "domain": "04-web-browser",
+      "read_in_r1": true,
+      "extracted_req_count": 16,
+      "req_ids_sample": [
+        "SCR-001",
+        "SCR-002",
+        "SCR-003",
+        "SCR-004",
+        "SCR-005",
+        "SCR-006",
+        "SCR-007",
+        "SCR-008",
+        "SCR-009",
+        "SCR-010"
+      ]
+    },
+    {
+      "path": "docs/04-web-browser/search-router.md",
+      "domain": "04-web-browser",
+      "read_in_r1": true,
+      "extracted_req_count": 32,
+      "req_ids_sample": [
+        "SRCH-001",
+        "SRCH-002",
+        "SRCH-003",
+        "SRCH-004",
+        "SRCH-005",
+        "SRCH-006",
+        "SRCH-007",
+        "SRCH-008",
+        "SRCH-009",
+        "SRCH-010"
+      ]
+    },
+    {
+      "path": "docs/05-connectors/amazon-keepa.md",
+      "domain": "05-connectors",
+      "read_in_r1": true,
+      "extracted_req_count": 14,
+      "req_ids_sample": [
+        "AMK-001",
+        "AMK-002",
+        "AMK-003",
+        "AMK-004",
+        "AMK-005",
+        "AMK-006",
+        "AMK-007",
+        "AMK-008",
+        "AMK-009",
+        "AMK-010"
+      ]
+    },
+    {
+      "path": "docs/05-connectors/buyback-price-providers.md",
+      "domain": "05-connectors",
+      "read_in_r1": true,
+      "extracted_req_count": 14,
+      "req_ids_sample": [
+        "BBP-001",
+        "BBP-002",
+        "BBP-003",
+        "BBP-004",
+        "BBP-005",
+        "BBP-006",
+        "BBP-007",
+        "BBP-008",
+        "BBP-009",
+        "BBP-010"
+      ]
+    },
+    {
+      "path": "docs/05-connectors/connector-framework.md",
+      "domain": "05-connectors",
+      "read_in_r1": true,
+      "extracted_req_count": 28,
+      "req_ids_sample": [
+        "CON-FW-001",
+        "CON-FW-002",
+        "CON-FW-003",
+        "CON-FW-004",
+        "CON-FW-005",
+        "CON-FW-006",
+        "CON-FW-007",
+        "CON-FW-008",
+        "CON-FW-009",
+        "CON-FW-010"
+      ]
+    },
+    {
+      "path": "docs/05-connectors/hotel-research.md",
+      "domain": "05-connectors",
+      "read_in_r1": true,
+      "extracted_req_count": 15,
+      "req_ids_sample": [
+        "HTL-001",
+        "HTL-002",
+        "HTL-003",
+        "HTL-004",
+        "HTL-005",
+        "HTL-006",
+        "HTL-007",
+        "HTL-008",
+        "HTL-009",
+        "HTL-010"
+      ]
+    },
+    {
+      "path": "docs/05-connectors/x-research.md",
+      "domain": "05-connectors",
+      "read_in_r1": true,
+      "extracted_req_count": 18,
+      "req_ids_sample": [
+        "XRS-001",
+        "XRS-002",
+        "XRS-003",
+        "XRS-004",
+        "XRS-005",
+        "XRS-006",
+        "XRS-007",
+        "XRS-008",
+        "XRS-009",
+        "XRS-010"
+      ]
+    },
+    {
+      "path": "docs/06-memory-skills/memory-data-model.md",
+      "domain": "06-memory-skills",
+      "read_in_r1": true,
+      "extracted_req_count": 22,
+      "req_ids_sample": [
+        "MEM-DATA-001",
+        "MEM-DATA-002",
+        "MEM-DATA-003",
+        "MEM-DATA-004",
+        "MEM-DATA-005",
+        "MEM-DATA-006",
+        "MEM-DATA-007",
+        "MEM-DATA-008",
+        "MEM-DATA-009",
+        "MEM-DATA-010"
+      ]
+    },
+    {
+      "path": "docs/06-memory-skills/memory-retrieval-and-update.md",
+      "domain": "06-memory-skills",
+      "read_in_r1": true,
+      "extracted_req_count": 19,
+      "req_ids_sample": [
+        "MEM-RET-001",
+        "MEM-RET-002",
+        "MEM-RET-003",
+        "MEM-RET-004",
+        "MEM-RET-005",
+        "MEM-RET-006",
+        "MEM-RET-007",
+        "MEM-RET-008",
+        "MEM-RET-009",
+        "MEM-RET-010"
+      ]
+    },
+    {
+      "path": "docs/06-memory-skills/plugins-recipes-and-hooks.md",
+      "domain": "06-memory-skills",
+      "read_in_r1": true,
+      "extracted_req_count": 17,
+      "req_ids_sample": [
+        "PLG-001",
+        "PLG-002",
+        "PLG-003",
+        "PLG-004",
+        "PLG-005",
+        "PLG-006",
+        "PLG-007",
+        "PLG-008",
+        "PLG-009",
+        "PLG-010"
+      ]
+    },
+    {
+      "path": "docs/06-memory-skills/self-improving-skills.md",
+      "domain": "06-memory-skills",
+      "read_in_r1": true,
+      "extracted_req_count": 16,
+      "req_ids_sample": [
+        "SSK-001",
+        "SSK-002",
+        "SSK-003",
+        "SSK-004",
+        "SSK-005",
+        "SSK-006",
+        "SSK-007",
+        "SSK-008",
+        "SSK-009",
+        "SSK-010"
+      ]
+    },
+    {
+      "path": "docs/06-memory-skills/skill-lifecycle-implementation.md",
+      "domain": "06-memory-skills",
+      "read_in_r1": true,
+      "extracted_req_count": 2,
+      "req_ids_sample": [
+        "AUD-MEM-006",
+        "AUD-MEM-007"
+      ]
+    },
+    {
+      "path": "docs/06-memory-skills/skill-lifecycle.md",
+      "domain": "06-memory-skills",
+      "read_in_r1": true,
+      "extracted_req_count": 18,
+      "req_ids_sample": [
+        "SKL-LIFE-001",
+        "SKL-LIFE-002",
+        "SKL-LIFE-003",
+        "SKL-LIFE-004",
+        "SKL-LIFE-005",
+        "SKL-LIFE-006",
+        "SKL-LIFE-007",
+        "SKL-LIFE-008",
+        "SKL-LIFE-009",
+        "SKL-LIFE-010"
+      ]
+    },
+    {
+      "path": "docs/07-automation/endless-run-campaign.md",
+      "domain": "07-automation",
+      "read_in_r1": true,
+      "extracted_req_count": 5,
+      "req_ids_sample": [
+        "AUD-AUT-001",
+        "AUD-AUT-002",
+        "AUD-AUT-003",
+        "AUD-AUT-004",
+        "AUD-AUT-005"
+      ]
+    },
+    {
+      "path": "docs/07-automation/heartbeat-and-goal-loop.md",
+      "domain": "07-automation",
+      "read_in_r1": true,
+      "extracted_req_count": 22,
+      "req_ids_sample": [
+        "GOL-001",
+        "GOL-002",
+        "GOL-003",
+        "GOL-004",
+        "GOL-005",
+        "GOL-006",
+        "GOL-007",
+        "GOL-008",
+        "GOL-009",
+        "GOL-010"
+      ]
+    },
+    {
+      "path": "docs/07-automation/notification-outbox.md",
+      "domain": "07-automation",
+      "read_in_r1": true,
+      "extracted_req_count": 21,
+      "req_ids_sample": [
+        "NOT-001",
+        "NOT-002",
+        "NOT-003",
+        "NOT-004",
+        "NOT-005",
+        "NOT-006",
+        "NOT-007",
+        "NOT-008",
+        "NOT-009",
+        "NOT-010"
+      ]
+    },
+    {
+      "path": "docs/07-automation/observations-and-trigger-evaluation.md",
+      "domain": "07-automation",
+      "read_in_r1": true,
+      "extracted_req_count": 20,
+      "req_ids_sample": [
+        "OBS-001",
+        "OBS-002",
+        "OBS-003",
+        "OBS-004",
+        "OBS-005",
+        "OBS-006",
+        "OBS-007",
+        "OBS-008",
+        "OBS-009",
+        "OBS-010"
+      ]
+    },
+    {
+      "path": "docs/07-automation/scheduler-and-recurring-tasks.md",
+      "domain": "07-automation",
+      "read_in_r1": true,
+      "extracted_req_count": 30,
+      "req_ids_sample": [
+        "SCH-001",
+        "SCH-002",
+        "SCH-003",
+        "SCH-004",
+        "SCH-005",
+        "SCH-006",
+        "SCH-007",
+        "SCH-008",
+        "SCH-009",
+        "SCH-010"
+      ]
+    },
+    {
+      "path": "docs/07-automation/watch-lifecycle.md",
+      "domain": "07-automation",
+      "read_in_r1": true,
+      "extracted_req_count": 20,
+      "req_ids_sample": [
+        "WAT-001",
+        "WAT-002",
+        "WAT-003",
+        "WAT-004",
+        "WAT-005",
+        "WAT-006",
+        "WAT-007",
+        "WAT-008",
+        "WAT-009",
+        "WAT-010"
+      ]
+    },
+    {
+      "path": "docs/08-interfaces/approval-and-browser-takeover-ui.md",
+      "domain": "08-interfaces",
+      "read_in_r1": true,
+      "extracted_req_count": 14,
+      "req_ids_sample": [
+        "HITL-001",
+        "HITL-002",
+        "HITL-003",
+        "HITL-004",
+        "HITL-005",
+        "HITL-006",
+        "HITL-007",
+        "HITL-008",
+        "HITL-009",
+        "HITL-010"
+      ]
+    },
+    {
+      "path": "docs/08-interfaces/browser-live-observation.md",
+      "domain": "08-interfaces",
+      "read_in_r1": true,
+      "extracted_req_count": 17,
+      "req_ids_sample": [
+        "BLO-001",
+        "BLO-002",
+        "BLO-003",
+        "BLO-004",
+        "BLO-005",
+        "BLO-006",
+        "BLO-007",
+        "BLO-008",
+        "BLO-009",
+        "BLO-010"
+      ]
+    },
+    {
+      "path": "docs/08-interfaces/channel-adapters-telegram.md",
+      "domain": "08-interfaces",
+      "read_in_r1": true,
+      "extracted_req_count": 15,
+      "req_ids_sample": [
+        "TG-001",
+        "TG-002",
+        "TG-003",
+        "TG-004",
+        "TG-005",
+        "TG-006",
+        "TG-007",
+        "TG-008",
+        "TG-009",
+        "TG-010"
+      ]
+    },
+    {
+      "path": "docs/08-interfaces/cross-platform-generative-ui-research.md",
+      "domain": "08-interfaces",
+      "read_in_r1": true,
+      "extracted_req_count": 0,
+      "req_ids_sample": []
+    },
+    {
+      "path": "docs/08-interfaces/customization-platform-v2/adr/ADR-044-customization-platform-v2.md",
+      "domain": "08-interfaces",
+      "read_in_r1": true,
+      "extracted_req_count": 5,
+      "req_ids_sample": [
+        "AUD-CP2-001",
+        "AUD-CP2-002",
+        "AUD-CP2-003",
+        "AUD-CP2-004",
+        "AUD-CP2-005"
+      ]
+    },
+    {
+      "path": "docs/08-interfaces/customization-platform-v2/architecture.md",
+      "domain": "08-interfaces",
+      "read_in_r1": true,
+      "extracted_req_count": 2,
+      "req_ids_sample": [
+        "AUD-CP2-006",
+        "AUD-CP2-010"
+      ]
+    },
+    {
+      "path": "docs/08-interfaces/customization-platform-v2/baseline.md",
+      "domain": "08-interfaces",
+      "read_in_r1": true,
+      "extracted_req_count": 0,
+      "req_ids_sample": []
+    },
+    {
+      "path": "docs/08-interfaces/customization-platform-v2/campaign.md",
+      "domain": "08-interfaces",
+      "read_in_r1": true,
+      "extracted_req_count": 0,
+      "req_ids_sample": []
+    },
+    {
+      "path": "docs/08-interfaces/customization-platform-v2/compatibility-matrix.md",
+      "domain": "08-interfaces",
+      "read_in_r1": true,
+      "extracted_req_count": 0,
+      "req_ids_sample": []
+    },
+    {
+      "path": "docs/08-interfaces/customization-platform-v2/external-acceptance-runbook.md",
+      "domain": "08-interfaces",
+      "read_in_r1": true,
+      "extracted_req_count": 0,
+      "req_ids_sample": []
+    },
+    {
+      "path": "docs/08-interfaces/customization-platform-v2/feature-parity.md",
+      "domain": "08-interfaces",
+      "read_in_r1": true,
+      "extracted_req_count": 0,
+      "req_ids_sample": []
+    },
+    {
+      "path": "docs/08-interfaces/customization-platform-v2/integration-audit.md",
+      "domain": "08-interfaces",
+      "read_in_r1": true,
+      "extracted_req_count": 1,
+      "req_ids_sample": [
+        "AUD-DEV-003"
+      ]
+    },
+    {
+      "path": "docs/08-interfaces/customization-platform-v2/migration-plan.md",
+      "domain": "08-interfaces",
+      "read_in_r1": true,
+      "extracted_req_count": 0,
+      "req_ids_sample": []
+    },
+    {
+      "path": "docs/08-interfaces/customization-platform-v2/phase-09.md",
+      "domain": "08-interfaces",
+      "read_in_r1": true,
+      "extracted_req_count": 0,
+      "req_ids_sample": []
+    },
+    {
+      "path": "docs/08-interfaces/customization-platform-v2/r10-closure-audit.md",
+      "domain": "08-interfaces",
+      "read_in_r1": true,
+      "extracted_req_count": 0,
+      "req_ids_sample": []
+    },
+    {
+      "path": "docs/08-interfaces/customization-platform-v2/r11-closure-audit.md",
+      "domain": "08-interfaces",
+      "read_in_r1": true,
+      "extracted_req_count": 0,
+      "req_ids_sample": []
+    },
+    {
+      "path": "docs/08-interfaces/customization-platform-v2/r12-closure-audit.md",
+      "domain": "08-interfaces",
+      "read_in_r1": true,
+      "extracted_req_count": 0,
+      "req_ids_sample": []
+    },
+    {
+      "path": "docs/08-interfaces/customization-platform-v2/research/R01-ui-ir-and-oss.md",
+      "domain": "08-interfaces",
+      "read_in_r1": true,
+      "extracted_req_count": 0,
+      "req_ids_sample": []
+    },
+    {
+      "path": "docs/08-interfaces/customization-platform-v2/research/R02-extension-host-and-slots.md",
+      "domain": "08-interfaces",
+      "read_in_r1": true,
+      "extracted_req_count": 0,
+      "req_ids_sample": []
+    },
+    {
+      "path": "docs/08-interfaces/customization-platform-v2/research/R03-platforms-tokens-and-policies.md",
+      "domain": "08-interfaces",
+      "read_in_r1": true,
+      "extracted_req_count": 0,
+      "req_ids_sample": []
+    },
+    {
+      "path": "docs/08-interfaces/customization-platform-v2/research/R04-compatibility-and-composition.md",
+      "domain": "08-interfaces",
+      "read_in_r1": true,
+      "extracted_req_count": 0,
+      "req_ids_sample": []
+    },
+    {
+      "path": "docs/08-interfaces/customization-platform-v2/research/R05-recovery-bisect-and-performance.md",
+      "domain": "08-interfaces",
+      "read_in_r1": true,
+      "extracted_req_count": 0,
+      "req_ids_sample": []
+    },
+    {
+      "path": "docs/08-interfaces/customization-platform-v2/research/R06-data-action-event-security.md",
+      "domain": "08-interfaces",
+      "read_in_r1": true,
+      "extracted_req_count": 0,
+      "req_ids_sample": []
+    },
+    {
+      "path": "docs/08-interfaces/customization-platform-v2/research/R07-studio-marketplace-migration-sync.md",
+      "domain": "08-interfaces",
+      "read_in_r1": true,
+      "extracted_req_count": 0,
+      "req_ids_sample": []
+    },
+    {
+      "path": "docs/08-interfaces/customization-platform-v2/research/R09-independent-design-review.md",
+      "domain": "08-interfaces",
+      "read_in_r1": true,
+      "extracted_req_count": 0,
+      "req_ids_sample": []
+    },
+    {
+      "path": "docs/08-interfaces/customization-platform-v2/research/R09-remediation-closure.md",
+      "domain": "08-interfaces",
+      "read_in_r1": true,
+      "extracted_req_count": 0,
+      "req_ids_sample": []
+    },
+    {
+      "path": "docs/08-interfaces/customization-platform-v2/reviews/r10-reviewer-a.md",
+      "domain": "08-interfaces",
+      "read_in_r1": true,
+      "extracted_req_count": 0,
+      "req_ids_sample": []
+    },
+    {
+      "path": "docs/08-interfaces/customization-platform-v2/reviews/r10-reviewer-b.md",
+      "domain": "08-interfaces",
+      "read_in_r1": true,
+      "extracted_req_count": 0,
+      "req_ids_sample": []
+    },
+    {
+      "path": "docs/08-interfaces/customization-platform-v2/reviews/r10-reviewer-c.md",
+      "domain": "08-interfaces",
+      "read_in_r1": true,
+      "extracted_req_count": 0,
+      "req_ids_sample": []
+    },
+    {
+      "path": "docs/08-interfaces/customization-platform-v2/reviews/r12-hf-reviewer-hf01.md",
+      "domain": "08-interfaces",
+      "read_in_r1": true,
+      "extracted_req_count": 0,
+      "req_ids_sample": []
+    },
+    {
+      "path": "docs/08-interfaces/customization-platform-v2/reviews/r12-hf-reviewer-hf02.md",
+      "domain": "08-interfaces",
+      "read_in_r1": true,
+      "extracted_req_count": 0,
+      "req_ids_sample": []
+    },
+    {
+      "path": "docs/08-interfaces/customization-platform-v2/reviews/r12-reviewer-a.md",
+      "domain": "08-interfaces",
+      "read_in_r1": true,
+      "extracted_req_count": 0,
+      "req_ids_sample": []
+    },
+    {
+      "path": "docs/08-interfaces/customization-platform-v2/reviews/r12-reviewer-b.md",
+      "domain": "08-interfaces",
+      "read_in_r1": true,
+      "extracted_req_count": 0,
+      "req_ids_sample": []
+    },
+    {
+      "path": "docs/08-interfaces/customization-platform-v2/reviews/r12-reviewer-c.md",
+      "domain": "08-interfaces",
+      "read_in_r1": true,
+      "extracted_req_count": 0,
+      "req_ids_sample": []
+    },
+    {
+      "path": "docs/08-interfaces/customization-platform-v2/reviews/reviewer-a-backend-security.md",
+      "domain": "08-interfaces",
+      "read_in_r1": true,
+      "extracted_req_count": 0,
+      "req_ids_sample": []
+    },
+    {
+      "path": "docs/08-interfaces/customization-platform-v2/reviews/reviewer-a-round2.md",
+      "domain": "08-interfaces",
+      "read_in_r1": true,
+      "extracted_req_count": 0,
+      "req_ids_sample": []
+    },
+    {
+      "path": "docs/08-interfaces/customization-platform-v2/reviews/reviewer-b-round2.md",
+      "domain": "08-interfaces",
+      "read_in_r1": true,
+      "extracted_req_count": 0,
+      "req_ids_sample": []
+    },
+    {
+      "path": "docs/08-interfaces/customization-platform-v2/reviews/reviewer-b-rust-renderers.md",
+      "domain": "08-interfaces",
+      "read_in_r1": true,
+      "extracted_req_count": 0,
+      "req_ids_sample": []
+    },
+    {
+      "path": "docs/08-interfaces/customization-platform-v2/reviews/reviewer-c-round2.md",
+      "domain": "08-interfaces",
+      "read_in_r1": true,
+      "extracted_req_count": 0,
+      "req_ids_sample": []
+    },
+    {
+      "path": "docs/08-interfaces/customization-platform-v2/reviews/reviewer-c-studio-ux-perf.md",
+      "domain": "08-interfaces",
+      "read_in_r1": true,
+      "extracted_req_count": 0,
+      "req_ids_sample": []
+    },
+    {
+      "path": "docs/08-interfaces/customization-platform-v2/threat-model.md",
+      "domain": "08-interfaces",
+      "read_in_r1": true,
+      "extracted_req_count": 3,
+      "req_ids_sample": [
+        "AUD-CP2-007",
+        "AUD-CP2-008",
+        "AUD-CP2-009"
+      ]
+    },
+    {
+      "path": "docs/08-interfaces/extension-marketplace.md",
+      "domain": "08-interfaces",
+      "read_in_r1": true,
+      "extracted_req_count": 5,
+      "req_ids_sample": [
+        "MKT-1",
+        "MKT-2",
+        "MKT-3",
+        "MKT-4",
+        "MKT-5"
+      ]
+    },
+    {
+      "path": "docs/08-interfaces/realtime-events.md",
+      "domain": "08-interfaces",
+      "read_in_r1": true,
+      "extracted_req_count": 13,
+      "req_ids_sample": [
+        "SSE-001",
+        "SSE-002",
+        "SSE-003",
+        "SSE-004",
+        "SSE-005",
+        "SSE-006",
+        "SSE-007",
+        "SSE-008",
+        "SSE-009",
+        "SSE-010"
+      ]
+    },
+    {
+      "path": "docs/08-interfaces/rest-api.md",
+      "domain": "08-interfaces",
+      "read_in_r1": true,
+      "extracted_req_count": 22,
+      "req_ids_sample": [
+        "REST-001",
+        "REST-002",
+        "REST-003",
+        "REST-004",
+        "REST-005",
+        "REST-006",
+        "REST-007",
+        "REST-008",
+        "REST-009",
+        "REST-010"
+      ]
+    },
+    {
+      "path": "docs/08-interfaces/rust-mobile-progress/adr-ios-transport.md",
+      "domain": "08-interfaces",
+      "read_in_r1": true,
+      "extracted_req_count": 1,
+      "req_ids_sample": [
+        "AUD-UI-006"
+      ]
+    },
+    {
+      "path": "docs/08-interfaces/rust-mobile-progress/backend-162-compatibility.md",
+      "domain": "08-interfaces",
+      "read_in_r1": true,
+      "extracted_req_count": 0,
+      "req_ids_sample": []
+    },
+    {
+      "path": "docs/08-interfaces/rust-mobile-progress/campaign.md",
+      "domain": "08-interfaces",
+      "read_in_r1": true,
+      "extracted_req_count": 0,
+      "req_ids_sample": []
+    },
+    {
+      "path": "docs/08-interfaces/rust-mobile-progress/evidence/r11-hf06-legacy-regression-ledger.md",
+      "domain": "08-interfaces",
+      "read_in_r1": true,
+      "extracted_req_count": 0,
+      "req_ids_sample": []
+    },
+    {
+      "path": "docs/08-interfaces/rust-mobile-progress/evidence/r7-independent-review.md",
+      "domain": "08-interfaces",
+      "read_in_r1": true,
+      "extracted_req_count": 0,
+      "req_ids_sample": []
+    },
+    {
+      "path": "docs/08-interfaces/rust-mobile-progress/evidence/r8-independent-review.md",
+      "domain": "08-interfaces",
+      "read_in_r1": true,
+      "extracted_req_count": 0,
+      "req_ids_sample": []
+    },
+    {
+      "path": "docs/08-interfaces/rust-mobile-progress/external-acceptance-runbook.md",
+      "domain": "08-interfaces",
+      "read_in_r1": true,
+      "extracted_req_count": 0,
+      "req_ids_sample": []
+    },
+    {
+      "path": "docs/08-interfaces/rust-mobile-progress/feature-parity.md",
+      "domain": "08-interfaces",
+      "read_in_r1": true,
+      "extracted_req_count": 0,
+      "req_ids_sample": []
+    },
+    {
+      "path": "docs/08-interfaces/rust-mobile-progress/migration-integration-plan.md",
+      "domain": "08-interfaces",
+      "read_in_r1": true,
+      "extracted_req_count": 0,
+      "req_ids_sample": []
+    },
+    {
+      "path": "docs/08-interfaces/rust-mobile-progress/product-reachability.md",
+      "domain": "08-interfaces",
+      "read_in_r1": true,
+      "extracted_req_count": 0,
+      "req_ids_sample": []
+    },
+    {
+      "path": "docs/08-interfaces/rust-mobile-progress/r0-a-inventory.md",
+      "domain": "08-interfaces",
+      "read_in_r1": true,
+      "extracted_req_count": 0,
+      "req_ids_sample": []
+    },
+    {
+      "path": "docs/08-interfaces/rust-mobile-progress/r0-b-renderer-feasibility.md",
+      "domain": "08-interfaces",
+      "read_in_r1": true,
+      "extracted_req_count": 0,
+      "req_ids_sample": []
+    },
+    {
+      "path": "docs/08-interfaces/rust-mobile-progress/r0-c-security-ci.md",
+      "domain": "08-interfaces",
+      "read_in_r1": true,
+      "extracted_req_count": 0,
+      "req_ids_sample": []
+    },
+    {
+      "path": "docs/08-interfaces/rust-mobile-progress/r0.md",
+      "domain": "08-interfaces",
+      "read_in_r1": true,
+      "extracted_req_count": 0,
+      "req_ids_sample": []
+    },
+    {
+      "path": "docs/08-interfaces/rust-mobile-progress/r1.md",
+      "domain": "08-interfaces",
+      "read_in_r1": true,
+      "extracted_req_count": 0,
+      "req_ids_sample": []
+    },
+    {
+      "path": "docs/08-interfaces/rust-mobile-progress/r10.md",
+      "domain": "08-interfaces",
+      "read_in_r1": true,
+      "extracted_req_count": 4,
+      "req_ids_sample": [
+        "AUD-UI-001",
+        "AUD-UI-002",
+        "AUD-UI-003",
+        "AUD-UI-009"
+      ]
+    },
+    {
+      "path": "docs/08-interfaces/rust-mobile-progress/r11-final.md",
+      "domain": "08-interfaces",
+      "read_in_r1": true,
+      "extracted_req_count": 2,
+      "req_ids_sample": [
+        "AUD-UI-007",
+        "AUD-UI-008"
+      ]
+    },
+    {
+      "path": "docs/08-interfaces/rust-mobile-progress/r11.md",
+      "domain": "08-interfaces",
+      "read_in_r1": true,
+      "extracted_req_count": 0,
+      "req_ids_sample": []
+    },
+    {
+      "path": "docs/08-interfaces/rust-mobile-progress/r2.md",
+      "domain": "08-interfaces",
+      "read_in_r1": true,
+      "extracted_req_count": 1,
+      "req_ids_sample": [
+        "AUD-UI-004"
+      ]
+    },
+    {
+      "path": "docs/08-interfaces/rust-mobile-progress/r3.md",
+      "domain": "08-interfaces",
+      "read_in_r1": true,
+      "extracted_req_count": 0,
+      "req_ids_sample": []
+    },
+    {
+      "path": "docs/08-interfaces/rust-mobile-progress/r4.md",
+      "domain": "08-interfaces",
+      "read_in_r1": true,
+      "extracted_req_count": 1,
+      "req_ids_sample": [
+        "AUD-UI-005"
+      ]
+    },
+    {
+      "path": "docs/08-interfaces/rust-mobile-progress/r5.md",
+      "domain": "08-interfaces",
+      "read_in_r1": true,
+      "extracted_req_count": 0,
+      "req_ids_sample": []
+    },
+    {
+      "path": "docs/08-interfaces/rust-mobile-progress/r6.md",
+      "domain": "08-interfaces",
+      "read_in_r1": true,
+      "extracted_req_count": 0,
+      "req_ids_sample": []
+    },
+    {
+      "path": "docs/08-interfaces/rust-mobile-progress/r7.md",
+      "domain": "08-interfaces",
+      "read_in_r1": true,
+      "extracted_req_count": 0,
+      "req_ids_sample": []
+    },
+    {
+      "path": "docs/08-interfaces/rust-mobile-progress/r8-final-pr-consolidation.md",
+      "domain": "08-interfaces",
+      "read_in_r1": true,
+      "extracted_req_count": 0,
+      "req_ids_sample": []
+    },
+    {
+      "path": "docs/08-interfaces/rust-mobile-progress/r8-final-pr-inventory.md",
+      "domain": "08-interfaces",
+      "read_in_r1": true,
+      "extracted_req_count": 0,
+      "req_ids_sample": []
+    },
+    {
+      "path": "docs/08-interfaces/rust-mobile-progress/r8-final.md",
+      "domain": "08-interfaces",
+      "read_in_r1": true,
+      "extracted_req_count": 0,
+      "req_ids_sample": []
+    },
+    {
+      "path": "docs/08-interfaces/rust-mobile-progress/r8.md",
+      "domain": "08-interfaces",
+      "read_in_r1": true,
+      "extracted_req_count": 0,
+      "req_ids_sample": []
+    },
+    {
+      "path": "docs/08-interfaces/rust-mobile-progress/r9.md",
+      "domain": "08-interfaces",
+      "read_in_r1": true,
+      "extracted_req_count": 0,
+      "req_ids_sample": []
+    },
+    {
+      "path": "docs/08-interfaces/rust-mobile-progress/runtime-unification.md",
+      "domain": "08-interfaces",
+      "read_in_r1": true,
+      "extracted_req_count": 0,
+      "req_ids_sample": []
+    },
+    {
+      "path": "docs/08-interfaces/rust-mobile-progress/target-gates.md",
+      "domain": "08-interfaces",
+      "read_in_r1": true,
+      "extracted_req_count": 0,
+      "req_ids_sample": []
+    },
+    {
+      "path": "docs/08-interfaces/task-and-watch-dashboard.md",
+      "domain": "08-interfaces",
+      "read_in_r1": true,
+      "extracted_req_count": 14,
+      "req_ids_sample": [
+        "DASH-001",
+        "DASH-002",
+        "DASH-003",
+        "DASH-004",
+        "DASH-005",
+        "DASH-006",
+        "DASH-007",
+        "DASH-008",
+        "DASH-009",
+        "DASH-010"
+      ]
+    },
+    {
+      "path": "docs/08-interfaces/ui-implementation-progress/campaign.md",
+      "domain": "08-interfaces",
+      "read_in_r1": true,
+      "extracted_req_count": 0,
+      "req_ids_sample": []
+    },
+    {
+      "path": "docs/08-interfaces/ui-implementation-progress/evidence/wave0/wave0-egui-vs-react-bench.md",
+      "domain": "08-interfaces",
+      "read_in_r1": true,
+      "extracted_req_count": 0,
+      "req_ids_sample": []
+    },
+    {
+      "path": "docs/08-interfaces/ui-implementation-progress/evidence/wave4/wave4-mobile-policy-audit.md",
+      "domain": "08-interfaces",
+      "read_in_r1": true,
+      "extracted_req_count": 0,
+      "req_ids_sample": []
+    },
+    {
+      "path": "docs/08-interfaces/ui-implementation-progress/evidence/wave4/wave4-web-perf.md",
+      "domain": "08-interfaces",
+      "read_in_r1": true,
+      "extracted_req_count": 0,
+      "req_ids_sample": []
+    },
+    {
+      "path": "docs/08-interfaces/ui-implementation-progress/evidence/wave4/wave4-windows-egui-bench.md",
+      "domain": "08-interfaces",
+      "read_in_r1": true,
+      "extracted_req_count": 0,
+      "req_ids_sample": []
+    },
+    {
+      "path": "docs/08-interfaces/ui-implementation-progress/wave-0.md",
+      "domain": "08-interfaces",
+      "read_in_r1": true,
+      "extracted_req_count": 0,
+      "req_ids_sample": []
+    },
+    {
+      "path": "docs/08-interfaces/ui-implementation-progress/wave-1.md",
+      "domain": "08-interfaces",
+      "read_in_r1": true,
+      "extracted_req_count": 0,
+      "req_ids_sample": []
+    },
+    {
+      "path": "docs/08-interfaces/ui-implementation-progress/wave-2.md",
+      "domain": "08-interfaces",
+      "read_in_r1": true,
+      "extracted_req_count": 0,
+      "req_ids_sample": []
+    },
+    {
+      "path": "docs/08-interfaces/ui-implementation-progress/wave-3.md",
+      "domain": "08-interfaces",
+      "read_in_r1": true,
+      "extracted_req_count": 0,
+      "req_ids_sample": []
+    },
+    {
+      "path": "docs/08-interfaces/ui-implementation-progress/wave-4.md",
+      "domain": "08-interfaces",
+      "read_in_r1": true,
+      "extracted_req_count": 0,
+      "req_ids_sample": []
+    },
+    {
+      "path": "docs/08-interfaces/ui-implementation-progress/wave0-contract-mapping.md",
+      "domain": "08-interfaces",
+      "read_in_r1": true,
+      "extracted_req_count": 0,
+      "req_ids_sample": []
+    },
+    {
+      "path": "docs/08-interfaces/ui-implementation-progress/wave0-mobile-ime-a11y.md",
+      "domain": "08-interfaces",
+      "read_in_r1": true,
+      "extracted_req_count": 0,
+      "req_ids_sample": []
+    },
+    {
+      "path": "docs/08-interfaces/ui-reference/IMPLEMENTATION_ORCHESTRATOR.md",
+      "domain": "08-interfaces",
+      "read_in_r1": true,
+      "extracted_req_count": 6,
+      "req_ids_sample": [
+        "UX-01",
+        "UX-02",
+        "UX-03",
+        "UX-04",
+        "UX-05",
+        "UX-06"
+      ]
+    },
+    {
+      "path": "docs/08-interfaces/ui-reference/V8_MOCK_CORRESPONDENCE.md",
+      "domain": "08-interfaces",
+      "read_in_r1": true,
+      "extracted_req_count": 0,
+      "req_ids_sample": []
+    },
+    {
+      "path": "docs/08-interfaces/web-chat-interface.md",
+      "domain": "08-interfaces",
+      "read_in_r1": true,
+      "extracted_req_count": 15,
+      "req_ids_sample": [
+        "CHATUI-001",
+        "CHATUI-002",
+        "CHATUI-003",
+        "CHATUI-004",
+        "CHATUI-005",
+        "CHATUI-006",
+        "CHATUI-007",
+        "CHATUI-008",
+        "CHATUI-009",
+        "CHATUI-010"
+      ]
+    },
+    {
+      "path": "docs/09-security/authentication-and-user-isolation.md",
+      "domain": "09-security",
+      "read_in_r1": true,
+      "extracted_req_count": 27,
+      "req_ids_sample": [
+        "AUTH-001",
+        "AUTH-002",
+        "AUTH-003",
+        "AUTH-004",
+        "AUTH-005",
+        "AUTH-006",
+        "AUTH-007",
+        "AUTH-008",
+        "AUTH-009",
+        "AUTH-010"
+      ]
+    },
+    {
+      "path": "docs/09-security/network-egress-and-ssrf.md",
+      "domain": "09-security",
+      "read_in_r1": true,
+      "extracted_req_count": 21,
+      "req_ids_sample": [
+        "EGR-016.a",
+        "EGR-017.a",
+        "EGR-018",
+        "EGR-019",
+        "EGR-001",
+        "EGR-002",
+        "EGR-003",
+        "EGR-004",
+        "EGR-005",
+        "EGR-006"
+      ]
+    },
+    {
+      "path": "docs/09-security/privacy-audit-and-retention.md",
+      "domain": "09-security",
+      "read_in_r1": true,
+      "extracted_req_count": 19,
+      "req_ids_sample": [
+        "PRIV-001",
+        "PRIV-002",
+        "PRIV-003",
+        "PRIV-004",
+        "PRIV-005",
+        "PRIV-006",
+        "PRIV-007",
+        "PRIV-008",
+        "PRIV-009",
+        "PRIV-010"
+      ]
+    },
+    {
+      "path": "docs/09-security/prompt-injection-defense.md",
+      "domain": "09-security",
+      "read_in_r1": true,
+      "extracted_req_count": 16,
+      "req_ids_sample": [
+        "INJ-001",
+        "INJ-002",
+        "INJ-003",
+        "INJ-004",
+        "INJ-005",
+        "INJ-006",
+        "INJ-007",
+        "INJ-008",
+        "INJ-009",
+        "INJ-010"
+      ]
+    },
+    {
+      "path": "docs/09-security/runtime-cell-isolation.md",
+      "domain": "09-security",
+      "read_in_r1": true,
+      "extracted_req_count": 21,
+      "req_ids_sample": [
+        "CELL-001",
+        "CELL-002",
+        "CELL-003",
+        "CELL-004",
+        "CELL-005",
+        "CELL-006",
+        "CELL-007",
+        "CELL-008",
+        "CELL-009",
+        "CELL-010"
+      ]
+    },
+    {
+      "path": "docs/09-security/sandbox-and-capabilities.md",
+      "domain": "09-security",
+      "read_in_r1": true,
+      "extracted_req_count": 22,
+      "req_ids_sample": [
+        "SBOX-001",
+        "SBOX-002",
+        "SBOX-003",
+        "SBOX-004",
+        "SBOX-005",
+        "SBOX-006",
+        "SBOX-007",
+        "SBOX-008",
+        "SBOX-009",
+        "SBOX-010"
+      ]
+    },
+    {
+      "path": "docs/09-security/secrets-and-credentials.md",
+      "domain": "09-security",
+      "read_in_r1": true,
+      "extracted_req_count": 18,
+      "req_ids_sample": [
+        "SEC-CRED-014.a",
+        "SEC-CRED-015.a",
+        "SEC-CRED-016",
+        "SEC-CRED-001",
+        "SEC-CRED-002",
+        "SEC-CRED-003",
+        "SEC-CRED-004",
+        "SEC-CRED-005",
+        "SEC-CRED-006",
+        "SEC-CRED-007"
+      ]
+    },
+    {
+      "path": "docs/09-security/sentinel-authority.md",
+      "domain": "09-security",
+      "read_in_r1": true,
+      "extracted_req_count": 22,
+      "req_ids_sample": [
+        "SENT-001",
+        "SENT-002",
+        "SENT-003",
+        "SENT-004",
+        "SENT-005",
+        "SENT-006",
+        "SENT-007",
+        "SENT-008",
+        "SENT-009",
+        "SENT-010"
+      ]
+    },
+    {
+      "path": "docs/10-infrastructure/backup-upgrade-and-recovery.md",
+      "domain": "10-infrastructure",
+      "read_in_r1": true,
+      "extracted_req_count": 21,
+      "req_ids_sample": [
+        "REC-001",
+        "REC-002",
+        "REC-003",
+        "REC-004",
+        "REC-005",
+        "REC-006",
+        "REC-007",
+        "REC-008",
+        "REC-009",
+        "REC-010"
+      ]
+    },
+    {
+      "path": "docs/10-infrastructure/database-schema-and-migrations.md",
+      "domain": "10-infrastructure",
+      "read_in_r1": true,
+      "extracted_req_count": 22,
+      "req_ids_sample": [
+        "DB-001",
+        "DB-002",
+        "DB-003",
+        "DB-004",
+        "DB-005",
+        "DB-006",
+        "DB-007",
+        "DB-008",
+        "DB-009",
+        "DB-010"
+      ]
+    },
+    {
+      "path": "docs/10-infrastructure/docker-deployment.md",
+      "domain": "10-infrastructure",
+      "read_in_r1": true,
+      "extracted_req_count": 23,
+      "req_ids_sample": [
+        "DEP-001",
+        "DEP-002",
+        "DEP-003",
+        "DEP-004",
+        "DEP-005",
+        "DEP-006",
+        "DEP-007",
+        "DEP-008",
+        "DEP-009",
+        "DEP-010"
+      ]
+    },
+    {
+      "path": "docs/10-infrastructure/docker-first/ADR-043-docker-first-selfhosting.md",
+      "domain": "10-infrastructure",
+      "read_in_r1": true,
+      "extracted_req_count": 1,
+      "req_ids_sample": [
+        "AUD-INF-001"
+      ]
+    },
+    {
+      "path": "docs/10-infrastructure/docker-first/README.md",
+      "domain": "10-infrastructure",
+      "read_in_r1": true,
+      "extracted_req_count": 0,
+      "req_ids_sample": []
+    },
+    {
+      "path": "docs/10-infrastructure/docker-first/acceptance-matrix.md",
+      "domain": "10-infrastructure",
+      "read_in_r1": true,
+      "extracted_req_count": 0,
+      "req_ids_sample": []
+    },
+    {
+      "path": "docs/10-infrastructure/docker-first/architecture.md",
+      "domain": "10-infrastructure",
+      "read_in_r1": true,
+      "extracted_req_count": 1,
+      "req_ids_sample": [
+        "AUD-INF-006"
+      ]
+    },
+    {
+      "path": "docs/10-infrastructure/docker-first/backup-and-restore.md",
+      "domain": "10-infrastructure",
+      "read_in_r1": true,
+      "extracted_req_count": 0,
+      "req_ids_sample": []
+    },
+    {
+      "path": "docs/10-infrastructure/docker-first/baseline-audit.md",
+      "domain": "10-infrastructure",
+      "read_in_r1": true,
+      "extracted_req_count": 0,
+      "req_ids_sample": []
+    },
+    {
+      "path": "docs/10-infrastructure/docker-first/docker-runtime-contract.md",
+      "domain": "10-infrastructure",
+      "read_in_r1": true,
+      "extracted_req_count": 2,
+      "req_ids_sample": [
+        "AUD-INF-002",
+        "AUD-INF-003"
+      ]
+    },
+    {
+      "path": "docs/10-infrastructure/docker-first/external-gates.md",
+      "domain": "10-infrastructure",
+      "read_in_r1": true,
+      "extracted_req_count": 0,
+      "req_ids_sample": []
+    },
+    {
+      "path": "docs/10-infrastructure/docker-first/file-ownership.md",
+      "domain": "10-infrastructure",
+      "read_in_r1": true,
+      "extracted_req_count": 0,
+      "req_ids_sample": []
+    },
+    {
+      "path": "docs/10-infrastructure/docker-first/final-report.md",
+      "domain": "10-infrastructure",
+      "read_in_r1": true,
+      "extracted_req_count": 0,
+      "req_ids_sample": []
+    },
+    {
+      "path": "docs/10-infrastructure/docker-first/installation-guide.md",
+      "domain": "10-infrastructure",
+      "read_in_r1": true,
+      "extracted_req_count": 0,
+      "req_ids_sample": []
+    },
+    {
+      "path": "docs/10-infrastructure/docker-first/known-limitations.md",
+      "domain": "10-infrastructure",
+      "read_in_r1": true,
+      "extracted_req_count": 0,
+      "req_ids_sample": []
+    },
+    {
+      "path": "docs/10-infrastructure/docker-first/kvm-migration-guide.md",
+      "domain": "10-infrastructure",
+      "read_in_r1": true,
+      "extracted_req_count": 0,
+      "req_ids_sample": []
+    },
+    {
+      "path": "docs/10-infrastructure/docker-first/open-pr-conflict-ledger.md",
+      "domain": "10-infrastructure",
+      "read_in_r1": true,
+      "extracted_req_count": 0,
+      "req_ids_sample": []
+    },
+    {
+      "path": "docs/10-infrastructure/docker-first/platform-support-matrix.md",
+      "domain": "10-infrastructure",
+      "read_in_r1": true,
+      "extracted_req_count": 0,
+      "req_ids_sample": []
+    },
+    {
+      "path": "docs/10-infrastructure/docker-first/r2-integration-report.md",
+      "domain": "10-infrastructure",
+      "read_in_r1": true,
+      "extracted_req_count": 0,
+      "req_ids_sample": []
+    },
+    {
+      "path": "docs/10-infrastructure/docker-first/release-and-distribution.md",
+      "domain": "10-infrastructure",
+      "read_in_r1": true,
+      "extracted_req_count": 0,
+      "req_ids_sample": []
+    },
+    {
+      "path": "docs/10-infrastructure/docker-first/resource-baseline.md",
+      "domain": "10-infrastructure",
+      "read_in_r1": true,
+      "extracted_req_count": 0,
+      "req_ids_sample": []
+    },
+    {
+      "path": "docs/10-infrastructure/docker-first/resource-optimization.md",
+      "domain": "10-infrastructure",
+      "read_in_r1": true,
+      "extracted_req_count": 0,
+      "req_ids_sample": []
+    },
+    {
+      "path": "docs/10-infrastructure/docker-first/security-boundaries.md",
+      "domain": "10-infrastructure",
+      "read_in_r1": true,
+      "extracted_req_count": 2,
+      "req_ids_sample": [
+        "AUD-INF-004",
+        "AUD-INF-005"
+      ]
+    },
+    {
+      "path": "docs/10-infrastructure/docker-first/threat-model.md",
+      "domain": "10-infrastructure",
+      "read_in_r1": true,
+      "extracted_req_count": 1,
+      "req_ids_sample": [
+        "AUD-INF-007"
+      ]
+    },
+    {
+      "path": "docs/10-infrastructure/docker-first/upgrade-and-rollback.md",
+      "domain": "10-infrastructure",
+      "read_in_r1": true,
+      "extracted_req_count": 0,
+      "req_ids_sample": []
+    },
+    {
+      "path": "docs/10-infrastructure/docker-first/windows-wsl2-guide.md",
+      "domain": "10-infrastructure",
+      "read_in_r1": true,
+      "extracted_req_count": 0,
+      "req_ids_sample": []
+    },
+    {
+      "path": "docs/10-infrastructure/job-queue-and-outbox.md",
+      "domain": "10-infrastructure",
+      "read_in_r1": true,
+      "extracted_req_count": 18,
+      "req_ids_sample": [
+        "JQ-001",
+        "JQ-002",
+        "JQ-003",
+        "JQ-004",
+        "JQ-005",
+        "JQ-006",
+        "JQ-007",
+        "JQ-008",
+        "JQ-009",
+        "JQ-010"
+      ]
+    },
+    {
+      "path": "docs/10-infrastructure/observability-and-cost-tracing.md",
+      "domain": "10-infrastructure",
+      "read_in_r1": true,
+      "extracted_req_count": 19,
+      "req_ids_sample": [
+        "OBS-001__dup2",
+        "OBS-002__dup2",
+        "OBS-003__dup2",
+        "OBS-004__dup2",
+        "OBS-005__dup2",
+        "OBS-006__dup2",
+        "OBS-007__dup2",
+        "OBS-008__dup2",
+        "OBS-009__dup2",
+        "OBS-010__dup2"
+      ]
+    },
+    {
+      "path": "docs/11-qa/benchmark-and-release-gates.md",
+      "domain": "11-qa",
+      "read_in_r1": true,
+      "extracted_req_count": 20,
+      "req_ids_sample": [
+        "QA-BENCH-001",
+        "QA-BENCH-002",
+        "QA-BENCH-003",
+        "QA-BENCH-004",
+        "QA-BENCH-005",
+        "QA-BENCH-006",
+        "QA-BENCH-007",
+        "QA-BENCH-008",
+        "QA-BENCH-009",
+        "QA-BENCH-010"
+      ]
+    },
+    {
+      "path": "docs/11-qa/end-to-end-acceptance.md",
+      "domain": "11-qa",
+      "read_in_r1": true,
+      "extracted_req_count": 22,
+      "req_ids_sample": [
+        "QA-E2E-001",
+        "QA-E2E-002",
+        "QA-E2E-003",
+        "QA-E2E-004",
+        "QA-E2E-005",
+        "QA-E2E-006",
+        "QA-E2E-007",
+        "QA-E2E-008",
+        "QA-E2E-009",
+        "QA-E2E-010"
+      ]
+    },
+    {
+      "path": "docs/11-qa/fault-injection-and-concurrency.md",
+      "domain": "11-qa",
+      "read_in_r1": true,
+      "extracted_req_count": 20,
+      "req_ids_sample": [
+        "QA-FT-001",
+        "QA-FT-002",
+        "QA-FT-003",
+        "QA-FT-004",
+        "QA-FT-005",
+        "QA-FT-006",
+        "QA-FT-007",
+        "QA-FT-008",
+        "QA-FT-009",
+        "QA-FT-010"
+      ]
+    },
+    {
+      "path": "docs/11-qa/mcp-adapter-verification.md",
+      "domain": "11-qa",
+      "read_in_r1": true,
+      "extracted_req_count": 0,
+      "req_ids_sample": []
+    },
+    {
+      "path": "docs/11-qa/step4-codex-host-handoff.md",
+      "domain": "11-qa",
+      "read_in_r1": true,
+      "extracted_req_count": 0,
+      "req_ids_sample": []
+    },
+    {
+      "path": "docs/11-qa/test-harness-and-fixtures.md",
+      "domain": "11-qa",
+      "read_in_r1": true,
+      "extracted_req_count": 29,
+      "req_ids_sample": [
+        "QA-FIX-001",
+        "QA-FIX-002",
+        "QA-FIX-003",
+        "QA-FIX-004",
+        "QA-FIX-005",
+        "QA-FIX-006",
+        "QA-FIX-007",
+        "QA-FIX-008",
+        "QA-FIX-009",
+        "QA-FIX-010"
+      ]
+    },
+    {
+      "path": "docs/12-intelligence/decision-risk-engine.md",
+      "domain": "12-intelligence",
+      "read_in_r1": true,
+      "extracted_req_count": 19,
+      "req_ids_sample": [
+        "RISK-001",
+        "RISK-002",
+        "RISK-003",
+        "RISK-004",
+        "RISK-005",
+        "RISK-006",
+        "RISK-007",
+        "RISK-008",
+        "RISK-009",
+        "RISK-010"
+      ]
+    },
+    {
+      "path": "docs/12-intelligence/entity-resolution.md",
+      "domain": "12-intelligence",
+      "read_in_r1": true,
+      "extracted_req_count": 19,
+      "req_ids_sample": [
+        "ER-001",
+        "ER-002",
+        "ER-003",
+        "ER-004",
+        "ER-005",
+        "ER-006",
+        "ER-007",
+        "ER-008",
+        "ER-009",
+        "ER-010"
+      ]
+    },
+    {
+      "path": "docs/12-intelligence/opportunity-radar.md",
+      "domain": "12-intelligence",
+      "read_in_r1": true,
+      "extracted_req_count": 20,
+      "req_ids_sample": [
+        "RAD-001",
+        "RAD-002",
+        "RAD-003",
+        "RAD-004",
+        "RAD-005",
+        "RAD-006",
+        "RAD-007",
+        "RAD-008",
+        "RAD-009",
+        "RAD-010"
+      ]
+    },
+    {
+      "path": "docs/12-intelligence/source-reliability-profiles.md",
+      "domain": "12-intelligence",
+      "read_in_r1": true,
+      "extracted_req_count": 19,
+      "req_ids_sample": [
+        "SRC-001",
+        "SRC-002",
+        "SRC-003",
+        "SRC-004",
+        "SRC-005",
+        "SRC-006",
+        "SRC-007",
+        "SRC-008",
+        "SRC-009",
+        "SRC-010"
+      ]
+    },
+    {
+      "path": "docs/12-intelligence/trend-fusion.md",
+      "domain": "12-intelligence",
+      "read_in_r1": true,
+      "extracted_req_count": 20,
+      "req_ids_sample": [
+        "TRND-001",
+        "TRND-002",
+        "TRND-003",
+        "TRND-004",
+        "TRND-005",
+        "TRND-006",
+        "TRND-007",
+        "TRND-008",
+        "TRND-009",
+        "TRND-010"
+      ]
+    },
+    {
+      "path": "docs/13-event-ingestion/change-intelligence.md",
+      "domain": "13-event-ingestion",
+      "read_in_r1": true,
+      "extracted_req_count": 18,
+      "req_ids_sample": [
+        "CHG-001",
+        "CHG-002",
+        "CHG-003",
+        "CHG-004",
+        "CHG-005",
+        "CHG-006",
+        "CHG-007",
+        "CHG-008",
+        "CHG-009",
+        "CHG-010"
+      ]
+    },
+    {
+      "path": "docs/13-event-ingestion/event-driven-agent.md",
+      "domain": "13-event-ingestion",
+      "read_in_r1": true,
+      "extracted_req_count": 19,
+      "req_ids_sample": [
+        "EDA-001",
+        "EDA-002",
+        "EDA-003",
+        "EDA-004",
+        "EDA-005",
+        "EDA-006",
+        "EDA-007",
+        "EDA-008",
+        "EDA-009",
+        "EDA-010"
+      ]
+    },
+    {
+      "path": "docs/13-event-ingestion/notification-intelligence.md",
+      "domain": "13-event-ingestion",
+      "read_in_r1": true,
+      "extracted_req_count": 19,
+      "req_ids_sample": [
+        "NIR-001",
+        "NIR-002",
+        "NIR-003",
+        "NIR-004",
+        "NIR-005",
+        "NIR-006",
+        "NIR-007",
+        "NIR-008",
+        "NIR-009",
+        "NIR-010"
+      ]
+    },
+    {
+      "path": "docs/14-adaptive-experience/feedback-learning.md",
+      "domain": "14-adaptive-experience",
+      "read_in_r1": true,
+      "extracted_req_count": 19,
+      "req_ids_sample": [
+        "FBL-001",
+        "FBL-002",
+        "FBL-003",
+        "FBL-004",
+        "FBL-005",
+        "FBL-006",
+        "FBL-007",
+        "FBL-008",
+        "FBL-009",
+        "FBL-010"
+      ]
+    },
+    {
+      "path": "docs/14-adaptive-experience/learned-browser-actions.md",
+      "domain": "14-adaptive-experience",
+      "read_in_r1": true,
+      "extracted_req_count": 17,
+      "req_ids_sample": [
+        "LBA-001",
+        "LBA-002",
+        "LBA-003",
+        "LBA-004",
+        "LBA-005",
+        "LBA-006",
+        "LBA-007",
+        "LBA-008",
+        "LBA-009",
+        "LBA-010"
+      ]
+    },
+    {
+      "path": "docs/15-multimodal/implementation-report.md",
+      "domain": "15-multimodal",
+      "read_in_r1": true,
+      "extracted_req_count": 0,
+      "req_ids_sample": []
+    },
+    {
+      "path": "docs/15-multimodal/multimodal-ingestion.md",
+      "domain": "15-multimodal",
+      "read_in_r1": true,
+      "extracted_req_count": 24,
+      "req_ids_sample": [
+        "MMI-001",
+        "MMI-002",
+        "MMI-003",
+        "MMI-004",
+        "MMI-005",
+        "MMI-006",
+        "MMI-007",
+        "MMI-008",
+        "MMI-009",
+        "MMI-010"
+      ]
+    },
+    {
+      "path": "docs/16-app-development/README.md",
+      "domain": "16-app-development",
+      "read_in_r1": true,
+      "extracted_req_count": 0,
+      "req_ids_sample": []
+    },
+    {
+      "path": "docs/16-app-development/acceptance-and-rollout.md",
+      "domain": "16-app-development",
+      "read_in_r1": true,
+      "extracted_req_count": 18,
+      "req_ids_sample": [
+        "DEV-REQ-01",
+        "DEV-REQ-02",
+        "DEV-REQ-03",
+        "DEV-REQ-04",
+        "DEV-REQ-05",
+        "DEV-REQ-06",
+        "DEV-REQ-07",
+        "DEV-REQ-08",
+        "DEV-REQ-09",
+        "DEV-REQ-10"
+      ]
+    },
+    {
+      "path": "docs/16-app-development/advanced-development-acceptance.md",
+      "domain": "16-app-development",
+      "read_in_r1": true,
+      "extracted_req_count": 9,
+      "req_ids_sample": [
+        "DEV-REQ-19",
+        "DEV-REQ-20",
+        "DEV-REQ-21",
+        "DEV-REQ-22",
+        "DEV-REQ-23",
+        "DEV-REQ-24",
+        "DEV-REQ-25",
+        "DEV-REQ-26",
+        "DEV-REQ-27"
+      ]
+    },
+    {
+      "path": "docs/16-app-development/advanced-software-factory.md",
+      "domain": "16-app-development",
+      "read_in_r1": true,
+      "extracted_req_count": 0,
+      "req_ids_sample": []
+    },
+    {
+      "path": "docs/16-app-development/autonomous-browser-debugger.md",
+      "domain": "16-app-development",
+      "read_in_r1": true,
+      "extracted_req_count": 0,
+      "req_ids_sample": []
+    },
+    {
+      "path": "docs/16-app-development/build-preview-release.md",
+      "domain": "16-app-development",
+      "read_in_r1": true,
+      "extracted_req_count": 0,
+      "req_ids_sample": []
+    },
+    {
+      "path": "docs/16-app-development/code-intelligence-and-adaptive-testing.md",
+      "domain": "16-app-development",
+      "read_in_r1": true,
+      "extracted_req_count": 0,
+      "req_ids_sample": []
+    },
+    {
+      "path": "docs/16-app-development/development-api-and-ui.md",
+      "domain": "16-app-development",
+      "read_in_r1": true,
+      "extracted_req_count": 0,
+      "req_ids_sample": []
+    },
+    {
+      "path": "docs/16-app-development/expert-advisor.md",
+      "domain": "16-app-development",
+      "read_in_r1": true,
+      "extracted_req_count": 0,
+      "req_ids_sample": []
+    },
+    {
+      "path": "docs/16-app-development/feature-factory.md",
+      "domain": "16-app-development",
+      "read_in_r1": true,
+      "extracted_req_count": 0,
+      "req_ids_sample": []
+    },
+    {
+      "path": "docs/16-app-development/local-device-rust-client.md",
+      "domain": "16-app-development",
+      "read_in_r1": true,
+      "extracted_req_count": 32,
+      "req_ids_sample": [
+        "LDC-REQ-01",
+        "LDC-REQ-02",
+        "LDC-REQ-03",
+        "LDC-REQ-04",
+        "LDC-REQ-05",
+        "LDC-REQ-06",
+        "LDC-REQ-07",
+        "LDC-REQ-08",
+        "LDC-REQ-09",
+        "LDC-REQ-10"
+      ]
+    },
+    {
+      "path": "docs/16-app-development/multi-agent-development.md",
+      "domain": "16-app-development",
+      "read_in_r1": true,
+      "extracted_req_count": 0,
+      "req_ids_sample": []
+    },
+    {
+      "path": "docs/16-app-development/pr-guardian.md",
+      "domain": "16-app-development",
+      "read_in_r1": true,
+      "extracted_req_count": 0,
+      "req_ids_sample": []
+    },
+    {
+      "path": "docs/16-app-development/project-workspace-and-git.md",
+      "domain": "16-app-development",
+      "read_in_r1": true,
+      "extracted_req_count": 0,
+      "req_ids_sample": []
+    },
+    {
+      "path": "docs/16-app-development/reproduction-lab.md",
+      "domain": "16-app-development",
+      "read_in_r1": true,
+      "extracted_req_count": 0,
+      "req_ids_sample": []
+    },
+    {
+      "path": "docs/16-app-development/review-and-repair-gates.md",
+      "domain": "16-app-development",
+      "read_in_r1": true,
+      "extracted_req_count": 0,
+      "req_ids_sample": []
+    },
+    {
+      "path": "docs/16-app-development/semantic-test-quality.md",
+      "domain": "16-app-development",
+      "read_in_r1": true,
+      "extracted_req_count": 1,
+      "req_ids_sample": [
+        "AUD-DEV-001"
+      ]
+    },
+    {
+      "path": "docs/16-app-development/visual-design-and-demo.md",
+      "domain": "16-app-development",
+      "read_in_r1": true,
+      "extracted_req_count": 0,
+      "req_ids_sample": []
+    },
+    {
+      "path": "docs/17-backend-completion/IMPLEMENTATION_ORCHESTRATOR.md",
+      "domain": "17-backend-completion",
+      "read_in_r1": true,
+      "extracted_req_count": 0,
+      "req_ids_sample": []
+    },
+    {
+      "path": "docs/17-backend-completion/README.md",
+      "domain": "17-backend-completion",
+      "read_in_r1": true,
+      "extracted_req_count": 0,
+      "req_ids_sample": []
+    },
+    {
+      "path": "docs/17-backend-completion/acceptance-and-benchmarks.md",
+      "domain": "17-backend-completion",
+      "read_in_r1": true,
+      "extracted_req_count": 0,
+      "req_ids_sample": []
+    },
+    {
+      "path": "docs/17-backend-completion/baseline/baseline-report.md",
+      "domain": "17-backend-completion",
+      "read_in_r1": true,
+      "extracted_req_count": 0,
+      "req_ids_sample": []
+    },
+    {
+      "path": "docs/17-backend-completion/implementation-gap-register.md",
+      "domain": "17-backend-completion",
+      "read_in_r1": true,
+      "extracted_req_count": 1,
+      "req_ids_sample": [
+        "AUD-DEV-002"
+      ]
+    },
+    {
+      "path": "docs/17-backend-completion/ownership-and-conflict-policy.md",
+      "domain": "17-backend-completion",
+      "read_in_r1": true,
+      "extracted_req_count": 0,
+      "req_ids_sample": []
+    },
+    {
+      "path": "docs/17-backend-completion/production-activation-checklist.md",
+      "domain": "17-backend-completion",
+      "read_in_r1": true,
+      "extracted_req_count": 0,
+      "req_ids_sample": []
+    },
+    {
+      "path": "docs/17-backend-completion/r1-wiring-audit.md",
+      "domain": "17-backend-completion",
+      "read_in_r1": true,
+      "extracted_req_count": 0,
+      "req_ids_sample": []
+    },
+    {
+      "path": "docs/17-backend-completion/r2-actual-integration-audit.md",
+      "domain": "17-backend-completion",
+      "read_in_r1": true,
+      "extracted_req_count": 0,
+      "req_ids_sample": []
+    },
+    {
+      "path": "docs/17-backend-completion/r3-mem0-audit.md",
+      "domain": "17-backend-completion",
+      "read_in_r1": true,
+      "extracted_req_count": 0,
+      "req_ids_sample": []
+    },
+    {
+      "path": "docs/17-backend-completion/r5-test-first-evidence.md",
+      "domain": "17-backend-completion",
+      "read_in_r1": true,
+      "extracted_req_count": 0,
+      "req_ids_sample": []
+    },
+    {
+      "path": "docs/17-backend-completion/r6-residual-closure-evidence.md",
+      "domain": "17-backend-completion",
+      "read_in_r1": true,
+      "extracted_req_count": 0,
+      "req_ids_sample": []
+    },
+    {
+      "path": "docs/17-backend-completion/r7-execution-closure-evidence.md",
+      "domain": "17-backend-completion",
+      "read_in_r1": true,
+      "extracted_req_count": 0,
+      "req_ids_sample": []
+    },
+    {
+      "path": "docs/17-backend-completion/r8-executable-acceptance-evidence.md",
+      "domain": "17-backend-completion",
+      "read_in_r1": true,
+      "extracted_req_count": 0,
+      "req_ids_sample": []
+    },
+    {
+      "path": "docs/17-backend-completion/r9-actual-service-acceptance-evidence.md",
+      "domain": "17-backend-completion",
+      "read_in_r1": true,
+      "extracted_req_count": 0,
+      "req_ids_sample": []
+    },
+    {
+      "path": "docs/17-backend-completion/requirements-traceability.md",
+      "domain": "17-backend-completion",
+      "read_in_r1": true,
+      "extracted_req_count": 0,
+      "req_ids_sample": []
+    },
+    {
+      "path": "docs/17-backend-completion/waves/wave-00.md",
+      "domain": "17-backend-completion",
+      "read_in_r1": true,
+      "extracted_req_count": 0,
+      "req_ids_sample": []
+    },
+    {
+      "path": "docs/17-backend-completion/waves/wave-01.md",
+      "domain": "17-backend-completion",
+      "read_in_r1": true,
+      "extracted_req_count": 0,
+      "req_ids_sample": []
+    },
+    {
+      "path": "docs/17-backend-completion/waves/wave-02.md",
+      "domain": "17-backend-completion",
+      "read_in_r1": true,
+      "extracted_req_count": 0,
+      "req_ids_sample": []
+    },
+    {
+      "path": "docs/17-backend-completion/waves/wave-03.md",
+      "domain": "17-backend-completion",
+      "read_in_r1": true,
+      "extracted_req_count": 0,
+      "req_ids_sample": []
+    },
+    {
+      "path": "docs/17-backend-completion/waves/wave-04.md",
+      "domain": "17-backend-completion",
+      "read_in_r1": true,
+      "extracted_req_count": 0,
+      "req_ids_sample": []
+    },
+    {
+      "path": "docs/17-backend-completion/waves/wave-05.md",
+      "domain": "17-backend-completion",
+      "read_in_r1": true,
+      "extracted_req_count": 0,
+      "req_ids_sample": []
+    },
+    {
+      "path": "docs/17-backend-completion/waves/wave-06.md",
+      "domain": "17-backend-completion",
+      "read_in_r1": true,
+      "extracted_req_count": 0,
+      "req_ids_sample": []
+    },
+    {
+      "path": "docs/17-backend-completion/waves/wave-07.md",
+      "domain": "17-backend-completion",
+      "read_in_r1": true,
+      "extracted_req_count": 0,
+      "req_ids_sample": []
+    },
+    {
+      "path": "docs/17-backend-completion/waves/wave-08.md",
+      "domain": "17-backend-completion",
+      "read_in_r1": true,
+      "extracted_req_count": 0,
+      "req_ids_sample": []
+    },
+    {
+      "path": "docs/17-backend-completion/waves/wave-09.md",
+      "domain": "17-backend-completion",
+      "read_in_r1": true,
+      "extracted_req_count": 0,
+      "req_ids_sample": []
+    },
+    {
+      "path": "governance/round6/README.md",
+      "domain": "governance",
+      "read_in_r1": true,
+      "extracted_req_count": 0,
+      "req_ids_sample": []
+    },
+    {
+      "path": "governance/round6/contract-lock-candidate.json",
+      "domain": "governance",
+      "read_in_r1": true,
+      "extracted_req_count": 0,
+      "req_ids_sample": []
+    },
+    {
+      "path": "governance/round6/contract-lock-candidate.md",
+      "domain": "governance",
+      "read_in_r1": true,
+      "extracted_req_count": 1,
+      "req_ids_sample": [
+        "AUD-FND-011"
+      ]
+    },
+    {
+      "path": "governance/round6/pr-lock-readiness.md",
+      "domain": "governance",
+      "read_in_r1": true,
+      "extracted_req_count": 0,
+      "req_ids_sample": []
+    },
+    {
+      "path": "governance/round6/validate_candidate.py",
+      "domain": "governance",
+      "read_in_r1": true,
+      "extracted_req_count": 0,
+      "req_ids_sample": []
+    }
+  ],
+  "excluded_code_harness_files": [
+    "conformance/agent_runtime/.gitignore",
+    "conformance/agent_runtime/aiagent_conformance/__init__.py",
+    "conformance/agent_runtime/aiagent_conformance/bench.py",
+    "conformance/agent_runtime/aiagent_conformance/control.py",
+    "conformance/agent_runtime/aiagent_conformance/fixtures.py",
+    "conformance/agent_runtime/aiagent_conformance/gateways.py",
+    "conformance/agent_runtime/aiagent_conformance/port.py",
+    "conformance/agent_runtime/aiagent_conformance/schema.sql",
+    "conformance/agent_runtime/aiagent_conformance/worker.py",
+    "conformance/agent_runtime/candidates/__init__.py",
+    "conformance/agent_runtime/candidates/candidate_a.py",
+    "conformance/agent_runtime/candidates/candidate_b.py",
+    "conformance/agent_runtime/candidates/corruption.py",
+    "conformance/agent_runtime/requirements-a.lock.txt",
+    "conformance/agent_runtime/requirements-b.lock.txt",
+    "conformance/agent_runtime/tests/__init__.py",
+    "conformance/agent_runtime/tests/conftest.py",
+    "conformance/agent_runtime/tests/test_admission_and_queue.py",
+    "conformance/agent_runtime/tests/test_conformance.py"
+  ]
+}

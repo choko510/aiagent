@@ -1,0 +1,776 @@
+{
+  "domain": "R5_Web_Browser_Search_Extraction",
+  "audit_campaign": "SPEC-AUDIT-01",
+  "audited_commit": "64cc9948cdb4f5ebab8084e2358809a7da663ceb",
+  "audited_branch": "audit/spec-to-product-exhaustive",
+  "audit_timestamp_utc": "2026-12-10T17:20:00Z",
+  "scope": {
+    "subsystems": [
+      "Search Router",
+      "HTTP Fetch",
+      "Browser Session",
+      "Browser Action Engine",
+      "Jev Adapter",
+      "Lightpanda Adapter",
+      "Scrapling Sidecar / Extraction Worker",
+      "Browser Live Observation",
+      "Human Takeover",
+      "Login Handoff",
+      "Learned Browser Actions",
+      "Web Extraction",
+      "Source Evidence"
+    ],
+    "code_paths": [
+      "backend/packages/browser/",
+      "backend/packages/web_extraction/",
+      "backend/packages/gateways/",
+      "backend/packages/runtime/",
+      "backend/packages/api/",
+      "backend/packages/domain/",
+      "client-ui-rs/",
+      "deploy/"
+    ],
+    "spec_paths": [
+      "docs/04-web-browser/",
+      "docs/03-tools/",
+      "docs/08-interfaces/browser-live-observation.md",
+      "docs/14-adaptive-experience/learned-browser-actions.md",
+      "docs/17-backend-completion/",
+      "docs/00-foundation/architecture-decisions.md"
+    ]
+  },
+  "summary": {
+    "total_findings": 10,
+    "by_severity": {
+      "P0": 0,
+      "P1": 6,
+      "P2": 1,
+      "P3": 3
+    },
+    "by_final_classification": {
+      "MAJOR_GAP": 6,
+      "PARTIAL_GAP": 1,
+      "EXPERIMENTAL": 2,
+      "SUPERSEDED": 0,
+      "NOT_APPLICABLE": 0,
+      "PARTIAL_GAP_OR_DEAD_STUB": 1
+    },
+    "verified_implementations_count": 7,
+    "dead_code_candidates_count": 8
+  },
+  "findings": [
+    {
+      "finding_id": "SPEC-GAP-R5-001",
+      "title": "Production Search silently falls back to MockSearchExecutor returning fake data when AIAGENT_SEARCH_URL is unset, and Compose does not wire search env vars",
+      "severity": "P1",
+      "confidence": "CONFIRMED",
+      "requirement_ids": ["SRCH-017", "SRCH-021"],
+      "spec_sources": [
+        "docs/04-web-browser/search-router.md#L12",
+        "docs/04-web-browser/search-router.md#L122",
+        "docs/04-web-browser/search-router.md#L126"
+      ],
+      "specification_status": "ACTIVE_REQUIRED",
+      "implementation_status": "STUB_OR_NOOP",
+      "reachability_status": "PRODUCT_REACHABLE",
+      "verification_status": "UNIT_TESTED",
+      "branch_status": "ON_MAIN",
+      "final_classification": "MAJOR_GAP",
+      "exact_locations": [
+        {
+          "file": "backend/packages/gateways/src/aiagent_gateways/executors.py",
+          "line": 331,
+          "symbol": "from_env"
+        },
+        {
+          "file": "backend/packages/gateways/src/aiagent_gateways/executors.py",
+          "line": 72,
+          "symbol": "MockSearchExecutor.execute"
+        },
+        {
+          "file": "deploy/compose/compose.yaml",
+          "line": 289,
+          "symbol": "services.tool-gateway.environment"
+        }
+      ],
+      "caller_callee": {
+        "callers": [
+          "backend/packages/gateways/src/aiagent_gateways/servers.py (tool-gateway startup -> executors.from_env)",
+          "backend/packages/domain/src/aiagent_domain/tools.py:147 (ToolSpec 'search' -> executor key 'mock_search')"
+        ],
+        "callees": [
+          "MockSearchExecutor.execute -> returns {'result': 'widget price is 42 (query=...)'}"
+        ]
+      },
+      "composition_evidence": "In executors.py:331-344, if AIAGENT_SEARCH_URL is unset, from_env() unconditionally assigns MockSearchExecutor() to out['mock_search'] with no check on config.profile() == 'production'. In deploy/compose/compose.yaml:289-309, tool-gateway defines no AIAGENT_SEARCH_URL, AIAGENT_SEARCH_BACKEND, or AIAGENT_SEARCH_API_KEY env vars or secrets, so default Docker Compose production deployments silently serve fabricated search results.",
+      "test_evidence": "backend/tests/test_phase5_integration.py:564 tests SearchRouterExecutor directly with a local HTTP server, but does not test from_env() fail-closed behavior in production when AIAGENT_SEARCH_URL is absent.",
+      "root_cause": "Missing production profile fail-closed guard in executors.from_env() and omitted search provider configuration in deploy/compose/compose.yaml.",
+      "impact": "Violates SRCH-021 (never fabricate search results when unconfigured/unavailable) and SRCH-017 (report unavailable instead of fake hits).",
+      "remediation": "Fail closed in executors.from_env() when config.profile() == 'production' and no real search provider is configured (return UNAVAILABLE error instead of MockSearchExecutor), and expose optional SearXNG/Brave env/secret wiring in deploy/compose/compose.yaml."
+    },
+    {
+      "finding_id": "SPEC-GAP-R5-002",
+      "title": "Split-brain Search Router: multi-provider SearchRouter is dead/unwired; production SearchRouterExecutor is single-provider and lacks capability/filter tracking, URL dedup, and hit URL validation",
+      "severity": "P1",
+      "confidence": "CONFIRMED",
+      "requirement_ids": [
+        "SRCH-001",
+        "SRCH-003",
+        "SRCH-007",
+        "SRCH-008",
+        "SRCH-009",
+        "SRCH-010",
+        "SRCH-013",
+        "SRCH-014",
+        "SRCH-020"
+      ],
+      "spec_sources": [
+        "docs/04-web-browser/search-router.md#L106-L125",
+        "docs/04-web-browser/search-router.md#L163-L232"
+      ],
+      "specification_status": "ACTIVE_REQUIRED",
+      "implementation_status": "PARTIALLY_IMPLEMENTED",
+      "reachability_status": "PARTIALLY_WIRED",
+      "verification_status": "UNIT_TESTED",
+      "branch_status": "ON_MAIN",
+      "final_classification": "MAJOR_GAP",
+      "exact_locations": [
+        {
+          "file": "backend/packages/gateways/src/aiagent_gateways/web_fetch.py",
+          "line": 589,
+          "symbol": "SearchRouterExecutor.execute"
+        },
+        {
+          "file": "backend/packages/domain/src/aiagent_domain/tools.py",
+          "line": 147,
+          "symbol": "TOOLS['search']"
+        },
+        {
+          "file": "backend/packages/web_extraction/src/aiagent_web_extraction/search_and_adapters.py",
+          "line": 38,
+          "symbol": "SearchRouter"
+        },
+        {
+          "file": "backend/packages/web_extraction/src/aiagent_web_extraction/service.py",
+          "line": 982,
+          "symbol": "WebExtractionService.__init__"
+        }
+      ],
+      "caller_callee": {
+        "callers": [
+          "backend/packages/gateways/src/aiagent_gateways/executors.py:333 (instantiates single-provider SearchRouterExecutor)",
+          "backend/packages/web_extraction/src/aiagent_web_extraction/service.py:982 (initializes self.search_router, never calls it)"
+        ],
+        "callees": [
+          "SearchRouterExecutor.execute -> safe_http_get (single URL, q-only query string)"
+        ]
+      },
+      "composition_evidence": "Production search executes via SearchRouterExecutor (web_fetch.py:589-676), which takes a single URL and backend_kind ('searxng' or 'brave'). The canonical 'search' tool schema (tools.py:147-155) only accepts {'query': string}. SearchRouterExecutor never passes locale/country/language/freshness/date-window parameters, never tracks filtersActuallyApplied vs filtersUnverified (SRCH-003), performs no URL deduplication or candidate grouping (SRCH-010), does not validate returned hit URLs against javascript:/file:/userinfo/IDN spoofing (SRCH-009), drops original rank and publishedAt/dateBasis provenance (SRCH-007/008), and lacks 429 Retry-After / multi-provider failover (SRCH-013/014). Meanwhile, aiagent_web_extraction.search_and_adapters.SearchRouter is instantiated on WebExtractionService.__init__ (service.py:982) with a dummy 'default' provider and is never invoked in production.",
+      "test_evidence": "backend/packages/browser/tests/test_wave4_browser_completion.py:44 and backend/tests/test_wave9_e2e_acceptance.py:89 test the unwired SearchRouter class with synthetic closures, not SearchRouterExecutor or the ToolGateway search path.",
+      "root_cause": "Wave 4 BE-26 added a standalone SearchRouter helper class in web_extraction without integrating it into ToolGateway's SearchRouterExecutor or expanding the 'search' ToolSpec schema.",
+      "impact": "Multi-provider routing, capability/credential/quota selection, freshness/locale/unsupported-filter reporting, URL deduplication, and returned-URL sanitization are absent on the production search path.",
+      "remediation": "Unify multi-provider SearchRouter orchestration directly into SearchRouterExecutor (supporting configured SearXNG + Brave providers), expand the 'search' ToolSpec to carry locale/dateWindow/filters, enforce SRCH-003 capability/unverified-filter reporting, SRCH-009 hit URL validation, SRCH-010 conservative URL grouping, and SRCH-014 bounded retry/429 handling, and remove the dead WebExtractionService.search_router attribute."
+    },
+    {
+      "finding_id": "SPEC-GAP-R5-003",
+      "title": "Learned Browser Actions are never selected, recorded, re-authorized, or replayed in production tasks; both in-memory engine and PG methods are unwired",
+      "severity": "P1",
+      "confidence": "CONFIRMED",
+      "requirement_ids": [
+        "LBA-001",
+        "LBA-002",
+        "LBA-004",
+        "LBA-005",
+        "LBA-006",
+        "LBA-007"
+      ],
+      "spec_sources": [
+        "docs/14-adaptive-experience/learned-browser-actions.md#L48-L63",
+        "docs/04-web-browser/browser-action-engine.md#L154"
+      ],
+      "specification_status": "ACTIVE_REQUIRED",
+      "implementation_status": "PARTIALLY_IMPLEMENTED",
+      "reachability_status": "TEST_ONLY",
+      "verification_status": "UNIT_TESTED",
+      "branch_status": "ON_MAIN",
+      "final_classification": "MAJOR_GAP",
+      "exact_locations": [
+        {
+          "file": "backend/packages/browser/src/aiagent_browser/learned_actions.py",
+          "line": 110,
+          "symbol": "LearnedBrowserActionEngine"
+        },
+        {
+          "file": "backend/packages/browser/src/aiagent_browser/service.py",
+          "line": 134,
+          "symbol": "BrowserSessionService.__init__"
+        },
+        {
+          "file": "backend/packages/browser/src/aiagent_browser/service.py",
+          "line": 738,
+          "symbol": "BrowserSessionService.save_learned_action_pg"
+        },
+        {
+          "file": "backend/packages/browser/src/aiagent_browser/service.py",
+          "line": 777,
+          "symbol": "BrowserSessionService.replay_learned_action_pg"
+        },
+        {
+          "file": "backend/migrations/0058_r6_memory_and_c_closure.up.sql",
+          "line": 89,
+          "symbol": "agent.learned_browser_actions"
+        }
+      ],
+      "caller_callee": {
+        "callers": [
+          "backend/packages/browser/src/aiagent_browser/service.py:134 (initializes self._learned_actions, never calls it)",
+          "backend/tests/test_r7_execution_closure_pg.py:300 (only caller of save_learned_action_pg / replay_learned_action_pg)",
+          "backend/packages/memory/tests/test_wave2_learning_completion.py:111 (only unit caller of LearnedBrowserActionEngine)"
+        ],
+        "callees": [
+          "agent.learned_browser_actions table (SQL INSERT/SELECT only; no Gateway re-auth or Playwright execution)"
+        ]
+      },
+      "composition_evidence": "Zero callers exist in BrowserSessionExecutor (browser_executor.py), ToolGateway (tool_gateway.py), or Runtime (aiagent_runtime/agent.py) for either self._learned_actions or save_learned_action_pg/replay_learned_action_pg. Moreover, save_learned_action_pg/replay_learned_action_pg bypass LearnedBrowserActionEngine entirely: they do not check FORBIDDEN_REPLAY_ACTIONS/READ_ONLY_ACTIONS, do not perform per-step Gateway re-authorization (LBA-004), do not verify postconditions (LBA-006), and replay_learned_action_pg only returns a dict {'status': 'REPLAY_READY', 'steps': [...]} without executing steps or falling back to reasoning on DOM drift.",
+      "test_evidence": "test_wave2_learning_completion.py:110 and test_wave9_e2e_acceptance.py:131 test in-memory LearnedBrowserActionEngine directly; test_r7_execution_closure_pg.py:291 tests PG insert/select directly. No product-path test executes learned action reuse during a task.",
+      "root_cause": "Library class and DB table/helper methods were built in isolation without integrating recipe recording, automatic lookup, Gateway per-step re-authorization, and DOM-drift fallback into BrowserSessionExecutor and Runtime.",
+      "impact": "Learned Browser Actions (SC-13) cannot be recorded or reused in any real task.",
+      "remediation": "Integrate PG-backed recipe storage with LearnedBrowserActionEngine's allowlist/DOM-fingerprint/RunSessionFence/per-step Gateway re-auth logic inside BrowserSessionExecutor, with automatic verified-read recording, replay execution, postcondition verification, and fallback to agent reasoning on DOM drift."
+    },
+    {
+      "finding_id": "SPEC-GAP-R5-004",
+      "title": "Browser Live Observation is unconditionally hard-disabled in production profile (PRODUCTION_DISABLED) despite cross-process RPC relay implementation",
+      "severity": "P1",
+      "confidence": "CONFIRMED",
+      "requirement_ids": ["BLO-001", "BLO-002", "BLO-005", "BLO-011", "BLO-017"],
+      "spec_sources": [
+        "docs/08-interfaces/browser-live-observation.md#L78-L100",
+        "docs/04-web-browser/browser-session-manager.md#L221"
+      ],
+      "specification_status": "ACTIVE_REQUIRED",
+      "implementation_status": "CONCRETE_IMPLEMENTED",
+      "reachability_status": "PRODUCTION_DISABLED",
+      "verification_status": "INTEGRATION_TESTED",
+      "branch_status": "ON_MAIN",
+      "final_classification": "MAJOR_GAP",
+      "exact_locations": [
+        {
+          "file": "backend/packages/browser/src/aiagent_browser/live_observe.py",
+          "line": 34,
+          "symbol": "browser_live_observe_availability_decision"
+        },
+        {
+          "file": "backend/packages/api/src/aiagent_api/browser_observe_routes.py",
+          "line": 1712,
+          "symbol": "build_default_observe_hub"
+        },
+        {
+          "file": "backend/packages/gateways/src/aiagent_gateways/browser_executor.py",
+          "line": 1259,
+          "symbol": "browser_from_env"
+        },
+        {
+          "file": "deploy/compose/compose.yaml",
+          "line": 173,
+          "symbol": "services.api.environment"
+        }
+      ],
+      "caller_callee": {
+        "callers": [
+          "backend/packages/api/src/aiagent_api/app.py:729 -> build_default_observe_hub(tool_gateway, profile=config.profile())",
+          "backend/packages/gateways/src/aiagent_gateways/browser_executor.py:1262 -> browser_live_observe_enabled(profile=config.profile())",
+          "backend/packages/gateways/src/aiagent_gateways/tool_gateway.py:2763 -> browser_live_observe_availability_decision(profile=config.profile())"
+        ],
+        "callees": [
+          "live_observe.py:40-41 -> if eff_profile == 'production': return False, 'BROWSER_LIVE_OBSERVE_PRODUCTION_DISABLED'"
+        ]
+      },
+      "composition_evidence": "While LiveObservationManager, dual-stage PrivacyGate, cross-process RpcLiveObservationRelay, ToolGateway RPC handlers (servers.py:392-476), WebSocket frame streaming, and Rust UI client (observe_ws.rs, observe_panel.rs) are all concretely implemented, browser_live_observe_availability_decision() unconditionally returns (False, 'BROWSER_LIVE_OBSERVE_PRODUCTION_DISABLED') whenever profile == 'production', even if AIAGENT_BROWSER_LIVE_OBSERVE_ENABLED=1. Note that BLO-017 requires default-off when unconfigured, which is satisfied, but production has no way to opt in.",
+      "test_evidence": "backend/tests/test_browser_observe_api.py:977 explicitly asserts that production profile returns 503; all functional end-to-end live observation tests (lines 1373, 1687, test_w4_browser_device.py:236) force profile='development'.",
+      "root_cause": "Intentional hard-off gate awaiting worker relay attestation, never lifted for Docker-first self-hosting production profile.",
+      "impact": "Browser Live Observation (SC-23) is completely unreachable in production deployments (all /v1/browser/sessions/{id}/observations* endpoints return 503).",
+      "remediation": "Gate production opt-in on explicit AIAGENT_BROWSER_LIVE_OBSERVE_ENABLED=1 + configured AIAGENT_BROWSER_LIVE_OBSERVE_ALLOWED_ORIGINS + verified API-to-ToolGateway RPC relay attestation (keeping default-off per BLO-017), and document/wire optional env vars in deploy/compose/compose.yaml."
+    },
+    {
+      "finding_id": "SPEC-GAP-R5-005",
+      "title": "Human Takeover / Login Handoff lacks interactive browser control, UI-to-API authenticate wiring, one-time tickets (HND-003), and CapSolver gate (HND-017..023)",
+      "severity": "P1",
+      "confidence": "CONFIRMED",
+      "requirement_ids": [
+        "HND-003",
+        "HND-007",
+        "HND-008",
+        "HND-017",
+        "HND-018",
+        "HND-019",
+        "HND-020",
+        "HND-021",
+        "HND-022",
+        "HND-023"
+      ],
+      "spec_sources": [
+        "docs/04-web-browser/login-challenges-human-handoff.md#L38-L60",
+        "docs/04-web-browser/login-challenges-human-handoff.md#L83"
+      ],
+      "specification_status": "ACTIVE_REQUIRED",
+      "implementation_status": "PARTIALLY_IMPLEMENTED",
+      "reachability_status": "PARTIALLY_WIRED",
+      "verification_status": "INTEGRATION_TESTED",
+      "branch_status": "ON_MAIN",
+      "final_classification": "MAJOR_GAP",
+      "exact_locations": [
+        {
+          "file": "backend/packages/api/src/aiagent_api/app.py",
+          "line": 1740,
+          "symbol": "browser_takeover_authenticate"
+        },
+        {
+          "file": "client-ui-rs/crates/client-app-web/src/workspace/console.rs",
+          "line": 330,
+          "symbol": "browser_takeover_start/complete/abort buttons"
+        },
+        {
+          "file": "backend/packages/browser/src/aiagent_browser/takeover_controller.py",
+          "line": 23,
+          "symbol": "BrowserSessionControl"
+        }
+      ],
+      "caller_callee": {
+        "callers": [
+          "client-ui-rs/crates/client-app-web/src/browser_executor.rs:11322 -> calls /v1/browser/sessions/{id}/takeover/{start|complete|abort} only"
+        ],
+        "callees": [
+          "app.py:1740 browser_takeover_authenticate -> _execute_takeover_http (HTTP GET/POST form submission via Sentinel proxy; zero UI callers)",
+          "app.py:1710 agent.browser_session_takeover_start (DB CAS mode='HUMAN')"
+        ]
+      },
+      "composition_evidence": "End-to-end DB fencing and encrypted storageState handoff exist on the backend (takeover/start, takeover/authenticate, takeover/complete, takeover/abort + BrowserSessionExecutor._sync_takeover_resume_if_needed). However: (1) client-ui-rs has ZERO references to takeover/authenticate — users can click start/complete/abort in console.rs:330-332 but have no UI form or interactive browser viewport to actually authenticate or solve 2FA/CAPTCHA; (2) takeover/authenticate only executes a raw HTTP GET/POST form request and captures Set-Cookie headers, which cannot handle JS-driven OAuth/SSO/2FA/interactive challenges in the isolated browser (HND-007); (3) no one-time short-lived takeover ticket with hashed nonce/audience binding exists (HND-003); (4) CapSolver eligibility gate & adapter (HND-017..023) are completely unimplemented (zero code references across backend/); (5) BrowserSessionControl (takeover_controller.py) is dead code because register_takeover_control is never called in production.",
+      "test_evidence": "Backend HTTP takeover tests verify start/authenticate/complete/abort via direct API calls; test_wave4_browser_completion.py:73 tests the unwired BrowserSessionControl class in isolation.",
+      "root_cause": "Takeover was implemented as a server-side HTTP form POST + cookie-capture shortcut without interactive human browser input, UI authenticate wiring, one-time tickets, or CapSolver adapter.",
+      "impact": "End-to-end human login handoff from UI cannot complete authentication on JS/OAuth/2FA/CAPTCHA sites, and even basic form logins have no UI path to /takeover/authenticate.",
+      "remediation": "Wire /takeover/authenticate (or interactive human-only browser takeover relay) in client-ui-rs, add short-lived one-time takeover tickets (HND-003), implement an interactive human-only browser input channel for JS/SSO/2FA/CAPTCHA flows, remove dead BrowserSessionControl, and either implement or formally defer the CapSolver eligibility gate/adapter."
+    },
+    {
+      "finding_id": "SPEC-GAP-R5-006",
+      "title": "Web Extraction Engine and automatic HTTP/Browser artifact sinks are unconditionally hard-disabled in production profile (WEB_EXTRACTION_PRODUCTION_DISABLED)",
+      "severity": "P1",
+      "confidence": "CONFIRMED",
+      "requirement_ids": ["SCR-003", "SCR-006", "EXT-001", "EXT-002"],
+      "spec_sources": [
+        "docs/04-web-browser/data-extraction-and-normalization.md#L24",
+        "docs/04-web-browser/scrapling-sidecar.md#L165-L171"
+      ],
+      "specification_status": "ACTIVE_REQUIRED",
+      "implementation_status": "CONCRETE_IMPLEMENTED",
+      "reachability_status": "PRODUCTION_DISABLED",
+      "verification_status": "INTEGRATION_TESTED",
+      "branch_status": "ON_MAIN",
+      "final_classification": "MAJOR_GAP",
+      "exact_locations": [
+        {
+          "file": "backend/packages/web_extraction/src/aiagent_web_extraction/service.py",
+          "line": 40,
+          "symbol": "web_extraction_availability_decision"
+        },
+        {
+          "file": "backend/packages/gateways/src/aiagent_gateways/executors.py",
+          "line": 410,
+          "symbol": "from_env"
+        },
+        {
+          "file": "backend/packages/api/src/aiagent_api/extraction_routes.py",
+          "line": 53,
+          "symbol": "build_extraction_router._service"
+        }
+      ],
+      "caller_callee": {
+        "callers": [
+          "backend/packages/gateways/src/aiagent_gateways/executors.py:412 -> skips registering out['web_extraction'] and artifact_sinks on http_fetch & browser_fixture",
+          "backend/packages/api/src/aiagent_api/extraction_routes.py:54 -> returns HTTP 503 WEB_EXTRACTION_PRODUCTION_DISABLED",
+          "backend/packages/automation/src/aiagent_automation/watch_runner.py:226 -> disables structured watch extraction"
+        ],
+        "callees": [
+          "service.py:53-54 -> if eff_profile == 'production': return False, 'WEB_EXTRACTION_PRODUCTION_DISABLED'"
+        ]
+      },
+      "composition_evidence": "The offline isolated SubprocessWebExtractionWorker (python -I, socket blocking, rlimits, lxml/bs4/cssselect, JSON-LD, price/date/table normalization, AES-GCM PostgresWebArtifactStore, grounded evidence & locator resolution) is thoroughly implemented. However, web_extraction_availability_decision() hard-blocks production even when AIAGENT_WEB_EXTRACTION_ENABLED=1. Consequently, in production deployments web_extract_artifact is unavailable, http_fetch/browser_fixture never persist SERVER_FETCH/SERVER_BROWSER extraction artifacts, /v1/web-extraction/* returns 503, and watch_runner cannot use structured extraction.",
+      "test_evidence": "backend/packages/web_extraction/tests/test_e2e_fetch_gateway_and_api.py:131 explicitly verifies production hard-off; all functional extraction E2E tests run under non-production profiles.",
+      "root_cause": "Legacy KVM VM-isolation attestation hard-off gate remained hardcoded after Docker-first self-hosting (PR #169).",
+      "impact": "Structured web extraction and grounded Source Evidence persistence from HTTP/Browser fetches are completely disabled in production.",
+      "remediation": "Align web_extraction_availability_decision() with the Docker-first isolated subprocess/container attestation policy so production deployments can enable SubprocessWebExtractionWorker cleanly, and wire AIAGENT_WEB_EXTRACTION_ENABLED + artifact key ring in deploy/compose/compose.yaml."
+    },
+    {
+      "finding_id": "SPEC-GAP-R5-007",
+      "title": "Browser Action Engine runs with JavaScript disabled by default (allow_js=False), aborts all browser network requests, and exposes only navigate/click/submit tools",
+      "severity": "P2",
+      "confidence": "CONFIRMED",
+      "requirement_ids": ["BACT-001", "BACT-002", "BACT-005"],
+      "spec_sources": [
+        "docs/04-web-browser/browser-action-engine.md#L19",
+        "docs/04-web-browser/browser-action-engine.md#L154"
+      ],
+      "specification_status": "ACTIVE_REQUIRED",
+      "implementation_status": "PARTIALLY_IMPLEMENTED",
+      "reachability_status": "PRODUCT_REACHABLE",
+      "verification_status": "INTEGRATION_TESTED",
+      "branch_status": "ON_MAIN",
+      "final_classification": "PARTIAL_GAP",
+      "exact_locations": [
+        {
+          "file": "backend/packages/browser/src/aiagent_browser/worker.py",
+          "line": 234,
+          "symbol": "PlaywrightBrowserWorker.start"
+        },
+        {
+          "file": "backend/packages/browser/src/aiagent_browser/worker.py",
+          "line": 274,
+          "symbol": "reject_network"
+        },
+        {
+          "file": "backend/packages/domain/src/aiagent_domain/tools.py",
+          "line": 210,
+          "symbol": "TOOLS['browser_navigate'|'browser_click'|'browser_submit']"
+        },
+        {
+          "file": "backend/packages/runtime/src/aiagent_runtime/agent.py",
+          "line": 386,
+          "symbol": "browser_navigate / browser_click / browser_submit"
+        }
+      ],
+      "caller_callee": {
+        "callers": [
+          "aiagent_runtime/agent.py:386-445 -> gateway_tool('browser_navigate'|'browser_click'|'browser_submit')",
+          "aiagent_gateways/browser_executor.py:1076-1205 -> BrowserSessionService -> PlaywrightBrowserWorker"
+        ],
+        "callees": [
+          "PlaywrightBrowserWorker.start(allow_js=False) -> context.route('**/*', reject_network) -> page.set_content(html)"
+        ]
+      },
+      "composition_evidence": "PlaywrightBrowserWorker launches real sandboxed Chromium, but always starts contexts with java_script_enabled=False (allow_js=False is never overridden anywhere in service.py or browser_executor.py) and aborts all browser network requests via context.route('**/*', reject_network), injecting Sentinel-fetched static HTML via page.set_content(). Only 3 browser tools (browser_navigate, browser_click, browser_submit) are exposed to the runtime — missing standalone scroll, fill, select, press, wait, and JS/SPA dynamic rendering (and note compose.yaml limits tool-gateway to 384m RAM while running Chromium in-process).",
+      "test_evidence": "backend/packages/browser/tests/test_playwright_fixture.py tests static HTML fixture rendering with JS disabled and subresources aborted.",
+      "root_cause": "Conservative static-HTML-injection design to guarantee zero browser-direct egress bypass, without yet routing JS subresources through Sentinel proxy or exposing full action primitives.",
+      "impact": "Modern JS-rendered SPAs, client-side pagination/scrolling, and interactive controls outside simple HTML forms cannot be operated by the browser agent.",
+      "remediation": "Add policy-gated JS execution with Sentinel-proxied subresource routing (still fail-closed on private IPs/egress) and expose bounded scroll/fill/select/press/wait actions on BrowserSessionExecutor and ToolSpec."
+    },
+    {
+      "finding_id": "SPEC-GAP-R5-008",
+      "title": "LightpandaAdapter is only a shutil.which binary probe with zero CDP connection, capability probe, or browser execution (correctly EXPERIMENTAL per spec)",
+      "severity": "P3",
+      "confidence": "CONFIRMED",
+      "requirement_ids": ["LP-001", "LP-003", "LP-004", "LP-008", "LP-009"],
+      "spec_sources": [
+        "docs/04-web-browser/lightpanda-adapter.md#L7-L10",
+        "docs/04-web-browser/lightpanda-adapter.md#L37-L50",
+        "docs/00-foundation/architecture-decisions.md#L12"
+      ],
+      "specification_status": "EXPERIMENTAL",
+      "implementation_status": "SKELETON_ONLY",
+      "reachability_status": "INITIALIZED_ONLY",
+      "verification_status": "UNIT_TESTED",
+      "branch_status": "ON_MAIN",
+      "final_classification": "EXPERIMENTAL",
+      "exact_locations": [
+        {
+          "file": "backend/packages/web_extraction/src/aiagent_web_extraction/search_and_adapters.py",
+          "line": 83,
+          "symbol": "LightpandaAdapter"
+        },
+        {
+          "file": "backend/packages/web_extraction/src/aiagent_web_extraction/service.py",
+          "line": 983,
+          "symbol": "WebExtractionService.__init__"
+        }
+      ],
+      "caller_callee": {
+        "callers": [
+          "backend/packages/web_extraction/src/aiagent_web_extraction/service.py:983 (self.lightpanda = LightpandaAdapter(); never called)",
+          "backend/packages/browser/tests/test_wave4_browser_completion.py:62 (unit test only)"
+        ],
+        "callees": [
+          "shutil.which('lightpanda') only"
+        ]
+      },
+      "composition_evidence": "LightpandaAdapter.probe() only checks AIAGENT_LIGHTPANDA_ENABLED and shutil.which('lightpanda'), returning DISABLED_BY_DEFAULT, PARKED_EXTERNAL, or READY. Even when READY, there is zero CDP client, zero capability probe (LP-003), zero PNG-only screenshot guard (LP-004), zero session execution, and zero Chromium fallback (LP-008/009). Per ADR-004, ADR-005 (EXPERIMENT), and lightpanda-adapter.md §0, Lightpanda is explicitly an opt-in read-only experiment (Chromium is the required baseline), so this is NOT a default-enabled MUST failure.",
+      "test_evidence": "test_wave4_browser_completion.py:62-65 only asserts DISABLED_BY_DEFAULT and PARKED_EXTERNAL strings.",
+      "root_cause": "Minimal probe stub created for Wave 4 BE-24 without implementing CDP adapter or wiring into PlaywrightBrowserWorker/EngineFactory.",
+      "impact": "No impact on default production baseline (Chromium), but status='READY' is misleading if a lightpanda binary is present in PATH since no execution backend exists, and historical BE-24 'PARKED_EXTERNAL' framing overstated implementation readiness.",
+      "remediation": "Keep classified as EXPERIMENTAL; either mark status='NOT_IMPLEMENTED' until CDP capability probe + read-only engine adapter exist, or remove the dead WebExtractionService.lightpanda attribute."
+    },
+    {
+      "finding_id": "SPEC-GAP-R5-009",
+      "title": "JevAdvisoryAdapter is only an in-memory proposal filter with zero Jev core/LLM transport integration (correctly EXPERIMENTAL per spec)",
+      "severity": "P3",
+      "confidence": "CONFIRMED",
+      "requirement_ids": ["JEV-001", "JEV-004", "JEV-008", "JEV-012"],
+      "spec_sources": [
+        "docs/04-web-browser/jev-adapter.md#L6-L9",
+        "docs/04-web-browser/jev-adapter.md#L158-L160",
+        "docs/00-foundation/architecture-decisions.md#L12"
+      ],
+      "specification_status": "EXPERIMENTAL",
+      "implementation_status": "STUB_OR_NOOP",
+      "reachability_status": "INITIALIZED_ONLY",
+      "verification_status": "UNIT_TESTED",
+      "branch_status": "ON_MAIN",
+      "final_classification": "EXPERIMENTAL",
+      "exact_locations": [
+        {
+          "file": "backend/packages/browser/src/aiagent_browser/jev_adapter.py",
+          "line": 32,
+          "symbol": "JevAdvisoryAdapter"
+        },
+        {
+          "file": "backend/packages/browser/src/aiagent_browser/service.py",
+          "line": 135,
+          "symbol": "BrowserSessionService.__init__"
+        }
+      ],
+      "caller_callee": {
+        "callers": [
+          "backend/packages/browser/src/aiagent_browser/service.py:135 (self._jev_adapter = JevAdvisoryAdapter(); never called)",
+          "backend/packages/browser/tests/test_wave4_browser_completion.py:24 (unit test only)"
+        ],
+        "callees": [
+          "caller-supplied gateway_authorize callback only; no jev-browser package or LLM call"
+        ]
+      },
+      "composition_evidence": "JevAdvisoryAdapter.filter_proposals() only filters a caller-supplied list of ActionProposal objects against enabled flag, max_budget_micro_usd, max_proposals, and a gateway_authorize callback. No jev-browser dependency, no askJev transport, no snapshot inspection, no DOM generation re-verification (JEV-008), and no Tool Ledger logging (JEV-012) exist. Per ADR-005 (EXPERIMENT) and jev-adapter.md §2026-11-09 (explicitly retaining Jev as optional EXPERIMENT and satisfying functionality with Playwright Python alone), this is NOT a default-enabled MUST failure.",
+      "test_evidence": "test_wave4_browser_completion.py:19-36 only unit-tests filter_proposals with synthetic ActionProposal objects.",
+      "root_cause": "Stub proposal filter created for Wave 4 BE-23 without connecting any Jev judgment engine or calling it from BrowserSessionService.",
+      "impact": "No impact on required baseline browser execution, but self._jev_adapter is dead initialized code on BrowserSessionService.",
+      "remediation": "Keep classified as EXPERIMENTAL; remove unused self._jev_adapter initialization from BrowserSessionService until an audited Python Jev transport is actually integrated."
+    },
+    {
+      "finding_id": "SPEC-GAP-R5-010",
+      "title": "ScraplingAdapter is only a dead arithmetic comparison helper; however, functional offline extraction role IS concretely replaced by lxml/bs4/cssselect Extraction Worker",
+      "severity": "P3",
+      "confidence": "CONFIRMED",
+      "requirement_ids": ["SCR-014"],
+      "spec_sources": [
+        "docs/04-web-browser/scrapling-sidecar.md#L165-L171",
+        "docs/00-foundation/architecture-decisions.md#L12",
+        "backend/packages/web_extraction/src/aiagent_web_extraction/__init__.py#L3-L10"
+      ],
+      "specification_status": "ACTIVE_OPTIONAL",
+      "implementation_status": "REPLACED_EQUIVALENT",
+      "reachability_status": "INITIALIZED_ONLY",
+      "verification_status": "UNIT_TESTED",
+      "branch_status": "ON_MAIN",
+      "final_classification": "PARTIAL_GAP",
+      "exact_locations": [
+        {
+          "file": "backend/packages/web_extraction/src/aiagent_web_extraction/search_and_adapters.py",
+          "line": 130,
+          "symbol": "ScraplingAdapter"
+        },
+        {
+          "file": "backend/packages/web_extraction/src/aiagent_web_extraction/service.py",
+          "line": 984,
+          "symbol": "WebExtractionService.__init__"
+        },
+        {
+          "file": "backend/packages/web_extraction/src/aiagent_web_extraction/__init__.py",
+          "line": 3,
+          "symbol": "Parser stack decision docstring"
+        }
+      ],
+      "caller_callee": {
+        "callers": [
+          "backend/packages/web_extraction/src/aiagent_web_extraction/service.py:984 (self.scrapling = ScraplingAdapter(); never called)",
+          "backend/packages/browser/tests/test_wave4_browser_completion.py:67 (unit test only)"
+        ],
+        "callees": [
+          "Pure arithmetic comparison on caller-passed integers/floats; zero scrapling library import or RPC"
+        ]
+      },
+      "composition_evidence": "ScraplingAdapter.compare_with_baseline() only compares two integer/float pairs passed by the caller and is never invoked in production. Critically, this is NOT a missing extraction engine: aiagent_web_extraction/__init__.py:3-9 documents the deliberate architectural decision to use lxml(resolve_entities=False, no_network=True) + beautifulsoup4 + cssselect directly inside SubprocessWebExtractionWorker so the worker carries zero StealthyFetcher/Fetcher code surface. (Note: production enablement of that real Extraction Worker is tracked separately under SPEC-GAP-R5-006.)",
+      "test_evidence": "test_wave4_browser_completion.py:67-70 calls compare_with_baseline with hardcoded numbers (10, 10, 50.0, 45.0).",
+      "root_cause": "Wave 4 BE-25 added a dead comparison helper class despite the parser stack decision already replacing Scrapling with lxml+bs4+cssselect.",
+      "impact": "Dead code / misleading adapter class on WebExtractionService; no functional extraction gap beyond SPEC-GAP-R5-006.",
+      "remediation": "Remove dead ScraplingAdapter class and WebExtractionService.scrapling attribute, and record the lxml/bs4/cssselect replacement formally in scrapling-sidecar.md."
+    }
+  ],
+  "verified_implementations": [
+    {
+      "component": "SSRF-safe HTTP Fetch Executor",
+      "requirement_ids": ["FETCH-001", "FETCH-002", "FETCH-003", "FETCH-004"],
+      "exact_locations": [
+        "backend/packages/gateways/src/aiagent_gateways/web_fetch.py:117-586 (parse_safe_http_url, resolve_and_vet_url, safe_http_get, HttpFetchExecutor)",
+        "backend/packages/gateways/src/aiagent_gateways/executors.py:345 (from_env registration)"
+      ],
+      "composition_evidence": "Registered unconditionally in executors.from_env()['http_fetch'], exposed via runtime/agent.py:416, enforces DNS vetting + IP pinning with Host/SNI preservation, manual per-hop redirect validation, Sentinel forward-proxy permit support, streaming byte cap (HARD_MAX_FETCH_BYTES=1MiB), and secret redaction.",
+      "test_evidence": "backend/tests/test_phase5_integration.py:450+, backend/packages/web_extraction/tests/test_e2e_fetch_gateway_and_api.py:78."
+    },
+    {
+      "component": "PostgreSQL-fenced Browser Session Authority & Lifecycle",
+      "requirement_ids": ["BSES-001", "BSES-002", "BSES-003", "PERF-04"],
+      "exact_locations": [
+        "backend/packages/browser/src/aiagent_browser/pg_fence.py:25-227 (PostgresFencePort)",
+        "backend/packages/browser/src/aiagent_browser/lifecycle_manager.py:61-222 (OnDemandBrowserManager)",
+        "backend/packages/browser/src/aiagent_browser/worker.py:174-280 (PlaywrightBrowserWorker)",
+        "backend/packages/gateways/src/aiagent_gateways/browser_executor.py:71-149 (_DbAuthorityPort, _DbApprovalPort)"
+      ],
+      "composition_evidence": "PostgresFencePort binds to SQL SECURITY DEFINER functions (agent.browser_session_register/check/advance/revoke/record_state/read_status/fetch_storage_state). PlaywrightBrowserWorker launches real Chromium with chromium_sandbox=True (no --no-sandbox fallback), per-session isolated BrowserContext, and OnDemandBrowserManager (zero idle Chromium, tenant/user/task isolation, takeover/live-observe idle-reap protection). Wired in executors.from_env() via browser_from_env() when AIAGENT_BROWSER_ALLOWED_WEB_HOSTS or AIAGENT_BROWSER_FIXTURE_FILE is configured.",
+      "test_evidence": "backend/packages/browser/tests/test_sessions.py, test_playwright_fixture.py, backend/tests/test_docker_first_optimization.py."
+    },
+    {
+      "component": "Isolated Offline Web Extraction Subprocess & Parser Core",
+      "requirement_ids": ["SCR-002", "SCR-006", "SCR-009", "SCR-010", "SCR-013"],
+      "exact_locations": [
+        "backend/packages/web_extraction/src/aiagent_web_extraction/worker.py:77-392 (SubprocessWebExtractionWorker)",
+        "backend/packages/web_extraction/src/aiagent_web_extraction/extractor.py:1-1889 (extract_document)",
+        "backend/packages/web_extraction/src/aiagent_web_extraction/service.py:58-960 (PostgresWebArtifactStore, WebExtractionService)"
+      ],
+      "composition_evidence": "Runs `python -I -m aiagent_web_extraction.worker` in a scrubbed temporary directory with socket creation/DNS blocked, POSIX rlimits, wall-clock/cancel process-group SIGKILL, bounded stdin/stdout/stderr, lxml(resolve_entities=False, no_network=True), JSON-LD + DOM contradiction tracking, conservative currency/price/date/table extraction (missing -> unknown, never 0), and AES-256-GCM encrypted PostgresWebArtifactStore. (Note: production-profile availability is currently gated off — see SPEC-GAP-R5-006.)",
+      "test_evidence": "backend/packages/web_extraction/tests/test_extractor_core.py, test_worker_isolation_and_security.py, test_wave3_wex_canonical.py, test_wave4_art05_published_at.py."
+    },
+    {
+      "component": "Source Evidence & Grounded Locator Verification",
+      "requirement_ids": ["EXT-005", "SCR-006"],
+      "exact_locations": [
+        "backend/packages/web_extraction/src/aiagent_web_extraction/adapters.py (to_evidence_records, to_observation_records, verify_locator_against_bytes, resolve_locator_node_against_bytes)",
+        "backend/packages/intelligence/src/aiagent_intelligence/evidence_resolver.py:278-710"
+      ],
+      "composition_evidence": "WebExtractionToolExecutor.execute() emits grounded evidence and observation records bound to artifact SHA-256 digests and reproducible locator spans; intelligence/evidence_resolver.py independently resolves locators against encrypted PostgresWebArtifactStore bytes.",
+      "test_evidence": "backend/packages/web_extraction/tests/test_extractor_core.py:242, test_wave3_wex_canonical.py:343."
+    },
+    {
+      "component": "Browser Live Observation Architecture & Cross-Process RPC Relay (Non-Production)",
+      "requirement_ids": ["BLO-001", "BLO-002", "BLO-003", "BLO-005", "BLO-006", "BLO-008", "BLO-009", "BLO-017"],
+      "exact_locations": [
+        "backend/packages/browser/src/aiagent_browser/live_observe.py (LiveObservationManager, PrivacyGate)",
+        "backend/packages/api/src/aiagent_api/browser_observe_routes.py (RpcLiveObservationRelay, build_browser_observe_router, build_default_observe_hub)",
+        "backend/packages/gateways/src/aiagent_gateways/servers.py:392-476 (observe_* RPC handlers)",
+        "backend/packages/gateways/src/aiagent_gateways/tool_gateway.py:2753-2980 (browser_observe_* methods)",
+        "client-ui-rs/crates/client-transport/src/observe_ws.rs",
+        "client-ui-rs/crates/client-app-desktop/src/observe_panel.rs"
+      ],
+      "composition_evidence": "Full read-only live observation pipeline (dual-stage PrivacyGate, volatile bounded frame queue, zero disk persistence, zero CDP exposure, cross-process API->ToolGateway RPC relay, WebSocket frame stream, and Rust UI client) works end-to-end in development/test profiles and fails closed by default per BLO-017. (Hard-disabled in production profile — see SPEC-GAP-R5-004.)",
+      "test_evidence": "backend/packages/browser/tests/test_live_observation.py, backend/tests/test_browser_observe_api.py, backend/tests/test_w4_browser_device.py."
+    },
+    {
+      "component": "Backend DB-Fenced Human Takeover Lifecycle & Encrypted StorageState Restore",
+      "requirement_ids": ["HND-002", "HND-004", "HND-013"],
+      "exact_locations": [
+        "backend/packages/api/src/aiagent_api/app.py:1687-2172 (takeover/start, takeover/authenticate, takeover/complete, takeover/abort)",
+        "backend/packages/gateways/src/aiagent_gateways/browser_executor.py:929 (_sync_takeover_resume_if_needed)"
+      ],
+      "composition_evidence": "Owner-scoped DB CAS transitions (agent.browser_session_takeover_start/set_storage/complete/abort) enforce exclusive AGENT vs HUMAN mode, revoke active live observation on takeover start, encrypt captured cookies/storageState with AES-GCM bound to tenant/user/task/session AAD, and restore storageState in BrowserSessionExecutor upon resume. (UI authenticate path and interactive browser input remain missing — see SPEC-GAP-R5-005.)",
+      "test_evidence": "backend/packages/browser/tests/test_sessions.py:268,374,438; backend/tests/test_phase5_integration.py."
+    },
+    {
+      "component": "Challenge Detection (Login / CAPTCHA Fail-Closed Transition)",
+      "requirement_ids": ["HND-001", "HND-022"],
+      "exact_locations": [
+        "backend/packages/browser/src/aiagent_browser/worker.py:72-84,355-365 (_detect_challenge)",
+        "backend/packages/browser/src/aiagent_browser/service.py:347-352,509-530,629-650"
+      ],
+      "composition_evidence": "PlaywrightBrowserWorker inspects DOM for recaptcha/hcaptcha/turnstile/data-captcha and password/login cues, transitioning the session to NEEDS_LOGIN/CAPTCHA_CHALLENGE and returning takeoverReason without attempting unauthorized bypass.",
+      "test_evidence": "backend/packages/browser/tests/test_sessions.py:472."
+    }
+  ],
+  "oss_reality_notes": [
+    {
+      "oss_name": "Lightpanda",
+      "spec_status": "EXPERIMENTAL (ADR-005, docs/04-web-browser/lightpanda-adapter.md §0)",
+      "actual_repo_state": "Not installed in Python deps or Dockerfiles; LightpandaAdapter (search_and_adapters.py:83-116) is only a shutil.which('lightpanda') probe with zero CDP/browser code."
+    },
+    {
+      "oss_name": "Scrapling",
+      "spec_status": "ACTIVE_OPTIONAL / REPLACED_EQUIVALENT (ADR-005, scrapling-sidecar.md §2026-11-09)",
+      "actual_repo_state": "Not installed in Python deps; intentionally replaced by lxml + beautifulsoup4 + cssselect in SubprocessWebExtractionWorker (aiagent_web_extraction/__init__.py:3-9) to eliminate StealthyFetcher/Fetcher attack surface. ScraplingAdapter (search_and_adapters.py:130-159) is a dead arithmetic helper."
+    },
+    {
+      "oss_name": "Jev (jev-browser)",
+      "spec_status": "EXPERIMENTAL (ADR-005, docs/04-web-browser/jev-adapter.md §2026-11-09)",
+      "actual_repo_state": "Not installed; JevAdvisoryAdapter (jev_adapter.py:32-87) is only a proposal filter with no Jev core, LLM call, or Playwright page integration."
+    },
+    {
+      "oss_name": "Playwright (Python / Chromium)",
+      "spec_status": "ACTIVE_REQUIRED baseline (ADR-004)",
+      "actual_repo_state": "Concretely integrated in PlaywrightBrowserWorker with chromium_sandbox=True and installed in deploy/docker/Dockerfile (INSTALL_BROWSER=auto). Currently used only with allow_js=False and static HTML injection."
+    },
+    {
+      "oss_name": "SearXNG / Brave Search API",
+      "spec_status": "ACTIVE_REQUIRED optional providers (docs/04-web-browser/search-router.md)",
+      "actual_repo_state": "Single-provider HTTP integration exists in SearchRouterExecutor (web_fetch.py:589-676) behind AIAGENT_SEARCH_URL/AIAGENT_SEARCH_BACKEND/AIAGENT_SEARCH_API_KEY, but is not wired in deploy/compose/compose.yaml and lacks multi-provider routing, filters, and URL validation."
+    },
+    {
+      "oss_name": "CapSolver",
+      "spec_status": "ACTIVE_REQUIRED conditional policy (docs/04-web-browser/login-challenges-human-handoff.md §18, HND-017..023)",
+      "actual_repo_state": "Zero implementation anywhere in backend/ or deploy/."
+    }
+  ],
+  "dead_code_candidates": [
+    {
+      "file": "backend/packages/web_extraction/src/aiagent_web_extraction/service.py",
+      "line": 982,
+      "symbol": "WebExtractionService.search_router",
+      "reason": "Initialized with dummy SearchProviderSpec('default', priority=1) and never called anywhere in production."
+    },
+    {
+      "file": "backend/packages/web_extraction/src/aiagent_web_extraction/service.py",
+      "line": 983,
+      "symbol": "WebExtractionService.lightpanda",
+      "reason": "Initialized as LightpandaAdapter() and never called anywhere in production."
+    },
+    {
+      "file": "backend/packages/web_extraction/src/aiagent_web_extraction/service.py",
+      "line": 984,
+      "symbol": "WebExtractionService.scrapling",
+      "reason": "Initialized as ScraplingAdapter() and never called anywhere in production."
+    },
+    {
+      "file": "backend/packages/web_extraction/src/aiagent_web_extraction/search_and_adapters.py",
+      "line": 130,
+      "symbol": "ScraplingAdapter",
+      "reason": "Pure arithmetic helper with zero production callers; extraction is already implemented via lxml/bs4/cssselect."
+    },
+    {
+      "file": "backend/packages/browser/src/aiagent_browser/service.py",
+      "line": 134,
+      "symbol": "BrowserSessionService._learned_actions",
+      "reason": "Initialized as LearnedBrowserActionEngine() and never called anywhere in production."
+    },
+    {
+      "file": "backend/packages/browser/src/aiagent_browser/service.py",
+      "line": 135,
+      "symbol": "BrowserSessionService._jev_adapter",
+      "reason": "Initialized as JevAdvisoryAdapter() and never called anywhere in production."
+    },
+    {
+      "file": "backend/packages/browser/src/aiagent_browser/service.py",
+      "line": 724,
+      "symbol": "BrowserSessionService.register_takeover_control / _takeover_controls / BrowserSessionControl",
+      "reason": "register_takeover_control() has zero production callers, so self._takeover_controls is always empty and assert_session_agent_allowed() at service.py:274 is a permanent no-op in production."
+    },
+    {
+      "file": "backend/packages/browser/src/aiagent_browser/service.py",
+      "line": 738,
+      "symbol": "BrowserSessionService.save_learned_action_pg / replay_learned_action_pg",
+      "reason": "Only called from backend/tests/test_r7_execution_closure_pg.py; zero production callers."
+    }
+  ],
+  "test_integrity_notes": [
+    {
+      "test_file": "backend/packages/browser/tests/test_wave4_browser_completion.py",
+      "issue": "Tests JevAdvisoryAdapter, SearchRouter, LightpandaAdapter, ScraplingAdapter, and BrowserSessionControl directly in isolation as 'Wave 4 Gate tests (BE-23..29)', masking the fact that NONE of these 5 classes are called on any production code path."
+    },
+    {
+      "test_file": "backend/packages/memory/tests/test_wave2_learning_completion.py",
+      "issue": "Tests LearnedBrowserActionEngine (BE-09) in memory with synthetic lambdas; does not test integration with BrowserSessionService, BrowserSessionExecutor, ToolGateway, or Runtime."
+    },
+    {
+      "test_file": "backend/tests/test_r7_execution_closure_pg.py",
+      "issue": "Calls BrowserSessionService.save_learned_action_pg and replay_learned_action_pg directly against Postgres, creating the appearance of production closure while those methods have zero production callers and omit Gateway re-auth and action execution."
+    },
+    {
+      "test_file": "backend/tests/test_wave9_e2e_acceptance.py",
+      "issue": "Instantiates unwired SearchRouter, LearnedBrowserActionEngine, and BrowserSessionControl directly inside an 'E2E acceptance' test file rather than exercising the actual production API/Gateway/Runtime composition."
+    },
+    {
+      "test_file": "backend/tests/test_browser_observe_api.py & backend/packages/web_extraction/tests/test_e2e_fetch_gateway_and_api.py",
+      "issue": "Functional E2E tests for Browser Live Observation and Web Extraction run with profile='development'/'test', while both features are unconditionally hard-disabled in profile='production' (SPEC-GAP-R5-004, SPEC-GAP-R5-006)."
+    }
+  ]
+}

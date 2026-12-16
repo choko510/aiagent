@@ -1,0 +1,378 @@
+{
+  "campaign_id": "SPEC-AUDIT-01",
+  "audited_commit": "64cc9948cdb4f5ebab8084e2358809a7da663ceb",
+  "generated_at_utc": "2026-12-10T17:21:07.302187+00:00",
+  "superseded_requirement_count": 10,
+  "superseded_requirements": [
+    {
+      "req_id": "AUTH-027",
+      "parent_req_id": "AUTH-027",
+      "domain": "security",
+      "title": "（2026-11-09: 分類C）Python-first後のAuthProvider候補でDBセッション失効、CSRF/Origin、proxy/TLS、Fa",
+      "normative_level": "OPTIONAL",
+      "specification_status": "SUPERSEDED",
+      "source_file": "docs/09-security/authentication-and-user-isolation.md",
+      "source_section": "4. Requirements — 検証可能なMUST/SHOULD",
+      "summary": "（2026-11-09: 分類C）Python-first後のAuthProvider候補でDBセッション失効、CSRF/Origin、proxy/TLS、FastAPI/React共存を試験。Better AuthはNode/TSライブラリのため、Backendに採用する場合は独立Node Sidecarが必要となり既定不採用。旧記述: Better Auth adapterとFastify/Next.js共存",
+      "superseded_by": "ADR-036 Python-first (Better Auth TS/Node rejected as default)",
+      "external_gate_note": null,
+      "audited_commit": "64cc9948cdb4f5ebab8084e2358809a7da663ceb"
+    },
+    {
+      "req_id": "CELL-017",
+      "parent_req_id": "CELL-017",
+      "domain": "security",
+      "title": "Protected Services never run under same guest kernel as Agent-generated code",
+      "normative_level": "MUST",
+      "specification_status": "SUPERSEDED",
+      "source_file": "docs/09-security/runtime-cell-isolation.md",
+      "source_section": "6.1 Production VM reuse, cleanup and residual threats",
+      "summary": "Protected Services never run under same guest kernel as Agent-generated code",
+      "superseded_by": "ADR-043 (Docker-first shared-kernel default; retained in Legacy KVM Isolation Profile AIAGENT_DEPLOYMENT_MODE=kvm)",
+      "external_gate_note": null,
+      "audited_commit": "64cc9948cdb4f5ebab8084e2358809a7da663ceb"
+    },
+    {
+      "req_id": "CELL-018",
+      "parent_req_id": "CELL-018",
+      "domain": "security",
+      "title": "Execution VM has no Internet route: only per-Execution authenticated tool broker",
+      "normative_level": "MUST",
+      "specification_status": "SUPERSEDED",
+      "source_file": "docs/09-security/runtime-cell-isolation.md",
+      "source_section": "6.1 Production VM reuse, cleanup and residual threats",
+      "summary": "Execution VM has no Internet route: only per-Execution authenticated tool broker RPC, network off for shell",
+      "superseded_by": "ADR-043 (Docker cell on internal sandbox-rpc + CLONE_NEWNET + host nftables; KVM Execution VM retained as legacy profile)",
+      "external_gate_note": null,
+      "audited_commit": "64cc9948cdb4f5ebab8084e2358809a7da663ceb"
+    },
+    {
+      "req_id": "CELL-020",
+      "parent_req_id": "CELL-020",
+      "domain": "security",
+      "title": "Guest VM reuse never crosses tenants; grant/Process/Overlay cleanup verified or ",
+      "normative_level": "MUST",
+      "specification_status": "SUPERSEDED",
+      "source_file": "docs/09-security/runtime-cell-isolation.md",
+      "source_section": "6.1 Production VM reuse, cleanup and residual threats",
+      "summary": "Guest VM reuse never crosses tenants; grant/Process/Overlay cleanup verified or VM destroyed",
+      "superseded_by": "ADR-043 (Docker SandboxLifecycleManager per-task workspace isolation; KVM VM reuse retained as legacy profile)",
+      "external_gate_note": null,
+      "audited_commit": "64cc9948cdb4f5ebab8084e2358809a7da663ceb"
+    },
+    {
+      "req_id": "SBOX-017",
+      "parent_req_id": "SBOX-017",
+      "domain": "security",
+      "title": "**Trusted Control VMとは別カーネルのUntrusted Execution VM**のRuntime Cellだけが自由なcode/shel",
+      "normative_level": "MUST",
+      "specification_status": "SUPERSEDED",
+      "source_file": "docs/09-security/sandbox-and-capabilities.md",
+      "source_section": "4.1 Sandbox Exec/VMの追加適合要件",
+      "summary": "**Trusted Control VMとは別カーネルのUntrusted Execution VM**のRuntime Cellだけが自由なcode/shellを実行でき、Host/Vault/DB/Protected Gatewayに到達できない",
+      "superseded_by": "ADR-043 (Docker-first standard production deployment; KVM 2-VM retained as Legacy Isolation Profile)",
+      "external_gate_note": null,
+      "audited_commit": "64cc9948cdb4f5ebab8084e2358809a7da663ceb"
+    },
+    {
+      "req_id": "SBOX-019",
+      "parent_req_id": "SBOX-019",
+      "domain": "security",
+      "title": "VM/Cellが不成立ならBlock、developer-onlyのDockerコンテナは本番安全保証に含めない",
+      "normative_level": "MUST",
+      "specification_status": "SUPERSEDED",
+      "source_file": "docs/09-security/sandbox-and-capabilities.md",
+      "source_section": "4.1 Sandbox Exec/VMの追加適合要件",
+      "summary": "VM/Cellが不成立ならBlock、developer-onlyのDockerコンテナは本番安全保証に含めない",
+      "superseded_by": "ADR-043 (Docker-first production mode is formal standard; fail-closed Docker attestation replaces KVM-mandatory block)",
+      "external_gate_note": null,
+      "audited_commit": "64cc9948cdb4f5ebab8084e2358809a7da663ceb"
+    },
+    {
+      "req_id": "SENT-017",
+      "parent_req_id": "SENT-017",
+      "domain": "security",
+      "title": "Entire Execution VM has zero raw outbound public/LAN/DNS routes even with guest ",
+      "normative_level": "MUST",
+      "specification_status": "SUPERSEDED",
+      "source_file": "docs/09-security/sentinel-authority.md",
+      "source_section": "5.1 Network enforcement requirements added by P0 resolution",
+      "summary": "Entire Execution VM has zero raw outbound public/LAN/DNS routes even with guest root; only scoped broker RPC accessible",
+      "superseded_by": "ADR-043 (In default Docker mode, cell attaches only to internal sandbox-rpc + per-execution CLONE_NEWNET + host nftables; KVM Execution VM retained as legacy profile)",
+      "external_gate_note": null,
+      "audited_commit": "64cc9948cdb4f5ebab8084e2358809a7da663ceb"
+    },
+    {
+      "req_id": "DEP-019",
+      "parent_req_id": "DEP-019",
+      "domain": "infrastructure",
+      "title": "Production uses **two distinct guest kernels** for Trusted Control VM and Untrus",
+      "normative_level": "MUST",
+      "specification_status": "SUPERSEDED",
+      "source_file": "docs/10-infrastructure/docker-deployment.md",
+      "source_section": "4. Requirements / Traceability summary",
+      "summary": "Production uses **two distinct guest kernels** for Trusted Control VM and Untrusted Execution VM; no protected service in execution guest",
+      "superseded_by": "ADR-043 (Docker-first standard deployment; two-guest-kernel KVM retained as Legacy Isolation Profile)",
+      "external_gate_note": null,
+      "audited_commit": "64cc9948cdb4f5ebab8084e2358809a7da663ceb"
+    },
+    {
+      "req_id": "DEP-021",
+      "parent_req_id": "DEP-021",
+      "domain": "infrastructure",
+      "title": "VM absent, non-enforcing proxy or no Chromium sandbox => production blocked, nev",
+      "normative_level": "MUST",
+      "specification_status": "SUPERSEDED",
+      "source_file": "docs/10-infrastructure/docker-deployment.md",
+      "source_section": "4. Requirements / Traceability summary",
+      "summary": "VM absent, non-enforcing proxy or no Chromium sandbox => production blocked, never insecure fallback",
+      "superseded_by": "ADR-043 (Docker-first replaces KVM-mandatory block with fail-closed Docker attestation; Chromium sandbox still mandatory)",
+      "external_gate_note": null,
+      "audited_commit": "64cc9948cdb4f5ebab8084e2358809a7da663ceb"
+    },
+    {
+      "req_id": "DEP-023",
+      "parent_req_id": "DEP-023",
+      "domain": "infrastructure",
+      "title": "hard profile distinction for development_only and secure_production; attest actu",
+      "normative_level": "MUST",
+      "specification_status": "SUPERSEDED",
+      "source_file": "docs/10-infrastructure/docker-deployment.md",
+      "source_section": "4. Requirements / Traceability summary",
+      "summary": "hard profile distinction for development_only and secure_production; attest actual kernel, not YAML claims",
+      "superseded_by": "ADR-043 (Real-environment Docker Isolation Attestation replaces KVM kernel attestation in default mode; KVM attestation retained in kvm profile)",
+      "external_gate_note": null,
+      "audited_commit": "64cc9948cdb4f5ebab8084e2358809a7da663ceb"
+    }
+  ],
+  "superseded_architectural_decisions": [
+    {
+      "item_id": "SUP-A-001",
+      "title": "TypeScript monorepo + Python Sidecar architecture (Next.js UI / Fastify API / TS Worker)",
+      "source_file": "docs/00-foundation/project-brief.md",
+      "superseded_by": "ADR-036 (Python-first: FastAPI + Python Workers + React TS UI)",
+      "notes": "Kept as historical record only; replaced 2026-11-09.",
+      "_source_agent": "wave1-agent-a"
+    },
+    {
+      "item_id": "SUP-A-002",
+      "title": "Vercel AI SDK and pg-boss as primary runtime/queue candidates",
+      "source_file": "docs/00-foundation/project-brief.md",
+      "superseded_by": "ADR-038 (DeepAgents Python + LangGraph) and ADR-039 (custom PostgreSQL QueuePort)",
+      "notes": "Node/TS-only dependencies removed from candidate list; pg-boss attempt fence retained only as fault-model reference.",
+      "_source_agent": "wave1-agent-a"
+    },
+    {
+      "item_id": "SUP-A-003",
+      "title": "PydanticAI + DBOS as primary Agent Runtime & Queue candidate (Candidate A)",
+      "source_file": "docs/00-foundation/architecture-decisions.md",
+      "superseded_by": "ADR-038 STEP 2 selection of Candidate B (DeepAgents Python + LangGraph)",
+      "notes": "Passed PYRT-T00..T18 conformance but rejected as primary due to default pickle serialization, auto-recovery outside aiagent-md lease, higher RSS/CPU, and destructive compaction. Pydantic v2 remains used for ADR-037 models; Candidate A adapter retained as fallback.",
+      "_source_agent": "wave1-agent-a"
+    },
+    {
+      "item_id": "SUP-A-004",
+      "title": "MCP TypeScript SDK as primary MCP Adapter implementation",
+      "source_file": "docs/03-tools/mcp-adapter.md",
+      "superseded_by": "ADR-036 / ADR-042 (Official MCP Python SDK mcp 2.3.0)",
+      "notes": "TS SDK references retained as protocol/behavior audit history.",
+      "_source_agent": "wave1-agent-a"
+    },
+    {
+      "item_id": "SUP-A-005",
+      "title": "DeepAgents JS (langchain-ai/deepagentsjs) as primary compaction reference",
+      "source_file": "docs/02-runtime/context-manager-and-compaction.md",
+      "superseded_by": "Context Manager §20 / §20.1 (DeepAgents Python SummarizationMiddleware)",
+      "notes": "§19 JS inspection kept as reference; Python-first uses DeepAgents Python 0.7.34.",
+      "_source_agent": "wave1-agent-a"
+    },
+    {
+      "item_id": "SUP-A-006",
+      "title": "Blanket ban on all model-generated code execution (PIP-X11)",
+      "source_file": "docs/03-tools/sandboxed-tool-pipelines.md",
+      "superseded_by": "ADR-017 / docs/02-runtime/sandbox-execution.md (Muse Runtime Cell sandbox.exec)",
+      "notes": "Ban still applies to Host OS, Trusted Control VM, and declarative DAG Transform Workers.",
+      "_source_agent": "wave1-agent-a"
+    },
+    {
+      "item_id": "SUP-A-007",
+      "title": "Combined sandbox.exec Tool Input containing server-owned fields",
+      "source_file": "docs/01-contracts/tool-io-schema.md",
+      "superseded_by": "P0-4 split: SandboxExecProposalV1 (untrusted) vs SandboxExecutionAdmissionV1 (server-only)",
+      "notes": "Explicitly marked superseded in tool-io-schema.md P0-4.",
+      "_source_agent": "wave1-agent-a"
+    },
+    {
+      "item_id": "SUP-A-008",
+      "title": "TRM-002 wording: terminal Task retry creates a new Run on the same Task",
+      "source_file": "docs/02-runtime/task-run-manager.md",
+      "superseded_by": "task-run-manager.md §7.1 Round 3 / CL-03 / ADR-007 (new Task with retryOfTaskId)",
+      "notes": "Table row TRM-002 not yet edited to match §7.1.",
+      "_source_agent": "wave1-agent-a"
+    },
+    {
+      "item_id": "SUP-A-009",
+      "title": "Nihongo v2.3.1 bundle as active Japanese skill",
+      "source_file": "README.md",
+      "superseded_by": "AnIT012/nihongo v3.1.1 (commit eccf517, 25 files, digest 6b8d5a9f...)",
+      "notes": "v2.3.1 accepted only for interrupted --update rollback recovery, rejected by normal build verification.",
+      "_source_agent": "wave1-agent-a"
+    },
+    {
+      "item_id": "SUP-A-010",
+      "title": "Signed-int64-decimal allowing 0/negative for SandboxExecutionAdmissionV1.goalRevision",
+      "source_file": "docs/02-runtime/sandbox-execution.md",
+      "superseded_by": "positive-int64-decimal (1..INT64_MAX) per 2026-11-07 re-audit",
+      "notes": "leaseEpoch and workspaceRevision remain non-negative (0 allowed).",
+      "_source_agent": "wave1-agent-a"
+    },
+    {
+      "id": "SUP-B-001",
+      "source_file": "docs/04-web-browser/browser-session-manager.md",
+      "old_spec": "Holding PostgreSQL SELECT ... FOR UPDATE lock across browser action execution",
+      "superseded_by": "Round 2 short CAS transaction + Browser Owner Tab mutex (no DB lock during network/browser I/O)",
+      "date_or_ref": "Round 2",
+      "_source_agent": "wave1-agent-b"
+    },
+    {
+      "id": "SUP-B-002",
+      "source_file": "docs/04-web-browser/login-challenges-human-handoff.md",
+      "old_spec": "Consuming handoff ticket at takeover release; 5-minute ticket TTL in §5",
+      "superseded_by": "Round 2 single-use ticket consumption at takeover start; 2026-11-07 unified TTLs (60s redeem / 10m idle / 30m absolute)",
+      "date_or_ref": "Round 2 / 2026-11-07",
+      "_source_agent": "wave1-agent-b"
+    },
+    {
+      "id": "SUP-B-003",
+      "source_file": "docs/04-web-browser/scrapling-sidecar.md",
+      "old_spec": "TypeScript-to-Python sidecar process architecture",
+      "superseded_by": "ADR-036 Python-first network-less isolated Python Extraction Worker (scrapling 0.5.1 parse-only)",
+      "date_or_ref": "2026-11-09 ADR-036",
+      "_source_agent": "wave1-agent-b"
+    },
+    {
+      "id": "SUP-B-004",
+      "source_file": "docs/05-connectors/connector-framework.md",
+      "old_spec": "TypeScript connector host and diagrams with direct Privsep/Browser Worker -> Internet egress",
+      "superseded_by": "ADR-036 Python host + Pydantic manifest; 2026-11-07 P0-2/3 Sentinel-bound Enforced Egress Transport",
+      "date_or_ref": "2026-11-07 / 2026-11-09 ADR-036",
+      "_source_agent": "wave1-agent-b"
+    },
+    {
+      "id": "SUP-B-005",
+      "source_file": "docs/05-connectors/x-research.md",
+      "old_spec": "Rev 0.1 official X API default, filtered_stream, $0.005/Post model",
+      "superseded_by": "Rev 0.2 TwiFork + human Broker browser login + mandatory X written permission gate (filtered_stream = UNSUPPORTED_TRANSPORT)",
+      "date_or_ref": "2026-11-10 Rev 0.2",
+      "_source_agent": "wave1-agent-b"
+    },
+    {
+      "id": "SUP-B-006",
+      "source_file": "docs/06-memory-skills/memory-retrieval-and-update.md",
+      "old_spec": "§7 simple pre-call epoch check alone for Memory vs Model Gateway race",
+      "superseded_by": "2026-11-07 P0 dispatch_admission DB row lock serialization with MAY_HAVE_SENT caveat",
+      "date_or_ref": "2026-11-07 P0",
+      "_source_agent": "wave1-agent-b"
+    },
+    {
+      "id": "SUP-B-007",
+      "source_file": "docs/07-automation/endless-run-campaign.md",
+      "old_spec": "(campaign, workItemFingerprint, completedCriterionVersion) work item identity",
+      "superseded_by": "2026-11-08 P1-04/P1-05 immutable server-assigned logicalWorkItemId with UNIQUE(tenantId, campaignId, logicalWorkItemId)",
+      "date_or_ref": "2026-11-08 P1-04/P1-05",
+      "_source_agent": "wave1-agent-b"
+    },
+    {
+      "id": "SUP-B-008",
+      "source_file": "docs/07-automation/notification-outbox.md",
+      "old_spec": "Including bindingVersion / policyVersion / formatVersion in notification dedupe key",
+      "superseded_by": "Round 2 NOT-020 semantic identity (tenantId, ownerUserId, semanticEventKey, destinationBindingId, deliveryPurpose)",
+      "date_or_ref": "Round 2 NOT-020",
+      "_source_agent": "wave1-agent-b"
+    },
+    {
+      "id": "SUP-B-009",
+      "source_file": "docs/07-automation/scheduler-and-recurring-tasks.md",
+      "old_spec": "pg-boss (Node.js) adoption candidate; HTTP 409 for stale version conflict; conflated recordVersion/definitionRevision",
+      "superseded_by": "2026-11-09 ADR-036/ADR-039 Python queue (DBOS/Dramatiq/Celery/Temporal Python) + zoneinfo/cron; Round 2 HTTP 412/428 and separated recordVersion vs definitionRevision",
+      "date_or_ref": "Round 2 / 2026-11-09 ADR-039",
+      "_source_agent": "wave1-agent-b"
+    },
+    {
+      "id": "SUP-B-010",
+      "source_file": "docs/14-adaptive-experience/learned-browser-actions.md",
+      "old_spec": "Automatic cached replay of read_only_click and read_only_fill in ReadActionV1",
+      "superseded_by": "Round 4 AutoReplayV1 restricting automatic replay strictly to snapshot, scroll, and server-approved read navigate",
+      "date_or_ref": "Round 4 §18",
+      "_source_agent": "wave1-agent-b"
+    },
+    {
+      "id": "SUP-B-011",
+      "source_file": "docs/14-adaptive-experience/feedback-learning.md",
+      "old_spec": "Legacy Entity class='retailer' as canonical target; Round 1 UUIDv4/non-nullable Conversation/recordVersion=0 conflicts",
+      "superseded_by": "Round 4 retailer_storefront canonical DomainV2 (retailer as UI alias only) and CHAT_10 PR #10 DDL fixes",
+      "date_or_ref": "Round 4 §18",
+      "_source_agent": "wave1-agent-b"
+    },
+    {
+      "item": "ADR-018 KVM 2-VM Mandatory Standard Deployment (CELL-017, CELL-018, CELL-020, SBOX-017, SBOX-019, DEP-019, DEP-021, DEP-023, SENT-017)",
+      "superseded_by": "ADR-043 Docker-first Lightweight Self-hosting Standard Deployment (`docs/10-infrastructure/docker-first/ADR-043-docker-first-selfhosting.md`)",
+      "note": "Preserved as Legacy Isolation Profile (`AIAGENT_DEPLOYMENT_MODE=kvm`).",
+      "_source_agent": "wave1-agent-c"
+    },
+    {
+      "item": "AF_VSOCK Mandatory Control-to-Sandbox Transport (`vsock:3:7000`)",
+      "superseded_by": "ADR-043 Authenticated HMAC-SHA256 RPC over `internal: true` Docker `sandbox-rpc` network (`tcp:cell:7000`)",
+      "note": "Retained for `kvm` profile.",
+      "_source_agent": "wave1-agent-c"
+    },
+    {
+      "item": "Legacy KVM 4-Boolean `/etc/aiagent/isolation.json` Attestation",
+      "superseded_by": "ADR-043 15-check live-verified HMAC-SHA256 Docker Isolation Attestation (`aiagent-ops docker-attest`)",
+      "note": "Production Docker mode never downgrades to KVM attestation.",
+      "_source_agent": "wave1-agent-c"
+    },
+    {
+      "item": "TypeScript/Node Backend Stack (Fastify, pg-boss, Graphile, Better Auth, Zod, MSW, DeepAgentsJS/LangGraphJS)",
+      "superseded_by": "ADR-036..040 Python-first Backend (`FastAPI`, `Pydantic`, `psycopg`, `pytest`, Python `AgentRuntimePort` / `QueuePort`), guarded by `audit/cross-contract/check_python_first.py`",
+      "note": "Explicitly classified as superseded history in 2026-11-09 addenda.",
+      "_source_agent": "wave1-agent-c"
+    },
+    {
+      "item": "React / Vite Web UI (`web/`, `CLASSIC_REACT_FALLBACK_PATH`, `FallbackToClassicReact`)",
+      "superseded_by": "R10 Rust-only Client Productization (`client-app-web` WASM on `/`, static `/recovery`, guarded by `audit/cross-contract/check_no_react_product.py`)",
+      "note": "Deleted 70 files / 39,783 LOC / 7 npm deps.",
+      "_source_agent": "wave1-agent-c"
+    },
+    {
+      "item": "Tier 0/1 Single-Slot UI Customization (`0064_ui_customization_releases`)",
+      "superseded_by": "ADR-044 AI Customization Platform 2.0 (`0066_ui_customization_platform_v2`, multi-extension 16-slot host, UI IR v2 29 components)",
+      "note": "Backward-compatible with UI IR v1 (`schemaVersion: 1`) and `0064` backfill.",
+      "_source_agent": "wave1-agent-c"
+    },
+    {
+      "item": "iOS `#[cfg(target_os = \"ios\")]` Stub Transport (`apple_sdk_tls_transport_required`)",
+      "superseded_by": "R7-A `adr-ios-transport.md` Swift `URLSession` Transport Adapter + 3-function Rust C-FFI Queue",
+      "note": "Eliminated P0 production stub.",
+      "_source_agent": "wave1-agent-c"
+    },
+    {
+      "item": "HITL-014 Browser Live Observation as `EXPERIMENT`",
+      "superseded_by": "docs/08-interfaces/approval-and-browser-takeover-ui.md & browser-live-observation.md `HITL-014` / `BLO-013..017` Conditional MUST (Viewer enabled/disabled profiles)",
+      "note": "Privacy-gated conditional requirement.",
+      "_source_agent": "wave1-agent-c"
+    },
+    {
+      "item": "DEV-REQ-11 Branch-only `VERIFIED` 10-feature counting",
+      "superseded_by": "DEV-REQ-16 / P1-03 Distinct Current-`INTEGRATED` HEAD counting (`docs/16-app-development/acceptance-and-rollout.md`)",
+      "note": "Prevents counting unmerged conflicting branches.",
+      "_source_agent": "wave1-agent-c"
+    },
+    {
+      "item": "SBOX-015 & DEP-015 Rootless Docker for Production `cell`",
+      "superseded_by": "docs/10-infrastructure/docker-first/known-limitations.md #4 (Explicitly unsupported for production `cell`)",
+      "note": "Security constraints not weakened for rootless mode.",
+      "_source_agent": "wave1-agent-c"
+    }
+  ]
+}

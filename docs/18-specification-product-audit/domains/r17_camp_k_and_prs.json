@@ -1,0 +1,836 @@
+{
+  "audit_id": "SPEC-AUDIT-01-R17",
+  "tasks": [
+    "R17-05",
+    "R17-07",
+    "R17-08"
+  ],
+  "audited_commit": "64cc9948cdb4f5ebab8084e2358809a7da663ceb",
+  "branch": "audit/spec-to-product-exhaustive",
+  "prod_disabled_13_summary": {
+    "total_features": 13,
+    "classification_counts": {
+      "MIXED_SAFETY_AND_GAP": 7,
+      "INTENTIONAL_SAFETY_GATE": 2,
+      "PERMANENT_UNIMPLEMENTED_DISABLEMENT": 4
+    },
+    "owning_campaign_counts": {
+      "CAMP-G": 2,
+      "CAMP-D": 2,
+      "CAMP-H": 3,
+      "CAMP-F": 2,
+      "CAMP-J": 1,
+      "CAMP-C": 1,
+      "CAMP-B": 1,
+      "CAMP-E": 1
+    },
+    "camp_k_blanket_unlock_prohibited": true
+  },
+  "prod_disabled_13_breakdown": [
+    {
+      "index": 1,
+      "error_code": "ARTGEN_PRODUCTION_DISABLED",
+      "subsystem": "Artifact Generation (PDF/PPTX/XLSX/DOCX)",
+      "primary_guard": {
+        "file": "backend/packages/artifact_generation/src/aiagent_artifact_generation/contracts.py",
+        "line_range": "75-93",
+        "function": "artgen_availability_decision",
+        "env_var": "AIAGENT_ARTIFACT_GEN_ENABLED",
+        "profile_default_bug": "Defaults unset AIAGENT_PROFILE to 'development' (L90; SPEC-GAP-0108)"
+      },
+      "secondary_sites": [
+        "backend/packages/artifact_generation/src/aiagent_artifact_generation/store.py:129"
+      ],
+      "classification": "MIXED_SAFETY_AND_GAP",
+      "classification_rationale": "Guard intentionally rejects bare env self-assertion (del attested_worker_env) to prevent unisolated document rendering in production, while visual inspection/repair loop and pinned DeckCraft binary provisioning remain incomplete (SPEC-GAP-0066).",
+      "related_findings": [
+        "SPEC-GAP-0066",
+        "SPEC-GAP-0108",
+        "SPEC-GAP-0109",
+        "SPEC-GAP-0115"
+      ],
+      "activation_contract": {
+        "capability_id": "artifact_generation",
+        "preconditions": [
+          "AIAGENT_ARTIFACT_GEN_ENABLED=1",
+          "Verified isolated renderer worker / Cell execution boundary (no untrusted rendering in API process)",
+          "Authenticated /v1/artifacts/generated/capabilities endpoint (SPEC-GAP-0109 fixed)",
+          "Fail-closed config.profile() default (SPEC-GAP-0108 fixed)",
+          "Bounded output/quota/font validation active and audited"
+        ]
+      },
+      "acceptance_test": [
+        "Real PG + production-profile E2E test generating DOCX/PPTX/XLSX/PDF through isolated worker and persisting artifact provenance",
+        "Negative test: bare env flag without attested isolated worker returns ARTGEN_PRODUCTION_DISABLED (503)",
+        "Negative test: unauthenticated /v1/artifacts/generated/capabilities returns 401"
+      ],
+      "owning_campaign": "CAMP-G"
+    },
+    {
+      "index": 2,
+      "error_code": "BROWSER_LIVE_OBSERVE_PRODUCTION_DISABLED",
+      "subsystem": "Browser Live Observation",
+      "primary_guard": {
+        "file": "backend/packages/browser/src/aiagent_browser/live_observe.py",
+        "line_range": "34-42",
+        "function": "browser_live_observe_availability_decision",
+        "env_var": "AIAGENT_BROWSER_LIVE_OBSERVE_ENABLED",
+        "profile_default_bug": "Defaults unset AIAGENT_PROFILE to 'development' (L39; SPEC-GAP-0108)"
+      },
+      "secondary_sites": [
+        "backend/packages/api/src/aiagent_api/browser_observe_routes.py:1016-1029 (_is_available)"
+      ],
+      "classification": "INTENTIONAL_SAFETY_GATE",
+      "classification_rationale": "Cross-process RpcLiveObservationRelay and PlaywrightBrowserWorker DOM privacy gates exist; guard exists to prevent unattested cross-process frame streaming and missing origin allowlist enforcement in production (SPEC-GAP-0037).",
+      "related_findings": [
+        "SPEC-GAP-0037",
+        "SPEC-GAP-0108",
+        "SPEC-GAP-0115"
+      ],
+      "activation_contract": {
+        "capability_id": "browser_live_observe",
+        "preconditions": [
+          "AIAGENT_BROWSER_LIVE_OBSERVE_ENABLED=1",
+          "Authenticated cross-process RpcLiveObservationRelay configured and health-checked against PlaywrightBrowserWorker",
+          "Non-empty AIAGENT_BROWSER_LIVE_OBSERVE_ALLOWED_ORIGINS allowlist enforced",
+          "DOM privacy gate & password-field purge verified active",
+          "Fail-closed config.profile() default (SPEC-GAP-0108 fixed)"
+        ]
+      },
+      "acceptance_test": [
+        "Real PG + Chromium + production-profile E2E test streaming bounded JPEG frames over RPC relay",
+        "Negative test: password/sensitive URL triggers DOM privacy block and purges viewer queues",
+        "Negative test: missing RPC relay or empty origin allowlist fails closed in production"
+      ],
+      "owning_campaign": "CAMP-D"
+    },
+    {
+      "index": 3,
+      "error_code": "CHANGE_INTELLIGENCE_PRODUCTION_DISABLED",
+      "subsystem": "Change Intelligence",
+      "primary_guard": {
+        "file": "backend/packages/api/src/aiagent_api/change_routes.py",
+        "line_range": "32-49",
+        "function": "change_intelligence_availability_decision",
+        "env_var": "AIAGENT_CHANGE_INTELLIGENCE_ENABLED",
+        "profile_default_bug": "Defaults unset AIAGENT_PROFILE to 'development' (L36; SPEC-GAP-0108)"
+      },
+      "secondary_sites": [],
+      "classification": "PERMANENT_UNIMPLEMENTED_DISABLEMENT",
+      "classification_rationale": "Docstring at change_routes.py:33 explicitly documents 'hard-off in production while scheduler wiring is incomplete'; production background polling/diffing scheduler is not wired (SPEC-GAP-0057).",
+      "related_findings": [
+        "SPEC-GAP-0057",
+        "SPEC-GAP-0108",
+        "SPEC-GAP-0115"
+      ],
+      "activation_contract": {
+        "capability_id": "change_intelligence",
+        "preconditions": [
+          "AIAGENT_CHANGE_INTELLIGENCE_ENABLED=1",
+          "Production scheduler and notification worker loop wired with PostgreSQL FOR UPDATE SKIP LOCKED",
+          "Sentinel-enforced egress verified for monitored targets",
+          "Fail-closed config.profile() default (SPEC-GAP-0108 fixed)"
+        ]
+      },
+      "acceptance_test": [
+        "Real PG + production-profile E2E test executing scheduled change diff -> persisted change event -> notification delivery",
+        "Negative test: unwired scheduler fails capability gate closed in production",
+        "Negative test: cross-tenant change subscription access denied via RLS"
+      ],
+      "owning_campaign": "CAMP-H"
+    },
+    {
+      "index": 4,
+      "error_code": "CONNECTORS_PRODUCTION_DISABLED",
+      "subsystem": "External Connectors (Gmail/Calendar/X/Amazon/Hotel/etc.)",
+      "primary_guard": {
+        "file": "backend/packages/connectors/src/aiagent_connectors/service.py",
+        "line_range": "51-59",
+        "function": "connector_availability_decision",
+        "env_var": "AIAGENT_CONNECTORS_ENABLED",
+        "profile_default_bug": "None (uses config.profile() at L56)"
+      },
+      "secondary_sites": [
+        "backend/packages/runtime/src/aiagent_runtime/adapter.py:400-405"
+      ],
+      "classification": "MIXED_SAFETY_AND_GAP",
+      "classification_rationale": "Docstring at service.py:52 states 'hard-off while foundation/OAuth remain unverified'; blocks unverified OAuth/credential flows in production AND masks concrete provider defects in Keepa and Amadeus (SPEC-GAP-0044, SPEC-GAP-0047, SPEC-GAP-0050).",
+      "related_findings": [
+        "SPEC-GAP-0044",
+        "SPEC-GAP-0047",
+        "SPEC-GAP-0050",
+        "SPEC-GAP-0115"
+      ],
+      "activation_contract": {
+        "capability_id": "connectors",
+        "preconditions": [
+          "AIAGENT_CONNECTORS_ENABLED=1",
+          "CredentialVaultCrypto key ring configured and verified (allow_insecure_for_tests=False)",
+          "Sentinel Trusted Egress Proxy configured with explicit per-provider egress allowlist",
+          "Per-provider readiness checks passed (only verified providers enabled; broken sandbox origins rejected)"
+        ]
+      },
+      "acceptance_test": [
+        "Real PG + production-profile E2E test exercising ConnectorService + Sentinel egress proxy with encrypted credential_refs",
+        "Negative test: missing vault key ring or Sentinel proxy fails closed with CONNECTORS_PRODUCTION_DISABLED",
+        "Negative test: revoked or cross-tenant credential_ref is rejected"
+      ],
+      "owning_campaign": "CAMP-F"
+    },
+    {
+      "index": 5,
+      "error_code": "DEVICE_PRODUCTION_DISABLED",
+      "subsystem": "Local Device Execution & Pairing",
+      "primary_guard": {
+        "file": "backend/packages/gateways/src/aiagent_gateways/device_executor.py",
+        "line_range": "90-98",
+        "function": "device_real_drivers_enabled",
+        "env_var": "AIAGENT_DEVICE_REAL_DRIVERS_ENABLED",
+        "profile_default_bug": "None (uses config.profile() at L95)"
+      },
+      "secondary_sites": [
+        "backend/packages/core/src/aiagent_core/ops.py:1219"
+      ],
+      "classification": "MIXED_SAFETY_AND_GAP",
+      "classification_rationale": "Safety gate prevents unattested local OS/GUI/CUA execution without a wired device-gateway relay (device_gateway_wired()), while production compose.yaml omits device-gateway and migration 0033 omits workspace_read_native from device_consents CHECK constraint (SPEC-GAP-0094, PR #173 RSK-07).",
+      "related_findings": [
+        "SPEC-GAP-0094",
+        "SPEC-GAP-0115"
+      ],
+      "activation_contract": {
+        "capability_id": "device_real_drivers",
+        "preconditions": [
+          "AIAGENT_DEVICE_REAL_DRIVERS_ENABLED=1",
+          "device_gateway_wired() == True (AIAGENT_DEVICE_GATEWAY_ENDPOINT + AIAGENT_DEVICE_GATEWAY_RPC_KEY secret)",
+          "device-gateway service running in production compose.yaml with TLS 1.2+ WSS (/v1/device/pair, /v1/device/connect)",
+          "DB CHECK constraint on agent.device_consents.capability_kind aligned with workspace_read_native (RSK-07)"
+        ]
+      },
+      "acceptance_test": [
+        "Real PG + production-profile cross-process E2E test pairing device and executing read-only workspace_read_native op through device-gateway",
+        "Negative test: missing AIAGENT_DEVICE_GATEWAY_RPC_KEY or unapproved write driver fails closed",
+        "Negative test: expired/revoked device consent or tenant mismatch rejected"
+      ],
+      "owning_campaign": "CAMP-J"
+    },
+    {
+      "index": 6,
+      "error_code": "EVENT_INGESTION_PRODUCTION_DISABLED",
+      "subsystem": "External Event Ingestion",
+      "primary_guard": {
+        "file": "backend/packages/event_ingestion/src/aiagent_event_ingestion/contracts.py",
+        "line_range": "98-112",
+        "function": "event_ingestion_availability_decision",
+        "env_var": "AIAGENT_EVENT_INGESTION_ENABLED",
+        "profile_default_bug": "None (defaults unset AIAGENT_PROFILE to 'production' at L109)"
+      },
+      "secondary_sites": [
+        "backend/packages/core/src/aiagent_core/ops.py:1121"
+      ],
+      "classification": "PERMANENT_UNIMPLEMENTED_DISABLEMENT",
+      "classification_rationale": "EventWorkerSupervisor.connector_pollers and concrete Gmail/Telegram pollers are unwired in production (SPEC-GAP-0057, SPEC-GAP-0098); hard-off blocks dead ingestion pipelines.",
+      "related_findings": [
+        "SPEC-GAP-0057",
+        "SPEC-GAP-0098",
+        "SPEC-GAP-0115"
+      ],
+      "activation_contract": {
+        "capability_id": "event_ingestion",
+        "preconditions": [
+          "AIAGENT_EVENT_INGESTION_ENABLED=1",
+          "EventWorkerSupervisor running with concrete verified pollers/webhook verifiers",
+          "Webhook HMAC/signature secret verification and RE2-subset filter rules active",
+          "PostgreSQL durable deduplication and outbox task dispatch wired"
+        ]
+      },
+      "acceptance_test": [
+        "Real PG + production-profile E2E test: inbound verified webhook/poller event -> deduplicated event_ingestion row -> dispatched Task -> Notification",
+        "Negative test: invalid webhook signature or unverified source rejected (401/403)",
+        "Negative test: bare env flag without supervisor readiness fails closed"
+      ],
+      "owning_campaign": "CAMP-H"
+    },
+    {
+      "index": 7,
+      "error_code": "INTELLIGENCE_PRODUCTION_DISABLED",
+      "subsystem": "Opportunity Radar / Intelligence",
+      "primary_guard": {
+        "file": "backend/packages/intelligence/src/aiagent_intelligence/contracts.py",
+        "line_range": "104-122",
+        "function": "intelligence_availability_decision",
+        "env_var": "AIAGENT_INTELLIGENCE_ENABLED",
+        "profile_default_bug": "Defaults unset AIAGENT_PROFILE to 'development' (L112; SPEC-GAP-0108)"
+      },
+      "secondary_sites": [],
+      "classification": "MIXED_SAFETY_AND_GAP",
+      "classification_rationale": "Explicitly rejects bare env override (del allow_production) to guard autonomous discovery spend/egress while autonomous discovery loop, persistent goals, and live search/connector backing remain incomplete (CAMP-C).",
+      "related_findings": [
+        "SPEC-GAP-0108",
+        "SPEC-GAP-0115"
+      ],
+      "activation_contract": {
+        "capability_id": "intelligence_radar",
+        "preconditions": [
+          "AIAGENT_INTELLIGENCE_ENABLED=1",
+          "Cost guard active with fail-closed rate enforcement (SPEC-GAP-0103 fixed)",
+          "Search backend (SearXNG or Brave) configured behind Sentinel egress",
+          "Autonomous discovery scheduler & persistent goal loop wired to PostgreSQL"
+        ]
+      },
+      "acceptance_test": [
+        "Real PG + production-profile E2E test executing bounded intelligence scan through Sentinel search -> persisted opportunity record",
+        "Negative test: missing search backend or exceeded micro-USD budget cap halts scan fail-closed",
+        "Negative test: tenant isolation enforced across intelligence records"
+      ],
+      "owning_campaign": "CAMP-C"
+    },
+    {
+      "index": 8,
+      "error_code": "MARKETPLACE_PRODUCTION_DISABLED",
+      "subsystem": "Extension Marketplace",
+      "primary_guard": {
+        "file": "backend/packages/api/src/aiagent_api/marketplace_routes.py",
+        "line_range": "89-101",
+        "function": "marketplace_availability_decision",
+        "env_var": "AIAGENT_MARKETPLACE_ENABLED",
+        "profile_default_bug": "None (uses config.profile() at L98)"
+      },
+      "secondary_sites": [],
+      "classification": "MIXED_SAFETY_AND_GAP",
+      "classification_rationale": "Safety gate prevents unverified third-party extension/skill installs in production while package signature verification, quarantine/revocation lifecycle, and live catalog transport remain incomplete (CAMP-B).",
+      "related_findings": [
+        "SPEC-GAP-0115"
+      ],
+      "activation_contract": {
+        "capability_id": "extension_marketplace",
+        "preconditions": [
+          "AIAGENT_MARKETPLACE_ENABLED=1",
+          "Signed catalog transport verified over Sentinel egress (no unsigned/unpinned installs)",
+          "Extension quarantine, revocation tombstone, and safe-start rollback wired",
+          "Explicit owner/admin authorization enforced on install/upgrade/revoke routes"
+        ]
+      },
+      "acceptance_test": [
+        "Real PG + production-profile E2E test browsing signed catalog, installing verified skill/extension, and revoking via tombstone",
+        "Negative test: tampered signature or revoked package rejected fail-closed",
+        "Negative test: non-owner cannot install or modify workspace extensions"
+      ],
+      "owning_campaign": "CAMP-B"
+    },
+    {
+      "index": 9,
+      "error_code": "MCP_VAULT_PRODUCTION_DISABLED",
+      "subsystem": "MCP Credential Vault & Authenticated External MCP",
+      "primary_guard": {
+        "file": "backend/packages/api/src/aiagent_api/mcp_registry.py",
+        "line_range": "227-230",
+        "function": "check_static_runtime_binding",
+        "env_var": "AIAGENT_MCP_ENABLED (when auth_mode != 'none')",
+        "profile_default_bug": "None (uses config.profile() at L228)"
+      },
+      "secondary_sites": [
+        "backend/packages/api/src/aiagent_api/marketplace_routes.py:1340,1355-1356,1821",
+        "backend/packages/gateways/src/aiagent_gateways/mcp_executor.py:404-405,694-703 (mcp_vault_availability_decision)"
+      ],
+      "classification": "INTENTIONAL_SAFETY_GATE",
+      "classification_rationale": "Unauthenticated (auth_mode='none') read-only Streamable HTTP MCP is already real and enabled in production; this guard specifically blocks Vault-authenticated MCP credentials (bearer/api_key_header) and write MCP tools until vault crypto key management and write-effect verification are proven (SPEC-GAP-0054).",
+      "related_findings": [
+        "SPEC-GAP-0054",
+        "SPEC-GAP-0115"
+      ],
+      "activation_contract": {
+        "capability_id": "mcp_vault_auth",
+        "preconditions": [
+          "AIAGENT_MCP_ENABLED=1",
+          "mcp_vault_crypto_from_env() configured with production KMS/sealed key ring",
+          "Sentinel EgressHttpTransport bound to provider endpoint_fingerprint and allowed_tools",
+          "Approval-gated WriteEffectVerifier configured before enabling any write MCP tool"
+        ]
+      },
+      "acceptance_test": [
+        "Real PG + production-profile E2E test invoking authenticated Streamable HTTP MCP provider through Sentinel with encrypted vault secret",
+        "Negative test: missing vault key ring or endpoint_fingerprint mismatch returns MCP_VAULT_PRODUCTION_DISABLED / fail-closed",
+        "Negative test: revoked MCP provider or secret leakage in logs/errors is blocked"
+      ],
+      "owning_campaign": "CAMP-F"
+    },
+    {
+      "index": 10,
+      "error_code": "MMI_PRODUCTION_DISABLED",
+      "subsystem": "Multimodal Ingestion",
+      "primary_guard": {
+        "file": "backend/packages/multimodal/src/aiagent_multimodal/limits.py",
+        "line_range": "16-29",
+        "function": "mmi_availability_decision",
+        "env_var": "AIAGENT_MULTIMODAL_TOOL_ENABLED",
+        "profile_default_bug": "Defaults unset AIAGENT_PROFILE to 'development' (L22; SPEC-GAP-0108)"
+      },
+      "secondary_sites": [
+        "backend/packages/api/src/aiagent_api/multimodal_api.py:33-44 (production_gate middleware)",
+        "backend/packages/gateways/src/aiagent_gateways/multimodal_executor.py:189"
+      ],
+      "classification": "MIXED_SAFETY_AND_GAP",
+      "classification_rationale": "production_gate middleware intentionally keeps untrusted binary bytes out of the trusted API process until isolated parser workers are attested (SPEC-GAP-0066), AND shipped Docker images omit both pdfplumber (--extra pdf omitted in Dockerfile:23) and tesseract-ocr (SPEC-GAP-R2-005, SPEC-GAP-R2-006).",
+      "related_findings": [
+        "SPEC-GAP-0066",
+        "SPEC-GAP-0108",
+        "SPEC-GAP-0109",
+        "SPEC-GAP-0115",
+        "SPEC-GAP-R2-005",
+        "SPEC-GAP-R2-006"
+      ],
+      "activation_contract": {
+        "capability_id": "multimodal_ingestion",
+        "preconditions": [
+          "AIAGENT_MULTIMODAL_TOOL_ENABLED=1",
+          "Isolated out-of-process/Cell ParserExecutor attested (allow_inprocess=False in production)",
+          "pdfplumber exported in production Docker image and tesseract-ocr (+ jpn/eng traineddata) installed",
+          "Authenticated /v1/multimodal/capabilities endpoint (SPEC-GAP-0109 fixed)",
+          "Fail-closed config.profile() default (SPEC-GAP-0108 fixed)"
+        ]
+      },
+      "acceptance_test": [
+        "Real PG + Docker-container production-profile E2E test ingesting PDF (native text/table via pdfplumber) and PNG (OCR via tesseract) through isolated parser worker",
+        "Negative test: PDF with /JavaScript or /Encrypt rejected at preflight (UNSUPPORTED_ACTIVE_CONTENT / PASSWORD_REQUIRED)",
+        "Negative test: allow_inprocess=True rejected in production profile"
+      ],
+      "owning_campaign": "CAMP-G"
+    },
+    {
+      "index": 11,
+      "error_code": "PRODUCTION_DEVELOPMENT_DISABLED",
+      "subsystem": "Autonomous Software Factory / Development Cycles",
+      "primary_guard": {
+        "file": "backend/packages/runtime/src/aiagent_runtime/adapter.py",
+        "line_range": "386-395",
+        "function": "DeepAgentsRuntime.run_segment",
+        "env_var": "Task profile_code == 'development' (checked against config.profile() == 'production')",
+        "profile_default_bug": "None (uses config.profile() at L390)"
+      },
+      "secondary_sites": [
+        "backend/packages/development/src/aiagent_development/factory.py:70-72 (ToolGatewaySandboxAdapter.execute)"
+      ],
+      "classification": "PERMANENT_UNIMPLEMENTED_DISABLEMENT",
+      "classification_rationale": "Autonomous Development execution pipeline (DevelopmentCycleRunner, ToolGatewaySandboxAdapter, prepare_push_preflight) has no production BoundaryFactory or verified workspace/test identity contract (SPEC-GAP-0074), and Dockerfile.cell lacks Node.js, scip-python, and noul-testlint.",
+      "related_findings": [
+        "SPEC-GAP-0074",
+        "SPEC-GAP-0115",
+        "SPEC-GAP-R2-008",
+        "SPEC-GAP-R2-009"
+      ],
+      "activation_contract": {
+        "capability_id": "software_factory_development",
+        "preconditions": [
+          "Production BoundaryFactory wired in RuntimeWorker with verified receipt_reader and workspace authority",
+          "Cell image attested with pinned toolchains (git, test runner, scip-python 0.6.8, noul-testlint 0.1.1)",
+          "GitHub egress allowlist and branch-protection push preflight enforced via Sentinel",
+          "Explicit per-workspace opt-in for autonomous development cycles"
+        ]
+      },
+      "acceptance_test": [
+        "Real PG + Cell + production-profile E2E test executing a bounded dev cycle (checkout -> SCIP index -> patch -> test -> receipt verification)",
+        "Negative test: missing receipt_reader or unattested Cell image raises InvalidEvidence / PRODUCTION_DEVELOPMENT_DISABLED",
+        "Negative test: unauthorized git push target or secret-bearing diff rejected at preflight"
+      ],
+      "owning_campaign": "CAMP-E"
+    },
+    {
+      "index": 12,
+      "error_code": "WATCH_AUTO_DISPATCH_PRODUCTION_DISABLED",
+      "subsystem": "Watch Auto-Dispatch",
+      "primary_guard": {
+        "file": "backend/packages/automation/src/aiagent_automation/watch_runner.py",
+        "line_range": "63-75",
+        "function": "watch_auto_dispatch_availability_decision",
+        "env_var": "AIAGENT_WATCH_AUTO_DISPATCH_ENABLED",
+        "profile_default_bug": "None in availability check (uses _core_profile()); however watch_runner.py:369-371 has unguarded AIAGENT_WEB_FETCH_ALLOW_PRIVATE (SPEC-GAP-0108)"
+      },
+      "secondary_sites": [
+        "backend/packages/core/src/aiagent_core/ops.py:1091"
+      ],
+      "classification": "PERMANENT_UNIMPLEMENTED_DISABLEMENT",
+      "classification_rationale": "Scheduled Watch auto-dispatch worker is unconditionally disabled in production relay and ops.py (SPEC-GAP-0057, SPEC-GAP-0098) and requires guarding AIAGENT_WEB_FETCH_ALLOW_PRIVATE against production SSRF.",
+      "related_findings": [
+        "SPEC-GAP-0057",
+        "SPEC-GAP-0098",
+        "SPEC-GAP-0108",
+        "SPEC-GAP-0115"
+      ],
+      "activation_contract": {
+        "capability_id": "watch_auto_dispatch",
+        "preconditions": [
+          "AIAGENT_WATCH_AUTO_DISPATCH_ENABLED=1",
+          "AIAGENT_WEB_FETCH_ALLOW_PRIVATE strictly rejected in production profile (SPEC-GAP-0108 fixed)",
+          "Production relay/worker loop wired with PostgreSQL FOR UPDATE SKIP LOCKED + cost budget cap",
+          "Sentinel Trusted Egress Proxy mandatory for all watch fetch targets"
+        ]
+      },
+      "acceptance_test": [
+        "Real PG + production-profile E2E test firing scheduled watch occurrence -> Sentinel fetch -> bounded task dispatch",
+        "Negative test: AIAGENT_WEB_FETCH_ALLOW_PRIVATE=1 in production is ignored/rejected and private IPs are blocked",
+        "Negative test: duplicate occurrence slot does not double-dispatch"
+      ],
+      "owning_campaign": "CAMP-H"
+    },
+    {
+      "index": 13,
+      "error_code": "WEB_EXTRACTION_PRODUCTION_DISABLED",
+      "subsystem": "Web Extraction Engine",
+      "primary_guard": {
+        "file": "backend/packages/web_extraction/src/aiagent_web_extraction/service.py",
+        "line_range": "40-55",
+        "function": "web_extraction_availability_decision",
+        "env_var": "AIAGENT_WEB_EXTRACTION_ENABLED",
+        "profile_default_bug": "Defaults unset AIAGENT_PROFILE to 'development' (L48; SPEC-GAP-0108)"
+      },
+      "secondary_sites": [],
+      "classification": "MIXED_SAFETY_AND_GAP",
+      "classification_rationale": "Docstring at service.py:46 states 'hard-off until VM isolation is attested' (stale pre-Docker-first KVM assumption, rejecting bare isolated_attested env), while baseline lxml/bs4/cssselect extraction is implemented, artifact sinks are disabled in production (SPEC-GAP-0039), and Lightpanda/Scrapling remain unimplemented stubs.",
+      "related_findings": [
+        "SPEC-GAP-0039",
+        "SPEC-GAP-0108",
+        "SPEC-GAP-0109",
+        "SPEC-GAP-0115",
+        "SPEC-GAP-R2-002",
+        "SPEC-GAP-R2-003"
+      ],
+      "activation_contract": {
+        "capability_id": "web_extraction",
+        "preconditions": [
+          "AIAGENT_WEB_EXTRACTION_ENABLED=1",
+          "WebArtifactKeyRing (AES-256-GCM 32-byte keys) configured and validated",
+          "Sentinel Trusted Egress Proxy mandatory for all extraction fetches",
+          "Docker-first Cell/isolated worker attestation updated (replacing stale KVM-only assumption)",
+          "Authenticated /v1/web-extraction/capabilities endpoint (SPEC-GAP-0109) and fail-closed config.profile() (SPEC-GAP-0108)"
+        ]
+      },
+      "acceptance_test": [
+        "Real PG + production-profile E2E test extracting structured data via Sentinel -> encrypted web_extraction_artifacts row",
+        "Negative test: invalid/missing WebArtifactKeyRing or direct non-Sentinel fetch fails closed",
+        "Negative test: unauthenticated /v1/web-extraction/capabilities returns 401"
+      ],
+      "owning_campaign": "CAMP-D"
+    }
+  ],
+  "non_target_production_guards": [
+    {
+      "error_code": "MEMORY_SEMANTIC_PRODUCTION_DISABLED",
+      "file": "backend/packages/core/src/aiagent_core/config.py:753 & backend/packages/memory/src/aiagent_memory/managed_mem0.py:118",
+      "status": "REFERENCE_PATTERN_ALREADY_CONDITIONAL",
+      "note": "Already implements a 16-precondition conditional ProductionMem0ActivationContext; serves as the architectural reference for CAMP-K's Production Capability Gate framework."
+    },
+    {
+      "error_code": "MEMORY_AUTOSAVE_PRODUCTION_DISABLED",
+      "file": "backend/packages/core/src/aiagent_core/config.py:792 & backend/packages/core/src/aiagent_core/memory_writer.py:909",
+      "status": "REFERENCE_PATTERN_ALREADY_CONDITIONAL",
+      "note": "Already supports explicit conditional opt-in via AIAGENT_MEMORY_AUTOSAVE_OPT_IN=1."
+    },
+    {
+      "error_code": "FAKE_EMBEDDING_PRODUCTION_DISABLED / FAKE_DISABLED_IN_PRODUCTION",
+      "file": "backend/packages/gateways/src/aiagent_gateways/memory_indexer.py:326, model_gateway.py:3020, router.py:195",
+      "status": "PERMANENT_TEST_FAKE_GUARD_NEVER_UNLOCK",
+      "note": "Test-fake prevention guards; MUST remain permanently hard-disabled in production forever."
+    }
+  ],
+  "pr_reconciliation": {
+    "pr_172": {
+      "pr_number": 172,
+      "branch": "origin/integration/x-connector-v2",
+      "inspected_head": "a6b2f6760ae12a381a842321f26fe96f624a1eef",
+      "audited_main_head": "64cc9948cdb4f5ebab8084e2358809a7da663ceb",
+      "status": "OPEN_DRAFT_NOT_MERGED",
+      "migration_files": [
+        "backend/migrations/0067_r17_x_connector_sentinel_authority.up.sql",
+        "backend/migrations/0067_r17_x_connector_sentinel_authority.down.sql"
+      ],
+      "migrate_py_changes": {
+        "file": "backend/packages/core/src/aiagent_core/migrate.py",
+        "main_app_schema_version": 66,
+        "pr172_app_schema_version": 67,
+        "app_min_reader": 5,
+        "app_min_writer": 5
+      },
+      "exact_ddl_in_0067": {
+        "tables_altered": [
+          {
+            "table": "agent.connector_control_nonces",
+            "change": "Drops and recreates CHECK constraint connector_control_nonces_operation_check to add 'x_connector_runtime' alongside ('oauth_exchange', 'oauth_refresh', 'connection_test')."
+          }
+        ],
+        "rls_policies_and_grants_added": [
+          {
+            "table": "agent.connector_credential_refs",
+            "role": "aiagent_sentinel",
+            "policy": "connector_credential_refs_sentinel_meta_read (FOR SELECT USING (true))",
+            "columns_granted": [
+              "tenant_id",
+              "owner_user_id",
+              "workspace_id",
+              "credential_ref",
+              "provider_id",
+              "credential_type",
+              "bound_origin",
+              "granted_scopes",
+              "secret_version",
+              "state",
+              "expires_at",
+              "revoked_at"
+            ],
+            "excluded_sensitive_columns": [
+              "sealed_nonce",
+              "sealed_ciphertext"
+            ]
+          },
+          {
+            "table": "agent.event_subscriptions",
+            "role": "aiagent_sentinel",
+            "policy": "event_subscriptions_sentinel_read (FOR SELECT USING (true))",
+            "columns_granted": [
+              "tenant_id",
+              "id",
+              "owner_user_id",
+              "workspace_id",
+              "provider",
+              "transport",
+              "status",
+              "eligibility_state",
+              "revoked_at",
+              "generation",
+              "filter_rules_json",
+              "purpose"
+            ],
+            "excluded_sensitive_columns": [
+              "secret_nonce",
+              "secret_ciphertext"
+            ]
+          }
+        ],
+        "functions_added": [
+          {
+            "name": "agent.browser_session_provision_handoff(uuid, uuid, uuid, uuid, uuid, uuid, text, text)",
+            "security": "SECURITY DEFINER SET search_path = pg_catalog, agent",
+            "granted_to": [
+              "aiagent_api",
+              "aiagent_tool_gateway",
+              "aiagent_runtime",
+              "aiagent_ops"
+            ],
+            "tables_written": [
+              "agent.tasks",
+              "agent.task_goal_revisions",
+              "agent.runs",
+              "agent.browser_sessions (via agent.browser_session_register)"
+            ]
+          }
+        ]
+      },
+      "camp_k_migration_analysis": {
+        "migrate_py_contiguity_rule": "backend/packages/core/src/aiagent_core/migrate.py:85-87 strictly enforces `versions == list(range(1, len(out) + 1))` and raises MigrationError('migration versions must be contiguous from 0001') on any gap.",
+        "why_reserving_0068_fails": "Committing 0068 in CAMP-K while main is at 0066 and 0067 is unmerged in PR #172 will immediately break migrate.py on main. Reserving a number does NOT guarantee compatibility.",
+        "does_camp_k_need_migration": "11 of 12 CAMP-K findings (including P0 AIAGENT_FAULT, Capability Gate framework, ResourceGovernor, OTel/Prometheus, Cost Guard, profile defaults, /capabilities auth, backup crypto, compose alignment, OutboxRelay RESTORE_STALE) require ZERO DB migrations. Only SPEC-GAP-0105 (DSAR export, durable multi-store erasure manifests, legal hold, retention GC ledger) requires new DB tables.",
+        "semantic_schema_overlap_with_0067": "ZERO — PR #172 modifies connector_control_nonces, Sentinel metadata grants on connector_credential_refs/event_subscriptions, and X browser handoff RPC; CAMP-K DSAR/erasure/legal-hold adds independent privacy tables.",
+        "binding_merge_order_protocol": [
+          "Split CAMP-K into Phase K1 (zero-migration P0/P1/P2/P3 core hardening: 11 findings, APP_SCHEMA_VERSION stays 66 — merges immediately without blocking on PR #172) and Phase K2 (SPEC-GAP-0105 DSAR/erasure/legal-hold DDL).",
+          "For Phase K2 vs PR #172: whichever PR merges to main FIRST takes migration 0067 and sets APP_SCHEMA_VERSION = 67; the SECOND PR rebases onto main, renumbers its migration to 0068, bumps APP_SCHEMA_VERSION = 68, and re-runs real PG migrate up/check/down tests before merge.",
+          "Never commit a non-contiguous migration number to main, and never modify already-merged migration checksums."
+        ]
+      },
+      "owning_campaign": "CAMP-H"
+    },
+    "pr_173": {
+      "pr_number": 173,
+      "branch": "origin/integration/unified-rust-client",
+      "inspected_head": "56c641f094f6421fd7b7fc9c393f46fd257e741f",
+      "audited_main_head": "64cc9948cdb4f5ebab8084e2358809a7da663ceb",
+      "status": "OPEN_DRAFT_R0_DOCS_ONLY",
+      "inspected_docs_count": 9,
+      "inspected_docs": [
+        "docs/08-interfaces/unified-client-progress/adr-unified-client.md",
+        "docs/08-interfaces/unified-client-progress/baseline.json",
+        "docs/08-interfaces/unified-client-progress/campaign.json",
+        "docs/08-interfaces/unified-client-progress/dependency-matrix.md",
+        "docs/08-interfaces/unified-client-progress/inventory.md",
+        "docs/08-interfaces/unified-client-progress/legacy-feature-ledger.json",
+        "docs/08-interfaces/unified-client-progress/path-reference-inventory.md",
+        "docs/08-interfaces/unified-client-progress/risk-register.md",
+        "docs/08-interfaces/unified-client-progress/security-boundaries.md"
+      ],
+      "pr_173_scope_summary": "Consolidates client-ui-rs/ (12 crates, edition 2024) and device-client/ (4 core crates, edition 2021) into unified workspace client/ (single Cargo.toml/Cargo.lock), removes src-tauri (dropping 127 Windows deps & 7 MPL-2.0 crates), and adds Windows-only device-service (aiagent-device.exe), device-ipc (Named Pipe), and client-device-bridge. Currently R0 Design Lock COMPLETED; R1-R10 PENDING.",
+      "overlap_with_camp_i": {
+        "overlap_level": "HIGH_STRUCTURAL_AND_PARTIAL_FUNCTIONAL",
+        "overlapping_items": [
+          "Workspace directory relocation: client-ui-rs/ -> client/crates/ impacts 179 active path references across CI, backend/packages/api/src/aiagent_api/{app.py,system_status.py}, and ops.py.",
+          "RSK-10 (Desktop Win32 DPAPI / PlatformSecretBridge in client-transport/src/secret_store.rs) directly overlaps CAMP-I desktop OS credential store closure.",
+          "RSK-09 (Desktop Trusted Shell Bar 'READ-ONLY CLIENT' vs write dispatch in client-app-desktop/src/state.rs) overlaps CAMP-I desktop parity.",
+          "RSK-12 shares CAMP-I external gates (physical Windows 10/11, macOS/Xcode iOS Simulator, signed installers)."
+        ],
+        "exclusive_to_camp_i": [
+          "Browser Live Observation streaming UI (6/6 endpoints)",
+          "Remaining 11/28 /v1/ui/v2/* Customization 2.0 endpoints",
+          "Mobile quarantine/marketplace flows and Desktop/Android/iOS workspace hub parity"
+        ]
+      },
+      "overlap_with_camp_j": {
+        "overlap_level": "VERY_HIGH_DIRECT_REPLACEMENT",
+        "overlapping_items": [
+          "PR #173 replaces device-client/src-tauri with device-service + device-ipc + client-device-bridge and fixes RSK-01..RSK-06 (predictable ipc_token fallback, DPAPI key leak on revoke/unpair, unpersisted config, bricked UI controls, missing single-instance lock, chrome_driver.rs stdout pipe deadlock).",
+          "PR #173 dependency-matrix.md & RSK-07 identify three backend/contract gaps directly inside CAMP-J scope: (1) POST /v1/devices/pair/start omits WSS pairUrl/connectUrl while DeviceWss only accepts /v1/device/pair and /v1/device/connect; (2) backend/migrations/0033_device_gateway_authority.up.sql omits workspace_read_native from agent.device_consents.capability_kind CHECK constraint; (3) REST vs WSS pairing protocol split (6-digit/300s/SHA-256 vs 8-digit/120s/HMAC-SHA256)."
+        ],
+        "exclusive_to_camp_j": [
+          "Bundling rust-web-dist into production Docker api image & compose.yaml",
+          "Adding device-gateway service to production deploy/compose/compose.yaml",
+          "Wiring LocalCloudRouter & CrossDeviceHandoff in backend",
+          "Unlocking DEVICE_PRODUCTION_DISABLED via CAMP-K Capability Gate once preconditions pass"
+        ]
+      },
+      "reconciliation_rules": [
+        "CAMP-J MUST NOT spend effort patching device-client/src-tauri (scheduled for removal in PR #173 R7); CAMP-J focuses on backend device-gateway Compose wiring, LocalCloudRouter/CrossDeviceHandoff, rust-web-dist Docker bundling, WSS URL advertisement, and the workspace_read_native DB CHECK migration (RSK-07).",
+        "CAMP-I MUST coordinate path moves (client-ui-rs/ -> client/crates/) and Desktop DPAPI secret store (RSK-10) with PR #173 R3/R5 to avoid duplicate work and massive rebase conflicts.",
+        "CAMP-K has ZERO code/migration conflict with PR #173."
+      ]
+    }
+  },
+  "camp_k_scope_freeze": {
+    "campaign_id": "CAMP-K",
+    "name": "Security, Production Gate Closure & Observability Foundation",
+    "priority": "P0-IMMEDIATE",
+    "wave": 1,
+    "audited_commit": "64cc9948cdb4f5ebab8084e2358809a7da663ceb",
+    "finding_ids": [
+      "SPEC-GAP-0107",
+      "SPEC-GAP-0115",
+      "SPEC-GAP-0106",
+      "SPEC-GAP-0007",
+      "SPEC-GAP-0104",
+      "SPEC-GAP-0105",
+      "SPEC-GAP-0103",
+      "SPEC-GAP-0108",
+      "SPEC-GAP-0109",
+      "SPEC-GAP-0110",
+      "SPEC-GAP-0111",
+      "SPEC-GAP-0112"
+    ],
+    "in_scope_workstreams": [
+      {
+        "workstream_id": "K-WS1",
+        "title": "P0 AIAGENT_FAULT Production Isolation",
+        "findings": [
+          "SPEC-GAP-0107"
+        ],
+        "severity": "P0",
+        "requires_migration": false,
+        "deliverables": [
+          "Guard fault()/_fault() in relay.py:28-30, model_gateway.py:184-186, tool_gateway.py:89-91, and runtime/agent.py:81-84 with `if config.profile() != 'test': return`.",
+          "Reject or fail-closed startup in config.require_production_safety() if AIAGENT_FAULT is non-empty when AIAGENT_PROFILE=production."
+        ]
+      },
+      {
+        "workstream_id": "K-WS2",
+        "title": "Production Capability Gate Framework (NO Blanket Unlock of the 13 Features)",
+        "findings": [
+          "SPEC-GAP-0115",
+          "SPEC-GAP-0108",
+          "SPEC-GAP-0109"
+        ],
+        "severity": "P1",
+        "requires_migration": false,
+        "deliverables": [
+          "Implement a unified fail-closed Production Capability Gate framework in aiagent_core (modeled on ProductionMem0ActivationContext) where each capability requires explicit typed preconditions (never bare env self-assertion) and reports structured denial reasons.",
+          "Keep all 13 *_PRODUCTION_DISABLED capabilities CLOSED by default in CAMP-K; hand off individual activation contracts to owning campaigns (CAMP-B/C/D/E/F/G/H/J).",
+          "Eliminate all 7 fail-open `AIAGENT_PROFILE` defaults ('development' -> config.profile() / 'production') and guard AIAGENT_WEB_FETCH_ALLOW_PRIVATE in watch_runner.py:369-371 on `prof != 'production'` (SPEC-GAP-0108).",
+          "Require authentication (`Depends(scope)`) on GET /v1/artifacts/generated/capabilities, GET /v1/web-extraction/capabilities, and GET /v1/multimodal/capabilities (SPEC-GAP-0109)."
+        ]
+      },
+      {
+        "workstream_id": "K-WS3",
+        "title": "ResourceGovernor Pressure Refresh & Dead HostResourceGovernor Cleanup",
+        "findings": [
+          "SPEC-GAP-0106"
+        ],
+        "severity": "P1",
+        "requires_migration": false,
+        "deliverables": [
+          "Call `self.current_decision(max_age_s=1.0)` at the start of ResourceGovernor.admit() (resources.py:990-1059) so model_gateway and tool_gateway refresh memory/pressure state without external /readyz polling.",
+          "Integrate CPU/FD/queue-depth checks from HostResourceGovernor into active ResourceGovernor or remove the dead HostResourceGovernor class."
+        ]
+      },
+      {
+        "workstream_id": "K-WS4",
+        "title": "OpenTelemetry Tracing & Prometheus /metrics Observability",
+        "findings": [
+          "SPEC-GAP-0007",
+          "SPEC-GAP-0104"
+        ],
+        "severity": "P1",
+        "requires_migration": false,
+        "deliverables": [
+          "Declare opentelemetry-api, opentelemetry-sdk, and opentelemetry-exporter-otlp in aiagent-core (locked in uv.lock) and wire secret-redacted OTLP span propagation across API, OutboxRelay, RuntimeWorker, ModelGateway, ToolGateway, and Sentinel.",
+          "Expose bounded-cardinality Prometheus /metrics on internal health ports and wire or remove dead ObservabilityCostTracer (worker.py:62, recovery_observability.py:146)."
+        ]
+      },
+      {
+        "workstream_id": "K-WS5",
+        "title": "Cost Guard Residual Defect Closure (Fail-Closed Missing Model Pricing)",
+        "findings": [
+          "SPEC-GAP-0103"
+        ],
+        "severity": "P2",
+        "requires_migration": false,
+        "deliverables": [
+          "Fail closed in ModelGateway._cost_budget_exceeded() (model_gateway.py:615-668) when a micro-USD cap is active and catalog.resolve_rate() returns None (return COST_RATE_UNKNOWN instead of False/$0).",
+          "Stop coercing None estimates to 0 across completion/memory/embedding paths (lines 2217, 2275, 2669, 2855, 3080, 3165) and record explicit cost_status ('ESTIMATED', 'OBSERVED', 'UNKNOWN')."
+        ]
+      },
+      {
+        "workstream_id": "K-WS6",
+        "title": "Backup Integrity, Compose/Runbook Alignment & OutboxRelay RESTORE_STALE Retirement",
+        "findings": [
+          "SPEC-GAP-0110",
+          "SPEC-GAP-0111",
+          "SPEC-GAP-0112"
+        ],
+        "severity": "P2",
+        "requires_migration": false,
+        "deliverables": [
+          "Sign backup manifests (HMAC-SHA256 or Ed25519) and encrypt pg_dump bundles at rest with AEAD in ops.backup()/ops.restore() (SPEC-GAP-0110).",
+          "Reconcile compose.yaml, gen-secrets.sh, egress.json.example, cell attestation mount, and production-activation-checklist.md; remove dead recovery_observability classes (SPEC-GAP-0111).",
+          "Terminally retire RESTORE_STALE outbox rows in OutboxRelay (exclude in claim_batch() or set terminal retired state) so they stop looping every 300s (SPEC-GAP-0112)."
+        ]
+      },
+      {
+        "workstream_id": "K-WS7",
+        "title": "DSAR Export, Durable Multi-Store Erasure, Legal Hold & Global Retention GC (Phase K2 — DDL Coordinated with PR #172)",
+        "findings": [
+          "SPEC-GAP-0105"
+        ],
+        "severity": "P1",
+        "requires_migration": true,
+        "migration_coordination": "Follows contiguous-numbering protocol with PR #172: takes 0067 if merged before PR #172, or rebases to 0068 if merged after PR #172.",
+        "deliverables": [
+          "Implement durable PrivacyService with owner-authenticated DSAR export API, multi-store erasure workflow, immutable deletion manifests, bounded legal-hold records, and scheduled global retention GC worker covering DB, blobs, memory, browser storage, notifications, and outbox."
+        ]
+      }
+    ],
+    "explicit_non_goals": [
+      "NO blanket unlock of any of the 13 *_PRODUCTION_DISABLED features — each feature remains disabled in production until its owning campaign (CAMP-B..J) satisfies its activation_contract and acceptance_test.",
+      "NO merging, rebasing, or modifying Open PR #172 (owned by CAMP-H) or Draft PR #173 (coordinated with CAMP-I/J).",
+      "NO unlocking FAKE_EMBEDDING_PRODUCTION_DISABLED or FAKE_DISABLED_IN_PRODUCTION (permanent test-fake guards).",
+      "NO committing a non-contiguous migration number (e.g. 0068 without 0067) to main.",
+      "NO client UI/mobile/device-client feature work (owned by CAMP-I and CAMP-J) or connector provider fixes (owned by CAMP-F)."
+    ],
+    "entry_conditions": [
+      "Baseline main HEAD 64cc9948cdb4f5ebab8084e2358809a7da663ceb verified clean with PostgreSQL 16 test instance available.",
+      "R17-05 13-feature ownership matrix and R17-07 PR #172/#173 reconciliation rules accepted.",
+      "Phase K1 (K-WS1..K-WS6, zero DB migrations) can start immediately in Wave 1 with zero upstream dependencies."
+    ],
+    "exit_acceptance_criteria": [
+      "Production-profile negative test confirms AIAGENT_FAULT=1 in relay, model_gateway, tool_gateway, and runtime/agent never calls os._exit(137) and startup fails closed on non-empty AIAGENT_FAULT.",
+      "Production Capability Gate unit + integration tests confirm all 13 features remain closed without verified preconditions, bare env self-assertions are rejected, unset AIAGENT_PROFILE defaults to 'production' across all packages, and all 3 /capabilities endpoints return 401 unauthenticated.",
+      "Gateway integration test verifies ResourceGovernor.admit() sheds load under synthetic memory pressure without /readyz polling.",
+      "Integration test verifies OTLP spans (secret-redacted) and internal /metrics output with bounded cardinality.",
+      "ModelGateway test verifies missing model pricing under an active micro-USD budget cap fails closed with COST_RATE_UNKNOWN rather than $0.",
+      "ops.backup()/ops.restore() test verifies tampered manifest/dump rejection and encrypted-at-rest bundle verification; OutboxRelay test confirms RESTORE_STALE rows do not re-claim after first handling.",
+      "Real PG integration test for Phase K2 (SPEC-GAP-0105) verifies DSAR export, legal-hold blocking, multi-store erasure manifest persistence, retention GC sweep, and contiguous migrate up/check/down."
+    ]
+  }
+}

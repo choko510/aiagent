@@ -1,0 +1,700 @@
+{
+  "campaign_id": "SPEC-AUDIT-01-R17",
+  "task": "R17-03 Parent-Child Requirement Propagation",
+  "audited_commit": "64cc9948cdb4f5ebab8084e2358809a7da663ceb",
+  "summary": {
+    "total_parent_propagations": 43,
+    "prd_propagations": 34,
+    "prd_001_to_009_propagations": 9,
+    "explicit_parent_dup_propagations": 9,
+    "findings_receiving_bidirectional_req_additions": 70,
+    "by_recommended_classification": {
+      "CRITICAL_GAP": 1,
+      "MAJOR_GAP": 32,
+      "PARTIAL_GAP": 10
+    }
+  },
+  "parent_child_map": {
+    "PRD-001": {
+      "linked_finding_ids": [
+        "SPEC-GAP-0013",
+        "SPEC-GAP-0014",
+        "SPEC-GAP-0015",
+        "SPEC-GAP-0056"
+      ],
+      "rationale": "Goal constraints, execution planning (GoalSpec/ExecutionPlan), result verification (ResultVerifier), budget enforcement middleware (BudgetGuardMiddleware), and persistent goal next-action loops are initialized-only or no-ops in production.",
+      "recommended_classification": "MAJOR_GAP"
+    },
+    "PRD-002": {
+      "linked_finding_ids": [
+        "SPEC-GAP-0034",
+        "SPEC-GAP-0035",
+        "SPEC-GAP-0039",
+        "SPEC-GAP-0040"
+      ],
+      "rationale": "Production search silently falls back to MockSearchExecutor; multi-provider SearchRouter is unwired dead code; Web Extraction is hard-disabled in production; and Browser Action Engine runs with allow_js=False by default.",
+      "recommended_classification": "MAJOR_GAP"
+    },
+    "PRD-003": {
+      "linked_finding_ids": [
+        "SPEC-GAP-0068",
+        "SPEC-GAP-0066",
+        "SPEC-GAP-0057",
+        "SPEC-GAP-0115"
+      ],
+      "rationale": "Unified canonical Evidence & Observation lifecycle lacks PostgreSQL persistence/API, while Artifact Generation, Watch auto-dispatch, Event Ingestion, and Notification auto-workers are hard-disabled in production.",
+      "recommended_classification": "MAJOR_GAP"
+    },
+    "PRD-004": {
+      "linked_finding_ids": [
+        "SPEC-GAP-0068",
+        "SPEC-GAP-0014",
+        "SPEC-GAP-0021"
+      ],
+      "rationale": "Unified canonical Evidence provenance lifecycle (EVD-002..013) is unpersisted, ResultVerifier is uncalled so unverified LLM final text transitions runs to SUCCEEDED, and Model Router capability metadata omits observedAt/source/version provenance.",
+      "recommended_classification": "MAJOR_GAP"
+    },
+    "PRD-005": {
+      "linked_finding_ids": [
+        "SPEC-GAP-0107",
+        "SPEC-GAP-0060",
+        "SPEC-GAP-0112"
+      ],
+      "rationale": "Although core PG checkpointing/lease fencing is verified, P0 SPEC-GAP-0107 leaves test fault-injection kill switch (AIAGENT_FAULT -> os._exit(137)) active in production, Endless Run Campaign cannot advance past Cycle 1, and OutboxRelay never retires RESTORE_STALE rows.",
+      "recommended_classification": "CRITICAL_GAP"
+    },
+    "PRD-006": {
+      "linked_finding_ids": [
+        "SPEC-GAP-0015",
+        "SPEC-GAP-0020",
+        "SPEC-GAP-0027",
+        "SPEC-GAP-0103"
+      ],
+      "rationale": "RuntimeWorker middleware/BudgetGuardMiddleware is a production no-op, Tool Registry is a static in-memory dictionary without dynamic versioning, Agent Recipes lack Tool Gateway enforcement, and missing pricing metadata is treated as $0 bypassing budget checks.",
+      "recommended_classification": "MAJOR_GAP"
+    },
+    "PRD-007": {
+      "linked_finding_ids": [
+        "SPEC-GAP-0108",
+        "SPEC-GAP-0111",
+        "SPEC-GAP-0054"
+      ],
+      "rationale": "Core Sentinel/egress/seccomp isolation is verified, but 7 newer packages default to fail-open AIAGENT_PROFILE='development', compose/seccomp runbooks contain contradictions, and Vault-authenticated MCP providers are disabled.",
+      "recommended_classification": "PARTIAL_GAP"
+    },
+    "PRD-008": {
+      "linked_finding_ids": [
+        "SPEC-GAP-0052",
+        "SPEC-GAP-0019",
+        "SPEC-GAP-0044"
+      ],
+      "rationale": "Telegram inbound channel drops /approve and /reject commands, decide_approval omits Idempotency-Key enforcement, and the Connector Framework for external side effects is hard-disabled in production.",
+      "recommended_classification": "MAJOR_GAP"
+    },
+    "PRD-009": {
+      "linked_finding_ids": [
+        "SPEC-GAP-0057",
+        "SPEC-GAP-0098",
+        "SPEC-GAP-0062"
+      ],
+      "rationale": "Watch auto-dispatch and Change Intelligence workers are hard-disabled in production (relay_main.py & ops.py), and Recurring Scheduler (agent.schedules) has no HTTP API endpoints.",
+      "recommended_classification": "MAJOR_GAP"
+    },
+    "PRD-010": {
+      "linked_finding_ids": [
+        "SPEC-GAP-0057",
+        "SPEC-GAP-0061",
+        "SPEC-GAP-0063"
+      ],
+      "rationale": "Notification auto-worker is hard-disabled in production, the External Event -> Task -> Notification E2E chain is broken on completion, and Notification Intelligence digest queues are never flushed.",
+      "recommended_classification": "MAJOR_GAP"
+    },
+    "PRD-011": {
+      "linked_finding_ids": [
+        "SPEC-GAP-0057",
+        "SPEC-GAP-0058",
+        "SPEC-GAP-0059",
+        "SPEC-GAP-0053",
+        "SPEC-GAP-0051"
+      ],
+      "rationale": "Event Ingestion auto-worker is hard-disabled in production, EventWorkerSupervisor.connector_pollers is never populated, XConnectorPollAdapter has no concrete client (X Connector 2.0 absent), and Gmail automatic polling is unwired.",
+      "recommended_classification": "MAJOR_GAP"
+    },
+    "PRD-012": {
+      "linked_finding_ids": [
+        "SPEC-GAP-0055",
+        "SPEC-GAP-0047",
+        "SPEC-GAP-0049",
+        "SPEC-GAP-0050",
+        "SPEC-GAP-0064"
+      ],
+      "rationale": "Opportunity Radar lacks an autonomous discovery loop, Amazon/Keepa auth is broken, Buyback Price Provider is absent, Hotel Research is hardcoded to Amadeus sandbox, and EventOrderingGuard output is discarded.",
+      "recommended_classification": "MAJOR_GAP"
+    },
+    "PRD-013": {
+      "linked_finding_ids": [
+        "SPEC-GAP-0029",
+        "SPEC-GAP-0036"
+      ],
+      "rationale": "Learned Browser Actions are unreachable in production and never selected, recorded, re-authorized, or replayed in production browser sessions.",
+      "recommended_classification": "MAJOR_GAP"
+    },
+    "PRD-014": {
+      "linked_finding_ids": [
+        "SPEC-GAP-0066",
+        "SPEC-GAP-0005",
+        "SPEC-GAP-0006",
+        "SPEC-GAP-0071"
+      ],
+      "rationale": "Multimodal Ingestion is hard-disabled in production, Tesseract OCR and pdfplumber optional extra are omitted from Docker/Cell images, and image OCR does not inverse-transform EXIF coordinates.",
+      "recommended_classification": "MAJOR_GAP"
+    },
+    "PRD-015": {
+      "linked_finding_ids": [
+        "SPEC-GAP-0032"
+      ],
+      "rationale": "Feedback Learning omits PROJECT/WATCH scope validation and runtime injection, though User/Workspace/Task PG storage exists.",
+      "recommended_classification": "PARTIAL_GAP"
+    },
+    "PRD-016": {
+      "linked_finding_ids": [
+        "SPEC-GAP-0019"
+      ],
+      "rationale": "Core Pause/Resume/Cancel/Steer control plane is verified, but control endpoints omit Idempotency-Key enforcement.",
+      "recommended_classification": "PARTIAL_GAP"
+    },
+    "PRD-017": {
+      "linked_finding_ids": [
+        "SPEC-GAP-0015",
+        "SPEC-GAP-0016",
+        "SPEC-GAP-0103",
+        "SPEC-GAP-0104",
+        "SPEC-GAP-0106"
+      ],
+      "rationale": "BudgetGuardMiddleware is a production no-op, subagent delegation lacks atomic budget reservation, missing model pricing is treated as $0 bypassing daily micro-USD ceilings, OTel/Prometheus usage exporters are absent, and ResourceGovernor.admit does not refresh pressure in gateways.",
+      "recommended_classification": "MAJOR_GAP"
+    },
+    "PRD-018": {
+      "linked_finding_ids": [
+        "SPEC-GAP-0052"
+      ],
+      "rationale": "Telegram inbound channel lacks real Bot API webhook/poller and drops /approve, /reject, and interactive Web UI parity commands (already linked in findings.json).",
+      "recommended_classification": "MAJOR_GAP"
+    },
+    "PRD-019": {
+      "linked_finding_ids": [
+        "SPEC-GAP-0114",
+        "SPEC-GAP-0116"
+      ],
+      "rationale": "Systemic production no-op/self-referential gate pattern across Runtime, Artifact Gen, and Development, and zero PG integration tests across all 13 package test suites.",
+      "recommended_classification": "MAJOR_GAP"
+    },
+    "PRD-020": {
+      "linked_finding_ids": [
+        "SPEC-GAP-0017",
+        "SPEC-GAP-0008",
+        "SPEC-GAP-0009"
+      ],
+      "rationale": "SandboxToolPipeline is initialized-only dead code, and Node.js, scip-python, and ntlint binaries are absent from Dockerfile.cell.",
+      "recommended_classification": "MAJOR_GAP"
+    },
+    "PRD-021": {
+      "linked_finding_ids": [
+        "SPEC-GAP-0044",
+        "SPEC-GAP-0054"
+      ],
+      "rationale": "Sentinel egress proxy itself is verified, but production Connector Framework and Vault-authenticated MCP paths mediated by Sentinel are hard-disabled.",
+      "recommended_classification": "PARTIAL_GAP"
+    },
+    "PRD-023": {
+      "linked_finding_ids": [
+        "SPEC-GAP-0023",
+        "SPEC-GAP-0024",
+        "SPEC-GAP-0025",
+        "SPEC-GAP-0028"
+      ],
+      "rationale": "SelfImprovingSkillEngine is in-memory/unreachable with trivial numeric evaluation and no human review/Skill Lifecycle promotion, and Plugin Lifecycle is unimplemented.",
+      "recommended_classification": "MAJOR_GAP"
+    },
+    "PRD-024": {
+      "linked_finding_ids": [
+        "SPEC-GAP-0017",
+        "SPEC-GAP-0015"
+      ],
+      "rationale": "Sandboxed Tool Pipelines (SandboxToolPipeline) are initialized-only dead code and RuntimeWorker budget middleware is a production no-op.",
+      "recommended_classification": "MAJOR_GAP"
+    },
+    "PRD-025": {
+      "linked_finding_ids": [
+        "SPEC-GAP-0108",
+        "SPEC-GAP-0101"
+      ],
+      "rationale": "Mandatory 2-VM KVM portion is formally SUPERSEDED by ADR-043 (Docker-first signed attestation), but fail-open AIAGENT_PROFILE='development' defaults across 7 packages and deploy/README.md drift weaken the fail-closed production isolation contract.",
+      "recommended_classification": "PARTIAL_GAP"
+    },
+    "PRD-026": {
+      "linked_finding_ids": [
+        "SPEC-GAP-0017",
+        "SPEC-GAP-0074"
+      ],
+      "rationale": "SandboxToolPipeline and Autonomous Development execution pipeline (DevelopmentCycleRunner / ToolGatewaySandboxExecutor) are unwired in production.",
+      "recommended_classification": "MAJOR_GAP"
+    },
+    "PRD-027": {
+      "linked_finding_ids": [
+        "SPEC-GAP-0105",
+        "SPEC-GAP-0109"
+      ],
+      "rationale": "No user/tenant DSAR export, durable multi-store erasure workflow, legal hold, or global retention exists, and three /capabilities endpoints are unauthenticated.",
+      "recommended_classification": "MAJOR_GAP"
+    },
+    "PRD-028": {
+      "linked_finding_ids": [
+        "SPEC-GAP-0074",
+        "SPEC-GAP-0076"
+      ],
+      "rationale": "PROVISIONAL: Autonomous development execution pipeline is unwired in production and Cross-Repo Development (DEV-16) is initialized-only with an empty ACL.",
+      "recommended_classification": "MAJOR_GAP"
+    },
+    "PRD-029": {
+      "linked_finding_ids": [
+        "SPEC-GAP-0074",
+        "SPEC-GAP-0075"
+      ],
+      "rationale": "PROVISIONAL: DevelopmentCycleRunner is unwired in production and Parallel Patch Tournament (DEV-15) is initialized-only simulation.",
+      "recommended_classification": "MAJOR_GAP"
+    },
+    "PRD-032": {
+      "linked_finding_ids": [
+        "SPEC-GAP-0081"
+      ],
+      "rationale": "PROVISIONAL: Expert Advisor (DEV-04) is unwired/incomplete in production.",
+      "recommended_classification": "PARTIAL_GAP"
+    },
+    "PRD-033": {
+      "linked_finding_ids": [
+        "SPEC-GAP-0037",
+        "SPEC-GAP-0084"
+      ],
+      "rationale": "PROVISIONAL: Browser Live Observation is hard-disabled in production and disconnected from client subscriptions, limiting autonomous browser debugging visibility.",
+      "recommended_classification": "MAJOR_GAP"
+    },
+    "PRD-034": {
+      "linked_finding_ids": [
+        "SPEC-GAP-0073",
+        "SPEC-GAP-0074",
+        "SPEC-GAP-0080"
+      ],
+      "rationale": "PROVISIONAL: DEV-19 Performance Regression Guard is a production no-op, DevelopmentCycleRunner is unwired, and ntlint semantic test quality is disabled in production.",
+      "recommended_classification": "MAJOR_GAP"
+    },
+    "PRD-035": {
+      "linked_finding_ids": [
+        "SPEC-GAP-0078",
+        "SPEC-GAP-0008",
+        "SPEC-GAP-0009"
+      ],
+      "rationale": "PROVISIONAL: DEV-18 Cloud Environment Templates is initialized-only with no real provisioning, and Node.js/scip-python/ntlint toolchains are absent from Dockerfile.cell.",
+      "recommended_classification": "MAJOR_GAP"
+    },
+    "PRD-036": {
+      "linked_finding_ids": [
+        "SPEC-GAP-0060",
+        "SPEC-GAP-0082"
+      ],
+      "rationale": "PROVISIONAL: Endless Run Campaign cannot advance past Cycle 1 in production and Feature Factory lacks a product-reachable continuous multi-feature loop.",
+      "recommended_classification": "MAJOR_GAP"
+    },
+    "PRD-037": {
+      "linked_finding_ids": [
+        "SPEC-GAP-0082"
+      ],
+      "rationale": "PROVISIONAL: Feature Factory (DEV-08) lacks a product-reachable continuous multi-feature campaign loop.",
+      "recommended_classification": "PARTIAL_GAP"
+    },
+    "OBS-019": {
+      "linked_finding_ids": [
+        "SPEC-GAP-0005"
+      ],
+      "rationale": "Direct child/duplicate OBS-019__dup2 has P1 finding SPEC-GAP-0005 (Tesseract OCR binary missing from production Docker/Cell images); propagated to parent OBS-019.",
+      "recommended_classification": "MAJOR_GAP"
+    },
+    "OBS-001__dup2": {
+      "linked_finding_ids": [
+        "SPEC-GAP-0022",
+        "SPEC-GAP-0104"
+      ],
+      "rationale": "Parent OBS-001 has P1 SPEC-GAP-0104 (no OTel/Prometheus exporter) and P3 SPEC-GAP-0022; propagated bidirectionally to child/duplicate OBS-001__dup2.",
+      "recommended_classification": "MAJOR_GAP"
+    },
+    "OBS-002__dup2": {
+      "linked_finding_ids": [
+        "SPEC-GAP-0104"
+      ],
+      "rationale": "Parent OBS-002 has P1 SPEC-GAP-0104 (no OTel/Prometheus exporter); propagated bidirectionally to OBS-002__dup2.",
+      "recommended_classification": "MAJOR_GAP"
+    },
+    "OBS-006__dup2": {
+      "linked_finding_ids": [
+        "SPEC-GAP-0103"
+      ],
+      "rationale": "Parent OBS-006 has P2 SPEC-GAP-0103 (missing model pricing treated as $0); propagated bidirectionally to OBS-006__dup2.",
+      "recommended_classification": "PARTIAL_GAP"
+    },
+    "OBS-007__dup2": {
+      "linked_finding_ids": [
+        "SPEC-GAP-0103"
+      ],
+      "rationale": "Parent OBS-007 has P2 SPEC-GAP-0103 (missing model pricing treated as $0); propagated bidirectionally to OBS-007__dup2.",
+      "recommended_classification": "PARTIAL_GAP"
+    },
+    "OBS-008__dup2": {
+      "linked_finding_ids": [
+        "SPEC-GAP-0103"
+      ],
+      "rationale": "Parent OBS-008 has P2 SPEC-GAP-0103 (missing model pricing treated as $0); propagated bidirectionally to OBS-008__dup2.",
+      "recommended_classification": "PARTIAL_GAP"
+    },
+    "OBS-010__dup2": {
+      "linked_finding_ids": [
+        "SPEC-GAP-0104"
+      ],
+      "rationale": "Parent OBS-010 has P1 SPEC-GAP-0104 (no OTel/Prometheus exporter); propagated bidirectionally to OBS-010__dup2.",
+      "recommended_classification": "MAJOR_GAP"
+    },
+    "OBS-011__dup2": {
+      "linked_finding_ids": [
+        "SPEC-GAP-0104"
+      ],
+      "rationale": "Parent OBS-011 has P1 SPEC-GAP-0104 (no OTel/Prometheus exporter); propagated bidirectionally to OBS-011__dup2.",
+      "recommended_classification": "MAJOR_GAP"
+    },
+    "OBS-017__dup2": {
+      "linked_finding_ids": [
+        "SPEC-GAP-0104"
+      ],
+      "rationale": "Parent OBS-017 has P1 SPEC-GAP-0104 (no OTel/Prometheus exporter); propagated bidirectionally to OBS-017__dup2.",
+      "recommended_classification": "MAJOR_GAP"
+    }
+  },
+  "finding_requirement_additions": {
+    "SPEC-GAP-0005": [
+      "OBS-019",
+      "PRD-014"
+    ],
+    "SPEC-GAP-0006": [
+      "PRD-014"
+    ],
+    "SPEC-GAP-0008": [
+      "PRD-020",
+      "PRD-035"
+    ],
+    "SPEC-GAP-0009": [
+      "PRD-020",
+      "PRD-035"
+    ],
+    "SPEC-GAP-0013": [
+      "PRD-001"
+    ],
+    "SPEC-GAP-0014": [
+      "PRD-001",
+      "PRD-004"
+    ],
+    "SPEC-GAP-0015": [
+      "PRD-001",
+      "PRD-006",
+      "PRD-017",
+      "PRD-024"
+    ],
+    "SPEC-GAP-0016": [
+      "PRD-017"
+    ],
+    "SPEC-GAP-0017": [
+      "PRD-020",
+      "PRD-024",
+      "PRD-026"
+    ],
+    "SPEC-GAP-0019": [
+      "PRD-008",
+      "PRD-016"
+    ],
+    "SPEC-GAP-0020": [
+      "PRD-006"
+    ],
+    "SPEC-GAP-0021": [
+      "PRD-004"
+    ],
+    "SPEC-GAP-0022": [
+      "OBS-001__dup2"
+    ],
+    "SPEC-GAP-0023": [
+      "PRD-023"
+    ],
+    "SPEC-GAP-0024": [
+      "PRD-023"
+    ],
+    "SPEC-GAP-0025": [
+      "PRD-023"
+    ],
+    "SPEC-GAP-0027": [
+      "PRD-006"
+    ],
+    "SPEC-GAP-0028": [
+      "PRD-023"
+    ],
+    "SPEC-GAP-0029": [
+      "PRD-013"
+    ],
+    "SPEC-GAP-0032": [
+      "PRD-015"
+    ],
+    "SPEC-GAP-0034": [
+      "PRD-002"
+    ],
+    "SPEC-GAP-0035": [
+      "PRD-002"
+    ],
+    "SPEC-GAP-0036": [
+      "PRD-013"
+    ],
+    "SPEC-GAP-0037": [
+      "PRD-033"
+    ],
+    "SPEC-GAP-0039": [
+      "PRD-002"
+    ],
+    "SPEC-GAP-0040": [
+      "PRD-002"
+    ],
+    "SPEC-GAP-0044": [
+      "PRD-008",
+      "PRD-021"
+    ],
+    "SPEC-GAP-0047": [
+      "PRD-012"
+    ],
+    "SPEC-GAP-0049": [
+      "PRD-012"
+    ],
+    "SPEC-GAP-0050": [
+      "PRD-012"
+    ],
+    "SPEC-GAP-0051": [
+      "PRD-011"
+    ],
+    "SPEC-GAP-0052": [
+      "PRD-008"
+    ],
+    "SPEC-GAP-0053": [
+      "PRD-011"
+    ],
+    "SPEC-GAP-0054": [
+      "PRD-007",
+      "PRD-021"
+    ],
+    "SPEC-GAP-0055": [
+      "PRD-012"
+    ],
+    "SPEC-GAP-0056": [
+      "PRD-001"
+    ],
+    "SPEC-GAP-0057": [
+      "PRD-003",
+      "PRD-009",
+      "PRD-010",
+      "PRD-011"
+    ],
+    "SPEC-GAP-0058": [
+      "PRD-011"
+    ],
+    "SPEC-GAP-0059": [
+      "PRD-011"
+    ],
+    "SPEC-GAP-0060": [
+      "PRD-005",
+      "PRD-036"
+    ],
+    "SPEC-GAP-0061": [
+      "PRD-010"
+    ],
+    "SPEC-GAP-0062": [
+      "PRD-009"
+    ],
+    "SPEC-GAP-0063": [
+      "PRD-010"
+    ],
+    "SPEC-GAP-0064": [
+      "PRD-012"
+    ],
+    "SPEC-GAP-0066": [
+      "PRD-003",
+      "PRD-014"
+    ],
+    "SPEC-GAP-0068": [
+      "PRD-003",
+      "PRD-004"
+    ],
+    "SPEC-GAP-0071": [
+      "PRD-014"
+    ],
+    "SPEC-GAP-0073": [
+      "PRD-034"
+    ],
+    "SPEC-GAP-0074": [
+      "PRD-026",
+      "PRD-028",
+      "PRD-029",
+      "PRD-034"
+    ],
+    "SPEC-GAP-0075": [
+      "PRD-029"
+    ],
+    "SPEC-GAP-0076": [
+      "PRD-028"
+    ],
+    "SPEC-GAP-0078": [
+      "PRD-035"
+    ],
+    "SPEC-GAP-0080": [
+      "PRD-034"
+    ],
+    "SPEC-GAP-0081": [
+      "PRD-032"
+    ],
+    "SPEC-GAP-0082": [
+      "PRD-036",
+      "PRD-037"
+    ],
+    "SPEC-GAP-0084": [
+      "PRD-033"
+    ],
+    "SPEC-GAP-0098": [
+      "PRD-009"
+    ],
+    "SPEC-GAP-0101": [
+      "PRD-025"
+    ],
+    "SPEC-GAP-0103": [
+      "OBS-006__dup2",
+      "OBS-007__dup2",
+      "OBS-008__dup2",
+      "PRD-006",
+      "PRD-017"
+    ],
+    "SPEC-GAP-0104": [
+      "OBS-001__dup2",
+      "OBS-002__dup2",
+      "OBS-010__dup2",
+      "OBS-011__dup2",
+      "OBS-017__dup2",
+      "PRD-017"
+    ],
+    "SPEC-GAP-0105": [
+      "PRD-027"
+    ],
+    "SPEC-GAP-0106": [
+      "PRD-017"
+    ],
+    "SPEC-GAP-0107": [
+      "PRD-005"
+    ],
+    "SPEC-GAP-0108": [
+      "PRD-007",
+      "PRD-025"
+    ],
+    "SPEC-GAP-0109": [
+      "PRD-027"
+    ],
+    "SPEC-GAP-0111": [
+      "PRD-007"
+    ],
+    "SPEC-GAP-0112": [
+      "PRD-005"
+    ],
+    "SPEC-GAP-0114": [
+      "PRD-019"
+    ],
+    "SPEC-GAP-0115": [
+      "PRD-003"
+    ],
+    "SPEC-GAP-0116": [
+      "PRD-019"
+    ]
+  },
+  "unaffected_prd_requirements": [
+    "PRD-022 (Credential Broker/Privsep/Browser Broker separate from Cell — verified by R12 & R6)",
+    "PRD-030 (PROVISIONAL — Design comparison version pinning; covered by verified DEV-03 design decision API, external gates apply)",
+    "PRD-031 (PROVISIONAL — Demo approval/old-version rejection; covered by verified DEV-03 demo decision API, external gates apply)",
+    "PRD-038 (PROVISIONAL — Independent feature non-blocking; no direct contradiction finding)",
+    "PRD-039 (PROVISIONAL — Demo Consent vs External Tool Approval / Human Takeover separation; no direct contradiction finding)"
+  ],
+  "virtual_parent_groups": {
+    "AUD-RT-003": {
+      "children_in_canonical": [
+        "AUD-RT-003.a",
+        "AUD-RT-003.b",
+        "AUD-RT-003.c"
+      ],
+      "child_findings": {
+        "AUD-RT-003.b": [
+          "SPEC-GAP-0002",
+          "SPEC-GAP-0007",
+          "SPEC-GAP-0012"
+        ],
+        "AUD-RT-003.c": [
+          "SPEC-GAP-0116"
+        ]
+      },
+      "note": "Virtual parent ID (not a standalone row in canonical-requirements.json); child sub-requirements already carry their direct findings."
+    },
+    "AUD-RT-004": {
+      "children_in_canonical": [
+        "AUD-RT-004.a",
+        "AUD-RT-004.b",
+        "AUD-RT-004.c",
+        "AUD-RT-004.d"
+      ],
+      "child_findings": {
+        "AUD-RT-004.a": [
+          "SPEC-GAP-0006"
+        ],
+        "AUD-RT-004.b": [
+          "SPEC-GAP-0030"
+        ],
+        "AUD-RT-004.c": [
+          "SPEC-GAP-0004"
+        ],
+        "AUD-RT-004.d": [
+          "SPEC-GAP-0033",
+          "SPEC-GAP-0113"
+        ]
+      },
+      "note": "Virtual parent ID (not a standalone row in canonical-requirements.json); all 4 child sub-requirements carry direct findings."
+    },
+    "AUD-TL-001": {
+      "children_in_canonical": [
+        "AUD-TL-001.a",
+        "AUD-TL-001.b"
+      ],
+      "child_findings": {
+        "AUD-TL-001.b": [
+          "SPEC-GAP-0020",
+          "SPEC-GAP-0054"
+        ]
+      },
+      "note": "Virtual parent ID (not a standalone row in canonical-requirements.json)."
+    },
+    "AUD-TL-002": {
+      "children_in_canonical": [
+        "AUD-TL-002.a",
+        "AUD-TL-002.b"
+      ],
+      "child_findings": {
+        "AUD-TL-002.a": [
+          "SPEC-GAP-0070"
+        ]
+      },
+      "note": "Virtual parent ID (not a standalone row in canonical-requirements.json)."
+    }
+  }
+}
