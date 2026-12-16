@@ -35,7 +35,7 @@ def test_reapply_is_noop(pg: PgEnv) -> None:
 def test_checksum_mismatch_fails_closed(pg: PgEnv, tmp_path: Path) -> None:
     d = tmp_path / "m"
     shutil.copytree(migrate.default_dir(), d)
-    p = d / "0005_roles_grants_rls.up.sql"
+    p = d / "0001_initial.up.sql"
     p.write_bytes(p.read_bytes() + b"\n-- tampered\n")
     with pytest.raises(migrate.MigrationError, match="checksum mismatch"):
         migrate.up(pg.owner, d)

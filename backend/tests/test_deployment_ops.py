@@ -324,6 +324,7 @@ def test_dep_t02_schema_upgrade_fail_closed_and_backup_restore_incarnation(tmp_p
         assert (art_out / "memory_tombstones" / "memory.jsonl").is_file()
 
         # Verify restored DB quarantine state directly via read-only SQL.
+        import psycopg
         from psycopg.rows import dict_row
 
         with psycopg.connect(
