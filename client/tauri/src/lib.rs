@@ -34,6 +34,55 @@ fn set_windows_memory_target_low(window: &tauri::WebviewWindow, low: bool) {
     });
 }
 
+#[cfg(target_os = "windows")]
+fn spawn_sibling_device_agent() {
+    use std::os::windows::process::CommandExt;
+    use std::process::{Command, Stdio};
+
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+    if std::env::var("AIAGENT_NO_DEVICE_AGENT")
+        .ok()
+        .is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes"))
+    {
+        return;
+    }
+
+    let Ok(exe_path) = std::env::current_exe() else {
+        return;
+    };
+    let Some(exe_dir) = exe_path.parent() else {
+        return;
+    };
+    let agent_path = exe_dir.join("aiagent-device.exe");
+    if !agent_path.is_file() {
+        return;
+    }
+
+    match Command::new(&agent_path)
+        .args(["--mode", "unified"])
+        .env("AIAGENT_PARENT_PID", std::process::id().to_string())
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .creation_flags(CREATE_NO_WINDOW)
+        .spawn()
+    {
+        Ok(mut child) => {
+            // Reap the child handle in the background; aiagent-device.exe watches
+            // AIAGENT_PARENT_PID and shuts down cleanly per LifecycleManager on UI exit.
+            let _ = std::thread::Builder::new()
+                .name("aiagent-device-wait".to_owned())
+                .spawn(move || {
+                    let _ = child.wait();
+                });
+        }
+        Err(err) => {
+            eprintln!("WARN: failed to launch sibling aiagent-device.exe: {err}");
+        }
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -68,6 +117,7 @@ pub fn run() {
 
             #[cfg(target_os = "windows")]
             {
+                spawn_sibling_device_agent();
                 let win_for_events = main_window.clone();
                 use std::sync::atomic::{AtomicBool, Ordering};
                 let was_minimized = AtomicBool::new(false);

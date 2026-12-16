@@ -1,3 +1,5 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
 //! Production Windows Device Service daemon binary (`aiagent-device`).
 //!
 //! Explicitly refuses non-Windows production execution while the library crate
@@ -20,8 +22,8 @@ fn main() -> std::process::ExitCode {
     };
     use aiagent_device_service::{
         default_journal_path, DataMigrator, DeviceIpcServer, DeviceService,
-        InteractiveSessionGuard, LifecycleConfig, LifecycleManager, PlatformAutostartBackend,
-        SingleInstanceGuard,
+        InteractiveSessionGuard, LifecycleAction, LifecycleConfig, LifecycleManager,
+        PlatformAutostartBackend, SingleInstanceGuard,
     };
     use std::path::Path;
     use std::sync::atomic::{AtomicBool, Ordering};
@@ -291,6 +293,62 @@ fn main() -> std::process::ExitCode {
         );
     }
 
+    // 9b. When launched alongside the unified desktop UI (AIAGENT_PARENT_PID), watch the
+    //     parent process and trigger ordered shutdown on UI exit unless background_resident is enabled.
+    let parent_watch_thread = if matches!(mode, LifecycleMode::Unified) {
+        std::env::var("AIAGENT_PARENT_PID")
+            .ok()
+            .and_then(|raw| raw.trim().parse::<u32>().ok())
+            .filter(|&pid| pid != 0 && pid != std::process::id())
+            .and_then(|parent_pid| {
+                use windows_sys::Win32::Foundation::{CloseHandle, WAIT_OBJECT_0};
+                use windows_sys::Win32::System::Threading::{
+                    OpenProcess, WaitForSingleObject, PROCESS_SYNCHRONIZE,
+                };
+
+                // SAFETY: OpenProcess with PROCESS_SYNCHRONIZE only requests wait permission on parent_pid.
+                let raw_handle = unsafe { OpenProcess(PROCESS_SYNCHRONIZE, 0, parent_pid) };
+                if raw_handle == 0 {
+                    return None;
+                }
+                let watch_shutdown = Arc::clone(&shutdown_flag);
+                let watch_event = shutdown_event.clone();
+                let watch_lifecycle = Arc::clone(&lifecycle);
+                std::thread::Builder::new()
+                    .name("aiagent-device-parent-watch".to_owned())
+                    .spawn(move || {
+                        let handle = raw_handle;
+                        while !watch_shutdown.load(Ordering::SeqCst) {
+                            // SAFETY: handle is a valid process handle owned by this thread.
+                            let wait_res = unsafe { WaitForSingleObject(handle, 500) };
+                            if wait_res == WAIT_OBJECT_0 {
+                                let should_shutdown = watch_lifecycle
+                                    .lock()
+                                    .map(|mut lm| {
+                                        matches!(
+                                            lm.on_ui_closed(),
+                                            LifecycleAction::ShutdownService
+                                        )
+                                    })
+                                    .unwrap_or(true);
+                                if should_shutdown {
+                                    watch_shutdown.store(true, Ordering::SeqCst);
+                                    watch_event.signal();
+                                }
+                                break;
+                            }
+                        }
+                        // SAFETY: handle is closed once on thread exit.
+                        unsafe {
+                            CloseHandle(handle);
+                        }
+                    })
+                    .ok()
+            })
+    } else {
+        None
+    };
+
     // 10. Wait until either Ctrl+C or an IPC-triggered ordered shutdown (UiOnly/UiClosing/ShutdownService).
     let rt = match tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -327,6 +385,9 @@ fn main() -> std::process::ExitCode {
         let _ = handle.join();
     }
     if let Ok(handle) = ipc_thread {
+        let _ = handle.join();
+    }
+    if let Some(handle) = parent_watch_thread {
         let _ = handle.join();
     }
 

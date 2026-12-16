@@ -900,13 +900,18 @@ fn spawn_sibling_device_agent(launch_mode: AgentLaunchMode) -> Result<Child, Sta
         });
     }
 
-    Command::new(&agent_path)
-        .args(args)
+    let mut cmd = Command::new(&agent_path);
+    cmd.args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|err| StartupErrorKind::SpawnFailed {
-            reason: err.to_string(),
-        })
+        .stderr(Stdio::piped());
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    cmd.spawn().map_err(|err| StartupErrorKind::SpawnFailed {
+        reason: err.to_string(),
+    })
 }
