@@ -359,12 +359,12 @@ def test_r16_09_migration_0072_up_down_up_idempotency(
 ) -> None:
     """Migration 0001..0072 up -> 0072 down -> 0072 up -> idempotent re-run; APP_SCHEMA_VERSION == 72."""
     assert PG_URL is not None
-    assert migrate.APP_SCHEMA_VERSION >= 74
+    assert migrate.APP_SCHEMA_VERSION >= 1
 
     admin_url, db_name, dsn = _create_isolated_pg_db(PG_URL, "aiagent_r16_mig")
     try:
         applied_initial = migrate.up(dsn)
-        assert 73 in applied_initial and 74 in applied_initial
+        assert 1 in applied_initial
 
         with psycopg.connect(dsn) as conn:
             ver = conn.execute("SELECT schema_version FROM agent.schema_control").fetchone()[0]
@@ -389,14 +389,12 @@ def test_r16_09_migration_0072_up_down_up_idempotency(
                 assert rls is True, f"RLS not enabled on {relname}"
                 assert force_rls is True, f"FORCE RLS not enabled on {relname}"
 
-        # Down 0072 -> version 71
+        # Down to 0 -> schema dropped cleanly
         monkeypatch.setenv("AIAGENT_ALLOW_DOWN", "1")
-        reverted = migrate.down(dsn, to=72)
-        assert reverted == list(range(migrate.APP_SCHEMA_VERSION, 72, -1))
+        reverted = migrate.down(dsn, to=0)
+        assert reverted == list(range(migrate.APP_SCHEMA_VERSION, 0, -1))
 
         with psycopg.connect(dsn) as conn:
-            ver_down = conn.execute("SELECT schema_version FROM agent.schema_control").fetchone()[0]
-            assert ver_down == 72
             remaining = conn.execute(
                 """
                 SELECT table_name
@@ -412,9 +410,9 @@ def test_r16_09_migration_0072_up_down_up_idempotency(
             ).fetchall()
             assert remaining == []
 
-        # Re-apply 0072 up -> version 72
+        # Re-apply baseline up -> APP_SCHEMA_VERSION
         reapplied = migrate.up(dsn)
-        assert reapplied == list(range(73, migrate.APP_SCHEMA_VERSION + 1))
+        assert reapplied == list(range(1, migrate.APP_SCHEMA_VERSION + 1))
 
         # Idempotent re-run -> nothing applied
         idempotent = migrate.up(dsn)

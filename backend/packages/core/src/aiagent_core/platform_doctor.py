@@ -155,7 +155,7 @@ def run_platform_doctor(
         os_status: SupportStatus = "SUPPORTED_WITH_LIMITATIONS" if is_wsl2 else "SUPPORTED"
         os_detail = f"Linux {platform.release()} ({arch})" + (" [WSL2]" if is_wsl2 else "")
         os_rem = (
-            "WSL2 uses Docker internal networks without native host nftables; see docs/10-infrastructure/docker-first/windows-wsl2-guide.md"
+            "WSL2 uses Docker internal networks without native host nftables; see docs/operations/windows-wsl2-guide.md"
             if is_wsl2
             else None
         )

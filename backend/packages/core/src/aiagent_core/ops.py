@@ -415,7 +415,7 @@ def resolve_compose_overlays(
 ) -> tuple[str, ...]:
     """Derive canonical Compose overlay filenames for a given profile, mode, and resource tier."""
     if deployment_mode == "kvm":
-        return ("compose.kvm-legacy.yaml",)
+        raise OpsError("legacy KVM deployment mode is no longer supported; use deployment_mode='docker'")
     if profile != "production":
         return ("compose.dev.yaml",)
     if resource_profile not in VALID_RESOURCE_PROFILES:
@@ -1460,7 +1460,7 @@ def doctor(
         att["complete"] if is_prod else True,
         "error" if is_prod else "info",
         f"status={att['status']} path={att['path']}",
-        "Run deploy/kvm/verify-topology.sh inside the Trusted Control VM.",
+        "Run `aiagent-ops docker-attest` to generate a signed Docker isolation attestation.",
     )
 
     if owner_dsn:
@@ -1543,17 +1543,9 @@ def plan(
     if is_prod:
         steps.append(
             {
-                "step": "provision_kvm_2vm",
-                "action": "verify_no_collision_and_provision" if not att["complete"] else "already_attested",
-                "command": "sudo bash deploy/kvm/provision.sh",
-                "note": "Refuses to overwrite existing aiagent-control / aiagent-exec VMs or disks.",
-            }
-        )
-        steps.append(
-            {
-                "step": "verify_topology",
+                "step": "verify_isolation_attestation",
                 "action": "required_before_start" if not att["complete"] else "verified",
-                "command": "sudo bash deploy/kvm/verify-topology.sh",
+                "command": "./deploy/scripts/aiagent-ops --profile production docker-attest",
             }
         )
     steps.extend(

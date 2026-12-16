@@ -266,8 +266,8 @@ def test_marketplace_availability_gates_default_off_and_production_hard_off(monk
 
 def test_migration_0041_sql_structure_and_rls_grants() -> None:
     root = Path(__file__).resolve().parents[1] / "migrations"
-    up_sql = (root / "0046_marketplace_catalog_and_mcp_registry.up.sql").read_text(encoding="utf-8")
-    down_sql = (root / "0046_marketplace_catalog_and_mcp_registry.down.sql").read_text(encoding="utf-8")
+    up_sql = (root / "0001_initial.up.sql").read_text(encoding="utf-8")
+    down_sql = (root / "0001_initial.down.sql").read_text(encoding="utf-8")
     for table in (
         "agent.mcp_registered_providers",
         "agent.mcp_provider_audit_events",

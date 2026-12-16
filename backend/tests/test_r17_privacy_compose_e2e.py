@@ -11,8 +11,8 @@ Verifies:
    simulated API + Worker restart -> API re-downloads byte-identical artifact -> unexpired artifact
    protected from GC -> expired GC unlinks file & subsequent download returns HTTP 410.
 4. Path-traversal & symlink containment in `gc_expired_privacy_exports()`.
-5. Production Compose (`deploy/compose/compose.yaml`), overlays (`compose.dev.yaml`,
-   `compose.kvm-legacy.yaml`), and `deploy/docker/Dockerfile` volume/env/permission parity.
+5. Production Compose (`deploy/compose/compose.yaml`), overlay (`compose.dev.yaml`),
+   and `deploy/docker/Dockerfile` volume/env/permission parity.
 """
 
 from __future__ import annotations
@@ -437,8 +437,8 @@ def test_compose_yaml_privacy_shared_volume_and_env_parity() -> None:
     assert api_priv == [("privacy_storage", DEFAULT_COMPOSE_PRIVACY_STORAGE_DIR, "rw")]
     assert worker_priv == [("privacy_storage", DEFAULT_COMPOSE_PRIVACY_STORAGE_DIR, "rw")]
 
-    # Overlays (compose.dev.yaml and compose.kvm-legacy.yaml) also preserve parity
-    for overlay_name in ("compose.dev.yaml", "compose.kvm-legacy.yaml"):
+    # Dev overlay also preserves parity
+    for overlay_name in ("compose.dev.yaml",):
         ov = _load_compose(COMPOSE_DIR / overlay_name)
         for svc_name in ("api", "runtime"):
             ov_mounts = [_parse_volume_entry(v) for v in ov["services"][svc_name]["volumes"]]

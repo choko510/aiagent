@@ -303,12 +303,12 @@ def test_r12_05_real_path_pg_gateway_rust_native_exec_e2e(
 
     from backend.device_gateway.server import DeviceGatewayServer
 
-    assert migrate.APP_SCHEMA_VERSION >= 68
+    assert migrate.APP_SCHEMA_VERSION >= 1
     with dbs["owner"].conn() as c:
-        mig_row = c.execute("SELECT version, name FROM aiagent_meta.schema_migrations WHERE version = 68").fetchone()
+        mig_row = c.execute("SELECT version, name FROM aiagent_meta.schema_migrations WHERE version = 1").fetchone()
     assert mig_row is not None
-    assert int(mig_row["version"]) == 68
-    assert str(mig_row["name"]) == "device_consents_workspace_read_native"
+    assert int(mig_row["version"]) == 1
+    assert str(mig_row["name"]) == "initial"
 
     monkeypatch.setenv("AIAGENT_DEVICE_REAL_DRIVERS_ENABLED", "1")
     monkeypatch.setenv("AIAGENT_PROFILE", "development")

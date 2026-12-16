@@ -176,9 +176,9 @@ def test_migration_0064_down_up_roundtrip(pg: PgEnv) -> None:
     env = make_database("aiagent_ui54")
     try:
         os.environ["AIAGENT_ALLOW_DOWN"] = "1"
-        expected_down = list(range(migrate.APP_SCHEMA_VERSION, 63, -1))
-        expected_up = list(range(64, migrate.APP_SCHEMA_VERSION + 1))
-        assert migrate.down(env.owner, 63) == expected_down
+        expected_down = list(range(migrate.APP_SCHEMA_VERSION, 0, -1))
+        expected_up = list(range(1, migrate.APP_SCHEMA_VERSION + 1))
+        assert migrate.down(env.owner, 0) == expected_down
         assert migrate.up(env.owner) == expected_up
         with connect(env.owner) as c:
             migrate.check_compatible(c)

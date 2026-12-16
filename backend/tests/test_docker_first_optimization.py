@@ -991,9 +991,9 @@ def test_r3_05_dynamic_schema_version_discovery(tmp_path: Path) -> None:
     prod_e2e = _load_tool_module("docker_prod_e2e_r3", "backend/tools/docker_prod_e2e.py")
     inst_e2e = _load_tool_module("docker_installer_e2e_r3", "backend/tools/docker_installer_e2e.py")
 
-    # Current repo has up to 0062_*.up.sql
-    assert prod_e2e.discover_expected_schema_version(REPO_ROOT) >= 62
-    assert inst_e2e.discover_expected_schema_version(REPO_ROOT) >= 62
+    # Current repo has squashed baseline 0001_initial.up.sql (or newer)
+    assert prod_e2e.discover_expected_schema_version(REPO_ROOT) >= 1
+    assert inst_e2e.discover_expected_schema_version(REPO_ROOT) >= 1
 
     # Compatible with #168's Schema 65 automatically
     mig_dir = tmp_path / "backend" / "migrations"
@@ -1004,6 +1004,6 @@ def test_r3_05_dynamic_schema_version_discovery(tmp_path: Path) -> None:
     assert prod_e2e.discover_expected_schema_version(tmp_path) == 65
     assert inst_e2e.discover_expected_schema_version(tmp_path) == 65
 
-    # Missing migrations dir falls back to 62
-    assert prod_e2e.discover_expected_schema_version(tmp_path / "nonexistent") == 62
-    assert inst_e2e.discover_expected_schema_version(tmp_path / "nonexistent") == 62
+    # Missing migrations dir falls back to 1
+    assert prod_e2e.discover_expected_schema_version(tmp_path / "nonexistent") == 1
+    assert inst_e2e.discover_expected_schema_version(tmp_path / "nonexistent") == 1

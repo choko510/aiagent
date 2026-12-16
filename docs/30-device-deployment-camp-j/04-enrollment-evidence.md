@@ -1,6 +1,0 @@
-# CAMP-J — R1 Enrollment, Production Admission & Consent Evidence (0094)
-
-- **Default-Off Verification**: `evaluate_device_production_gates(profile="production")` fails closed with `DEVICE_PRODUCTION_DISABLED` unless `AIAGENT_DEVICE_ENABLED=1`, `AIAGENT_DEVICE_REAL_DRIVERS_ENABLED=1`, and signed gateway key material are explicitly configured.
-- **Hardened Optional Gateway Profile**: `deploy/compose/compose.device-gateway.yaml` runs `aiagent/device-gateway` non-root (`10001:10001`), `read_only: true`, `cap_drop: [ALL]`, `no-new-privileges:true`, behind `--profile device`; entrypoint verification in `build.sh` and `docker-first-ci.yml` confirms exit code `2` with `DEVICE_PRODUCTION_DISABLED` when unconfigured.
-- **Sync Invariant**: `backend/tools/verify_device_gates_sync.py` PASS (`sha256=a4aff43c4d47eb50ebf9f2d5e65da7f35ea972eb105f282b1c13c95f05234daf`, 23199 bytes) verifying `backend/device_gateway/gates.py` and `backend/packages/gateways/src/aiagent_gateways/device_gates.py` are byte-identical.
-- **Ops CLI Alignment**: `backend/packages/core/src/aiagent_core/ops.py` `evaluate_features()` and `start()` report `device_relay` as `productionAllowed=True, enabled=False` by default and require explicit opt-in gates before enabling.

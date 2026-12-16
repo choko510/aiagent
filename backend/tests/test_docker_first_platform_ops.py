@@ -433,7 +433,6 @@ def test_r1_08_deployment_state_prevents_profile_and_tier_drift(
     compose_dir.mkdir(parents=True)
     (compose_dir / "compose.yaml").write_text("services: {}\n", encoding="utf-8")
     (compose_dir / "compose.core-2g.yaml").write_text("services: {}\n", encoding="utf-8")
-    (compose_dir / "compose.kvm-legacy.yaml").write_text("services: {}\n", encoding="utf-8")
 
     state = ops.DeploymentState(
         deploymentIdentity="dep-prod-core2g",
@@ -467,22 +466,9 @@ def test_r1_08_deployment_state_prevents_profile_and_tier_drift(
     paths = ops.DeployPaths.from_repo(tmp_path)
     assert paths.isolation_file == (compose_dir / "isolation.json").resolve()
 
-    # Legacy KVM mode compatibility
-    kvm_overlays = ops.resolve_compose_overlays(
-        profile="production", deployment_mode="kvm", resource_profile="standard-4g"
-    )
-    assert kvm_overlays == ("compose.kvm-legacy.yaml",)
-    kvm_state = ops.DeploymentState(
-        deploymentIdentity="dep-kvm-legacy",
-        deploymentMode="kvm",
-        resourceProfile="standard-4g",
-        composeProject="aiagent-kvm",
-        composeOverlays=kvm_overlays,
-        isolationAttestationPath="/etc/aiagent/isolation.json",
-        profile="production",
-    )
-    cmd = ops._compose_cmd(paths, "production", "aiagent-kvm", "up", "-d", state=kvm_state)
-    assert any("compose.kvm-legacy.yaml" in arg for arg in cmd)
+    # Legacy KVM mode is rejected after KVM removal
+    with pytest.raises(ops.OpsError, match="legacy KVM deployment mode is no longer supported"):
+        ops.resolve_compose_overlays(profile="production", deployment_mode="kvm", resource_profile="standard-4g")
 
 
 # ==============================================================================

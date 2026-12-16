@@ -51,7 +51,7 @@ def test_step_manifest_covers_all_20_mandatory_steps() -> None:
 def test_required_production_images_and_honesty_constants() -> None:
     assert set(e2e_mod.REQUIRED_IMAGES) == {"api", "runtime", "gateways", "sentinel", "migrate", "cell"}
     assert e2e_mod.EXPECTED_SCHEMA_VERSION == e2e_mod.discover_expected_schema_version()
-    assert e2e_mod.EXPECTED_SCHEMA_VERSION >= 62
+    assert e2e_mod.EXPECTED_SCHEMA_VERSION >= 1
     assert e2e_mod.PROVIDER_MODE == "local_test_fixture_via_sentinel"
     assert e2e_mod.LIVE_EXTERNAL_PROVIDER_VERIFIED is False
 
@@ -503,7 +503,7 @@ def test_r2_05_installer_manifest_and_invariants(tmp_path: Path) -> None:
     assert [n for n, _ in manifest] == list(range(1, 8))
     assert len({name for _, name in manifest}) == 7
     assert installer_mod.EXPECTED_SCHEMA_VERSION == installer_mod.discover_expected_schema_version()
-    assert installer_mod.EXPECTED_SCHEMA_VERSION >= 62
+    assert installer_mod.EXPECTED_SCHEMA_VERSION >= 1
     assert installer_mod.LIVE_EXTERNAL_PROVIDER_VERIFIED is False
 
     harness = installer_mod.UserFacingInstallerE2EHarness(repo_root=REPO_ROOT)

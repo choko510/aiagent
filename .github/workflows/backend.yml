@@ -1,7 +1,7 @@
 name: backend
 # STEP 3 Python backend: lint/type/contracts, PostgreSQL integration (migrations, Run control, QueuePort/Outbox/
 # Scheduler, gateways, Sentinel, E2E), runtime fault suite (PYRT-T on the formal stack), Linux cell enforcement,
-# and the Compose network-isolation gate. KVM two-VM topology tests are NOT run here (no /dev/kvm on hosted runners).
+# and the Compose network-isolation gate.
 on:
   pull_request:
     paths: ['backend/**', 'contracts/**', 'deploy/**', '.github/workflows/backend.yml', '.github/ci/**']
@@ -54,9 +54,9 @@ jobs:
         run: uv run python tools/gen_contracts.py --check
       - name: Device Gateway gates mirror matches canonical implementation byte-for-byte
         run: uv run python tools/verify_device_gates_sync.py
-      - run: uv run ruff check . ../deploy/kvm
-      - run: uv run ruff format --check . ../deploy/kvm
-      - run: uv run mypy packages/domain/src packages/core/src packages/gateways/src packages/sentinel/src packages/api/src packages/sandbox/src packages/runtime/src packages/browser/src packages/context/src packages/memory/src packages/development/src packages/automation/src packages/mcp_adapter/src packages/skills/src packages/multimodal/src packages/web_extraction/src packages/artifact_generation/src packages/connectors/src packages/intelligence/src packages/event_ingestion/src ../deploy/kvm
+      - run: uv run ruff check .
+      - run: uv run ruff format --check .
+      - run: uv run mypy packages/domain/src packages/core/src packages/gateways/src packages/sentinel/src packages/api/src packages/sandbox/src packages/runtime/src packages/browser/src packages/context/src packages/memory/src packages/development/src packages/automation/src packages/mcp_adapter/src packages/skills/src packages/multimodal/src packages/web_extraction/src packages/artifact_generation/src packages/connectors/src packages/intelligence/src packages/event_ingestion/src
 
   integration:
     needs: scope
@@ -153,7 +153,7 @@ jobs:
             fi
           elif [[ "$TEST_SUITE" == "core" ]]; then
             # Deterministically shard core tests into 2 parallel halves (shard 0 here, shard 1 in integration-core-2).
-            mapfile -t all_core < <(python3 -c 'import pathlib, sys; fg, pv, *ep = sys.argv[1:]; ign = {"tests/test_runtime_faults.py", "tests/test_compose_isolation.py", "tests/test_cell_e2e.py", *ep}; fs = [p.as_posix() for p in sorted(pathlib.Path("tests").rglob("test_*.py")) if p.as_posix() not in ign and not p.as_posix().startswith("tests/linux/") and not (pv == "3.13" and fg == "true" and p.as_posix().startswith("tests/host_verification/"))]; print("\n".join(f for i, f in enumerate(fs) if i % 2 == 0))' "$FULL_GATES" "$TEST_PYTHON" "${selected[@]}")
+            mapfile -t all_core < <(python3 -c 'import pathlib, sys; fg, pv, *ep = sys.argv[1:]; ign = {"tests/test_runtime_faults.py", "tests/test_compose_isolation.py", "tests/test_cell_e2e.py", *ep}; fs = [p.as_posix() for p in sorted(pathlib.Path("tests").rglob("test_*.py")) if p.as_posix() not in ign and not p.as_posix().startswith("tests/linux/")]; print("\n".join(f for i, f in enumerate(fs) if i % 2 == 0))' "$FULL_GATES" "$TEST_PYTHON" "${selected[@]}")
             targets=("${all_core[@]}")
           else
             echo "Unknown test suite: $TEST_SUITE" >&2
@@ -253,7 +253,7 @@ jobs:
             if [[ -f "$path" ]]; then selected+=("$path"); fi
           done
           mapfile -t selected < <(printf '%s\n' "${selected[@]}" | LC_ALL=C sort -u)
-          mapfile -t shard_files < <(python3 -c 'import pathlib, sys; fg, pv, *ep = sys.argv[1:]; ign = {"tests/test_runtime_faults.py", "tests/test_compose_isolation.py", "tests/test_cell_e2e.py", *ep}; fs = [p.as_posix() for p in sorted(pathlib.Path("tests").rglob("test_*.py")) if p.as_posix() not in ign and not p.as_posix().startswith("tests/linux/") and not (pv == "3.13" and fg == "true" and p.as_posix().startswith("tests/host_verification/"))]; print("\n".join(f for i, f in enumerate(fs) if i % 2 == 1))' "$FULL_GATES" "$TEST_PYTHON" "${selected[@]}")
+          mapfile -t shard_files < <(python3 -c 'import pathlib, sys; fg, pv, *ep = sys.argv[1:]; ign = {"tests/test_runtime_faults.py", "tests/test_compose_isolation.py", "tests/test_cell_e2e.py", *ep}; fs = [p.as_posix() for p in sorted(pathlib.Path("tests").rglob("test_*.py")) if p.as_posix() not in ign and not p.as_posix().startswith("tests/linux/")]; print("\n".join(f for i, f in enumerate(fs) if i % 2 == 1))' "$FULL_GATES" "$TEST_PYTHON" "${selected[@]}")
           uv run --python "$TEST_PYTHON" pytest -q -rA -p no:cacheprovider --durations=25 "${shard_files[@]}"
 
   context-worker-e2e:
@@ -368,49 +368,6 @@ jobs:
       - run: uv sync --locked --python 3.13
       - name: PYRT-T on the formal stack (real gateway/Sentinel processes, worker kills)
         run: uv run pytest -q -rA -p no:cacheprovider --durations=25 tests/test_runtime_faults.py
-      - name: Host verification unit & fail-closed gate suite (no unexpected skips)
-        run: |
-          uv run --python 3.13 pytest -q -rA -p no:cacheprovider tests/host_verification --junitxml="$RUNNER_TEMP/host-verification.xml"
-          uv run --python 3.13 python ../.github/ci/require_executed_junit.py "$RUNNER_TEMP/host-verification.xml"
-      - name: KVM capability, static topology, and dynamic probe (fail-closed without /dev/kvm)
-        run: |
-          uv run python - <<'PY'
-          import json, subprocess, sys
-          for cmd, kind in [
-              ([sys.executable, "../deploy/kvm/acceptance.py", "capabilities"], "host_capabilities"),
-              ([sys.executable, "../deploy/kvm/acceptance.py", "topology"], "static_topology"),
-              ([sys.executable, "../deploy/kvm/dynamic_probe.py"], "dynamic_kvm_probe"),
-          ]:
-              p = subprocess.run(cmd, capture_output=True, text=True, check=False)
-              data = json.loads(p.stdout)
-              assert data["kind"] == kind, data
-              assert p.returncode in (0, 2), (cmd, p.returncode, p.stderr)
-          PY
-      - name: Bounded JQ-SMOKE and quarantined PITR inspection probes against PostgreSQL
-        env:
-          PG_ADMIN_DSN: postgresql://postgres:ci@127.0.0.1:5432/postgres
-          AIAGENT_HV_DISPOSABLE_PG_URL: postgresql://postgres:ci@127.0.0.1:5432/aiagent_hv_disposable
-          AIAGENT_HV_RESTORE_DSN: postgresql://postgres:ci@127.0.0.1:5432/aiagent_hv_restored_quarantine
-          AIAGENT_HV_ALLOW_WRITE: YES
-        run: |
-          uv run python - <<'PY'
-          import os
-          import psycopg
-          from aiagent_core import admin, migrate
-
-          admin_dsn = os.environ["PG_ADMIN_DSN"]
-          with psycopg.connect(admin_dsn, autocommit=True) as c:
-              c.execute("CREATE DATABASE aiagent_hv_disposable")
-              c.execute("ALTER DATABASE aiagent_hv_disposable SET aiagent.hv_disposable = 'aiagent-hv-disposable-v1'")
-              c.execute("CREATE DATABASE aiagent_hv_restored_quarantine")
-          restore_dsn = os.environ["AIAGENT_HV_RESTORE_DSN"]
-          migrate.up(restore_dsn)
-          admin.restore_bump(restore_dsn)
-          with psycopg.connect(restore_dsn, autocommit=True) as c:
-              c.execute("UPDATE queue.queues SET paused = true")
-          PY
-          uv run python ../deploy/kvm/queue_gate.py --rows 100 --relays 1 --consumers 1 --outage 0.5 --max-seconds 60 --execute --ack ALLOW_DISPOSABLE_DB_WRITE
-          uv run python ../deploy/kvm/restore_probe.py --inspect
 
   cell-and-compose:
     needs: scope

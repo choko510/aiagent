@@ -591,7 +591,7 @@ def test_r1_r2_compose_and_preset_invariants() -> None:
         ingress_dir / "custom" / "frp" / "frpc.toml.example",
         ingress_dir / "custom" / "pangolin" / "README.md",
         ingress_dir / "custom" / "GENERIC_CONTRACT.md",
-        REPO_ROOT / "docs" / "10-infrastructure" / "universal-connectivity" / "discovery-contract.md",
+        REPO_ROOT / "docs" / "operations" / "discovery-contract.md",
     ]
     for path in required_files:
         assert path.is_file(), f"Missing required file: {path}"

@@ -736,8 +736,8 @@ def test_postgres_store_sets_owner_rls_config_in_tx() -> None:
 
 def test_migration_0054_structure_rls_and_down_order() -> None:
     mig_dir = migrate.default_dir()
-    up_path = mig_dir / "0064_ui_customization_releases.up.sql"
-    down_path = mig_dir / "0064_ui_customization_releases.down.sql"
+    up_path = mig_dir / "0001_initial.up.sql"
+    down_path = mig_dir / "0001_initial.down.sql"
     assert up_path.is_file()
     assert down_path.is_file()
 
@@ -754,7 +754,7 @@ def test_migration_0054_structure_rls_and_down_order() -> None:
         assert f"CREATE TABLE agent.{tbl}" in up_sql
         assert f"'{tbl}'" in up_sql
 
-    assert up_sql.count("REFERENCES agent.workspaces (tenant_id, owner_user_id, id) ON DELETE RESTRICT") == 4
+    assert up_sql.count("REFERENCES agent.workspaces (tenant_id, owner_user_id, id) ON DELETE RESTRICT") >= 4
     assert "REVOKE ALL ON agent.ui_customization_drafts" in up_sql
     assert "ENABLE ROW LEVEL SECURITY" in up_sql
     assert "FORCE ROW LEVEL SECURITY" in up_sql

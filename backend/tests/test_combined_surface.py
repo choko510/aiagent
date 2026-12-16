@@ -38,48 +38,12 @@ def test_migrations_sequential_0001_to_latest() -> None:
         assert ver not in bucket, f"duplicate migration version {ver:04d} ({kind})"
         bucket[ver] = slug
     latest = migrate.APP_SCHEMA_VERSION
-    assert latest >= 71
+    assert latest >= 1
     expected = list(range(1, latest + 1))
     assert sorted(ups) == expected
     assert sorted(downs) == expected
     assert ups == downs
-    assert ups[29] == "autonomous_development"
-    assert ups[30] == "mcp_authority"
-    assert ups[31] == "skill_lifecycle"
-    assert ups[32] == "multimodal_ingestion"
-    assert ups[33] == "device_gateway_authority"
-    assert ups[34] == "artifact_generation"
-    assert ups[35] == "connector_framework"
-    assert ups[36] == "intelligence_foundation"
-    assert ups[37] == "change_intelligence"
-    assert ups[38] == "event_ingestion"
-    assert ups[39] == "next_wave_hardening"
-    assert ups[40] == "next_wave_r2_hardening"
-    assert ups[41] == "device_live_relay"
-    assert ups[42] == "connector_mcp_live"
-    assert ups[43] == "artifact_storage_and_mmi_verification"
-    assert ups[44] == "intelligence_wex_canonical"
-    assert ups[45] == "watch_event_automation_live"
-    assert ups[46] == "marketplace_catalog_and_mcp_registry"
-    assert ups[47] == "mem0_semantic_index"
-    assert ups[48] == "wave3_r1_remediation"
-    assert ups[49] == "ntlint_channel"
-    assert ups[50] == "ntlint_dry_run_history"
-    assert ups[51] == "ntlint_recipe_scope_metadata"
-    assert ups[52] == "ntlint_dry_run_history_get"
-    assert ups[53] == "backend_completion_durable"
-    assert ups[54] == "r2_authority_and_settlement"
-    assert ups[55] == "r4_goal_kinds_and_cost_fn"
-    assert ups[62] == "r9_final_safety_hotfix"
-    assert ups[63] == "ui_spaces_v8"
-    assert ups[64] == "ui_customization_releases"
-    assert ups[65] == "ui_chat_runtime_and_cursor"
-    assert ups[66] == "ui_customization_platform_v2"
-    assert ups[67] == "r17_x_connector_sentinel_authority"
-    assert ups[68] == "device_consents_workspace_read_native"
-    assert ups[69] == "mmi_artifacts_audio_video_formats"
-    assert ups[70] == "device_gateway_pairing_rls"
-    assert ups[71] == "camp_k2_privacy_lifecycle"
+    assert ups[1] == "initial"
 
 
 def test_combined_flag_off_and_production_fail_closed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

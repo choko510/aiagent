@@ -1797,10 +1797,6 @@ def test_hotfix_item1_compose_files_enforce_directory_mount_only() -> None:
     assert "AIAGENT_ISOLATION_HOST_FILE" not in e2e_compose
     assert "${AIAGENT_ATTESTATION_HOST_DIR:-./attestation}:/run/aiagent/attestation:ro" in e2e_compose
 
-    kvm_compose = (compose_dir / "compose.kvm-legacy.yaml").read_text(encoding="utf-8")
-    assert kvm_compose.count('AIAGENT_ATTESTATION_DIR: ""') == 6
-    assert kvm_compose.count("AIAGENT_ISOLATION_ATTESTATION_FILE: /run/aiagent/isolation.json") == 6
-
 
 def test_hotfix_item2_all_four_bindings_and_restart_safe_anti_rollback(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch

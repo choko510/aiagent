@@ -1632,8 +1632,8 @@ def test_r16_04_production_profile_forbids_silent_in_memory_fallback_and_0072_sq
 
     # Verify migration 0072 SQL contains all required tables, FORCE RLS, and constraints
     repo_root = Path(__file__).resolve().parents[2]
-    up_sql = (repo_root / "backend/migrations/0073_camp_g_canonical_evidence.up.sql").read_text(encoding="utf-8")
-    down_sql = (repo_root / "backend/migrations/0073_camp_g_canonical_evidence.down.sql").read_text(encoding="utf-8")
+    up_sql = (repo_root / "backend/migrations/0001_initial.up.sql").read_text(encoding="utf-8")
+    down_sql = (repo_root / "backend/migrations/0001_initial.down.sql").read_text(encoding="utf-8")
     for tbl in (
         "canonical_observations",
         "canonical_evidence",

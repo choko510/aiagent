@@ -18,7 +18,7 @@ on:
       - "backend/device_gateway/**"
       - "backend/packages/api/src/aiagent_api/**"
       - "backend/packages/gateways/src/aiagent_gateways/**"
-      - "docs/10-infrastructure/docker-first/**"
+      - "docs/operations/**"
       - ".github/workflows/docker-first-ci.yml"
       - ".github/ci/docker-first-images.hcl"
   workflow_dispatch:
@@ -149,14 +149,13 @@ jobs:
           cp deploy/compose/egress.json.example deploy/compose/egress.json
           mkdir -p deploy/compose/attestation
           touch deploy/compose/isolation.json
-      - name: Validate Compose profiles (Production, Core 2G, Standard 4G, Expanded 8G, Legacy KVM, Dev, Prod-E2E, ASR)
+      - name: Validate Compose profiles (Production, Core 2G, Standard 4G, Expanded 8G, Dev, Prod-E2E, ASR)
         working-directory: deploy/compose
         run: |
           docker compose -f compose.yaml config --quiet
           docker compose -f compose.yaml -f compose.core-2g.yaml config --quiet
           docker compose -f compose.yaml -f compose.standard-4g.yaml config --quiet
           docker compose -f compose.yaml -f compose.expanded-8g.yaml config --quiet
-          docker compose -f compose.yaml -f compose.kvm-legacy.yaml config --quiet
           docker compose -f compose.yaml -f compose.dev.yaml config --quiet
           docker compose -f compose.yaml -f compose.core-2g.yaml -f compose.prod-e2e.test.yaml config --quiet
           docker compose -f compose.yaml -f compose.core-2g.yaml -f compose.edge-l7.yaml config --quiet

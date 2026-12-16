@@ -1271,7 +1271,7 @@ def main_model() -> None:
             raise config.ConfigError("AIAGENT_MCP_ENABLED=1 requires MCP_ADAPTER_ENABLED=1")
         mcp_authority = PostgresMcpAuthority(db, require_core_run=True)
         if not mcp_authority.schema_ready():
-            raise config.ConfigError("AIAGENT_MCP_ENABLED=1 requires applied 0030_mcp_authority migration")
+            raise config.ConfigError("AIAGENT_MCP_ENABLED=1 requires applied 0001_initial (MCP authority) migration")
     embedding_providers = load_embedding_providers_from_env()
     gw = ModelGateway(  # type: ignore[arg-type]
         db,
