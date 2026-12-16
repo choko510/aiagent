@@ -2,7 +2,7 @@
 
 - **Final Verdict**: `WAVE5_CODE_ACCEPTED_WITH_EXTERNAL_GATES`
 - **Repository**: `choko510/aiagent-md`
-- **Integration Branch & Draft PR**: `integration/wave5-client-product-closure` (Draft PR `#196`, targeting `main`; NOT merged to `main`)
+- **Integration Branch & PR**: `integration/wave5-client-product-closure` (PR `#196`, merged to `main` at `49796e7c35ec123d1d185898baae9b9f182395dd`; followed by CAMP-F / R16 PR `#201` merged to `main` at `ddcfd84cd5f3db95c61830fa1061ce90d78c029d`)
 - **Main Baseline SHA**: `829f3d39fa65a1ff90816f5837da09481a14b831` (schema v80)
 - **Frozen Wave 5 Baseline SHA**: `3d795685f589354a4a522ef2e587324d80e41561`
 - **Final Code SHA**: `394c8f76a209073d65a95a9886d59b8cfa695159`

@@ -4,20 +4,24 @@
     "allowed": false,
     "reason": "ARTGEN_PRODUCTION_DISABLED",
     "profile": "production",
-    "category": "unimplemented_or_pending_campaign",
+    "category": "gated_by_contract",
     "unmetGates": [
-      "camp_g_sandbox_and_qa_closure"
+      "artifact_gen_enabled",
+      "isolated_worker_attested"
     ],
     "ownerCampaign": "CAMP-G"
   },
   {
     "featureId": "browser_live_observe",
     "allowed": false,
-    "reason": "BROWSER_LIVE_OBSERVE_PRODUCTION_DISABLED",
+    "reason": "BROWSER_LIVE_OBSERVE_DISABLED",
     "profile": "production",
-    "category": "unimplemented_or_pending_campaign",
+    "category": "gated_by_contract",
     "unmetGates": [
-      "camp_d_browser_isolation_closure"
+      "live_observe_enabled",
+      "egress_proxy_configured",
+      "tool_gateway_rpc_key_valid",
+      "allowed_origins_configured"
     ],
     "ownerCampaign": "CAMP-D"
   },
@@ -37,9 +41,12 @@
     "allowed": false,
     "reason": "CONNECTORS_PRODUCTION_DISABLED",
     "profile": "production",
-    "category": "unimplemented_or_pending_campaign",
+    "category": "gated_by_contract",
     "unmetGates": [
-      "camp_f_connector_hardening"
+      "connectors_enabled",
+      "production_provider_allowlist_configured",
+      "vault_keyring_ready",
+      "sentinel_egress_configured"
     ],
     "ownerCampaign": "CAMP-F"
   },
@@ -133,9 +140,9 @@
     "allowed": false,
     "reason": "MCP_VAULT_PRODUCTION_DISABLED",
     "profile": "production",
-    "category": "unimplemented_or_pending_campaign",
+    "category": "gated_by_contract",
     "unmetGates": [
-      "camp_f_mcp_vault_closure"
+      "mcp_vault_production_enabled"
     ],
     "ownerCampaign": "CAMP-F"
   },
@@ -195,11 +202,13 @@
   {
     "featureId": "web_extraction",
     "allowed": false,
-    "reason": "WEB_EXTRACTION_PRODUCTION_DISABLED",
+    "reason": "WEB_EXTRACTION_DISABLED",
     "profile": "production",
-    "category": "unimplemented_or_pending_campaign",
+    "category": "gated_by_contract",
     "unmetGates": [
-      "camp_d_web_extraction_closure"
+      "web_extraction_enabled",
+      "artifact_encryption_key_ring",
+      "sentinel_egress_proxy"
     ],
     "ownerCampaign": "CAMP-D"
   },
