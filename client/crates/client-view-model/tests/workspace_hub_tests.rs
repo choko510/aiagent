@@ -229,3 +229,117 @@ fn enforces_zero_fake_success_platform_constraints_and_no_internal_admin_routes(
         }
     );
 }
+
+#[test]
+fn b_aud_06_desktop_non_windows_rejects_local_device_execution() {
+    assert!(!WorkspacePlatform::DesktopNonWindows.supports_local_device_execution());
+    let vm = WorkspaceHubViewModel::project(
+        sample_input(WorkspaceHubSection::DevelopmentExecution),
+        WorkspacePlatform::DesktopNonWindows,
+        WorkspaceLocale::En,
+    );
+    assert!(
+        !vm.development_execution
+            .device_execution
+            .local_execution_allowed
+    );
+    assert_ne!(
+        vm.development_execution.device_execution.execution_target,
+        ExecutionTargetKind::LocalWindowsDevice
+    );
+    let err = WorkspaceHubAction::ExecuteApprovedTask {
+        target: ExecutionTargetKind::LocalWindowsDevice,
+        device_id: Some("dev-1".to_string()),
+        task_summary: "Local check".to_string(),
+    }
+    .canonical_public_route(WorkspacePlatform::DesktopNonWindows)
+    .unwrap_err();
+    assert!(matches!(
+        err,
+        WorkspaceActionError::PlatformConstraintViolation { .. }
+    ));
+}
+
+#[test]
+fn b_aud_07_feedback_correction_payload_matches_backend_feedback_record_in() {
+    let spec = WorkspaceHubAction::SubmitFeedbackCorrection {
+        target_run_id: "run-42".to_string(),
+        correction_summary: "Always format dates as YYYY-MM-DD".to_string(),
+    }
+    .canonical_public_route(WorkspacePlatform::Web)
+    .expect("feedback route");
+    assert_eq!(spec.method, "POST");
+    assert_eq!(spec.path, "/v1/feedback-learning");
+    let body: serde_json::Value =
+        serde_json::from_str(spec.body_json.as_deref().expect("body_json")).expect("valid json");
+    assert_eq!(body["key"], "run_correction.run-42");
+    assert_eq!(body["intent"], "correction");
+    assert_eq!(body["scope"], "task");
+    assert_eq!(body["scope_id"], "run-42");
+    assert_eq!(
+        body["value"]["correctionSummary"],
+        "Always format dates as YYYY-MM-DD"
+    );
+}
+
+#[test]
+fn b_aud_02_and_08_accessible_html_emits_aria_linkage_locale_toggle_and_all_domain_actions() {
+    for section in WorkspaceHubSection::all() {
+        let vm = WorkspaceHubViewModel::project(
+            sample_input(section),
+            WorkspacePlatform::Web,
+            WorkspaceLocale::Ja,
+        );
+        let html = vm.render_accessible_html();
+        let sec = section.as_str();
+        assert!(html.contains(&format!("id=\"v8-hub-tab-{sec}\"")));
+        assert!(html.contains(&format!("aria-controls=\"v8-hub-panel-{sec}\"")));
+        assert!(html.contains(&format!("id=\"v8-hub-panel-{sec}\"")));
+        assert!(html.contains(&format!("aria-labelledby=\"v8-hub-tab-{sec}\"")));
+        assert!(html.contains("data-workspace-hub-locale=\"ja\""));
+        assert!(html.contains("data-workspace-hub-locale=\"en\""));
+        assert!(!html.contains("<script"));
+    }
+
+    let autonomy_html = WorkspaceHubViewModel::project(
+        sample_input(WorkspaceHubSection::Autonomy),
+        WorkspacePlatform::Web,
+        WorkspaceLocale::En,
+    )
+    .render_accessible_html();
+    assert!(autonomy_html.contains("data-workspace-hub-action=\"pause_goal\""));
+    assert!(autonomy_html.contains("data-workspace-hub-action=\"cancel_goal\""));
+    assert!(autonomy_html.contains("data-workspace-hub-action=\"pause_watch\""));
+    assert!(autonomy_html.contains("data-workspace-hub-action=\"ack_notification_digest\""));
+
+    let mem_html = WorkspaceHubViewModel::project(
+        sample_input(WorkspaceHubSection::MemoryPrivacy),
+        WorkspacePlatform::Web,
+        WorkspaceLocale::En,
+    )
+    .render_accessible_html();
+    assert!(mem_html.contains("data-workspace-hub-action=\"submit_feedback_correction\""));
+    assert!(mem_html.contains("data-workspace-hub-action=\"approve_memory_consent\""));
+    assert!(mem_html.contains("data-workspace-hub-action=\"reject_memory_consent\""));
+    assert!(mem_html.contains("data-workspace-hub-action=\"request_dsar_export\""));
+    assert!(mem_html.contains("data-workspace-hub-action=\"request_privacy_erasure\""));
+
+    let int_html = WorkspaceHubViewModel::project(
+        sample_input(WorkspaceHubSection::Integrations),
+        WorkspacePlatform::Web,
+        WorkspaceLocale::En,
+    )
+    .render_accessible_html();
+    assert!(int_html.contains("data-workspace-hub-action=\"start_telegram_link\""));
+    assert!(int_html.contains("data-workspace-hub-action=\"reconnect_connector\""));
+
+    let dev_html = WorkspaceHubViewModel::project(
+        sample_input(WorkspaceHubSection::DevelopmentExecution),
+        WorkspacePlatform::Web,
+        WorkspaceLocale::En,
+    )
+    .render_accessible_html();
+    assert!(dev_html.contains("data-workspace-hub-action=\"run_dev_cycle\""));
+    assert!(dev_html.contains("data-workspace-hub-action=\"execute_approved_task\""));
+    assert!(dev_html.contains("data-workspace-hub-action=\"handoff_artifact\""));
+}

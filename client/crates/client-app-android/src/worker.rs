@@ -289,6 +289,11 @@ pub enum WorkerCommand {
         session_epoch: u64,
         identity: TransportIdentityEnvelope,
     },
+    WorkspaceHubHttpRequest {
+        session_epoch: u64,
+        identity: TransportIdentityEnvelope,
+        request: client_mobile_shell::MobileParityTransportRequest,
+    },
     CreateWatch {
         session_epoch: u64,
         identity: TransportIdentityEnvelope,
@@ -544,6 +549,13 @@ pub enum WorkerEvent {
         identity: TransportIdentityEnvelope,
         watch_ids: Vec<String>,
     },
+    WorkspaceHubHttpResponse {
+        session_epoch: u64,
+        identity: TransportIdentityEnvelope,
+        request_kind: String,
+        status: u16,
+        body: String,
+    },
     WatchMutated {
         session_epoch: u64,
         identity: TransportIdentityEnvelope,
@@ -706,6 +718,7 @@ impl WorkerEvent {
             | Self::NotesLoaded { identity, .. }
             | Self::NoteMutated { identity, .. }
             | Self::WatchesLoaded { identity, .. }
+            | Self::WorkspaceHubHttpResponse { identity, .. }
             | Self::WatchMutated { identity, .. }
             | Self::ActivityRefreshed { identity, .. }
             | Self::ApprovalSettled { identity, .. }
@@ -2043,6 +2056,47 @@ fn run_worker_loop(cmd_rx: Receiver<WorkerCommand>, evt_tx: Sender<WorkerEvent>)
                         "delete_note",
                         err.to_string(),
                     ),
+                }
+            }
+            WorkerCommand::WorkspaceHubHttpRequest {
+                session_epoch,
+                identity,
+                request,
+            } => {
+                let Some(ref prod) = client else {
+                    emit_transport_err(
+                        &evt_tx,
+                        session_epoch,
+                        identity,
+                        &request.request_kind,
+                        "backend_origin_not_configured",
+                    );
+                    continue;
+                };
+                match prod.execute_workspace_hub_request(
+                    &request.method,
+                    &request.path,
+                    request.body_json.as_deref(),
+                    request.idempotency_key.as_deref(),
+                ) {
+                    Ok((status, body)) => {
+                        let _ = evt_tx.send(WorkerEvent::WorkspaceHubHttpResponse {
+                            session_epoch,
+                            identity,
+                            request_kind: request.request_kind,
+                            status,
+                            body,
+                        });
+                    }
+                    Err(err) => {
+                        let _ = evt_tx.send(WorkerEvent::WorkspaceHubHttpResponse {
+                            session_epoch,
+                            identity,
+                            request_kind: request.request_kind,
+                            status: 0,
+                            body: err.to_string(),
+                        });
+                    }
                 }
             }
             WorkerCommand::ListWatches {
@@ -3856,4 +3910,43 @@ fn now_unix_ms() -> u64 {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_millis() as u64)
         .unwrap_or(0)
+}
+
+/// Executes a queued Customization Platform 2.0 HTTP request (`GET`/`POST`/`PUT`/`DELETE`)
+/// against `/v1/ui/v2/*` via `CustomizationV2HttpClient` (C-P0-01 / C-P0-02).
+pub fn execute_v2_transport_request(
+    origin: ProductOrigin,
+    credentials: AuthCredentials,
+    req: &crate::AndroidV2TransportRequest,
+) -> crate::AndroidV2TransportResponse {
+    let client = match client_transport::customization_v2::CustomizationV2HttpClient::new(
+        ProductClientConfig::new(origin, credentials.clone()),
+        credentials,
+    ) {
+        Ok(c) => c,
+        Err(err) => {
+            return crate::AndroidV2TransportResponse {
+                request_id: req.request_id.clone(),
+                status: 0,
+                body_json: serde_json::json!({ "error": err.to_string() }).to_string(),
+            };
+        }
+    };
+    match client.execute_raw_v2_request(
+        &req.method,
+        &req.path,
+        req.body_json.as_deref(),
+        req.idempotency_key.as_deref(),
+    ) {
+        Ok((status, body_json)) => crate::AndroidV2TransportResponse {
+            request_id: req.request_id.clone(),
+            status,
+            body_json,
+        },
+        Err(err) => crate::AndroidV2TransportResponse {
+            request_id: req.request_id.clone(),
+            status: 0,
+            body_json: serde_json::json!({ "error": err.to_string() }).to_string(),
+        },
+    }
 }

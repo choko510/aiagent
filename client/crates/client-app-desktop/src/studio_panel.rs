@@ -1040,6 +1040,18 @@ pub struct StudioV2Draft {
 
 /// Non-blocking Platform 2.0 backend command dispatched from the Desktop egui UI thread
 /// onto the background `ProductBridge` worker thread (`mpsc` channel).
+/// OS platform identifier sent to `/v1/ui/v2/devices/sync` (valid: windows|web|android|ios).
+pub const DESKTOP_SYNC_OS_PLATFORM: &str = "windows";
+/// Runtime platform identifier sent to `/v1/ui/v2/compose/preview` (valid: desktop_egui|web_wasm_dom|android|ios).
+pub const DESKTOP_COMPOSE_RUNTIME_PLATFORM: &str = "desktop_egui";
+
+/// Pending forced-uninstall confirmation state after a 409 `EXTENSION_HAS_DEPENDENTS` response.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PendingForceUninstall {
+    pub extension_id: String,
+    pub dependents: Vec<String>,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 #[allow(clippy::large_enum_variant)]
 pub enum StudioV2Command {
@@ -1150,6 +1162,45 @@ pub enum StudioV2Command {
     ComposePreview {
         release_id: String,
         platform: String,
+    },
+    ListReferenceExtensions,
+    ListReleases {
+        extension_id: Option<String>,
+    },
+    CreateRelease {
+        payload: serde_json::Value,
+        idempotency_key: String,
+    },
+    KvList {
+        extension_id: String,
+    },
+    KvGet {
+        extension_id: String,
+        key: String,
+    },
+    KvPut {
+        extension_id: String,
+        key: String,
+        value: serde_json::Value,
+        expected_revision: Option<u64>,
+        idempotency_key: String,
+    },
+    KvDelete {
+        extension_id: String,
+        key: String,
+        idempotency_key: String,
+    },
+    PublishMarketplace {
+        release_id: String,
+        visibility: String,
+        license: String,
+        idempotency_key: String,
+    },
+    ReconcileCapabilities {
+        extension_id: String,
+        operation_id: Option<String>,
+        idempotency_key: String,
+        mark_not_executed_if_absent: bool,
     },
 }
 
@@ -1496,7 +1547,7 @@ pub fn execute_studio_v2_command(
         } => {
             let req = DeviceSyncV2Request {
                 device_id: device_id.clone(),
-                platform: "desktop_egui".to_string(),
+                platform: DESKTOP_SYNC_OS_PLATFORM.to_string(),
                 applied_config_revision: *applied_config_revision,
                 applied_revocation_epoch: *applied_revocation_epoch,
                 applied_snapshot_id: None,
@@ -1774,15 +1825,225 @@ pub fn execute_studio_v2_command(
                 release_ids: vec![release_id.clone()],
                 exclusive_owners: BTreeMap::new(),
             };
-            client
-                .compose_preview(&req)
-                .map(|payload| StudioV2CommandOutcome {
-                    operation: "compose.preview".to_string(),
-                    payload,
-                    confirmation_generation: None,
-                    operation_id: None,
-                })
-                .map_err(|e| e.to_string())
+            let runtime_cmd = client_runtime::studio::StudioV2RuntimeCommand::ComposePreview(req);
+            match client_runtime::studio::execute_studio_v2_runtime_command(client, &runtime_cmd)
+                .map_err(|e| e.to_string())?
+            {
+                client_runtime::studio::StudioV2RuntimeOutcome::Json(payload) => {
+                    Ok(StudioV2CommandOutcome {
+                        operation: "compose.preview".to_string(),
+                        payload,
+                        confirmation_generation: None,
+                        operation_id: None,
+                    })
+                }
+                _ => Err("unexpected outcome for compose.preview".to_string()),
+            }
+        }
+        StudioV2Command::ListReferenceExtensions => {
+            let runtime_cmd =
+                client_runtime::studio::StudioV2RuntimeCommand::ListReferenceExtensions;
+            match client_runtime::studio::execute_studio_v2_runtime_command(client, &runtime_cmd)
+                .map_err(|e| e.to_string())?
+            {
+                client_runtime::studio::StudioV2RuntimeOutcome::Json(payload) => {
+                    Ok(StudioV2CommandOutcome {
+                        operation: "reference.extensions".to_string(),
+                        payload,
+                        confirmation_generation: None,
+                        operation_id: None,
+                    })
+                }
+                _ => Err("unexpected outcome for reference.extensions".to_string()),
+            }
+        }
+        StudioV2Command::ListReleases { extension_id } => {
+            let runtime_cmd = client_runtime::studio::StudioV2RuntimeCommand::ListReleases {
+                extension_id: extension_id.clone(),
+            };
+            match client_runtime::studio::execute_studio_v2_runtime_command(client, &runtime_cmd)
+                .map_err(|e| e.to_string())?
+            {
+                client_runtime::studio::StudioV2RuntimeOutcome::Json(payload) => {
+                    Ok(StudioV2CommandOutcome {
+                        operation: "releases.list".to_string(),
+                        payload,
+                        confirmation_generation: None,
+                        operation_id: None,
+                    })
+                }
+                _ => Err("unexpected outcome for releases.list".to_string()),
+            }
+        }
+        StudioV2Command::CreateRelease {
+            payload,
+            idempotency_key,
+        } => {
+            let runtime_cmd = client_runtime::studio::StudioV2RuntimeCommand::CreateRelease {
+                payload: payload.clone(),
+                idempotency_key: Some(idempotency_key.clone()),
+            };
+            match client_runtime::studio::execute_studio_v2_runtime_command(client, &runtime_cmd)
+                .map_err(|e| e.to_string())?
+            {
+                client_runtime::studio::StudioV2RuntimeOutcome::Json(resp) => {
+                    Ok(StudioV2CommandOutcome {
+                        operation: "releases.create".to_string(),
+                        payload: resp,
+                        confirmation_generation: None,
+                        operation_id: Some(idempotency_key.clone()),
+                    })
+                }
+                _ => Err("unexpected outcome for releases.create".to_string()),
+            }
+        }
+        StudioV2Command::KvList { extension_id } => {
+            let runtime_cmd = client_runtime::studio::StudioV2RuntimeCommand::KvList {
+                extension_id: extension_id.clone(),
+            };
+            match client_runtime::studio::execute_studio_v2_runtime_command(client, &runtime_cmd)
+                .map_err(|e| e.to_string())?
+            {
+                client_runtime::studio::StudioV2RuntimeOutcome::Json(payload) => {
+                    Ok(StudioV2CommandOutcome {
+                        operation: "kv.list".to_string(),
+                        payload,
+                        confirmation_generation: None,
+                        operation_id: None,
+                    })
+                }
+                _ => Err("unexpected outcome for kv.list".to_string()),
+            }
+        }
+        StudioV2Command::KvGet { extension_id, key } => {
+            let runtime_cmd = client_runtime::studio::StudioV2RuntimeCommand::KvGet {
+                extension_id: extension_id.clone(),
+                key: key.clone(),
+            };
+            match client_runtime::studio::execute_studio_v2_runtime_command(client, &runtime_cmd)
+                .map_err(|e| e.to_string())?
+            {
+                client_runtime::studio::StudioV2RuntimeOutcome::Json(payload) => {
+                    Ok(StudioV2CommandOutcome {
+                        operation: "kv.get".to_string(),
+                        payload,
+                        confirmation_generation: None,
+                        operation_id: None,
+                    })
+                }
+                _ => Err("unexpected outcome for kv.get".to_string()),
+            }
+        }
+        StudioV2Command::KvPut {
+            extension_id,
+            key,
+            value,
+            expected_revision,
+            idempotency_key,
+        } => {
+            let runtime_cmd = client_runtime::studio::StudioV2RuntimeCommand::KvPut {
+                extension_id: extension_id.clone(),
+                key: key.clone(),
+                req: client_transport::customization_v2::ExtensionStoragePutRequest {
+                    value: value.clone(),
+                    expected_revision: *expected_revision,
+                },
+                idempotency_key: Some(idempotency_key.clone()),
+            };
+            match client_runtime::studio::execute_studio_v2_runtime_command(client, &runtime_cmd)
+                .map_err(|e| e.to_string())?
+            {
+                client_runtime::studio::StudioV2RuntimeOutcome::Json(payload) => {
+                    Ok(StudioV2CommandOutcome {
+                        operation: "kv.put".to_string(),
+                        payload,
+                        confirmation_generation: None,
+                        operation_id: Some(idempotency_key.clone()),
+                    })
+                }
+                _ => Err("unexpected outcome for kv.put".to_string()),
+            }
+        }
+        StudioV2Command::KvDelete {
+            extension_id,
+            key,
+            idempotency_key,
+        } => {
+            let runtime_cmd = client_runtime::studio::StudioV2RuntimeCommand::KvDelete {
+                extension_id: extension_id.clone(),
+                key: key.clone(),
+                idempotency_key: Some(idempotency_key.clone()),
+            };
+            match client_runtime::studio::execute_studio_v2_runtime_command(client, &runtime_cmd)
+                .map_err(|e| e.to_string())?
+            {
+                client_runtime::studio::StudioV2RuntimeOutcome::Json(payload) => {
+                    Ok(StudioV2CommandOutcome {
+                        operation: "kv.delete".to_string(),
+                        payload,
+                        confirmation_generation: None,
+                        operation_id: Some(idempotency_key.clone()),
+                    })
+                }
+                _ => Err("unexpected outcome for kv.delete".to_string()),
+            }
+        }
+        StudioV2Command::PublishMarketplace {
+            release_id,
+            visibility,
+            license,
+            idempotency_key,
+        } => {
+            let runtime_cmd = client_runtime::studio::StudioV2RuntimeCommand::MarketplacePublish {
+                req: client_transport::customization_v2::MarketplacePublishV2Request {
+                    release_id: release_id.clone(),
+                    visibility: visibility.clone(),
+                    license: license.clone(),
+                },
+                idempotency_key: Some(idempotency_key.clone()),
+            };
+            match client_runtime::studio::execute_studio_v2_runtime_command(client, &runtime_cmd)
+                .map_err(|e| e.to_string())?
+            {
+                client_runtime::studio::StudioV2RuntimeOutcome::Json(payload) => {
+                    Ok(StudioV2CommandOutcome {
+                        operation: "marketplace.publish".to_string(),
+                        payload,
+                        confirmation_generation: None,
+                        operation_id: Some(idempotency_key.clone()),
+                    })
+                }
+                _ => Err("unexpected outcome for marketplace.publish".to_string()),
+            }
+        }
+        StudioV2Command::ReconcileCapabilities {
+            extension_id,
+            operation_id,
+            idempotency_key,
+            mark_not_executed_if_absent,
+        } => {
+            let runtime_cmd = client_runtime::studio::StudioV2RuntimeCommand::CapabilityReconcile {
+                req: client_transport::customization_v2::CapabilityReconcileV2Request {
+                    extension_id: extension_id.clone(),
+                    operation_id: operation_id.clone(),
+                    idempotency_key: Some(idempotency_key.clone()),
+                    mark_not_executed_if_absent: *mark_not_executed_if_absent,
+                },
+                idempotency_key: Some(idempotency_key.clone()),
+            };
+            match client_runtime::studio::execute_studio_v2_runtime_command(client, &runtime_cmd)
+                .map_err(|e| e.to_string())?
+            {
+                client_runtime::studio::StudioV2RuntimeOutcome::Json(payload) => {
+                    Ok(StudioV2CommandOutcome {
+                        operation: "capability.reconcile".to_string(),
+                        payload,
+                        confirmation_generation: None,
+                        operation_id: Some(idempotency_key.clone()),
+                    })
+                }
+                _ => Err("unexpected outcome for capability.reconcile".to_string()),
+            }
         }
     }
 }
@@ -1837,6 +2098,19 @@ pub struct DesktopStudioV2Controller {
         String,
         BTreeMap<client_ui_model::MessageExtensionScopeKey, BTreeMap<String, serde_json::Value>>,
     >,
+    pub pending_force_uninstall: Option<PendingForceUninstall>,
+    pub last_uninstall_extension_id: Option<String>,
+    pub rollback_confirm_dialog_open: bool,
+    pub rollback_confirm_reauth_checked: bool,
+    pub kv_extension_id_input: String,
+    pub kv_key_input: String,
+    pub kv_value_input: String,
+    pub last_kv_entries_json: Option<String>,
+    pub publish_visibility_input: String,
+    pub publish_license_input: String,
+    pub receipt_operation_key_input: String,
+    pub receipt_extension_id_input: String,
+    pub create_release_json_input: String,
 }
 
 impl Default for DesktopStudioV2Controller {
@@ -1895,6 +2169,19 @@ impl DesktopStudioV2Controller {
             confirmation_guard: client_core::PendingConfirmationState::default(),
             extension_data_models: BTreeMap::new(),
             message_scoped_bindings: BTreeMap::new(),
+            pending_force_uninstall: None,
+            last_uninstall_extension_id: None,
+            rollback_confirm_dialog_open: false,
+            rollback_confirm_reauth_checked: false,
+            kv_extension_id_input: String::new(),
+            kv_key_input: String::new(),
+            kv_value_input: String::new(),
+            last_kv_entries_json: None,
+            publish_visibility_input: "workspace".to_string(),
+            publish_license_input: "MIT".to_string(),
+            receipt_operation_key_input: String::new(),
+            receipt_extension_id_input: String::new(),
+            create_release_json_input: String::new(),
         };
         ctrl.recompose();
         ctrl.record_healthy_lkg();
@@ -2534,14 +2821,59 @@ impl DesktopStudioV2Controller {
             return;
         }
         if outcome.operation == "release.import" {
-            let rid = payload
+            let release_obj = payload.get("release").unwrap_or(payload);
+            let rid = release_obj
                 .get("releaseId")
-                .or_else(|| payload.get("id"))
+                .or_else(|| release_obj.get("id"))
+                .or_else(|| payload.get("releaseId"))
                 .and_then(serde_json::Value::as_str)
                 .unwrap_or("imported");
+            if rid != "imported" && !rid.is_empty() {
+                self.active_draft_release_id = Some(rid.to_string());
+            }
+            if let Some(sha) = release_obj
+                .get("artifactSha256")
+                .or_else(|| payload.get("artifactSha256"))
+                .and_then(serde_json::Value::as_str)
+                .filter(|s| !s.is_empty())
+            {
+                self.expected_base_artifact_sha256 = sha.to_string();
+            }
             self.status_message = Some(format!(
                 "Imported signed bundle ({rid}) / 署名済みバンドルをインポートしました"
             ));
+            return;
+        }
+        if matches!(
+            outcome.operation.as_str(),
+            "kv.list" | "kv.get" | "kv.put" | "kv.delete"
+        ) {
+            self.last_kv_entries_json =
+                Some(serde_json::to_string_pretty(payload).unwrap_or_else(|_| payload.to_string()));
+            self.status_message = Some(format!("Completed {} / KV操作完了", outcome.operation));
+            return;
+        }
+        if matches!(
+            outcome.operation.as_str(),
+            "reference.extensions"
+                | "releases.list"
+                | "releases.create"
+                | "marketplace.publish"
+                | "capability.reconcile"
+        ) {
+            if outcome.operation == "releases.create" {
+                let rel = payload.get("release").unwrap_or(payload);
+                if let Some(rid) = rel.get("releaseId").and_then(serde_json::Value::as_str) {
+                    self.active_draft_release_id = Some(rid.to_string());
+                }
+                if let Some(sha) = rel
+                    .get("artifactSha256")
+                    .and_then(serde_json::Value::as_str)
+                {
+                    self.expected_base_artifact_sha256 = sha.to_string();
+                }
+            }
+            self.status_message = Some(format!("Completed {}", outcome.operation));
             return;
         }
         if outcome.operation == "compose.preview" {
@@ -2561,6 +2893,8 @@ impl DesktopStudioV2Controller {
             return;
         }
         if outcome.operation == "extension.uninstall" {
+            self.pending_force_uninstall = None;
+            self.last_uninstall_extension_id = None;
             if let Some(rev) = payload
                 .get("configRevision")
                 .and_then(serde_json::Value::as_u64)
@@ -3037,6 +3371,44 @@ impl DesktopStudioV2Controller {
                 }
             }
         }
+        if error_message.contains("EXTENSION_HAS_DEPENDENTS") {
+            let mut ext_id = self.last_uninstall_extension_id.clone().unwrap_or_default();
+            let mut dependents: Vec<String> = Vec::new();
+            if let Some(start) = error_message.find('{')
+                && let Ok(parsed) =
+                    serde_json::from_str::<serde_json::Value>(&error_message[start..])
+            {
+                let detail = parsed.get("detail").unwrap_or(&parsed);
+                if let Some(e) = detail
+                    .get("extensionId")
+                    .and_then(serde_json::Value::as_str)
+                    && !e.is_empty()
+                {
+                    ext_id = e.to_string();
+                }
+                if let Some(arr) = detail
+                    .get("dependents")
+                    .and_then(serde_json::Value::as_array)
+                {
+                    dependents = arr
+                        .iter()
+                        .filter_map(serde_json::Value::as_str)
+                        .map(str::to_string)
+                        .collect();
+                }
+            }
+            if !ext_id.is_empty() {
+                self.pending_force_uninstall = Some(PendingForceUninstall {
+                    extension_id: ext_id.clone(),
+                    dependents: dependents.clone(),
+                });
+                self.status_message = Some(format!(
+                    "Uninstall blocked for {ext_id}: dependent extensions [{}]. Confirm Force Uninstall to cascade-disable.",
+                    dependents.join(", ")
+                ));
+                return;
+            }
+        }
         self.status_message = Some(format!("Platform 2.0 request failed: {error_message}"));
     }
 
@@ -3064,17 +3436,8 @@ impl DesktopStudioV2Controller {
         );
         let busy_mgr = self.pending_operation.is_some();
         if protected_events.rollback_lkg_clicked && !busy_mgr {
-            let idem = self.next_idempotency_key("rollback");
-            self.pending_operation = Some("rollback".to_string());
-            telemetry
-                .dispatched_commands
-                .push(StudioV2Command::Rollback {
-                    confirm_reauth: true,
-                    target_revision: None,
-                    expected_config_revision: self.config_revision,
-                    idempotency_key: idem,
-                });
-            telemetry.rollback_performed = true;
+            self.rollback_confirm_dialog_open = true;
+            self.rollback_confirm_reauth_checked = false;
         }
         if protected_events.exit_safe_mode_clicked {
             self.safe_start.in_safe_mode = false;
@@ -3203,6 +3566,7 @@ impl DesktopStudioV2Controller {
             for ext_id in uninstalls {
                 let idem = self.next_idempotency_key("uninstall");
                 self.pending_operation = Some("extension.uninstall".to_string());
+                self.last_uninstall_extension_id = Some(ext_id.clone());
                 telemetry
                     .dispatched_commands
                     .push(StudioV2Command::UninstallExtension {
@@ -3225,19 +3589,73 @@ impl DesktopStudioV2Controller {
                     .dispatched_commands
                     .push(StudioV2Command::ComposePreview {
                         release_id,
-                        platform: "windows".to_string(),
+                        platform: DESKTOP_COMPOSE_RUNTIME_PLATFORM.to_string(),
                     });
+            }
+            if let Some(pending_force) = self.pending_force_uninstall.clone() {
+                ui.group(|ui| {
+                    ui.label(
+                        RichText::new(format!(
+                            "Uninstall blocked (409 EXTENSION_HAS_DEPENDENTS): {} is required by [{}]",
+                            pending_force.extension_id,
+                            pending_force.dependents.join(", ")
+                        ))
+                        .strong(),
+                    );
+                    ui.horizontal(|ui| {
+                        if ui
+                            .add_enabled(
+                                !busy_mgr,
+                                egui::Button::new("Force Uninstall (Cascade Disable) / 強制アンインストール"),
+                            )
+                            .clicked()
+                        {
+                            let idem = self.next_idempotency_key("uninstall_force");
+                            self.pending_operation = Some("extension.uninstall".to_string());
+                            self.last_uninstall_extension_id =
+                                Some(pending_force.extension_id.clone());
+                            self.pending_force_uninstall = None;
+                            telemetry.dispatched_commands.push(
+                                StudioV2Command::UninstallExtension {
+                                    extension_id: pending_force.extension_id.clone(),
+                                    purge_storage: true,
+                                    force: true,
+                                    expected_config_revision: self.config_revision,
+                                    idempotency_key: idem,
+                                },
+                            );
+                        }
+                        if ui.button("Cancel / キャンセル").clicked() {
+                            self.pending_force_uninstall = None;
+                        }
+                    });
+                });
             }
             if let Some(preview_summary) = &self.last_preview_summary {
                 ui.label(RichText::new(preview_summary).small());
             }
-            if let Some(exported) = &self.last_exported_bundle_json {
-                ui.label(
-                    RichText::new(format!(
-                        "Exported bundle ({} bytes) / エクスポート済み",
-                        exported.len()
-                    ))
-                    .small(),
+            if let Some(exported) = self.last_exported_bundle_json.clone() {
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new(format!(
+                            "Exported bundle ({} bytes) / エクスポート済み",
+                            exported.len()
+                        ))
+                        .small(),
+                    );
+                    if ui.button("Copy Export JSON / コピー").clicked() {
+                        ui.ctx().copy_text(exported.clone());
+                        self.status_message = Some(
+                            "Copied exported bundle JSON to clipboard / エクスポートJSONをコピーしました"
+                                .to_string(),
+                        );
+                    }
+                });
+                let mut ro_copy = exported;
+                ui.add(
+                    egui::TextEdit::multiline(&mut ro_copy)
+                        .desired_rows(4)
+                        .interactive(false),
                 );
             }
         });
@@ -3296,6 +3714,7 @@ impl DesktopStudioV2Controller {
                             {
                                 let idem = self.next_idempotency_key("uninstall");
                                 self.pending_operation = Some("extension.uninstall".to_string());
+                                self.last_uninstall_extension_id = Some(pkg.extension_id.clone());
                                 telemetry
                                     .dispatched_commands
                                     .push(StudioV2Command::UninstallExtension {
@@ -3390,17 +3809,8 @@ impl DesktopStudioV2Controller {
                     .add_enabled(!busy_mgr, egui::Button::new("Rollback to LKG"))
                     .clicked()
                 {
-                    let idem = self.next_idempotency_key("rollback");
-                    self.pending_operation = Some("rollback".to_string());
-                    telemetry
-                        .dispatched_commands
-                        .push(StudioV2Command::Rollback {
-                            confirm_reauth: true,
-                            target_revision: None,
-                            expected_config_revision: self.config_revision,
-                            idempotency_key: idem,
-                        });
-                    telemetry.rollback_performed = true;
+                    self.rollback_confirm_dialog_open = true;
+                    self.rollback_confirm_reauth_checked = false;
                 }
                 if ui.button("Run Diagnostic Bisect").clicked() {
                     let outcome = self.run_diagnostic_bisect();
@@ -3414,6 +3824,213 @@ impl DesktopStudioV2Controller {
                     let step = self.start_interactive_bisect();
                     telemetry.last_bisect_summary = Some(format!("{step:?}"));
                 }
+            });
+            if self.rollback_confirm_dialog_open {
+                ui.group(|ui| {
+                    ui.label(
+                        RichText::new("Confirm Rollback to LKG (re-auth required) / LKGロールバック再認証確認")
+                            .strong(),
+                    );
+                    ui.checkbox(
+                        &mut self.rollback_confirm_reauth_checked,
+                        "Confirm re-authentication (confirm_reauth = true)",
+                    );
+                    ui.horizontal(|ui| {
+                        if ui
+                            .add_enabled(
+                                !busy_mgr && self.rollback_confirm_reauth_checked,
+                                egui::Button::new("Confirm Rollback to LKG"),
+                            )
+                            .clicked()
+                        {
+                            let idem = self.next_idempotency_key("rollback");
+                            self.pending_operation = Some("rollback".to_string());
+                            self.rollback_confirm_dialog_open = false;
+                            self.rollback_confirm_reauth_checked = false;
+                            telemetry
+                                .dispatched_commands
+                                .push(StudioV2Command::Rollback {
+                                    confirm_reauth: true,
+                                    target_revision: None,
+                                    expected_config_revision: self.config_revision,
+                                    idempotency_key: idem,
+                                });
+                            telemetry.rollback_performed = true;
+                        }
+                        if ui.button("Cancel Rollback / キャンセル").clicked() {
+                            self.rollback_confirm_dialog_open = false;
+                            self.rollback_confirm_reauth_checked = false;
+                        }
+                    });
+                });
+            }
+            // Platform 2.0 Advanced Controls: KV Storage, Marketplace Publish, Releases, Capability Receipt & Reconcile (C-P0-02)
+            ui.collapsing("Advanced Platform 2.0 Tools (KV / Publish / Releases / Receipts)", |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    if ui
+                        .add_enabled(!busy_mgr, egui::Button::new("List Reference Extensions"))
+                        .clicked()
+                    {
+                        self.pending_operation = Some("reference.extensions".to_string());
+                        telemetry
+                            .dispatched_commands
+                            .push(StudioV2Command::ListReferenceExtensions);
+                    }
+                    if ui
+                        .add_enabled(!busy_mgr, egui::Button::new("List Releases"))
+                        .clicked()
+                    {
+                        self.pending_operation = Some("releases.list".to_string());
+                        telemetry
+                            .dispatched_commands
+                            .push(StudioV2Command::ListReleases { extension_id: None });
+                    }
+                    if let Some(active_rid) = self.active_draft_release_id.clone()
+                        && ui
+                            .add_enabled(!busy_mgr, egui::Button::new("Publish Draft to Marketplace"))
+                            .clicked()
+                    {
+                        let idem = self.next_idempotency_key("marketplace_publish");
+                        self.pending_operation = Some("marketplace.publish".to_string());
+                        telemetry
+                            .dispatched_commands
+                            .push(StudioV2Command::PublishMarketplace {
+                                release_id: active_rid,
+                                visibility: self.publish_visibility_input.clone(),
+                                license: self.publish_license_input.clone(),
+                                idempotency_key: idem,
+                            });
+                    }
+                });
+                ui.horizontal(|ui| {
+                    ui.label("Create Release JSON:");
+                    ui.text_edit_singleline(&mut self.create_release_json_input);
+                    if ui
+                        .add_enabled(
+                            !busy_mgr && !self.create_release_json_input.trim().is_empty(),
+                            egui::Button::new("Create Release"),
+                        )
+                        .clicked()
+                        && let Ok(payload) = serde_json::from_str::<serde_json::Value>(
+                            self.create_release_json_input.trim(),
+                        )
+                    {
+                        let idem = self.next_idempotency_key("releases_create");
+                        self.pending_operation = Some("releases.create".to_string());
+                        telemetry
+                            .dispatched_commands
+                            .push(StudioV2Command::CreateRelease {
+                                payload,
+                                idempotency_key: idem,
+                            });
+                    }
+                });
+                ui.horizontal(|ui| {
+                    ui.label("KV Ext:");
+                    ui.text_edit_singleline(&mut self.kv_extension_id_input);
+                    ui.label("Key:");
+                    ui.text_edit_singleline(&mut self.kv_key_input);
+                    ui.label("Value JSON:");
+                    ui.text_edit_singleline(&mut self.kv_value_input);
+                });
+                ui.horizontal_wrapped(|ui| {
+                    let ext_ok = !self.kv_extension_id_input.trim().is_empty();
+                    let key_ok = ext_ok && !self.kv_key_input.trim().is_empty();
+                    if ui
+                        .add_enabled(!busy_mgr && ext_ok, egui::Button::new("KV List"))
+                        .clicked()
+                    {
+                        self.pending_operation = Some("kv.list".to_string());
+                        telemetry
+                            .dispatched_commands
+                            .push(StudioV2Command::KvList {
+                                extension_id: self.kv_extension_id_input.trim().to_string(),
+                            });
+                    }
+                    if ui
+                        .add_enabled(!busy_mgr && key_ok, egui::Button::new("KV Get"))
+                        .clicked()
+                    {
+                        self.pending_operation = Some("kv.get".to_string());
+                        telemetry
+                            .dispatched_commands
+                            .push(StudioV2Command::KvGet {
+                                extension_id: self.kv_extension_id_input.trim().to_string(),
+                                key: self.kv_key_input.trim().to_string(),
+                            });
+                    }
+                    if ui
+                        .add_enabled(!busy_mgr && key_ok, egui::Button::new("KV Put"))
+                        .clicked()
+                    {
+                        let val = serde_json::from_str::<serde_json::Value>(
+                            self.kv_value_input.trim(),
+                        )
+                        .unwrap_or_else(|_| serde_json::Value::String(self.kv_value_input.clone()));
+                        let idem = self.next_idempotency_key("kv_put");
+                        self.pending_operation = Some("kv.put".to_string());
+                        telemetry
+                            .dispatched_commands
+                            .push(StudioV2Command::KvPut {
+                                extension_id: self.kv_extension_id_input.trim().to_string(),
+                                key: self.kv_key_input.trim().to_string(),
+                                value: val,
+                                expected_revision: None,
+                                idempotency_key: idem,
+                            });
+                    }
+                    if ui
+                        .add_enabled(!busy_mgr && key_ok, egui::Button::new("KV Delete"))
+                        .clicked()
+                    {
+                        let idem = self.next_idempotency_key("kv_delete");
+                        self.pending_operation = Some("kv.delete".to_string());
+                        telemetry
+                            .dispatched_commands
+                            .push(StudioV2Command::KvDelete {
+                                extension_id: self.kv_extension_id_input.trim().to_string(),
+                                key: self.kv_key_input.trim().to_string(),
+                                idempotency_key: idem,
+                            });
+                    }
+                });
+                ui.horizontal(|ui| {
+                    ui.label("Receipt Op Key:");
+                    ui.text_edit_singleline(&mut self.receipt_operation_key_input);
+                    ui.label("Ext:");
+                    ui.text_edit_singleline(&mut self.receipt_extension_id_input);
+                    let rc_ok = !self.receipt_operation_key_input.trim().is_empty()
+                        && !self.receipt_extension_id_input.trim().is_empty();
+                    if ui
+                        .add_enabled(!busy_mgr && rc_ok, egui::Button::new("Fetch Receipt"))
+                        .clicked()
+                    {
+                        self.pending_operation = Some("capability.receipt".to_string());
+                        telemetry
+                            .dispatched_commands
+                            .push(StudioV2Command::FetchCapabilityReceipt {
+                                operation_key: self.receipt_operation_key_input.trim().to_string(),
+                                extension_id: self.receipt_extension_id_input.trim().to_string(),
+                            });
+                    }
+                    if ui
+                        .add_enabled(!busy_mgr && rc_ok, egui::Button::new("Reconcile Capability"))
+                        .clicked()
+                    {
+                        let idem = self.next_idempotency_key("capability_reconcile");
+                        self.pending_operation = Some("capability.reconcile".to_string());
+                        telemetry
+                            .dispatched_commands
+                            .push(StudioV2Command::ReconcileCapabilities {
+                                extension_id: self.receipt_extension_id_input.trim().to_string(),
+                                operation_id: Some(
+                                    self.receipt_operation_key_input.trim().to_string(),
+                                ),
+                                idempotency_key: idem,
+                                mark_not_executed_if_absent: true,
+                            });
+                    }
+                });
             });
             if let Some(BisectSessionStep::PendingProbe {
                 candidate_ids,

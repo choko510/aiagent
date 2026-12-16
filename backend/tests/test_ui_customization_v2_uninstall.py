@@ -411,3 +411,200 @@ def test_postgres_store_uninstall_blocks_on_reverse_dependency() -> None:
     assert exc_info.value.http_status == 409
     assert exc_info.value.code == "EXTENSION_HAS_DEPENDENTS"
     assert exc_info.value.detail["dependents"] == ["ext.dependent"]
+
+
+def test_uninstall_revokes_all_historical_releases_and_blocks_rollback_inmemory() -> None:
+    """C-P1-01: v1.0.0 -> v2.0.0 -> uninstall must revoke BOTH v1.0.0 and v2.0.0 and fail rollback with 410."""
+    client, headers, store, scope = _make_client()
+    m1 = copy.deepcopy(REFERENCE_EXTENSIONS["ext.quick-prompts"])
+    m1["version"] = "1.0.0"
+    rel1, rev1 = _install_extension(client, headers, m1)
+    ext_id = m1["extensionId"]
+
+    # Mark rev1 as LKG so we can also test LKG rollback
+    store.promote_lkg(scope, expected_config_revision=rev1)
+
+    m2 = copy.deepcopy(REFERENCE_EXTENSIONS["ext.quick-prompts"])
+    m2["version"] = "2.0.0"
+    rel2, rev2 = _install_extension(client, headers, m2)
+
+    resp = client.post(
+        f"/v1/ui/v2/extensions/{ext_id}/uninstall",
+        headers=headers,
+        json={"expectedConfigRevision": rev2, "purgeStorage": True},
+    )
+    assert resp.status_code == 200, resp.text
+    revocation_epoch = resp.json()["revocationEpoch"]
+
+    # Both v1.0.0 and v2.0.0 must be REVOKED with the new revocation epoch
+    releases = {r["releaseId"]: r for r in store.list_releases(scope, extension_id=ext_id)}
+    assert releases[rel1["releaseId"]]["status"] == "REVOKED"
+    assert releases[rel2["releaseId"]]["status"] == "REVOKED"
+    assert releases[rel1["releaseId"]].get("revocationEpoch") == revocation_epoch
+    assert releases[rel2["releaseId"]].get("revocationEpoch") == revocation_epoch
+
+    # Rollback to rev=1 must fail closed with 410
+    rb_rev1 = client.post(
+        "/v1/ui/v2/rollback",
+        headers=headers,
+        json={"confirmReauth": True, "targetRevision": rev1},
+    )
+    assert rb_rev1.status_code == 410, rb_rev1.text
+
+    # Rollback to LKG (no targetRevision) must also fail closed with 410
+    rb_lkg = client.post(
+        "/v1/ui/v2/rollback",
+        headers=headers,
+        json={"confirmReauth": True},
+    )
+    assert rb_lkg.status_code == 410, rb_lkg.text
+
+    # Defensive check: even if a historical release were somehow not marked REVOKED,
+    # rollback must fail closed with 410 ROLLBACK_CONTAINS_UNINSTALLED_EXTENSION.
+    ws = store._ws(scope)
+    ws.releases[rel1["releaseId"]]["status"] = "ACTIVE"
+    rb_uninstalled = client.post(
+        "/v1/ui/v2/rollback",
+        headers=headers,
+        json={"confirmReauth": True, "targetRevision": rev1},
+    )
+    assert rb_uninstalled.status_code == 410, rb_uninstalled.text
+    assert rb_uninstalled.json()["detail"]["error"] == "ROLLBACK_CONTAINS_UNINSTALLED_EXTENSION"
+
+
+def test_postgres_store_uninstall_revokes_all_extension_releases_and_rollback_rejects_uninstalled() -> None:
+    """C-P1-01 (Postgres): uninstall updates all non-revoked releases by extension_id; rollback checks installations."""
+    rel1_id = uuid7()
+    rel2_id = uuid7()
+    snap_id = uuid7()
+    executed: list[tuple[str, Any]] = []
+
+    class _PgCur:
+        def __init__(self, *, mode: str) -> None:
+            self._mode = mode
+            self._last_sql = ""
+            self.rowcount = 0
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args: Any) -> None:
+            return None
+
+        def execute(self, sql: str, params: Any = None):
+            self._last_sql = sql
+            executed.append((sql.strip(), params))
+            self.rowcount = 2 if "UPDATE agent.ui_customization_releases" in sql else 1
+            return self
+
+        def fetchone(self) -> dict[str, Any] | None:
+            if "FROM agent.ui_workspace_config_head" in self._last_sql:
+                return {
+                    "config_revision": 2,
+                    "revocation_epoch": 1,
+                    "active_snapshot_id": snap_id,
+                    "lkg_snapshot_id": snap_id,
+                    "host_policy_version": "2.0.0",
+                    "updated_at": None,
+                }
+            if "SELECT extension_id, active_release_id FROM agent.ui_extension_installations" in self._last_sql:
+                return {"extension_id": "ext.quick-prompts", "active_release_id": rel2_id}
+            if "FROM agent.ui_config_snapshots" in self._last_sql and "SELECT" in self._last_sql:
+                return {
+                    "id": snap_id,
+                    "parent_revision": 0,
+                    "config_revision": 1,
+                    "snapshot_sha256": "b" * 64,
+                    "theme_release_id": None,
+                    "theme_sha256": None,
+                    "active_releases_json": [{"extensionId": "ext.quick-prompts", "releaseId": rel1_id}],
+                    "composition_plan_json": {},
+                    "diagnostics_json": [],
+                    "host_policy_version": "2.0.0",
+                    "revocation_epoch": 1,
+                    "status": "ACTIVE",
+                    "is_lkg": True,
+                    "created_at": "2026-12-16T00:00:00Z",
+                    "activated_at": "2026-12-16T00:00:00Z",
+                }
+            if "FROM agent.ui_customization_releases" in self._last_sql and "SELECT" in self._last_sql:
+                status = "REVOKED" if self._mode == "rollback_revoked" else "ACTIVE"
+                return {
+                    "id": rel1_id,
+                    "extension_id": "ext.quick-prompts",
+                    "version": "1.0.0",
+                    "package_kind": "client-ui",
+                    "status": status,
+                    "artifact_json": {"extensionId": "ext.quick-prompts", "version": "1.0.0"},
+                    "artifact_sha256": "c" * 64,
+                    "requested_capabilities_json": [],
+                    "approved_capabilities_json": [],
+                    "created_at": "2026-12-16T00:00:00Z",
+                    "approved_at": "2026-12-16T00:00:00Z",
+                    "revoked_at": "2026-12-16T00:01:00Z" if status == "REVOKED" else None,
+                }
+            if "INSERT INTO agent.ui_config_snapshots" in self._last_sql:
+                return {
+                    "id": uuid7(),
+                    "parent_revision": 2,
+                    "config_revision": 3,
+                    "snapshot_sha256": "d" * 64,
+                    "theme_release_id": None,
+                    "theme_sha256": None,
+                    "active_releases_json": [],
+                    "composition_plan_json": {},
+                    "diagnostics_json": [],
+                    "host_policy_version": "2.0.0",
+                    "revocation_epoch": 2,
+                    "status": "ACTIVE",
+                    "is_lkg": False,
+                    "created_at": "2026-12-16T00:01:00Z",
+                    "activated_at": "2026-12-16T00:01:00Z",
+                }
+            return None
+
+        def fetchall(self) -> list[dict[str, Any]]:
+            # Uninstalled extension is absent from ui_extension_installations
+            return []
+
+    class _PgConn:
+        def __init__(self, mode: str) -> None:
+            self._mode = mode
+
+        def cursor(self) -> _PgCur:
+            return _PgCur(mode=self._mode)
+
+    class _PgDb:
+        def __init__(self, mode: str) -> None:
+            self._mode = mode
+
+        @contextmanager
+        def tx(self, tenant: str | None = None):
+            yield _PgConn(self._mode)
+
+    scope = Scope(tenant_id=uuid7(), user_id=uuid7(), workspace_id=uuid7())
+
+    # 1. Uninstall must revoke ALL non-revoked releases for extension_id (not just active_release_id)
+    store_uninstall = PostgresUiCustomizationV2Store(_PgDb("uninstall"))  # type: ignore[arg-type]
+    store_uninstall.uninstall_extension(scope, extension_id="ext.quick-prompts", expected_config_revision=2)
+    update_rels = [(sql, params) for sql, params in executed if "UPDATE agent.ui_customization_releases" in sql]
+    assert len(update_rels) == 1
+    sql_text, params = update_rels[0]
+    assert "extension_id = %s" in sql_text
+    assert "status <> 'REVOKED'" in sql_text
+    assert "revocation_epoch = %s" in sql_text
+    assert "ext.quick-prompts" in params
+
+    # 2. Rollback with revoked v1.0.0 fails with 410 ROLLBACK_CONTAINS_REVOKED_RELEASE
+    store_rb_revoked = PostgresUiCustomizationV2Store(_PgDb("rollback_revoked"))  # type: ignore[arg-type]
+    with pytest.raises(UiCustomizationV2Error) as exc1:
+        store_rb_revoked.rollback(scope, confirm_reauth=True, target_revision=1)
+    assert exc1.value.http_status == 410
+    assert exc1.value.code == "ROLLBACK_CONTAINS_REVOKED_RELEASE"
+
+    # 3. Rollback defensive check: even if release status were ACTIVE, missing installation fails with 410
+    store_rb_uninstalled = PostgresUiCustomizationV2Store(_PgDb("rollback_uninstalled"))  # type: ignore[arg-type]
+    with pytest.raises(UiCustomizationV2Error) as exc2:
+        store_rb_uninstalled.rollback(scope, confirm_reauth=True, target_revision=1)
+    assert exc2.value.http_status == 410
+    assert exc2.value.code == "ROLLBACK_CONTAINS_UNINSTALLED_EXTENSION"
