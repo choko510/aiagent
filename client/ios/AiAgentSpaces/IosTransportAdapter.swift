@@ -785,9 +785,13 @@ final class IosTransportAdapter: NSObject {
             return
         }
 
+        guard !isInvalidated, let session = urlSession else {
+            onDisconnected("transport_invalidated")
+            return
+        }
         var request = URLRequest(url: url)
         request.setValue("aiagent-observe-v1, observe-ticket.\(ticket)", forHTTPHeaderField: "Sec-WebSocket-Protocol")
-        let wsTask = urlSession.webSocketTask(with: request)
+        let wsTask = session.webSocketTask(with: request)
         wsTask.maximumMessageSize = Self.maxObserveWsFrameBytes
         activeObserveWsTask = wsTask
         wsTask.resume()
