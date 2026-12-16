@@ -270,7 +270,7 @@ pub fn render_mobile_shell_html(
            <meta name=\"viewport\" content=\"width=device-width, initial-scale=1.0, viewport-fit=cover\">\n\
            <meta http-equiv=\"Content-Security-Policy\" content=\"{}\">\n\
            <title>{}</title>\n\
-           <style>\n{}\n</style>\n\
+           <style>\n{}\n.v8-workspace-hub-parity {{ display:flex; flex-direction:column; gap:10px; padding:12px; border-radius:10px; max-width:100%; overflow-wrap:anywhere; }} .v8-hub-tablist, .v8-hub-form {{ display:flex; flex-wrap:wrap; gap:8px; }} .v8-hub-tablist [role=tab], .v8-hub-btn {{ min-width:44px; min-height:44px; padding:8px 12px; border-radius:8px; }} .v8-hub-tablist [role=tab]:focus-visible, .v8-hub-btn:focus-visible {{ outline:2px solid currentColor; outline-offset:2px; }} .v8-hub-constraint-banner {{ padding:10px 12px; border-radius:8px; border:1px solid #d97706; }} .v8-hub-panel {{ display:flex; flex-direction:column; gap:8px; padding:10px; border-radius:8px; }}</style>\n\
          </head>\n\
          <body>\n\
            <div class=\"mobile-shell\" data-drawer-open=\"{}\" data-protected-locked=\"{}\">\n",

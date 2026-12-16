@@ -19,7 +19,7 @@ use crate::worker::{
 use client_core::{
     Action, ActivityItemKind, AppState, ApprovalItem, ApprovalStatus, AttachmentDraft,
     AttachmentUploadStatus, AuthStatus, Effect, ObserveFrameMeta, ObserveFreshness, PrimarySection,
-    RightPanel, SecretString, reduce,
+    RightPanel, SecretString, TakeoverTrustedState, reduce,
 };
 #[cfg(debug_assertions)]
 use client_core::{ChannelSummary, SpaceSummary};
@@ -242,6 +242,53 @@ pub enum IosAction {
         meta: ObserveFrameMeta,
         frame_bytes: Vec<u8>,
     },
+    ObserveCheckStatus {
+        session_id: String,
+    },
+    ObserveStart {
+        session_id: String,
+    },
+    ObserveSwitchTab {
+        session_id: String,
+        tab_id: String,
+    },
+    ObserveClose {
+        session_id: String,
+    },
+    ObserveTakeoverStart {
+        session_id: String,
+        #[serde(default)]
+        reason: Option<String>,
+    },
+    ObserveTakeoverInput {
+        session_id: String,
+        kind: String,
+        #[serde(default)]
+        x: Option<i32>,
+        #[serde(default)]
+        y: Option<i32>,
+        #[serde(default)]
+        text: Option<String>,
+        #[serde(default)]
+        key: Option<String>,
+        #[serde(default)]
+        delta_x: Option<i32>,
+        #[serde(default)]
+        delta_y: Option<i32>,
+        #[serde(default)]
+        url: Option<String>,
+    },
+    ObserveTakeoverHandback {
+        session_id: String,
+    },
+    ObserveWsStatusReceived {
+        session_id: String,
+        status_json: String,
+    },
+    ObserveWsDisconnected {
+        session_id: String,
+        reason: String,
+    },
     ValidateNavigationUrl {
         url: String,
     },
@@ -371,6 +418,15 @@ pub enum IosAction {
         reason: Option<String>,
     },
     StudioRecoverLkg,
+    WorkspaceHubSelectSection {
+        section: client_view_model::WorkspaceHubSection,
+    },
+    WorkspaceHubSetLocale {
+        locale: client_view_model::WorkspaceLocale,
+    },
+    WorkspaceHubDispatch {
+        action: client_view_model::WorkspaceHubAction,
+    },
     // R10-04: Customization Platform 2.0 real /v1/ui/v2/* product path
     EnterSafeModeV2 {
         #[serde(default)]
@@ -399,6 +455,81 @@ pub enum IosAction {
     ExtensionV2Revoke {
         extension_id: String,
     },
+    ExtensionV2Quarantine {
+        extension_id: String,
+        #[serde(default)]
+        reason: Option<String>,
+    },
+    ExtensionV2Recover {
+        extension_id: String,
+    },
+    ExtensionV2Uninstall {
+        extension_id: String,
+        #[serde(default)]
+        purge_storage: Option<bool>,
+        #[serde(default)]
+        force: Option<bool>,
+    },
+    MarketplaceV2List {
+        #[serde(default)]
+        visibility: Option<String>,
+    },
+    MarketplaceV2Search {
+        #[serde(default)]
+        query: String,
+    },
+    MarketplaceV2Install {
+        package_id: String,
+    },
+    MarketplaceV2Publish {
+        release_id: String,
+        #[serde(default)]
+        visibility: Option<String>,
+        #[serde(default)]
+        license: Option<String>,
+    },
+    ReleaseV2Export {
+        release_id: String,
+    },
+    ReleaseV2Import {
+        bundle_json: String,
+    },
+    ReleaseV2List {
+        #[serde(default)]
+        extension_id: Option<String>,
+    },
+    ReleaseV2Create {
+        payload_json: String,
+    },
+    KvV2List {
+        extension_id: String,
+    },
+    KvV2Get {
+        extension_id: String,
+        key: String,
+    },
+    KvV2Put {
+        extension_id: String,
+        key: String,
+        value_json: String,
+    },
+    KvV2Delete {
+        extension_id: String,
+        key: String,
+    },
+    KvV2Purge {
+        extension_id: String,
+    },
+    ComposeV2Preview {
+        #[serde(default)]
+        release_ids: Vec<String>,
+    },
+    CapabilityV2Reconcile {
+        extension_id: String,
+        #[serde(default)]
+        operation_id: Option<String>,
+    },
+    ReferenceV2List,
     SyncV2 {
         #[serde(default)]
         since_revision: Option<u64>,
@@ -652,6 +783,10 @@ pub struct IosSession {
     dom_patch_tracker: MobileDomPatchTracker,
     logged_out: bool,
     sse_cancel_flag: Arc<AtomicBool>,
+    observe_cancel_flag: Arc<AtomicBool>,
+    active_observe_session_id: Option<String>,
+    active_observe_subscription_id: Option<String>,
+    active_observe_lease_id: Option<String>,
     worker: IosTransportBackend,
 }
 
@@ -729,6 +864,10 @@ impl IosSession {
             dom_patch_tracker: MobileDomPatchTracker::default(),
             logged_out: false,
             sse_cancel_flag: Arc::new(AtomicBool::new(false)),
+            observe_cancel_flag: Arc::new(AtomicBool::new(false)),
+            active_observe_session_id: None,
+            active_observe_subscription_id: None,
+            active_observe_lease_id: None,
             worker,
         };
         session.sync_worker_attachment_fence();
@@ -1377,6 +1516,166 @@ impl IosSession {
                 self.customization_v2.studio.status_message =
                     format!("Server revoked extension: {ext_id}");
             }
+            "extension_v2_quarantine" => {
+                let ext_id = extracted_ext_id.as_deref().unwrap_or_default();
+                for ext in &mut self.customization_v2.extensions {
+                    if ext.extension_id == ext_id {
+                        ext.enabled = false;
+                        ext.quarantined = true;
+                    }
+                }
+                for contrib in &mut self.customization_v2.contributions {
+                    if contrib.extension_id == ext_id {
+                        contrib.enabled = false;
+                    }
+                }
+                self.customization_v2.studio.status_message =
+                    format!("Quarantined extension: {ext_id}");
+            }
+            "extension_v2_recover" => {
+                let ext_id = extracted_ext_id.as_deref().unwrap_or_default();
+                for ext in &mut self.customization_v2.extensions {
+                    if ext.extension_id == ext_id {
+                        ext.enabled = true;
+                        ext.quarantined = false;
+                    }
+                }
+                for contrib in &mut self.customization_v2.contributions {
+                    if contrib.extension_id == ext_id {
+                        contrib.enabled = true;
+                    }
+                }
+                self.customization_v2.studio.status_message =
+                    format!("Recovered extension: {ext_id}");
+            }
+            "extension_v2_uninstall" => {
+                if let Some(epoch) = parsed
+                    .get("revocationEpoch")
+                    .and_then(serde_json::Value::as_u64)
+                {
+                    self.customization_v2.revocation_epoch =
+                        self.customization_v2.revocation_epoch.max(epoch);
+                }
+                let ext_id = parsed
+                    .get("uninstalled")
+                    .and_then(serde_json::Value::as_str)
+                    .or(extracted_ext_id.as_deref())
+                    .unwrap_or_default()
+                    .to_owned();
+                if !ext_id.is_empty() {
+                    self.customization_v2.purge_extension_local_state(&ext_id);
+                }
+                self.customization_v2.studio.status_message =
+                    format!("Uninstalled extension: {ext_id}");
+            }
+            "marketplace_v2_list" | "marketplace_v2_search" => {
+                let count = self
+                    .customization_v2
+                    .apply_marketplace_packages_json(&parsed);
+                self.customization_v2.studio.status_message =
+                    format!("Loaded {count} marketplace package(s)");
+            }
+            "marketplace_v2_install" => {
+                let pkg_id = parsed
+                    .get("packageId")
+                    .or_else(|| parsed.get("id"))
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or("package");
+                let ext_id = parsed
+                    .get("extensionId")
+                    .and_then(serde_json::Value::as_str)
+                    .or(extracted_ext_id.as_deref());
+                for pkg in &mut self.customization_v2.marketplace_packages {
+                    if pkg.package_id == pkg_id || ext_id.is_some_and(|e| pkg.extension_id == e) {
+                        pkg.installed = true;
+                    }
+                }
+                self.customization_v2.studio.status_message =
+                    format!("Installed marketplace package: {pkg_id}");
+            }
+            "marketplace_v2_publish" => {
+                self.customization_v2.studio.status_message =
+                    "Published release to marketplace".to_owned();
+            }
+            "release_v2_export" => {
+                self.customization_v2.studio.status_message =
+                    format!("Exported release bundle ({} bytes)", body.len());
+            }
+            "release_v2_import" => {
+                let rel_obj = parsed.get("release").unwrap_or(&parsed);
+                if let Some(rid) = rel_obj
+                    .get("releaseId")
+                    .or_else(|| rel_obj.get("id"))
+                    .and_then(serde_json::Value::as_str)
+                {
+                    self.customization_v2.studio.base_release_id = Some(rid.to_owned());
+                }
+                if let Some(sha) = rel_obj
+                    .get("artifactSha256")
+                    .and_then(serde_json::Value::as_str)
+                {
+                    self.customization_v2.studio.artifact_sha256 = Some(sha.to_owned());
+                }
+                self.customization_v2.studio.status_message =
+                    "Imported signed release bundle".to_owned();
+            }
+            "kv_v2_list" => {
+                let ext_id = parsed
+                    .get("extensionId")
+                    .and_then(serde_json::Value::as_str)
+                    .or(extracted_ext_id.as_deref())
+                    .unwrap_or_default()
+                    .to_owned();
+                let count = self
+                    .customization_v2
+                    .apply_kv_entries_json(&ext_id, &parsed);
+                self.customization_v2.studio.status_message =
+                    format!("Loaded {count} KV entries for {ext_id}");
+            }
+            "kv_v2_get" | "kv_v2_put" => {
+                self.customization_v2.studio.status_message = format!("Completed {op}");
+            }
+            "kv_v2_delete" => {
+                let ext_id = parsed
+                    .get("extensionId")
+                    .and_then(serde_json::Value::as_str)
+                    .or(extracted_ext_id.as_deref())
+                    .unwrap_or_default();
+                let key = parsed
+                    .get("key")
+                    .or_else(|| parsed.get("storageKey"))
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or_default();
+                if !ext_id.is_empty() && !key.is_empty() {
+                    self.customization_v2
+                        .extension_kv_entries
+                        .retain(|e| !(e.extension_id == ext_id && e.key == key));
+                }
+                self.customization_v2.studio.status_message =
+                    format!("Deleted KV key {ext_id}/{key}");
+            }
+            "kv_v2_purge" => {
+                let ext_id = parsed
+                    .get("extensionId")
+                    .and_then(serde_json::Value::as_str)
+                    .or(extracted_ext_id.as_deref())
+                    .unwrap_or_default();
+                if !ext_id.is_empty() {
+                    self.customization_v2
+                        .extension_kv_entries
+                        .retain(|e| e.extension_id != ext_id);
+                    self.customization_v2.extension_data_models.remove(ext_id);
+                }
+                self.customization_v2.studio.status_message =
+                    format!("Purged KV storage for {ext_id}");
+            }
+            "compose_v2_preview"
+            | "capability_v2_reconcile"
+            | "reference_v2_list"
+            | "release_v2_list"
+            | "release_v2_create" => {
+                self.customization_v2.studio.status_message = format!("Completed {op}");
+            }
             "sync_v2" => {
                 if parsed.get("contributions").is_some()
                     || parsed.get("themeOverrides").is_some()
@@ -1630,7 +1929,10 @@ impl IosSession {
                     self.cancel_active_sse_stream();
                 }
                 Effect::CloseBrowserObserveSocket => {
+                    self.observe_cancel_flag.store(true, Ordering::SeqCst);
                     self.observe_ws_connected = false;
+                    self.active_observe_subscription_id = None;
+                    self.active_observe_lease_id = None;
                     self.app.browser_observe.wipe();
                 }
                 Effect::FetchChannelMessages {
@@ -1828,7 +2130,10 @@ impl IosSession {
         );
 
         self.cancel_all_transport();
+        self.observe_cancel_flag.store(true, Ordering::SeqCst);
         self.observe_ws_connected = false;
+        self.active_observe_subscription_id = None;
+        self.active_observe_lease_id = None;
         self.app.browser_observe.wipe();
         self.app.browser_observe.freshness = ObserveFreshness::Disconnected;
         self.observe_wipe_count = self.observe_wipe_count.saturating_add(1);
@@ -2471,7 +2776,24 @@ impl IosSession {
                                     .to_string(),
                             );
                             self.observe_ws_connected = false;
+                        } else if let Some(session_id) = self
+                            .active_observe_session_id
+                            .clone()
+                            .or_else(|| self.app.browser_observe.session_id.clone())
+                        {
+                            self.observe_cancel_flag.store(true, Ordering::SeqCst);
+                            let cancel_flag = Arc::new(AtomicBool::new(false));
+                            self.observe_cancel_flag = Arc::clone(&cancel_flag);
+                            let _ = self.worker.send(IosWorkerCommand::ObserveStart {
+                                session_epoch: self.app.session.scope.session_epoch,
+                                session_id,
+                                cancel_flag,
+                            });
                         } else {
+                            error = Some(
+                                "active browser session_id required before connecting Observe WS"
+                                    .to_string(),
+                            );
                             self.observe_ws_connected = false;
                         }
                     }
@@ -2524,6 +2846,201 @@ impl IosSession {
                         bytes: frame_bytes,
                     },
                 );
+            }
+            IosAction::ObserveCheckStatus { session_id } => {
+                if self.logged_out
+                    || self.reauth_required
+                    || !matches!(self.app.session.status, AuthStatus::Authenticated)
+                {
+                    error = Some("authenticated session required for Observe status".to_string());
+                } else {
+                    self.active_observe_session_id = Some(session_id.clone());
+                    if let Err(err) = self.worker.send(IosWorkerCommand::ObserveCheckStatus {
+                        session_epoch: self.app.session.scope.session_epoch,
+                        session_id,
+                    }) {
+                        error = Some(err);
+                    }
+                }
+            }
+            IosAction::ObserveStart { session_id } => {
+                if self.logged_out
+                    || self.reauth_required
+                    || !matches!(self.app.session.status, AuthStatus::Authenticated)
+                {
+                    error = Some("authenticated session required to start Observe".to_string());
+                } else {
+                    self.observe_cancel_flag.store(true, Ordering::SeqCst);
+                    let cancel_flag = Arc::new(AtomicBool::new(false));
+                    self.observe_cancel_flag = Arc::clone(&cancel_flag);
+                    self.active_observe_session_id = Some(session_id.clone());
+                    if let Err(err) = self.worker.send(IosWorkerCommand::ObserveStart {
+                        session_epoch: self.app.session.scope.session_epoch,
+                        session_id,
+                        cancel_flag,
+                    }) {
+                        error = Some(err);
+                    }
+                }
+            }
+            IosAction::ObserveSwitchTab { session_id, tab_id } => {
+                if self.logged_out
+                    || self.reauth_required
+                    || !matches!(self.app.session.status, AuthStatus::Authenticated)
+                {
+                    error =
+                        Some("authenticated session required to switch Observe tab".to_string());
+                } else if let Some(subscription_id) = self.active_observe_subscription_id.clone() {
+                    if let Err(err) = self.worker.send(IosWorkerCommand::ObserveSwitchTab {
+                        session_epoch: self.app.session.scope.session_epoch,
+                        session_id,
+                        subscription_id,
+                        tab_id,
+                    }) {
+                        error = Some(err);
+                    }
+                } else {
+                    error = Some("active observe subscription required to switch tab".to_string());
+                }
+            }
+            IosAction::ObserveClose { session_id } => {
+                self.observe_cancel_flag.store(true, Ordering::SeqCst);
+                self.observe_ws_connected = false;
+                let subscription_id = self.active_observe_subscription_id.take();
+                self.active_observe_lease_id = None;
+                self.app.browser_observe.wipe();
+                self.app.browser_observe.freshness = ObserveFreshness::Disconnected;
+                self.observe_wipe_count = self.observe_wipe_count.saturating_add(1);
+                let _ = self.worker.send(IosWorkerCommand::ObserveClose {
+                    session_epoch: self.app.session.scope.session_epoch,
+                    session_id,
+                    subscription_id,
+                });
+            }
+            IosAction::ObserveTakeoverStart { session_id, reason } => {
+                if self.logged_out
+                    || self.reauth_required
+                    || !matches!(self.app.session.status, AuthStatus::Authenticated)
+                {
+                    error = Some("authenticated session required for takeover".to_string());
+                } else if self.app.browser_observe.production_hard_off {
+                    error = Some(
+                        "browser observation must be enabled by server capability before takeover"
+                            .to_string(),
+                    );
+                } else {
+                    self.app.browser_observe.takeover = TakeoverTrustedState::Requested {
+                        session_id: session_id.clone(),
+                    };
+                    if let Err(err) = self.worker.send(IosWorkerCommand::ObserveTakeoverStart {
+                        session_epoch: self.app.session.scope.session_epoch,
+                        session_id,
+                        reason,
+                    }) {
+                        error = Some(err);
+                    }
+                }
+            }
+            IosAction::ObserveTakeoverInput {
+                session_id,
+                kind,
+                x,
+                y,
+                text,
+                key,
+                delta_x,
+                delta_y,
+                url,
+            } => {
+                if self.logged_out
+                    || self.reauth_required
+                    || !matches!(self.app.session.status, AuthStatus::Authenticated)
+                {
+                    error = Some("authenticated session required for takeover input".to_string());
+                } else if let Some(lease_id) = self.active_observe_lease_id.clone() {
+                    let input = client_transport::observe_ws::TakeoverInputRequestDto {
+                        lease_id,
+                        kind,
+                        x: x.map(f64::from),
+                        y: y.map(f64::from),
+                        selector: None,
+                        text,
+                        key,
+                        delta_x,
+                        delta_y,
+                        url,
+                        sensitive: false,
+                        sequence: None,
+                        idempotency_key: None,
+                    };
+                    if let Err(err) = self.worker.send(IosWorkerCommand::ObserveTakeoverInput {
+                        session_epoch: self.app.session.scope.session_epoch,
+                        session_id,
+                        input,
+                    }) {
+                        error = Some(err);
+                    }
+                } else {
+                    error = Some(
+                        "active human takeover lease required before sending input".to_string(),
+                    );
+                }
+            }
+            IosAction::ObserveTakeoverHandback { session_id } => {
+                if self.logged_out
+                    || self.reauth_required
+                    || !matches!(self.app.session.status, AuthStatus::Authenticated)
+                {
+                    error =
+                        Some("authenticated session required for takeover handback".to_string());
+                } else {
+                    let lease_id = self.active_observe_lease_id.clone();
+                    if let Err(err) = self.worker.send(IosWorkerCommand::ObserveTakeoverHandback {
+                        session_epoch: self.app.session.scope.session_epoch,
+                        session_id,
+                        lease_id,
+                    }) {
+                        error = Some(err);
+                    }
+                }
+            }
+            IosAction::ObserveWsStatusReceived { status_json, .. } => {
+                let should_wipe = serde_json::from_str::<serde_json::Value>(&status_json)
+                    .map(|v| {
+                        let st = v
+                            .get("status")
+                            .or_else(|| v.get("state"))
+                            .and_then(serde_json::Value::as_str)
+                            .unwrap_or("");
+                        let priv_blocked = v
+                            .get("privacyBlocked")
+                            .and_then(serde_json::Value::as_bool)
+                            .unwrap_or(false);
+                        let wipe_frame = v
+                            .get("wipeFrame")
+                            .and_then(serde_json::Value::as_bool)
+                            .unwrap_or(false);
+                        priv_blocked
+                            || wipe_frame
+                            || matches!(
+                                st,
+                                "PRIVACY_BLOCKED" | "REVOKED" | "DISCONNECTED" | "CLOSED"
+                            )
+                    })
+                    .unwrap_or(true);
+                if should_wipe {
+                    self.app.browser_observe.wipe();
+                    self.observe_ws_connected = false;
+                    self.app.browser_observe.freshness = ObserveFreshness::Disconnected;
+                    self.observe_wipe_count = self.observe_wipe_count.saturating_add(1);
+                }
+            }
+            IosAction::ObserveWsDisconnected { .. } => {
+                self.observe_ws_connected = false;
+                self.active_observe_subscription_id = None;
+                self.app.browser_observe.wipe();
+                self.app.browser_observe.freshness = ObserveFreshness::Disconnected;
+                self.observe_wipe_count = self.observe_wipe_count.saturating_add(1);
             }
             IosAction::ValidateNavigationUrl { url } => {
                 navigation_allowed = Some(is_allowed_webview_navigation(&url));
@@ -2830,6 +3347,23 @@ impl IosSession {
                 error =
                     self.dispatch_parity_action(crate::parity::IosParityAction::StudioRecoverLkg);
             }
+            IosAction::WorkspaceHubSelectSection { section } => {
+                let res = self.parity.dispatch(
+                    crate::parity::IosParityAction::WorkspaceHubSelectSection { section },
+                );
+                error = res.error;
+            }
+            IosAction::WorkspaceHubSetLocale { locale } => {
+                let res = self
+                    .parity
+                    .dispatch(crate::parity::IosParityAction::WorkspaceHubSetLocale { locale });
+                error = res.error;
+            }
+            IosAction::WorkspaceHubDispatch { action } => {
+                error = self.dispatch_parity_action(
+                    crate::parity::IosParityAction::WorkspaceHubDispatch { action },
+                );
+            }
             IosAction::EnterSafeModeV2 { reason } => {
                 self.customization_v2.enter_safe_mode(
                     reason.unwrap_or_else(|| "iOS Safe Mode entered by operator".to_owned()),
@@ -3088,6 +3622,466 @@ impl IosSession {
                     }
                 } else {
                     error = Some(format!("extension_active_release_id_missing:{ext_id}"));
+                }
+            }
+            IosAction::ExtensionV2Quarantine {
+                extension_id,
+                reason,
+            } => {
+                let ext_id = extension_id.trim();
+                if ext_id.is_empty() {
+                    error = Some("extension_id_required".to_owned());
+                } else {
+                    let path = client_transport::customization_v2::route_ui_v2_extension_quarantine(
+                        ext_id,
+                    );
+                    let body = serde_json::json!({
+                        "reason": reason.as_deref().unwrap_or("operator_quarantine"),
+                        "expectedConfigRevision": self.customization_v2.config_revision,
+                    })
+                    .to_string();
+                    if let Err(err) = self.enqueue_v2_http_request(
+                        "extension_v2_quarantine",
+                        "POST",
+                        path.clone(),
+                        Some(body),
+                        None,
+                    ) {
+                        error = Some(err);
+                    } else {
+                        self.customization_v2.studio.status_message =
+                            format!("Pending server response: POST {path}");
+                    }
+                }
+            }
+            IosAction::ExtensionV2Recover { extension_id } => {
+                let ext_id = extension_id.trim();
+                if ext_id.is_empty() {
+                    error = Some("extension_id_required".to_owned());
+                } else {
+                    let ext_entry = self
+                        .customization_v2
+                        .extensions
+                        .iter()
+                        .find(|e| e.extension_id == ext_id);
+                    let release_id = ext_entry
+                        .and_then(|e| e.active_release_id.as_deref())
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_owned)
+                        .or_else(|| self.customization_v2.studio.base_release_id.clone());
+                    if let Some(release_id) = release_id {
+                        let sha = ext_entry
+                            .and_then(|e| e.artifact_sha256.clone())
+                            .or_else(|| self.customization_v2.studio.artifact_sha256.clone())
+                            .unwrap_or_default();
+                        let path = client_transport::customization_v2::route_ui_v2_release_activate(
+                            &release_id,
+                        );
+                        let body = serde_json::json!({
+                            "expectedArtifactSha256": sha,
+                            "expectedConfigRevision": self.customization_v2.config_revision,
+                            "platform": "ios",
+                        })
+                        .to_string();
+                        if let Err(err) = self.enqueue_v2_http_request(
+                            "extension_v2_recover",
+                            "POST",
+                            path.clone(),
+                            Some(body),
+                            None,
+                        ) {
+                            error = Some(err);
+                        } else {
+                            self.customization_v2.studio.status_message =
+                                format!("Pending server response: POST {path}");
+                        }
+                    } else {
+                        error = Some(format!("extension_active_release_id_missing:{ext_id}"));
+                    }
+                }
+            }
+            IosAction::ExtensionV2Uninstall {
+                extension_id,
+                purge_storage,
+                force,
+            } => {
+                let ext_id = extension_id.trim();
+                if ext_id.is_empty() {
+                    error = Some("extension_id_required".to_owned());
+                } else {
+                    let path =
+                        client_transport::customization_v2::route_ui_v2_extension_uninstall(ext_id);
+                    let body = serde_json::json!({
+                        "expectedConfigRevision": self.customization_v2.config_revision,
+                        "purgeStorage": purge_storage.unwrap_or(true),
+                        "force": force.unwrap_or(false),
+                        "reason": "uninstalled_from_ios",
+                    })
+                    .to_string();
+                    if let Err(err) = self.enqueue_v2_http_request(
+                        "extension_v2_uninstall",
+                        "POST",
+                        path.clone(),
+                        Some(body),
+                        None,
+                    ) {
+                        error = Some(err);
+                    } else {
+                        self.customization_v2.studio.status_message =
+                            format!("Pending server response: POST {path}");
+                    }
+                }
+            }
+            IosAction::MarketplaceV2List { visibility } => {
+                let path = client_transport::customization_v2::route_ui_v2_marketplace_packages(
+                    visibility.as_deref(),
+                );
+                if let Err(err) = self.enqueue_v2_http_request(
+                    "marketplace_v2_list",
+                    "GET",
+                    path.clone(),
+                    None,
+                    None,
+                ) {
+                    error = Some(err);
+                } else {
+                    self.customization_v2.studio.status_message =
+                        format!("Pending server response: GET {path}");
+                }
+            }
+            IosAction::MarketplaceV2Search { query } => {
+                self.customization_v2.marketplace_query = query.trim().to_owned();
+                let path =
+                    client_transport::customization_v2::route_ui_v2_marketplace_packages(None);
+                if let Err(err) = self.enqueue_v2_http_request(
+                    "marketplace_v2_search",
+                    "GET",
+                    path.clone(),
+                    None,
+                    None,
+                ) {
+                    error = Some(err);
+                } else {
+                    self.customization_v2.studio.status_message = format!(
+                        "Searching marketplace: {}",
+                        self.customization_v2.marketplace_query
+                    );
+                }
+            }
+            IosAction::MarketplaceV2Install { package_id } => {
+                let pkg = package_id.trim();
+                if pkg.is_empty() {
+                    error = Some("package_id_required".to_owned());
+                } else {
+                    let path =
+                        client_transport::customization_v2::route_ui_v2_marketplace_install(pkg);
+                    if let Err(err) = self.enqueue_v2_http_request(
+                        "marketplace_v2_install",
+                        "POST",
+                        path.clone(),
+                        Some("{}".to_owned()),
+                        None,
+                    ) {
+                        error = Some(err);
+                    } else {
+                        self.customization_v2.studio.status_message =
+                            format!("Pending server response: POST {path}");
+                    }
+                }
+            }
+            IosAction::MarketplaceV2Publish {
+                release_id,
+                visibility,
+                license,
+            } => {
+                let rid = release_id.trim();
+                if rid.is_empty() {
+                    error = Some("release_id_required".to_owned());
+                } else {
+                    let body = serde_json::json!({
+                        "releaseId": rid,
+                        "visibility": visibility.as_deref().unwrap_or("workspace"),
+                        "license": license.as_deref().unwrap_or("MIT"),
+                    })
+                    .to_string();
+                    if let Err(err) = self.enqueue_v2_http_request(
+                        "marketplace_v2_publish",
+                        "POST",
+                        client_transport::customization_v2::ROUTE_UI_V2_MARKETPLACE_PUBLISH
+                            .to_owned(),
+                        Some(body),
+                        None,
+                    ) {
+                        error = Some(err);
+                    } else {
+                        self.customization_v2.studio.status_message =
+                            "Pending server response: POST /v1/ui/v2/marketplace/publish"
+                                .to_owned();
+                    }
+                }
+            }
+            IosAction::ReleaseV2Export { release_id } => {
+                let rid = release_id.trim();
+                if rid.is_empty() {
+                    error = Some("release_id_required".to_owned());
+                } else {
+                    let path = client_transport::customization_v2::route_ui_v2_release_export(rid);
+                    if let Err(err) = self.enqueue_v2_http_request(
+                        "release_v2_export",
+                        "GET",
+                        path.clone(),
+                        None,
+                        None,
+                    ) {
+                        error = Some(err);
+                    } else {
+                        self.customization_v2.studio.status_message =
+                            format!("Pending server response: GET {path}");
+                    }
+                }
+            }
+            IosAction::ReleaseV2Import { bundle_json } => {
+                let trimmed = bundle_json.trim();
+                if trimmed.is_empty() {
+                    error = Some("bundle_json_required".to_owned());
+                } else if let Err(err) = self.enqueue_v2_http_request(
+                    "release_v2_import",
+                    "POST",
+                    client_transport::customization_v2::ROUTE_UI_V2_IMPORT.to_owned(),
+                    Some(trimmed.to_owned()),
+                    None,
+                ) {
+                    error = Some(err);
+                } else {
+                    self.customization_v2.studio.status_message =
+                        "Pending server response: POST /v1/ui/v2/releases/import".to_owned();
+                }
+            }
+            IosAction::ReleaseV2List { extension_id } => {
+                let path = client_transport::customization_v2::route_ui_v2_releases_for_extension(
+                    extension_id.as_deref(),
+                );
+                if let Err(err) =
+                    self.enqueue_v2_http_request("release_v2_list", "GET", path.clone(), None, None)
+                {
+                    error = Some(err);
+                } else {
+                    self.customization_v2.studio.status_message =
+                        format!("Pending server response: GET {path}");
+                }
+            }
+            IosAction::ReleaseV2Create { payload_json } => {
+                let trimmed = payload_json.trim();
+                if trimmed.is_empty() {
+                    error = Some("payload_json_required".to_owned());
+                } else if let Err(err) = self.enqueue_v2_http_request(
+                    "release_v2_create",
+                    "POST",
+                    client_transport::customization_v2::ROUTE_UI_V2_RELEASES.to_owned(),
+                    Some(trimmed.to_owned()),
+                    None,
+                ) {
+                    error = Some(err);
+                } else {
+                    self.customization_v2.studio.status_message =
+                        "Pending server response: POST /v1/ui/v2/releases".to_owned();
+                }
+            }
+            IosAction::KvV2List { extension_id } => {
+                let ext_id = extension_id.trim();
+                if ext_id.is_empty() {
+                    error = Some("extension_id_required".to_owned());
+                } else {
+                    let path = client_transport::customization_v2::route_ui_v2_kv_list(ext_id);
+                    if let Err(err) =
+                        self.enqueue_v2_http_request("kv_v2_list", "GET", path.clone(), None, None)
+                    {
+                        error = Some(err);
+                    } else {
+                        self.customization_v2.studio.status_message =
+                            format!("Pending server response: GET {path}");
+                    }
+                }
+            }
+            IosAction::KvV2Get { extension_id, key } => {
+                let ext_id = extension_id.trim();
+                let k = key.trim();
+                if ext_id.is_empty() || k.is_empty() {
+                    error = Some("extension_id_and_key_required".to_owned());
+                } else {
+                    let path =
+                        client_transport::customization_v2::route_ui_v2_extension_storage_key(
+                            ext_id, k,
+                        );
+                    if let Err(err) =
+                        self.enqueue_v2_http_request("kv_v2_get", "GET", path.clone(), None, None)
+                    {
+                        error = Some(err);
+                    } else {
+                        self.customization_v2.studio.status_message =
+                            format!("Pending server response: GET {path}");
+                    }
+                }
+            }
+            IosAction::KvV2Put {
+                extension_id,
+                key,
+                value_json,
+            } => {
+                let ext_id = extension_id.trim();
+                let k = key.trim();
+                if ext_id.is_empty() || k.is_empty() {
+                    error = Some("extension_id_and_key_required".to_owned());
+                } else {
+                    let val: serde_json::Value = serde_json::from_str(value_json.trim())
+                        .unwrap_or_else(|_| serde_json::Value::String(value_json.clone()));
+                    let path =
+                        client_transport::customization_v2::route_ui_v2_extension_storage_key(
+                            ext_id, k,
+                        );
+                    let body = serde_json::json!({ "value": val }).to_string();
+                    if let Err(err) = self.enqueue_v2_http_request(
+                        "kv_v2_put",
+                        "PUT",
+                        path.clone(),
+                        Some(body),
+                        None,
+                    ) {
+                        error = Some(err);
+                    } else {
+                        self.customization_v2.studio.status_message =
+                            format!("Pending server response: PUT {path}");
+                    }
+                }
+            }
+            IosAction::KvV2Delete { extension_id, key } => {
+                let ext_id = extension_id.trim();
+                let k = key.trim();
+                if ext_id.is_empty() || k.is_empty() {
+                    error = Some("extension_id_and_key_required".to_owned());
+                } else {
+                    let path =
+                        client_transport::customization_v2::route_ui_v2_extension_storage_key(
+                            ext_id, k,
+                        );
+                    if let Err(err) = self.enqueue_v2_http_request(
+                        "kv_v2_delete",
+                        "DELETE",
+                        path.clone(),
+                        None,
+                        None,
+                    ) {
+                        error = Some(err);
+                    } else {
+                        self.customization_v2.studio.status_message =
+                            format!("Pending server response: DELETE {path}");
+                    }
+                }
+            }
+            IosAction::KvV2Purge { extension_id } => {
+                let ext_id = extension_id.trim();
+                if ext_id.is_empty() {
+                    error = Some("extension_id_required".to_owned());
+                } else {
+                    let keys: Vec<String> = self
+                        .customization_v2
+                        .extension_kv_entries
+                        .iter()
+                        .filter(|e| e.extension_id == ext_id)
+                        .map(|e| e.key.clone())
+                        .collect();
+                    if keys.is_empty() {
+                        let path = client_transport::customization_v2::route_ui_v2_kv_list(ext_id);
+                        if let Err(err) =
+                            self.enqueue_v2_http_request("kv_v2_purge", "GET", path, None, None)
+                        {
+                            error = Some(err);
+                        }
+                    } else {
+                        for k in keys {
+                            let path =
+                                client_transport::customization_v2::route_ui_v2_extension_storage_key(
+                                    ext_id, &k,
+                                );
+                            if let Err(err) = self.enqueue_v2_http_request(
+                                "kv_v2_purge",
+                                "DELETE",
+                                path,
+                                None,
+                                None,
+                            ) {
+                                error = Some(err);
+                                break;
+                            }
+                        }
+                    }
+                    self.customization_v2.studio.status_message =
+                        format!("Purging KV storage for {ext_id}");
+                }
+            }
+            IosAction::ComposeV2Preview { release_ids } => {
+                let body = serde_json::json!({
+                    "platform": "ios",
+                    "viewportWidthPx": 390,
+                    "releaseIds": release_ids,
+                })
+                .to_string();
+                if let Err(err) = self.enqueue_v2_http_request(
+                    "compose_v2_preview",
+                    "POST",
+                    client_transport::customization_v2::ROUTE_UI_V2_COMPOSE_PREVIEW.to_owned(),
+                    Some(body),
+                    None,
+                ) {
+                    error = Some(err);
+                } else {
+                    self.customization_v2.studio.status_message =
+                        "Pending server response: POST /v1/ui/v2/compose/preview".to_owned();
+                }
+            }
+            IosAction::CapabilityV2Reconcile {
+                extension_id,
+                operation_id,
+            } => {
+                let ext_id = extension_id.trim();
+                if ext_id.is_empty() {
+                    error = Some("extension_id_required".to_owned());
+                } else {
+                    let body = serde_json::json!({
+                        "extensionId": ext_id,
+                        "operationId": operation_id,
+                        "markNotExecutedIfAbsent": true,
+                    })
+                    .to_string();
+                    if let Err(err) = self.enqueue_v2_http_request(
+                        "capability_v2_reconcile",
+                        "POST",
+                        client_transport::customization_v2::ROUTE_UI_V2_CAPABILITIES_RECONCILE
+                            .to_owned(),
+                        Some(body),
+                        None,
+                    ) {
+                        error = Some(err);
+                    } else {
+                        self.customization_v2.studio.status_message =
+                            "Pending server response: POST /v1/ui/v2/capabilities/reconcile"
+                                .to_owned();
+                    }
+                }
+            }
+            IosAction::ReferenceV2List => {
+                if let Err(err) = self.enqueue_v2_http_request(
+                    "reference_v2_list",
+                    "GET",
+                    client_transport::customization_v2::ROUTE_UI_V2_REFERENCE_EXTENSIONS.to_owned(),
+                    None,
+                    None,
+                ) {
+                    error = Some(err);
+                } else {
+                    self.customization_v2.studio.status_message =
+                        "Pending server response: GET /v1/ui/v2/reference-extensions".to_owned();
                 }
             }
             IosAction::SyncV2 { since_revision } => {
@@ -4216,6 +5210,235 @@ impl IosSession {
                         detail: Some(format!(
                             "{operation}:status={status}:attempt={attempt}:delay_ms={delay_ms}"
                         )),
+                    });
+                }
+                IosWorkerEvent::ObserveStatusLoaded {
+                    session_epoch,
+                    session_id,
+                    observation_available,
+                } => {
+                    if session_epoch != current_epoch {
+                        continue;
+                    }
+                    if observation_available {
+                        self.app.browser_observe.production_hard_off = false;
+                        let task_id = self
+                            .app
+                            .browser_observe
+                            .scoped_task_id
+                            .clone()
+                            .unwrap_or_else(|| session_id.clone());
+                        let sub_id = self
+                            .active_observe_subscription_id
+                            .clone()
+                            .unwrap_or_default();
+                        self.app.browser_observe.bind_scope(
+                            task_id,
+                            session_id,
+                            sub_id,
+                            self.app.session.scope.revocation_epoch,
+                        );
+                    } else {
+                        self.app.browser_observe.production_hard_off = true;
+                        self.app.browser_observe.wipe();
+                        self.observe_ws_connected = false;
+                        self.observe_wipe_count = self.observe_wipe_count.saturating_add(1);
+                    }
+                    summaries.push(IosPolledEventSummary {
+                        kind: "observe_status_loaded".to_owned(),
+                        detail: Some(format!("available={observation_available}")),
+                    });
+                }
+                IosWorkerEvent::ObserveSubscribed {
+                    session_epoch,
+                    session_id,
+                    subscription_id,
+                    stream_generation,
+                    ..
+                } => {
+                    if session_epoch != current_epoch {
+                        continue;
+                    }
+                    self.active_observe_session_id = Some(session_id.clone());
+                    self.active_observe_subscription_id = Some(subscription_id.clone());
+                    let task_id = self
+                        .app
+                        .browser_observe
+                        .scoped_task_id
+                        .clone()
+                        .unwrap_or_else(|| session_id.clone());
+                    self.app.browser_observe.bind_scope(
+                        task_id,
+                        session_id,
+                        subscription_id.clone(),
+                        self.app.session.scope.revocation_epoch,
+                    );
+                    self.app.browser_observe.freshness = ObserveFreshness::Stale;
+                    summaries.push(IosPolledEventSummary {
+                        kind: "observe_subscribed".to_owned(),
+                        detail: Some(format!("{subscription_id}:gen={stream_generation}")),
+                    });
+                }
+                IosWorkerEvent::ObserveBinaryFrame {
+                    session_epoch,
+                    session_id,
+                    frame,
+                } => {
+                    if session_epoch != current_epoch {
+                        continue;
+                    }
+                    if frame.meta.privacy_blocked
+                        || frame
+                            .meta
+                            .revocation_epoch
+                            .is_some_and(|e| e > self.app.session.scope.revocation_epoch)
+                    {
+                        self.app.browser_observe.wipe();
+                        self.observe_ws_connected = false;
+                        self.app.browser_observe.freshness = ObserveFreshness::Disconnected;
+                        self.observe_wipe_count = self.observe_wipe_count.saturating_add(1);
+                        summaries.push(IosPolledEventSummary {
+                            kind: "observe_frame_wiped".to_owned(),
+                            detail: Some("privacy_or_revocation".to_owned()),
+                        });
+                    } else {
+                        self.observe_ws_connected = true;
+                        let task_id = self
+                            .app
+                            .browser_observe
+                            .scoped_task_id
+                            .clone()
+                            .unwrap_or_else(|| session_id.clone());
+                        let meta = ObserveFrameMeta {
+                            session_id: frame.meta.session_id,
+                            subscription_id: frame.meta.subscription_id,
+                            tab_id: frame.meta.tab_id.unwrap_or_default(),
+                            frame_seq: frame.meta.frame_seq,
+                            captured_at: frame.meta.captured_at.unwrap_or_default(),
+                            width: frame.meta.width,
+                            height: frame.meta.height,
+                            mime_type: frame.meta.mime_type,
+                            session_generation: frame.meta.session_generation,
+                            page_generation: frame.meta.page_generation,
+                            safe_origin: frame.meta.safe_origin,
+                        };
+                        let rev_epoch = self.app.session.scope.revocation_epoch;
+                        let effects = reduce(
+                            &mut self.app,
+                            Action::BrowserObserveFrameReceived {
+                                session_epoch,
+                                task_id,
+                                revocation_epoch: rev_epoch,
+                                meta,
+                                bytes: frame.image_bytes,
+                            },
+                        );
+                        self.execute_effects(&effects, 0);
+                        summaries.push(IosPolledEventSummary {
+                            kind: "observe_binary_frame".to_owned(),
+                            detail: Some(format!("seq={}", frame.meta.frame_seq)),
+                        });
+                    }
+                }
+                IosWorkerEvent::ObserveStatusFrame {
+                    session_epoch,
+                    status_json,
+                    ..
+                } => {
+                    if session_epoch != current_epoch {
+                        continue;
+                    }
+                    let should_wipe = serde_json::from_str::<serde_json::Value>(&status_json)
+                        .map(|v| {
+                            let st = v
+                                .get("status")
+                                .or_else(|| v.get("state"))
+                                .and_then(serde_json::Value::as_str)
+                                .unwrap_or("");
+                            let priv_blocked = v
+                                .get("privacyBlocked")
+                                .and_then(serde_json::Value::as_bool)
+                                .unwrap_or(false);
+                            let wipe_frame = v
+                                .get("wipeFrame")
+                                .and_then(serde_json::Value::as_bool)
+                                .unwrap_or(false);
+                            priv_blocked
+                                || wipe_frame
+                                || matches!(
+                                    st,
+                                    "PRIVACY_BLOCKED" | "REVOKED" | "DISCONNECTED" | "CLOSED"
+                                )
+                        })
+                        .unwrap_or(true);
+                    if should_wipe {
+                        self.app.browser_observe.wipe();
+                        self.observe_ws_connected = false;
+                        self.app.browser_observe.freshness = ObserveFreshness::Disconnected;
+                        self.observe_wipe_count = self.observe_wipe_count.saturating_add(1);
+                    }
+                    summaries.push(IosPolledEventSummary {
+                        kind: "observe_status_frame".to_owned(),
+                        detail: Some(if should_wipe {
+                            "wiped".to_owned()
+                        } else {
+                            "ok".to_owned()
+                        }),
+                    });
+                }
+                IosWorkerEvent::ObserveWsDisconnected {
+                    session_epoch,
+                    reason,
+                    ..
+                } => {
+                    if session_epoch != current_epoch {
+                        continue;
+                    }
+                    self.observe_ws_connected = false;
+                    self.active_observe_subscription_id = None;
+                    self.app.browser_observe.wipe();
+                    self.app.browser_observe.freshness = ObserveFreshness::Disconnected;
+                    self.observe_wipe_count = self.observe_wipe_count.saturating_add(1);
+                    summaries.push(IosPolledEventSummary {
+                        kind: "observe_ws_disconnected".to_owned(),
+                        detail: Some(reason),
+                    });
+                }
+                IosWorkerEvent::ObserveTabSwitched {
+                    session_epoch,
+                    tab_id,
+                    ..
+                } => {
+                    if session_epoch != current_epoch {
+                        continue;
+                    }
+                    summaries.push(IosPolledEventSummary {
+                        kind: "observe_tab_switched".to_owned(),
+                        detail: Some(tab_id),
+                    });
+                }
+                IosWorkerEvent::ObserveTakeoverUpdated {
+                    session_epoch,
+                    session_id,
+                    lease_id,
+                    active,
+                    detail,
+                    ..
+                } => {
+                    if session_epoch != current_epoch {
+                        continue;
+                    }
+                    if active {
+                        self.active_observe_lease_id = lease_id;
+                        self.app.browser_observe.takeover =
+                            TakeoverTrustedState::Active { session_id };
+                    } else {
+                        self.active_observe_lease_id = None;
+                        self.app.browser_observe.takeover = TakeoverTrustedState::Idle;
+                    }
+                    summaries.push(IosPolledEventSummary {
+                        kind: "observe_takeover_updated".to_owned(),
+                        detail: Some(detail),
                     });
                 }
                 IosWorkerEvent::TransportError {

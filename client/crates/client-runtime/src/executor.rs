@@ -9,6 +9,9 @@ use crate::mapping::{
 };
 #[cfg(feature = "allow-loopback-http")]
 use crate::observe::stream_loopback_observe_ws;
+#[cfg(not(target_arch = "wasm32"))]
+#[cfg(not(feature = "allow-loopback-http"))]
+use crate::observe::stream_observe_ws_production;
 use crate::observe::{
     ObserveConnectRequest, ObservePolicy, ObserveStreamControl, prepare_observe_handshake,
 };
@@ -3890,12 +3893,35 @@ impl RuntimeExecutor {
                 }
                 #[cfg(not(feature = "allow-loopback-http"))]
                 {
-                    emit(RuntimeEvent::ObserveRejected {
-                        envelope,
-                        reason:
-                            "TLS WebSocket dialer requires platform host bridge in release mode"
-                                .to_string(),
-                    });
+                    #[cfg(not(target_arch = "wasm32"))]
+                    {
+                        if let Err(err) = stream_observe_ws_production(
+                            self.observe_policy,
+                            &request,
+                            envelope.session_epoch,
+                            &control,
+                            None,
+                            None,
+                            |action| {
+                                emit(RuntimeEvent::ObserveAction {
+                                    envelope: envelope.clone(),
+                                    action: Box::new(action),
+                                });
+                            },
+                        ) {
+                            emit(RuntimeEvent::ObserveRejected {
+                                envelope,
+                                reason: redact_secret_text(&err.to_string()),
+                            });
+                        }
+                    }
+                    #[cfg(target_arch = "wasm32")]
+                    {
+                        emit(RuntimeEvent::ObserveRejected {
+                            envelope,
+                            reason: "WASM uses browser WebSocket bridge".to_string(),
+                        });
+                    }
                 }
             }
         }
@@ -4397,14 +4423,39 @@ fn run_worker_loop(
 
                 #[cfg(not(feature = "allow-loopback-http"))]
                 {
-                    let _ = (policy, control);
-                    let _ = tx.send(RuntimeEvent::ObserveRejected {
-                        envelope,
-                        reason:
-                            "TLS WebSocket dialer requires platform host bridge in release mode"
-                                .to_string(),
+                    #[cfg(not(target_arch = "wasm32"))]
+                    thread::spawn(move || {
+                        if let Err(err) = stream_observe_ws_production(
+                            policy,
+                            &request,
+                            envelope.session_epoch,
+                            &control,
+                            None,
+                            None,
+                            |action| {
+                                let _ = tx.send(RuntimeEvent::ObserveAction {
+                                    envelope: envelope.clone(),
+                                    action: Box::new(action),
+                                });
+                                notify(&wk);
+                            },
+                        ) {
+                            let _ = tx.send(RuntimeEvent::ObserveRejected {
+                                envelope,
+                                reason: redact_secret_text(&err.to_string()),
+                            });
+                            notify(&wk);
+                        }
                     });
-                    notify(&wk);
+                    #[cfg(target_arch = "wasm32")]
+                    {
+                        let _ = (policy, control);
+                        let _ = tx.send(RuntimeEvent::ObserveRejected {
+                            envelope,
+                            reason: "WASM uses browser WebSocket bridge".to_string(),
+                        });
+                        notify(&wk);
+                    }
                 }
             }
             other => {

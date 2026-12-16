@@ -68,6 +68,27 @@ pub fn render_workspace_hub_html_with_privacy(
     ws: &ProductWorkspaceState,
     privacy_vm: &PrivacyControlViewModel,
 ) -> String {
+    render_workspace_hub_html_with_privacy_and_locale(
+        workspace_label,
+        session_epoch,
+        revocation_epoch,
+        theme_label,
+        ws,
+        privacy_vm,
+        client_view_model::WorkspaceLocale::Ja,
+    )
+}
+
+#[must_use]
+pub fn render_workspace_hub_html_with_privacy_and_locale(
+    workspace_label: &str,
+    session_epoch: u64,
+    revocation_epoch: u64,
+    theme_label: &str,
+    ws: &ProductWorkspaceState,
+    privacy_vm: &PrivacyControlViewModel,
+    locale: client_view_model::WorkspaceLocale,
+) -> String {
     let ws_name = if workspace_label.is_empty() {
         "(default)"
     } else {
@@ -178,7 +199,7 @@ pub fn render_workspace_hub_html_with_privacy(
             ws,
             privacy_vm,
         ),
-        WorkspaceTab::Console => console::render_console_tab_html(ws),
+        WorkspaceTab::Console => console::render_console_tab_html_with_locale(ws, locale),
         WorkspaceTab::Marketplace | WorkspaceTab::Installed => {
             marketplace::render_marketplace_tab_html(ws)
         }

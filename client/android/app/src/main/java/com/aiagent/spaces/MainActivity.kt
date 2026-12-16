@@ -1252,6 +1252,9 @@ class MainActivity : AppCompatActivity() {
                 "fetch_capability_receipt_v2",
                 "enter_safe_mode_v2",
                 "exit_safe_mode_v2",
+                "workspace_hub_select_section",
+                "workspace_hub_set_locale",
+                "workspace_hub_dispatch",
             )
             if (!allowedV2Commands.contains(parsedType)) {
                 return """{"ok":false,"error":"v2_command_denied","requires_reauth":false,"outcome_unknown":false}"""
@@ -1315,7 +1318,10 @@ class MainActivity : AppCompatActivity() {
             "fetch_messages",
             "close_right_panel",
             "remove_attachment_draft",
-            "cancel_attachment_upload"
+            "cancel_attachment_upload",
+            "workspace_hub_select_section",
+            "workspace_hub_set_locale",
+            "workspace_hub_dispatch"
         )
     }
 }

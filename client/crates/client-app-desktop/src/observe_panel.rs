@@ -1,12 +1,13 @@
+use crate::device_panel::UiLocale;
 use client_render_egui::to_color32;
 use client_theme::ProtectedShellInvariants;
+use client_transport::observe_ws::ObserveTabInfoDto;
 use client_transport::{
     DEFAULT_MAX_OBSERVE_FRAME_BYTES, ObserveClientCommand, ObserveFrameDecoder, ObserveFrameMeta,
     ObserveStatusMessage, TransportError,
 };
 use egui::{
-    Color32, ColorImage, CornerRadius, Frame, Margin, RichText, Stroke, TextureHandle,
-    TextureOptions,
+    ColorImage, CornerRadius, Frame, Margin, RichText, Stroke, TextureHandle, TextureOptions,
 };
 use serde::{Deserialize, Serialize};
 use std::fmt;
@@ -54,6 +55,21 @@ impl ObserveFreshness {
             Self::Revoked => "REVOKED",
             Self::Paused => "PAUSED",
             Self::Disconnected => "DISCONNECTED",
+        }
+    }
+
+    #[must_use]
+    pub const fn localized_label(self, locale: UiLocale) -> &'static str {
+        match (locale, self) {
+            (UiLocale::Ja, Self::Live) => "ライブ配信中 (LIVE)",
+            (UiLocale::Ja, Self::Stale) => "フレーム期限切れ (STALE)",
+            (UiLocale::Ja, Self::PrivacyBlocked) => {
+                "プライバシー保護により非表示 (PRIVACY_BLOCKED)"
+            }
+            (UiLocale::Ja, Self::Revoked) => "セッション失効 (REVOKED)",
+            (UiLocale::Ja, Self::Paused) => "一時停止中 (PAUSED)",
+            (UiLocale::Ja, Self::Disconnected) => "未接続 (DISCONNECTED)",
+            (UiLocale::En, _) => self.label(),
         }
     }
 }
@@ -173,6 +189,15 @@ pub enum ObservePanelAction {
     AbortTakeover {
         task_id: String,
     },
+    SwitchTab {
+        session_id: String,
+        subscription_id: String,
+        tab_id: String,
+    },
+    Reconnect {
+        session_id: String,
+        task_id: String,
+    },
 }
 
 #[derive(Debug, Clone, Default)]
@@ -203,6 +228,11 @@ pub struct ObservePanelState {
     pub takeover: TakeoverTrustedUiState,
     pub last_error: Option<String>,
     pub wipe_count: u64,
+    pub locale: UiLocale,
+    pub active_session_id: Option<String>,
+    pub active_subscription_id: Option<String>,
+    pub active_tab_id: Option<String>,
+    pub available_tabs: Vec<ObserveTabInfoDto>,
 }
 
 impl Default for ObservePanelState {
@@ -224,6 +254,11 @@ impl Default for ObservePanelState {
             takeover: TakeoverTrustedUiState::Idle,
             last_error: None,
             wipe_count: 0,
+            locale: UiLocale::En,
+            active_session_id: None,
+            active_subscription_id: None,
+            active_tab_id: None,
+            available_tabs: Vec::new(),
         }
     }
 }
@@ -425,50 +460,86 @@ impl ObservePanelState {
         self.last_error = None;
         Ok(())
     }
+
+    /// Applies server-authoritative `GET /v1/browser/sessions/{id}/live-observation` capability.
+    /// `production_hard_off` is ONLY lifted when `status.observation_available` is true.
+    pub fn apply_server_capability(
+        &mut self,
+        status: &client_transport::observe_ws::LiveObservationStatusDto,
+    ) {
+        self.active_session_id = Some(status.session_id.clone());
+        if let Some(ref tid) = status.task_id {
+            self.scoped_task_id = Some(tid.clone());
+        }
+        self.active_tab_id = status.active_tab_id.clone();
+        self.available_tabs = status.tabs.clone();
+        if status.observation_available {
+            self.production_hard_off = false;
+            self.last_error = None;
+        } else {
+            self.production_hard_off = true;
+            self.wipe_texture_and_bytes();
+            self.last_error = status
+                .block_reason
+                .clone()
+                .or_else(|| Some("LIVE_OBSERVATION_UNAVAILABLE".to_string()));
+        }
+    }
+
+    /// Re-engages fail-closed `production_hard_off` and wipes textures/state on logout or server switch.
+    pub fn reset_fail_closed(&mut self) {
+        self.production_hard_off = true;
+        self.wipe_texture_and_bytes();
+        self.active_session_id = None;
+        self.active_subscription_id = None;
+        self.active_tab_id = None;
+        self.available_tabs.clear();
+        self.takeover = TakeoverTrustedUiState::Idle;
+        self.freshness = ObserveFreshness::Disconnected;
+    }
+
+    /// Ingests a server status text frame from the observation WebSocket and wipes immediately
+    /// on `wipeFrame`, `PRIVACY_BLOCKED`, `REVOKED`, or `STALE`.
+    pub fn ingest_ws_status_text(&mut self, text: &str) {
+        if let Ok(status) = self.decoder.decode_status_text(text) {
+            self.on_status_message(&status);
+        }
+    }
 }
 
-/// Safely validates image headers and size bounds before allocating `egui::ColorImage`.
+/// Decodes real JPEG/PNG/BMP frame pixels using the shared verified `client-render-egui`
+/// decoder (`image` crate) with strict size, dimension, pixel, and MIME bounds.
+/// Never substitutes a solid-color placeholder for real image pixels.
 pub fn decode_frame_to_color_image(
     image_bytes: &[u8],
     meta: &ObserveFrameMeta,
     limits: ImageDecodeLimits,
 ) -> Result<ColorImage, ObservePanelError> {
-    if image_bytes.len() > limits.max_encoded_bytes {
-        return Err(ObservePanelError::FrameTooLarge {
-            len: image_bytes.len(),
-            max: limits.max_encoded_bytes,
-        });
-    }
-
-    let (width, height) = if image_bytes.starts_with(b"\xff\xd8\xff") {
-        parse_jpeg_dimensions(image_bytes).unwrap_or((meta.width.max(1), meta.height.max(1)))
-    } else if image_bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
-        parse_png_dimensions(image_bytes).ok_or_else(|| {
-            ObservePanelError::UnsupportedOrCorruptImage("invalid PNG IHDR header".to_string())
-        })?
-    } else {
-        return Err(ObservePanelError::UnsupportedOrCorruptImage(
-            "expected JPEG or PNG magic bytes".to_string(),
-        ));
+    let shared_limits = client_render_egui::ArtifactImageLimits {
+        max_entries: 4,
+        max_bytes: limits.max_encoded_bytes,
+        max_dimension: limits.max_width.min(limits.max_height),
+        max_pixels: usize::try_from(limits.max_pixels).unwrap_or(usize::MAX),
     };
-
-    let pixels_u64 = u64::from(width).saturating_mul(u64::from(height));
-    if width == 0
-        || height == 0
-        || width > limits.max_width
-        || height > limits.max_height
-        || pixels_u64 > limits.max_pixels
-    {
-        return Err(ObservePanelError::InvalidImageDimensions { width, height });
-    }
-
-    let w = width as usize;
-    let h = height as usize;
-    let total = w.saturating_mul(h);
-    let mut pixels = Vec::with_capacity(total);
-    let tint = Color32::from_rgb(36, 48, 64);
-    pixels.resize(total, tint);
-    Ok(ColorImage::new([w, h], pixels))
+    let declared_mime = if meta.mime_type.trim().is_empty() {
+        None
+    } else {
+        Some(meta.mime_type.as_str())
+    };
+    client_render_egui::decode_browser_frame_bytes(image_bytes, declared_mime, shared_limits)
+        .map_err(|err| match err {
+            client_render_egui::ArtifactImageError::PayloadTooLarge {
+                byte_len,
+                max_bytes,
+            } => ObservePanelError::FrameTooLarge {
+                len: byte_len,
+                max: max_bytes,
+            },
+            client_render_egui::ArtifactImageError::DimensionsOutOfBounds {
+                width, height, ..
+            } => ObservePanelError::InvalidImageDimensions { width, height },
+            other => ObservePanelError::UnsupportedOrCorruptImage(other.to_string()),
+        })
 }
 
 #[must_use]
@@ -547,12 +618,16 @@ pub fn render_observe_panel(
         telemetry.wiped_on_render = had_tex;
     }
 
-    ui.heading("Browser Live Observation (Read-Only)");
+    let loc = observe_panel_strings(state.locale);
+    ui.heading(loc.heading);
     ui.horizontal_wrapped(|ui| {
         ui.label(format!(
-            "Task Scope: {} | Freshness: {} | Read-Only: {}",
-            state.scoped_task_id.as_deref().unwrap_or("<unbound>"),
-            state.freshness.label(),
+            "{}: {} | {}: {} | {}: {}",
+            loc.task_scope,
+            state.scoped_task_id.as_deref().unwrap_or(loc.unbound),
+            loc.freshness,
+            state.freshness.localized_label(state.locale),
+            loc.read_only,
             state.is_read_only()
         ));
     });
@@ -566,60 +641,121 @@ pub fn render_observe_panel(
             .inner_margin(Margin::symmetric(10, 6))
             .show(ui, |ui| {
                 ui.label(
-                    RichText::new(
-                        "FEATURE DISABLED (production_hard_off = true): Browser Live Observation and Takeover are locked off.",
-                    )
-                    .strong()
-                    .color(to_color32(pal.stop_fg)),
+                    RichText::new(loc.hard_off_banner)
+                        .strong()
+                        .color(to_color32(pal.stop_fg)),
                 );
             });
     } else {
-        ui.horizontal(|ui| {
-            if ui.button("Pause").clicked() {
+        ui.horizontal_wrapped(|ui| {
+            if ui.button(loc.btn_pause).clicked() {
                 telemetry.actions.push(ObservePanelAction::ClientCommand(
                     ObserveClientCommand::Pause,
                 ));
             }
-            if ui.button("Resume").clicked() {
+            if ui.button(loc.btn_resume).clicked() {
                 telemetry.actions.push(ObservePanelAction::ClientCommand(
                     ObserveClientCommand::Resume,
                 ));
             }
-            if ui.button("Ping").clicked() {
+            if ui.button(loc.btn_ping).clicked() {
                 telemetry.actions.push(ObservePanelAction::ClientCommand(
                     ObserveClientCommand::Ping,
                 ));
             }
-            if ui.button("Close").clicked() {
+            if ui.button(loc.btn_close).clicked() {
                 telemetry.actions.push(ObservePanelAction::ClientCommand(
                     ObserveClientCommand::Close,
                 ));
             }
+            if let (Some(session_id), Some(task_id)) =
+                (&state.active_session_id, &state.scoped_task_id)
+                && ui.button(loc.btn_reconnect).clicked()
+            {
+                telemetry.actions.push(ObservePanelAction::Reconnect {
+                    session_id: session_id.clone(),
+                    task_id: task_id.clone(),
+                });
+            }
         });
+
+        if !state.available_tabs.is_empty()
+            && let (Some(session_id), Some(sub_id)) =
+                (&state.active_session_id, &state.active_subscription_id)
+        {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(loc.tabs_label);
+                for tab in &state.available_tabs {
+                    let is_active =
+                        state.active_tab_id.as_deref() == Some(tab.tab_id.as_str()) || tab.active;
+                    let label = tab
+                        .title
+                        .as_deref()
+                        .filter(|t| !t.trim().is_empty())
+                        .unwrap_or(&tab.tab_id);
+                    if ui.selectable_label(is_active, label).clicked() && !is_active {
+                        telemetry.actions.push(ObservePanelAction::SwitchTab {
+                            session_id: session_id.clone(),
+                            subscription_id: sub_id.clone(),
+                            tab_id: tab.tab_id.clone(),
+                        });
+                    }
+                }
+            });
+        }
 
         if let Some(tex) = &state.texture {
             telemetry.texture_present = true;
             let size = tex.resolution_vec2();
             ui.image((tex.id(), size.min(egui::vec2(640.0, 360.0))));
             if let Some(meta) = &state.latest_meta {
-                ui.label(format!(
-                    "Frame #{} ({}x{}, origin={})",
-                    meta.frame_seq,
-                    meta.width,
-                    meta.height,
-                    meta.safe_origin.as_deref().unwrap_or("unknown")
-                ));
+                let unknown = if state.locale == UiLocale::Ja {
+                    "不明"
+                } else {
+                    "unknown"
+                };
+                let label = if state.locale == UiLocale::Ja {
+                    format!(
+                        "フレーム #{} ({}x{}, オリジン={})",
+                        meta.frame_seq,
+                        meta.width,
+                        meta.height,
+                        meta.safe_origin.as_deref().unwrap_or(unknown)
+                    )
+                } else {
+                    format!(
+                        "Frame #{} ({}x{}, origin={})",
+                        meta.frame_seq,
+                        meta.width,
+                        meta.height,
+                        meta.safe_origin.as_deref().unwrap_or(unknown)
+                    )
+                };
+                ui.label(label);
             }
         } else {
-            ui.label(format!(
-                "No active observation frame (state: {}).",
-                state.freshness.label()
-            ));
+            let empty_msg = if state.locale == UiLocale::Ja {
+                format!(
+                    "アクティブな観察フレームがありません（状態: {}）。",
+                    state.freshness.localized_label(state.locale)
+                )
+            } else {
+                format!(
+                    "No active observation frame (state: {}).",
+                    state.freshness.localized_label(state.locale)
+                )
+            };
+            ui.label(empty_msg);
         }
     }
 
     if let Some(err) = &state.last_error {
-        ui.label(format!("Status note: {err}"));
+        let note_prefix = if state.locale == UiLocale::Ja {
+            "ステータス通知"
+        } else {
+            "Status note"
+        };
+        ui.label(format!("{note_prefix}: {err}"));
     }
 
     ui.add_space(8.0);
@@ -631,16 +767,16 @@ pub fn render_observe_panel(
         .inner_margin(Margin::symmetric(10, 6))
         .show(ui, |ui| {
             ui.label(
-                RichText::new("Independent Trusted Takeover Control")
+                RichText::new(loc.takeover_heading)
                     .strong()
                     .color(to_color32(pal.shell_text)),
             );
             match &state.takeover {
                 TakeoverTrustedUiState::Idle => {
-                    ui.label("Takeover state: Idle (exclusive ticket/lease inactive).");
+                    ui.label(loc.takeover_idle);
                     if !state.production_hard_off
                         && let Some(task_id) = &state.scoped_task_id
-                        && ui.button("Request Exclusive Takeover").clicked()
+                        && ui.button(loc.btn_request_takeover).clicked()
                     {
                         telemetry.actions.push(ObservePanelAction::RequestTakeover {
                             task_id: task_id.clone(),
@@ -653,12 +789,17 @@ pub fn render_observe_panel(
                     lease_id,
                     approval_id,
                 } => {
+                    let awaiting_hdr = if state.locale == UiLocale::Ja {
+                        "承認待機中"
+                    } else {
+                        "Awaiting Trusted Approval"
+                    };
                     ui.label(format!(
-                        "Awaiting Trusted Approval | task={task_id} ticket={ticket_id} lease={lease_id} approval={approval_id}"
+                        "{awaiting_hdr} | task={task_id} ticket={ticket_id} lease={lease_id} approval={approval_id}"
                     ));
                     if !state.production_hard_off {
                         ui.horizontal(|ui| {
-                            if ui.button("Confirm Takeover Approval").clicked() {
+                            if ui.button(loc.btn_confirm_takeover).clicked() {
                                 telemetry.actions.push(
                                     ObservePanelAction::ConfirmTakeoverApproval {
                                         task_id: task_id.clone(),
@@ -668,7 +809,7 @@ pub fn render_observe_panel(
                                     },
                                 );
                             }
-                            if ui.button("Abort").clicked() {
+                            if ui.button(loc.btn_abort_takeover).clicked() {
                                 telemetry.actions.push(ObservePanelAction::AbortTakeover {
                                     task_id: task_id.clone(),
                                 });
@@ -683,11 +824,16 @@ pub fn render_observe_panel(
                     approval_id,
                     expires_at_ms,
                 } => {
+                    let active_hdr = if state.locale == UiLocale::Ja {
+                        "手動操作中（観察フレーム消去済み）"
+                    } else {
+                        "TAKEOVER ACTIVE (Observation Wiped)"
+                    };
                     ui.label(format!(
-                        "TAKEOVER ACTIVE (Observation Wiped) | task={task_id} ticket={ticket_id} lease={lease_id} approval={approval_id} expires={:?}",
+                        "{active_hdr} | task={task_id} ticket={ticket_id} lease={lease_id} approval={approval_id} expires={:?}",
                         expires_at_ms
                     ));
-                    if !state.production_hard_off && ui.button("Release Takeover").clicked() {
+                    if !state.production_hard_off && ui.button(loc.btn_release_takeover).clicked() {
                         telemetry.actions.push(ObservePanelAction::ReleaseTakeover {
                             task_id: task_id.clone(),
                             lease_id: lease_id.clone(),
@@ -695,10 +841,105 @@ pub fn render_observe_panel(
                     }
                 }
                 TakeoverTrustedUiState::Aborted { reason } => {
-                    ui.label(format!("Takeover Aborted: {reason}"));
+                    let aborted_hdr = if state.locale == UiLocale::Ja {
+                        "手動操作が中断されました"
+                    } else {
+                        "Takeover Aborted"
+                    };
+                    ui.label(format!("{aborted_hdr}: {reason}"));
                 }
             }
         });
 
     telemetry
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct ObservePanelStrings {
+    pub heading: &'static str,
+    pub task_scope: &'static str,
+    pub unbound: &'static str,
+    pub freshness: &'static str,
+    pub read_only: &'static str,
+    pub hard_off_banner: &'static str,
+    pub btn_pause: &'static str,
+    pub btn_resume: &'static str,
+    pub btn_ping: &'static str,
+    pub btn_close: &'static str,
+    pub btn_reconnect: &'static str,
+    pub tabs_label: &'static str,
+    pub takeover_heading: &'static str,
+    pub takeover_idle: &'static str,
+    pub btn_request_takeover: &'static str,
+    pub btn_confirm_takeover: &'static str,
+    pub btn_abort_takeover: &'static str,
+    pub btn_release_takeover: &'static str,
+}
+
+#[must_use]
+pub const fn observe_panel_strings(locale: UiLocale) -> ObservePanelStrings {
+    match locale {
+        UiLocale::Ja => ObservePanelStrings {
+            heading: "ブラウザライブ観察（読み取り専用）",
+            task_scope: "タスク範囲",
+            unbound: "<未割り当て>",
+            freshness: "状態",
+            read_only: "読み取り専用",
+            hard_off_banner: "機能無効 (production_hard_off = true): ブラウザライブ観察および人間引き継ぎは安全のためロックされています。",
+            btn_pause: "一時停止",
+            btn_resume: "再開",
+            btn_ping: "疎通確認",
+            btn_close: "終了",
+            btn_reconnect: "再接続",
+            tabs_label: "タブ:",
+            takeover_heading: "信頼済み引き継ぎ制御 (Takeover)",
+            takeover_idle: "引き継ぎ状態: 待機中（排他チケット/リース無効）",
+            btn_request_takeover: "排他引き継ぎを要求",
+            btn_confirm_takeover: "引き継ぎ承認を確定",
+            btn_abort_takeover: "中断",
+            btn_release_takeover: "エージェントへ返却 (Handback)",
+        },
+        UiLocale::En => ObservePanelStrings {
+            heading: "Browser Live Observation (Read-Only)",
+            task_scope: "Task Scope",
+            unbound: "<unbound>",
+            freshness: "Freshness",
+            read_only: "Read-Only",
+            hard_off_banner: "FEATURE DISABLED (production_hard_off = true): Browser Live Observation and Takeover are locked off.",
+            btn_pause: "Pause",
+            btn_resume: "Resume",
+            btn_ping: "Ping",
+            btn_close: "Close",
+            btn_reconnect: "Reconnect",
+            tabs_label: "Tabs:",
+            takeover_heading: "Independent Trusted Takeover Control",
+            takeover_idle: "Takeover state: Idle (exclusive ticket/lease inactive).",
+            btn_request_takeover: "Request Exclusive Takeover",
+            btn_confirm_takeover: "Confirm Takeover Approval",
+            btn_abort_takeover: "Abort",
+            btn_release_takeover: "Release Takeover",
+        },
+    }
+}
+
+#[cfg(test)]
+mod i18n_tests {
+    use super::*;
+
+    #[test]
+    fn observe_panel_strings_support_japanese_and_english() {
+        let ja = observe_panel_strings(UiLocale::Ja);
+        let en = observe_panel_strings(UiLocale::En);
+        assert!(ja.heading.contains("ブラウザライブ観察"));
+        assert!(ja.btn_release_takeover.contains("返却"));
+        assert_eq!(
+            ObserveFreshness::PrivacyBlocked.localized_label(UiLocale::Ja),
+            "プライバシー保護により非表示 (PRIVACY_BLOCKED)"
+        );
+        assert_eq!(en.heading, "Browser Live Observation (Read-Only)");
+        assert_eq!(
+            ObserveFreshness::PrivacyBlocked.localized_label(UiLocale::En),
+            "PRIVACY_BLOCKED"
+        );
+    }
 }

@@ -219,6 +219,42 @@ pub struct MobileExtensionManagerEntry {
     pub artifact_sha256: Option<String>,
 }
 
+/// Marketplace package listing entry shown in the mobile Marketplace browser (SPEC-GAP-0088).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MobileMarketplacePackageEntry {
+    pub package_id: String,
+    pub extension_id: String,
+    pub display_name: String,
+    pub version: String,
+    #[serde(default)]
+    pub summary: String,
+    #[serde(default)]
+    pub tier: u8,
+    #[serde(default)]
+    pub publisher: String,
+    #[serde(default)]
+    pub signed: bool,
+    #[serde(default)]
+    pub installed: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub release_id: Option<String>,
+}
+
+/// Scoped KV storage entry shown in the mobile Extension KV inspector (SPEC-GAP-0088).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MobileKvEntry {
+    pub extension_id: String,
+    pub key: String,
+    #[serde(default)]
+    pub value_preview: String,
+    #[serde(default)]
+    pub byte_size: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub updated_at: Option<String>,
+}
+
 /// Mobile Studio 2.0 bottom-sheet state.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -339,6 +375,12 @@ pub struct MobileCustomizationV2State {
     pub snapshot_sha256: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pending_confirmation: Option<MobilePendingCapabilityConfirmation>,
+    #[serde(default)]
+    pub marketplace_packages: Vec<MobileMarketplacePackageEntry>,
+    #[serde(default)]
+    pub marketplace_query: String,
+    #[serde(default)]
+    pub extension_kv_entries: Vec<MobileKvEntry>,
     #[serde(skip)]
     pub rendered_surfaces: BTreeMap<String, String>,
     #[serde(skip)]
@@ -391,6 +433,12 @@ pub struct CustomizationV2ApplyPayload {
     pub config_revision: Option<u64>,
     #[serde(default)]
     pub snapshot_sha256: Option<String>,
+    #[serde(default)]
+    pub marketplace_packages: Option<Vec<MobileMarketplacePackageEntry>>,
+    #[serde(default)]
+    pub marketplace_query: Option<String>,
+    #[serde(default)]
+    pub extension_kv_entries: Option<Vec<MobileKvEntry>>,
 }
 
 /// Summary returned after applying a Customization v2 JSON payload.
@@ -430,6 +478,9 @@ impl MobileCustomizationV2State {
             revocation_epoch: 1,
             snapshot_sha256: String::new(),
             pending_confirmation: None,
+            marketplace_packages: Vec::new(),
+            marketplace_query: String::new(),
+            extension_kv_entries: Vec::new(),
             rendered_surfaces: BTreeMap::new(),
             extension_data_models: BTreeMap::new(),
             message_scoped_bindings: BTreeMap::new(),
@@ -927,6 +978,15 @@ impl MobileCustomizationV2State {
         if let Some(sha) = payload.snapshot_sha256 {
             self.snapshot_sha256 = sha;
         }
+        if let Some(pkgs) = payload.marketplace_packages {
+            self.marketplace_packages = pkgs;
+        }
+        if let Some(q) = payload.marketplace_query {
+            self.marketplace_query = q;
+        }
+        if let Some(kvs) = payload.extension_kv_entries {
+            self.extension_kv_entries = kvs;
+        }
 
         let (visible, overflow) = self.visible_and_overflow_counts();
         Ok(MobileV2ApplySummary {
@@ -951,6 +1011,143 @@ impl MobileCustomizationV2State {
         let visible = enabled_total.min(MOBILE_MAX_VISIBLE_CONTRIBUTIONS);
         let overflow = enabled_total.saturating_sub(MOBILE_MAX_VISIBLE_CONTRIBUTIONS);
         (visible, overflow)
+    }
+
+    /// Quarantines an installed extension locally, disabling its contributions and bumping epochs (SPEC-GAP-0088).
+    pub fn quarantine_extension(&mut self, extension_id: &str, reason: impl Into<String>) -> bool {
+        let Some(ext) = self
+            .extensions
+            .iter_mut()
+            .find(|e| e.extension_id == extension_id)
+        else {
+            return false;
+        };
+        ext.quarantined = true;
+        ext.enabled = false;
+        for c in &mut self.contributions {
+            if c.extension_id == extension_id {
+                c.enabled = false;
+            }
+        }
+        self.config_revision = self.config_revision.saturating_add(1);
+        self.revocation_epoch = self.revocation_epoch.saturating_add(1);
+        let reason_str = reason.into();
+        if !reason_str.trim().is_empty() {
+            self.studio.status_message = format!("Quarantined {extension_id}: {reason_str}");
+        }
+        true
+    }
+
+    /// Clears quarantine flag on an installed extension (operator recovery, SPEC-GAP-0088).
+    pub fn recover_extension(&mut self, extension_id: &str) -> bool {
+        let Some(ext) = self
+            .extensions
+            .iter_mut()
+            .find(|e| e.extension_id == extension_id)
+        else {
+            return false;
+        };
+        ext.quarantined = false;
+        self.config_revision = self.config_revision.saturating_add(1);
+        true
+    }
+
+    /// Disables an installed extension without uninstalling it (SPEC-GAP-0088).
+    pub fn disable_extension(&mut self, extension_id: &str) -> bool {
+        let Some(ext) = self
+            .extensions
+            .iter_mut()
+            .find(|e| e.extension_id == extension_id)
+        else {
+            return false;
+        };
+        ext.enabled = false;
+        for c in &mut self.contributions {
+            if c.extension_id == extension_id {
+                c.enabled = false;
+            }
+        }
+        self.config_revision = self.config_revision.saturating_add(1);
+        true
+    }
+
+    /// Uninstalls an extension, removing contributions and optionally purging scoped KV storage (SPEC-GAP-0087/0088).
+    pub fn uninstall_extension(&mut self, extension_id: &str, purge_storage: bool) -> bool {
+        let before = self.extensions.len();
+        self.extensions.retain(|e| e.extension_id != extension_id);
+        if self.extensions.len() == before {
+            return false;
+        }
+        self.contributions
+            .retain(|c| c.extension_id != extension_id);
+        self.extension_data_models.remove(extension_id);
+        self.message_scoped_bindings.remove(extension_id);
+        let prefix = format!("{extension_id}::");
+        self.rendered_surfaces
+            .retain(|k, _| !k.starts_with(&prefix));
+        if purge_storage {
+            self.extension_kv_entries
+                .retain(|kv| kv.extension_id != extension_id);
+        }
+        for pkg in &mut self.marketplace_packages {
+            if pkg.extension_id == extension_id {
+                pkg.installed = false;
+            }
+        }
+        self.config_revision = self.config_revision.saturating_add(1);
+        self.revocation_epoch = self.revocation_epoch.saturating_add(1);
+        true
+    }
+
+    /// Promotes the current configuration revision to Last Known Good (LKG) (SPEC-GAP-0088).
+    pub fn promote_lkg(&mut self) -> u64 {
+        self.safe_mode.lkg_revision = Some(self.config_revision);
+        self.config_revision
+    }
+
+    /// Rolls back to the recorded LKG revision if available and exits Safe Mode (SPEC-GAP-0088).
+    pub fn rollback_to_lkg(&mut self) -> Option<u64> {
+        let lkg = self.safe_mode.lkg_revision?;
+        self.config_revision = lkg;
+        self.exit_safe_mode();
+        Some(lkg)
+    }
+
+    /// Replaces the mobile Marketplace package catalog list (SPEC-GAP-0088).
+    pub fn set_marketplace_packages(&mut self, packages: Vec<MobileMarketplacePackageEntry>) {
+        self.marketplace_packages = packages;
+    }
+
+    /// Filters mobile Marketplace packages by `marketplace_query` (case-insensitive substring match).
+    #[must_use]
+    pub fn filtered_marketplace_packages(&self) -> Vec<&MobileMarketplacePackageEntry> {
+        let q = self.marketplace_query.trim().to_ascii_lowercase();
+        if q.is_empty() {
+            return self.marketplace_packages.iter().collect();
+        }
+        self.marketplace_packages
+            .iter()
+            .filter(|pkg| {
+                pkg.package_id.to_ascii_lowercase().contains(&q)
+                    || pkg.extension_id.to_ascii_lowercase().contains(&q)
+                    || pkg.display_name.to_ascii_lowercase().contains(&q)
+                    || pkg.summary.to_ascii_lowercase().contains(&q)
+                    || pkg.publisher.to_ascii_lowercase().contains(&q)
+            })
+            .collect()
+    }
+
+    /// Replaces the scoped KV inspector entries (SPEC-GAP-0088).
+    pub fn set_extension_kv_entries(&mut self, entries: Vec<MobileKvEntry>) {
+        self.extension_kv_entries = entries;
+    }
+
+    /// Purges all cached KV entries for `extension_id` and returns the number of entries removed.
+    pub fn purge_extension_kv(&mut self, extension_id: &str) -> usize {
+        let before = self.extension_kv_entries.len();
+        self.extension_kv_entries
+            .retain(|kv| kv.extension_id != extension_id);
+        before.saturating_sub(self.extension_kv_entries.len())
     }
 }
 
@@ -1107,10 +1304,16 @@ pub fn render_mobile_customization_v2_html(state: &MobileCustomizationV2State) -
     // 3. Mobile Studio 2.0 Bottom Sheet (IME/CJK-safe)
     render_studio_v2_sheet(&mut html, &state.studio);
 
-    // 4. Mobile Extension Manager
+    // 4. Mobile Extension Manager (Quarantine, Disable, Uninstall, Export, KV inspect)
     render_extension_manager(&mut html, &state.extensions, state.safe_mode.active);
 
-    // 5. Trusted Shell Capability Confirmation Modal (R11-01, immutable by extensions)
+    // 5. Scoped KV Storage Inspector & Purge (SPEC-GAP-0088)
+    render_scoped_kv_inspector(&mut html, &state.extension_kv_entries);
+
+    // 6. Mobile Marketplace Browser / Search / Install / Export (SPEC-GAP-0088)
+    render_mobile_marketplace_section(&mut html, state);
+
+    // 7. Trusted Shell Capability Confirmation Modal (R11-01, immutable by extensions)
     let confirm_modal = render_mobile_capability_confirm_modal_html(state);
     if !confirm_modal.is_empty() {
         html.push_str(&confirm_modal);
@@ -1122,19 +1325,23 @@ pub fn render_mobile_customization_v2_html(state: &MobileCustomizationV2State) -
 
 fn render_safe_mode_bar(html: &mut String, safe_mode: &MobileSafeModeState) {
     let active_attr = if safe_mode.active { "true" } else { "false" };
+    let lkg_suffix = safe_mode
+        .lkg_revision
+        .map(|rev| format!(" (LKG rev={rev})"))
+        .unwrap_or_default();
     let status_text = if safe_mode.active {
         let reason = safe_mode
             .reason
             .as_deref()
             .unwrap_or("Extensions disabled for recovery");
-        format!("Safe Mode Active: {reason}")
+        format!("Safe Mode Active / セーフモード有効: {reason}{lkg_suffix}")
     } else {
-        "Recovery Ready".to_string()
+        format!("Recovery Ready / 復旧準備完了{lkg_suffix}")
     };
 
     let _ = writeln!(
         html,
-        "  <section id=\"v8-safe-mode-bar\" class=\"protected-recovery-bar\" role=\"region\" aria-label=\"Safe Mode and Recovery\" data-protected-shell=\"true\" data-safe-mode-active=\"{active_attr}\">"
+        "  <section id=\"v8-safe-mode-bar\" class=\"protected-recovery-bar\" role=\"region\" aria-label=\"Safe Mode and Recovery / セーフモードと復旧\" data-protected-shell=\"true\" data-safe-mode-active=\"{active_attr}\">"
     );
     let _ = writeln!(
         html,
@@ -1145,25 +1352,25 @@ fn render_safe_mode_bar(html: &mut String, safe_mode: &MobileSafeModeState) {
     if safe_mode.active {
         let _ = writeln!(
             html,
-            "      <button type=\"button\" class=\"touch-target recovery-btn\" data-action=\"exit_safe_mode\" data-v2-action=\"exit_safe_mode_v2\" aria-label=\"Exit Safe Mode\">Exit Safe Mode</button>"
+            "      <button type=\"button\" class=\"touch-target recovery-btn\" data-action=\"exit_safe_mode\" data-v2-action=\"exit_safe_mode_v2\" aria-label=\"Exit Safe Mode / セーフモード終了\">Exit Safe Mode / セーフモード終了</button>"
         );
     } else {
         let _ = writeln!(
             html,
-            "      <button type=\"button\" class=\"touch-target recovery-btn\" data-action=\"enter_safe_mode\" data-v2-action=\"enter_safe_mode_v2\" aria-label=\"Enter Safe Mode\">Safe Mode</button>"
+            "      <button type=\"button\" class=\"touch-target recovery-btn\" data-action=\"enter_safe_mode\" data-v2-action=\"enter_safe_mode_v2\" aria-label=\"Enter Safe Mode / セーフモード\">Safe Mode / セーフモード</button>"
         );
     }
     let _ = writeln!(
         html,
-        "      <button type=\"button\" class=\"touch-target recovery-btn\" data-action=\"restore_lkg_config\" data-v2-action=\"studio_v2_rollback\" aria-label=\"Restore Last Known Good Configuration\">Restore LKG</button>"
+        "      <button type=\"button\" class=\"touch-target recovery-btn\" data-action=\"restore_lkg_config\" data-v2-action=\"studio_v2_rollback\" aria-label=\"Restore Last Known Good Configuration / LKGへロールバック\">Restore LKG / LKG復元</button>"
     );
     let _ = writeln!(
         html,
-        "      <button type=\"button\" class=\"touch-target recovery-btn\" data-v2-action=\"lkg_v2_promote\" aria-label=\"Promote Last Known Good Configuration\">Promote LKG</button>"
+        "      <button type=\"button\" class=\"touch-target recovery-btn\" data-v2-action=\"lkg_v2_promote\" aria-label=\"Promote Last Known Good Configuration / LKGへ昇格\">Promote LKG / LKG昇格</button>"
     );
     let _ = writeln!(
         html,
-        "      <button type=\"button\" class=\"touch-target recovery-btn\" data-v2-action=\"sync_v2\" aria-label=\"Sync Customization\">Sync</button>"
+        "      <button type=\"button\" class=\"touch-target recovery-btn\" data-v2-action=\"sync_v2\" aria-label=\"Sync Customization / 設定を同期\">Sync / 同期</button>"
     );
     let _ = writeln!(html, "    </div>");
     let _ = writeln!(html, "  </section>");
@@ -1305,6 +1512,157 @@ fn render_extension_card(
     let _ = writeln!(html, "      </article>");
 }
 
+impl MobileCustomizationV2State {
+    /// Parses `/v1/ui/v2/marketplace/packages` JSON payload into `self.marketplace_packages`.
+    pub fn apply_marketplace_packages_json(&mut self, parsed: &serde_json::Value) -> usize {
+        let Some(items) = parsed
+            .get("packages")
+            .or_else(|| parsed.get("items"))
+            .and_then(serde_json::Value::as_array)
+        else {
+            return 0;
+        };
+        let installed_ids: std::collections::BTreeSet<&str> = self
+            .extensions
+            .iter()
+            .map(|e| e.extension_id.as_str())
+            .collect();
+        let mut next = Vec::with_capacity(items.len());
+        for item in items {
+            let package_id = item
+                .get("packageId")
+                .or_else(|| item.get("package_id"))
+                .or_else(|| item.get("id"))
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or_default()
+                .to_owned();
+            if package_id.is_empty() {
+                continue;
+            }
+            let extension_id = item
+                .get("extensionId")
+                .or_else(|| item.get("extension_id"))
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or(&package_id)
+                .to_owned();
+            let display_name = item
+                .get("displayName")
+                .or_else(|| item.get("title"))
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or(&extension_id)
+                .to_owned();
+            let version = item
+                .get("version")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("1.0.0")
+                .to_owned();
+            let summary = item
+                .get("summary")
+                .or_else(|| item.get("description"))
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or_default()
+                .to_owned();
+            let tier = item
+                .get("tier")
+                .and_then(serde_json::Value::as_u64)
+                .unwrap_or(1) as u8;
+            let publisher = item
+                .get("publisher")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("workspace")
+                .to_owned();
+            let signed = item
+                .get("signed")
+                .and_then(serde_json::Value::as_bool)
+                .unwrap_or(true);
+            let installed = item
+                .get("installed")
+                .and_then(serde_json::Value::as_bool)
+                .unwrap_or_else(|| installed_ids.contains(extension_id.as_str()));
+            let release_id = item
+                .get("releaseId")
+                .or_else(|| item.get("release_id"))
+                .and_then(serde_json::Value::as_str)
+                .map(str::to_owned);
+            next.push(MobileMarketplacePackageEntry {
+                package_id,
+                extension_id,
+                display_name,
+                version,
+                summary,
+                tier,
+                publisher,
+                signed,
+                installed,
+                release_id,
+            });
+        }
+        let count = next.len();
+        self.marketplace_packages = next;
+        count
+    }
+
+    /// Parses `/v1/ui/v2/kv/{extension_id}` JSON payload into `self.extension_kv_entries`.
+    pub fn apply_kv_entries_json(
+        &mut self,
+        extension_id: &str,
+        parsed: &serde_json::Value,
+    ) -> usize {
+        self.extension_kv_entries
+            .retain(|e| e.extension_id != extension_id);
+        let Some(items) = parsed
+            .get("entries")
+            .or_else(|| parsed.get("items"))
+            .and_then(serde_json::Value::as_array)
+        else {
+            return 0;
+        };
+        let mut count = 0usize;
+        for item in items {
+            let key = item
+                .get("storageKey")
+                .or_else(|| item.get("key"))
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or_default()
+                .to_owned();
+            if key.is_empty() {
+                continue;
+            }
+            let val_preview = item.get("value").map(|v| v.to_string()).unwrap_or_default();
+            let byte_size = val_preview.len();
+            let updated_at = item
+                .get("updatedAt")
+                .and_then(serde_json::Value::as_str)
+                .map(str::to_owned);
+            self.extension_kv_entries.push(MobileKvEntry {
+                extension_id: extension_id.to_owned(),
+                key,
+                value_preview: val_preview,
+                byte_size,
+                updated_at,
+            });
+            count += 1;
+        }
+        count
+    }
+
+    /// Evicts an uninstalled/purged extension from local mobile caches, KV, and active lists.
+    pub fn purge_extension_local_state(&mut self, extension_id: &str) {
+        self.contributions
+            .retain(|c| c.extension_id != extension_id);
+        self.extensions.retain(|e| e.extension_id != extension_id);
+        self.extension_kv_entries
+            .retain(|kv| kv.extension_id != extension_id);
+        self.extension_data_models.remove(extension_id);
+        self.message_scoped_bindings.remove(extension_id);
+        for pkg in &mut self.marketplace_packages {
+            if pkg.extension_id == extension_id {
+                pkg.installed = false;
+            }
+        }
+    }
+}
+
 fn render_studio_v2_sheet(html: &mut String, studio: &MobileStudioV2State) {
     let open_attr = if studio.open { "true" } else { "false" };
     let _ = writeln!(
@@ -1330,7 +1688,7 @@ fn render_studio_v2_sheet(html: &mut String, studio: &MobileStudioV2State) {
     let base_rel_esc = escape_html(studio.base_release_id.as_deref().unwrap_or(""));
     let _ = writeln!(
         html,
-        "    <form id=\"v8-studio-v2-form\" class=\"studio-actions\" data-v2-form=\"studio_v2_generate\" data-v2-release-id=\"{base_rel_esc}\"><button type=\"submit\" class=\"touch-target studio-generate-btn\" data-action=\"studio_v2_generate\" data-v2-action=\"studio_v2_generate\" aria-label=\"Generate customization\">Generate</button><button type=\"button\" class=\"touch-target studio-patch-btn\" data-v2-action=\"studio_v2_patch\" data-v2-release-id=\"{base_rel_esc}\" aria-label=\"Patch customization\">Patch</button><button type=\"button\" class=\"touch-target studio-approve-btn\" data-v2-action=\"studio_v2_approve\" data-v2-release-id=\"{base_rel_esc}\" aria-label=\"Approve customization\">Approve</button><button type=\"button\" class=\"touch-target studio-activate-btn\" data-v2-action=\"studio_v2_activate\" data-v2-release-id=\"{base_rel_esc}\" aria-label=\"Activate customization\">Activate</button><button type=\"button\" class=\"touch-target studio-rollback-btn\" data-action=\"studio_v2_rollback\" data-v2-action=\"studio_v2_rollback\" aria-label=\"Rollback customization\">Rollback</button></form>"
+        "    <form id=\"v8-studio-v2-form\" class=\"studio-actions\" data-v2-form=\"studio_v2_generate\" data-v2-release-id=\"{base_rel_esc}\"><button type=\"submit\" class=\"touch-target studio-generate-btn\" data-action=\"studio_v2_generate\" data-v2-action=\"studio_v2_generate\" aria-label=\"Generate customization\">Generate</button><button type=\"button\" class=\"touch-target studio-patch-btn\" data-v2-action=\"studio_v2_patch\" data-v2-release-id=\"{base_rel_esc}\" aria-label=\"Patch customization\">Patch</button><button type=\"button\" class=\"touch-target studio-preview-btn\" data-v2-action=\"compose_v2_preview\" data-v2-release-id=\"{base_rel_esc}\" aria-label=\"Preview composition\">Preview</button><button type=\"button\" class=\"touch-target studio-approve-btn\" data-v2-action=\"studio_v2_approve\" data-v2-release-id=\"{base_rel_esc}\" aria-label=\"Approve customization\">Approve</button><button type=\"button\" class=\"touch-target studio-activate-btn\" data-v2-action=\"studio_v2_activate\" data-v2-release-id=\"{base_rel_esc}\" aria-label=\"Activate customization\">Activate</button><button type=\"button\" class=\"touch-target studio-publish-btn\" data-v2-action=\"marketplace_v2_publish\" data-v2-release-id=\"{base_rel_esc}\" aria-label=\"Publish to marketplace\">Publish</button><button type=\"button\" class=\"touch-target studio-rollback-btn\" data-action=\"studio_v2_rollback\" data-v2-action=\"studio_v2_rollback\" aria-label=\"Rollback customization\">Rollback</button><button type=\"button\" class=\"touch-target studio-refs-btn\" data-v2-action=\"reference_v2_list\" aria-label=\"Reference extensions\">References</button><button type=\"button\" class=\"touch-target studio-releases-btn\" data-v2-action=\"release_v2_list\" aria-label=\"List releases\">Releases</button><button type=\"button\" class=\"touch-target studio-create-rel-btn\" data-v2-action=\"release_v2_create\" aria-label=\"Create release\">Create Release</button><button type=\"button\" class=\"touch-target studio-kv-put-btn\" data-v2-action=\"kv_v2_put\" aria-label=\"Save KV entry\">Save KV</button><button type=\"button\" class=\"touch-target studio-reconcile-btn\" data-v2-action=\"capability_v2_reconcile\" aria-label=\"Reconcile capabilities\">Reconcile</button></form>"
     );
     let _ = writeln!(html, "  </section>");
 }
@@ -1342,41 +1700,170 @@ fn render_extension_manager(
 ) {
     let _ = writeln!(
         html,
-        "  <section id=\"v8-extension-manager\" class=\"mobile-extension-manager\" role=\"region\" aria-label=\"Extension Manager\" data-extension-count=\"{}\">",
+        "  <section id=\"v8-extension-manager\" class=\"mobile-extension-manager\" role=\"region\" aria-label=\"Extension Manager / 拡張機能マネージャー\" data-extension-count=\"{}\">",
         extensions.len()
     );
-    let _ = writeln!(html, "    <h2>Installed Extensions</h2>");
+    let _ = writeln!(
+        html,
+        "    <h2>Installed Extensions / インストール済み拡張機能</h2>"
+    );
     if extensions.is_empty() {
         let _ = writeln!(
             html,
-            "    <p class=\"ext-manager-empty\">No extensions installed.</p>"
+            "    <p class=\"ext-manager-empty\">No extensions installed. / 拡張機能は未インストールです。</p>"
         );
     } else {
         let _ = writeln!(html, "    <ul class=\"ext-manager-list\" role=\"list\">");
         for ext in extensions {
             let status_label = if ext.quarantined {
-                "Quarantined"
+                "Quarantined / 隔離中"
             } else if safe_mode_active {
-                "Paused (Safe Mode)"
+                "Paused (Safe Mode) / セーフモード停止中"
             } else if ext.enabled {
-                "Enabled"
+                "Enabled / 有効"
             } else {
-                "Disabled"
+                "Disabled / 無効"
             };
             let next_enabled = if ext.enabled { "false" } else { "true" };
+            let ext_esc = escape_html(&ext.extension_id);
+            let name_esc = escape_html(&ext.display_name);
+            let ver_esc = escape_html(&ext.version);
+            let rel_esc = escape_html(ext.active_release_id.as_deref().unwrap_or(""));
+            let toggle_label = if ext.enabled {
+                "Disable / 無効化"
+            } else {
+                "Enable / 有効化"
+            };
+            let quarantine_btn = if ext.quarantined {
+                format!(
+                    "<button type=\"button\" class=\"touch-target ext-recover-btn\" data-v2-action=\"extension_v2_recover\" data-v2-extension-id=\"{ext_esc}\" aria-label=\"Recover {name_esc} / 隔離解除\">Recover / 隔離解除</button>"
+                )
+            } else {
+                format!(
+                    "<button type=\"button\" class=\"touch-target ext-quarantine-btn\" data-v2-action=\"extension_v2_quarantine\" data-v2-extension-id=\"{ext_esc}\" aria-label=\"Quarantine {name_esc} / 隔離\">Quarantine / 隔離</button>"
+                )
+            };
+            let export_btn = if rel_esc.is_empty() {
+                String::new()
+            } else {
+                format!(
+                    "<button type=\"button\" class=\"touch-target ext-export-btn\" data-v2-action=\"release_v2_export\" data-v2-release-id=\"{rel_esc}\" data-v2-extension-id=\"{ext_esc}\" aria-label=\"Export {name_esc} / エクスポート\">Export / エクスポート</button>"
+                )
+            };
             let _ = writeln!(
                 html,
-                "      <li class=\"ext-manager-item\" data-extension-id=\"{}\"><span class=\"ext-provenance-badge\">[Extension: {}]</span> <span class=\"ext-version\">v{}</span> <span class=\"ext-status\">{}</span><button type=\"button\" class=\"touch-target ext-toggle-btn\" data-action=\"toggle_extension\" data-v2-action=\"extension_v2_toggle\" data-extension-id=\"{}\" data-v2-extension-id=\"{}\" data-v2-enabled=\"{next_enabled}\" aria-label=\"Toggle {}\">{}</button><button type=\"button\" class=\"touch-target ext-revoke-btn\" data-v2-action=\"extension_v2_revoke\" data-v2-extension-id=\"{}\" aria-label=\"Revoke {}\">Revoke</button></li>",
-                escape_html(&ext.extension_id),
-                escape_html(&ext.display_name),
-                escape_html(&ext.version),
-                status_label,
-                escape_html(&ext.extension_id),
-                escape_html(&ext.extension_id),
-                escape_html(&ext.display_name),
-                if ext.enabled { "Disable" } else { "Enable" },
-                escape_html(&ext.extension_id),
-                escape_html(&ext.display_name),
+                "      <li class=\"ext-manager-item\" data-extension-id=\"{ext_esc}\" data-quarantined=\"{}\"><span class=\"ext-provenance-badge\">[Extension: {name_esc}]</span> <span class=\"ext-version\">v{ver_esc}</span> <span class=\"ext-status\">{status_label}</span><div class=\"ext-manager-actions\" role=\"group\" aria-label=\"Actions for {name_esc}\"><button type=\"button\" class=\"touch-target ext-toggle-btn\" data-action=\"toggle_extension\" data-v2-action=\"extension_v2_toggle\" data-extension-id=\"{ext_esc}\" data-v2-extension-id=\"{ext_esc}\" data-v2-enabled=\"{next_enabled}\" aria-label=\"Toggle {name_esc}\">{toggle_label}</button>{quarantine_btn}<button type=\"button\" class=\"touch-target ext-revoke-btn\" data-v2-action=\"extension_v2_revoke\" data-v2-extension-id=\"{ext_esc}\" aria-label=\"Revoke {name_esc} / 失効\">Revoke / 失効</button><button type=\"button\" class=\"touch-target ext-uninstall-btn\" data-v2-action=\"extension_v2_uninstall\" data-v2-extension-id=\"{ext_esc}\" data-v2-purge-storage=\"true\" aria-label=\"Uninstall {name_esc} / アンインストール\">Uninstall / アンインストール</button>{export_btn}<button type=\"button\" class=\"touch-target ext-kv-inspect-btn\" data-v2-action=\"kv_v2_list\" data-v2-extension-id=\"{ext_esc}\" aria-label=\"Inspect KV for {name_esc} / KV確認\">Inspect KV / KV確認</button></div></li>",
+                if ext.quarantined { "true" } else { "false" },
+            );
+        }
+        let _ = writeln!(html, "    </ul>");
+    }
+    let _ = writeln!(html, "  </section>");
+}
+
+fn render_scoped_kv_inspector(html: &mut String, entries: &[MobileKvEntry]) {
+    let _ = writeln!(
+        html,
+        "  <section id=\"v8-scoped-kv-inspector\" class=\"mobile-kv-inspector\" role=\"region\" aria-label=\"Scoped KV Storage Inspector / 拡張KVストレージ\" data-kv-count=\"{}\">",
+        entries.len()
+    );
+    let _ = writeln!(html, "    <h2>Scoped KV Storage / 拡張KVストレージ</h2>");
+    if entries.is_empty() {
+        let _ = writeln!(
+            html,
+            "    <p class=\"kv-inspector-empty\">No scoped KV entries loaded. / KVエントリはありません。</p>"
+        );
+    } else {
+        let mut ext_ids: Vec<&str> = Vec::new();
+        for kv in entries {
+            if !ext_ids.contains(&kv.extension_id.as_str()) {
+                ext_ids.push(kv.extension_id.as_str());
+            }
+        }
+        let _ = writeln!(
+            html,
+            "    <div class=\"kv-purge-bar\" role=\"toolbar\" aria-label=\"Purge extension KV storage / KV一括消去\">"
+        );
+        for ext_id in ext_ids {
+            let ext_esc = escape_html(ext_id);
+            let _ = writeln!(
+                html,
+                "      <button type=\"button\" class=\"touch-target kv-purge-btn\" data-v2-action=\"kv_v2_purge\" data-v2-extension-id=\"{ext_esc}\" aria-label=\"Purge KV storage for {ext_esc} / ストレージ消去\">Purge {ext_esc} / ストレージ消去</button>"
+            );
+        }
+        let _ = writeln!(html, "    </div>");
+        let _ = writeln!(html, "    <ul class=\"kv-entry-list\" role=\"list\">");
+        for kv in entries {
+            let ext_esc = escape_html(&kv.extension_id);
+            let key_esc = escape_html(&kv.key);
+            let val_esc = escape_html(&kv.value_preview);
+            let _ = writeln!(
+                html,
+                "      <li class=\"kv-entry-item\" data-v2-extension-id=\"{ext_esc}\" data-v2-kv-key=\"{key_esc}\"><span class=\"kv-ext\">{ext_esc}</span>:<span class=\"kv-key\">{key_esc}</span> <code class=\"kv-value\">{val_esc}</code> <span class=\"kv-bytes\">({} B)</span><button type=\"button\" class=\"touch-target kv-delete-btn\" data-v2-action=\"kv_v2_delete\" data-v2-extension-id=\"{ext_esc}\" data-v2-kv-key=\"{key_esc}\" aria-label=\"Delete KV key {key_esc} / 削除\">Delete / 削除</button></li>",
+                kv.byte_size
+            );
+        }
+        let _ = writeln!(html, "    </ul>");
+    }
+    let _ = writeln!(html, "  </section>");
+}
+
+fn render_mobile_marketplace_section(html: &mut String, state: &MobileCustomizationV2State) {
+    let filtered = state.filtered_marketplace_packages();
+    let query_esc = escape_html(&state.marketplace_query);
+    let _ = writeln!(
+        html,
+        "  <section id=\"v8-marketplace-browser\" class=\"mobile-marketplace-browser\" role=\"region\" aria-label=\"Extension Marketplace / マーケットプレイス\" data-package-count=\"{}\">",
+        filtered.len()
+    );
+    let _ = writeln!(html, "    <h2>Marketplace / マーケットプレイス</h2>");
+    let _ = writeln!(
+        html,
+        "    <div class=\"marketplace-controls\" role=\"search\"><input id=\"v8-marketplace-search\" type=\"search\" class=\"marketplace-search-input\" lang=\"ja\" inputmode=\"search\" autocomplete=\"off\" autocorrect=\"off\" spellcheck=\"false\" data-ime-safe=\"true\" data-v2-action=\"marketplace_v2_search\" aria-label=\"Search marketplace packages / パッケージを検索\" placeholder=\"Search packages / パッケージ検索...\" value=\"{query_esc}\" /><button type=\"button\" class=\"touch-target marketplace-refresh-btn\" data-v2-action=\"marketplace_v2_list\" aria-label=\"Browse Marketplace / 一覧を更新\">Browse / 更新</button><button type=\"button\" class=\"touch-target marketplace-import-btn\" data-v2-action=\"release_v2_import\" aria-label=\"Import Signed Bundle / 署名済みインポート\">Import / インポート</button></div>"
+    );
+    if filtered.is_empty() {
+        let _ = writeln!(
+            html,
+            "    <p class=\"marketplace-empty\">No marketplace packages found. / 該当するパッケージがありません。</p>"
+        );
+    } else {
+        let _ = writeln!(html, "    <ul class=\"marketplace-list\" role=\"list\">");
+        for pkg in filtered {
+            let pkg_esc = escape_html(&pkg.package_id);
+            let ext_esc = escape_html(&pkg.extension_id);
+            let name_esc = escape_html(&pkg.display_name);
+            let ver_esc = escape_html(&pkg.version);
+            let summary_esc = escape_html(&pkg.summary);
+            let pub_esc = escape_html(&pkg.publisher);
+            let signed_badge = if pkg.signed {
+                "<span class=\"pkg-signed-badge\">[Signed / 署名済]</span>"
+            } else {
+                "<span class=\"pkg-unsigned-badge\">[Unsigned / 未署名]</span>"
+            };
+            let install_btn = if pkg.installed {
+                format!(
+                    "<button type=\"button\" class=\"touch-target pkg-uninstall-btn\" data-v2-action=\"extension_v2_uninstall\" data-v2-extension-id=\"{ext_esc}\" data-v2-purge-storage=\"true\" aria-label=\"Uninstall {name_esc} / アンインストール\">Uninstall / アンインストール</button>"
+                )
+            } else {
+                format!(
+                    "<button type=\"button\" class=\"touch-target pkg-install-btn\" data-v2-action=\"marketplace_v2_install\" data-v2-package-id=\"{pkg_esc}\" data-v2-extension-id=\"{ext_esc}\" aria-label=\"Install {name_esc} / インストール\">Install / インストール</button>"
+                )
+            };
+            let export_btn = pkg
+                .release_id
+                .as_deref()
+                .filter(|r| !r.trim().is_empty())
+                .map(|rid| {
+                    let rid_esc = escape_html(rid);
+                    format!(
+                        "<button type=\"button\" class=\"touch-target pkg-export-btn\" data-v2-action=\"release_v2_export\" data-v2-release-id=\"{rid_esc}\" data-v2-package-id=\"{pkg_esc}\" aria-label=\"Export {name_esc} / エクスポート\">Export / エクスポート</button>"
+                    )
+                })
+                .unwrap_or_default();
+            let _ = writeln!(
+                html,
+                "      <li class=\"marketplace-item\" data-v2-package-id=\"{pkg_esc}\" data-v2-extension-id=\"{ext_esc}\" data-tier=\"{}\"><span class=\"pkg-title\">{name_esc}</span> <span class=\"pkg-version\">v{ver_esc}</span> {signed_badge} <span class=\"pkg-publisher\">{pub_esc}</span><p class=\"pkg-summary\">{summary_esc}</p><div class=\"pkg-actions\" role=\"group\" aria-label=\"Package actions for {name_esc}\">{install_btn}{export_btn}</div></li>",
+                pkg.tier
             );
         }
         let _ = writeln!(html, "    </ul>");
@@ -1714,4 +2201,156 @@ pub fn render_mobile_message_slots_html(
     }
 
     html
+}
+
+#[cfg(test)]
+mod spec_gap_0088_mobile_parity_tests {
+    use super::*;
+
+    #[test]
+    fn mobile_renders_quarantine_uninstall_lkg_kv_and_marketplace_bilingual_controls() {
+        let mut state = MobileCustomizationV2State::with_reference_extensions(MobilePlatform::Ios);
+        if let Some(first) = state.extensions.first_mut() {
+            first.active_release_id = Some("rel-ctx-1".to_string());
+        }
+        state.promote_lkg();
+        state.set_extension_kv_entries(vec![MobileKvEntry {
+            extension_id: "ext.context-meter".to_string(),
+            key: "threshold".to_string(),
+            value_preview: "85".to_string(),
+            byte_size: 2,
+            updated_at: Some("2026-12-15T00:00:00Z".to_string()),
+        }]);
+        state.set_marketplace_packages(vec![MobileMarketplacePackageEntry {
+            package_id: "pkg.cost-tracker".to_string(),
+            extension_id: "ext.cost-tracker".to_string(),
+            display_name: "Cost Tracker".to_string(),
+            version: "2.0.0".to_string(),
+            summary: "Tracks live token spend".to_string(),
+            tier: 1,
+            publisher: "aiagent-official".to_string(),
+            signed: true,
+            installed: false,
+            release_id: Some("rel-mkt-1".to_string()),
+        }]);
+
+        let html = render_mobile_customization_v2_html(&state);
+        // Bilingual labels + controls
+        assert!(html.contains("Restore LKG / LKG復元"));
+        assert!(html.contains("Promote LKG / LKG昇格"));
+        assert!(html.contains("data-v2-action=\"extension_v2_quarantine\""));
+        assert!(html.contains("Quarantine / 隔離"));
+        assert!(html.contains("data-v2-action=\"extension_v2_uninstall\""));
+        assert!(html.contains("Uninstall / アンインストール"));
+        assert!(html.contains("data-v2-action=\"release_v2_export\""));
+        assert!(html.contains("Scoped KV Storage / 拡張KVストレージ"));
+        assert!(html.contains("data-v2-action=\"kv_v2_delete\""));
+        assert!(html.contains("data-v2-action=\"kv_v2_purge\""));
+        assert!(html.contains("Marketplace / マーケットプレイス"));
+        assert!(html.contains("data-v2-action=\"marketplace_v2_install\""));
+        assert!(html.contains("data-v2-package-id=\"pkg.cost-tracker\""));
+        assert!(html.contains("[Signed / 署名済]"));
+        // CUI-T18 security invariants
+        assert!(!html.contains("<script"));
+        assert!(!html.contains("style=\""));
+        assert!(!html.contains("onclick="));
+    }
+
+    #[test]
+    fn mobile_quarantine_uninstall_lkg_and_kv_purge_state_transitions() {
+        let mut state =
+            MobileCustomizationV2State::with_reference_extensions(MobilePlatform::Android);
+        let initial_rev = state.config_revision;
+        assert_eq!(state.promote_lkg(), initial_rev);
+
+        assert!(state.quarantine_extension("ext.context-meter", "watchdog budget exceeded"));
+        assert!(
+            state
+                .extensions
+                .iter()
+                .any(|e| e.extension_id == "ext.context-meter" && e.quarantined && !e.enabled)
+        );
+        let html_q = render_mobile_customization_v2_html(&state);
+        assert!(html_q.contains("data-v2-action=\"extension_v2_recover\""));
+        assert!(html_q.contains("Recover / 隔離解除"));
+
+        assert!(state.recover_extension("ext.context-meter"));
+        assert!(
+            state
+                .extensions
+                .iter()
+                .any(|e| e.extension_id == "ext.context-meter" && !e.quarantined)
+        );
+
+        state.set_extension_kv_entries(vec![
+            MobileKvEntry {
+                extension_id: "ext.context-meter".to_string(),
+                key: "k1".to_string(),
+                value_preview: "v1".to_string(),
+                byte_size: 2,
+                updated_at: None,
+            },
+            MobileKvEntry {
+                extension_id: "ext.cost-tracker".to_string(),
+                key: "k2".to_string(),
+                value_preview: "v2".to_string(),
+                byte_size: 2,
+                updated_at: None,
+            },
+        ]);
+        assert!(state.uninstall_extension("ext.context-meter", true));
+        assert!(
+            !state
+                .extensions
+                .iter()
+                .any(|e| e.extension_id == "ext.context-meter")
+        );
+        assert_eq!(state.extension_kv_entries.len(), 1);
+        assert_eq!(
+            state.extension_kv_entries[0].extension_id,
+            "ext.cost-tracker"
+        );
+        assert_eq!(state.purge_extension_kv("ext.cost-tracker"), 1);
+        assert!(state.extension_kv_entries.is_empty());
+
+        assert_eq!(state.rollback_to_lkg(), Some(initial_rev));
+        assert_eq!(state.config_revision, initial_rev);
+    }
+
+    #[test]
+    fn mobile_marketplace_search_filters_and_escapes_xss() {
+        let mut state = MobileCustomizationV2State::default_for_platform(MobilePlatform::Android);
+        state.set_marketplace_packages(vec![
+            MobileMarketplacePackageEntry {
+                package_id: "pkg.alpha".to_string(),
+                extension_id: "ext.alpha".to_string(),
+                display_name: "<script>alert(1)</script>Alpha".to_string(),
+                version: "1.0.0".to_string(),
+                summary: "Alpha tool".to_string(),
+                tier: 1,
+                publisher: "pub".to_string(),
+                signed: true,
+                installed: false,
+                release_id: None,
+            },
+            MobileMarketplacePackageEntry {
+                package_id: "pkg.beta".to_string(),
+                extension_id: "ext.beta".to_string(),
+                display_name: "Beta".to_string(),
+                version: "1.0.0".to_string(),
+                summary: "Beta tool".to_string(),
+                tier: 1,
+                publisher: "pub".to_string(),
+                signed: false,
+                installed: false,
+                release_id: None,
+            },
+        ]);
+        state.marketplace_query = "alpha".to_string();
+        assert_eq!(state.filtered_marketplace_packages().len(), 1);
+        let html = render_mobile_customization_v2_html(&state);
+        assert!(html.contains("&lt;script&gt;alert(1)&lt;/script&gt;Alpha"));
+        assert!(!html.contains("<script>"));
+        assert!(!html.contains("pkg.beta"));
+    }
 }

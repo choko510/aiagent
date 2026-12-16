@@ -3,6 +3,7 @@ on:
   pull_request:
     paths:
       - "backend/marketplace/**"
+      - "backend/packages/core/src/aiagent_core/marketplace_catalog.py"
       - ".github/workflows/marketplace-mkt1.yml"
   workflow_dispatch:
 
@@ -30,4 +31,3 @@ jobs:
         run: |
           uv run --project backend/marketplace --locked --extra test python -m compileall -q backend/marketplace/src
           uv run --project backend/marketplace --locked --extra test python -m pytest backend/marketplace/tests -q
-

@@ -351,6 +351,9 @@ pub struct WebAppController {
     pub privacy_state: client_view_model::PrivacyViewModelState,
     pub autonomy_panel: client_view_model::autonomy::AutonomyPanelState,
     pub pending_autonomy_intents: Vec<client_view_model::autonomy::AutonomyActionIntent>,
+    pub workspace_hub_section: client_view_model::WorkspaceHubSection,
+    pub workspace_hub_locale: client_view_model::WorkspaceLocale,
+    pub workspace_hub_domains: workspace_hub::WebWorkspaceHubDomains,
 }
 
 impl Default for WebAppController {
@@ -427,6 +430,9 @@ impl WebAppController {
             privacy_state: client_view_model::PrivacyViewModelState::new(),
             autonomy_panel: client_view_model::autonomy::AutonomyPanelState::default(),
             pending_autonomy_intents: Vec::new(),
+            workspace_hub_section: client_view_model::WorkspaceHubSection::Autonomy,
+            workspace_hub_locale: client_view_model::WorkspaceLocale::Ja,
+            workspace_hub_domains: workspace_hub::WebWorkspaceHubDomains::default(),
         }
     }
 
@@ -509,6 +515,7 @@ impl WebAppController {
         self.privacy_state = client_view_model::PrivacyViewModelState::new();
         self.autonomy_panel = client_view_model::autonomy::AutonomyPanelState::default();
         self.pending_autonomy_intents.clear();
+        self.workspace_hub_domains.clear();
         self.customization_v2.purge_on_logout();
         urls
     }
@@ -552,6 +559,7 @@ impl WebAppController {
             self.privacy_state = client_view_model::PrivacyViewModelState::new();
             self.autonomy_panel = client_view_model::autonomy::AutonomyPanelState::default();
             self.pending_autonomy_intents.clear();
+            self.workspace_hub_domains.clear();
             self.customization_v2.purge_on_logout();
         }
         // Enforce CUI-T18 invariant even if any external state attempted mutation.
@@ -1487,13 +1495,69 @@ impl WebAppController {
             synced.set_privacy_admin(self.state.workspace.privacy_admin);
             privacy_vm = synced.project();
         }
-        workspace_hub::render_workspace_hub_html_with_privacy(
+        let mut html = workspace_hub::render_workspace_hub_html_with_privacy_and_locale(
             &self.active_workspace_label,
             self.state.session.scope.session_epoch,
             self.state.session.scope.revocation_epoch,
             self.theme_preset.label(),
             &self.state.workspace,
             &privacy_vm,
+            self.workspace_hub_locale,
+        );
+        let shared_parity = workspace_hub::render_shared_workspace_hub_parity_html_with_domains(
+            &self.state.workspace,
+            &self.workspace_hub_domains,
+            self.workspace_hub_section,
+            self.workspace_hub_locale,
+        );
+        html.push_str(&shared_parity);
+        html
+    }
+
+    /// Selects the active shared Workspace Hub section by enum.
+    pub fn set_workspace_hub_section(&mut self, section: client_view_model::WorkspaceHubSection) {
+        self.workspace_hub_section = section;
+    }
+
+    /// Selects the active shared Workspace Hub section by `data-workspace-hub-section` slug.
+    pub fn select_workspace_hub_section_str(&mut self, raw: &str) -> bool {
+        if let Some(sec) = client_view_model::WorkspaceHubSection::parse(raw) {
+            self.workspace_hub_section = sec;
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Sets the active Workspace Hub locale (`ja` or `en`).
+    pub fn set_workspace_hub_locale(&mut self, locale: client_view_model::WorkspaceLocale) {
+        self.workspace_hub_locale = locale;
+    }
+
+    /// Sets the active Workspace Hub locale by `data-workspace-hub-locale` value (`ja` | `en`).
+    pub fn set_workspace_hub_locale_str(&mut self, raw: &str) -> bool {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "ja" => {
+                self.workspace_hub_locale = client_view_model::WorkspaceLocale::Ja;
+                true
+            }
+            "en" => {
+                self.workspace_hub_locale = client_view_model::WorkspaceLocale::En;
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Projects the shared [`client_view_model::WorkspaceHubViewModel`] using stored section,
+    /// locale, and live API-backed domain data.
+    #[must_use]
+    pub fn project_workspace_hub(&self) -> client_view_model::WorkspaceHubViewModel {
+        workspace_hub::project_web_workspace_hub_with_domains(
+            &self.state.workspace,
+            &self.workspace_hub_domains,
+            self.workspace_hub_section,
+            self.workspace_hub_locale,
         )
     }
 
@@ -3387,7 +3451,7 @@ mod wasm_entry {
             return;
         };
         let Some(btn) = target
-            .closest("button, [data-space-id], [data-channel-id], [data-chat-id], [data-panel-tab], [data-approval-decision], [data-reconcile-approvals], [data-select-artifact], [data-download-artifact], [data-cancel-task], [data-studio-rollback], [data-studio-action], [data-v2-studio-action], [data-v2-mgr-action], [data-v2-safe-action], [data-v2-bisect-action], [data-v2-confirm-approve], [data-v2-confirm-cancel], [data-v2-reconcile-capability-receipt], [data-v2-watchdog-recover], [data-v2-action], [data-v2-action-id], [data-v2-capability], [data-v2-ext-action], [data-v2-slot-action], [data-action][data-ext-id], [data-workspace-tab], [data-settings-section-tab], [data-console-subtab], [data-workspace-refresh], [data-workspace-emergency-reset], [data-console-task-action], [data-console-device-estop]")
+            .closest("button, [data-space-id], [data-channel-id], [data-chat-id], [data-panel-tab], [data-approval-decision], [data-reconcile-approvals], [data-select-artifact], [data-download-artifact], [data-cancel-task], [data-studio-rollback], [data-studio-action], [data-v2-studio-action], [data-v2-mgr-action], [data-v2-safe-action], [data-v2-bisect-action], [data-v2-confirm-approve], [data-v2-confirm-cancel], [data-v2-reconcile-capability-receipt], [data-v2-watchdog-recover], [data-v2-action], [data-v2-action-id], [data-v2-capability], [data-v2-ext-action], [data-v2-slot-action], [data-action][data-ext-id], [data-workspace-tab], [data-settings-section-tab], [data-console-subtab], [data-workspace-refresh], [data-workspace-emergency-reset], [data-console-task-action], [data-console-device-estop], [data-workspace-hub-section], [data-workspace-hub-locale], [data-workspace-hub-action]")
             .ok()
             .flatten()
         else {
@@ -4135,6 +4199,124 @@ mod wasm_entry {
                         wasm_net::spawn_v2_marketplace_install(pkg_id, with_controller, patch_dom);
                     }
                 }
+                "uninstall" => {
+                    if let Some(eid) = ext_id {
+                        let force = btn.get_attribute("data-v2-force").as_deref() == Some("true");
+                        wasm_net::spawn_v2_extension_uninstall(
+                            eid,
+                            true,
+                            force,
+                            cfg_rev,
+                            with_controller,
+                            patch_dom,
+                        );
+                    }
+                }
+                "marketplace-list" | "marketplace_list" => {
+                    let vis = btn
+                        .get_attribute("data-v2-visibility")
+                        .filter(|s| !s.is_empty());
+                    wasm_net::spawn_v2_marketplace_list(vis, with_controller, patch_dom);
+                }
+                "marketplace-publish" | "marketplace_publish" => {
+                    if let Some(rid) = rel_id_attr.or_else(|| inst_info.and_then(|(_, r)| r)) {
+                        let vis = btn
+                            .get_attribute("data-v2-visibility")
+                            .filter(|s| !s.is_empty())
+                            .unwrap_or_else(|| "workspace".to_owned());
+                        let lic = btn
+                            .get_attribute("data-v2-license")
+                            .filter(|s| !s.is_empty())
+                            .unwrap_or_else(|| "MIT".to_owned());
+                        wasm_net::spawn_v2_marketplace_publish(
+                            rid,
+                            vis,
+                            lic,
+                            with_controller,
+                            patch_dom,
+                        );
+                    }
+                }
+                "kv-list" | "kv_list" => {
+                    if let Some(eid) = ext_id {
+                        wasm_net::spawn_v2_kv_list(eid, with_controller, patch_dom);
+                    }
+                }
+                "kv-get" | "kv_get" => {
+                    if let (Some(eid), Some(k)) = (
+                        ext_id,
+                        btn.get_attribute("data-v2-kv-key")
+                            .filter(|s| !s.is_empty()),
+                    ) {
+                        wasm_net::spawn_v2_kv_get(eid, k, with_controller, patch_dom);
+                    }
+                }
+                "kv-put" | "kv_put" => {
+                    if let (Some(eid), Some(k)) = (
+                        ext_id,
+                        btn.get_attribute("data-v2-kv-key")
+                            .filter(|s| !s.is_empty()),
+                    ) {
+                        let raw_val = btn.get_attribute("data-v2-kv-value").unwrap_or_default();
+                        let val = serde_json::from_str::<serde_json::Value>(&raw_val)
+                            .unwrap_or(serde_json::Value::String(raw_val));
+                        wasm_net::spawn_v2_kv_put(eid, k, val, with_controller, patch_dom);
+                    }
+                }
+                "kv-delete" | "kv_delete" => {
+                    if let (Some(eid), Some(k)) = (
+                        ext_id,
+                        btn.get_attribute("data-v2-kv-key")
+                            .filter(|s| !s.is_empty()),
+                    ) {
+                        wasm_net::spawn_v2_kv_delete(eid, k, with_controller, patch_dom);
+                    }
+                }
+                "release-export" | "release_export" => {
+                    if let Some(rid) = rel_id_attr.or_else(|| inst_info.and_then(|(_, r)| r)) {
+                        wasm_net::spawn_v2_release_export(rid, with_controller, patch_dom);
+                    }
+                }
+                "release-import" | "release_import" => {
+                    let raw = btn
+                        .get_attribute("data-v2-bundle-json")
+                        .unwrap_or_else(|| "{}".to_owned());
+                    if let Ok(bundle) = serde_json::from_str::<serde_json::Value>(&raw) {
+                        wasm_net::spawn_v2_release_import(bundle, with_controller, patch_dom);
+                    }
+                }
+                "compose-preview" | "compose_preview" => {
+                    let rids = rel_id_attr
+                        .or_else(|| inst_info.and_then(|(_, r)| r))
+                        .into_iter()
+                        .collect();
+                    wasm_net::spawn_v2_compose_preview(rids, with_controller, patch_dom);
+                }
+                "capabilities-reconcile" | "capabilities_reconcile" => {
+                    if let Some(eid) = ext_id {
+                        let op_id = btn.get_attribute("data-v2-op-id").filter(|s| !s.is_empty());
+                        wasm_net::spawn_v2_capabilities_reconcile(
+                            eid,
+                            op_id,
+                            with_controller,
+                            patch_dom,
+                        );
+                    }
+                }
+                "reference-extensions" | "reference_extensions" => {
+                    wasm_net::spawn_v2_reference_extensions(with_controller, patch_dom);
+                }
+                "releases-list" | "releases_list" => {
+                    wasm_net::spawn_v2_releases_list(ext_id, with_controller, patch_dom);
+                }
+                "releases-create" | "releases_create" => {
+                    let raw = btn
+                        .get_attribute("data-v2-release-json")
+                        .unwrap_or_else(|| "{}".to_owned());
+                    if let Ok(payload) = serde_json::from_str::<serde_json::Value>(&raw) {
+                        wasm_net::spawn_v2_releases_create(payload, with_controller, patch_dom);
+                    }
+                }
                 _ => {}
             }
             return;
@@ -4368,6 +4550,46 @@ mod wasm_entry {
         }
         if let Some(watch_id) = btn.get_attribute("data-delete-watch") {
             wasm_net::spawn_delete_watch(watch_id, with_controller, patch_dom);
+            return;
+        }
+        if let Some(sec_str) = btn.get_attribute("data-workspace-hub-section") {
+            let changed =
+                CONTROLLER.with(|c| c.borrow_mut().select_workspace_hub_section_str(&sec_str));
+            if changed {
+                patch_dom();
+                wasm_net::spawn_refresh_workspace_hub_domains(with_controller, patch_dom);
+            }
+            return;
+        }
+        if let Some(loc_str) = btn.get_attribute("data-workspace-hub-locale") {
+            let changed =
+                CONTROLLER.with(|c| c.borrow_mut().set_workspace_hub_locale_str(&loc_str));
+            if changed {
+                patch_dom();
+            }
+            return;
+        }
+        if let Some(action_kind) = btn.get_attribute("data-workspace-hub-action") {
+            if btn.tag_name().eq_ignore_ascii_case("form") {
+                return;
+            }
+            let payload = btn.get_attribute("data-workspace-hub-payload");
+            match workspace_hub::parse_workspace_hub_action_from_dom(
+                &action_kind,
+                payload.as_deref(),
+                &BTreeMap::new(),
+            ) {
+                Ok(action) => {
+                    wasm_net::spawn_workspace_hub_action(action, with_controller, patch_dom);
+                }
+                Err(err) => {
+                    CONTROLLER.with(|c| {
+                        c.borrow_mut().workspace_hub_domains.action_state =
+                            client_view_model::WorkspaceActionState::Failed { detail: err };
+                    });
+                    patch_dom();
+                }
+            }
             return;
         }
         if let Some(tab_str) = btn.get_attribute("data-workspace-tab") {
@@ -5920,6 +6142,44 @@ mod wasm_entry {
         {
             ev.prevent_default();
             dispatch_v2_declarative_action(&target, &cap_action);
+            return;
+        }
+        if let Some(action_kind) = target.get_attribute("data-workspace-hub-action") {
+            ev.prevent_default();
+            let mut fields = BTreeMap::new();
+            if let Ok(elements) = js_sys::Reflect::get(&target, &JsValue::from_str("elements"))
+                && let Ok(len_val) = js_sys::Reflect::get(&elements, &JsValue::from_str("length"))
+                && let Some(len) = len_val.as_f64()
+            {
+                for i in 0..(len as u32) {
+                    if let Ok(item) =
+                        js_sys::Reflect::get(&elements, &JsValue::from_f64(f64::from(i)))
+                        && let Ok(el) = item.dyn_into::<Element>()
+                        && let Some(name) = el.get_attribute("name")
+                        && let Ok(val) = js_sys::Reflect::get(&el, &JsValue::from_str("value"))
+                        && let Some(s) = val.as_string()
+                    {
+                        fields.insert(name, s);
+                    }
+                }
+            }
+            let payload = target.get_attribute("data-workspace-hub-payload");
+            match workspace_hub::parse_workspace_hub_action_from_dom(
+                &action_kind,
+                payload.as_deref(),
+                &fields,
+            ) {
+                Ok(action) => {
+                    wasm_net::spawn_workspace_hub_action(action, with_controller, patch_dom);
+                }
+                Err(err) => {
+                    CONTROLLER.with(|c| {
+                        c.borrow_mut().workspace_hub_domains.action_state =
+                            client_view_model::WorkspaceActionState::Failed { detail: err };
+                    });
+                    patch_dom();
+                }
+            }
             return;
         }
         let id = target.id();
@@ -7664,6 +7924,35 @@ mod wasm_entry {
                     return;
                 }
                 let key = ev.key();
+                if matches!(key.as_str(), "ArrowLeft" | "ArrowRight" | "Home" | "End")
+                    && let Some(doc) = web_sys::window().and_then(|w| w.document())
+                    && let Some(active_el) = doc.active_element()
+                    && let Some(cur_sec) = active_el.get_attribute("data-workspace-hub-section")
+                {
+                    let all = client_view_model::WorkspaceHubSection::all();
+                    if let Some(idx) = all.iter().position(|s| s.as_str() == cur_sec) {
+                        let next_idx = match key.as_str() {
+                            "ArrowRight" => (idx + 1) % all.len(),
+                            "ArrowLeft" => (idx + all.len() - 1) % all.len(),
+                            "Home" => 0,
+                            "End" => all.len() - 1,
+                            _ => idx,
+                        };
+                        let next_sec = all[next_idx];
+                        ev.prevent_default();
+                        CONTROLLER.with(|c| {
+                            c.borrow_mut().set_workspace_hub_section(next_sec);
+                        });
+                        patch_dom();
+                        let next_id = format!("v8-hub-tab-{}", next_sec.as_str());
+                        if let Some(next_el) = doc.get_element_by_id(&next_id)
+                            && let Ok(html_el) = next_el.dyn_into::<web_sys::HtmlElement>()
+                        {
+                            let _ = html_el.focus();
+                        }
+                        return;
+                    }
+                }
                 if key == "Escape" {
                     let closed_confirm = CONTROLLER.with(|c| {
                         let mut ctrl = c.borrow_mut();

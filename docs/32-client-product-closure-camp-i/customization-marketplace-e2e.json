@@ -1,0 +1,36 @@
+{
+  "schema_version": "wave5.workstream_e2e.v1",
+  "workstream": "I-C",
+  "branch": "integration/camp-i-customization-marketplace",
+  "pr": "#199",
+  "merged_tip_sha": "87e7825a120f8e22a9cf7f9e7e5d20538db639f5",
+  "final_code_sha": "394c8f76a209073d65a95a9886d59b8cfa695159",
+  "owned_findings": [
+    "SPEC-GAP-0087",
+    "SPEC-GAP-0088",
+    "SPEC-GAP-0092",
+    "SPEC-GAP-0093"
+  ],
+  "status": "CLOSED_CODE_VERIFIED",
+  "evidence": {
+    "schema_v80_preserved": true,
+    "durable_uninstall_design": "Atomic DELETE /v1/ui/v2/extensions/{extension_id} expressed safely within schema v80 without migration 0081",
+    "backend_tests": [
+      "backend/tests/test_marketplace_unification.py PASS",
+      "backend/tests/test_ui_customization_v2_uninstall.py PASS",
+      "backend/tests/test_wave5_integrated_user_journeys.py::test_journey_5_marketplace_extension_lifecycle_and_durable_uninstall PASS"
+    ],
+    "rust_tests": [
+      "client-transport: customization_v2::w5_ic_tests PASS (ImportExtensionV2Request schemaVersion + artifactSha256 + durable uninstall DTOs)",
+      "client-runtime: studio::v2_runtime_tests PASS (uninstall, KV, marketplace reconcile, reauth enforcement)",
+      "client-app-desktop: studio_panel::spec_gap_0093_desktop_marketplace_tests + platform_v2_desktop_tests (16/16) PASS",
+      "client-app-web: customization_v2_ui::spec_gap_0093_web_surface_resolution_tests + web_v2_tests (23/23) PASS",
+      "client-mobile-shell: customization_v2::spec_gap_0088_mobile_parity_tests + mobile_v2_tests (7/7) PASS"
+    ],
+    "round1_remediation_verified": [
+      "P0-1: Moved canonical catalog into aiagent_core.marketplace_catalog (synced with aiagent_marketplace.catalog) eliminating Docker backend ModuleNotFoundError",
+      "P1-1: Fixed studio_panel.rs extension.uninstall to read 'uninstalled' and propagate 'cascadeDisabled'",
+      "P1-2: Added schemaVersion and artifactSha256 to ImportExtensionV2Request in client-transport/src/customization_v2.rs"
+    ]
+  }
+}

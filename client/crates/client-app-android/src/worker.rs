@@ -15,6 +15,14 @@ use client_core::{
     Capabilities, ChannelSummary, ChatMessage, DeliveryStatus, KeysetPageInfo, MessageRole,
     PersonalChatSummary, SpaceSummary, SseEventKind, SseIncomingEvent,
 };
+use client_transport::observe_ws::{
+    CreateObservationRequestDto, IssueTakeoverTicketRequestDto, LiveObservationStatusDto,
+    ObserveBinaryFrame, ObserveFrameDecoder, RedeemTakeoverTicketRequestDto,
+    TakeoverHandbackRequestDto, TakeoverInputRequestDto,
+};
+use client_transport::observe_ws_client::{
+    ObserveWsDialConfig, ObserveWsIncoming, ObserveWsPollControl, stream_observe_ws,
+};
 use client_transport::routes::{ROUTE_MODELS, ROUTE_WATCHES, TransportIdentityEnvelope};
 use client_transport::{
     ApprovalDecisionRequest, AttachmentUploadInitRequest, AuthCredentials, AuthSessionDto,
@@ -281,6 +289,11 @@ pub enum WorkerCommand {
         session_epoch: u64,
         identity: TransportIdentityEnvelope,
     },
+    WorkspaceHubHttpRequest {
+        session_epoch: u64,
+        identity: TransportIdentityEnvelope,
+        request: client_mobile_shell::MobileParityTransportRequest,
+    },
     CreateWatch {
         session_epoch: u64,
         identity: TransportIdentityEnvelope,
@@ -366,6 +379,48 @@ pub enum WorkerCommand {
         cancel_flag: Arc<AtomicBool>,
     },
     NotifyNetworkChanged,
+    ObserveCheckStatus {
+        session_epoch: u64,
+        identity: TransportIdentityEnvelope,
+        session_id: String,
+    },
+    ObserveStart {
+        session_epoch: u64,
+        identity: TransportIdentityEnvelope,
+        session_id: String,
+        cancel_flag: Arc<AtomicBool>,
+    },
+    ObserveSwitchTab {
+        session_epoch: u64,
+        identity: TransportIdentityEnvelope,
+        session_id: String,
+        subscription_id: String,
+        tab_id: String,
+    },
+    ObserveClose {
+        session_epoch: u64,
+        identity: TransportIdentityEnvelope,
+        session_id: String,
+        subscription_id: Option<String>,
+    },
+    ObserveTakeoverStart {
+        session_epoch: u64,
+        identity: TransportIdentityEnvelope,
+        session_id: String,
+        reason: Option<String>,
+    },
+    ObserveTakeoverInput {
+        session_epoch: u64,
+        identity: TransportIdentityEnvelope,
+        session_id: String,
+        input: TakeoverInputRequestDto,
+    },
+    ObserveTakeoverHandback {
+        session_epoch: u64,
+        identity: TransportIdentityEnvelope,
+        session_id: String,
+        lease_id: Option<String>,
+    },
     Logout {
         session_epoch: u64,
         identity: TransportIdentityEnvelope,
@@ -494,6 +549,13 @@ pub enum WorkerEvent {
         identity: TransportIdentityEnvelope,
         watch_ids: Vec<String>,
     },
+    WorkspaceHubHttpResponse {
+        session_epoch: u64,
+        identity: TransportIdentityEnvelope,
+        request_kind: String,
+        status: u16,
+        body: String,
+    },
     WatchMutated {
         session_epoch: u64,
         identity: TransportIdentityEnvelope,
@@ -576,6 +638,52 @@ pub enum WorkerEvent {
         identity: TransportIdentityEnvelope,
         reason: String,
     },
+    ObserveStatusLoaded {
+        session_epoch: u64,
+        identity: TransportIdentityEnvelope,
+        session_id: String,
+        status: LiveObservationStatusDto,
+    },
+    ObserveSubscribed {
+        session_epoch: u64,
+        identity: TransportIdentityEnvelope,
+        session_id: String,
+        subscription_id: String,
+        stream_generation: u64,
+    },
+    ObserveBinaryFrame {
+        session_epoch: u64,
+        identity: TransportIdentityEnvelope,
+        session_id: String,
+        frame: ObserveBinaryFrame,
+    },
+    ObserveStatusFrame {
+        session_epoch: u64,
+        identity: TransportIdentityEnvelope,
+        session_id: String,
+        status_json: String,
+    },
+    ObserveWsDisconnected {
+        session_epoch: u64,
+        identity: TransportIdentityEnvelope,
+        session_id: String,
+        reason: String,
+    },
+    ObserveTabSwitched {
+        session_epoch: u64,
+        identity: TransportIdentityEnvelope,
+        session_id: String,
+        tab_id: String,
+    },
+    ObserveTakeoverUpdated {
+        session_epoch: u64,
+        identity: TransportIdentityEnvelope,
+        session_id: String,
+        lease_id: Option<String>,
+        agent_paused: bool,
+        active: bool,
+        detail: String,
+    },
     LoggedOut {
         session_epoch: u64,
         identity: TransportIdentityEnvelope,
@@ -610,6 +718,7 @@ impl WorkerEvent {
             | Self::NotesLoaded { identity, .. }
             | Self::NoteMutated { identity, .. }
             | Self::WatchesLoaded { identity, .. }
+            | Self::WorkspaceHubHttpResponse { identity, .. }
             | Self::WatchMutated { identity, .. }
             | Self::ActivityRefreshed { identity, .. }
             | Self::ApprovalSettled { identity, .. }
@@ -623,6 +732,13 @@ impl WorkerEvent {
             | Self::SseEvent { identity, .. }
             | Self::SseHttpStatus { identity, .. }
             | Self::SseDisconnected { identity, .. }
+            | Self::ObserveStatusLoaded { identity, .. }
+            | Self::ObserveSubscribed { identity, .. }
+            | Self::ObserveBinaryFrame { identity, .. }
+            | Self::ObserveStatusFrame { identity, .. }
+            | Self::ObserveWsDisconnected { identity, .. }
+            | Self::ObserveTabSwitched { identity, .. }
+            | Self::ObserveTakeoverUpdated { identity, .. }
             | Self::LoggedOut { identity, .. }
             | Self::TransportError { identity, .. } => identity,
         }
@@ -799,11 +915,20 @@ fn map_activity_response(
 fn run_worker_loop(cmd_rx: Receiver<WorkerCommand>, evt_tx: Sender<WorkerEvent>) {
     let mut client: Option<Arc<ProductClient>> = None;
     let mut active_sse_signal: Option<Arc<AndroidSseSignal>> = None;
+    let mut active_observe_cancel: Option<Arc<AtomicBool>> = None;
 
     while let Ok(cmd) = cmd_rx.recv() {
         match cmd {
-            WorkerCommand::Shutdown => break,
+            WorkerCommand::Shutdown => {
+                if let Some(prev) = active_observe_cancel.take() {
+                    prev.store(true, Ordering::SeqCst);
+                }
+                break;
+            }
             WorkerCommand::ConfigureOrigin { origin, identity } => {
+                if let Some(prev) = active_observe_cancel.take() {
+                    prev.store(true, Ordering::SeqCst);
+                }
                 // Always start a fresh ProductClient with AuthCredentials::None on origin switch.
                 let config = ProductClientConfig::new(origin, AuthCredentials::None);
                 match ProductClient::new(config) {
@@ -1933,6 +2058,47 @@ fn run_worker_loop(cmd_rx: Receiver<WorkerCommand>, evt_tx: Sender<WorkerEvent>)
                     ),
                 }
             }
+            WorkerCommand::WorkspaceHubHttpRequest {
+                session_epoch,
+                identity,
+                request,
+            } => {
+                let Some(ref prod) = client else {
+                    emit_transport_err(
+                        &evt_tx,
+                        session_epoch,
+                        identity,
+                        &request.request_kind,
+                        "backend_origin_not_configured",
+                    );
+                    continue;
+                };
+                match prod.execute_workspace_hub_request(
+                    &request.method,
+                    &request.path,
+                    request.body_json.as_deref(),
+                    request.idempotency_key.as_deref(),
+                ) {
+                    Ok((status, body)) => {
+                        let _ = evt_tx.send(WorkerEvent::WorkspaceHubHttpResponse {
+                            session_epoch,
+                            identity,
+                            request_kind: request.request_kind,
+                            status,
+                            body,
+                        });
+                    }
+                    Err(err) => {
+                        let _ = evt_tx.send(WorkerEvent::WorkspaceHubHttpResponse {
+                            session_epoch,
+                            identity,
+                            request_kind: request.request_kind,
+                            status: 0,
+                            body: err.to_string(),
+                        });
+                    }
+                }
+            }
             WorkerCommand::ListWatches {
                 session_epoch,
                 identity,
@@ -2488,10 +2654,416 @@ fn run_worker_loop(cmd_rx: Receiver<WorkerCommand>, evt_tx: Sender<WorkerEvent>)
                     sig.notify_network_changed();
                 }
             }
+            WorkerCommand::ObserveCheckStatus {
+                session_epoch,
+                identity,
+                session_id,
+            } => {
+                let Some(ref prod) = client else {
+                    emit_transport_err(
+                        &evt_tx,
+                        session_epoch,
+                        identity,
+                        "observe_check_status",
+                        "backend_origin_not_configured".to_owned(),
+                    );
+                    continue;
+                };
+                match prod.get_live_observation_status(&session_id) {
+                    Ok(status) => {
+                        let _ = evt_tx.send(WorkerEvent::ObserveStatusLoaded {
+                            session_epoch,
+                            identity,
+                            session_id,
+                            status,
+                        });
+                    }
+                    Err(err) => {
+                        emit_transport_err(
+                            &evt_tx,
+                            session_epoch,
+                            identity,
+                            "observe_check_status",
+                            err.to_string(),
+                        );
+                    }
+                }
+            }
+            WorkerCommand::ObserveStart {
+                session_epoch,
+                identity,
+                session_id,
+                cancel_flag,
+            } => {
+                let Some(ref prod) = client else {
+                    let _ = evt_tx.send(WorkerEvent::ObserveWsDisconnected {
+                        session_epoch,
+                        identity,
+                        session_id,
+                        reason: "backend_origin_not_configured".to_owned(),
+                    });
+                    continue;
+                };
+                if let Some(prev) = active_observe_cancel.take() {
+                    prev.store(true, Ordering::SeqCst);
+                }
+                match prod.get_live_observation_status(&session_id) {
+                    Ok(status) => {
+                        let available = status.observation_available;
+                        let _ = evt_tx.send(WorkerEvent::ObserveStatusLoaded {
+                            session_epoch,
+                            identity: identity.clone(),
+                            session_id: session_id.clone(),
+                            status,
+                        });
+                        if !available {
+                            let _ = evt_tx.send(WorkerEvent::ObserveWsDisconnected {
+                                session_epoch,
+                                identity,
+                                session_id,
+                                reason: "observation_unavailable_by_server_policy".to_owned(),
+                            });
+                            continue;
+                        }
+                    }
+                    Err(err) => {
+                        let _ = evt_tx.send(WorkerEvent::ObserveWsDisconnected {
+                            session_epoch,
+                            identity,
+                            session_id,
+                            reason: err.to_string(),
+                        });
+                        continue;
+                    }
+                }
+                let create_req = CreateObservationRequestDto::default();
+                match prod.create_observation(&session_id, &create_req, None) {
+                    Ok(sub) => {
+                        let subscription_id = sub.subscription_id.clone();
+                        let stream_generation = sub.session_generation;
+                        let ws_url = match prod.observe_frames_ws_url(&session_id, &subscription_id)
+                        {
+                            Ok(u) => u,
+                            Err(err) => {
+                                let _ = evt_tx.send(WorkerEvent::ObserveWsDisconnected {
+                                    session_epoch,
+                                    identity,
+                                    session_id,
+                                    reason: err.to_string(),
+                                });
+                                continue;
+                            }
+                        };
+                        let ws_ticket = sub.ticket.clone();
+                        let _ = evt_tx.send(WorkerEvent::ObserveSubscribed {
+                            session_epoch,
+                            identity: identity.clone(),
+                            session_id: session_id.clone(),
+                            subscription_id,
+                            stream_generation,
+                        });
+                        active_observe_cancel = Some(Arc::clone(&cancel_flag));
+                        let origin = prod.origin().clone();
+                        let tx_clone = evt_tx.clone();
+                        let sid_clone = session_id.clone();
+                        let _ = thread::Builder::new()
+                            .name("android-observe-ws".to_owned())
+                            .spawn(move || {
+                                let cfg = ObserveWsDialConfig {
+                                    expected_origin: Some(origin),
+                                    ..ObserveWsDialConfig::default()
+                                };
+                                let mut decoder = ObserveFrameDecoder::new(
+                                    client_transport::observe_ws::DEFAULT_MAX_OBSERVE_FRAME_BYTES,
+                                    1,
+                                );
+                                let tx_cb = tx_clone.clone();
+                                let sid_cb = sid_clone.clone();
+                                let ident_cb = identity.clone();
+                                let cancel_poll = Arc::clone(&cancel_flag);
+                                let res = stream_observe_ws(
+                                    &ws_url,
+                                    &ws_ticket,
+                                    &cfg,
+                                    || {},
+                                    move || {
+                                        if cancel_poll.load(Ordering::SeqCst) {
+                                            ObserveWsPollControl::Cancel
+                                        } else {
+                                            ObserveWsPollControl::Continue
+                                        }
+                                    },
+                                    move |ws_frame| match ws_frame {
+                                        ObserveWsIncoming::Binary(bytes) => {
+                                            match decoder.decode_binary_frame(&bytes) {
+                                                Ok(frame) => {
+                                                    let _ = tx_cb.send(
+                                                        WorkerEvent::ObserveBinaryFrame {
+                                                            session_epoch,
+                                                            identity: ident_cb.clone(),
+                                                            session_id: sid_cb.clone(),
+                                                            frame,
+                                                        },
+                                                    );
+                                                    true
+                                                }
+                                                Err(err) => {
+                                                    let _ = tx_cb.send(
+                                                        WorkerEvent::ObserveWsDisconnected {
+                                                            session_epoch,
+                                                            identity: ident_cb.clone(),
+                                                            session_id: sid_cb.clone(),
+                                                            reason: err.to_string(),
+                                                        },
+                                                    );
+                                                    false
+                                                }
+                                            }
+                                        }
+                                        ObserveWsIncoming::Text(status_json) => {
+                                            let _ = tx_cb.send(WorkerEvent::ObserveStatusFrame {
+                                                session_epoch,
+                                                identity: ident_cb.clone(),
+                                                session_id: sid_cb.clone(),
+                                                status_json,
+                                            });
+                                            true
+                                        }
+                                    },
+                                );
+                                let reason = match res {
+                                    Ok(()) => "closed".to_owned(),
+                                    Err(e) => e.to_string(),
+                                };
+                                let _ = tx_clone.send(WorkerEvent::ObserveWsDisconnected {
+                                    session_epoch,
+                                    identity,
+                                    session_id: sid_clone,
+                                    reason,
+                                });
+                            });
+                    }
+                    Err(err) => {
+                        let _ = evt_tx.send(WorkerEvent::ObserveWsDisconnected {
+                            session_epoch,
+                            identity,
+                            session_id,
+                            reason: err.to_string(),
+                        });
+                    }
+                }
+            }
+            WorkerCommand::ObserveSwitchTab {
+                session_epoch,
+                identity,
+                session_id,
+                subscription_id,
+                tab_id,
+            } => {
+                let Some(ref prod) = client else {
+                    emit_transport_err(
+                        &evt_tx,
+                        session_epoch,
+                        identity,
+                        "observe_switch_tab",
+                        "backend_origin_not_configured".to_owned(),
+                    );
+                    continue;
+                };
+                match prod.switch_observation_tab(&session_id, &subscription_id, &tab_id) {
+                    Ok(_) => {
+                        let _ = evt_tx.send(WorkerEvent::ObserveTabSwitched {
+                            session_epoch,
+                            identity,
+                            session_id,
+                            tab_id,
+                        });
+                    }
+                    Err(err) => {
+                        emit_transport_err(
+                            &evt_tx,
+                            session_epoch,
+                            identity,
+                            "observe_switch_tab",
+                            err.to_string(),
+                        );
+                    }
+                }
+            }
+            WorkerCommand::ObserveClose {
+                session_epoch,
+                identity,
+                session_id,
+                subscription_id,
+            } => {
+                if let Some(prev) = active_observe_cancel.take() {
+                    prev.store(true, Ordering::SeqCst);
+                }
+                if let (Some(prod), Some(sub_id)) = (&client, subscription_id) {
+                    let _ = prod.close_observation(&session_id, &sub_id);
+                }
+                let _ = evt_tx.send(WorkerEvent::ObserveWsDisconnected {
+                    session_epoch,
+                    identity,
+                    session_id,
+                    reason: "user_closed".to_owned(),
+                });
+            }
+            WorkerCommand::ObserveTakeoverStart {
+                session_epoch,
+                identity,
+                session_id,
+                reason,
+            } => {
+                let Some(ref prod) = client else {
+                    emit_transport_err(
+                        &evt_tx,
+                        session_epoch,
+                        identity,
+                        "observe_takeover_start",
+                        "backend_origin_not_configured".to_owned(),
+                    );
+                    continue;
+                };
+                let ticket_req = IssueTakeoverTicketRequestDto {
+                    reason: reason.unwrap_or_else(|| "NEEDS_LOGIN".to_owned()),
+                    ttl_seconds: None,
+                };
+                match prod.issue_takeover_ticket(&session_id, &ticket_req) {
+                    Ok(ticket_resp) => {
+                        let redeem_req = RedeemTakeoverTicketRequestDto {
+                            ticket: ticket_resp.ticket,
+                            lease_ttl_seconds: None,
+                        };
+                        match prod.redeem_takeover_ticket(&session_id, &redeem_req) {
+                            Ok(redeem_resp) => {
+                                let _ = evt_tx.send(WorkerEvent::ObserveTakeoverUpdated {
+                                    session_epoch,
+                                    identity,
+                                    session_id,
+                                    lease_id: Some(redeem_resp.lease_id),
+                                    agent_paused: true,
+                                    active: true,
+                                    detail: redeem_resp
+                                        .mode
+                                        .unwrap_or_else(|| "HUMAN_TAKEOVER".to_owned()),
+                                });
+                            }
+                            Err(err) => {
+                                emit_transport_err(
+                                    &evt_tx,
+                                    session_epoch,
+                                    identity,
+                                    "observe_takeover_redeem",
+                                    err.to_string(),
+                                );
+                            }
+                        }
+                    }
+                    Err(err) => {
+                        emit_transport_err(
+                            &evt_tx,
+                            session_epoch,
+                            identity,
+                            "observe_takeover_ticket",
+                            err.to_string(),
+                        );
+                    }
+                }
+            }
+            WorkerCommand::ObserveTakeoverInput {
+                session_epoch,
+                identity,
+                session_id,
+                input,
+            } => {
+                let Some(ref prod) = client else {
+                    emit_transport_err(
+                        &evt_tx,
+                        session_epoch,
+                        identity,
+                        "observe_takeover_input",
+                        "backend_origin_not_configured".to_owned(),
+                    );
+                    continue;
+                };
+                match prod.forward_takeover_input(&session_id, &input) {
+                    Ok(resp) => {
+                        let _ = evt_tx.send(WorkerEvent::ObserveTakeoverUpdated {
+                            session_epoch,
+                            identity,
+                            session_id,
+                            lease_id: resp.lease_id,
+                            agent_paused: false,
+                            active: resp.accepted,
+                            detail: format!(
+                                "input:{}:{}",
+                                resp.kind.as_deref().unwrap_or("unknown"),
+                                resp.status
+                            ),
+                        });
+                    }
+                    Err(err) => {
+                        emit_transport_err(
+                            &evt_tx,
+                            session_epoch,
+                            identity,
+                            "observe_takeover_input",
+                            err.to_string(),
+                        );
+                    }
+                }
+            }
+            WorkerCommand::ObserveTakeoverHandback {
+                session_epoch,
+                identity,
+                session_id,
+                lease_id,
+            } => {
+                let Some(ref prod) = client else {
+                    emit_transport_err(
+                        &evt_tx,
+                        session_epoch,
+                        identity,
+                        "observe_takeover_handback",
+                        "backend_origin_not_configured".to_owned(),
+                    );
+                    continue;
+                };
+                let req = TakeoverHandbackRequestDto {
+                    lease_id,
+                    storage_state_attached: false,
+                };
+                match prod.handback_takeover_control(&session_id, &req) {
+                    Ok(resp) => {
+                        let _ = evt_tx.send(WorkerEvent::ObserveTakeoverUpdated {
+                            session_epoch,
+                            identity,
+                            session_id,
+                            lease_id: None,
+                            agent_paused: false,
+                            active: false,
+                            detail: resp.state.unwrap_or_else(|| "IDLE".to_owned()),
+                        });
+                    }
+                    Err(err) => {
+                        emit_transport_err(
+                            &evt_tx,
+                            session_epoch,
+                            identity,
+                            "observe_takeover_handback",
+                            err.to_string(),
+                        );
+                    }
+                }
+            }
             WorkerCommand::Logout {
                 session_epoch,
                 identity,
             } => {
+                if let Some(prev) = active_observe_cancel.take() {
+                    prev.store(true, Ordering::SeqCst);
+                }
                 if let Some(ref prod) = client {
                     let _ = prod.logout();
                     let _ = prod.set_credentials(AuthCredentials::None);
@@ -3338,4 +3910,43 @@ fn now_unix_ms() -> u64 {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_millis() as u64)
         .unwrap_or(0)
+}
+
+/// Executes a queued Customization Platform 2.0 HTTP request (`GET`/`POST`/`PUT`/`DELETE`)
+/// against `/v1/ui/v2/*` via `CustomizationV2HttpClient` (C-P0-01 / C-P0-02).
+pub fn execute_v2_transport_request(
+    origin: ProductOrigin,
+    credentials: AuthCredentials,
+    req: &crate::AndroidV2TransportRequest,
+) -> crate::AndroidV2TransportResponse {
+    let client = match client_transport::customization_v2::CustomizationV2HttpClient::new(
+        ProductClientConfig::new(origin, credentials.clone()),
+        credentials,
+    ) {
+        Ok(c) => c,
+        Err(err) => {
+            return crate::AndroidV2TransportResponse {
+                request_id: req.request_id.clone(),
+                status: 0,
+                body_json: serde_json::json!({ "error": err.to_string() }).to_string(),
+            };
+        }
+    };
+    match client.execute_raw_v2_request(
+        &req.method,
+        &req.path,
+        req.body_json.as_deref(),
+        req.idempotency_key.as_deref(),
+    ) {
+        Ok((status, body_json)) => crate::AndroidV2TransportResponse {
+            request_id: req.request_id.clone(),
+            status,
+            body_json,
+        },
+        Err(err) => crate::AndroidV2TransportResponse {
+            request_id: req.request_id.clone(),
+            status: 0,
+            body_json: serde_json::json!({ "error": err.to_string() }).to_string(),
+        },
+    }
 }

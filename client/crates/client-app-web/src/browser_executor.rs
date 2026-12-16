@@ -82,6 +82,154 @@ pub fn build_v2_post_request(
     Ok(WebApiRequest::from_plan(plan, Some(body_json)))
 }
 
+/// Builds a same-origin `PUT /v1/ui/v2/...` request with CSRF + JSON body + optional Idempotency-Key.
+pub fn build_v2_put_request(
+    app_origin: &str,
+    path: &str,
+    csrf_token: Option<&str>,
+    body_json: String,
+    idempotency_key: Option<&str>,
+) -> Result<WebApiRequest, BrowserAdapterError> {
+    let mut plan = build_same_origin_fetch_plan(app_origin, path, HttpMethod::Put, csrf_token)?;
+    if let Some(key) = idempotency_key
+        && !key.is_empty()
+    {
+        plan.headers
+            .insert("Idempotency-Key".to_owned(), key.to_owned());
+    }
+    Ok(WebApiRequest::from_plan(plan, Some(body_json)))
+}
+
+/// Builds a same-origin `DELETE /v1/ui/v2/...` request with CSRF + optional Idempotency-Key.
+pub fn build_v2_delete_request(
+    app_origin: &str,
+    path: &str,
+    csrf_token: Option<&str>,
+    idempotency_key: Option<&str>,
+) -> Result<WebApiRequest, BrowserAdapterError> {
+    let mut plan = build_same_origin_fetch_plan(app_origin, path, HttpMethod::Delete, csrf_token)?;
+    if let Some(key) = idempotency_key
+        && !key.is_empty()
+    {
+        plan.headers
+            .insert("Idempotency-Key".to_owned(), key.to_owned());
+    }
+    Ok(WebApiRequest::from_plan(plan, None))
+}
+
+/// Pure same-origin request builder covering all Platform 2.0 (`/v1/ui/v2/*`) Web endpoints (C-P0-02).
+#[allow(clippy::too_many_arguments)]
+pub fn build_v2_canonical_action_request(
+    app_origin: &str,
+    csrf_token: Option<&str>,
+    action: &str,
+    ext_id: Option<&str>,
+    release_id: Option<&str>,
+    key: Option<&str>,
+    body_json: Option<String>,
+    idempotency_key: Option<&str>,
+) -> Result<WebApiRequest, BrowserAdapterError> {
+    use client_transport::customization_v2 as v2;
+    let body = body_json.unwrap_or_else(|| "{}".to_owned());
+    match action {
+        "uninstall" => build_v2_post_request(
+            app_origin,
+            &v2::route_ui_v2_extension_uninstall(ext_id.unwrap_or_default()),
+            csrf_token,
+            body,
+            idempotency_key,
+        ),
+        "marketplace-list" => {
+            build_v2_get_request(app_origin, &v2::route_ui_v2_marketplace_packages(key))
+        }
+        "marketplace-publish" => build_v2_post_request(
+            app_origin,
+            v2::ROUTE_UI_V2_MARKETPLACE_PUBLISH,
+            csrf_token,
+            body,
+            idempotency_key,
+        ),
+        "kv-list" => build_v2_get_request(
+            app_origin,
+            &v2::route_ui_v2_kv_list(ext_id.unwrap_or_default()),
+        ),
+        "kv-get" => build_v2_get_request(
+            app_origin,
+            &v2::route_ui_v2_extension_storage_key(
+                ext_id.unwrap_or_default(),
+                key.unwrap_or_default(),
+            ),
+        ),
+        "kv-put" => build_v2_put_request(
+            app_origin,
+            &v2::route_ui_v2_extension_storage_key(
+                ext_id.unwrap_or_default(),
+                key.unwrap_or_default(),
+            ),
+            csrf_token,
+            body,
+            idempotency_key,
+        ),
+        "kv-delete" => build_v2_delete_request(
+            app_origin,
+            &v2::route_ui_v2_extension_storage_key(
+                ext_id.unwrap_or_default(),
+                key.unwrap_or_default(),
+            ),
+            csrf_token,
+            idempotency_key,
+        ),
+        "release-export" => build_v2_get_request(
+            app_origin,
+            &v2::route_ui_v2_release_export(release_id.unwrap_or_default()),
+        ),
+        "release-import" => build_v2_post_request(
+            app_origin,
+            v2::ROUTE_UI_V2_IMPORT,
+            csrf_token,
+            body,
+            idempotency_key,
+        ),
+        "compose-preview" => build_v2_post_request(
+            app_origin,
+            v2::ROUTE_UI_V2_COMPOSE_PREVIEW,
+            csrf_token,
+            body,
+            idempotency_key,
+        ),
+        "capability-receipt" => {
+            let op_key = key.filter(|s| !s.trim().is_empty()).unwrap_or("op-default");
+            let ext = ext_id.unwrap_or_default();
+            let path = v2::route_ui_v2_capability_receipt(op_key, ext)
+                .map_err(BrowserAdapterError::InvalidHeaderValue)?;
+            build_v2_get_request(app_origin, &path)
+        }
+        "capabilities-reconcile" => build_v2_post_request(
+            app_origin,
+            v2::ROUTE_UI_V2_CAPABILITIES_RECONCILE,
+            csrf_token,
+            body,
+            idempotency_key,
+        ),
+        "reference-extensions" => {
+            build_v2_get_request(app_origin, v2::ROUTE_UI_V2_REFERENCE_EXTENSIONS)
+        }
+        "releases-list" => {
+            build_v2_get_request(app_origin, &v2::route_ui_v2_releases_for_extension(ext_id))
+        }
+        "releases-create" => build_v2_post_request(
+            app_origin,
+            v2::ROUTE_UI_V2_RELEASES,
+            csrf_token,
+            body,
+            idempotency_key,
+        ),
+        other => Err(BrowserAdapterError::InvalidHeaderValue(format!(
+            "unsupported v2 action: {other}"
+        ))),
+    }
+}
+
 /// Builds a same-origin `GET /v1/auth/session` probe request (`credentials: "include"`).
 pub fn build_auth_session_get(app_origin: &str) -> Result<WebApiRequest, BrowserAdapterError> {
     let plan = build_same_origin_fetch_plan(
@@ -4381,6 +4529,77 @@ pub fn apply_receipt_reconciliation(
     }
 }
 
+/// Builds a same-origin [`WebApiRequest`] for any [`client_view_model::WorkspaceHubAction`]
+/// using `canonical_public_route(WorkspacePlatform::Web)`.
+pub fn build_workspace_hub_action_request(
+    app_origin: &str,
+    csrf_token: Option<&str>,
+    action: &client_view_model::WorkspaceHubAction,
+) -> Result<(WebApiRequest, String), String> {
+    let route = action
+        .canonical_public_route(client_view_model::WorkspacePlatform::Web)
+        .map_err(|e| e.to_string())?;
+    let method = match route.method.as_str() {
+        "GET" => HttpMethod::Get,
+        "POST" => HttpMethod::Post,
+        "PATCH" => HttpMethod::Patch,
+        "DELETE" => HttpMethod::Delete,
+        other => return Err(format!("unsupported HTTP method {other}")),
+    };
+    let mut plan = build_same_origin_fetch_plan(
+        app_origin,
+        &route.path,
+        method,
+        if matches!(method, HttpMethod::Get) {
+            None
+        } else {
+            csrf_token
+        },
+    )
+    .map_err(|e| format!("workspace hub fetch plan error: {e:?}"))?;
+    if !matches!(method, HttpMethod::Get) {
+        let idem_key = format!(
+            "whub-web-{}",
+            sha256_hex(
+                format!(
+                    "{}:{}:{}",
+                    route.method,
+                    route.path,
+                    route.body_json.as_deref().unwrap_or("")
+                )
+                .as_bytes()
+            )
+            .chars()
+            .take(24)
+            .collect::<String>()
+        );
+        plan.headers.insert("Idempotency-Key".to_owned(), idem_key);
+    }
+    if route.body_json.is_some() {
+        plan.headers
+            .insert("Content-Type".to_owned(), "application/json".to_owned());
+    }
+    Ok((WebApiRequest::from_plan(plan, route.body_json), route.path))
+}
+
+/// Builds same-origin GET requests for the Workspace Hub domain endpoints
+/// (`/v1/goals`, `/v1/feedback-learning`, `/v1/channels/telegram/status`).
+pub fn build_workspace_hub_domain_get_requests(
+    app_origin: &str,
+) -> Result<Vec<(&'static str, WebApiRequest)>, BrowserAdapterError> {
+    let paths = [
+        client_transport::routes::ROUTE_GOALS,
+        "/v1/feedback-learning",
+        "/v1/channels/telegram/status",
+    ];
+    let mut out = Vec::with_capacity(paths.len());
+    for path in paths {
+        let plan = build_same_origin_fetch_plan(app_origin, path, HttpMethod::Get, None)?;
+        out.push((path, WebApiRequest::from_plan(plan, None)));
+    }
+    Ok(out)
+}
+
 // ============================================================================
 // Live WASM Browser Execution Layer (`#[cfg(target_arch = "wasm32")]`)
 // ============================================================================
@@ -6100,12 +6319,22 @@ pub mod wasm_net {
             .map_err(|e| BrowserAdapterError::ObserveProtocol(format!("WebSocket::new: {e:?}")))?;
         ws.set_binary_type(BinaryType::Arraybuffer);
 
+        let mut expected_epoch = 0u64;
+        with_ctrl(&mut |c| {
+            expected_epoch = c.state.session.scope.session_epoch;
+        });
         let task_for_msg = task_id.clone();
         let on_message = Closure::<dyn FnMut(MessageEvent)>::new(move |ev: MessageEvent| {
             let data = ev.data();
             if let Ok(abuf) = data.clone().dyn_into::<ArrayBuffer>() {
                 let bytes = Uint8Array::new(&abuf).to_vec();
+                let mut stale_or_revoked = false;
                 with_ctrl(&mut |c| {
+                    if c.state.session.scope.session_epoch != expected_epoch {
+                        stale_or_revoked = true;
+                        c.state.browser_observe.wipe();
+                        return;
+                    }
                     let rev = c.state.session.scope.revocation_epoch;
                     let _ = BrowserObserveAdapter::decode_and_ingest_binary_frame(
                         &mut c.state.browser_observe,
@@ -6114,6 +6343,9 @@ pub mod wasm_net {
                         &bytes,
                     );
                 });
+                if stale_or_revoked {
+                    close_observe_ws();
+                }
                 patch_ui();
             } else if let Some(text) = data.as_string()
                 && let Ok(val) = serde_json::from_str::<serde_json::Value>(&text)
@@ -6122,9 +6354,31 @@ pub mod wasm_net {
                     .or_else(|| val.get("status"))
                     .and_then(|v| v.as_str())
             {
+                let mut should_close = false;
                 with_ctrl(&mut |c| {
+                    if c.state.session.scope.session_epoch != expected_epoch {
+                        should_close = true;
+                        c.state.browser_observe.wipe();
+                        return;
+                    }
+                    let wipe_flag = val
+                        .get("wipeFrame")
+                        .and_then(|v| v.as_bool())
+                        .unwrap_or(false);
+                    if wipe_flag {
+                        c.state.browser_observe.wipe();
+                    }
                     let _ = c.handle_observe_status(state_str);
+                    if state_str.eq_ignore_ascii_case("REVOKED")
+                        || state_str.eq_ignore_ascii_case("PRIVACY_BLOCKED")
+                    {
+                        c.state.browser_observe.wipe();
+                        should_close = true;
+                    }
                 });
+                if should_close {
+                    close_observe_ws();
+                }
                 patch_ui();
             }
         });
@@ -6132,7 +6386,10 @@ pub mod wasm_net {
 
         let on_error = Closure::<dyn FnMut(web_sys::Event)>::new(move |_| {
             with_ctrl(&mut |c| {
-                let _ = c.handle_observe_status("DISCONNECTED");
+                if c.state.session.scope.session_epoch == expected_epoch {
+                    c.state.browser_observe.wipe();
+                    let _ = c.handle_observe_status("DISCONNECTED");
+                }
             });
             patch_ui();
         });
@@ -6140,7 +6397,10 @@ pub mod wasm_net {
 
         let on_close = Closure::<dyn FnMut(web_sys::Event)>::new(move |_| {
             with_ctrl(&mut |c| {
-                let _ = c.handle_observe_status("DISCONNECTED");
+                if c.state.session.scope.session_epoch == expected_epoch {
+                    c.state.browser_observe.wipe();
+                    let _ = c.handle_observe_status("DISCONNECTED");
+                }
             });
             patch_ui();
         });
@@ -7335,6 +7595,336 @@ pub mod wasm_net {
         let path = client_transport::customization_v2::route_ui_v2_marketplace_install(&package_id);
         let body = serde_json::json!({});
         spawn_v2_mutation_and_refresh("install-pkg", path, body, with_ctrl, patch_ui);
+    }
+
+    /// Generic helper for Platform 2.0 GET queries (`marketplace/packages`, `kv`, `export`, `releases`, `reference-extensions`).
+    pub fn spawn_v2_get_action(
+        op_label: &'static str,
+        path: String,
+        with_ctrl: ControllerAccessor,
+        patch_ui: fn(),
+    ) {
+        spawn_local(async move {
+            let Ok(origin) = app_origin() else {
+                return;
+            };
+            let mut epoch = 0;
+            with_ctrl(&mut |c| {
+                epoch = c.state.session.scope.session_epoch;
+                c.customization_v2.begin_pending(op_label);
+            });
+            patch_ui();
+            match build_v2_get_request(&origin, &path) {
+                Ok(req) => match execute_api_json::<serde_json::Value>(&req).await {
+                    Ok((status, val_opt)) if (200..300).contains(&status) => {
+                        let val = val_opt.unwrap_or(serde_json::Value::Null);
+                        with_ctrl(&mut |c| {
+                            if c.state.session.scope.session_epoch != epoch {
+                                return;
+                            }
+                            let _ = c
+                                .customization_v2
+                                .reconcile_v2_mutation_json(op_label, &val);
+                        });
+                        patch_ui();
+                    }
+                    Ok((status, body_opt)) => {
+                        let msg = format!("{op_label} failed (HTTP {status}): {:?}", body_opt);
+                        with_ctrl(&mut |c| {
+                            if c.state.session.scope.session_epoch == epoch {
+                                c.customization_v2.fail_pending(&msg);
+                            }
+                        });
+                        patch_ui();
+                    }
+                    Err(err) => {
+                        with_ctrl(&mut |c| {
+                            if c.state.session.scope.session_epoch == epoch {
+                                c.customization_v2.fail_pending(&err);
+                            }
+                        });
+                        patch_ui();
+                    }
+                },
+                Err(err) => {
+                    with_ctrl(&mut |c| {
+                        c.customization_v2.fail_pending(&err.to_string());
+                    });
+                    patch_ui();
+                }
+            }
+        });
+    }
+
+    /// Spawns `POST /v1/ui/v2/extensions/{ext_id}/uninstall` (C-P0-02).
+    pub fn spawn_v2_extension_uninstall(
+        ext_id: String,
+        purge_storage: bool,
+        force: bool,
+        expected_config_revision: u64,
+        with_ctrl: ControllerAccessor,
+        patch_ui: fn(),
+    ) {
+        let path = client_transport::customization_v2::route_ui_v2_extension_uninstall(&ext_id);
+        let body = serde_json::json!({
+            "expectedConfigRevision": expected_config_revision,
+            "purgeStorage": purge_storage,
+            "force": force,
+            "reason": "Operator uninstall from Web Extension Manager",
+        });
+        spawn_v2_mutation_and_refresh("uninstall", path, body, with_ctrl, patch_ui);
+    }
+
+    /// Spawns `GET /v1/ui/v2/marketplace/packages` (C-P0-02).
+    pub fn spawn_v2_marketplace_list(
+        visibility: Option<String>,
+        with_ctrl: ControllerAccessor,
+        patch_ui: fn(),
+    ) {
+        let path = client_transport::customization_v2::route_ui_v2_marketplace_packages(
+            visibility.as_deref(),
+        );
+        spawn_v2_get_action("marketplace-list", path, with_ctrl, patch_ui);
+    }
+
+    /// Spawns `POST /v1/ui/v2/marketplace/publish` (C-P0-02).
+    pub fn spawn_v2_marketplace_publish(
+        release_id: String,
+        visibility: String,
+        license: String,
+        with_ctrl: ControllerAccessor,
+        patch_ui: fn(),
+    ) {
+        let path = client_transport::customization_v2::ROUTE_UI_V2_MARKETPLACE_PUBLISH.to_string();
+        let body = serde_json::json!({
+            "releaseId": release_id,
+            "visibility": visibility,
+            "license": license,
+        });
+        spawn_v2_mutation_and_refresh("marketplace-publish", path, body, with_ctrl, patch_ui);
+    }
+
+    /// Spawns `GET /v1/ui/v2/kv/{ext}` (C-P0-02).
+    pub fn spawn_v2_kv_list(ext_id: String, with_ctrl: ControllerAccessor, patch_ui: fn()) {
+        let path = client_transport::customization_v2::route_ui_v2_kv_list(&ext_id);
+        spawn_v2_get_action("kv-list", path, with_ctrl, patch_ui);
+    }
+
+    /// Spawns `GET /v1/ui/v2/kv/{ext}/{key}` (C-P0-02).
+    pub fn spawn_v2_kv_get(
+        ext_id: String,
+        key: String,
+        with_ctrl: ControllerAccessor,
+        patch_ui: fn(),
+    ) {
+        let path =
+            client_transport::customization_v2::route_ui_v2_extension_storage_key(&ext_id, &key);
+        spawn_v2_get_action("kv-get", path, with_ctrl, patch_ui);
+    }
+
+    /// Spawns `PUT /v1/ui/v2/kv/{ext}/{key}` (C-P0-02).
+    pub fn spawn_v2_kv_put(
+        ext_id: String,
+        key: String,
+        value: serde_json::Value,
+        with_ctrl: ControllerAccessor,
+        patch_ui: fn(),
+    ) {
+        spawn_local(async move {
+            let Ok(origin) = app_origin() else {
+                return;
+            };
+            let mut csrf = None;
+            let mut epoch = 0;
+            with_ctrl(&mut |c| {
+                csrf = c.csrf_token_str().map(str::to_owned);
+                epoch = c.state.session.scope.session_epoch;
+                c.customization_v2.begin_pending("kv-put");
+            });
+            patch_ui();
+            let path = client_transport::customization_v2::route_ui_v2_extension_storage_key(
+                &ext_id, &key,
+            );
+            let body_str = serde_json::json!({ "value": value }).to_string();
+            let idem_key = format!(
+                "v2-kvput-{}",
+                &sha256_hex(format!("{path}:{body_str}").as_bytes())[..16]
+            );
+            if let Ok(req) =
+                build_v2_put_request(&origin, &path, csrf.as_deref(), body_str, Some(&idem_key))
+            {
+                match execute_api_json::<serde_json::Value>(&req).await {
+                    Ok((status, val_opt)) if (200..300).contains(&status) => {
+                        let val = val_opt.unwrap_or(serde_json::Value::Null);
+                        with_ctrl(&mut |c| {
+                            if c.state.session.scope.session_epoch == epoch {
+                                let _ = c
+                                    .customization_v2
+                                    .reconcile_v2_mutation_json("kv-put", &val);
+                            }
+                        });
+                    }
+                    Ok((status, body_opt)) => {
+                        with_ctrl(&mut |c| {
+                            if c.state.session.scope.session_epoch == epoch {
+                                c.customization_v2.fail_pending(&format!(
+                                    "kv-put failed (HTTP {status}): {:?}",
+                                    body_opt
+                                ));
+                            }
+                        });
+                    }
+                    Err(err) => {
+                        with_ctrl(&mut |c| {
+                            if c.state.session.scope.session_epoch == epoch {
+                                c.customization_v2.fail_pending(&err);
+                            }
+                        });
+                    }
+                }
+                patch_ui();
+            }
+        });
+    }
+
+    /// Spawns `DELETE /v1/ui/v2/kv/{ext}/{key}` (C-P0-02).
+    pub fn spawn_v2_kv_delete(
+        ext_id: String,
+        key: String,
+        with_ctrl: ControllerAccessor,
+        patch_ui: fn(),
+    ) {
+        spawn_local(async move {
+            let Ok(origin) = app_origin() else {
+                return;
+            };
+            let mut csrf = None;
+            let mut epoch = 0;
+            with_ctrl(&mut |c| {
+                csrf = c.csrf_token_str().map(str::to_owned);
+                epoch = c.state.session.scope.session_epoch;
+                c.customization_v2.begin_pending("kv-delete");
+            });
+            patch_ui();
+            let path = client_transport::customization_v2::route_ui_v2_extension_storage_key(
+                &ext_id, &key,
+            );
+            let idem_key = format!("v2-kvdel-{}", &sha256_hex(path.as_bytes())[..16]);
+            if let Ok(req) =
+                build_v2_delete_request(&origin, &path, csrf.as_deref(), Some(&idem_key))
+            {
+                match execute_api_json::<serde_json::Value>(&req).await {
+                    Ok((status, val_opt)) if (200..300).contains(&status) => {
+                        let val = val_opt.unwrap_or(serde_json::Value::Null);
+                        with_ctrl(&mut |c| {
+                            if c.state.session.scope.session_epoch == epoch {
+                                let _ = c
+                                    .customization_v2
+                                    .reconcile_v2_mutation_json("kv-delete", &val);
+                            }
+                        });
+                    }
+                    Ok((status, body_opt)) => {
+                        with_ctrl(&mut |c| {
+                            if c.state.session.scope.session_epoch == epoch {
+                                c.customization_v2.fail_pending(&format!(
+                                    "kv-delete failed (HTTP {status}): {:?}",
+                                    body_opt
+                                ));
+                            }
+                        });
+                    }
+                    Err(err) => {
+                        with_ctrl(&mut |c| {
+                            if c.state.session.scope.session_epoch == epoch {
+                                c.customization_v2.fail_pending(&err);
+                            }
+                        });
+                    }
+                }
+                patch_ui();
+            }
+        });
+    }
+
+    /// Spawns `GET /v1/ui/v2/releases/{id}/export` (C-P0-02).
+    pub fn spawn_v2_release_export(
+        release_id: String,
+        with_ctrl: ControllerAccessor,
+        patch_ui: fn(),
+    ) {
+        let path = client_transport::customization_v2::route_ui_v2_release_export(&release_id);
+        spawn_v2_get_action("release-export", path, with_ctrl, patch_ui);
+    }
+
+    /// Spawns `POST /v1/ui/v2/releases/import` (C-P0-02).
+    pub fn spawn_v2_release_import(
+        bundle_json: serde_json::Value,
+        with_ctrl: ControllerAccessor,
+        patch_ui: fn(),
+    ) {
+        let path = client_transport::customization_v2::ROUTE_UI_V2_IMPORT.to_string();
+        spawn_v2_mutation_and_refresh("release-import", path, bundle_json, with_ctrl, patch_ui);
+    }
+
+    /// Spawns `POST /v1/ui/v2/compose/preview` (C-P0-02).
+    pub fn spawn_v2_compose_preview(
+        release_ids: Vec<String>,
+        with_ctrl: ControllerAccessor,
+        patch_ui: fn(),
+    ) {
+        let path = client_transport::customization_v2::ROUTE_UI_V2_COMPOSE_PREVIEW.to_string();
+        let body = serde_json::json!({
+            "platform": "web_wasm_dom",
+            "viewportWidthPx": 1280,
+            "releaseIds": release_ids,
+        });
+        spawn_v2_mutation_and_refresh("compose-preview", path, body, with_ctrl, patch_ui);
+    }
+
+    /// Spawns `POST /v1/ui/v2/capabilities/reconcile` (C-P0-02).
+    pub fn spawn_v2_capabilities_reconcile(
+        extension_id: String,
+        operation_id: Option<String>,
+        with_ctrl: ControllerAccessor,
+        patch_ui: fn(),
+    ) {
+        let path =
+            client_transport::customization_v2::ROUTE_UI_V2_CAPABILITIES_RECONCILE.to_string();
+        let body = serde_json::json!({
+            "extensionId": extension_id,
+            "operationId": operation_id,
+            "markNotExecutedIfAbsent": true,
+        });
+        spawn_v2_mutation_and_refresh("capabilities-reconcile", path, body, with_ctrl, patch_ui);
+    }
+
+    /// Spawns `GET /v1/ui/v2/reference-extensions` (C-P0-02).
+    pub fn spawn_v2_reference_extensions(with_ctrl: ControllerAccessor, patch_ui: fn()) {
+        let path = client_transport::customization_v2::ROUTE_UI_V2_REFERENCE_EXTENSIONS.to_string();
+        spawn_v2_get_action("reference-extensions", path, with_ctrl, patch_ui);
+    }
+
+    /// Spawns `GET /v1/ui/v2/releases` (C-P0-02).
+    pub fn spawn_v2_releases_list(
+        extension_id: Option<String>,
+        with_ctrl: ControllerAccessor,
+        patch_ui: fn(),
+    ) {
+        let path = client_transport::customization_v2::route_ui_v2_releases_for_extension(
+            extension_id.as_deref(),
+        );
+        spawn_v2_get_action("releases-list", path, with_ctrl, patch_ui);
+    }
+
+    /// Spawns `POST /v1/ui/v2/releases` (C-P0-02).
+    pub fn spawn_v2_releases_create(
+        payload: serde_json::Value,
+        with_ctrl: ControllerAccessor,
+        patch_ui: fn(),
+    ) {
+        let path = client_transport::customization_v2::ROUTE_UI_V2_RELEASES.to_string();
+        spawn_v2_mutation_and_refresh("releases-create", path, payload, with_ctrl, patch_ui);
     }
 
     /// Generates a new logical `CapabilityOperationIdentity` with a stable `operation_id`
@@ -15037,7 +15627,106 @@ pub mod wasm_net {
             else {
                 return;
             };
-            let path = format!("/v1/browser/sessions/{clean_session_id}/observation");
+            // 1. Check server-authoritative live-observation capability before lifting production_hard_off
+            if let Ok(live_status_path) =
+                client_transport::routes::route_browser_live_observation(clean_session_id)
+                && let Ok(status_req) = build_workspace_api_request(
+                    &origin,
+                    HttpMethod::Get,
+                    &live_status_path,
+                    None,
+                    None,
+                    None,
+                )
+                && let Ok((200, Some(status_dto))) = execute_api_json::<
+                    client_transport::observe_ws::LiveObservationStatusDto,
+                >(&status_req)
+                .await
+            {
+                let mut should_subscribe = false;
+                let mut task_id_for_sub = clean_session_id.to_owned();
+                with_ctrl(&mut |c| {
+                    if c.state.session.scope.session_epoch == epoch
+                        && c.state.workspace.browser_obs_request_gen == obs_gen
+                    {
+                        if status_dto.observation_available {
+                            c.state.browser_observe.production_hard_off = false;
+                            task_id_for_sub = status_dto
+                                .task_id
+                                .clone()
+                                .unwrap_or_else(|| clean_session_id.to_owned());
+                            should_subscribe = true;
+                        } else {
+                            c.state.browser_observe.production_hard_off = true;
+                            c.state.browser_observe.wipe();
+                        }
+                    }
+                });
+                if should_subscribe
+                    && let Ok(create_path) =
+                        client_transport::routes::route_browser_observations(clean_session_id)
+                {
+                    let create_body = serde_json::json!({
+                        "tabId": status_dto.active_tab_id,
+                        "format": "jpeg"
+                    })
+                    .to_string();
+                    if let Ok(sub_req) = build_workspace_api_request(
+                        &origin,
+                        HttpMethod::Post,
+                        &create_path,
+                        Some(&create_body),
+                        None,
+                        None,
+                    ) && let Ok((200 | 201, Some(created))) = execute_api_json::<
+                        client_transport::observe_ws::CreateObservationResponseDto,
+                    >(&sub_req)
+                    .await
+                    {
+                        let ws_scheme = if origin.starts_with("https://") {
+                            "wss://"
+                        } else {
+                            "ws://"
+                        };
+                        let host_part = origin
+                            .split_once("://")
+                            .map(|(_, h)| h.trim_end_matches('/'))
+                            .unwrap_or("");
+                        let ws_url = format!("{ws_scheme}{host_part}{}", created.ws_path);
+                        let mut epoch_ok = false;
+                        with_ctrl(&mut |c| {
+                            if c.state.session.scope.session_epoch == epoch
+                                && c.state.workspace.browser_obs_request_gen == obs_gen
+                            {
+                                let rev = c.state.session.scope.revocation_epoch;
+                                c.state.browser_observe.bind_scope(
+                                    task_id_for_sub.clone(),
+                                    created.session_id.clone(),
+                                    created.subscription_id.clone(),
+                                    rev,
+                                );
+                                epoch_ok = true;
+                            }
+                        });
+                        if epoch_ok {
+                            let _ = connect_observe_ws(
+                                &ws_url,
+                                &created.ticket,
+                                task_id_for_sub,
+                                with_ctrl,
+                                patch_ui,
+                            );
+                        }
+                    }
+                }
+            }
+
+            // 2. Also refresh read-only observation snapshot metadata
+            let Ok(path) =
+                client_transport::routes::route_browser_observation_snapshot(clean_session_id)
+            else {
+                return;
+            };
             if let Ok(req) =
                 build_workspace_api_request(&origin, HttpMethod::Get, &path, None, None, None)
                 && let Ok((200, Some(val))) = execute_api_json::<serde_json::Value>(&req).await
@@ -15075,6 +15764,181 @@ pub mod wasm_net {
                 });
                 patch_ui();
             }
+        });
+    }
+
+    pub fn spawn_browser_observe_switch_tab(
+        session_id: String,
+        subscription_id: String,
+        tab_id: String,
+        with_ctrl: ControllerAccessor,
+        patch_ui: fn(),
+    ) {
+        spawn_local(async move {
+            let Ok(origin) = app_origin() else {
+                return;
+            };
+            let mut epoch = 0u64;
+            with_ctrl(&mut |c| {
+                epoch = c.state.session.scope.session_epoch;
+            });
+            let Ok(path) = client_transport::routes::route_browser_observation_tab(
+                &session_id,
+                &subscription_id,
+            ) else {
+                return;
+            };
+            let body = serde_json::json!({ "tabId": tab_id }).to_string();
+            if let Ok(req) = build_workspace_api_request(
+                &origin,
+                HttpMethod::Post,
+                &path,
+                Some(&body),
+                None,
+                None,
+            ) && let Ok((200, Some(_))) = execute_api_json::<
+                client_transport::observe_ws::SwitchObservationTabResponseDto,
+            >(&req)
+            .await
+            {
+                with_ctrl(&mut |c| {
+                    if c.state.session.scope.session_epoch == epoch {
+                        let _ = c.handle_observe_status("LIVE");
+                    }
+                });
+                patch_ui();
+            }
+        });
+    }
+
+    pub fn spawn_browser_observe_close(
+        session_id: String,
+        subscription_id: String,
+        with_ctrl: ControllerAccessor,
+        patch_ui: fn(),
+    ) {
+        close_observe_ws();
+        spawn_local(async move {
+            let Ok(origin) = app_origin() else {
+                return;
+            };
+            let Ok(path) = client_transport::routes::route_browser_observation_close(
+                &session_id,
+                &subscription_id,
+            ) else {
+                return;
+            };
+            if let Ok(req) =
+                build_workspace_api_request(&origin, HttpMethod::Post, &path, None, None, None)
+            {
+                let _ =
+                    execute_api_json::<client_transport::observe_ws::CloseObservationResponseDto>(
+                        &req,
+                    )
+                    .await;
+            }
+            with_ctrl(&mut |c| {
+                c.state.browser_observe.wipe();
+                let _ = c.handle_observe_status("DISCONNECTED");
+            });
+            patch_ui();
+        });
+    }
+
+    pub fn spawn_browser_takeover_handoff(
+        session_id: String,
+        reason: String,
+        with_ctrl: ControllerAccessor,
+        patch_ui: fn(),
+    ) {
+        close_observe_ws();
+        spawn_local(async move {
+            let Ok(origin) = app_origin() else {
+                return;
+            };
+            let mut epoch = 0u64;
+            with_ctrl(&mut |c| {
+                epoch = c.state.session.scope.session_epoch;
+            });
+            let Ok(ticket_path) =
+                client_transport::routes::route_browser_takeover_ticket(&session_id)
+            else {
+                return;
+            };
+            let ticket_body = serde_json::json!({ "reason": reason }).to_string();
+            if let Ok(t_req) = build_workspace_api_request(
+                &origin,
+                HttpMethod::Post,
+                &ticket_path,
+                Some(&ticket_body),
+                None,
+                None,
+            ) && let Ok((200 | 201, Some(ticket_dto))) = execute_api_json::<
+                client_transport::observe_ws::IssueTakeoverTicketResponseDto,
+            >(&t_req)
+            .await
+            {
+                let Ok(redeem_path) =
+                    client_transport::routes::route_browser_takeover_redeem(&session_id)
+                else {
+                    return;
+                };
+                let redeem_body = serde_json::json!({ "ticket": ticket_dto.ticket }).to_string();
+                if let Ok(r_req) = build_workspace_api_request(
+                    &origin,
+                    HttpMethod::Post,
+                    &redeem_path,
+                    Some(&redeem_body),
+                    None,
+                    None,
+                ) && let Ok((200, Some(_lease))) = execute_api_json::<
+                    client_transport::observe_ws::RedeemTakeoverTicketResponseDto,
+                >(&r_req)
+                .await
+                {
+                    with_ctrl(&mut |c| {
+                        if c.state.session.scope.session_epoch == epoch {
+                            c.state.browser_observe.wipe();
+                            let _ = c.handle_observe_status("PAUSED");
+                        }
+                    });
+                    patch_ui();
+                }
+            }
+        });
+    }
+
+    pub fn spawn_browser_takeover_handback(
+        session_id: String,
+        lease_id: Option<String>,
+        _with_ctrl: ControllerAccessor,
+        patch_ui: fn(),
+    ) {
+        spawn_local(async move {
+            let Ok(origin) = app_origin() else {
+                return;
+            };
+            let Ok(path) = client_transport::routes::route_browser_takeover_handback(&session_id)
+            else {
+                return;
+            };
+            let body = serde_json::json!({ "leaseId": lease_id, "storageStateAttached": false })
+                .to_string();
+            if let Ok(req) = build_workspace_api_request(
+                &origin,
+                HttpMethod::Post,
+                &path,
+                Some(&body),
+                None,
+                None,
+            ) {
+                let _ =
+                    execute_api_json::<client_transport::observe_ws::TakeoverHandbackResponseDto>(
+                        &req,
+                    )
+                    .await;
+            }
+            patch_ui();
         });
     }
 
@@ -16282,6 +17146,140 @@ pub mod wasm_net {
                             reason: err.to_string(),
                         },
                     );
+                }
+            }
+        });
+    }
+
+    /// Refreshes API-backed Workspace Hub domain state (`/v1/goals`, `/v1/feedback-learning`,
+    /// `/v1/channels/telegram/status`) for the active session epoch.
+    pub fn spawn_refresh_workspace_hub_domains(with_ctrl: ControllerAccessor, patch_ui: fn()) {
+        spawn_local(async move {
+            let Ok(origin) = app_origin() else {
+                return;
+            };
+            let mut epoch = 0u64;
+            with_ctrl(&mut |c| {
+                epoch = c.state.session.scope.session_epoch;
+            });
+            let Ok(reqs) = build_workspace_hub_domain_get_requests(&origin) else {
+                return;
+            };
+            for (path, req) in reqs {
+                if let Ok((status, Some(val))) = execute_api_json::<serde_json::Value>(&req).await {
+                    with_ctrl(&mut |c| {
+                        if c.state.session.scope.session_epoch == epoch {
+                            crate::workspace_hub::apply_workspace_hub_domain_json(
+                                &mut c.workspace_hub_domains,
+                                path,
+                                status,
+                                &val,
+                            );
+                        }
+                    });
+                }
+            }
+            patch_ui();
+        });
+    }
+
+    /// Dispatches a [`client_view_model::WorkspaceHubAction`] over real same-origin `fetch`
+    /// using `canonical_public_route(WorkspacePlatform::Web)` and reflects the server outcome.
+    pub fn spawn_workspace_hub_action(
+        action: client_view_model::WorkspaceHubAction,
+        with_ctrl: ControllerAccessor,
+        patch_ui: fn(),
+    ) {
+        if let client_view_model::WorkspaceHubAction::SelectDevice { ref device_id } = action {
+            with_ctrl(&mut |c| {
+                c.workspace_hub_domains.selected_device_id = Some(device_id.clone());
+                c.workspace_hub_domains.action_state =
+                    client_view_model::WorkspaceActionState::Confirmed {
+                        summary: format!("Selected remote device {device_id}"),
+                    };
+            });
+            patch_ui();
+            return;
+        }
+        spawn_local(async move {
+            let Ok(origin) = app_origin() else {
+                return;
+            };
+            let mut epoch = 0u64;
+            let mut csrf: Option<String> = None;
+            with_ctrl(&mut |c| {
+                epoch = c.state.session.scope.session_epoch;
+                csrf = c.csrf_token_str().map(str::to_owned);
+            });
+            let (req, route_path) =
+                match build_workspace_hub_action_request(&origin, csrf.as_deref(), &action) {
+                    Ok(r) => r,
+                    Err(err) => {
+                        with_ctrl(&mut |c| {
+                            if c.state.session.scope.session_epoch == epoch {
+                                c.workspace_hub_domains.action_state =
+                                    client_view_model::WorkspaceActionState::Failed {
+                                        detail: err.clone(),
+                                    };
+                            }
+                        });
+                        patch_ui();
+                        return;
+                    }
+                };
+            with_ctrl(&mut |c| {
+                if c.state.session.scope.session_epoch == epoch {
+                    c.workspace_hub_domains.action_state =
+                        client_view_model::WorkspaceActionState::PendingServerConfirmation {
+                            action_kind: format!("{action:?}"),
+                            request_path: route_path.clone(),
+                        };
+                }
+            });
+            patch_ui();
+            match execute_api_json::<serde_json::Value>(&req).await {
+                Ok((status, body_opt)) => {
+                    let body = body_opt.unwrap_or_else(|| serde_json::json!({}));
+                    with_ctrl(&mut |c| {
+                        if c.state.session.scope.session_epoch == epoch {
+                            if (200..300).contains(&status) {
+                                crate::workspace_hub::apply_workspace_hub_domain_json(
+                                    &mut c.workspace_hub_domains,
+                                    &route_path,
+                                    status,
+                                    &body,
+                                );
+                                c.workspace_hub_domains.action_state =
+                                    client_view_model::WorkspaceActionState::Confirmed {
+                                        summary: format!("HTTP {status} {route_path}"),
+                                    };
+                            } else {
+                                let detail = body
+                                    .get("detail")
+                                    .or_else(|| body.get("message"))
+                                    .and_then(|v| v.as_str())
+                                    .map(str::to_owned)
+                                    .unwrap_or_else(|| format!("HTTP {status} {route_path}"));
+                                c.workspace_hub_domains.action_state =
+                                    client_view_model::WorkspaceActionState::Failed { detail };
+                            }
+                        }
+                    });
+                    patch_ui();
+                    if (200..300).contains(&status) {
+                        spawn_refresh_workspace_hub_domains(with_ctrl, patch_ui);
+                    }
+                }
+                Err(err) => {
+                    with_ctrl(&mut |c| {
+                        if c.state.session.scope.session_epoch == epoch {
+                            c.workspace_hub_domains.action_state =
+                                client_view_model::WorkspaceActionState::OutcomeUnknown {
+                                    detail: format!("network error: {err}"),
+                                };
+                        }
+                    });
+                    patch_ui();
                 }
             }
         });

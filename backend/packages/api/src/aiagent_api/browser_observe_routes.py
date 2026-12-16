@@ -108,6 +108,8 @@ def _encode_binary_frame(subscription_id: str, event: ObserveEvent) -> bytes:
             "sessionGeneration": frame.session_generation,
             "pageGeneration": frame.page_generation,
             "privacyState": frame.privacy_state,
+            "privacyBlocked": str(frame.privacy_state or "").upper() not in ("", "CLEAR", "ALLOW", "OK", "VISIBLE"),
+            "revocationEpoch": int(getattr(frame, "revocation_epoch", 0) or 0),
             "safeOrigin": frame.safe_origin,
         },
         separators=(",", ":"),

@@ -1,0 +1,73 @@
+{
+  "schema_version": "wave5.resource_soak_evidence.v1",
+  "generated_at_utc": "2026-12-14T22:04:00Z",
+  "final_code_sha": "394c8f76a209073d65a95a9886d59b8cfa695159",
+  "wave5_docker_benchmark_run_id": 49473579732,
+  "wave4_baseline_run_id": 49337910261,
+  "wave4_baseline_sha": "de4f7beeb7231fa6219b969515b8bc8ba17112a5",
+  "benchmark_classification": "MIXED_WORKLOAD_SOAK",
+  "provider_mode": "local_test_fixture_via_sentinel",
+  "live_external_provider_verified": false,
+  "overall_gate": "PASS",
+  "profiles": {
+    "core-2g": {
+      "gate_status": "PASS",
+      "startup_readyz_seconds": 0.0129,
+      "idle_mem_mib": 695.4,
+      "active_mem_mib": 738.5,
+      "peak_mem_mib": 820.3,
+      "post_idle_mem_mib": 738.6,
+      "peak_cpu_percent": 124.42,
+      "oom_killed": false,
+      "restart_count": 0
+    },
+    "standard-4g": {
+      "gate_status": "PASS",
+      "startup_readyz_seconds": 0.0069,
+      "idle_mem_mib": 699.8,
+      "active_mem_mib": 750.4,
+      "peak_mem_mib": 928.5,
+      "post_idle_mem_mib": 751.6,
+      "peak_cpu_percent": 57.65,
+      "oom_killed": false,
+      "restart_count": 0
+    },
+    "expanded-8g": {
+      "gate_status": "PASS",
+      "startup_readyz_seconds": 0.0066,
+      "idle_mem_mib": 806.1,
+      "active_mem_mib": 897.6,
+      "peak_mem_mib": 1033.7,
+      "post_idle_mem_mib": 876.0,
+      "peak_cpu_percent": 43.09,
+      "oom_killed": false,
+      "restart_count": 0
+    }
+  },
+  "wave4_comparison": {
+    "core-2g": {
+      "wave4_idle_mib": 709.4,
+      "wave4_peak_mib": 798.3,
+      "wave5_idle_mib": 695.4,
+      "wave5_peak_mib": 820.3
+    },
+    "standard-4g": {
+      "wave4_idle_mib": 702.7,
+      "wave4_peak_mib": 933.7,
+      "wave5_idle_mib": 699.8,
+      "wave5_peak_mib": 928.5
+    },
+    "expanded-8g": {
+      "wave4_idle_mib": 808.3,
+      "wave4_peak_mib": 1037.5,
+      "wave5_idle_mib": 806.1,
+      "wave5_peak_mib": 1033.7
+    }
+  },
+  "client_60m_multi_extension_soak": {
+    "status": "EXTERNAL_GATE_DEFERRED_TO_RELEASE_HOST",
+    "gate_id": "EXT-SOAK-60M-PHYSICAL-HOST",
+    "workflow_dispatch_command": "gh workflow run rust-mobile-client-ci.yml --ref integration/wave5-client-product-closure -f run_windows_and_ios=false -f run_soak_60m=true",
+    "note": "No synthetic timings fabricated. Hosted 60m soak job is wired and ready for release-window dispatch; frame p95 (<16.6ms at 60Hz) and RSS slope/peak must be captured on real 60m run prior to GA."
+  }
+}

@@ -132,14 +132,36 @@ impl TransportError {
         Self::Io(redact_secret_text(&err.to_string()))
     }
 
-    pub fn is_auth_failure(&self) -> bool {
+    /// Returns `true` when an HTTP 403 error code represents a permission/feature denial
+    /// rather than a revoked or expired authentication session.
+    pub fn is_non_revoking_forbidden_code(code: Option<&str>) -> bool {
         matches!(
-            self,
-            Self::HttpStatus {
-                status: 401 | 403,
-                ..
-            }
+            code,
+            Some(
+                "WASM_DISABLED_WAVE5"
+                    | "ROLE_FORBIDDEN"
+                    | "INSUFFICIENT_ROLE"
+                    | "PERMISSION_DENIED"
+                    | "FORBIDDEN_ROLE"
+                    | "FEATURE_DISABLED"
+            )
         )
+    }
+
+    /// Canonical contract distinguishing true session revocation/expiration (401 or revoking 403)
+    /// from non-revoking authorization/feature denials (e.g. `ROLE_FORBIDDEN`, `WASM_DISABLED_WAVE5`).
+    pub fn is_session_revocation(&self) -> bool {
+        match self {
+            Self::HttpStatus { status: 401, .. } => true,
+            Self::HttpStatus {
+                status: 403, code, ..
+            } => !Self::is_non_revoking_forbidden_code(code.as_deref()),
+            _ => false,
+        }
+    }
+
+    pub fn is_auth_failure(&self) -> bool {
+        self.is_session_revocation()
     }
 
     pub fn is_outcome_unknown(&self) -> bool {

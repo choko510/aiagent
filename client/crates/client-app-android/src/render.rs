@@ -359,6 +359,11 @@ fn render_activity_panel_inner(session: &AndroidAppSession) -> String {
             badges.running_runs, badges.pending_approvals, badges.active_watches
         );
     }
+    html.push_str(
+        &session
+            .parity
+            .render_workspace_hub_panel_html(client_view_model::WorkspacePlatform::Android),
+    );
     html
 }
 

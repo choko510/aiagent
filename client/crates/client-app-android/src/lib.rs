@@ -31,7 +31,8 @@ use crate::worker::{
 };
 use client_core::{
     Action, AppState, ApprovalStatus, AttachmentDraft, AttachmentUploadStatus, AuthStatus, Effect,
-    ObserveFreshness, PrimarySection, RightPanel, SecretString, TakeoverTrustedState, reduce,
+    ObserveFrameMeta, ObserveFreshness, PrimarySection, RightPanel, SecretString,
+    TakeoverTrustedState, reduce,
 };
 use client_mobile_shell::MobilePlatform;
 use client_mobile_shell::customization_v2::MobileCustomizationV2State;
@@ -211,6 +212,52 @@ pub enum AndroidCommand {
         session_id: String,
         task_id: String,
     },
+    /// Queries server `GET /v1/browser/sessions/{id}/live-observation` capability.
+    ObserveCheckStatus {
+        session_id: String,
+    },
+    /// Starts live Browser Observe after verifying server capability & creating subscription.
+    ObserveStart {
+        session_id: String,
+    },
+    /// Switches the observed browser tab on the backend.
+    ObserveSwitchTab {
+        session_id: String,
+        tab_id: String,
+    },
+    /// Closes the active Browser Observe WS and subscription and wipes frames immediately.
+    ObserveClose {
+        session_id: String,
+    },
+    /// Requests human takeover handoff on the observed browser session.
+    ObserveTakeoverStart {
+        session_id: String,
+        #[serde(default)]
+        reason: Option<String>,
+    },
+    /// Sends human input during an active takeover lease.
+    ObserveTakeoverInput {
+        session_id: String,
+        kind: String,
+        #[serde(default)]
+        x: Option<i32>,
+        #[serde(default)]
+        y: Option<i32>,
+        #[serde(default)]
+        text: Option<String>,
+        #[serde(default)]
+        key: Option<String>,
+        #[serde(default)]
+        delta_x: Option<i32>,
+        #[serde(default)]
+        delta_y: Option<i32>,
+        #[serde(default)]
+        url: Option<String>,
+    },
+    /// Hands browser control back to the agent and releases the takeover lease.
+    ObserveTakeoverHandback {
+        session_id: String,
+    },
     CloseRightPanel,
     ValidateSurface {
         surface_json: String,
@@ -316,6 +363,15 @@ pub enum AndroidCommand {
         note_id: String,
     },
     ListWatches,
+    WorkspaceHubSelectSection {
+        section: client_view_model::WorkspaceHubSection,
+    },
+    WorkspaceHubSetLocale {
+        locale: client_view_model::WorkspaceLocale,
+    },
+    WorkspaceHubDispatch {
+        action: client_view_model::WorkspaceHubAction,
+    },
     CreateWatch {
         title: String,
         prompt: String,
@@ -389,6 +445,81 @@ pub enum AndroidCommand {
     ExtensionV2Revoke {
         extension_id: String,
     },
+    ExtensionV2Quarantine {
+        extension_id: String,
+        #[serde(default)]
+        reason: Option<String>,
+    },
+    ExtensionV2Recover {
+        extension_id: String,
+    },
+    ExtensionV2Uninstall {
+        extension_id: String,
+        #[serde(default)]
+        purge_storage: Option<bool>,
+        #[serde(default)]
+        force: Option<bool>,
+    },
+    MarketplaceV2List {
+        #[serde(default)]
+        visibility: Option<String>,
+    },
+    MarketplaceV2Search {
+        #[serde(default)]
+        query: String,
+    },
+    MarketplaceV2Install {
+        package_id: String,
+    },
+    MarketplaceV2Publish {
+        release_id: String,
+        #[serde(default)]
+        visibility: Option<String>,
+        #[serde(default)]
+        license: Option<String>,
+    },
+    ReleaseV2Export {
+        release_id: String,
+    },
+    ReleaseV2Import {
+        bundle_json: String,
+    },
+    ReleaseV2List {
+        #[serde(default)]
+        extension_id: Option<String>,
+    },
+    ReleaseV2Create {
+        payload_json: String,
+    },
+    KvV2List {
+        extension_id: String,
+    },
+    KvV2Get {
+        extension_id: String,
+        key: String,
+    },
+    KvV2Put {
+        extension_id: String,
+        key: String,
+        value_json: String,
+    },
+    KvV2Delete {
+        extension_id: String,
+        key: String,
+    },
+    KvV2Purge {
+        extension_id: String,
+    },
+    ComposeV2Preview {
+        #[serde(default)]
+        release_ids: Vec<String>,
+    },
+    CapabilityV2Reconcile {
+        extension_id: String,
+        #[serde(default)]
+        operation_id: Option<String>,
+    },
+    ReferenceV2List,
     SyncV2 {
         #[serde(default)]
         since_revision: Option<u64>,
@@ -540,6 +671,7 @@ pub struct AndroidAppSession {
     pub backend_origin: Option<ProductOrigin>,
     pub keystore_policy: AndroidKeystorePolicy,
     pub patch_tracker: MobileDomPatchTracker,
+    pub parity: client_mobile_shell::MobileParityState,
     pub selectable_models: Vec<String>,
     pub customization_v2: MobileCustomizationV2State,
     pending_v2_requests: Vec<AndroidV2TransportRequest>,
@@ -554,6 +686,10 @@ pub struct AndroidAppSession {
     next_upload_seq: u64,
     last_outcome_unknown: bool,
     sse_cancel_flag: Arc<AtomicBool>,
+    observe_cancel_flag: Arc<AtomicBool>,
+    active_observe_session_id: Option<String>,
+    active_observe_subscription_id: Option<String>,
+    active_observe_lease_id: Option<String>,
     worker: AndroidTransportWorker,
 }
 
@@ -592,6 +728,7 @@ impl AndroidAppSession {
             backend_origin: None,
             keystore_policy: AndroidKeystorePolicy::default(),
             patch_tracker: MobileDomPatchTracker::default(),
+            parity: client_mobile_shell::MobileParityState::new(1),
             selectable_models: Vec::new(),
             customization_v2: MobileCustomizationV2State::default_for_platform(
                 MobilePlatform::Android,
@@ -608,6 +745,10 @@ impl AndroidAppSession {
             next_upload_seq: 1,
             last_outcome_unknown: false,
             sse_cancel_flag: Arc::new(AtomicBool::new(false)),
+            observe_cancel_flag: Arc::new(AtomicBool::new(false)),
+            active_observe_session_id: None,
+            active_observe_subscription_id: None,
+            active_observe_lease_id: None,
             worker: AndroidTransportWorker::spawn(),
         }
     }
@@ -789,7 +930,10 @@ impl AndroidAppSession {
     pub fn on_background(&mut self) -> AndroidLifecycleReport {
         self.cancel_active_sse_stream();
         self.cancel_all_active_uploads();
+        self.observe_cancel_flag.store(true, Ordering::SeqCst);
         self.observe_ws_connected = false;
+        self.active_observe_subscription_id = None;
+        self.active_observe_lease_id = None;
         self.state.browser_observe.on_app_backgrounded();
         self.state.browser_observe.freshness = ObserveFreshness::Disconnected;
         let _ = self.dispatch_core(Action::AppBackgrounded);
@@ -860,6 +1004,8 @@ impl AndroidAppSession {
             self.inflight_v2_requests.clear();
             self.last_capability_receipt_expectation = None;
             self.patch_tracker.reset();
+            self.parity =
+                client_mobile_shell::MobileParityState::new(self.state.session.scope.session_epoch);
         }
 
         self.selectable_models.clear();
@@ -998,7 +1144,10 @@ impl AndroidAppSession {
                     self.cancel_active_sse_stream();
                 }
                 Effect::CloseBrowserObserveSocket => {
+                    self.observe_cancel_flag.store(true, Ordering::SeqCst);
                     self.observe_ws_connected = false;
+                    self.active_observe_subscription_id = None;
+                    self.active_observe_lease_id = None;
                     self.state.browser_observe.wipe();
                 }
                 Effect::PurgeSecretStore | Effect::PurgeKvPrefix { .. } => {
@@ -1486,13 +1635,205 @@ impl AndroidAppSession {
                 session_id,
                 task_id,
             } => {
+                self.active_observe_session_id = Some(session_id.clone());
                 let effects = self.dispatch_core(Action::OpenRightPanel {
                     panel: RightPanel::BrowserObserve {
-                        session_id,
+                        session_id: session_id.clone(),
                         task_id,
                     },
                 });
+                if !self.requires_reauth
+                    && matches!(self.state.session.status, AuthStatus::Authenticated)
+                    && self.backend_origin.is_some()
+                {
+                    let _ = self.worker.send(WorkerCommand::ObserveCheckStatus {
+                        session_epoch: self.state.session.scope.session_epoch,
+                        identity: self.identity.clone(),
+                        session_id,
+                    });
+                }
                 self.ok_response(true, effects.len())
+            }
+            AndroidCommand::ObserveCheckStatus { session_id } => {
+                if self.requires_reauth
+                    || !matches!(self.state.session.status, AuthStatus::Authenticated)
+                    || self.backend_origin.is_none()
+                {
+                    return self.err_response(
+                        "authenticated session and backend origin required for Observe status"
+                            .to_owned(),
+                    );
+                }
+                self.active_observe_session_id = Some(session_id.clone());
+                match self.worker.send(WorkerCommand::ObserveCheckStatus {
+                    session_epoch: self.state.session.scope.session_epoch,
+                    identity: self.identity.clone(),
+                    session_id,
+                }) {
+                    Ok(()) => self.ok_response(true, 1),
+                    Err(err) => self.err_response(err),
+                }
+            }
+            AndroidCommand::ObserveStart { session_id } => {
+                if self.requires_reauth
+                    || !matches!(self.state.session.status, AuthStatus::Authenticated)
+                    || self.backend_origin.is_none()
+                {
+                    return self.err_response(
+                        "authenticated session and backend origin required to start Observe"
+                            .to_owned(),
+                    );
+                }
+                self.observe_cancel_flag.store(true, Ordering::SeqCst);
+                let cancel_flag = Arc::new(AtomicBool::new(false));
+                self.observe_cancel_flag = Arc::clone(&cancel_flag);
+                self.active_observe_session_id = Some(session_id.clone());
+                match self.worker.send(WorkerCommand::ObserveStart {
+                    session_epoch: self.state.session.scope.session_epoch,
+                    identity: self.identity.clone(),
+                    session_id,
+                    cancel_flag,
+                }) {
+                    Ok(()) => self.ok_response(true, 1),
+                    Err(err) => self.err_response(err),
+                }
+            }
+            AndroidCommand::ObserveSwitchTab { session_id, tab_id } => {
+                if self.requires_reauth
+                    || !matches!(self.state.session.status, AuthStatus::Authenticated)
+                    || self.backend_origin.is_none()
+                {
+                    return self.err_response(
+                        "authenticated session required to switch Observe tab".to_owned(),
+                    );
+                }
+                let Some(subscription_id) = self.active_observe_subscription_id.clone() else {
+                    return self.err_response(
+                        "active observe subscription required to switch tab".to_owned(),
+                    );
+                };
+                match self.worker.send(WorkerCommand::ObserveSwitchTab {
+                    session_epoch: self.state.session.scope.session_epoch,
+                    identity: self.identity.clone(),
+                    session_id,
+                    subscription_id,
+                    tab_id,
+                }) {
+                    Ok(()) => self.ok_response(true, 1),
+                    Err(err) => self.err_response(err),
+                }
+            }
+            AndroidCommand::ObserveClose { session_id } => {
+                self.observe_cancel_flag.store(true, Ordering::SeqCst);
+                self.observe_ws_connected = false;
+                let sub_id = self.active_observe_subscription_id.take();
+                self.active_observe_lease_id = None;
+                self.state.browser_observe.wipe();
+                self.state.browser_observe.freshness = ObserveFreshness::Disconnected;
+                let _ = self.worker.send(WorkerCommand::ObserveClose {
+                    session_epoch: self.state.session.scope.session_epoch,
+                    identity: self.identity.clone(),
+                    session_id,
+                    subscription_id: sub_id,
+                });
+                self.ok_response(true, 1)
+            }
+            AndroidCommand::ObserveTakeoverStart { session_id, reason } => {
+                if self.requires_reauth
+                    || !matches!(self.state.session.status, AuthStatus::Authenticated)
+                    || self.backend_origin.is_none()
+                {
+                    return self.err_response(
+                        "authenticated session required for browser takeover".to_owned(),
+                    );
+                }
+                if self.state.browser_observe.production_hard_off {
+                    return self.err_response(
+                        "browser observation must be enabled by server capability before takeover"
+                            .to_owned(),
+                    );
+                }
+                self.state.browser_observe.takeover = TakeoverTrustedState::Requested {
+                    session_id: session_id.clone(),
+                };
+                match self.worker.send(WorkerCommand::ObserveTakeoverStart {
+                    session_epoch: self.state.session.scope.session_epoch,
+                    identity: self.identity.clone(),
+                    session_id,
+                    reason,
+                }) {
+                    Ok(()) => self.ok_response(true, 1),
+                    Err(err) => self.err_response(err),
+                }
+            }
+            AndroidCommand::ObserveTakeoverInput {
+                session_id,
+                kind,
+                x,
+                y,
+                text,
+                key,
+                delta_x,
+                delta_y,
+                url,
+            } => {
+                if self.requires_reauth
+                    || !matches!(self.state.session.status, AuthStatus::Authenticated)
+                    || self.backend_origin.is_none()
+                {
+                    return self.err_response(
+                        "authenticated session required for takeover input".to_owned(),
+                    );
+                }
+                let Some(lease_id) = self.active_observe_lease_id.clone() else {
+                    return self.err_response(
+                        "active human takeover lease required before sending input".to_owned(),
+                    );
+                };
+                let input = client_transport::observe_ws::TakeoverInputRequestDto {
+                    lease_id,
+                    kind,
+                    x: x.map(f64::from),
+                    y: y.map(f64::from),
+                    selector: None,
+                    text,
+                    key,
+                    delta_x,
+                    delta_y,
+                    url,
+                    sensitive: false,
+                    sequence: None,
+                    idempotency_key: None,
+                };
+                match self.worker.send(WorkerCommand::ObserveTakeoverInput {
+                    session_epoch: self.state.session.scope.session_epoch,
+                    identity: self.identity.clone(),
+                    session_id,
+                    input,
+                }) {
+                    Ok(()) => self.ok_response(true, 1),
+                    Err(err) => self.err_response(err),
+                }
+            }
+            AndroidCommand::ObserveTakeoverHandback { session_id } => {
+                if self.requires_reauth
+                    || !matches!(self.state.session.status, AuthStatus::Authenticated)
+                    || self.backend_origin.is_none()
+                {
+                    return self.err_response(
+                        "authenticated session required for takeover handback".to_owned(),
+                    );
+                }
+                let lease_id = self.active_observe_lease_id.clone();
+                match self.worker.send(WorkerCommand::ObserveTakeoverHandback {
+                    session_epoch: self.state.session.scope.session_epoch,
+                    identity: self.identity.clone(),
+                    session_id,
+                    lease_id,
+                }) {
+                    Ok(()) => self.ok_response(true, 1),
+                    Err(err) => self.err_response(err),
+                }
             }
             AndroidCommand::CloseRightPanel => {
                 let effects = self.dispatch_core(Action::CloseRightPanel);
@@ -1786,6 +2127,61 @@ impl AndroidAppSession {
                     return self.err_response(err);
                 }
                 self.ok_response(true, 1)
+            }
+            AndroidCommand::WorkspaceHubSelectSection { section } => {
+                let res = self.parity.dispatch(
+                    client_mobile_shell::MobileParityAction::WorkspaceHubSelectSection { section },
+                );
+                if !res.accepted {
+                    return self.err_response(
+                        res.error
+                            .unwrap_or_else(|| "failed to select workspace hub section".to_owned()),
+                    );
+                }
+                self.ok_response(true, 0)
+            }
+            AndroidCommand::WorkspaceHubSetLocale { locale } => {
+                let res = self.parity.dispatch(
+                    client_mobile_shell::MobileParityAction::WorkspaceHubSetLocale { locale },
+                );
+                if !res.accepted {
+                    return self.err_response(
+                        res.error
+                            .unwrap_or_else(|| "failed to set workspace hub locale".to_owned()),
+                    );
+                }
+                self.ok_response(true, 0)
+            }
+            AndroidCommand::WorkspaceHubDispatch { action } => {
+                if !self.is_authenticated_and_ready() {
+                    return self.err_response(
+                        "session must be server-verified before workspace hub actions".to_owned(),
+                    );
+                }
+                self.parity.session_epoch = self.state.session.scope.session_epoch;
+                let res = self.parity.dispatch(
+                    client_mobile_shell::MobileParityAction::WorkspaceHubDispatch {
+                        platform: client_view_model::WorkspacePlatform::Android,
+                        action,
+                    },
+                );
+                if !res.accepted {
+                    return self.err_response(
+                        res.error
+                            .unwrap_or_else(|| "workspace hub action rejected".to_owned()),
+                    );
+                }
+                let count = res.requests.len();
+                for req in res.requests {
+                    if let Err(err) = self.worker.send(WorkerCommand::WorkspaceHubHttpRequest {
+                        session_epoch: self.state.session.scope.session_epoch,
+                        identity: self.identity.clone(),
+                        request: req,
+                    }) {
+                        return self.err_response(err);
+                    }
+                }
+                self.ok_response(true, count)
             }
             AndroidCommand::ListWatches => {
                 if !self.is_authenticated_and_ready() {
@@ -2157,6 +2553,333 @@ impl AndroidAppSession {
                     format!("Pending server response: POST {path}");
                 self.ok_response(true, 1)
             }
+            AndroidCommand::ExtensionV2Quarantine {
+                extension_id,
+                reason,
+            } => {
+                let ext_id = extension_id.trim();
+                if ext_id.is_empty() {
+                    return self.err_response("extension_id_required".to_string());
+                }
+                let path =
+                    client_transport::customization_v2::route_ui_v2_extension_quarantine(ext_id);
+                let body = serde_json::json!({
+                    "reason": reason.as_deref().unwrap_or("operator_quarantine"),
+                    "expectedConfigRevision": self.customization_v2.config_revision,
+                })
+                .to_string();
+                self.enqueue_v2_request("extension_v2_quarantine", "POST", &path, Some(body));
+                self.customization_v2.studio.status_message =
+                    format!("Pending server response: POST {path}");
+                self.ok_response(true, 1)
+            }
+            AndroidCommand::ExtensionV2Recover { extension_id } => {
+                let ext_id = extension_id.trim();
+                if ext_id.is_empty() {
+                    return self.err_response("extension_id_required".to_string());
+                }
+                let ext_entry = self
+                    .customization_v2
+                    .extensions
+                    .iter()
+                    .find(|e| e.extension_id == ext_id);
+                let release_id = ext_entry
+                    .and_then(|e| e.active_release_id.as_deref())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned)
+                    .or_else(|| self.customization_v2.studio.base_release_id.clone());
+                let Some(release_id) = release_id else {
+                    return self.err_response(format!(
+                        "extension_active_release_id_missing:{ext_id}"
+                    ));
+                };
+                let sha = ext_entry
+                    .and_then(|e| e.artifact_sha256.clone())
+                    .or_else(|| self.customization_v2.studio.artifact_sha256.clone())
+                    .unwrap_or_default();
+                let path =
+                    client_transport::customization_v2::route_ui_v2_release_activate(&release_id);
+                let body = serde_json::json!({
+                    "expectedArtifactSha256": sha,
+                    "expectedConfigRevision": self.customization_v2.config_revision,
+                    "platform": "android",
+                })
+                .to_string();
+                self.enqueue_v2_request("extension_v2_recover", "POST", &path, Some(body));
+                self.customization_v2.studio.status_message =
+                    format!("Pending server response: POST {path}");
+                self.ok_response(true, 1)
+            }
+            AndroidCommand::ExtensionV2Uninstall {
+                extension_id,
+                purge_storage,
+                force,
+            } => {
+                let ext_id = extension_id.trim();
+                if ext_id.is_empty() {
+                    return self.err_response("extension_id_required".to_string());
+                }
+                let path =
+                    client_transport::customization_v2::route_ui_v2_extension_uninstall(ext_id);
+                let body = serde_json::json!({
+                    "expectedConfigRevision": self.customization_v2.config_revision,
+                    "purgeStorage": purge_storage.unwrap_or(true),
+                    "force": force.unwrap_or(false),
+                    "reason": "uninstalled_from_android",
+                })
+                .to_string();
+                self.enqueue_v2_request("extension_v2_uninstall", "POST", &path, Some(body));
+                self.customization_v2.studio.status_message =
+                    format!("Pending server response: POST {path}");
+                self.ok_response(true, 1)
+            }
+            AndroidCommand::MarketplaceV2List { visibility } => {
+                let path = client_transport::customization_v2::route_ui_v2_marketplace_packages(
+                    visibility.as_deref(),
+                );
+                self.enqueue_v2_request("marketplace_v2_list", "GET", &path, None);
+                self.customization_v2.studio.status_message =
+                    format!("Pending server response: GET {path}");
+                self.ok_response(true, 1)
+            }
+            AndroidCommand::MarketplaceV2Search { query } => {
+                self.customization_v2.marketplace_query = query.trim().to_owned();
+                let path =
+                    client_transport::customization_v2::route_ui_v2_marketplace_packages(None);
+                self.enqueue_v2_request("marketplace_v2_search", "GET", &path, None);
+                self.customization_v2.studio.status_message =
+                    format!("Searching marketplace: {}", self.customization_v2.marketplace_query);
+                self.ok_response(true, 1)
+            }
+            AndroidCommand::MarketplaceV2Install { package_id } => {
+                let pkg = package_id.trim();
+                if pkg.is_empty() {
+                    return self.err_response("package_id_required".to_string());
+                }
+                let path = client_transport::customization_v2::route_ui_v2_marketplace_install(pkg);
+                self.enqueue_v2_request(
+                    "marketplace_v2_install",
+                    "POST",
+                    &path,
+                    Some("{}".to_owned()),
+                );
+                self.customization_v2.studio.status_message =
+                    format!("Pending server response: POST {path}");
+                self.ok_response(true, 1)
+            }
+            AndroidCommand::MarketplaceV2Publish {
+                release_id,
+                visibility,
+                license,
+            } => {
+                let rid = release_id.trim();
+                if rid.is_empty() {
+                    return self.err_response("release_id_required".to_string());
+                }
+                let body = serde_json::json!({
+                    "releaseId": rid,
+                    "visibility": visibility.as_deref().unwrap_or("workspace"),
+                    "license": license.as_deref().unwrap_or("MIT"),
+                })
+                .to_string();
+                self.enqueue_v2_request(
+                    "marketplace_v2_publish",
+                    "POST",
+                    client_transport::customization_v2::ROUTE_UI_V2_MARKETPLACE_PUBLISH,
+                    Some(body),
+                );
+                self.customization_v2.studio.status_message =
+                    "Pending server response: POST /v1/ui/v2/marketplace/publish".to_owned();
+                self.ok_response(true, 1)
+            }
+            AndroidCommand::ReleaseV2Export { release_id } => {
+                let rid = release_id.trim();
+                if rid.is_empty() {
+                    return self.err_response("release_id_required".to_string());
+                }
+                let path = client_transport::customization_v2::route_ui_v2_release_export(rid);
+                self.enqueue_v2_request("release_v2_export", "GET", &path, None);
+                self.customization_v2.studio.status_message =
+                    format!("Pending server response: GET {path}");
+                self.ok_response(true, 1)
+            }
+            AndroidCommand::ReleaseV2Import { bundle_json } => {
+                let trimmed = bundle_json.trim();
+                if trimmed.is_empty() {
+                    return self.err_response("bundle_json_required".to_string());
+                }
+                self.enqueue_v2_request(
+                    "release_v2_import",
+                    "POST",
+                    client_transport::customization_v2::ROUTE_UI_V2_IMPORT,
+                    Some(trimmed.to_owned()),
+                );
+                self.customization_v2.studio.status_message =
+                    "Pending server response: POST /v1/ui/v2/releases/import".to_owned();
+                self.ok_response(true, 1)
+            }
+            AndroidCommand::ReleaseV2List { extension_id } => {
+                let path = client_transport::customization_v2::route_ui_v2_releases_for_extension(
+                    extension_id.as_deref(),
+                );
+                self.enqueue_v2_request("release_v2_list", "GET", &path, None);
+                self.customization_v2.studio.status_message =
+                    format!("Pending server response: GET {path}");
+                self.ok_response(true, 1)
+            }
+            AndroidCommand::ReleaseV2Create { payload_json } => {
+                let trimmed = payload_json.trim();
+                if trimmed.is_empty() {
+                    return self.err_response("payload_json_required".to_string());
+                }
+                self.enqueue_v2_request(
+                    "release_v2_create",
+                    "POST",
+                    client_transport::customization_v2::ROUTE_UI_V2_RELEASES,
+                    Some(trimmed.to_owned()),
+                );
+                self.customization_v2.studio.status_message =
+                    "Pending server response: POST /v1/ui/v2/releases".to_owned();
+                self.ok_response(true, 1)
+            }
+            AndroidCommand::KvV2List { extension_id } => {
+                let ext_id = extension_id.trim();
+                if ext_id.is_empty() {
+                    return self.err_response("extension_id_required".to_string());
+                }
+                let path = client_transport::customization_v2::route_ui_v2_kv_list(ext_id);
+                self.enqueue_v2_request("kv_v2_list", "GET", &path, None);
+                self.customization_v2.studio.status_message =
+                    format!("Pending server response: GET {path}");
+                self.ok_response(true, 1)
+            }
+            AndroidCommand::KvV2Get { extension_id, key } => {
+                let ext_id = extension_id.trim();
+                let k = key.trim();
+                if ext_id.is_empty() || k.is_empty() {
+                    return self.err_response("extension_id_and_key_required".to_string());
+                }
+                let path =
+                    client_transport::customization_v2::route_ui_v2_extension_storage_key(ext_id, k);
+                self.enqueue_v2_request("kv_v2_get", "GET", &path, None);
+                self.customization_v2.studio.status_message =
+                    format!("Pending server response: GET {path}");
+                self.ok_response(true, 1)
+            }
+            AndroidCommand::KvV2Put {
+                extension_id,
+                key,
+                value_json,
+            } => {
+                let ext_id = extension_id.trim();
+                let k = key.trim();
+                if ext_id.is_empty() || k.is_empty() {
+                    return self.err_response("extension_id_and_key_required".to_string());
+                }
+                let val: serde_json::Value = serde_json::from_str(value_json.trim())
+                    .unwrap_or_else(|_| serde_json::Value::String(value_json.clone()));
+                let path =
+                    client_transport::customization_v2::route_ui_v2_extension_storage_key(ext_id, k);
+                let body = serde_json::json!({ "value": val }).to_string();
+                self.enqueue_v2_request("kv_v2_put", "PUT", &path, Some(body));
+                self.customization_v2.studio.status_message =
+                    format!("Pending server response: PUT {path}");
+                self.ok_response(true, 1)
+            }
+            AndroidCommand::KvV2Delete { extension_id, key } => {
+                let ext_id = extension_id.trim();
+                let k = key.trim();
+                if ext_id.is_empty() || k.is_empty() {
+                    return self.err_response("extension_id_and_key_required".to_string());
+                }
+                let path =
+                    client_transport::customization_v2::route_ui_v2_extension_storage_key(ext_id, k);
+                self.enqueue_v2_request("kv_v2_delete", "DELETE", &path, None);
+                self.customization_v2.studio.status_message =
+                    format!("Pending server response: DELETE {path}");
+                self.ok_response(true, 1)
+            }
+            AndroidCommand::KvV2Purge { extension_id } => {
+                let ext_id = extension_id.trim();
+                if ext_id.is_empty() {
+                    return self.err_response("extension_id_required".to_string());
+                }
+                let keys: Vec<String> = self
+                    .customization_v2
+                    .extension_kv_entries
+                    .iter()
+                    .filter(|e| e.extension_id == ext_id)
+                    .map(|e| e.key.clone())
+                    .collect();
+                if keys.is_empty() {
+                    let path = client_transport::customization_v2::route_ui_v2_kv_list(ext_id);
+                    self.enqueue_v2_request("kv_v2_purge", "GET", &path, None);
+                } else {
+                    for k in keys {
+                        let path =
+                            client_transport::customization_v2::route_ui_v2_extension_storage_key(
+                                ext_id, &k,
+                            );
+                        self.enqueue_v2_request("kv_v2_purge", "DELETE", &path, None);
+                    }
+                }
+                self.customization_v2.studio.status_message =
+                    format!("Purging KV storage for {ext_id}");
+                self.ok_response(true, 1)
+            }
+            AndroidCommand::ComposeV2Preview { release_ids } => {
+                let body = serde_json::json!({
+                    "platform": "android",
+                    "viewportWidthPx": 412,
+                    "releaseIds": release_ids,
+                })
+                .to_string();
+                self.enqueue_v2_request(
+                    "compose_v2_preview",
+                    "POST",
+                    client_transport::customization_v2::ROUTE_UI_V2_COMPOSE_PREVIEW,
+                    Some(body),
+                );
+                self.customization_v2.studio.status_message =
+                    "Pending server response: POST /v1/ui/v2/compose/preview".to_owned();
+                self.ok_response(true, 1)
+            }
+            AndroidCommand::CapabilityV2Reconcile {
+                extension_id,
+                operation_id,
+            } => {
+                let ext_id = extension_id.trim();
+                if ext_id.is_empty() {
+                    return self.err_response("extension_id_required".to_string());
+                }
+                let body = serde_json::json!({
+                    "extensionId": ext_id,
+                    "operationId": operation_id,
+                    "markNotExecutedIfAbsent": true,
+                })
+                .to_string();
+                self.enqueue_v2_request(
+                    "capability_v2_reconcile",
+                    "POST",
+                    client_transport::customization_v2::ROUTE_UI_V2_CAPABILITIES_RECONCILE,
+                    Some(body),
+                );
+                self.customization_v2.studio.status_message =
+                    "Pending server response: POST /v1/ui/v2/capabilities/reconcile".to_owned();
+                self.ok_response(true, 1)
+            }
+            AndroidCommand::ReferenceV2List => {
+                self.enqueue_v2_request(
+                    "reference_v2_list",
+                    "GET",
+                    client_transport::customization_v2::ROUTE_UI_V2_REFERENCE_EXTENSIONS,
+                    None,
+                );
+                self.customization_v2.studio.status_message =
+                    "Pending server response: GET /v1/ui/v2/reference-extensions".to_owned();
+                self.ok_response(true, 1)
+            }
             AndroidCommand::SyncV2 { since_revision } => {
                 if let Some(rev) = since_revision {
                     let body = serde_json::json!({
@@ -2464,6 +3187,7 @@ impl AndroidAppSession {
                 // Rotate transport identity so any in-flight responses from before logout are rejected.
                 self.rotate_transport_identity(current_origin);
                 self.patch_tracker.reset();
+                self.parity = client_mobile_shell::MobileParityState::new(self.state.session.scope.session_epoch);
                 self.ok_response(true, effects.len())
             }
         }
@@ -2836,6 +3560,29 @@ impl AndroidAppSession {
                         outcome_unknown: false,
                     });
                 }
+                WorkerEvent::WorkspaceHubHttpResponse {
+                    session_epoch,
+                    identity: _,
+                    request_kind,
+                    status,
+                    body,
+                } => {
+                    if session_epoch != current_epoch {
+                        continue;
+                    }
+                    self.parity.session_epoch = current_epoch;
+                    let _ = self.parity.apply_workspace_hub_response(
+                        client_view_model::WorkspacePlatform::Android,
+                        session_epoch,
+                        status,
+                        &body,
+                    );
+                    summaries.push(AndroidPolledEventSummary {
+                        kind: "workspace_hub_response".to_owned(),
+                        detail: Some(format!("{request_kind}:{status}")),
+                        outcome_unknown: status == 0,
+                    });
+                }
                 WorkerEvent::WatchesLoaded {
                     session_epoch,
                     watch_ids,
@@ -3105,9 +3852,243 @@ impl AndroidAppSession {
                         outcome_unknown: false,
                     });
                 }
+                WorkerEvent::ObserveStatusLoaded {
+                    session_epoch,
+                    session_id,
+                    status,
+                    ..
+                } => {
+                    if session_epoch != current_epoch {
+                        continue;
+                    }
+                    if status.observation_available {
+                        self.state.browser_observe.production_hard_off = false;
+                        let task_id = self
+                            .state
+                            .browser_observe
+                            .scoped_task_id
+                            .clone()
+                            .unwrap_or_else(|| session_id.clone());
+                        let sub_id = self
+                            .active_observe_subscription_id
+                            .clone()
+                            .unwrap_or_default();
+                        self.state.browser_observe.bind_scope(
+                            task_id,
+                            session_id.clone(),
+                            sub_id,
+                            self.state.session.scope.revocation_epoch,
+                        );
+                    } else {
+                        self.state.browser_observe.production_hard_off = true;
+                        self.state.browser_observe.wipe();
+                        self.observe_ws_connected = false;
+                    }
+                    summaries.push(AndroidPolledEventSummary {
+                        kind: "observe_status_loaded".to_owned(),
+                        detail: Some(format!("available={}", status.observation_available)),
+                        outcome_unknown: false,
+                    });
+                }
+                WorkerEvent::ObserveSubscribed {
+                    session_epoch,
+                    session_id,
+                    subscription_id,
+                    stream_generation,
+                    ..
+                } => {
+                    if session_epoch != current_epoch {
+                        continue;
+                    }
+                    self.active_observe_session_id = Some(session_id.clone());
+                    self.active_observe_subscription_id = Some(subscription_id.clone());
+                    let task_id = self
+                        .state
+                        .browser_observe
+                        .scoped_task_id
+                        .clone()
+                        .unwrap_or_else(|| session_id.clone());
+                    self.state.browser_observe.bind_scope(
+                        task_id,
+                        session_id,
+                        subscription_id.clone(),
+                        self.state.session.scope.revocation_epoch,
+                    );
+                    // HTTP 201 alone is NOT Live; wait for first valid frame.
+                    self.state.browser_observe.freshness = ObserveFreshness::Stale;
+                    summaries.push(AndroidPolledEventSummary {
+                        kind: "observe_subscribed".to_owned(),
+                        detail: Some(format!("{subscription_id}:gen={stream_generation}")),
+                        outcome_unknown: false,
+                    });
+                }
+                WorkerEvent::ObserveBinaryFrame {
+                    session_epoch,
+                    session_id,
+                    frame,
+                    ..
+                } => {
+                    if session_epoch != current_epoch {
+                        continue;
+                    }
+                    if frame.meta.privacy_blocked
+                        || frame
+                            .meta
+                            .revocation_epoch
+                            .is_some_and(|e| e > self.state.session.scope.revocation_epoch)
+                    {
+                        self.state.browser_observe.wipe();
+                        self.observe_ws_connected = false;
+                        self.state.browser_observe.freshness = ObserveFreshness::Disconnected;
+                        summaries.push(AndroidPolledEventSummary {
+                            kind: "observe_frame_wiped".to_owned(),
+                            detail: Some("privacy_or_revocation".to_owned()),
+                            outcome_unknown: false,
+                        });
+                    } else {
+                        self.observe_ws_connected = true;
+                        let task_id = self
+                            .state
+                            .browser_observe
+                            .scoped_task_id
+                            .clone()
+                            .unwrap_or_else(|| session_id.clone());
+                        let meta = ObserveFrameMeta {
+                            session_id: frame.meta.session_id,
+                            subscription_id: frame.meta.subscription_id,
+                            tab_id: frame.meta.tab_id.unwrap_or_default(),
+                            frame_seq: frame.meta.frame_seq,
+                            captured_at: frame.meta.captured_at.unwrap_or_default(),
+                            width: frame.meta.width,
+                            height: frame.meta.height,
+                            mime_type: frame.meta.mime_type,
+                            session_generation: frame.meta.session_generation,
+                            page_generation: frame.meta.page_generation,
+                            safe_origin: frame.meta.safe_origin,
+                        };
+                        let effects = self.dispatch_core(Action::BrowserObserveFrameReceived {
+                            session_epoch,
+                            task_id,
+                            revocation_epoch: self.state.session.scope.revocation_epoch,
+                            meta,
+                            bytes: frame.image_bytes,
+                        });
+                        self.execute_effects(&effects, 0);
+                        summaries.push(AndroidPolledEventSummary {
+                            kind: "observe_binary_frame".to_owned(),
+                            detail: Some(format!("seq={}", frame.meta.frame_seq)),
+                            outcome_unknown: false,
+                        });
+                    }
+                }
+                WorkerEvent::ObserveStatusFrame {
+                    session_epoch,
+                    status_json,
+                    ..
+                } => {
+                    if session_epoch != current_epoch {
+                        continue;
+                    }
+                    let should_wipe = serde_json::from_str::<serde_json::Value>(&status_json)
+                        .map(|v| {
+                            let st = v
+                                .get("status")
+                                .or_else(|| v.get("state"))
+                                .and_then(serde_json::Value::as_str)
+                                .unwrap_or("");
+                            let priv_blocked = v
+                                .get("privacyBlocked")
+                                .and_then(serde_json::Value::as_bool)
+                                .unwrap_or(false);
+                            let wipe_frame = v
+                                .get("wipeFrame")
+                                .and_then(serde_json::Value::as_bool)
+                                .unwrap_or(false);
+                            priv_blocked
+                                || wipe_frame
+                                || matches!(
+                                    st,
+                                    "PRIVACY_BLOCKED" | "REVOKED" | "DISCONNECTED" | "CLOSED"
+                                )
+                        })
+                        .unwrap_or(true); // Fail-closed on unparseable status JSON
+                    if should_wipe {
+                        self.state.browser_observe.wipe();
+                        self.observe_ws_connected = false;
+                        self.state.browser_observe.freshness = ObserveFreshness::Disconnected;
+                    }
+                    summaries.push(AndroidPolledEventSummary {
+                        kind: "observe_status_frame".to_owned(),
+                        detail: Some(if should_wipe {
+                            "wiped".to_owned()
+                        } else {
+                            "ok".to_owned()
+                        }),
+                        outcome_unknown: false,
+                    });
+                }
+                WorkerEvent::ObserveWsDisconnected {
+                    session_epoch,
+                    reason,
+                    ..
+                } => {
+                    if session_epoch != current_epoch {
+                        continue;
+                    }
+                    self.observe_ws_connected = false;
+                    self.active_observe_subscription_id = None;
+                    self.state.browser_observe.wipe();
+                    self.state.browser_observe.freshness = ObserveFreshness::Disconnected;
+                    summaries.push(AndroidPolledEventSummary {
+                        kind: "observe_ws_disconnected".to_owned(),
+                        detail: Some(reason),
+                        outcome_unknown: false,
+                    });
+                }
+                WorkerEvent::ObserveTabSwitched {
+                    session_epoch,
+                    tab_id,
+                    ..
+                } => {
+                    if session_epoch != current_epoch {
+                        continue;
+                    }
+                    summaries.push(AndroidPolledEventSummary {
+                        kind: "observe_tab_switched".to_owned(),
+                        detail: Some(tab_id),
+                        outcome_unknown: false,
+                    });
+                }
+                WorkerEvent::ObserveTakeoverUpdated {
+                    session_epoch,
+                    session_id,
+                    lease_id,
+                    active,
+                    detail,
+                    ..
+                } => {
+                    if session_epoch != current_epoch {
+                        continue;
+                    }
+                    if active {
+                        self.active_observe_lease_id = lease_id;
+                        self.state.browser_observe.takeover =
+                            TakeoverTrustedState::Active { session_id };
+                    } else {
+                        self.active_observe_lease_id = None;
+                        self.state.browser_observe.takeover = TakeoverTrustedState::Idle;
+                    }
+                    summaries.push(AndroidPolledEventSummary {
+                        kind: "observe_takeover_updated".to_owned(),
+                        detail: Some(detail),
+                        outcome_unknown: false,
+                    });
+                }
                 WorkerEvent::LoggedOut { .. } => {
                     self.sse_connected = false;
                     self.observe_ws_connected = false;
+                    self.active_observe_subscription_id = None;
+                    self.active_observe_lease_id = None;
                     summaries.push(AndroidPolledEventSummary {
                         kind: "logged_out".to_owned(),
                         detail: None,
@@ -3539,6 +4520,161 @@ impl AndroidAppSession {
                     .retain(|e| e.extension_id != ext_id);
                 self.customization_v2.studio.status_message =
                     format!("Server revoked extension: {ext_id}");
+            }
+            "extension_v2_quarantine" => {
+                let ext_id = extracted_ext_id.as_deref().unwrap_or_default();
+                for ext in &mut self.customization_v2.extensions {
+                    if ext.extension_id == ext_id {
+                        ext.enabled = false;
+                        ext.quarantined = true;
+                    }
+                }
+                for contrib in &mut self.customization_v2.contributions {
+                    if contrib.extension_id == ext_id {
+                        contrib.enabled = false;
+                    }
+                }
+                self.customization_v2.studio.status_message =
+                    format!("Quarantined extension: {ext_id}");
+            }
+            "extension_v2_recover" => {
+                let ext_id = extracted_ext_id.as_deref().unwrap_or_default();
+                for ext in &mut self.customization_v2.extensions {
+                    if ext.extension_id == ext_id {
+                        ext.enabled = true;
+                        ext.quarantined = false;
+                    }
+                }
+                for contrib in &mut self.customization_v2.contributions {
+                    if contrib.extension_id == ext_id {
+                        contrib.enabled = true;
+                    }
+                }
+                self.customization_v2.studio.status_message =
+                    format!("Recovered extension: {ext_id}");
+            }
+            "extension_v2_uninstall" => {
+                if let Some(epoch) = parsed
+                    .get("revocationEpoch")
+                    .and_then(serde_json::Value::as_u64)
+                {
+                    self.customization_v2.revocation_epoch =
+                        self.customization_v2.revocation_epoch.max(epoch);
+                }
+                let ext_id = parsed
+                    .get("uninstalled")
+                    .and_then(serde_json::Value::as_str)
+                    .or(extracted_ext_id.as_deref())
+                    .unwrap_or_default()
+                    .to_owned();
+                if !ext_id.is_empty() {
+                    self.customization_v2.purge_extension_local_state(&ext_id);
+                }
+                self.customization_v2.studio.status_message =
+                    format!("Uninstalled extension: {ext_id}");
+            }
+            "marketplace_v2_list" | "marketplace_v2_search" => {
+                let count = self
+                    .customization_v2
+                    .apply_marketplace_packages_json(&parsed);
+                self.customization_v2.studio.status_message =
+                    format!("Loaded {count} marketplace package(s)");
+            }
+            "marketplace_v2_install" => {
+                let pkg_id = parsed
+                    .get("packageId")
+                    .or_else(|| parsed.get("id"))
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or("package");
+                let ext_id = parsed
+                    .get("extensionId")
+                    .and_then(serde_json::Value::as_str)
+                    .or(extracted_ext_id.as_deref());
+                for pkg in &mut self.customization_v2.marketplace_packages {
+                    if pkg.package_id == pkg_id || ext_id.is_some_and(|e| pkg.extension_id == e) {
+                        pkg.installed = true;
+                    }
+                }
+                self.customization_v2.studio.status_message =
+                    format!("Installed marketplace package: {pkg_id}");
+            }
+            "marketplace_v2_publish" => {
+                self.customization_v2.studio.status_message =
+                    "Published release to marketplace".to_owned();
+            }
+            "release_v2_export" => {
+                self.customization_v2.studio.status_message = format!(
+                    "Exported release bundle ({} bytes)",
+                    response.body_json.len()
+                );
+            }
+            "release_v2_import" => {
+                let rel_obj = parsed.get("release").unwrap_or(&parsed);
+                if let Some(rid) = rel_obj
+                    .get("releaseId")
+                    .or_else(|| rel_obj.get("id"))
+                    .and_then(serde_json::Value::as_str)
+                {
+                    self.customization_v2.studio.base_release_id = Some(rid.to_owned());
+                }
+                if let Some(sha) = rel_obj
+                    .get("artifactSha256")
+                    .and_then(serde_json::Value::as_str)
+                {
+                    self.customization_v2.studio.artifact_sha256 = Some(sha.to_owned());
+                }
+                self.customization_v2.studio.status_message =
+                    "Imported signed release bundle".to_owned();
+            }
+            "kv_v2_list" => {
+                let ext_id = req
+                    .path
+                    .trim_start_matches("/v1/ui/v2/kv/")
+                    .split('/')
+                    .next()
+                    .unwrap_or_default()
+                    .to_owned();
+                let count = self
+                    .customization_v2
+                    .apply_kv_entries_json(&ext_id, &parsed);
+                self.customization_v2.studio.status_message =
+                    format!("Loaded {count} KV entries for {ext_id}");
+            }
+            "kv_v2_get" | "kv_v2_put" => {
+                self.customization_v2.studio.status_message =
+                    format!("Completed {}", req.operation);
+            }
+            "kv_v2_delete" => {
+                let mut parts = req.path.trim_start_matches("/v1/ui/v2/kv/").split('/');
+                let ext_id = parts.next().unwrap_or_default();
+                let key = parts.next().unwrap_or_default();
+                self.customization_v2
+                    .extension_kv_entries
+                    .retain(|e| !(e.extension_id == ext_id && e.key == key));
+                self.customization_v2.studio.status_message =
+                    format!("Deleted KV key {ext_id}/{key}");
+            }
+            "kv_v2_purge" => {
+                let ext_id = req
+                    .path
+                    .trim_start_matches("/v1/ui/v2/kv/")
+                    .split('/')
+                    .next()
+                    .unwrap_or_default();
+                self.customization_v2
+                    .extension_kv_entries
+                    .retain(|e| e.extension_id != ext_id);
+                self.customization_v2.extension_data_models.remove(ext_id);
+                self.customization_v2.studio.status_message =
+                    format!("Purged KV storage for {ext_id}");
+            }
+            "compose_v2_preview"
+            | "capability_v2_reconcile"
+            | "reference_v2_list"
+            | "release_v2_list"
+            | "release_v2_create" => {
+                self.customization_v2.studio.status_message =
+                    format!("Completed {}", req.operation);
             }
             "sync_v2" => {
                 if parsed.get("contributions").is_some()

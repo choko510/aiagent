@@ -525,6 +525,41 @@ pub enum IosWorkerCommand {
         session_epoch: u64,
         request: crate::parity::IosParityTransportRequest,
     },
+    ObserveCheckStatus {
+        session_epoch: u64,
+        session_id: String,
+    },
+    ObserveStart {
+        session_epoch: u64,
+        session_id: String,
+        cancel_flag: Arc<AtomicBool>,
+    },
+    ObserveSwitchTab {
+        session_epoch: u64,
+        session_id: String,
+        subscription_id: String,
+        tab_id: String,
+    },
+    ObserveClose {
+        session_epoch: u64,
+        session_id: String,
+        subscription_id: Option<String>,
+    },
+    ObserveTakeoverStart {
+        session_epoch: u64,
+        session_id: String,
+        reason: Option<String>,
+    },
+    ObserveTakeoverInput {
+        session_epoch: u64,
+        session_id: String,
+        input: client_transport::observe_ws::TakeoverInputRequestDto,
+    },
+    ObserveTakeoverHandback {
+        session_epoch: u64,
+        session_id: String,
+        lease_id: Option<String>,
+    },
     Logout {
         session_epoch: u64,
     },
@@ -693,6 +728,46 @@ pub enum IosWorkerEvent {
         status: u16,
         attempt: u32,
         delay_ms: u64,
+    },
+    ObserveStatusLoaded {
+        session_epoch: u64,
+        session_id: String,
+        observation_available: bool,
+    },
+    ObserveSubscribed {
+        session_epoch: u64,
+        session_id: String,
+        subscription_id: String,
+        ws_url: String,
+        stream_generation: u64,
+    },
+    ObserveBinaryFrame {
+        session_epoch: u64,
+        session_id: String,
+        frame: client_transport::observe_ws::ObserveBinaryFrame,
+    },
+    ObserveStatusFrame {
+        session_epoch: u64,
+        session_id: String,
+        status_json: String,
+    },
+    ObserveWsDisconnected {
+        session_epoch: u64,
+        session_id: String,
+        reason: String,
+    },
+    ObserveTabSwitched {
+        session_epoch: u64,
+        session_id: String,
+        tab_id: String,
+    },
+    ObserveTakeoverUpdated {
+        session_epoch: u64,
+        session_id: String,
+        lease_id: Option<String>,
+        agent_paused: bool,
+        active: bool,
+        detail: String,
     },
     TransportError {
         session_epoch: u64,
@@ -1413,6 +1488,38 @@ impl AppleUrlSessionTransportQueue {
         for (op_id, path) in stale_ops {
             self.cleanup_staged_for_op(op_id, path.as_deref());
         }
+    }
+
+    fn enqueue_parity_or_simple(
+        &mut self,
+        session_epoch: u64,
+        method: &str,
+        endpoint: &str,
+        body: Option<String>,
+    ) {
+        let url = format!("{}{}", self.base_url, endpoint);
+        let headers = self.build_headers(method, &BTreeMap::new(), body.is_some());
+        let seq = self.next_request_seq;
+        self.next_request_seq = self.next_request_seq.saturating_add(1);
+        let request_id = format!("ios-obs-{seq}");
+        let generation = self.generation;
+        let identity = self.identity_envelope();
+        self.outbound_queue.push_back(IosTransportRequest {
+            request_id,
+            generation,
+            session_epoch,
+            identity,
+            method: method.to_owned(),
+            url,
+            headers,
+            body,
+            body_base64: None,
+            upload_file_path: None,
+            upload_file_offset: None,
+            upload_file_length: None,
+            is_sse: false,
+            retry_after_ms: None,
+        });
     }
 
     fn clear_credentials(&mut self) {
@@ -2168,6 +2275,111 @@ impl AppleUrlSessionTransportQueue {
                     is_sse: true,
                     retry_after_ms: None,
                 });
+            }
+            IosWorkerCommand::ObserveCheckStatus {
+                session_epoch,
+                session_id,
+            } => {
+                self.enqueue_parity_or_simple(
+                    session_epoch,
+                    "GET",
+                    &format!("/v1/browser/sessions/{session_id}/live-observation"),
+                    None,
+                );
+            }
+            IosWorkerCommand::ObserveStart {
+                session_epoch,
+                session_id,
+                ..
+            } => {
+                self.enqueue_parity_or_simple(
+                    session_epoch,
+                    "POST",
+                    &format!("/v1/browser/sessions/{session_id}/observations"),
+                    Some("{}".to_owned()),
+                );
+            }
+            IosWorkerCommand::ObserveSwitchTab {
+                session_epoch,
+                session_id,
+                subscription_id,
+                tab_id,
+            } => {
+                let body = serde_json::json!({ "tabId": tab_id }).to_string();
+                self.enqueue_parity_or_simple(
+                    session_epoch,
+                    "POST",
+                    &format!(
+                        "/v1/browser/sessions/{session_id}/observations/{subscription_id}/tab"
+                    ),
+                    Some(body),
+                );
+            }
+            IosWorkerCommand::ObserveClose {
+                session_epoch,
+                session_id,
+                subscription_id,
+            } => {
+                if let Some(sub_id) = subscription_id {
+                    self.enqueue_parity_or_simple(
+                        session_epoch,
+                        "POST",
+                        &format!("/v1/browser/sessions/{session_id}/observations/{sub_id}/close"),
+                        Some("{}".to_owned()),
+                    );
+                }
+                self.events
+                    .push_back(IosWorkerEvent::ObserveWsDisconnected {
+                        session_epoch,
+                        session_id,
+                        reason: "user_closed".to_owned(),
+                    });
+            }
+            IosWorkerCommand::ObserveTakeoverStart {
+                session_epoch,
+                session_id,
+                reason,
+            } => {
+                let body = serde_json::json!({
+                    "reason": reason.unwrap_or_else(|| "NEEDS_LOGIN".to_owned())
+                })
+                .to_string();
+                self.enqueue_parity_or_simple(
+                    session_epoch,
+                    "POST",
+                    &format!("/v1/browser/sessions/{session_id}/takeover/ticket"),
+                    Some(body),
+                );
+            }
+            IosWorkerCommand::ObserveTakeoverInput {
+                session_epoch,
+                session_id,
+                input,
+            } => {
+                let body = serde_json::to_string(&input).ok();
+                self.enqueue_parity_or_simple(
+                    session_epoch,
+                    "POST",
+                    &format!("/v1/browser/sessions/{session_id}/takeover/input"),
+                    body,
+                );
+            }
+            IosWorkerCommand::ObserveTakeoverHandback {
+                session_epoch,
+                session_id,
+                lease_id,
+            } => {
+                let body = serde_json::json!({
+                    "leaseId": lease_id,
+                    "storageStateAttached": false
+                })
+                .to_string();
+                self.enqueue_parity_or_simple(
+                    session_epoch,
+                    "POST",
+                    &format!("/v1/browser/sessions/{session_id}/takeover/handback"),
+                    Some(body),
+                );
             }
             IosWorkerCommand::Logout { session_epoch } => {
                 self.logged_out = true;
@@ -4890,6 +5102,341 @@ mod loopback_worker {
                                 }
                             }
                         });
+                }
+                IosWorkerCommand::ObserveCheckStatus {
+                    session_epoch,
+                    session_id,
+                } => {
+                    let Some(ref prod) = client else {
+                        let _ = evt_tx.send(IosWorkerEvent::TransportError {
+                            session_epoch,
+                            operation: "observe_check_status".to_owned(),
+                            message: "backend_origin_not_configured".to_owned(),
+                        });
+                        continue;
+                    };
+                    match prod.get_live_observation_status(&session_id) {
+                        Ok(status) => {
+                            let _ = evt_tx.send(IosWorkerEvent::ObserveStatusLoaded {
+                                session_epoch,
+                                session_id,
+                                observation_available: status.observation_available,
+                            });
+                        }
+                        Err(err) => {
+                            let _ = evt_tx.send(IosWorkerEvent::TransportError {
+                                session_epoch,
+                                operation: "observe_check_status".to_owned(),
+                                message: err.to_string(),
+                            });
+                        }
+                    }
+                }
+                IosWorkerCommand::ObserveStart {
+                    session_epoch,
+                    session_id,
+                    cancel_flag,
+                } => {
+                    let Some(ref prod) = client else {
+                        let _ = evt_tx.send(IosWorkerEvent::ObserveWsDisconnected {
+                            session_epoch,
+                            session_id,
+                            reason: "backend_origin_not_configured".to_owned(),
+                        });
+                        continue;
+                    };
+                    match prod.get_live_observation_status(&session_id) {
+                        Ok(status) => {
+                            let avail = status.observation_available;
+                            let _ = evt_tx.send(IosWorkerEvent::ObserveStatusLoaded {
+                                session_epoch,
+                                session_id: session_id.clone(),
+                                observation_available: avail,
+                            });
+                            if !avail {
+                                let _ = evt_tx.send(IosWorkerEvent::ObserveWsDisconnected {
+                                    session_epoch,
+                                    session_id,
+                                    reason: "observation_unavailable_by_server_policy".to_owned(),
+                                });
+                                continue;
+                            }
+                        }
+                        Err(err) => {
+                            let _ = evt_tx.send(IosWorkerEvent::ObserveWsDisconnected {
+                                session_epoch,
+                                session_id,
+                                reason: err.to_string(),
+                            });
+                            continue;
+                        }
+                    }
+                    let create_req =
+                        client_transport::observe_ws::CreateObservationRequestDto::default();
+                    match prod.create_observation(&session_id, &create_req, None) {
+                        Ok(sub) => {
+                            let subscription_id = sub.subscription_id.clone();
+                            let ws_url = match prod
+                                .observe_frames_ws_url(&session_id, &subscription_id)
+                            {
+                                Ok(u) => u,
+                                Err(err) => {
+                                    let _ = evt_tx.send(IosWorkerEvent::ObserveWsDisconnected {
+                                        session_epoch,
+                                        session_id,
+                                        reason: err.to_string(),
+                                    });
+                                    continue;
+                                }
+                            };
+                            let ws_ticket = sub.ticket.clone();
+                            let _ = evt_tx.send(IosWorkerEvent::ObserveSubscribed {
+                                session_epoch,
+                                session_id: session_id.clone(),
+                                subscription_id,
+                                ws_url: ws_url.clone(),
+                                stream_generation: sub.session_generation,
+                            });
+                            let origin = prod.origin().clone();
+                            let tx_clone = evt_tx.clone();
+                            let sid_clone = session_id.clone();
+                            let _ = std::thread::Builder::new()
+                                .name("ios-host-observe-ws".to_owned())
+                                .spawn(move || {
+                                    let cfg =
+                                        client_transport::observe_ws_client::ObserveWsDialConfig {
+                                            expected_origin: Some(origin),
+                                            ..Default::default()
+                                        };
+                                    let mut decoder =
+                                        client_transport::observe_ws::ObserveFrameDecoder::new(
+                                            client_transport::observe_ws::DEFAULT_MAX_OBSERVE_FRAME_BYTES,
+                                            1,
+                                        );
+                                    let tx_cb = tx_clone.clone();
+                                    let sid_cb = sid_clone.clone();
+                                    let cancel_poll = Arc::clone(&cancel_flag);
+                                    let res =
+                                        client_transport::observe_ws_client::stream_observe_ws(
+                                            &ws_url,
+                                            &ws_ticket,
+                                            &cfg,
+                                            || {},
+                                            move || {
+                                                if cancel_poll.load(Ordering::SeqCst) {
+                                                    client_transport::observe_ws_client::ObserveWsPollControl::Cancel
+                                                } else {
+                                                    client_transport::observe_ws_client::ObserveWsPollControl::Continue
+                                                }
+                                            },
+                                            move |ws_frame| match ws_frame {
+                                                client_transport::observe_ws_client::ObserveWsIncoming::Binary(bytes) => {
+                                                    match decoder.decode_binary_frame(&bytes) {
+                                                        Ok(frame) => {
+                                                            let _ = tx_cb.send(
+                                                                IosWorkerEvent::ObserveBinaryFrame {
+                                                                    session_epoch,
+                                                                    session_id: sid_cb.clone(),
+                                                                    frame,
+                                                                },
+                                                            );
+                                                            true
+                                                        }
+                                                        Err(err) => {
+                                                            let _ = tx_cb.send(
+                                                                IosWorkerEvent::ObserveWsDisconnected {
+                                                                    session_epoch,
+                                                                    session_id: sid_cb.clone(),
+                                                                    reason: err.to_string(),
+                                                                },
+                                                            );
+                                                            false
+                                                        }
+                                                    }
+                                                }
+                                                client_transport::observe_ws_client::ObserveWsIncoming::Text(status_json) => {
+                                                    let _ = tx_cb.send(
+                                                        IosWorkerEvent::ObserveStatusFrame {
+                                                            session_epoch,
+                                                            session_id: sid_cb.clone(),
+                                                            status_json,
+                                                        },
+                                                    );
+                                                    true
+                                                }
+                                            },
+                                        );
+                                    let reason = match res {
+                                        Ok(()) => "closed".to_owned(),
+                                        Err(e) => e.to_string(),
+                                    };
+                                    let _ = tx_clone.send(IosWorkerEvent::ObserveWsDisconnected {
+                                        session_epoch,
+                                        session_id: sid_clone,
+                                        reason,
+                                    });
+                                });
+                        }
+                        Err(err) => {
+                            let _ = evt_tx.send(IosWorkerEvent::ObserveWsDisconnected {
+                                session_epoch,
+                                session_id,
+                                reason: err.to_string(),
+                            });
+                        }
+                    }
+                }
+                IosWorkerCommand::ObserveSwitchTab {
+                    session_epoch,
+                    session_id,
+                    subscription_id,
+                    tab_id,
+                } => {
+                    if let Some(ref prod) = client {
+                        match prod.switch_observation_tab(&session_id, &subscription_id, &tab_id) {
+                            Ok(_) => {
+                                let _ = evt_tx.send(IosWorkerEvent::ObserveTabSwitched {
+                                    session_epoch,
+                                    session_id,
+                                    tab_id,
+                                });
+                            }
+                            Err(err) => {
+                                let _ = evt_tx.send(IosWorkerEvent::TransportError {
+                                    session_epoch,
+                                    operation: "observe_switch_tab".to_owned(),
+                                    message: err.to_string(),
+                                });
+                            }
+                        }
+                    }
+                }
+                IosWorkerCommand::ObserveClose {
+                    session_epoch,
+                    session_id,
+                    subscription_id,
+                } => {
+                    if let (Some(prod), Some(sub_id)) = (&client, subscription_id) {
+                        let _ = prod.close_observation(&session_id, &sub_id);
+                    }
+                    let _ = evt_tx.send(IosWorkerEvent::ObserveWsDisconnected {
+                        session_epoch,
+                        session_id,
+                        reason: "user_closed".to_owned(),
+                    });
+                }
+                IosWorkerCommand::ObserveTakeoverStart {
+                    session_epoch,
+                    session_id,
+                    reason,
+                } => {
+                    if let Some(ref prod) = client {
+                        let ticket_req =
+                            client_transport::observe_ws::IssueTakeoverTicketRequestDto {
+                                reason: reason.unwrap_or_else(|| "NEEDS_LOGIN".to_owned()),
+                                ttl_seconds: None,
+                            };
+                        match prod.issue_takeover_ticket(&session_id, &ticket_req) {
+                            Ok(ticket_resp) => {
+                                let redeem_req =
+                                    client_transport::observe_ws::RedeemTakeoverTicketRequestDto {
+                                        ticket: ticket_resp.ticket,
+                                        lease_ttl_seconds: None,
+                                    };
+                                match prod.redeem_takeover_ticket(&session_id, &redeem_req) {
+                                    Ok(redeem_resp) => {
+                                        let _ =
+                                            evt_tx.send(IosWorkerEvent::ObserveTakeoverUpdated {
+                                                session_epoch,
+                                                session_id,
+                                                lease_id: Some(redeem_resp.lease_id),
+                                                agent_paused: true,
+                                                active: true,
+                                                detail: redeem_resp
+                                                    .mode
+                                                    .unwrap_or_else(|| "HUMAN_TAKEOVER".to_owned()),
+                                            });
+                                    }
+                                    Err(err) => {
+                                        let _ = evt_tx.send(IosWorkerEvent::TransportError {
+                                            session_epoch,
+                                            operation: "observe_takeover_redeem".to_owned(),
+                                            message: err.to_string(),
+                                        });
+                                    }
+                                }
+                            }
+                            Err(err) => {
+                                let _ = evt_tx.send(IosWorkerEvent::TransportError {
+                                    session_epoch,
+                                    operation: "observe_takeover_ticket".to_owned(),
+                                    message: err.to_string(),
+                                });
+                            }
+                        }
+                    }
+                }
+                IosWorkerCommand::ObserveTakeoverInput {
+                    session_epoch,
+                    session_id,
+                    input,
+                } => {
+                    if let Some(ref prod) = client {
+                        match prod.forward_takeover_input(&session_id, &input) {
+                            Ok(resp) => {
+                                let _ = evt_tx.send(IosWorkerEvent::ObserveTakeoverUpdated {
+                                    session_epoch,
+                                    session_id,
+                                    lease_id: resp.lease_id,
+                                    agent_paused: resp.agent_paused,
+                                    active: resp.accepted,
+                                    detail: format!(
+                                        "input:{}:{}",
+                                        resp.kind.as_deref().unwrap_or("unknown"),
+                                        resp.status
+                                    ),
+                                });
+                            }
+                            Err(err) => {
+                                let _ = evt_tx.send(IosWorkerEvent::TransportError {
+                                    session_epoch,
+                                    operation: "observe_takeover_input".to_owned(),
+                                    message: err.to_string(),
+                                });
+                            }
+                        }
+                    }
+                }
+                IosWorkerCommand::ObserveTakeoverHandback {
+                    session_epoch,
+                    session_id,
+                    lease_id,
+                } => {
+                    if let Some(ref prod) = client {
+                        let req = client_transport::observe_ws::TakeoverHandbackRequestDto {
+                            lease_id,
+                            storage_state_attached: false,
+                        };
+                        match prod.handback_takeover_control(&session_id, &req) {
+                            Ok(resp) => {
+                                let _ = evt_tx.send(IosWorkerEvent::ObserveTakeoverUpdated {
+                                    session_epoch,
+                                    session_id,
+                                    lease_id: None,
+                                    agent_paused: false,
+                                    active: false,
+                                    detail: resp.state.unwrap_or_else(|| "IDLE".to_owned()),
+                                });
+                            }
+                            Err(err) => {
+                                let _ = evt_tx.send(IosWorkerEvent::TransportError {
+                                    session_epoch,
+                                    operation: "observe_takeover_handback".to_owned(),
+                                    message: err.to_string(),
+                                });
+                            }
+                        }
+                    }
                 }
                 IosWorkerCommand::Logout { session_epoch } => {
                     if let Some(ref prod) = client {

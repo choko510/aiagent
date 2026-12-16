@@ -367,6 +367,7 @@ fn desktop_live_mode_does_not_show_fake_auth_or_sample_approvals_on_unauth_or_er
     let ctx2 = egui::Context::default();
     let cli2 = CliConfig {
         server_url: Some(origin_err),
+        bearer_token: Some("test-bearer-token".to_string()),
         theme_dir: Some(theme_dir2.clone()),
         ..Default::default()
     };
@@ -462,6 +463,7 @@ fn desktop_live_sync_derives_pending_approval_from_live_activity_and_redacts_cli
     let ctx = egui::Context::default();
     let cli = CliConfig {
         server_url: Some(origin_ok),
+        bearer_token: Some("test-bearer-token".to_string()),
         theme_dir: Some(theme_dir.clone()),
         ..Default::default()
     };
@@ -533,6 +535,7 @@ fn desktop_live_sync_derives_pending_approval_from_live_activity_and_redacts_cli
     let ctx_appr = egui::Context::default();
     let cli_appr = CliConfig {
         server_url: Some(origin_appr),
+        cookie: Some("aiagent_session=test-session".to_string()),
         theme_dir: Some(theme_dir_appr.clone()),
         ..Default::default()
     };

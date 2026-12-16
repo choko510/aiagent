@@ -1,6 +1,10 @@
 use client_render_egui::to_color32;
 use client_theme::ProtectedShellInvariants;
 use client_transport::{ActiveRunDto, ActivityBadgeCounts, ActivityItemDto, WatchDto};
+use client_view_model::{
+    WorkspaceActionState, WorkspaceHubAction, WorkspaceHubInput, WorkspaceHubViewModel,
+    WorkspaceLocale, WorkspacePlatform, WorkspaceWatchVm,
+};
 use egui::{CornerRadius, Frame, Margin, RichText, Stroke, Vec2};
 use serde::{Deserialize, Serialize};
 
@@ -599,4 +603,271 @@ pub fn render_activity_panel(
     }
 
     telemetry
+}
+
+/// Projects Desktop [`ActivityPanelState`] together with additional Workspace Hub journey data
+/// into the shared [`WorkspaceHubViewModel`] (`WorkspacePlatform::DesktopWindows`).
+#[must_use]
+pub fn project_desktop_workspace_hub_from_activity(
+    state: &ActivityPanelState,
+    mut input: WorkspaceHubInput,
+    locale: WorkspaceLocale,
+) -> WorkspaceHubViewModel {
+    if input.autonomy.watches.is_empty() && !state.watches.is_empty() {
+        input.autonomy.watches = state
+            .watches
+            .iter()
+            .map(|w| WorkspaceWatchVm {
+                watch_id: w.watch_id.clone(),
+                title: w.title.clone(),
+                status: w.status.clone(),
+                interval_seconds: w.interval_seconds,
+                last_checked_at: w.updated_at.clone(),
+                unread_diff_count: 0,
+            })
+            .collect();
+    }
+    let platform = if cfg!(target_os = "windows") {
+        WorkspacePlatform::DesktopWindows
+    } else {
+        WorkspacePlatform::DesktopNonWindows
+    };
+    WorkspaceHubViewModel::project(input, platform, locale)
+}
+
+/// Renders the shared Workspace Hub Autonomy, Feedback/Memory/Privacy, and Telegram/Connector
+/// journeys inside Desktop Activity (`egui`), emitting typed [`WorkspaceHubAction`] intents
+/// without optimistic/fake success.
+pub fn render_workspace_hub_activity_section(
+    ui: &mut egui::Ui,
+    vm: &WorkspaceHubViewModel,
+    invariants: &ProtectedShellInvariants,
+) -> Vec<WorkspaceHubAction> {
+    let mut actions = Vec::new();
+    let ja = vm.locale.is_ja();
+    let pal = invariants.palette;
+
+    ui.heading(if ja {
+        "ワークスペースハブ（ゴール・監視・メモリ・連携）"
+    } else {
+        "Workspace Hub (Goals, Watches, Memory & Integrations)"
+    });
+    ui.label(&vm.accessible_summary);
+
+    match &vm.action_state {
+        WorkspaceActionState::Idle => {}
+        WorkspaceActionState::PendingServerConfirmation {
+            action_kind,
+            request_path,
+        } => {
+            ui.label(if ja {
+                format!("サーバー確認待ち: {action_kind} ({request_path})")
+            } else {
+                format!("Awaiting server confirmation: {action_kind} ({request_path})")
+            });
+        }
+        WorkspaceActionState::Confirmed { summary } => {
+            ui.label(summary);
+        }
+        WorkspaceActionState::Failed { detail }
+        | WorkspaceActionState::OutcomeUnknown { detail } => {
+            ui.label(
+                RichText::new(detail)
+                    .strong()
+                    .color(to_color32(pal.stop_fg)),
+            );
+        }
+    }
+
+    // Goals (Pause / Resume / Cancel)
+    ui.add_space(4.0);
+    ui.strong(if ja { "ゴール" } else { "Persistent Goals" });
+    for goal in &vm.autonomy.goals {
+        ui.horizontal_wrapped(|ui| {
+            ui.label(format!(
+                "{} [{}] — {}",
+                goal.objective,
+                goal.state,
+                goal.budget_summary()
+            ));
+            if goal.state.eq_ignore_ascii_case("paused") {
+                if ui.button(if ja { "再開" } else { "Resume" }).clicked() {
+                    actions.push(WorkspaceHubAction::ResumeGoal {
+                        goal_id: goal.goal_id.clone(),
+                    });
+                }
+            } else if ui.button(if ja { "一時停止" } else { "Pause" }).clicked() {
+                actions.push(WorkspaceHubAction::PauseGoal {
+                    goal_id: goal.goal_id.clone(),
+                });
+            }
+            if ui
+                .button(if ja { "キャンセル" } else { "Cancel" })
+                .clicked()
+            {
+                actions.push(WorkspaceHubAction::CancelGoal {
+                    goal_id: goal.goal_id.clone(),
+                });
+            }
+        });
+    }
+
+    // Watches & Change Diffs
+    ui.add_space(4.0);
+    ui.strong(if ja {
+        "監視・変更差分・通知ダイジェスト"
+    } else {
+        "Watches, Change Diffs & Notification Digest"
+    });
+    for watch in &vm.autonomy.watches {
+        ui.horizontal_wrapped(|ui| {
+            ui.label(format!(
+                "{} [{}] (diffs={})",
+                watch.title, watch.status, watch.unread_diff_count
+            ));
+            if watch.can_pause() && ui.button(if ja { "一時停止" } else { "Pause" }).clicked() {
+                actions.push(WorkspaceHubAction::PauseWatch {
+                    watch_id: watch.watch_id.clone(),
+                });
+            }
+            if watch.can_resume() && ui.button(if ja { "再開" } else { "Resume" }).clicked() {
+                actions.push(WorkspaceHubAction::ResumeWatch {
+                    watch_id: watch.watch_id.clone(),
+                });
+            }
+            if watch.can_cancel() && ui.button(if ja { "停止" } else { "Cancel" }).clicked() {
+                actions.push(WorkspaceHubAction::CancelWatch {
+                    watch_id: watch.watch_id.clone(),
+                });
+            }
+        });
+    }
+    for diff in &vm.autonomy.change_diffs {
+        ui.label(format!("[{}] {}", diff.severity, diff.summary));
+    }
+    ui.horizontal_wrapped(|ui| {
+        ui.label(format!(
+            "{}: {} (unread={})",
+            if ja { "ダイジェスト" } else { "Digest" },
+            vm.autonomy.digest.digest_schedule,
+            vm.autonomy.digest.unread_count
+        ));
+        if vm.autonomy.digest.unread_count > 0
+            && ui
+                .button(if ja {
+                    "確認済みにする"
+                } else {
+                    "Acknowledge Digest"
+                })
+                .clicked()
+        {
+            actions.push(WorkspaceHubAction::AcknowledgeNotificationDigest {
+                channel: vm.autonomy.digest.channel.clone(),
+            });
+        }
+    });
+
+    // Managed Memory Approvals & Feedback
+    ui.add_space(4.0);
+    ui.strong(if ja {
+        "フィードバック・メモリ承認・プライバシー"
+    } else {
+        "Feedback, Managed Memory & Privacy"
+    });
+    for mem in &vm.memory_privacy.memory_approvals {
+        ui.horizontal_wrapped(|ui| {
+            ui.label(format!(
+                "{} ({}) [{}]",
+                mem.memory_key, mem.scope, mem.status
+            ));
+            if mem.is_pending() {
+                if ui.button(if ja { "承認" } else { "Approve" }).clicked() {
+                    actions.push(WorkspaceHubAction::ApproveMemoryConsent {
+                        consent_id: mem.consent_id.clone(),
+                    });
+                }
+                if ui.button(if ja { "却下" } else { "Reject" }).clicked() {
+                    actions.push(WorkspaceHubAction::RejectMemoryConsent {
+                        consent_id: mem.consent_id.clone(),
+                    });
+                }
+            }
+        });
+    }
+    if ui
+        .button(if ja {
+            "DSAR エクスポートを依頼"
+        } else {
+            "Request DSAR Export"
+        })
+        .clicked()
+    {
+        actions.push(WorkspaceHubAction::RequestDsarExport);
+    }
+
+    // Telegram & Connectors
+    ui.add_space(4.0);
+    ui.strong(if ja {
+        "Telegram・コネクタ状態"
+    } else {
+        "Telegram & Connectors"
+    });
+    ui.horizontal_wrapped(|ui| {
+        ui.label(if vm.integrations.telegram.linked {
+            if ja {
+                "Telegram: 連携済み"
+            } else {
+                "Telegram: Linked"
+            }
+        } else if ja {
+            "Telegram: 未連携"
+        } else {
+            "Telegram: Not Linked"
+        });
+        if vm.integrations.telegram.can_start_link() {
+            if ui
+                .button(if ja {
+                    "Telegram を連携"
+                } else {
+                    "Link Telegram"
+                })
+                .clicked()
+            {
+                actions.push(WorkspaceHubAction::StartTelegramLink);
+            }
+        } else if ui
+            .button(if ja {
+                "連携解除"
+            } else {
+                "Unlink Telegram"
+            })
+            .clicked()
+        {
+            actions.push(WorkspaceHubAction::UnlinkTelegram);
+        }
+    });
+    for conn in &vm.integrations.connectors {
+        ui.horizontal_wrapped(|ui| {
+            ui.label(format!(
+                "{} [{}] ({}/{})",
+                conn.display_name,
+                conn.oauth_state.label(vm.locale),
+                conn.quota_used,
+                conn.quota_limit
+                    .map(|v| v.to_string())
+                    .unwrap_or_else(|| "∞".to_string())
+            ));
+            if conn.oauth_state.requires_reconnect()
+                && ui
+                    .button(if ja { "再接続" } else { "Reconnect OAuth" })
+                    .clicked()
+            {
+                actions.push(WorkspaceHubAction::ReconnectConnector {
+                    connector_id: conn.connector_id.clone(),
+                });
+            }
+        });
+    }
+
+    actions
 }

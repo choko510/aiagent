@@ -1,3 +1,4 @@
+use crate::artifact_image::ArtifactImageCache;
 use crate::binding::{resolve_binding, value_to_display_string};
 use client_theme::{
     DensityV2, EffectiveColorScheme, ProtectedShellTokens, ResolvedThemeV2, parse_hex_rgb,
@@ -102,6 +103,20 @@ pub struct SurfaceV2RenderState {
     pub number_values: HashMap<String, f64>,
     pub choice_values: HashMap<String, String>,
     pub active_tabs: HashMap<String, usize>,
+    pub image_cache: ArtifactImageCache,
+    pub locale_ja: bool,
+}
+
+impl SurfaceV2RenderState {
+    /// Registers raw encoded image bytes (PNG/BMP/Netpbm) for a Generative UI `artifactRef`.
+    pub fn register_image_artifact(&mut self, artifact_ref: impl Into<String>, bytes: Vec<u8>) {
+        self.image_cache.register_bytes(artifact_ref, bytes);
+    }
+
+    /// Alias for [`Self::register_image_artifact`].
+    pub fn register_bytes(&mut self, artifact_ref: impl Into<String>, bytes: Vec<u8>) {
+        self.image_cache.register_bytes(artifact_ref, bytes);
+    }
 }
 
 #[derive(Debug, Clone, Default)]
@@ -109,6 +124,8 @@ pub struct SurfaceV2RenderOutput {
     pub rendered_nodes: usize,
     pub rendered_kinds: Vec<ComponentKindV2>,
     pub triggered_actions: Vec<String>,
+    pub rendered_image_textures: usize,
+    pub image_errors: Vec<String>,
 }
 
 fn resolve_text_prop(
@@ -206,11 +223,7 @@ pub fn render_surface_v2(
         .unwrap_or(Value::Null);
     let palette = ResolvedPaletteColors::from_theme(theme);
     let mut budget = EvalBudget::default();
-    let mut out = SurfaceV2RenderOutput {
-        rendered_nodes: 0,
-        rendered_kinds: Vec::with_capacity(surface.nodes.len()),
-        triggered_actions: Vec::new(),
-    };
+    let mut out = SurfaceV2RenderOutput::default();
 
     if let Some(title) = &surface.title {
         ui.label(
@@ -474,8 +487,71 @@ fn render_node_single_v2(
         }
         ComponentKindV2::Image => {
             let alt = prop_str(props, "alt");
-            let aref = prop_str(props, "artifactRef");
-            ui.label(RichText::new(format!("[Image: {alt} ({aref})]")).color(fg));
+            let raw_ref = {
+                let r = prop_str(props, "artifactRef");
+                if !r.is_empty() {
+                    r.to_string()
+                } else {
+                    let s = prop_str(props, "src");
+                    if !s.is_empty() {
+                        s.to_string()
+                    } else {
+                        resolve_text_prop(props, "dataUri", data_model, budget)
+                    }
+                }
+            };
+            match state.image_cache.get_or_load_texture(ui.ctx(), &raw_ref) {
+                Ok(tex) => {
+                    let nat_w = (tex.size[0] as f32).max(1.0);
+                    let nat_h = (tex.size[1] as f32).max(1.0);
+                    let req_w = prop_f64(props, "width", 0.0) as f32;
+                    let req_h = prop_f64(props, "height", 0.0) as f32;
+                    let max_w = (prop_f64(props, "maxWidth", 480.0) as f32)
+                        .min(ui.available_width().max(64.0));
+                    let max_h = prop_f64(props, "maxHeight", 360.0) as f32;
+                    let target_size = if req_w > 0.0 && req_h > 0.0 {
+                        egui::vec2(req_w.min(max_w), req_h.min(max_h))
+                    } else {
+                        let scale = (max_w / nat_w).min(max_h / nat_h).min(1.0);
+                        egui::vec2((nat_w * scale).max(1.0), (nat_h * scale).max(1.0))
+                    };
+                    let mut img = egui::Image::new((tex.handle.id(), target_size));
+                    if !alt.is_empty() {
+                        img = img.alt_text(alt);
+                    }
+                    let resp = ui.add(img);
+                    if !alt.is_empty() {
+                        resp.on_hover_text(alt);
+                        ui.label(
+                            RichText::new(format!("{alt} ({}x{})", tex.size[0], tex.size[1]))
+                                .size(11.0)
+                                .color(border),
+                        );
+                    }
+                    out.rendered_image_textures += 1;
+                }
+                Err(err) => {
+                    let msg = err.localized_message(state.locale_ja);
+                    let header = if state.locale_ja {
+                        "画像読み込みエラー"
+                    } else {
+                        "Image render error"
+                    };
+                    Frame::new()
+                        .fill(elev)
+                        .stroke(Stroke::new(1.0, palette.danger))
+                        .corner_radius(CornerRadius::same(6))
+                        .inner_margin(Margin::symmetric(8, 6))
+                        .show(ui, |ui| {
+                            ui.label(RichText::new(header).strong().color(palette.danger));
+                            if !alt.is_empty() {
+                                ui.label(RichText::new(alt).size(11.5).color(fg));
+                            }
+                            ui.label(RichText::new(&msg).size(11.5).color(fg));
+                        });
+                    out.image_errors.push(msg);
+                }
+            }
         }
         ComponentKindV2::Badge => {
             let label = resolve_text_prop(props, "label", data_model, budget);
