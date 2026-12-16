@@ -1780,11 +1780,16 @@ fn resolve_surface_for_contribution<'a>(
     None
 }
 
-/// Renders a clear localized (`ja` + `en`) error banner when a surface is genuinely missing (SPEC-GAP-0093).
-fn render_missing_surface_banner_html(
+/// Renders a clear localized (`ja` + `en`) error banner when a surface is genuinely missing
+/// with escaped diagnostic details (slot ID, release ID, reason) and CSP-compliant `data-v2-action`
+/// recovery buttons (Disable / Quarantine / Safe Mode / Rollback) (SPEC-GAP-0093 / C-P2-01).
+pub fn render_missing_surface_banner_html(
     extension_id: &str,
     provenance_display_name: &str,
     requested_surface_id: Option<&str>,
+    slot_id: Option<&str>,
+    release_id: Option<&str>,
+    reason: Option<&str>,
 ) -> String {
     let safe_ext = escape_html(extension_id);
     let safe_prov = escape_html(provenance_display_name);
@@ -1794,8 +1799,26 @@ fn render_missing_surface_banner_html(
             .filter(|s| !s.is_empty())
             .unwrap_or("unspecified"),
     );
+    let safe_slot = escape_html(
+        slot_id
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("unknown-slot"),
+    );
+    let safe_rel = escape_html(
+        release_id
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("unknown-release"),
+    );
+    let safe_reason = escape_html(
+        reason
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("Surface not registered in active release manifest"),
+    );
     format!(
-        r#"<div class="v2-surface-error-banner" data-v2-ext="{safe_ext}" data-v2-surface-id="{safe_sid}" data-v2-surface-status="missing" role="alert" aria-live="polite"><span class="v2-provenance-badge">[Extension: {safe_prov}]</span> <span class="v2-surface-error-text">Surface unavailable / サーフェスが見つかりません ({safe_sid})</span></div>"#
+        r#"<div class="v2-surface-error-banner" data-v2-ext="{safe_ext}" data-v2-surface-id="{safe_sid}" data-v2-slot-id="{safe_slot}" data-v2-release-id="{safe_rel}" data-v2-surface-status="missing" role="alert" aria-live="polite"><div class="v2-surface-error-header"><span class="v2-provenance-badge">[Extension: {safe_prov}]</span> <span class="v2-surface-error-text">Surface unavailable / サーフェスが見つかりません ({safe_sid})</span></div><div class="v2-surface-error-diagnostics">slot={safe_slot} | release={safe_rel} | reason={safe_reason}</div><div class="v2-surface-recovery-actions"><button type="button" class="v2-recovery-btn" data-v2-action="disable" data-v2-mgr-action="disable" data-v2-ext="{safe_ext}" data-v2-release-id="{safe_rel}">Disable / 無効化</button><button type="button" class="v2-recovery-btn" data-v2-action="quarantine" data-v2-mgr-action="quarantine" data-v2-ext="{safe_ext}" data-v2-release-id="{safe_rel}">Quarantine / 隔離</button><button type="button" class="v2-recovery-btn" data-v2-action="safe-mode" data-v2-safe-action="enter-safe-mode" data-v2-ext="{safe_ext}">Safe Mode / セーフモード</button><button type="button" class="v2-recovery-btn" data-v2-action="rollback" data-v2-mgr-action="rollback" data-v2-ext="{safe_ext}" data-v2-release-id="{safe_rel}">Rollback / ロールバック</button></div></div>"#
     )
 }
 
@@ -1827,10 +1850,17 @@ fn render_single_slot_html(
                 Some(slot_plan.slot),
             ));
         } else {
+            let rel_id = candidates
+                .iter()
+                .find(|c| c.manifest.extension_id == contrib.extension_id)
+                .map(|c| c.release_id.as_str());
             out.push_str(&render_missing_surface_banner_html(
                 &contrib.extension_id,
                 &contrib.provenance_display_name,
                 contrib.surface_id.as_deref(),
+                Some(slot_plan.slot.as_str()),
+                rel_id,
+                Some("Surface missing from active extension candidate"),
             ));
         }
     }
@@ -2560,10 +2590,18 @@ impl WebCustomizationV2Runtime {
                 }
             } else {
                 let ext_t0 = monotonic_now_ms();
+                let rel_id = self
+                    .candidates
+                    .iter()
+                    .find(|c| c.manifest.extension_id == ext_id)
+                    .map(|c| c.release_id.as_str());
                 out.push_str(&render_missing_surface_banner_html(
                     ext_id,
                     &contrib.provenance_display_name,
                     contrib.surface_id.as_deref(),
+                    Some(slot_plan.slot.as_str()),
+                    rel_id,
+                    Some("Surface missing from active extension candidate"),
                 ));
                 let ext_html_ms = (monotonic_now_ms() - ext_t0).max(0.0);
                 per_ext_timings.push((ext_id.to_string(), ext_html_ms, 1, 0));

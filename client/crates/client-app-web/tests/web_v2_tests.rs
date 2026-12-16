@@ -2121,3 +2121,161 @@ fn r12_fix_p2_2_web_slot_mutations_still_record_phase_telemetry() {
         "render_slot_for_anchor_instrumented must record phase telemetry even when has_slot_mutations is true"
     );
 }
+
+#[test]
+fn wave5_audit_c_p2_01_missing_surface_banner_has_escaped_diagnostics_and_csp_recovery_actions() {
+    use client_app_web::customization_v2_ui::render_missing_surface_banner_html;
+
+    let html = render_missing_surface_banner_html(
+        "ext.broken<script>",
+        "Broken <img onerror=alert(1)>",
+        Some("surf.missing\"quote"),
+        Some("chat.header.widgets"),
+        Some("rel-42"),
+        Some("Surface missing <script>alert(1)</script>"),
+    );
+
+    // Must contain escaped diagnostics (slot, release, reason)
+    assert!(html.contains("chat.header.widgets"));
+    assert!(html.contains("rel-42"));
+    assert!(html.contains("data-v2-slot-id=\"chat.header.widgets\""));
+    assert!(html.contains("data-v2-release-id=\"rel-42\""));
+    assert!(html.contains("&lt;script&gt;"));
+
+    // Must include all 4 CSP-compliant data-v2-action recovery buttons
+    assert!(html.contains(r#"data-v2-action="disable""#));
+    assert!(html.contains(r#"data-v2-action="quarantine""#));
+    assert!(html.contains(r#"data-v2-action="safe-mode""#));
+    assert!(html.contains(r#"data-v2-action="rollback""#));
+
+    // Must strictly obey CSP: no raw <script>, no inline on*= handlers, no inline style=
+    let lower = html.to_ascii_lowercase();
+    assert!(!lower.contains("<script"));
+    assert!(!lower.contains("onclick="));
+    assert!(!lower.contains("<img"));
+    assert!(html.contains("&lt;img onerror=alert(1)&gt;"));
+    assert!(!lower.contains("style="));
+}
+
+#[test]
+fn wave5_audit_c_p0_02_web_builds_all_previously_missing_v2_endpoints() {
+    use client_app_web::browser_executor::build_v2_canonical_action_request;
+
+    let origin = "https://app.example.test";
+    let csrf = Some("csrf-tok-123");
+
+    type ActionCase<'a> = (
+        &'a str,
+        &'a str,
+        Option<&'a str>,
+        Option<&'a str>,
+        Option<&'a str>,
+    );
+    let cases: &[ActionCase<'_>] = &[
+        (
+            "uninstall",
+            "/v1/ui/v2/extensions/ext.demo/uninstall",
+            Some("ext.demo"),
+            None,
+            None,
+        ),
+        (
+            "marketplace-list",
+            "/v1/ui/v2/marketplace/packages",
+            None,
+            None,
+            None,
+        ),
+        (
+            "marketplace-publish",
+            "/v1/ui/v2/marketplace/publish",
+            None,
+            None,
+            None,
+        ),
+        (
+            "kv-list",
+            "/v1/ui/v2/kv/ext.demo",
+            Some("ext.demo"),
+            None,
+            None,
+        ),
+        (
+            "kv-get",
+            "/v1/ui/v2/kv/ext.demo/theme_pref",
+            Some("ext.demo"),
+            None,
+            Some("theme_pref"),
+        ),
+        (
+            "kv-put",
+            "/v1/ui/v2/kv/ext.demo/theme_pref",
+            Some("ext.demo"),
+            None,
+            Some("theme_pref"),
+        ),
+        (
+            "kv-delete",
+            "/v1/ui/v2/kv/ext.demo/theme_pref",
+            Some("ext.demo"),
+            None,
+            Some("theme_pref"),
+        ),
+        (
+            "release-export",
+            "/v1/ui/v2/releases/rel-1/export",
+            None,
+            Some("rel-1"),
+            None,
+        ),
+        (
+            "release-import",
+            "/v1/ui/v2/releases/import",
+            None,
+            None,
+            None,
+        ),
+        (
+            "compose-preview",
+            "/v1/ui/v2/compose/preview",
+            None,
+            None,
+            None,
+        ),
+        (
+            "capabilities-reconcile",
+            "/v1/ui/v2/capabilities/reconcile",
+            None,
+            None,
+            None,
+        ),
+        (
+            "reference-extensions",
+            "/v1/ui/v2/reference-extensions",
+            None,
+            None,
+            None,
+        ),
+        ("releases-list", "/v1/ui/v2/releases", None, None, None),
+        ("releases-create", "/v1/ui/v2/releases", None, None, None),
+    ];
+
+    for (action, expected_path, ext_id, rel_id, key) in cases {
+        let req = build_v2_canonical_action_request(
+            origin,
+            csrf,
+            action,
+            *ext_id,
+            *rel_id,
+            *key,
+            Some("{}".to_owned()),
+            Some("idem-web-1"),
+        )
+        .unwrap_or_else(|e| panic!("action {action} failed: {e}"));
+        assert!(
+            req.plan.url.ends_with(expected_path),
+            "action {action}: expected URL ending with {expected_path}, got {}",
+            req.plan.url
+        );
+    }
+}

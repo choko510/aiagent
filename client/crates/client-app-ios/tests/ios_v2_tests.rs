@@ -11,6 +11,7 @@ use client_app_ios::shell_html::{
     ALL_16_STABLE_SLOTS, ios_reference_extensions_state, render_ios_shell_css,
     render_ios_shell_html_with_customization_v2, render_ios_shell_js,
 };
+use client_app_ios::worker::IosTransportResponse;
 use std::ffi::{CStr, CString, c_char};
 use std::ptr;
 
@@ -907,7 +908,7 @@ fn r12_ios_consent_guard_declarative_forms_stable_op_id_and_multi_ext_watchdog()
             }
         }
     });
-    let _ = session.submit_transport_response(client_app_ios::IosTransportResponse {
+    let _ = session.submit_transport_response(IosTransportResponse {
         identity: Some(req1.identity.clone()),
         generation: req1.generation,
         session_epoch: Some(req1.session_epoch),
@@ -942,7 +943,7 @@ fn r12_ios_consent_guard_declarative_forms_stable_op_id_and_multi_ext_watchdog()
         Some(initial_op_id.as_str()),
         "capability confirm must emit HTTP Idempotency-Key header"
     );
-    let _ = session.submit_transport_response(client_app_ios::IosTransportResponse {
+    let _ = session.submit_transport_response(IosTransportResponse {
         identity: Some(req_c.identity.clone()),
         generation: req_c.generation,
         session_epoch: Some(req_c.session_epoch),
@@ -987,7 +988,7 @@ fn r12_ios_consent_guard_declarative_forms_stable_op_id_and_multi_ext_watchdog()
         "/v1/idempotency/receipts/{initial_op_id}?operationName=ui.v2.capability&extensionId=ext.ios-cap"
     )));
     // Mismatched authoritativeProof=false MUST fail closed on delivery.
-    let _ = session.submit_transport_response(client_app_ios::IosTransportResponse {
+    let _ = session.submit_transport_response(IosTransportResponse {
         identity: Some(req_rcpt.identity.clone()),
         generation: req_rcpt.generation,
         session_epoch: Some(req_rcpt.session_epoch),
@@ -1029,7 +1030,7 @@ fn r12_ios_consent_guard_declarative_forms_stable_op_id_and_multi_ext_watchdog()
     assert!(r_rcpt2.ok);
     let poll_rcpt2 = session.poll_transport_requests();
     let req_rcpt2 = poll_rcpt2.requests.last().expect("queued receipt 2");
-    let _ = session.submit_transport_response(client_app_ios::IosTransportResponse {
+    let _ = session.submit_transport_response(IosTransportResponse {
         identity: Some(req_rcpt2.identity.clone()),
         generation: req_rcpt2.generation,
         session_epoch: Some(req_rcpt2.session_epoch),
@@ -1219,7 +1220,7 @@ fn r12_ios_receipt_validation_and_logout_purges_capability_state() {
             "summary": "Stale challenge"
         }
     });
-    let _ = session.submit_transport_response(client_app_ios::IosTransportResponse {
+    let _ = session.submit_transport_response(IosTransportResponse {
         identity: Some(req_exec.identity.clone()),
         generation: req_exec.generation,
         session_epoch: Some(req_exec.session_epoch),
@@ -1234,4 +1235,269 @@ fn r12_ios_receipt_validation_and_logout_purges_capability_state() {
         session.customization_v2.pending_confirmation.is_none(),
         "stale challenge after LogoutAndPurge must not populate pending_confirmation"
     );
+}
+
+#[test]
+fn wave5_audit_c_p0_01_and_p0_02_ios_all_v2_actions_allowlisted_dispatched_and_reconciled() {
+    use client_app_ios::session::IosAction;
+    // 1. Verify all 11 C-P0-01 + 7 C-P0-02 actions are present in SpacesWebView.swift allowlist
+    let swift_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../ios/AiAgentSpaces/SpacesWebView.swift");
+    let swift_src = std::fs::read_to_string(&swift_path).expect("read SpacesWebView.swift");
+    let required_actions = [
+        "extension_v2_quarantine",
+        "extension_v2_recover",
+        "extension_v2_uninstall",
+        "marketplace_v2_list",
+        "marketplace_v2_search",
+        "marketplace_v2_install",
+        "release_v2_export",
+        "release_v2_import",
+        "kv_v2_list",
+        "kv_v2_delete",
+        "kv_v2_purge",
+        "compose_v2_preview",
+        "marketplace_v2_publish",
+        "kv_v2_put",
+        "capability_v2_reconcile",
+        "reference_v2_list",
+        "release_v2_list",
+        "release_v2_create",
+    ];
+    for act in required_actions {
+        assert!(
+            swift_src.contains(&format!(r#""{act}""#)),
+            "SpacesWebView.swift missing allowlisted action: {act}"
+        );
+    }
+
+    // 2. Boot an authenticated iOS session and dispatch every action through IosSession
+    let mut session = IosSession::new("https://spaces.example.test").expect("valid iOS session");
+    session.customization_v2.extensions.push(
+        client_mobile_shell::customization_v2::MobileExtensionManagerEntry {
+            extension_id: "ext.quick-prompts".to_owned(),
+            display_name: "Quick Prompts".to_owned(),
+            version: "1.0.0".to_owned(),
+            enabled: true,
+            quarantined: false,
+            slots: vec![],
+            capabilities: vec![],
+            active_release_id: Some("rel-qp-1".to_owned()),
+            artifact_sha256: Some("deadbeef".to_owned()),
+        },
+    );
+
+    let actions: Vec<(IosAction, &str, &str, serde_json::Value)> = vec![
+        (
+            IosAction::MarketplaceV2List { visibility: None },
+            "GET",
+            "/v1/ui/v2/marketplace/packages",
+            serde_json::json!({
+                "packages": [{
+                    "packageId": "pkg-quick-1",
+                    "extensionId": "ext.quick-prompts",
+                    "displayName": "Quick Prompts",
+                    "version": "1.0.0",
+                    "tier": 1,
+                    "publisher": "workspace",
+                    "signed": true,
+                    "installed": false,
+                    "releaseId": "rel-qp-1"
+                }]
+            }),
+        ),
+        (
+            IosAction::MarketplaceV2Search {
+                query: "Quick".to_owned(),
+            },
+            "GET",
+            "/v1/ui/v2/marketplace/packages",
+            serde_json::json!({
+                "packages": [{
+                    "packageId": "pkg-quick-1",
+                    "extensionId": "ext.quick-prompts",
+                    "displayName": "Quick Prompts",
+                    "version": "1.0.0",
+                    "tier": 1,
+                    "publisher": "workspace",
+                    "signed": true,
+                    "installed": false,
+                    "releaseId": "rel-qp-1"
+                }]
+            }),
+        ),
+        (
+            IosAction::MarketplaceV2Install {
+                package_id: "pkg-quick-1".to_owned(),
+            },
+            "POST",
+            "/v1/ui/v2/marketplace/packages/pkg-quick-1/install",
+            serde_json::json!({"packageId": "pkg-quick-1", "extensionId": "ext.quick-prompts"}),
+        ),
+        (
+            IosAction::ExtensionV2Quarantine {
+                extension_id: "ext.quick-prompts".to_owned(),
+                reason: Some("audit".to_owned()),
+            },
+            "POST",
+            "/v1/ui/v2/extensions/ext.quick-prompts/quarantine",
+            serde_json::json!({"extensionId": "ext.quick-prompts"}),
+        ),
+        (
+            IosAction::ExtensionV2Recover {
+                extension_id: "ext.quick-prompts".to_owned(),
+            },
+            "POST",
+            "/v1/ui/v2/releases/rel-qp-1/activate",
+            serde_json::json!({"extensionId": "ext.quick-prompts"}),
+        ),
+        (
+            IosAction::ReleaseV2Export {
+                release_id: "rel-qp-1".to_owned(),
+            },
+            "GET",
+            "/v1/ui/v2/releases/rel-qp-1/export",
+            serde_json::json!({"extensionId": "ext.quick-prompts", "version": "1.0.0"}),
+        ),
+        (
+            IosAction::ReleaseV2Import {
+                bundle_json: "{}".to_owned(),
+            },
+            "POST",
+            "/v1/ui/v2/releases/import",
+            serde_json::json!({"release": {"releaseId": "rel-imported-ios", "artifactSha256": "cafe1234"}}),
+        ),
+        (
+            IosAction::KvV2List {
+                extension_id: "ext.quick-prompts".to_owned(),
+            },
+            "GET",
+            "/v1/ui/v2/kv/ext.quick-prompts",
+            serde_json::json!({"extensionId": "ext.quick-prompts", "entries": [{"storageKey": "k1", "value": "v1"}]}),
+        ),
+        (
+            IosAction::KvV2Put {
+                extension_id: "ext.quick-prompts".to_owned(),
+                key: "k1".to_owned(),
+                value_json: "\"v2\"".to_owned(),
+            },
+            "PUT",
+            "/v1/ui/v2/kv/ext.quick-prompts/k1",
+            serde_json::json!({"extensionId": "ext.quick-prompts", "key": "k1"}),
+        ),
+        (
+            IosAction::KvV2Delete {
+                extension_id: "ext.quick-prompts".to_owned(),
+                key: "k1".to_owned(),
+            },
+            "DELETE",
+            "/v1/ui/v2/kv/ext.quick-prompts/k1",
+            serde_json::json!({"extensionId": "ext.quick-prompts", "key": "k1"}),
+        ),
+        (
+            IosAction::KvV2Purge {
+                extension_id: "ext.quick-prompts".to_owned(),
+            },
+            "GET",
+            "/v1/ui/v2/kv/ext.quick-prompts",
+            serde_json::json!({"extensionId": "ext.quick-prompts"}),
+        ),
+        (
+            IosAction::ComposeV2Preview {
+                release_ids: vec!["rel-qp-1".to_owned()],
+            },
+            "POST",
+            "/v1/ui/v2/compose/preview",
+            serde_json::json!({"hasBlocked": false}),
+        ),
+        (
+            IosAction::MarketplaceV2Publish {
+                release_id: "rel-qp-1".to_owned(),
+                visibility: None,
+                license: None,
+            },
+            "POST",
+            "/v1/ui/v2/marketplace/publish",
+            serde_json::json!({"id": "pkg-pub-1"}),
+        ),
+        (
+            IosAction::CapabilityV2Reconcile {
+                extension_id: "ext.quick-prompts".to_owned(),
+                operation_id: Some("op-1".to_owned()),
+            },
+            "POST",
+            "/v1/ui/v2/capabilities/reconcile",
+            serde_json::json!({"reconciled": true}),
+        ),
+        (
+            IosAction::ReferenceV2List,
+            "GET",
+            "/v1/ui/v2/reference-extensions",
+            serde_json::json!({"extensions": []}),
+        ),
+        (
+            IosAction::ReleaseV2List { extension_id: None },
+            "GET",
+            "/v1/ui/v2/releases",
+            serde_json::json!({"releases": []}),
+        ),
+        (
+            IosAction::ReleaseV2Create {
+                payload_json: "{}".to_owned(),
+            },
+            "POST",
+            "/v1/ui/v2/releases",
+            serde_json::json!({"release": {"releaseId": "rel-new-1"}}),
+        ),
+        (
+            IosAction::ExtensionV2Uninstall {
+                extension_id: "ext.quick-prompts".to_owned(),
+                purge_storage: Some(true),
+                force: Some(false),
+            },
+            "POST",
+            "/v1/ui/v2/extensions/ext.quick-prompts/uninstall",
+            serde_json::json!({"uninstalled": "ext.quick-prompts", "revocationEpoch": 7}),
+        ),
+    ];
+
+    for (action, expected_method, expected_path, resp_json) in actions {
+        let disp = session.dispatch_json(&serde_json::to_string(&action).unwrap());
+        assert!(
+            disp.ok,
+            "iOS dispatch failed for {expected_path}: {:?}",
+            disp.error
+        );
+        let reqs = session.poll_transport_requests();
+        let req = reqs
+            .requests
+            .iter()
+            .find(|r| r.method == expected_method && r.url.contains(expected_path))
+            .unwrap_or_else(|| {
+                panic!(
+                    "expected iOS transport request {expected_method} {expected_path}, got: {:?}",
+                    reqs.requests
+                        .iter()
+                        .map(|r| (&r.method, &r.url))
+                        .collect::<Vec<_>>()
+                )
+            });
+        let _ = session.submit_transport_response(IosTransportResponse {
+            identity: Some(req.identity.clone()),
+            generation: req.generation,
+            session_epoch: Some(req.session_epoch),
+            request_id: req.request_id.clone(),
+            status: 200,
+            headers: Default::default(),
+            body: Some(resp_json.to_string()),
+            error: None,
+        });
+        let _ = session.poll_events();
+    }
+
+    assert_eq!(session.customization_v2.revocation_epoch, 7);
+    assert!(session.customization_v2.extensions.is_empty());
+    assert!(session.customization_v2.extension_kv_entries.is_empty());
+    assert_eq!(session.customization_v2.marketplace_packages.len(), 1);
+    assert!(!session.customization_v2.marketplace_packages[0].installed);
 }

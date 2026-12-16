@@ -2433,12 +2433,14 @@ class InMemoryUiCustomizationV2Store:
             ws.revocation_epoch += 1
             revoked_release_id: str | None = None
             active_rel_id = inst.get("activeReleaseId")
-            if isinstance(active_rel_id, str) and active_rel_id in ws.releases:
-                rel = ws.releases[active_rel_id]
-                if rel["status"] != "REVOKED":
+            now_iso = _now_iso()
+            for rel in ws.releases.values():
+                if rel.get("extensionId") == extension_id and rel.get("status") != "REVOKED":
                     rel["status"] = "REVOKED"
-                    rel["revokedAt"] = _now_iso()
+                    rel["revokedAt"] = rel.get("revokedAt") or now_iso
                     rel["revokeReason"] = reason[:500]
+                    rel["revocationEpoch"] = ws.revocation_epoch
+            if isinstance(active_rel_id, str) and active_rel_id in ws.releases:
                 revoked_release_id = active_rel_id
 
             ws.installations.pop(extension_id, None)
@@ -2501,6 +2503,12 @@ class InMemoryUiCustomizationV2Store:
                     raise UiCustomizationV2Error(
                         "ROLLBACK_CONTAINS_REVOKED_RELEASE", 410, {"releaseId": ref["releaseId"]}
                     )
+                if rel["extensionId"] not in ws.installations:
+                    raise UiCustomizationV2Error(
+                        "ROLLBACK_CONTAINS_UNINSTALLED_EXTENSION",
+                        410,
+                        {"releaseId": ref["releaseId"], "extensionId": rel["extensionId"]},
+                    )
                 restored_exts.append(rel)
 
             restored_theme: dict[str, Any] | None = None
@@ -2508,6 +2516,12 @@ class InMemoryUiCustomizationV2Store:
                 trel = ws.releases.get(target_snap["themeReleaseId"])
                 if trel is None or trel["status"] == "REVOKED":
                     raise UiCustomizationV2Error("ROLLBACK_CONTAINS_REVOKED_RELEASE", 410)
+                if trel["extensionId"] not in ws.installations:
+                    raise UiCustomizationV2Error(
+                        "ROLLBACK_CONTAINS_UNINSTALLED_EXTENSION",
+                        410,
+                        {"releaseId": target_snap["themeReleaseId"], "extensionId": trel["extensionId"]},
+                    )
                 restored_theme = trel
 
             active_map = {r["extensionId"]: r["releaseId"] for r in restored_exts}
@@ -4275,26 +4289,26 @@ class PostgresUiCustomizationV2Store:
 
             head["revocation_epoch"] += 1
             active_rel_id = str(inst_row["active_release_id"]) if inst_row["active_release_id"] is not None else None
-            if active_rel_id is not None:
-                cur.execute(
-                    """
-                    UPDATE agent.ui_customization_releases
-                    SET status = 'REVOKED',
-                        revoked_at = COALESCE(revoked_at, now()),
-                        quarantine_reason = %s,
-                        revocation_epoch = %s,
-                        updated_at = now()
-                    WHERE tenant_id = %s AND owner_user_id = %s AND workspace_id = %s AND id = %s
-                    """,
-                    (
-                        reason[:500],
-                        head["revocation_epoch"],
-                        scope.tenant_id,
-                        scope.user_id,
-                        scope.workspace_id,
-                        active_rel_id,
-                    ),
-                )
+            cur.execute(
+                """
+                UPDATE agent.ui_customization_releases
+                SET status = 'REVOKED',
+                    revoked_at = COALESCE(revoked_at, now()),
+                    quarantine_reason = %s,
+                    revocation_epoch = %s,
+                    updated_at = now()
+                WHERE tenant_id = %s AND owner_user_id = %s AND workspace_id = %s
+                  AND extension_id = %s AND status <> 'REVOKED'
+                """,
+                (
+                    reason[:500],
+                    head["revocation_epoch"],
+                    scope.tenant_id,
+                    scope.user_id,
+                    scope.workspace_id,
+                    extension_id,
+                ),
+            )
 
             cur.execute(
                 """
@@ -4419,6 +4433,23 @@ class PostgresUiCustomizationV2Store:
             active_map = {r["extensionId"]: r["releaseId"] for r in restored_exts}
             if restored_theme:
                 active_map[restored_theme["extensionId"]] = restored_theme["releaseId"]
+
+            if active_map:
+                cur.execute(
+                    """
+                    SELECT extension_id FROM agent.ui_extension_installations
+                    WHERE tenant_id = %s AND owner_user_id = %s AND workspace_id = %s
+                    """,
+                    (scope.tenant_id, scope.user_id, scope.workspace_id),
+                )
+                installed_ext_ids = {str(row["extension_id"]) for row in cur.fetchall()}
+                for ext_id, rel_id in active_map.items():
+                    if ext_id not in installed_ext_ids:
+                        raise UiCustomizationV2Error(
+                            "ROLLBACK_CONTAINS_UNINSTALLED_EXTENSION",
+                            410,
+                            {"extensionId": ext_id, "releaseId": rel_id},
+                        )
 
             cur.execute(
                 """

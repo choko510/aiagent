@@ -3911,3 +3911,42 @@ fn now_unix_ms() -> u64 {
         .map(|d| d.as_millis() as u64)
         .unwrap_or(0)
 }
+
+/// Executes a queued Customization Platform 2.0 HTTP request (`GET`/`POST`/`PUT`/`DELETE`)
+/// against `/v1/ui/v2/*` via `CustomizationV2HttpClient` (C-P0-01 / C-P0-02).
+pub fn execute_v2_transport_request(
+    origin: ProductOrigin,
+    credentials: AuthCredentials,
+    req: &crate::AndroidV2TransportRequest,
+) -> crate::AndroidV2TransportResponse {
+    let client = match client_transport::customization_v2::CustomizationV2HttpClient::new(
+        ProductClientConfig::new(origin, credentials.clone()),
+        credentials,
+    ) {
+        Ok(c) => c,
+        Err(err) => {
+            return crate::AndroidV2TransportResponse {
+                request_id: req.request_id.clone(),
+                status: 0,
+                body_json: serde_json::json!({ "error": err.to_string() }).to_string(),
+            };
+        }
+    };
+    match client.execute_raw_v2_request(
+        &req.method,
+        &req.path,
+        req.body_json.as_deref(),
+        req.idempotency_key.as_deref(),
+    ) {
+        Ok((status, body_json)) => crate::AndroidV2TransportResponse {
+            request_id: req.request_id.clone(),
+            status,
+            body_json,
+        },
+        Err(err) => crate::AndroidV2TransportResponse {
+            request_id: req.request_id.clone(),
+            status: 0,
+            body_json: serde_json::json!({ "error": err.to_string() }).to_string(),
+        },
+    }
+}

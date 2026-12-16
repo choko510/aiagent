@@ -82,6 +82,154 @@ pub fn build_v2_post_request(
     Ok(WebApiRequest::from_plan(plan, Some(body_json)))
 }
 
+/// Builds a same-origin `PUT /v1/ui/v2/...` request with CSRF + JSON body + optional Idempotency-Key.
+pub fn build_v2_put_request(
+    app_origin: &str,
+    path: &str,
+    csrf_token: Option<&str>,
+    body_json: String,
+    idempotency_key: Option<&str>,
+) -> Result<WebApiRequest, BrowserAdapterError> {
+    let mut plan = build_same_origin_fetch_plan(app_origin, path, HttpMethod::Put, csrf_token)?;
+    if let Some(key) = idempotency_key
+        && !key.is_empty()
+    {
+        plan.headers
+            .insert("Idempotency-Key".to_owned(), key.to_owned());
+    }
+    Ok(WebApiRequest::from_plan(plan, Some(body_json)))
+}
+
+/// Builds a same-origin `DELETE /v1/ui/v2/...` request with CSRF + optional Idempotency-Key.
+pub fn build_v2_delete_request(
+    app_origin: &str,
+    path: &str,
+    csrf_token: Option<&str>,
+    idempotency_key: Option<&str>,
+) -> Result<WebApiRequest, BrowserAdapterError> {
+    let mut plan = build_same_origin_fetch_plan(app_origin, path, HttpMethod::Delete, csrf_token)?;
+    if let Some(key) = idempotency_key
+        && !key.is_empty()
+    {
+        plan.headers
+            .insert("Idempotency-Key".to_owned(), key.to_owned());
+    }
+    Ok(WebApiRequest::from_plan(plan, None))
+}
+
+/// Pure same-origin request builder covering all Platform 2.0 (`/v1/ui/v2/*`) Web endpoints (C-P0-02).
+#[allow(clippy::too_many_arguments)]
+pub fn build_v2_canonical_action_request(
+    app_origin: &str,
+    csrf_token: Option<&str>,
+    action: &str,
+    ext_id: Option<&str>,
+    release_id: Option<&str>,
+    key: Option<&str>,
+    body_json: Option<String>,
+    idempotency_key: Option<&str>,
+) -> Result<WebApiRequest, BrowserAdapterError> {
+    use client_transport::customization_v2 as v2;
+    let body = body_json.unwrap_or_else(|| "{}".to_owned());
+    match action {
+        "uninstall" => build_v2_post_request(
+            app_origin,
+            &v2::route_ui_v2_extension_uninstall(ext_id.unwrap_or_default()),
+            csrf_token,
+            body,
+            idempotency_key,
+        ),
+        "marketplace-list" => {
+            build_v2_get_request(app_origin, &v2::route_ui_v2_marketplace_packages(key))
+        }
+        "marketplace-publish" => build_v2_post_request(
+            app_origin,
+            v2::ROUTE_UI_V2_MARKETPLACE_PUBLISH,
+            csrf_token,
+            body,
+            idempotency_key,
+        ),
+        "kv-list" => build_v2_get_request(
+            app_origin,
+            &v2::route_ui_v2_kv_list(ext_id.unwrap_or_default()),
+        ),
+        "kv-get" => build_v2_get_request(
+            app_origin,
+            &v2::route_ui_v2_extension_storage_key(
+                ext_id.unwrap_or_default(),
+                key.unwrap_or_default(),
+            ),
+        ),
+        "kv-put" => build_v2_put_request(
+            app_origin,
+            &v2::route_ui_v2_extension_storage_key(
+                ext_id.unwrap_or_default(),
+                key.unwrap_or_default(),
+            ),
+            csrf_token,
+            body,
+            idempotency_key,
+        ),
+        "kv-delete" => build_v2_delete_request(
+            app_origin,
+            &v2::route_ui_v2_extension_storage_key(
+                ext_id.unwrap_or_default(),
+                key.unwrap_or_default(),
+            ),
+            csrf_token,
+            idempotency_key,
+        ),
+        "release-export" => build_v2_get_request(
+            app_origin,
+            &v2::route_ui_v2_release_export(release_id.unwrap_or_default()),
+        ),
+        "release-import" => build_v2_post_request(
+            app_origin,
+            v2::ROUTE_UI_V2_IMPORT,
+            csrf_token,
+            body,
+            idempotency_key,
+        ),
+        "compose-preview" => build_v2_post_request(
+            app_origin,
+            v2::ROUTE_UI_V2_COMPOSE_PREVIEW,
+            csrf_token,
+            body,
+            idempotency_key,
+        ),
+        "capability-receipt" => {
+            let op_key = key.filter(|s| !s.trim().is_empty()).unwrap_or("op-default");
+            let ext = ext_id.unwrap_or_default();
+            let path = v2::route_ui_v2_capability_receipt(op_key, ext)
+                .map_err(BrowserAdapterError::InvalidHeaderValue)?;
+            build_v2_get_request(app_origin, &path)
+        }
+        "capabilities-reconcile" => build_v2_post_request(
+            app_origin,
+            v2::ROUTE_UI_V2_CAPABILITIES_RECONCILE,
+            csrf_token,
+            body,
+            idempotency_key,
+        ),
+        "reference-extensions" => {
+            build_v2_get_request(app_origin, v2::ROUTE_UI_V2_REFERENCE_EXTENSIONS)
+        }
+        "releases-list" => {
+            build_v2_get_request(app_origin, &v2::route_ui_v2_releases_for_extension(ext_id))
+        }
+        "releases-create" => build_v2_post_request(
+            app_origin,
+            v2::ROUTE_UI_V2_RELEASES,
+            csrf_token,
+            body,
+            idempotency_key,
+        ),
+        other => Err(BrowserAdapterError::InvalidHeaderValue(format!(
+            "unsupported v2 action: {other}"
+        ))),
+    }
+}
+
 /// Builds a same-origin `GET /v1/auth/session` probe request (`credentials: "include"`).
 pub fn build_auth_session_get(app_origin: &str) -> Result<WebApiRequest, BrowserAdapterError> {
     let plan = build_same_origin_fetch_plan(
@@ -7447,6 +7595,336 @@ pub mod wasm_net {
         let path = client_transport::customization_v2::route_ui_v2_marketplace_install(&package_id);
         let body = serde_json::json!({});
         spawn_v2_mutation_and_refresh("install-pkg", path, body, with_ctrl, patch_ui);
+    }
+
+    /// Generic helper for Platform 2.0 GET queries (`marketplace/packages`, `kv`, `export`, `releases`, `reference-extensions`).
+    pub fn spawn_v2_get_action(
+        op_label: &'static str,
+        path: String,
+        with_ctrl: ControllerAccessor,
+        patch_ui: fn(),
+    ) {
+        spawn_local(async move {
+            let Ok(origin) = app_origin() else {
+                return;
+            };
+            let mut epoch = 0;
+            with_ctrl(&mut |c| {
+                epoch = c.state.session.scope.session_epoch;
+                c.customization_v2.begin_pending(op_label);
+            });
+            patch_ui();
+            match build_v2_get_request(&origin, &path) {
+                Ok(req) => match execute_api_json::<serde_json::Value>(&req).await {
+                    Ok((status, val_opt)) if (200..300).contains(&status) => {
+                        let val = val_opt.unwrap_or(serde_json::Value::Null);
+                        with_ctrl(&mut |c| {
+                            if c.state.session.scope.session_epoch != epoch {
+                                return;
+                            }
+                            let _ = c
+                                .customization_v2
+                                .reconcile_v2_mutation_json(op_label, &val);
+                        });
+                        patch_ui();
+                    }
+                    Ok((status, body_opt)) => {
+                        let msg = format!("{op_label} failed (HTTP {status}): {:?}", body_opt);
+                        with_ctrl(&mut |c| {
+                            if c.state.session.scope.session_epoch == epoch {
+                                c.customization_v2.fail_pending(&msg);
+                            }
+                        });
+                        patch_ui();
+                    }
+                    Err(err) => {
+                        with_ctrl(&mut |c| {
+                            if c.state.session.scope.session_epoch == epoch {
+                                c.customization_v2.fail_pending(&err);
+                            }
+                        });
+                        patch_ui();
+                    }
+                },
+                Err(err) => {
+                    with_ctrl(&mut |c| {
+                        c.customization_v2.fail_pending(&err.to_string());
+                    });
+                    patch_ui();
+                }
+            }
+        });
+    }
+
+    /// Spawns `POST /v1/ui/v2/extensions/{ext_id}/uninstall` (C-P0-02).
+    pub fn spawn_v2_extension_uninstall(
+        ext_id: String,
+        purge_storage: bool,
+        force: bool,
+        expected_config_revision: u64,
+        with_ctrl: ControllerAccessor,
+        patch_ui: fn(),
+    ) {
+        let path = client_transport::customization_v2::route_ui_v2_extension_uninstall(&ext_id);
+        let body = serde_json::json!({
+            "expectedConfigRevision": expected_config_revision,
+            "purgeStorage": purge_storage,
+            "force": force,
+            "reason": "Operator uninstall from Web Extension Manager",
+        });
+        spawn_v2_mutation_and_refresh("uninstall", path, body, with_ctrl, patch_ui);
+    }
+
+    /// Spawns `GET /v1/ui/v2/marketplace/packages` (C-P0-02).
+    pub fn spawn_v2_marketplace_list(
+        visibility: Option<String>,
+        with_ctrl: ControllerAccessor,
+        patch_ui: fn(),
+    ) {
+        let path = client_transport::customization_v2::route_ui_v2_marketplace_packages(
+            visibility.as_deref(),
+        );
+        spawn_v2_get_action("marketplace-list", path, with_ctrl, patch_ui);
+    }
+
+    /// Spawns `POST /v1/ui/v2/marketplace/publish` (C-P0-02).
+    pub fn spawn_v2_marketplace_publish(
+        release_id: String,
+        visibility: String,
+        license: String,
+        with_ctrl: ControllerAccessor,
+        patch_ui: fn(),
+    ) {
+        let path = client_transport::customization_v2::ROUTE_UI_V2_MARKETPLACE_PUBLISH.to_string();
+        let body = serde_json::json!({
+            "releaseId": release_id,
+            "visibility": visibility,
+            "license": license,
+        });
+        spawn_v2_mutation_and_refresh("marketplace-publish", path, body, with_ctrl, patch_ui);
+    }
+
+    /// Spawns `GET /v1/ui/v2/kv/{ext}` (C-P0-02).
+    pub fn spawn_v2_kv_list(ext_id: String, with_ctrl: ControllerAccessor, patch_ui: fn()) {
+        let path = client_transport::customization_v2::route_ui_v2_kv_list(&ext_id);
+        spawn_v2_get_action("kv-list", path, with_ctrl, patch_ui);
+    }
+
+    /// Spawns `GET /v1/ui/v2/kv/{ext}/{key}` (C-P0-02).
+    pub fn spawn_v2_kv_get(
+        ext_id: String,
+        key: String,
+        with_ctrl: ControllerAccessor,
+        patch_ui: fn(),
+    ) {
+        let path =
+            client_transport::customization_v2::route_ui_v2_extension_storage_key(&ext_id, &key);
+        spawn_v2_get_action("kv-get", path, with_ctrl, patch_ui);
+    }
+
+    /// Spawns `PUT /v1/ui/v2/kv/{ext}/{key}` (C-P0-02).
+    pub fn spawn_v2_kv_put(
+        ext_id: String,
+        key: String,
+        value: serde_json::Value,
+        with_ctrl: ControllerAccessor,
+        patch_ui: fn(),
+    ) {
+        spawn_local(async move {
+            let Ok(origin) = app_origin() else {
+                return;
+            };
+            let mut csrf = None;
+            let mut epoch = 0;
+            with_ctrl(&mut |c| {
+                csrf = c.csrf_token_str().map(str::to_owned);
+                epoch = c.state.session.scope.session_epoch;
+                c.customization_v2.begin_pending("kv-put");
+            });
+            patch_ui();
+            let path = client_transport::customization_v2::route_ui_v2_extension_storage_key(
+                &ext_id, &key,
+            );
+            let body_str = serde_json::json!({ "value": value }).to_string();
+            let idem_key = format!(
+                "v2-kvput-{}",
+                &sha256_hex(format!("{path}:{body_str}").as_bytes())[..16]
+            );
+            if let Ok(req) =
+                build_v2_put_request(&origin, &path, csrf.as_deref(), body_str, Some(&idem_key))
+            {
+                match execute_api_json::<serde_json::Value>(&req).await {
+                    Ok((status, val_opt)) if (200..300).contains(&status) => {
+                        let val = val_opt.unwrap_or(serde_json::Value::Null);
+                        with_ctrl(&mut |c| {
+                            if c.state.session.scope.session_epoch == epoch {
+                                let _ = c
+                                    .customization_v2
+                                    .reconcile_v2_mutation_json("kv-put", &val);
+                            }
+                        });
+                    }
+                    Ok((status, body_opt)) => {
+                        with_ctrl(&mut |c| {
+                            if c.state.session.scope.session_epoch == epoch {
+                                c.customization_v2.fail_pending(&format!(
+                                    "kv-put failed (HTTP {status}): {:?}",
+                                    body_opt
+                                ));
+                            }
+                        });
+                    }
+                    Err(err) => {
+                        with_ctrl(&mut |c| {
+                            if c.state.session.scope.session_epoch == epoch {
+                                c.customization_v2.fail_pending(&err);
+                            }
+                        });
+                    }
+                }
+                patch_ui();
+            }
+        });
+    }
+
+    /// Spawns `DELETE /v1/ui/v2/kv/{ext}/{key}` (C-P0-02).
+    pub fn spawn_v2_kv_delete(
+        ext_id: String,
+        key: String,
+        with_ctrl: ControllerAccessor,
+        patch_ui: fn(),
+    ) {
+        spawn_local(async move {
+            let Ok(origin) = app_origin() else {
+                return;
+            };
+            let mut csrf = None;
+            let mut epoch = 0;
+            with_ctrl(&mut |c| {
+                csrf = c.csrf_token_str().map(str::to_owned);
+                epoch = c.state.session.scope.session_epoch;
+                c.customization_v2.begin_pending("kv-delete");
+            });
+            patch_ui();
+            let path = client_transport::customization_v2::route_ui_v2_extension_storage_key(
+                &ext_id, &key,
+            );
+            let idem_key = format!("v2-kvdel-{}", &sha256_hex(path.as_bytes())[..16]);
+            if let Ok(req) =
+                build_v2_delete_request(&origin, &path, csrf.as_deref(), Some(&idem_key))
+            {
+                match execute_api_json::<serde_json::Value>(&req).await {
+                    Ok((status, val_opt)) if (200..300).contains(&status) => {
+                        let val = val_opt.unwrap_or(serde_json::Value::Null);
+                        with_ctrl(&mut |c| {
+                            if c.state.session.scope.session_epoch == epoch {
+                                let _ = c
+                                    .customization_v2
+                                    .reconcile_v2_mutation_json("kv-delete", &val);
+                            }
+                        });
+                    }
+                    Ok((status, body_opt)) => {
+                        with_ctrl(&mut |c| {
+                            if c.state.session.scope.session_epoch == epoch {
+                                c.customization_v2.fail_pending(&format!(
+                                    "kv-delete failed (HTTP {status}): {:?}",
+                                    body_opt
+                                ));
+                            }
+                        });
+                    }
+                    Err(err) => {
+                        with_ctrl(&mut |c| {
+                            if c.state.session.scope.session_epoch == epoch {
+                                c.customization_v2.fail_pending(&err);
+                            }
+                        });
+                    }
+                }
+                patch_ui();
+            }
+        });
+    }
+
+    /// Spawns `GET /v1/ui/v2/releases/{id}/export` (C-P0-02).
+    pub fn spawn_v2_release_export(
+        release_id: String,
+        with_ctrl: ControllerAccessor,
+        patch_ui: fn(),
+    ) {
+        let path = client_transport::customization_v2::route_ui_v2_release_export(&release_id);
+        spawn_v2_get_action("release-export", path, with_ctrl, patch_ui);
+    }
+
+    /// Spawns `POST /v1/ui/v2/releases/import` (C-P0-02).
+    pub fn spawn_v2_release_import(
+        bundle_json: serde_json::Value,
+        with_ctrl: ControllerAccessor,
+        patch_ui: fn(),
+    ) {
+        let path = client_transport::customization_v2::ROUTE_UI_V2_IMPORT.to_string();
+        spawn_v2_mutation_and_refresh("release-import", path, bundle_json, with_ctrl, patch_ui);
+    }
+
+    /// Spawns `POST /v1/ui/v2/compose/preview` (C-P0-02).
+    pub fn spawn_v2_compose_preview(
+        release_ids: Vec<String>,
+        with_ctrl: ControllerAccessor,
+        patch_ui: fn(),
+    ) {
+        let path = client_transport::customization_v2::ROUTE_UI_V2_COMPOSE_PREVIEW.to_string();
+        let body = serde_json::json!({
+            "platform": "web_wasm_dom",
+            "viewportWidthPx": 1280,
+            "releaseIds": release_ids,
+        });
+        spawn_v2_mutation_and_refresh("compose-preview", path, body, with_ctrl, patch_ui);
+    }
+
+    /// Spawns `POST /v1/ui/v2/capabilities/reconcile` (C-P0-02).
+    pub fn spawn_v2_capabilities_reconcile(
+        extension_id: String,
+        operation_id: Option<String>,
+        with_ctrl: ControllerAccessor,
+        patch_ui: fn(),
+    ) {
+        let path =
+            client_transport::customization_v2::ROUTE_UI_V2_CAPABILITIES_RECONCILE.to_string();
+        let body = serde_json::json!({
+            "extensionId": extension_id,
+            "operationId": operation_id,
+            "markNotExecutedIfAbsent": true,
+        });
+        spawn_v2_mutation_and_refresh("capabilities-reconcile", path, body, with_ctrl, patch_ui);
+    }
+
+    /// Spawns `GET /v1/ui/v2/reference-extensions` (C-P0-02).
+    pub fn spawn_v2_reference_extensions(with_ctrl: ControllerAccessor, patch_ui: fn()) {
+        let path = client_transport::customization_v2::ROUTE_UI_V2_REFERENCE_EXTENSIONS.to_string();
+        spawn_v2_get_action("reference-extensions", path, with_ctrl, patch_ui);
+    }
+
+    /// Spawns `GET /v1/ui/v2/releases` (C-P0-02).
+    pub fn spawn_v2_releases_list(
+        extension_id: Option<String>,
+        with_ctrl: ControllerAccessor,
+        patch_ui: fn(),
+    ) {
+        let path = client_transport::customization_v2::route_ui_v2_releases_for_extension(
+            extension_id.as_deref(),
+        );
+        spawn_v2_get_action("releases-list", path, with_ctrl, patch_ui);
+    }
+
+    /// Spawns `POST /v1/ui/v2/releases` (C-P0-02).
+    pub fn spawn_v2_releases_create(
+        payload: serde_json::Value,
+        with_ctrl: ControllerAccessor,
+        patch_ui: fn(),
+    ) {
+        let path = client_transport::customization_v2::ROUTE_UI_V2_RELEASES.to_string();
+        spawn_v2_mutation_and_refresh("releases-create", path, payload, with_ctrl, patch_ui);
     }
 
     /// Generates a new logical `CapabilityOperationIdentity` with a stable `operation_id`
