@@ -5,7 +5,7 @@
 #   sh deploy/scripts/install.sh \
 #     [--profile core-2g|standard-4g|expanded-8g] \
 #     [--port 8080] \
-#     [--mode docker|kvm] \
+#     [--mode docker] \
 #     [--project aiagent] \
 #     [--docker-context default] \
 #     [--image-prefix aiagent] \
@@ -63,7 +63,7 @@ while [ $# -gt 0 ]; do
     --interactive) INTERACTIVE=1 ;;
     --non-interactive) NON_INTERACTIVE=1 ;;
     -h|--help)
-      echo "Usage: sh deploy/scripts/install.sh [--profile core-2g|standard-4g|expanded-8g] [--port 8080] [--mode docker|kvm] [--project aiagent] [--docker-context ctx] [--image-prefix aiagent] [--tag dev] [--build-local] [--dry-run] [--no-start] [--no-auto-renew]"
+      echo "Usage: sh deploy/scripts/install.sh [--profile core-2g|standard-4g|expanded-8g] [--port 8080] [--mode docker] [--project aiagent] [--docker-context ctx] [--image-prefix aiagent] [--tag dev] [--build-local] [--dry-run] [--no-start] [--no-auto-renew]"
       exit 0
       ;;
     *) echo "install.sh: unknown option: $1" >&2; exit 2 ;;
@@ -77,8 +77,8 @@ case "$PROFILE" in
 esac
 
 case "$MODE" in
-  docker|kvm) ;;
-  *) echo "install.sh: invalid --mode '$MODE' (expected docker or kvm)" >&2; exit 2 ;;
+  docker) ;;
+  *) echo "install.sh: invalid --mode '$MODE' (expected docker)" >&2; exit 2 ;;
 esac
 
 echo "[aiagent-install] repo: $REPO_ROOT"

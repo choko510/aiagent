@@ -36,7 +36,7 @@ aiagent-md は **Python-first Backend**、**PostgreSQL + pgvector**、**Rust-onl
 
 - **プロセス別 DB ロール**: `api`（Tenant RLS 適用）、`runtime` / `checkpointer`、`model_gateway`、`tool_gateway`、`sentinel`、`relay` / `ops` がそれぞれ最小権限の DB ログインを使用。
 - **秘密情報の隔離**: Runtime Worker は LLM API キーや外部 OAuth トークンを保持せず、Model Gateway / Tool Gateway / Credential 層が代理使用する。
-- **実行隔離**: 生成コード・シェル実行は `aiagent-sandbox`（rlimit / namespace / Landlock / seccomp による隔離 Cell、DB・秘密情報なし）で実行する。Docker-First 本番では署名付きアテステーション（`/run/aiagent/attestation`）を検証し、レガシー 2VM KVM 構成では `/etc/aiagent/isolation.json` を検証する。
+- **実行隔離**: 生成コード・シェル実行は `aiagent-sandbox`（rlimit / namespace / Landlock / seccomp による隔離 Cell、DB・秘密情報なし）で実行する。Docker-First 本番では署名付きアテステーション（`/run/aiagent/attestation`）を検証する。
 
 ## 2. Backend パッケージ構成 (`backend/packages/`)
 

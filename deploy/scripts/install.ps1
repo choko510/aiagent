@@ -22,7 +22,7 @@ param(
     [ValidateSet("", "core-2g", "standard-4g", "expanded-8g")]
     [string]$Profile = "",
 
-    [ValidateSet("", "docker", "kvm")]
+    [ValidateSet("", "docker")]
     [string]$Mode = "",
 
     [string]$Project = "",

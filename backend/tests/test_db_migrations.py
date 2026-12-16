@@ -64,20 +64,34 @@ def test_failed_migration_rolls_back_atomically(pg: PgEnv, tmp_path: Path) -> No
 def test_upgrade_from_previous_version_and_unknown_future_refused(tmp_path: Path) -> None:
     env = make_database("aiagent_up")
     try:
-        # simulate down to empty then upgrade back to latest
-        migrate_dir = migrate.default_dir()
         import os
 
+        mig_dir = tmp_path / "m"
+        shutil.copytree(migrate.default_dir(), mig_dir)
+        next_ver = migrate.APP_SCHEMA_VERSION + 1
+        (mig_dir / f"{next_ver:04d}_test_incremental.up.sql").write_text(
+            "CREATE TABLE agent.incremental_test_v2 (id integer PRIMARY KEY);\n",
+            encoding="utf-8",
+        )
+        (mig_dir / f"{next_ver:04d}_test_incremental.down.sql").write_text(
+            "DROP TABLE IF EXISTS agent.incremental_test_v2;\n",
+            encoding="utf-8",
+        )
+
+        # Incremental upgrade from baseline (1 -> 2) and partial downgrade (2 -> 1)
+        assert migrate.up(env.owner, mig_dir) == [next_ver]
         os.environ["AIAGENT_ALLOW_DOWN"] = "1"
-        assert migrate.down(env.owner, 0) == list(range(migrate.APP_SCHEMA_VERSION, 0, -1))
-        assert migrate.up(env.owner) == list(range(1, migrate.APP_SCHEMA_VERSION + 1))
+        assert migrate.down(env.owner, migrate.APP_SCHEMA_VERSION, mig_dir) == [next_ver]
+        assert migrate.up(env.owner, mig_dir) == [next_ver]
+        assert migrate.down(env.owner, migrate.APP_SCHEMA_VERSION, mig_dir) == [next_ver]
+
         with connect(env.owner) as c:
             c.execute(
                 "INSERT INTO aiagent_meta.schema_migrations(version, checksum_sha256, name, app_min_reader,"
                 " app_min_writer) VALUES (99, repeat('a',64), 'future', 99, 99)"
             )
         with pytest.raises(migrate.MigrationError, match="unknown to this code"):
-            migrate.up(env.owner, migrate_dir)
+            migrate.up(env.owner, migrate.default_dir())
     finally:
         os.environ.pop("AIAGENT_ALLOW_DOWN", None)
         drop_database(env.name)

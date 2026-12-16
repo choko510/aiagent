@@ -1,12 +1,7 @@
 # Exclude non-runtime files from Docker build context (D3-F)
 .git
 .github
-.premerge
 docs/
-audit/
-conformance/
-governance/
-prompts/
 web/node_modules
 web/.vite
 client-ui-rs/target
