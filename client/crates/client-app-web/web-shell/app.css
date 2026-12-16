@@ -78,6 +78,10 @@
   box-sizing: border-box;
 }
 
+[hidden] {
+  display: none !important;
+}
+
 html,
 body {
   margin: 0;
@@ -221,7 +225,7 @@ body {
 
 /* Discord-style Left Vertical Space Rail (always left-vertical on all form factors) */
 .v8-rail {
-  width: 68px;
+  width: 80px;
   flex-shrink: 0;
   background: var(--color-rail);
   border-right: 1px solid var(--color-border);
@@ -242,14 +246,18 @@ body {
 }
 
 .v8-rail-btn {
-  width: 52px;
+  width: 66px;
   min-height: 40px;
+  padding: 4px 3px;
   border: 1px solid var(--color-border);
   border-radius: var(--radius-space-idle, 14px);
   background: var(--color-surface);
   color: var(--color-text);
-  font-size: 11px;
+  font-size: 10.5px;
   font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
   cursor: pointer;
 }
 
@@ -281,8 +289,8 @@ body {
   position: fixed;
   top: 44px;
   bottom: 0;
-  left: 68px;
-  width: min(260px, calc(100vw - 68px));
+  left: 80px;
+  width: min(260px, calc(100vw - 80px));
   z-index: 40;
   box-shadow: 6px 0 24px rgba(0, 0, 0, 0.35);
 }
@@ -291,8 +299,8 @@ body {
   position: fixed;
   top: 44px;
   bottom: 0;
-  left: 68px;
-  width: min(280px, calc(100vw - 68px));
+  left: 80px;
+  width: min(280px, calc(100vw - 80px));
   z-index: 50;
   background: var(--color-elevated);
   border-right: 1px solid var(--color-border);
@@ -478,7 +486,7 @@ body {
   top: 44px;
   right: 0;
   bottom: 0;
-  width: min(360px, calc(100vw - 68px));
+  width: min(360px, calc(100vw - 80px));
   z-index: 45;
   box-shadow: -6px 0 24px rgba(0, 0, 0, 0.35);
 }
@@ -607,8 +615,10 @@ a:focus-visible {
 .v8-toolbar { display: flex; flex-wrap: wrap; gap: 8px; margin: 8px 0; }
 .v8-kv-list { display: grid; grid-template-columns: max-content 1fr; gap: 6px 16px; }
 .v8-json-preview { max-height: 360px; overflow: auto; padding: 10px; border-radius: 6px; background: var(--elevated, #141418); font-size: 12px; white-space: pre-wrap; }
-.v8-inline-form { display: flex; flex-wrap: wrap; gap: 8px; margin: 8px 0; max-width: 100%; }
+.v8-inline-form { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 8px 0; max-width: 100%; }
 .v8-inline-form input, .v8-inline-form select, .v8-inline-form textarea { min-width: 0; max-width: 100%; flex: 1 1 140px; }
+.v8-channels .v8-inline-form { flex-direction: column; align-items: stretch; }
+.v8-channels .v8-inline-form input { flex: 0 0 auto; height: 34px; }
 .v8-root, .v8-body, .v8-main, .v8-section-panel, .v8-workspace-hub, .v8-workspace-content, .v8-panel, .v8-detail-card { min-width: 0; max-width: 100%; }
 html, body { overflow-x: clip; }
 .v8-kv-list { overflow-wrap: anywhere; }

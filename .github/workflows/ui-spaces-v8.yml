@@ -31,10 +31,8 @@ env:
     -p client-theme
     -p client-core
     -p client-view-model
-    -p client-render-egui
     -p client-transport
     -p client-runtime
-    -p client-app-desktop
     -p client-app-web
     -p client-mobile-shell
     -p client-app-android
@@ -63,8 +61,8 @@ jobs:
       - name: Rust/WASM Clippy check
         run: cargo clippy --target wasm32-unknown-unknown -p client-app-web -p client-mobile-shell --manifest-path client/Cargo.toml -- -D warnings
 
-  rust-egui-client:
-    name: Rust egui 12 UI crates test, clippy & Linux build check
+  rust-ui-client:
+    name: Rust 10 UI crates test, clippy & release check
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -77,15 +75,15 @@ jobs:
           workspaces: client
           shared-key: ui-spaces-v8-linux
           cache-on-failure: true
-      - name: Cargo 12 UI crates test
+      - name: Cargo 10 UI crates test
         run: cargo test ${{ env.UI_CRATES_ARGS }} --locked --manifest-path client/Cargo.toml
-      - name: Cargo 12 UI crates clippy
+      - name: Cargo 10 UI crates clippy
         run: cargo clippy ${{ env.UI_CRATES_ARGS }} --all-targets --locked --manifest-path client/Cargo.toml -- -D warnings
       - name: Cargo release check/build
-        run: cargo check --release --locked -p client-app-desktop --manifest-path client/Cargo.toml
+        run: cargo check --release --locked -p client-runtime -p client-app-web --manifest-path client/Cargo.toml
 
-  rust-egui-windows-smoke:
-    name: Rust egui Windows release & unified packaging smoke
+  rust-tauri-windows-smoke:
+    name: Rust Tauri Windows release & unified packaging smoke
     if: github.event_name != 'pull_request'
     runs-on: windows-latest
     timeout-minutes: 25
@@ -94,15 +92,26 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy
+          targets: wasm32-unknown-unknown
       - uses: Swatinem/rust-cache@v2
         with:
-          workspaces: client
+          workspaces: |
+            client
+            client/tauri
           shared-key: ui-spaces-v8-windows
           cache-on-failure: true
+      - name: Cache wasm-bindgen-cli 0.2.130
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/wasm-bindgen-0.2.130
+          key: wasm-bindgen-0.2.130-${{ runner.os }}-${{ runner.arch }}
       - name: Cargo workspace test (Windows)
         run: cargo test --workspace --locked --manifest-path client/Cargo.toml
       - name: Cargo workspace clippy (Windows)
         run: cargo clippy --workspace --all-targets --locked --manifest-path client/Cargo.toml -- -D warnings
+      - name: Build Web/WASM bundle for Tauri v2
+        shell: bash
+        run: ./client/scripts/ci-build-tauri-web-dist.sh
       - name: Cargo release / Unified Windows package smoke
         shell: pwsh
         run: |

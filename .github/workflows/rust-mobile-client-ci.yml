@@ -82,10 +82,8 @@ env:
     -p client-theme
     -p client-core
     -p client-view-model
-    -p client-render-egui
     -p client-transport
     -p client-runtime
-    -p client-app-desktop
     -p client-app-web
     -p client-mobile-shell
     -p client-app-android
@@ -112,14 +110,14 @@ jobs:
       - name: Verify platform dependency isolation (zero Windows device crate leakage)
         working-directory: .
         run: python3 client/scripts/verify-platform-isolation.py
-      - name: Run 12 UI crate tests (default strict HTTPS features)
+      - name: Run 10 UI crate tests (default strict HTTPS features)
         run: cargo test ${{ env.UI_CRATES_ARGS }} --locked
-      - name: Run 12 UI crate tests (loopback-http live transport tests)
-        run: cargo test ${{ env.UI_CRATES_ARGS }} --locked --features client-app-desktop/allow-loopback-http,client-runtime/allow-loopback-http,client-app-android/allow-loopback-http,client-app-ios/allow-loopback-http
-      - name: Clippy on 12 UI crates (strict -D warnings)
+      - name: Run 10 UI crate tests (loopback-http live transport tests)
+        run: cargo test ${{ env.UI_CRATES_ARGS }} --locked --features client-runtime/allow-loopback-http,client-app-android/allow-loopback-http,client-app-ios/allow-loopback-http
+      - name: Clippy on 10 UI crates (strict -D warnings)
         run: cargo clippy ${{ env.UI_CRATES_ARGS }} --all-targets --locked -- -D warnings
       - name: Release check (strict HTTPS fail-closed across desktop/runtime/mobile)
-        run: cargo check --release --locked -p client-runtime -p client-app-desktop -p client-app-android -p client-app-ios
+        run: cargo check --release --locked -p client-runtime -p client-app-android -p client-app-ios
       - name: Negative release check (allow-loopback-http must fail in release)
         run: |
           if cargo check --release --locked -p client-transport --features allow-loopback-http; then
@@ -573,9 +571,21 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
       - uses: Swatinem/rust-cache@v2
         with:
-          workspaces: client
+          workspaces: |
+            client
+            client/tauri
+      - name: Cache wasm-bindgen-cli 0.2.130
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/wasm-bindgen-0.2.130
+          key: wasm-bindgen-0.2.130-${{ runner.os }}-${{ runner.arch }}
+      - name: Build Web/WASM bundle for Tauri v2
+        shell: bash
+        run: ./client/scripts/ci-build-tauri-web-dist.sh
       - name: Build & package unified unsigned Windows portable zip + manifest + SBOM
         shell: pwsh
         run: ./client/scripts/package-windows.ps1
