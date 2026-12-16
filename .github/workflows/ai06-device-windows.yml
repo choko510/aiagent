@@ -4,6 +4,7 @@ on:
     paths:
       - 'client/windows/**'
       - 'client/tauri/**'
+      - 'client/crates/client-app-web/**'
       - 'client/contracts/**'
       - 'client/fixtures/**'
       - 'client/scripts/**'
@@ -16,6 +17,7 @@ on:
     paths:
       - 'client/windows/**'
       - 'client/tauri/**'
+      - 'client/crates/client-app-web/**'
       - 'client/contracts/**'
       - 'client/fixtures/**'
       - 'client/scripts/**'
@@ -127,24 +129,9 @@ jobs:
         with:
           path: ~/.cache/wasm-bindgen-0.2.130
           key: wasm-bindgen-0.2.130-${{ runner.os }}-${{ runner.arch }}
-      - name: Install wasm-bindgen-cli & build Web/WASM bundle for Tauri v2
+      - name: Build Web/WASM bundle for Tauri v2
         shell: bash
-        run: |
-          set -euo pipefail
-          mkdir -p "$HOME/.cache/wasm-bindgen-0.2.130"
-          if [ ! -f "$HOME/.cache/wasm-bindgen-0.2.130/wasm-bindgen.exe" ]; then
-            if curl -fsSL "https://github.com/wasm-bindgen/wasm-bindgen/releases/download/0.2.130/wasm-bindgen-0.2.130-x86_64-pc-windows-msvc.tar.gz" | tar -xz -C /tmp; then
-              mv /tmp/wasm-bindgen-0.2.130-x86_64-pc-windows-msvc/wasm-bindgen.exe "$HOME/.cache/wasm-bindgen-0.2.130/wasm-bindgen.exe"
-            else
-              cargo install --locked wasm-bindgen-cli --version 0.2.130 --root "$HOME/.cache/wasm-bindgen-0.2.130/cargo-root"
-              cp "$HOME/.cache/wasm-bindgen-0.2.130/cargo-root/bin/wasm-bindgen.exe" "$HOME/.cache/wasm-bindgen-0.2.130/wasm-bindgen.exe"
-            fi
-          fi
-          export PATH="$HOME/.cache/wasm-bindgen-0.2.130:$PATH"
-          wasm-bindgen --version
-          ./scripts/build-web-wasm.sh --out-dir ./tauri/dist
-          test -f ./tauri/dist/index.html
-          test -f ./tauri/dist/asset-manifest.json
+        run: ./scripts/ci-build-tauri-web-dist.sh
       - name: Unified Windows portable packaging (aiagent.exe + aiagent-device.exe + manifest + SBOM)
         shell: pwsh
         run: |

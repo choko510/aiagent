@@ -116,7 +116,13 @@ fn is_loopback_host(host: &str) -> bool {
     if h.eq_ignore_ascii_case("localhost") {
         return true;
     }
-    h.parse::<IpAddr>().is_ok_and(|ip| ip.is_loopback())
+    match h.parse::<IpAddr>() {
+        Ok(IpAddr::V4(v4)) => v4.is_loopback(),
+        Ok(IpAddr::V6(v6)) => {
+            v6.is_loopback() || v6.to_ipv4_mapped().is_some_and(|v4| v4.is_loopback())
+        }
+        Err(_) => false,
+    }
 }
 
 fn is_disallowed_ip(host: &str) -> bool {
@@ -127,6 +133,9 @@ fn is_disallowed_ip(host: &str) -> bool {
     match ip {
         IpAddr::V4(v4) => v4.is_unspecified() || v4.is_link_local() || v4.is_broadcast(),
         IpAddr::V6(v6) => {
+            if let Some(v4) = v6.to_ipv4_mapped() {
+                return v4.is_unspecified() || v4.is_link_local() || v4.is_broadcast();
+            }
             v6.is_unspecified() || (v6.segments()[0] & 0xffc0) == 0xfe80 // link-local fe80::/10
         }
     }
@@ -308,9 +317,13 @@ async fn handle_connection(stream: TcpStream, state: ProxyState) -> Result<(), S
         let mut total_header_bytes: usize = 0;
         let mut content_length: Option<usize> = None;
         let mut is_chunked = false;
+        let mut has_transfer_encoding = false;
         let mut is_ws_upgrade = false;
         let mut keep_alive = true;
         let mut bad_request = false;
+        let mut host_count: usize = 0;
+        let mut origin_count: usize = 0;
+        let mut sfs_count: usize = 0;
 
         loop {
             let line = match read_bounded_line(&mut reader, MAX_HEADER_BYTES, READ_TIMEOUT).await {
@@ -346,22 +359,42 @@ async fn handle_connection(stream: TcpStream, state: ProxyState) -> Result<(), S
                 .await;
                 return Ok(());
             }
-            let h = line.trim_end_matches(['\r', '\n']);
+            let h = line
+                .strip_suffix("\r\n")
+                .or_else(|| line.strip_suffix('\n'))
+                .unwrap_or(&line);
             if h.is_empty() {
                 break;
+            }
+            if h.contains('\r') || h.contains('\n') {
+                bad_request = true;
+                continue;
             }
             if let Some((k, v)) = h.split_once(':') {
                 let key = k.trim().to_string();
                 let val = v.trim().to_string();
-                if key.eq_ignore_ascii_case("content-length") {
-                    match val.parse::<usize>() {
-                        Ok(parsed_len) => content_length = Some(parsed_len),
-                        Err(_) => bad_request = true,
+                if key.is_empty() || key.chars().any(char::is_whitespace) {
+                    bad_request = true;
+                } else if key.eq_ignore_ascii_case("content-length") {
+                    if content_length.is_some() {
+                        bad_request = true;
+                    } else {
+                        match val.parse::<usize>() {
+                            Ok(parsed_len) => content_length = Some(parsed_len),
+                            Err(_) => bad_request = true,
+                        }
                     }
-                } else if key.eq_ignore_ascii_case("transfer-encoding")
-                    && val.to_ascii_lowercase().contains("chunked")
-                {
-                    is_chunked = true;
+                } else if key.eq_ignore_ascii_case("transfer-encoding") {
+                    has_transfer_encoding = true;
+                    if val.to_ascii_lowercase().contains("chunked") {
+                        is_chunked = true;
+                    }
+                } else if key.eq_ignore_ascii_case("host") {
+                    host_count += 1;
+                } else if key.eq_ignore_ascii_case("origin") {
+                    origin_count += 1;
+                } else if key.eq_ignore_ascii_case("sec-fetch-site") {
+                    sfs_count += 1;
                 } else if key.eq_ignore_ascii_case("upgrade")
                     && val.eq_ignore_ascii_case("websocket")
                 {
@@ -370,16 +403,23 @@ async fn handle_connection(stream: TcpStream, state: ProxyState) -> Result<(), S
                     keep_alive = false;
                 }
                 headers.push((key, val));
+            } else {
+                bad_request = true;
             }
         }
 
-        if bad_request {
+        if bad_request
+            || (has_transfer_encoding && content_length.is_some())
+            || host_count > 1
+            || origin_count > 1
+            || sfs_count > 1
+        {
             write_simple_response(
                 reader.get_mut(),
                 400,
                 "Bad Request",
                 "text/plain; charset=utf-8",
-                b"Invalid Content-Length",
+                b"Malformed or ambiguous HTTP headers",
                 false,
                 None,
                 None,
@@ -448,7 +488,17 @@ async fn handle_connection(stream: TcpStream, state: ProxyState) -> Result<(), S
                     return Ok(());
                 };
                 if sz == 0 {
-                    let _ = read_bounded_line(&mut reader, 1024, READ_TIMEOUT).await;
+                    for _ in 0..=MAX_HEADERS {
+                        match read_bounded_line(&mut reader, MAX_HEADER_BYTES, READ_TIMEOUT).await {
+                            Ok(Some(trailer))
+                                if trailer.trim_end_matches(['\r', '\n']).is_empty() =>
+                            {
+                                break;
+                            }
+                            Ok(Some(_)) => continue,
+                            _ => break,
+                        }
+                    }
                     break;
                 }
                 if body.len().saturating_add(sz) > MAX_REQUEST_BODY_BYTES {
@@ -626,7 +676,7 @@ async fn handle_connection(stream: TcpStream, state: ProxyState) -> Result<(), S
                 .await?;
             }
         } else if is_api_path(path_only) {
-            if is_mutating && !is_allowed_same_origin(&headers, &expected_origin, true) {
+            if !is_allowed_same_origin(&headers, &expected_origin, is_mutating) {
                 write_simple_response(
                     stream_mut,
                     403,
@@ -640,10 +690,13 @@ async fn handle_connection(stream: TcpStream, state: ProxyState) -> Result<(), S
                 .await?;
                 return Ok(());
             }
-            proxy_http_request(
+            let proxy_keep_alive = proxy_http_request(
                 stream_mut, &state, &method, &target, &headers, body, keep_alive,
             )
             .await?;
+            if !proxy_keep_alive {
+                break;
+            }
         } else {
             serve_static_asset(stream_mut, path_only, keep_alive, state.bound_port).await?;
         }
@@ -779,14 +832,26 @@ async fn write_simple_response(
 }
 
 fn rewrite_set_cookie_for_localhost(raw: &str) -> String {
+    let cookie_name = raw
+        .split(';')
+        .next()
+        .and_then(|pair| pair.split('=').next())
+        .map(str::trim)
+        .unwrap_or("");
+    let requires_secure_prefix =
+        cookie_name.starts_with("__Host-") || cookie_name.starts_with("__Secure-");
+
     let mut parts: Vec<String> = Vec::new();
     for seg in raw.split(';') {
         let s = seg.trim();
         let lower = s.to_ascii_lowercase();
-        if lower == "secure" || lower.starts_with("domain=") {
+        if lower.starts_with("domain=") {
             continue;
         }
-        if lower == "samesite=none" {
+        if lower == "secure" && !requires_secure_prefix {
+            continue;
+        }
+        if lower == "samesite=none" && !requires_secure_prefix {
             parts.push("SameSite=Lax".to_string());
             continue;
         }
@@ -803,7 +868,7 @@ async fn proxy_http_request(
     headers: &[(String, String)],
     body: Vec<u8>,
     keep_alive: bool,
-) -> Result<(), String> {
+) -> Result<bool, String> {
     let base = state.get_server_url().await;
     let url = format!("{base}{target}");
     let req_method = reqwest::Method::from_bytes(method.as_bytes()).unwrap_or(reqwest::Method::GET);
@@ -841,17 +906,18 @@ async fn proxy_http_request(
                 "message": format!("サーバー ({base}) に接続できません: {err}")
             })
             .to_string();
-            return write_simple_response(
+            write_simple_response(
                 stream,
                 502,
                 "Bad Gateway",
                 "application/json; charset=utf-8",
                 msg.as_bytes(),
-                keep_alive,
+                false,
                 None,
                 None,
             )
-            .await;
+            .await?;
+            return Ok(false);
         }
     };
 
@@ -912,7 +978,7 @@ async fn proxy_http_request(
         match resp.chunk().await {
             Ok(Some(chunk)) => {
                 if full_body.len().saturating_add(chunk.len()) > MAX_RESPONSE_BODY_BYTES {
-                    return write_simple_response(
+                    write_simple_response(
                         stream,
                         502,
                         "Bad Gateway",
@@ -922,7 +988,8 @@ async fn proxy_http_request(
                         None,
                         None,
                     )
-                    .await;
+                    .await?;
+                    return Ok(false);
                 }
                 full_body.extend_from_slice(&chunk);
             }
@@ -933,7 +1000,7 @@ async fn proxy_http_request(
                     "message": format!("アップストリーム応答の読み取りに失敗しました: {err}")
                 })
                 .to_string();
-                return write_simple_response(
+                write_simple_response(
                     stream,
                     502,
                     "Bad Gateway",
@@ -943,7 +1010,8 @@ async fn proxy_http_request(
                     None,
                     None,
                 )
-                .await;
+                .await?;
+                return Ok(false);
             }
         }
     }
@@ -962,7 +1030,7 @@ async fn proxy_http_request(
         .await
         .map_err(|e| e.to_string())?;
     stream.flush().await.map_err(|e| e.to_string())?;
-    Ok(())
+    Ok(keep_alive)
 }
 
 fn build_ws_upgrade_request(
@@ -1058,7 +1126,8 @@ async fn handle_ws_tunnel(
         .with_root_certificates(root_store)
         .with_no_client_auth();
         let connector = tokio_rustls::TlsConnector::from(Arc::new(tls_config));
-        let server_name = rustls_pki_types::ServerName::try_from(host.clone())
+        let tls_host = host.trim_matches(|c| c == '[' || c == ']').to_string();
+        let server_name = rustls_pki_types::ServerName::try_from(tls_host)
             .map_err(|_| format!("Invalid TLS server name: {host}"))?;
         let tls_stream = timeout(
             UPSTREAM_CONNECT_TIMEOUT,
@@ -1088,6 +1157,8 @@ mod tests {
         assert!(validate_server_url_with_policy("https://example.com/api", true).is_err());
         assert!(validate_server_url_with_policy("https://example.com?a=1", true).is_err());
         assert!(validate_server_url_with_policy("http://169.254.169.254", false).is_err());
+        assert!(validate_server_url_with_policy("https://[::ffff:169.254.169.254]", true).is_err());
+        assert!(validate_server_url_with_policy("http://[::ffff:0.0.0.0]:8080", false).is_err());
         assert!(validate_server_url_with_policy("http://0.0.0.0:8080", false).is_err());
         assert!(validate_server_url_with_policy("file:///etc/passwd", false).is_err());
     }
@@ -1111,6 +1182,11 @@ mod tests {
         assert!(!out.contains("Domain="));
         assert!(out.contains("SameSite=Lax"));
         assert!(out.contains("HttpOnly"));
+
+        let host_cookie = "__Host-session=xyz; Path=/; HttpOnly; Secure; SameSite=None";
+        let host_out = rewrite_set_cookie_for_localhost(host_cookie);
+        assert!(host_out.contains("Secure"));
+        assert!(host_out.contains("SameSite=None"));
     }
 
     #[test]

@@ -219,10 +219,6 @@ $ManifestObj = [ordered]@{
             protocol_version = $IpcProtocolVersion
             transport        = "windows_named_pipe_owner_sid_dacl"
         }
-        gui_bridge = [ordered]@{
-            crate   = "client-device-bridge"
-            version = $BridgeCrateVersion
-        }
     }
     compatibility        = [ordered]@{
         gui_version_pin      = $GuiVersion

@@ -24,15 +24,15 @@ case "$MODE" in
     ;;
   macos)
     echo "[unified-tauri] 2. Building macOS bundle (run on macOS)..."
-    (cd "$TAURI_DIR" && cargo tauri build)
+    (cd "$TAURI_DIR" && cargo tauri build -- --locked)
     ;;
   android)
     echo "[unified-tauri] 2. Building Android APK (requires cargo-tauri & Android SDK/NDK)..."
-    (cd "$TAURI_DIR" && cargo tauri android build)
+    (cd "$TAURI_DIR" && cargo tauri android build -- --locked)
     ;;
   ios)
     echo "[unified-tauri] 2. Building iOS IPA (requires macOS + Xcode)..."
-    (cd "$TAURI_DIR" && cargo tauri ios build)
+    (cd "$TAURI_DIR" && cargo tauri ios build -- --locked)
     ;;
   *)
     echo "Usage: $0 [windows|windows-msvc|windows-gnu|linux|macos|android|ios]"

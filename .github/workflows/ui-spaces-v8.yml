@@ -92,15 +92,26 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy
+          targets: wasm32-unknown-unknown
       - uses: Swatinem/rust-cache@v2
         with:
-          workspaces: client
+          workspaces: |
+            client
+            client/tauri
           shared-key: ui-spaces-v8-windows
           cache-on-failure: true
+      - name: Cache wasm-bindgen-cli 0.2.130
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/wasm-bindgen-0.2.130
+          key: wasm-bindgen-0.2.130-${{ runner.os }}-${{ runner.arch }}
       - name: Cargo workspace test (Windows)
         run: cargo test --workspace --locked --manifest-path client/Cargo.toml
       - name: Cargo workspace clippy (Windows)
         run: cargo clippy --workspace --all-targets --locked --manifest-path client/Cargo.toml -- -D warnings
+      - name: Build Web/WASM bundle for Tauri v2
+        shell: bash
+        run: ./client/scripts/ci-build-tauri-web-dist.sh
       - name: Cargo release / Unified Windows package smoke
         shell: pwsh
         run: |

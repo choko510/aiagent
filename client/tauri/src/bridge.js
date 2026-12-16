@@ -3,6 +3,9 @@
   window.__AIAGENT_TAURI_BRIDGE__ = true;
 
   const BRIDGE_TOKEN = window.__AIAGENT_TAURI_BRIDGE_TOKEN__ || "";
+  try {
+    delete window.__AIAGENT_TAURI_BRIDGE_TOKEN__;
+  } catch (_) {}
   let currentServerUrl = "http://127.0.0.1:8080";
   let syncedServerUrl = currentServerUrl;
   let submittingAfterSync = false;
