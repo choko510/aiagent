@@ -471,6 +471,14 @@ impl DeviceIpcServer {
         Ok(())
     }
 
+    /// Runs the full ordered shutdown sequence when the launching unified GUI process exits.
+    pub fn shutdown_on_parent_exit(&self) -> Result<(), ServiceError> {
+        let res = self
+            .execute_ordered_shutdown(RuntimeLifecycleState::StoppedConfirmed, "parent_ui_exited");
+        self.trigger_shutdown();
+        res
+    }
+
     /// Builds an authoritative `DeviceStatusSnapshot` reflecting current `DeviceService`,
     /// `LifecycleManager`, `LeaseManager`, typed `IpcIdentityBinding`, pending UNKNOWN ops,
     /// and audit log state.
