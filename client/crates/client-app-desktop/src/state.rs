@@ -809,7 +809,10 @@ impl DesktopAppState {
                     self.studio_v2.apply_server_error(&message);
                     self.platform_v2_shell.sync_from_controller(&self.studio_v2);
                 }
-                if matches!(context.as_str(), "sync" | "connect" | "login_sync") {
+                if matches!(
+                    context.as_str(),
+                    "sync" | "connect" | "login_sync" | "restore_session" | "restore_session_store"
+                ) {
                     self.live_sync_pending = false;
                     self.clear_live_projection_on_failure();
                     self.shell_state.auth_status = AuthStatus::NeedsReauth {
