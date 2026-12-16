@@ -207,7 +207,7 @@ class ConnectorToolExecutor:
         provider_id = str(args.get("providerId") or "")
         operation_id = str(args.get("operationId") or "")
         op_args = dict(args.get("arguments") or {})
-        eff_pid = None if provider_id == _X_V2_PROVIDER_ID else (provider_id or None)
+        eff_pid = provider_id or None
         allowed, reason = connector_availability_decision(profile=config.profile(), provider_id=eff_pid)
         if not allowed:
             raise ExecutorFailed(reason)
@@ -379,11 +379,20 @@ class ConnectorToolExecutor:
             ),
             untrusted_data=True,
         )
-        return obs.to_wire()
+        wire = obs.to_wire()
+        ev_ids: list[str] = []
+        if obs.evidence.canonical_evidence_id:
+            ev_ids.append(obs.evidence.canonical_evidence_id)
+        for ref in x_res.evidence_refs:
+            ref_s = str(ref)
+            if ref_s and ref_s not in ev_ids:
+                ev_ids.append(ref_s)
+        wire["evidence_ids"] = ev_ids
+        return wire
 
     async def execute(self, effect_key: str, args: dict[str, Any], permit: str | None) -> dict[str, Any]:
         provider_id = str(args["providerId"])
-        eff_pid = None if provider_id == _X_V2_PROVIDER_ID else (provider_id or None)
+        eff_pid = provider_id or None
         allowed, reason = connector_availability_decision(profile=config.profile(), provider_id=eff_pid)
         if not allowed:
             raise ExecutorFailed(reason)
@@ -505,7 +514,9 @@ class ConnectorToolExecutor:
             )
             if obs.status == "uncertain":
                 raise ExecutorUnknown(obs.error_code or "CONNECTOR_OUTCOME_UNKNOWN")
-            return obs.to_wire()
+            wire = obs.to_wire()
+            wire["evidence_ids"] = [obs.evidence.canonical_evidence_id] if obs.evidence.canonical_evidence_id else []
+            return wire
         except CredentialAccessError as exc:
             raise ExecutorFailed(exc.code) from exc
         except ConnectorError as exc:

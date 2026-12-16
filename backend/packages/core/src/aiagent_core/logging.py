@@ -16,8 +16,9 @@ from typing import Any
 _SECRET_PATTERNS = [
     re.compile(r"sk-[A-Za-z0-9_-]{8,}"),
     re.compile(r"(?i)bearer\s+[A-Za-z0-9._~+/=-]{8,}"),
-    re.compile(r"(?i)(api[_-]?key|password|secret|token|cookie)(\"?\s*[:=]\s*\"?)[^\s\",}]{4,}"),
+    re.compile(r"(?i)(api[_-]?key|password|secret|token|cookie)(\"?\s*[:=]\s*\"?)[^\s\",}&]{4,}"),
     re.compile(r"postgres(?:ql)?://[^:@/\s]+:[^@/\s]+@"),
+    re.compile(r"(?i)([?&](?:code|state|access_token|refresh_token))(=)[^&\s\"'<>]+"),
 ]
 _registered: set[str] = set()
 

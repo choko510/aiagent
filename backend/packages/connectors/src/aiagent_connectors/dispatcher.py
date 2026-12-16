@@ -695,8 +695,9 @@ class ConnectorDispatcher:
                 http_status=503,
             )
 
+        norm_pid = effective_manifest.provider_id.strip().lower()
         need_prod_gate = eff_profile == "production" or (
-            effective_manifest.provider_id.strip().lower() in {"x_v2", "x_research"} and op.risk_class != "read"
+            (norm_pid in {"x_v2", "x_research"} or norm_pid.startswith("x_v2")) and op.risk_class != "read"
         )
         comp_not_expired = False
         if need_prod_gate:
@@ -1161,6 +1162,7 @@ class ConnectorDispatcher:
                 raw_body=last_raw_body,
                 task_id=ctx.task_id,
                 run_id=ctx.run_id,
+                goal_revision=ctx.goal_revision,
             )
             obs = obs.model_copy(
                 update={
@@ -1260,9 +1262,12 @@ class ConnectorDispatcher:
                     target_path=send_path,
                     body_sha256=body_sha,
                 )
+                # R16-05: When auth_query mutates target_path (send_path != cur_path), issue a fresh
+                # Permit bound to send_path via permit_issuer rather than reusing an un-authed initial_permit.
+                eff_initial_permit = None if (auth_query and permit_issuer is not None) else initial_permit
                 permit, permit_used = await _issue_permit(
                     dest=dest,
-                    initial_permit=initial_permit,
+                    initial_permit=eff_initial_permit,
                     initial_permit_used=permit_used,
                     permit_issuer=permit_issuer,
                 )
@@ -1468,6 +1473,19 @@ class ConnectorDispatcher:
 
                 if resp.status == 429:
                     retry_after = parse_retry_after_s(resp.header("retry-after"), cap_s=op.rate_limit.retry_after_cap_s)
+                    if retry_after is None and manifest.provider_id in {"amazon_keepa", "keepa"} and resp.body:
+                        try:
+                            from .keepa_provider import extract_keepa_retry_after_s
+
+                            parsed_429 = json.loads(resp.body.decode("utf-8", "replace"))
+                            if isinstance(parsed_429, dict):
+                                retry_after = extract_keepa_retry_after_s(
+                                    parsed_429,
+                                    headers=dict(resp.headers),
+                                    cap_s=op.rate_limit.retry_after_cap_s,
+                                )
+                        except Exception:
+                            retry_after = None
                     delay = (
                         retry_after
                         if retry_after is not None

@@ -65,6 +65,7 @@ def record_connector_evidence(
     raw_body: bytes | None = None,
     task_id: str | None = None,
     run_id: str | None = None,
+    goal_revision: int | None = None,
     parser_version: str | None = None,
 ) -> ConnectorEvidenceReceipt:
     """Persist a connector observation & evidence record into CAMP-G CanonicalEvidenceStore."""
@@ -119,6 +120,25 @@ def record_connector_evidence(
     if bounded_snippet is not None:
         obs_payload["rawSnippetRedacted"] = bounded_snippet
 
+    obs_provenance: dict[str, Any] = {
+        "providerId": manifest.provider_id,
+        "manifestVersion": manifest.version,
+        "manifestDigest": manifest.release_digest,
+        "parserVersion": eff_parser_version,
+        "sourceUrl": safe_url,
+        "retentionPolicy": retention,
+        "encryptedSource": True,
+    }
+    if goal_revision is not None:
+        obs_provenance["goalRevision"] = int(goal_revision)
+
+    locator_json: dict[str, Any] = {
+        "providerId": manifest.provider_id,
+        "operationId": op.operation_id,
+        "sourceUrl": safe_url,
+        "rawRef": observation.evidence.raw_ref,
+    }
+
     canon_obs = CanonicalObservationV1(
         observation_id=obs_id,
         tenant_id=scope.tenant_id,
@@ -129,16 +149,9 @@ def record_connector_evidence(
         content_hash=raw_digest,
         parser_version=eff_parser_version,
         observation_type="structured_metric",
+        locator_json=locator_json,
         payload_json=obs_payload,
-        provenance_json={
-            "providerId": manifest.provider_id,
-            "manifestVersion": manifest.version,
-            "manifestDigest": manifest.release_digest,
-            "parserVersion": eff_parser_version,
-            "sourceUrl": safe_url,
-            "retentionPolicy": retention,
-            "encryptedSource": True,
-        },
+        provenance_json=obs_provenance,
         observed_at=observation.fetched_at,
         fetched_at=observation.fetched_at,
         access_authority="owner_private",
@@ -179,6 +192,7 @@ def record_connector_evidence(
             "retentionPolicy": retention,
             "rawRetained": raw_retained,
             "trustLevel": "external_unverified",
+            **({"goalRevision": int(goal_revision)} if goal_revision is not None else {}),
         },
         observed_at=observation.fetched_at,
         access_authority="owner_private",

@@ -144,6 +144,16 @@ END $$;
 
 -- Wave 3 privacy erasure parity: allow aiagent_api INSERT on erasure ledger ONLY during active privacy_erasure
 GRANT INSERT ON agent.connector_quota_erasure_ledger TO aiagent_api;
+DROP POLICY IF EXISTS connector_quota_erasure_ledger_api_erasure_insert_perm ON agent.connector_quota_erasure_ledger;
+CREATE POLICY connector_quota_erasure_ledger_api_erasure_insert_perm
+    ON agent.connector_quota_erasure_ledger
+    AS PERMISSIVE
+    FOR INSERT
+    TO aiagent_api
+    WITH CHECK (
+        tenant_id::text = current_setting('aiagent.tenant_id', true)
+        AND current_setting('aiagent.privacy_erasure', true) = '1'
+    );
 DROP POLICY IF EXISTS connector_quota_erasure_ledger_api_erasure_insert ON agent.connector_quota_erasure_ledger;
 CREATE POLICY connector_quota_erasure_ledger_api_erasure_insert
     ON agent.connector_quota_erasure_ledger
@@ -151,3 +161,38 @@ CREATE POLICY connector_quota_erasure_ledger_api_erasure_insert
     FOR INSERT
     TO aiagent_api
     WITH CHECK (current_setting('aiagent.privacy_erasure', true) = '1');
+
+-- R16-04: Grant SELECT + tenant-scoped RLS on privacy_jobs & privacy_erasure_tombstones to aiagent_tool_gateway and aiagent_relay
+DO $$
+BEGIN
+  IF to_regclass('agent.privacy_jobs') IS NOT NULL THEN
+    IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'aiagent_tool_gateway') THEN
+      GRANT SELECT ON agent.privacy_jobs TO aiagent_tool_gateway;
+    END IF;
+    IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'aiagent_relay') THEN
+      GRANT SELECT ON agent.privacy_jobs TO aiagent_relay;
+    END IF;
+    DROP POLICY IF EXISTS privacy_jobs_gateway_relay_select ON agent.privacy_jobs;
+    CREATE POLICY privacy_jobs_gateway_relay_select
+        ON agent.privacy_jobs
+        AS PERMISSIVE
+        FOR SELECT
+        TO aiagent_tool_gateway, aiagent_relay
+        USING (tenant_id = NULLIF(current_setting('aiagent.tenant_id', true), '')::uuid);
+  END IF;
+  IF to_regclass('agent.privacy_erasure_tombstones') IS NOT NULL THEN
+    IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'aiagent_tool_gateway') THEN
+      GRANT SELECT ON agent.privacy_erasure_tombstones TO aiagent_tool_gateway;
+    END IF;
+    IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'aiagent_relay') THEN
+      GRANT SELECT ON agent.privacy_erasure_tombstones TO aiagent_relay;
+    END IF;
+    DROP POLICY IF EXISTS privacy_erasure_tombstones_gateway_relay_select ON agent.privacy_erasure_tombstones;
+    CREATE POLICY privacy_erasure_tombstones_gateway_relay_select
+        ON agent.privacy_erasure_tombstones
+        AS PERMISSIVE
+        FOR SELECT
+        TO aiagent_tool_gateway, aiagent_relay
+        USING (tenant_id = NULLIF(current_setting('aiagent.tenant_id', true), '')::uuid);
+  END IF;
+END $$;

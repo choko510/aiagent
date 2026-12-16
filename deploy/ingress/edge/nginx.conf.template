@@ -83,6 +83,31 @@ server {
         proxy_send_timeout 300s;
     }
 
+    # Suppress access logging for OAuth callbacks carrying authorization codes/state in query strings (R16-07)
+    location ~ ^/v1/connectors/(?:providers/)?[^/]+/oauth/callback$ {
+        access_log off;
+
+        set $api_upstream "${AIAGENT_API_UPSTREAM}";
+        proxy_pass $api_upstream;
+
+        proxy_http_version 1.1;
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection $connection_upgrade;
+        proxy_set_header Sec-WebSocket-Protocol $http_sec_websocket_protocol;
+
+        proxy_set_header Host $http_host;
+        proxy_set_header X-Forwarded-For $aiagent_effective_xff;
+        proxy_set_header X-Forwarded-Proto $aiagent_effective_proto;
+        proxy_set_header X-Forwarded-Host $aiagent_effective_xfh;
+        proxy_set_header Forwarded "";
+
+        proxy_buffering off;
+        proxy_cache off;
+        proxy_request_buffering off;
+        proxy_read_timeout 300s;
+        proxy_send_timeout 300s;
+    }
+
     # Main API, Web UI, SSE streams, and Browser Observe WebSockets
     location / {
         set $api_upstream "${AIAGENT_API_UPSTREAM}";

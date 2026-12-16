@@ -939,18 +939,46 @@ async def test_r16_05_canonical_evidence_integration_and_secret_redaction_pg15()
                 (obs.evidence.canonical_evidence_id,),
             ).fetchone()
             obs_row = c.execute(
-                "SELECT observation_id, payload_json FROM agent.canonical_observations WHERE observation_id=%s",
+                "SELECT observation_id, payload_json, locator_json, provenance_json FROM agent.canonical_observations WHERE observation_id=%s",
                 (obs.evidence.canonical_observation_id,),
             ).fetchone()
         assert ev_row is not None
         assert ev_row["verification_status"] == "unverified"
         assert obs_row is not None
-        payload_json = obs_row["payload_json"]
+        # Verify encrypted-at-rest storage when ConnectorService has crypto keys
+        raw_payload_json = obs_row["payload_json"]
+        assert (
+            raw_payload_json.get("_enc") == "aes-256-gcm-v1"
+            and "ct" in raw_payload_json
+            and "nonce" in raw_payload_json
+        )
+        assert "AMZ_TOP_SECRET_TOKEN_777" not in json.dumps(raw_payload_json)
+        assert "AMZ_TOP_SECRET_TOKEN_777" not in json.dumps(ev_row["provenance_json"])
+        assert obs_row["locator_json"]["providerId"] == "amazon_creators"
+        assert obs_row["locator_json"]["operationId"] == "search_items"
+        assert ev_row["provenance_json"].get("goalRevision") == 1
+
+        # Verify result_verifier decryption via CanonicalEvidenceStore
+        from aiagent_core.evidence import EvidenceAuthorityScope
+
+        verifier_scope = EvidenceAuthorityScope(
+            tenant_id=scope.tenant_id,
+            owner_id=scope.owner_user_id,
+            workspace_id=scope.workspace_id,
+            caller_role="result_verifier",
+        )
+        decrypted_obs = svc.evidence_store.get_observation(
+            scope.tenant_id,
+            obs.evidence.canonical_observation_id,
+            authority=verifier_scope,
+            decrypt=True,
+        )
+        assert decrypted_obs is not None
+        payload_json = decrypted_obs.payload_json
         assert payload_json["retentionPolicy"] == "digest_only"
         assert payload_json["rawRetained"] is False
         assert "rawSnippetRedacted" not in payload_json
         assert "AMZ_TOP_SECRET_TOKEN_777" not in json.dumps(payload_json)
-        assert "AMZ_TOP_SECRET_TOKEN_777" not in json.dumps(ev_row["provenance_json"])
     finally:
         server.shutdown()
         db.close()

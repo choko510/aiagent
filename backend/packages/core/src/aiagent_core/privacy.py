@@ -5120,20 +5120,25 @@ class PrivacyService:
                     (tenant_id, erased_artifact_ids),
                 )
 
-        # Preserve minimal non-PII quota consumption totals via unified PostgresConnectorQuotaLedger authority (R17-04)
+        # Preserve minimal non-PII quota consumption totals via unified PostgresConnectorQuotaLedger authority (R16-04 / R17-04)
         if (
             (only_stores is None or "pg_connector_credentials" in only_stores)
-            and subject_type == "user"
+            and subject_type in ("user", "workspace", "tenant")
             and _can_query_table(conn, "agent.connector_quota_reservations", "DELETE")
             and _can_query_table(conn, "agent.connector_quota_erasure_ledger", "INSERT")
         ):
             from aiagent_connectors.quota import PostgresConnectorQuotaLedger
 
-            PostgresConnectorQuotaLedger.erase_user_reservations_in_tx(
-                conn,
-                tenant_id=tenant_id,
-                owner_user_id=subject_id,
-            )
+            conn.execute("SELECT set_config('aiagent.privacy_erasure', '1', true)")
+            try:
+                PostgresConnectorQuotaLedger.erase_subject_reservations_in_tx(
+                    conn,
+                    tenant_id=tenant_id,
+                    subject_type=subject_type,
+                    subject_id=subject_id,
+                )
+            finally:
+                conn.execute("SELECT set_config('aiagent.privacy_erasure', '0', true)")
 
         revoked_memories: list[tuple[str, str, str, int]] = []
         task_rows: list[Row] = []
