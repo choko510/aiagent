@@ -1038,6 +1038,8 @@ def test_aut_t04_published_at_none_past_future_out_of_order_and_price_role_guard
 def test_aut_t05_resource_pressure_refuses_new_claims_and_surfaces_degraded_health(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    monkeypatch.delenv("AIAGENT_RESOURCE_PROFILE", raising=False)
+    monkeypatch.delenv("AIAGENT_UNLOCK_ALL", raising=False)
     monkeypatch.setenv("AIAGENT_PROFILE", "development")
     monkeypatch.setenv("AIAGENT_WATCH_AUTO_DISPATCH_ENABLED", "1")
     monkeypatch.setenv("AIAGENT_EVENT_INGESTION_ENABLED", "1")

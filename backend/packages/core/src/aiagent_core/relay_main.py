@@ -74,10 +74,22 @@ def _build_optional_runners(
                 PostgresEventIngestionStore,
                 load_secret_ring_from_env,
             )
-            from aiagent_event_ingestion.contracts import event_ingestion_availability_decision
+            from aiagent_event_ingestion.contracts import (
+                EventUnavailableError,
+                event_ingestion_availability_decision,
+            )
 
             if event_ingestion_availability_decision(profile=prof)[0]:
-                ring = load_secret_ring_from_env(profile=prof)
+                try:
+                    ring = load_secret_ring_from_env(profile=prof)
+                except EventUnavailableError as exc:
+                    log(
+                        logger,
+                        logging.WARNING,
+                        "event worker supervisor skipped: secret ring unavailable",
+                        reason=str(exc),
+                    )
+                    return watch_runner, None
                 store = PostgresEventIngestionStore(db, key_ring=ring)
                 _relay_x_mon_box: list[Any] = []
 

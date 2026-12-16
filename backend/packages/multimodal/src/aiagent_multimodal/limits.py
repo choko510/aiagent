@@ -68,12 +68,11 @@ def mmi_availability_decision(
     (`OK_ASR_WORKER_ONLY`) NEVER unlocks general non-audio/video multimodal parsing.
     """
     eff_env = env if env is not None else os.environ
-    if (
+    _unlock_all = (
         str(eff_env.get("AIAGENT_UNLOCK_ALL") or "").strip().lower() in {"1", "true", "yes", "on"}
         if str(eff_env.get("AIAGENT_UNLOCK_ALL") or "").strip() != ""
         else "PYTEST_CURRENT_TEST" not in os.environ
-    ):
-        return True, "OK_UNLOCK_ALL"
+    )
     eff_profile = (profile if profile is not None else eff_env.get("AIAGENT_PROFILE", "production")).strip().lower()
     if eff_profile == "production":
         isolated_parser_ok = False
@@ -108,6 +107,8 @@ def mmi_availability_decision(
                 )
         asr_ok = asr_worker_production_ready(require_rpc_secret=require_worker_rpc_secret, env=eff_env)
         if not isolated_parser_ok and not asr_ok:
+            if _unlock_all:
+                return True, "OK_UNLOCK_ALL"
             return False, "MMI_PRODUCTION_DISABLED"
         if tool_enabled is False:
             return False, "MMI_TOOL_DISABLED"
