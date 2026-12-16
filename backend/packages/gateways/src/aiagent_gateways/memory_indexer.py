@@ -320,8 +320,10 @@ def run_postgres_index_batch(
         ) -> tuple[float, ...]:
             if provider is None:
                 raise SafeStop("EMBEDDING_PROVIDER_UNAVAILABLE")
-            if config.profile() == "production" and (
-                provider_name == "fake" or isinstance(provider, FakeEmbeddingProvider)
+            if (
+                config.profile() == "production"
+                and not config.unlock_all_enabled()
+                and (provider_name == "fake" or isinstance(provider, FakeEmbeddingProvider))
             ):
                 raise SafeStop("FAKE_EMBEDDING_PRODUCTION_DISABLED")
             cap_fn = getattr(provider, "capability", None)

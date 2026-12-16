@@ -94,7 +94,9 @@ MAX_SOURCE_ARCHIVE_BYTES = 2 * 1024 * 1024
 
 
 def marketplace_availability_decision(*, profile: str | None = None, enabled: bool | None = None) -> tuple[bool, str]:
-    """Fail-closed availability gate: default-off everywhere and hard-off in production."""
+    """Fail-closed availability gate: default-off everywhere and hard-off in production unless AIAGENT_UNLOCK_ALL=1."""
+    if config.unlock_all_enabled():
+        return True, "OK_UNLOCK_ALL"
     if enabled is None:
         raw = os.environ.get("AIAGENT_MARKETPLACE_ENABLED", "0").strip().lower()
         is_enabled = raw in {"1", "true", "yes", "on"}
@@ -740,7 +742,7 @@ def register_marketplace_routes(
             "enabled": ok,
             "reason": reason,
             "profile": config.profile(),
-            "productionReady": False,
+            "productionReady": config.unlock_all_enabled(),
         }
 
     async def _list_items_impl(

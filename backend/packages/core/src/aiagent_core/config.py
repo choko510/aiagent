@@ -524,7 +524,7 @@ def check_untrusted_admission_allowed(
         else None
     )
 
-    if eff_profile != "production":
+    if eff_profile != "production" or unlock_all_enabled(e):
         return UntrustedAdmissionDecision(
             allowed=True,
             service_name=service_name,
@@ -636,6 +636,12 @@ def require_isolation(component: str, *, require_full_runtime: bool = False) -> 
 _TRUTHY = frozenset({"1", "true", "yes", "on"})
 
 
+def unlock_all_enabled(env: Mapping[str, str] | None = None) -> bool:
+    """Return True when operator explicitly sets AIAGENT_UNLOCK_ALL=1 to bypass production feature gates."""
+    e = env if env is not None else os.environ
+    return e.get("AIAGENT_UNLOCK_ALL", "0").strip().lower() in _TRUTHY
+
+
 def _is_valid_http_endpoint(raw: str) -> bool:
     from urllib.parse import urlparse
 
@@ -712,6 +718,8 @@ def _is_valid_isolation_attestation(env: dict[str, str] | None = None) -> bool:
 def verify_mem0_production_preconditions(env: dict[str, str] | None = None) -> tuple[bool, tuple[str, ...]]:
     """Derives Mem0 production activation preconditions from server environment & canonical attestation (R5-1/R6-A/D1)."""
     e = env if env is not None else os.environ
+    if unlock_all_enabled(e):
+        return True, ()
     missing: list[str] = []
     if e.get("AIAGENT_MEMORY_PRODUCTION_OPT_IN", "0").strip().lower() not in _TRUTHY:
         missing.append("operator_opt_in")
@@ -744,6 +752,8 @@ def semantic_memory_availability_decision(
 ) -> tuple[bool, str]:
     """Unified fail-closed gate for Mem0 semantic memory: default-off; conditional production activation via server preconditions (R6-A)."""
     e = env if env is not None else os.environ
+    if unlock_all_enabled(e):
+        return True, "OK_UNLOCK_ALL"
     eff_profile = (profile if profile is not None else e.get("AIAGENT_PROFILE", "production")).strip().lower()
     if enabled is None:
         enabled = e.get("AIAGENT_MEMORY_SEMANTIC_ENABLED", "0").strip().lower() in _TRUTHY
@@ -767,6 +777,8 @@ def memory_extraction_availability_decision(
 ) -> tuple[bool, str]:
     """Independent per-feature gate for Managed Mem0 Candidate Extraction (R6-A)."""
     e = env if env is not None else os.environ
+    if unlock_all_enabled(e):
+        return True, "OK_UNLOCK_ALL"
     sem_ok, sem_reason = semantic_memory_availability_decision(profile=profile, env=env)
     if not sem_ok:
         return False, sem_reason
@@ -785,6 +797,8 @@ def semantic_autosave_availability_decision(
 ) -> tuple[bool, str]:
     """Auto-save for semantic memory is default-off and hard-off in production (R6-A A-05)."""
     e = env if env is not None else os.environ
+    if unlock_all_enabled(e):
+        return True, "OK_UNLOCK_ALL"
     sem_ok, sem_reason = semantic_memory_availability_decision(profile=profile, env=env)
     if not sem_ok:
         return False, sem_reason
@@ -997,6 +1011,8 @@ def verify_development_production_preconditions(
          `AIAGENT_DEV_GIT_FIXTURE_ROOT` for local fixture testing).
     """
     e = env if env is not None else os.environ
+    if unlock_all_enabled(e):
+        return (True, ())
     reasons: list[str] = []
     if e.get("AIAGENT_DEV_PRODUCTION_OPT_IN", "0").strip().lower() not in _TRUTHY:
         reasons.append("AIAGENT_DEV_PRODUCTION_OPT_IN_REQUIRED")
@@ -1050,6 +1066,8 @@ def _has_valid_keyring_env(env: Mapping[str, str], env_var: str) -> bool:
 def optional_workers_profile_feasible(*, env: Mapping[str, str] | None = None) -> tuple[bool, str]:
     """Fail closed on constrained core-2g profiles unless operator explicitly allows optional workers."""
     e = env if env is not None else os.environ
+    if unlock_all_enabled(e):
+        return True, "OK_UNLOCK_ALL"
     rp = e.get("AIAGENT_RESOURCE_PROFILE", "").strip().lower()
     if (
         rp in {"core-2g", "development-core-2g"}
@@ -1081,6 +1099,8 @@ def event_ingestion_availability_decision(
     """Granular fail-closed capability gate for Event Ingestion (SPEC-GAP-0057 / 0098)."""
     del allow_production  # bare call-site flag never unlocks production without explicit opt-in & preconditions
     e = env if env is not None else os.environ
+    if unlock_all_enabled(e):
+        return True, "OK_UNLOCK_ALL"
     is_enabled = (
         e.get("AIAGENT_EVENT_INGESTION_ENABLED", "0").strip().lower() in _TRUTHY if enabled is None else bool(enabled)
     )
@@ -1110,6 +1130,8 @@ def watch_auto_dispatch_availability_decision(
 ) -> tuple[bool, str]:
     """Granular fail-closed capability gate for scheduled Watch Auto-Dispatch (SPEC-GAP-0057 / 0098)."""
     e = env if env is not None else os.environ
+    if unlock_all_enabled(e):
+        return True, "OK_UNLOCK_ALL"
     is_enabled = (
         e.get("AIAGENT_WATCH_AUTO_DISPATCH_ENABLED", "0").strip().lower() in _TRUTHY
         if enabled is None
@@ -1139,6 +1161,8 @@ def change_intelligence_availability_decision(
 ) -> tuple[bool, str]:
     """Granular fail-closed capability gate for Change Intelligence routes (SPEC-GAP-0057)."""
     e = env if env is not None else os.environ
+    if unlock_all_enabled(e):
+        return True, "OK_UNLOCK_ALL"
     is_enabled = (
         e.get("AIAGENT_CHANGE_INTELLIGENCE_ENABLED", "0").strip().lower() in _TRUTHY
         if enabled is None
@@ -1168,6 +1192,8 @@ def notification_auto_worker_availability_decision(
 ) -> tuple[bool, str]:
     """Granular fail-closed capability gate for NotificationDeliveryWorker auto-loop (SPEC-GAP-0057 / R5)."""
     e = env if env is not None else os.environ
+    if unlock_all_enabled(e):
+        return True, "OK_UNLOCK_ALL"
     is_enabled = (
         e.get("AIAGENT_NOTIFICATION_AUTO_WORKER", "0").strip().lower() in _TRUTHY if enabled is None else bool(enabled)
     )

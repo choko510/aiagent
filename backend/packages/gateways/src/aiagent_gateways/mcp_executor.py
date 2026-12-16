@@ -1102,6 +1102,8 @@ def mcp_vault_availability_decision(
 
     eff_profile = (profile if profile is not None else config.profile()).strip().lower()
     eff_env = os.environ if env is None else env
+    if config.unlock_all_enabled(eff_env):
+        return True, "OK_UNLOCK_ALL"
     if eff_profile == "production":
         dec = evaluate_mcp_vault_env_readiness(
             profile=eff_profile,
@@ -1140,6 +1142,7 @@ def mcp_from_env(
     eff_profile = config.profile()
     if (
         eff_profile == "production"
+        and not config.unlock_all_enabled()
         and allow_write_tools
         and (os.environ.get("AIAGENT_MCP_WRITE_PRODUCTION_ENABLED", "").strip() != "1" or write_effect_verifier is None)
     ):

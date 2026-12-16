@@ -1,0 +1,59 @@
+# Full-unlock overlay: sets AIAGENT_UNLOCK_ALL=1 across all core services so all
+# production hard-offs and fail-closed feature gates are unlocked in one step.
+#
+# Usage:
+#   docker compose -f deploy/compose/compose.yaml -f deploy/compose/compose.unlock-all.yaml up -d
+#
+# Optional sidecars (device-gateway, ASR, SearXNG) can also be combined:
+#   docker compose \
+#     -f deploy/compose/compose.yaml \
+#     -f deploy/compose/compose.device-gateway.yaml \
+#     -f deploy/compose/compose.asr.yaml \
+#     -f deploy/compose/compose.searxng.yaml \
+#     -f deploy/compose/compose.unlock-all.yaml \
+#     --profile device --profile search-searxng up -d
+
+x-unlock-all-env: &unlock-all-env
+  AIAGENT_UNLOCK_ALL: "1"
+  AIAGENT_ALLOW_OPTIONAL_WORKERS: "1"
+  AIAGENT_DEVICE_ENABLED: "1"
+  AIAGENT_DEVICE_REAL_DRIVERS_ENABLED: "1"
+  AIAGENT_ASR_ENABLED: "1"
+  AIAGENT_MCP_ENABLED: "1"
+  MCP_ADAPTER_ENABLED: "1"
+  AIAGENT_MCP_VAULT_PRODUCTION_ENABLED: "1"
+  AIAGENT_MCP_WRITE_PRODUCTION_ENABLED: "1"
+  AIAGENT_CONNECTORS_ENABLED: "1"
+  AIAGENT_ARTIFACT_GEN_ENABLED: "1"
+  AIAGENT_BROWSER_LIVE_OBSERVE_ENABLED: "1"
+  AIAGENT_WEB_EXTRACTION_ENABLED: "1"
+  AIAGENT_INTELLIGENCE_ENABLED: "1"
+  AIAGENT_MARKETPLACE_ENABLED: "1"
+  AIAGENT_MEMORY_SEMANTIC_ENABLED: "1"
+  AIAGENT_MEMORY_PRODUCTION_OPT_IN: "1"
+  AIAGENT_MEMORY_EXTRACTION_ENABLED: "1"
+  AIAGENT_MEMORY_AUTOSAVE_ENABLED: "1"
+  AIAGENT_MEMORY_AUTOSAVE_OPT_IN: "1"
+  AIAGENT_DEV_PRODUCTION_OPT_IN: "1"
+  AIAGENT_EVENT_INGESTION_ENABLED: "1"
+  AIAGENT_EVENT_INGESTION_PRODUCTION_OPT_IN: "1"
+  AIAGENT_CHANGE_INTELLIGENCE_ENABLED: "1"
+  AIAGENT_CHANGE_INTELLIGENCE_PRODUCTION_OPT_IN: "1"
+  AIAGENT_WATCH_AUTO_DISPATCH_ENABLED: "1"
+  AIAGENT_WATCH_PRODUCTION_OPT_IN: "1"
+  AIAGENT_NOTIFICATION_AUTO_WORKER: "1"
+  AIAGENT_NOTIFICATION_PRODUCTION_OPT_IN: "1"
+
+services:
+  api:
+    environment:
+      <<: *unlock-all-env
+  runtime:
+    environment:
+      <<: *unlock-all-env
+  model-gateway:
+    environment:
+      <<: *unlock-all-env
+  tool-gateway:
+    environment:
+      <<: *unlock-all-env

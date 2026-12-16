@@ -154,6 +154,8 @@ def evaluate_browser_live_observe_production_gates(
        (``AIAGENT_BROWSER_LIVE_OBSERVE_ORIGIN_POLICY``) is configured.
     """
     eff_env: Mapping[str, str] = os.environ if env is None else env
+    if (eff_env.get("AIAGENT_UNLOCK_ALL") or "").strip().lower() in _TRUTHY_VALUES:
+        return True, "OK_UNLOCK_ALL", ()
     unmet: list[str] = []
 
     raw_enabled = (eff_env.get("AIAGENT_BROWSER_LIVE_OBSERVE_ENABLED") or "").strip().lower()
@@ -200,6 +202,8 @@ def browser_live_observe_availability_decision(
 ) -> tuple[bool, str]:
     """Default-off feature gate for Browser Live Observation; production delegates to live isolation/RPC gates."""
     eff_env: Mapping[str, str] = os.environ if env is None else env
+    if (eff_env.get("AIAGENT_UNLOCK_ALL") or "").strip().lower() in _TRUTHY_VALUES:
+        return True, "OK_UNLOCK_ALL"
     eff_profile = (profile if profile is not None else eff_env.get("AIAGENT_PROFILE", "production")).strip().lower()
     if eff_profile == "production":
         allowed, reason, _ = evaluate_browser_live_observe_production_gates(env=eff_env)

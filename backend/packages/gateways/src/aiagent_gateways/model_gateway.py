@@ -2609,7 +2609,7 @@ class ModelGateway:
 
     def _resolve_embedding_target(self, requested_version: str | None) -> tuple[str, str, int, str, Any]:
         provider_name, cfg_version, cfg_dims = config.configured_embedding_provider_and_model()
-        if config.profile() == "production" and provider_name == "fake":
+        if config.profile() == "production" and not config.unlock_all_enabled() and provider_name == "fake":
             raise RpcError("EMBEDDING_PROVIDER_UNAVAILABLE")
         if requested_version is not None and requested_version != cfg_version:
             raise RpcError("EMBEDDING_MODEL_VERSION_MISMATCH")
@@ -4005,7 +4005,7 @@ class ModelGateway:
         provider_name, model_version, _dims = config.configured_embedding_provider_and_model()
         parts = model_version.split(":")
         model_name = parts[1] if len(parts) >= 2 else model_version
-        if config.profile() == "production" and provider_name == "fake":
+        if config.profile() == "production" and not config.unlock_all_enabled() and provider_name == "fake":
             items = self._authorized_keyword_fallback(
                 tenant_id=tenant_id,
                 owner_user_id=owner_user_id,
