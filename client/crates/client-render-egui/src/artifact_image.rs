@@ -731,9 +731,10 @@ fn decode_with_format(
         .max_decoded_bytes()
         .saturating_mul(4)
         .min(256 * 1024 * 1024) as u64;
-    let mut header_limits = ImageCrateLimits::default();
-    header_limits.max_alloc = Some(max_alloc_bytes.min(1024 * 1024));
-    header_reader.limits(header_limits);
+    // Header dimension probing does not allocate pixel buffers; disable image-crate
+    // default alloc limits here so oversized headers return DimensionsOutOfBounds
+    // cleanly via validate_dimensions() before decode() enforces strict crate_limits.
+    header_reader.no_limits();
 
     let (width, height) =
         header_reader
