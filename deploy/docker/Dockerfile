@@ -76,14 +76,14 @@ USER 10001:10001
 
 # Multi-stage React-free Rust/WASM Web Client builder (R10 / CAMP-J R4 0097).
 # Built ONLY when targeting api-runtime (BuildKit skips this stage for runtime/gateways/sentinel/migrate).
-FROM ${RUST_IMAGE} AS rust-web-builder
+FROM --platform=$BUILDPLATFORM ${RUST_IMAGE} AS rust-web-builder
 ARG WASM_BINDGEN_VERSION=0.2.130
-ARG TARGETARCH
+ARG BUILDARCH
 RUN apt-get update && apt-get install -y --no-install-recommends \
       ca-certificates curl \
     && rm -rf /var/lib/apt/lists/* \
     && rustup target add wasm32-unknown-unknown \
-    && ARCH="${TARGETARCH:-$(dpkg --print-architecture)}" \
+    && ARCH="${BUILDARCH:-$(dpkg --print-architecture)}" \
     && if [ "${ARCH}" = "amd64" ]; then \
          WB_TARGET="x86_64-unknown-linux-musl"; \
          WB_SHA256="9687f3bb551b9f66f37ed32a40d7913a00f7962db653054e56857bc306c3227f"; \

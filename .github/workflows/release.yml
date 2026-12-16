@@ -224,44 +224,12 @@ jobs:
           name: release-ios
           path: dist/aiagent-ios-${{ needs.meta.outputs.tag }}-unsigned.ipa
 
-  publish-docker:
+  package-selfhost:
     needs: meta
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
-      - uses: docker/setup-qemu-action@v3
-      - uses: docker/setup-buildx-action@v3
-      - uses: docker/login-action@v3
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-      - name: Build & Push GHCR images
-        run: |
-          EXTRA_ARGS=""
-          if [[ "${{ needs.meta.outputs.with_asr }}" == "true" ]]; then
-            EXTRA_ARGS="--with-asr"
-          fi
-          sh deploy/docker/build.sh \
-            --prefix ghcr.io/choko510/aiagent \
-            --tag "${{ needs.meta.outputs.docker_tag }}" \
-            --platform linux/amd64,linux/arm64 \
-            ${EXTRA_ARGS} \
-            --push
-      - name: Tag & Push latest (stable release only)
-        if: ${{ needs.meta.outputs.is_prerelease != 'true' }}
-        run: |
-          EXTRA_ARGS=""
-          if [[ "${{ needs.meta.outputs.with_asr }}" == "true" ]]; then
-            EXTRA_ARGS="--with-asr"
-          fi
-          sh deploy/docker/build.sh \
-            --prefix ghcr.io/choko510/aiagent \
-            --tag latest \
-            --platform linux/amd64,linux/arm64 \
-            ${EXTRA_ARGS} \
-            --push
       - name: Package self-host deploy bundle
         run: |
           mkdir -p dist
@@ -272,8 +240,113 @@ jobs:
           name: release-selfhost
           path: dist/aiagent-selfhost-deploy-${{ needs.meta.outputs.tag }}.tar.gz
 
+  publish-docker:
+    needs: meta
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: api
+            dockerfile: deploy/docker/Dockerfile
+            target: api-runtime
+            packages: "aiagent-api aiagent-browser aiagent-memory aiagent-mcp-adapter aiagent-gateways"
+            install_browser: "0"
+          - name: runtime
+            dockerfile: deploy/docker/Dockerfile
+            target: runtime-base
+            packages: "aiagent-runtime aiagent-development aiagent-memory aiagent-skills aiagent-automation"
+            install_browser: "0"
+          - name: gateways
+            dockerfile: deploy/docker/Dockerfile
+            target: runtime-base
+            packages: "aiagent-gateways aiagent-automation aiagent-sentinel"
+            install_browser: "auto"
+          - name: sentinel
+            dockerfile: deploy/docker/Dockerfile
+            target: runtime-base
+            packages: "aiagent-sentinel"
+            install_browser: "0"
+          - name: migrate
+            dockerfile: deploy/docker/Dockerfile
+            target: runtime-base
+            packages: "aiagent-core aiagent-automation aiagent-event-ingestion aiagent-memory aiagent-connectors"
+            install_browser: "0"
+          - name: cell
+            dockerfile: deploy/docker/Dockerfile.cell
+            target: cell-runtime
+            packages: ""
+            install_browser: ""
+          - name: device-gateway
+            dockerfile: deploy/docker/Dockerfile.device-gateway
+            target: runtime
+            packages: ""
+            install_browser: ""
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Compute image tags & OCI metadata
+        id: img
+        run: |
+          REV="$(git rev-parse --short HEAD 2>/dev/null || echo dev)"
+          CREATED="$(date -u +"%Y-%m-%dT%H:%M:%SZ")"
+          {
+            echo "rev=${REV}"
+            echo "created=${CREATED}"
+            echo "tags<<EOF"
+            echo "ghcr.io/choko510/aiagent/${{ matrix.name }}:${{ needs.meta.outputs.docker_tag }}"
+            if [[ "${{ needs.meta.outputs.is_prerelease }}" != "true" ]]; then
+              echo "ghcr.io/choko510/aiagent/${{ matrix.name }}:latest"
+            fi
+            echo "EOF"
+            echo "build_args<<EOF"
+            echo "OCI_REVISION=${REV}"
+            echo "OCI_CREATED=${CREATED}"
+            if [[ -n "${{ matrix.packages }}" ]]; then
+              echo "PACKAGES=${{ matrix.packages }}"
+              echo "INSTALL_BROWSER=${{ matrix.install_browser }}"
+            fi
+            echo "EOF"
+          } >> "$GITHUB_OUTPUT"
+      - name: Build & Push ghcr.io/choko510/aiagent/${{ matrix.name }}
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: ${{ matrix.dockerfile }}
+          target: ${{ matrix.target }}
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ steps.img.outputs.tags }}
+          build-args: ${{ steps.img.outputs.build_args }}
+          cache-from: type=gha,scope=release-${{ matrix.name }}
+          cache-to: type=gha,mode=max,scope=release-${{ matrix.name }}
+      - name: Build & Push optional ASR image
+        if: ${{ matrix.name == 'sentinel' && needs.meta.outputs.with_asr == 'true' }}
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: deploy/docker/Dockerfile.asr
+          target: asr-runtime
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: |
+            ghcr.io/choko510/aiagent/asr:${{ needs.meta.outputs.docker_tag }}
+            ${{ needs.meta.outputs.is_prerelease != 'true' && 'ghcr.io/choko510/aiagent/asr:latest' || '' }}
+          build-args: |
+            OCI_REVISION=${{ steps.img.outputs.rev }}
+            OCI_CREATED=${{ steps.img.outputs.created }}
+          cache-from: type=gha,scope=release-asr
+          cache-to: type=gha,mode=max,scope=release-asr
+
   publish-release:
-    needs: [meta, build-windows, build-web-wasm, build-android, build-ios, publish-docker]
+    needs: [meta, build-windows, build-web-wasm, build-android, build-ios, package-selfhost, publish-docker]
     runs-on: ubuntu-latest
     permissions:
       contents: write
