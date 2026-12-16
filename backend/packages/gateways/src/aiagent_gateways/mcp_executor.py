@@ -1136,7 +1136,14 @@ def mcp_from_env(
     from .mcp_authority import PostgresMcpAuthority
 
     _unlock_all = config.unlock_all_enabled()
-    if not _unlock_all and os.environ.get("AIAGENT_MCP_ENABLED", "").strip() != "1":
+    _explicit_mcp = os.environ.get("AIAGENT_MCP_ENABLED", "").strip() == "1"
+    if not _unlock_all and not _explicit_mcp:
+        return None
+    if (
+        _unlock_all
+        and not _explicit_mcp
+        and (db is None or sentinel is None or not os.environ.get("AIAGENT_EGRESS_PROXY", "").strip())
+    ):
         return None
     if not _unlock_all and not adapter_enabled():
         raise config.ConfigError("AIAGENT_MCP_ENABLED=1 requires MCP_ADAPTER_ENABLED=1")

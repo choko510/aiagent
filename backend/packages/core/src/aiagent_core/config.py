@@ -524,7 +524,9 @@ def check_untrusted_admission_allowed(
         else None
     )
 
-    if eff_profile != "production" or unlock_all_enabled(e):
+    if eff_profile != "production" or (
+        unlock_all_enabled(e) and canonical != docker_attestation.AttestationPhase.REVOKED
+    ):
         return UntrustedAdmissionDecision(
             allowed=True,
             service_name=service_name,
