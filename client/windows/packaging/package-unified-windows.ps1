@@ -33,9 +33,9 @@ $Arch = switch -Regex ($Target) {
 
 $IpcProtocolVersion = 1
 
-# Resolve release executables for both GUI (client-app-desktop) and Device Agent (aiagent-device-service)
+# Resolve release executables for both GUI (aiagent-tauri) and Device Agent (aiagent-device-service)
 $GuiExeCandidates = @(
-    (Join-Path $TargetDir "$Target\release\client-app-desktop.exe")
+    (Join-Path $ClientDir "tauri\target\$Target\release\aiagent-tauri.exe")
 )
 $AgentExeCandidates = @(
     (Join-Path $TargetDir "$Target\release\aiagent-device.exe")
@@ -43,10 +43,11 @@ $AgentExeCandidates = @(
 
 if (-not $SkipBuild) {
     Write-Host "[package-unified-windows] Building unified Windows release binaries (target=$Target)..."
-    Write-Host "[package-unified-windows]   1/2 client-app-desktop -> aiagent.exe (egui glow renderer + thin IPC bridge)"
-    & cargo build --release --locked --target $Target -p client-app-desktop --manifest-path $ManifestPath
+    Write-Host "[package-unified-windows]   1/2 aiagent-tauri -> aiagent.exe (Tauri v2 unified WebView2 shell)"
+    $TauriManifest = Join-Path $ClientDir "tauri\Cargo.toml"
+    & cargo build --release --locked --target $Target --manifest-path $TauriManifest
     if ($LASTEXITCODE -ne 0) {
-        throw "cargo build --release --target $Target -p client-app-desktop failed with exit code $LASTEXITCODE"
+        throw "cargo build --release --target $Target --manifest-path $TauriManifest failed with exit code $LASTEXITCODE"
     }
 
     Write-Host "[package-unified-windows]   2/2 aiagent-device-service -> aiagent-device.exe (per-user Local Device Agent)"
@@ -78,7 +79,7 @@ if ($LASTEXITCODE -ne 0) {
 }
 $Meta = $MetaJson | ConvertFrom-Json
 
-$GuiPkg = $Meta.packages | Where-Object { $_.name -eq "client-app-desktop" } | Select-Object -First 1
+$GuiPkg = $Meta.packages | Where-Object { $_.name -eq "aiagent-tauri" } | Select-Object -First 1
 $AgentPkg = $Meta.packages | Where-Object { $_.name -eq "aiagent-device-service" } | Select-Object -First 1
 $IpcPkg = $Meta.packages | Where-Object { $_.name -eq "aiagent-device-ipc" } | Select-Object -First 1
 $BridgePkg = $Meta.packages | Where-Object { $_.name -eq "client-device-bridge" } | Select-Object -First 1
@@ -176,7 +177,7 @@ $ManifestObj = [ordered]@{
     components           = [ordered]@{
         gui = [ordered]@{
             binary   = "aiagent.exe"
-            crate    = "client-app-desktop"
+            crate    = "aiagent-tauri"
             version  = $GuiVersion
             renderer = "glow"
             sha256   = $GuiSha256
@@ -331,7 +332,7 @@ Write-Host "[package-unified-windows] Generating THIRD_PARTY_LICENSES.txt..."
 $LicenseLines = @(
     "aiagent-md Unified Windows Client - Third-Party Licenses",
     "========================================================",
-    "GUI Version: $GuiVersion (client-app-desktop -> aiagent.exe)",
+    "GUI Version: $GuiVersion (aiagent-tauri -> aiagent.exe)",
     "Agent Version: $AgentVersion (aiagent-device-service -> aiagent-device.exe)",
     "IPC Protocol Version: $IpcProtocolVersion",
     "Git SHA: $GitShaFull",
@@ -352,7 +353,7 @@ Set-Content -Path $LicensesPath -Value ($LicenseLines -join "`r`n") -Encoding UT
 $BuildMetaPath = Join-Path $StageDir "BUILD-METADATA.txt"
 $BuildMetaContent = @"
 PACKAGE_NAME=$PackageBaseName
-GUI_CRATE=client-app-desktop
+GUI_CRATE=aiagent-tauri
 GUI_BINARY=aiagent.exe
 GUI_VERSION=$GuiVersion
 AGENT_CRATE=aiagent-device-service
@@ -381,7 +382,7 @@ $ReadmeContent = @"
 aiagent-md — Unified Windows Native Client (Portable & Per-User Installer)
 ==========================================================================
 
-GUI Binary    : aiagent.exe (client-app-desktop v$GuiVersion, egui/eframe glow renderer)
+GUI Binary    : aiagent.exe (aiagent-tauri v$GuiVersion, Tauri v2 WebView2 unified shell)
 Device Agent  : aiagent-device.exe (aiagent-device-service v$AgentVersion, per-user Local Device Agent)
 IPC Protocol  : IPC_PROTOCOL_VERSION=$IpcProtocolVersion (Windows Named Pipe with owner-SID DACL)
 Target / Arch : $Target ($Arch)

@@ -51,20 +51,6 @@ CHECKS = [
     ("client-app-android", "aarch64-linux-android", ALL_DEVICE_CRATES, set()),
     ("client-app-android", "x86_64-linux-android", ALL_DEVICE_CRATES, set()),
     ("client-app-ios", "aarch64-apple-ios", ALL_DEVICE_CRATES, set()),
-    ("client-app-desktop", "x86_64-unknown-linux-gnu", ALL_DEVICE_CRATES, set()),
-    ("client-app-desktop", "aarch64-apple-darwin", ALL_DEVICE_CRATES, set()),
-    (
-        "client-app-desktop",
-        "x86_64-pc-windows-msvc",
-        FORBIDDEN_IN_WINDOWS_GUI,
-        {"client-device-bridge", "aiagent-device-ipc"},
-    ),
-    (
-        "client-app-desktop",
-        "aarch64-pc-windows-msvc",
-        FORBIDDEN_IN_WINDOWS_GUI,
-        {"client-device-bridge", "aiagent-device-ipc"},
-    ),
 ]
 
 

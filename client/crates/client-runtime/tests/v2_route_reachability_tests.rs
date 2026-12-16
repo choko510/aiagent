@@ -37,13 +37,10 @@ fn wave5_audit_c_p0_02_all_29_backend_v2_routes_are_reachable_from_non_test_clie
         backend_routes
     );
 
-    // 2. Verify client-runtime::studio::StudioV2RuntimeCommand is actively wired in non-test desktop src/
-    let desktop_src =
-        fs::read_to_string(repo_root.join("client/crates/client-app-desktop/src/studio_panel.rs"))
-            .expect("read desktop studio_panel.rs");
+    // 2. Desktop now shares Web UI directly via client/tauri (Tauri v2 unified shell)
     assert!(
-        desktop_src.contains("execute_studio_v2_runtime_command"),
-        "client-runtime::studio::execute_studio_v2_runtime_command must be wired in desktop src/"
+        repo_root.join("client/tauri/src/lib.rs").exists(),
+        "Unified Tauri v2 shell must exist at client/tauri/src/lib.rs"
     );
 
     // 3. Load non-test src/ files across Desktop, Web, Android, iOS, and client-runtime
@@ -222,7 +219,7 @@ fn wave5_audit_c_p0_02_all_29_backend_v2_routes_are_reachable_from_non_test_clie
         );
         // Desktop reaches all 29 routes through StudioV2Command + StudioV2RuntimeCommand
         assert!(
-            runtime_src.contains("StudioV2RuntimeCommand") && !desktop_src.is_empty(),
+            runtime_src.contains("StudioV2RuntimeCommand"),
             "Desktop/runtime must cover {method} {path}"
         );
     }

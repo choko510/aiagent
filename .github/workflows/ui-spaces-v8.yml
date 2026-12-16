@@ -31,10 +31,8 @@ env:
     -p client-theme
     -p client-core
     -p client-view-model
-    -p client-render-egui
     -p client-transport
     -p client-runtime
-    -p client-app-desktop
     -p client-app-web
     -p client-mobile-shell
     -p client-app-android
@@ -64,7 +62,7 @@ jobs:
         run: cargo clippy --target wasm32-unknown-unknown -p client-app-web -p client-mobile-shell --manifest-path client/Cargo.toml -- -D warnings
 
   rust-egui-client:
-    name: Rust egui 12 UI crates test, clippy & Linux build check
+    name: Rust 10 UI crates test, clippy & release check
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -77,12 +75,12 @@ jobs:
           workspaces: client
           shared-key: ui-spaces-v8-linux
           cache-on-failure: true
-      - name: Cargo 12 UI crates test
+      - name: Cargo 10 UI crates test
         run: cargo test ${{ env.UI_CRATES_ARGS }} --locked --manifest-path client/Cargo.toml
-      - name: Cargo 12 UI crates clippy
+      - name: Cargo 10 UI crates clippy
         run: cargo clippy ${{ env.UI_CRATES_ARGS }} --all-targets --locked --manifest-path client/Cargo.toml -- -D warnings
       - name: Cargo release check/build
-        run: cargo check --release --locked -p client-app-desktop --manifest-path client/Cargo.toml
+        run: cargo check --release --locked -p client-runtime -p client-app-web --manifest-path client/Cargo.toml
 
   rust-egui-windows-smoke:
     name: Rust egui Windows release & unified packaging smoke
