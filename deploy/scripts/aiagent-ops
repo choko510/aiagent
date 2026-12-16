@@ -1,14 +1,5 @@
 #!/usr/bin/env sh
 set -eu
 HERE=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
-REPO_ROOT=$(CDPATH= cd -- "$HERE/../.." && pwd)
-if [ -x "$REPO_ROOT/backend/.venv/bin/python" ]; then
-  exec "$REPO_ROOT/backend/.venv/bin/python" "$HERE/aiagent-ops.py" "$@"
-elif command -v python3 >/dev/null 2>&1; then
-  exec python3 "$HERE/aiagent-ops.py" "$@"
-elif command -v python >/dev/null 2>&1; then
-  exec python "$HERE/aiagent-ops.py" "$@"
-else
-  echo "aiagent-ops: ERROR: python3 (Python 3.10+) is required. Install python3 or create backend/.venv first." >&2
-  exit 2
-fi
+PYTHON=$(sh "$HERE/resolve-ops-python.sh")
+exec "$PYTHON" "$HERE/aiagent-ops.py" "$@"

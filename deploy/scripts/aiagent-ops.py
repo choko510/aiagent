@@ -2,7 +2,7 @@
 """Operator CLI wrapper for aiagent-md (`aiagent_core.ops`).
 
 Resolves the backend workspace packages (or backend/.venv interpreter) and delegates
-to `aiagent_core.ops.main`. Works with standard system Python 3.10+ as well as
+to `aiagent_core.ops.main`. Works with standard system Python 3.12/3.13 as well as
 `backend/.venv`, and surfaces clear host-tool diagnostics when required tools are missing.
 Never passes secrets via CLI arguments.
 """
@@ -23,8 +23,8 @@ def _repo_root() -> Path:
 
 
 def _check_host_prerequisites(args: list[str]) -> str | None:
-    if (sys.version_info.major, sys.version_info.minor) < (3, 10):
-        return f"aiagent-ops: ERROR: Python 3.10+ is required (detected {sys.version.split()[0]})."
+    if not (3, 12) <= sys.version_info[:2] < (3, 14):
+        return f"aiagent-ops: ERROR: Python 3.12/3.13 is required (detected {sys.version.split()[0]})."
     if "--dry-run" in args or "-h" in args or "--help" in args:
         return None
     subcmd = next((a for a in args if not a.startswith("-")), "")
@@ -34,6 +34,21 @@ def _check_host_prerequisites(args: list[str]) -> str | None:
             "Install Docker Engine + Docker Compose v2 first."
         )
     return None
+
+
+def _supports_python(executable: Path) -> bool:
+    """Do not hand execution back to an incompatible or broken developer venv."""
+    try:
+        proc = subprocess.run(
+            [str(executable), "-c", "import sys; raise SystemExit(not ((3, 12) <= sys.version_info[:2] < (3, 14)))"],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            check=False,
+            timeout=10,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    return proc.returncode == 0
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -47,12 +62,11 @@ def main(argv: list[str] | None = None) -> int:
 
     # Prefer the locked backend venv if running outside it.
     venv_py_candidates = (
-        root / "backend" / ".venv" / "bin" / "python",
-        root / "backend" / ".venv" / "Scripts" / "python.exe",
+        root / "backend" / ".venv" / ("Scripts/python.exe" if os.name == "nt" else "bin/python"),
     )
-    current_exe = Path(sys.executable).resolve()
+    current_exe = os.path.normcase(os.path.abspath(sys.executable))
     for vpy in venv_py_candidates:
-        if vpy.is_file() and vpy.resolve() != current_exe:
+        if vpy.is_file() and os.path.normcase(os.path.abspath(vpy)) != current_exe and _supports_python(vpy):
             env = dict(os.environ)
             pkg_paths = [
                 str((p / "src").resolve())

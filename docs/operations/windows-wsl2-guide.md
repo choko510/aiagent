@@ -11,6 +11,8 @@ Windows-native containers (without Linux kernel) are **UNSUPPORTED**.
 
 ## 2. Quickstart via PowerShell Helper (`deploy/scripts/install.ps1`)
 
+The host Operator CLI requires Python 3.12 or 3.13. For native PowerShell execution, install a supported Python or uv first; the real install action uses an available uv to provision `backend/.ops-venv` when necessary. Dry runs and lifecycle commands do not provision Python. For Ubuntu inside WSL2, `sh deploy/scripts/install.sh` automatically provisions the missing interpreter using uv (curl is required if uv is missing). Neither approach modifies the system Python or the developer venv. Set `AIAGENT_AUTO_PYTHON=0` to disable provisioning.
+
 ```powershell
 # 1. Diagnose WSL2, active Docker Context, Linux Container Mode, and port 8080
 .\deploy\scripts\install.ps1 -Action doctor

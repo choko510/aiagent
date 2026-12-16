@@ -202,40 +202,73 @@ try {
         return @{ DockerExe = $dockerCmd.Source; CtxArgs = $ctxArgs; ActiveContext = $activeCtx }
     }
 
+    function Test-OpsPython {
+        param([string]$Executable)
+        try {
+            & $Executable -c 'import sys; raise SystemExit(not ((3, 12) <= sys.version_info[:2] < (3, 14)))' *> $null
+            return ($LASTEXITCODE -eq 0)
+        } catch {
+            return $false
+        }
+    }
+
+    function Resolve-PythonExe {
+        $managedEnv = Join-Path $RepoRoot "backend\.ops-venv"
+        $managedPy = Join-Path $managedEnv "Scripts\python.exe"
+        $venvPy = Join-Path $RepoRoot "backend\.venv\Scripts\python.exe"
+        foreach ($candidate in @($venvPy, $managedPy)) {
+            if ((Test-Path -LiteralPath $candidate -PathType Leaf) -and (Test-OpsPython $candidate)) {
+                return $candidate
+            }
+        }
+        foreach ($name in @("python3.12", "python3.13", "python", "python3")) {
+            $cmd = Get-Command $name -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+            if ($cmd -and $cmd.Source -notlike "*\Microsoft\WindowsApps\*" -and (Test-OpsPython $cmd.Source)) {
+                return $cmd.Source
+            }
+        }
+        $launcher = Get-Command py -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+        if ($launcher) {
+            foreach ($version in @("-3.12", "-3.13")) {
+                try {
+                    $candidate = & $launcher.Source $version -c 'import sys; print(sys.executable)' 2>$null
+                    if ($LASTEXITCODE -eq 0 -and $candidate -and (Test-OpsPython $candidate)) {
+                        return $candidate
+                    }
+                } catch {
+                    # Try the next installed version.
+                }
+            }
+        }
+        if ($Action -in @("install", "bootstrap") -and -not $DryRun -and $env:AIAGENT_AUTO_PYTHON -ne "0") {
+            $uvCmd = Get-Command uv -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+            if ($uvCmd) {
+                if (Test-Path -LiteralPath $managedEnv) {
+                    throw "Existing '$managedEnv' has no supported Python. Inspect it before repairing it."
+                }
+                Write-Host "[aiagent-win] Provisioning Python 3.12 at $managedEnv (system Python unchanged)."
+                & $uvCmd.Source venv --python 3.12 $managedEnv | Out-Host
+                if ($LASTEXITCODE -eq 0 -and (Test-Path -LiteralPath $managedPy) -and (Test-OpsPython $managedPy)) {
+                    return $managedPy
+                }
+                throw "uv failed to provision a supported Python interpreter."
+            }
+        }
+        throw "Python 3.12 or 3.13 is required to run aiagent-ops. Install it or install uv (https://docs.astral.sh/uv/) and retry -Action install."
+    }
+
     function Invoke-AiagentOps {
         param([string[]]$OpsArgs)
         $opsScript = Join-Path $PSScriptRoot "aiagent-ops.py"
         if (-not (Test-Path -LiteralPath $opsScript -PathType Leaf)) {
             throw "Operator CLI script not found at '$opsScript'."
         }
-        $venvPy = Join-Path $RepoRoot "backend\.venv\Scripts\python.exe"
-        $pyExe = $null
-        if (Test-Path -LiteralPath $venvPy -PathType Leaf) {
-            $pyExe = $venvPy
-        } else {
-            $pyCmd = Get-Command python -ErrorAction SilentlyContinue
-            if (-not $pyCmd) { $pyCmd = Get-Command python3 -ErrorAction SilentlyContinue }
-            if ($pyCmd) { $pyExe = $pyCmd.Source }
-        }
-        if (-not $pyExe) {
-            throw "Python 3.10+ is required to run aiagent-ops Cold Bootstrap and attestation verification."
-        }
+        $pyExe = Resolve-PythonExe
         & $pyExe "$opsScript" @OpsArgs
         $rc = $LASTEXITCODE
         if ($rc -ne 0) {
             throw "aiagent-ops failed with exit code $rc"
         }
-    }
-
-    function Resolve-PythonExe {
-        $venvPy = Join-Path $RepoRoot "backend\.venv\Scripts\python.exe"
-        if (Test-Path -LiteralPath $venvPy -PathType Leaf) {
-            return $venvPy
-        }
-        $pyCmd = Get-Command python -ErrorAction SilentlyContinue
-        if (-not $pyCmd) { $pyCmd = Get-Command python3 -ErrorAction SilentlyContinue }
-        if ($pyCmd) { return $pyCmd.Source }
-        throw "Python 3.10+ is required to run aiagent-ops."
     }
 
     function Get-RenewalTaskName {
@@ -355,6 +388,8 @@ try {
     $activeCtx = $dockerInfo.ActiveContext
 
     if ($Action -eq "doctor") {
+        $pythonExe = Resolve-PythonExe
+        Write-Host "[aiagent-win] Operator Python: $pythonExe"
         Write-Host "[aiagent-win] Checking localhost:$EffPort availability..."
         $conn = Test-NetConnection -ComputerName 127.0.0.1 -Port $EffPort -WarningAction SilentlyContinue
         if ($conn.TcpTestSucceeded) {
@@ -377,6 +412,9 @@ try {
 
     switch ($Action) {
         { $_ -in @("install", "bootstrap") } {
+            # Resolve before modifying secrets or deployment configuration.
+            $pythonExe = Resolve-PythonExe
+            Write-Host "[aiagent-win] Operator Python: $pythonExe"
             $secretsDir = Join-Path $ComposeDir "secrets"
             $isoPath = Join-Path $ComposeDir "isolation.json"
             if (Test-Path -LiteralPath $isoPath -PathType Container) {

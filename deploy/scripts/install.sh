@@ -89,10 +89,6 @@ if ! command -v docker >/dev/null 2>&1; then
   echo "[aiagent-install] ERROR: docker CLI not found. Install Docker Engine + Compose v2 first." >&2
   exit 1
 fi
-if ! command -v python3 >/dev/null 2>&1 && ! command -v python >/dev/null 2>&1; then
-  echo "[aiagent-install] ERROR: python3 is required to run aiagent-ops. Install Python 3.10+ first." >&2
-  exit 1
-fi
 
 if [ -n "${DOCKER_HOST:-}" ] && [ -n "$DOCKER_CONTEXT_ARG" ] && [ "$DOCKER_CONTEXT_ARG" != "default" ]; then
   echo "[aiagent-install] ERROR: both DOCKER_HOST and DOCKER_CONTEXT ($DOCKER_CONTEXT_ARG) are set; unset one to avoid targeting the wrong Docker daemon." >&2
@@ -118,6 +114,13 @@ if [ -d "$COMPOSE_DIR/isolation.json" ]; then
   echo "[aiagent-install] ERROR: $COMPOSE_DIR/isolation.json is a directory. Remove it and re-run." >&2
   exit 1
 fi
+# Resolve before generating secrets or deployment state. Dry runs never install tools.
+if [ "$DRY_RUN" = "1" ]; then
+  OPS_PYTHON=$(sh "$SCRIPT_DIR/resolve-ops-python.sh")
+else
+  OPS_PYTHON=$(sh "$SCRIPT_DIR/resolve-ops-python.sh" --install)
+fi
+echo "[aiagent-install] operator Python: $OPS_PYTHON"
 if [ "$DRY_RUN" != "1" ]; then
   mkdir -p "$COMPOSE_DIR/attestation"
 fi
@@ -148,8 +151,7 @@ fi
 
 # 4. Delegate Cold Bootstrap state machine to aiagent-ops bootstrap
 #    Passes --skip-secrets-if-present so cold_bootstrap does not double-run gen-secrets.sh with mismatched privileges.
-OPS_CLI="$SCRIPT_DIR/aiagent-ops"
-if [ -x "$OPS_CLI" ] || [ -f "$SCRIPT_DIR/aiagent-ops.py" ]; then
+if [ -f "$SCRIPT_DIR/aiagent-ops.py" ]; then
   set -- \
     bootstrap \
     --mode "$MODE" \
@@ -186,11 +188,7 @@ if [ -x "$OPS_CLI" ] || [ -f "$SCRIPT_DIR/aiagent-ops.py" ]; then
   fi
 
   echo "[aiagent-install] executing Cold Bootstrap state machine via aiagent-ops..."
-  if [ -x "$OPS_CLI" ]; then
-    "$OPS_CLI" "$@"
-  else
-    python3 "$SCRIPT_DIR/aiagent-ops.py" "$@"
-  fi
+  "$OPS_PYTHON" "$SCRIPT_DIR/aiagent-ops.py" "$@"
   exit $?
 fi
 
