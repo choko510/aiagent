@@ -4142,6 +4142,124 @@ mod wasm_entry {
                         wasm_net::spawn_v2_marketplace_install(pkg_id, with_controller, patch_dom);
                     }
                 }
+                "uninstall" => {
+                    if let Some(eid) = ext_id {
+                        let force = btn.get_attribute("data-v2-force").as_deref() == Some("true");
+                        wasm_net::spawn_v2_extension_uninstall(
+                            eid,
+                            true,
+                            force,
+                            cfg_rev,
+                            with_controller,
+                            patch_dom,
+                        );
+                    }
+                }
+                "marketplace-list" | "marketplace_list" => {
+                    let vis = btn
+                        .get_attribute("data-v2-visibility")
+                        .filter(|s| !s.is_empty());
+                    wasm_net::spawn_v2_marketplace_list(vis, with_controller, patch_dom);
+                }
+                "marketplace-publish" | "marketplace_publish" => {
+                    if let Some(rid) = rel_id_attr.or_else(|| inst_info.and_then(|(_, r)| r)) {
+                        let vis = btn
+                            .get_attribute("data-v2-visibility")
+                            .filter(|s| !s.is_empty())
+                            .unwrap_or_else(|| "workspace".to_owned());
+                        let lic = btn
+                            .get_attribute("data-v2-license")
+                            .filter(|s| !s.is_empty())
+                            .unwrap_or_else(|| "MIT".to_owned());
+                        wasm_net::spawn_v2_marketplace_publish(
+                            rid,
+                            vis,
+                            lic,
+                            with_controller,
+                            patch_dom,
+                        );
+                    }
+                }
+                "kv-list" | "kv_list" => {
+                    if let Some(eid) = ext_id {
+                        wasm_net::spawn_v2_kv_list(eid, with_controller, patch_dom);
+                    }
+                }
+                "kv-get" | "kv_get" => {
+                    if let (Some(eid), Some(k)) = (
+                        ext_id,
+                        btn.get_attribute("data-v2-kv-key")
+                            .filter(|s| !s.is_empty()),
+                    ) {
+                        wasm_net::spawn_v2_kv_get(eid, k, with_controller, patch_dom);
+                    }
+                }
+                "kv-put" | "kv_put" => {
+                    if let (Some(eid), Some(k)) = (
+                        ext_id,
+                        btn.get_attribute("data-v2-kv-key")
+                            .filter(|s| !s.is_empty()),
+                    ) {
+                        let raw_val = btn.get_attribute("data-v2-kv-value").unwrap_or_default();
+                        let val = serde_json::from_str::<serde_json::Value>(&raw_val)
+                            .unwrap_or(serde_json::Value::String(raw_val));
+                        wasm_net::spawn_v2_kv_put(eid, k, val, with_controller, patch_dom);
+                    }
+                }
+                "kv-delete" | "kv_delete" => {
+                    if let (Some(eid), Some(k)) = (
+                        ext_id,
+                        btn.get_attribute("data-v2-kv-key")
+                            .filter(|s| !s.is_empty()),
+                    ) {
+                        wasm_net::spawn_v2_kv_delete(eid, k, with_controller, patch_dom);
+                    }
+                }
+                "release-export" | "release_export" => {
+                    if let Some(rid) = rel_id_attr.or_else(|| inst_info.and_then(|(_, r)| r)) {
+                        wasm_net::spawn_v2_release_export(rid, with_controller, patch_dom);
+                    }
+                }
+                "release-import" | "release_import" => {
+                    let raw = btn
+                        .get_attribute("data-v2-bundle-json")
+                        .unwrap_or_else(|| "{}".to_owned());
+                    if let Ok(bundle) = serde_json::from_str::<serde_json::Value>(&raw) {
+                        wasm_net::spawn_v2_release_import(bundle, with_controller, patch_dom);
+                    }
+                }
+                "compose-preview" | "compose_preview" => {
+                    let rids = rel_id_attr
+                        .or_else(|| inst_info.and_then(|(_, r)| r))
+                        .into_iter()
+                        .collect();
+                    wasm_net::spawn_v2_compose_preview(rids, with_controller, patch_dom);
+                }
+                "capabilities-reconcile" | "capabilities_reconcile" => {
+                    if let Some(eid) = ext_id {
+                        let op_id = btn.get_attribute("data-v2-op-id").filter(|s| !s.is_empty());
+                        wasm_net::spawn_v2_capabilities_reconcile(
+                            eid,
+                            op_id,
+                            with_controller,
+                            patch_dom,
+                        );
+                    }
+                }
+                "reference-extensions" | "reference_extensions" => {
+                    wasm_net::spawn_v2_reference_extensions(with_controller, patch_dom);
+                }
+                "releases-list" | "releases_list" => {
+                    wasm_net::spawn_v2_releases_list(ext_id, with_controller, patch_dom);
+                }
+                "releases-create" | "releases_create" => {
+                    let raw = btn
+                        .get_attribute("data-v2-release-json")
+                        .unwrap_or_else(|| "{}".to_owned());
+                    if let Ok(payload) = serde_json::from_str::<serde_json::Value>(&raw) {
+                        wasm_net::spawn_v2_releases_create(payload, with_controller, patch_dom);
+                    }
+                }
                 _ => {}
             }
             return;

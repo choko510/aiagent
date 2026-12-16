@@ -446,6 +446,81 @@ pub enum IosAction {
     ExtensionV2Revoke {
         extension_id: String,
     },
+    ExtensionV2Quarantine {
+        extension_id: String,
+        #[serde(default)]
+        reason: Option<String>,
+    },
+    ExtensionV2Recover {
+        extension_id: String,
+    },
+    ExtensionV2Uninstall {
+        extension_id: String,
+        #[serde(default)]
+        purge_storage: Option<bool>,
+        #[serde(default)]
+        force: Option<bool>,
+    },
+    MarketplaceV2List {
+        #[serde(default)]
+        visibility: Option<String>,
+    },
+    MarketplaceV2Search {
+        #[serde(default)]
+        query: String,
+    },
+    MarketplaceV2Install {
+        package_id: String,
+    },
+    MarketplaceV2Publish {
+        release_id: String,
+        #[serde(default)]
+        visibility: Option<String>,
+        #[serde(default)]
+        license: Option<String>,
+    },
+    ReleaseV2Export {
+        release_id: String,
+    },
+    ReleaseV2Import {
+        bundle_json: String,
+    },
+    ReleaseV2List {
+        #[serde(default)]
+        extension_id: Option<String>,
+    },
+    ReleaseV2Create {
+        payload_json: String,
+    },
+    KvV2List {
+        extension_id: String,
+    },
+    KvV2Get {
+        extension_id: String,
+        key: String,
+    },
+    KvV2Put {
+        extension_id: String,
+        key: String,
+        value_json: String,
+    },
+    KvV2Delete {
+        extension_id: String,
+        key: String,
+    },
+    KvV2Purge {
+        extension_id: String,
+    },
+    ComposeV2Preview {
+        #[serde(default)]
+        release_ids: Vec<String>,
+    },
+    CapabilityV2Reconcile {
+        extension_id: String,
+        #[serde(default)]
+        operation_id: Option<String>,
+    },
+    ReferenceV2List,
     SyncV2 {
         #[serde(default)]
         since_revision: Option<u64>,
@@ -1431,6 +1506,166 @@ impl IosSession {
                     .retain(|e| e.extension_id != ext_id);
                 self.customization_v2.studio.status_message =
                     format!("Server revoked extension: {ext_id}");
+            }
+            "extension_v2_quarantine" => {
+                let ext_id = extracted_ext_id.as_deref().unwrap_or_default();
+                for ext in &mut self.customization_v2.extensions {
+                    if ext.extension_id == ext_id {
+                        ext.enabled = false;
+                        ext.quarantined = true;
+                    }
+                }
+                for contrib in &mut self.customization_v2.contributions {
+                    if contrib.extension_id == ext_id {
+                        contrib.enabled = false;
+                    }
+                }
+                self.customization_v2.studio.status_message =
+                    format!("Quarantined extension: {ext_id}");
+            }
+            "extension_v2_recover" => {
+                let ext_id = extracted_ext_id.as_deref().unwrap_or_default();
+                for ext in &mut self.customization_v2.extensions {
+                    if ext.extension_id == ext_id {
+                        ext.enabled = true;
+                        ext.quarantined = false;
+                    }
+                }
+                for contrib in &mut self.customization_v2.contributions {
+                    if contrib.extension_id == ext_id {
+                        contrib.enabled = true;
+                    }
+                }
+                self.customization_v2.studio.status_message =
+                    format!("Recovered extension: {ext_id}");
+            }
+            "extension_v2_uninstall" => {
+                if let Some(epoch) = parsed
+                    .get("revocationEpoch")
+                    .and_then(serde_json::Value::as_u64)
+                {
+                    self.customization_v2.revocation_epoch =
+                        self.customization_v2.revocation_epoch.max(epoch);
+                }
+                let ext_id = parsed
+                    .get("uninstalled")
+                    .and_then(serde_json::Value::as_str)
+                    .or(extracted_ext_id.as_deref())
+                    .unwrap_or_default()
+                    .to_owned();
+                if !ext_id.is_empty() {
+                    self.customization_v2.purge_extension_local_state(&ext_id);
+                }
+                self.customization_v2.studio.status_message =
+                    format!("Uninstalled extension: {ext_id}");
+            }
+            "marketplace_v2_list" | "marketplace_v2_search" => {
+                let count = self
+                    .customization_v2
+                    .apply_marketplace_packages_json(&parsed);
+                self.customization_v2.studio.status_message =
+                    format!("Loaded {count} marketplace package(s)");
+            }
+            "marketplace_v2_install" => {
+                let pkg_id = parsed
+                    .get("packageId")
+                    .or_else(|| parsed.get("id"))
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or("package");
+                let ext_id = parsed
+                    .get("extensionId")
+                    .and_then(serde_json::Value::as_str)
+                    .or(extracted_ext_id.as_deref());
+                for pkg in &mut self.customization_v2.marketplace_packages {
+                    if pkg.package_id == pkg_id || ext_id.is_some_and(|e| pkg.extension_id == e) {
+                        pkg.installed = true;
+                    }
+                }
+                self.customization_v2.studio.status_message =
+                    format!("Installed marketplace package: {pkg_id}");
+            }
+            "marketplace_v2_publish" => {
+                self.customization_v2.studio.status_message =
+                    "Published release to marketplace".to_owned();
+            }
+            "release_v2_export" => {
+                self.customization_v2.studio.status_message =
+                    format!("Exported release bundle ({} bytes)", body.len());
+            }
+            "release_v2_import" => {
+                let rel_obj = parsed.get("release").unwrap_or(&parsed);
+                if let Some(rid) = rel_obj
+                    .get("releaseId")
+                    .or_else(|| rel_obj.get("id"))
+                    .and_then(serde_json::Value::as_str)
+                {
+                    self.customization_v2.studio.base_release_id = Some(rid.to_owned());
+                }
+                if let Some(sha) = rel_obj
+                    .get("artifactSha256")
+                    .and_then(serde_json::Value::as_str)
+                {
+                    self.customization_v2.studio.artifact_sha256 = Some(sha.to_owned());
+                }
+                self.customization_v2.studio.status_message =
+                    "Imported signed release bundle".to_owned();
+            }
+            "kv_v2_list" => {
+                let ext_id = parsed
+                    .get("extensionId")
+                    .and_then(serde_json::Value::as_str)
+                    .or(extracted_ext_id.as_deref())
+                    .unwrap_or_default()
+                    .to_owned();
+                let count = self
+                    .customization_v2
+                    .apply_kv_entries_json(&ext_id, &parsed);
+                self.customization_v2.studio.status_message =
+                    format!("Loaded {count} KV entries for {ext_id}");
+            }
+            "kv_v2_get" | "kv_v2_put" => {
+                self.customization_v2.studio.status_message = format!("Completed {op}");
+            }
+            "kv_v2_delete" => {
+                let ext_id = parsed
+                    .get("extensionId")
+                    .and_then(serde_json::Value::as_str)
+                    .or(extracted_ext_id.as_deref())
+                    .unwrap_or_default();
+                let key = parsed
+                    .get("key")
+                    .or_else(|| parsed.get("storageKey"))
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or_default();
+                if !ext_id.is_empty() && !key.is_empty() {
+                    self.customization_v2
+                        .extension_kv_entries
+                        .retain(|e| !(e.extension_id == ext_id && e.key == key));
+                }
+                self.customization_v2.studio.status_message =
+                    format!("Deleted KV key {ext_id}/{key}");
+            }
+            "kv_v2_purge" => {
+                let ext_id = parsed
+                    .get("extensionId")
+                    .and_then(serde_json::Value::as_str)
+                    .or(extracted_ext_id.as_deref())
+                    .unwrap_or_default();
+                if !ext_id.is_empty() {
+                    self.customization_v2
+                        .extension_kv_entries
+                        .retain(|e| e.extension_id != ext_id);
+                    self.customization_v2.extension_data_models.remove(ext_id);
+                }
+                self.customization_v2.studio.status_message =
+                    format!("Purged KV storage for {ext_id}");
+            }
+            "compose_v2_preview"
+            | "capability_v2_reconcile"
+            | "reference_v2_list"
+            | "release_v2_list"
+            | "release_v2_create" => {
+                self.customization_v2.studio.status_message = format!("Completed {op}");
             }
             "sync_v2" => {
                 if parsed.get("contributions").is_some()
@@ -3361,6 +3596,466 @@ impl IosSession {
                     }
                 } else {
                     error = Some(format!("extension_active_release_id_missing:{ext_id}"));
+                }
+            }
+            IosAction::ExtensionV2Quarantine {
+                extension_id,
+                reason,
+            } => {
+                let ext_id = extension_id.trim();
+                if ext_id.is_empty() {
+                    error = Some("extension_id_required".to_owned());
+                } else {
+                    let path = client_transport::customization_v2::route_ui_v2_extension_quarantine(
+                        ext_id,
+                    );
+                    let body = serde_json::json!({
+                        "reason": reason.as_deref().unwrap_or("operator_quarantine"),
+                        "expectedConfigRevision": self.customization_v2.config_revision,
+                    })
+                    .to_string();
+                    if let Err(err) = self.enqueue_v2_http_request(
+                        "extension_v2_quarantine",
+                        "POST",
+                        path.clone(),
+                        Some(body),
+                        None,
+                    ) {
+                        error = Some(err);
+                    } else {
+                        self.customization_v2.studio.status_message =
+                            format!("Pending server response: POST {path}");
+                    }
+                }
+            }
+            IosAction::ExtensionV2Recover { extension_id } => {
+                let ext_id = extension_id.trim();
+                if ext_id.is_empty() {
+                    error = Some("extension_id_required".to_owned());
+                } else {
+                    let ext_entry = self
+                        .customization_v2
+                        .extensions
+                        .iter()
+                        .find(|e| e.extension_id == ext_id);
+                    let release_id = ext_entry
+                        .and_then(|e| e.active_release_id.as_deref())
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_owned)
+                        .or_else(|| self.customization_v2.studio.base_release_id.clone());
+                    if let Some(release_id) = release_id {
+                        let sha = ext_entry
+                            .and_then(|e| e.artifact_sha256.clone())
+                            .or_else(|| self.customization_v2.studio.artifact_sha256.clone())
+                            .unwrap_or_default();
+                        let path = client_transport::customization_v2::route_ui_v2_release_activate(
+                            &release_id,
+                        );
+                        let body = serde_json::json!({
+                            "expectedArtifactSha256": sha,
+                            "expectedConfigRevision": self.customization_v2.config_revision,
+                            "platform": "ios",
+                        })
+                        .to_string();
+                        if let Err(err) = self.enqueue_v2_http_request(
+                            "extension_v2_recover",
+                            "POST",
+                            path.clone(),
+                            Some(body),
+                            None,
+                        ) {
+                            error = Some(err);
+                        } else {
+                            self.customization_v2.studio.status_message =
+                                format!("Pending server response: POST {path}");
+                        }
+                    } else {
+                        error = Some(format!("extension_active_release_id_missing:{ext_id}"));
+                    }
+                }
+            }
+            IosAction::ExtensionV2Uninstall {
+                extension_id,
+                purge_storage,
+                force,
+            } => {
+                let ext_id = extension_id.trim();
+                if ext_id.is_empty() {
+                    error = Some("extension_id_required".to_owned());
+                } else {
+                    let path =
+                        client_transport::customization_v2::route_ui_v2_extension_uninstall(ext_id);
+                    let body = serde_json::json!({
+                        "expectedConfigRevision": self.customization_v2.config_revision,
+                        "purgeStorage": purge_storage.unwrap_or(true),
+                        "force": force.unwrap_or(false),
+                        "reason": "uninstalled_from_ios",
+                    })
+                    .to_string();
+                    if let Err(err) = self.enqueue_v2_http_request(
+                        "extension_v2_uninstall",
+                        "POST",
+                        path.clone(),
+                        Some(body),
+                        None,
+                    ) {
+                        error = Some(err);
+                    } else {
+                        self.customization_v2.studio.status_message =
+                            format!("Pending server response: POST {path}");
+                    }
+                }
+            }
+            IosAction::MarketplaceV2List { visibility } => {
+                let path = client_transport::customization_v2::route_ui_v2_marketplace_packages(
+                    visibility.as_deref(),
+                );
+                if let Err(err) = self.enqueue_v2_http_request(
+                    "marketplace_v2_list",
+                    "GET",
+                    path.clone(),
+                    None,
+                    None,
+                ) {
+                    error = Some(err);
+                } else {
+                    self.customization_v2.studio.status_message =
+                        format!("Pending server response: GET {path}");
+                }
+            }
+            IosAction::MarketplaceV2Search { query } => {
+                self.customization_v2.marketplace_query = query.trim().to_owned();
+                let path =
+                    client_transport::customization_v2::route_ui_v2_marketplace_packages(None);
+                if let Err(err) = self.enqueue_v2_http_request(
+                    "marketplace_v2_search",
+                    "GET",
+                    path.clone(),
+                    None,
+                    None,
+                ) {
+                    error = Some(err);
+                } else {
+                    self.customization_v2.studio.status_message = format!(
+                        "Searching marketplace: {}",
+                        self.customization_v2.marketplace_query
+                    );
+                }
+            }
+            IosAction::MarketplaceV2Install { package_id } => {
+                let pkg = package_id.trim();
+                if pkg.is_empty() {
+                    error = Some("package_id_required".to_owned());
+                } else {
+                    let path =
+                        client_transport::customization_v2::route_ui_v2_marketplace_install(pkg);
+                    if let Err(err) = self.enqueue_v2_http_request(
+                        "marketplace_v2_install",
+                        "POST",
+                        path.clone(),
+                        Some("{}".to_owned()),
+                        None,
+                    ) {
+                        error = Some(err);
+                    } else {
+                        self.customization_v2.studio.status_message =
+                            format!("Pending server response: POST {path}");
+                    }
+                }
+            }
+            IosAction::MarketplaceV2Publish {
+                release_id,
+                visibility,
+                license,
+            } => {
+                let rid = release_id.trim();
+                if rid.is_empty() {
+                    error = Some("release_id_required".to_owned());
+                } else {
+                    let body = serde_json::json!({
+                        "releaseId": rid,
+                        "visibility": visibility.as_deref().unwrap_or("workspace"),
+                        "license": license.as_deref().unwrap_or("MIT"),
+                    })
+                    .to_string();
+                    if let Err(err) = self.enqueue_v2_http_request(
+                        "marketplace_v2_publish",
+                        "POST",
+                        client_transport::customization_v2::ROUTE_UI_V2_MARKETPLACE_PUBLISH
+                            .to_owned(),
+                        Some(body),
+                        None,
+                    ) {
+                        error = Some(err);
+                    } else {
+                        self.customization_v2.studio.status_message =
+                            "Pending server response: POST /v1/ui/v2/marketplace/publish"
+                                .to_owned();
+                    }
+                }
+            }
+            IosAction::ReleaseV2Export { release_id } => {
+                let rid = release_id.trim();
+                if rid.is_empty() {
+                    error = Some("release_id_required".to_owned());
+                } else {
+                    let path = client_transport::customization_v2::route_ui_v2_release_export(rid);
+                    if let Err(err) = self.enqueue_v2_http_request(
+                        "release_v2_export",
+                        "GET",
+                        path.clone(),
+                        None,
+                        None,
+                    ) {
+                        error = Some(err);
+                    } else {
+                        self.customization_v2.studio.status_message =
+                            format!("Pending server response: GET {path}");
+                    }
+                }
+            }
+            IosAction::ReleaseV2Import { bundle_json } => {
+                let trimmed = bundle_json.trim();
+                if trimmed.is_empty() {
+                    error = Some("bundle_json_required".to_owned());
+                } else if let Err(err) = self.enqueue_v2_http_request(
+                    "release_v2_import",
+                    "POST",
+                    client_transport::customization_v2::ROUTE_UI_V2_IMPORT.to_owned(),
+                    Some(trimmed.to_owned()),
+                    None,
+                ) {
+                    error = Some(err);
+                } else {
+                    self.customization_v2.studio.status_message =
+                        "Pending server response: POST /v1/ui/v2/releases/import".to_owned();
+                }
+            }
+            IosAction::ReleaseV2List { extension_id } => {
+                let path = client_transport::customization_v2::route_ui_v2_releases_for_extension(
+                    extension_id.as_deref(),
+                );
+                if let Err(err) =
+                    self.enqueue_v2_http_request("release_v2_list", "GET", path.clone(), None, None)
+                {
+                    error = Some(err);
+                } else {
+                    self.customization_v2.studio.status_message =
+                        format!("Pending server response: GET {path}");
+                }
+            }
+            IosAction::ReleaseV2Create { payload_json } => {
+                let trimmed = payload_json.trim();
+                if trimmed.is_empty() {
+                    error = Some("payload_json_required".to_owned());
+                } else if let Err(err) = self.enqueue_v2_http_request(
+                    "release_v2_create",
+                    "POST",
+                    client_transport::customization_v2::ROUTE_UI_V2_RELEASES.to_owned(),
+                    Some(trimmed.to_owned()),
+                    None,
+                ) {
+                    error = Some(err);
+                } else {
+                    self.customization_v2.studio.status_message =
+                        "Pending server response: POST /v1/ui/v2/releases".to_owned();
+                }
+            }
+            IosAction::KvV2List { extension_id } => {
+                let ext_id = extension_id.trim();
+                if ext_id.is_empty() {
+                    error = Some("extension_id_required".to_owned());
+                } else {
+                    let path = client_transport::customization_v2::route_ui_v2_kv_list(ext_id);
+                    if let Err(err) =
+                        self.enqueue_v2_http_request("kv_v2_list", "GET", path.clone(), None, None)
+                    {
+                        error = Some(err);
+                    } else {
+                        self.customization_v2.studio.status_message =
+                            format!("Pending server response: GET {path}");
+                    }
+                }
+            }
+            IosAction::KvV2Get { extension_id, key } => {
+                let ext_id = extension_id.trim();
+                let k = key.trim();
+                if ext_id.is_empty() || k.is_empty() {
+                    error = Some("extension_id_and_key_required".to_owned());
+                } else {
+                    let path =
+                        client_transport::customization_v2::route_ui_v2_extension_storage_key(
+                            ext_id, k,
+                        );
+                    if let Err(err) =
+                        self.enqueue_v2_http_request("kv_v2_get", "GET", path.clone(), None, None)
+                    {
+                        error = Some(err);
+                    } else {
+                        self.customization_v2.studio.status_message =
+                            format!("Pending server response: GET {path}");
+                    }
+                }
+            }
+            IosAction::KvV2Put {
+                extension_id,
+                key,
+                value_json,
+            } => {
+                let ext_id = extension_id.trim();
+                let k = key.trim();
+                if ext_id.is_empty() || k.is_empty() {
+                    error = Some("extension_id_and_key_required".to_owned());
+                } else {
+                    let val: serde_json::Value = serde_json::from_str(value_json.trim())
+                        .unwrap_or_else(|_| serde_json::Value::String(value_json.clone()));
+                    let path =
+                        client_transport::customization_v2::route_ui_v2_extension_storage_key(
+                            ext_id, k,
+                        );
+                    let body = serde_json::json!({ "value": val }).to_string();
+                    if let Err(err) = self.enqueue_v2_http_request(
+                        "kv_v2_put",
+                        "PUT",
+                        path.clone(),
+                        Some(body),
+                        None,
+                    ) {
+                        error = Some(err);
+                    } else {
+                        self.customization_v2.studio.status_message =
+                            format!("Pending server response: PUT {path}");
+                    }
+                }
+            }
+            IosAction::KvV2Delete { extension_id, key } => {
+                let ext_id = extension_id.trim();
+                let k = key.trim();
+                if ext_id.is_empty() || k.is_empty() {
+                    error = Some("extension_id_and_key_required".to_owned());
+                } else {
+                    let path =
+                        client_transport::customization_v2::route_ui_v2_extension_storage_key(
+                            ext_id, k,
+                        );
+                    if let Err(err) = self.enqueue_v2_http_request(
+                        "kv_v2_delete",
+                        "DELETE",
+                        path.clone(),
+                        None,
+                        None,
+                    ) {
+                        error = Some(err);
+                    } else {
+                        self.customization_v2.studio.status_message =
+                            format!("Pending server response: DELETE {path}");
+                    }
+                }
+            }
+            IosAction::KvV2Purge { extension_id } => {
+                let ext_id = extension_id.trim();
+                if ext_id.is_empty() {
+                    error = Some("extension_id_required".to_owned());
+                } else {
+                    let keys: Vec<String> = self
+                        .customization_v2
+                        .extension_kv_entries
+                        .iter()
+                        .filter(|e| e.extension_id == ext_id)
+                        .map(|e| e.key.clone())
+                        .collect();
+                    if keys.is_empty() {
+                        let path = client_transport::customization_v2::route_ui_v2_kv_list(ext_id);
+                        if let Err(err) =
+                            self.enqueue_v2_http_request("kv_v2_purge", "GET", path, None, None)
+                        {
+                            error = Some(err);
+                        }
+                    } else {
+                        for k in keys {
+                            let path =
+                                client_transport::customization_v2::route_ui_v2_extension_storage_key(
+                                    ext_id, &k,
+                                );
+                            if let Err(err) = self.enqueue_v2_http_request(
+                                "kv_v2_purge",
+                                "DELETE",
+                                path,
+                                None,
+                                None,
+                            ) {
+                                error = Some(err);
+                                break;
+                            }
+                        }
+                    }
+                    self.customization_v2.studio.status_message =
+                        format!("Purging KV storage for {ext_id}");
+                }
+            }
+            IosAction::ComposeV2Preview { release_ids } => {
+                let body = serde_json::json!({
+                    "platform": "ios",
+                    "viewportWidthPx": 390,
+                    "releaseIds": release_ids,
+                })
+                .to_string();
+                if let Err(err) = self.enqueue_v2_http_request(
+                    "compose_v2_preview",
+                    "POST",
+                    client_transport::customization_v2::ROUTE_UI_V2_COMPOSE_PREVIEW.to_owned(),
+                    Some(body),
+                    None,
+                ) {
+                    error = Some(err);
+                } else {
+                    self.customization_v2.studio.status_message =
+                        "Pending server response: POST /v1/ui/v2/compose/preview".to_owned();
+                }
+            }
+            IosAction::CapabilityV2Reconcile {
+                extension_id,
+                operation_id,
+            } => {
+                let ext_id = extension_id.trim();
+                if ext_id.is_empty() {
+                    error = Some("extension_id_required".to_owned());
+                } else {
+                    let body = serde_json::json!({
+                        "extensionId": ext_id,
+                        "operationId": operation_id,
+                        "markNotExecutedIfAbsent": true,
+                    })
+                    .to_string();
+                    if let Err(err) = self.enqueue_v2_http_request(
+                        "capability_v2_reconcile",
+                        "POST",
+                        client_transport::customization_v2::ROUTE_UI_V2_CAPABILITIES_RECONCILE
+                            .to_owned(),
+                        Some(body),
+                        None,
+                    ) {
+                        error = Some(err);
+                    } else {
+                        self.customization_v2.studio.status_message =
+                            "Pending server response: POST /v1/ui/v2/capabilities/reconcile"
+                                .to_owned();
+                    }
+                }
+            }
+            IosAction::ReferenceV2List => {
+                if let Err(err) = self.enqueue_v2_http_request(
+                    "reference_v2_list",
+                    "GET",
+                    client_transport::customization_v2::ROUTE_UI_V2_REFERENCE_EXTENSIONS.to_owned(),
+                    None,
+                    None,
+                ) {
+                    error = Some(err);
+                } else {
+                    self.customization_v2.studio.status_message =
+                        "Pending server response: GET /v1/ui/v2/reference-extensions".to_owned();
                 }
             }
             IosAction::SyncV2 { since_revision } => {

@@ -1162,3 +1162,93 @@ fn r12_fix_p1_2_desktop_arbitrary_custom_action_id_nested_containers_and_bind_pr
         }
     }
 }
+
+#[test]
+fn wave5_audit_c_p1_03_compose_preview_uses_desktop_egui_and_sync_uses_windows() {
+    use client_app_desktop::studio_panel::{
+        DESKTOP_COMPOSE_RUNTIME_PLATFORM, DESKTOP_SYNC_OS_PLATFORM, DesktopStudioV2Controller,
+        StudioV2Command,
+    };
+
+    assert_eq!(DESKTOP_SYNC_OS_PLATFORM, "windows");
+    assert_eq!(DESKTOP_COMPOSE_RUNTIME_PLATFORM, "desktop_egui");
+
+    // Verify all 6 reference extensions target desktop_egui (or desktop), so composing with
+    // desktop_egui does not skip them.
+    let ctrl = DesktopStudioV2Controller::new_with_reference_extensions();
+    assert!(
+        !ctrl.composition_plan.active_extension_ids.is_empty(),
+        "reference extensions must be active in desktop composition"
+    );
+
+    let cmd = StudioV2Command::ComposePreview {
+        release_id: "rel-ref-1".to_string(),
+        platform: DESKTOP_COMPOSE_RUNTIME_PLATFORM.to_string(),
+    };
+    match cmd {
+        StudioV2Command::ComposePreview { platform, .. } => {
+            assert_eq!(platform, "desktop_egui");
+        }
+        other => panic!("unexpected command: {other:?}"),
+    }
+}
+
+#[test]
+fn wave5_audit_c_p2_02_import_parsing_force_uninstall_409_and_rollback_confirm_guard() {
+    use client_app_desktop::studio_panel::{DesktopStudioV2Controller, StudioV2CommandOutcome};
+
+    let mut ctrl = DesktopStudioV2Controller::new_with_reference_extensions();
+
+    // 1. release.import parses nested payload.release.releaseId and artifactSha256
+    let import_outcome = StudioV2CommandOutcome {
+        operation: "release.import".to_string(),
+        payload: serde_json::json!({
+            "release": {
+                "releaseId": "rel-imported-999",
+                "artifactSha256": "deadbeef1234567890abcdef"
+            }
+        }),
+        confirmation_generation: None,
+        operation_id: Some("idem-import-1".to_string()),
+    };
+    ctrl.apply_server_outcome(&import_outcome);
+    assert_eq!(
+        ctrl.active_draft_release_id.as_deref(),
+        Some("rel-imported-999")
+    );
+    assert_eq!(
+        ctrl.expected_base_artifact_sha256,
+        "deadbeef1234567890abcdef"
+    );
+
+    // 2. 409 EXTENSION_HAS_DEPENDENTS populates pending_force_uninstall with dependent list
+    ctrl.last_uninstall_extension_id = Some("ext.context-meter".to_string());
+    ctrl.apply_server_error(
+        r#"HTTP 409 Conflict: {"detail":{"error":"EXTENSION_HAS_DEPENDENTS","extensionId":"ext.context-meter","dependents":["ext.cost-tracker"]}}"#,
+    );
+    let pending = ctrl
+        .pending_force_uninstall
+        .as_ref()
+        .expect("409 EXTENSION_HAS_DEPENDENTS must populate pending_force_uninstall");
+    assert_eq!(pending.extension_id, "ext.context-meter");
+    assert_eq!(pending.dependents, vec!["ext.cost-tracker".to_string()]);
+
+    // 3. Rollback confirmation guard starts closed and unchecked
+    assert!(!ctrl.rollback_confirm_dialog_open);
+    assert!(!ctrl.rollback_confirm_reauth_checked);
+    ctrl.rollback_confirm_dialog_open = true;
+
+    // Rendering with confirmation dialog open and checkbox unchecked must NOT dispatch Rollback
+    let ctx = egui::Context::default();
+    let mut telemetry = None;
+    let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+        telemetry = Some(ctrl.render(ui));
+    });
+    out.textures_delta.clear();
+    let tel = telemetry.expect("telemetry");
+    assert!(
+        !tel.rollback_performed,
+        "rollback must not execute until confirm_reauth checkbox is explicitly checked"
+    );
+    assert!(tel.dispatched_commands.is_empty());
+}

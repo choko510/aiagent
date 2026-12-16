@@ -1512,6 +1512,157 @@ fn render_extension_card(
     let _ = writeln!(html, "      </article>");
 }
 
+impl MobileCustomizationV2State {
+    /// Parses `/v1/ui/v2/marketplace/packages` JSON payload into `self.marketplace_packages`.
+    pub fn apply_marketplace_packages_json(&mut self, parsed: &serde_json::Value) -> usize {
+        let Some(items) = parsed
+            .get("packages")
+            .or_else(|| parsed.get("items"))
+            .and_then(serde_json::Value::as_array)
+        else {
+            return 0;
+        };
+        let installed_ids: std::collections::BTreeSet<&str> = self
+            .extensions
+            .iter()
+            .map(|e| e.extension_id.as_str())
+            .collect();
+        let mut next = Vec::with_capacity(items.len());
+        for item in items {
+            let package_id = item
+                .get("packageId")
+                .or_else(|| item.get("package_id"))
+                .or_else(|| item.get("id"))
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or_default()
+                .to_owned();
+            if package_id.is_empty() {
+                continue;
+            }
+            let extension_id = item
+                .get("extensionId")
+                .or_else(|| item.get("extension_id"))
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or(&package_id)
+                .to_owned();
+            let display_name = item
+                .get("displayName")
+                .or_else(|| item.get("title"))
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or(&extension_id)
+                .to_owned();
+            let version = item
+                .get("version")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("1.0.0")
+                .to_owned();
+            let summary = item
+                .get("summary")
+                .or_else(|| item.get("description"))
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or_default()
+                .to_owned();
+            let tier = item
+                .get("tier")
+                .and_then(serde_json::Value::as_u64)
+                .unwrap_or(1) as u8;
+            let publisher = item
+                .get("publisher")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("workspace")
+                .to_owned();
+            let signed = item
+                .get("signed")
+                .and_then(serde_json::Value::as_bool)
+                .unwrap_or(true);
+            let installed = item
+                .get("installed")
+                .and_then(serde_json::Value::as_bool)
+                .unwrap_or_else(|| installed_ids.contains(extension_id.as_str()));
+            let release_id = item
+                .get("releaseId")
+                .or_else(|| item.get("release_id"))
+                .and_then(serde_json::Value::as_str)
+                .map(str::to_owned);
+            next.push(MobileMarketplacePackageEntry {
+                package_id,
+                extension_id,
+                display_name,
+                version,
+                summary,
+                tier,
+                publisher,
+                signed,
+                installed,
+                release_id,
+            });
+        }
+        let count = next.len();
+        self.marketplace_packages = next;
+        count
+    }
+
+    /// Parses `/v1/ui/v2/kv/{extension_id}` JSON payload into `self.extension_kv_entries`.
+    pub fn apply_kv_entries_json(
+        &mut self,
+        extension_id: &str,
+        parsed: &serde_json::Value,
+    ) -> usize {
+        self.extension_kv_entries
+            .retain(|e| e.extension_id != extension_id);
+        let Some(items) = parsed
+            .get("entries")
+            .or_else(|| parsed.get("items"))
+            .and_then(serde_json::Value::as_array)
+        else {
+            return 0;
+        };
+        let mut count = 0usize;
+        for item in items {
+            let key = item
+                .get("storageKey")
+                .or_else(|| item.get("key"))
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or_default()
+                .to_owned();
+            if key.is_empty() {
+                continue;
+            }
+            let val_preview = item.get("value").map(|v| v.to_string()).unwrap_or_default();
+            let byte_size = val_preview.len();
+            let updated_at = item
+                .get("updatedAt")
+                .and_then(serde_json::Value::as_str)
+                .map(str::to_owned);
+            self.extension_kv_entries.push(MobileKvEntry {
+                extension_id: extension_id.to_owned(),
+                key,
+                value_preview: val_preview,
+                byte_size,
+                updated_at,
+            });
+            count += 1;
+        }
+        count
+    }
+
+    /// Evicts an uninstalled/purged extension from local mobile caches, KV, and active lists.
+    pub fn purge_extension_local_state(&mut self, extension_id: &str) {
+        self.contributions
+            .retain(|c| c.extension_id != extension_id);
+        self.extensions.retain(|e| e.extension_id != extension_id);
+        self.extension_kv_entries
+            .retain(|kv| kv.extension_id != extension_id);
+        self.extension_data_models.remove(extension_id);
+        self.message_scoped_bindings.remove(extension_id);
+        for pkg in &mut self.marketplace_packages {
+            if pkg.extension_id == extension_id {
+                pkg.installed = false;
+            }
+        }
+    }
+}
+
 fn render_studio_v2_sheet(html: &mut String, studio: &MobileStudioV2State) {
     let open_attr = if studio.open { "true" } else { "false" };
     let _ = writeln!(
@@ -1537,7 +1688,7 @@ fn render_studio_v2_sheet(html: &mut String, studio: &MobileStudioV2State) {
     let base_rel_esc = escape_html(studio.base_release_id.as_deref().unwrap_or(""));
     let _ = writeln!(
         html,
-        "    <form id=\"v8-studio-v2-form\" class=\"studio-actions\" data-v2-form=\"studio_v2_generate\" data-v2-release-id=\"{base_rel_esc}\"><button type=\"submit\" class=\"touch-target studio-generate-btn\" data-action=\"studio_v2_generate\" data-v2-action=\"studio_v2_generate\" aria-label=\"Generate customization\">Generate</button><button type=\"button\" class=\"touch-target studio-patch-btn\" data-v2-action=\"studio_v2_patch\" data-v2-release-id=\"{base_rel_esc}\" aria-label=\"Patch customization\">Patch</button><button type=\"button\" class=\"touch-target studio-approve-btn\" data-v2-action=\"studio_v2_approve\" data-v2-release-id=\"{base_rel_esc}\" aria-label=\"Approve customization\">Approve</button><button type=\"button\" class=\"touch-target studio-activate-btn\" data-v2-action=\"studio_v2_activate\" data-v2-release-id=\"{base_rel_esc}\" aria-label=\"Activate customization\">Activate</button><button type=\"button\" class=\"touch-target studio-rollback-btn\" data-action=\"studio_v2_rollback\" data-v2-action=\"studio_v2_rollback\" aria-label=\"Rollback customization\">Rollback</button></form>"
+        "    <form id=\"v8-studio-v2-form\" class=\"studio-actions\" data-v2-form=\"studio_v2_generate\" data-v2-release-id=\"{base_rel_esc}\"><button type=\"submit\" class=\"touch-target studio-generate-btn\" data-action=\"studio_v2_generate\" data-v2-action=\"studio_v2_generate\" aria-label=\"Generate customization\">Generate</button><button type=\"button\" class=\"touch-target studio-patch-btn\" data-v2-action=\"studio_v2_patch\" data-v2-release-id=\"{base_rel_esc}\" aria-label=\"Patch customization\">Patch</button><button type=\"button\" class=\"touch-target studio-preview-btn\" data-v2-action=\"compose_v2_preview\" data-v2-release-id=\"{base_rel_esc}\" aria-label=\"Preview composition\">Preview</button><button type=\"button\" class=\"touch-target studio-approve-btn\" data-v2-action=\"studio_v2_approve\" data-v2-release-id=\"{base_rel_esc}\" aria-label=\"Approve customization\">Approve</button><button type=\"button\" class=\"touch-target studio-activate-btn\" data-v2-action=\"studio_v2_activate\" data-v2-release-id=\"{base_rel_esc}\" aria-label=\"Activate customization\">Activate</button><button type=\"button\" class=\"touch-target studio-publish-btn\" data-v2-action=\"marketplace_v2_publish\" data-v2-release-id=\"{base_rel_esc}\" aria-label=\"Publish to marketplace\">Publish</button><button type=\"button\" class=\"touch-target studio-rollback-btn\" data-action=\"studio_v2_rollback\" data-v2-action=\"studio_v2_rollback\" aria-label=\"Rollback customization\">Rollback</button><button type=\"button\" class=\"touch-target studio-refs-btn\" data-v2-action=\"reference_v2_list\" aria-label=\"Reference extensions\">References</button><button type=\"button\" class=\"touch-target studio-releases-btn\" data-v2-action=\"release_v2_list\" aria-label=\"List releases\">Releases</button><button type=\"button\" class=\"touch-target studio-create-rel-btn\" data-v2-action=\"release_v2_create\" aria-label=\"Create release\">Create Release</button><button type=\"button\" class=\"touch-target studio-kv-put-btn\" data-v2-action=\"kv_v2_put\" aria-label=\"Save KV entry\">Save KV</button><button type=\"button\" class=\"touch-target studio-reconcile-btn\" data-v2-action=\"capability_v2_reconcile\" aria-label=\"Reconcile capabilities\">Reconcile</button></form>"
     );
     let _ = writeln!(html, "  </section>");
 }

@@ -1206,6 +1206,33 @@ pub mod native_client {
             }
         }
 
+        /// Executes an authenticated `/v1/ui/v2/*` HTTP request with explicit method, path,
+        /// optional JSON body, and optional `Idempotency-Key`, returning `(status, body_text)`.
+        pub fn execute_raw_v2_request(
+            &self,
+            method: &str,
+            path: &str,
+            body_json: Option<&str>,
+            idempotency_key: Option<&str>,
+        ) -> Result<(u16, String), TransportError> {
+            let parsed_method = Method::from_bytes(method.trim().as_bytes())
+                .map_err(|_| TransportError::Protocol(format!("invalid HTTP method: {method}")))?;
+            let url = self.config.origin.url_for(path);
+            let headers = self.build_headers(&parsed_method, idempotency_key)?;
+            let mut req = self.http.request(parsed_method, &url).headers(headers);
+            if let Some(body) = body_json {
+                req = req
+                    .header(CONTENT_TYPE, "application/json")
+                    .body(body.to_owned());
+            }
+            let resp = req
+                .send()
+                .map_err(|e| TransportError::Protocol(redact_secret_text(&e.to_string())))?;
+            let status = resp.status().as_u16();
+            let text = resp.text().unwrap_or_default();
+            Ok((status, text))
+        }
+
         fn build_headers(
             &self,
             method: &Method,

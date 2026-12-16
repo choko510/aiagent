@@ -1099,3 +1099,246 @@ fn r12_android_origin_switch_clears_customization_v2_and_receipt_validates_key()
 
     destroy_session(handle);
 }
+
+#[test]
+fn wave5_audit_c_p0_01_and_p0_02_android_all_v2_actions_allowlisted_dispatched_and_reconciled() {
+    use client_app_android::bridge_contract::BRIDGE_ACTION_CONTRACTS;
+    use client_app_android::{
+        create_session, deliver_v2_response_json, destroy_session, dispatch_json,
+        poll_v2_requests_json,
+    };
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::sync::{Arc, Mutex};
+
+    // 1. Verify all 11 C-P0-01 + 7 C-P0-02 actions are present in BRIDGE_ACTION_CONTRACTS
+    let required_actions = [
+        "extension_v2_quarantine",
+        "extension_v2_recover",
+        "extension_v2_uninstall",
+        "marketplace_v2_list",
+        "marketplace_v2_search",
+        "marketplace_v2_install",
+        "release_v2_export",
+        "release_v2_import",
+        "kv_v2_list",
+        "kv_v2_delete",
+        "kv_v2_purge",
+        "compose_v2_preview",
+        "marketplace_v2_publish",
+        "kv_v2_put",
+        "capability_v2_reconcile",
+        "reference_v2_list",
+        "release_v2_list",
+        "release_v2_create",
+    ];
+    for act in required_actions {
+        assert!(
+            BRIDGE_ACTION_CONTRACTS.iter().any(|c| c.action_type == act),
+            "Android bridge_contract missing allowlisted action: {act}"
+        );
+    }
+
+    // 2. Start a local mock HTTP server capturing every /v1/ui/v2/* request
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind mock server");
+    let addr = listener.local_addr().unwrap();
+    let seen_requests: Arc<Mutex<Vec<(String, String)>>> = Arc::new(Mutex::new(Vec::new()));
+    let seen_clone = Arc::clone(&seen_requests);
+    let server_handle = std::thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            let mut s = stream;
+            let mut buf = [0u8; 8192];
+            let n = s.read(&mut buf).unwrap_or(0);
+            if n == 0 {
+                continue;
+            }
+            let req_text = String::from_utf8_lossy(&buf[..n]);
+            let first_line = req_text.lines().next().unwrap_or_default();
+            let mut parts = first_line.split_whitespace();
+            let method = parts.next().unwrap_or_default().to_owned();
+            let path = parts.next().unwrap_or_default().to_owned();
+            if path == "/__shutdown" {
+                let _ = s.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}");
+                break;
+            }
+            seen_clone
+                .lock()
+                .unwrap()
+                .push((method.clone(), path.clone()));
+
+            let resp_body = if path.starts_with("/v1/ui/v2/marketplace/packages") && method == "GET"
+            {
+                serde_json::json!({
+                    "packages": [{
+                        "packageId": "pkg-quick-1",
+                        "extensionId": "ext.quick-prompts",
+                        "displayName": "Quick Prompts",
+                        "version": "1.0.0",
+                        "summary": "Reusable prompts",
+                        "tier": 1,
+                        "publisher": "workspace",
+                        "signed": true,
+                        "installed": false,
+                        "releaseId": "rel-qp-1"
+                    }]
+                })
+                .to_string()
+            } else if path.contains("/uninstall") {
+                serde_json::json!({
+                    "uninstalled": "ext.quick-prompts",
+                    "revocationEpoch": 9,
+                    "configRevision": 12
+                })
+                .to_string()
+            } else if path.starts_with("/v1/ui/v2/kv/") && method == "GET" {
+                serde_json::json!({
+                    "entries": [{
+                        "extensionId": "ext.quick-prompts",
+                        "storageKey": "saved_prompts",
+                        "value": ["a", "b"]
+                    }]
+                })
+                .to_string()
+            } else if path == "/v1/ui/v2/releases/import" {
+                serde_json::json!({
+                    "release": {
+                        "releaseId": "rel-imported-android",
+                        "artifactSha256": "abc123def456"
+                    }
+                })
+                .to_string()
+            } else {
+                serde_json::json!({
+                    "ok": true,
+                    "extensionId": "ext.quick-prompts",
+                    "packageId": "pkg-quick-1"
+                })
+                .to_string()
+            };
+            let http = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                resp_body.len(),
+                resp_body
+            );
+            let _ = s.write_all(http.as_bytes());
+        }
+    });
+
+    // Helper: send a queued AndroidV2TransportRequest to our local TCP mock server
+    let send_to_mock = |req: &serde_json::Value| -> serde_json::Value {
+        let mut stream = std::net::TcpStream::connect(addr).expect("connect mock");
+        let method = req["method"].as_str().unwrap();
+        let path = req["path"].as_str().unwrap();
+        let body = req["bodyJson"].as_str().unwrap_or("");
+        let wire = format!(
+            "{method} {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        stream.write_all(wire.as_bytes()).unwrap();
+        let mut raw = String::new();
+        stream.read_to_string(&mut raw).unwrap();
+        let body_part = raw.split("\r\n\r\n").nth(1).unwrap_or("{}").to_owned();
+        serde_json::json!({
+            "requestId": req["requestId"].as_str().unwrap(),
+            "status": 200,
+            "bodyJson": body_part
+        })
+    };
+
+    let handle = create_session();
+    // Seed an extension with active_release_id so recover/quarantine/uninstall can resolve it
+    let seed_payload = serde_json::json!({
+        "loadReferenceExtensions": true,
+        "configRevision": 4
+    });
+    let seed_resp: serde_json::Value = serde_json::from_str(&dispatch_json(
+        handle,
+        &serde_json::json!({
+            "type": "apply_customization_v2",
+            "payload_json": seed_payload.to_string()
+        })
+        .to_string(),
+    ))
+    .unwrap();
+    assert_eq!(seed_resp["ok"], true, "seed failed: {seed_resp}");
+
+    let commands = vec![
+        serde_json::json!({"type": "marketplace_v2_list"}),
+        serde_json::json!({"type": "marketplace_v2_search", "query": "Quick"}),
+        serde_json::json!({"type": "marketplace_v2_install", "package_id": "pkg-quick-1"}),
+        serde_json::json!({"type": "extension_v2_quarantine", "extension_id": "ext.quick-prompts", "reason": "audit"}),
+        serde_json::json!({"type": "extension_v2_recover", "extension_id": "ext.quick-prompts"}),
+        serde_json::json!({"type": "release_v2_export", "release_id": "rel-qp-1"}),
+        serde_json::json!({"type": "release_v2_import", "bundle_json": "{}"}),
+        serde_json::json!({"type": "kv_v2_list", "extension_id": "ext.quick-prompts"}),
+        serde_json::json!({"type": "kv_v2_put", "extension_id": "ext.quick-prompts", "key": "k1", "value_json": "\"v1\""}),
+        serde_json::json!({"type": "kv_v2_delete", "extension_id": "ext.quick-prompts", "key": "saved_prompts"}),
+        serde_json::json!({"type": "kv_v2_purge", "extension_id": "ext.quick-prompts"}),
+        serde_json::json!({"type": "compose_v2_preview", "release_ids": ["rel-qp-1"]}),
+        serde_json::json!({"type": "marketplace_v2_publish", "release_id": "rel-qp-1"}),
+        serde_json::json!({"type": "capability_v2_reconcile", "extension_id": "ext.quick-prompts"}),
+        serde_json::json!({"type": "reference_v2_list"}),
+        serde_json::json!({"type": "release_v2_list"}),
+        serde_json::json!({"type": "release_v2_create", "payload_json": "{}"}),
+        serde_json::json!({"type": "extension_v2_uninstall", "extension_id": "ext.quick-prompts", "purge_storage": true, "force": false}),
+    ];
+
+    for cmd in commands {
+        let disp: serde_json::Value =
+            serde_json::from_str(&dispatch_json(handle, &cmd.to_string())).unwrap();
+        assert_eq!(disp["ok"], true, "dispatch failed for {cmd}: {disp}");
+        let reqs: serde_json::Value = serde_json::from_str(&poll_v2_requests_json(handle)).unwrap();
+        let arr = reqs.as_array().expect("reqs array");
+        assert!(!arr.is_empty(), "expected queued HTTP request for {cmd}");
+        for req in arr {
+            let resp = send_to_mock(req);
+            let deliv: serde_json::Value =
+                serde_json::from_str(&deliver_v2_response_json(handle, &resp.to_string())).unwrap();
+            assert_eq!(deliv["ok"], true, "deliver failed for {cmd}: {deliv}");
+        }
+    }
+
+    // Shutdown mock server
+    if let Ok(mut s) = std::net::TcpStream::connect(addr) {
+        let _ = s.write_all(b"GET /__shutdown HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n");
+    }
+    let _ = server_handle.join();
+
+    // Verify canonical /v1/ui/v2/* routes were actually hit on the mock HTTP server
+    let recorded = seen_requests.lock().unwrap();
+    let has_route = |m: &str, needle: &str| {
+        recorded
+            .iter()
+            .any(|(rm, rp)| rm == m && rp.contains(needle))
+    };
+    assert!(has_route("GET", "/v1/ui/v2/marketplace/packages"));
+    assert!(has_route(
+        "POST",
+        "/v1/ui/v2/marketplace/packages/pkg-quick-1/install"
+    ));
+    assert!(has_route(
+        "POST",
+        "/v1/ui/v2/extensions/ext.quick-prompts/quarantine"
+    ));
+    assert!(has_route("POST", "/v1/ui/v2/releases/") && has_route("POST", "/activate"));
+    assert!(has_route("GET", "/v1/ui/v2/releases/rel-qp-1/export"));
+    assert!(has_route("POST", "/v1/ui/v2/releases/import"));
+    assert!(has_route("GET", "/v1/ui/v2/kv/ext.quick-prompts"));
+    assert!(has_route("PUT", "/v1/ui/v2/kv/ext.quick-prompts/k1"));
+    assert!(has_route(
+        "DELETE",
+        "/v1/ui/v2/kv/ext.quick-prompts/saved_prompts"
+    ));
+    assert!(has_route("POST", "/v1/ui/v2/compose/preview"));
+    assert!(has_route("POST", "/v1/ui/v2/marketplace/publish"));
+    assert!(has_route("POST", "/v1/ui/v2/capabilities/reconcile"));
+    assert!(has_route("GET", "/v1/ui/v2/reference-extensions"));
+    assert!(has_route("GET", "/v1/ui/v2/releases"));
+    assert!(has_route("POST", "/v1/ui/v2/releases"));
+    assert!(has_route(
+        "POST",
+        "/v1/ui/v2/extensions/ext.quick-prompts/uninstall"
+    ));
+
+    destroy_session(handle);
+}
