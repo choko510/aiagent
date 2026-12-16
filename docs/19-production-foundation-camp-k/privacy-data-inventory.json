@@ -573,8 +573,8 @@
         "agent.telegram_pairings",
         "agent.telegram_pairing_challenges",
         "agent.telegram_approval_callbacks",
-        "agent.telegram_seen_updates",
-        "agent.telegram_reply_outbox"
+        "agent.telegram_reply_outbox",
+        "agent.telegram_seen_updates"
       ],
       "secret_redaction_rule": "scrub_keys_and_tokens",
       "description": "Event subscriptions, scheduled watches, change baselines, and automation campaign definitions.",
@@ -597,8 +597,8 @@
         "agent.telegram_pairings",
         "agent.telegram_pairing_challenges",
         "agent.telegram_approval_callbacks",
-        "agent.telegram_seen_updates",
-        "agent.telegram_reply_outbox"
+        "agent.telegram_reply_outbox",
+        "agent.telegram_seen_updates"
       ]
     },
     {
@@ -921,6 +921,11 @@
       ],
       "secret_redaction_rule": "no_user_pii_operational_ids_only",
       "description": "CAMP-E Migration 0078 non-PII operational root-run budget reservation ledger and feature-factory idempotency claim ledger.",
+      "exportMode": "excluded_compliance_log",
+      "erasureMode": "retain_with_justification",
+      "retentionSupported": false,
+      "legalHoldSupported": true,
+      "restoreReappearancePrevention": false,
       "implementedTables": [
         "agent.dev_budget_reservations",
         "agent.dev_feature_factory_claims"
