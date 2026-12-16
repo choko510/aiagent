@@ -418,6 +418,15 @@ pub enum IosAction {
         reason: Option<String>,
     },
     StudioRecoverLkg,
+    WorkspaceHubSelectSection {
+        section: client_view_model::WorkspaceHubSection,
+    },
+    WorkspaceHubSetLocale {
+        locale: client_view_model::WorkspaceLocale,
+    },
+    WorkspaceHubDispatch {
+        action: client_view_model::WorkspaceHubAction,
+    },
     // R10-04: Customization Platform 2.0 real /v1/ui/v2/* product path
     EnterSafeModeV2 {
         #[serde(default)]
@@ -3102,6 +3111,23 @@ impl IosSession {
             IosAction::StudioRecoverLkg => {
                 error =
                     self.dispatch_parity_action(crate::parity::IosParityAction::StudioRecoverLkg);
+            }
+            IosAction::WorkspaceHubSelectSection { section } => {
+                let res = self.parity.dispatch(
+                    crate::parity::IosParityAction::WorkspaceHubSelectSection { section },
+                );
+                error = res.error;
+            }
+            IosAction::WorkspaceHubSetLocale { locale } => {
+                let res = self
+                    .parity
+                    .dispatch(crate::parity::IosParityAction::WorkspaceHubSetLocale { locale });
+                error = res.error;
+            }
+            IosAction::WorkspaceHubDispatch { action } => {
+                error = self.dispatch_parity_action(
+                    crate::parity::IosParityAction::WorkspaceHubDispatch { action },
+                );
             }
             IosAction::EnterSafeModeV2 { reason } => {
                 self.customization_v2.enter_safe_mode(

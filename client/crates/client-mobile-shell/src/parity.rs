@@ -1723,6 +1723,7 @@ impl MobileParityState {
     /// Applies an authoritative backend response for a Workspace Hub mutation (zero fake success).
     pub fn apply_workspace_hub_response(
         &mut self,
+        platform: WorkspacePlatform,
         response_session_epoch: u64,
         status_code: u16,
         detail: &str,
@@ -1730,7 +1731,7 @@ impl MobileParityState {
         if response_session_epoch != self.session_epoch {
             return false;
         }
-        let mut vm = self.project_workspace_hub(WorkspacePlatform::Android);
+        let mut vm = self.project_workspace_hub(platform);
         vm.apply_server_outcome(status_code, detail);
         self.workspace_hub_action_state = vm.action_state;
         true

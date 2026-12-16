@@ -512,12 +512,21 @@ pub fn render_artifact_panel(
                         }
                     }
                 }
-                ui.label(format!(
-                    "Image Metadata: {mime_type}, {byte_length} bytes, dims={:?}x{:?}, sha256={}",
-                    width,
-                    height,
-                    sha256.as_deref().unwrap_or("n/a")
-                ));
+                ui.label(if state.locale_ja {
+                    format!(
+                        "画像メタデータ: {mime_type}, {byte_length} バイト, 解像度={:?}x{:?}, sha256={}",
+                        width,
+                        height,
+                        sha256.as_deref().unwrap_or("n/a")
+                    )
+                } else {
+                    format!(
+                        "Image Metadata: {mime_type}, {byte_length} bytes, dims={:?}x{:?}, sha256={}",
+                        width,
+                        height,
+                        sha256.as_deref().unwrap_or("n/a")
+                    )
+                });
             }
             Some(ArtifactProjection::IsolatedHtmlNotice {
                 mime_type,
@@ -539,7 +548,14 @@ pub fn render_artifact_panel(
                         );
                         ui.label(format!("MIME: {mime_type} ({byte_length} bytes)"));
                         ui.monospace(safe_text_excerpt);
-                        if ui.button("Open in Isolated Viewer").clicked() {
+                        if ui
+                            .button(if state.locale_ja {
+                                "隔離ビューアーで開く"
+                            } else {
+                                "Open in Isolated Viewer"
+                            })
+                            .clicked()
+                        {
                             telemetry
                                 .actions
                                 .push(ArtifactPanelAction::OpenIsolatedViewer {

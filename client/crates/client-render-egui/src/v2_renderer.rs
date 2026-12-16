@@ -112,6 +112,11 @@ impl SurfaceV2RenderState {
     pub fn register_image_artifact(&mut self, artifact_ref: impl Into<String>, bytes: Vec<u8>) {
         self.image_cache.register_bytes(artifact_ref, bytes);
     }
+
+    /// Alias for [`Self::register_image_artifact`].
+    pub fn register_bytes(&mut self, artifact_ref: impl Into<String>, bytes: Vec<u8>) {
+        self.image_cache.register_bytes(artifact_ref, bytes);
+    }
 }
 
 #[derive(Debug, Clone, Default)]

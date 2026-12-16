@@ -363,6 +363,15 @@ pub enum AndroidCommand {
         note_id: String,
     },
     ListWatches,
+    WorkspaceHubSelectSection {
+        section: client_view_model::WorkspaceHubSection,
+    },
+    WorkspaceHubSetLocale {
+        locale: client_view_model::WorkspaceLocale,
+    },
+    WorkspaceHubDispatch {
+        action: client_view_model::WorkspaceHubAction,
+    },
     CreateWatch {
         title: String,
         prompt: String,
@@ -587,6 +596,7 @@ pub struct AndroidAppSession {
     pub backend_origin: Option<ProductOrigin>,
     pub keystore_policy: AndroidKeystorePolicy,
     pub patch_tracker: MobileDomPatchTracker,
+    pub parity: client_mobile_shell::MobileParityState,
     pub selectable_models: Vec<String>,
     pub customization_v2: MobileCustomizationV2State,
     pending_v2_requests: Vec<AndroidV2TransportRequest>,
@@ -643,6 +653,7 @@ impl AndroidAppSession {
             backend_origin: None,
             keystore_policy: AndroidKeystorePolicy::default(),
             patch_tracker: MobileDomPatchTracker::default(),
+            parity: client_mobile_shell::MobileParityState::new(1),
             selectable_models: Vec::new(),
             customization_v2: MobileCustomizationV2State::default_for_platform(
                 MobilePlatform::Android,
@@ -918,6 +929,8 @@ impl AndroidAppSession {
             self.inflight_v2_requests.clear();
             self.last_capability_receipt_expectation = None;
             self.patch_tracker.reset();
+            self.parity =
+                client_mobile_shell::MobileParityState::new(self.state.session.scope.session_epoch);
         }
 
         self.selectable_models.clear();
@@ -2040,6 +2053,61 @@ impl AndroidAppSession {
                 }
                 self.ok_response(true, 1)
             }
+            AndroidCommand::WorkspaceHubSelectSection { section } => {
+                let res = self.parity.dispatch(
+                    client_mobile_shell::MobileParityAction::WorkspaceHubSelectSection { section },
+                );
+                if !res.accepted {
+                    return self.err_response(
+                        res.error
+                            .unwrap_or_else(|| "failed to select workspace hub section".to_owned()),
+                    );
+                }
+                self.ok_response(true, 0)
+            }
+            AndroidCommand::WorkspaceHubSetLocale { locale } => {
+                let res = self.parity.dispatch(
+                    client_mobile_shell::MobileParityAction::WorkspaceHubSetLocale { locale },
+                );
+                if !res.accepted {
+                    return self.err_response(
+                        res.error
+                            .unwrap_or_else(|| "failed to set workspace hub locale".to_owned()),
+                    );
+                }
+                self.ok_response(true, 0)
+            }
+            AndroidCommand::WorkspaceHubDispatch { action } => {
+                if !self.is_authenticated_and_ready() {
+                    return self.err_response(
+                        "session must be server-verified before workspace hub actions".to_owned(),
+                    );
+                }
+                self.parity.session_epoch = self.state.session.scope.session_epoch;
+                let res = self.parity.dispatch(
+                    client_mobile_shell::MobileParityAction::WorkspaceHubDispatch {
+                        platform: client_view_model::WorkspacePlatform::Android,
+                        action,
+                    },
+                );
+                if !res.accepted {
+                    return self.err_response(
+                        res.error
+                            .unwrap_or_else(|| "workspace hub action rejected".to_owned()),
+                    );
+                }
+                let count = res.requests.len();
+                for req in res.requests {
+                    if let Err(err) = self.worker.send(WorkerCommand::WorkspaceHubHttpRequest {
+                        session_epoch: self.state.session.scope.session_epoch,
+                        identity: self.identity.clone(),
+                        request: req,
+                    }) {
+                        return self.err_response(err);
+                    }
+                }
+                self.ok_response(true, count)
+            }
             AndroidCommand::ListWatches => {
                 if !self.is_authenticated_and_ready() {
                     return self.err_response("session must be server-verified before listing watches".to_owned());
@@ -2717,6 +2785,7 @@ impl AndroidAppSession {
                 // Rotate transport identity so any in-flight responses from before logout are rejected.
                 self.rotate_transport_identity(current_origin);
                 self.patch_tracker.reset();
+                self.parity = client_mobile_shell::MobileParityState::new(self.state.session.scope.session_epoch);
                 self.ok_response(true, effects.len())
             }
         }
@@ -3087,6 +3156,29 @@ impl AndroidAppSession {
                         kind: format!("note_{operation}"),
                         detail: Some(note_id),
                         outcome_unknown: false,
+                    });
+                }
+                WorkerEvent::WorkspaceHubHttpResponse {
+                    session_epoch,
+                    identity: _,
+                    request_kind,
+                    status,
+                    body,
+                } => {
+                    if session_epoch != current_epoch {
+                        continue;
+                    }
+                    self.parity.session_epoch = current_epoch;
+                    let _ = self.parity.apply_workspace_hub_response(
+                        client_view_model::WorkspacePlatform::Android,
+                        session_epoch,
+                        status,
+                        &body,
+                    );
+                    summaries.push(AndroidPolledEventSummary {
+                        kind: "workspace_hub_response".to_owned(),
+                        detail: Some(format!("{request_kind}:{status}")),
+                        outcome_unknown: status == 0,
                     });
                 }
                 WorkerEvent::WatchesLoaded {

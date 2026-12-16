@@ -84,14 +84,19 @@ fn mobile_parity_dispatches_shared_workspace_hub_without_fake_success_or_local_p
     ));
 
     // Stale session epoch is ignored
-    assert!(!state.apply_workspace_hub_response(6, 200, "stale"));
+    assert!(!state.apply_workspace_hub_response(WorkspacePlatform::Ios, 6, 200, "stale"));
     assert!(matches!(
         state.workspace_hub_action_state,
         WorkspaceActionState::PendingServerConfirmation { .. }
     ));
 
     // Authoritative 200 confirms action
-    assert!(state.apply_workspace_hub_response(7, 200, "Dispatched to win-1"));
+    assert!(state.apply_workspace_hub_response(
+        WorkspacePlatform::Ios,
+        7,
+        200,
+        "Dispatched to win-1"
+    ));
     assert_eq!(
         state.workspace_hub_action_state,
         WorkspaceActionState::Confirmed {

@@ -4381,6 +4381,77 @@ pub fn apply_receipt_reconciliation(
     }
 }
 
+/// Builds a same-origin [`WebApiRequest`] for any [`client_view_model::WorkspaceHubAction`]
+/// using `canonical_public_route(WorkspacePlatform::Web)`.
+pub fn build_workspace_hub_action_request(
+    app_origin: &str,
+    csrf_token: Option<&str>,
+    action: &client_view_model::WorkspaceHubAction,
+) -> Result<(WebApiRequest, String), String> {
+    let route = action
+        .canonical_public_route(client_view_model::WorkspacePlatform::Web)
+        .map_err(|e| e.to_string())?;
+    let method = match route.method.as_str() {
+        "GET" => HttpMethod::Get,
+        "POST" => HttpMethod::Post,
+        "PATCH" => HttpMethod::Patch,
+        "DELETE" => HttpMethod::Delete,
+        other => return Err(format!("unsupported HTTP method {other}")),
+    };
+    let mut plan = build_same_origin_fetch_plan(
+        app_origin,
+        &route.path,
+        method,
+        if matches!(method, HttpMethod::Get) {
+            None
+        } else {
+            csrf_token
+        },
+    )
+    .map_err(|e| format!("workspace hub fetch plan error: {e:?}"))?;
+    if !matches!(method, HttpMethod::Get) {
+        let idem_key = format!(
+            "whub-web-{}",
+            sha256_hex(
+                format!(
+                    "{}:{}:{}",
+                    route.method,
+                    route.path,
+                    route.body_json.as_deref().unwrap_or("")
+                )
+                .as_bytes()
+            )
+            .chars()
+            .take(24)
+            .collect::<String>()
+        );
+        plan.headers.insert("Idempotency-Key".to_owned(), idem_key);
+    }
+    if route.body_json.is_some() {
+        plan.headers
+            .insert("Content-Type".to_owned(), "application/json".to_owned());
+    }
+    Ok((WebApiRequest::from_plan(plan, route.body_json), route.path))
+}
+
+/// Builds same-origin GET requests for the Workspace Hub domain endpoints
+/// (`/v1/goals`, `/v1/feedback-learning`, `/v1/channels/telegram/status`).
+pub fn build_workspace_hub_domain_get_requests(
+    app_origin: &str,
+) -> Result<Vec<(&'static str, WebApiRequest)>, BrowserAdapterError> {
+    let paths = [
+        client_transport::routes::ROUTE_GOALS,
+        "/v1/feedback-learning",
+        "/v1/channels/telegram/status",
+    ];
+    let mut out = Vec::with_capacity(paths.len());
+    for path in paths {
+        let plan = build_same_origin_fetch_plan(app_origin, path, HttpMethod::Get, None)?;
+        out.push((path, WebApiRequest::from_plan(plan, None)));
+    }
+    Ok(out)
+}
+
 // ============================================================================
 // Live WASM Browser Execution Layer (`#[cfg(target_arch = "wasm32")]`)
 // ============================================================================
@@ -16597,6 +16668,140 @@ pub mod wasm_net {
                             reason: err.to_string(),
                         },
                     );
+                }
+            }
+        });
+    }
+
+    /// Refreshes API-backed Workspace Hub domain state (`/v1/goals`, `/v1/feedback-learning`,
+    /// `/v1/channels/telegram/status`) for the active session epoch.
+    pub fn spawn_refresh_workspace_hub_domains(with_ctrl: ControllerAccessor, patch_ui: fn()) {
+        spawn_local(async move {
+            let Ok(origin) = app_origin() else {
+                return;
+            };
+            let mut epoch = 0u64;
+            with_ctrl(&mut |c| {
+                epoch = c.state.session.scope.session_epoch;
+            });
+            let Ok(reqs) = build_workspace_hub_domain_get_requests(&origin) else {
+                return;
+            };
+            for (path, req) in reqs {
+                if let Ok((status, Some(val))) = execute_api_json::<serde_json::Value>(&req).await {
+                    with_ctrl(&mut |c| {
+                        if c.state.session.scope.session_epoch == epoch {
+                            crate::workspace_hub::apply_workspace_hub_domain_json(
+                                &mut c.workspace_hub_domains,
+                                path,
+                                status,
+                                &val,
+                            );
+                        }
+                    });
+                }
+            }
+            patch_ui();
+        });
+    }
+
+    /// Dispatches a [`client_view_model::WorkspaceHubAction`] over real same-origin `fetch`
+    /// using `canonical_public_route(WorkspacePlatform::Web)` and reflects the server outcome.
+    pub fn spawn_workspace_hub_action(
+        action: client_view_model::WorkspaceHubAction,
+        with_ctrl: ControllerAccessor,
+        patch_ui: fn(),
+    ) {
+        if let client_view_model::WorkspaceHubAction::SelectDevice { ref device_id } = action {
+            with_ctrl(&mut |c| {
+                c.workspace_hub_domains.selected_device_id = Some(device_id.clone());
+                c.workspace_hub_domains.action_state =
+                    client_view_model::WorkspaceActionState::Confirmed {
+                        summary: format!("Selected remote device {device_id}"),
+                    };
+            });
+            patch_ui();
+            return;
+        }
+        spawn_local(async move {
+            let Ok(origin) = app_origin() else {
+                return;
+            };
+            let mut epoch = 0u64;
+            let mut csrf: Option<String> = None;
+            with_ctrl(&mut |c| {
+                epoch = c.state.session.scope.session_epoch;
+                csrf = c.csrf_token_str().map(str::to_owned);
+            });
+            let (req, route_path) =
+                match build_workspace_hub_action_request(&origin, csrf.as_deref(), &action) {
+                    Ok(r) => r,
+                    Err(err) => {
+                        with_ctrl(&mut |c| {
+                            if c.state.session.scope.session_epoch == epoch {
+                                c.workspace_hub_domains.action_state =
+                                    client_view_model::WorkspaceActionState::Failed {
+                                        detail: err.clone(),
+                                    };
+                            }
+                        });
+                        patch_ui();
+                        return;
+                    }
+                };
+            with_ctrl(&mut |c| {
+                if c.state.session.scope.session_epoch == epoch {
+                    c.workspace_hub_domains.action_state =
+                        client_view_model::WorkspaceActionState::PendingServerConfirmation {
+                            action_kind: format!("{action:?}"),
+                            request_path: route_path.clone(),
+                        };
+                }
+            });
+            patch_ui();
+            match execute_api_json::<serde_json::Value>(&req).await {
+                Ok((status, body_opt)) => {
+                    let body = body_opt.unwrap_or_else(|| serde_json::json!({}));
+                    with_ctrl(&mut |c| {
+                        if c.state.session.scope.session_epoch == epoch {
+                            if (200..300).contains(&status) {
+                                crate::workspace_hub::apply_workspace_hub_domain_json(
+                                    &mut c.workspace_hub_domains,
+                                    &route_path,
+                                    status,
+                                    &body,
+                                );
+                                c.workspace_hub_domains.action_state =
+                                    client_view_model::WorkspaceActionState::Confirmed {
+                                        summary: format!("HTTP {status} {route_path}"),
+                                    };
+                            } else {
+                                let detail = body
+                                    .get("detail")
+                                    .or_else(|| body.get("message"))
+                                    .and_then(|v| v.as_str())
+                                    .map(str::to_owned)
+                                    .unwrap_or_else(|| format!("HTTP {status} {route_path}"));
+                                c.workspace_hub_domains.action_state =
+                                    client_view_model::WorkspaceActionState::Failed { detail };
+                            }
+                        }
+                    });
+                    patch_ui();
+                    if (200..300).contains(&status) {
+                        spawn_refresh_workspace_hub_domains(with_ctrl, patch_ui);
+                    }
+                }
+                Err(err) => {
+                    with_ctrl(&mut |c| {
+                        if c.state.session.scope.session_epoch == epoch {
+                            c.workspace_hub_domains.action_state =
+                                client_view_model::WorkspaceActionState::OutcomeUnknown {
+                                    detail: format!("network error: {err}"),
+                                };
+                        }
+                    });
+                    patch_ui();
                 }
             }
         });

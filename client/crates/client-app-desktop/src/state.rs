@@ -148,6 +148,10 @@ pub struct DesktopAppState {
     pub autonomy_panel: AutonomyPanelState,
     pub autonomy_draft: AutonomyPanelDraft,
     pub last_autonomy_events: AutonomyPanelEvents,
+    pub workspace_hub_input: client_view_model::WorkspaceHubInput,
+    pub workspace_hub_section: client_view_model::WorkspaceHubSection,
+    pub workspace_hub_locale: client_view_model::WorkspaceLocale,
+    pub workspace_hub_action_state: client_view_model::WorkspaceActionState,
     bridge: ProductBridge,
     live_sync_pending: bool,
     state_dir: PathBuf,
@@ -377,6 +381,10 @@ impl DesktopAppState {
             autonomy_panel: AutonomyPanelState::default(),
             autonomy_draft: AutonomyPanelDraft::default(),
             last_autonomy_events: AutonomyPanelEvents::default(),
+            workspace_hub_input: client_view_model::WorkspaceHubInput::default(),
+            workspace_hub_section: client_view_model::WorkspaceHubSection::default(),
+            workspace_hub_locale: client_view_model::WorkspaceLocale::default(),
+            workspace_hub_action_state: client_view_model::WorkspaceActionState::default(),
             bridge,
             live_sync_pending,
             state_dir: theme_dir,
@@ -554,6 +562,100 @@ impl DesktopAppState {
 
     /// Switches active server or workspace profile through `BridgeCommand::SwitchServerOrWorkspace`,
     /// bumping `session_epoch`, wiping observe textures, and isolating credentials.
+    /// Clears all decoded artifact image caches across both `artifact_workspace_panel`
+    /// and `platform_v2_shell` (`SurfaceV2RenderState` + scoped states + studio preview).
+    pub fn clear_artifact_image_caches(&mut self) {
+        self.artifact_workspace_panel
+            .base
+            .image_cache
+            .borrow_mut()
+            .clear();
+        self.platform_v2_shell.surface_state.image_cache.clear();
+        for s in self.platform_v2_shell.scoped_surface_states.values_mut() {
+            s.image_cache.clear();
+        }
+    }
+
+    /// Unifies Desktop UI locale propagation across Workspace Hub and artifact/panel views.
+    pub fn set_workspace_locale(&mut self, locale: client_view_model::WorkspaceLocale) {
+        self.workspace_hub_locale = locale;
+        self.artifact_workspace_panel.base.locale_ja = locale.is_ja();
+        self.platform_v2_shell.surface_state.locale_ja = locale.is_ja();
+    }
+
+    /// Projects current Desktop state into the shared `WorkspaceHubViewModel`.
+    #[must_use]
+    pub fn project_workspace_hub(&self) -> client_view_model::WorkspaceHubViewModel {
+        let mut input = self.workspace_hub_input.clone();
+        input.active_section = self.workspace_hub_section;
+        input.action_state = self.workspace_hub_action_state.clone();
+        input.privacy = Some(self.privacy_state.project());
+        crate::activity_panel::project_desktop_workspace_hub_from_activity(
+            &self.activity_panel,
+            input,
+            self.workspace_hub_locale,
+        )
+    }
+
+    /// Requests an authenticated artifact download through `ProductBridge`.
+    pub fn request_artifact_download(&mut self, artifact_id: impl Into<String>) {
+        if self.is_live_mode {
+            self.bridge.send(BridgeCommand::DownloadArtifact {
+                session_epoch: self.core.session.scope.session_epoch,
+                artifact_id: artifact_id.into(),
+            });
+        }
+    }
+
+    /// Requests initial Workspace Hub domain GET loads through `ProductBridge`.
+    pub fn refresh_workspace_hub_domains(&mut self) {
+        if self.is_live_mode {
+            self.bridge.send(BridgeCommand::RefreshWorkspaceHubDomains {
+                session_epoch: self.core.session.scope.session_epoch,
+            });
+        }
+    }
+
+    /// Dispatches a `WorkspaceHubAction` through the fail-closed route guard and `ProductBridge`.
+    pub fn dispatch_workspace_hub_action(&mut self, action: client_view_model::WorkspaceHubAction) {
+        let mut vm = self.project_workspace_hub();
+        match vm.prepare_action(&action) {
+            Ok(route) => {
+                if !self.is_live_mode {
+                    let detail =
+                        "Live server connection required to execute Workspace Hub actions."
+                            .to_string();
+                    self.workspace_hub_action_state =
+                        client_view_model::WorkspaceActionState::Failed {
+                            detail: detail.clone(),
+                        };
+                    self.status_notice = detail;
+                    return;
+                }
+                let platform = vm.platform;
+                self.workspace_hub_action_state = vm.action_state;
+                let idem_key = if route.method != "GET" {
+                    Some(self.next_logical_op_id("wshub"))
+                } else {
+                    None
+                };
+                self.bridge.send(BridgeCommand::ExecuteWorkspaceHubAction {
+                    session_epoch: self.core.session.scope.session_epoch,
+                    platform,
+                    action,
+                    idempotency_key: idem_key,
+                });
+            }
+            Err(err) => {
+                let detail = err.to_string();
+                self.workspace_hub_action_state = client_view_model::WorkspaceActionState::Failed {
+                    detail: detail.clone(),
+                };
+                self.status_notice = detail;
+            }
+        }
+    }
+
     pub fn switch_server_or_workspace(
         &mut self,
         server_url: String,
@@ -565,6 +667,7 @@ impl DesktopAppState {
         let epoch = self.core.session.scope.session_epoch;
         self.active_server_url = Some(server_url.clone());
         self.observe_panel.reset_fail_closed();
+        self.clear_artifact_image_caches();
         self.live_sync_pending = true;
         self.bridge.send(BridgeCommand::SwitchServerOrWorkspace {
             session_epoch: epoch,
@@ -583,6 +686,7 @@ impl DesktopAppState {
         self.last_bearer_token = None;
         self.chat_ui.login_token.clear();
         self.observe_panel.reset_fail_closed();
+        self.clear_artifact_image_caches();
         self.bridge.send(BridgeCommand::Logout {
             session_epoch: epoch,
         });
@@ -1000,6 +1104,7 @@ impl DesktopAppState {
                 self.studio = self.studio_panel.studio_state.clone();
                 let rev_epoch = self.studio.revocation_epoch;
                 self.observe_panel.on_revocation_epoch(rev_epoch);
+                self.clear_artifact_image_caches();
                 self.sse_queue.set_revocation_epoch(rev_epoch);
                 if let Some(banner) = &self.studio_panel.status_banner {
                     self.status_notice = banner.clone();
@@ -1010,6 +1115,7 @@ impl DesktopAppState {
                 self.platform_v2_shell.sync_from_controller(&self.studio_v2);
                 let rev_epoch = self.studio_v2.revocation_epoch;
                 self.observe_panel.on_revocation_epoch(rev_epoch);
+                self.clear_artifact_image_caches();
                 self.sse_queue.set_revocation_epoch(rev_epoch);
                 if let Some(msg) = &self.studio_v2.status_message {
                     self.status_notice = msg.clone();
@@ -1037,11 +1143,115 @@ impl DesktopAppState {
             }
             BridgeEvent::ArtifactDownloaded {
                 artifact_id,
+                content_type,
                 byte_length,
+                bytes,
+                sha256,
                 ..
             } => {
-                self.status_notice =
-                    format!("Downloaded artifact '{artifact_id}' ({byte_length} bytes).");
+                let actual_sha256 = client_transport::sha256_hex(&bytes);
+                let expected_sha256 = self
+                    .artifact_workspace_panel
+                    .base
+                    .artifacts
+                    .iter()
+                    .find(|a| a.artifact_id == artifact_id)
+                    .and_then(|a| a.sha256.clone());
+                let digest_mismatch = !sha256.eq_ignore_ascii_case(&actual_sha256)
+                    || expected_sha256.as_deref().is_some_and(|exp| {
+                        let trimmed = exp.trim();
+                        !trimmed.is_empty() && !trimmed.eq_ignore_ascii_case(&actual_sha256)
+                    });
+                if digest_mismatch {
+                    let msg = format!(
+                        "Artifact '{artifact_id}' rejected: SHA-256 verification failed (actual={actual_sha256})."
+                    );
+                    self.artifact_workspace_panel.base.last_download_error = Some(msg.clone());
+                    self.artifact_workspace_panel.error_detail =
+                        Some(client_core::product_workspace::ArtifactErrorDetail {
+                            code: "ARTIFACT_SHA256_MISMATCH".to_string(),
+                            message: msg.clone(),
+                            retryable: false,
+                            fields: Vec::new(),
+                        });
+                    self.status_notice = msg;
+                } else {
+                    let mime = content_type
+                        .clone()
+                        .unwrap_or_else(|| "application/octet-stream".to_string());
+                    let is_image = mime.to_ascii_lowercase().starts_with("image/")
+                        || bytes.starts_with(b"\x89PNG\r\n\x1a\n")
+                        || bytes.starts_with(b"BM");
+                    if is_image {
+                        self.artifact_workspace_panel
+                            .base
+                            .register_image_bytes(artifact_id.clone(), bytes.clone());
+                        self.platform_v2_shell
+                            .surface_state
+                            .register_bytes(artifact_id.clone(), bytes.clone());
+                    }
+                    let max_preview = self.artifact_workspace_panel.base.max_preview_bytes;
+                    if let Some(item) = self
+                        .artifact_workspace_panel
+                        .base
+                        .artifacts
+                        .iter_mut()
+                        .find(|a| a.artifact_id == artifact_id)
+                    {
+                        item.mime_type = mime.clone();
+                        item.byte_length = byte_length as u64;
+                        item.sha256 = Some(actual_sha256.clone());
+                        item.projection = Some(crate::artifact_panel::project_artifact_safely(
+                            &item.file_name,
+                            &mime,
+                            &bytes,
+                            byte_length as u64,
+                            max_preview,
+                            Some(&actual_sha256),
+                        ));
+                    } else {
+                        let file_name = format!("{artifact_id}.bin");
+                        let projection = crate::artifact_panel::project_artifact_safely(
+                            &file_name,
+                            &mime,
+                            &bytes,
+                            byte_length as u64,
+                            max_preview,
+                            Some(&actual_sha256),
+                        );
+                        self.artifact_workspace_panel.base.artifacts.push(
+                            crate::artifact_panel::ArtifactPanelItem {
+                                artifact_id: artifact_id.clone(),
+                                file_name,
+                                mime_type: mime,
+                                byte_length: byte_length as u64,
+                                sha256: Some(actual_sha256),
+                                projection: Some(projection),
+                            },
+                        );
+                    }
+                    self.artifact_workspace_panel.base.last_download_error = None;
+                    self.status_notice = format!(
+                        "Downloaded and verified artifact '{artifact_id}' ({byte_length} bytes)."
+                    );
+                }
+            }
+            BridgeEvent::WorkspaceHubActionOutcome {
+                status_code,
+                detail,
+                ..
+            } => {
+                let mut vm = self.project_workspace_hub();
+                vm.apply_server_outcome(status_code, detail.clone());
+                self.workspace_hub_action_state = vm.action_state;
+                self.status_notice = detail;
+            }
+            BridgeEvent::WorkspaceHubDomainsLoaded { input, .. } => {
+                self.workspace_hub_input.autonomy = input.autonomy;
+                if !input.dev_cycles.is_empty() {
+                    self.workspace_hub_input.dev_cycles = input.dev_cycles;
+                }
+                self.status_notice = "Workspace Hub domains synchronized.".to_string();
             }
             BridgeEvent::ArtifactDetailLoaded {
                 artifact_id,
@@ -1868,6 +2078,7 @@ impl DesktopAppState {
                 self.observe_panel.wipe_texture_and_bytes();
             }
             Effect::PurgeSecretStore => {
+                self.clear_artifact_image_caches();
                 self.request_logout();
                 self.privacy_state = PrivacyViewModelState::new();
                 self.privacy_draft = SettingsPrivacyDraft::default();
@@ -1879,10 +2090,12 @@ impl DesktopAppState {
                 self.platform_v2_shell.message_scoped_bindings.clear();
             }
             Effect::PurgeKvPrefix { .. } => {
+                self.clear_artifact_image_caches();
                 self.selected_space_id = None;
                 self.selected_channel_id = None;
             }
             Effect::RevokeObjectUrls { .. } => {
+                self.clear_artifact_image_caches();
                 self.artifact_workspace_panel = ArtifactWorkspacePanelState::default();
                 self.last_artifact_telemetry = ArtifactPanelTelemetry::default();
                 self.recorded_artifact_actions.clear();
@@ -2033,6 +2246,7 @@ impl DesktopAppState {
         self.activity = ActivityResponseDto::default();
         self.studio = StudioStateDto::default();
         self.observe_panel.wipe_texture_and_bytes();
+        self.clear_artifact_image_caches();
         self.activity_panel = ActivityPanelState::default();
         self.artifact_workspace_panel = ArtifactWorkspacePanelState::default();
         self.last_artifact_telemetry = ArtifactPanelTelemetry::default();
@@ -2693,6 +2907,60 @@ impl DesktopAppState {
                     CenterView::WorkspaceLinks => {
                         v2_triggered_actions.extend(render_desktop_slot(ui, &mut self.platform_v2_shell, client_ui_model::SlotId::WorkspaceDashboard).triggered_actions);
                         v2_triggered_actions.extend(render_desktop_slot(ui, &mut self.platform_v2_shell, client_ui_model::SlotId::WorkspacePanels).triggered_actions);
+                        ui.horizontal_wrapped(|ui| {
+                            if ui
+                                .selectable_label(
+                                    self.workspace_hub_locale == client_view_model::WorkspaceLocale::Ja,
+                                    "日本語",
+                                )
+                                .clicked()
+                            {
+                                self.set_workspace_locale(client_view_model::WorkspaceLocale::Ja);
+                            }
+                            if ui
+                                .selectable_label(
+                                    self.workspace_hub_locale == client_view_model::WorkspaceLocale::En,
+                                    "English",
+                                )
+                                .clicked()
+                            {
+                                self.set_workspace_locale(client_view_model::WorkspaceLocale::En);
+                            }
+                            for sec in client_view_model::WorkspaceHubSection::all() {
+                                if ui
+                                    .selectable_label(
+                                        self.workspace_hub_section == sec,
+                                        sec.label(self.workspace_hub_locale),
+                                    )
+                                    .clicked()
+                                {
+                                    self.workspace_hub_section = sec;
+                                }
+                            }
+                        });
+                        let hub_vm = self.project_workspace_hub();
+                        let mut hub_actions = crate::activity_panel::render_workspace_hub_activity_section(
+                            ui,
+                            &hub_vm,
+                            &self.invariants,
+                        );
+                        hub_actions.extend(
+                            crate::device_panel::render_workspace_hub_dev_and_device_section(
+                                ui,
+                                &hub_vm,
+                                &self.invariants,
+                            ),
+                        );
+                        hub_actions.extend(
+                            crate::artifact_panel::render_workspace_hub_handoff_section(
+                                ui,
+                                &hub_vm,
+                                &self.invariants,
+                            ),
+                        );
+                        for hub_act in hub_actions {
+                            self.dispatch_workspace_hub_action(hub_act);
+                        }
                         let wl_tel = render_workspace_links_panel(ui, &self.workspace_links, &self.invariants);
                         for act in wl_tel.actions {
                             match act {
@@ -3105,6 +3373,9 @@ impl DesktopAppState {
             match intent {
                 NavUiIntent::CoreAction(action) => {
                     if let Action::SelectSpace { ref space_id } = action {
+                        if self.selected_space_id.as_deref() != Some(space_id.as_str()) {
+                            self.clear_artifact_image_caches();
+                        }
                         self.selected_space_id = Some(space_id.clone());
                         if self.is_live_mode {
                             self.bridge.send(BridgeCommand::ListSpaceChannels {
@@ -3118,6 +3389,11 @@ impl DesktopAppState {
                         ref channel_id,
                     } = action
                     {
+                        if self.selected_space_id.as_deref() != Some(space_id.as_str())
+                            || self.selected_channel_id.as_deref() != Some(channel_id.as_str())
+                        {
+                            self.clear_artifact_image_caches();
+                        }
                         self.selected_space_id = Some(space_id.clone());
                         self.selected_channel_id = Some(channel_id.clone());
                     }

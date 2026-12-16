@@ -343,6 +343,15 @@ pub enum BridgeCommand {
         session_epoch: u64,
         artifact_id: String,
     },
+    ExecuteWorkspaceHubAction {
+        session_epoch: u64,
+        platform: client_view_model::WorkspacePlatform,
+        action: client_view_model::WorkspaceHubAction,
+        idempotency_key: Option<String>,
+    },
+    RefreshWorkspaceHubDomains {
+        session_epoch: u64,
+    },
     FetchArtifactDetail {
         session_epoch: u64,
         artifact_id: String,
@@ -663,6 +672,19 @@ pub enum BridgeEvent {
         artifact_id: String,
         content_type: Option<String>,
         byte_length: usize,
+        bytes: Vec<u8>,
+        sha256: String,
+    },
+    WorkspaceHubActionOutcome {
+        session_epoch: u64,
+        action_kind: String,
+        request_path: String,
+        status_code: u16,
+        detail: String,
+    },
+    WorkspaceHubDomainsLoaded {
+        session_epoch: u64,
+        input: Box<client_view_model::WorkspaceHubInput>,
     },
     ArtifactDetailLoaded {
         session_epoch: u64,
@@ -776,6 +798,8 @@ impl BridgeEvent {
             | Self::WatchesLoaded { session_epoch, .. }
             | Self::WatchCreated { session_epoch, .. }
             | Self::ArtifactDownloaded { session_epoch, .. }
+            | Self::WorkspaceHubActionOutcome { session_epoch, .. }
+            | Self::WorkspaceHubDomainsLoaded { session_epoch, .. }
             | Self::ArtifactDetailLoaded { session_epoch, .. }
             | Self::ArtifactComparisonLoaded { session_epoch, .. }
             | Self::ArtifactOperationFailed { session_epoch, .. }
@@ -2171,15 +2195,215 @@ fn run_worker_loop(
                 if let Some(c) = &client {
                     match c.download_artifact(&artifact_id) {
                         Ok(art) => {
+                            let sha256 = client_transport::sha256_hex(&art.bytes);
+                            let byte_length = art.bytes.len();
                             let _ = event_tx.send(BridgeEvent::ArtifactDownloaded {
                                 session_epoch,
                                 artifact_id,
                                 content_type: art.content_type,
-                                byte_length: art.bytes.len(),
+                                byte_length,
+                                bytes: art.bytes,
+                                sha256,
                             });
                         }
                         Err(e) => send_err(&event_tx, session_epoch, "download_artifact", e),
                     }
+                    ctx.request_repaint();
+                }
+            }
+            BridgeCommand::ExecuteWorkspaceHubAction {
+                session_epoch,
+                platform,
+                action,
+                idempotency_key,
+            } => {
+                match action.canonical_public_route(platform) {
+                    Ok(route) => {
+                        if let Some(c) = &client {
+                            match c.execute_workspace_hub_request(
+                                &route.method,
+                                &route.path,
+                                route.body_json.as_deref(),
+                                idempotency_key.as_deref(),
+                            ) {
+                                Ok((status_code, body)) => {
+                                    let detail = if body.trim().is_empty() {
+                                        format!(
+                                            "{} {} -> HTTP {status_code}",
+                                            route.method, route.path
+                                        )
+                                    } else {
+                                        body
+                                    };
+                                    let _ = event_tx.send(BridgeEvent::WorkspaceHubActionOutcome {
+                                        session_epoch,
+                                        action_kind: route.action_kind,
+                                        request_path: route.path,
+                                        status_code,
+                                        detail,
+                                    });
+                                }
+                                Err(TransportError::OutcomeUnknown { message, .. }) => {
+                                    let _ = event_tx.send(BridgeEvent::WorkspaceHubActionOutcome {
+                                        session_epoch,
+                                        action_kind: route.action_kind,
+                                        request_path: route.path,
+                                        status_code: 0,
+                                        detail: message,
+                                    });
+                                }
+                                Err(err) => {
+                                    let status_code = match &err {
+                                        TransportError::HttpStatus { status, .. } => *status,
+                                        _ => 500,
+                                    };
+                                    let _ = event_tx.send(BridgeEvent::WorkspaceHubActionOutcome {
+                                        session_epoch,
+                                        action_kind: route.action_kind,
+                                        request_path: route.path,
+                                        status_code,
+                                        detail: err.to_string(),
+                                    });
+                                }
+                            }
+                        } else {
+                            let _ = event_tx.send(BridgeEvent::WorkspaceHubActionOutcome {
+                                session_epoch,
+                                action_kind: route.action_kind,
+                                request_path: route.path,
+                                status_code: 503,
+                                detail: "No active HTTP client configured".to_string(),
+                            });
+                        }
+                    }
+                    Err(err) => {
+                        let _ = event_tx.send(BridgeEvent::WorkspaceHubActionOutcome {
+                            session_epoch,
+                            action_kind: "invalid_action".to_string(),
+                            request_path: String::new(),
+                            status_code: 400,
+                            detail: err.to_string(),
+                        });
+                    }
+                }
+                ctx.request_repaint();
+            }
+            BridgeCommand::RefreshWorkspaceHubDomains { session_epoch } => {
+                if let Some(c) = &client {
+                    let mut input = client_view_model::WorkspaceHubInput::default();
+                    if let Ok(watches) = list_watches_compat(c.as_ref()) {
+                        input.autonomy.watches = watches
+                            .into_iter()
+                            .map(|w| client_view_model::WorkspaceWatchVm {
+                                watch_id: w.id,
+                                title: w.title,
+                                status: w.status,
+                                interval_seconds: w.interval_seconds,
+                                last_checked_at: w.updated_at,
+                                unread_diff_count: 0,
+                            })
+                            .collect();
+                    }
+                    if let Ok(val) = c.get_json::<serde_json::Value>("/v1/goals")
+                        && let Some(arr) = val
+                            .get("items")
+                            .or_else(|| val.get("goals"))
+                            .and_then(|v| v.as_array())
+                    {
+                        for g in arr {
+                            let goal_id = g
+                                .get("goalId")
+                                .or_else(|| g.get("id"))
+                                .and_then(|v| v.as_str())
+                                .unwrap_or_default();
+                            if !goal_id.is_empty() {
+                                input
+                                    .autonomy
+                                    .goals
+                                    .push(client_view_model::autonomy::PersistentGoalControlVm {
+                                    goal_id: goal_id.to_string(),
+                                    objective: g
+                                        .get("objective")
+                                        .and_then(|v| v.as_str())
+                                        .unwrap_or(goal_id)
+                                        .to_string(),
+                                    state: g
+                                        .get("state")
+                                        .or_else(|| g.get("status"))
+                                        .and_then(|v| v.as_str())
+                                        .unwrap_or("active")
+                                        .to_string(),
+                                    ..client_view_model::autonomy::PersistentGoalControlVm::default(
+                                    )
+                                });
+                            }
+                        }
+                    }
+                    if let Ok(val) = c.get_json::<serde_json::Value>("/v1/development/cycles")
+                        && let Some(arr) = val
+                            .get("items")
+                            .or_else(|| val.get("cycles"))
+                            .and_then(|v| v.as_array())
+                    {
+                        for cyc in arr {
+                            let cycle_id = cyc
+                                .get("cycleId")
+                                .or_else(|| cyc.get("id"))
+                                .and_then(|v| v.as_str())
+                                .unwrap_or_default();
+                            if !cycle_id.is_empty() {
+                                input
+                                    .dev_cycles
+                                    .push(client_view_model::DevCycleEvidenceVm {
+                                        project_id: cyc
+                                            .get("projectId")
+                                            .and_then(|v| v.as_str())
+                                            .unwrap_or("default")
+                                            .to_string(),
+                                        cycle_id: cycle_id.to_string(),
+                                        status: cyc
+                                            .get("status")
+                                            .and_then(|v| v.as_str())
+                                            .unwrap_or("unknown")
+                                            .to_string(),
+                                        test_summary: cyc
+                                            .get("testSummary")
+                                            .and_then(|v| v.as_str())
+                                            .unwrap_or("pending")
+                                            .to_string(),
+                                        review_summary: cyc
+                                            .get("reviewSummary")
+                                            .and_then(|v| v.as_str())
+                                            .unwrap_or("pending")
+                                            .to_string(),
+                                        performance_summary: cyc
+                                            .get("performanceSummary")
+                                            .and_then(|v| v.as_str())
+                                            .unwrap_or("pending")
+                                            .to_string(),
+                                        ntlint_summary: cyc
+                                            .get("ntlintSummary")
+                                            .and_then(|v| v.as_str())
+                                            .unwrap_or("pending")
+                                            .to_string(),
+                                        scip_summary: cyc
+                                            .get("scipSummary")
+                                            .and_then(|v| v.as_str())
+                                            .unwrap_or("pending")
+                                            .to_string(),
+                                        evidence_complete: cyc
+                                            .get("evidenceComplete")
+                                            .and_then(|v| v.as_bool())
+                                            .unwrap_or(false),
+                                        blocking_issues: Vec::new(),
+                                    });
+                            }
+                        }
+                    }
+                    let _ = event_tx.send(BridgeEvent::WorkspaceHubDomainsLoaded {
+                        session_epoch,
+                        input: Box::new(input),
+                    });
                     ctx.request_repaint();
                 }
             }

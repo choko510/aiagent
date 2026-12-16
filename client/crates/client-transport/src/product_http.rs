@@ -2364,6 +2364,48 @@ impl ProductClient {
     // Internal HTTP execution helpers
     // -----------------------------------------------------------------------
 
+    /// Executes a canonical public Workspace Hub HTTP request (`GET`, `POST`, `DELETE`, `PATCH`)
+    /// returning the raw HTTP status code and UTF-8 response body without treating 4xx/5xx as
+    /// transport panics, so callers can reflect authoritative server outcomes fail-closed.
+    pub fn execute_workspace_hub_request(
+        &self,
+        method: &str,
+        endpoint_and_query: &str,
+        body_json: Option<&str>,
+        idempotency_key: Option<&str>,
+    ) -> Result<(u16, String), TransportError> {
+        validate_product_endpoint_path(endpoint_and_query)?;
+        let http_method = Method::from_bytes(method.trim().as_bytes())
+            .map_err(|_| TransportError::Protocol(format!("invalid HTTP method: {method}")))?;
+        let side_effectful = !matches!(http_method, Method::GET | Method::HEAD);
+        let url = self.config.origin.url_for(endpoint_and_query);
+        let headers =
+            self.build_request_headers(&http_method, "application/json", idempotency_key)?;
+        let mut builder = self.http.request(http_method, &url).headers(headers);
+        if let Some(payload) = body_json {
+            builder = builder
+                .header(CONTENT_TYPE, "application/json")
+                .body(payload.as_bytes().to_vec());
+        }
+        let resp = builder.send().map_err(|e| {
+            map_reqwest_error(e, "workspace_hub.request", idempotency_key, side_effectful)
+        })?;
+        let status = resp.status().as_u16();
+        let resp_body = match read_bounded_body(resp, self.config.max_response_bytes) {
+            Ok(b) => b,
+            Err(TransportError::Io(msg)) if side_effectful => {
+                return Err(TransportError::OutcomeUnknown {
+                    operation: "workspace_hub.request".to_string(),
+                    idempotency_key: idempotency_key.map(ToString::to_string),
+                    message: msg,
+                });
+            }
+            Err(other) => return Err(other),
+        };
+        let text = String::from_utf8_lossy(&resp_body).into_owned();
+        Ok((status, text))
+    }
+
     pub fn get_json<T: DeserializeOwned>(
         &self,
         endpoint_and_query: &str,

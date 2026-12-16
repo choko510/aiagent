@@ -627,7 +627,12 @@ pub fn project_desktop_workspace_hub_from_activity(
             })
             .collect();
     }
-    WorkspaceHubViewModel::project(input, WorkspacePlatform::DesktopWindows, locale)
+    let platform = if cfg!(target_os = "windows") {
+        WorkspacePlatform::DesktopWindows
+    } else {
+        WorkspacePlatform::DesktopNonWindows
+    };
+    WorkspaceHubViewModel::project(input, platform, locale)
 }
 
 /// Renders the shared Workspace Hub Autonomy, Feedback/Memory/Privacy, and Telegram/Connector
