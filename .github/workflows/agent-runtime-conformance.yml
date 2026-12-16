@@ -9,14 +9,6 @@ on:
       - 'backend/packages/runtime/**'
       - 'backend/uv.lock'
       - '.github/workflows/agent-runtime-conformance.yml'
-      # Runtime / checkpoint / tool / queue / QA canonical specs: a spec change re-runs the conformance suite.
-      - 'docs/02-runtime/**'
-      - 'docs/03-tools/**'
-      - 'docs/10-infrastructure/job-queue-and-outbox.md'
-      - 'docs/10-infrastructure/database-schema-and-migrations.md'
-      - 'docs/11-qa/**'
-      - 'docs/00-foundation/architecture-decisions.md'
-      - 'audit/cross-contract/check_python_first.py'
   push:
     branches: [main]
     paths:
@@ -24,14 +16,6 @@ on:
       - 'backend/packages/runtime/**'
       - 'backend/uv.lock'
       - '.github/workflows/agent-runtime-conformance.yml'
-      # Runtime / checkpoint / tool / queue / QA canonical specs: a spec change re-runs the conformance suite.
-      - 'docs/02-runtime/**'
-      - 'docs/03-tools/**'
-      - 'docs/10-infrastructure/job-queue-and-outbox.md'
-      - 'docs/10-infrastructure/database-schema-and-migrations.md'
-      - 'docs/11-qa/**'
-      - 'docs/00-foundation/architecture-decisions.md'
-      - 'audit/cross-contract/check_python_first.py'
   workflow_dispatch:
 permissions:
   contents: read

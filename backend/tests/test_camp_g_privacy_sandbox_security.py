@@ -404,7 +404,7 @@ def test_privacy_inventory_registers_camp_g_canonical_tables_and_preserves_json_
     assert set(expected_tables).issubset(artifact_targets)
 
     # Preserve CAMP-K privacy-data-inventory.json store_id parity
-    inv_path = Path(__file__).resolve().parents[2] / "docs/19-production-foundation-camp-k/privacy-data-inventory.json"
+    inv_path = Path(__file__).resolve().parents[2] / "docs/operations/privacy-data-inventory.json"
     doc = json.loads(inv_path.read_text(encoding="utf-8"))
     assert doc["totalStores"] == len(PRIVACY_DATA_INVENTORY)
     assert [s["store_id"] for s in doc["stores"]] == [e.store_id for e in PRIVACY_DATA_INVENTORY]

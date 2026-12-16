@@ -384,7 +384,7 @@ def test_w4_i00_wave3_p2_fixes_unit_and_pg(
 
     # C-P2-1: privacy-data-inventory.json has 0 count/table mismatches
     repo_root = Path(__file__).resolve().parents[2]
-    inv = json.loads((repo_root / "docs/19-production-foundation-camp-k/privacy-data-inventory.json").read_text())
+    inv = json.loads((repo_root / "docs/operations/privacy-data-inventory.json").read_text())
     stores = inv["stores"]
     assert inv["totalStores"] == len(stores) == len(privacy.PRIVACY_DATA_INVENTORY)
     assert inv["countsByStorageKind"] == dict(sorted(Counter(s["storage_kind"] for s in stores).items()))

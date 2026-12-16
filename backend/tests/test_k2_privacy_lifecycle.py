@@ -312,7 +312,7 @@ def test_privacy_data_inventory_and_secret_scrubbing() -> None:
 
 def test_r16_03_privacy_inventory_matches_live_pg_tables_and_json(dbs: dict[str, Database]) -> None:
     """Every implemented table in PRIVACY_DATA_INVENTORY & privacy-data-inventory.json exists in live PG."""
-    inv_path = Path(__file__).resolve().parents[2] / "docs/19-production-foundation-camp-k/privacy-data-inventory.json"
+    inv_path = Path(__file__).resolve().parents[2] / "docs/operations/privacy-data-inventory.json"
     doc = json.loads(inv_path.read_text(encoding="utf-8"))
     assert doc["totalStores"] == len(PRIVACY_DATA_INVENTORY)
     assert [s["store_id"] for s in doc["stores"]] == [e.store_id for e in PRIVACY_DATA_INVENTORY]

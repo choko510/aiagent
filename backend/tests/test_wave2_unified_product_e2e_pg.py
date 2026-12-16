@@ -248,7 +248,7 @@ def test_w2_05_and_w2_08_canonical_tool_registry_and_privacy_inventory_parity() 
         assert f"agent.{tbl}" in inv_tables, f"agent.{tbl} missing from PRIVACY_DATA_INVENTORY"
 
     repo_root = Path(__file__).resolve().parents[2]
-    inv_json = json.loads((repo_root / "docs/19-production-foundation-camp-k/privacy-data-inventory.json").read_text())
+    inv_json = json.loads((repo_root / "docs/operations/privacy-data-inventory.json").read_text())
     json_tables: set[str] = set()
     for store in inv_json["stores"]:
         json_tables.update(store.get("implementedTables") or store.get("tables") or [])

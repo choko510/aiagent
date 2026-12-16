@@ -6,7 +6,7 @@ on:
       - 'client/**'
       - 'contracts/ui/**'
       - 'ui-shared/**'
-      - 'audit/cross-contract/check_no_react_product.py'
+      - '.github/ci/check_no_react_product.py'
       - '.github/workflows/ui-spaces-v8.yml'
   push:
     branches: [main, integration/unified-rust-client]
@@ -14,7 +14,7 @@ on:
       - 'client/**'
       - 'contracts/ui/**'
       - 'ui-shared/**'
-      - 'audit/cross-contract/check_no_react_product.py'
+      - '.github/ci/check_no_react_product.py'
       - '.github/workflows/ui-spaces-v8.yml'
   workflow_dispatch:
 
@@ -48,7 +48,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Verify zero React product code or dependencies
-        run: python3 audit/cross-contract/check_no_react_product.py
+        run: python3 .github/ci/check_no_react_product.py
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: wasm32-unknown-unknown

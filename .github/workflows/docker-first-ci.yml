@@ -18,7 +18,7 @@ on:
       - "backend/device_gateway/**"
       - "backend/packages/api/src/aiagent_api/**"
       - "backend/packages/gateways/src/aiagent_gateways/**"
-      - "docs/10-infrastructure/docker-first/**"
+      - "docs/operations/**"
       - ".github/workflows/docker-first-ci.yml"
       - ".github/ci/docker-first-images.hcl"
   workflow_dispatch:

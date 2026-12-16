@@ -18,7 +18,6 @@ on:
       - "backend/packages/core/src/aiagent_core/ui_customization_v2.py"
       - "backend/tests/test_r11_legacy_regression_recovery_pg_e2e.py"
       - "backend/tests/r11_required_flows.json"
-      - "scripts/verify_pr169_docker_integration.sh"
       - "deploy/docker/Dockerfile"
       - "deploy/docker/Dockerfile.rust-web"
       - "backend/tests/test_rust_web_scale_and_soak_pg.py"
@@ -44,7 +43,6 @@ on:
       - "backend/packages/core/src/aiagent_core/ui_customization_v2.py"
       - "backend/tests/test_r11_legacy_regression_recovery_pg_e2e.py"
       - "backend/tests/r11_required_flows.json"
-      - "scripts/verify_pr169_docker_integration.sh"
       - "deploy/docker/Dockerfile"
       - "deploy/docker/Dockerfile.rust-web"
       - "backend/tests/test_rust_web_scale_and_soak_pg.py"
@@ -108,7 +106,7 @@ jobs:
           workspaces: client
       - name: Verify zero React product code (R10 guard)
         working-directory: .
-        run: python3 audit/cross-contract/check_no_react_product.py
+        run: python3 .github/ci/check_no_react_product.py
       - name: Verify platform dependency isolation (zero Windows device crate leakage)
         working-directory: .
         run: python3 client/scripts/verify-platform-isolation.py
