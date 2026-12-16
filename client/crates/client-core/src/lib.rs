@@ -25,10 +25,7 @@ pub fn unlock_all_enabled() -> bool {
                         || s.contains("\\build\\")
                 })
                 .unwrap_or(false);
-        if is_test_binary {
-            return false;
-        }
-        true
+        !is_test_binary
     }
     #[cfg(target_arch = "wasm32")]
     {

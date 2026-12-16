@@ -302,7 +302,9 @@ def test_wired_runtime_guardrails_live_observe_watch_and_memory(monkeypatch: pyt
                 auth_or_payment_detected=False,
             )
 
-        async def capture_frame(self, session_id: str, tab_id: str, *, quality: int = 60, max_width: int = 1280) -> bytes:
+        async def capture_frame(
+            self, session_id: str, tab_id: str, *, quality: int = 60, max_width: int = 1280
+        ) -> bytes:
             return b"\xff\xd8\xff\xe0fakejpeg"
 
         async def list_tabs(self, session_id: str) -> list[dict[str, object]]:

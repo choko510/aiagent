@@ -649,7 +649,6 @@ def unlock_all_enabled(env: Mapping[str, str] | None = None) -> bool:
     return "PYTEST_CURRENT_TEST" not in os.environ
 
 
-
 def wasm_max_memory_bytes(env: Mapping[str, str] | None = None) -> int:
     """Bounded WASM guest memory limit in bytes (default 32 MiB)."""
     e = env if env is not None else os.environ

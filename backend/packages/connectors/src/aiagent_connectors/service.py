@@ -59,7 +59,11 @@ def connector_availability_decision(
     from .production_gate import evaluate_connectors_generic_production_gate
 
     eff_env = os.environ if env is None else env
-    if (str(eff_env.get("AIAGENT_UNLOCK_ALL") or "").strip().lower() in {"1", "true", "yes", "on"} if str(eff_env.get("AIAGENT_UNLOCK_ALL") or "").strip() != "" else "PYTEST_CURRENT_TEST" not in os.environ):
+    if (
+        str(eff_env.get("AIAGENT_UNLOCK_ALL") or "").strip().lower() in {"1", "true", "yes", "on"}
+        if str(eff_env.get("AIAGENT_UNLOCK_ALL") or "").strip() != ""
+        else "PYTEST_CURRENT_TEST" not in os.environ
+    ):
         return True, "OK_UNLOCK_ALL"
     raw = str(eff_env.get("AIAGENT_CONNECTORS_ENABLED", "")).strip().lower()
     if raw not in {"1", "true", "yes", "on"}:

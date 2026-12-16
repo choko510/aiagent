@@ -267,8 +267,9 @@ def _run_embed_provider(
             raise SafeStop(f"PROVIDER_{exc.code}") from exc
 
 
-
-_UNTRUSTED_ORIGIN_TOKENS = frozenset({"web", "email", "mail", "external_mcp", "mcp", "scrape", "browser", "fetch", "http", "watch", "x_v2", "untrusted"})
+_UNTRUSTED_ORIGIN_TOKENS = frozenset(
+    {"web", "email", "mail", "external_mcp", "mcp", "scrape", "browser", "fetch", "http", "watch", "x_v2", "untrusted"}
+)
 
 
 def _trace_contains_untrusted_origin(trace_items: Sequence[Any], conversation_text: str = "") -> bool:
