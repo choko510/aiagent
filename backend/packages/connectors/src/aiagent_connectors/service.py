@@ -540,11 +540,8 @@ class ConnectorService:
                 if (conn is None or conn.status in ("disconnected", "auth_required", "revoked"))
                 else conn.status
             )
-            quota_configured = self.dispatcher._resolve_quota_policy(
-                manifest.provider_id, operation_id
-            ) is not None or any(
-                self.dispatcher._resolve_quota_policy(manifest.provider_id, op.operation_id) is not None
-                for op in manifest.operations
+            quota_configured = any(
+                self.dispatcher._resolve_quota_policy(manifest, op) is not None for op in manifest.operations
             )
             gate_input = ProviderProductionGateInput(
                 provider_id=manifest.provider_id,
