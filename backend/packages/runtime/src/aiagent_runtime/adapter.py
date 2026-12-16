@@ -724,14 +724,18 @@ class DeepAgentsRuntime:
                 allowed_tools = allowed_tools | (mcp_names & frozenset(gs_allowed_raw))
             rc = dc_replace(rc, allowed_tools=allowed_tools)
         artifacts = await list_run_multimodal_artifacts(rc)
-        connectors_enabled = os.environ.get("AIAGENT_CONNECTORS_ENABLED", "").strip().lower() in {
-            "1",
-            "true",
-            "yes",
-            "on",
-        }
+        _unlock_all = config.unlock_all_enabled()
+        connectors_enabled = _unlock_all or (
+            os.environ.get("AIAGENT_CONNECTORS_ENABLED", "").strip().lower()
+            in {
+                "1",
+                "true",
+                "yes",
+                "on",
+            }
+        )
         connectors = await list_run_connectors(rc) if connectors_enabled else []
-        any_cap_flag = any(
+        any_cap_flag = _unlock_all or any(
             os.environ.get(var, "").strip().lower() in {"1", "true", "yes", "on"}
             for var in (
                 "AIAGENT_ARTIFACT_GEN_ENABLED",

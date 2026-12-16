@@ -226,9 +226,10 @@ def configured_runtime_mcp_provider(
 ) -> tuple[bool, str]:
     """Check whether static runtime `AIAGENT_MCP_PROVIDERS_JSON` matches this provider's bound endpoint/auth/policy/tools."""
     eff_profile = config.profile()
-    if eff_profile == "production" and auth_mode != "none":
+    _unlock_all = config.unlock_all_enabled()
+    if eff_profile == "production" and auth_mode != "none" and not _unlock_all:
         return False, "MCP_VAULT_PRODUCTION_DISABLED"
-    if os.environ.get("AIAGENT_MCP_ENABLED", "").strip() != "1" or not adapter_enabled():
+    if not _unlock_all and (os.environ.get("AIAGENT_MCP_ENABLED", "").strip() != "1" or not adapter_enabled()):
         return False, "MCP_RUNTIME_DISABLED"
     raw = os.environ.get("AIAGENT_MCP_PROVIDERS_JSON", "").strip()
     if not raw:

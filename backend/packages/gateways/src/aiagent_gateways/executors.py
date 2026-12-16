@@ -1229,7 +1229,10 @@ def from_env(db: Any = None, *, sentinel: Any = None) -> dict[str, Executor]:
     mcp = mcp_from_env(db, sentinel)
     if mcp is not None:
         out["mcp"] = mcp
-    if db is not None and os.environ.get("AIAGENT_SKILLS_ENABLED", "0").strip().lower() in {"1", "true", "yes", "on"}:
+    if db is not None and (
+        config.unlock_all_enabled()
+        or os.environ.get("AIAGENT_SKILLS_ENABLED", "0").strip().lower() in {"1", "true", "yes", "on"}
+    ):
         from pathlib import Path
 
         from aiagent_domain.tools import SKILLS_DIR

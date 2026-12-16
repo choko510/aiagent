@@ -37,14 +37,16 @@ def _build_optional_runners(
     prof_ok, _prof_reason = config.optional_workers_profile_feasible()
     if not prof_ok:
         return None, None
+    _unlock_all = config.unlock_all_enabled()
     if (
-        not resources.optional_workers_allowed()
+        not _unlock_all
+        and not resources.optional_workers_allowed()
         and os.environ.get("AIAGENT_ALLOW_OPTIONAL_WORKERS", "0").strip().lower() not in _TRUTHY
     ):
         return None, None
 
     if True:  # Production gating delegated to H-owned availability decisions below (SPEC-GAP-0098)
-        if os.environ.get("AIAGENT_WATCH_AUTO_DISPATCH_ENABLED", "0").strip().lower() in _TRUTHY:
+        if _unlock_all or os.environ.get("AIAGENT_WATCH_AUTO_DISPATCH_ENABLED", "0").strip().lower() in _TRUTHY:
             from aiagent_automation.watch_runner import (
                 WatchRunner,
                 build_default_watch_collector,
@@ -63,7 +65,7 @@ def _build_optional_runners(
                     governor=governor,
                 )
 
-        if (
+        if _unlock_all or (
             os.environ.get("AIAGENT_EVENT_INGESTION_ENABLED", "0").strip().lower() in _TRUTHY
             and os.environ.get("AIAGENT_EVENT_INGESTION_AUTO_WORKER", "0").strip().lower() in _TRUTHY
         ):

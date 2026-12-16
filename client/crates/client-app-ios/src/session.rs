@@ -3116,7 +3116,10 @@ impl IosSession {
                 }
                 #[cfg(not(debug_assertions))]
                 {
-                    error = Some("seed_demo_workspace is disabled in release builds".to_string());
+                    if !client_core::unlock_all_enabled() {
+                        error =
+                            Some("seed_demo_workspace is disabled in release builds".to_string());
+                    }
                 }
             }
             IosAction::ListThreads { channel_id } => {

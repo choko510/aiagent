@@ -1135,9 +1135,10 @@ def mcp_from_env(
 
     from .mcp_authority import PostgresMcpAuthority
 
-    if os.environ.get("AIAGENT_MCP_ENABLED", "").strip() != "1":
+    _unlock_all = config.unlock_all_enabled()
+    if not _unlock_all and os.environ.get("AIAGENT_MCP_ENABLED", "").strip() != "1":
         return None
-    if not adapter_enabled():
+    if not _unlock_all and not adapter_enabled():
         raise config.ConfigError("AIAGENT_MCP_ENABLED=1 requires MCP_ADAPTER_ENABLED=1")
     eff_profile = config.profile()
     if (
