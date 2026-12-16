@@ -4886,6 +4886,7 @@ mod tests {
                 200,
                 serde_json::to_vec(&json!({
                     "schemaVersion": "1.0",
+                    "accepted": true,
                     "status": "APPLIED",
                     "sequence": 1,
                     "deduplicated": false,
@@ -5026,7 +5027,7 @@ mod tests {
         });
         assert!(wait_for_obs(&|ev| matches!(
             ev,
-            ObserveBridgeEvent::TakeoverInputApplied { response, .. } if response.status.as_deref() == Some("APPLIED")
+            ObserveBridgeEvent::TakeoverInputApplied { response, .. } if response.status == "APPLIED"
         )));
 
         // Re-sending the exact same idempotency_key must be rejected locally (no duplicate input).
