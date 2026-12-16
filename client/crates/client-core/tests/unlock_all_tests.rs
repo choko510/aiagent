@@ -7,8 +7,11 @@ fn unlock_all_controls_client_defaults_and_sanitization() {
     assert!(unlock_all_enabled());
     let obs = BrowserObserveState::default();
     assert!(!obs.production_hard_off);
+    assert!(!obs.explicit_user_toggle);
     let studio = StudioState::default();
     assert!(studio.wasm_enabled);
+    assert_eq!(studio.max_memory_bytes, 33_554_432);
+    assert_eq!(studio.max_fuel, 10_000_000);
     let mut caps = Capabilities::none();
     caps.wasm_guest_enabled = true;
     assert!(Capabilities::sanitized_from_server(caps).wasm_guest_enabled);

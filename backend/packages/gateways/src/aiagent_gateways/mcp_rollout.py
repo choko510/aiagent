@@ -303,6 +303,18 @@ def evaluate_mcp_vault_production_gate(
         if str(eff_env.get("AIAGENT_UNLOCK_ALL") or "").strip() != ""
         else "PYTEST_CURRENT_TEST" not in os.environ
     ):
+        pinned = (approved_schema_digest or "").strip()
+        actual = (schema_digest or "").strip()
+        if pinned and actual != pinned:
+            return McpVaultProductionGateDecision(
+                allowed=False,
+                reason="MCP_SCHEMA_DIGEST_MISMATCH",
+                profile=eff_profile,
+                provider_id=pid,
+                auth_mode=norm_auth,
+                unmet_gates=("schema_digest_pinned",),
+                reverification_required=True,
+            )
         return McpVaultProductionGateDecision(
             allowed=True,
             reason="OK_UNLOCK_ALL",
@@ -539,6 +551,24 @@ def evaluate_mcp_write_rollout(
         if str(eff_env.get("AIAGENT_UNLOCK_ALL") or "").strip() != ""
         else "PYTEST_CURRENT_TEST" not in os.environ
     ):
+        if str(eff_env.get("AIAGENT_MCP_WRITE_ENFORCE_APPROVAL") or "").strip().lower() in {"1", "true", "yes", "on"}:
+            write_unmet: list[str] = []
+            if not contract.owner_approved or not (contract.owner_approval_id or "").strip():
+                write_unmet.append("owner_approval_record")
+            if contract.write_effect_verifier is None or not callable(contract.write_effect_verifier):
+                write_unmet.append("independent_write_effect_verifier")
+            if not (contract.idempotency_key or "").strip():
+                write_unmet.append("idempotency_key")
+            if write_unmet:
+                return McpWriteRolloutDecision(
+                    allowed=False,
+                    reason="MCP_WRITE_ROLLOUT_GATE_UNMET",
+                    gate_status="INTENTIONAL_GATE",
+                    profile=eff_profile,
+                    provider_id=pid,
+                    tool_name=tname,
+                    unmet_gates=tuple(write_unmet),
+                )
         return McpWriteRolloutDecision(
             allowed=True,
             reason="OK_UNLOCK_ALL",

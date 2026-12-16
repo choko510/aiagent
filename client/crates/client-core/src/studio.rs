@@ -119,6 +119,8 @@ pub struct StudioState {
     pub active_widget_releases: Vec<StudioReleaseRecord>,
     pub quarantined_release_ids: Vec<String>,
     pub revoked_release_ids: Vec<String>,
+    pub max_memory_bytes: u64,
+    pub max_fuel: u64,
 }
 
 impl Default for StudioState {
@@ -132,6 +134,8 @@ impl Default for StudioState {
             active_widget_releases: Vec::new(),
             quarantined_release_ids: Vec::new(),
             revoked_release_ids: Vec::new(),
+            max_memory_bytes: 33_554_432,
+            max_fuel: 10_000_000,
         }
     }
 }

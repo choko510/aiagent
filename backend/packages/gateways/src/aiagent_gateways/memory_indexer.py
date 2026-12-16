@@ -759,10 +759,28 @@ class MemoryExtractionWorker:
             workspace_id=workspace_id,
         )
         trace_text = json.dumps(list(verified_trace), ensure_ascii=False, sort_keys=True)
+        untrusted_origins = {"web", "email", "external_mcp", "scrape", "untrusted"}
+        has_untrusted_trace = any(
+            str(item.get("source_trust") or item.get("trust") or "").strip().lower() == "untrusted"
+            or str(item.get("origin") or item.get("source_type") or "").strip().lower() in untrusted_origins
+            for item in verified_trace
+            if isinstance(item, dict)
+        )
+        guard_enabled = os.environ.get("AIAGENT_MEMORY_UNTRUSTED_PROMOTION_GUARD", "1").strip().lower() in {
+            "1",
+            "true",
+            "yes",
+            "on",
+        }
+        effective_trusted_source = not (guard_enabled and has_untrusted_trace)
         resolved_mode = (
-            MemoryPolicyMode(policy_mode)
-            if policy_mode in {m.value for m in MemoryPolicyMode}
-            else MemoryPolicyMode.APPROVAL_REQUIRED
+            MemoryPolicyMode.APPROVAL_REQUIRED
+            if not effective_trusted_source
+            else (
+                MemoryPolicyMode(policy_mode)
+                if policy_mode in {m.value for m in MemoryPolicyMode}
+                else MemoryPolicyMode.APPROVAL_REQUIRED
+            )
         )
         extractor = ManagedMem0Extractor(mode=resolved_mode)
         candidates = extract_procedural_memories(
@@ -777,7 +795,7 @@ class MemoryExtractionWorker:
             source_ref=source_task_id,
             source_revision=max(1, int(source_revision)),
             server_verified_consent=external_egress_consent,
-            server_verified_trusted_source=True,
+            server_verified_trusted_source=effective_trusted_source,
             existing_entries=existing_entries,
         )
         if pre_stage_check is not None and not pre_stage_check():

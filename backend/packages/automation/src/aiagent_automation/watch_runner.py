@@ -916,3 +916,35 @@ __all__ = [
     "watch_auto_dispatch_availability_decision",
     "watch_auto_dispatch_enabled",
 ]
+
+
+def evaluate_watch_dispatch_budget_guard(
+    *,
+    spent_usd_today: float,
+    dispatches_last_minute: int,
+    env: Mapping[str, str] | None = None,
+) -> tuple[bool, str]:
+    """Enforce daily USD cost cap and per-minute rate limit for Watch auto-dispatch."""
+    try:
+        from aiagent_core import config as core_config
+
+        return core_config.check_autonomous_budget_guard(
+            spent_usd_today=spent_usd_today,
+            dispatches_last_minute=dispatches_last_minute,
+            env=env,
+        )
+    except ModuleNotFoundError:
+        eff_env = os.environ if env is None else env
+        try:
+            cap = float((eff_env.get("AIAGENT_AUTONOMOUS_DAILY_COST_CAP_USD") or "20.0").strip())
+        except ValueError:
+            cap = 20.0
+        try:
+            rpm = int((eff_env.get("AIAGENT_AUTONOMOUS_RATE_LIMIT_PER_MIN") or "30").strip())
+        except ValueError:
+            rpm = 30
+        if spent_usd_today >= max(0.0, cap):
+            return False, "AUTONOMOUS_DAILY_COST_CAP_EXCEEDED"
+        if dispatches_last_minute >= max(1, rpm):
+            return False, "AUTONOMOUS_RATE_LIMIT_EXCEEDED"
+        return True, "OK"

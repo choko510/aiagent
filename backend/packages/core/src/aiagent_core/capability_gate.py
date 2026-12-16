@@ -1035,7 +1035,7 @@ def evaluate_capability(
             owner_campaign="CAMP-K",
         )
 
-    if _core_config.unlock_all_enabled(eff_env):
+    if feature_id != "fault_injection" and _core_config.unlock_all_enabled(eff_env):
         return CapabilityDecision(
             feature_id=feature_id,
             allowed=True,

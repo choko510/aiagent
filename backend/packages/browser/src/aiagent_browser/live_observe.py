@@ -1075,3 +1075,24 @@ class LiveObservationManager:
                 self.revoke_session(sid, reason="SHUTDOWN")
         self._sessions.clear()
         self._viewer_to_session.clear()
+
+
+def live_observe_requires_explicit_toggle(env: Mapping[str, str] | None = None) -> bool:
+    """Return True when live observation requires an explicit per-session user toggle."""
+    eff_env: Mapping[str, str] = os.environ if env is None else env
+    raw = (eff_env.get("AIAGENT_BROWSER_LIVE_OBSERVE_REQUIRE_EXPLICIT_TOGGLE") or "1").strip().lower()
+    return raw in _TRUTHY_VALUES
+
+
+def evaluate_live_observe_session_guard(
+    url: str | None,
+    *,
+    explicit_toggle_on: bool,
+    env: Mapping[str, str] | None = None,
+) -> tuple[bool, str]:
+    """Keep Live Observe usable while blocking unconsented background capture and sensitive URLs."""
+    if live_observe_requires_explicit_toggle(env) and not explicit_toggle_on:
+        return False, "LIVE_OBSERVE_TOGGLE_REQUIRED"
+    if isinstance(url, str) and url.strip() and _SENSITIVE_URL_RE.search(url):
+        return False, "SENSITIVE_URL_BLOCKED"
+    return True, "OK"

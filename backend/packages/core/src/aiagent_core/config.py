@@ -649,6 +649,63 @@ def unlock_all_enabled(env: Mapping[str, str] | None = None) -> bool:
     return "PYTEST_CURRENT_TEST" not in os.environ
 
 
+
+def wasm_max_memory_bytes(env: Mapping[str, str] | None = None) -> int:
+    """Bounded WASM guest memory limit in bytes (default 32 MiB)."""
+    e = env if env is not None else os.environ
+    try:
+        val = int((e.get("AIAGENT_WASM_MAX_MEMORY_BYTES") or "33554432").strip())
+        return max(1024 * 1024, val)
+    except ValueError:
+        return 33554432
+
+
+def wasm_max_fuel(env: Mapping[str, str] | None = None) -> int:
+    """Bounded WASM instruction fuel limit per execution (default 10M)."""
+    e = env if env is not None else os.environ
+    try:
+        val = int((e.get("AIAGENT_WASM_MAX_FUEL") or "10000000").strip())
+        return max(10_000, val)
+    except ValueError:
+        return 10_000_000
+
+
+def autonomous_daily_cost_cap_usd(env: Mapping[str, str] | None = None) -> float:
+    """Hard daily USD cost cap for autonomous workers (default $20.0)."""
+    e = env if env is not None else os.environ
+    try:
+        val = float((e.get("AIAGENT_AUTONOMOUS_DAILY_COST_CAP_USD") or "20.0").strip())
+        return max(0.0, val)
+    except ValueError:
+        return 20.0
+
+
+def autonomous_rate_limit_per_min(env: Mapping[str, str] | None = None) -> int:
+    """Hard per-minute dispatch rate limit for autonomous workers (default 30/min)."""
+    e = env if env is not None else os.environ
+    try:
+        val = int((e.get("AIAGENT_AUTONOMOUS_RATE_LIMIT_PER_MIN") or "30").strip())
+        return max(1, val)
+    except ValueError:
+        return 30
+
+
+def check_autonomous_budget_guard(
+    *,
+    spent_usd_today: float,
+    dispatches_last_minute: int,
+    env: Mapping[str, str] | None = None,
+) -> tuple[bool, str]:
+    """Enforce daily cost cap and per-minute rate limit without disabling autonomous workers."""
+    cap = autonomous_daily_cost_cap_usd(env)
+    if spent_usd_today >= cap:
+        return False, "AUTONOMOUS_DAILY_COST_CAP_EXCEEDED"
+    rpm = autonomous_rate_limit_per_min(env)
+    if dispatches_last_minute >= rpm:
+        return False, "AUTONOMOUS_RATE_LIMIT_EXCEEDED"
+    return True, "OK"
+
+
 def _is_valid_http_endpoint(raw: str) -> bool:
     from urllib.parse import urlparse
 

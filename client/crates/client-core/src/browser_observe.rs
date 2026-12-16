@@ -148,6 +148,8 @@ pub struct BrowserObserveState {
     frame_bytes: FrameBuffer,
     pub takeover: TakeoverTrustedState,
     pub is_surface_visible: bool,
+    /// Explicit per-session user consent toggle for live observation.
+    pub explicit_user_toggle: bool,
 }
 
 impl Default for BrowserObserveState {
@@ -166,6 +168,7 @@ impl Default for BrowserObserveState {
             frame_bytes: FrameBuffer::default(),
             takeover: TakeoverTrustedState::Idle,
             is_surface_visible: true,
+            explicit_user_toggle: false,
         }
     }
 }

@@ -150,6 +150,11 @@ def build_ui_customization_router(
             {
                 "wasmEnabled": _unlock_all,
                 "tier2DisabledReason": None if _unlock_all else "WASM_DISABLED_WAVE5",
+                "wasmSandbox": {
+                    "maxMemoryBytes": config.wasm_max_memory_bytes(),
+                    "maxFuel": config.wasm_max_fuel(),
+                    "allowedHostCapabilities": ["ui.render", "ui.state_read"],
+                },
                 "generation": gen_policy,
             }
         )

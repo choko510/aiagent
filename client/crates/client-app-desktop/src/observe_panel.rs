@@ -233,6 +233,8 @@ pub struct ObservePanelState {
     pub active_subscription_id: Option<String>,
     pub active_tab_id: Option<String>,
     pub available_tabs: Vec<ObserveTabInfoDto>,
+    /// Explicit per-session user toggle so live observation never captures silently.
+    pub explicit_user_toggle: bool,
 }
 
 impl Default for ObservePanelState {
@@ -259,6 +261,7 @@ impl Default for ObservePanelState {
             active_subscription_id: None,
             active_tab_id: None,
             available_tabs: Vec::new(),
+            explicit_user_toggle: false,
         }
     }
 }
@@ -492,6 +495,7 @@ impl ObservePanelState {
         self.wipe_texture_and_bytes();
         self.active_session_id = None;
         self.active_subscription_id = None;
+        self.explicit_user_toggle = false;
         self.active_tab_id = None;
         self.available_tabs.clear();
         self.takeover = TakeoverTrustedUiState::Idle;
