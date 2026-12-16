@@ -8,9 +8,7 @@
 - `backend/` — Python 3.12+ (`uv` workspace, 20 パッケージ) + `device_gateway/` + `marketplace/` + `tests/` + `tools/`
 - `client/` — Rust 2024 ワークスペース（クロスプラットフォーム UI 12 クレート + Windows 専用 Local Device Agent 7 クレート）
 - `contracts/` — 共有ドメインモデル (`contracts/domain/v1/*.schema.json`) と UI IR (`contracts/ui/v1/`) の正本
-- `deploy/` — Docker Compose プロファイル、Dockerfile、Ingress テンプレート、Operator CLI (`aiagent-ops`)、Legacy KVM スクリプト
-- `conformance/agent_runtime/` — `AgentRuntimePort` 適合試験スイート
-- `devtools/free_ai/` — オフライン開発・評価ツール
+- `deploy/` — Docker Compose プロファイル、Dockerfile、Ingress テンプレート、Operator CLI (`aiagent-ops`)
 - `ui-shared/` — UI IR 共有テストフィクスチャ
 - `docs/` — 保守管理ドキュメント（`architecture.md`, `operations/`）
 

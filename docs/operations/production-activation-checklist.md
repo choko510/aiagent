@@ -13,7 +13,6 @@
    - 少なくとも 1 つの実 LLM プロバイダキーが設定されていること（`FakeModel` のみの構成は本番拒否）。
 3. **隔離アテステーション**:
    - Docker-First 標準 (`AIAGENT_DEPLOYMENT_MODE=docker`): `./deploy/scripts/aiagent-ops docker-attest --project aiagent` で署名済みアテステーションを発行。
-   - Legacy 2VM KVM (`AIAGENT_DEPLOYMENT_MODE=kvm`): `AIAGENT_ISOLATION_ATTESTATION_FILE`（`/etc/aiagent/isolation.json`）を `deploy/kvm/verify-topology.sh` で生成。
 
 ## 2. Feature Gates & Runtime Guardrails
 

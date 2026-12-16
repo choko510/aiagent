@@ -1,7 +1,6 @@
 # aiagent-md Docker-first Production Stack (ADR-043, D1–D6, R2-03, R2-08).
 # Standard self-hosting deployment for Linux (x86_64/ARM64) and Windows 11 + WSL2 / Docker Desktop Linux Containers.
 # No KVM, QEMU, libvirt, /dev/kvm, or AF_VSOCK required.
-# For Legacy 2-VM KVM isolation (ADR-018), layer `-f deploy/compose/compose.kvm-legacy.yaml`.
 #
 # Network enforcement (6 logical zones):
 #   db          : `internal: true` (br-aiagent-db) — PostgreSQL + trusted control services only
@@ -15,8 +14,7 @@
 # cap_drop ALL, no-new-privileges, with explicit CPU/RAM/PID limits.
 # Production start-up fails closed without a verified Docker isolation attestation (`aiagent-ops docker-attest`).
 # Directory mount `/run/aiagent/attestation:ro` is the sole attestation source of truth in Docker Production,
-# ensuring host-side atomic `os.replace()` updates and revocations are immediately visible inside running containers
-# (legacy `/run/aiagent/isolation.json` is configured exclusively by compose.kvm-legacy.yaml).
+# ensuring host-side atomic `os.replace()` updates and revocations are immediately visible inside running containers.
 name: aiagent
 
 x-hardening: &hardening

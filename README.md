@@ -19,7 +19,7 @@ Python バックエンド（FastAPI / DeepAgents + LangGraph / PostgreSQL + pgve
 | **Contracts** | JSON Schema (正本) → Pydantic v2 / 型生成 | `contracts/` | 共有ドメインモデル (`contracts/domain/v1/`)・UI IR (`contracts/ui/v1/`) |
 | **Database** | PostgreSQL 16 + pgvector | `backend/packages/core/` | 状態・イベント・Outbox・キュー・記憶・監査ログの永続化（ベースライン `0001_initial`） |
 | **Clients** | Rust 2024 (`egui` / WASM / JNI / C-FFI) | `client/` | Web/WASM・Windows・Android・iOS クライアント（12 クレート）＋ Windows 専用 Local Device Agent（7 クレート） |
-| **Deployment** | Docker Compose / Ingress / Legacy 2VM KVM | [`deploy/`](deploy/README.md) | Docker-First 標準構成（`core-2g` / `standard-4g` / `expanded-8g`）、Ingress テンプレート、Operator CLI (`aiagent-ops`) |
+| **Deployment** | Docker Compose / Ingress | [`deploy/`](deploy/README.md) | Docker-First 標準構成（`core-2g` / `standard-4g` / `expanded-8g`）、Ingress テンプレート、Operator CLI (`aiagent-ops`) |
 
 詳細なコンポーネント境界・信頼境界は [docs/architecture.md](docs/architecture.md) を参照してください。
 
@@ -109,11 +109,10 @@ Web/WASM・Android APK・iOS IPA・Windows インストーラのビルドスク�
 |---|---|
 | [AGENTS.md](AGENTS.md) | 保守・機能追加・バグ修正時の開発ルールと検証チェックリスト |
 | [docs/architecture.md](docs/architecture.md) | 現行システム構成、パッケージ責務、信頼境界、DB スキーマ管理 |
-| [deploy/README.md](deploy/README.md) | Docker-First / Legacy 2VM KVM デプロイ、環境変数、Operator CLI 契約 |
+| [deploy/README.md](deploy/README.md) | Docker-First デプロイ、環境変数、Operator CLI 契約 |
 | [docs/operations/production-activation-checklist.md](docs/operations/production-activation-checklist.md) | 本番環境有効化・ヘルス/メトリクス・運用チェックリスト |
 | [docs/operations/backup-and-restore.md](docs/operations/backup-and-restore.md) | バックアップ・隔離リストア・アップグレード・ロールバック手順 |
 | [docs/operations/windows-wsl2-guide.md](docs/operations/windows-wsl2-guide.md) | Windows 11 + WSL2 / Docker Desktop 導入・運用ガイド |
 | [docs/operations/discovery-contract.md](docs/operations/discovery-contract.md) | `/.well-known/aiagent-md` 接続ディスカバリ契約 |
 | [docs/operations/external-gates.md](docs/operations/external-gates.md) | 実機署名・外部環境でのリリース前検証ゲート一覧 |
 | [backend/README.md](backend/README.md) | Backend パッケージ構成とローカルテスト詳細 |
-| [conformance/agent_runtime/README.md](conformance/agent_runtime/README.md) | AgentRuntimePort 適合試験スイート |

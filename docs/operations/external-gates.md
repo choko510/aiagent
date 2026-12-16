@@ -10,4 +10,3 @@ CI およびローカル自動テストで検証できない、実機・外部�
 | **Windows 11 + WSL2 導入確認** | `deploy/scripts/install.ps1` | 実 Windows 11 + WSL2 / Docker Desktop 環境での `doctor` / `install` / 起動確認 |
 | **実 LLM / 外部 API 結合確認** | `backend/packages/connectors/` | 実 API キー・OAuth 資格情報（Anthropic / OpenAI / Gemini / Telegram / X / Keepa / Amazon 等）および本番ドメイン TLS 環境でのスモークテスト |
 | **長期ソークテスト** | Backend + Clients | ステージング環境での 24h/72h 連続稼働・メモリ RSS 推移・Prometheus メトリクス確認、クライアント 60 分ソーク（60Hz フレーム p95 < 16.6ms） |
-| **Legacy 2VM KVM 隔離確認** | `deploy/kvm/` | `/dev/kvm` を備えるベアメタル／ネスト KVM ホストでの 2VM トポロジ・vsock 隔離確認（Docker-First 標準構成では不要） |

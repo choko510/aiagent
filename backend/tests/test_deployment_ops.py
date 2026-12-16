@@ -323,30 +323,36 @@ def test_dep_t02_schema_upgrade_fail_closed_and_backup_restore_incarnation(tmp_p
         assert restored["unknownEffectsCount"] == 1
         assert (art_out / "memory_tombstones" / "memory.jsonl").is_file()
 
-        # Verify restored DB state directly with deploy/kvm/restore_probe.py.
-        import importlib.util
+        # Verify restored DB quarantine state directly via read-only SQL.
+        from psycopg.rows import dict_row
 
-        probe_spec = importlib.util.spec_from_file_location(
-            "hv_restore_probe", REPO_ROOT / "deploy" / "kvm" / "restore_probe.py"
-        )
-        assert probe_spec and probe_spec.loader
-        probe_mod = importlib.util.module_from_spec(probe_spec)
-        probe_spec.loader.exec_module(probe_mod)
-
-        snap = probe_mod.query_readonly(target_dsn)
-        assert snap["incarnation"] == 2
-        assert snap["dispatch_paused"] is True
-        assert snap["active_queues"] == 0
-        assert snap["unrevoked_permits"] == 0
-        assert snap["sending_intents"] == 0
-        assert snap["sending_effects"] == 0
-        assert snap["live_leases"] == 0
-        assert snap["stale_active_runs"] == 0
-        assert snap["unknown_effects"] == 1
-        probe_res = probe_mod.safety_checks(snap)
-        # UNKNOWN effect stays visible as a blocker until operator reconciliation.
-        assert probe_res["status"] == "BLOCKED"
-        assert probe_res["unknownEffectsRequireReconcile"] == 1
+        with psycopg.connect(
+            target_dsn,
+            row_factory=dict_row,
+            options="-c default_transaction_read_only=on -c statement_timeout=5000",
+        ) as rc:
+            sc = rc.execute(
+                "SELECT restore_incarnation, dispatch_paused FROM agent.schema_control WHERE singleton"
+            ).fetchone()
+            assert sc is not None
+            assert int(sc["restore_incarnation"]) == 2
+            assert sc["dispatch_paused"] is True
+            expected_counts = {
+                "SELECT count(*) AS n FROM queue.queues WHERE paused IS NOT TRUE": 0,
+                "SELECT count(*) AS n FROM agent.egress_permits WHERE revoked_at IS NULL": 0,
+                "SELECT count(*) AS n FROM agent.tool_intents WHERE status_code='SENDING'": 0,
+                "SELECT count(*) AS n FROM agent.side_effect_records WHERE outcome_code='SENDING'": 0,
+                "SELECT count(*) AS n FROM agent.runs WHERE lease_expires_at > now()": 0,
+                (
+                    "SELECT count(*) AS n FROM agent.runs"
+                    " WHERE status_code IN ('CLAIMED','RUNNING','CANCELLING')"
+                    " AND (lease_expires_at IS NULL OR lease_expires_at <= now())"
+                ): 0,
+                "SELECT count(*) AS n FROM agent.side_effect_records WHERE outcome_code='UNKNOWN'": 1,
+            }
+            for sql, expected in expected_counts.items():
+                row = rc.execute(sql).fetchone()
+                assert row is not None and int(row["n"]) == expected, (sql, row)
     finally:
         drop_database(env_src.name)
         drop_database(restore_db_name)

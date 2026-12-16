@@ -8,8 +8,6 @@
   2. 必須の `_FILE` マウント秘密ファイル（`deploy/scripts/gen-secrets.sh` で `root:10001`・`0440` 生成、非空）
   3. `deploy/compose/egress.json`（許可宛先設定）
   4. 少なくとも 1 つの実モデルプロバイダキー（`FakeModel` のみの構成は本番拒否）
-- **Legacy Isolation Profile — 2VM KVM (`AIAGENT_DEPLOYMENT_MODE=kvm`, `deploy/compose/compose.kvm-legacy.yaml`, ADR-018)**:
-  Ubuntu Server 上で 2VM（Trusted Control VM + Untrusted Execution VM、NIC なし・vsock のみ）を運用するレガシー高隔離プロファイル。`/etc/aiagent/isolation.json`（`deploy/kvm/verify-topology.sh`）を要求する。
 - **Development (`AIAGENT_PROFILE=development`)**:
   単一ホスト開発構成（`deploy/compose/compose.yaml` + `deploy/compose/compose.dev.yaml`）。Operator CLI / `status` / `plan` は常に開発環境であることを明示し、本番とは表示しない。
 
@@ -63,21 +61,7 @@ sudo sh deploy/scripts/gen-secrets.sh
 
 > Note: 永続ボリューム (`pgdata`, `memory_tombstones`, `privacy_storage`) を残すため `down -v` は使わない。
 
-### C. Legacy 2VM KVM 本番環境（任意の高隔離プロファイル）
-
-実 KVM ホスト（`/dev/kvm` + `qemu-kvm` + `libvirt-daemon-system` + `cloud-image-utils`）でのみ実行する。
-
-```bash
-sudo BASE_SHA256=<ubuntu-cloudimg-sha256> bash deploy/kvm/provision.sh
-sudo sh deploy/scripts/gen-secrets.sh
-sh deploy/docker/build.sh
-sudo bash deploy/kvm/verify-topology.sh   # -> /etc/aiagent/isolation.json
-AIAGENT_DEPLOYMENT_MODE=kvm ./deploy/scripts/aiagent-ops --profile production start --project aiagent
-```
-
-実 KVM が存在しない環境では `python3 deploy/kvm/acceptance.py capabilities` が `BLOCKED_HOST_UNAVAILABLE` を返す。手順詳細は [deploy/kvm/ACCEPTANCE.md](kvm/ACCEPTANCE.md) を参照。
-
-### D. Upgrade / Backup / Quarantined Restore
+### C. Upgrade / Backup / Quarantined Restore
 
 ```bash
 # スキーマアップグレード（forward-only; 本番 down 禁止）
@@ -104,10 +88,9 @@ AIAGENT_DEPLOYMENT_MODE=kvm ./deploy/scripts/aiagent-ops --profile production st
 
 ### プロファイル・基本環境変数
 - `AIAGENT_PROFILE`: `"production"` | `"development"` | `"test"`（未指定既定は `"production"`）
-- `AIAGENT_DEPLOYMENT_MODE`: `"docker"`（既定） | `"kvm"`（レガシー 2VM）
+- `AIAGENT_DEPLOYMENT_MODE`: `"docker"`（既定）
 - `AIAGENT_RESOURCE_PROFILE`: `"core-2g"` | `"standard-4g"`（既定） | `"expanded-8g"`
 - `AIAGENT_ATTESTATION_DIR`: Docker 本番既定 `/run/aiagent/attestation`（Ed25519 検証鍵 `AIAGENT_ATTESTATION_VERIFY_KEY_FILE=/run/secrets/attestation_verify_key`）
-- `AIAGENT_ISOLATION_ATTESTATION_FILE`: Legacy KVM 本番既定 `/etc/aiagent/isolation.json`（`compose.kvm-legacy.yaml` のみ）
 - `AIAGENT_RUST_WEB_DIST_DIR`: 本番 `api` イメージ既定 `/opt/aiagent/rust-web-dist`
 - `AIAGENT_DRAIN_S`: グレースフル停止期限秒（Compose `stop_grace_period: 30s` 整合、gateway 既定 `20` / runtime 既定 `25`）
 

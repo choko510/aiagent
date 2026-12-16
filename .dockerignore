@@ -22,7 +22,6 @@ backend/tests
 **/*.egg-info
 deploy/compose/secrets
 deploy/compose/.ops-audit.jsonl
-deploy/kvm
 *.log
 *.tmp
 .DS_Store

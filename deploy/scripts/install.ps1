@@ -151,7 +151,7 @@ try {
     }
 
     $ComposeBase = Join-Path $ComposeDir "compose.yaml"
-    $OverlayName = if ($EffMode -eq "kvm") { "compose.kvm-legacy.yaml" } else { "compose.$EffProfile.yaml" }
+    $OverlayName = "compose.$EffProfile.yaml"
     $ComposeOverlay = Join-Path $ComposeDir $OverlayName
 
     function Assert-DockerLinuxMode {
