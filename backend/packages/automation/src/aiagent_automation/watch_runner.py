@@ -405,6 +405,26 @@ class WatchRunner:
         self._governor = governor
         self._processed_total = 0
         self._error_total = 0
+        self._dispatch_timestamps: list[float] = []
+        self._daily_spend_day: str = ""
+        self._daily_spent_usd: float = 0.0
+
+    def _check_and_record_dispatch_budget(self, eval_now: datetime, *, estimated_cost_usd: float = 0.0) -> tuple[bool, str]:
+        now_ts = eval_now.timestamp()
+        day_key = eval_now.strftime("%Y-%m-%d")
+        if self._daily_spend_day != day_key:
+            self._daily_spend_day = day_key
+            self._daily_spent_usd = 0.0
+        self._dispatch_timestamps = [ts for ts in self._dispatch_timestamps if now_ts - ts < 60.0]
+        ok, reason = evaluate_watch_dispatch_budget_guard(
+            spent_usd_today=self._daily_spent_usd,
+            dispatches_last_minute=len(self._dispatch_timestamps),
+        )
+        if not ok:
+            return False, reason
+        self._dispatch_timestamps.append(now_ts)
+        self._daily_spent_usd += max(0.0, float(estimated_cost_usd))
+        return True, "OK"
 
     def mark_started(self) -> None:
         mode = "running" if self._collector is not None else "manual_only"
@@ -614,6 +634,11 @@ class WatchRunner:
                 )
                 if not due_slots:
                     continue
+
+                budget_ok, budget_reason = self._check_and_record_dispatch_budget(eval_now)
+                if not budget_ok:
+                    _LOG.warning("watch %s dispatch blocked by budget guard: %s", wid, budget_reason)
+                    break
 
                 # Enforce max 1 active non-terminal Watch Task whose slot is not yet decided (WAT-016).
                 active_task = c.execute(

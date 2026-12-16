@@ -13,7 +13,19 @@ pub fn unlock_all_enabled() -> bool {
                 return matches!(trimmed.as_str(), "1" | "true" | "yes" | "on");
             }
         }
-        if cfg!(test) || std::env::var_os("CARGO_MANIFEST_DIR").is_some() {
+        let is_test_binary = cfg!(test)
+            || std::env::var_os("NEXTEST").is_some()
+            || std::env::current_exe()
+                .ok()
+                .map(|p| {
+                    let s = p.to_string_lossy();
+                    s.contains("/deps/")
+                        || s.contains("\\deps\\")
+                        || s.contains("/build/")
+                        || s.contains("\\build\\")
+                })
+                .unwrap_or(false);
+        if is_test_binary {
             return false;
         }
         true

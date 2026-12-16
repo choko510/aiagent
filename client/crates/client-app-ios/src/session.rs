@@ -4400,9 +4400,11 @@ impl IosSession {
             }
         }
 
-        // Re-assert fail-closed Studio WASM invariant.
-        self.app.studio.wasm_enabled = false;
-        self.app.session.capabilities.wasm_guest_enabled = false;
+        // Re-assert fail-closed Studio WASM invariant unless unlock_all is enabled.
+        if !client_core::unlock_all_enabled() {
+            self.app.studio.wasm_enabled = false;
+            self.app.session.capabilities.wasm_guest_enabled = false;
+        }
 
         IosDispatchResponse {
             ok: error.is_none(),
@@ -4689,7 +4691,7 @@ impl IosSession {
                     if session_epoch != current_epoch {
                         continue;
                     }
-                    self.app.studio.wasm_enabled = false;
+                    self.app.studio.wasm_enabled = client_core::unlock_all_enabled();
                     summaries.push(IosPolledEventSummary {
                         kind: "studio_state_loaded".to_owned(),
                         detail: active_release_id,
@@ -5462,8 +5464,10 @@ impl IosSession {
             }
         }
 
-        self.app.studio.wasm_enabled = false;
-        self.app.session.capabilities.wasm_guest_enabled = false;
+        if !client_core::unlock_all_enabled() {
+            self.app.studio.wasm_enabled = false;
+            self.app.session.capabilities.wasm_guest_enabled = false;
+        }
 
         IosPollEventsResponse {
             ok: true,

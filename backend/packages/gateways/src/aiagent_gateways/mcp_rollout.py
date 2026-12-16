@@ -303,17 +303,47 @@ def evaluate_mcp_vault_production_gate(
         if str(eff_env.get("AIAGENT_UNLOCK_ALL") or "").strip() != ""
         else "PYTEST_CURRENT_TEST" not in os.environ
     ):
+        if (risk_class or "").strip().lower() != "read":
+            return McpVaultProductionGateDecision(
+                allowed=False,
+                reason="MCP_WRITE_NOT_ALLOWED_BY_VAULT_READ_GATE",
+                profile=eff_profile,
+                provider_id=pid,
+                auth_mode=norm_auth,
+                unmet_gates=("read_only_risk_class_required",),
+                reverification_required=False,
+            )
+        unlock_unmet: list[str] = []
+        if (
+            not scope_valid
+            or not (tenant_id or "").strip()
+            or not (owner_user_id or "").strip()
+            or not (workspace_id or "").strip()
+        ):
+            unlock_unmet.append("tenant_owner_workspace_scope_valid")
+        if not transport_auth_valid:
+            unlock_unmet.append("transport_auth_valid")
         pinned = (approved_schema_digest or "").strip()
         actual = (schema_digest or "").strip()
-        if pinned and actual != pinned:
+        if not pinned or not actual or actual != pinned:
             return McpVaultProductionGateDecision(
                 allowed=False,
                 reason="MCP_SCHEMA_DIGEST_MISMATCH",
                 profile=eff_profile,
                 provider_id=pid,
                 auth_mode=norm_auth,
-                unmet_gates=("schema_digest_pinned",),
+                unmet_gates=(*unlock_unmet, "schema_digest_pinned"),
                 reverification_required=True,
+            )
+        if unlock_unmet:
+            return McpVaultProductionGateDecision(
+                allowed=False,
+                reason="MCP_VAULT_SECURITY_GUARD_UNMET",
+                profile=eff_profile,
+                provider_id=pid,
+                auth_mode=norm_auth,
+                unmet_gates=tuple(unlock_unmet),
+                reverification_required=False,
             )
         return McpVaultProductionGateDecision(
             allowed=True,
@@ -551,7 +581,7 @@ def evaluate_mcp_write_rollout(
         if str(eff_env.get("AIAGENT_UNLOCK_ALL") or "").strip() != ""
         else "PYTEST_CURRENT_TEST" not in os.environ
     ):
-        if str(eff_env.get("AIAGENT_MCP_WRITE_ENFORCE_APPROVAL") or "").strip().lower() in {"1", "true", "yes", "on"}:
+        if str(eff_env.get("AIAGENT_MCP_WRITE_ENFORCE_APPROVAL", "1")).strip().lower() in {"1", "true", "yes", "on"}:
             write_unmet: list[str] = []
             if not contract.owner_approved or not (contract.owner_approval_id or "").strip():
                 write_unmet.append("owner_approval_record")
@@ -559,6 +589,20 @@ def evaluate_mcp_write_rollout(
                 write_unmet.append("independent_write_effect_verifier")
             if not (contract.idempotency_key or "").strip():
                 write_unmet.append("idempotency_key")
+            if not (contract.approval_scope or "").strip():
+                write_unmet.append("approval_scope")
+            _lease_ok = (
+                isinstance(contract.lease_epoch, int)
+                and not isinstance(contract.lease_epoch, bool)
+                and contract.lease_epoch >= 1
+            )
+            _goal_ok = (
+                isinstance(contract.goal_revision, int)
+                and not isinstance(contract.goal_revision, bool)
+                and contract.goal_revision >= 1
+            )
+            if not (contract.run_fence_valid and _lease_ok and _goal_ok):
+                write_unmet.append("run_fence_lease_epoch_goal_revision")
             if write_unmet:
                 return McpWriteRolloutDecision(
                     allowed=False,

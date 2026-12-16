@@ -225,6 +225,10 @@ impl BrowserObserveState {
             self.wipe();
             return Err(ObserveRejectReason::ProductionHardOff);
         }
+        if crate::unlock_all_enabled() && !self.explicit_user_toggle {
+            self.wipe();
+            return Err(ObserveRejectReason::ProductionHardOff);
+        }
         if !self.is_surface_visible {
             self.wipe();
             return Err(ObserveRejectReason::SurfaceNotVisible);

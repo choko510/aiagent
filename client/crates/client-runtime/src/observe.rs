@@ -30,7 +30,7 @@ pub struct ObservePolicy {
 impl Default for ObservePolicy {
     fn default() -> Self {
         Self {
-            production_hard_off: true,
+            production_hard_off: !client_core::unlock_all_enabled(),
             max_frame_bytes: DEFAULT_MAX_OBSERVE_FRAME_BYTES,
         }
     }

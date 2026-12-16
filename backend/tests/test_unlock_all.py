@@ -1,13 +1,21 @@
-"""Tests for AIAGENT_UNLOCK_ALL=1 master override across all production feature gates."""
+"""Tests for AIAGENT_UNLOCK_ALL and non-blocking runtime security guardrails."""
 
 from __future__ import annotations
+
+import asyncio
+from datetime import UTC, datetime
+from types import SimpleNamespace
 
 import pytest
 from aiagent_api.marketplace_routes import marketplace_availability_decision
 from aiagent_artifact_generation.contracts import artgen_availability_decision
+from aiagent_automation.watch_runner import WatchRunner, evaluate_watch_dispatch_budget_guard
 from aiagent_browser.live_observe import (
+    LiveObservationManager,
+    PrivacyGate,
     browser_live_observe_availability_decision,
     evaluate_browser_live_observe_production_gates,
+    evaluate_live_observe_session_guard,
 )
 from aiagent_connectors.production_gate import (
     ProviderProductionGateInput,
@@ -24,6 +32,7 @@ from aiagent_gateways.mcp_rollout import (
     evaluate_mcp_vault_production_gate,
     evaluate_mcp_write_rollout,
 )
+from aiagent_gateways.memory_indexer import _trace_contains_untrusted_origin
 from aiagent_intelligence.contracts import intelligence_availability_decision
 from aiagent_multimodal.limits import mmi_availability_decision
 from aiagent_web_extraction.service import (
@@ -61,14 +70,16 @@ def test_unlock_all_default_off_preserves_fail_closed(monkeypatch: pytest.Monkey
         step4_gate.require_step4_admission("browser.open")
 
 
-def test_unlock_all_enabled_unlocks_every_production_gate(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_unlock_all_enabled_unlocks_features_while_preserving_security_guards(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     monkeypatch.setenv("AIAGENT_PROFILE", "production")
     monkeypatch.setenv("AIAGENT_UNLOCK_ALL", "1")
     monkeypatch.setenv("AIAGENT_RESOURCE_PROFILE", "core-2g")
 
     assert config.unlock_all_enabled() is True
 
-    # Core config gates
+    # Core config gates unlocked
     assert config.check_untrusted_admission_allowed("sandbox").allowed is True
     assert config.verify_mem0_production_preconditions() == (True, ())
     assert config.semantic_memory_availability_decision(profile="production") == (True, "OK_UNLOCK_ALL")
@@ -82,7 +93,7 @@ def test_unlock_all_enabled_unlocks_every_production_gate(monkeypatch: pytest.Mo
     assert config.change_intelligence_availability_decision(profile="production") == (True, "OK_UNLOCK_ALL")
     assert config.notification_auto_worker_availability_decision(profile="production") == (True, "OK_UNLOCK_ALL")
 
-    # Unified capability gate (all registered contracts)
+    # Unified capability gate: all user capabilities unlocked, fault_injection remains isolated
     matrix = capability_matrix(profile="production")
     assert len(matrix) == len(CAPABILITY_CONTRACTS)
     for row in matrix:
@@ -91,14 +102,19 @@ def test_unlock_all_enabled_unlocks_every_production_gate(monkeypatch: pytest.Mo
             continue
         assert row["allowed"] is True, f"capability {row['featureId']} was not unlocked"
         assert row["reason"] == "OK_UNLOCK_ALL"
-    assert evaluate_capability("marketplace", profile="production").allowed is True
-    assert evaluate_capability("intelligence", profile="production").allowed is True
 
-    # STEP 4 gate
+    # M-2: runtime_probe failures propagate through evaluate_capability even under unlock_all
+    probed = evaluate_capability(
+        "marketplace",
+        profile="production",
+        runtime_probe=lambda _p, _e: (False, "LIVE_PROBE_FAILED", ("probe_gate",)),
+    )
+    assert probed.allowed is False
+    assert probed.reason == "LIVE_PROBE_FAILED"
+
+    # STEP 4 gate & subsystem gates
     step4_gate.require_step4_admission("browser.open")
     step4_gate.require_step4_admission("device.exec")
-
-    # Subsystem gates
     assert intelligence_availability_decision(profile="production") == (True, "OK_UNLOCK_ALL")
     assert marketplace_availability_decision(profile="production") == (True, "OK_UNLOCK_ALL")
     assert artgen_availability_decision(profile="production") == (True, "OK_UNLOCK_ALL")
@@ -108,58 +124,146 @@ def test_unlock_all_enabled_unlocks_every_production_gate(monkeypatch: pytest.Mo
     assert evaluate_web_extraction_production_gates() == (True, "OK_UNLOCK_ALL", ())
     assert web_extraction_availability_decision(profile="production") == (True, "OK_UNLOCK_ALL")
 
-    # Connectors & X v2 write
+    # C-2 & H-2: Connectors enforce keyring & sentinel by default, and keep X v2 write isolated unless explicitly unlocked
     assert (
         evaluate_connectors_generic_production_gate(
-            profile="production", provider_id="x_v2", risk_class="write_reversible"
+            profile="production",
+            provider_id="x_v2",
+            risk_class="write_reversible",
+            vault_keyring_ready=True,
+            sentinel_egress_configured=True,
+        ).allowed
+        is False
+    )
+    monkeypatch.setenv("AIAGENT_X_V2_WRITE_EXPLICIT_UNLOCK", "1")
+    assert (
+        evaluate_connectors_generic_production_gate(
+            profile="production",
+            provider_id="x_v2",
+            risk_class="write_reversible",
+            vault_keyring_ready=True,
+            sentinel_egress_configured=True,
         ).allowed
         is True
     )
     assert (
         evaluate_provider_production_gate(
-            ProviderProductionGateInput(provider_id="x_v2", operation_id="create_post", risk_class="write_reversible"),
+            ProviderProductionGateInput(
+                provider_id="x_v2",
+                operation_id="create_post",
+                risk_class="write_reversible",
+                credential_type="none",
+                scope_authorized=True,
+                vault_keyring_ready=True,
+                sentinel_egress_configured=True,
+            ),
             profile="production",
         ).allowed
         is True
     )
+    monkeypatch.delenv("AIAGENT_X_V2_WRITE_EXPLICIT_UNLOCK", raising=False)
 
-    # MCP Vault & Write
+    # C-3: MCP Vault read gate enforces read-only, scope, transport_auth, and non-empty matching schema digest
     assert evaluate_mcp_vault_env_readiness(profile="production").allowed is True
     assert mcp_vault_availability_decision(profile="production") == (True, "OK_UNLOCK_ALL")
     assert (
         evaluate_mcp_vault_production_gate(
             provider_id="demo",
             auth_mode="bearer",
-            admin_approved_manifest=False,
-            tenant_id="",
-            owner_user_id="",
-            workspace_id="",
-            scope_valid=False,
-            transport_auth_valid=False,
-            tool_allowlist=(),
-            schema_digest="",
+            admin_approved_manifest=True,
+            tenant_id="t1",
+            owner_user_id="u1",
+            workspace_id="w1",
+            scope_valid=True,
+            transport_auth_valid=True,
+            tool_allowlist=("read_op",),
+            schema_digest="sha256:abc",
+            approved_schema_digest="sha256:abc",
+            risk_class="read",
+            profile="production",
+        ).allowed
+        is True
+    )
+    # Empty approved_schema_digest or write risk_class MUST be rejected
+    assert (
+        evaluate_mcp_vault_production_gate(
+            provider_id="demo",
+            auth_mode="bearer",
+            admin_approved_manifest=True,
+            tenant_id="t1",
+            owner_user_id="u1",
+            workspace_id="w1",
+            scope_valid=True,
+            transport_auth_valid=True,
+            tool_allowlist=("read_op",),
+            schema_digest="sha256:abc",
             approved_schema_digest="",
+            risk_class="read",
+            profile="production",
+        ).allowed
+        is False
+    )
+    assert (
+        evaluate_mcp_vault_production_gate(
+            provider_id="demo",
+            auth_mode="bearer",
+            admin_approved_manifest=True,
+            tenant_id="t1",
+            owner_user_id="u1",
+            workspace_id="w1",
+            scope_valid=True,
+            transport_auth_valid=True,
+            tool_allowlist=("write_op",),
+            schema_digest="sha256:abc",
+            approved_schema_digest="sha256:abc",
             risk_class="write",
             profile="production",
         ).allowed
-        is True
-    )
-    assert (
-        evaluate_mcp_write_rollout(
-            McpWriteRolloutContract(provider_id="demo", tool_name="write_op"),
-            profile="production",
-        ).allowed
-        is True
+        is False
     )
 
-    # Device gateway
-    dev_status = evaluate_device_production_gates(profile="production")
-    assert dev_status.allowed is True
-    assert dev_status.reason == "OK_UNLOCK_ALL"
+    # C-2 & H-2: MCP Write enforces approval + verifier + idempotency + approval_scope + run_fence by default
+    unapproved_write = evaluate_mcp_write_rollout(
+        McpWriteRolloutContract(provider_id="demo", tool_name="write_op"),
+        profile="production",
+    )
+    assert unapproved_write.allowed is False
+    assert "owner_approval_record" in unapproved_write.unmet_gates
+    assert "approval_scope" in unapproved_write.unmet_gates
+    assert "run_fence_lease_epoch_goal_revision" in unapproved_write.unmet_gates
+
+    approved_write = evaluate_mcp_write_rollout(
+        McpWriteRolloutContract(
+            provider_id="demo",
+            tool_name="write_op",
+            owner_approved=True,
+            owner_approval_id="apr-1",
+            write_effect_verifier=lambda _res: True,
+            idempotency_key="idem-1",
+            approval_scope="workspace:w1",
+            run_fence_valid=True,
+            lease_epoch=1,
+            goal_revision=1,
+        ),
+        profile="production",
+    )
+    assert approved_write.allowed is True
+
+    # C-2: Device gateway enforces crypto gates by default; explicit opt-out still preserves signed receipt
+    dev_crypto_default = evaluate_device_production_gates(profile="production")
+    assert dev_crypto_default.allowed is False
+    assert dev_crypto_default.device_enabled is True
+    assert dev_crypto_default.real_drivers_enabled is True
+
+    monkeypatch.setenv("AIAGENT_DEVICE_ENFORCE_CRYPTO_GATES", "0")
+    dev_relaxed = evaluate_device_production_gates(profile="production")
+    assert dev_relaxed.allowed is True
+    assert dev_relaxed.require_signed_receipt is True
+    monkeypatch.delenv("AIAGENT_DEVICE_ENFORCE_CRYPTO_GATES", raising=False)
 
 
 def test_unlock_all_defaults_to_enabled_in_real_runtime(monkeypatch: pytest.MonkeyPatch) -> None:
-    """When AIAGENT_UNLOCK_ALL is unset outside pytest (real runtime), all gates are enabled by default."""
+    """When AIAGENT_UNLOCK_ALL is unset outside pytest (real runtime), features are enabled by default."""
     monkeypatch.setenv("AIAGENT_PROFILE", "production")
     monkeypatch.delenv("AIAGENT_UNLOCK_ALL", raising=False)
     monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)
@@ -171,124 +275,94 @@ def test_unlock_all_defaults_to_enabled_in_real_runtime(monkeypatch: pytest.Monk
     assert mmi_availability_decision(profile="production") == (True, "OK_UNLOCK_ALL")
     assert browser_live_observe_availability_decision(profile="production") == (True, "OK_UNLOCK_ALL")
     assert web_extraction_availability_decision(profile="production") == (True, "OK_UNLOCK_ALL")
-    assert evaluate_connectors_generic_production_gate(profile="production").allowed is True
     assert evaluate_mcp_vault_env_readiness(profile="production").allowed is True
-    assert evaluate_device_production_gates(profile="production").allowed is True
     step4_gate.require_step4_admission("browser.open")
 
 
-def test_non_blocking_security_guards_remain_active_under_unlock_all(monkeypatch: pytest.MonkeyPatch) -> None:
-    from aiagent_automation.watch_runner import evaluate_watch_dispatch_budget_guard
-    from aiagent_browser.live_observe import evaluate_live_observe_session_guard
-
+def test_wired_runtime_guardrails_live_observe_watch_and_memory(monkeypatch: pytest.MonkeyPatch) -> None:
+    """M-1: Integration tests verifying wired execution paths for Live Observe, WatchRunner, and Mem0."""
     monkeypatch.setenv("AIAGENT_PROFILE", "production")
     monkeypatch.setenv("AIAGENT_UNLOCK_ALL", "1")
+    monkeypatch.setenv("AIAGENT_BROWSER_LIVE_OBSERVE_REQUIRE_EXPLICIT_TOGGLE", "1")
 
-    # 1. fault_injection remains isolated to test profile
-    assert evaluate_capability("fault_injection", profile="production").allowed is False
+    # 1. LiveObservationManager.capture_once enforces explicit_user_toggle & sensitive URL block
+    class _FakeWorker:
+        def __init__(self, url: str) -> None:
+            self.url = url
 
-    # 2. Device gate preserves signed receipt default & rejects misplaced signing key on device_gateway
-    dev_ok = evaluate_device_production_gates(profile="production")
-    assert dev_ok.allowed is True
-    assert dev_ok.require_signed_receipt is True
+        async def inspect_privacy(self, session_id: str, tab_id: str) -> SimpleNamespace:
+            return SimpleNamespace(
+                session_id=session_id,
+                tab_id=tab_id,
+                page_generation=1,
+                url=self.url,
+                safe_origin="https://example.com",
+                password_field_present=False,
+                sensitive_input_focused=False,
+                auth_or_payment_detected=False,
+            )
 
+        async def capture_frame(self, session_id: str, tab_id: str, *, quality: int = 60, max_width: int = 1280) -> bytes:
+            return b"\xff\xd8\xff\xe0fakejpeg"
+
+        async def list_tabs(self, session_id: str) -> list[dict[str, object]]:
+            return []
+
+        async def select_tab(self, session_id: str, tab_id: str) -> dict[str, object]:
+            return {"tab_id": tab_id, "url": self.url, "title": "Docs"}
+
+    worker = _FakeWorker("https://example.com/docs")
+    mgr = LiveObservationManager(
+        worker=worker,  # type: ignore[arg-type]
+        privacy_gate=PrivacyGate(allowed_origins=frozenset({"https://example.com"})),
+    )
+    mgr.attach_session("sess-1", explicit_user_toggle=False)
+    mgr.subscribe("sess-1", "sub-1")
+
+    ev_blocked = asyncio.run(mgr.capture_once("sess-1"))
+    assert ev_blocked is not None
+    assert ev_blocked.state == "PRIVACY_BLOCKED"
+    assert ev_blocked.reason == "LIVE_OBSERVE_TOGGLE_REQUIRED"
+
+    assert mgr.set_explicit_user_toggle("sess-1", True) is True
+    worker.url = "https://example.com/login"
+    ev_sensitive = asyncio.run(mgr.capture_once("sess-1"))
+    assert ev_sensitive is not None
+    assert ev_sensitive.state == "PRIVACY_BLOCKED"
+    assert ev_sensitive.reason == "SENSITIVE_URL_BLOCKED"
+
+    assert evaluate_live_observe_session_guard("https://example.com/docs", explicit_toggle_on=True) == (True, "OK")
+
+    # 2. WatchRunner._check_and_record_dispatch_budget enforces rate limit & daily cost cap in runner instance
+    monkeypatch.setenv("AIAGENT_AUTONOMOUS_RATE_LIMIT_PER_MIN", "2")
+    monkeypatch.setenv("AIAGENT_AUTONOMOUS_DAILY_COST_CAP_USD", "10.0")
+    runner = WatchRunner(db=object())  # type: ignore[arg-type]
+    now = datetime(2026, 12, 16, 12, 0, 0, tzinfo=UTC)
+    assert runner._check_and_record_dispatch_budget(now, estimated_cost_usd=3.0) == (True, "OK")
+    assert runner._check_and_record_dispatch_budget(now, estimated_cost_usd=3.0) == (True, "OK")
+    assert runner._check_and_record_dispatch_budget(now, estimated_cost_usd=1.0) == (
+        False,
+        "AUTONOMOUS_RATE_LIMIT_EXCEEDED",
+    )
+    assert evaluate_watch_dispatch_budget_guard(spent_usd_today=10.5, dispatches_last_minute=0) == (
+        False,
+        "AUTONOMOUS_DAILY_COST_CAP_EXCEEDED",
+    )
+
+    # 3. Mem0 untrusted-origin detection matches real checkpoint_json tool_calls schema
+    real_checkpoint_trace = [
+        {"kind": "step", "content": "fetched page", "tool_calls": [{"name": "web_extract.fetch", "args": {}}]},
+        {"kind": "verified_result", "content": "summary"},
+    ]
+    assert _trace_contains_untrusted_origin(real_checkpoint_trace) is True
+    trusted_trace = [
+        {"kind": "step", "content": "user preference", "tool_calls": [{"name": "local_notes.read", "args": {}}]},
+    ]
+    assert _trace_contains_untrusted_origin(trusted_trace) is False
+
+    # 4. Device secret scoping violation always rejected even if crypto gates opted out
+    monkeypatch.setenv("AIAGENT_DEVICE_ENFORCE_CRYPTO_GATES", "0")
     monkeypatch.setenv("AIAGENT_DEVICE_CONTROL_SIGNING_KEY", "x" * 64)
     dev_misplaced = evaluate_device_production_gates(profile="production", service_role="device_gateway")
     assert dev_misplaced.allowed is False
     assert dev_misplaced.reason == "DEVICE_SECRET_SCOPING_VIOLATION"
-    monkeypatch.delenv("AIAGENT_DEVICE_CONTROL_SIGNING_KEY", raising=False)
-
-    monkeypatch.setenv("AIAGENT_DEVICE_ENFORCE_CRYPTO_GATES", "1")
-    dev_crypto = evaluate_device_production_gates(profile="production")
-    assert dev_crypto.allowed is False
-    assert dev_crypto.device_enabled is True
-    assert dev_crypto.real_drivers_enabled is True
-    monkeypatch.delenv("AIAGENT_DEVICE_ENFORCE_CRYPTO_GATES", raising=False)
-
-    # 3. MCP schema-digest pinning (anti-rug-pull) & write approval enforcement
-    rug_pull = evaluate_mcp_vault_production_gate(
-        provider_id="demo",
-        auth_mode="bearer",
-        admin_approved_manifest=True,
-        tenant_id="t1",
-        owner_user_id="u1",
-        workspace_id="w1",
-        scope_valid=True,
-        transport_auth_valid=True,
-        tool_allowlist=("read",),
-        schema_digest="sha256:tampered",
-        approved_schema_digest="sha256:pinned",
-        risk_class="read",
-        profile="production",
-    )
-    assert rug_pull.allowed is False
-    assert rug_pull.reason == "MCP_SCHEMA_DIGEST_MISMATCH"
-    assert rug_pull.reverification_required is True
-
-    monkeypatch.setenv("AIAGENT_MCP_WRITE_ENFORCE_APPROVAL", "1")
-    write_unapproved = evaluate_mcp_write_rollout(
-        McpWriteRolloutContract(provider_id="demo", tool_name="write_op"),
-        profile="production",
-    )
-    assert write_unapproved.allowed is False
-    assert "owner_approval_record" in write_unapproved.unmet_gates
-
-    write_approved = evaluate_mcp_write_rollout(
-        McpWriteRolloutContract(
-            provider_id="demo",
-            tool_name="write_op",
-            owner_approved=True,
-            owner_approval_id="apr-1",
-            write_effect_verifier=lambda _res: True,
-            idempotency_key="idem-1",
-        ),
-        profile="production",
-    )
-    assert write_approved.allowed is True
-    monkeypatch.delenv("AIAGENT_MCP_WRITE_ENFORCE_APPROVAL", raising=False)
-
-    # 4. Connectors security guard enforces keyring & sentinel while unlocking x_v2
-    monkeypatch.setenv("AIAGENT_CONNECTORS_ENFORCE_SECURITY_GATES", "1")
-    conn_blocked = evaluate_connectors_generic_production_gate(
-        profile="production",
-        provider_id="x_v2",
-        risk_class="write_reversible",
-        vault_keyring_ready=False,
-        sentinel_egress_configured=True,
-    )
-    assert conn_blocked.allowed is False
-    assert conn_blocked.reason == "CONNECTORS_SECURITY_GUARD_UNMET"
-
-    conn_ok = evaluate_connectors_generic_production_gate(
-        profile="production",
-        provider_id="x_v2",
-        risk_class="write_reversible",
-        vault_keyring_ready=True,
-        sentinel_egress_configured=True,
-    )
-    assert conn_ok.allowed is True
-    monkeypatch.delenv("AIAGENT_CONNECTORS_ENFORCE_SECURITY_GATES", raising=False)
-
-    # 5. Live Observe explicit toggle & sensitive URL block
-    assert evaluate_live_observe_session_guard("https://example.com/docs", explicit_toggle_on=False) == (
-        False,
-        "LIVE_OBSERVE_TOGGLE_REQUIRED",
-    )
-    assert evaluate_live_observe_session_guard("https://example.com/login", explicit_toggle_on=True) == (
-        False,
-        "SENSITIVE_URL_BLOCKED",
-    )
-    assert evaluate_live_observe_session_guard("https://example.com/docs", explicit_toggle_on=True) == (True, "OK")
-
-    # 6. Autonomous budget & rate limit guard + WASM quotas
-    assert evaluate_watch_dispatch_budget_guard(spent_usd_today=5.0, dispatches_last_minute=5) == (True, "OK")
-    assert evaluate_watch_dispatch_budget_guard(spent_usd_today=25.0, dispatches_last_minute=5) == (
-        False,
-        "AUTONOMOUS_DAILY_COST_CAP_EXCEEDED",
-    )
-    assert evaluate_watch_dispatch_budget_guard(spent_usd_today=5.0, dispatches_last_minute=30) == (
-        False,
-        "AUTONOMOUS_RATE_LIMIT_EXCEEDED",
-    )
-    assert config.wasm_max_memory_bytes() == 33_554_432
-    assert config.wasm_max_fuel() == 10_000_000

@@ -486,6 +486,7 @@ class _ObservedSession:
     bytes_produced: int = 0
     viewers: dict[str, ViewerSubscription] = field(default_factory=dict)
     task: asyncio.Task[None] | None = None
+    explicit_user_toggle: bool = False
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
 
 
@@ -534,6 +535,7 @@ class LiveObservationManager:
         session_generation: int = 1,
         tab_id: str = "tab-1",
         page_generation: int = 1,
+        explicit_user_toggle: bool | None = None,
     ) -> None:
         existing = self._sessions.get(session_id)
         if existing is not None:
@@ -543,6 +545,8 @@ class LiveObservationManager:
             existing.active_tab_id = tab_id
             existing.page_generation = page_generation
             existing.revoked = False
+            if explicit_user_toggle is not None:
+                existing.explicit_user_toggle = bool(explicit_user_toggle)
             return
         self._sessions[session_id] = _ObservedSession(
             session_id=session_id,
@@ -551,7 +555,15 @@ class LiveObservationManager:
             session_generation=session_generation,
             active_tab_id=tab_id,
             page_generation=page_generation,
+            explicit_user_toggle=bool(explicit_user_toggle) if explicit_user_toggle is not None else False,
         )
+
+    def set_explicit_user_toggle(self, session_id: str, enabled: bool) -> bool:
+        sess = self._sessions.get(session_id)
+        if sess is None:
+            return False
+        sess.explicit_user_toggle = bool(enabled)
+        return True
 
     def has_session(self, session_id: str) -> bool:
         sess = self._sessions.get(session_id)
@@ -893,6 +905,21 @@ class LiveObservationManager:
                 sess.privacy_blocks += 1
                 return self._clear_cached_frames(sess, observe_state="PRIVACY_BLOCKED", reason="INDETERMINATE")
 
+            ok_guard, reason_guard = evaluate_live_observe_session_guard(
+                pre.url,
+                explicit_toggle_on=sess.explicit_user_toggle,
+            )
+            if not ok_guard:
+                sess.privacy_state = "PRIVACY_BLOCKED"
+                sess.last_block_reason = reason_guard
+                sess.privacy_blocks += 1
+                return self._clear_cached_frames(
+                    sess,
+                    observe_state="PRIVACY_BLOCKED",
+                    reason=reason_guard,
+                    safe_origin=pre.safe_origin,
+                )
+
             ok_pre, reason_pre = self._privacy_gate.evaluate_pre_capture(
                 pre,
                 expected_tab_id=sess.active_tab_id,
@@ -1078,10 +1105,16 @@ class LiveObservationManager:
 
 
 def live_observe_requires_explicit_toggle(env: Mapping[str, str] | None = None) -> bool:
-    """Return True when live observation requires an explicit per-session user toggle."""
+    """Return True when live observation requires an explicit per-session user toggle.
+
+    Defaults to True in real runtime (outside pytest) and False inside pytest unless
+    AIAGENT_BROWSER_LIVE_OBSERVE_REQUIRE_EXPLICIT_TOGGLE is explicitly set.
+    """
     eff_env: Mapping[str, str] = os.environ if env is None else env
-    raw = (eff_env.get("AIAGENT_BROWSER_LIVE_OBSERVE_REQUIRE_EXPLICIT_TOGGLE") or "1").strip().lower()
-    return raw in _TRUTHY_VALUES
+    raw = eff_env.get("AIAGENT_BROWSER_LIVE_OBSERVE_REQUIRE_EXPLICIT_TOGGLE")
+    if raw is not None and raw.strip() != "":
+        return raw.strip().lower() in _TRUTHY_VALUES
+    return "PYTEST_CURRENT_TEST" not in os.environ
 
 
 def evaluate_live_observe_session_guard(

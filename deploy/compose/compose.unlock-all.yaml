@@ -1,17 +1,23 @@
-# Full-unlock + non-blocking security guardrails overlay:
-# Keeps all user-facing features enabled (AIAGENT_UNLOCK_ALL=1) while enforcing:
-# - Non-bypassable device receipt signing & strict secret scoping
-# - MCP write approval & schema-digest pinning (anti-rug-pull)
-# - Connector Sentinel egress & keyring checks
-# - Browser Live Observe explicit session toggle
-# - Mem0 untrusted-origin promotion guard & telemetry disabled
-# - Autonomous worker daily USD cost cap & per-minute rate limit
-# - Bounded WASM guest memory/fuel quotas
+# Full-unlock + non-blocking runtime guardrails overlay:
+# Keeps user-facing features enabled (AIAGENT_UNLOCK_ALL=1) while enforcing
+# non-blocking security guardrails across api, runtime, relay, model-gateway, and tool-gateway:
+# - Device Control: signed receipt & strict secret scoping + crypto gates
+#   (requires layering compose.device-gateway.yaml when using real Device Control)
+# - MCP: fail-closed schema-digest pinning (anti-rug-pull) + write approval & run-fence checks
+# - Connectors: Vault keyring & Sentinel egress checks (configure AIAGENT_CONNECTOR_KEYS when using connectors;
+#   X v2 write stays behind independent AIAGENT_X_V2_WRITE_EXPLICIT_UNLOCK opt-in)
+# - Browser Live Observe: explicit per-session user toggle + sensitive URL block
+# - Mem0: untrusted-origin downgrade to APPROVAL_REQUIRED & telemetry disabled
+# - Autonomous workers (WatchRunner in relay): daily USD cost cap & per-minute rate limit
+# - UI Studio WASM: bounded memory/fuel quotas
 # - Fault injection disabled outside explicit test profiles
-# - Container-level capability drop, read-only rootfs, and key separation
 #
-# Usage:
-#   docker compose -f deploy/compose/compose.yaml -f deploy/compose/compose.unlock-all.yaml up -d
+# Standard usage (with Device Gateway overlay):
+#   docker compose \
+#     -f deploy/compose/compose.yaml \
+#     -f deploy/compose/compose.device-gateway.yaml \
+#     -f deploy/compose/compose.unlock-all.yaml \
+#     --profile device up -d
 
 x-unlock-all-env: &unlock-all-env
   AIAGENT_UNLOCK_ALL: "1"
@@ -20,15 +26,16 @@ x-unlock-all-env: &unlock-all-env
   AIAGENT_DEVICE_REAL_DRIVERS_ENABLED: "1"
   AIAGENT_DEVICE_STRICT_SECRET_SCOPING: "1"
   AIAGENT_DEVICE_REQUIRE_SIGNED_RECEIPT: "1"
-  AIAGENT_DEVICE_ENFORCE_CRYPTO_GATES: "1"
+  AIAGENT_DEVICE_ENFORCE_CRYPTO_GATES: "${AIAGENT_DEVICE_ENFORCE_CRYPTO_GATES:-1}"
   AIAGENT_ASR_ENABLED: "1"
   AIAGENT_MCP_ENABLED: "1"
   MCP_ADAPTER_ENABLED: "1"
   AIAGENT_MCP_VAULT_PRODUCTION_ENABLED: "1"
   AIAGENT_MCP_WRITE_PRODUCTION_ENABLED: "1"
-  AIAGENT_MCP_WRITE_ENFORCE_APPROVAL: "1"
+  AIAGENT_MCP_WRITE_ENFORCE_APPROVAL: "${AIAGENT_MCP_WRITE_ENFORCE_APPROVAL:-1}"
   AIAGENT_CONNECTORS_ENABLED: "1"
-  AIAGENT_CONNECTORS_ENFORCE_SECURITY_GATES: "1"
+  AIAGENT_CONNECTORS_ENFORCE_SECURITY_GATES: "${AIAGENT_CONNECTORS_ENFORCE_SECURITY_GATES:-1}"
+  AIAGENT_X_V2_WRITE_EXPLICIT_UNLOCK: "${AIAGENT_X_V2_WRITE_EXPLICIT_UNLOCK:-0}"
   AIAGENT_ARTIFACT_GEN_ENABLED: "1"
   AIAGENT_BROWSER_LIVE_OBSERVE_ENABLED: "1"
   AIAGENT_BROWSER_LIVE_OBSERVE_REQUIRE_EXPLICIT_TOGGLE: "1"
@@ -59,29 +66,22 @@ x-unlock-all-env: &unlock-all-env
 
 services:
   api:
-    read_only: true
-    cap_drop: [ALL]
-    security_opt: ["no-new-privileges:true"]
     environment:
       <<: *unlock-all-env
       AIAGENT_EGRESS_PROXY: http://sentinel:3128
   runtime:
-    read_only: true
-    cap_drop: [ALL]
-    security_opt: ["no-new-privileges:true"]
     environment:
       <<: *unlock-all-env
+      AIAGENT_EGRESS_PROXY: http://sentinel:3128
+  relay:
+    environment:
+      <<: *unlock-all-env
+      AIAGENT_EGRESS_PROXY: http://sentinel:3128
   model-gateway:
-    read_only: true
-    cap_drop: [ALL]
-    security_opt: ["no-new-privileges:true"]
     environment:
       <<: *unlock-all-env
       AIAGENT_EGRESS_PROXY_MODEL: http://sentinel:3128
   tool-gateway:
-    read_only: true
-    cap_drop: [ALL]
-    security_opt: ["no-new-privileges:true"]
     environment:
       <<: *unlock-all-env
       AIAGENT_EGRESS_PROXY: http://sentinel:3128

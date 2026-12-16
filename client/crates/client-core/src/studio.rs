@@ -141,6 +141,23 @@ impl Default for StudioState {
 }
 
 impl StudioState {
+    /// Enforce bounded WASM memory and instruction fuel limits.
+    pub fn validate_wasm_budget(&self, memory_bytes: u64, fuel: u64) -> Result<(), String> {
+        if !self.wasm_enabled {
+            return Err("wasm_disabled".to_owned());
+        }
+        if memory_bytes > self.max_memory_bytes {
+            return Err(format!(
+                "wasm_memory_limit_exceeded:{memory_bytes}>{}",
+                self.max_memory_bytes
+            ));
+        }
+        if fuel > self.max_fuel {
+            return Err(format!("wasm_fuel_limit_exceeded:{fuel}>{}", self.max_fuel));
+        }
+        Ok(())
+    }
+
     pub fn start_draft(
         &mut self,
         draft_id: String,

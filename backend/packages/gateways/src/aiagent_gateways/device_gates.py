@@ -456,7 +456,7 @@ def evaluate_device_production_gates(
                 remaining_gates=tuple(_unlock_misplaced_secrets),
             )
 
-        if not is_truthy(e.get("AIAGENT_DEVICE_ENFORCE_CRYPTO_GATES", "0")):
+        if not is_truthy(e.get("AIAGENT_DEVICE_ENFORCE_CRYPTO_GATES", "1")):
             return DeviceProductionGateStatus(
                 allowed=True,
                 reason="OK_UNLOCK_ALL",

@@ -173,12 +173,24 @@ def evaluate_provider_production_gate(
     eff_profile = _resolve_profile(profile, eff_env)
     pid = (gate_input.provider_id or "").strip().lower()
     op = (gate_input.operation_id or "").strip()
+    if _is_x_isolated_provider(pid) and gate_input.risk_class in _WRITE_RISK_CLASSES and (
+        str(eff_env.get("AIAGENT_X_V2_WRITE_EXPLICIT_UNLOCK") or "0").strip().lower() not in {"1", "true", "yes", "on"}
+    ):
+        return ProviderProductionGateDecision(
+            allowed=False,
+            reason="X_V2_ISOLATED_INDEPENDENT_GATE",
+            profile=eff_profile,
+            provider_id=pid,
+            operation_id=op,
+            unmet_gates=("x_v2_independent_gate_required",),
+        )
+
     if (
         str(eff_env.get("AIAGENT_UNLOCK_ALL") or "").strip().lower() in {"1", "true", "yes", "on"}
         if str(eff_env.get("AIAGENT_UNLOCK_ALL") or "").strip() != ""
         else "PYTEST_CURRENT_TEST" not in os.environ
     ):
-        if str(eff_env.get("AIAGENT_CONNECTORS_ENFORCE_SECURITY_GATES") or "").strip().lower() in {"1", "true", "yes", "on"}:
+        if str(eff_env.get("AIAGENT_CONNECTORS_ENFORCE_SECURITY_GATES", "1")).strip().lower() in {"1", "true", "yes", "on"}:
             sec_unmet: list[str] = []
             if not skip_credential_check and gate_input.credential_type != "none" and not gate_input.credential_ready:
                 sec_unmet.append("credential_ready")
@@ -309,12 +321,24 @@ def evaluate_connectors_generic_production_gate(
     eff_profile = _resolve_profile(profile, eff_env)
     pid = (provider_id or "").strip().lower()
     op = (operation_id or "").strip()
+    if pid and _is_x_isolated_provider(pid) and risk_class in _WRITE_RISK_CLASSES and (
+        str(eff_env.get("AIAGENT_X_V2_WRITE_EXPLICIT_UNLOCK") or "0").strip().lower() not in {"1", "true", "yes", "on"}
+    ):
+        return ProviderProductionGateDecision(
+            allowed=False,
+            reason="X_V2_ISOLATED_INDEPENDENT_GATE",
+            profile=eff_profile,
+            provider_id=pid,
+            operation_id=op,
+            unmet_gates=("x_v2_independent_gate_required",),
+        )
+
     if (
         str(eff_env.get("AIAGENT_UNLOCK_ALL") or "").strip().lower() in {"1", "true", "yes", "on"}
         if str(eff_env.get("AIAGENT_UNLOCK_ALL") or "").strip() != ""
         else "PYTEST_CURRENT_TEST" not in os.environ
     ):
-        if str(eff_env.get("AIAGENT_CONNECTORS_ENFORCE_SECURITY_GATES") or "").strip().lower() in {"1", "true", "yes", "on"}:
+        if str(eff_env.get("AIAGENT_CONNECTORS_ENFORCE_SECURITY_GATES", "1")).strip().lower() in {"1", "true", "yes", "on"}:
             gen_unmet: list[str] = []
             if not _evaluate_vault_keyring(vault_keyring_ready, eff_env):
                 gen_unmet.append("vault_keyring_ready")
