@@ -406,15 +406,29 @@ def register_connector_routes(
     if (el) el.textContent = payload.error ? "Authorization denied." : "Invalid callback parameters.";
     return;
   }}
-  fetch(window.location.pathname, {{
-    method: "POST",
+  fetch("/v1/auth/session", {{
+    method: "GET",
     credentials: "same-origin",
-    headers: {{ "Content-Type": "application/json", "X-Requested-With": "XMLHttpRequest" }},
-    body: JSON.stringify({{
-      code: payload.code,
-      state: payload.state,
-      redirectUri: payload.redirectUri
-    }})
+    headers: {{ "Accept": "application/json" }}
+  }}).then(function(sr) {{
+    return sr.ok ? sr.json() : {{}};
+  }}).catch(function() {{
+    return {{}};
+  }}).then(function(sess) {{
+    const hdrs = {{ "Content-Type": "application/json", "X-Requested-With": "XMLHttpRequest" }};
+    if (sess && sess.csrfToken) {{
+      hdrs["X-CSRF-Token"] = String(sess.csrfToken);
+    }}
+    return fetch(window.location.pathname, {{
+      method: "POST",
+      credentials: "same-origin",
+      headers: hdrs,
+      body: JSON.stringify({{
+        code: payload.code,
+        state: payload.state,
+        redirectUri: payload.redirectUri
+      }})
+    }});
   }}).then(function(r) {{
     if (el) el.textContent = r.ok ? "Authorization completed." : "Authorization failed (" + r.status + ").";
   }}).catch(function() {{

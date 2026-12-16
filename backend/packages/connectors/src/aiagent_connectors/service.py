@@ -133,7 +133,12 @@ class ConnectorService:
         if eff_evidence_store is None and isinstance(self.store, PostgresConnectorStore):
             from aiagent_core.evidence import CanonicalEvidenceStore
 
-            eff_evidence_store = CanonicalEvidenceStore(db=self.store.db, profile=eff_profile)
+            eff_evidence_store = CanonicalEvidenceStore(
+                db=self.store.db,
+                profile=eff_profile,
+                encryption_keys=crypto._keys if crypto is not None else None,
+                active_key_id=crypto.active_key_id if crypto is not None else None,
+            )
         self.evidence_store: Any = eff_evidence_store
 
         self.dispatcher = ConnectorDispatcher(
@@ -482,6 +487,93 @@ class ConnectorService:
             raise ConnectorError("PROVIDER_NOT_FOUND", f"unknown provider {provider_id}", http_status=404)
         return items[0]
 
+    def _enforce_oauth_authority(
+        self,
+        scope: ConnectorScope,
+        provider_id: str,
+        *,
+        operation_id: str,
+        sentinel_permit_ready: bool = True,
+    ) -> ConnectorManifest:
+        from datetime import UTC, datetime
+
+        from .contracts import parse_iso_datetime
+        from .production_gate import ProviderProductionGateInput, evaluate_provider_production_gate
+
+        pair = self.store.get_manifest_record(scope, provider_id)
+        if pair is None:
+            raise ConnectorError(
+                "PROVIDER_NOT_PUBLISHED",
+                f"provider {provider_id} is not published for this scope",
+                http_status=403,
+            )
+        manifest, lifecycle = pair
+        if lifecycle.stage != "published":
+            raise ConnectorError(
+                "PROVIDER_NOT_PUBLISHED",
+                f"provider {provider_id} lifecycle stage is {lifecycle.stage}",
+                http_status=403,
+            )
+        if not (manifest.compliance.tos_approved and lifecycle.tos_approved):
+            raise ConnectorError(
+                "COMPLIANCE_UNAPPROVED",
+                f"provider {provider_id} TOS approval is required",
+                http_status=403,
+            )
+        exp_str = lifecycle.compliance_expires_at or manifest.compliance.expires_at
+        try:
+            comp_not_expired = parse_iso_datetime(exp_str, field_name="expires_at") > datetime.now(UTC)
+        except Exception:
+            comp_not_expired = False
+        if not comp_not_expired:
+            raise ConnectorError(
+                "COMPLIANCE_EXPIRED",
+                f"provider {provider_id} compliance approval has expired",
+                http_status=403,
+            )
+        eff_profile = self.dispatcher._effective_profile()
+        if eff_profile == "production":
+            eff_env = self.dispatcher._effective_env()
+            conn = self.store.get_connection(scope, manifest.provider_id)
+            health_status = (
+                "healthy"
+                if (conn is None or conn.status in ("disconnected", "auth_required", "revoked"))
+                else conn.status
+            )
+            quota_configured = any(
+                self.dispatcher._resolve_quota_policy(manifest, op) is not None for op in manifest.operations
+            )
+            gate_input = ProviderProductionGateInput(
+                provider_id=manifest.provider_id,
+                operation_id=operation_id,
+                risk_class="read",
+                credential_type="oauth2",
+                manifest_version_valid=bool(manifest.version and manifest.release_digest),
+                manifest_stage=lifecycle.stage,
+                compliance_approved=True,
+                compliance_not_expired=True,
+                credential_ready=False,
+                scope_authorized=bool(scope.tenant_id and scope.owner_user_id and scope.workspace_id),
+                sentinel_permit_ready=sentinel_permit_ready,
+                quota_policy_configured=quota_configured,
+                provider_health_status=health_status,
+                vault_keyring_ready=(self.crypto is not None),
+                oauth_state_key_ready=(self.oauth is not None),
+            )
+            decision = evaluate_provider_production_gate(
+                gate_input,
+                profile=eff_profile,
+                env=eff_env,
+                skip_credential_check=True,
+            )
+            if not decision.allowed:
+                raise ConnectorError(
+                    decision.reason,
+                    f"production gate unmet for {manifest.provider_id}/{operation_id}: {','.join(decision.unmet_gates)}",
+                    http_status=403,
+                )
+        return manifest
+
     def start_oauth(
         self,
         scope: ConnectorScope,
@@ -493,7 +585,9 @@ class ConnectorService:
         if self.oauth is None:
             code = self._oauth_disabled_reason or "UNAVAILABLE"
             raise CredentialAccessError(code, "connector OAuth/vault key unavailable", http_status=503)
-        manifest = self._find_manifest(scope, provider_id)
+        manifest = self._enforce_oauth_authority(
+            scope, provider_id, operation_id="oauth_start", sentinel_permit_ready=True
+        )
         return self.oauth.start_authorization(
             scope,
             manifest=manifest,
@@ -515,7 +609,12 @@ class ConnectorService:
         if self.oauth is None:
             err_code = self._oauth_disabled_reason or "UNAVAILABLE"
             raise CredentialAccessError(err_code, "connector OAuth/vault key unavailable", http_status=503)
-        manifest = self._find_manifest(scope, provider_id)
+        manifest = self._enforce_oauth_authority(
+            scope,
+            provider_id,
+            operation_id="oauth_callback",
+            sentinel_permit_ready=bool(permit_issuer is not None or exchange_fn is not None),
+        )
         eff_exchange = exchange_fn
         if eff_exchange is None and permit_issuer is not None and manifest.oauth_config is not None:
             oauth_cfg = manifest.oauth_config

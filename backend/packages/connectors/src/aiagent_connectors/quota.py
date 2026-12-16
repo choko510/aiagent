@@ -148,7 +148,7 @@ def _cooldown_key(
 ) -> str:
     op = _normalize_optional_str(operation_id) or "*"
     cred = _normalize_optional_str(credential_scope_key)
-    if cred:
+    if cred and cred != ANON_CREDENTIAL_SCOPE_KEY:
         return f"cred:{cred}|prov:{provider_id}|op:{op}"
     return f"tenant:{tenant_id}|prov:{provider_id}|op:{op}"
 
@@ -521,7 +521,7 @@ class InMemoryConnectorQuotaLedger:
         ):
             return False
         cred = _normalize_optional_str(credential_scope_key)
-        if cred and policy.enforce_credential_pool:
+        if cred and cred != ANON_CREDENTIAL_SCOPE_KEY and policy.enforce_credential_pool:
             # Shared credential pool spans across all tenants/workspaces sharing credential_scope_key
             return row_cred_key == cred
         return row_tenant_id == tenant_id
@@ -605,7 +605,7 @@ class InMemoryConnectorQuotaLedger:
             ),
         ]
         cred = _normalize_optional_str(credential_scope_key)
-        if cred:
+        if cred and cred != ANON_CREDENTIAL_SCOPE_KEY:
             candidate_keys.extend(
                 [
                     _cooldown_key(
@@ -1165,7 +1165,7 @@ class PostgresConnectorQuotaLedger:
 
     @staticmethod
     def _check_user_erasure_active(conn: Any, *, tenant_id: str, owner_user_id: str) -> None:
-        """Fail closed if a privacy erasure job or tombstone is active for this user (R17-04)."""
+        """Fail closed if a privacy erasure job or tombstone is active or unverifiable (R16-04 / R17-04)."""
         try:
             uuid.UUID(owner_user_id)
         except ValueError:
@@ -1173,34 +1173,68 @@ class PostgresConnectorQuotaLedger:
         try:
             reg = conn.execute(
                 "SELECT "
+                "(to_regclass('agent.privacy_jobs') IS NOT NULL) AS pj_exists, "
                 "(to_regclass('agent.privacy_jobs') IS NOT NULL "
-                " AND has_table_privilege(current_user, 'agent.privacy_jobs', 'SELECT')) AS pj, "
+                " AND has_table_privilege(current_user, 'agent.privacy_jobs', 'SELECT')) AS pj_priv, "
+                "(to_regclass('agent.privacy_erasure_tombstones') IS NOT NULL) AS pt_exists, "
                 "(to_regclass('agent.privacy_erasure_tombstones') IS NOT NULL "
-                " AND has_table_privilege(current_user, 'agent.privacy_erasure_tombstones', 'SELECT')) AS pt"
+                " AND has_table_privilege(current_user, 'agent.privacy_erasure_tombstones', 'SELECT')) AS pt_priv"
             ).fetchone()
-        except Exception:
-            return
+        except Exception as exc:
+            raise QuotaError(
+                "ERASURE_CHECK_UNAVAILABLE",
+                f"unable to verify user erasure state: {exc}",
+                http_status=503,
+            ) from exc
         if reg is None:
-            return
-        if _row_val(reg, "pj", 0):
-            jrow = conn.execute(
-                "SELECT id FROM agent.privacy_jobs "
-                "WHERE tenant_id = %s AND kind = 'erasure' AND subject_type = 'user' AND subject_id = %s::uuid "
-                "AND status IN ('queued', 'running', 'partial', 'retryable', 'completed') LIMIT 1",
-                (tenant_id, owner_user_id),
-            ).fetchone()
+            raise QuotaError(
+                "ERASURE_CHECK_UNAVAILABLE",
+                "unable to verify user erasure state",
+                http_status=503,
+            )
+        pj_exists = bool(_row_val(reg, "pj_exists", 0))
+        pj_priv = bool(_row_val(reg, "pj_priv", 1))
+        pt_exists = bool(_row_val(reg, "pt_exists", 2))
+        pt_priv = bool(_row_val(reg, "pt_priv", 3))
+        if (pj_exists and not pj_priv) or (pt_exists and not pt_priv):
+            raise QuotaError(
+                "ERASURE_CHECK_PRIVILEGE_DENIED",
+                "missing SELECT privilege on privacy erasure tables; failing closed",
+                http_status=503,
+            )
+        if pj_priv:
+            try:
+                jrow = conn.execute(
+                    "SELECT id FROM agent.privacy_jobs "
+                    "WHERE tenant_id = %s AND kind = 'erasure' AND subject_type = 'user' AND subject_id = %s::uuid "
+                    "AND status IN ('queued', 'running', 'partial', 'retryable', 'completed') LIMIT 1",
+                    (tenant_id, owner_user_id),
+                ).fetchone()
+            except Exception as exc:
+                raise QuotaError(
+                    "ERASURE_CHECK_UNAVAILABLE",
+                    f"privacy_jobs query failed: {exc}",
+                    http_status=503,
+                ) from exc
             if jrow is not None:
                 raise QuotaError(
                     "USER_ERASURE_ACTIVE",
                     "new quota reservations are blocked after user erasure starts",
                     http_status=403,
                 )
-        if _row_val(reg, "pt", 1):
-            trow = conn.execute(
-                "SELECT id FROM agent.privacy_erasure_tombstones "
-                "WHERE tenant_id = %s AND subject_type = 'user' AND subject_id = %s::uuid LIMIT 1",
-                (tenant_id, owner_user_id),
-            ).fetchone()
+        if pt_priv:
+            try:
+                trow = conn.execute(
+                    "SELECT id FROM agent.privacy_erasure_tombstones "
+                    "WHERE tenant_id = %s AND subject_type = 'user' AND subject_id = %s::uuid LIMIT 1",
+                    (tenant_id, owner_user_id),
+                ).fetchone()
+            except Exception as exc:
+                raise QuotaError(
+                    "ERASURE_CHECK_UNAVAILABLE",
+                    f"privacy_erasure_tombstones query failed: {exc}",
+                    http_status=503,
+                ) from exc
             if trow is not None:
                 raise QuotaError(
                     "USER_ERASURE_ACTIVE",
@@ -1321,22 +1355,23 @@ class PostgresConnectorQuotaLedger:
             ),
         ]
         cred = _db_cred_scope(credential_scope_key)
-        keys.extend(
-            [
-                _cooldown_key(
-                    tenant_id=tenant_id,
-                    provider_id=provider_id,
-                    operation_id=operation_id,
-                    credential_scope_key=cred,
-                ),
-                _cooldown_key(
-                    tenant_id=tenant_id,
-                    provider_id=provider_id,
-                    operation_id=None,
-                    credential_scope_key=cred,
-                ),
-            ]
-        )
+        if cred != ANON_CREDENTIAL_SCOPE_KEY:
+            keys.extend(
+                [
+                    _cooldown_key(
+                        tenant_id=tenant_id,
+                        provider_id=provider_id,
+                        operation_id=operation_id,
+                        credential_scope_key=cred,
+                    ),
+                    _cooldown_key(
+                        tenant_id=tenant_id,
+                        provider_id=provider_id,
+                        operation_id=None,
+                        credential_scope_key=cred,
+                    ),
+                ]
+            )
         row = conn.execute(
             "SELECT MAX(retry_after_at) AS retry_after_at "
             "FROM agent.connector_quota_cooldowns "
@@ -1848,33 +1883,62 @@ class PostgresConnectorQuotaLedger:
             )
 
     @classmethod
-    def erase_user_reservations_in_tx(
+    def erase_subject_reservations_in_tx(
         cls,
         conn: Any,
         *,
         tenant_id: str,
-        owner_user_id: str,
+        subject_type: str,
+        subject_id: str,
         now: datetime | None = None,
     ) -> list[ErasureLedgerEntry]:
-        """Atomic, lock-ordered quota erasure shared by PrivacyService and PostgresConnectorQuotaLedger (R17-04)."""
+        """Atomic, lock-ordered quota erasure for user, workspace, or tenant subjects (R16-04 / R17-04)."""
         tenant = _normalize_required_str(tenant_id, field_name="tenant_id")
-        owner = _normalize_required_str(owner_user_id, field_name="owner_user_id")
+        stype = _normalize_required_str(subject_type, field_name="subject_type").lower()
+        sid = _normalize_required_str(subject_id, field_name="subject_id")
+        if stype not in ("user", "workspace", "tenant"):
+            raise QuotaError("INVALID_ERASURE_SUBJECT", f"unsupported subject_type {subject_type!r}", http_status=400)
         ts = _utc_now(now)
         created: list[ErasureLedgerEntry] = []
 
-        # 1. Acquire user erasure barrier lock FIRST (matches reserve() lock order: erasure -> pool -> rows).
-        conn.execute(
-            "SELECT pg_advisory_xact_lock(hashtext(%s))",
-            (f"connector_quota_erasure:{tenant}:{owner}",),
-        )
+        if stype == "user":
+            where_sql = "tenant_id = %s AND owner_user_id = %s"
+            where_params: tuple[Any, ...] = (tenant, sid)
+            barrier_owners = [sid]
+        elif stype == "workspace":
+            where_sql = "tenant_id = %s AND workspace_id = %s"
+            where_params = (tenant, sid)
+            owner_rows = conn.execute(
+                f"SELECT DISTINCT owner_user_id FROM agent.connector_quota_reservations WHERE {where_sql} ORDER BY owner_user_id",
+                where_params,
+            ).fetchall()
+            barrier_owners = [
+                str(_row_val(r, "owner_user_id", 0)) for r in owner_rows if _row_val(r, "owner_user_id", 0)
+            ]
+        else:
+            where_sql = "tenant_id = %s"
+            where_params = (tenant,)
+            owner_rows = conn.execute(
+                f"SELECT DISTINCT owner_user_id FROM agent.connector_quota_reservations WHERE {where_sql} ORDER BY owner_user_id",
+                where_params,
+            ).fetchall()
+            barrier_owners = [
+                str(_row_val(r, "owner_user_id", 0)) for r in owner_rows if _row_val(r, "owner_user_id", 0)
+            ]
+
+        # 1. Acquire user erasure barrier locks FIRST in deterministic order (matches reserve() lock order: erasure -> pool -> rows).
+        for owner in sorted(set(barrier_owners)):
+            conn.execute(
+                "SELECT pg_advisory_xact_lock(hashtext(%s))",
+                (f"connector_quota_erasure:{tenant}:{owner}",),
+            )
 
         # 2. Discover all affected (provider, credential_scope_key, window_start, window_seconds) buckets
         # and acquire every pool/tenant window lock in strict lexicographical order before row locking.
         bucket_rows = conn.execute(
             "SELECT DISTINCT provider_id, credential_scope_key, window_start, window_seconds "
-            "FROM agent.connector_quota_reservations "
-            "WHERE tenant_id = %s AND owner_user_id = %s",
-            (tenant, owner),
+            f"FROM agent.connector_quota_reservations WHERE {where_sql}",
+            where_params,
         ).fetchall()
         lock_keys: set[str] = set()
         for brow in bucket_rows:
@@ -1898,8 +1962,8 @@ class PostgresConnectorQuotaLedger:
         # 3. Lock affected reservation rows deterministically to serialize against concurrent settle/release/unknown.
         conn.execute(
             "SELECT reservation_id FROM agent.connector_quota_reservations "
-            "WHERE tenant_id = %s AND owner_user_id = %s ORDER BY reservation_id FOR UPDATE",
-            (tenant, owner),
+            f"WHERE {where_sql} ORDER BY reservation_id FOR UPDATE",
+            where_params,
         ).fetchall()
 
         rows = conn.execute(
@@ -1917,10 +1981,10 @@ class PostgresConnectorQuotaLedger:
             "  WHEN state = 'SETTLED' THEN COALESCE(settled_cost_micro_usd, reserved_cost_micro_usd) "
             "  ELSE reserved_cost_micro_usd END), 0)::bigint AS consumed_cost_micro_usd "
             "FROM agent.connector_quota_reservations "
-            "WHERE tenant_id = %s AND owner_user_id = %s "
+            f"WHERE {where_sql} "
             "GROUP BY provider_id, operation_id, credential_scope_key, window_start, window_seconds "
             "ORDER BY provider_id, operation_id, credential_scope_key, window_start, window_seconds",
-            (tenant, owner),
+            where_params,
         ).fetchall()
 
         for row in rows:
@@ -1960,10 +2024,28 @@ class PostgresConnectorQuotaLedger:
             )
 
         conn.execute(
-            "DELETE FROM agent.connector_quota_reservations WHERE tenant_id = %s AND owner_user_id = %s",
-            (tenant, owner),
+            f"DELETE FROM agent.connector_quota_reservations WHERE {where_sql}",
+            where_params,
         )
         return created
+
+    @classmethod
+    def erase_user_reservations_in_tx(
+        cls,
+        conn: Any,
+        *,
+        tenant_id: str,
+        owner_user_id: str,
+        now: datetime | None = None,
+    ) -> list[ErasureLedgerEntry]:
+        """Atomic, lock-ordered user quota erasure delegating to erase_subject_reservations_in_tx."""
+        return cls.erase_subject_reservations_in_tx(
+            conn,
+            tenant_id=tenant_id,
+            subject_type="user",
+            subject_id=owner_user_id,
+            now=now,
+        )
 
     def erase_user_reservations(
         self,

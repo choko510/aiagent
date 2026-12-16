@@ -3999,10 +3999,19 @@ class ToolGateway:
             raise RpcError("NOT_FOUND")
         if initial["status_code"] not in ("UNKNOWN", "SENDING"):
             return {"status": initial["status_code"]}
-        spec = ALL_REGISTERED_TOOLS[initial["tool_key"]]
-        if spec.risk_class != "read" and initial.get("side_effect_outcome") not in ("SENDING", "UNKNOWN"):
+        tool_key = str(initial["tool_key"])
+        spec = ALL_REGISTERED_TOOLS.get(tool_key)
+        if spec is None:
+            if not tool_key.startswith("mcp_"):
+                raise RpcError("UNKNOWN_TOOL")
+            risk_class = str(initial.get("risk_class") or "write_reversible")
+            executor_name = "mcp"
+        else:
+            risk_class = spec.risk_class
+            executor_name = spec.executor
+        if risk_class != "read" and initial.get("side_effect_outcome") not in ("SENDING", "UNKNOWN"):
             return {"status": initial["status_code"]}
-        executor = self.executors.get(spec.executor)
+        executor = self.executors.get(executor_name)
         permit = None
         dest_reconcile_fn = getattr(executor, "destination_for_reconcile", None) if executor else None
         try:

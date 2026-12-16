@@ -80,8 +80,24 @@ class McpToolExecutor:
     def _effective_profile(self) -> str:
         if self.profile is not None:
             return self.profile.strip().lower()
+        from aiagent_core import config
+
         eff_env = self.env if self.env is not None else os.environ
-        return str(eff_env.get("AIAGENT_PROFILE", "test")).strip().lower()
+        return config.profile(eff_env).strip().lower()
+
+    def _validate_tool_safety(self, entry: ToolEntry) -> None:
+        from .mcp_rollout import validate_mcp_tool_safety
+
+        safety = validate_mcp_tool_safety(
+            tool_name=entry.source_name,
+            description=entry.description,
+            input_schema=entry.input_schema,
+        )
+        if not safety.safe:
+            raise McpError(
+                ErrorCode.POLICY_DENIED,
+                f"{safety.reason}:{','.join(safety.violations)}",
+            )
 
     def _effective_db(self) -> Any:
         if self.db is not None:
@@ -278,6 +294,7 @@ class McpToolExecutor:
             write_contract=write_contract,
         )
         try:
+            self._validate_tool_safety(entry)
             self._evaluate_write_authority(
                 entry,
                 ctx=ctx,
@@ -307,6 +324,7 @@ class McpToolExecutor:
             entry = self._resolve_pinned(ctx)
             provider = self._provider(entry.provider_id, tenant_id=entry.tenant_id, owner_user_id=entry.owner_user_id)
             self._validate_current(provider, entry, ctx)
+            self._validate_tool_safety(entry)
             self._evaluate_write_authority(
                 entry,
                 ctx=ctx,
@@ -422,9 +440,41 @@ class McpToolExecutor:
         return payload
 
     async def query(self, effect_key: str, permit: str | None = None) -> dict[str, Any] | None:
-        # MCP has no generic receipt lookup; guessing would be an unsafe retry. Operators reconcile via
-        # server-specific evidence recorded outside this adapter.
-        return None
+        """Query durable side_effect_records for an operator- or verifier-recorded receipt (R16-06)."""
+        del permit
+        db = self._effective_db()
+        if db is None or ":" not in effect_key:
+            return None
+        tenant_id, intent_id = effect_key.split(":", 1)
+        if not tenant_id or not intent_id:
+            return None
+
+        def _fetch() -> dict[str, Any] | None:
+            with db.tx(tenant=tenant_id) as c:
+                row = c.execute(
+                    "SELECT outcome_code, external_receipt_ref "
+                    "FROM agent.side_effect_records "
+                    "WHERE tenant_id = %s AND (tool_intent_id::text = %s OR effect_key = %s) "
+                    "ORDER BY updated_at DESC, attempt_fence DESC LIMIT 1",
+                    (tenant_id, intent_id, effect_key),
+                ).fetchone()
+                if row is None:
+                    return None
+                receipt = str(row["external_receipt_ref"] or "").strip()
+                outcome = str(row["outcome_code"] or "").upper()
+                if receipt and outcome in (
+                    "CONFIRMED",
+                    "RECONCILED_SENT",
+                    "SUCCEEDED",
+                    "COMPLETED",
+                    "RECONCILED_EXECUTED",
+                    "UNKNOWN",
+                    "SENDING",
+                ):
+                    return {"sent": True, "receipt": receipt}
+                return None
+
+        return await asyncio.to_thread(_fetch)
 
     def _resolve_pinned(self, ctx: McpCallContext) -> ToolEntry:
         if self.authority is not None and ctx.admission is not None:
@@ -662,7 +712,7 @@ class PostgresMcpWriteContractResolver:
                 "FROM agent.tool_intents WHERE tenant_id=%s AND id=%s",
                 (entry.tenant_id, ctx.intent_id),
             ).fetchone()
-            if intent is None or str(intent["run_id"]) != ctx.run_id:
+            if intent is None or str(intent["run_id"]) != ctx.run_id or str(intent["tool_key"]) != entry.alias:
                 return McpWriteRolloutContract(
                     provider_id=entry.provider_id,
                     tool_name=entry.source_name,
@@ -675,7 +725,7 @@ class PostgresMcpWriteContractResolver:
                     lease_epoch=None,
                     goal_revision=None,
                     run_fence_valid=False,
-                    unknown_state_reconciliation_configured=True,
+                    unknown_state_reconciliation_configured=(self.db is not None),
                 )
 
             run_row = c.execute(
@@ -790,7 +840,7 @@ class PostgresMcpWriteContractResolver:
             lease_epoch=lease_epoch,
             goal_revision=goal_revision,
             run_fence_valid=run_fence_valid,
-            unknown_state_reconciliation_configured=True,
+            unknown_state_reconciliation_configured=(self.db is not None),
         )
 
 

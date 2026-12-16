@@ -614,6 +614,28 @@ class VaultConnectorCredentialBroker:
                 expires_at=meta.expires_at,
                 reason_code="TOKEN_EXPIRED",
             )
+        if meta.credential_type == "oauth2":
+            aad = self.crypto.aad_for_credential(
+                scope,
+                meta.credential_ref,
+                meta.provider_id,
+                meta.bound_origin,
+                meta.key_version,
+                meta.secret_version,
+            )
+            plaintext = self.crypto.unseal(meta.key_version, nonce, ct, aad)
+            material = SecretMaterial.from_sealed_json(plaintext)
+            if not material._access_token:
+                return CredentialStatus(
+                    available=False,
+                    status="EXPIRED",
+                    credential_ref=credential_ref,
+                    bound_origin=meta.bound_origin,
+                    granted_scopes=meta.granted_scopes,
+                    secret_version=meta.secret_version,
+                    expires_at=meta.expires_at,
+                    reason_code="TOKEN_EXPIRED",
+                )
         return CredentialStatus(
             available=True,
             status="ACTIVE",

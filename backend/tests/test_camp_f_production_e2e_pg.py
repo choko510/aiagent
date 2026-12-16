@@ -346,12 +346,25 @@ async def test_r13_03_keepa_query_secret_redaction_and_real_http_fixture(monkeyp
                         body=r.content,
                     )
 
+        keepa_policy = ConnectorQuotaPolicy(
+            provider_id="amazon_keepa",
+            operation_id="get_product",
+            window_seconds=60,
+            max_calls=100,
+            max_units=1000,
+            max_cost_micro_usd=1_000_000,
+            billing_tier="commercial",
+            cost_per_call_micro_usd=0,
+            cost_per_unit_micro_usd=100,
+            contract_ceiling_known=True,
+        )
         svc = ConnectorService(
             store=PostgresConnectorStore(db),
             crypto=crypto,
             transport=_LocalHttpTransport(),
             static_manifests=(local_keepa,),
             adapters={"amazon_keepa": KeepaConnectorAdapter(), "keepa_api_v1": KeepaConnectorAdapter()},
+            quota_policies={("amazon_keepa", "get_product"): keepa_policy},
             allow_insecure_for_tests=True,
         )
         svc.publish_staged_manifest(scope, local_keepa, reviewer_id="admin-1", tos_approved=True)

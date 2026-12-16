@@ -186,6 +186,45 @@ def _matches_origin_url(raw_url: str, scheme: str, host: str, port: int, target_
     return True
 
 
+_SENSITIVE_TARGET_PATH_QUERY_KEYS = frozenset(
+    {
+        "key",
+        "apikey",
+        "api_key",
+        "applicationid",
+        "application_id",
+        "token",
+        "access_token",
+        "refresh_token",
+        "secret",
+        "password",
+        "auth",
+        "sig",
+        "signature",
+        "code",
+        "session",
+    }
+)
+
+
+def _redact_target_path_query(target_path: str | None) -> str | None:
+    """Redact sensitive query parameter values before persisting or matching egress_permits.target_path (R16-05)."""
+    if not target_path or "?" not in target_path:
+        return target_path
+    base, raw_query = target_path.split("?", 1)
+    parts: list[str] = []
+    changed = False
+    for segment in raw_query.split("&"):
+        if "=" in segment:
+            k, v = segment.split("=", 1)
+            if k.strip().lower() in _SENSITIVE_TARGET_PATH_QUERY_KEYS and v:
+                parts.append(f"{k}=***")
+                changed = True
+                continue
+        parts.append(segment)
+    return f"{base}?{'&'.join(parts)}" if changed else target_path
+
+
 def _validate_target_path(target_path: str, *, max_len: int = 2048, max_path_len: int | None = None) -> None:
     if (
         not isinstance(target_path, str)
@@ -496,7 +535,7 @@ class Sentinel:
                     host,
                     port,
                     method,
-                    bound_path,
+                    _redact_target_path_query(bound_path),
                     bound_body_sha,
                     expires,
                 ),
@@ -563,7 +602,7 @@ class Sentinel:
                     scheme,
                     host,
                     port,
-                    bound_path,
+                    _redact_target_path_query(bound_path),
                     expires,
                     tenant_id,
                     it["run_id"],
@@ -631,7 +670,7 @@ class Sentinel:
                     scheme,
                     host,
                     port,
-                    bound_path,
+                    _redact_target_path_query(bound_path),
                     expires,
                     tenant_id,
                     it["run_id"],
@@ -1055,7 +1094,7 @@ class Sentinel:
                 "   AND a.tool_intent_id=i.id AND (a.decision_code <> 'APPROVED' OR a.expires_at <= now())"
                 "   AND p.method <> 'GET')"
                 " RETURNING p.id, i.tool_key, i.id AS intent_id, p.run_lease_epoch, t.goal_revision",
-                (tenant, pid, method, host, port, scheme, target_path, body_sha256),
+                (tenant, pid, method, host, port, scheme, _redact_target_path_query(target_path), body_sha256),
             ).fetchone()
             if row is not None and str(row["tool_key"]).startswith("mcp_"):
                 mcp_ok = c.execute(

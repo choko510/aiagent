@@ -82,9 +82,10 @@ class ConnectorError(RuntimeError):
         retryable: bool = False,
         post_send: bool = False,
     ) -> None:
-        super().__init__(f"{code}: {detail}" if detail else code)
+        redacted_detail = redact_connector_text(detail) if detail else ""
+        super().__init__(f"{code}: {redacted_detail}" if redacted_detail else code)
         self.code = code
-        self.detail = redact_connector_text(detail) if detail else ""
+        self.detail = redacted_detail
         self.http_status = http_status
         self.retryable = retryable
         self.post_send = post_send

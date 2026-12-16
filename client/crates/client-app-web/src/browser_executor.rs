@@ -9898,10 +9898,38 @@ pub mod wasm_net {
                     .unwrap_or("");
                 let code = payload.get("code").and_then(|v| v.as_str()).unwrap_or("");
                 let state = payload.get("state").and_then(|v| v.as_str()).unwrap_or("");
+                let oauth_error = payload
+                    .get("error")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .trim();
                 let redirect_uri = payload
                     .get("redirectUri")
                     .and_then(|v| v.as_str())
                     .unwrap_or("");
+                if ev_origin == expected_origin
+                    && msg_type == "aiagent:oauth_callback"
+                    && !oauth_error.is_empty()
+                {
+                    PENDING_CONNECTOR_OAUTH_FLOW.with(|slot| {
+                        *slot.borrow_mut() = None;
+                    });
+                    let sanitized_err: String = oauth_error
+                        .chars()
+                        .filter(|ch| ch.is_ascii_alphanumeric() || *ch == '_' || *ch == '-')
+                        .take(64)
+                        .collect();
+                    let banner = if sanitized_err.is_empty() {
+                        "OAuth authorization rejected by provider.".to_owned()
+                    } else {
+                        format!("OAuth authorization rejected: {sanitized_err}")
+                    };
+                    with_ctrl(&mut |c| {
+                        c.state.workspace.feedback_banner = Some(banner.clone());
+                    });
+                    patch_ui();
+                    return;
+                }
                 let Ok((pid, cb_body)) =
                     crate::workspace_contracts::validate_oauth_callback_post_message(
                         &ev_origin,
