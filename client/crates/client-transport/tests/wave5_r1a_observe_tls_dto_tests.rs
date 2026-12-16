@@ -183,13 +183,17 @@ fn real_tls_wss_observe_handshake_and_binary_frame_without_loopback_feature() {
         ws.close(None).unwrap();
     });
 
-    let ws_url = format!("wss://127.0.0.1:{port}/v1/browser/sessions/sess-tls-1/observations/sub-tls-1/frames");
+    let ws_url = format!(
+        "wss://127.0.0.1:{port}/v1/browser/sessions/sess-tls-1/observations/sub-tls-1/frames"
+    );
     let origin = ProductOrigin::parse(&format!("https://127.0.0.1:{port}")).unwrap();
 
     // 1. Plaintext ws:// must be rejected when allow-loopback-http is disabled.
     #[cfg(not(feature = "allow-loopback-http"))]
     {
-        let plaintext_url = format!("ws://127.0.0.1:{port}/v1/browser/sessions/sess-tls-1/observations/sub-tls-1/frames");
+        let plaintext_url = format!(
+            "ws://127.0.0.1:{port}/v1/browser/sessions/sess-tls-1/observations/sub-tls-1/frames"
+        );
         assert!(validate_observe_ws_dial_target(&plaintext_url, Some(&origin)).is_err());
     }
 
@@ -271,7 +275,10 @@ fn takeover_dtos_match_backend_json_and_reject_missing_required_fields() {
     assert_eq!(status.generation, 4);
     assert_eq!(status.input_count, 7);
     assert!(!status.capsolver_enabled);
-    assert_eq!(status.capsolver_policy.as_deref(), Some("DISABLED_BY_DEFAULT"));
+    assert_eq!(
+        status.capsolver_policy.as_deref(),
+        Some("DISABLED_BY_DEFAULT")
+    );
     assert!(status.is_human_takeover_active());
 
     // Negative: missing required fields MUST fail deserialization (not silently default).
@@ -332,7 +339,7 @@ fn canonical_401_and_403_revocation_classification() {
             status: 403,
             code: Some(non_revoking_code.to_string()),
             message: "forbidden".to_string(),
-            };
+        };
         assert!(
             !err.is_session_revocation(),
             "403 {non_revoking_code} must NOT revoke session"

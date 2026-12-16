@@ -806,6 +806,9 @@ pub struct TakeoverStatusDto {
 impl TakeoverStatusDto {
     #[must_use]
     pub fn is_human_takeover_active(&self) -> bool {
-        self.active_lease_id.is_some() && (self.mode.eq_ignore_ascii_case("HUMAN_TAKEOVER") || self.state.eq_ignore_ascii_case("ACTIVE") || self.state.eq_ignore_ascii_case("HUMAN"))
+        self.active_lease_id.is_some()
+            && (self.mode.eq_ignore_ascii_case("HUMAN_TAKEOVER")
+                || self.state.eq_ignore_ascii_case("ACTIVE")
+                || self.state.eq_ignore_ascii_case("HUMAN"))
     }
 }

@@ -149,8 +149,20 @@ class _JourneyObserveWorker:
         act = self.active_tab.get(session_id, "tab-1")
         gen = self.page_gen.get(session_id, 1)
         return [
-            TabSummary(tab_id="tab-1", title="Home", safe_origin="https://app.example.test", active=(act == "tab-1"), page_generation=gen),
-            TabSummary(tab_id="tab-2", title="Billing", safe_origin="https://app.example.test", active=(act == "tab-2"), page_generation=gen),
+            TabSummary(
+                tab_id="tab-1",
+                title="Home",
+                safe_origin="https://app.example.test",
+                active=(act == "tab-1"),
+                page_generation=gen,
+            ),
+            TabSummary(
+                tab_id="tab-2",
+                title="Billing",
+                safe_origin="https://app.example.test",
+                active=(act == "tab-2"),
+                page_generation=gen,
+            ),
         ]
 
     async def select_tab(self, session_id: str, tab_id: str) -> TabSummary:
@@ -352,7 +364,9 @@ def test_journey_2_browser_live_observation_and_takeover_routes(monkeypatch: pyt
         config=FrameProducerConfig(fps=5.0, max_viewers_per_session=4, max_queue_size=4),
     )
 
-    manager.attach_session(session_id, state=State.ACTIVE, mode="AGENT", session_generation=1, tab_id="tab-1", page_generation=1)
+    manager.attach_session(
+        session_id, state=State.ACTIVE, mode="AGENT", session_generation=1, tab_id="tab-1", page_generation=1
+    )
 
     hub = BrowserObserveHub(
         manager=manager,

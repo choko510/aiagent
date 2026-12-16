@@ -18,8 +18,8 @@ use crate::worker::{
 };
 use client_core::{
     Action, ActivityItemKind, AppState, ApprovalItem, ApprovalStatus, AttachmentDraft,
-    AttachmentUploadStatus, AuthStatus, Effect, ObserveFrameMeta, ObserveFreshness, PrimarySection, TakeoverTrustedState,
-    RightPanel, SecretString, reduce,
+    AttachmentUploadStatus, AuthStatus, Effect, ObserveFrameMeta, ObserveFreshness, PrimarySection,
+    RightPanel, SecretString, TakeoverTrustedState, reduce,
 };
 #[cfg(debug_assertions)]
 use client_core::{ChannelSummary, SpaceSummary};
@@ -2644,7 +2644,8 @@ impl IosSession {
                     || self.reauth_required
                     || !matches!(self.app.session.status, AuthStatus::Authenticated)
                 {
-                    error = Some("authenticated session required to switch Observe tab".to_string());
+                    error =
+                        Some("authenticated session required to switch Observe tab".to_string());
                 } else if let Some(subscription_id) = self.active_observe_subscription_id.clone() {
                     if let Err(err) = self.worker.send(IosWorkerCommand::ObserveSwitchTab {
                         session_epoch: self.app.session.scope.session_epoch,
@@ -2746,7 +2747,8 @@ impl IosSession {
                     || self.reauth_required
                     || !matches!(self.app.session.status, AuthStatus::Authenticated)
                 {
-                    error = Some("authenticated session required for takeover handback".to_string());
+                    error =
+                        Some("authenticated session required for takeover handback".to_string());
                 } else {
                     let lease_id = self.active_observe_lease_id.clone();
                     if let Err(err) = self.worker.send(IosWorkerCommand::ObserveTakeoverHandback {

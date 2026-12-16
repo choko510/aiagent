@@ -26,7 +26,7 @@ use std::fmt;
 use std::io::Cursor;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::mpsc::{self, Receiver, SyncSender, TryRecvError, TrySendError};
+use std::sync::mpsc::{self, Receiver, SyncSender, TrySendError};
 use std::thread::{self, JoinHandle};
 
 /// Default maximum number of decoded textures retained in [`ArtifactImageCache`].
@@ -458,7 +458,8 @@ impl ArtifactImageCache {
     /// Returns total estimated memory currently accounted for across raw + decoded + GPU entries.
     #[must_use]
     pub const fn total_estimated_bytes(&self) -> usize {
-        self.total_raw_bytes.saturating_add(self.total_texture_bytes)
+        self.total_raw_bytes
+            .saturating_add(self.total_texture_bytes)
     }
 
     /// Registers or replaces raw encoded image bytes (PNG/JPEG/BMP) for `artifact_ref`.
@@ -566,9 +567,7 @@ impl ArtifactImageCache {
             return match self.entries.get(&key).map(|r| &r.entry) {
                 Some(CachedEntry::Texture(tex)) => Ok(tex.clone()),
                 Some(CachedEntry::Error(err)) => Err(err.clone()),
-                None => Err(ArtifactImageError::MissingArtifact {
-                    artifact_ref: key,
-                }),
+                None => Err(ArtifactImageError::MissingArtifact { artifact_ref: key }),
             };
         }
 
@@ -577,9 +576,7 @@ impl ArtifactImageCache {
         } else if trimmed.starts_with("data:") {
             (None, decode_data_uri_with_limits(trimmed, self.limits))
         } else {
-            return Err(ArtifactImageError::MissingArtifact {
-                artifact_ref: key,
-            });
+            return Err(ArtifactImageError::MissingArtifact { artifact_ref: key });
         };
 
         let (estimated_bytes, entry) = match decode_result {
@@ -591,7 +588,10 @@ impl ArtifactImageCache {
                     .saturating_mul(self.budget.decoded_plus_gpu_multiplier);
                 let texture_name = format!("artifact_image:{key}");
                 let handle = ctx.load_texture(texture_name, color_image, TextureOptions::LINEAR);
-                (est, CachedEntry::Texture(CachedImageTexture { handle, size }))
+                (
+                    est,
+                    CachedEntry::Texture(CachedImageTexture { handle, size }),
+                )
             }
             Err(err) => (0, CachedEntry::Error(err)),
         };
@@ -729,18 +729,18 @@ fn decode_with_format(
     let mut header_reader = ImageReader::with_format(Cursor::new(bytes), format.to_image_format());
     let max_alloc_bytes = limits
         .max_decoded_bytes()
-        .checked_mul(4)
-        .unwrap_or(usize::MAX)
+        .saturating_mul(4)
         .min(256 * 1024 * 1024) as u64;
     let mut header_limits = ImageCrateLimits::default();
     header_limits.max_alloc = Some(max_alloc_bytes.min(1024 * 1024));
     header_reader.limits(header_limits);
 
-    let (width, height) = header_reader
-        .into_dimensions()
-        .map_err(|e| ArtifactImageError::CorruptPayload {
-            detail: format!("failed to read {} header: {e}", format.mime()),
-        })?;
+    let (width, height) =
+        header_reader
+            .into_dimensions()
+            .map_err(|e| ArtifactImageError::CorruptPayload {
+                detail: format!("failed to read {} header: {e}", format.mime()),
+            })?;
     let (w_usize, h_usize) = validate_dimensions(width, height, limits)?;
     let expected_rgba_len = w_usize
         .checked_mul(h_usize)
@@ -817,8 +817,9 @@ pub fn decode_data_uri_with_limits(
         || trimmed.starts_with("//")
     {
         return Err(ArtifactImageError::UnsupportedFormat {
-            detail: "external image URLs are blocked; use registered artifact bytes or raster data URI"
-                .to_string(),
+            detail:
+                "external image URLs are blocked; use registered artifact bytes or raster data URI"
+                    .to_string(),
         });
     }
     let Some(rest) = trimmed.strip_prefix("data:") else {
@@ -845,18 +846,21 @@ pub fn decode_data_uri_with_limits(
         .saturating_div(3)
         .saturating_add(2)
         .saturating_mul(4);
-    let cleaned: String = payload.chars().filter(|c| !c.is_ascii_whitespace()).collect();
+    let cleaned: String = payload
+        .chars()
+        .filter(|c| !c.is_ascii_whitespace())
+        .collect();
     if cleaned.len() > max_b64_len {
         return Err(ArtifactImageError::PayloadTooLarge {
             byte_len: cleaned.len() * 3 / 4,
             max_bytes: limits.max_bytes,
         });
     }
-    let decoded = BASE64_STANDARD
-        .decode(cleaned.as_bytes())
-        .map_err(|e| ArtifactImageError::CorruptPayload {
+    let decoded = BASE64_STANDARD.decode(cleaned.as_bytes()).map_err(|e| {
+        ArtifactImageError::CorruptPayload {
             detail: format!("invalid base64 payload: {e}"),
-        })?;
+        }
+    })?;
     decode_browser_frame_bytes(&decoded, Some(declared_format.mime()), limits)
 }
 
@@ -1045,14 +1049,9 @@ impl BoundedImageDecodeWorker {
     /// Drains all completed decode results matching `active_fence` (stale results are dropped).
     pub fn drain_matching(&self, active_fence: &ImageDecodeScopeFence) -> Vec<DecodedImageResult> {
         let mut out = Vec::new();
-        loop {
-            match self.rx.try_recv() {
-                Ok(res) => {
-                    if res.fence.matches_active(active_fence) {
-                        out.push(res);
-                    }
-                }
-                Err(TryRecvError::Empty | TryRecvError::Disconnected) => break,
+        while let Ok(res) = self.rx.try_recv() {
+            if res.fence.matches_active(active_fence) {
+                out.push(res);
             }
         }
         out

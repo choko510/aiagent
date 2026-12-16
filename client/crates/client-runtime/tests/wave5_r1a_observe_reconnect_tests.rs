@@ -41,7 +41,9 @@ fn spawn_observe_http_server() -> (
             }
             let req = String::from_utf8_lossy(&buf[..n]);
             let first_line = req.lines().next().unwrap_or("");
-            let (status, body) = if first_line.contains("/observations ") && first_line.starts_with("POST ") {
+            let (status, body) = if first_line.contains("/observations ")
+                && first_line.starts_with("POST ")
+            {
                 let idx = cc.fetch_add(1, Ordering::SeqCst) + 1;
                 (
                     "201 Created",
@@ -95,7 +97,10 @@ fn http_201_plus_ws_failure_hits_bounded_max_attempts_and_closes_old_subs() {
     // 2. Simulate 3 consecutive WS failures after HTTP 201 -> each closes old sub and increments attempt.
     for expected_attempt in 1..=3 {
         let next = lc.prepare_reconnect(&client, 5, &policy).unwrap();
-        assert!(next.is_some(), "attempt {expected_attempt} should be permitted");
+        assert!(
+            next.is_some(),
+            "attempt {expected_attempt} should be permitted"
+        );
         assert_eq!(lc.reconnect_attempt, expected_attempt);
         assert_eq!(
             lc.freshness,

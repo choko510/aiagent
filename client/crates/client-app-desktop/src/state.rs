@@ -462,7 +462,9 @@ impl DesktopAppState {
             match ev {
                 ObserveBridgeEvent::StatusLoaded { status, .. } => {
                     self.observe_panel.apply_server_capability(&status);
-                    if status.observation_available && self.observe_panel.active_subscription_id.is_none() {
+                    if status.observation_available
+                        && self.observe_panel.active_subscription_id.is_none()
+                    {
                         let task_id = status
                             .task_id
                             .clone()
@@ -491,8 +493,14 @@ impl DesktopAppState {
                     self.observe_panel.freshness = crate::observe_panel::ObserveFreshness::Stale;
                 }
                 ObserveBridgeEvent::BinaryFrame { raw_frame, .. } => {
-                    let task_id = self.observe_panel.scoped_task_id.clone().unwrap_or_default();
-                    let _ = self.observe_panel.ingest_ws_binary_frame(ctx, &task_id, &raw_frame);
+                    let task_id = self
+                        .observe_panel
+                        .scoped_task_id
+                        .clone()
+                        .unwrap_or_default();
+                    let _ = self
+                        .observe_panel
+                        .ingest_ws_binary_frame(ctx, &task_id, &raw_frame);
                 }
                 ObserveBridgeEvent::StatusFrame { status_json, .. } => {
                     self.observe_panel.ingest_ws_status_text(&status_json);
@@ -503,24 +511,41 @@ impl DesktopAppState {
                 ObserveBridgeEvent::SubscriptionClosed { .. } => {
                     self.observe_panel.active_subscription_id = None;
                     self.observe_panel.wipe_texture_and_bytes();
-                    self.observe_panel.freshness = crate::observe_panel::ObserveFreshness::Disconnected;
+                    self.observe_panel.freshness =
+                        crate::observe_panel::ObserveFreshness::Disconnected;
                 }
                 ObserveBridgeEvent::TakeoverActive { response, .. } => {
-                    self.observe_panel.takeover = crate::observe_panel::TakeoverTrustedUiState::Active { task_id: self.observe_panel.scoped_task_id.clone().unwrap_or_default(), ticket_id: String::new(), lease_id: response.lease_id, approval_id: String::new(), expires_at_ms: None };
+                    self.observe_panel.takeover =
+                        crate::observe_panel::TakeoverTrustedUiState::Active {
+                            task_id: self
+                                .observe_panel
+                                .scoped_task_id
+                                .clone()
+                                .unwrap_or_default(),
+                            ticket_id: String::new(),
+                            lease_id: response.lease_id,
+                            approval_id: String::new(),
+                            expires_at_ms: None,
+                        };
                     self.observe_panel.wipe_texture_and_bytes();
                     self.observe_panel.freshness = crate::observe_panel::ObserveFreshness::Paused;
                     self.status_notice = "Human Takeover lease active.".to_string();
                 }
                 ObserveBridgeEvent::TakeoverInputApplied { response, .. } => {
-                    self.status_notice = format!("Takeover input {}: accepted={}", response.status, response.accepted);
+                    self.status_notice = format!(
+                        "Takeover input {}: accepted={}",
+                        response.status, response.accepted
+                    );
                 }
                 ObserveBridgeEvent::TakeoverHandedBack { .. } => {
-                    self.observe_panel.takeover = crate::observe_panel::TakeoverTrustedUiState::Idle;
+                    self.observe_panel.takeover =
+                        crate::observe_panel::TakeoverTrustedUiState::Idle;
                     self.status_notice = "Human Takeover handed back to agent.".to_string();
                 }
                 ObserveBridgeEvent::WsDisconnected { reason, .. } => {
                     self.observe_panel.wipe_texture_and_bytes();
-                    self.observe_panel.freshness = crate::observe_panel::ObserveFreshness::Disconnected;
+                    self.observe_panel.freshness =
+                        crate::observe_panel::ObserveFreshness::Disconnected;
                     self.observe_panel.last_error = Some(reason);
                 }
             }

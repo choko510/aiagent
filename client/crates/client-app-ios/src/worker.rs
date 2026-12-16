@@ -2309,7 +2309,9 @@ impl AppleUrlSessionTransportQueue {
                 self.enqueue_parity_or_simple(
                     session_epoch,
                     "POST",
-                    &format!("/v1/browser/sessions/{session_id}/observations/{subscription_id}/tab"),
+                    &format!(
+                        "/v1/browser/sessions/{session_id}/observations/{subscription_id}/tab"
+                    ),
                     Some(body),
                 );
             }
@@ -2326,11 +2328,12 @@ impl AppleUrlSessionTransportQueue {
                         Some("{}".to_owned()),
                     );
                 }
-                self.events.push_back(IosWorkerEvent::ObserveWsDisconnected {
-                    session_epoch,
-                    session_id,
-                    reason: "user_closed".to_owned(),
-                });
+                self.events
+                    .push_back(IosWorkerEvent::ObserveWsDisconnected {
+                        session_epoch,
+                        session_id,
+                        reason: "user_closed".to_owned(),
+                    });
             }
             IosWorkerCommand::ObserveTakeoverStart {
                 session_epoch,
@@ -5342,8 +5345,8 @@ mod loopback_worker {
                                     };
                                 match prod.redeem_takeover_ticket(&session_id, &redeem_req) {
                                     Ok(redeem_resp) => {
-                                        let _ = evt_tx.send(
-                                            IosWorkerEvent::ObserveTakeoverUpdated {
+                                        let _ =
+                                            evt_tx.send(IosWorkerEvent::ObserveTakeoverUpdated {
                                                 session_epoch,
                                                 session_id,
                                                 lease_id: Some(redeem_resp.lease_id),
@@ -5352,8 +5355,7 @@ mod loopback_worker {
                                                 detail: redeem_resp
                                                     .mode
                                                     .unwrap_or_else(|| "HUMAN_TAKEOVER".to_owned()),
-                                            },
-                                        );
+                                            });
                                     }
                                     Err(err) => {
                                         let _ = evt_tx.send(IosWorkerEvent::TransportError {

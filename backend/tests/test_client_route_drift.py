@@ -237,7 +237,6 @@ def test_r1a_all_client_crates_have_no_unmounted_v1_routes() -> None:
 def test_r1a_negative_fake_route_and_method_and_dto_drift_detected() -> None:
     """WAVE5 R1-A C-02 negative proof: intentionally injecting /v1/workspace, a wrong HTTP method,
     or a missing required TakeoverStatusDto field MUST be rejected."""
-    import re
 
     # 1. Fake route detection
     mounted_templates = {

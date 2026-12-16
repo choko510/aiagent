@@ -120,18 +120,10 @@ pub fn validate_observe_ws_dial_target(
             .trim_end_matches('/');
         let (orig_host, orig_port) =
             parse_host_port(orig_auth, if expected_tls { 443 } else { 80 })?;
-        if is_tls != expected_tls
-            || !host.eq_ignore_ascii_case(&orig_host)
-            || port != orig_port
-        {
+        if is_tls != expected_tls || !host.eq_ignore_ascii_case(&orig_host) || port != orig_port {
             return Err(TransportError::CrossOriginRedirect {
                 from_origin: orig_str.to_string(),
-                to_origin: format!(
-                    "{}://{}:{}",
-                    if is_tls { "wss" } else { "ws" },
-                    host,
-                    port
-                ),
+                to_origin: format!("{}://{}:{}", if is_tls { "wss" } else { "ws" }, host, port),
             });
         }
     }
@@ -326,8 +318,8 @@ where
         Some(Connector::Plain)
     };
 
-    let (mut socket, response) =
-        client_tls_with_config(req, tcp, Some(ws_cfg), connector).map_err(|e| {
+    let (mut socket, response) = client_tls_with_config(req, tcp, Some(ws_cfg), connector)
+        .map_err(|e| {
             let msg = redact_secret_text(&e.to_string());
             match e {
                 tungstenite::HandshakeError::Failure(tungstenite::Error::Tls(_)) => {
@@ -374,7 +366,9 @@ where
             let _ = s.set_read_timeout(Some(config.read_poll_interval));
         }
         tungstenite::stream::MaybeTlsStream::Rustls(s) => {
-            let _ = s.get_ref().set_read_timeout(Some(config.read_poll_interval));
+            let _ = s
+                .get_ref()
+                .set_read_timeout(Some(config.read_poll_interval));
         }
         _ => {}
     }
@@ -392,7 +386,9 @@ where
                 }
             }
             ObserveWsPollControl::Cancel => {
-                let _ = socket.send(Message::Text(ObserveClientCommand::Close.to_json_text().into()));
+                let _ = socket.send(Message::Text(
+                    ObserveClientCommand::Close.to_json_text().into(),
+                ));
                 let _ = socket.close(None);
                 break;
             }

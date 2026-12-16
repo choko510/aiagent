@@ -15,7 +15,6 @@ use client_core::{
     Capabilities, ChannelSummary, ChatMessage, DeliveryStatus, KeysetPageInfo, MessageRole,
     PersonalChatSummary, SpaceSummary, SseEventKind, SseIncomingEvent,
 };
-use client_transport::routes::{ROUTE_MODELS, ROUTE_WATCHES, TransportIdentityEnvelope};
 use client_transport::observe_ws::{
     CreateObservationRequestDto, IssueTakeoverTicketRequestDto, LiveObservationStatusDto,
     ObserveBinaryFrame, ObserveFrameDecoder, RedeemTakeoverTicketRequestDto,
@@ -24,6 +23,7 @@ use client_transport::observe_ws::{
 use client_transport::observe_ws_client::{
     ObserveWsDialConfig, ObserveWsIncoming, ObserveWsPollControl, stream_observe_ws,
 };
+use client_transport::routes::{ROUTE_MODELS, ROUTE_WATCHES, TransportIdentityEnvelope};
 use client_transport::{
     ApprovalDecisionRequest, AttachmentUploadInitRequest, AuthCredentials, AuthSessionDto,
     ChatSseEvent, CreateChannelRequest, CreateNoteRequest, CreatePersonalChatRequest,
@@ -2687,7 +2687,8 @@ fn run_worker_loop(cmd_rx: Receiver<WorkerCommand>, evt_tx: Sender<WorkerEvent>)
                     Ok(sub) => {
                         let subscription_id = sub.subscription_id.clone();
                         let stream_generation = sub.session_generation;
-                        let ws_url = match prod.observe_frames_ws_url(&session_id, &subscription_id) {
+                        let ws_url = match prod.observe_frames_ws_url(&session_id, &subscription_id)
+                        {
                             Ok(u) => u,
                             Err(err) => {
                                 let _ = evt_tx.send(WorkerEvent::ObserveWsDisconnected {
@@ -2718,7 +2719,10 @@ fn run_worker_loop(cmd_rx: Receiver<WorkerCommand>, evt_tx: Sender<WorkerEvent>)
                                     expected_origin: Some(origin),
                                     ..ObserveWsDialConfig::default()
                                 };
-                                let mut decoder = ObserveFrameDecoder::new(client_transport::observe_ws::DEFAULT_MAX_OBSERVE_FRAME_BYTES, 1);
+                                let mut decoder = ObserveFrameDecoder::new(
+                                    client_transport::observe_ws::DEFAULT_MAX_OBSERVE_FRAME_BYTES,
+                                    1,
+                                );
                                 let tx_cb = tx_clone.clone();
                                 let sid_cb = sid_clone.clone();
                                 let ident_cb = identity.clone();
@@ -2886,7 +2890,9 @@ fn run_worker_loop(cmd_rx: Receiver<WorkerCommand>, evt_tx: Sender<WorkerEvent>)
                                     lease_id: Some(redeem_resp.lease_id),
                                     agent_paused: true,
                                     active: true,
-                                    detail: redeem_resp.mode.unwrap_or_else(|| "HUMAN_TAKEOVER".to_owned()),
+                                    detail: redeem_resp
+                                        .mode
+                                        .unwrap_or_else(|| "HUMAN_TAKEOVER".to_owned()),
                                 });
                             }
                             Err(err) => {

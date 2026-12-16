@@ -10,7 +10,6 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
-
 fn sha1_digest(data: &[u8]) -> [u8; 20] {
     let mut h: [u32; 5] = [0x67452301, 0xEFCDAB89, 0x98BADCFE, 0x10325476, 0xC3D2E1F0];
     let bit_len = (data.len() as u64) * 8;
@@ -23,10 +22,15 @@ fn sha1_digest(data: &[u8]) -> [u8; 20] {
     for chunk in msg.chunks_exact(64) {
         let mut w = [0u32; 80];
         for i in 0..16 {
-            w[i] = u32::from_be_bytes([chunk[4*i], chunk[4*i+1], chunk[4*i+2], chunk[4*i+3]]);
+            w[i] = u32::from_be_bytes([
+                chunk[4 * i],
+                chunk[4 * i + 1],
+                chunk[4 * i + 2],
+                chunk[4 * i + 3],
+            ]);
         }
         for i in 16..80 {
-            w[i] = (w[i-3] ^ w[i-8] ^ w[i-14] ^ w[i-16]).rotate_left(1);
+            w[i] = (w[i - 3] ^ w[i - 8] ^ w[i - 14] ^ w[i - 16]).rotate_left(1);
         }
         let (mut a, mut b, mut c, mut d, mut e) = (h[0], h[1], h[2], h[3], h[4]);
         for (i, &wi) in w.iter().enumerate() {
@@ -36,16 +40,27 @@ fn sha1_digest(data: &[u8]) -> [u8; 20] {
                 40..=59 => ((b & c) | (b & d) | (c & d), 0x8F1BBCDCu32),
                 _ => (b ^ c ^ d, 0xCA62C1D6u32),
             };
-            let temp = a.rotate_left(5).wrapping_add(f).wrapping_add(e).wrapping_add(k).wrapping_add(wi);
-            e = d; d = c; c = b.rotate_left(30); b = a; a = temp;
+            let temp = a
+                .rotate_left(5)
+                .wrapping_add(f)
+                .wrapping_add(e)
+                .wrapping_add(k)
+                .wrapping_add(wi);
+            e = d;
+            d = c;
+            c = b.rotate_left(30);
+            b = a;
+            a = temp;
         }
-        h[0] = h[0].wrapping_add(a); h[1] = h[1].wrapping_add(b);
-        h[2] = h[2].wrapping_add(c); h[3] = h[3].wrapping_add(d);
+        h[0] = h[0].wrapping_add(a);
+        h[1] = h[1].wrapping_add(b);
+        h[2] = h[2].wrapping_add(c);
+        h[3] = h[3].wrapping_add(d);
         h[4] = h[4].wrapping_add(e);
     }
     let mut out = [0u8; 20];
     for i in 0..5 {
-        out[4*i..4*i+4].copy_from_slice(&h[i].to_be_bytes());
+        out[4 * i..4 * i + 4].copy_from_slice(&h[i].to_be_bytes());
     }
     out
 }
@@ -60,8 +75,16 @@ fn b64_encode(bytes: &[u8]) -> String {
         let n = (b0 << 16) | (b1 << 8) | b2;
         out.push(T[((n >> 18) & 63) as usize] as char);
         out.push(T[((n >> 12) & 63) as usize] as char);
-        out.push(if chunk.len() > 1 { T[((n >> 6) & 63) as usize] as char } else { '=' });
-        out.push(if chunk.len() > 2 { T[(n & 63) as usize] as char } else { '=' });
+        out.push(if chunk.len() > 1 {
+            T[((n >> 6) & 63) as usize] as char
+        } else {
+            '='
+        });
+        out.push(if chunk.len() > 2 {
+            T[(n & 63) as usize] as char
+        } else {
+            '='
+        });
     }
     out
 }
@@ -71,7 +94,9 @@ fn serve_ws_single_binary_frame(stream: &mut std::net::TcpStream, req_str: &str,
         .lines()
         .find_map(|l| {
             let (k, v) = l.split_once(':')?;
-            k.trim().eq_ignore_ascii_case("sec-websocket-key").then(|| v.trim())
+            k.trim()
+                .eq_ignore_ascii_case("sec-websocket-key")
+                .then(|| v.trim())
         })
         .unwrap_or("");
     let accept_src = format!("{key}258EAFA5-E914-47DA-95CA-C5AB0DC85B11");
@@ -129,7 +154,8 @@ fn spawn_ios_observe_backend() -> (String, Arc<AtomicBool>, thread::JoinHandle<(
                         let rn = stream.read(&mut read_buf).unwrap_or(0);
                         let full_req = String::from_utf8_lossy(&read_buf[..rn]);
                         let meta_json = r#"{"type":"frame","sessionId":"sess-ios-1","subscriptionId":"sub-ios-1","tabId":"tab-1","frameSeq":1,"capturedAt":"2026-12-15T00:00:00Z","width":2,"height":2,"mimeType":"image/jpeg","sessionGeneration":1,"pageGeneration":1,"privacyBlocked":false,"revocationEpoch":1}"#;
-                        let payload = encode_binary_observe_frame(meta_json, &[0xFF, 0xD8, 0xFF, 0xD9]);
+                        let payload =
+                            encode_binary_observe_frame(meta_json, &[0xFF, 0xD8, 0xFF, 0xD9]);
                         serve_ws_single_binary_frame(&mut stream, &full_req, &payload);
                         continue;
                     }
@@ -144,26 +170,45 @@ fn spawn_ios_observe_backend() -> (String, Arc<AtomicBool>, thread::JoinHandle<(
                             "200 OK",
                             r#"{"authenticated":true,"authMode":"bearer","userId":"u-ios","accountId":"acct-ios","tenantId":"t-ios","workspaceId":"ws-ios","revocationEpoch":1,"capabilities":{"browserObserve":true,"studioWasm":false}}"#,
                         )
-                    } else if first_line.starts_with("GET /v1/browser/sessions/sess-ios-1/live-observation") {
+                    } else if first_line
+                        .starts_with("GET /v1/browser/sessions/sess-ios-1/live-observation")
+                    {
                         (
                             "200 OK",
                             r#"{"sessionId":"sess-ios-1","observationAvailable":true,"activeSubscriptions":0,"maxFps":2,"supportedFormats":["jpeg"],"takeoverSupported":true}"#,
                         )
-                    } else if first_line.starts_with("POST /v1/browser/sessions/sess-ios-1/observations ") {
+                    } else if first_line
+                        .starts_with("POST /v1/browser/sessions/sess-ios-1/observations ")
+                    {
                         (
                             "201 Created",
                             r#"{"schemaVersion":"browser-observe-v1","subscriptionId":"sub-ios-1","sessionId":"sess-ios-1","tabId":"tab-1","sessionGeneration":1,"pageGeneration":1,"wsPath":"/v1/browser/sessions/sess-ios-1/observations/sub-ios-1/frames","ticket":"ticket-ios-1","expiresAt":"2026-12-15T01:00:00Z","transport":"websocket","subprotocol":"aiagent-observe-v1","observeOnly":true}"#,
                         )
                     } else if first_line.contains("/tab ") {
-                        ("200 OK", r#"{"subscriptionId":"sub-ios-1","sessionId":"sess-ios-1","tabId":"tab-2","pageGeneration":2}"#)
+                        (
+                            "200 OK",
+                            r#"{"subscriptionId":"sub-ios-1","sessionId":"sess-ios-1","tabId":"tab-2","pageGeneration":2}"#,
+                        )
                     } else if first_line.contains("/takeover/ticket ") {
-                        ("200 OK", r#"{"ticketId":"tid-1","ticket":"tk-ios-1","sessionId":"sess-ios-1","expiresAt":"2026-12-15T01:00:00Z"}"#)
+                        (
+                            "200 OK",
+                            r#"{"ticketId":"tid-1","ticket":"tk-ios-1","sessionId":"sess-ios-1","expiresAt":"2026-12-15T01:00:00Z"}"#,
+                        )
                     } else if first_line.contains("/takeover/redeem ") {
-                        ("200 OK", r#"{"leaseId":"lease-ios-1","sessionId":"sess-ios-1","mode":"HUMAN_TAKEOVER","generation":2}"#)
+                        (
+                            "200 OK",
+                            r#"{"leaseId":"lease-ios-1","sessionId":"sess-ios-1","mode":"HUMAN_TAKEOVER","generation":2}"#,
+                        )
                     } else if first_line.contains("/takeover/input ") {
-                        ("200 OK", r#"{"accepted":true,"status":"FORWARDED","leaseId":"lease-ios-1","kind":"click","inputCount":1,"masked":false,"agentPaused":true}"#)
+                        (
+                            "200 OK",
+                            r#"{"accepted":true,"status":"FORWARDED","leaseId":"lease-ios-1","kind":"click","inputCount":1,"masked":false,"agentPaused":true}"#,
+                        )
                     } else if first_line.contains("/takeover/handback ") {
-                        ("200 OK", r#"{"leaseId":"lease-ios-1","mode":"AGENT","generation":3,"state":"IDLE"}"#)
+                        (
+                            "200 OK",
+                            r#"{"leaseId":"lease-ios-1","mode":"AGENT","generation":3,"state":"IDLE"}"#,
+                        )
                     } else if first_line.contains("/close ") {
                         ("200 OK", r#"{"closed":true}"#)
                     } else {
@@ -186,7 +231,6 @@ fn spawn_ios_observe_backend() -> (String, Arc<AtomicBool>, thread::JoinHandle<(
 
     (format!("http://{addr}"), stop, handle)
 }
-
 
 fn dispatch(session: &mut IosSession, action: IosAction) -> client_app_ios::IosDispatchResponse {
     let json = serde_json::to_string(&action).unwrap();
@@ -224,23 +268,32 @@ fn ios_observe_ws_takeover_and_background_wipe_e2e() {
     assert!(session.app.browser_observe.production_hard_off);
 
     // 2. Login with token
-    let login = dispatch(&mut session, IosAction::LoginWithToken {
-        token: "ios-token".to_string(),
-    });
+    let login = dispatch(
+        &mut session,
+        IosAction::LoginWithToken {
+            token: "ios-token".to_string(),
+        },
+    );
     assert!(login.ok);
     poll_until(&mut session, Duration::from_secs(5), |s| {
         matches!(s.app.session.status, client_core::AuthStatus::Authenticated)
     });
 
     // 3. ObserveStart -> verifies server capability, creates subscription, connects real WS, receives binary frame
-    let start_resp = dispatch(&mut session, IosAction::ObserveStart {
-        session_id: "sess-ios-1".to_string(),
-    });
+    let start_resp = dispatch(
+        &mut session,
+        IosAction::ObserveStart {
+            session_id: "sess-ios-1".to_string(),
+        },
+    );
     assert!(start_resp.ok, "ObserveStart failed: {:?}", start_resp.error);
     poll_until(&mut session, Duration::from_secs(5), |s| {
         s.app.browser_observe.has_frame() && !s.app.browser_observe.production_hard_off
     });
-    assert_eq!(session.app.browser_observe.frame_bytes(), &[0xFF, 0xD8, 0xFF, 0xD9]);
+    assert_eq!(
+        session.app.browser_observe.frame_bytes(),
+        &[0xFF, 0xD8, 0xFF, 0xD9]
+    );
 
     // 4. SwitchTab + TakeoverStart + TakeoverInput + TakeoverHandback
     assert!(
@@ -249,8 +302,9 @@ fn ios_observe_ws_takeover_and_background_wipe_e2e() {
             IosAction::ObserveSwitchTab {
                 session_id: "sess-ios-1".to_string(),
                 tab_id: "tab-2".to_string(),
-            })
-            .ok
+            }
+        )
+        .ok
     );
     assert!(
         dispatch(
@@ -258,8 +312,9 @@ fn ios_observe_ws_takeover_and_background_wipe_e2e() {
             IosAction::ObserveTakeoverStart {
                 session_id: "sess-ios-1".to_string(),
                 reason: Some("NEEDS_LOGIN".to_string()),
-            })
-            .ok
+            }
+        )
+        .ok
     );
     poll_until(&mut session, Duration::from_secs(5), |s| {
         s.app.browser_observe.takeover.is_active()
@@ -277,16 +332,18 @@ fn ios_observe_ws_takeover_and_background_wipe_e2e() {
                 delta_x: None,
                 delta_y: None,
                 url: None,
-            })
-            .ok
+            }
+        )
+        .ok
     );
     assert!(
         dispatch(
             &mut session,
             IosAction::ObserveTakeoverHandback {
                 session_id: "sess-ios-1".to_string(),
-            })
-            .ok
+            }
+        )
+        .ok
     );
     poll_until(&mut session, Duration::from_secs(5), |s| {
         !s.app.browser_observe.takeover.is_active()

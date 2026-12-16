@@ -310,6 +310,7 @@ fn spec_gap_0084_browser_observe_and_takeover_http_roundtrip_and_webp_decode() {
             200,
             serde_json::to_vec(&serde_json::json!({
                 "schemaVersion": "1.0",
+                "accepted": true,
                 "status": "APPLIED",
                 "sequence": 1,
                 "deduplicated": false,
@@ -331,10 +332,11 @@ fn spec_gap_0084_browser_observe_and_takeover_http_roundtrip_and_webp_decode() {
         ("GET", p) if p.ends_with("/takeover/status") => (
             200,
             serde_json::to_vec(&serde_json::json!({
-                "schemaVersion": "1.0",
+                "schemaVersion": "browser-takeover-v1",
                 "sessionId": sess_id,
-                "active": false,
+                "agentPaused": false,
                 "mode": "AGENT",
+                "state": "IDLE",
                 "generation": 3
             }))
             .unwrap(),
@@ -424,7 +426,7 @@ fn spec_gap_0084_browser_observe_and_takeover_http_roundtrip_and_webp_decode() {
             },
         )
         .unwrap();
-    assert_eq!(input_resp.status.as_deref(), Some("APPLIED"));
+    assert_eq!(input_resp.status.as_str(), "APPLIED");
 
     let handback = client
         .handback_takeover_control(
@@ -438,7 +440,7 @@ fn spec_gap_0084_browser_observe_and_takeover_http_roundtrip_and_webp_decode() {
     assert_eq!(handback.generation, 3);
 
     let tk_status = client.get_takeover_status(sess_id).unwrap();
-    assert!(!tk_status.active);
+    assert!(!tk_status.is_human_takeover_active());
 
     let seen = handle.join().unwrap();
     assert_eq!(seen.len(), 11);

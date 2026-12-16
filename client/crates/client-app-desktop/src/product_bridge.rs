@@ -75,7 +75,10 @@ pub struct PersistedDesktopUiState {
 /// Returns `(store, ephemeral_warning)`. On Windows, OS Credential Manager/DPAPI initialization
 /// failures are never silently hidden: `store` is `None` (ephemeral in-memory session only,
 /// never plaintext disk fallback) and `ephemeral_warning` carries the diagnostic reason.
-pub fn desktop_platform_secret_store_checked() -> (Option<Arc<dyn client_transport::SecretStore>>, Option<String>) {
+pub fn desktop_platform_secret_store_checked() -> (
+    Option<Arc<dyn client_transport::SecretStore>>,
+    Option<String>,
+) {
     #[cfg(target_os = "windows")]
     {
         match crate::windows_secret_store::create_windows_secret_store() {
@@ -1063,16 +1066,18 @@ fn run_worker_loop(
     let mut v2_client: Option<Arc<CustomizationV2HttpClient>> = None;
     let mut active_sse_cancel: Option<Arc<AtomicBool>> = None;
     let mut active_observe_ws_cancel: Option<Arc<AtomicBool>> = None;
-    let mut active_observe_cmd_tx: Option<mpsc::Sender<client_transport::ObserveClientCommand>> = None;
+    let mut active_observe_cmd_tx: Option<mpsc::Sender<client_transport::ObserveClientCommand>> =
+        None;
     let mut active_profile_id: Option<String> = None;
     let mut observe_lifecycle = client_runtime::observe::ObserveSubscriptionLifecycle::new(0, 0);
-    let cancel_observe_stream = |cancel_slot: &mut Option<Arc<AtomicBool>>,
-                                 cmd_slot: &mut Option<mpsc::Sender<client_transport::ObserveClientCommand>>| {
-        if let Some(cancel) = cancel_slot.take() {
-            cancel.store(true, Ordering::SeqCst);
-        }
-        *cmd_slot = None;
-    };
+    let cancel_observe_stream =
+        |cancel_slot: &mut Option<Arc<AtomicBool>>,
+         cmd_slot: &mut Option<mpsc::Sender<client_transport::ObserveClientCommand>>| {
+            if let Some(cancel) = cancel_slot.take() {
+                cancel.store(true, Ordering::SeqCst);
+            }
+            *cmd_slot = None;
+        };
 
     while let Ok(cmd) = cmd_rx.recv() {
         let pending_revoke_epoch = event_tx.take_revoked_epoch();
@@ -1151,7 +1156,10 @@ fn run_worker_loop(
                         }
                         let effective_v2_creds = c.current_credentials();
                         v2_client = CustomizationV2HttpClient::new(
-                            ProductClientConfig::new(c.origin().clone(), effective_v2_creds.clone()),
+                            ProductClientConfig::new(
+                                c.origin().clone(),
+                                effective_v2_creds.clone(),
+                            ),
                             effective_v2_creds,
                         )
                         .ok()
@@ -2567,9 +2575,8 @@ fn run_worker_loop(
                             active_profile_id.as_deref(),
                         )
                     {
-                        logout_server_warning = Some(format!(
-                            "OS credential store purge returned error: {err}"
-                        ));
+                        logout_server_warning =
+                            Some(format!("OS credential store purge returned error: {err}"));
                     }
                     rotate_bridge_identity(&active_identity, String::new());
                 }
@@ -2620,7 +2627,10 @@ fn run_worker_loop(
                         active_profile_id = profile_id;
                         rotate_bridge_identity(&active_identity, c.origin().origin().to_owned());
                         observe_lifecycle.on_session_epoch_changed(session_epoch);
-                        cancel_observe_stream(&mut active_observe_ws_cancel, &mut active_observe_cmd_tx);
+                        cancel_observe_stream(
+                            &mut active_observe_ws_cancel,
+                            &mut active_observe_cmd_tx,
+                        );
                         let restored_res = match c.restore_credentials_from_store() {
                             Ok(true) => Ok(true),
                             Ok(false) if active_profile_id.is_some() => {
@@ -2629,10 +2639,14 @@ fn run_worker_loop(
                                     c.origin().clone(),
                                     AuthCredentials::None,
                                 );
-                                legacy_cfg.redirect_policy = client_transport::RedirectPolicy::Forbid;
-                                if let Ok(legacy_client) =
-                                    ProductClient::with_secret_store(legacy_cfg, secret_store.clone())
-                                    && legacy_client.restore_credentials_from_store().unwrap_or(false)
+                                legacy_cfg.redirect_policy =
+                                    client_transport::RedirectPolicy::Forbid;
+                                if let Ok(legacy_client) = ProductClient::with_secret_store(
+                                    legacy_cfg,
+                                    secret_store.clone(),
+                                ) && legacy_client
+                                    .restore_credentials_from_store()
+                                    .unwrap_or(false)
                                 {
                                     let migrated = legacy_client.current_credentials();
                                     let _ = c.set_credentials(migrated);
@@ -2647,7 +2661,10 @@ fn run_worker_loop(
                             Ok(true) => {
                                 let restored_creds = c.current_credentials();
                                 v2_client = CustomizationV2HttpClient::new(
-                                    ProductClientConfig::new(c.origin().clone(), restored_creds.clone()),
+                                    ProductClientConfig::new(
+                                        c.origin().clone(),
+                                        restored_creds.clone(),
+                                    ),
                                     restored_creds,
                                 )
                                 .ok()
@@ -2750,7 +2767,10 @@ fn run_worker_loop(
                     secret_store.clone(),
                 ) {
                     Ok(mut c) => {
-                        cancel_observe_stream(&mut active_observe_ws_cancel, &mut active_observe_cmd_tx);
+                        cancel_observe_stream(
+                            &mut active_observe_ws_cancel,
+                            &mut active_observe_cmd_tx,
+                        );
                         if let Some(ref pid) = profile_id {
                             let mut cfg =
                                 ProductClientConfig::new(c.origin().clone(), AuthCredentials::None)
@@ -2768,7 +2788,10 @@ fn run_worker_loop(
                         let effective_creds = c.current_credentials();
                         v2_client = if restored {
                             CustomizationV2HttpClient::new(
-                                ProductClientConfig::new(c.origin().clone(), effective_creds.clone()),
+                                ProductClientConfig::new(
+                                    c.origin().clone(),
+                                    effective_creds.clone(),
+                                ),
                                 effective_creds,
                             )
                             .ok()
@@ -2873,9 +2896,13 @@ fn run_worker_loop(
                         idempotency_key.as_deref(),
                     ) {
                         Ok(req) => {
-                            cancel_observe_stream(&mut active_observe_ws_cancel, &mut active_observe_cmd_tx);
+                            cancel_observe_stream(
+                                &mut active_observe_ws_cancel,
+                                &mut active_observe_cmd_tx,
+                            );
                             let ws_cancel = Arc::new(AtomicBool::new(false));
-                            let (ws_cmd_tx, ws_cmd_rx) = mpsc::channel::<client_transport::ObserveClientCommand>();
+                            let (ws_cmd_tx, ws_cmd_rx) =
+                                mpsc::channel::<client_transport::ObserveClientCommand>();
                             active_observe_ws_cancel = Some(Arc::clone(&ws_cancel));
                             active_observe_cmd_tx = Some(ws_cmd_tx);
 
@@ -3004,7 +3031,10 @@ fn run_worker_loop(
                     let _ = tx.send(command);
                 }
                 if command == client_transport::ObserveClientCommand::Close {
-                    cancel_observe_stream(&mut active_observe_ws_cancel, &mut active_observe_cmd_tx);
+                    cancel_observe_stream(
+                        &mut active_observe_ws_cancel,
+                        &mut active_observe_cmd_tx,
+                    );
                 }
             }
             BridgeCommand::ObserveReconnect { session_epoch } => {
@@ -3015,7 +3045,10 @@ fn run_worker_loop(
                     let policy = client_runtime::observe::ObserveReconnectPolicy::default();
                     match observe_lifecycle.prepare_reconnect(c, session_epoch, &policy) {
                         Ok(Some((_delay, req))) => {
-                            cancel_observe_stream(&mut active_observe_ws_cancel, &mut active_observe_cmd_tx);
+                            cancel_observe_stream(
+                                &mut active_observe_ws_cancel,
+                                &mut active_observe_cmd_tx,
+                            );
                             send_observe(ObserveBridgeEvent::SubscriptionStarted {
                                 session_epoch,
                                 session_id: req.session_id,
@@ -3027,7 +3060,10 @@ fn run_worker_loop(
                         Ok(None) => {
                             send_observe(ObserveBridgeEvent::WsDisconnected {
                                 session_epoch,
-                                session_id: observe_lifecycle.session_id.clone().unwrap_or_default(),
+                                session_id: observe_lifecycle
+                                    .session_id
+                                    .clone()
+                                    .unwrap_or_default(),
                                 reason: "RECONNECT_BOUND_OR_FENCED".to_string(),
                             });
                         }

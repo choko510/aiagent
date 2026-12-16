@@ -10,9 +10,9 @@
 
 #![cfg(feature = "allow-loopback-http")]
 
+use client_app_desktop::observe_panel::ImageDecodeLimits;
 use client_app_desktop::observe_panel::{ObservePanelState, decode_frame_to_color_image};
 use client_app_desktop::product_bridge::{BridgeCommand, BridgeEvent, ProductBridge};
-use client_app_desktop::observe_panel::ImageDecodeLimits;
 use client_transport::observe_ws::{LiveObservationStatusDto, ObserveFrameMeta};
 use client_transport::{MemorySecretStore, SecretStore};
 use std::io::{Read, Write};
@@ -59,7 +59,9 @@ impl MockDesktopBackend {
                         let req = String::from_utf8_lossy(&buf[..n]);
                         let first_line = req.lines().next().unwrap_or("");
                         let has_bearer = req.lines().any(|l| {
-                            l.eq_ignore_ascii_case(&format!("authorization: bearer {expected_token}"))
+                            l.eq_ignore_ascii_case(&format!(
+                                "authorization: bearer {expected_token}"
+                            ))
                         });
 
                         let (status, body) = if first_line.starts_with("POST /v1/auth/session ")
@@ -182,10 +184,8 @@ fn desktop_auth_restart_restore_403_401_and_logout_e2e() {
 
     // 1. First process: ConnectAndSync persists credentials in shared SecretStore.
     {
-        let bridge = ProductBridge::spawn_with_secret_store(
-            ctx.clone(),
-            Some(Arc::clone(&shared_store)),
-        );
+        let bridge =
+            ProductBridge::spawn_with_secret_store(ctx.clone(), Some(Arc::clone(&shared_store)));
         bridge.send(BridgeCommand::ConnectAndSync {
             session_epoch: 1,
             server_url: backend.origin.clone(),
@@ -200,10 +200,8 @@ fn desktop_auth_restart_restore_403_401_and_logout_e2e() {
     }
 
     // 2. Simulated process restart: new bridge sharing the same SecretStore runs RestoreSession.
-    let bridge2 = ProductBridge::spawn_with_secret_store(
-        ctx.clone(),
-        Some(Arc::clone(&shared_store)),
-    );
+    let bridge2 =
+        ProductBridge::spawn_with_secret_store(ctx.clone(), Some(Arc::clone(&shared_store)));
     bridge2.send(BridgeCommand::RestoreSession {
         session_epoch: 2,
         server_url: backend.origin.clone(),

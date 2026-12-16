@@ -7,8 +7,7 @@ use client_transport::{
     ObserveStatusMessage, TransportError,
 };
 use egui::{
-    ColorImage, CornerRadius, Frame, Margin, RichText, Stroke, TextureHandle,
-    TextureOptions,
+    ColorImage, CornerRadius, Frame, Margin, RichText, Stroke, TextureHandle, TextureOptions,
 };
 use serde::{Deserialize, Serialize};
 use std::fmt;
@@ -529,15 +528,16 @@ pub fn decode_frame_to_color_image(
     };
     client_render_egui::decode_browser_frame_bytes(image_bytes, declared_mime, shared_limits)
         .map_err(|err| match err {
-            client_render_egui::ArtifactImageError::PayloadTooLarge { byte_len, max_bytes } => {
-                ObservePanelError::FrameTooLarge {
-                    len: byte_len,
-                    max: max_bytes,
-                }
-            }
-            client_render_egui::ArtifactImageError::DimensionsOutOfBounds { width, height, .. } => {
-                ObservePanelError::InvalidImageDimensions { width, height }
-            }
+            client_render_egui::ArtifactImageError::PayloadTooLarge {
+                byte_len,
+                max_bytes,
+            } => ObservePanelError::FrameTooLarge {
+                len: byte_len,
+                max: max_bytes,
+            },
+            client_render_egui::ArtifactImageError::DimensionsOutOfBounds {
+                width, height, ..
+            } => ObservePanelError::InvalidImageDimensions { width, height },
             other => ObservePanelError::UnsupportedOrCorruptImage(other.to_string()),
         })
 }

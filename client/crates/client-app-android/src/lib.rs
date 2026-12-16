@@ -31,7 +31,8 @@ use crate::worker::{
 };
 use client_core::{
     Action, AppState, ApprovalStatus, AttachmentDraft, AttachmentUploadStatus, AuthStatus, Effect,
-    ObserveFrameMeta, ObserveFreshness, PrimarySection, RightPanel, SecretString, TakeoverTrustedState, reduce,
+    ObserveFrameMeta, ObserveFreshness, PrimarySection, RightPanel, SecretString,
+    TakeoverTrustedState, reduce,
 };
 use client_mobile_shell::MobilePlatform;
 use client_mobile_shell::customization_v2::MobileCustomizationV2State;
@@ -3391,10 +3392,7 @@ impl AndroidAppSession {
                     }
                     summaries.push(AndroidPolledEventSummary {
                         kind: "observe_status_loaded".to_owned(),
-                        detail: Some(format!(
-                            "available={}",
-                            status.observation_available
-                        )),
+                        detail: Some(format!("available={}", status.observation_available)),
                         outcome_unknown: false,
                     });
                 }

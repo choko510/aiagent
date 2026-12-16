@@ -804,7 +804,6 @@ impl ObserveSubscriptionLifecycle {
     }
 }
 
-
 /// Streams Browser Live Observation frames over production TLS WebSocket (`wss://`, or loopback
 /// `ws://` when `allow-loopback-http` is enabled) via `client_transport::observe_ws_client`.
 #[cfg(not(target_arch = "wasm32"))]
