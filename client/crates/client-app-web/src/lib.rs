@@ -1562,7 +1562,7 @@ impl WebAppController {
              </div>\
              <form id=\"v8-studio-generate-form\" class=\"v8-studio-generate-form v8-inline-form\">\
                <select id=\"v8-studio-kind\" aria-label=\"パッケージ種別\">\
-                 <option value=\"client-theme\">テーマ（client-theme）</option>\
+                 <option value=\"client-theme\">Tier 1 · テーマ（client-theme）</option>\
                  <option value=\"client-ui\">UI拡張（client-ui）</option>\
                  <option value=\"ephemeral-reply\">一時応答UI（ephemeral-reply）</option>\
                </select>\
@@ -2038,7 +2038,7 @@ impl WebAppController {
                     "<section id=\"v8-observe-panel\" aria-label=\"ブラウザライブ閲覧\" data-status=\"{status_label}\" data-has-frame=\"{}\">\
                      <div class=\"v8-sidelabel\">ブラウザライブ閲覧（閲覧専用）</div>\
                      <div class=\"v8-runrow\">\
-                       <b>{status_ja}</b>\
+                       <b>{status_ja}（{status_label}）</b>\
                        <small>セッション: {} · タスク: {}</small>\
                      </div>\
                      </section>",
