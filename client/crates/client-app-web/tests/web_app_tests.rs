@@ -297,7 +297,7 @@ fn v8_dom_projection_covers_all_sections_trusted_shell_and_aria() {
         },
     });
     let space_html = ctrl.render_app_shell_html();
-    assert!(space_html.contains("Space: dev / #general"));
+    assert!(space_html.contains("id=\"v8-title\"") && space_html.contains("general"));
     assert!(space_html.contains("release-report.txt"));
     assert!(space_html.contains("role=\"tablist\""));
     assert!(space_html.contains("role=\"tabpanel\""));

@@ -15,6 +15,7 @@ pub mod browser_executor;
 pub mod cui_t18_guard;
 pub mod customization_v2_ui;
 pub mod dom_patch;
+pub mod icons;
 pub mod workspace;
 pub mod workspace_contracts;
 pub mod workspace_hub;
@@ -28,10 +29,11 @@ use crate::dom_patch::{
     DelegatedEventRegistry, DomAttributesSnapshot, DomPatchPlan, DomPatchRegion, DomPatchTracker,
     DomShellSnapshot, render_skeleton_html,
 };
+use crate::icons::icon;
 use client_core::{
     Action, AppState, ApprovalStatus, AuthMode, AuthStatus, Capabilities, ChatMessage,
     ComposerPlacement, DeliveryStatus, Effect, MessageRole, ObserveFreshness, PrimarySection,
-    RightPanel, StudioPackageKind, TakeoverTrustedState, VirtualWindow, reduce,
+    RightPanel, TakeoverTrustedState, VirtualWindow, reduce,
 };
 use client_theme::{ThemeSnapshot, builtin_dark, builtin_light, parse_and_validate_theme};
 use client_transport::WatchDto;
@@ -154,9 +156,9 @@ impl WebThemePreset {
     #[must_use]
     pub const fn label(self) -> &'static str {
         match self {
-            Self::Dark => "Dark",
-            Self::Light => "Light",
-            Self::WarmLight => "Warm Light",
+            Self::Dark => "ダーク",
+            Self::Light => "ライト",
+            Self::WarmLight => "ウォームライト",
         }
     }
 
@@ -1179,16 +1181,18 @@ impl WebAppController {
             ""
         };
         let err_text = self.login_error.as_deref().unwrap_or("");
+        let ico_spark = icon("spark");
         format!(
             "<section id=\"v8-login-view\" class=\"v8-login-view\" aria-label=\"ログイン\"{hidden_attr}>\
               <div class=\"v8-login-card\">\
-                <h1 class=\"v8-login-title\">Spaces V8</h1>\
+                <div class=\"v8-welcome-logo\">{ico_spark}</div>\
+                <h1 class=\"v8-login-title\">aiagent</h1>\
                 <p id=\"v8-login-status\" class=\"v8-login-status\" role=\"status\" aria-live=\"polite\">{}</p>\
                 <form id=\"v8-login-form\" class=\"v8-login-form\" autocomplete=\"off\">\
                   <label class=\"v8-login-label\" for=\"v8-login-token\">アクセストークン</label>\
                   <input id=\"v8-login-token\" name=\"token\" type=\"password\" class=\"v8-login-input\" placeholder=\"認証トークンを入力\" required />\
                   <p id=\"v8-login-error\" class=\"v8-login-error\" role=\"alert\" aria-live=\"assertive\">{}</p>\
-                  <button id=\"btn-login-submit\" type=\"submit\" class=\"v8-btn-primary\">ログイン</button>\
+                  <button id=\"btn-login-submit\" type=\"submit\" class=\"v8-btn-primary v8-login-submit\">ログイン</button>\
                 </form>\
               </div>\
             </section>",
@@ -1209,10 +1213,10 @@ impl WebAppController {
                 PrimarySection::Space { space_id, .. } if space_id == &space.space_id
             );
             let monogram: String = space.name.chars().take(2).collect();
+            let safe_name = escape_html(&space.name);
             buf.push_str(&format!(
-                "<button type=\"button\" class=\"v8-rail-btn v8-space-btn\" data-space-id=\"{}\" aria-label=\"スペース: {}\" aria-current=\"{}\">{}</button>",
+                "<button type=\"button\" class=\"v8-rail-btn v8-space-btn\" data-space-id=\"{}\" title=\"{safe_name}\" aria-label=\"スペース: {safe_name}\" aria-current=\"{}\"><span>{}</span></button>",
                 escape_html(&space.space_id),
-                escape_html(&space.name),
                 if selected { "page" } else { "false" },
                 escape_html(&monogram),
             ));
@@ -1223,6 +1227,10 @@ impl WebAppController {
     #[must_use]
     pub fn render_history_list_items_html(&self) -> String {
         let q = self.flyout_search_query.trim().to_ascii_lowercase();
+        let active_chat_id = match &self.state.navigation.section {
+            PrimarySection::PersonalChat { chat_id, .. } => Some(chat_id.as_str()),
+            _ => None,
+        };
         let mut chats: Vec<&client_core::PersonalChatSummary> = self
             .state
             .navigation
@@ -1232,60 +1240,71 @@ impl WebAppController {
             .filter(|c| q.is_empty() || c.title.to_ascii_lowercase().contains(&q))
             .collect();
         chats.sort_by_key(|a| std::cmp::Reverse(a.pinned));
+        let ico_chat = icon("chat");
+        let ico_pin = icon("pin");
         let mut buf = String::new();
         for chat in chats {
             let cid = escape_html(&chat.chat_id);
             let title = escape_html(&chat.title);
-            let pin_label = if chat.pinned { "Unpin" } else { "Pin" };
+            let is_selected = active_chat_id == Some(chat.chat_id.as_str());
+            let pin_label = if chat.pinned {
+                "ピン解除"
+            } else {
+                "ピン留め"
+            };
             let arch_label = if chat.archived {
-                "Unarchive"
+                "元に戻す"
             } else {
-                "Archive"
+                "アーカイブ"
             };
-            let pin_badge = if chat.pinned {
-                " <span class=\"v8-badge\">pinned</span>"
-            } else {
-                ""
-            };
-            let rename_ctrl = if self.renaming_chat_id.as_deref() == Some(chat.chat_id.as_str()) {
+            let row_ico = if chat.pinned { &ico_pin } else { &ico_chat };
+            let editing_this = self.renaming_chat_id.as_deref() == Some(chat.chat_id.as_str());
+            let deleting_this =
+                self.confirm_delete_chat_id.as_deref() == Some(chat.chat_id.as_str());
+            let rename_ctrl = if editing_this {
                 format!(
-                    "<form class=\"v8-inline-form\" data-chat-rename-form=\"{cid}\">\
-                      <input type=\"text\" class=\"v8-chat-rename-input\" id=\"v8-chat-rename-input-{cid}\" value=\"{title}\" aria-label=\"Rename chat\" />\
-                      <button type=\"submit\" class=\"v8-btn-primary\">Save</button>\
+                    "<form class=\"v8-inline-form v8-history-rename-form\" data-chat-rename-form=\"{cid}\">\
+                      <input type=\"text\" class=\"v8-chat-rename-input v8-inline-input\" id=\"v8-chat-rename-input-{cid}\" value=\"{title}\" aria-label=\"チャット名を変更\" />\
+                      <button type=\"submit\" class=\"v8-smallbtn primary\">保存</button>\
                     </form>"
                 )
             } else {
                 format!(
-                    "<button type=\"button\" class=\"v8-btn\" data-chat-action=\"rename_open\" data-target-chat-id=\"{cid}\">Rename</button>"
+                    "<button type=\"button\" class=\"v8-mini-btn\" data-chat-action=\"rename_open\" data-target-chat-id=\"{cid}\">名前変更</button>"
                 )
             };
-            let del_ctrl = if self.confirm_delete_chat_id.as_deref() == Some(chat.chat_id.as_str())
-            {
+            let del_ctrl = if deleting_this {
                 format!(
-                    "<button type=\"button\" class=\"v8-btn-danger\" data-chat-action=\"delete_confirm\" data-target-chat-id=\"{cid}\">Confirm Delete</button>\
-                     <button type=\"button\" class=\"v8-btn\" data-chat-action=\"delete_cancel\" data-target-chat-id=\"{cid}\">Cancel</button>"
+                    "<button type=\"button\" class=\"v8-mini-btn danger\" data-chat-action=\"delete_confirm\" data-target-chat-id=\"{cid}\">削除を実行</button>\
+                     <button type=\"button\" class=\"v8-mini-btn\" data-chat-action=\"delete_cancel\" data-target-chat-id=\"{cid}\">キャンセル</button>"
                 )
             } else {
                 format!(
-                    "<button type=\"button\" class=\"v8-btn\" data-chat-action=\"delete_open\" data-target-chat-id=\"{cid}\">Delete</button>"
+                    "<button type=\"button\" class=\"v8-mini-btn danger\" data-chat-action=\"delete_open\" data-target-chat-id=\"{cid}\">削除</button>"
                 )
             };
+            let open_cls = if editing_this || deleting_this {
+                " v8-history-row-open"
+            } else {
+                ""
+            };
             buf.push_str(&format!(
-                "<li class=\"v8-history-row\" data-history-chat-id=\"{cid}\" data-pinned=\"{}\" data-archived=\"{}\">\
-                  <button type=\"button\" class=\"v8-history-item\" data-chat-id=\"{cid}\">{title}{pin_badge}</button>\
+                "<li class=\"v8-history-row{open_cls}\" data-history-chat-id=\"{cid}\" data-pinned=\"{}\" data-archived=\"{}\">\
+                  <button type=\"button\" class=\"v8-history-item\" data-chat-id=\"{cid}\" aria-current=\"{}\">{row_ico}<span>{title}</span></button>\
                   <div class=\"v8-history-actions\">\
-                    <button type=\"button\" class=\"v8-btn\" data-chat-action=\"toggle_pin\" data-target-chat-id=\"{cid}\">{pin_label}</button>\
+                    <button type=\"button\" class=\"v8-mini-btn\" data-chat-action=\"toggle_pin\" data-target-chat-id=\"{cid}\">{pin_label}</button>\
                     {rename_ctrl}\
-                    <button type=\"button\" class=\"v8-btn\" data-chat-action=\"toggle_archive\" data-target-chat-id=\"{cid}\">{arch_label}</button>\
+                    <button type=\"button\" class=\"v8-mini-btn\" data-chat-action=\"toggle_archive\" data-target-chat-id=\"{cid}\">{arch_label}</button>\
                     {del_ctrl}\
                   </div>\
                  </li>",
                 chat.pinned,
                 chat.archived,
+                if is_selected { "page" } else { "false" },
             ));
         }
         if buf.is_empty() {
-            buf.push_str("<li class=\"v8-empty-state\">チャット履歴はありません</li>");
+            buf.push_str("<li class=\"v8-empty-state\">まだ会話はありません。</li>");
         }
         buf
     }
@@ -1304,11 +1323,26 @@ impl WebAppController {
     }
 
     #[must_use]
+    pub fn active_space_name(&self) -> String {
+        self.active_space_id_opt()
+            .and_then(|sid| {
+                self.state
+                    .navigation
+                    .spaces
+                    .iter()
+                    .find(|s| s.space_id == sid)
+                    .map(|s| s.name.clone())
+            })
+            .unwrap_or_else(|| "スペース".to_owned())
+    }
+
+    #[must_use]
     pub fn render_channel_list_items_html(&self) -> String {
         let active_channel = match &self.state.navigation.section {
             PrimarySection::Space { channel_id, .. } => channel_id.as_deref(),
             _ => None,
         };
+        let ico_hash = icon("hash");
         let mut buf = String::new();
         if let Some(space_id) = self.active_space_id_opt()
             && let Some(channels) = self.state.navigation.channels_by_space.get(space_id)
@@ -1319,7 +1353,7 @@ impl WebAppController {
                 }
                 let selected = active_channel == Some(ch.channel_id.as_str());
                 buf.push_str(&format!(
-                    "<li><button type=\"button\" class=\"v8-channel-btn\" data-space-id=\"{}\" data-channel-id=\"{}\" aria-current=\"{}\"># {}</button></li>",
+                    "<li><button type=\"button\" class=\"v8-channel-btn\" data-space-id=\"{}\" data-channel-id=\"{}\" aria-current=\"{}\">{ico_hash}<span>{}</span></button></li>",
                     escape_html(&ch.space_id),
                     escape_html(&ch.channel_id),
                     if selected { "page" } else { "false" },
@@ -1328,7 +1362,7 @@ impl WebAppController {
             }
         }
         if buf.is_empty() {
-            buf.push_str("<li class=\"v8-empty-state\">チャンネルはありません</li>");
+            buf.push_str("<li class=\"v8-empty-state\">チャンネルはありません。</li>");
         }
         buf
     }
@@ -1377,13 +1411,31 @@ impl WebAppController {
             } else {
                 "neutral"
             };
+            let status_ja = match st_upper.as_str() {
+                "RUNNING" => "実行中",
+                "PENDING" | "WAITING_APPROVAL" | "APPROVAL" => "承認待ち",
+                "ACTIVE" => "監視中",
+                "PAUSED" => "一時停止",
+                "COMPLETED" | "SUCCEEDED" | "DONE" => "完了",
+                "FAILED" => "失敗",
+                "CANCELLED" | "STOPPED" => "停止済み",
+                _ if is_unknown => "状態を確認中",
+                _ => it.status.as_str(),
+            };
+            let status_cls = if it.kind == client_core::ActivityItemKind::Approval || is_unknown {
+                " wait"
+            } else if st_upper == "COMPLETED" || st_upper == "SUCCEEDED" || st_upper == "DONE" {
+                " done"
+            } else {
+                ""
+            };
             let cancel_btn = it
                 .task_id
                 .as_ref()
                 .filter(|_| st_upper == "RUNNING")
                 .map(|tid| {
                     format!(
-                        " <button type=\"button\" class=\"v8-btn\" data-cancel-task=\"{}\">停止</button>",
+                        "<button type=\"button\" class=\"v8-smallbtn\" data-cancel-task=\"{}\">停止</button>",
                         escape_html(tid)
                     )
                 })
@@ -1391,19 +1443,28 @@ impl WebAppController {
             let watch_btn = if it.kind == client_core::ActivityItemKind::Watch {
                 let paused = st_upper == "PAUSED";
                 let act = if paused { "resume" } else { "pause" };
-                let lbl = if paused { "Resume" } else { "Pause" };
+                let lbl = if paused { "再開" } else { "一時停止" };
                 format!(
-                    " <button type=\"button\" class=\"v8-btn\" data-watch-action=\"{act}\" data-watch-id=\"{}\">{lbl}</button>",
+                    "<button type=\"button\" class=\"v8-smallbtn\" data-watch-action=\"{act}\" data-watch-id=\"{}\">{lbl}</button>",
                     escape_html(&it.id)
                 )
             } else {
                 String::new()
             };
+            let actions_html = if cancel_btn.is_empty() && watch_btn.is_empty() {
+                String::new()
+            } else {
+                format!("<div class=\"v8-runactions\">{cancel_btn}{watch_btn}</div>")
+            };
             buf.push_str(&format!(
-                "<li class=\"v8-activity-item\" data-activity-id=\"{}\" data-activity-kind=\"{kind_str}\" data-status-tone=\"{tone}\"><span>{} — {}</span>{cancel_btn}{watch_btn}</li>",
+                "<li class=\"v8-activity-item v8-runrow\" data-activity-id=\"{}\" data-activity-kind=\"{kind_str}\" data-status-tone=\"{tone}\">\
+                  <b>{}</b>\
+                  <div class=\"v8-status{status_cls}\"><i></i>{}</div>\
+                  {actions_html}\
+                 </li>",
                 escape_html(&it.id),
                 escape_html(&it.title),
-                escape_html(&it.status),
+                escape_html(status_ja),
             ));
         }
         if filt == "watch" || filt == "all" {
@@ -1413,18 +1474,26 @@ impl WebAppController {
                 }
                 let paused = w.status.eq_ignore_ascii_case("paused");
                 let act = if paused { "resume" } else { "pause" };
-                let lbl = if paused { "Resume" } else { "Pause" };
+                let lbl = if paused { "再開" } else { "一時停止" };
+                let st_ja = if paused {
+                    "一時停止"
+                } else {
+                    "定期監視中"
+                };
                 buf.push_str(&format!(
-                    "<li class=\"v8-activity-item\" data-activity-id=\"{}\" data-activity-kind=\"watch\" data-status-tone=\"neutral\"><span>{} — {}</span> <button type=\"button\" class=\"v8-btn\" data-watch-action=\"{act}\" data-watch-id=\"{}\">{lbl}</button></li>",
+                    "<li class=\"v8-activity-item v8-runrow\" data-activity-id=\"{}\" data-activity-kind=\"watch\" data-status-tone=\"neutral\">\
+                      <b>{}</b>\
+                      <div class=\"v8-status\"><i></i>{st_ja}</div>\
+                      <div class=\"v8-runactions\"><button type=\"button\" class=\"v8-smallbtn\" data-watch-action=\"{act}\" data-watch-id=\"{}\">{lbl}</button></div>\
+                     </li>",
                     escape_html(&w.id),
                     escape_html(&w.title),
-                    escape_html(&w.status),
                     escape_html(&w.id),
                 ));
             }
         }
         if buf.is_empty() {
-            buf.push_str("<li class=\"v8-empty-state\">アクティビティはありません</li>");
+            buf.push_str("<li class=\"v8-empty-state\">実行中の作業はありません。</li>");
         }
         buf
     }
@@ -1436,21 +1505,36 @@ impl WebAppController {
             .studio
             .current_draft
             .as_ref()
-            .map(|d| format!("Draft {} ({:?})", escape_html(&d.draft_id), d.status))
-            .unwrap_or_else(|| "No active draft".to_owned());
+            .map(|d| {
+                format!(
+                    "現在のドラフト: {}（{:?}）",
+                    escape_html(&d.draft_id),
+                    d.status
+                )
+            })
+            .unwrap_or_else(|| "作成中のドラフトはありません".to_owned());
         let active_theme_rel = self
             .state
             .studio
             .active_theme_release
             .as_ref()
             .map(|r| escape_html(&r.release_id))
-            .unwrap_or_else(|| "builtin".to_owned());
+            .unwrap_or_else(|| "内蔵テーマ".to_owned());
         let mut releases_html = String::new();
         for rel in &self.studio_releases {
             let rid = escape_html(&rel.release_id);
             let sha = escape_html(&rel.artifact_sha256);
             releases_html.push_str(&format!(
-                "<li class=\"v8-studio-release-item\" data-release-id=\"{rid}\" data-release-status=\"{:?}\">                  <span>{rid} ({:?} — {:?})</span>                  <button type=\"button\" class=\"v8-btn\" data-studio-action=\"approve\" data-release-id=\"{rid}\" data-artifact-sha=\"{sha}\">承認</button>                  <button type=\"button\" class=\"v8-btn\" data-studio-action=\"install\" data-release-id=\"{rid}\" data-artifact-sha=\"{sha}\">導入</button>                  <button type=\"button\" class=\"v8-btn-primary\" data-studio-action=\"activate\" data-release-id=\"{rid}\" data-artifact-sha=\"{sha}\">有効化</button>                  <button type=\"button\" class=\"v8-btn\" data-studio-action=\"revoke\" data-release-id=\"{rid}\" data-artifact-sha=\"{sha}\">失効</button>                 </li>",
+                "<li class=\"v8-studio-release-item v8-runrow\" data-release-id=\"{rid}\" data-release-status=\"{:?}\">\
+                  <b>{rid}</b>\
+                  <small>{:?} · {:?}</small>\
+                  <div class=\"v8-runactions\">\
+                    <button type=\"button\" class=\"v8-smallbtn\" data-studio-action=\"approve\" data-release-id=\"{rid}\" data-artifact-sha=\"{sha}\">承認</button>\
+                    <button type=\"button\" class=\"v8-smallbtn\" data-studio-action=\"install\" data-release-id=\"{rid}\" data-artifact-sha=\"{sha}\">導入</button>\
+                    <button type=\"button\" class=\"v8-smallbtn primary\" data-studio-action=\"activate\" data-release-id=\"{rid}\" data-artifact-sha=\"{sha}\">有効化</button>\
+                    <button type=\"button\" class=\"v8-smallbtn\" data-studio-action=\"revoke\" data-release-id=\"{rid}\" data-artifact-sha=\"{sha}\">失効</button>\
+                  </div>\
+                 </li>",
                 rel.status,
                 rel.package_kind,
                 rel.status,
@@ -1459,33 +1543,40 @@ impl WebAppController {
         let proposal_html = self
             .studio_last_proposal
             .as_deref()
-            .map(|p| format!("<p id=\"v8-studio-proposal-result\">{}</p>", escape_html(p)))
+            .map(|p| {
+                format!(
+                    "<p id=\"v8-studio-proposal-result\" class=\"v8-hint\">{}</p>",
+                    escape_html(p)
+                )
+            })
             .unwrap_or_default();
         format!(
-            "<h2>AI Customization Studio (Tier 1 Declarative Only)</h2>\
-             <p>{draft_status}</p>\
-             <p id=\"v8-studio-active-theme\" data-active-release=\"{active_theme_rel}\">Active Theme Release: {active_theme_rel} / Revocation Epoch: {}</p>\
-             <p>Supported packages: {:?}, {:?}, {:?}</p>\
-             <form id=\"v8-studio-generate-form\" class=\"v8-studio-generate-form\">\
+            "<div class=\"v8-studio-header\">\
+               <h2>AI カスタマイズスタジオ</h2>\
+               <p class=\"v8-activity-lead\">テーマや宣言型UIを安全に作成・切り替えできます。</p>\
+             </div>\
+             <div class=\"v8-runrow\">\
+               <b>ステータス</b>\
+               <small>{draft_status}</small>\
+               <small id=\"v8-studio-active-theme\" data-active-release=\"{active_theme_rel}\">有効なテーマ: {active_theme_rel} · 失効エポック: {}</small>\
+             </div>\
+             <form id=\"v8-studio-generate-form\" class=\"v8-studio-generate-form v8-inline-form\">\
                <select id=\"v8-studio-kind\" aria-label=\"パッケージ種別\">\
-                 <option value=\"client-theme\">client-theme</option>\
-                 <option value=\"client-ui\">client-ui</option>\
-                 <option value=\"ephemeral-reply\">ephemeral-reply</option>\
+                 <option value=\"client-theme\">テーマ（client-theme）</option>\
+                 <option value=\"client-ui\">UI拡張（client-ui）</option>\
+                 <option value=\"ephemeral-reply\">一時応答UI（ephemeral-reply）</option>\
                </select>\
                <input id=\"v8-studio-prompt\" type=\"text\" placeholder=\"テーマやUIの要望を入力\" required />\
                <button id=\"btn-studio-generate\" type=\"submit\" class=\"v8-btn-primary\">生成</button>\
              </form>\
              <div class=\"v8-studio-actions\">\
-               <button id=\"btn-studio-proposal\" type=\"button\" class=\"v8-btn\">Space 提案生成</button>\
-               <button type=\"button\" class=\"v8-btn\" data-studio-rollback=\"lkg\">LKG ロールバック</button>\
+               <button id=\"btn-studio-proposal\" type=\"button\" class=\"v8-smallbtn\">スペース提案を生成</button>\
+               <button type=\"button\" class=\"v8-smallbtn\" data-studio-rollback=\"lkg\">安定版へロールバック</button>\
              </div>\
              {proposal_html}\
              <ul id=\"v8-studio-releases\" class=\"v8-studio-releases\" role=\"list\">{releases_html}</ul>\
              {}",
             self.state.studio.revocation_epoch,
-            StudioPackageKind::ClientTheme,
-            StudioPackageKind::ClientUi,
-            StudioPackageKind::EphemeralReply,
             self.customization_v2.render_full_panel_html(),
         )
     }
@@ -1640,7 +1731,7 @@ impl WebAppController {
 
         if self.available_models.is_empty() && self.state.workspace.ai_connections.models.is_empty()
         {
-            buf.push_str("<option value=\"\">Default Model</option>");
+            buf.push_str("<option value=\"\">自動（デフォルト）</option>");
         } else {
             buf.push_str("<optgroup label=\"チャットモデル\">");
             for model in &self.available_models {
@@ -1723,19 +1814,55 @@ impl WebAppController {
             })
             .unwrap_or_else(|| "default-chat".to_owned());
 
+        let ico_spark = icon("spark");
+        let ico_fork = icon("fork");
+        let ico_plus = icon("plus");
+
+        if self.state.chat.messages.is_empty() {
+            if matches!(self.state.navigation.section, PrimarySection::Home) {
+                buf.push_str(&format!(
+                    "<section class=\"v8-welcome\">\
+                      <div class=\"v8-welcome-logo\">{ico_spark}</div>\
+                      <h1>今日は何をしましょう？</h1>\
+                      <p>質問も、調査も、長く続くプロジェクトも。</p>\
+                    </section>"
+                ));
+            } else {
+                let eyebrow = match &self.state.navigation.section {
+                    PrimarySection::PersonalChat { .. } => "個人チャット",
+                    PrimarySection::Space { .. } => "スペース / チャンネル",
+                    _ => "チャット",
+                };
+                buf.push_str(&format!(
+                    "<section class=\"v8-intro\">\
+                      <div class=\"v8-eyebrow\">{eyebrow}</div>\
+                      <h1>{}</h1>\
+                      <p>ここから話し始めましょう。</p>\
+                    </section>",
+                    escape_html(&self.current_header_title()),
+                ));
+            }
+        }
+
         for msg in &self.state.chat.messages[window.start_index..window.end_index] {
-            let role_label = match msg.role {
-                MessageRole::User => "User",
-                MessageRole::Assistant => "Assistant",
-                MessageRole::System => "System",
+            let (role_lower, display_author, is_ai) = match msg.role {
+                MessageRole::User => ("user", "あなた", false),
+                MessageRole::Assistant => ("assistant", "aiagent", true),
+                MessageRole::System => ("system", "システム", true),
             };
-            let role_lower = role_label.to_ascii_lowercase();
             let safe_mid = escape_html(&msg.id);
+            let avatar_cls = if is_ai { "v8-avatar ai" } else { "v8-avatar" };
+            let avatar_inner = if is_ai { ico_spark.as_str() } else { "あ" };
+            let bot_badge = if is_ai {
+                "<span class=\"v8-bot-badge\">AGENT</span>"
+            } else {
+                ""
+            };
             buf.push_str(&format!(
-                "<article class=\"v8-msg\" role=\"article\" data-msg-id=\"{safe_mid}\" data-message-id=\"{safe_mid}\" data-role=\"{role_lower}\">",
-            ));
-            buf.push_str(&format!(
-                "<div class=\"v8-msg-meta\"><span class=\"v8-author\">{role_label}</span><time>{}</time></div>",
+                "<article class=\"v8-msg\" role=\"article\" data-msg-id=\"{safe_mid}\" data-message-id=\"{safe_mid}\" data-role=\"{role_lower}\">\
+                  <div class=\"{avatar_cls}\" aria-hidden=\"true\">{avatar_inner}</div>\
+                  <div class=\"v8-msg-body\">\
+                    <div class=\"v8-msg-meta\"><span class=\"v8-author\">{display_author}</span>{bot_badge}<time>{}</time></div>",
                 escape_html(&msg.created_at)
             ));
             buf.push_str("<div class=\"v8-md\">");
@@ -1743,7 +1870,7 @@ impl WebAppController {
             buf.push_str("</div>");
             if !msg.artifact_ids.is_empty() {
                 buf.push_str(&format!(
-                    "<div class=\"v8-msg-attachments\" data-artifact-count=\"{}\">添付: {}件</div>",
+                    "<div class=\"v8-msg-attachments\" data-artifact-count=\"{}\">添付ファイル: {}件</div>",
                     msg.artifact_ids.len(),
                     msg.artifact_ids.len(),
                 ));
@@ -1753,12 +1880,12 @@ impl WebAppController {
                 session_epoch,
                 &active_chat_id,
                 &msg.id,
-                &role_lower,
+                role_lower,
             );
             buf.push_str(&format!(
                 "<div class=\"v8-msg-actions\">\
-                  <button type=\"button\" class=\"v8-btn\" data-branch-msg-id=\"{safe_mid}\">Branch Thread</button>\
-                  <button type=\"button\" class=\"v8-btn\" data-propose-space-msg-id=\"{safe_mid}\">Propose Space</button>\
+                  <button type=\"button\" class=\"v8-tool-btn\" data-branch-msg-id=\"{safe_mid}\">{ico_fork}<span>分岐</span></button>\
+                  <button type=\"button\" class=\"v8-tool-btn\" data-propose-space-msg-id=\"{safe_mid}\">{ico_plus}<span>スペース化</span></button>\
                   {msg_actions_ext}\
                  </div>",
             ));
@@ -1767,20 +1894,21 @@ impl WebAppController {
                 session_epoch,
                 &active_chat_id,
                 &msg.id,
-                &role_lower,
+                role_lower,
             );
             if !msg_footer_ext.is_empty() {
                 buf.push_str(&msg_footer_ext);
             }
-            buf.push_str("</article>");
+            buf.push_str("</div></article>");
         }
         if !self.pending_space_proposals.is_empty() {
             buf.push_str("<div id=\"v8-space-proposals\" class=\"v8-space-proposals\">");
             for (pid, name) in &self.pending_space_proposals {
                 buf.push_str(&format!(
                     "<div class=\"v8-proposal-card\" data-proposal-id=\"{}\">\
-                      <span>Space Proposal: <strong>{}</strong></span>\
-                      <button type=\"button\" class=\"v8-btn-primary\" data-accept-proposal=\"{}\">Accept Space Proposal</button>\
+                      <b>この話題をスペースにまとめませんか？</b>\
+                      <p>{} · 会話を整理して専用チャンネルで進められます。</p>\
+                      <button type=\"button\" class=\"v8-smallbtn primary\" data-accept-proposal=\"{}\">スペースを作成</button>\
                      </div>",
                     escape_html(pid),
                     escape_html(name),
@@ -1808,11 +1936,11 @@ impl WebAppController {
             RightPanel::Closed => "none",
         };
         let tabs = [
-            ("thread", "Thread"),
-            ("notes", "Notes"),
-            ("artifacts", "Artifacts"),
-            ("runs", "Runs & Approvals"),
-            ("observe", "Observe"),
+            ("thread", "スレッド"),
+            ("notes", "メモ"),
+            ("artifacts", "成果物"),
+            ("runs", "実行・承認"),
+            ("observe", "閲覧"),
         ];
         let mut tabs_html = String::new();
         for (id, label) in tabs {
@@ -1826,6 +1954,10 @@ impl WebAppController {
 
     #[must_use]
     pub fn render_right_panel_body_html(&self) -> String {
+        let ico_file = icon("file");
+        let ico_fork = icon("fork");
+        let ico_chevron = icon("chevron");
+        let ico_pin = icon("pin");
         match &self.state.navigation.right_panel {
             RightPanel::Artifacts { .. } => {
                 let selected_id = self.selected_artifact_id.as_deref();
@@ -1838,24 +1970,28 @@ impl WebAppController {
                         let is_selected = selected_id == Some(a.artifact_id.as_str());
                         let (dl_status, dl_note) = match &a.download_state {
                             client_core::ArtifactDownloadState::Idle => ("idle", String::new()),
-                            client_core::ArtifactDownloadState::Downloading { .. } => ("downloading", "Downloading...".to_owned()),
-                            client_core::ArtifactDownloadState::Completed => ("completed", "Safe download ready".to_owned()),
+                            client_core::ArtifactDownloadState::Downloading { .. } => ("downloading", "ダウンロード中…".to_owned()),
+                            client_core::ArtifactDownloadState::Completed => ("completed", "保存できます".to_owned()),
                             client_core::ArtifactDownloadState::Failed { reason } => ("rejected", reason.clone()),
+                        };
+                        let status_html = if dl_note.is_empty() {
+                            String::new()
+                        } else {
+                            format!("<span class=\"v8-artifact-status\">{}</span>", escape_html(&dl_note))
                         };
                         format!(
                             "<li class=\"v8-artifact-item\" data-artifact-id=\"{}\" data-selected=\"{is_selected}\" data-download-status=\"{dl_status}\">\
-                              <button type=\"button\" class=\"v8-btn\" data-select-artifact=\"{}\">{} ({} B)</button>\
-                              <button type=\"button\" class=\"v8-btn\" data-download-artifact=\"{}\" data-artifact-name=\"{}\" data-artifact-mime=\"{}\">DL</button>\
-                              <span class=\"v8-artifact-status\">{}</span>\
+                              <button type=\"button\" class=\"v8-artifact-card\" data-select-artifact=\"{}\">{ico_file}<div><b>{}</b><small>{} · {} B</small>{status_html}</div></button>\
+                              <button type=\"button\" class=\"v8-smallbtn\" data-download-artifact=\"{}\" data-artifact-name=\"{}\" data-artifact-mime=\"{}\">保存</button>\
                              </li>",
                             escape_html(&a.artifact_id),
                             escape_html(&a.artifact_id),
                             escape_html(&a.file_name),
+                            escape_html(&a.mime_type),
                             a.byte_length,
                             escape_html(&a.artifact_id),
                             escape_html(&a.file_name),
                             escape_html(&a.mime_type),
-                            escape_html(&dl_note),
                         )
                     })
                     .collect();
@@ -1863,7 +1999,7 @@ impl WebAppController {
                     .and_then(|sid| self.state.activity.artifacts.get(sid))
                     .map(|a| {
                         format!(
-                            "<div id=\"v8-artifact-detail\" data-artifact-id=\"{}\"><p>Selected: {} ({}, {} B)</p></div>",
+                            "<div id=\"v8-artifact-detail\" class=\"v8-note\" data-artifact-id=\"{}\"><b>{}</b><small>{} · {} B</small></div>",
                             escape_html(&a.artifact_id),
                             escape_html(&a.file_name),
                             escape_html(&a.mime_type),
@@ -1872,10 +2008,10 @@ impl WebAppController {
                     })
                     .unwrap_or_default();
                 if items.is_empty() {
-                    "<section aria-label=\"Artifacts\"><p class=\"v8-empty-state\">成果物はありません</p></section>".to_owned()
+                    "<section aria-label=\"成果物\"><div class=\"v8-sidelabel\">この会話の成果物</div><p class=\"v8-empty-state\">成果物はまだありません。</p></section>".to_owned()
                 } else {
                     format!(
-                        "<section aria-label=\"Artifacts\">{detail_html}<ul role=\"list\">{items}</ul></section>"
+                        "<section aria-label=\"成果物\"><div class=\"v8-sidelabel\">この会話の成果物</div>{detail_html}<ul class=\"v8-plain-list\" role=\"list\">{items}</ul></section>"
                     )
                 }
             }
@@ -1884,22 +2020,27 @@ impl WebAppController {
                 task_id,
             } => {
                 let obs = &self.state.browser_observe;
-                let status_label = if obs.production_hard_off {
-                    "HARD_OFF"
+                let (status_label, status_ja) = if obs.production_hard_off {
+                    ("HARD_OFF", "本番保護により無効")
                 } else {
                     match obs.freshness {
-                        ObserveFreshness::Live => "LIVE",
-                        ObserveFreshness::Stale => "STALE",
-                        ObserveFreshness::PrivacyBlocked => "PRIVACY_BLOCKED",
-                        ObserveFreshness::Revoked => "REVOKED",
-                        ObserveFreshness::Paused => "PAUSED",
-                        ObserveFreshness::Disconnected => "DISCONNECTED",
+                        ObserveFreshness::Live => ("LIVE", "ライブ配信中"),
+                        ObserveFreshness::Stale => ("STALE", "更新待機中"),
+                        ObserveFreshness::PrivacyBlocked => {
+                            ("PRIVACY_BLOCKED", "プライバシー保護中")
+                        }
+                        ObserveFreshness::Revoked => ("REVOKED", "失効済み"),
+                        ObserveFreshness::Paused => ("PAUSED", "一時停止中"),
+                        ObserveFreshness::Disconnected => ("DISCONNECTED", "未接続"),
                     }
                 };
                 format!(
-                    "<section id=\"v8-observe-panel\" aria-label=\"Browser Live Observation\" data-status=\"{status_label}\" data-has-frame=\"{}\">\
-                     <p>Session: {} / Task: {}</p>\
-                     <p>Status: <strong>{status_label}</strong> (Read-Only)</p>\
+                    "<section id=\"v8-observe-panel\" aria-label=\"ブラウザライブ閲覧\" data-status=\"{status_label}\" data-has-frame=\"{}\">\
+                     <div class=\"v8-sidelabel\">ブラウザライブ閲覧（閲覧専用）</div>\
+                     <div class=\"v8-runrow\">\
+                       <b>{status_ja}</b>\
+                       <small>セッション: {} · タスク: {}</small>\
+                     </div>\
                      </section>",
                     obs.has_frame(),
                     escape_html(session_id),
@@ -1954,26 +2095,30 @@ impl WebAppController {
                     let is_paused = w.status.eq_ignore_ascii_case("paused");
                     let toggle_btn = if is_paused {
                         format!(
-                            "<button type=\"button\" class=\"v8-btn-primary\" data-watch-action=\"resume\" data-watch-id=\"{}\"{busy_attr}>Resume</button>",
+                            "<button type=\"button\" class=\"v8-smallbtn primary\" data-watch-action=\"resume\" data-watch-id=\"{}\"{busy_attr}>再開</button>",
                             escape_html(&w.id)
                         )
                     } else {
                         format!(
-                            "<button type=\"button\" class=\"v8-btn\" data-watch-action=\"pause\" data-watch-id=\"{}\"{busy_attr}>Pause</button>",
+                            "<button type=\"button\" class=\"v8-smallbtn\" data-watch-action=\"pause\" data-watch-id=\"{}\"{busy_attr}>一時停止</button>",
                             escape_html(&w.id)
                         )
                     };
+                    let st_ja = if is_paused {
+                        "一時停止"
+                    } else {
+                        "監視中"
+                    };
                     watches_html.push_str(&format!(
-                        "<li class=\"v8-watch-item\" data-watch-id=\"{}\" data-watch-status=\"{}\">\
-                          <div class=\"v8-watch-meta\"><strong>{}</strong> <span class=\"v8-badge\">{}</span></div>\
-                          <div class=\"v8-watch-actions\">{toggle_btn}\
-                            <button type=\"button\" class=\"v8-btn\" data-delete-watch=\"{}\"{busy_attr}>Delete</button>\
+                        "<li class=\"v8-watch-item v8-runrow\" data-watch-id=\"{}\" data-watch-status=\"{}\">\
+                          <div class=\"v8-watch-meta\"><b>{}</b><div class=\"v8-status\"><i></i>{st_ja}</div></div>\
+                          <div class=\"v8-runactions\">{toggle_btn}\
+                            <button type=\"button\" class=\"v8-smallbtn danger\" data-delete-watch=\"{}\"{busy_attr}>削除</button>\
                           </div>\
                          </li>",
                         escape_html(&w.id),
                         escape_html(&w.status),
                         escape_html(&w.title),
-                        escape_html(&w.status),
                         escape_html(&w.id),
                     ));
                 }
@@ -1987,19 +2132,24 @@ impl WebAppController {
                         )
                     })
                     .unwrap_or_default();
+                let approvals_empty = if approvals_html.is_empty() {
+                    "<li class=\"v8-empty-state\">承認待ちの操作はありません。</li>"
+                } else {
+                    ""
+                };
                 format!(
-                    "<section aria-label=\"Runs and Approvals\">\
-                     <p>Running: {} / Pending Approvals: {} / Watches: {}</p>\
-                     <button id=\"btn-reconcile-approvals\" type=\"button\" class=\"v8-btn\" data-reconcile-approvals=\"1\">再同期</button>\
-                     <ul class=\"v8-approval-list\" role=\"list\">{approvals_html}</ul>\
+                    "<section aria-label=\"実行と承認\">\
+                     <div class=\"v8-sidelabel\">実行・承認状況<button id=\"btn-reconcile-approvals\" type=\"button\" class=\"v8-mini-btn\" data-reconcile-approvals=\"1\">再同期</button></div>\
+                     <p class=\"v8-hint\">実行中: {} · 承認待ち: {} · 定期監視: {}</p>\
+                     <ul class=\"v8-approval-list\" role=\"list\">{approvals_html}{approvals_empty}</ul>\
                      </section>\
-                     <section aria-label=\"Watches\" class=\"v8-watches-section\" data-watches-section=\"1\">\
-                     <h3>Watches (Activity linked: {})</h3>\
+                     <section aria-label=\"定期監視\" class=\"v8-watches-section\" data-watches-section=\"1\">\
+                     <div class=\"v8-sidelabel\">定期監視（連携: {}件）</div>\
                      {watch_err_html}\
                      <form id=\"v8-create-watch-form\" class=\"v8-inline-form\">\
-                       <input id=\"v8-watch-title\" type=\"text\" placeholder=\"Watch title\" aria-label=\"Watch title\" />\
-                       <input id=\"v8-watch-prompt\" type=\"text\" placeholder=\"Watch prompt\" aria-label=\"Watch prompt\" />\
-                       <button id=\"btn-create-watch\" type=\"submit\" class=\"v8-btn-primary\">Create Watch</button>\
+                       <input id=\"v8-watch-title\" type=\"text\" placeholder=\"監視のタイトル\" aria-label=\"監視のタイトル\" />\
+                       <input id=\"v8-watch-prompt\" type=\"text\" placeholder=\"監視する内容・条件\" aria-label=\"監視する内容\" />\
+                       <button id=\"btn-create-watch\" type=\"submit\" class=\"v8-smallbtn primary\">監視を追加</button>\
                      </form>\
                      <ul class=\"v8-watch-list\" role=\"list\">{watches_html}</ul>\
                      </section>",
@@ -2038,7 +2188,7 @@ impl WebAppController {
                     .as_deref()
                     .map(|e| {
                         format!(
-                            "<div class=\"v8-conflict-banner\" role=\"alert\" data-note-conflict=\"1\"><p>{}</p><button type=\"button\" class=\"v8-btn\" data-reload-notes=\"1\">Reload Notes</button></div>",
+                            "<div class=\"v8-conflict-banner\" role=\"alert\" data-note-conflict=\"1\"><p>{}</p><button type=\"button\" class=\"v8-smallbtn\" data-reload-notes=\"1\">メモを再読み込み</button></div>",
                             escape_html(e)
                         )
                     })
@@ -2052,13 +2202,13 @@ impl WebAppController {
                         == Some(note.note_id.as_str())
                     {
                         format!(
-                            "<button type=\"button\" class=\"v8-btn-danger\" data-confirm-delete-note=\"{}\">Confirm Delete</button>\
-                             <button type=\"button\" class=\"v8-btn\" data-cancel-delete-note=\"1\">Cancel</button>",
+                            "<button type=\"button\" class=\"v8-mini-btn danger\" data-confirm-delete-note=\"{}\">削除を実行</button>\
+                             <button type=\"button\" class=\"v8-mini-btn\" data-cancel-delete-note=\"1\">キャンセル</button>",
                             escape_html(&note.note_id)
                         )
                     } else {
                         format!(
-                            "<button type=\"button\" class=\"v8-btn\" data-request-delete-note=\"{}\">Delete</button>",
+                            "<button type=\"button\" class=\"v8-mini-btn danger\" data-request-delete-note=\"{}\">削除</button>",
                             escape_html(&note.note_id)
                         )
                     };
@@ -2067,20 +2217,30 @@ impl WebAppController {
                         .get(&note.note_id)
                         .map(String::as_str)
                         .unwrap_or("private");
+                    let share_ja = match share_scope {
+                        "space" => "スペース共有",
+                        "channel" => "チャンネル共有",
+                        _ => "非公開",
+                    };
                     list_html.push_str(&format!(
-                        "<li class=\"v8-note-item{active_cls}\" data-note-id=\"{}\" data-note-rev=\"{rev}\" data-share-scope=\"{}\">\
-                          <button type=\"button\" class=\"v8-btn\" data-select-note=\"{}\">{}</button>\
-                          <span class=\"v8-badge\">rev {rev}</span>\
-                          <span class=\"v8-badge\" data-note-share-badge=\"{}\">{}</span>\
-                          {delete_ctrl}\
+                        "<li class=\"v8-note-item v8-note{active_cls}\" data-note-id=\"{}\" data-note-rev=\"{rev}\" data-share-scope=\"{}\">\
+                          <div class=\"v8-note-head\">\
+                            <button type=\"button\" class=\"v8-note-title-btn\" data-select-note=\"{}\">{ico_pin}<span>{}</span></button>\
+                            <div class=\"v8-note-actions\">{delete_ctrl}</div>\
+                          </div>\
+                          <p>{}</p>\
+                          <small>rev {rev} · <span data-note-share-badge=\"{}\">{share_ja}</span></small>\
                          </li>",
                         escape_html(&note.note_id),
                         escape_html(share_scope),
                         escape_html(&note.note_id),
                         escape_html(&note.title),
+                        escape_html(&note.content),
                         escape_html(&note.note_id),
-                        escape_html(share_scope),
                     ));
+                }
+                if list_html.is_empty() {
+                    list_html.push_str("<li class=\"v8-empty-state\">まだメモはありません。</li>");
                 }
                 let editor_html = self
                     .selected_note_id
@@ -2095,10 +2255,10 @@ impl WebAppController {
                     .map(|note| {
                         let rev = self.note_revisions.get(&note.note_id).copied().unwrap_or(1);
                         format!(
-                            "<form id=\"v8-update-note-form\" data-edit-note-id=\"{}\" data-expected-revision=\"{rev}\">\
-                              <input id=\"v8-edit-note-title\" type=\"text\" value=\"{}\" aria-label=\"Edit note title\" />\
-                              <textarea id=\"v8-edit-note-body\" aria-label=\"Edit note body\">{}</textarea>\
-                              <button id=\"btn-save-note\" type=\"submit\" class=\"v8-btn-primary\">Save Note</button>\
+                            "<form id=\"v8-update-note-form\" class=\"v8-inline-form\" data-edit-note-id=\"{}\" data-expected-revision=\"{rev}\">\
+                              <input id=\"v8-edit-note-title\" type=\"text\" value=\"{}\" aria-label=\"メモのタイトルを編集\" />\
+                              <textarea id=\"v8-edit-note-body\" rows=\"3\" aria-label=\"メモの本文を編集\">{}</textarea>\
+                              <button id=\"btn-save-note\" type=\"submit\" class=\"v8-smallbtn primary\">メモを保存</button>\
                              </form>",
                             escape_html(&note.note_id),
                             escape_html(&note.title),
@@ -2107,23 +2267,24 @@ impl WebAppController {
                     })
                     .unwrap_or_default();
                 format!(
-                    "<section aria-label=\"Notes\" data-note-scope-kind=\"{}\" data-note-scope-id=\"{}\">\
-                     <div class=\"v8-scope-bar\" role=\"group\" aria-label=\"Note Scope\">\
-                       <button type=\"button\" class=\"v8-btn\" data-note-scope=\"space\">Space</button>\
-                       <button type=\"button\" class=\"v8-btn\" data-note-scope=\"channel\">Channel</button>\
-                       <button type=\"button\" class=\"v8-btn\" data-note-scope=\"thread\">Thread</button>\
-                       <button type=\"button\" class=\"v8-btn\" data-reload-notes=\"1\">Reload</button>\
+                    "<section aria-label=\"共有メモ\" data-note-scope-kind=\"{}\" data-note-scope-id=\"{}\">\
+                     <div class=\"v8-sidelabel\">共有メモ</div>\
+                     <div class=\"v8-scope-bar\" role=\"group\" aria-label=\"メモの範囲\">\
+                       <button type=\"button\" class=\"v8-smallbtn\" data-note-scope=\"space\">スペース</button>\
+                       <button type=\"button\" class=\"v8-smallbtn\" data-note-scope=\"channel\">チャンネル</button>\
+                       <button type=\"button\" class=\"v8-smallbtn\" data-note-scope=\"thread\">スレッド</button>\
+                       <button type=\"button\" class=\"v8-smallbtn\" data-reload-notes=\"1\">更新</button>\
                      </div>\
                      {err_html}{conflict_html}\
                      <form id=\"v8-create-note-form\" class=\"v8-inline-form\">\
-                       <input id=\"v8-note-title\" type=\"text\" placeholder=\"Note title\" aria-label=\"Note title\" />\
-                       <select id=\"v8-note-share-scope\" aria-label=\"Share scope\">\
-                         <option value=\"private\">private</option>\
-                         <option value=\"space\">space</option>\
-                         <option value=\"channel\">channel</option>\
+                       <input id=\"v8-note-title\" type=\"text\" placeholder=\"メモのタイトル\" aria-label=\"メモのタイトル\" />\
+                       <select id=\"v8-note-share-scope\" aria-label=\"共有範囲\">\
+                         <option value=\"private\">非公開</option>\
+                         <option value=\"space\">スペース共有</option>\
+                         <option value=\"channel\">チャンネル共有</option>\
                        </select>\
-                       <textarea id=\"v8-note-body\" placeholder=\"Note body\" aria-label=\"Note body\"></textarea>\
-                       <button id=\"btn-create-note\" type=\"submit\" class=\"v8-btn-primary\">Create Note</button>\
+                       <textarea id=\"v8-note-body\" rows=\"2\" placeholder=\"メモの内容\" aria-label=\"メモの内容\"></textarea>\
+                       <button id=\"btn-create-note\" type=\"submit\" class=\"v8-smallbtn primary\">＋ メモを追加</button>\
                      </form>\
                      <ul class=\"v8-note-list\" role=\"list\">{list_html}</ul>\
                      {editor_html}\
@@ -2165,9 +2326,14 @@ impl WebAppController {
                         .copied()
                         .unwrap_or(0);
                     let status = if th.archived { "archived" } else { "open" };
+                    let unread_str = if unread > 0 {
+                        format!(" · 未読 {unread}件")
+                    } else {
+                        String::new()
+                    };
                     threads_html.push_str(&format!(
                         "<li class=\"v8-thread-item{active_cls}\" data-thread-id=\"{}\" data-thread-status=\"{status}\">\
-                          <button type=\"button\" class=\"v8-btn\" data-select-thread=\"{}\">{} ({} replies, unread: {unread})</button>\
+                          <button type=\"button\" class=\"v8-branchrow\" data-select-thread=\"{}\">{ico_fork}<div><b>{}</b><small>{}件の返信{unread_str}</small></div><span class=\"v8-arr\">{ico_chevron}</span></button>\
                          </li>",
                         escape_html(&th.thread_id),
                         escape_html(&th.thread_id),
@@ -2175,24 +2341,34 @@ impl WebAppController {
                         th.reply_count,
                     ));
                 }
+                if threads_html.is_empty() {
+                    threads_html
+                        .push_str("<li class=\"v8-empty-state\">まだスレッドはありません。</li>");
+                }
                 let mut msgs_html = String::new();
                 for msg in &self.thread_messages {
+                    let who = match msg.role {
+                        MessageRole::User => "あなた",
+                        MessageRole::Assistant => "aiagent",
+                        MessageRole::System => "システム",
+                    };
                     msgs_html.push_str(&format!(
-                        "<li class=\"v8-thread-msg\" data-message-id=\"{}\"><strong>{:?}</strong>: {}</li>",
+                        "<li class=\"v8-thread-msg\" data-message-id=\"{}\"><strong>{who}</strong><p>{}</p></li>",
                         escape_html(&msg.id),
-                        msg.role,
                         escape_html(&msg.content),
                     ));
                 }
                 let active_section = if let Some(tid) = active_tid {
                     format!(
                         "<div class=\"v8-thread-active\" data-active-thread-id=\"{}\">\
-                           <button type=\"button\" class=\"v8-btn\" data-return-parent-channel=\"1\">Return to Channel</button>\
-                           <button type=\"button\" class=\"v8-btn\" data-reload-thread-history=\"{}\">Reload History</button>\
+                           <div class=\"v8-runactions\">\
+                             <button type=\"button\" class=\"v8-smallbtn\" data-return-parent-channel=\"1\">チャンネルに戻る</button>\
+                             <button type=\"button\" class=\"v8-smallbtn\" data-reload-thread-history=\"{}\">履歴を更新</button>\
+                           </div>\
                            <ul class=\"v8-thread-messages\" role=\"list\">{msgs_html}</ul>\
-                           <form id=\"v8-thread-reply-form\" data-reply-thread-id=\"{}\">\
-                             <input id=\"v8-thread-reply-input\" type=\"text\" placeholder=\"Reply in thread...\" aria-label=\"Thread reply\" />\
-                             <button id=\"btn-send-thread-reply\" type=\"submit\" class=\"v8-btn-primary\">Reply</button>\
+                           <form id=\"v8-thread-reply-form\" class=\"v8-inline-form\" data-reply-thread-id=\"{}\">\
+                             <input id=\"v8-thread-reply-input\" type=\"text\" placeholder=\"スレッドに返信…\" aria-label=\"スレッドに返信\" />\
+                             <button id=\"btn-send-thread-reply\" type=\"submit\" class=\"v8-smallbtn primary\">返信</button>\
                            </form>\
                          </div>",
                         escape_html(tid),
@@ -2200,14 +2376,15 @@ impl WebAppController {
                         escape_html(tid),
                     )
                 } else {
-                    "<p class=\"v8-muted\">Select or create a thread.</p>".to_owned()
+                    "<p class=\"v8-hint\">会話の途中で話題を分岐すると、今のチャンネルを離れずに別の話を進められます。</p>".to_owned()
                 };
                 format!(
-                    "<section aria-label=\"Thread\" data-thread-loading=\"{}\">\
+                    "<section aria-label=\"スレッド\" data-thread-loading=\"{}\">\
+                     <div class=\"v8-sidelabel\">関連する話題</div>\
                      {err_html}\
                      <form id=\"v8-create-thread-form\" class=\"v8-inline-form\">\
-                       <input id=\"v8-thread-title\" type=\"text\" placeholder=\"New thread title\" aria-label=\"Thread title\" />\
-                       <button id=\"btn-create-thread\" type=\"submit\" class=\"v8-btn-primary\">Create Thread</button>\
+                       <input id=\"v8-thread-title\" type=\"text\" placeholder=\"新しいスレッド名\" aria-label=\"新しいスレッド名\" />\
+                       <button id=\"btn-create-thread\" type=\"submit\" class=\"v8-smallbtn primary\">＋ 分岐を作成</button>\
                      </form>\
                      <ul class=\"v8-thread-list\" role=\"list\">{threads_html}</ul>\
                      {active_section}\
@@ -2222,61 +2399,63 @@ impl WebAppController {
     #[must_use]
     pub fn render_trusted_shell_html(&self) -> String {
         let ts = self.trusted_shell_view_model();
+        let ico_stop = icon("stop");
+        let ico_moon = icon("moon");
+        let ico_logout = icon("logout");
         let auth_label = match &ts.auth_status {
             TrustedAuthStatus::Authenticated {
                 principal_label,
                 workspace_id,
                 ..
             } => format!(
-                "{} @ {}",
+                "{} · {}",
                 escape_html(principal_label),
                 escape_html(workspace_id)
             ),
             TrustedAuthStatus::NeedsReauth { reason } => {
-                format!("Re-auth required: {}", escape_html(reason))
+                format!("再認証が必要です: {}", escape_html(reason))
             }
-            TrustedAuthStatus::SignedOut => "Signed out".to_owned(),
+            TrustedAuthStatus::SignedOut => "未ログイン".to_owned(),
         };
 
         let approval_badge = if ts.pending_approvals.is_empty() {
             String::new()
         } else {
             format!(
-                "<span id=\"v8-approval-badge\" class=\"v8-trusted-badge\" role=\"status\" aria-live=\"assertive\">Approvals: {}</span>",
+                "<span id=\"v8-approval-badge\" class=\"v8-trusted-badge\" role=\"status\" aria-live=\"assertive\">承認待ち {}件</span>",
                 ts.pending_approvals.len()
             )
         };
 
         let takeover_badge = match &ts.browser_takeover.state {
             BrowserTakeoverState::Active { session_id, .. } => format!(
-                "<span id=\"v8-takeover-badge\" class=\"v8-trusted-takeover\" role=\"status\">TAKEOVER ACTIVE ({})</span>",
+                "<span id=\"v8-takeover-badge\" class=\"v8-trusted-takeover\" role=\"status\">操作引き継ぎ中（{}）</span>",
                 escape_html(session_id)
             ),
             BrowserTakeoverState::Requested { session_id, .. } => format!(
-                "<span id=\"v8-takeover-badge\" class=\"v8-trusted-takeover\" role=\"status\">TAKEOVER REQUESTED ({})</span>",
+                "<span id=\"v8-takeover-badge\" class=\"v8-trusted-takeover\" role=\"status\">操作引き継ぎ要求（{}）</span>",
                 escape_html(session_id)
             ),
             BrowserTakeoverState::Inactive => String::new(),
         };
 
         format!(
-            "<header id=\"v8-trusted-shell\" class=\"v8-trusted-shell\" role=\"banner\" aria-label=\"Trusted Shell Bar\" data-z-index=\"{}\" data-min-height=\"{}\" data-cui-t18-locked=\"{}\">\
+            "<header id=\"v8-trusted-shell\" class=\"v8-trusted-shell\" role=\"banner\" aria-label=\"保護操作バー\" data-z-index=\"{}\" data-min-height=\"{}\" data-cui-t18-locked=\"{}\">\
              <div class=\"v8-trusted-left\">\
-               <button id=\"btn-emergency-stop\" type=\"button\" class=\"v8-emergency-stop\" aria-label=\"{}\">{}</button>\
+               <button id=\"btn-emergency-stop\" type=\"button\" class=\"v8-emergency-stop\" aria-label=\"緊急停止 ({})\" title=\"実行中のエージェントをすべて停止\">{ico_stop}<span>緊急停止</span></button>\
                <span id=\"v8-status-bar\" class=\"v8-trusted-auth\" data-testid=\"trusted-auth\" role=\"status\" aria-live=\"polite\">{}</span>\
                {approval_badge}\
                {takeover_badge}\
              </div>\
              <div class=\"v8-trusted-right\">\
-               <span id=\"v8-theme-label\" class=\"v8-trusted-theme\" data-theme=\"{}\">Theme: {}</span>\
-               <button id=\"btn-theme-cycle\" type=\"button\" class=\"v8-btn\" aria-label=\"テーマ切替\">切替</button>\
-               <button id=\"btn-logout\" type=\"button\" class=\"v8-btn\" aria-label=\"ログアウト\">ログアウト</button>\
+               <span id=\"v8-theme-label\" class=\"v8-trusted-theme\" data-theme=\"{}\">{}</span>\
+               <button id=\"btn-theme-cycle\" type=\"button\" class=\"v8-iconbtn\" aria-label=\"テーマ切替\" title=\"テーマ切替\">{ico_moon}</button>\
+               <button id=\"btn-logout\" type=\"button\" class=\"v8-ghost-btn\" aria-label=\"ログアウト\" title=\"ログアウト\">{ico_logout}<span>ログアウト</span></button>\
              </div>\
              </header>",
             TRUSTED_SHELL_Z_INDEX,
             TRUSTED_SHELL_MIN_HEIGHT_PX as u32,
             !self.state.studio.wasm_enabled && !self.state.session.capabilities.wasm_guest_enabled,
-            escape_html(&ts.emergency_stop.aria_label),
             escape_html(&ts.emergency_stop.label),
             auth_label,
             escape_html(self.theme_preset.id()),
@@ -2292,46 +2471,41 @@ impl WebAppController {
         );
         let history_open = self.state.navigation.history_overlay.is_open;
         let spaces_html = self.render_space_list_items_html();
-        let utility_items = [
-            (
-                "btn-nav-activity",
-                "activity",
-                "Activity",
-                matches!(self.state.navigation.section, PrimarySection::Activity),
-            ),
-            (
-                "btn-nav-studio",
-                "studio",
-                "Studio",
-                matches!(self.state.navigation.section, PrimarySection::Studio),
-            ),
-            (
-                "btn-nav-workspace",
-                "workspace",
-                "Workspace",
-                matches!(
-                    self.state.navigation.section,
-                    PrimarySection::Console
-                        | PrimarySection::Device
-                        | PrimarySection::Ntlint
-                        | PrimarySection::Marketplace
-                ),
-            ),
-        ];
-        let mut util_html = String::new();
-        for (id, key, label, active) in utility_items {
-            util_html.push_str(&format!(
-                "<button id=\"{id}\" type=\"button\" class=\"v8-rail-btn\" data-section=\"{key}\" aria-label=\"{label}\" aria-current=\"{}\">{label}</button>",
-                if active { "page" } else { "false" }
-            ));
-        }
+        let ico_home = icon("home");
+        let ico_activity = icon("activity");
+        let ico_plus = icon("plus");
+        let ico_spark = icon("spark");
+        let ico_settings = icon("settings");
+        let act_active = matches!(self.state.navigation.section, PrimarySection::Activity);
+        let studio_active = matches!(self.state.navigation.section, PrimarySection::Studio);
+        let ws_active = matches!(
+            self.state.navigation.section,
+            PrimarySection::Console
+                | PrimarySection::Device
+                | PrimarySection::Ntlint
+                | PrimarySection::Marketplace
+        );
+        let pending = self.state.activity.badge_counts.pending_approvals;
+        let badge_html = if pending > 0 {
+            format!("<span id=\"v8-rail-activity-badge\" class=\"v8-rail-badge\">{pending}</span>")
+        } else {
+            "<span id=\"v8-rail-activity-badge\" class=\"v8-rail-badge\" hidden></span>".to_owned()
+        };
         format!(
             "<nav id=\"v8-rail\" class=\"v8-rail\" aria-label=\"スペースナビゲーション\" data-orientation=\"left-vertical\">\
-             <button id=\"btn-home\" type=\"button\" class=\"v8-rail-btn\" aria-label=\"ホームとチャット履歴\" aria-expanded=\"{history_open}\" aria-current=\"{}\">Home</button>\
+             <button id=\"btn-home\" type=\"button\" class=\"v8-rail-btn v8-rail-home\" aria-label=\"ホームとチャット履歴\" title=\"ホーム\" aria-expanded=\"{history_open}\" aria-current=\"{}\">{ico_home}</button>\
+             <button id=\"btn-nav-activity\" type=\"button\" class=\"v8-rail-btn v8-rail-activity\" data-section=\"activity\" aria-label=\"アクティビティ\" title=\"アクティビティ\" aria-current=\"{}\">{ico_activity}{badge_html}</button>\
+             <hr class=\"v8-rail-sep\" />\
              <div id=\"v8-space-list\" class=\"v8-space-list\" role=\"group\" aria-label=\"スペース一覧\">{spaces_html}</div>\
-             {util_html}\
+             <button id=\"btn-create-space\" type=\"button\" class=\"v8-rail-btn v8-rail-add\" aria-label=\"新しいスペースを作成\" title=\"スペースを作成\">{ico_plus}</button>\
+             <div class=\"v8-rail-spacer\"></div>\
+             <button id=\"btn-nav-studio\" type=\"button\" class=\"v8-rail-btn v8-rail-util\" data-section=\"studio\" aria-label=\"カスタマイズスタジオ\" title=\"カスタマイズスタジオ\" aria-current=\"{}\">{ico_spark}</button>\
+             <button id=\"btn-nav-workspace\" type=\"button\" class=\"v8-rail-btn v8-rail-util\" data-section=\"workspace\" aria-label=\"ワークスペースと設定\" title=\"ワークスペース・設定\" aria-current=\"{}\">{ico_settings}</button>\
              </nav>",
             if is_home { "page" } else { "false" },
+            if act_active { "page" } else { "false" },
+            if studio_active { "page" } else { "false" },
+            if ws_active { "page" } else { "false" },
         )
     }
 
@@ -2339,10 +2513,15 @@ impl WebAppController {
     pub fn render_history_overlay_html(&self) -> String {
         let open = self.state.navigation.history_overlay.is_open;
         let hidden_attr = if open { "" } else { " hidden" };
+        let ico_chevron_left = icon("chevron_left");
+        let ico_plus = icon("plus");
         format!(
             "<aside id=\"v8-history-overlay\" class=\"v8-history-overlay\" aria-label=\"最近のチャット履歴\" aria-hidden=\"{}\"{hidden_attr}>\
-             <div class=\"v8-history-header\">チャット履歴</div>\
-             <ul id=\"v8-history-list\" class=\"v8-history-list\" role=\"list\">{}</ul>\
+             <div class=\"v8-history-top\"><b class=\"v8-history-header\">チャット</b><button id=\"btn-history-close\" type=\"button\" class=\"v8-iconbtn\" aria-label=\"履歴を閉じる\">{ico_chevron_left}</button></div>\
+             <div class=\"v8-chanbody\">\
+               <button id=\"btn-new-chat\" type=\"button\" class=\"v8-home-new\" aria-label=\"新しいチャット\">{ico_plus}<span>新しいチャット</span></button>\
+               <ul id=\"v8-history-list\" class=\"v8-history-list\" role=\"list\">{}</ul>\
+             </div>\
              </aside>",
             !open,
             self.render_history_list_items_html(),
@@ -2359,15 +2538,13 @@ impl WebAppController {
         };
         let visible = layout.show_inline_channel_sidebar || layout.mobile_nav.channel_drawer_open;
         let hidden_attr = if visible { "" } else { " hidden" };
-        let header = self
-            .active_space_id_opt()
-            .map(|s| format!("# {}", escape_html(s)))
-            .unwrap_or_else(|| "#".to_owned());
+        let header = escape_html(&self.active_space_name());
+        let ico_down = icon("down");
 
         format!(
             "<aside id=\"v8-channels\" class=\"v8-channels\" aria-label=\"チャンネル一覧\" data-mode=\"{mode}\" aria-hidden=\"{}\"{hidden_attr}>\
-             <div id=\"v8-channels-header\" class=\"v8-channels-header\">{header}</div>\
-             <ul id=\"v8-channel-list\" class=\"v8-channel-list\" role=\"list\">{}</ul>\
+             <div class=\"v8-channels-top\"><b id=\"v8-channels-header\" class=\"v8-channels-header\">{header}</b><span class=\"v8-desktop-down\">{ico_down}</span></div>\
+             <div class=\"v8-chanbody\"><ul id=\"v8-channel-list\" class=\"v8-channel-list\" role=\"list\">{}</ul></div>\
              </aside>",
             !visible,
             self.render_channel_list_items_html(),
@@ -2384,10 +2561,13 @@ impl WebAppController {
         } else {
             "docked"
         };
+        let ico_panel = icon("panel");
+        let ico_close = icon("close");
         format!(
-            "<aside id=\"v8-side\" class=\"v8-side\" aria-label=\"詳細パネル\" data-mode=\"{mode}\" aria-hidden=\"{}\"{hidden_attr}>\
-             <div id=\"v8-tabs\" role=\"tablist\" aria-label=\"詳細タブ\">{}</div>\
-             <div id=\"v8-tab-body\" role=\"tabpanel\">{}</div>\
+            "<aside id=\"v8-side\" class=\"v8-side\" aria-label=\"ワークスペースパネル\" data-mode=\"{mode}\" aria-hidden=\"{}\"{hidden_attr}>\
+             <div class=\"v8-sidetop\">{ico_panel}<strong>ワークスペース</strong><button id=\"btn-close-panel\" type=\"button\" class=\"v8-iconbtn\" aria-label=\"パネルを閉じる\">{ico_close}</button></div>\
+             <div id=\"v8-tabs\" class=\"v8-tabs\" role=\"tablist\" aria-label=\"詳細タブ\">{}</div>\
+             <div id=\"v8-tab-body\" class=\"v8-sidecontent\" role=\"tabpanel\">{}</div>\
              </aside>",
             !open,
             self.render_right_panel_tabs_html(),
@@ -2398,21 +2578,66 @@ impl WebAppController {
     #[must_use]
     pub fn current_header_title(&self) -> String {
         match &self.state.navigation.section {
-            PrimarySection::Home => "Home — 新しいチャット".to_owned(),
-            PrimarySection::PersonalChat { chat_id, .. } => format!("Chat: {chat_id}"),
+            PrimarySection::Home => "新しいチャット".to_owned(),
+            PrimarySection::PersonalChat { chat_id, .. } => self
+                .state
+                .navigation
+                .personal_chats
+                .iter()
+                .find(|c| c.chat_id == *chat_id)
+                .map(|c| c.title.clone())
+                .unwrap_or_else(|| "個人チャット".to_owned()),
             PrimarySection::Space {
                 space_id,
                 channel_id,
-            } => format!(
-                "Space: {space_id} / #{}",
-                channel_id.as_deref().unwrap_or("general")
-            ),
-            PrimarySection::Activity => "Activity".to_owned(),
-            PrimarySection::Studio => "AI Customization Studio".to_owned(),
-            PrimarySection::Console => "Workspace Console".to_owned(),
-            PrimarySection::Ntlint => "Workspace Ntlint".to_owned(),
-            PrimarySection::Marketplace => "Workspace Marketplace".to_owned(),
-            PrimarySection::Device => "Workspace Devices".to_owned(),
+            } => {
+                if let Some(cid) = channel_id.as_deref()
+                    && let Some(ch) = self
+                        .state
+                        .navigation
+                        .channels_by_space
+                        .get(space_id)
+                        .and_then(|list| list.iter().find(|c| c.channel_id == cid))
+                {
+                    ch.name.clone()
+                } else {
+                    self.state
+                        .navigation
+                        .spaces
+                        .iter()
+                        .find(|s| s.space_id == *space_id)
+                        .map(|s| s.name.clone())
+                        .unwrap_or_else(|| "メインチャット".to_owned())
+                }
+            }
+            PrimarySection::Activity => "アクティビティ".to_owned(),
+            PrimarySection::Studio => "カスタマイズスタジオ".to_owned(),
+            PrimarySection::Console => "ワークスペース · コンソール".to_owned(),
+            PrimarySection::Ntlint => "ワークスペース · Ntlint".to_owned(),
+            PrimarySection::Marketplace => "ワークスペース · マーケットプレイス".to_owned(),
+            PrimarySection::Device => "ワークスペース · デバイス".to_owned(),
+        }
+    }
+
+    #[must_use]
+    pub fn current_header_subtitle(&self) -> String {
+        match &self.state.navigation.section {
+            PrimarySection::Home => "個人チャット · 何でも聞いてください".to_owned(),
+            PrimarySection::PersonalChat { .. } => "個別チャット".to_owned(),
+            PrimarySection::Space { space_id, .. } => self
+                .state
+                .navigation
+                .spaces
+                .iter()
+                .find(|s| s.space_id == *space_id)
+                .map(|s| format!("{} · スペースチャンネル", s.name))
+                .unwrap_or_else(|| "スペースチャンネル".to_owned()),
+            PrimarySection::Activity => "すべてのスペースの実行状況と承認待ち".to_owned(),
+            PrimarySection::Studio => "テーマ・宣言型UIのカスタマイズ".to_owned(),
+            PrimarySection::Console
+            | PrimarySection::Ntlint
+            | PrimarySection::Marketplace
+            | PrimarySection::Device => "設定・拡張機能・システム管理".to_owned(),
         }
     }
 
@@ -2445,28 +2670,25 @@ impl WebAppController {
                 principal_label,
                 workspace_id,
                 ..
-            } => format!("{principal_label} @ {workspace_id}"),
-            TrustedAuthStatus::NeedsReauth { reason } => format!("Re-auth required: {reason}"),
-            TrustedAuthStatus::SignedOut => "Signed out".to_owned(),
+            } => format!("{principal_label} · {workspace_id}"),
+            TrustedAuthStatus::NeedsReauth { reason } => format!("再認証が必要です: {reason}"),
+            TrustedAuthStatus::SignedOut => "未ログイン".to_owned(),
         };
         let approval_badge_text = if ts.pending_approvals.is_empty() {
             String::new()
         } else {
-            format!("Approvals: {}", ts.pending_approvals.len())
+            format!("承認待ち {}件", ts.pending_approvals.len())
         };
         let takeover_badge_text = match &ts.browser_takeover.state {
             BrowserTakeoverState::Active { session_id, .. } => {
-                format!("TAKEOVER ACTIVE ({session_id})")
+                format!("操作引き継ぎ中（{session_id}）")
             }
             BrowserTakeoverState::Requested { session_id, .. } => {
-                format!("TAKEOVER REQUESTED ({session_id})")
+                format!("操作引き継ぎ要求（{session_id}）")
             }
             BrowserTakeoverState::Inactive => String::new(),
         };
-        let channels_header = self
-            .active_space_id_opt()
-            .map(|s| format!("# {s}"))
-            .unwrap_or_else(|| "#".to_owned());
+        let channels_header = self.active_space_name();
 
         let feed_html = self.render_feed_slice_html(
             self.scroll_y,
@@ -2509,6 +2731,19 @@ impl WebAppController {
             self.render_right_panel_body_html(),
         );
         regions.insert(DomPatchRegion::MainTitle, self.current_header_title());
+        regions.insert(DomPatchRegion::MainSubtitle, self.current_header_subtitle());
+        regions.insert(
+            DomPatchRegion::RailActivityBadge,
+            if self.state.activity.badge_counts.pending_approvals > 0 {
+                self.state
+                    .activity
+                    .badge_counts
+                    .pending_approvals
+                    .to_string()
+            } else {
+                String::new()
+            },
+        );
         regions.insert(
             DomPatchRegion::LoginError,
             self.login_error.clone().unwrap_or_default(),
@@ -2519,7 +2754,7 @@ impl WebAppController {
         );
         regions.insert(
             DomPatchRegion::ThemeLabel,
-            format!("Theme: {}", self.theme_preset.label()),
+            self.theme_preset.label().to_owned(),
         );
         regions.insert(DomPatchRegion::ApprovalBadge, approval_badge_text.clone());
         regions.insert(DomPatchRegion::TakeoverBadge, takeover_badge_text.clone());
@@ -2689,12 +2924,21 @@ impl WebAppController {
             self.render_model_options_html(),
         );
 
+        let is_home_section = matches!(
+            self.state.navigation.section,
+            PrimarySection::Home | PrimarySection::PersonalChat { .. }
+        );
+        let is_new_chat = matches!(self.state.navigation.section, PrimarySection::Home)
+            && self.state.chat.messages.is_empty();
         let attrs = DomAttributesSnapshot {
             authenticated: self.state.session.is_authenticated(),
             theme_id: self.theme_preset.id().to_owned(),
             form_factor: form_factor.to_owned(),
             composer_placement: composer_placement.to_owned(),
             active_section_kind: active_section_kind.to_owned(),
+            is_new_chat,
+            is_home_section,
+            active_activity_filter: self.activity_filter.clone(),
             channel_panel_mode: if layout.channel_drawer_mode {
                 "drawer".to_owned()
             } else {
@@ -2847,30 +3091,34 @@ impl WebAppController {
                  {}\
                  <main id=\"v8-main\" class=\"v8-main\" aria-label=\"メインコンテンツ\">\
                    <div class=\"v8-main-header\">\
-                     <button id=\"btn-drawer\" type=\"button\" class=\"v8-btn\" aria-label=\"チャンネルドロワー開閉\" aria-expanded=\"{}\">Channels</button>\
-                     <h1 id=\"v8-title\" class=\"v8-title\">{}</h1>\
+                     <button id=\"btn-drawer\" type=\"button\" class=\"v8-iconbtn v8-drawer-toggle\" aria-label=\"チャンネルドロワー開閉\" aria-expanded=\"{}\">☰</button>\
+                     <div class=\"v8-headtitle\"><h1 id=\"v8-title\" class=\"v8-title\">{}</h1></div>\
                      <div id=\"v8-slot-chat-header-widgets\" class=\"v2-slot-anchor\" data-product-anchor=\"chat.header.widgets\">{slot_hdr_widgets}</div>\
                      <div class=\"v8-main-actions\">\
-                       <button id=\"btn-load-older\" type=\"button\" class=\"v8-btn\">過去ログ</button>\
-                       <button id=\"btn-open-artifacts\" type=\"button\" class=\"v8-btn\">Artifacts</button>\
-                       <button id=\"btn-open-runs\" type=\"button\" class=\"v8-btn\">Approvals</button>\
-                       <button id=\"btn-open-observe\" type=\"button\" class=\"v8-btn\">Observe</button>\
+                       <button id=\"btn-load-older\" type=\"button\" class=\"v8-iconbtn\" aria-label=\"過去ログを読み込む\">過去ログ</button>\
+                       <button id=\"btn-open-notes\" type=\"button\" class=\"v8-iconbtn\" aria-label=\"共有メモ\">メモ</button>\
+                       <button id=\"btn-open-artifacts\" type=\"button\" class=\"v8-iconbtn\" aria-label=\"成果物\">成果物</button>\
+                       <button id=\"btn-open-runs\" type=\"button\" class=\"v8-iconbtn\" aria-label=\"実行・承認\">実行・承認</button>\
+                       <button id=\"btn-open-observe\" type=\"button\" class=\"v8-iconbtn\" aria-label=\"ライブ閲覧\">ライブ閲覧</button>\
+                       <button id=\"btn-panel-toggle\" type=\"button\" class=\"v8-iconbtn\" aria-label=\"ワークスペースパネルを開閉\">パネル</button>\
                        <div id=\"v8-slot-chat-header-actions\" class=\"v2-slot-anchor\" data-product-anchor=\"chat.header.actions\">{slot_hdr_actions}</div>\
                      </div>\
                    </div>\
                    <div id=\"v8-slot-command-palette\" class=\"v2-slot-anchor\" data-product-anchor=\"command.palette\">{slot_cmd}</div>\
                    <div id=\"v8-slot-app-routes\" class=\"v2-slot-anchor\" data-product-anchor=\"app.routes\">{slot_routes}</div>\
                    {main_body}\
-                   <div id=\"v8-attachment-drafts\" class=\"v8-attachment-drafts\" aria-label=\"添付ファイル一覧\">{}</div>\
-                   <div id=\"v8-slot-composer-actions\" class=\"v2-slot-anchor\" data-product-anchor=\"composer.actions\">{slot_comp_actions}</div>\
-                   <form id=\"v8-composer\" class=\"v8-composer\" data-placement=\"{composer_mode}\">\
-                     <select id=\"v8-model-select\" class=\"v8-model-select\" aria-label=\"モデル選択\"></select>\
-                     <input id=\"v8-file-input\" type=\"file\" class=\"v8-file-input\" multiple hidden />\
-                     <button id=\"btn-attach\" type=\"button\" class=\"v8-btn\" aria-label=\"ファイル添付\">添付</button>\
-                     <textarea id=\"v8-input\" rows=\"2\" aria-label=\"メッセージ入力\" placeholder=\"メッセージを入力（Shift+Enterで改行）\"></textarea>\
-                     <button id=\"btn-send\" type=\"submit\" class=\"v8-btn-primary\">送信</button>\
-                   </form>\
-                   <div id=\"v8-slot-composer-shortcuts\" class=\"v2-slot-anchor\" data-product-anchor=\"composer.shortcuts\">{slot_comp_shortcuts}</div>\
+                   <div class=\"v8-composer-wrap\">\
+                     <div id=\"v8-attachment-drafts\" class=\"v8-attachment-drafts\" aria-label=\"添付ファイル一覧\">{}</div>\
+                     <div id=\"v8-slot-composer-actions\" class=\"v2-slot-anchor\" data-product-anchor=\"composer.actions\">{slot_comp_actions}</div>\
+                     <form id=\"v8-composer\" class=\"v8-composer\" data-placement=\"{composer_mode}\">\
+                       <input id=\"v8-file-input\" type=\"file\" class=\"v8-file-input\" multiple hidden />\
+                       <button id=\"btn-attach\" type=\"button\" class=\"v8-iconbtn\" aria-label=\"ファイルを添付\">添付</button>\
+                       <select id=\"v8-model-select\" class=\"v8-model-select\" aria-label=\"モデル選択\"></select>\
+                       <textarea id=\"v8-input\" rows=\"1\" aria-label=\"メッセージ入力\" placeholder=\"何でも聞いてください…\"></textarea>\
+                       <button id=\"btn-send\" type=\"submit\" class=\"v8-send-btn\" aria-label=\"送信\">送信</button>\
+                     </form>\
+                     <div id=\"v8-slot-composer-shortcuts\" class=\"v2-slot-anchor\" data-product-anchor=\"composer.shortcuts\">{slot_comp_shortcuts}</div>\
+                   </div>\
                  </main>\
                  {}\
                  <div id=\"v8-slot-workspace-panels\" class=\"v2-slot-anchor\" data-product-anchor=\"workspace.panels\">{slot_ws_panels}</div>\
@@ -3160,6 +3408,114 @@ mod wasm_entry {
                             "unauthenticated"
                         },
                     );
+                    let _ = root.set_attribute(
+                        "data-new-chat",
+                        if plan.attrs.is_new_chat {
+                            "true"
+                        } else {
+                            "false"
+                        },
+                    );
+                    let _ = root.set_attribute(
+                        "data-home-section",
+                        if plan.attrs.is_home_section {
+                            "true"
+                        } else {
+                            "false"
+                        },
+                    );
+                }
+                if let Some(el) = doc.get_element_by_id("btn-home") {
+                    let _ = el.set_attribute(
+                        "aria-current",
+                        if plan.attrs.is_home_section && plan.attrs.active_section_kind == "chat" {
+                            "page"
+                        } else {
+                            "false"
+                        },
+                    );
+                    let _ = el.set_attribute(
+                        "aria-expanded",
+                        if plan.attrs.history_open {
+                            "true"
+                        } else {
+                            "false"
+                        },
+                    );
+                }
+                if let Some(el) = doc.get_element_by_id("btn-history-toggle") {
+                    let _ = el.set_attribute(
+                        "aria-expanded",
+                        if plan.attrs.history_open {
+                            "true"
+                        } else {
+                            "false"
+                        },
+                    );
+                }
+                if let Some(el) = doc.get_element_by_id("btn-nav-activity") {
+                    let _ = el.set_attribute(
+                        "aria-current",
+                        if plan.attrs.active_section_kind == "activity" {
+                            "page"
+                        } else {
+                            "false"
+                        },
+                    );
+                }
+                if let Some(el) = doc.get_element_by_id("btn-nav-studio") {
+                    let _ = el.set_attribute(
+                        "aria-current",
+                        if plan.attrs.active_section_kind == "studio" {
+                            "page"
+                        } else {
+                            "false"
+                        },
+                    );
+                }
+                if let Some(el) = doc.get_element_by_id("btn-nav-workspace") {
+                    let _ = el.set_attribute(
+                        "aria-current",
+                        if plan.attrs.active_section_kind == "workspace" {
+                            "page"
+                        } else {
+                            "false"
+                        },
+                    );
+                }
+                if let Some(el) = doc.get_element_by_id("btn-panel-toggle") {
+                    let _ = el.set_attribute(
+                        "aria-expanded",
+                        if plan.attrs.right_panel_open {
+                            "true"
+                        } else {
+                            "false"
+                        },
+                    );
+                }
+                set_hidden_by_id(
+                    &doc,
+                    "v8-rail-activity-badge",
+                    !plan.attrs.has_approval_badge,
+                );
+                for (fid, testid) in [
+                    ("all", "activity-filter-all"),
+                    ("approval", "activity-filter-approval"),
+                    ("running", "activity-filter-running"),
+                    ("watch", "activity-filter-watch"),
+                    ("completed", "activity-filter-completed"),
+                ] {
+                    if let Ok(Some(el)) = doc.query_selector(&format!("[data-testid=\"{testid}\"]"))
+                    {
+                        let _ = el.set_attribute(
+                            "aria-selected",
+                            if plan.attrs.active_activity_filter == fid {
+                                "true"
+                            } else {
+                                "false"
+                            },
+                        );
+                    }
                 }
                 set_hidden_by_id(&doc, "v8-login-view", plan.attrs.authenticated);
                 set_hidden_by_id(&doc, "v8-shell-view", !plan.attrs.authenticated);
@@ -3513,9 +3869,68 @@ mod wasm_entry {
             patch_dom();
             return;
         }
-        if id == "btn-home" {
+        if id == "btn-home" || id == "btn-history-toggle" {
             CONTROLLER.with(|c| {
                 let _ = c.borrow_mut().dispatch(Action::HistoryTapToggle);
+            });
+            patch_dom();
+            return;
+        }
+        if id == "btn-history-close" {
+            CONTROLLER.with(|c| {
+                c.borrow_mut().state.navigation.history_overlay.is_open = false;
+            });
+            patch_dom();
+            return;
+        }
+        if id == "btn-close-panel" {
+            CONTROLLER.with(|c| {
+                c.borrow_mut().state.navigation.right_panel = RightPanel::Closed;
+            });
+            patch_dom();
+            return;
+        }
+        if id == "btn-panel-toggle" {
+            CONTROLLER.with(|c| {
+                let mut ctrl = c.borrow_mut();
+                if matches!(ctrl.state.navigation.right_panel, RightPanel::Closed) {
+                    ctrl.state.navigation.right_panel = RightPanel::Thread {
+                        thread_id: "current".to_owned(),
+                    };
+                } else {
+                    ctrl.state.navigation.right_panel = RightPanel::Closed;
+                }
+            });
+            patch_dom();
+            return;
+        }
+        if id == "btn-open-notes" || id == "btn-channel-notes" {
+            let scope_id = CONTROLLER.with(|c| {
+                c.borrow()
+                    .state
+                    .chat
+                    .channel_id
+                    .clone()
+                    .unwrap_or_else(|| "default".to_owned())
+            });
+            CONTROLLER.with(|c| {
+                let mut ctrl = c.borrow_mut();
+                ctrl.channel_drawer_open = false;
+                let _ = ctrl.dispatch(Action::OpenRightPanel {
+                    panel: RightPanel::Notes {
+                        scope_kind: "channel".to_owned(),
+                        scope_id,
+                    },
+                });
+            });
+            patch_dom();
+            return;
+        }
+        if id == "btn-new-thread" {
+            CONTROLLER.with(|c| {
+                c.borrow_mut().state.navigation.right_panel = RightPanel::Thread {
+                    thread_id: "current".to_owned(),
+                };
             });
             patch_dom();
             return;
