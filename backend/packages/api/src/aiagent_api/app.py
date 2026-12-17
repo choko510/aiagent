@@ -1475,7 +1475,7 @@ def create_app(
         )
         return resp
 
-    @app.post("/v1/auth/login", status_code=201)
+    @app.post("/v1/auth/password-login", status_code=201)
     async def login_with_password(request: Request) -> JSONResponse:
         from aiagent_core import password_auth
 

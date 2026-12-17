@@ -301,7 +301,7 @@ pub struct AuthSetupStatusDto {
     pub password_auth_enabled: bool,
 }
 
-/// Request DTO for `POST /v1/auth/setup` and `POST /v1/auth/login`.
+/// Request DTO for `POST /v1/auth/setup` and `POST /v1/auth/password-login`.
 #[derive(Clone, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PasswordAuthRequestDto {
@@ -388,7 +388,7 @@ pub fn build_auth_initial_setup(
     )
 }
 
-/// Builds a same-origin `POST /v1/auth/login` username/password login request.
+/// Builds a same-origin `POST /v1/auth/password-login` username/password login request.
 pub fn build_auth_password_login(
     app_origin: &str,
     username: &str,
@@ -5174,7 +5174,7 @@ pub mod wasm_net {
         });
     }
 
-    /// Executes `POST /v1/auth/login` with username and password, then loads workspace data.
+    /// Executes `POST /v1/auth/password-login` with username and password, then loads workspace data.
     pub fn spawn_login_with_password(
         username: String,
         password: String,

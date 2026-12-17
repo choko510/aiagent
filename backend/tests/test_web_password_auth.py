@@ -155,14 +155,16 @@ def test_web_setup_and_password_login_api_flow(monkeypatch: pytest.MonkeyPatch) 
 
         # 6. Username/password login succeeds (case-insensitive username)
         client.cookies.clear()
-        r_login = client.post("/v1/auth/login", json={"username": "Admin", "password": "super-secret-password"})
+        r_login = client.post(
+            "/v1/auth/password-login", json={"username": "Admin", "password": "super-secret-password"}
+        )
         assert r_login.status_code == 201
         assert r_login.json()["authenticated"] is True
 
         # 7. Wrong password returns 401 and locks out on 5th failure (429)
         for i in range(4):
-            r_fail = client.post("/v1/auth/login", json={"username": "admin", "password": f"wrong-pass-{i}"})
+            r_fail = client.post("/v1/auth/password-login", json={"username": "admin", "password": f"wrong-pass-{i}"})
             assert r_fail.status_code == 401
-        r_lock = client.post("/v1/auth/login", json={"username": "admin", "password": "wrong-pass-5"})
+        r_lock = client.post("/v1/auth/password-login", json={"username": "admin", "password": "wrong-pass-5"})
         assert r_lock.status_code == 429
         assert r_lock.json()["detail"]["error"] == "ACCOUNT_LOCKED"
