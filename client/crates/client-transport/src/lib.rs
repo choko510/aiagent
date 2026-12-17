@@ -1,5 +1,6 @@
 pub use client_ui_model;
 
+pub mod ai_connections;
 pub mod auth;
 pub mod autonomy;
 pub mod customization_v2;
@@ -162,4 +163,18 @@ pub use telegram::{
     TelegramBotStatusDto, TelegramChallengeDto, TelegramChannelStatusDto,
     TelegramPairCompleteRequest, TelegramPairCompleteResponse, TelegramPairingStatusDto,
     TelegramRevokeRequest, TelegramRevokeResponse,
+};
+
+pub use ai_connections::{
+    AiConnectionDto, AiConnectionModelDto, AiFieldVisibilityRuleDto, AiProviderDefinitionDto,
+    AiProviderFieldDto, AiProviderFieldOptionDto, AiProvidersResponseDto, CliConnectionDto,
+    ProviderSchemaCheckResult, SUPPORTED_SCHEMA_VERSION, VALID_FIELD_TYPES,
+    build_submission_payload, clear_unused_secrets, evaluate_visible_fields,
+    validate_provider_schema,
+};
+pub use routes::{
+    ROUTE_AI_CONNECTIONS, ROUTE_AI_LOCAL_ALLOWLIST, ROUTE_AI_PROVIDERS,
+    ROUTE_CLI_CONNECTION_IMPORTS, ROUTE_CLI_CONNECTIONS, route_ai_connection,
+    route_ai_connection_action, route_ai_connection_model_override, route_ai_connection_models,
+    route_cli_connection, route_cli_connection_action, route_cli_connection_import_ticket,
 };

@@ -469,29 +469,42 @@ impl SlotId {
 
 /// Canonical built-in section key for the General / System Status Settings tab.
 pub const SETTINGS_SECTION_GENERAL: &str = "general";
+/// Canonical built-in section key for the AI Connections Settings tab (v0.4).
+pub const SETTINGS_SECTION_AI_CONNECTIONS: &str = "ai-connections";
+/// Canonical built-in section key for the AI Models Settings tab (v0.4).
+pub const SETTINGS_SECTION_AI_MODELS: &str = "ai-models";
 /// Canonical built-in section key for the Privacy & Data Lifecycle Settings tab (`R16-08`).
 pub const SETTINGS_SECTION_PRIVACY: &str = "privacy";
 
 /// Built-in sections rendered inside the unified Rust client Settings screen
 /// (hosted alongside `SlotId::SettingsSections` extension contributions).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[serde(rename_all = "kebab-case")]
 pub enum SettingsSectionId {
     #[default]
     General,
+    AiConnections,
+    AiModels,
     Privacy,
 }
 
 impl SettingsSectionId {
     #[must_use]
     pub const fn all() -> &'static [Self] {
-        &[Self::General, Self::Privacy]
+        &[
+            Self::General,
+            Self::AiConnections,
+            Self::AiModels,
+            Self::Privacy,
+        ]
     }
 
     #[must_use]
     pub fn parse(raw: &str) -> Option<Self> {
         match raw.trim().to_ascii_lowercase().as_str() {
             "general" | "status" | "system" => Some(Self::General),
+            "ai-connections" | "ai_connections" | "ai" | "connections" => Some(Self::AiConnections),
+            "ai-models" | "ai_models" | "models" => Some(Self::AiModels),
             "privacy" | "dsar" | "erasure" | "retention" => Some(Self::Privacy),
             _ => None,
         }
@@ -501,6 +514,8 @@ impl SettingsSectionId {
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::General => SETTINGS_SECTION_GENERAL,
+            Self::AiConnections => SETTINGS_SECTION_AI_CONNECTIONS,
+            Self::AiModels => SETTINGS_SECTION_AI_MODELS,
             Self::Privacy => SETTINGS_SECTION_PRIVACY,
         }
     }
@@ -509,8 +524,18 @@ impl SettingsSectionId {
     pub const fn label(self) -> &'static str {
         match self {
             Self::General => "General & System Status",
+            Self::AiConnections => "AI接続",
+            Self::AiModels => "モデル",
             Self::Privacy => "Privacy & Data Lifecycle",
         }
+    }
+}
+
+impl std::str::FromStr for SettingsSectionId {
+    type Err = &'static str;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        Self::parse(s).ok_or("unknown settings section id")
     }
 }
 

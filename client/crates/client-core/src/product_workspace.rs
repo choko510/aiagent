@@ -3,7 +3,12 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
 use crate::navigation::PrimarySection;
+use client_transport::ai_connections::{
+    AiConnectionDto, AiConnectionModelDto, AiProviderDefinitionDto, AiProvidersResponseDto,
+    CliConnectionDto, clear_unused_secrets,
+};
 use client_ui_model::SettingsSectionId;
+use std::fmt;
 
 /// Sub-tabs of the unified Console workspace (1:1 parity with retired Classic React Console).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -1381,6 +1386,279 @@ pub struct DevDesignCandidateItem {
     pub selected: bool,
 }
 
+/// Transient and cached state for Settings -> AI接続 & モデル (v0.4).
+///
+/// Security invariants:
+/// - `form_values` is strictly transient in-memory draft state, NEVER persisted,
+///   NEVER serialized, and redacted in `Debug` output.
+/// - Unused secrets are scrubbed immediately on auth-mode switch, provider switch,
+///   cancel, submit, or session purge.
+#[derive(Clone)]
+pub struct AiConnectionsState {
+    pub providers_schema: Option<AiProvidersResponseDto>,
+    pub connections: Vec<AiConnectionDto>,
+    pub cli_connections: Vec<CliConnectionDto>,
+    pub models: Vec<AiConnectionModelDto>,
+    pub selected_category: String,
+    pub selected_provider_id: Option<String>,
+    pub storage_target: String,
+    pub device_only_supported: bool,
+    pub editing_connection_id: Option<String>,
+    pub rotating_connection_id: Option<String>,
+    pub form_values: BTreeMap<String, String>,
+    pub model_filter_query: String,
+    pub model_filter_provider: String,
+    pub model_filter_capability: String,
+    pub last_sync_at: Option<String>,
+    pub sync_status: String,
+    pub windows_codex_bridge_supported: bool,
+    pub codex_inspect_status: Option<String>,
+    pub codex_inspect_detail: Option<String>,
+    pub codex_consent_pending: bool,
+    pub codex_target_server: Option<String>,
+    pub codex_target_user: Option<String>,
+    pub codex_will_replace: bool,
+    pub status_message: Option<String>,
+    pub field_errors: BTreeMap<String, String>,
+}
+
+impl Default for AiConnectionsState {
+    fn default() -> Self {
+        Self {
+            providers_schema: None,
+            connections: Vec::new(),
+            cli_connections: Vec::new(),
+            models: Vec::new(),
+            selected_category: "api_key".to_owned(),
+            selected_provider_id: None,
+            storage_target: "server".to_owned(),
+            device_only_supported: false,
+            editing_connection_id: None,
+            rotating_connection_id: None,
+            form_values: BTreeMap::new(),
+            model_filter_query: String::new(),
+            model_filter_provider: String::new(),
+            model_filter_capability: String::new(),
+            last_sync_at: None,
+            sync_status: "idle".to_owned(),
+            windows_codex_bridge_supported: false,
+            codex_inspect_status: None,
+            codex_inspect_detail: None,
+            codex_consent_pending: false,
+            codex_target_server: None,
+            codex_target_user: None,
+            codex_will_replace: false,
+            status_message: None,
+            field_errors: BTreeMap::new(),
+        }
+    }
+}
+
+impl fmt::Debug for AiConnectionsState {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let secret_ids: std::collections::BTreeSet<&str> = self
+            .active_provider_definition()
+            .map(|defn| {
+                defn.fields
+                    .iter()
+                    .filter(|fld| fld.is_secret())
+                    .map(|fld| fld.id.as_str())
+                    .collect()
+            })
+            .unwrap_or_default();
+        let redacted_form: BTreeMap<&str, &str> = self
+            .form_values
+            .iter()
+            .map(|(k, v)| {
+                let lower = k.to_ascii_lowercase();
+                let is_secret_key = secret_ids.contains(k.as_str())
+                    || lower.contains("secret")
+                    || lower.contains("key")
+                    || lower.contains("token")
+                    || lower.contains("password");
+                (
+                    k.as_str(),
+                    if is_secret_key {
+                        "<REDACTED>"
+                    } else {
+                        v.as_str()
+                    },
+                )
+            })
+            .collect();
+        f.debug_struct("AiConnectionsState")
+            .field(
+                "providers_schema_revision",
+                &self.providers_schema.as_ref().map(|s| s.revision),
+            )
+            .field("connections_count", &self.connections.len())
+            .field("cli_connections_count", &self.cli_connections.len())
+            .field("models_count", &self.models.len())
+            .field("selected_category", &self.selected_category)
+            .field("selected_provider_id", &self.selected_provider_id)
+            .field("storage_target", &self.storage_target)
+            .field("device_only_supported", &self.device_only_supported)
+            .field("editing_connection_id", &self.editing_connection_id)
+            .field("rotating_connection_id", &self.rotating_connection_id)
+            .field("form_values", &redacted_form)
+            .field("model_filter_query", &self.model_filter_query)
+            .field("model_filter_provider", &self.model_filter_provider)
+            .field("model_filter_capability", &self.model_filter_capability)
+            .field("last_sync_at", &self.last_sync_at)
+            .field("sync_status", &self.sync_status)
+            .field(
+                "windows_codex_bridge_supported",
+                &self.windows_codex_bridge_supported,
+            )
+            .field("codex_inspect_status", &self.codex_inspect_status)
+            .field("codex_consent_pending", &self.codex_consent_pending)
+            .field("status_message", &self.status_message)
+            .field("field_errors", &self.field_errors)
+            .finish()
+    }
+}
+
+impl AiConnectionsState {
+    /// Applies a verified `/v1/ai-providers` response, reusing the cached schema when
+    /// `schema_version` and `revision` are unchanged. Returns `true` if updated.
+    pub fn apply_providers_schema(&mut self, incoming: AiProvidersResponseDto) -> bool {
+        if let Some(existing) = &self.providers_schema
+            && existing.schema_version == incoming.schema_version
+            && existing.revision == incoming.revision
+        {
+            return false;
+        }
+        self.providers_schema = Some(incoming);
+        self.ensure_selected_provider_for_category();
+        true
+    }
+
+    #[must_use]
+    pub fn active_provider_definition(&self) -> Option<&AiProviderDefinitionDto> {
+        let schema = self.providers_schema.as_ref()?;
+        let selected_id = self.selected_provider_id.as_deref()?;
+        schema
+            .providers
+            .iter()
+            .find(|p| p.provider_id == selected_id)
+    }
+
+    pub fn ensure_selected_provider_for_category(&mut self) {
+        let Some(schema) = &self.providers_schema else {
+            return;
+        };
+        let keep_current = self.selected_provider_id.as_deref().is_some_and(|pid| {
+            schema
+                .providers
+                .iter()
+                .any(|p| p.provider_id == pid && p.category == self.selected_category)
+        });
+        if !keep_current {
+            self.selected_provider_id = schema
+                .providers
+                .iter()
+                .find(|p| p.category == self.selected_category)
+                .map(|p| p.provider_id.clone());
+        }
+    }
+
+    pub fn select_category(&mut self, category: &str) {
+        let normalized = match category.trim() {
+            "api_key" | "local_ai" | "custom" | "subscription" => category.trim(),
+            _ => "api_key",
+        };
+        if self.selected_category != normalized {
+            self.clear_form();
+            self.selected_category = normalized.to_owned();
+            self.ensure_selected_provider_for_category();
+        }
+    }
+
+    pub fn select_provider(&mut self, provider_id: Option<String>) {
+        if self.selected_provider_id != provider_id {
+            self.clear_form();
+            self.selected_provider_id = provider_id;
+        }
+    }
+
+    pub fn set_storage_target(&mut self, target: &str) {
+        if target == "device_only" && self.device_only_supported {
+            self.storage_target = "device_only".to_owned();
+        } else {
+            self.storage_target = "server".to_owned();
+        }
+    }
+
+    /// Updates a transient form field value and immediately scrubs any secrets that became
+    /// hidden (e.g. after switching `authMode`).
+    pub fn set_form_field(&mut self, field_id: &str, value: String) {
+        self.field_errors.remove(field_id);
+        self.form_values.insert(field_id.to_owned(), value);
+        if let Some(defn) = self.active_provider_definition().cloned() {
+            clear_unused_secrets(&defn, &mut self.form_values);
+        }
+    }
+
+    /// Scrubs all secret field values from transient in-memory form state.
+    pub fn clear_transient_secrets(&mut self) {
+        if let Some(defn) = self.active_provider_definition().cloned() {
+            for field in &defn.fields {
+                if field.is_secret() {
+                    self.form_values.remove(&field.id);
+                }
+            }
+        } else {
+            self.form_values.retain(|k, _| {
+                let lower = k.to_ascii_lowercase();
+                !lower.contains("secret")
+                    && !lower.contains("key")
+                    && !lower.contains("token")
+                    && !lower.contains("password")
+            });
+        }
+    }
+
+    /// Clears the active form draft, secrets, edit state, and validation errors.
+    pub fn clear_form(&mut self) {
+        self.form_values.clear();
+        self.field_errors.clear();
+        self.editing_connection_id = None;
+        self.rotating_connection_id = None;
+    }
+
+    /// Begins editing an existing connection without ever prefilling secret fields.
+    pub fn begin_edit_connection(&mut self, connection_id: &str) {
+        self.clear_form();
+        if let Some(conn) = self
+            .connections
+            .iter()
+            .find(|c| c.id == connection_id)
+            .cloned()
+        {
+            self.selected_provider_id = Some(conn.provider_id.clone());
+            self.storage_target =
+                if conn.storage_target == "device_only" && self.device_only_supported {
+                    "device_only".to_owned()
+                } else {
+                    "server".to_owned()
+                };
+            self.editing_connection_id = Some(conn.id);
+            self.form_values
+                .insert("displayName".to_owned(), conn.display_name);
+            if let Some(ep) = conn.normalized_endpoint {
+                self.form_values.insert("endpoint".to_owned(), ep);
+            }
+            if let Some(model) = conn.default_model {
+                self.form_values.insert("defaultModel".to_owned(), model);
+            }
+        }
+    }
+
+    pub fn purge(&mut self) {
+        *self = Self::default();
+    }
+}
+
 /// Unified Rust-only state for Settings, Console (11 sub-tabs), Marketplace,
 /// Installed Extensions, Multimodal Ingestion, Artifacts, and Safe-Start Recovery.
 #[derive(Debug, Clone, Default)]
@@ -1505,6 +1783,8 @@ pub struct ProductWorkspaceState {
     pub multimodal_artifact: Option<MultimodalArtifactSummary>,
     pub multimodal_jobs: Vec<MultimodalJobItem>,
     pub multimodal_status_summary: Option<String>,
+    // Settings -> AI Connections & Models (v0.4)
+    pub ai_connections: AiConnectionsState,
     // Safe-Start
     pub safe_start: SafeStartState,
 }
@@ -1637,6 +1917,7 @@ impl ProductWorkspaceState {
         self.multimodal_artifact = None;
         self.multimodal_jobs.clear();
         self.multimodal_status_summary = None;
+        self.ai_connections.purge();
         self.active_settings_section = SettingsSectionId::General;
         self.privacy_admin = false;
         self.safe_start.emergency_stopped = false;

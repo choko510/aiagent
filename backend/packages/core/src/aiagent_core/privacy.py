@@ -836,6 +836,30 @@ PRIVACY_DATA_INVENTORY: tuple[PrivacyStoreDescriptor, ...] = (
         secret_redaction_rule="strip_confirm_token_sha256",  # noqa: S106
         description="Durable DSAR export, erasure step plans, legal holds, retention policies, and cursor state.",
     ),
+    PrivacyStoreDescriptor(
+        store_id="pg_ai_connections",
+        storage_kind="postgres",
+        location="agent.ai_connections",
+        category="ai_connections",
+        retention_class="ai_connection_metadata",
+        exportable=True,
+        erasable=False,
+        export_mode="metadata_redacted",
+        erasure_mode="retain_with_justification",
+        retention_supported=False,
+        legal_hold_supported=True,
+        restore_reappearance_prevention=True,
+        implemented_tables=(
+            "agent.ai_connections",
+            "agent.ai_connection_models",
+            "agent.ai_catalog_sync_state",
+            "agent.ai_local_host_allowlist",
+            "agent.ai_cli_connections",
+            "agent.ai_cli_import_tickets",
+        ),
+        secret_redaction_rule="metadata_only_never_export_encrypted_secrets_or_cli_tokens",  # noqa: S106
+        description="User-managed AI provider connections, synced model catalog metadata, local host allowlists, and official CLI connection/import metadata (encrypted secrets excluded).",
+    ),
 )
 
 
@@ -864,6 +888,7 @@ DSAR_EXPORT_STORE_KEYS: dict[str, str] = {
     "pg_camp_a_runtime_state": "camp_a_runtime_state",
     "pg_camp_b_self_improvement_state": "camp_b_self_improvement_state",
     "pg_camp_e_software_factory_state": "camp_e_software_factory_state",
+    "pg_ai_connections": "ai_connections",
 }
 
 ERASABLE_STORE_IDS: frozenset[str] = frozenset(

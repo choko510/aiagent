@@ -9842,6 +9842,95 @@ pub mod wasm_net {
         });
     }
 
+    pub fn spawn_refresh_ai_connections(with_ctrl: ControllerAccessor, patch_ui: fn()) {
+        spawn_local(async move {
+            let Ok(origin) = app_origin() else {
+                return;
+            };
+            let mut epoch = 0u64;
+            with_ctrl(&mut |c| {
+                epoch = c.state.session.scope.session_epoch;
+            });
+            if let Ok(req) = build_workspace_api_request(
+                &origin,
+                HttpMethod::Get,
+                client_transport::routes::ROUTE_AI_PROVIDERS,
+                None,
+                None,
+                None,
+            ) && let Ok((status, Some(val))) = execute_api_json::<serde_json::Value>(&req).await
+                && (200..300).contains(&status)
+                && let Some(parsed) = crate::workspace::parse_ai_providers_json(&val.to_string())
+            {
+                with_ctrl(&mut |c| {
+                    if c.state.session.scope.session_epoch == epoch {
+                        c.state
+                            .workspace
+                            .ai_connections
+                            .apply_providers_schema(parsed.clone());
+                    }
+                });
+            }
+            if let Ok(req) = build_workspace_api_request(
+                &origin,
+                HttpMethod::Get,
+                client_transport::routes::ROUTE_AI_CONNECTIONS,
+                None,
+                None,
+                None,
+            ) && let Ok((status, Some(val))) = execute_api_json::<serde_json::Value>(&req).await
+                && (200..300).contains(&status)
+            {
+                let conns = crate::workspace::parse_ai_connections_json(&val.to_string());
+                with_ctrl(&mut |c| {
+                    if c.state.session.scope.session_epoch == epoch {
+                        c.state.workspace.ai_connections.connections = conns.clone();
+                    }
+                });
+            }
+            if let Ok(req) = build_workspace_api_request(
+                &origin,
+                HttpMethod::Get,
+                client_transport::routes::ROUTE_CLI_CONNECTIONS,
+                None,
+                None,
+                None,
+            ) && let Ok((status, Some(val))) = execute_api_json::<serde_json::Value>(&req).await
+                && (200..300).contains(&status)
+            {
+                let clis = crate::workspace::parse_cli_connections_json(&val.to_string());
+                with_ctrl(&mut |c| {
+                    if c.state.session.scope.session_epoch == epoch {
+                        c.state.workspace.ai_connections.cli_connections = clis.clone();
+                    }
+                });
+            }
+            if let Ok(req) = build_workspace_api_request(
+                &origin,
+                HttpMethod::Get,
+                client_transport::routes::ROUTE_MODELS,
+                None,
+                None,
+                None,
+            ) && let Ok((status, Some(val))) = execute_api_json::<serde_json::Value>(&req).await
+                && (200..300).contains(&status)
+            {
+                let (models, last_sync, sync_status) =
+                    crate::workspace::parse_ai_models_json(&val.to_string());
+                with_ctrl(&mut |c| {
+                    if c.state.session.scope.session_epoch == epoch {
+                        c.state.workspace.ai_connections.models = models.clone();
+                        if last_sync.is_some() {
+                            c.state.workspace.ai_connections.last_sync_at = last_sync.clone();
+                        }
+                        c.state.workspace.ai_connections.sync_status = sync_status.clone();
+                    }
+                });
+            }
+            patch_ui();
+        });
+    }
+
     static OAUTH_CALLBACK_LISTENER_INSTALLED: std::sync::atomic::AtomicBool =
         std::sync::atomic::AtomicBool::new(false);
 

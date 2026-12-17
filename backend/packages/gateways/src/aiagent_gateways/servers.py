@@ -1237,11 +1237,12 @@ def main_model() -> None:
     providers, routes, secrets, route_rates, catalog = load_model_registry_from_env()
 
     if config.profile() == "production" and providers.keys() == {"fake"}:
+        providers.pop("fake", None)
+        routes.pop("fake-gateway", None)
         print(
-            "model_gateway: no real provider configured (FakeModel only) - refusing to start in production",
+            "model_gateway: starting without static provider keys (user-managed AI connections mode; FakeModel disabled in production)",
             file=sys.stderr,
         )
-        raise SystemExit(2)
     # Static recipient consent is a deployment fact (data-processing agreement); the
     # per-user grant is separate and is re-checked in the database on every admission.
     consent = {

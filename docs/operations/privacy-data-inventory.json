@@ -5,30 +5,30 @@
   "specGap": "SPEC-GAP-0105",
   "hardeningScope": "R16-01..R16-05",
   "sourceSymbol": "aiagent_core.privacy.PRIVACY_DATA_INVENTORY",
-  "generatedAtUtc": "2026-12-12T16:34:46Z",
-  "totalStores": 28,
+  "generatedAtUtc": "2026-12-17T06:10:00Z",
+  "totalStores": 29,
   "countsByStorageKind": {
     "audit_log": 1,
     "blob_store": 1,
-    "postgres": 24,
+    "postgres": 25,
     "tombstone_log": 2
   },
   "countsByErasureMode": {
     "anonymize": 3,
     "delete": 8,
-    "retain_with_justification": 17
+    "retain_with_justification": 18
   },
   "countsByExportMode": {
     "excluded_binary": 1,
     "excluded_compliance_log": 2,
     "excluded_derived_index": 1,
-    "metadata_redacted": 4,
+    "metadata_redacted": 5,
     "stream_jsonl": 20
   },
-  "exportableStoreCount": 24,
+  "exportableStoreCount": 25,
   "erasableStoreCount": 11,
   "retentionSupportedCount": 6,
-  "restoreReappearancePreventionCount": 17,
+  "restoreReappearancePreventionCount": 18,
   "stores": [
     {
       "store_id": "pg_workspaces",
@@ -964,6 +964,43 @@
         "agent.privacy_legal_holds",
         "agent.privacy_retention_policies",
         "agent.privacy_retention_cursors"
+      ]
+    },
+    {
+      "store_id": "pg_ai_connections",
+      "storage_kind": "postgres",
+      "location": "agent.ai_connections",
+      "category": "ai_connections",
+      "retention_class": "ai_connection_metadata",
+      "exportable": true,
+      "erasable": false,
+      "export_mode": "metadata_redacted",
+      "erasure_mode": "retain_with_justification",
+      "retention_supported": false,
+      "legal_hold_supported": true,
+      "restore_reappearance_prevention": true,
+      "implemented_tables": [
+        "agent.ai_connections",
+        "agent.ai_connection_models",
+        "agent.ai_catalog_sync_state",
+        "agent.ai_local_host_allowlist",
+        "agent.ai_cli_connections",
+        "agent.ai_cli_import_tickets"
+      ],
+      "secret_redaction_rule": "metadata_only_never_export_encrypted_secrets_or_cli_tokens",
+      "description": "User-managed AI provider connections, synced model catalog metadata, local host allowlists, and official CLI connection/import metadata (encrypted secrets excluded).",
+      "exportMode": "metadata_redacted",
+      "erasureMode": "retain_with_justification",
+      "retentionSupported": false,
+      "legalHoldSupported": true,
+      "restoreReappearancePrevention": true,
+      "implementedTables": [
+        "agent.ai_connections",
+        "agent.ai_connection_models",
+        "agent.ai_catalog_sync_state",
+        "agent.ai_local_host_allowlist",
+        "agent.ai_cli_connections",
+        "agent.ai_cli_import_tickets"
       ]
     }
   ]

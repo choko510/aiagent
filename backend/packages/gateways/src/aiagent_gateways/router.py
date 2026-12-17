@@ -64,20 +64,20 @@ class RouteRates:
 
 
 class RouteBreaker:
-    """In-memory per-(provider, model) circuit breaker to skip flapping routes before fallback exhaustion."""
+    """In-memory per-(provider, model, connection_id) circuit breaker to skip flapping routes before fallback exhaustion."""
 
     def __init__(self, *, threshold: int = 3, cooldown_s: float = 30.0) -> None:
         self.threshold = max(1, threshold)
         self.cooldown_s = max(0.1, cooldown_s)
-        self._failures: dict[tuple[str, str], int] = {}
-        self._open_until: dict[tuple[str, str], float] = {}
+        self._failures: dict[tuple[str, str, str | None], int] = {}
+        self._open_until: dict[tuple[str, str, str | None], float] = {}
 
     @staticmethod
-    def _key(route: Route) -> tuple[str, str]:
-        return (route.provider, route.provider_model)
+    def _key(route: Route, connection_id: str | None = None) -> tuple[str, str, str | None]:
+        return (route.provider, route.provider_model, connection_id)
 
-    def is_open(self, route: Route) -> bool:
-        key = self._key(route)
+    def is_open(self, route: Route, *, connection_id: str | None = None) -> bool:
+        key = self._key(route, connection_id)
         until = self._open_until.get(key)
         if until is None:
             return False
@@ -88,26 +88,31 @@ class RouteBreaker:
             return False
         return True
 
-    def state(self, route: Route) -> str:
-        return "open" if self.is_open(route) else "closed"
+    def state(self, route: Route, *, connection_id: str | None = None) -> str:
+        return "open" if self.is_open(route, connection_id=connection_id) else "closed"
 
-    def record_success(self, route: Route) -> None:
-        key = self._key(route)
+    def record_success(self, route: Route, *, connection_id: str | None = None) -> None:
+        key = self._key(route, connection_id)
         self._failures.pop(key, None)
         self._open_until.pop(key, None)
 
-    def record_failure(self, route: Route) -> None:
-        key = self._key(route)
+    def record_failure(self, route: Route, *, connection_id: str | None = None) -> None:
+        key = self._key(route, connection_id)
         count = self._failures.get(key, 0) + 1
         self._failures[key] = count
         if count >= self.threshold:
             self._open_until[key] = time.monotonic() + self.cooldown_s
 
 
-def select_ordered_routes(usable_routes: list[Route], breaker: RouteBreaker) -> list[Route]:
+def select_ordered_routes(
+    usable_routes: list[Route],
+    breaker: RouteBreaker,
+    *,
+    connection_id: str | None = None,
+) -> list[Route]:
     """Order routes with closed circuit breakers before open ones, weighted descending within each tier."""
     closed = sorted(
-        (r for r in usable_routes if not breaker.is_open(r)),
+        (r for r in usable_routes if not breaker.is_open(r, connection_id=connection_id)),
         key=lambda r: -max(1, r.weight),
     )
     if closed:

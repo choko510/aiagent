@@ -161,6 +161,31 @@
     obs.observe(root, { childList: true, subtree: true });
   }
 
+  window.__AIAGENT_TAURI_CODEX__ = Object.freeze({
+    async getCapabilities() {
+      const res = await fetch("/_tauri/capabilities", {
+        cache: "no-store",
+        headers: bridgeHeaders(),
+      });
+      return res.ok ? res.json() : { platform: "other", codexImportSupported: false };
+    },
+    async inspectCodex() {
+      const res = await fetch("/_tauri/codex/inspect", {
+        cache: "no-store",
+        headers: bridgeHeaders(),
+      });
+      return res.json();
+    },
+    async transferCodex(ticketId) {
+      const res = await fetch("/_tauri/codex/transfer", {
+        method: "POST",
+        headers: bridgeHeaders({ "Content-Type": "application/json" }),
+        body: JSON.stringify({ ticketId: String(ticketId || "") }),
+      });
+      return res.json();
+    },
+  });
+
   if (document.readyState !== "loading") {
     startObserver();
   } else {

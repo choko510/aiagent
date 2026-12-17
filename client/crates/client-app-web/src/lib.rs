@@ -1636,22 +1636,59 @@ impl WebAppController {
     pub fn render_model_options_html(&self) -> String {
         let selected = self.state.chat.selected_model.as_deref();
         let mut buf = String::new();
-        if self.available_models.is_empty() {
+        let mut seen = std::collections::BTreeSet::new();
+
+        if self.available_models.is_empty() && self.state.workspace.ai_connections.models.is_empty()
+        {
             buf.push_str("<option value=\"\">Default Model</option>");
-            return buf;
+        } else {
+            buf.push_str("<optgroup label=\"チャットモデル\">");
+            for model in &self.available_models {
+                seen.insert(model.as_str());
+                let sel_attr = if selected == Some(model.as_str()) {
+                    " selected"
+                } else {
+                    ""
+                };
+                buf.push_str(&format!(
+                    "<option value=\"{}\"{sel_attr}>{}</option>",
+                    escape_html(model),
+                    escape_html(model),
+                ));
+            }
+            for conn_model in &self.state.workspace.ai_connections.models {
+                if !seen.insert(conn_model.model_id.as_str()) {
+                    continue;
+                }
+                let sel_attr = if selected == Some(conn_model.model_id.as_str()) {
+                    " selected"
+                } else {
+                    ""
+                };
+                let label = if conn_model.display_name.is_empty() {
+                    conn_model.model_id.as_str()
+                } else {
+                    conn_model.display_name.as_str()
+                };
+                buf.push_str(&format!(
+                    "<option value=\"{}\" data-model-provider=\"{}\"{sel_attr}>{}</option>",
+                    escape_html(&conn_model.model_id),
+                    escape_html(&conn_model.provider_id),
+                    escape_html(label),
+                ));
+            }
+            buf.push_str("</optgroup>");
         }
-        for model in &self.available_models {
-            let sel_attr = if selected == Some(model.as_str()) {
-                " selected"
-            } else {
-                ""
-            };
-            buf.push_str(&format!(
-                "<option value=\"{}\"{sel_attr}>{}</option>",
-                escape_html(model),
-                escape_html(model),
-            ));
-        }
+
+        // Dedicated CLI agent option clearly separated from normal chat models
+        let codex_sel = if selected == Some("cli:codex") {
+            " selected"
+        } else {
+            ""
+        };
+        buf.push_str(&format!(
+            "<optgroup label=\"CLI エージェント\"><option value=\"cli:codex\" data-model-kind=\"cli-codex\"{codex_sel}>Codexに依頼</option></optgroup>"
+        ));
         buf
     }
 
@@ -3454,7 +3491,7 @@ mod wasm_entry {
             return;
         };
         let Some(btn) = target
-            .closest("button, [data-space-id], [data-channel-id], [data-chat-id], [data-panel-tab], [data-approval-decision], [data-reconcile-approvals], [data-select-artifact], [data-download-artifact], [data-cancel-task], [data-studio-rollback], [data-studio-action], [data-v2-studio-action], [data-v2-mgr-action], [data-v2-safe-action], [data-v2-bisect-action], [data-v2-confirm-approve], [data-v2-confirm-cancel], [data-v2-reconcile-capability-receipt], [data-v2-watchdog-recover], [data-v2-action], [data-v2-action-id], [data-v2-capability], [data-v2-ext-action], [data-v2-slot-action], [data-action][data-ext-id], [data-workspace-tab], [data-settings-section-tab], [data-console-subtab], [data-workspace-refresh], [data-workspace-emergency-reset], [data-console-task-action], [data-console-device-estop], [data-workspace-hub-section], [data-workspace-hub-locale], [data-workspace-hub-action]")
+            .closest("button, [data-space-id], [data-channel-id], [data-chat-id], [data-panel-tab], [data-approval-decision], [data-reconcile-approvals], [data-select-artifact], [data-download-artifact], [data-cancel-task], [data-studio-rollback], [data-studio-action], [data-v2-studio-action], [data-v2-mgr-action], [data-v2-safe-action], [data-v2-bisect-action], [data-v2-confirm-approve], [data-v2-confirm-cancel], [data-v2-reconcile-capability-receipt], [data-v2-watchdog-recover], [data-v2-action], [data-v2-action-id], [data-v2-capability], [data-v2-ext-action], [data-v2-slot-action], [data-action][data-ext-id], [data-workspace-tab], [data-settings-section-tab], [data-ai-category], [data-ai-action], [data-ai-codex-action], [data-ai-cli-action], [data-ai-models-action], [data-ai-model-action], [data-console-subtab], [data-workspace-refresh], [data-workspace-emergency-reset], [data-console-task-action], [data-console-device-estop], [data-workspace-hub-section], [data-workspace-hub-locale], [data-workspace-hub-action]")
             .ok()
             .flatten()
         else {
@@ -4628,7 +4665,61 @@ mod wasm_entry {
                     c.borrow_mut().select_settings_section(sec);
                 });
                 patch_dom();
+                if matches!(
+                    sec,
+                    client_core::SettingsSectionId::AiConnections
+                        | client_core::SettingsSectionId::AiModels
+                ) {
+                    wasm_net::spawn_refresh_ai_connections(with_controller, patch_dom);
+                }
             }
+            return;
+        }
+        if let Some(cat_str) = btn.get_attribute("data-ai-category") {
+            CONTROLLER.with(|c| {
+                c.borrow_mut()
+                    .state
+                    .workspace
+                    .ai_connections
+                    .select_category(&cat_str);
+            });
+            patch_dom();
+            return;
+        }
+        if let Some(ai_action) = btn.get_attribute("data-ai-action") {
+            let conn_id = btn.get_attribute("data-ai-conn-id");
+            CONTROLLER.with(|c| {
+                let mut ctrl = c.borrow_mut();
+                match ai_action.as_str() {
+                    "cancel-form" => ctrl.state.workspace.ai_connections.clear_form(),
+                    "edit" => {
+                        if let Some(cid) = conn_id.as_deref() {
+                            ctrl.state
+                                .workspace
+                                .ai_connections
+                                .begin_edit_connection(cid);
+                        }
+                    }
+                    _ => {}
+                }
+            });
+            patch_dom();
+            return;
+        }
+        if let Some(codex_action) = btn.get_attribute("data-ai-codex-action") {
+            CONTROLLER.with(|c| {
+                let mut ctrl = c.borrow_mut();
+                match codex_action.as_str() {
+                    "start-import" => {
+                        ctrl.state.workspace.ai_connections.codex_consent_pending = true;
+                    }
+                    "cancel-import" => {
+                        ctrl.state.workspace.ai_connections.codex_consent_pending = false;
+                    }
+                    _ => {}
+                }
+            });
+            patch_dom();
             return;
         }
         if let Some(sub_str) = btn.get_attribute("data-console-subtab") {
@@ -4648,6 +4739,9 @@ mod wasm_entry {
             match refresh_kind.as_str() {
                 "settings" => {
                     wasm_net::spawn_refresh_workspace_settings(with_controller, patch_dom)
+                }
+                "ai-connections" => {
+                    wasm_net::spawn_refresh_ai_connections(with_controller, patch_dom)
                 }
                 "console" => wasm_net::spawn_refresh_console_subtab(with_controller, patch_dom),
                 "marketplace" => wasm_net::spawn_refresh_marketplace(with_controller, patch_dom),

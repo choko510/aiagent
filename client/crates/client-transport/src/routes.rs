@@ -828,6 +828,74 @@ pub fn route_privacy_erasure_resume(job_id: &str) -> Result<String, &'static str
     route_privacy_erasure_retry(job_id)
 }
 
+// --- v0.4 AI Connection Management, LiteLLM SDK & Official CLI Routes ---
+pub const ROUTE_AI_PROVIDERS: &str = "/v1/ai-providers";
+pub const ROUTE_AI_CONNECTIONS: &str = "/v1/ai-connections";
+pub const ROUTE_AI_LOCAL_ALLOWLIST: &str = "/v1/ai-local-allowlist";
+pub const ROUTE_CLI_CONNECTIONS: &str = "/v1/cli-connections";
+pub const ROUTE_CLI_CONNECTION_IMPORTS: &str = "/v1/cli-connections/imports";
+
+pub fn route_ai_connection(connection_id: &str) -> Result<String, &'static str> {
+    Ok(format!(
+        "{ROUTE_AI_CONNECTIONS}/{}",
+        validate_segment(connection_id)?
+    ))
+}
+
+pub fn route_ai_connection_action(
+    connection_id: &str,
+    action: &str,
+) -> Result<String, &'static str> {
+    Ok(format!(
+        "{ROUTE_AI_CONNECTIONS}/{}/{}",
+        validate_segment(connection_id)?,
+        validate_segment(action)?
+    ))
+}
+
+pub fn route_ai_connection_models(connection_id: &str) -> Result<String, &'static str> {
+    Ok(format!(
+        "{ROUTE_AI_CONNECTIONS}/{}/models",
+        validate_segment(connection_id)?
+    ))
+}
+
+pub fn route_ai_connection_model_override(
+    connection_id: &str,
+    model_id: &str,
+) -> Result<String, &'static str> {
+    Ok(format!(
+        "{ROUTE_AI_CONNECTIONS}/{}/models/{}/override",
+        validate_segment(connection_id)?,
+        percent_encode_component(model_id)
+    ))
+}
+
+pub fn route_cli_connection(connection_id: &str) -> Result<String, &'static str> {
+    Ok(format!(
+        "{ROUTE_CLI_CONNECTIONS}/{}",
+        validate_segment(connection_id)?
+    ))
+}
+
+pub fn route_cli_connection_action(
+    connection_id: &str,
+    action: &str,
+) -> Result<String, &'static str> {
+    Ok(format!(
+        "{ROUTE_CLI_CONNECTIONS}/{}/{}",
+        validate_segment(connection_id)?,
+        validate_segment(action)?
+    ))
+}
+
+pub fn route_cli_connection_import_ticket(ticket_id: &str) -> Result<String, &'static str> {
+    Ok(format!(
+        "{ROUTE_CLI_CONNECTION_IMPORTS}/{}",
+        validate_segment(ticket_id)?
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
