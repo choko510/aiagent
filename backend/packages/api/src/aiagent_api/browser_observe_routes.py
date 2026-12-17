@@ -42,7 +42,7 @@ from aiagent_browser.takeover_controller import (
 from aiagent_core import config
 from aiagent_core.rpc import RpcClient
 from aiagent_domain import is_uuid7, uuid7
-from aiagent_domain.canonical import canonical_json, sha256_bytes, sha256_hex
+from aiagent_domain.canonical import canonical_json, fast_json_loads, sha256_bytes, sha256_hex
 from aiagent_domain.rpcwire import RpcError
 from fastapi import APIRouter, Depends, Header, HTTPException, Request, Response, WebSocket, WebSocketDisconnect
 from pydantic import BaseModel, ConfigDict, Field
@@ -1265,7 +1265,7 @@ def build_browser_observe_router(
         parsed_body: dict[str, Any] = {}
         if raw_body:
             try:
-                loaded = json.loads(raw_body)
+                loaded = fast_json_loads(raw_body)
             except ValueError:
                 raise HTTPException(422, detail={"error": "INVALID_JSON"}) from None
             if not isinstance(loaded, dict):
@@ -1463,7 +1463,7 @@ def build_browser_observe_router(
             raise HTTPException(404)
         raw_body = await request.body()
         try:
-            loaded = json.loads(raw_body) if raw_body else {}
+            loaded = fast_json_loads(raw_body) if raw_body else {}
         except ValueError:
             raise HTTPException(422, detail={"error": "INVALID_JSON"}) from None
         req_model = SwitchTabRequest.model_validate(loaded)
@@ -1654,7 +1654,7 @@ def build_browser_observe_router(
                         await _reject_input()
                         return
                     try:
-                        cmd = json.loads(text)
+                        cmd = fast_json_loads(text)
                     except ValueError:
                         await _reject_input()
                         return
@@ -1902,7 +1902,7 @@ def build_browser_observe_router(
         parsed_body: dict[str, Any] = {}
         if raw_body:
             try:
-                loaded = json.loads(raw_body)
+                loaded = fast_json_loads(raw_body)
             except ValueError:
                 raise HTTPException(422, detail={"error": "INVALID_JSON"}) from None
             if not isinstance(loaded, dict):
@@ -1951,7 +1951,7 @@ def build_browser_observe_router(
         if len(raw_body) > 16 * 1024:
             raise HTTPException(413, detail={"error": "BODY_TOO_LARGE"})
         try:
-            loaded = json.loads(raw_body) if raw_body else {}
+            loaded = fast_json_loads(raw_body) if raw_body else {}
         except ValueError:
             raise HTTPException(422, detail={"error": "INVALID_JSON"}) from None
         if not isinstance(loaded, dict):
@@ -2002,7 +2002,7 @@ def build_browser_observe_router(
         if len(raw_body) > 32 * 1024:
             raise HTTPException(413, detail={"error": "BODY_TOO_LARGE"})
         try:
-            loaded = json.loads(raw_body) if raw_body else {}
+            loaded = fast_json_loads(raw_body) if raw_body else {}
         except ValueError:
             raise HTTPException(422, detail={"error": "INVALID_JSON"}) from None
         if not isinstance(loaded, dict):
@@ -2153,7 +2153,7 @@ def build_browser_observe_router(
         parsed_body: dict[str, Any] = {}
         if raw_body:
             try:
-                loaded = json.loads(raw_body)
+                loaded = fast_json_loads(raw_body)
             except ValueError:
                 raise HTTPException(422, detail={"error": "INVALID_JSON"}) from None
             if not isinstance(loaded, dict):

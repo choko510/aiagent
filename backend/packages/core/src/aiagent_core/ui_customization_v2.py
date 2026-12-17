@@ -8,7 +8,6 @@ threat-model.md, and migration 0066_ui_customization_platform_v2.up.sql.
 from __future__ import annotations
 
 import asyncio
-import copy
 import hashlib
 import hmac
 import inspect
@@ -26,6 +25,7 @@ from enum import StrEnum
 from typing import Any, Protocol
 
 from aiagent_domain import uuid7
+from aiagent_domain.canonical import fast_clone
 from aiagent_domain.semver import SemVerError, compare_semver, matches_req, parse_semver
 from aiagent_domain.ui_ir import MAX_NODES, contrast_ratio
 from aiagent_domain.ui_ir_v2 import (
@@ -635,7 +635,7 @@ def _format_operation_receipt(
     if sanitized_se is not None:
         base["sideEffects"] = sanitized_se
     if isinstance(rec.get("nonExecutionProof"), Mapping):
-        base["nonExecutionProof"] = copy.deepcopy(dict(rec["nonExecutionProof"]))
+        base["nonExecutionProof"] = fast_clone(dict(rec["nonExecutionProof"]))
     if state == "IN_PROGRESS":
         return {
             **base,
@@ -703,7 +703,7 @@ def _format_operation_receipt(
         "completedAt": str(rec.get("completedAt") or updated_at or "") or None,
         "expiresAt": expires_at,
         "reconciliationStatus": recon or "NONE",
-        "result": copy.deepcopy(dict(raw_res)) if isinstance(raw_res, Mapping) else None,
+        "result": fast_clone(dict(raw_res)) if isinstance(raw_res, Mapping) else None,
     }
 
 
@@ -1935,7 +1935,7 @@ def _validate_device_overrides(overrides: dict[str, Any] | None) -> dict[str, An
             raise UiCustomizationV2Error("FORBIDDEN_DEVICE_OVERRIDE", 403, {"key": k})
         if k not in ALLOWED_DEVICE_OVERRIDE_KEYS:
             raise UiCustomizationV2Error("FORBIDDEN_DEVICE_OVERRIDE", 403, {"key": k})
-    return copy.deepcopy(overrides)
+    return fast_clone(overrides)
 
 
 def _validate_release_inputs(extension_id: str, version: str, package_kind: str, manifest: dict[str, Any]) -> None:
@@ -2044,9 +2044,9 @@ class InMemoryUiCustomizationV2Store:
             "snapshotSha256": plan["snapshotSha256"],
             "themeReleaseId": theme_release_id,
             "themeSha256": plan["themeSha256"],
-            "activeReleases": copy.deepcopy(plan["activeReleases"]),
-            "compositionPlan": copy.deepcopy(plan["slots"]),
-            "diagnostics": copy.deepcopy(plan["diagnostics"]),
+            "activeReleases": fast_clone(plan["activeReleases"]),
+            "compositionPlan": fast_clone(plan["slots"]),
+            "diagnostics": fast_clone(plan["diagnostics"]),
             "hostPolicyVersion": ws.host_policy_version,
             "revocationEpoch": ws.revocation_epoch,
             "status": status,
@@ -2064,8 +2064,8 @@ class InMemoryUiCustomizationV2Store:
     def get_state(self, scope: Scope) -> dict[str, Any]:
         with self._lock:
             ws = self._ws(scope)
-            active_snap = copy.deepcopy(ws.snapshots.get(ws.active_snapshot_id)) if ws.active_snapshot_id else None
-            lkg_snap = copy.deepcopy(ws.snapshots.get(ws.lkg_snapshot_id)) if ws.lkg_snapshot_id else None
+            active_snap = fast_clone(ws.snapshots.get(ws.active_snapshot_id)) if ws.active_snapshot_id else None
+            lkg_snap = fast_clone(ws.snapshots.get(ws.lkg_snapshot_id)) if ws.lkg_snapshot_id else None
             active_manifests: list[dict[str, Any]] = []
             for inst in sorted(ws.installations.values(), key=lambda x: x["extensionId"]):
                 rel_id = inst.get("activeReleaseId")
@@ -2076,9 +2076,9 @@ class InMemoryUiCustomizationV2Store:
                         art = rel.get("artifact")
                         manifest = art.get("manifest") if isinstance(art, dict) else None
                     if isinstance(manifest, dict):
-                        active_manifests.append(copy.deepcopy(manifest))
+                        active_manifests.append(fast_clone(manifest))
             if isinstance(active_snap, dict):
-                active_snap["manifests"] = copy.deepcopy(active_manifests)
+                active_snap["manifests"] = fast_clone(active_manifests)
             return {
                 "schemaVersion": 2,
                 "configRevision": ws.config_revision,
@@ -2090,7 +2090,7 @@ class InMemoryUiCustomizationV2Store:
                 "lkgSnapshot": lkg_snap,
                 "activeManifests": active_manifests,
                 "installations": [
-                    copy.deepcopy(v) for v in sorted(ws.installations.values(), key=lambda x: x["extensionId"])
+                    fast_clone(v) for v in sorted(ws.installations.values(), key=lambda x: x["extensionId"])
                 ],
                 "policy": {
                     "wasmEnabled": False,
@@ -2105,7 +2105,7 @@ class InMemoryUiCustomizationV2Store:
             items = list(ws.releases.values())
             if extension_id is not None:
                 items = [r for r in items if r["extensionId"] == extension_id]
-            return [copy.deepcopy(r) for r in sorted(items, key=lambda x: (x["createdAt"], x["releaseId"]))]
+            return [fast_clone(r) for r in sorted(items, key=lambda x: (x["createdAt"], x["releaseId"]))]
 
     def get_release(self, scope: Scope, release_id: str) -> dict[str, Any]:
         with self._lock:
@@ -2113,7 +2113,7 @@ class InMemoryUiCustomizationV2Store:
             rel = ws.releases.get(release_id)
             if rel is None:
                 raise UiCustomizationV2Error("NOT_FOUND", 404)
-            return copy.deepcopy(rel)
+            return fast_clone(rel)
 
     def create_release(
         self,
@@ -2136,11 +2136,11 @@ class InMemoryUiCustomizationV2Store:
             "packageKind": package_kind,
             "status": "PENDING_APPROVAL",
             "artifactSha256": artifact_sha,
-            "manifest": copy.deepcopy(manifest),
+            "manifest": fast_clone(manifest),
             "permissions": list(manifest.get("permissions", [])),
             "approvedCapabilities": [],
             "installSource": install_source,
-            "events": copy.deepcopy(events) if events else None,
+            "events": fast_clone(events) if events else None,
             "createdAt": _now_iso(),
             "approvedAt": None,
             "revokedAt": None,
@@ -2155,7 +2155,7 @@ class InMemoryUiCustomizationV2Store:
                     req_range = req_spec.get("range", "*") if isinstance(req_spec, Mapping) else str(req_spec)
                     opt = bool(req_spec.get("optional", False)) if isinstance(req_spec, Mapping) else False
                     ws.dependencies.append((rel_id, extension_id, str(dep_ext), str(req_range), opt))
-            return copy.deepcopy(rel)
+            return fast_clone(rel)
 
     def approve_release(
         self,
@@ -2197,7 +2197,7 @@ class InMemoryUiCustomizationV2Store:
             rel["status"] = "APPROVED"
             rel["approvedCapabilities"] = sorted(req_caps)
             rel["approvedAt"] = _now_iso()
-            return copy.deepcopy(rel)
+            return fast_clone(rel)
 
     def activate_release(
         self,
@@ -2311,8 +2311,8 @@ class InMemoryUiCustomizationV2Store:
             return {
                 "configRevision": ws.config_revision,
                 "revocationEpoch": ws.revocation_epoch,
-                "snapshot": copy.deepcopy(snap),
-                "installation": copy.deepcopy(inst),
+                "snapshot": fast_clone(snap),
+                "installation": fast_clone(inst),
                 "plan": plan,
             }
 
@@ -2332,7 +2332,7 @@ class InMemoryUiCustomizationV2Store:
             return {
                 "lkgSnapshotId": ws.lkg_snapshot_id,
                 "configRevision": ws.config_revision,
-                "snapshot": copy.deepcopy(snap),
+                "snapshot": fast_clone(snap),
             }
 
     def disable_extension(
@@ -2364,7 +2364,7 @@ class InMemoryUiCustomizationV2Store:
                 "configRevision": ws.config_revision,
                 "disabled": extension_id,
                 "cascadeDisabled": cascade,
-                "snapshot": copy.deepcopy(snap),
+                "snapshot": fast_clone(snap),
             }
 
     def quarantine_extension(
@@ -2402,7 +2402,7 @@ class InMemoryUiCustomizationV2Store:
                 "configRevision": ws.config_revision,
                 "quarantined": extension_id,
                 "cascadeDisabled": cascade,
-                "snapshot": copy.deepcopy(snap),
+                "snapshot": fast_clone(snap),
             }
 
     def uninstall_extension(
@@ -2469,7 +2469,7 @@ class InMemoryUiCustomizationV2Store:
                 "cascadeDisabled": cascade,
                 "purgedStorage": purge_storage,
                 "purgedStorageKeys": purged_keys,
-                "snapshot": copy.deepcopy(snap),
+                "snapshot": fast_clone(snap),
             }
 
     def rollback(
@@ -2550,7 +2550,7 @@ class InMemoryUiCustomizationV2Store:
                 "configRevision": ws.config_revision,
                 "revocationEpoch": ws.revocation_epoch,
                 "rolledBackToRevision": target_snap["configRevision"],
-                "snapshot": copy.deepcopy(snap),
+                "snapshot": fast_clone(snap),
             }
 
     def revoke_release(
@@ -2597,7 +2597,7 @@ class InMemoryUiCustomizationV2Store:
                 "revocationEpoch": ws.revocation_epoch,
                 "configRevision": ws.config_revision,
                 "cascadeDisabled": cascade,
-                "snapshot": copy.deepcopy(snap),
+                "snapshot": fast_clone(snap),
             }
 
     def export_release(self, scope: Scope, *, release_id: str) -> dict[str, Any]:
@@ -2612,7 +2612,7 @@ class InMemoryUiCustomizationV2Store:
                 "version": rel["version"],
                 "packageKind": rel["packageKind"],
                 "artifactSha256": rel["artifactSha256"],
-                "manifest": copy.deepcopy(rel["manifest"]),
+                "manifest": fast_clone(rel["manifest"]),
             }
 
     def import_release(self, scope: Scope, *, bundle: dict[str, Any]) -> dict[str, Any]:
@@ -2665,18 +2665,18 @@ class InMemoryUiCustomizationV2Store:
             needs_purge = applied_revocation_epoch < ws.revocation_epoch
             desired_snap = ws.snapshots.get(ws.active_snapshot_id) if ws.active_snapshot_id else None
             return {
-                "device": copy.deepcopy(rec),
+                "device": fast_clone(rec),
                 "desiredConfigRevision": ws.config_revision,
                 "desiredRevocationEpoch": ws.revocation_epoch,
                 "mustPurgeRevokedState": needs_purge,
-                "desiredSnapshot": copy.deepcopy(desired_snap),
+                "desiredSnapshot": fast_clone(desired_snap),
             }
 
     def kv_get(self, scope: Scope, *, extension_id: str, key: str) -> dict[str, Any] | None:
         with self._lock:
             ws = self._ws(scope)
             item = ws.kv.get((extension_id, key))
-            return copy.deepcopy(item) if item is not None else None
+            return fast_clone(item) if item is not None else None
 
     def kv_set(
         self,
@@ -2711,13 +2711,13 @@ class InMemoryUiCustomizationV2Store:
             rec = {
                 "extensionId": extension_id,
                 "key": key,
-                "value": copy.deepcopy(value),
+                "value": fast_clone(value),
                 "bytes": val_bytes,
                 "revision": new_rev,
                 "updatedAt": _now_iso(),
             }
             ws.kv[(extension_id, key)] = rec
-            return copy.deepcopy(rec)
+            return fast_clone(rec)
 
     def kv_delete(self, scope: Scope, *, extension_id: str, key: str) -> bool:
         with self._lock:
@@ -2727,7 +2727,7 @@ class InMemoryUiCustomizationV2Store:
     def kv_list(self, scope: Scope, *, extension_id: str) -> list[dict[str, Any]]:
         with self._lock:
             ws = self._ws(scope)
-            return [copy.deepcopy(v) for (e, _), v in sorted(ws.kv.items()) if e == extension_id]
+            return [fast_clone(v) for (e, _), v in sorted(ws.kv.items()) if e == extension_id]
 
     def publish_marketplace_package(
         self,
@@ -2759,11 +2759,11 @@ class InMemoryUiCustomizationV2Store:
                 "publisher": str(rel["manifest"].get("publisher", "user")),
                 "license": license_name,
                 "artifactSha256": rel["artifactSha256"],
-                "manifest": copy.deepcopy(rel["manifest"]),
+                "manifest": fast_clone(rel["manifest"]),
                 "publishedAt": _now_iso(),
             }
             ws.marketplace[pkg_id] = pkg
-            return copy.deepcopy(pkg)
+            return fast_clone(pkg)
 
     def list_marketplace_packages(self, scope: Scope, *, visibility: str | None = None) -> list[dict[str, Any]]:
         with self._lock:
@@ -2771,7 +2771,7 @@ class InMemoryUiCustomizationV2Store:
             items = list(ws.marketplace.values())
             if visibility is not None:
                 items = [p for p in items if p["visibility"] == visibility]
-            return [copy.deepcopy(p) for p in sorted(items, key=lambda x: x["publishedAt"], reverse=True)]
+            return [fast_clone(p) for p in sorted(items, key=lambda x: x["publishedAt"], reverse=True)]
 
     def install_marketplace_package(self, scope: Scope, *, package_id: str) -> dict[str, Any]:
         with self._lock:
@@ -2829,15 +2829,15 @@ class InMemoryUiCustomizationV2Store:
             "status": "PENDING",
             "expiresAt": expires_at_iso,
             "summary": summary,
-            "confirmationPreview": copy.deepcopy(confirmation_preview) if confirmation_preview is not None else None,
+            "confirmationPreview": fast_clone(confirmation_preview) if confirmation_preview is not None else None,
         }
         with self._lock:
             ws = self._ws(scope)
             expired_keys = [k for k, (_, exp) in ws.confirm_challenges.items() if exp <= now]
             for k in expired_keys:
                 ws.confirm_challenges.pop(k, None)
-            ws.confirm_challenges[challenge_id] = (copy.deepcopy(record), exp_ts)
-        return copy.deepcopy(record)
+            ws.confirm_challenges[challenge_id] = (fast_clone(record), exp_ts)
+        return fast_clone(record)
 
     def confirm_capability_challenge(
         self,
@@ -2918,7 +2918,7 @@ class InMemoryUiCustomizationV2Store:
                 "expiresAt": rec["expiresAt"],
             }
             if isinstance(rec.get("confirmationPreview"), dict):
-                out["confirmationPreview"] = copy.deepcopy(rec["confirmationPreview"])
+                out["confirmationPreview"] = fast_clone(rec["confirmationPreview"])
             if bound_op_id is not None:
                 out["operationId"] = bound_op_id
             return out
@@ -2971,7 +2971,7 @@ class InMemoryUiCustomizationV2Store:
                     {"mismatchedFields": mismatched},
                 )
             rec["status"] = "CONSUMED"
-            return copy.deepcopy(rec)
+            return fast_clone(rec)
 
     def gc_idempotency_guards(self, scope: Scope) -> dict[str, int]:
         """Evict ONLY expired COMPLETED / FAILED / RECONCILED_NOT_EXECUTED / confirmation records; NEVER unresolved ops."""
@@ -3015,10 +3015,10 @@ class InMemoryUiCustomizationV2Store:
                 return None
             rec, exp_ts = existing
             if rec.get("state") in _UNRESOLVED_STATES:
-                return copy.deepcopy(rec)
+                return fast_clone(rec)
             if exp_ts <= now:
                 return None
-            return copy.deepcopy(rec)
+            return fast_clone(rec)
 
     def lookup_operation_receipt(
         self,
@@ -3114,8 +3114,8 @@ class InMemoryUiCustomizationV2Store:
                             {"idempotencyKey": idempotency_key, "outcomeClassification": "COMMITTED_FAILURE"},
                         )
                     if st_val == "COMPLETED" and isinstance(rec.get("envelope"), dict):
-                        return ("COMPLETED", copy.deepcopy(rec["envelope"]))
-                    return ("COMPLETED", copy.deepcopy(rec))
+                        return ("COMPLETED", fast_clone(rec["envelope"]))
+                    return ("COMPLETED", fast_clone(rec))
 
             # Run safe GC (never evicts IN_PROGRESS/OUTCOME_UNKNOWN) and enforce unresolved capacity cap
             for k in list(ws.idempotency_guards.keys()):
@@ -3203,7 +3203,7 @@ class InMemoryUiCustomizationV2Store:
                 "completedAt": now_iso,
                 "updatedAt": now_iso,
                 "reconciliationStatus": "NONE",
-                "envelope": copy.deepcopy(envelope),
+                "envelope": fast_clone(envelope),
             }
             ws.idempotency_guards[guard_key] = (completed, now + float(ttl_s))
             return True
@@ -3294,7 +3294,7 @@ class InMemoryUiCustomizationV2Store:
                     "OPERATION_NOT_FOUND", 404, {"extensionId": extension_id, "operationId": op_id}
                 )
             rec_orig, orig_exp_ts = existing
-            rec = copy.deepcopy(rec_orig)
+            rec = fast_clone(rec_orig)
             current_state = str(rec.get("state") or "")
             if current_state not in _UNRESOLVED_STATES:
                 is_expired = orig_exp_ts <= now
@@ -3336,7 +3336,7 @@ class InMemoryUiCustomizationV2Store:
                 if downstream_ref is not None:
                     rec["downstreamRef"] = downstream_ref
                 if envelope is not None:
-                    rec["envelope"] = copy.deepcopy(envelope)
+                    rec["envelope"] = fast_clone(envelope)
                 if sanitized_se is not None:
                     rec["sideEffects"] = sanitized_se
                 exp_ts = now + float(ttl_s)
@@ -3398,7 +3398,7 @@ class InMemoryUiCustomizationV2Store:
             rec["updatedAt"] = now_iso
             rec["downstreamCommitted"] = False
             if non_execution_proof is not None:
-                rec["nonExecutionProof"] = copy.deepcopy(dict(non_execution_proof))
+                rec["nonExecutionProof"] = fast_clone(dict(non_execution_proof))
             if sanitized_se is not None:
                 rec["sideEffects"] = sanitized_se
             exp_ts = now + float(ttl_s)
@@ -3521,7 +3521,7 @@ class PostgresUiCustomizationV2Store:
             "packageKind": str(row["package_kind"]),
             "status": _PG_TO_V2_STATUS.get(str(row["status"]), str(row["status"])),
             "artifactSha256": str(row["artifact_sha256"] or ""),
-            "manifest": copy.deepcopy(manifest),
+            "manifest": fast_clone(manifest),
             "permissions": req_caps,
             "approvedCapabilities": app_caps,
             "installSource": "studio",
@@ -3542,7 +3542,7 @@ class PostgresUiCustomizationV2Store:
             "quarantined": bool(row["quarantined"]),
             "quarantineReason": row["quarantine_reason"],
             "crashCount": int(row["crash_count"]),
-            "userSettings": copy.deepcopy(row["user_settings_json"] or {}),
+            "userSettings": fast_clone(row["user_settings_json"] or {}),
             "installSource": str(row["install_source"]),
             "revision": int(row["revision"]),
         }
@@ -3555,9 +3555,9 @@ class PostgresUiCustomizationV2Store:
             "snapshotSha256": str(row["snapshot_sha256"]),
             "themeReleaseId": str(row["theme_release_id"]) if row["theme_release_id"] else None,
             "themeSha256": str(row["theme_sha256"]) if row["theme_sha256"] else None,
-            "activeReleases": copy.deepcopy(row["active_releases_json"] or []),
-            "compositionPlan": copy.deepcopy(row["composition_plan_json"] or {}),
-            "diagnostics": copy.deepcopy(row["diagnostics_json"] or []),
+            "activeReleases": fast_clone(row["active_releases_json"] or []),
+            "compositionPlan": fast_clone(row["composition_plan_json"] or {}),
+            "diagnostics": fast_clone(row["diagnostics_json"] or []),
             "hostPolicyVersion": str(row["host_policy_version"]),
             "revocationEpoch": int(row["revocation_epoch"]),
             "status": str(row["status"]),
@@ -3752,9 +3752,9 @@ class PostgresUiCustomizationV2Store:
                     art = rel.get("artifact")
                     manifest = art.get("manifest") if isinstance(art, dict) else None
                 if isinstance(manifest, dict):
-                    active_manifests.append(copy.deepcopy(manifest))
+                    active_manifests.append(fast_clone(manifest))
             if isinstance(active_snap, dict):
-                active_snap["manifests"] = copy.deepcopy(active_manifests)
+                active_snap["manifests"] = fast_clone(active_manifests)
             return {
                 "schemaVersion": 2,
                 "configRevision": cfg_rev,
@@ -3873,7 +3873,7 @@ class PostgresUiCustomizationV2Store:
             assert created_row is not None
             rel = self._row_to_release(created_row)
             rel["installSource"] = install_source
-            rel["events"] = copy.deepcopy(events) if events else None
+            rel["events"] = fast_clone(events) if events else None
 
             deps = manifest.get("dependencies", {})
             if isinstance(deps, Mapping):
@@ -4581,7 +4581,7 @@ class PostgresUiCustomizationV2Store:
             "version": rel["version"],
             "packageKind": rel["packageKind"],
             "artifactSha256": rel["artifactSha256"],
-            "manifest": copy.deepcopy(rel["manifest"]),
+            "manifest": fast_clone(rel["manifest"]),
         }
 
     def import_release(self, scope: Scope, *, bundle: dict[str, Any]) -> dict[str, Any]:
@@ -4664,7 +4664,7 @@ class PostgresUiCustomizationV2Store:
                 "appliedConfigRevision": int(drow["applied_config_revision"]),
                 "appliedRevocationEpoch": int(drow["applied_revocation_epoch"]),
                 "safeModeActive": bool(drow["safe_mode_active"]),
-                "deviceOverrides": copy.deepcopy(drow["device_overrides_json"] or {}),
+                "deviceOverrides": fast_clone(drow["device_overrides_json"] or {}),
                 "lastSyncedAt": _iso(drow["last_synced_at"]),
             }
             return {
@@ -4695,7 +4695,7 @@ class PostgresUiCustomizationV2Store:
             return {
                 "extensionId": str(row["extension_id"]),
                 "key": str(row["storage_key"]),
-                "value": copy.deepcopy(val),
+                "value": fast_clone(val),
                 "bytes": val_bytes,
                 "revision": int(row["revision"]),
                 "updatedAt": _iso(row["updated_at"]),
@@ -4770,7 +4770,7 @@ class PostgresUiCustomizationV2Store:
             return {
                 "extensionId": str(row["extension_id"]),
                 "key": str(row["storage_key"]),
-                "value": copy.deepcopy(row["value_json"]),
+                "value": fast_clone(row["value_json"]),
                 "bytes": val_bytes,
                 "revision": int(row["revision"]),
                 "updatedAt": _iso(row["updated_at"]),
@@ -4809,7 +4809,7 @@ class PostgresUiCustomizationV2Store:
                     {
                         "extensionId": str(row["extension_id"]),
                         "key": str(row["storage_key"]),
-                        "value": copy.deepcopy(val),
+                        "value": fast_clone(val),
                         "bytes": val_bytes,
                         "revision": int(row["revision"]),
                         "updatedAt": _iso(row["updated_at"]),
@@ -4893,7 +4893,7 @@ class PostgresUiCustomizationV2Store:
                 "publisher": str(prow["publisher"]),
                 "license": str(prow["license"]),
                 "artifactSha256": str(prow["artifact_sha256"]),
-                "manifest": copy.deepcopy(prow["manifest_json"] or {}),
+                "manifest": fast_clone(prow["manifest_json"] or {}),
                 "publishedAt": _iso(prow["published_at"]),
             }
 
@@ -4932,7 +4932,7 @@ class PostgresUiCustomizationV2Store:
                     "publisher": str(r["publisher"]),
                     "license": str(r["license"]),
                     "artifactSha256": str(r["artifact_sha256"]),
-                    "manifest": copy.deepcopy(r["manifest_json"] or {}),
+                    "manifest": fast_clone(r["manifest_json"] or {}),
                     "publishedAt": _iso(r["published_at"]),
                 }
                 for r in cur.fetchall()
@@ -4952,7 +4952,7 @@ class PostgresUiCustomizationV2Store:
             prow = cur.fetchone()
             if prow is None:
                 raise UiCustomizationV2Error("NOT_FOUND", 404)
-            manifest = copy.deepcopy(prow["manifest_json"] or {})
+            manifest = fast_clone(prow["manifest_json"] or {})
             if canonical_sha256(manifest) != str(prow["artifact_sha256"]):
                 raise UiCustomizationV2Error("ARTIFACT_DIGEST_MISMATCH", 409)
             ext_id = str(prow["extension_id"])
@@ -5052,7 +5052,7 @@ class PostgresUiCustomizationV2Store:
             payload = row.get("payload_json")
             if not isinstance(payload, dict):
                 return None
-            return copy.deepcopy(payload)
+            return fast_clone(payload)
 
     def put_idempotent(
         self,
@@ -5142,7 +5142,7 @@ class PostgresUiCustomizationV2Store:
             "status": "PENDING",
             "expiresAt": expires_at_iso,
             "summary": summary,
-            "confirmationPreview": copy.deepcopy(confirmation_preview) if confirmation_preview is not None else None,
+            "confirmationPreview": fast_clone(confirmation_preview) if confirmation_preview is not None else None,
         }
         with self._db.tx(tenant=scope.tenant_id) as conn, conn.cursor() as cur:
             self._set_owner_rls(cur, scope)
@@ -5290,7 +5290,7 @@ class PostgresUiCustomizationV2Store:
                 "expiresAt": exp_iso,
             }
             if isinstance(rec.get("confirmationPreview"), dict):
-                out["confirmationPreview"] = copy.deepcopy(rec["confirmationPreview"])
+                out["confirmationPreview"] = fast_clone(rec["confirmationPreview"])
             if bound_op_id is not None:
                 out["operationId"] = bound_op_id
             return out
@@ -5630,8 +5630,8 @@ class PostgresUiCustomizationV2Store:
                         {"idempotencyKey": idempotency_key, "outcomeClassification": "COMMITTED_FAILURE"},
                     )
                 if st_val == "COMPLETED" and isinstance(existing.get("envelope"), dict):
-                    return ("COMPLETED", copy.deepcopy(existing["envelope"]))
-            return ("COMPLETED", copy.deepcopy(existing))
+                    return ("COMPLETED", fast_clone(existing["envelope"]))
+            return ("COMPLETED", fast_clone(existing))
 
     def complete_idempotency(
         self,
@@ -5870,7 +5870,7 @@ class PostgresUiCustomizationV2Store:
                 if downstream_ref is not None:
                     rec["downstreamRef"] = downstream_ref
                 if envelope is not None:
-                    rec["envelope"] = copy.deepcopy(envelope)
+                    rec["envelope"] = fast_clone(envelope)
                 if sanitized_se is not None:
                     rec["sideEffects"] = sanitized_se
             elif outcome == "FAILED":
@@ -5911,7 +5911,7 @@ class PostgresUiCustomizationV2Store:
                 rec["updatedAt"] = now_iso
                 rec["downstreamCommitted"] = False
                 if non_execution_proof is not None:
-                    rec["nonExecutionProof"] = copy.deepcopy(dict(non_execution_proof))
+                    rec["nonExecutionProof"] = fast_clone(dict(non_execution_proof))
                 if sanitized_se is not None:
                     rec["sideEffects"] = sanitized_se
 
@@ -6359,7 +6359,7 @@ def _extract_manifest_from_llm_response(resp: Mapping[str, Any] | None) -> dict[
         return None
     manifest = resp.get("manifest")
     if isinstance(manifest, dict):
-        return copy.deepcopy(manifest)
+        return fast_clone(manifest)
     text = resp.get("text") or resp.get("content")
     if isinstance(text, str) and text.strip():
         try:
@@ -6599,7 +6599,7 @@ class StudioV2Service:
         self._invoker = invoker
 
     def list_reference_extensions(self) -> list[dict[str, Any]]:
-        return [copy.deepcopy(m) for _, m in sorted(REFERENCE_EXTENSIONS.items())]
+        return [fast_clone(m) for _, m in sorted(REFERENCE_EXTENSIONS.items())]
 
     def _try_llm_manifest(
         self,
@@ -6696,7 +6696,7 @@ class StudioV2Service:
         llm_attempts = 0
 
         if extension_id and extension_id in REFERENCE_EXTENSIONS:
-            manifest = copy.deepcopy(REFERENCE_EXTENSIONS[extension_id])
+            manifest = fast_clone(REFERENCE_EXTENSIONS[extension_id])
             manifest["version"] = version
             if title:
                 manifest["displayName"] = redact_prompt_secrets(title)
@@ -6787,7 +6787,7 @@ class StudioV2Service:
             patched_manifest = llm_manifest
             generation_mode = "llm_gateway"
         else:
-            patched_manifest = copy.deepcopy(base["manifest"])
+            patched_manifest = fast_clone(base["manifest"])
             patched_manifest["version"] = new_version
 
         if patch_title:
@@ -6841,11 +6841,11 @@ class CapabilityRuntimeTracker:
             if val is None:
                 return None
             self._idempotency.move_to_end(key)
-            return copy.deepcopy(val)
+            return fast_clone(val)
 
     def put_idempotent(self, key: tuple[str, str, str, str, str], envelope: dict[str, Any]) -> None:
         with self._lock:
-            self._idempotency[key] = copy.deepcopy(envelope)
+            self._idempotency[key] = fast_clone(envelope)
             self._idempotency.move_to_end(key)
             while len(self._idempotency) > self._max_idem:
                 self._idempotency.popitem(last=False)
@@ -7681,7 +7681,7 @@ class CapabilityDispatcherV2:
                         )
                     st_val = existing_rec.get("state")
                     if st_val == "COMPLETED" and isinstance(existing_rec.get("envelope"), dict):
-                        return copy.deepcopy(existing_rec["envelope"])
+                        return fast_clone(existing_rec["envelope"])
                     if st_val == "IN_PROGRESS":
                         raise UiCustomizationV2Error(
                             "IDEMPOTENCY_IN_PROGRESS", 409, {"idempotencyKey": effective_op_key}
@@ -8005,7 +8005,7 @@ class CapabilityDispatcherV2:
                 if auth_rec is not None:
                     auth_state = str(auth_rec.get("state") or "")
                     if auth_state == "COMPLETED" and isinstance(auth_rec.get("envelope"), dict):
-                        return copy.deepcopy(auth_rec["envelope"])
+                        return fast_clone(auth_rec["envelope"])
                     if auth_state == "OUTCOME_UNKNOWN":
                         raise UiCustomizationV2Error(
                             "IDEMPOTENCY_OUTCOME_UNKNOWN",

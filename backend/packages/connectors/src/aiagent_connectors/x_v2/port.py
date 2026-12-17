@@ -10,7 +10,6 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any, Protocol, runtime_checkable
 
-from aiagent_connectors.adapters import XResearchReadonlyAdapter
 from aiagent_connectors.x_v2.contracts import (
     WRITE_CAPABILITIES,
     XCapability,
@@ -531,6 +530,8 @@ class OfficialXApiV2Provider:
         transport_fetch: Callable[[XResearchQuery, XExecutionContext], Any] | None = None,
         version: str = "v2-existing",
     ) -> None:
+        from aiagent_connectors.adapters import XResearchReadonlyAdapter
+
         self._legacy = XResearchReadonlyAdapter()
         self._transport_fetch = transport_fetch
         self._version = version

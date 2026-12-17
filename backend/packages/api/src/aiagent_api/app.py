@@ -45,7 +45,7 @@ from aiagent_core.resources import ResourceExhaustedError, ResourceGovernor
 from aiagent_core.step4_gate import capability_snapshot
 from aiagent_development.ntlint_disclosure import disclosure_request_sha256, public_disclosure
 from aiagent_domain import fast_json_dumps, fast_json_dumps_bytes, is_uuid7, uuid7
-from aiagent_domain.canonical import sha256_bytes
+from aiagent_domain.canonical import fast_json_loads, sha256_bytes
 from aiagent_domain.generated import (
     ApprovalDecisionCommandV1,
     ContextPolicyCommandV1,
@@ -105,7 +105,7 @@ def _public_approval_arguments(value: Any) -> Any:
 
 def _parse_keyring_secret(raw_json: str) -> tuple[str, bytes]:
     try:
-        doc = json.loads(raw_json)
+        doc = fast_json_loads(raw_json)
         active = str(doc["active"])
         key_bytes = bytes.fromhex(str(doc["keys"][active]))
     except (ValueError, KeyError, TypeError) as exc:
@@ -1246,7 +1246,7 @@ def create_app(
         ttl_s = _SESSION_TTL_DEFAULT
         if raw_body:
             try:
-                parsed = json.loads(raw_body)
+                parsed = fast_json_loads(raw_body)
             except ValueError:
                 raise HTTPException(422, detail={"error": "INVALID_JSON"}) from None
             if not isinstance(parsed, dict):
@@ -1836,7 +1836,7 @@ def create_app(
         raw = await request.body()
         if raw:
             try:
-                parsed = json.loads(raw)
+                parsed = fast_json_loads(raw)
                 if not isinstance(parsed, dict):
                     raise ValueError("body must be JSON object")
                 if parsed.get("taskId") is not None:
@@ -2097,7 +2097,7 @@ def create_app(
         raw_body = await request.body()
         if raw_body:
             try:
-                parsed = json.loads(raw_body)
+                parsed = fast_json_loads(raw_body)
                 if isinstance(parsed, dict):
                     if isinstance(parsed.get("reason"), str) and parsed["reason"].strip():
                         reason = parsed["reason"].strip()[:128]
@@ -2175,7 +2175,7 @@ def create_app(
         if len(raw_body) > 64 * 1024:
             raise HTTPException(413, detail={"error": "BODY_TOO_LARGE"})
         try:
-            parsed = json.loads(raw_body) if raw_body else {}
+            parsed = fast_json_loads(raw_body) if raw_body else {}
         except ValueError:
             raise HTTPException(422, detail={"error": "INVALID_JSON"}) from None
         if not isinstance(parsed, dict) or not isinstance(parsed.get("url"), str):
@@ -2502,7 +2502,7 @@ def create_app(
             if len(raw_body) > 64 * 1024:
                 raise HTTPException(413, detail={"error": "BODY_TOO_LARGE"})
             try:
-                parsed = json.loads(raw_body)
+                parsed = fast_json_loads(raw_body)
             except ValueError:
                 raise HTTPException(422, detail={"error": "INVALID_JSON"}) from None
             if not isinstance(parsed, dict):
@@ -2778,7 +2778,7 @@ def create_app(
 
         async def sse() -> AsyncIterator[str]:
             for ev in events:
-                yield f"id: {ev['seq']}\nevent: campaign.{str(ev.get('reason', 'event')).lower()}\ndata: {json.dumps(ev, ensure_ascii=False)}\n\n"
+                yield f"id: {ev['seq']}\nevent: campaign.{str(ev.get('reason', 'event')).lower()}\ndata: {fast_json_dumps(ev)}\n\n"
 
         return StreamingResponse(
             sse(),
@@ -2805,7 +2805,7 @@ def create_app(
         if len(raw) > 32 * 1024:
             raise HTTPException(413, "too large")
         try:
-            body = json.loads(raw) if raw else {}
+            body = fast_json_loads(raw) if raw else {}
         except ValueError:
             raise HTTPException(422, detail={"error": "INVALID_JSON"}) from None
         if not isinstance(body, dict) or not isinstance(body.get("goalText"), str) or not body["goalText"].strip():
@@ -2882,7 +2882,7 @@ def create_app(
         if len(raw) > 16 * 1024:
             raise HTTPException(413, "too large")
         try:
-            body = json.loads(raw) if raw else {}
+            body = fast_json_loads(raw) if raw else {}
         except ValueError:
             raise HTTPException(422, detail={"error": "INVALID_JSON"}) from None
         if not isinstance(body, dict) or body.get("expectedControlVersion") is None:
@@ -2931,7 +2931,7 @@ def create_app(
         if len(raw) > 16 * 1024:
             raise HTTPException(413, "too large")
         try:
-            body = json.loads(raw) if raw else {}
+            body = fast_json_loads(raw) if raw else {}
         except ValueError:
             raise HTTPException(422, detail={"error": "INVALID_JSON"}) from None
         if not isinstance(body, dict):
@@ -3159,7 +3159,7 @@ def create_app(
     async def trigger_watch(watch_id: str, request: Request, s: S) -> dict[str, Any]:
         raw = await request.body()
         try:
-            body = json.loads(raw) if raw else {}
+            body = fast_json_loads(raw) if raw else {}
         except ValueError:
             raise HTTPException(422, detail={"error": "INVALID_JSON"}) from None
         if not isinstance(body, dict):
@@ -3439,7 +3439,7 @@ def create_app(
         if len(raw) > 16 * 1024:
             raise HTTPException(413, "too large")
         try:
-            body = json.loads(raw) if raw else {}
+            body = fast_json_loads(raw) if raw else {}
         except ValueError:
             raise HTTPException(422, detail={"error": "INVALID_JSON"}) from None
         if not isinstance(body, dict) or not isinstance(body.get("destination"), dict):
@@ -3478,7 +3478,7 @@ def create_app(
             raise HTTPException(404)
         raw = await request.body()
         try:
-            body = json.loads(raw) if raw else {}
+            body = fast_json_loads(raw) if raw else {}
         except ValueError:
             raise HTTPException(422, detail={"error": "INVALID_JSON"}) from None
         if not isinstance(body, dict) or not isinstance(body.get("granted"), bool):
@@ -3540,7 +3540,7 @@ def create_app(
         if len(raw) > 32 * 1024:
             raise HTTPException(413, "too large")
         try:
-            body = json.loads(raw) if raw else {}
+            body = fast_json_loads(raw) if raw else {}
         except ValueError:
             raise HTTPException(422, detail={"error": "INVALID_JSON"}) from None
         if not isinstance(body, dict) or not is_uuid7(str(body.get("bindingId") or "")):
@@ -3696,7 +3696,7 @@ def create_app(
         if len(raw) > 8 * 1024:
             raise HTTPException(413, "too large")
         try:
-            body = json.loads(raw) if raw else {}
+            body = fast_json_loads(raw) if raw else {}
         except ValueError:
             raise HTTPException(422, detail={"error": "INVALID_JSON"}) from None
         if not isinstance(body, dict):
@@ -3773,7 +3773,7 @@ def create_app(
         if len(raw) > 8 * 1024:
             raise HTTPException(413, "too large")
         try:
-            body = json.loads(raw) if raw else {}
+            body = fast_json_loads(raw) if raw else {}
         except ValueError:
             raise HTTPException(422, detail={"error": "INVALID_JSON"}) from None
         if not isinstance(body, dict):
