@@ -71,7 +71,7 @@ def connectivity_config_lock(compose_dir: Path) -> Iterator[None]:
         fh.close()
 
 
-@dataclass
+@dataclass(slots=True)
 class ConnectivityConfig:
     schemaVersion: str = "1.2"
     ingressMode: str = "local_only"

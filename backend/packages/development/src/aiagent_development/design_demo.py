@@ -26,7 +26,7 @@ def redact_dev_text(text: str, *, limit: int = 500) -> str:
     return cleaned[:limit]
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class DevelopmentPreferences:
     design_policy: str = "REQUIRE_USER_SELECTION"
     demo_acceptance_policy: str = "REQUIRE_USER_APPROVAL"

@@ -481,7 +481,7 @@ def _validate_preview_endpoint_ref(endpoint_ref: str | None) -> str:
     return endpoint_ref
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class PreviewLeaseDetails:
     lease_id: str
     instance_id: str

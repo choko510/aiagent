@@ -50,7 +50,7 @@ EXTENSIONS = {
 }
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class FileInfo:
     entry: Entry
     language: str
@@ -59,7 +59,7 @@ class FileInfo:
     reason: str | None = None
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class RepositoryInventory:
     identity: Identity
     files: tuple[FileInfo, ...]

@@ -34,7 +34,7 @@ class ToolPolicy:
     record_digest: str = ""
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class PolicyDecision:
     policy: ToolPolicy | None
     reason: Literal[

@@ -160,7 +160,7 @@ class ProviderError(Exception):
         return self.error_class in _RETRYABLE_ERROR_CLASSES
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class SearchRequest:
     """Validated search query request honoring SRCH-001/SRCH-002."""
 
@@ -222,7 +222,7 @@ class SearchRequest:
             raise ConfigurationError("invalid_query: timeout_s must be > 0", code="invalid_timeout")
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class ProviderCapabilities:
     """Declared search provider capabilities (SRCH-003)."""
 
@@ -244,7 +244,7 @@ class ProviderCapabilities:
         }
 
 
-@dataclass
+@dataclass(slots=True)
 class QuotaConfig:
     """Per-provider daily and per-minute request budget."""
 
@@ -301,7 +301,7 @@ class QuotaTracker:
         }
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class SearchExecutionContext:
     """Authoritative run/security context propagated through canonical Search Router (R16-01)."""
 
@@ -903,7 +903,7 @@ class PostgresSearchBudgetReserver:
         return True, None
 
 
-@dataclass
+@dataclass(slots=True)
 class ProviderHealth:
     """Per-provider health and circuit breaker state (SRCH-025)."""
 
@@ -976,7 +976,7 @@ class ProviderHealth:
         }
 
 
-@dataclass
+@dataclass(slots=True)
 class ProviderConfig:
     """Configuration for a single search provider in UnifiedSearchRouter."""
 
@@ -1061,7 +1061,7 @@ BRAVE_CAPABILITIES = ProviderCapabilities(
 )
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class RawSearchHit:
     """Single hit parsed from a provider response prior to URL vetting & fusion."""
 

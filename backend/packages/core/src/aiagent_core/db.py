@@ -3,6 +3,7 @@ to external services."""
 
 from __future__ import annotations
 
+import os
 import threading
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -21,8 +22,18 @@ def configure(conn: psycopg.Connection[Any]) -> None:
     conn.adapters.register_loader("uuid", TextLoader)
 
 
+def _prepare_threshold() -> int | None:
+    raw = os.environ.get("AIAGENT_DB_PREPARE_THRESHOLD", "5").strip().lower()
+    if raw in ("", "none", "off", "false"):
+        return None
+    try:
+        return max(0, int(raw))
+    except ValueError:
+        return 5
+
+
 def connect(url: str, *, autocommit: bool = True) -> psycopg.Connection[Row]:
-    conn = psycopg.connect(url, autocommit=autocommit, row_factory=dict_row, prepare_threshold=None)
+    conn = psycopg.connect(url, autocommit=autocommit, row_factory=dict_row, prepare_threshold=_prepare_threshold())
     configure(conn)
     return conn
 
@@ -47,7 +58,9 @@ class Database:
                     name=self.name,
                     open=True,
                     configure=configure,
-                    kwargs={"row_factory": dict_row, "autocommit": True, "prepare_threshold": None},
+                    kwargs={"row_factory": dict_row, "autocommit": True, "prepare_threshold": _prepare_threshold()},
+                    max_idle=300.0,
+                    max_lifetime=3600.0,
                     timeout=30.0,
                 )
             return self._pool

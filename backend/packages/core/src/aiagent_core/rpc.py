@@ -24,6 +24,7 @@ from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass, field
 from typing import Any
 
+from aiagent_domain.canonical import fast_json_loads
 from aiagent_domain.rpcwire import (
     NonceCache,
     RpcAuthError,
@@ -45,14 +46,14 @@ DEFAULT_MAX_RESPONSE_BYTES = 16 * 1024 * 1024
 DEFAULT_READ_TIMEOUT_S = 10.0
 
 
-@dataclass
+@dataclass(slots=True)
 class Method:
     handler: Handler
     callers: frozenset[str]
     streaming: bool = False
 
 
-@dataclass
+@dataclass(slots=True)
 class Endpoint:
     """`unix:/run/aiagent/tool.sock`, `tcp:127.0.0.1:7101`, or legacy `vsock:3:7000`."""
 
@@ -100,14 +101,13 @@ def _is_non_public_bind_host(host: str) -> bool:
 
 
 async def _read_frame(reader: asyncio.StreamReader, *, max_bytes: int = DEFAULT_MAX_REQUEST_BYTES) -> dict[str, Any]:
-    import json
 
     header = await reader.readexactly(4)
     n = decode_length(header)
     if n > max_bytes:
         raise RpcError("FRAME_TOO_LARGE", f"frame size {n} exceeds limit {max_bytes}")
     data = await reader.readexactly(n)
-    obj = json.loads(data)
+    obj = fast_json_loads(data)
     if not isinstance(obj, dict):
         raise RpcError("BAD_FRAME")
     return obj
@@ -129,7 +129,7 @@ def _peer_uid(writer: asyncio.StreamWriter) -> int | None:
     return int(uid)
 
 
-@dataclass
+@dataclass(slots=True)
 class RpcServer:
     name: str
     endpoint: Endpoint

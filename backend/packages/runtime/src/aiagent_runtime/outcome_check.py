@@ -105,7 +105,7 @@ def to_canonical_verdict(verdict: VerificationVerdict) -> str:
     return _CANONICAL_VERDICT_MAP[verdict]
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class EvidenceRecord:
     evidence_id: str
     digest: str
@@ -244,7 +244,7 @@ def validate_canonical_evidence(
     return True, "ok"
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class VerificationCriterion:
     criterion_id: str
     description: str
@@ -252,7 +252,7 @@ class VerificationCriterion:
     requires_evidence: bool = True
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class CriterionClaim:
     criterion_id: str
     satisfied: bool
@@ -260,7 +260,7 @@ class CriterionClaim:
     notes: str = ""
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class VerificationReport:
     verdict: VerificationVerdict
     satisfied_required: tuple[str, ...] = ()
@@ -1005,7 +1005,7 @@ def persist_verification_report(
 # ---------------------------------------------------------------------------
 # R17-04: Authoritative Evidence Admission Port (CAMP-G CanonicalEvidence + PG Provenance)
 # ---------------------------------------------------------------------------
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class AdmittedEvidenceBundle:
     """Authoritative execution evidence collected from PostgreSQL for independent ResultVerifier (R17-04)."""
 

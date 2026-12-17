@@ -97,7 +97,7 @@ class HookSecurityError(PermissionError):
     """Raised when a hook violates priority, revocation, or recursion safety invariants."""
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class HookRecord:
     tenant_id: str
     hook_id: str
@@ -124,7 +124,7 @@ class HookRecord:
     updated_at: str | None = None
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class HookAuditReceipt:
     tenant_id: str
     receipt_id: str

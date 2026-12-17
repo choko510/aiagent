@@ -14,12 +14,10 @@ import xml.etree.ElementTree as ET
 import zipfile
 import zlib
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-import docx
-import openpyxl
-import pptx
-from PIL import Image
+if TYPE_CHECKING:
+    from PIL import Image
 
 from .contracts import (
     ArtifactFormat,
@@ -689,6 +687,8 @@ def _run_visual_raster_qa(
 
             page_metrics: list[dict[str, Any]] = []
             visual_defects: list[InspectionDefectV1] = []
+            from PIL import Image
+
             unit = "slide" if fmt == "pptx" else "page"
             for idx, png_path in enumerate(pngs, start=1):
                 with Image.open(png_path) as im:
@@ -710,6 +710,8 @@ def _run_visual_raster_qa(
 
 
 def _inspect_docx(raw: bytes, plan: DocxPlanV1, *, font_status: str, warnings: list[str]) -> InspectionReportV1:
+    import docx
+
     _verify_ooxml_archive_safe(raw)
     try:
         doc = docx.Document(io.BytesIO(raw))
@@ -820,6 +822,8 @@ def _inspect_docx(raw: bytes, plan: DocxPlanV1, *, font_status: str, warnings: l
 
 
 def _inspect_xlsx(raw: bytes, plan: XlsxPlanV1, *, font_status: str, warnings: list[str]) -> InspectionReportV1:
+    import openpyxl
+
     _verify_ooxml_archive_safe(raw)
     try:
         wb = openpyxl.load_workbook(io.BytesIO(raw), data_only=False)
@@ -1146,6 +1150,8 @@ def _detect_pptx_bbox_overlaps(slide: Any, slide_idx: int) -> list[InspectionDef
 
 
 def _inspect_pptx(raw: bytes, plan: PptxPlanV1, *, font_status: str, warnings: list[str]) -> InspectionReportV1:
+    import pptx
+
     _verify_ooxml_archive_safe(raw)
     try:
         prs = pptx.Presentation(io.BytesIO(raw))
@@ -1426,6 +1432,8 @@ def _inspect_pdf(raw: bytes, plan: PdfPlanV1, *, font_status: str, warnings: lis
 
 
 def _inspect_png(raw: bytes, plan: ChartImagePlanV1, *, font_status: str, warnings: list[str]) -> InspectionReportV1:
+    from PIL import Image
+
     if not raw.startswith(b"\x89PNG\r\n\x1a\n"):
         raise ArtifactGenError("VERIFICATION_FAILED", "invalid PNG signature")
     with Image.open(io.BytesIO(raw)) as img:

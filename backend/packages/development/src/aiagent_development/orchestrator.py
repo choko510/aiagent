@@ -383,7 +383,7 @@ class DevelopmentEventLog:
         ]
 
 
-@dataclass
+@dataclass(slots=True)
 class ScheduledWorkItem:
     item_id: str
     depends_on: tuple[str, ...] = ()

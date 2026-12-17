@@ -18,7 +18,7 @@ from aiagent_domain.rpcwire import RpcError
 from .context_memory import PostgresMemoryRepository
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class ContextPolicy:
     recipient: str
     model: str

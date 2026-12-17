@@ -25,7 +25,7 @@ from .git_authority_watch import _check_git_operation
 from .git_patch_artifacts import VerifiedGitPatch, fetch_git_patch
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class PreparedGitWorkerRequest:
     """Canonical request projection; it is not a worker grant or CAS authority."""
 

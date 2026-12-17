@@ -11,7 +11,7 @@ from .models import Coverage, Identity, ReadError
 from .paths import display_path
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class SearchHit:
     identity: Identity
     path: str
@@ -24,7 +24,7 @@ class SearchHit:
     confidence: str = "TEXT_ONLY"
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class CodeSearchResult:
     identity: Identity
     hits: tuple[SearchHit, ...]

@@ -32,13 +32,13 @@ from .transport import TransportSession
 _TOOL_NAME = re.compile(r"^[A-Za-z0-9_.-]{1,128}$")
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class PendingTool:
     name: str
     reason: str
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class DiscoveryResult:
     entries: tuple[ToolEntry, ...]
     pending: tuple[PendingTool, ...]
@@ -50,7 +50,7 @@ class DiscoveryResult:
     server_version: str
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class DescriptorScanResult:
     descriptors: tuple[ToolDescriptor, ...]
     pages: int
@@ -244,7 +244,7 @@ def _descriptor_from_raw(raw: Any, limits: AdapterLimits) -> ToolDescriptor:
     return descriptor
 
 
-@dataclass
+@dataclass(slots=True)
 class RefreshCoordinator:
     """Serializes refreshes for one provider and returns one complete discovery for CAS publish.
 

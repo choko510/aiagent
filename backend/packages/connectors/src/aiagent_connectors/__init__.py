@@ -2,78 +2,180 @@
 
 from __future__ import annotations
 
-from .adapters import (
-    BUILTIN_ADAPTERS,
-    BUILTIN_STATIC_MANIFESTS,
-    AmazonKeepaReadonlyAdapter,
-    GenericHttpsJsonAdapter,
-    GitHubPublicReadonlyAdapter,
-    GitHubReadonlyAdapter,
-    GoogleDriveReadonlyAdapter,
-    GoogleGmailReadonlyAdapter,
-    HotelResearchReadonlyAdapter,
-    XResearchReadonlyAdapter,
-    build_builtin_manifests,
-    make_https_json_manifest,
-)
-from .contracts import (
-    HARD_MAX_DEADLINE_S,
-    HARD_MAX_ITEMS,
-    HARD_MAX_MANIFEST_BYTES,
-    HARD_MAX_PAGES,
-    HARD_MAX_RESPONSE_BYTES,
-    ComplianceSpec,
-    ConnectionRecord,
-    ConnectorError,
-    ConnectorExecutionContext,
-    ConnectorManifest,
-    ConnectorOperationSpec,
-    ConnectorScope,
-    CredentialAccessError,
-    CredentialRefMetadata,
-    CredentialStatus,
-    EgressSecurityError,
-    EvidenceRef,
-    ManifestLifecycleRecord,
-    ManifestValidationError,
-    NormalizedObservation,
-    OAuthProviderConfig,
-    PaginationCoverage,
-    RateLimitSpec,
-    ScopeViolationError,
-    canonical_request_digest,
-    normalize_origin_parts,
-    redact_connector_text,
-    redact_url_secrets,
-)
-from .credentials import (
-    CredentialBrokerPort,
-    CredentialVaultCrypto,
-    OAuthClientConfig,
-    OAuthPkceFlowManager,
-    RefreshResult,
-    RefusingConnectorCredentialBroker,
-    SecretMaterial,
-    VaultConnectorCredentialBroker,
-    create_pkce_s256_pair,
-    load_oauth_client_configs_from_env,
-    verify_pkce_s256,
-)
-from .dispatcher import (
-    ConnectorAdapterPort,
-    ConnectorDispatcher,
-    ConnectorEgressTransport,
-    EgressDestination,
-    ExtractedPage,
-    ForwardProxyConnectorTransport,
-    HttpTransportResponse,
-    OperationRateLimiter,
-    build_operation_target,
-    parse_retry_after_s,
-)
-from .registry import ConnectorRegistry, discover_static_manifests, validate_manifest_payload
-from .service import ConnectorService, connector_availability_decision
-from .store import ConnectorStore, InMemoryConnectorStore, PostgresConnectorStore
+import importlib
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from .adapters import (
+        BUILTIN_ADAPTERS,
+        BUILTIN_STATIC_MANIFESTS,
+        AmazonKeepaReadonlyAdapter,
+        GenericHttpsJsonAdapter,
+        GitHubPublicReadonlyAdapter,
+        GitHubReadonlyAdapter,
+        GoogleDriveReadonlyAdapter,
+        GoogleGmailReadonlyAdapter,
+        HotelResearchReadonlyAdapter,
+        XResearchReadonlyAdapter,
+        build_builtin_manifests,
+        make_https_json_manifest,
+    )
+    from .contracts import (
+        HARD_MAX_DEADLINE_S,
+        HARD_MAX_ITEMS,
+        HARD_MAX_MANIFEST_BYTES,
+        HARD_MAX_PAGES,
+        HARD_MAX_RESPONSE_BYTES,
+        ComplianceSpec,
+        ConnectionRecord,
+        ConnectorError,
+        ConnectorExecutionContext,
+        ConnectorManifest,
+        ConnectorOperationSpec,
+        ConnectorScope,
+        CredentialAccessError,
+        CredentialRefMetadata,
+        CredentialStatus,
+        EgressSecurityError,
+        EvidenceRef,
+        ManifestLifecycleRecord,
+        ManifestValidationError,
+        NormalizedObservation,
+        OAuthProviderConfig,
+        PaginationCoverage,
+        RateLimitSpec,
+        ScopeViolationError,
+        canonical_request_digest,
+        normalize_origin_parts,
+        redact_connector_text,
+        redact_url_secrets,
+    )
+    from .credentials import (
+        CredentialBrokerPort,
+        CredentialVaultCrypto,
+        OAuthClientConfig,
+        OAuthPkceFlowManager,
+        RefreshResult,
+        RefusingConnectorCredentialBroker,
+        SecretMaterial,
+        VaultConnectorCredentialBroker,
+        create_pkce_s256_pair,
+        load_oauth_client_configs_from_env,
+        verify_pkce_s256,
+    )
+    from .dispatcher import (
+        ConnectorAdapterPort,
+        ConnectorDispatcher,
+        ConnectorEgressTransport,
+        EgressDestination,
+        ExtractedPage,
+        ForwardProxyConnectorTransport,
+        HttpTransportResponse,
+        OperationRateLimiter,
+        build_operation_target,
+        parse_retry_after_s,
+    )
+    from .registry import (
+        ConnectorRegistry,
+        discover_static_manifests,
+        validate_manifest_payload,
+    )
+    from .service import (
+        ConnectorService,
+        connector_availability_decision,
+    )
+    from .store import (
+        ConnectorStore,
+        InMemoryConnectorStore,
+        PostgresConnectorStore,
+    )
+
+_LAZY_EXPORTS: dict[str, tuple[str, str]] = {
+    "BUILTIN_ADAPTERS": (".adapters", "BUILTIN_ADAPTERS"),
+    "BUILTIN_STATIC_MANIFESTS": (".adapters", "BUILTIN_STATIC_MANIFESTS"),
+    "AmazonKeepaReadonlyAdapter": (".adapters", "AmazonKeepaReadonlyAdapter"),
+    "GenericHttpsJsonAdapter": (".adapters", "GenericHttpsJsonAdapter"),
+    "GitHubPublicReadonlyAdapter": (".adapters", "GitHubPublicReadonlyAdapter"),
+    "GitHubReadonlyAdapter": (".adapters", "GitHubReadonlyAdapter"),
+    "GoogleDriveReadonlyAdapter": (".adapters", "GoogleDriveReadonlyAdapter"),
+    "GoogleGmailReadonlyAdapter": (".adapters", "GoogleGmailReadonlyAdapter"),
+    "HotelResearchReadonlyAdapter": (".adapters", "HotelResearchReadonlyAdapter"),
+    "XResearchReadonlyAdapter": (".adapters", "XResearchReadonlyAdapter"),
+    "build_builtin_manifests": (".adapters", "build_builtin_manifests"),
+    "make_https_json_manifest": (".adapters", "make_https_json_manifest"),
+    "HARD_MAX_DEADLINE_S": (".contracts", "HARD_MAX_DEADLINE_S"),
+    "HARD_MAX_ITEMS": (".contracts", "HARD_MAX_ITEMS"),
+    "HARD_MAX_MANIFEST_BYTES": (".contracts", "HARD_MAX_MANIFEST_BYTES"),
+    "HARD_MAX_PAGES": (".contracts", "HARD_MAX_PAGES"),
+    "HARD_MAX_RESPONSE_BYTES": (".contracts", "HARD_MAX_RESPONSE_BYTES"),
+    "ComplianceSpec": (".contracts", "ComplianceSpec"),
+    "ConnectionRecord": (".contracts", "ConnectionRecord"),
+    "ConnectorError": (".contracts", "ConnectorError"),
+    "ConnectorExecutionContext": (".contracts", "ConnectorExecutionContext"),
+    "ConnectorManifest": (".contracts", "ConnectorManifest"),
+    "ConnectorOperationSpec": (".contracts", "ConnectorOperationSpec"),
+    "ConnectorScope": (".contracts", "ConnectorScope"),
+    "CredentialAccessError": (".contracts", "CredentialAccessError"),
+    "CredentialRefMetadata": (".contracts", "CredentialRefMetadata"),
+    "CredentialStatus": (".contracts", "CredentialStatus"),
+    "EgressSecurityError": (".contracts", "EgressSecurityError"),
+    "EvidenceRef": (".contracts", "EvidenceRef"),
+    "ManifestLifecycleRecord": (".contracts", "ManifestLifecycleRecord"),
+    "ManifestValidationError": (".contracts", "ManifestValidationError"),
+    "NormalizedObservation": (".contracts", "NormalizedObservation"),
+    "OAuthProviderConfig": (".contracts", "OAuthProviderConfig"),
+    "PaginationCoverage": (".contracts", "PaginationCoverage"),
+    "RateLimitSpec": (".contracts", "RateLimitSpec"),
+    "ScopeViolationError": (".contracts", "ScopeViolationError"),
+    "canonical_request_digest": (".contracts", "canonical_request_digest"),
+    "normalize_origin_parts": (".contracts", "normalize_origin_parts"),
+    "redact_connector_text": (".contracts", "redact_connector_text"),
+    "redact_url_secrets": (".contracts", "redact_url_secrets"),
+    "CredentialBrokerPort": (".credentials", "CredentialBrokerPort"),
+    "CredentialVaultCrypto": (".credentials", "CredentialVaultCrypto"),
+    "OAuthClientConfig": (".credentials", "OAuthClientConfig"),
+    "OAuthPkceFlowManager": (".credentials", "OAuthPkceFlowManager"),
+    "RefreshResult": (".credentials", "RefreshResult"),
+    "RefusingConnectorCredentialBroker": (".credentials", "RefusingConnectorCredentialBroker"),
+    "SecretMaterial": (".credentials", "SecretMaterial"),
+    "VaultConnectorCredentialBroker": (".credentials", "VaultConnectorCredentialBroker"),
+    "create_pkce_s256_pair": (".credentials", "create_pkce_s256_pair"),
+    "load_oauth_client_configs_from_env": (".credentials", "load_oauth_client_configs_from_env"),
+    "verify_pkce_s256": (".credentials", "verify_pkce_s256"),
+    "ConnectorAdapterPort": (".dispatcher", "ConnectorAdapterPort"),
+    "ConnectorDispatcher": (".dispatcher", "ConnectorDispatcher"),
+    "ConnectorEgressTransport": (".dispatcher", "ConnectorEgressTransport"),
+    "EgressDestination": (".dispatcher", "EgressDestination"),
+    "ExtractedPage": (".dispatcher", "ExtractedPage"),
+    "ForwardProxyConnectorTransport": (".dispatcher", "ForwardProxyConnectorTransport"),
+    "HttpTransportResponse": (".dispatcher", "HttpTransportResponse"),
+    "OperationRateLimiter": (".dispatcher", "OperationRateLimiter"),
+    "build_operation_target": (".dispatcher", "build_operation_target"),
+    "parse_retry_after_s": (".dispatcher", "parse_retry_after_s"),
+    "ConnectorRegistry": (".registry", "ConnectorRegistry"),
+    "discover_static_manifests": (".registry", "discover_static_manifests"),
+    "validate_manifest_payload": (".registry", "validate_manifest_payload"),
+    "ConnectorService": (".service", "ConnectorService"),
+    "connector_availability_decision": (".service", "connector_availability_decision"),
+    "ConnectorStore": (".store", "ConnectorStore"),
+    "InMemoryConnectorStore": (".store", "InMemoryConnectorStore"),
+    "PostgresConnectorStore": (".store", "PostgresConnectorStore"),
+}
+
+
+def __getattr__(name: str) -> Any:
+    target = _LAZY_EXPORTS.get(name)
+    if target is None:
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    module_name, attr_name = target
+    value = getattr(importlib.import_module(module_name, __name__), attr_name)
+    globals()[name] = value
+    return value
+
+
+def __dir__() -> list[str]:
+    return sorted(set(globals()) | set(__all__))
+
 
 __all__ = [
     "BUILTIN_ADAPTERS",

@@ -38,7 +38,7 @@ def _decode_key(value: str) -> bytes:
     return raw
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class KeyRing:
     keys: dict[str, bytes] = field(repr=False)
     active: str

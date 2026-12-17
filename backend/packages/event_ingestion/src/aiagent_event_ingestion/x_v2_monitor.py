@@ -154,7 +154,7 @@ def _run_coro_sync(coro: Coroutine[Any, Any, _T]) -> _T:
 # ---------------------------------------------------------------------------
 
 
-@dataclass
+@dataclass(slots=True)
 class XPollFetchResponse:
     """Concrete PollFetchResponse returned by XProviderReadClient for XConnectorPollAdapter."""
 

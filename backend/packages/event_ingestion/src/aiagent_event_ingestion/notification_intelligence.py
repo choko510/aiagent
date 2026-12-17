@@ -30,7 +30,7 @@ class DeliveryAction(StrEnum):
     SUPPRESS = "suppress"
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class NotificationCandidate:
     notification_id: str
     tenant_id: str
@@ -52,7 +52,7 @@ class NotificationCandidate:
     binding_id: str | None = None
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class NotificationDecision:
     notification_id: str
     destination_id: str

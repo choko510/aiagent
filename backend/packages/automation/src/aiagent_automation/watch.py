@@ -25,7 +25,7 @@ DEFAULT_GRACE_SECONDS = 300
 LIFECYCLE_STATES: frozenset[str] = frozenset({"active", "paused", "retired"})
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class DailyWatch:
     watch_id: str
     tenant_id: str

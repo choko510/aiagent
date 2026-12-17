@@ -19,13 +19,12 @@ import re
 import time
 from decimal import Decimal, InvalidOperation
 from hashlib import sha256
-from typing import Any, Final, Literal, cast
+from typing import TYPE_CHECKING, Any, Final, Literal, cast
 from urllib.parse import urljoin
 
-import cssselect  # type: ignore[import-untyped]
-from bs4 import UnicodeDammit
-from lxml import etree
-from lxml import html as lxml_html
+if TYPE_CHECKING:
+    from lxml import etree
+    from lxml import html as lxml_html
 
 from . import PARSER_NAME, PARSER_VERSION
 from .contracts import (
@@ -197,6 +196,8 @@ def decode_html_bytes(
     except UnicodeDecodeError:
         pass
 
+    from bs4 import UnicodeDammit
+
     dammit = UnicodeDammit(raw_bytes, override_encodings=candidates or None, is_html=True)
     if dammit.unicode_markup is not None and dammit.original_encoding:
         return dammit.unicode_markup, str(dammit.original_encoding).lower(), warnings
@@ -206,6 +207,8 @@ def decode_html_bytes(
 
 
 def _make_html_parser() -> lxml_html.HTMLParser:
+    from lxml import html as lxml_html
+
     # Security invariant: prevent network fetches and huge_tree DoS.
     return lxml_html.HTMLParser(
         no_network=True,
@@ -218,6 +221,8 @@ def _make_html_parser() -> lxml_html.HTMLParser:
 
 
 def _make_xml_parser() -> etree.XMLParser[etree._Element]:
+    from lxml import etree
+
     # For XHTML/XML inputs: explicitly disable entity resolution, DTD loading, and network I/O.
     return cast(
         "etree.XMLParser[etree._Element]",
@@ -236,6 +241,9 @@ def _make_xml_parser() -> etree.XMLParser[etree._Element]:
 
 
 def parse_html_tree(decoded_text: str, *, content_type: str = "text/html") -> lxml_html.HtmlElement:
+    from lxml import etree
+    from lxml import html as lxml_html
+
     cleaned = _XML_DECL_RE.sub("", decoded_text, count=1)
     if not cleaned.strip():
         cleaned = "<html><body></body></html>"
@@ -331,6 +339,8 @@ def _validate_selector_bounds(kind: Literal["css", "xpath"], selector: str, limi
             raise WebExtractionError("SELECTOR_LIMIT", "XPath depth exceeds limit")
     else:
         try:
+            import cssselect  # type: ignore[import-untyped]
+
             parsed = cssselect.parse(selector)
         except Exception as exc:
             raise WebExtractionError("SELECTOR_INVALID", "invalid CSS selector") from exc
@@ -342,6 +352,9 @@ def _validate_selector_bounds(kind: Literal["css", "xpath"], selector: str, limi
 
 
 def _compile_selector(kind: Literal["css", "xpath"], selector: str, limits: ExtractionLimits) -> etree.XPath:
+    import cssselect  # type: ignore[import-untyped]
+    from lxml import etree
+
     _validate_selector_bounds(kind, selector, limits)
     try:
         xpath_expr = selector if kind == "xpath" else cssselect.HTMLTranslator().css_to_xpath(selector)
@@ -358,6 +371,8 @@ def _eval_bounded_elements(
     *,
     attribute: str | None = None,
 ) -> list[tuple[lxml_html.HtmlElement | None, str, str]]:
+    from lxml import html as lxml_html
+
     """Evaluate a bounded CSS or XPath selector and return `(element_or_None, normalized_text, hint)`."""
     compiled = _compile_selector(kind, selector, limits)
     start = time.monotonic()
@@ -904,6 +919,8 @@ def _scan_prompt_injections(tree: lxml_html.HtmlElement, decoded_text: str) -> l
 
 
 def _strip_non_content_nodes(tree: lxml_html.HtmlElement) -> lxml_html.HtmlElement:
+    from lxml import etree
+
     clean = copy.deepcopy(tree)
     to_remove: list[lxml_html.HtmlElement] = []
     for node in clean.iter():

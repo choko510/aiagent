@@ -235,7 +235,7 @@ def _apply_override_to_config(cfg: AsrConfig, key: str, value: Any) -> None:
         setattr(cfg, key, value)
 
 
-@dataclass
+@dataclass(slots=True)
 class AsrConfig:
     """Operational configuration for local ASR inference and model management.
 

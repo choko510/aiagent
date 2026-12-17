@@ -25,7 +25,7 @@ _MAX_ARTIFACT = 4 * 1024 * 1024
 _CHUNK = 64 * 1024
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class CapturedScip:
     """An unlinked temporary descriptor and digest of its exact bytes, not a receipt."""
 

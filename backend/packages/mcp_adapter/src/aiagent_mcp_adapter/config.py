@@ -150,7 +150,7 @@ class ProviderConfig(BaseModel):
         return hashlib.sha256(f"{origin.scheme}://{origin.host}:{origin.port}{origin.path}".encode()).hexdigest()[:32]
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class EndpointOrigin:
     scheme: str
     host: str

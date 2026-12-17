@@ -53,7 +53,7 @@ _FALSY = frozenset({"0", "false", "no", "off"})
 _LOOPBACK_HOSTS = frozenset({"127.0.0.1", "::1", "localhost"})
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class ActivationContract:
     """Declarative production activation contract for a single capability."""
 
@@ -66,7 +66,7 @@ class ActivationContract:
     runtime_delegation: str = ""
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class CapabilityDecision:
     """Machine-readable admission decision returned by evaluate_capability()."""
 

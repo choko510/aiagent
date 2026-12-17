@@ -13,7 +13,7 @@ from .db import Database
 from .queue import enqueue
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class OutboxClaim:
     tenant_id: str
     id: str

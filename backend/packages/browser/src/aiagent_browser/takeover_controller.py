@@ -1927,7 +1927,7 @@ class TakeoverHandoffManager:
             return [e.to_dict() for e in items]
 
 
-@dataclass
+@dataclass(slots=True)
 class BrowserSessionControl:
     session_id: str
     tenant_id: str

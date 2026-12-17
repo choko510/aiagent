@@ -23,7 +23,7 @@ MAX_FINDINGS = 500
 _UNCOVERED_REASONS = frozenset({"invalid-utf8", "script-review-only", "unsupported-media", "truncated"})
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class Rule:
     rule_id: str
     severity: Severity

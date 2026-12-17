@@ -65,7 +65,7 @@ _ARCHIVE_MAGIC = (b"PK\x03\x04", b"PK\x05\x06", b"\x1f\x8b", b"7z\xbc\xaf\x27\x1
 _RESERVED_ROOT_NAMES = frozenset({".complete", ".manifest"})
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class BundleLimits:
     max_bundle_bytes: int = MAX_BUNDLE_BYTES
     max_file_bytes: int = MAX_FILE_BYTES
@@ -78,7 +78,7 @@ class BundleLimits:
     max_skill_md_bytes: int = MAX_SKILL_MD_BYTES
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class ValidatedBundle:
     files: dict[str, bytes]
     entries: tuple[SkillFile, ...]

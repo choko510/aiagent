@@ -1,7 +1,14 @@
 """aiagent-md canonical shared contracts (pure, no I/O, no secrets)."""
 
 from . import generated as models
-from .canonical import canonical_json, sha256_hex
+from .canonical import (
+    canonical_json,
+    canonical_json_bytes,
+    fast_json_dumps,
+    fast_json_dumps_bytes,
+    fast_json_loads,
+    sha256_hex,
+)
 from .ids import is_uuid7, require_uuid7, utc_instant, uuid7
 from .int64 import INT64_MAX, INT64_MIN, INTERNAL, Int64WireError, format_int64_wire, parse_int64_wire
 
@@ -16,6 +23,10 @@ __all__ = [
     "TERMINAL_TASK_STATES",
     "Int64WireError",
     "canonical_json",
+    "canonical_json_bytes",
+    "fast_json_dumps",
+    "fast_json_dumps_bytes",
+    "fast_json_loads",
     "format_int64_wire",
     "is_uuid7",
     "models",

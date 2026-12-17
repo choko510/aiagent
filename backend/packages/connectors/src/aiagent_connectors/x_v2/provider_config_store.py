@@ -20,7 +20,7 @@ def _cfg_provider_key(provider_id: XProviderId) -> str:
     return f"x-cfg-{provider_id}"
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class XProviderConfigState:
     tenant_id: str
     provider_id: XProviderId

@@ -41,11 +41,13 @@ from datetime import UTC, datetime
 from difflib import SequenceMatcher
 from enum import StrEnum
 from pathlib import Path
-from typing import Any, Final, Literal
+from typing import TYPE_CHECKING, Any, Final, Literal
+
+if TYPE_CHECKING:
+    from lxml import html as lxml_html
 from urllib.parse import urlparse
 
 import cssselect  # type: ignore[import-untyped]
-from lxml import html as lxml_html
 
 # =============================================================================
 # Search Router & Fetch Strategy (preserved for backward compatibility)
@@ -57,7 +59,7 @@ class FetchStrategy(StrEnum):
     BROWSER_FETCH = "browser_fetch"
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class SearchResultItem:
     title: str
     url: str
@@ -66,7 +68,7 @@ class SearchResultItem:
     rank: int
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class SearchProviderSpec:
     provider_id: str
     supports_freshness: bool = True
@@ -148,6 +150,8 @@ _SKIP_TAGS: Final[frozenset[str]] = frozenset({"script", "style", "noscript", "t
 
 
 def _safe_parse_html(html_text: str) -> lxml_html.HtmlElement:
+    from lxml import html as lxml_html
+
     parser = lxml_html.HTMLParser(
         no_network=True,
         recover=True,
@@ -248,7 +252,7 @@ def _jaccard(a: tuple[str, ...], b: tuple[str, ...]) -> float:
     return len(sa & sb) / len(union) if union else 0.0
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class ElementFingerprint:
     """Structural DOM fingerprint for adaptive element re-matching across layout changes."""
 
@@ -265,7 +269,7 @@ class ElementFingerprint:
     is_money_like: bool = False
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class AdaptiveMatchResult:
     """Result of resolving a fingerprinted element against a (potentially mutated) DOM."""
 
@@ -301,6 +305,8 @@ class AdaptiveDomMatcher:
         if not isinstance(matches, list) or not matches:
             return None
         el = matches[0]
+        from lxml import html as lxml_html
+
         if not isinstance(el, lxml_html.HtmlElement):
             return None
         return self.fingerprint_element(el, key=key, original_selector=css_selector)
@@ -443,6 +449,8 @@ class AdaptiveDomMatcher:
         min_score: float = 0.45,
         try_original_selector: bool = True,
     ) -> AdaptiveMatchResult:
+        from lxml import html as lxml_html
+
         tree = _safe_parse_html(html_doc) if isinstance(html_doc, str) else html_doc
 
         if try_original_selector and fingerprint.original_selector:
@@ -505,7 +513,7 @@ class AdaptiveDomMatcher:
 AdaptiveElementMatcher = AdaptiveDomMatcher
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class DomBenchmarkCase:
     """Single v1 -> v2 DOM benchmark fixture with expected field extractions."""
 
@@ -770,7 +778,7 @@ def run_dom_extraction_benchmark(
     )
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class ExtractionComparison:
     baseline_fields: int
     adapter_fields: int
@@ -847,7 +855,7 @@ class JsCompatibilityClass(StrEnum):
     NOT_EVALUATED = "not_evaluated"
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class AdapterCapabilityStatus:
     adapter_name: str
     enabled: bool
@@ -857,7 +865,7 @@ class AdapterCapabilityStatus:
     notes: str = ""
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class LightpandaPinConfig:
     """Binary & resource pinning configuration for EXPERIMENTAL Lightpanda adapter."""
 
@@ -871,7 +879,7 @@ class LightpandaPinConfig:
     allow_loopback_target: bool = False
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class BinaryVerificationResult:
     ok: bool
     binary_path: str | None
@@ -881,7 +889,7 @@ class BinaryVerificationResult:
     notes: str = ""
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class CdpCapabilityProbe:
     ok: bool
     browser_version: str | None
@@ -893,7 +901,7 @@ class CdpCapabilityProbe:
     ws_path_redacted: bool = True
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class LightpandaFetchOutcome:
     engine: Literal["lightpanda", "chromium"]
     outcome: Literal["ok", "partial", "unsupported", "uncertain", "denied"]

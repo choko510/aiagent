@@ -55,7 +55,7 @@ def require_digest(value: str) -> str:
     return value
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class ProjectScope:
     tenant_id: str
     owner_user_id: str
@@ -86,7 +86,7 @@ class ProjectScope:
         require_sha(self.base_sha)
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class RunFence:
     task_id: str
     run_id: str
@@ -118,7 +118,7 @@ class Phase(StrEnum):
     UNKNOWN_EXTERNAL_EFFECT = "UNKNOWN_EXTERNAL_EFFECT"
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class TaskPlan:
     plan_ref: str
     change_request_ref: str
@@ -132,7 +132,7 @@ class TaskPlan:
             raise InvalidEvidence("required test IDs must be unique")
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class ExecutionRequest:
     project: ProjectScope
     run: RunFence
@@ -169,7 +169,7 @@ class ExecutionRequest:
             raise ScopeDenied("snapshot revision requires an explicit target commit")
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class ExecutionEvidence:
     intent_ref: str
     run: RunFence
@@ -227,7 +227,7 @@ class ExecutionEvidence:
             raise InvalidEvidence("invalid execution output_bytes")
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class PatchArtifact:
     artifact_ref: str
     diff_sha256: str
@@ -247,7 +247,7 @@ class PatchArtifact:
         require_sha(self.parent_sha)
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class CommitEvidence:
     parent_sha: str
     commit_sha: str
@@ -270,7 +270,7 @@ class CommitEvidence:
             require_digest(self.receipt_proof_sha256)
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class ReviewFinding:
     finding_id: str
     severity: str
@@ -283,7 +283,7 @@ class ReviewFinding:
             raise InvalidEvidence("invalid finding status")
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class ReviewVerdict:
     reviewer_task_id: str
     reviewer_role: str
@@ -302,7 +302,7 @@ class ReviewVerdict:
             raise InvalidEvidence("reviewer identity/role/evidence required")
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class Cycle:
     cycle_id: str
     scope: ProjectScope

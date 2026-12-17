@@ -270,7 +270,7 @@ def cell_source_traversal(trusted_parent: Path, *, cell_gid: int) -> Iterator[No
             os.close(fd)
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class GitStagedProjection:
     root_fd: int
     check: GitTreeCheck

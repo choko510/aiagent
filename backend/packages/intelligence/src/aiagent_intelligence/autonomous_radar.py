@@ -31,7 +31,7 @@ from .opportunity_radar import DiscoverySlot as RadarDiscoverySlot
 NextDiscoveryAction = Literal["CONTINUE", "BACKOFF", "IDLE", "STOP"]
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class DiscoverySource:
     source_id: str
     url: str
@@ -39,7 +39,7 @@ class DiscoverySource:
     tags: frozenset[str] = frozenset()
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class DiscoveryPlan:
     goal_id: str
     selected_sources: tuple[DiscoverySource, ...]
@@ -47,7 +47,7 @@ class DiscoveryPlan:
     reused_evidence_ids: tuple[str, ...]
 
 
-@dataclass
+@dataclass(slots=True)
 class EventOrderingGuard:
     """Thread-safe, tenant/owner/workspace-scoped duplicate & out-of-order event guard."""
 
@@ -121,7 +121,7 @@ class AuthorizedEventWakeEnvelope(BaseModel):
         return sha256_hex(f"{self.tenant_id}|{self.provider}|{self.stream_id}|{self.event_id}|{self.sequence}")
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class FeedbackExclusionSnapshot:
     """Active user exclusions resolved from `agent.feedback_learning_entries`."""
 
@@ -227,7 +227,7 @@ class PostgresFeedbackPort:
         )
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class DiscoveryFrontierRecord:
     """Durable row representation for `agent.discovery_frontiers`."""
 
@@ -991,7 +991,7 @@ class PostgresDiscoveryFrontierStore:
         return frozenset(seen)
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class AutonomousDiscoveryCycleResult:
     """Result of executing one autonomous discovery cycle."""
 
@@ -1885,7 +1885,7 @@ class AutonomousDiscoveryPlanner:
         return approved_by_human
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class EventOrderingClaim:
     """Durable CAS claim lease token returned by PostgresEventOrderingAuthority (R9-03)."""
 

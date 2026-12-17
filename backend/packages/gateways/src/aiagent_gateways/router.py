@@ -9,7 +9,7 @@ from typing import Any
 from .providers import Capability
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class Route:
     provider: str
     provider_model: str
@@ -20,7 +20,7 @@ class Route:
     provider_hard_cap_verified: bool = False
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class RouteRates:
     """Optional micro-USD per 1M tokens for metered usage reporting (never fabricated when unconfigured)."""
 
@@ -198,7 +198,7 @@ def route_rejection_reason(
     return None
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class ProviderMetadata:
     """Non-secret operator metadata for a configured provider."""
 
@@ -225,7 +225,7 @@ class ProviderMetadata:
         return ("READY_FOR_ACTIVATION" if profile == "production" else "READY_DEV"), "OK"
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class ModelCatalogEntry:
     """Non-secret logical model registration entry."""
 
@@ -237,7 +237,7 @@ class ModelCatalogEntry:
     default_for_profiles: tuple[str, ...] = ()
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class ModelCatalog:
     """Immutable snapshot of registered providers, logical models, routes, and rate metadata."""
 

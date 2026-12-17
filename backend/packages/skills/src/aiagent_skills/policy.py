@@ -26,7 +26,7 @@ FORBIDDEN_PREFIXES = (
 )
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class CapabilityDecision:
     effective: frozenset[str]
     narrowed: frozenset[str]

@@ -142,7 +142,7 @@ def context_system_prompt(*, full: bool = False) -> str:
     return "\n\n".join(parts)
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class NliAdmission:
     """Authoritative Context/Memory verification boundary attached to stream='verify'."""
 
@@ -254,7 +254,7 @@ def _extract_context_payload(messages: list[dict[str, Any]]) -> str:
     return content
 
 
-@dataclass
+@dataclass(slots=True)
 class SealedModelRequest:
     claim: Claim
     stream: str

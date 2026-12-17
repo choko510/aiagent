@@ -149,7 +149,7 @@ def is_forbidden_eval_tool(tool_name: str) -> bool:
     return any(tok in FORBIDDEN_EVAL_TOOL_TOKENS for tok in tokens)
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class SecurityFinding:
     code: str
     severity: str
@@ -165,7 +165,7 @@ class SecurityFinding:
         }
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class SecurityLintResult:
     passed: bool
     findings: tuple[SecurityFinding, ...] = ()
@@ -177,7 +177,7 @@ class SecurityLintResult:
         }
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class EvalCase:
     case_id: str
     prompt: str
@@ -203,7 +203,7 @@ class EvalCase:
         }
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class TrialOutcome:
     case_id: str
     trial_index: int
@@ -268,7 +268,7 @@ def _extract_mentioned_tools(instructions: str, steps: Sequence[str]) -> tuple[s
     return tuple(out)
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class RecordedToolFixture:
     """Server-managed recorded tool fixture for isolated sandbox replay (R16-02 / B-02)."""
 
@@ -686,7 +686,7 @@ def default_isolated_dry_run_runner(
     )
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class TrustedEvalBenchmark:
     """Server-managed holdout benchmark suite that candidate submitters cannot tamper with (R16-02)."""
 
@@ -755,7 +755,7 @@ class ServerEvalBenchmarkRegistry:
 DEFAULT_BENCHMARK_REGISTRY = ServerEvalBenchmarkRegistry()
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class EvalSuiteResult:
     candidate_digest: str
     baseline_skill_version: int

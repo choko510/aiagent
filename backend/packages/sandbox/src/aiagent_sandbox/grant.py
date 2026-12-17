@@ -22,7 +22,7 @@ class GrantError(Exception):
     pass
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class Grant:
     grant_id: str
     tenant_id: str
@@ -133,7 +133,7 @@ def parse_preview_unix_endpoint_ref(endpoint_ref: str) -> tuple[str, int, int]:
     return sock_path, int(m.group(2)), int(m.group(3))
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class PreviewCapability:
     """Dedicated signed capability for Browser Preview debugging (R3-02).
 

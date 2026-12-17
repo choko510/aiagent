@@ -51,7 +51,7 @@ class Rejected(ValueError):
     """A rejected admission makes no persistent change."""
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class StopPolicy:
     max_cycles: int
     deadline_utc: str
@@ -96,7 +96,7 @@ class StopPolicy:
             raise Rejected(f"BAD_TIMEZONE:{self.timezone_id}") from exc
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class CampaignPlan:
     campaign_id: str
     tenant_id: str
@@ -128,7 +128,7 @@ class CampaignPlan:
         return f"{instruction}\n{bounds}" if instruction else bounds
 
 
-@dataclass
+@dataclass(slots=True)
 class Cycle:
     cycle_id: str
     logical_work_item_id: str
@@ -146,7 +146,7 @@ class Cycle:
     accumulated_tools: int = 0
 
 
-@dataclass
+@dataclass(slots=True)
 class Effect:
     intent_id: str
     cycle_id: str
@@ -155,7 +155,7 @@ class Effect:
     evidence_ref: str | None = None
 
 
-@dataclass
+@dataclass(slots=True)
 class Dispatch:
     dedupe_key: str
     cycle_id: str
@@ -163,7 +163,7 @@ class Dispatch:
     status: str = "PENDING"
 
 
-@dataclass
+@dataclass(slots=True)
 class Audit:
     seq: int
     at_utc: str
@@ -172,7 +172,7 @@ class Audit:
     cycle_id: str | None = None
 
 
-@dataclass
+@dataclass(slots=True)
 class Campaign:
     plan: CampaignPlan
     state: CampaignState = CampaignState.ACTIVE
@@ -413,7 +413,7 @@ class SystemClock:
         return datetime.now(UTC)
 
 
-@dataclass
+@dataclass(slots=True)
 class FakeClock:
     current: datetime
 

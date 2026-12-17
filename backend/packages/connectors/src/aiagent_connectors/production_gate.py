@@ -80,7 +80,7 @@ def provider_allowlist_from_env(env: Mapping[str, str] | None = None) -> frozens
     return frozenset(allowed)
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class ProviderProductionGateInput:
     """Complete per-provider and per-operation readiness inputs for production admission."""
 
@@ -104,7 +104,7 @@ class ProviderProductionGateInput:
     provider_health_ok: bool | None = None
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class ProviderProductionGateDecision:
     """Machine-readable fail-closed decision from connector production gate evaluation."""
 

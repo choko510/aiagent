@@ -35,7 +35,7 @@ class MigrationError(RuntimeError):
     pass
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class Migration:
     version: int
     name: str

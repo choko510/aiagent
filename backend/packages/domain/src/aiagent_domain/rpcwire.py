@@ -10,16 +10,18 @@ from __future__ import annotations
 
 import hashlib
 import hmac
-import json
 import os
 import struct
 import time
 from collections import OrderedDict
 from typing import Any
 
+from .canonical import canonical_json_bytes
+
 MAX_FRAME = 4 * 1024 * 1024
 CLOCK_SKEW_MS = 30_000
 PROTOCOL = 1
+_REQUEST_FIELDS = frozenset({"v", "caller", "ts", "nonce", "method", "body"})
 
 
 class RpcAuthError(Exception):
@@ -34,7 +36,7 @@ class RpcError(Exception):
 
 
 def _canon(obj: Any) -> bytes:
-    return json.dumps(obj, sort_keys=True, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode()
+    return canonical_json_bytes(obj)
 
 
 def encode_frame(obj: dict[str, Any]) -> bytes:
@@ -116,7 +118,7 @@ def verify_request(
     if key is None:
         raise RpcAuthError("UNKNOWN_CALLER")
     unsigned = {k: v for k, v in env.items() if k != "mac"}
-    if set(unsigned) != {"v", "caller", "ts", "nonce", "method", "body"}:
+    if unsigned.keys() != _REQUEST_FIELDS:
         raise RpcAuthError("BAD_ENVELOPE")
     if not hmac.compare_digest(mac, _mac(key, unsigned)):
         raise RpcAuthError("BAD_MAC")

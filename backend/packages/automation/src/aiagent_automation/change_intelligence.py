@@ -234,7 +234,7 @@ def parse_money_value(
     )
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class ChangeSeriesKey:
     """Exact 10-dimension series scope; comparisons across differing scopes are forbidden."""
 
@@ -309,7 +309,7 @@ class ChangeSeriesKey:
         )
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class MoneyValue:
     minor_units: int
     currency: str
@@ -358,7 +358,7 @@ class MoneyValue:
         )
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class StockValue:
     availability: StockAvailability
     quantity: int | None = None
@@ -384,7 +384,7 @@ class StockValue:
         )
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class ValidityPeriodValue:
     valid_from: datetime | None = None
     valid_until: datetime | None = None
@@ -414,7 +414,7 @@ class ValidityPeriodValue:
         return cls(valid_from=vf, valid_until=vu, label=lbl)
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class ArticleValue:
     title: str
     normalized_text: str
@@ -461,7 +461,7 @@ class ArticleValue:
         )
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class StructuredAttributesValue:
     attributes: dict[str, str | int | bool]
 
@@ -519,7 +519,7 @@ def field_value_from_wire(kind: FieldKind, data: Any) -> FieldTypedValue | None:
     raise ChangeValidationError(f"UNKNOWN_FIELD_KIND:{kind}")
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class FieldObservation:
     field_path: str
     kind: FieldKind
@@ -633,7 +633,7 @@ class ChangeSnapshot:
         )
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class ChangePolicy:
     min_abs_delta_minor_units: int = 1
     min_rel_bps: int = 0
@@ -695,7 +695,7 @@ class ChangePolicy:
         )
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class ChangeBaseline:
     tenant_id: str
     owner_user_id: str
@@ -720,7 +720,7 @@ class ChangeBaseline:
     restore_incarnation: int = 1
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class FieldDiff:
     field_path: str
     kind: FieldKind

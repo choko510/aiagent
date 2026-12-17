@@ -91,7 +91,7 @@ def _validate_artifact_refs(
     return validated
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class DeviceCapabilityAd:
     device_id: str
     tenant_id: str
@@ -110,7 +110,7 @@ class DeviceCapabilityAd:
     workspace_id: str | None = None
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class ExecutionRequirement:
     tenant_id: str
     owner_id: str
@@ -126,7 +126,7 @@ class ExecutionRequirement:
     changes_privacy_or_billing_on_cloud: bool = False
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class RoutingDecision:
     target: RouteTarget
     selected_device_id: str | None
@@ -253,7 +253,7 @@ class LocalCloudRouter:
         )
 
 
-@dataclass
+@dataclass(slots=True)
 class TaskHandoffRecord:
     task_id: str
     tenant_id: str
@@ -1553,7 +1553,7 @@ class PostgresDeviceRoutingStore:
         return self._row_to_record(updated)
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class ScreenshotRoiRequest:
     """Typed backend/device contract for screenshot ROI selection without touching general client UI."""
 

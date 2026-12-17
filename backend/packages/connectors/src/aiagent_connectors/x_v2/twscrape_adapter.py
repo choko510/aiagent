@@ -126,7 +126,7 @@ def _sanitize_twscrape_message(message: str) -> str:
     return _SECRET_KV_RE.sub(r"\1\2[REDACTED]", sanitized)
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class _XClIdClientContext:
     policy: SentinelEgressPolicy
     tenant_id: str
@@ -229,7 +229,7 @@ class SingleAccountPoolExhausted(NoAccountError):  # type: ignore[misc]
         self.detail = detail
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class TwscrapeCredentials:
     """Session cookies for a single tenant/owner X account."""
 
@@ -243,7 +243,7 @@ CredentialResolver = Callable[
 ]
 
 
-@dataclass
+@dataclass(slots=True)
 class _PageBudgetTracker:
     """Tracks GraphQL page requests within a single execute() call."""
 

@@ -105,7 +105,7 @@ def extract_readable_text(raw_bytes: bytes, content_type: str) -> str:
     return decoded
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class ParsedHttpUrl:
     scheme: str
     host: str
@@ -161,7 +161,7 @@ async def resolve_and_vet_url(
     return parsed, vetted[0]
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class FetchedHttpResponse:
     status: int
     final_url: str

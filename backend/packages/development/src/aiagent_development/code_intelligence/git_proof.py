@@ -28,19 +28,19 @@ _MAX_COMMIT_BYTES = 1024 * 1024
 _MAX_DEPTH = 128
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class TreeObject:
     oid: str
     data: bytes
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class GitTreeProof:
     commit: bytes
     trees: tuple[TreeObject, ...]
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class GitTreeCheck:
     """A bounded integrity result, never an authenticated execution receipt."""
 

@@ -20,7 +20,7 @@ from jsonschema import Draft202012Validator
 from .providers import ProviderEvent
 
 
-@dataclass
+@dataclass(slots=True)
 class GateResult:
     text: str = ""
     tool_calls: list[dict[str, Any]] = field(default_factory=list)

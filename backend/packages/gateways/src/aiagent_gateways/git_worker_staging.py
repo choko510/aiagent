@@ -22,7 +22,7 @@ from .git_operation import PreparedGitWorkerRequest, prepare_git_worker_request
 from .git_worker_transfer import GitTransferUnknown, register_git_transfer, send_git_patch_frames
 
 
-@dataclass
+@dataclass(slots=True)
 class StagedGitWorker:
     request: PreparedGitWorkerRequest
     terminator: str = field(repr=False)

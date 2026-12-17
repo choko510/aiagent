@@ -11,11 +11,17 @@ import hashlib
 import hmac
 import json
 import secrets
+import threading
 import uuid
 from contextlib import contextmanager
 from typing import Any
 
 import psycopg
+
+try:
+    from psycopg_pool import ConnectionPool as _ConnectionPool
+except ImportError:  # pragma: no cover
+    _ConnectionPool = None  # type: ignore[assignment,misc]
 from nacl.bindings import crypto_core_ed25519_is_valid_point
 from nacl.exceptions import BadSignatureError, CryptoError
 from nacl.signing import VerifyKey
@@ -53,6 +59,45 @@ def _require_uuid(value: str) -> uuid.UUID:
     return parsed
 
 
+class _DsnPool:
+    """Lazy thread-safe psycopg connection pool for standalone DSN usage in device_gateway."""
+
+    def __init__(self, dsn: str, *, name: str) -> None:
+        self._dsn = dsn
+        self._name = name
+        self._lock = threading.Lock()
+        self._pool: Any = None
+
+    @contextmanager
+    def connection(self) -> Any:
+        if _ConnectionPool is None:
+            with psycopg.connect(self._dsn, autocommit=True, row_factory=dict_row, connect_timeout=5) as conn:
+                yield conn
+            return
+        with self._lock:
+            if self._pool is None:
+                self._pool = _ConnectionPool(
+                    self._dsn,
+                    min_size=1,
+                    max_size=4,
+                    name=self._name,
+                    open=True,
+                    kwargs={"autocommit": True, "row_factory": dict_row, "connect_timeout": 5},
+                    max_idle=300.0,
+                    max_lifetime=3600.0,
+                    timeout=10.0,
+                )
+            pool = self._pool
+        with pool.connection() as conn:
+            yield conn
+
+    def close(self) -> None:
+        with self._lock:
+            if self._pool is not None:
+                self._pool.close()
+                self._pool = None
+
+
 class AgentPostgresDeviceStore:
     """Production/integration store connecting `DeviceWss` to `agent.device_*` tables."""
 
@@ -66,6 +111,7 @@ class AgentPostgresDeviceStore:
             raise RuntimeError("UNSAFE_ED25519_BACKEND")
         self._dsn = dsn_or_db if isinstance(dsn_or_db, str) else None
         self._db = None if isinstance(dsn_or_db, str) else dsn_or_db
+        self._dsn_pool = _DsnPool(self._dsn, name="device_gateway") if self._dsn is not None else None
         self._restore = restore_incarnation
 
     @contextmanager
@@ -74,21 +120,27 @@ class AgentPostgresDeviceStore:
         _require_uuid(owner)
         if self._db is not None:
             with self._db.tx(tenant=tenant) as conn:
-                conn.execute("SELECT set_config('lock_timeout', '2s', true)")
-                conn.execute("SELECT set_config('statement_timeout', '5s', true)")
-                conn.execute("SELECT set_config('aiagent.tenant_id', %s, true)", (tenant,))
-                conn.execute("SELECT set_config('aiagent.owner_id', %s, true)", (owner,))
+                conn.execute(
+                    "SELECT set_config('lock_timeout', '2s', true), "
+                    "set_config('statement_timeout', '5s', true), "
+                    "set_config('aiagent.tenant_id', %s, true), "
+                    "set_config('aiagent.owner_id', %s, true)",
+                    (tenant, owner),
+                )
                 yield conn
         else:
-            assert self._dsn is not None
+            assert self._dsn_pool is not None
             with (
-                psycopg.connect(self._dsn, autocommit=True, row_factory=dict_row, connect_timeout=5) as conn,
+                self._dsn_pool.connection() as conn,
                 conn.transaction(),
             ):
-                conn.execute("SELECT set_config('lock_timeout', '2s', true)")
-                conn.execute("SELECT set_config('statement_timeout', '5s', true)")
-                conn.execute("SELECT set_config('aiagent.tenant_id', %s, true)", (tenant,))
-                conn.execute("SELECT set_config('aiagent.owner_id', %s, true)", (owner,))
+                conn.execute(
+                    "SELECT set_config('lock_timeout', '2s', true), "
+                    "set_config('statement_timeout', '5s', true), "
+                    "set_config('aiagent.tenant_id', %s, true), "
+                    "set_config('aiagent.owner_id', %s, true)",
+                    (tenant, owner),
+                )
                 yield conn
 
     @staticmethod
@@ -565,6 +617,7 @@ class AgentPostgresPairingBridge:
             raise RuntimeError("UNSAFE_ED25519_BACKEND")
         self._dsn = dsn_or_db if isinstance(dsn_or_db, str) else None
         self._db = None if isinstance(dsn_or_db, str) else dsn_or_db
+        self._dsn_pool = _DsnPool(self._dsn, name="device_gateway") if self._dsn is not None else None
 
     @contextmanager
     def _tx(self, tenant: str, owner: str) -> Any:
@@ -575,21 +628,27 @@ class AgentPostgresPairingBridge:
             raise PairingRejected() from exc
         if self._db is not None:
             with self._db.tx(tenant=tenant) as conn:
-                conn.execute("SELECT set_config('lock_timeout', '2s', true)")
-                conn.execute("SELECT set_config('statement_timeout', '5s', true)")
-                conn.execute("SELECT set_config('aiagent.tenant_id', %s, true)", (tenant,))
-                conn.execute("SELECT set_config('aiagent.owner_id', %s, true)", (owner,))
+                conn.execute(
+                    "SELECT set_config('lock_timeout', '2s', true), "
+                    "set_config('statement_timeout', '5s', true), "
+                    "set_config('aiagent.tenant_id', %s, true), "
+                    "set_config('aiagent.owner_id', %s, true)",
+                    (tenant, owner),
+                )
                 yield conn
         else:
-            assert self._dsn is not None
+            assert self._dsn_pool is not None
             with (
-                psycopg.connect(self._dsn, autocommit=True, row_factory=dict_row, connect_timeout=5) as conn,
+                self._dsn_pool.connection() as conn,
                 conn.transaction(),
             ):
-                conn.execute("SELECT set_config('lock_timeout', '2s', true)")
-                conn.execute("SELECT set_config('statement_timeout', '5s', true)")
-                conn.execute("SELECT set_config('aiagent.tenant_id', %s, true)", (tenant,))
-                conn.execute("SELECT set_config('aiagent.owner_id', %s, true)", (owner,))
+                conn.execute(
+                    "SELECT set_config('lock_timeout', '2s', true), "
+                    "set_config('statement_timeout', '5s', true), "
+                    "set_config('aiagent.tenant_id', %s, true), "
+                    "set_config('aiagent.owner_id', %s, true)",
+                    (tenant, owner),
+                )
                 yield conn
 
     def attach(

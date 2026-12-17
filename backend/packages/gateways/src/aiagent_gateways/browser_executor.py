@@ -72,7 +72,7 @@ from .web_orchestrator import OrchestrationResult, SearchCallback, WebOrchestrat
 T = TypeVar("T")
 
 
-@dataclass
+@dataclass(slots=True)
 class _PermitBundle:
     session_key: str
     hop0_permit: str | None

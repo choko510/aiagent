@@ -39,9 +39,6 @@ from datetime import UTC, datetime, timedelta
 from decimal import Decimal, InvalidOperation
 from typing import Any, Final, Protocol, runtime_checkable
 
-from PIL import Image, ImageDraw, ImageOps
-from PIL.PngImagePlugin import PngInfo
-
 from .contracts import MmiCandidate, MmiRequestV1, MmiSourceLocator
 from .errors import MmiError
 from .limits import MmiLimits
@@ -732,6 +729,9 @@ def prepare_redacted_crop(
     bbox = _validate_normalized_bbox(normalized_bbox)
     validated_redactions = tuple(_validate_normalized_bbox(r) for r in redacted_regions)
     pixel_limit = min(int(max_crop_pixels), HARD_MAX_CROP_PIXELS)
+
+    from PIL import Image, ImageDraw, ImageOps
+    from PIL.PngImagePlugin import PngInfo
 
     try:
         with Image.open(io.BytesIO(raw_image_bytes)) as opened:

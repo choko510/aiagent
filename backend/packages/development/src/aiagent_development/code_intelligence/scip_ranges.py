@@ -12,7 +12,7 @@ from dataclasses import dataclass
 from .models import ReadError
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class ByteRange:
     start: int
     end: int

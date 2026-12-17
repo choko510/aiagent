@@ -135,7 +135,7 @@ def _peer_uid(writer: asyncio.StreamWriter) -> int | None:
     return int(uid)
 
 
-@dataclass
+@dataclass(slots=True)
 class _FallbackEndpoint:
     spec: str
 
@@ -153,13 +153,13 @@ class _FallbackEndpoint:
         return host, int(port)
 
 
-@dataclass
+@dataclass(slots=True)
 class _FallbackMethod:
     handler: Callable[[str, dict[str, Any]], Awaitable[dict[str, Any]]]
     callers: frozenset[str]
 
 
-@dataclass
+@dataclass(slots=True)
 class _FallbackRpcServer:
     name: str
     endpoint: _FallbackEndpoint

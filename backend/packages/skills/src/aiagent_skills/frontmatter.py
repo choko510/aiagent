@@ -34,7 +34,7 @@ _ALLOWED_SCALAR_TAGS = frozenset(
 )
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class Frontmatter:
     data: dict[str, Any]
     body: str

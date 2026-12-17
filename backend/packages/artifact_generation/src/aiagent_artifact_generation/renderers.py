@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import importlib.metadata
 import io
 import math
 import os
@@ -12,28 +13,6 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Protocol
 from xml.sax.saxutils import escape as xml_escape
-
-import docx
-import jinja2
-import matplotlib
-import pptx
-import reportlab
-import xlsxwriter
-from docx.oxml import OxmlElement
-from docx.oxml.ns import qn
-from docx.shared import Inches as DocxInches
-from docx.shared import Pt as DocxPt
-from pptx.chart.data import CategoryChartData
-from pptx.dml.color import RGBColor
-from pptx.enum.chart import XL_CHART_TYPE
-from pptx.util import Inches, Pt
-from reportlab.lib import colors
-from reportlab.lib.pagesizes import A4
-from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
-from reportlab.pdfbase import pdfmetrics
-from reportlab.pdfbase.cidfonts import UnicodeCIDFont
-from reportlab.pdfbase.ttfonts import TTFont
-from reportlab.platypus import PageBreak, Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
 
 from .contracts import (
     ArtifactFormat,
@@ -115,6 +94,9 @@ class DeckRenderer(Protocol):
 
 
 def _set_docx_east_asia_font(run: Any, font_name: str) -> None:
+    from docx.oxml import OxmlElement
+    from docx.oxml.ns import qn
+
     run.font.name = font_name
     r_pr = run._element.get_or_add_rPr()
     r_fonts = r_pr.find(qn("w:rFonts"))
@@ -128,7 +110,7 @@ def _set_docx_east_asia_font(run: Any, font_name: str) -> None:
 
 def _set_pptx_east_asia_font(run: Any, font_name: str) -> None:
     from pptx.oxml import parse_xml
-    from pptx.oxml.ns import nsdecls
+    from pptx.oxml.ns import nsdecls, qn
 
     run.font.name = font_name
     r_pr = run._r.get_or_add_rPr()
@@ -144,7 +126,10 @@ class PythonPptxDeckRenderer:
     """Verified active 16:9 PPTX backend using python-pptx."""
 
     backend_id = "python-pptx"
-    backend_version = str(getattr(pptx, "__version__", "1.0.2"))
+    try:
+        backend_version = importlib.metadata.version("python-pptx")
+    except importlib.metadata.PackageNotFoundError:
+        backend_version = "1.0.2"
 
     def render(
         self,
@@ -153,6 +138,12 @@ class PythonPptxDeckRenderer:
         images: dict[str, bytes],
         output_path: Path,
     ) -> RenderOutcome:
+        import pptx
+        from pptx.chart.data import CategoryChartData
+        from pptx.dml.color import RGBColor
+        from pptx.enum.chart import XL_CHART_TYPE
+        from pptx.util import Inches, Pt
+
         prs = pptx.Presentation()
         prs.slide_width = Inches(13.333)
         prs.slide_height = Inches(7.5)
@@ -359,6 +350,12 @@ _DECK_RENDERERS: dict[str, DeckRenderer] = {
 
 
 def render_docx(plan: DocxPlanV1, *, images: dict[str, bytes], output_path: Path) -> RenderOutcome:
+    import docx
+    from docx.oxml import OxmlElement
+    from docx.oxml.ns import qn
+    from docx.shared import Inches as DocxInches
+    from docx.shared import Pt as DocxPt
+
     doc = docx.Document()
     font_name = plan.fontFamily or "Yu Gothic"
     normal_style = doc.styles["Normal"]
@@ -426,6 +423,8 @@ def render_docx(plan: DocxPlanV1, *, images: dict[str, bytes], output_path: Path
 
 
 def render_xlsx(plan: XlsxPlanV1, *, output_path: Path) -> RenderOutcome:
+    import xlsxwriter
+
     wb = xlsxwriter.Workbook(str(output_path), {"constant_memory": False})
     warnings: list[str] = ["FORMULAS_NOT_EVALUATED_IN_PROCESS"]
     sanitized_count = 0
@@ -513,6 +512,10 @@ def render_xlsx(plan: XlsxPlanV1, *, output_path: Path) -> RenderOutcome:
 
 def _resolve_pdf_cjk_font() -> tuple[str, str, list[str]]:
     """Register an explicit CJK font for ReportLab and report honest font provenance."""
+    from reportlab.pdfbase import pdfmetrics
+    from reportlab.pdfbase.cidfonts import UnicodeCIDFont
+    from reportlab.pdfbase.ttfonts import TTFont
+
     warnings: list[str] = []
     override = os.environ.get("AIAGENT_ARTIFACT_GEN_CJK_FONT_PATH", "").strip()
     candidates = ([override] if override else []) + list(_CJK_STATIC_TTF_CANDIDATES)
@@ -535,6 +538,12 @@ def _resolve_pdf_cjk_font() -> tuple[str, str, list[str]]:
 
 
 def render_pdf(plan: PdfPlanV1, *, output_path: Path) -> RenderOutcome:
+    import reportlab
+    from reportlab.lib import colors
+    from reportlab.lib.pagesizes import A4
+    from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
+    from reportlab.platypus import PageBreak, Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
+
     font_name, font_status, warnings = _resolve_pdf_cjk_font()
     styles = getSampleStyleSheet()
     title_style = ParagraphStyle(
@@ -609,6 +618,8 @@ def _resolve_matplotlib_cjk_font() -> tuple[str, str, list[str]]:
 
 
 def render_chart_image(plan: ChartImagePlanV1, *, output_path: Path) -> RenderOutcome:
+    import matplotlib
+
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
 
@@ -714,10 +725,16 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
 """
 
 
+_HTML_COMPILED_TEMPLATE: Any = None
+
+
 def render_html(plan: HtmlPlanV1, *, output_path: Path) -> RenderOutcome:
-    env = jinja2.Environment(autoescape=True)
-    template = env.from_string(_HTML_TEMPLATE)
-    rendered = template.render(
+    global _HTML_COMPILED_TEMPLATE
+    import jinja2
+
+    if _HTML_COMPILED_TEMPLATE is None:
+        _HTML_COMPILED_TEMPLATE = jinja2.Environment(autoescape=True).from_string(_HTML_TEMPLATE)
+    rendered = _HTML_COMPILED_TEMPLATE.render(
         language=plan.language,
         title=plan.title,
         subtitle=plan.subtitle,

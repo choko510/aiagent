@@ -161,7 +161,7 @@ def _row_val(row: Any, key: str, idx: int = 0) -> Any:
     return row[idx]
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class ConnectorQuotaPolicy:
     """Quota and monetary ceiling policy for a connector provider/operation window."""
 
@@ -273,7 +273,7 @@ def load_quota_policies_from_env(
     return out
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class QuotaReservation:
     """Immutable snapshot of a connector quota reservation record."""
 
@@ -300,7 +300,7 @@ class QuotaReservation:
     settled_at: datetime | None = None
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class QuotaSettlement:
     """Outcome of settling, marking unknown-consumed, or releasing a reservation."""
 
@@ -313,7 +313,7 @@ class QuotaSettlement:
     settled_at: datetime = field(default_factory=lambda: datetime.now(UTC))
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class QuotaStatus:
     """Current quota window utilization, remaining headroom, and active cooldown."""
 
@@ -344,7 +344,7 @@ class QuotaStatus:
         return None if self.max_cost_micro_usd is None else max(0, self.max_cost_micro_usd - self.used_cost_micro_usd)
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class ErasureLedgerEntry:
     """Minimal non-PII consumption summary retained across DSAR erasure."""
 

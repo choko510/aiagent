@@ -51,7 +51,7 @@ class LoopGuardAction(StrEnum):
     SAFE_STOP = "safe_stop"
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class LoopGuardVerdict:
     action: LoopGuardAction
     reason: str = ""
@@ -141,7 +141,7 @@ def normalize_evidence_text(text: str) -> str:
     return re.sub(r"\s+", " ", s).strip()
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class GoalSpec:
     """Explicit, immutable representation of a task goal and its hard constraints."""
 
@@ -440,7 +440,7 @@ def should_use_planner(goal_spec: GoalSpec, *, message_count: int = 1) -> bool:
     return len(obj) >= 160 and message_count >= 1
 
 
-@dataclass
+@dataclass(slots=True)
 class PlanStep:
     """Single bounded step inside an execution DAG."""
 
@@ -509,7 +509,7 @@ class PlanStep:
         )
 
 
-@dataclass
+@dataclass(slots=True)
 class ExplorationLoopGuard:
     """Detects and blocks repetitive, non-productive exploration loops (R8)."""
 
@@ -716,7 +716,7 @@ class ExplorationLoopGuard:
         )
 
 
-@dataclass
+@dataclass(slots=True)
 class ExecutionPlan:
     """Validated DAG execution plan with mid-run replanning and control state."""
 

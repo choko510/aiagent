@@ -42,7 +42,7 @@ _MAX_CHECK_PAGES = 10
 _PER_PAGE = 100
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class RequiredCheckRule:
     """Authoritative required CI check rule, optionally pinned to a specific GitHub App ID (R3-10)."""
 
@@ -50,7 +50,7 @@ class RequiredCheckRule:
     app_id: int | None = None
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class GuardianEvaluation:
     ci_state: str  # PASS | PENDING | FAIL | CONFLICT | STALE_HEAD | UNKNOWN | ESCALATED_LIMIT_REACHED
     failing_checks: tuple[str, ...]

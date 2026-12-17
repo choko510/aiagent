@@ -18,7 +18,7 @@ class ArtifactIntegrityError(ValueError):
     """Raised on binary digest mismatch, quota breach, or invalid version patch."""
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class BinaryVerificationResult:
     backend: RendererBackend
     verified: bool
@@ -48,7 +48,7 @@ def verify_deckcraft_binary(*, binary_path: Path | None, expected_sha256: str | 
     )
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class ArtifactVersion:
     artifact_id: str
     version: int
@@ -139,7 +139,7 @@ class ArtifactVersionStore:
         return list(self._versions.get((tenant_id, artifact_id), []))
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class QualityCheckReport:
     passed: bool
     issues: tuple[str, ...] = field(default_factory=tuple)

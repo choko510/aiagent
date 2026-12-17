@@ -103,7 +103,7 @@ class ProposedMemoryOp(StrEnum):
     NOOP = "NOOP"
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class ProductionMem0ActivationContext:
     """All 16 mandatory preconditions for conditional Mem0 production activation (R3-5)."""
 
@@ -187,7 +187,7 @@ def load_pinned_mem0_prompts(*, enabled: bool) -> dict[str, str]:
     return dict(_PINNED_PROMPTS_LAZY.get())
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class ManagedMemoryCandidate:
     tenant_id: str
     owner_user_id: str
@@ -239,7 +239,7 @@ class ManagedMemoryCandidate:
         }
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class RetrievalItem:
     entry_id: str
     key: str
@@ -815,7 +815,7 @@ def extract_procedural_memories(
     )
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class ManagedExtractApprovalRecord:
     approval_id: str
     tenant_id: str

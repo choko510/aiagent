@@ -28,7 +28,7 @@ class SandboxAdmissionError(RuntimeError):
         self.message = message
 
 
-@dataclass
+@dataclass(slots=True)
 class ActiveExecution:
     execution_id: str
     tenant_id: str
@@ -58,7 +58,7 @@ def _env_float(name: str, default: float, *, minimum: float) -> float:
         return default
 
 
-@dataclass
+@dataclass(slots=True)
 class SandboxLifecycleManager:
     """Manages bounded sandbox admission, isolated workspace allocation, and orphan cleanup."""
 

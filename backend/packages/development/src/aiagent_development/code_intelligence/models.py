@@ -15,7 +15,7 @@ class Coverage(StrEnum):
     UNAVAILABLE = "UNAVAILABLE"
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class Identity:
     tenant_id: str
     owner_id: str
@@ -24,7 +24,7 @@ class Identity:
     commit: str
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class AuthorizedSnapshot:
     """Only a trusted integration may select this path and identity; not an auth token."""
 
@@ -36,7 +36,7 @@ class SnapshotPort(Protocol):
     def authorized_snapshot(self) -> AuthorizedSnapshot: ...
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class Limits:
     files: int = 10000
     file_bytes: int = 1024 * 1024
@@ -63,7 +63,7 @@ class Limits:
             raise ValueError("limit exceeds implementation ceiling")
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class Entry:
     path: str
     mode: str

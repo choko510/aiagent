@@ -394,7 +394,7 @@ def _build_monitor_service(
         return None
 
 
-@dataclass
+@dataclass(slots=True)
 class XConnectorRuntimeBundle:
     """Unified X Connector 2.0 runtime composition bundle."""
 

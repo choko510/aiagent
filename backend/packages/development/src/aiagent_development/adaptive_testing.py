@@ -30,7 +30,7 @@ _ALLOWED_TOOLCHAIN_BINARIES = frozenset({"pytest", "python", "python3", "ruff", 
 ReceiptVerifier = Callable[[ExecutionRequest, ExecutionEvidence], bool]
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class AdaptiveTestPlan:
     changed_paths: tuple[str, ...]
     impacted_tests: tuple[str, ...]
@@ -114,7 +114,7 @@ def _adaptive_plan_valid(
     return ok
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class AdaptiveGateResult:
     plan: AdaptiveTestPlan
     impacted_status: str  # PASSED | FAILED

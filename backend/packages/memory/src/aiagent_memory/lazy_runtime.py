@@ -51,7 +51,7 @@ class LazyResource(Generic[T]):
             self._loaded = False
 
 
-@dataclass
+@dataclass(slots=True)
 class BoundedMemoryCache:
     """Tenant-scoped bounded LRU+TTL cache for memory retrieval results (invalidated on write/delete/tombstone)."""
 
@@ -123,7 +123,7 @@ class BoundedMemoryCache:
             }
 
 
-@dataclass
+@dataclass(slots=True)
 class ExtractionDeduplicator:
     """Event-driven deduplication of memory extraction requests so idle/repeated turns spend 0 LLM tokens."""
 

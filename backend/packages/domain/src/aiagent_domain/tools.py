@@ -16,7 +16,7 @@ from typing import Any
 from aiagent_domain import sha256_hex
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class ToolSpec:
     key: str
     description: str

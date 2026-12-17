@@ -979,7 +979,7 @@ def preview_pending_dispatch(
     return {"dryRun": True, "pendingCount": len(items), "items": items}
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class NotificationClaim:
     tenant_id: str
     intent_id: str

@@ -280,7 +280,7 @@ class GitSnapshot:
         return data
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class SnapshotOpenResult:
     reader: GitSnapshot | None
     coverage: Coverage

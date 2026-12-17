@@ -46,7 +46,7 @@ class ScipVerifier(Protocol):
         """Validate SCIP against the authorized snapshot, returning VALIDATED or PARTIAL."""
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class ExecutionArtifactRef:
     id: str
     execution_id: str

@@ -36,6 +36,7 @@ from collections.abc import AsyncIterator, Callable
 from pathlib import Path
 from typing import Annotated, Any
 
+from aiagent_domain import fast_json_dumps
 from aiagent_multimodal.asr.admission import AsrAdmissionController
 from aiagent_multimodal.asr.agent_bridge import format_transcript_for_agent
 from aiagent_multimodal.asr.config import (
@@ -1423,6 +1424,7 @@ def build_asr_router(
             async def _worker_sse() -> AsyncIterator[str]:
                 current = initial
                 last_fingerprint: tuple[Any, ...] | None = None
+                idle_polls = 0
                 while True:
                     payload = _worker_job_to_dict(current)
                     fingerprint = (
@@ -1434,15 +1436,18 @@ def build_asr_router(
                         payload.get("progressPct"),
                     )
                     if fingerprint != last_fingerprint or payload.get("isTerminal"):
-                        yield f"data: {json.dumps(payload, ensure_ascii=False)}\n\n"
+                        yield f"data: {fast_json_dumps(payload)}\n\n"
                         last_fingerprint = fingerprint
+                        idle_polls = 0
+                    else:
+                        idle_polls = min(idle_polls + 1, 4)
                     if payload.get("isTerminal"):
                         break
-                    await asyncio.sleep(0.1)
+                    await asyncio.sleep(min(0.5, 0.1 * (1 + idle_polls)))
                     try:
                         current = await client.get_job(job_id, tenant_id, user_id)
                     except AsrError as exc:
-                        yield f"data: {json.dumps({'jobId': job_id, 'error': exc.to_public_dict()})}\n\n"
+                        yield f"data: {fast_json_dumps({'jobId': job_id, 'error': exc.to_public_dict()})}\n\n"
                         break
 
             return StreamingResponse(_worker_sse(), media_type="text/event-stream")

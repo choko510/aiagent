@@ -44,7 +44,7 @@ def require_untrusted_admission(
     )
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class ProductionPreflightReport:
     passed: bool
     environment: str
@@ -106,7 +106,7 @@ def evaluate_production_preflight(
     )
 
 
-@dataclass
+@dataclass(slots=True)
 class RestoreIncarnationFence:
     """Prevents stale pre-restore workers or duplicate deliveries from mutating state after backup/restore."""
 
@@ -132,7 +132,7 @@ class RestoreIncarnationFence:
         return True, "admitted"
 
 
-@dataclass
+@dataclass(slots=True)
 class CostLatencyRecord:
     task_id: str
     llm_calls: int

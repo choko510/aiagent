@@ -31,7 +31,7 @@ class RestoreReconcileError(RuntimeError):
     pass
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class ReconcileReport:
     incarnation: int
     generation: int

@@ -39,7 +39,7 @@ def _parse_nonneg_int_no_leading_zero(token: str, label: str) -> int:
     return val
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class SemVer:
     """Immutable SemVer 2.0.0 version."""
 
@@ -185,7 +185,7 @@ def compare_semver(a: SemVer | str, b: SemVer | str) -> int:
     return 0
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class _Comparator:
     op: str
     major: int

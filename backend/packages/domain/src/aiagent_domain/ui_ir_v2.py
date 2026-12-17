@@ -496,7 +496,7 @@ class _RejectErrorV2(Exception):
         self.message = message
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class ValidationResultV2:
     """Result returned by v2 surface, expression, and manifest validators."""
 
@@ -506,7 +506,7 @@ class ValidationResultV2:
     value: dict[str, Any] | None = None
 
 
-@dataclass
+@dataclass(slots=True)
 class ExprEvalBudget:
     """Mutable per-render operation fuel counter (ADR-044: MAX_EXPR_OPS_PER_RENDER=2048)."""
 

@@ -35,7 +35,7 @@ class ConfigError(RuntimeError):
     pass
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class Secret:
     _value: str = field(repr=False)
 
@@ -455,7 +455,7 @@ def verify_isolation_attestation(
     return ok, failures
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class UntrustedAdmissionDecision:
     """Structured runtime admission audit record (contains zero secret material)."""
 

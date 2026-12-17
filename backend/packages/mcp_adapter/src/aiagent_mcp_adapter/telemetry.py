@@ -46,7 +46,7 @@ class NullTelemetry:
         return None
 
 
-@dataclass
+@dataclass(slots=True)
 class InMemoryTelemetry:
     capacity: int = 200
     events: deque[tuple[str, dict[str, Any]]] = field(default_factory=deque)
