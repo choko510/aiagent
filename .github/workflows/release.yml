@@ -231,15 +231,15 @@ jobs:
         with:
           path: ~/.cache/wasm-bindgen-0.2.130
           key: wasm-bindgen-0.2.130-${{ runner.os }}-${{ runner.arch }}
-      - name: Cache cargo-tauri v2
+      - name: Cache cargo-tauri v2 (>=2.11)
         id: cargo-tauri-cache
         uses: actions/cache@v4
         with:
           path: ~/.cargo/bin/cargo-tauri
-          key: cargo-tauri-v2-${{ runner.os }}-${{ runner.arch }}
-      - name: Install cargo-tauri v2 & xcodegen
+          key: cargo-tauri-v2.11-${{ runner.os }}-${{ runner.arch }}
+      - name: Install cargo-tauri v2 (>=2.11) & xcodegen
         run: |
-          command -v cargo-tauri >/dev/null 2>&1 || cargo install --locked tauri-cli --version ^2.0
+          command -v cargo-tauri >/dev/null 2>&1 || cargo install --locked tauri-cli --version ^2.11
           command -v xcodegen >/dev/null 2>&1 || brew install xcodegen
       - name: Build Unified Tauri v2 Unsigned iOS IPA
         run: |

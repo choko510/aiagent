@@ -19,8 +19,8 @@ if [[ "$(uname -s)" != "Darwin" ]] || ! command -v xcodebuild >/dev/null 2>&1; t
 fi
 
 if ! command -v cargo-tauri >/dev/null 2>&1; then
-  echo "[build-ios-ipa] ERROR: cargo-tauri (tauri-cli v2) is not installed." >&2
-  echo "[build-ios-ipa] Install with: cargo install --locked tauri-cli --version ^2.0" >&2
+  echo "[build-ios-ipa] ERROR: cargo-tauri (tauri-cli >= 2.11) is not installed." >&2
+  echo "[build-ios-ipa] Install with: cargo install --locked tauri-cli --version ^2.11" >&2
   exit 1
 fi
 
@@ -53,45 +53,47 @@ fi
 /usr/libexec/PlistBuddy -c "Delete :NSAppTransportSecurity:NSAllowsLocalNetworking" "${INFO_PLIST}" 2>/dev/null || true
 /usr/libexec/PlistBuddy -c "Add :NSAppTransportSecurity:NSAllowsLocalNetworking bool true" "${INFO_PLIST}"
 
-XCODEPROJ="$(find "${TAURI_DIR}/gen/apple" -maxdepth 1 -name "*.xcodeproj" | head -n 1 || true)"
-if [[ -z "${XCODEPROJ}" ]]; then
-  echo "ERROR: Could not locate generated .xcodeproj under ${TAURI_DIR}/gen/apple" >&2
-  exit 1
-fi
+echo "==> 5. Building unsigned Release iOS IPA via cargo tauri ios build --no-sign..."
+rm -rf "${TAURI_DIR}/gen/apple/build"
+cargo tauri ios build --ci --no-sign --target aarch64 -- --locked
 
-SCHEME="$(xcodebuild -list -json -project "${XCODEPROJ}" | python3 -c 'import json,sys; d=json.load(sys.stdin)["project"]["schemes"]; print(next((s for s in d if s.endswith("_iOS")), d[0]))')"
-echo "==> 5. Building unsigned Release iOS app (project=${XCODEPROJ}, scheme=${SCHEME})..."
-
-BUILD_DIR="${WORKSPACE_DIR}/build/ios-device-tauri"
-rm -rf "${BUILD_DIR}"
-xcodebuild \
-  -project "${XCODEPROJ}" \
-  -scheme "${SCHEME}" \
-  -configuration Release \
-  -sdk iphoneos \
-  -destination 'generic/platform=iOS' \
-  ARCHS=arm64 \
-  ONLY_ACTIVE_ARCH=NO \
-  CODE_SIGNING_ALLOWED=NO \
-  CODE_SIGNING_REQUIRED=NO \
-  CODE_SIGN_IDENTITY="" \
-  CONFIGURATION_BUILD_DIR="${BUILD_DIR}" \
-  build
-
-APP_PATH="$(find "${BUILD_DIR}" -maxdepth 1 -name "*.app" | head -n 1 || true)"
-if [[ -z "${APP_PATH}" || ! -d "${APP_PATH}" ]]; then
-  echo "ERROR: Expected .app bundle missing under ${BUILD_DIR}" >&2
-  exit 1
-fi
-
-STAGE_DIR="${WORKSPACE_DIR}/build/ipa-stage"
-rm -rf "${STAGE_DIR}"
-mkdir -p "${STAGE_DIR}/Payload" "$(dirname "${IPA_OUT}")"
-cp -R "${APP_PATH}" "${STAGE_DIR}/Payload/"
+mkdir -p "$(dirname "${IPA_OUT}")"
 rm -f "${IPA_OUT}"
-(
-  cd "${STAGE_DIR}"
-  zip -r -y -9 "${IPA_OUT}" Payload
-)
+
+BUILT_IPA="$(find "${TAURI_DIR}/gen/apple/build" -type f -name "*.ipa" | head -n 1 || true)"
+if [[ -n "${BUILT_IPA}" && -f "${BUILT_IPA}" ]]; then
+  cp "${BUILT_IPA}" "${IPA_OUT}"
+else
+  APP_PATH="$(find "${TAURI_DIR}/gen/apple/build" -type d -path "*.xcarchive/Products/Applications/*.app" | head -n 1 || true)"
+  if [[ -z "${APP_PATH}" || ! -d "${APP_PATH}" ]]; then
+    echo "ERROR: Expected unsigned .ipa or .xcarchive .app bundle missing under ${TAURI_DIR}/gen/apple/build" >&2
+    exit 1
+  fi
+  STAGE_DIR="${WORKSPACE_DIR}/build/ipa-stage"
+  rm -rf "${STAGE_DIR}"
+  mkdir -p "${STAGE_DIR}/Payload"
+  cp -R "${APP_PATH}" "${STAGE_DIR}/Payload/"
+  (
+    cd "${STAGE_DIR}"
+    zip -r -y -9 "${IPA_OUT}" Payload
+  )
+fi
+
+echo "==> 6. Verifying unsigned iOS IPA contents..."
+python3 - "${IPA_OUT}" <<'PYEOF'
+import sys
+import zipfile
+
+ipa_path = sys.argv[1]
+with zipfile.ZipFile(ipa_path, "r") as zf:
+    names = zf.namelist()
+
+info_plists = [n for n in names if n.startswith("Payload/") and n.endswith(".app/Info.plist")]
+if not info_plists:
+    print(f"[build-ios-ipa] ERROR: IPA missing Payload/*.app/Info.plist: {ipa_path}", file=sys.stderr)
+    sys.exit(1)
+print(f"[build-ios-ipa] Verified IPA entry: {info_plists[0]}")
+PYEOF
+
 ls -lh "${IPA_OUT}"
 echo "==> Unsigned Tauri v2 iOS IPA ready: ${IPA_OUT}"
