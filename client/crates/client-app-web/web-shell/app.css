@@ -72,9 +72,9 @@
   --color-on-accent: #ffffff;
   --color-danger: #b33434;
 
-  --protected-shell-bg: #1c1d23;
-  --protected-shell-text: #f5f7fa;
-  --protected-shell-border: #ffffff14;
+  --protected-shell-bg: #e7e7ed;
+  --protected-shell-text: #292932;
+  --protected-shell-border: #00000012;
   --protected-stop-bg: #c62828;
   --protected-stop-fg: #ffffff;
   --protected-approve-bg: #1f5f3d;
@@ -110,9 +110,9 @@
   --color-on-accent: #ffffff;
   --color-danger: #b33434;
 
-  --protected-shell-bg: #1c1a18;
-  --protected-shell-text: #faf6f0;
-  --protected-shell-border: #ffffff14;
+  --protected-shell-bg: #ece5da;
+  --protected-shell-text: #2c2722;
+  --protected-shell-border: #2c272216;
   --protected-stop-bg: #c62828;
   --protected-stop-fg: #ffffff;
   --protected-approve-bg: #1f5f3d;
@@ -196,6 +196,8 @@ a:focus-visible {
   height: 100dvh;
   min-width: 0;
   max-width: 100%;
+  background: var(--bg);
+  color: var(--fg);
   padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
 }
 
@@ -329,12 +331,13 @@ a:focus-visible {
 
 .v8-trusted-auth {
   font-size: 12px;
-  color: #b4b7c4;
+  color: var(--protected-shell-text);
+  opacity: 0.85;
 }
 
 .v8-trusted-theme {
   font-size: 11px;
-  color: #9b9da8;
+  color: var(--muted);
   padding: 0 4px;
 }
 
@@ -350,7 +353,7 @@ a:focus-visible {
 
 .v8-trusted-shell .v8-iconbtn,
 .v8-trusted-shell .v8-ghost-btn {
-  color: #c5c7d2;
+  color: var(--protected-shell-text);
 }
 
 .v8-trusted-shell .v8-iconbtn:hover,
