@@ -10,7 +10,7 @@ from contextlib import contextmanager
 from typing import Any
 
 import psycopg
-from aiagent_domain.canonical import fast_json_dumps, fast_json_loads
+from aiagent_domain.canonical import fast_json_dumps_bytes, fast_json_loads
 from psycopg.rows import dict_row
 from psycopg.types.json import set_json_dumps, set_json_loads
 from psycopg.types.string import TextLoader
@@ -24,7 +24,7 @@ def configure(conn: psycopg.Connection[Any]) -> None:
     Also registers `orjson`-backed JSON/JSONB loaders and dumpers for fast deserialization/serialization."""
     conn.adapters.register_loader("uuid", TextLoader)
     set_json_loads(fast_json_loads, context=conn)
-    set_json_dumps(fast_json_dumps, context=conn)
+    set_json_dumps(fast_json_dumps_bytes, context=conn)
 
 
 def _prepare_threshold() -> int | None:
@@ -101,6 +101,6 @@ class Database:
 
     def close(self) -> None:
         with self._lock:
-            if self._pool is not None:
-                self._pool.close()
-                self._pool = None
+            pool, self._pool = self._pool, None
+        if pool is not None:
+            pool.close()

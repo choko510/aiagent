@@ -77,18 +77,28 @@ def sha256_bytes(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
-def fast_clone(obj: _T) -> _T:
-    """Type-preserving fast deep clone for JSON-like dicts/lists/tuples (~4x faster than copy.deepcopy)."""
+def _fast_clone_inner(obj: _T) -> _T:
     t = type(obj)
     if t is dict:
         d: dict[Any, Any] = obj  # type: ignore[assignment]
-        return {k: fast_clone(v) for k, v in d.items()}  # type: ignore[return-value]
+        return {k: _fast_clone_inner(v) for k, v in d.items()}  # type: ignore[return-value]
     if t is list:
         lst: list[Any] = obj  # type: ignore[assignment]
-        return [fast_clone(v) for v in lst]  # type: ignore[return-value]
+        return [_fast_clone_inner(v) for v in lst]  # type: ignore[return-value]
     if t is str or t is int or t is float or t is bool or obj is None:
         return obj
     if t is tuple:
         tup: tuple[Any, ...] = obj  # type: ignore[assignment]
-        return tuple(fast_clone(v) for v in tup)  # type: ignore[return-value]
+        return tuple(_fast_clone_inner(v) for v in tup)  # type: ignore[return-value]
     return copy.deepcopy(obj)
+
+
+def fast_clone(obj: _T) -> _T:
+    """Type-preserving fast deep clone for JSON-like dicts/lists/tuples (~4x faster than copy.deepcopy).
+
+    Falls back to `copy.deepcopy` on cyclic structures so callers never hit `RecursionError`.
+    """
+    try:
+        return _fast_clone_inner(obj)
+    except RecursionError:
+        return copy.deepcopy(obj)
