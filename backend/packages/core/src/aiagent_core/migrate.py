@@ -24,7 +24,7 @@ from .config import secret
 from .db import Row, connect
 
 # Schema version this code base requires and the newest it understands.
-APP_SCHEMA_VERSION = 2
+APP_SCHEMA_VERSION = 3
 APP_MIN_READER = 1
 APP_MIN_WRITER = 1
 LOCK_KEY = 0x61696167656E74  # 'aiagent'

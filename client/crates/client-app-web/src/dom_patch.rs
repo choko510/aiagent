@@ -230,6 +230,9 @@ pub struct DomAttributesSnapshot {
     pub has_approval_badge: bool,
     pub has_takeover_badge: bool,
     pub login_busy: bool,
+    pub login_mode: String, // "token" | "setup" | "password"
+    pub needs_initial_setup: bool,
+    pub password_auth_enabled: bool,
     pub new_space_form_open: bool,
     pub new_channel_form_open: bool,
     pub v2_confirm_modal_open: bool,
@@ -337,14 +340,33 @@ pub fn render_skeleton_html(
           <div id=\"v8-safestart-banner\" data-testid=\"v8-safestart-banner\" class=\"v8-warning-banner\" role=\"status\" hidden>Safe-Start 有効 — 拡張テーマを分離し内蔵ダークテーマで起動中 (Ctrl+Alt+Shift+R でリセット)</div>\
           <section id=\"v8-login-view\" class=\"v8-login-view\" aria-label=\"ログイン\">\
             <div class=\"v8-login-card\">\
-              <h1 class=\"v8-login-title\">Spaces V8</h1>\
+              <h1 id=\"v8-login-title\" class=\"v8-login-title\">Spaces V8</h1>\
               <p id=\"v8-login-status\" class=\"v8-login-status\" role=\"status\" aria-live=\"polite\">セッションを確認しています...</p>\
+              <form id=\"v8-setup-form\" class=\"v8-login-form\" hidden>\
+                <label class=\"v8-login-label\" for=\"v8-setup-username\">ユーザー名</label>\
+                <input id=\"v8-setup-username\" name=\"username\" type=\"text\" class=\"v8-login-input\" autocomplete=\"username\" placeholder=\"admin (英数字・._- 2〜64文字)\" minlength=\"2\" maxlength=\"64\" pattern=\"[A-Za-z0-9._-]+\" required />\
+                <label class=\"v8-login-label\" for=\"v8-setup-password\">パスワード</label>\
+                <input id=\"v8-setup-password\" name=\"password\" type=\"password\" class=\"v8-login-input\" autocomplete=\"new-password\" placeholder=\"8文字以上のパスワード\" minlength=\"8\" maxlength=\"128\" required />\
+                <label class=\"v8-login-label\" for=\"v8-setup-password-confirm\">パスワード（確認）</label>\
+                <input id=\"v8-setup-password-confirm\" name=\"passwordConfirm\" type=\"password\" class=\"v8-login-input\" autocomplete=\"new-password\" placeholder=\"もう一度パスワードを入力\" minlength=\"8\" maxlength=\"128\" required />\
+                <button id=\"btn-setup-submit\" type=\"submit\" class=\"v8-btn-primary\">管理者アカウントを作成して開始</button>\
+              </form>\
+              <form id=\"v8-password-login-form\" class=\"v8-login-form\" hidden>\
+                <label class=\"v8-login-label\" for=\"v8-login-username\">ユーザー名</label>\
+                <input id=\"v8-login-username\" name=\"username\" type=\"text\" class=\"v8-login-input\" autocomplete=\"username\" placeholder=\"ユーザー名を入力\" required />\
+                <label class=\"v8-login-label\" for=\"v8-login-password\">パスワード</label>\
+                <input id=\"v8-login-password\" name=\"password\" type=\"password\" class=\"v8-login-input\" autocomplete=\"current-password\" placeholder=\"パスワードを入力\" required />\
+                <button id=\"btn-password-login-submit\" type=\"submit\" class=\"v8-btn-primary\">ログイン</button>\
+              </form>\
               <form id=\"v8-login-form\" class=\"v8-login-form\" autocomplete=\"off\">\
                 <label class=\"v8-login-label\" for=\"v8-login-token\">アクセストークン</label>\
                 <input id=\"v8-login-token\" name=\"token\" type=\"password\" class=\"v8-login-input\" placeholder=\"認証トークンを入力\" required />\
-                <p id=\"v8-login-error\" class=\"v8-login-error\" role=\"alert\" aria-live=\"assertive\"></p>\
                 <button id=\"btn-login-submit\" type=\"submit\" class=\"v8-btn-primary\">ログイン</button>\
               </form>\
+              <p id=\"v8-login-error\" class=\"v8-login-error\" role=\"alert\" aria-live=\"assertive\"></p>\
+              <div class=\"v8-login-mode-switch\">\
+                <button id=\"btn-switch-auth-mode\" type=\"button\" class=\"v8-btn-link\">ユーザー名・パスワードでログイン</button>\
+              </div>\
             </div>\
           </section>\
           <div id=\"v8-shell-view\" class=\"v8-shell-view\" hidden>\

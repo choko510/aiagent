@@ -164,10 +164,30 @@ body {
 }
 
 .v8-login-error {
-  margin: 0;
+  margin: 10px 0 0;
   min-height: 18px;
   font-size: 12px;
   color: var(--color-danger);
+}
+
+.v8-login-mode-switch {
+  margin-top: 12px;
+  text-align: center;
+}
+
+.v8-btn-link {
+  background: none;
+  border: none;
+  padding: 4px 6px;
+  color: var(--color-muted);
+  font: inherit;
+  font-size: 12px;
+  text-decoration: underline;
+  cursor: pointer;
+}
+
+.v8-btn-link:hover {
+  color: var(--color-text);
 }
 
 /* Protected Trusted Shell Bar (non-overridable, z-index 10000, min-height 44px) */

@@ -1389,6 +1389,202 @@ def create_app(
         )
         return resp
 
+    @app.get("/v1/auth/setup-status")
+    async def get_auth_setup_status() -> dict[str, Any]:
+        row = await asyncio.to_thread(get_db().one, "SELECT * FROM agent.web_auth_setup_status()")
+        if row is None:
+            return {"schemaVersion": "1.0", "needsSetup": False, "passwordAuthEnabled": False}
+        return {
+            "schemaVersion": "1.0",
+            "needsSetup": bool(row["needs_setup"]),
+            "passwordAuthEnabled": bool(row["password_auth_enabled"]),
+        }
+
+    @app.post("/v1/auth/setup", status_code=201)
+    async def complete_initial_setup(request: Request) -> JSONResponse:
+        from aiagent_core import password_auth
+
+        if not _same_origin_request(request):
+            raise HTTPException(403, detail={"error": "CSRF_ORIGIN_MISMATCH"})
+        raw_body = await request.body()
+        if len(raw_body) > 4096:
+            raise HTTPException(413, "too large")
+        try:
+            parsed = fast_json_loads(raw_body)
+        except ValueError:
+            raise HTTPException(422, detail={"error": "INVALID_JSON"}) from None
+        if not isinstance(parsed, dict):
+            raise HTTPException(422, detail={"error": "INVALID_REQUEST"})
+        try:
+            username = password_auth.validate_username(parsed.get("username"))
+            password = password_auth.validate_password(parsed.get("password"))
+        except password_auth.PasswordValidationError as exc:
+            raise HTTPException(422, detail={"error": exc.code, "message": exc.message}) from None
+
+        ttl_s = _SESSION_TTL_DEFAULT
+        if parsed.get("ttlSeconds") is not None:
+            try:
+                ttl_s = int(parsed["ttlSeconds"])
+            except (TypeError, ValueError):
+                raise HTTPException(422, detail={"error": "INVALID_TTL"}) from None
+            if not (60 <= ttl_s <= 604800):
+                raise HTTPException(422, detail={"error": "INVALID_TTL"})
+
+        pw_hash = await asyncio.to_thread(password_auth.hash_password, password)
+        tenant_id = uuid7()
+        user_id = uuid7()
+        workspace_id = uuid7()
+        sess_id = uuid7()
+        sess_secret = secrets.token_urlsafe(32)
+        sess_sha = sha256_bytes(sess_secret.encode("utf-8"))
+        csrf_tok = secrets.token_urlsafe(32)
+
+        def create_initial() -> dict[str, Any] | None:
+            return get_db().one(
+                "SELECT * FROM agent.complete_initial_web_setup(%s,%s,%s,%s,%s,%s,%s,%s,%s)",
+                (tenant_id, user_id, workspace_id, username, pw_hash, sess_id, sess_sha, csrf_tok, ttl_s),
+            )
+
+        row = await asyncio.to_thread(create_initial)
+        if row is None:
+            raise HTTPException(409, detail={"error": "ALREADY_INITIALIZED"})
+
+        is_secure = resolve_trusted_forwarded_context(request).scheme == "https" or config.profile() == "production"
+        resp = JSONResponse(
+            {
+                "schemaVersion": "1.0",
+                "authenticated": True,
+                "authMode": "session",
+                "username": username,
+                "tenantId": str(row["tenant_id"]),
+                "userId": str(row["user_id"]),
+                "workspaceId": str(row["workspace_id"]),
+                "csrfToken": str(row["csrf_token"]),
+                "expiresAt": row["expires_at"].isoformat(),
+            },
+            status_code=201,
+        )
+        resp.set_cookie(
+            key=_SESSION_COOKIE,
+            value=sess_secret,
+            httponly=True,
+            samesite="lax",
+            secure=is_secure,
+            path="/",
+            max_age=ttl_s,
+        )
+        return resp
+
+    @app.post("/v1/auth/login", status_code=201)
+    async def login_with_password(request: Request) -> JSONResponse:
+        from aiagent_core import password_auth
+
+        if not _same_origin_request(request):
+            raise HTTPException(403, detail={"error": "CSRF_ORIGIN_MISMATCH"})
+        raw_body = await request.body()
+        if len(raw_body) > 4096:
+            raise HTTPException(413, "too large")
+        try:
+            parsed = fast_json_loads(raw_body)
+        except ValueError:
+            raise HTTPException(422, detail={"error": "INVALID_JSON"}) from None
+        if not isinstance(parsed, dict):
+            raise HTTPException(422, detail={"error": "INVALID_REQUEST"})
+        raw_username = parsed.get("username")
+        raw_password = parsed.get("password")
+        if (
+            not isinstance(raw_username, str)
+            or not isinstance(raw_password, str)
+            or not raw_username.strip()
+            or not raw_password
+            or len(raw_username) > 128
+            or len(raw_password) > password_auth.PASSWORD_MAX_LEN
+        ):
+            raise HTTPException(401, detail={"error": "INVALID_CREDENTIALS"})
+
+        ttl_s = _SESSION_TTL_DEFAULT
+        if parsed.get("ttlSeconds") is not None:
+            try:
+                ttl_s = int(parsed["ttlSeconds"])
+            except (TypeError, ValueError):
+                raise HTTPException(422, detail={"error": "INVALID_TTL"}) from None
+            if not (60 <= ttl_s <= 604800):
+                raise HTTPException(422, detail={"error": "INVALID_TTL"})
+
+        username_norm = raw_username.strip().lower()
+        cred = await asyncio.to_thread(
+            get_db().one,
+            "SELECT * FROM agent.lookup_password_credential(%s)",
+            (username_norm,),
+        )
+        if cred is None:
+            await asyncio.to_thread(password_auth.verify_password, raw_password, password_auth.DUMMY_PASSWORD_HASH)
+            raise HTTPException(401, detail={"error": "INVALID_CREDENTIALS"})
+
+        locked_until = cred.get("locked_until")
+        now_utc = datetime.now(UTC)
+        if isinstance(locked_until, datetime) and locked_until > now_utc:
+            retry_after = max(1, int((locked_until - now_utc).total_seconds()))
+            raise HTTPException(
+                429,
+                detail={"error": "ACCOUNT_LOCKED", "retryAfterSeconds": retry_after},
+                headers={"Retry-After": str(retry_after)},
+            )
+
+        ok = await asyncio.to_thread(password_auth.verify_password, raw_password, str(cred["password_hash"]))
+        if not ok:
+            fail_row = await asyncio.to_thread(
+                get_db().one,
+                "SELECT * FROM agent.record_password_login_failure(%s,%s,%s,%s)",
+                (cred["tenant_id"], cred["user_id"], 5, 300),
+            )
+            if fail_row and isinstance(fail_row.get("locked_until"), datetime) and fail_row["locked_until"] > now_utc:
+                retry_after = max(1, int((fail_row["locked_until"] - now_utc).total_seconds()))
+                raise HTTPException(
+                    429,
+                    detail={"error": "ACCOUNT_LOCKED", "retryAfterSeconds": retry_after},
+                    headers={"Retry-After": str(retry_after)},
+                )
+            raise HTTPException(401, detail={"error": "INVALID_CREDENTIALS"})
+
+        sess_id = uuid7()
+        sess_secret = secrets.token_urlsafe(32)
+        sess_sha = sha256_bytes(sess_secret.encode("utf-8"))
+        csrf_tok = secrets.token_urlsafe(32)
+        row = await asyncio.to_thread(
+            get_db().one,
+            "SELECT * FROM agent.create_web_session_for_password_user(%s,%s,%s,%s,%s,%s,%s)",
+            (cred["tenant_id"], cred["user_id"], cred["workspace_id"], sess_id, sess_sha, csrf_tok, ttl_s),
+        )
+        if row is None:
+            raise HTTPException(401, detail={"error": "INVALID_CREDENTIALS"})
+
+        is_secure = resolve_trusted_forwarded_context(request).scheme == "https" or config.profile() == "production"
+        resp = JSONResponse(
+            {
+                "schemaVersion": "1.0",
+                "authenticated": True,
+                "authMode": "session",
+                "username": str(cred["username"]),
+                "tenantId": str(row["tenant_id"]),
+                "userId": str(row["user_id"]),
+                "workspaceId": str(row["workspace_id"]),
+                "csrfToken": str(row["csrf_token"]),
+                "expiresAt": row["expires_at"].isoformat(),
+            },
+            status_code=201,
+        )
+        resp.set_cookie(
+            key=_SESSION_COOKIE,
+            value=sess_secret,
+            httponly=True,
+            samesite="lax",
+            secure=is_secure,
+            path="/",
+            max_age=ttl_s,
+        )
+        return resp
+
     @app.get("/healthz")
     async def healthz() -> dict[str, str]:
         return {"status": "alive"}
