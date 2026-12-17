@@ -18,6 +18,26 @@ from .contracts import (
     validate_plan,
 )
 
+_MASK_QUOTED_OR_FORMULA_RE = re.compile(r"「[^」]*」|『[^』]*』|\"[^\"]*\"|\'[^\']*\'|=[A-Za-z0-9_]+\([^)]*\)")
+_WS_RUN_RE = re.compile(r"\s+")
+_LONG_PAREN_RE = re.compile(r"（[^）]{12,}）|\([^)]{12,}\)")
+_WS_2PLUS_RE = re.compile(r"\s{2,}")
+_JP_PERIOD_2PLUS_RE = re.compile(r"。{2,}")
+_SENTENCE_SPLIT_RE = re.compile(r"(?<=[。！？.!?])\s+")
+_JP_SENTENCE_SPLIT_RE = re.compile(r"(?<=[。.])\s*")
+_LAST_SLIDE_RE = re.compile(r"最後のスライド|最終スライド|\blast\s+slide\b", re.IGNORECASE)
+_FIRST_SLIDE_RE = re.compile(r"最初のスライド|表紙スライド|\bfirst\s+slide\b", re.IGNORECASE)
+_ALL_SLIDES_RE = re.compile(r"全スライド|すべてのスライド|\ball\s+slides\b", re.IGNORECASE)
+_THIS_SLIDE_RE = re.compile(r"(?:この|その|あの)?スライド(?:を|の)|(?:\b(?:the|this|that)\s+slide\b)", re.IGNORECASE)
+_DELETE_SLIDE_RE = re.compile(r"削除|\b(?:delete|remove)\s+slide\b", re.IGNORECASE)
+_ADD_SLIDE_RE = re.compile(r"スライド(?:を)?追加|\b(?:add|append)\s+(?:a\s+)?(?:new\s+)?slide\b", re.IGNORECASE)
+_ADD_WORD_RE = re.compile(r"追加|\b(?:add|append)\b", re.IGNORECASE)
+_DELETE_WORD_RE = re.compile(r"削除|\b(?:delete|remove)\b", re.IGNORECASE)
+_ADD_SECTION_RE = re.compile(r"セクション(?:を)?追加|\b(?:add|append)\s+(?:a\s+)?(?:new\s+)?section\b", re.IGNORECASE)
+_FORMULA_CALL_RE = re.compile(r"=[A-Za-z0-9_]+\([^)]*\)")
+_CELL_COORD_SEARCH_RE = re.compile(r"[A-Z]{1,3}[1-9][0-9]{0,4}")
+_CELL_WORD_RE = re.compile(r"セル(?:を|の値)|\b(?:the\s+)?cell\b", re.IGNORECASE)
+
 _UNSUPPORTED_FEATURE_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"\b(?:vba|macro|macros|activex|ole)\b|マクロ", re.IGNORECASE), "macros_or_vba"),
     (
@@ -286,7 +306,7 @@ def _split_compound_clauses(instruction: str) -> list[str]:
         placeholders[key] = match.group(0)
         return key
 
-    masked = re.sub(r"「[^」]*」|『[^』]*』|\"[^\"]*\"|'[^']*'|=[A-Za-z0-9_]+\([^)]*\)", _mask, text)
+    masked = _MASK_QUOTED_OR_FORMULA_RE.sub(_mask, text)
 
     # Split on explicit clause separators
     raw_parts = re.split(
@@ -399,16 +419,16 @@ def _compact_text_preserving_key_data(text: str, *, aggressive: bool = False) ->
     if not orig:
         return orig
 
-    cleaned = re.sub(r"\s+", " ", orig)
+    cleaned = _WS_RUN_RE.sub(" ", orig)
     for pat, repl in _FILLER_REPLACEMENTS:
         cleaned = pat.sub(repl, cleaned)
-    cleaned = re.sub(r"（[^）]{12,}）|\([^)]{12,}\)", "", cleaned)
-    cleaned = re.sub(r"\s{2,}", " ", cleaned).strip()
-    cleaned = re.sub(r"。{2,}", "。", cleaned)
+    cleaned = _LONG_PAREN_RE.sub("", cleaned)
+    cleaned = _WS_2PLUS_RE.sub(" ", cleaned).strip()
+    cleaned = _JP_PERIOD_2PLUS_RE.sub("。", cleaned)
 
     if aggressive or len(cleaned) >= len(orig):
         # Split into sentences and keep the lead sentence + any sentence carrying numbers/citations
-        sentences = [s.strip() for s in re.split(r"(?<=[。！？.!?])\s+", cleaned) if s.strip()]
+        sentences = [s.strip() for s in _SENTENCE_SPLIT_RE.split(cleaned) if s.strip()]
         if len(sentences) >= 2:
             kept: list[str] = [sentences[0]]
             orig_tokens = set(_NUMBER_OR_CITE_RE.findall(orig))
@@ -661,9 +681,9 @@ def _resolve_pptx_target_slide(instruction: str, num_slides: int) -> tuple[int |
             if n < 1 or n > num_slides:
                 return None, f"slideNumber {n} out of range (1..{num_slides})"
             return n - 1, None
-    if re.search(r"最後のスライド|最終スライド|\blast\s+slide\b", instruction, re.IGNORECASE):
+    if _LAST_SLIDE_RE.search(instruction):
         return num_slides - 1, None
-    if re.search(r"最初のスライド|表紙スライド|\bfirst\s+slide\b", instruction, re.IGNORECASE):
+    if _FIRST_SLIDE_RE.search(instruction):
         return 0, None
     return None, None
 
@@ -671,10 +691,10 @@ def _resolve_pptx_target_slide(instruction: str, num_slides: int) -> tuple[int |
 def _is_ambiguous_pptx_clause(clause: str, num_slides: int) -> bool:
     if num_slides <= 1:
         return False
-    if re.search(r"全スライド|すべてのスライド|\ball\s+slides\b", clause, re.IGNORECASE):
+    if _ALL_SLIDES_RE.search(clause):
         return False
     # Mentions "slide" generically ("このスライド", "そのスライド", "スライドを読みやすく", "the slide", "this slide") without an index
-    if re.search(r"(?:この|その|あの)?スライド(?:を|の)|(?:\b(?:the|this|that)\s+slide\b)", clause, re.IGNORECASE):
+    if _THIS_SLIDE_RE.search(clause):
         idx, missing = _resolve_pptx_target_slide(clause, num_slides)
         if idx is None and missing is None:
             return True
@@ -706,7 +726,7 @@ def _improve_pptx_slide_readability(
             c = _compact_text_preserving_key_data(str(b), aggressive=len(str(b)) > 80)
             # If a single bullet still contains multiple distinct sentences, split into scannable bullets
             if len(c) > 95 and ("。" in c or ". " in c):
-                parts = [p.strip() for p in re.split(r"(?<=[。.])\s*", c) if p.strip()]
+                parts = [p.strip() for p in _JP_SENTENCE_SPLIT_RE.split(c) if p.strip()]
                 compacted.extend(parts if parts else [c])
             else:
                 compacted.append(c)
@@ -754,7 +774,7 @@ def _apply_pptx_clause(
         return
 
     # 1. Delete slide
-    if re.search(r"削除|\b(?:delete|remove)\s+slide\b", clause, re.IGNORECASE):
+    if _DELETE_SLIDE_RE.search(clause):
         idx, missing = _resolve_pptx_target_slide(clause, len(slides))
         if missing is not None:
             rejected_edits.append({"clause": clause, "reason": "missing_target", "message": missing})
@@ -777,7 +797,7 @@ def _apply_pptx_clause(
             return
 
     # 2. Add new slide
-    if re.search(r"スライド(?:を)?追加|\b(?:add|append)\s+(?:a\s+)?(?:new\s+)?slide\b", clause, re.IGNORECASE):
+    if _ADD_SLIDE_RE.search(clause):
         new_title = _extract_title_change(clause) or _extract_addition_text(clause) or f"追加スライド {len(slides) + 1}"
         bullets: list[str] = []
         body_txt = _extract_body_replacement(clause)
@@ -1403,7 +1423,7 @@ def _apply_doc_or_html_clause(
         and re.search(
             r"(?:この|その|あの)?セクション(?:を|の)|(?:\b(?:the|this|that)\s+section\b)", clause, re.IGNORECASE
         )
-        and not re.search(r"追加|\b(?:add|append)\b", clause, re.IGNORECASE)
+        and not _ADD_WORD_RE.search(clause)
     ):
         if fmt == "html":
             cands = [f"section:{i + 1} ({s.get('heading')})" for i, s in enumerate(merged.get("sections", []))]
@@ -1451,7 +1471,7 @@ def _apply_doc_or_html_clause(
         return
 
     # Delete section
-    if sec_num is not None and re.search(r"削除|\b(?:delete|remove)\b", clause, re.IGNORECASE):
+    if sec_num is not None and _DELETE_WORD_RE.search(clause):
         if fmt == "html":
             _apply_html_patches(
                 merged, [{"sectionIndex": sec_num, "delete": True}], target_scope, change_set, applied_edits
@@ -1463,7 +1483,7 @@ def _apply_doc_or_html_clause(
         return
 
     # Add section
-    if re.search(r"セクション(?:を)?追加|\b(?:add|append)\s+(?:a\s+)?(?:new\s+)?section\b", clause, re.IGNORECASE):
+    if _ADD_SECTION_RE.search(clause):
         heading = _extract_title_change(clause) or _extract_addition_text(clause) or "追加セクション"
         body = _extract_body_replacement(clause) or ""
         if fmt == "html":
@@ -1665,7 +1685,7 @@ def _strip_xlsx_rhs_for_sheet_detection(clause: str) -> str:
     """Strip RHS formula expressions and quoted RHS cell values before sheet-target extraction."""
     # Mask formula expressions such as =SUM(Detail!B2:B4) so cross-sheet RHS references
     # are never misidentified as the target sheet to mutate.
-    masked = re.sub(r"=[A-Za-z0-9_]+\([^)]*\)", " ", clause)
+    masked = _FORMULA_CALL_RE.sub(" ", clause)
     # Mask quoted RHS values (after を / の値を / to) while preserving quoted sheet names
     # such as シート「Summary」 or on sheet "Summary".
     masked = re.sub(
@@ -1803,11 +1823,11 @@ def _apply_xlsx_patches_and_instruction(
         clauses = _split_compound_clauses(instruction)
         active_sheet: str | None = None
         for clause in clauses:
-            if _is_keep_other_sheets_clause(clause) and not re.search(r"[A-Z]{1,3}[1-9][0-9]{0,4}", clause):
+            if _is_keep_other_sheets_clause(clause) and not _CELL_COORD_SEARCH_RE.search(clause):
                 continue
 
             # Layout-only polish for xlsx (auto column widths, preserving cell data & formulas verbatim)
-            if _is_layout_only_request(clause) and not re.search(r"[A-Z]{1,3}[1-9][0-9]{0,4}", clause):
+            if _is_layout_only_request(clause) and not _CELL_COORD_SEARCH_RE.search(clause):
                 _apply_layout_only_polish(
                     "xlsx",
                     merged,
@@ -1889,7 +1909,7 @@ def _apply_xlsx_patches_and_instruction(
                 continue
 
             # Ambiguous generic cell/sheet mention
-            if re.search(r"セル(?:を|の値)|\b(?:the\s+)?cell\b", clause, re.IGNORECASE):
+            if _CELL_WORD_RE.search(clause):
                 cands = [f"sheet:{s['name']}" for s in sheets]
                 ambiguity_candidates.extend(cands)
                 rejected_edits.append(

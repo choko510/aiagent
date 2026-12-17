@@ -6,10 +6,12 @@ effect key (= idempotency key towards the remote side). It must classify failure
 
 from __future__ import annotations
 
+import asyncio
 import hmac
 import json
 import os
-from collections.abc import Mapping
+from collections.abc import AsyncIterator, Mapping
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from hashlib import sha256
 from typing import Any, Protocol, cast
@@ -119,9 +121,37 @@ class HttpMessageExecutor:
     def destination(self) -> Destination | None:
         return self._dest
 
-    def _client(self, permit: str | None) -> httpx.AsyncClient:
+    @asynccontextmanager
+    async def _client(self, permit: str | None) -> AsyncIterator[httpx.AsyncClient]:
         del permit
-        return httpx.AsyncClient(proxy=None, timeout=self.timeout_s, trust_env=False)
+        loop_id = id(asyncio.get_running_loop())
+        pool_map: dict[int, httpx.AsyncClient] | None = getattr(self, "_pooled_clients", None)
+        if pool_map is None:
+            pool_map = {}
+            self._pooled_clients = pool_map
+        cli = pool_map.get(loop_id)
+        if cli is None or cli.is_closed:
+            pool_map.clear()
+            cli = httpx.AsyncClient(
+                proxy=None,
+                timeout=self.timeout_s,
+                trust_env=False,
+                follow_redirects=False,
+                limits=httpx.Limits(max_connections=16, max_keepalive_connections=8, keepalive_expiry=60.0),
+            )
+            pool_map[loop_id] = cli
+        cli.cookies.clear()
+        yield cli
+
+    async def aclose(self) -> None:
+        pool_map: dict[int, httpx.AsyncClient] | None = getattr(self, "_pooled_clients", None)
+        if not pool_map:
+            return
+        clients = list(pool_map.values())
+        pool_map.clear()
+        for cli in clients:
+            if not cli.is_closed:
+                await cli.aclose()
 
     def _headers(self, effect_key: str) -> dict[str, str]:
         h = {"Idempotency-Key": effect_key}

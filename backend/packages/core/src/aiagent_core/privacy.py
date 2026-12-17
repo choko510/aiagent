@@ -2879,9 +2879,12 @@ class PrivacyService:
 
         # 7. Memory records (RLS requires memory_tenant, memory_owner, memory_task)
         for t_id, o_id in task_refs:
-            conn.execute("SELECT set_config('aiagent.memory_tenant', %s, true)", (tenant_id,))
-            conn.execute("SELECT set_config('aiagent.memory_owner', %s, true)", (o_id,))
-            conn.execute("SELECT set_config('aiagent.memory_task', %s, true)", (t_id,))
+            conn.execute(
+                "SELECT set_config('aiagent.memory_tenant', %s, true), "
+                "set_config('aiagent.memory_owner', %s, true), "
+                "set_config('aiagent.memory_task', %s, true)",
+                (tenant_id, o_id, t_id),
+            )
             for page in _iter_paged(
                 conn,
                 """
@@ -4108,9 +4111,12 @@ class PrivacyService:
             for trow in task_rows:
                 t_id = str(trow["id"])
                 o_id = str(trow["owner_user_id"])
-                conn.execute("SELECT set_config('aiagent.memory_tenant', %s, true)", (tid,))
-                conn.execute("SELECT set_config('aiagent.memory_owner', %s, true)", (o_id,))
-                conn.execute("SELECT set_config('aiagent.memory_task', %s, true)", (t_id,))
+                conn.execute(
+                    "SELECT set_config('aiagent.memory_tenant', %s, true), "
+                    "set_config('aiagent.memory_owner', %s, true), "
+                    "set_config('aiagent.memory_task', %s, true)",
+                    (tid, o_id, t_id),
+                )
                 mem_row = conn.execute(
                     """
                     SELECT count(*) AS cnt
@@ -4529,9 +4535,12 @@ class PrivacyService:
         for trow in task_rows:
             t_id = str(trow["id"])
             o_id = str(trow["owner_user_id"])
-            conn.execute("SELECT set_config('aiagent.memory_tenant', %s, true)", (tenant_id,))
-            conn.execute("SELECT set_config('aiagent.memory_owner', %s, true)", (o_id,))
-            conn.execute("SELECT set_config('aiagent.memory_task', %s, true)", (t_id,))
+            conn.execute(
+                "SELECT set_config('aiagent.memory_tenant', %s, true), "
+                "set_config('aiagent.memory_owner', %s, true), "
+                "set_config('aiagent.memory_task', %s, true)",
+                (tenant_id, o_id, t_id),
+            )
             vr_mem = conn.execute(
                 f"""
                 SELECT count(*) AS cnt FROM agent.memory_records
@@ -5157,9 +5166,12 @@ class PrivacyService:
             for trow in task_rows:
                 t_id = str(trow["id"])
                 o_id = str(trow["owner_user_id"])
-                conn.execute("SELECT set_config('aiagent.memory_tenant', %s, true)", (tenant_id,))
-                conn.execute("SELECT set_config('aiagent.memory_owner', %s, true)", (o_id,))
-                conn.execute("SELECT set_config('aiagent.memory_task', %s, true)", (t_id,))
+                conn.execute(
+                    "SELECT set_config('aiagent.memory_tenant', %s, true), "
+                    "set_config('aiagent.memory_owner', %s, true), "
+                    "set_config('aiagent.memory_task', %s, true)",
+                    (tenant_id, o_id, t_id),
+                )
                 rev_rows = conn.execute(
                     f"""
                     UPDATE agent.memory_records
@@ -5194,10 +5206,13 @@ class PrivacyService:
             for trow in task_rows:
                 t_id = str(trow["id"])
                 o_id = str(trow["owner_user_id"])
-                conn.execute("SELECT set_config('aiagent.memory_tenant', %s, true)", (tenant_id,))
-                conn.execute("SELECT set_config('aiagent.owner_user_id', %s, true)", (o_id,))
-                conn.execute("SELECT set_config('aiagent.memory_owner', %s, true)", (o_id,))
-                conn.execute("SELECT set_config('aiagent.memory_task', %s, true)", (t_id,))
+                conn.execute(
+                    "SELECT set_config('aiagent.memory_tenant', %s, true), "
+                    "set_config('aiagent.owner_user_id', %s, true), "
+                    "set_config('aiagent.memory_owner', %s, true), "
+                    "set_config('aiagent.memory_task', %s, true)",
+                    (tenant_id, o_id, o_id, t_id),
+                )
                 if can_direct_delete_vectors:
                     if eff_cutoff is None:
                         del_vecs = conn.execute(
@@ -7498,9 +7513,12 @@ class PrivacyService:
                             if o_id in held_user_ids or w_id in held_workspace_ids:
                                 continue
                             t_id = str(trow["id"])
-                            conn.execute("SELECT set_config('aiagent.memory_tenant', %s, true)", (tid,))
-                            conn.execute("SELECT set_config('aiagent.memory_owner', %s, true)", (o_id,))
-                            conn.execute("SELECT set_config('aiagent.memory_task', %s, true)", (t_id,))
+                            conn.execute(
+                                "SELECT set_config('aiagent.memory_tenant', %s, true), "
+                                "set_config('aiagent.memory_owner', %s, true), "
+                                "set_config('aiagent.memory_task', %s, true)",
+                                (tid, o_id, t_id),
+                            )
                             cur_mem = conn.execute(
                                 """
                                 UPDATE agent.memory_records
