@@ -1233,7 +1233,7 @@ impl WebAppController {
             LoginViewMode::Token => "ユーザー名・パスワードでログイン",
         };
         format!(
-            "<section id=\"v8-login-view\" class=\"v8-login-view\" aria-labelledby=\"v8-login-title\"{hidden_attr}>\
+            "<section id=\"v8-login-view\" class=\"v8-login-view\" aria-label=\"ログイン\"{hidden_attr}>\
               <div class=\"v8-login-card\">\
                 <h1 id=\"v8-login-title\" class=\"v8-login-title\">{title_text}</h1>\
                 <p id=\"v8-login-status\" class=\"v8-login-status\" role=\"status\" aria-live=\"polite\">{}</p>\

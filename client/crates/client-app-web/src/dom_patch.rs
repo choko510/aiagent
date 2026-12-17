@@ -338,7 +338,7 @@ pub fn render_skeleton_html(
     format!(
         "<div id=\"v8-root\" class=\"v8-root\" data-form-factor=\"{initial_form_factor}\" data-theme=\"{initial_theme_id}\" data-theme-id=\"builtin.{initial_theme_id}\" data-safe-mode=\"false\" data-auth-state=\"unauthenticated\">\
           <div id=\"v8-safestart-banner\" data-testid=\"v8-safestart-banner\" class=\"v8-warning-banner\" role=\"status\" hidden>Safe-Start 有効 — 拡張テーマを分離し内蔵ダークテーマで起動中 (Ctrl+Alt+Shift+R でリセット)</div>\
-          <section id=\"v8-login-view\" class=\"v8-login-view\" aria-labelledby=\"v8-login-title\">\
+          <section id=\"v8-login-view\" class=\"v8-login-view\" aria-label=\"ログイン\">\
             <div class=\"v8-login-card\">\
               <h1 id=\"v8-login-title\" class=\"v8-login-title\">Spaces V8</h1>\
               <p id=\"v8-login-status\" class=\"v8-login-status\" role=\"status\" aria-live=\"polite\">セッションを確認しています...</p>\
