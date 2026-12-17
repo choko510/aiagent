@@ -95,9 +95,9 @@ class _DsnPool:
 
     def close(self) -> None:
         with self._lock:
-            if self._pool is not None:
-                self._pool.close()
-                self._pool = None
+            pool, self._pool = self._pool, None
+        if pool is not None:
+            pool.close()
 
 
 class AgentPostgresDeviceStore:

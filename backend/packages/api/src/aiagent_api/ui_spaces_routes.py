@@ -313,10 +313,7 @@ def _message_dto(row: dict[str, Any]) -> dict[str, Any]:
 
 
 def _encode_stream_cursor(created_at: datetime, model_attempt_id: str, seq: int) -> str:
-    raw = json.dumps(
-        [created_at.astimezone(UTC).isoformat(), str(model_attempt_id), int(seq)],
-        separators=(",", ":"),
-    ).encode("utf-8")
+    raw = fast_json_dumps_bytes([created_at.astimezone(UTC).isoformat(), str(model_attempt_id), int(seq)])
     return base64.urlsafe_b64encode(raw).decode("ascii").rstrip("=")
 
 
