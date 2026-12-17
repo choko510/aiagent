@@ -41,6 +41,7 @@ pub struct ProxyState {
     server_url: Arc<RwLock<String>>,
     config_path: Option<PathBuf>,
     http: reqwest::Client,
+    tls_connector: tokio_rustls::TlsConnector,
     bound_port: u16,
     bridge_token: Arc<String>,
 }
@@ -69,10 +70,12 @@ impl ProxyState {
             initial = normalize_server_url(u);
         }
 
+        let tls_config = build_rustls_client_config();
+        let tls_connector = tokio_rustls::TlsConnector::from(Arc::new(tls_config.clone()));
         let http = reqwest::Client::builder()
             .redirect(reqwest::redirect::Policy::none())
             .connect_timeout(UPSTREAM_CONNECT_TIMEOUT)
-            .tls_backend_preconfigured(build_rustls_client_config())
+            .tls_backend_preconfigured(tls_config)
             .build()
             .expect("reqwest client");
 
@@ -86,6 +89,7 @@ impl ProxyState {
             server_url: Arc::new(RwLock::new(initial)),
             config_path,
             http,
+            tls_connector,
             bound_port,
             bridge_token: Arc::new(bridge_token),
         }
@@ -1131,13 +1135,12 @@ async fn handle_ws_tunnel(
         .map_err(|e| e.to_string())?;
 
     if is_tls {
-        let connector = tokio_rustls::TlsConnector::from(Arc::new(build_rustls_client_config()));
         let tls_host = host.trim_matches(|c| c == '[' || c == ']').to_string();
         let server_name = rustls_pki_types::ServerName::try_from(tls_host)
             .map_err(|_| format!("Invalid TLS server name: {host}"))?;
         let tls_stream = timeout(
             UPSTREAM_CONNECT_TIMEOUT,
-            connector.connect(server_name, tcp),
+            state.tls_connector.connect(server_name, tcp),
         )
         .await
         .map_err(|_| "tls_handshake_timeout".to_string())?

@@ -41,14 +41,19 @@ esac
 CACHE_DIR="${HOME}/.cache/wasm-bindgen-${WBG_VER}"
 mkdir -p "${CACHE_DIR}"
 
-if command -v wasm-bindgen >/dev/null 2>&1 && [[ "$(wasm-bindgen --version 2>/dev/null || true)" == *"${WBG_VER}"* ]]; then
+PREINSTALLED_VER=""
+if command -v wasm-bindgen >/dev/null 2>&1; then
+  PREINSTALLED_VER="$(wasm-bindgen --version 2>/dev/null | awk '{print $2}' || true)"
+fi
+
+if [[ "${PREINSTALLED_VER}" == "${WBG_VER}" ]]; then
   echo "[ci-build-tauri-web-dist] Using preinstalled $(wasm-bindgen --version)"
 else
   if [[ ! -x "${CACHE_DIR}/${WBG_BIN}" ]]; then
     echo "[ci-build-tauri-web-dist] Installing wasm-bindgen-cli ${WBG_VER} (${WBG_TARGET:-cargo})..."
     TMP_EXTRACT="$(mktemp -d)"
+    trap 'rm -rf "${TMP_EXTRACT}"' EXIT
     if [[ -n "${WBG_TARGET}" ]] && curl -fsSL \
-      -A "Mozilla/5.0 (compatible; Google-Agent; +https://developers.google.com/crawling/docs/crawlers-fetchers/google-agent)" \
       "https://github.com/wasm-bindgen/wasm-bindgen/releases/download/${WBG_VER}/wasm-bindgen-${WBG_VER}-${WBG_TARGET}.tar.gz" \
       | tar -xz -C "${TMP_EXTRACT}"; then
       mv "${TMP_EXTRACT}/wasm-bindgen-${WBG_VER}-${WBG_TARGET}/${WBG_BIN}" "${CACHE_DIR}/${WBG_BIN}"
@@ -59,6 +64,7 @@ else
       chmod +x "${CACHE_DIR}/${WBG_BIN}"
     fi
     rm -rf "${TMP_EXTRACT}"
+    trap - EXIT
   fi
   export PATH="${CACHE_DIR}:${PATH}"
 fi

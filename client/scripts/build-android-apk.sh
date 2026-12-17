@@ -10,8 +10,8 @@ REPO_ROOT="$(cd -- "${WORKSPACE_ROOT}/.." && pwd)"
 TAURI_DIR="${WORKSPACE_ROOT}/tauri"
 
 export ANDROID_HOME="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
-if [[ ! -d "${ANDROID_HOME}" && -d "/home/spark/Android/Sdk" ]]; then
-  export ANDROID_HOME="/home/spark/Android/Sdk"
+if [[ ! -d "${ANDROID_HOME}" && -d "${HOME}/Android/Sdk" ]]; then
+  export ANDROID_HOME="${HOME}/Android/Sdk"
 fi
 if [[ -z "${ANDROID_NDK_HOME:-}" ]]; then
   export ANDROID_NDK_HOME="${ANDROID_NDK_LATEST_HOME:-$(ls -d "${ANDROID_HOME}"/ndk/* 2>/dev/null | sort -V | tail -n 1 || true)}"
@@ -54,6 +54,9 @@ while [[ $# -gt 0 ]]; do
       if [[ -z "${OUT_APK}" ]]; then
         echo "[build-android-apk] ERROR: --out requires a file path" >&2
         exit 2
+      fi
+      if [[ "${OUT_APK}" != /* ]]; then
+        OUT_APK="${PWD}/${OUT_APK}"
       fi
       shift 2
       ;;
@@ -117,7 +120,7 @@ manifest_path = Path(sys.argv[1])
 text = manifest_path.read_text(encoding="utf-8")
 
 # Remove broad usesCleartextTraffic="true" in favor of loopback-only networkSecurityConfig
-text = re.sub(r'\s+android:usesCleartextTraffic="true"', "", text)
+text = re.sub(r'\s+android:usesCleartextTraffic="[^"]*"', "", text)
 if 'android:networkSecurityConfig=' not in text:
     text = text.replace(
         "<application",

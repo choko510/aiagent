@@ -69,10 +69,10 @@ aiagent-md は **Python-first Backend**、**PostgreSQL + pgvector**、**Rust-onl
 
 ## 3. Client ワークスペース構成 (`client/`)
 
-- **クロスプラットフォーム UI (`client/crates/`)**:
-  - コア・モデル: `client-ui-model`, `client-theme`, `client-core`, `client-view-model`, `client-transport`, `client-runtime`
-  - レンダラ・シェル: `client-render-egui`, `client-mobile-shell`
-  - アプリエントリ: `client-app-desktop` (Windows), `client-app-web` (WASM), `client-app-android` (JNI), `client-app-ios` (C-FFI / Swift)
+- **クロスプラットフォーム UI (`client/crates/`, `client/tauri/`)**:
+  - コア・モデル: `client-ui-model`, `client-theme`, `client-core`, `client-transport`, `client-runtime`
+  - Web/WASM UI 正本: `client-app-web` (WASM)
+  - 統合シェル: `client/tauri/` (`aiagent-tauri`, Tauri v2 — Windows / Android / iOS で `client-app-web` を共通実行)
 - **Windows 専用 Local Device Agent (`client/windows/`)**:
   - `device-core`, `device-exec`, `device-transport`, `device-drivers`, `device-service`, `device-ipc`, `client-device-bridge`
   - Named Pipe IPC + DPAPI + 署名付き WSS によるローカル操作実行。非 Windows ビルドには含まれない。

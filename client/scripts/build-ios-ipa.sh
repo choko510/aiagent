@@ -9,6 +9,9 @@ WORKSPACE_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
 REPO_ROOT="$(cd "${WORKSPACE_DIR}/.." && pwd)"
 TAURI_DIR="${WORKSPACE_DIR}/tauri"
 IPA_OUT="${1:-${WORKSPACE_DIR}/dist/aiagent-ios-unsigned.ipa}"
+if [[ "${IPA_OUT}" != /* ]]; then
+  IPA_OUT="${PWD}/${IPA_OUT}"
+fi
 
 if [[ "$(uname -s)" != "Darwin" ]] || ! command -v xcodebuild >/dev/null 2>&1; then
   echo "[PARKED_EXTERNAL] macOS + Xcode (xcodebuild) is required to build unsigned iOS IPA." >&2
@@ -18,6 +21,12 @@ fi
 if ! command -v cargo-tauri >/dev/null 2>&1; then
   echo "[build-ios-ipa] ERROR: cargo-tauri (tauri-cli v2) is not installed." >&2
   echo "[build-ios-ipa] Install with: cargo install --locked tauri-cli --version ^2.0" >&2
+  exit 1
+fi
+
+if ! command -v xcodegen >/dev/null 2>&1; then
+  echo "[build-ios-ipa] ERROR: xcodegen is not installed (required by cargo tauri ios init)." >&2
+  echo "[build-ios-ipa] Install with: brew install xcodegen" >&2
   exit 1
 fi
 

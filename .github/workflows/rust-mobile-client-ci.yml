@@ -51,7 +51,7 @@ on:
   workflow_dispatch:
     inputs:
       run_windows_and_ios:
-        description: "Run Windows release packaging and macOS iOS simulator build"
+        description: "Run Windows release packaging and macOS iOS unsigned IPA build"
         required: false
         default: false
         type: boolean
