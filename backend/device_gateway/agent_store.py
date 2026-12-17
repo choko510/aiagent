@@ -629,6 +629,16 @@ class AgentPostgresPairingBridge:
         self._db = None if isinstance(dsn_or_db, str) else dsn_or_db
         self._dsn_pool = _DsnPool(self._dsn, name="device_gateway_pairing") if self._dsn is not None else None
 
+    def close(self) -> None:
+        if self._dsn_pool is not None:
+            self._dsn_pool.close()
+
+    def __enter__(self) -> Any:
+        return self
+
+    def __exit__(self, *exc: Any) -> None:
+        self.close()
+
     @contextmanager
     def _tx(self, tenant: str, owner: str) -> Any:
         try:
