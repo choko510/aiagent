@@ -6,7 +6,6 @@ import json
 from pathlib import Path
 
 import yaml
-
 from aiagent_core.quickstart_init import CELL_SECRET_NAMES, run_quickstart_init
 
 REPO_ROOT = Path(__file__).resolve().parents[2]

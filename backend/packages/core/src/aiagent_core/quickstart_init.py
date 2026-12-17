@@ -144,21 +144,21 @@ def _apply_permissions(
     if not is_root:
         return
     os.chown(secrets_dir, 0, service_gid)
-    os.chmod(secrets_dir, 0o755)
+    os.chmod(secrets_dir, 0o750)  # noqa: S103 - traversable by service_gid 10001 only
     for item in secrets_dir.iterdir():
         if item.is_file():
             os.chown(item, 0, service_gid)
             os.chmod(item, 0o440)
 
     os.chown(pg_secret_dir, 0, 0)
-    os.chmod(pg_secret_dir, 0o755)
+    os.chmod(pg_secret_dir, 0o755)  # noqa: S103 - traversable by postgres uid 999
     pg_pw = pg_secret_dir / "pg_superuser_password"
     if pg_pw.is_file():
         os.chown(pg_pw, 0, 0)
         os.chmod(pg_pw, 0o444)
 
     os.chown(cell_secrets_dir, 0, 0)
-    os.chmod(cell_secrets_dir, 0o750)
+    os.chmod(cell_secrets_dir, 0o700)
     for item in cell_secrets_dir.iterdir():
         if item.is_file():
             os.chown(item, 0, 0)
@@ -172,7 +172,7 @@ def _apply_permissions(
             os.chmod(item, 0o600)
 
     os.chown(config_dir, 0, service_gid)
-    os.chmod(config_dir, 0o755)
+    os.chmod(config_dir, 0o750)  # noqa: S103 - traversable by service_gid 10001 only
     egress_file = config_dir / "egress.json"
     if egress_file.is_file():
         os.chown(egress_file, 0, service_gid)
