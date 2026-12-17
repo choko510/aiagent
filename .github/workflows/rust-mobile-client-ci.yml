@@ -311,7 +311,7 @@ jobs:
           PYEOF
 
   rust-android-debug:
-    name: Android JNI (cargo-ndk) & Gradle Debug APK Build
+    name: Android Tauri v2 + Web/WASM Debug APK Build
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -321,42 +321,42 @@ jobs:
           java-version: "17"
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: aarch64-linux-android,x86_64-linux-android
+          targets: aarch64-linux-android,x86_64-linux-android,wasm32-unknown-unknown
       - uses: Swatinem/rust-cache@v2
         with:
-          workspaces: client
+          workspaces: |
+            client
+            client/tauri
       - name: Verify platform dependency isolation (Android)
         run: python3 client/scripts/verify-platform-isolation.py
-      - name: Cache cargo-ndk binary
-        id: cargo-ndk-cache
+      - name: Cache wasm-bindgen-cli 0.2.130
         uses: actions/cache@v4
         with:
-          path: ~/.cargo/bin/cargo-ndk
-          key: cargo-ndk-${{ runner.os }}-${{ runner.arch }}-v1
-      - name: Install cargo-ndk
-        if: steps.cargo-ndk-cache.outputs.cache-hit != 'true'
-        run: command -v cargo-ndk >/dev/null 2>&1 || cargo install cargo-ndk --locked
+          path: ~/.cache/wasm-bindgen-0.2.130
+          key: wasm-bindgen-0.2.130-${{ runner.os }}-${{ runner.arch }}
+      - name: Cache cargo-tauri v2
+        id: cargo-tauri-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cargo/bin/cargo-tauri
+          key: cargo-tauri-v2-${{ runner.os }}-${{ runner.arch }}
+      - name: Install cargo-tauri v2
+        if: steps.cargo-tauri-cache.outputs.cache-hit != 'true'
+        run: command -v cargo-tauri >/dev/null 2>&1 || cargo install --locked tauri-cli --version ^2.0
       - name: Cache Gradle dependencies
         uses: actions/cache@v4
         with:
           path: |
             ~/.gradle/caches
             ~/.gradle/wrapper
-          key: gradle-${{ runner.os }}-${{ hashFiles('client/android/**/*.gradle*', 'client/android/gradle/wrapper/gradle-wrapper.properties') }}
+          key: gradle-tauri-${{ runner.os }}-${{ hashFiles('client/tauri/Cargo.lock', 'client/tauri/tauri.conf.json') }}
           restore-keys: |
-            gradle-${{ runner.os }}-
-      - name: Build Android JNI libraries & Gradle Debug APK
-        working-directory: client
+            gradle-tauri-${{ runner.os }}-
+      - name: Build Unified Tauri v2 Android Debug APK
         run: |
-          bash -n scripts/build-android-apk.sh
-          cargo ndk -t arm64-v8a -t x86_64 -o android/app/src/main/jniLibs build --release --locked -p client-app-android
-          cd android
-          ./gradlew assembleDebug --no-daemon
-          APK="app/build/outputs/apk/debug/app-debug.apk"
-          test -f "$APK"
-          unzip -l "$APK" | grep "lib/arm64-v8a/libclient_app_android.so"
-          unzip -l "$APK" | grep "lib/x86_64/libclient_app_android.so"
-          ls -lh "$APK"
+          bash -n client/scripts/build-android-apk.sh
+          bash -n client/scripts/build-ios-ipa.sh
+          bash client/scripts/build-android-apk.sh --debug --out client/dist/aiagent-android-debug.apk
 
   docker-selfhosting-smoke:
     name: Clean Self-hosting Docker Smoke (PG15 + Backend Container + Rust/WASM + Restart Persistence)

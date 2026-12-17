@@ -1,15 +1,13 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Build unsigned arm64 device IPA for sideloading / self-signing (e.g. LiveContainer, AltStore).
+# Build unified Tauri v2 + Web/WASM unsigned arm64 iOS IPA for sideloading / self-signing
+# (e.g. LiveContainer, AltStore). Uses the single-source-of-truth Japanese Spaces V8 Web UI.
+
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 WORKSPACE_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
-CRATE_DIR="${WORKSPACE_DIR}/crates/client-app-ios"
-HEADERS_DIR="${CRATE_DIR}/include"
-IOS_DIR="${WORKSPACE_DIR}/ios"
-OUT_DIR="${IOS_DIR}/Frameworks"
-XCFRAMEWORK_PATH="${OUT_DIR}/ClientAppIosFFI.xcframework"
-TARGET_DIR="${CARGO_TARGET_DIR:-${WORKSPACE_DIR}/target}"
+REPO_ROOT="$(cd "${WORKSPACE_DIR}/.." && pwd)"
+TAURI_DIR="${WORKSPACE_DIR}/tauri"
 IPA_OUT="${1:-${WORKSPACE_DIR}/dist/aiagent-ios-unsigned.ipa}"
 
 if [[ "$(uname -s)" != "Darwin" ]] || ! command -v xcodebuild >/dev/null 2>&1; then
@@ -17,34 +15,49 @@ if [[ "$(uname -s)" != "Darwin" ]] || ! command -v xcodebuild >/dev/null 2>&1; t
   exit 2
 fi
 
-echo "==> Ensuring Rust iOS device target is installed..."
-rustup target add aarch64-apple-ios
-
-echo "==> Building libclient_app_ios.a for aarch64-apple-ios..."
-cargo build --manifest-path "${WORKSPACE_DIR}/Cargo.toml" \
-  --release \
-  --locked \
-  --target aarch64-apple-ios \
-  -p client-app-ios
-
-DEVICE_LIB="${TARGET_DIR}/aarch64-apple-ios/release/libclient_app_ios.a"
-if [[ ! -f "${DEVICE_LIB}" ]]; then
-  echo "ERROR: Missing device staticlib at ${DEVICE_LIB}" >&2
+if ! command -v cargo-tauri >/dev/null 2>&1; then
+  echo "[build-ios-ipa] ERROR: cargo-tauri (tauri-cli v2) is not installed." >&2
+  echo "[build-ios-ipa] Install with: cargo install --locked tauri-cli --version ^2.0" >&2
   exit 1
 fi
 
-rm -rf "${XCFRAMEWORK_PATH}"
-mkdir -p "${OUT_DIR}"
-xcodebuild -create-xcframework \
-  -library "${DEVICE_LIB}" -headers "${HEADERS_DIR}" \
-  -output "${XCFRAMEWORK_PATH}"
+echo "==> 1. Ensuring Rust iOS device target is installed..."
+rustup target add aarch64-apple-ios
 
-BUILD_DIR="${WORKSPACE_DIR}/build/ios-device"
+echo "==> 2. Building Web/WASM UI bundle into client/tauri/dist..."
+(cd "${REPO_ROOT}" && bash client/scripts/ci-build-tauri-web-dist.sh)
+
+cd "${TAURI_DIR}"
+
+if [[ ! -d "${TAURI_DIR}/gen/apple" ]]; then
+  echo "==> 3. Initializing Tauri v2 iOS project..."
+  cargo tauri ios init --ci
+fi
+
+echo "==> 4. Configuring ATS NSAllowsLocalNetworking in Info.plist..."
+INFO_PLIST="$(find "${TAURI_DIR}/gen/apple" -maxdepth 2 -name "Info.plist" -path "*_iOS/*" | head -n 1 || true)"
+if [[ -z "${INFO_PLIST}" || ! -f "${INFO_PLIST}" ]]; then
+  echo "ERROR: Could not locate generated iOS Info.plist under ${TAURI_DIR}/gen/apple" >&2
+  exit 1
+fi
+/usr/libexec/PlistBuddy -c "Add :NSAppTransportSecurity dict" "${INFO_PLIST}" 2>/dev/null || true
+/usr/libexec/PlistBuddy -c "Delete :NSAppTransportSecurity:NSAllowsLocalNetworking" "${INFO_PLIST}" 2>/dev/null || true
+/usr/libexec/PlistBuddy -c "Add :NSAppTransportSecurity:NSAllowsLocalNetworking bool true" "${INFO_PLIST}"
+
+XCODEPROJ="$(find "${TAURI_DIR}/gen/apple" -maxdepth 1 -name "*.xcodeproj" | head -n 1 || true)"
+if [[ -z "${XCODEPROJ}" ]]; then
+  echo "ERROR: Could not locate generated .xcodeproj under ${TAURI_DIR}/gen/apple" >&2
+  exit 1
+fi
+
+SCHEME="$(xcodebuild -list -json -project "${XCODEPROJ}" | python3 -c 'import json,sys; d=json.load(sys.stdin)["project"]["schemes"]; print(next((s for s in d if s.endswith("_iOS")), d[0]))')"
+echo "==> 5. Building unsigned Release iOS app (project=${XCODEPROJ}, scheme=${SCHEME})..."
+
+BUILD_DIR="${WORKSPACE_DIR}/build/ios-device-tauri"
 rm -rf "${BUILD_DIR}"
-echo "==> Building unsigned Release AiAgentSpaces.app for iphoneos (arm64)..."
 xcodebuild \
-  -project "${IOS_DIR}/AiAgentSpaces.xcodeproj" \
-  -target AiAgentSpaces \
+  -project "${XCODEPROJ}" \
+  -scheme "${SCHEME}" \
   -configuration Release \
   -sdk iphoneos \
   -destination 'generic/platform=iOS' \
@@ -56,9 +69,9 @@ xcodebuild \
   CONFIGURATION_BUILD_DIR="${BUILD_DIR}" \
   build
 
-APP_PATH="${BUILD_DIR}/AiAgentSpaces.app"
-if [[ ! -d "${APP_PATH}" ]]; then
-  echo "ERROR: Expected app bundle missing at ${APP_PATH}" >&2
+APP_PATH="$(find "${BUILD_DIR}" -maxdepth 1 -name "*.app" | head -n 1 || true)"
+if [[ -z "${APP_PATH}" || ! -d "${APP_PATH}" ]]; then
+  echo "ERROR: Expected .app bundle missing under ${BUILD_DIR}" >&2
   exit 1
 fi
 
@@ -71,4 +84,5 @@ rm -f "${IPA_OUT}"
   cd "${STAGE_DIR}"
   zip -r -y -9 "${IPA_OUT}" Payload
 )
-echo "==> Unsigned IPA ready: ${IPA_OUT}"
+ls -lh "${IPA_OUT}"
+echo "==> Unsigned Tauri v2 iOS IPA ready: ${IPA_OUT}"

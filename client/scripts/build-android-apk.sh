@@ -1,50 +1,61 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Build Android JNI shared libraries (`libclient_app_android.so` for arm64-v8a and x86_64)
-# via `cargo-ndk`, assemble the debug APK via Gradle Wrapper (`./gradlew assembleDebug`),
-# and verify APK ABIs, AndroidManifest.xml, byte size, SHA-256, and signature status.
+# Build unified Tauri v2 + Web/WASM Android APK (arm64-v8a + x86_64).
+# Uses the single-source-of-truth Japanese Spaces V8 Web UI (`client-app-web`).
 
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 WORKSPACE_ROOT="$(cd -- "${SCRIPT_DIR}/.." && pwd)"
-ANDROID_DIR="${WORKSPACE_ROOT}/android"
-JNILIBS_DIR="${ANDROID_DIR}/app/src/main/jniLibs"
+REPO_ROOT="$(cd -- "${WORKSPACE_ROOT}/.." && pwd)"
+TAURI_DIR="${WORKSPACE_ROOT}/tauri"
 
-export ANDROID_HOME="${ANDROID_HOME:-/home/spark/Android/Sdk}"
-export ANDROID_NDK_HOME="${ANDROID_NDK_HOME:-${ANDROID_HOME}/ndk/30.0.16248370}"
-export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-${WORKSPACE_ROOT}/target}"
-export TMPDIR="${TMPDIR:-${HOME}/.tmp}"
-mkdir -p "${TMPDIR}"
+export ANDROID_HOME="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+if [[ ! -d "${ANDROID_HOME}" && -d "/home/spark/Android/Sdk" ]]; then
+  export ANDROID_HOME="/home/spark/Android/Sdk"
+fi
+if [[ -z "${ANDROID_NDK_HOME:-}" ]]; then
+  export ANDROID_NDK_HOME="${ANDROID_NDK_LATEST_HOME:-$(ls -d "${ANDROID_HOME}"/ndk/* 2>/dev/null | sort -V | tail -n 1 || true)}"
+fi
+export NDK_HOME="${ANDROID_NDK_HOME}"
 
-SKIP_APK=0
-CLEAN_JNILIBS=0
 RELEASE=0
+SKIP_WASM=0
+OUT_APK=""
 
 usage() {
   cat <<EOF
 Usage: $(basename "$0") [OPTIONS]
 
 Options:
-  --skip-apk       Skip Gradle assembleDebug even if Gradle Wrapper is present
-  --release        Assemble signed release APK (assembleRelease) instead of debug
-  --clean-jnilibs  Remove generated .so files after APK assembly and verification
-  -h, --help       Show this help message
+  --release      Build release APK (signs with ANDROID_KEYSTORE_PATH if set)
+  --debug        Build debug APK (default)
+  --skip-wasm    Skip rebuilding client/tauri/dist if index.html already exists
+  --out <path>   Copy final APK to <path>
+  -h, --help     Show this help message
 EOF
 }
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
-    --skip-apk)
-      SKIP_APK=1
-      shift
-      ;;
     --release)
       RELEASE=1
       shift
       ;;
-    --clean-jnilibs)
-      CLEAN_JNILIBS=1
+    --debug)
+      RELEASE=0
       shift
+      ;;
+    --skip-wasm)
+      SKIP_WASM=1
+      shift
+      ;;
+    --out)
+      OUT_APK="${2:-}"
+      if [[ -z "${OUT_APK}" ]]; then
+        echo "[build-android-apk] ERROR: --out requires a file path" >&2
+        exit 2
+      fi
+      shift 2
       ;;
     -h|--help)
       usage
@@ -58,163 +69,165 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
-if ! command -v cargo-ndk >/dev/null 2>&1; then
-  echo "[build-android-apk] ERROR: cargo-ndk is not installed." >&2
+if ! command -v cargo-tauri >/dev/null 2>&1; then
+  echo "[build-android-apk] ERROR: cargo-tauri (tauri-cli v2) is not installed." >&2
+  echo "[build-android-apk] Install with: cargo install --locked tauri-cli --version ^2.0" >&2
   exit 1
 fi
 
-if [[ ! -d "${ANDROID_NDK_HOME}" ]]; then
+if [[ -z "${ANDROID_NDK_HOME}" || ! -d "${ANDROID_NDK_HOME}" ]]; then
   echo "[build-android-apk] ERROR: ANDROID_NDK_HOME not found: ${ANDROID_NDK_HOME}" >&2
   exit 1
 fi
 
-echo "[build-android-apk] Building client-app-android (release) for arm64-v8a and x86_64..."
 echo "[build-android-apk] ANDROID_HOME=${ANDROID_HOME}"
-echo "[build-android-apk] ANDROID_NDK_HOME=${ANDROID_NDK_HOME}"
-echo "[build-android-apk] CARGO_TARGET_DIR=${CARGO_TARGET_DIR}"
+echo "[build-android-apk] NDK_HOME=${NDK_HOME}"
 
-mkdir -p "${JNILIBS_DIR}"
+if [[ "${SKIP_WASM}" -eq 0 || ! -f "${TAURI_DIR}/dist/index.html" ]]; then
+  echo "[build-android-apk] 1. Building Web/WASM UI bundle into client/tauri/dist..."
+  (cd "${REPO_ROOT}" && bash client/scripts/ci-build-tauri-web-dist.sh)
+fi
 
-(
-  cd "${WORKSPACE_ROOT}"
-  cargo ndk \
-    -t arm64-v8a \
-    -t x86_64 \
-    -o android/app/src/main/jniLibs \
-    build --release -p client-app-android
-)
+cd "${TAURI_DIR}"
 
-sha256_of() {
-  local file="$1"
-  if command -v sha256sum >/dev/null 2>&1; then
-    sha256sum "${file}" | awk '{print $1}'
-  elif command -v shasum >/dev/null 2>&1; then
-    shasum -a 256 "${file}" | awk '{print $1}'
-  else
-    echo "unavailable"
+if [[ ! -d "${TAURI_DIR}/gen/android" ]]; then
+  echo "[build-android-apk] 2. Initializing Tauri v2 Android project..."
+  cargo tauri android init --ci
+fi
+
+echo "[build-android-apk] 3. Configuring loopback-only network_security_config & manifest..."
+mkdir -p "${TAURI_DIR}/gen/android/app/src/main/res/xml"
+cat > "${TAURI_DIR}/gen/android/app/src/main/res/xml/network_security_config.xml" <<'XML'
+<?xml version="1.0" encoding="utf-8"?>
+<network-security-config>
+    <base-config cleartextTrafficPermitted="false" />
+    <domain-config cleartextTrafficPermitted="true">
+        <domain includeSubdomains="false">127.0.0.1</domain>
+        <domain includeSubdomains="false">localhost</domain>
+    </domain-config>
+</network-security-config>
+XML
+
+python3 - "${TAURI_DIR}/gen/android/app/src/main/AndroidManifest.xml" <<'PYEOF'
+import re
+import sys
+from pathlib import Path
+
+manifest_path = Path(sys.argv[1])
+text = manifest_path.read_text(encoding="utf-8")
+
+# Remove broad usesCleartextTraffic="true" in favor of loopback-only networkSecurityConfig
+text = re.sub(r'\s+android:usesCleartextTraffic="true"', "", text)
+if 'android:networkSecurityConfig=' not in text:
+    text = text.replace(
+        "<application",
+        '<application\n        android:networkSecurityConfig="@xml/network_security_config"',
+        1,
+    )
+if 'android:windowSoftInputMode=' not in text:
+    text = text.replace(
+        "<activity",
+        '<activity\n            android:windowSoftInputMode="adjustResize"',
+        1,
+    )
+
+manifest_path.write_text(text, encoding="utf-8")
+PYEOF
+
+if [[ -n "${ANDROID_VERSION_NAME:-}" || -n "${ANDROID_VERSION_CODE:-}" ]]; then
+  PROPS_FILE="${TAURI_DIR}/gen/android/app/tauri.properties"
+  python3 - "${PROPS_FILE}" "${ANDROID_VERSION_NAME:-}" "${ANDROID_VERSION_CODE:-}" <<'PYEOF'
+import sys
+from pathlib import Path
+
+props_path = Path(sys.argv[1])
+ver_name = sys.argv[2]
+ver_code = sys.argv[3]
+
+lines = props_path.read_text(encoding="utf-8").splitlines() if props_path.exists() else []
+kv = {}
+for line in lines:
+    if "=" in line and not line.strip().startswith("#"):
+        k, v = line.split("=", 1)
+        kv[k.strip()] = v.strip()
+
+if ver_name:
+    kv["tauri.android.versionName"] = ver_name
+if ver_code:
+    kv["tauri.android.versionCode"] = ver_code
+
+props_path.write_text("".join(f"{k}={v}\n" for k, v in kv.items()), encoding="utf-8")
+PYEOF
+fi
+
+echo "[build-android-apk] 4. Building Tauri v2 Android APK (arm64-v8a + x86_64)..."
+if [[ "${RELEASE}" -eq 1 ]]; then
+  cargo tauri android build --apk --target aarch64 --target x86_64 -- --locked
+  RAW_APK="$(find "${TAURI_DIR}/gen/android/app/build/outputs/apk" -type f -name '*universal*release*.apk' | head -n 1 || true)"
+  if [[ -z "${RAW_APK}" ]]; then
+    RAW_APK="$(find "${TAURI_DIR}/gen/android/app/build/outputs/apk" -type f -name '*release*.apk' | head -n 1 || true)"
   fi
-}
+else
+  cargo tauri android build --apk --debug --target aarch64 --target x86_64 -- --locked
+  RAW_APK="$(find "${TAURI_DIR}/gen/android/app/build/outputs/apk" -type f -name '*universal*debug*.apk' | head -n 1 || true)"
+  if [[ -z "${RAW_APK}" ]]; then
+    RAW_APK="$(find "${TAURI_DIR}/gen/android/app/build/outputs/apk" -type f -name '*debug*.apk' | head -n 1 || true)"
+  fi
+fi
 
-format_mib() {
-  local bytes="$1"
-  awk -v b="${bytes}" 'BEGIN { printf "%.3f MiB (%.1f KiB)", b / 1048576.0, b / 1024.0 }'
-}
+if [[ -z "${RAW_APK}" || ! -f "${RAW_APK}" ]]; then
+  echo "[build-android-apk] ERROR: Built APK not found under gen/android/app/build/outputs/apk" >&2
+  exit 1
+fi
 
-echo "[build-android-apk] Native JNI library artifacts:"
-for abi in arm64-v8a x86_64; do
-  so_path="${JNILIBS_DIR}/${abi}/libclient_app_android.so"
-  if [[ ! -f "${so_path}" ]]; then
-    echo "[build-android-apk] ERROR: Expected JNI artifact missing: ${so_path}" >&2
+FINAL_APK="${RAW_APK}"
+if [[ "${RELEASE}" -eq 1 && -n "${ANDROID_KEYSTORE_PATH:-}" ]]; then
+  echo "[build-android-apk] 5. Aligning & signing release APK..."
+  BUILD_TOOLS_DIR="$(ls -d "${ANDROID_HOME}"/build-tools/* 2>/dev/null | sort -V | tail -n 1 || true)"
+  if [[ -z "${BUILD_TOOLS_DIR}" || ! -x "${BUILD_TOOLS_DIR}/apksigner" ]]; then
+    echo "[build-android-apk] ERROR: Android build-tools (zipalign/apksigner) not found under ${ANDROID_HOME}/build-tools" >&2
     exit 1
   fi
-  raw_bytes="$(wc -c < "${so_path}" | tr -d '[:space:]')"
-  digest="$(sha256_of "${so_path}")"
-  echo "  - ${abi}/libclient_app_android.so : ${raw_bytes} bytes ($(format_mib "${raw_bytes}"))  sha256=${digest}"
-done
+  ALIGNED_APK="${TAURI_DIR}/gen/android/app/build/outputs/apk/app-aligned.apk"
+  SIGNED_APK="${TAURI_DIR}/gen/android/app/build/outputs/apk/app-signed-release.apk"
+  "${BUILD_TOOLS_DIR}/zipalign" -f -p 4 "${RAW_APK}" "${ALIGNED_APK}"
+  "${BUILD_TOOLS_DIR}/apksigner" sign \
+    --ks "${ANDROID_KEYSTORE_PATH}" \
+    --ks-pass "env:ANDROID_KEYSTORE_PASSWORD" \
+    --ks-key-alias "${ANDROID_KEY_ALIAS}" \
+    --key-pass "env:ANDROID_KEY_PASSWORD" \
+    --out "${SIGNED_APK}" \
+    "${ALIGNED_APK}"
+  "${BUILD_TOOLS_DIR}/apksigner" verify "${SIGNED_APK}"
+  rm -f "${ALIGNED_APK}"
+  FINAL_APK="${SIGNED_APK}"
+fi
 
-if [[ "${SKIP_APK}" -eq 0 ]]; then
-  GRADLE_CMD=""
-  if [[ -x "${ANDROID_DIR}/gradlew" ]]; then
-    GRADLE_CMD="${ANDROID_DIR}/gradlew"
-  elif command -v gradle >/dev/null 2>&1; then
-    GRADLE_CMD="$(command -v gradle)"
-  fi
+echo "[build-android-apk] Verifying APK contents..."
+python3 - "${FINAL_APK}" <<'PYEOF'
+import sys
+import zipfile
 
-  if [[ -n "${GRADLE_CMD}" ]]; then
-    # Ensure Gradle JVM has a readable CA truststore when the system JDK cacerts symlink is absent.
-    JAVA_CACERTS="$(dirname "$(dirname "$(readlink -f "$(command -v java)")")")/lib/security/cacerts"
-    if [[ ! -r "${JAVA_CACERTS}" && -r "/etc/ssl/certs/ca-certificates.crt" ]]; then
-      USER_TRUSTSTORE="${TMPDIR}/aiagent-gradle-cacerts.p12"
-      if [[ ! -f "${USER_TRUSTSTORE}" ]]; then
-        python3 - "${USER_TRUSTSTORE}" <<'PYTRUST'
-import os, subprocess, tempfile, sys
-truststore = sys.argv[1]
-java_code = r"""
-import java.io.*;
-import java.security.KeyStore;
-import java.security.cert.Certificate;
-import java.security.cert.CertificateFactory;
-import java.util.Collection;
-public class MakeTrustStore {
-    public static void main(String[] args) throws Exception {
-        KeyStore ks = KeyStore.getInstance("PKCS12");
-        ks.load(null, "changeit".toCharArray());
-        CertificateFactory cf = CertificateFactory.getInstance("X.509");
-        try (InputStream in = new FileInputStream(args[0])) {
-            Collection<? extends Certificate> certs = cf.generateCertificates(in);
-            int i = 0;
-            for (Certificate c : certs) ks.setCertificateEntry("ca-" + (i++), c);
-        }
-        try (OutputStream out = new FileOutputStream(args[1])) {
-            ks.store(out, "changeit".toCharArray());
-        }
-    }
-}
-"""
-with tempfile.TemporaryDirectory() as td:
-    src_path = os.path.join(td, "MakeTrustStore.java")
-    with open(src_path, "w") as f:
-        f.write(java_code)
-    subprocess.run(["javac", src_path], check=True)
-    subprocess.run(["java", "-cp", td, "MakeTrustStore", "/etc/ssl/certs/ca-certificates.crt", truststore], check=True)
-PYTRUST
-      fi
-      export GRADLE_OPTS="${GRADLE_OPTS:-} -Djavax.net.ssl.trustStore=${USER_TRUSTSTORE} -Djavax.net.ssl.trustStorePassword=changeit -Djavax.net.ssl.trustStoreType=PKCS12"
-    fi
-    if [[ "${RELEASE}" -eq 1 ]]; then
-      GRADLE_TASK="assembleRelease"
-      APK_PATH="${ANDROID_DIR}/app/build/outputs/apk/release/app-release.apk"
-    else
-      GRADLE_TASK="assembleDebug"
-      APK_PATH="${ANDROID_DIR}/app/build/outputs/apk/debug/app-debug.apk"
-    fi
-    echo "[build-android-apk] Running Gradle ${GRADLE_TASK} via ${GRADLE_CMD}..."
-    (
-      cd "${ANDROID_DIR}"
-      "${GRADLE_CMD}" --no-daemon "${GRADLE_TASK}"
-    )
-    if [[ ! -f "${APK_PATH}" ]]; then
-      echo "[build-android-apk] ERROR: Expected APK missing: ${APK_PATH}" >&2
-      exit 1
-    fi
-    apk_bytes="$(wc -c < "${APK_PATH}" | tr -d '[:space:]')"
-    apk_sha256="$(sha256_of "${APK_PATH}")"
-    echo "[build-android-apk] Debug APK built: ${APK_PATH}"
-    echo "  - Size   : ${apk_bytes} bytes ($(format_mib "${apk_bytes}"))"
-    echo "  - SHA-256: ${apk_sha256}"
-
-    echo "[build-android-apk] Verifying APK contents (ABIs + AndroidManifest.xml)..."
-    python3 - "${APK_PATH}" <<'PY'
-import sys, zipfile
-apk = sys.argv[1]
+apk_path = sys.argv[1]
 required = [
     "AndroidManifest.xml",
-    "lib/arm64-v8a/libclient_app_android.so",
-    "lib/x86_64/libclient_app_android.so",
+    "lib/arm64-v8a/libaiagent_tauri_lib.so",
+    "lib/x86_64/libaiagent_tauri_lib.so",
 ]
-with zipfile.ZipFile(apk, "r") as zf:
+with zipfile.ZipFile(apk_path, "r") as zf:
     names = set(zf.namelist())
-    missing = [r for r in required if r not in names]
-    if missing:
-        print(f"[build-android-apk] ERROR: APK missing required entries: {missing}", file=sys.stderr)
-        sys.exit(1)
-    for r in required:
-        info = zf.getinfo(r)
-        print(f"  - APK entry OK: {r} ({info.file_size} bytes, compressed {info.compress_size} bytes)")
-PY
+missing = [r for r in required if r not in names]
+if missing:
+    print(f"[build-android-apk] ERROR: APK missing required entries: {missing}", file=sys.stderr)
+    sys.exit(1)
+print(f"[build-android-apk] Verified required APK entries: {required}")
+PYEOF
 
-    APKSIGNER="$(find "${ANDROID_HOME}/build-tools" -maxdepth 2 -name apksigner 2>/dev/null | sort -V | tail -n 1 || true)"
-    if [[ -x "${APKSIGNER}" ]]; then
-      echo "[build-android-apk] Verifying APK signature via apksigner..."
-      "${APKSIGNER}" verify --print-certs "${APK_PATH}"
-    fi
-  else
-    echo "[build-android-apk] ERROR: Neither ${ANDROID_DIR}/gradlew nor system gradle found." >&2
-    exit 1
-  fi
+if [[ -n "${OUT_APK}" ]]; then
+  mkdir -p "$(dirname "${OUT_APK}")"
+  cp "${FINAL_APK}" "${OUT_APK}"
+  FINAL_APK="${OUT_APK}"
 fi
 
-if [[ "${CLEAN_JNILIBS}" -eq 1 ]]; then
-  rm -rf "${JNILIBS_DIR}"
-  echo "[build-android-apk] Cleaned ${JNILIBS_DIR}"
-fi
+ls -lh "${FINAL_APK}"
+echo "[build-android-apk] APK ready: ${FINAL_APK}"

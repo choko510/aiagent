@@ -22,6 +22,20 @@ const READ_TIMEOUT: Duration = Duration::from_secs(15);
 const IDLE_TIMEOUT: Duration = Duration::from_secs(30);
 const UPSTREAM_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 
+fn build_rustls_client_config() -> rustls::ClientConfig {
+    let mut root_store = rustls::RootCertStore::empty();
+    root_store.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+    let mut cfg = rustls::ClientConfig::builder_with_provider(Arc::new(
+        rustls::crypto::aws_lc_rs::default_provider(),
+    ))
+    .with_safe_default_protocol_versions()
+    .expect("supported rustls protocol versions")
+    .with_root_certificates(root_store)
+    .with_no_client_auth();
+    cfg.alpn_protocols = vec![b"http/1.1".to_vec()];
+    cfg
+}
+
 #[derive(Clone)]
 pub struct ProxyState {
     server_url: Arc<RwLock<String>>,
@@ -58,6 +72,7 @@ impl ProxyState {
         let http = reqwest::Client::builder()
             .redirect(reqwest::redirect::Policy::none())
             .connect_timeout(UPSTREAM_CONNECT_TIMEOUT)
+            .tls_backend_preconfigured(build_rustls_client_config())
             .build()
             .expect("reqwest client");
 
@@ -1116,16 +1131,7 @@ async fn handle_ws_tunnel(
         .map_err(|e| e.to_string())?;
 
     if is_tls {
-        let mut root_store = rustls::RootCertStore::empty();
-        root_store.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
-        let tls_config = rustls::ClientConfig::builder_with_provider(Arc::new(
-            rustls::crypto::aws_lc_rs::default_provider(),
-        ))
-        .with_safe_default_protocol_versions()
-        .map_err(|e| e.to_string())?
-        .with_root_certificates(root_store)
-        .with_no_client_auth();
-        let connector = tokio_rustls::TlsConnector::from(Arc::new(tls_config));
+        let connector = tokio_rustls::TlsConnector::from(Arc::new(build_rustls_client_config()));
         let tls_host = host.trim_matches(|c| c == '[' || c == ']').to_string();
         let server_name = rustls_pki_types::ServerName::try_from(tls_host)
             .map_err(|_| format!("Invalid TLS server name: {host}"))?;
