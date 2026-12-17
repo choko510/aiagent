@@ -936,7 +936,10 @@ a:focus-visible {
 }
 
 .v8-main-header {
-  height: 66px;
+  min-height: 66px;
+  flex-wrap: wrap;
+  position: relative;
+  z-index: 4;
   flex-shrink: 0;
   display: flex;
   align-items: center;
@@ -2229,7 +2232,7 @@ a:focus-visible {
     width: calc(100vw - 56px);
   }
   .v8-main-header {
-    height: 56px;
+    min-height: 56px;
     padding: 0 10px;
   }
   .v8-activity-body,
