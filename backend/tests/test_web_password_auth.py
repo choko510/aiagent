@@ -121,7 +121,6 @@ def test_web_setup_and_password_login_api_flow(monkeypatch: pytest.MonkeyPatch) 
 
     app = create_app(db=FakeDB())  # type: ignore[arg-type]
     with TestClient(app) as client:
-
         # 1. Initially needsSetup=True, passwordAuthEnabled=False
         r0 = client.get("/v1/auth/setup-status")
         assert r0.status_code == 200
