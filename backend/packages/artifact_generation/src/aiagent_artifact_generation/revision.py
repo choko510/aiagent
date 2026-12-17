@@ -18,7 +18,7 @@ from .contracts import (
     validate_plan,
 )
 
-_MASK_QUOTED_OR_FORMULA_RE = re.compile(r"「[^」]*」|『[^』]*』|\"[^\"]*\"|\'[^\']*\'|=[A-Za-z0-9_]+\([^)]*\)")
+_MASK_QUOTED_OR_FORMULA_RE = re.compile(r"「[^」]*」|『[^』]*』|\"[^\"]*\"|'[^']*'|=[A-Za-z0-9_]+\([^)]*\)")
 _WS_RUN_RE = re.compile(r"\s+")
 _LONG_PAREN_RE = re.compile(r"（[^）]{12,}）|\([^)]{12,}\)")
 _WS_2PLUS_RE = re.compile(r"\s{2,}")

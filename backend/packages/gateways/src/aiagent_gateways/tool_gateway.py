@@ -991,12 +991,25 @@ class ToolGateway:
         """Release bounded executor resources (browser contexts/loops, HTTP clients, cached contexts)."""
         self._mcp_pending.clear()
         for ex in self.executors.values():
-            close_fn = getattr(ex, "close", None)
+            close_fn = getattr(ex, "close", None) or getattr(ex, "aclose", None)
             if callable(close_fn):
                 try:
                     res = close_fn()
                     if asyncio.iscoroutine(res):
                         _run(res)
+                except Exception:
+                    pass
+
+    async def aclose(self) -> None:
+        """Async shutdown hook that awaits executor `aclose()` / `close()` on the active event loop."""
+        self._mcp_pending.clear()
+        for ex in self.executors.values():
+            close_fn = getattr(ex, "aclose", None) or getattr(ex, "close", None)
+            if callable(close_fn):
+                try:
+                    res = close_fn()
+                    if asyncio.iscoroutine(res):
+                        await res
                 except Exception:
                     pass
 

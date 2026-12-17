@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import contextvars
 import os
+import threading
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Annotated, Any
@@ -64,6 +65,7 @@ SYSTEM_PROMPT = (
 )
 
 _DEEPAGENTS_PROFILE_REGISTERED = False
+_DEEPAGENTS_PROFILE_LOCK = threading.Lock()
 
 
 def _ensure_deepagents_profile() -> None:
@@ -71,18 +73,21 @@ def _ensure_deepagents_profile() -> None:
     global _DEEPAGENTS_PROFILE_REGISTERED
     if _DEEPAGENTS_PROFILE_REGISTERED:
         return
-    from deepagents.profiles.harness.harness_profiles import (
-        GeneralPurposeSubagentProfile,
-        HarnessProfile,
-        register_harness_profile,
-    )
+    with _DEEPAGENTS_PROFILE_LOCK:
+        if _DEEPAGENTS_PROFILE_REGISTERED:
+            return
+        from deepagents.profiles.harness.harness_profiles import (
+            GeneralPurposeSubagentProfile,
+            HarnessProfile,
+            register_harness_profile,
+        )
 
-    # DeepAgents adds a general-purpose subagent that inherits every main-agent tool unless the harness profile
-    # resolved for the model disables it. Profiles are keyed by provider; ours is the model class name.
-    register_harness_profile(
-        "gatewaychatmodel", HarnessProfile(general_purpose_subagent=GeneralPurposeSubagentProfile(enabled=False))
-    )
-    _DEEPAGENTS_PROFILE_REGISTERED = True
+        # DeepAgents adds a general-purpose subagent that inherits every main-agent tool unless the harness profile
+        # resolved for the model disables it. Profiles are keyed by provider; ours is the model class name.
+        register_harness_profile(
+            "gatewaychatmodel", HarnessProfile(general_purpose_subagent=GeneralPurposeSubagentProfile(enabled=False))
+        )
+        _DEEPAGENTS_PROFILE_REGISTERED = True
 
 
 def fault(point: str) -> None:

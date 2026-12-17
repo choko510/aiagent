@@ -10,6 +10,7 @@ import asyncio
 import hmac
 import json
 import os
+import weakref
 from collections.abc import AsyncIterator, Mapping
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
@@ -123,28 +124,42 @@ class HttpMessageExecutor:
 
     @asynccontextmanager
     async def _client(self, permit: str | None) -> AsyncIterator[httpx.AsyncClient]:
+        from .providers import _stateless_cookie_jar
+
         del permit
-        loop_id = id(asyncio.get_running_loop())
-        pool_map: dict[int, httpx.AsyncClient] | None = getattr(self, "_pooled_clients", None)
+        loop = asyncio.get_running_loop()
+        pool_map: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, httpx.AsyncClient] | None = getattr(
+            self, "_pooled_clients", None
+        )
         if pool_map is None:
-            pool_map = {}
+            pool_map = weakref.WeakKeyDictionary()
             self._pooled_clients = pool_map
-        cli = pool_map.get(loop_id)
+        cli = pool_map.get(loop)
         if cli is None or cli.is_closed:
-            pool_map.clear()
+            stale_clients = [c for lp, c in list(pool_map.items()) if lp is not loop]
+            for lp in [lp for lp in list(pool_map.keys()) if lp is not loop]:
+                pool_map.pop(lp, None)
+            for stale_cli in stale_clients:
+                if not stale_cli.is_closed:
+                    try:
+                        await stale_cli.aclose()
+                    except Exception:
+                        pass
             cli = httpx.AsyncClient(
                 proxy=None,
                 timeout=self.timeout_s,
                 trust_env=False,
                 follow_redirects=False,
+                cookies=_stateless_cookie_jar(),
                 limits=httpx.Limits(max_connections=16, max_keepalive_connections=8, keepalive_expiry=60.0),
             )
-            pool_map[loop_id] = cli
-        cli.cookies.clear()
+            pool_map[loop] = cli
         yield cli
 
     async def aclose(self) -> None:
-        pool_map: dict[int, httpx.AsyncClient] | None = getattr(self, "_pooled_clients", None)
+        pool_map: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, httpx.AsyncClient] | None = getattr(
+            self, "_pooled_clients", None
+        )
         if not pool_map:
             return
         clients = list(pool_map.values())

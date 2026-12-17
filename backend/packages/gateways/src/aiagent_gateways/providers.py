@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import http.cookiejar
 import ipaddress
 import json
 import math
@@ -18,6 +19,7 @@ import os
 import re
 import ssl
 import uuid
+import weakref
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
@@ -962,6 +964,22 @@ class FakeModelProvider:
 
 
 # ------------------------------------------------------------------------------------------------ Anthropic
+class _DiscardCookiePolicy(http.cookiejar.DefaultCookiePolicy):
+    """Cookie policy that never stores or sends cookies, keeping pooled AsyncClients strictly stateless."""
+
+    def set_ok(self, cookie: Any, request: Any) -> bool:
+        del cookie, request
+        return False
+
+    def return_ok(self, cookie: Any, request: Any) -> bool:
+        del cookie, request
+        return False
+
+
+def _stateless_cookie_jar() -> http.cookiejar.CookieJar:
+    return http.cookiejar.CookieJar(policy=_DiscardCookiePolicy())
+
+
 class _PooledHttpClientMixin:
     """Reuses a loop-bound keep-alive `httpx.AsyncClient` across requests to avoid per-call TLS handshakes."""
 
@@ -970,9 +988,6 @@ class _PooledHttpClientMixin:
     timeout_s: float
     verify: bool | ssl.SSLContext
 
-    def _init_http_pool(self) -> None:
-        self._pooled_clients: dict[tuple[int, float], httpx.AsyncClient] = {}
-
     @asynccontextmanager
     async def _client(self, *, timeout_s: float | None = None) -> AsyncIterator[httpx.AsyncClient]:
         eff_timeout = self.timeout_s if timeout_s is None else timeout_s
@@ -980,20 +995,26 @@ class _PooledHttpClientMixin:
             async with _egress_http_client(self.proxy, self.proxy_token, eff_timeout, self.verify) as cli:
                 yield cli
             return
-        loop_id = id(asyncio.get_running_loop())
-        key = (loop_id, eff_timeout)
-        pool_map: dict[tuple[int, float], httpx.AsyncClient] | None = getattr(self, "_pooled_clients", None)
+        loop = asyncio.get_running_loop()
+        pool_map: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, httpx.AsyncClient] | None = getattr(
+            self, "_pooled_clients", None
+        )
         if pool_map is None:
-            pool_map = {}
+            pool_map = weakref.WeakKeyDictionary()
             self._pooled_clients = pool_map
-        pooled_cli: httpx.AsyncClient | None = pool_map.get(key)
+        pooled_cli: httpx.AsyncClient | None = pool_map.get(loop)
         if pooled_cli is None or pooled_cli.is_closed:
-            # Drop stale clients from previous event loops (e.g. across asyncio.run calls)
-            for stale_key in [k for k in pool_map if k[0] != loop_id]:
-                pool_map.pop(stale_key, None)
-            pooled_cli = _egress_http_client(self.proxy, self.proxy_token, eff_timeout, self.verify)
-            pool_map[key] = pooled_cli
-        pooled_cli.cookies.clear()
+            stale_clients = [cli for lp, cli in list(pool_map.items()) if lp is not loop]
+            for lp in [lp for lp in list(pool_map.keys()) if lp is not loop]:
+                pool_map.pop(lp, None)
+            for stale_cli in stale_clients:
+                if not stale_cli.is_closed:
+                    try:
+                        await stale_cli.aclose()
+                    except Exception:
+                        pass
+            pooled_cli = _egress_http_client(self.proxy, self.proxy_token, self.timeout_s, self.verify)
+            pool_map[loop] = pooled_cli
         yield pooled_cli
 
     async def aclose(self) -> None:
@@ -1062,8 +1083,9 @@ class AnthropicProvider(_PooledHttpClientMixin):
         models_url = _derive_models_url(self.url, "/v1/models")
         headers = {"x-api-key": self.key.reveal(), "anthropic-version": "2023-06-01"}
         try:
-            async with self._client(timeout_s=min(self.timeout_s, 10.0)) as client:
-                resp = await client.get(models_url, headers=headers)
+            list_timeout = min(self.timeout_s, 10.0)
+            async with self._client(timeout_s=list_timeout) as client:
+                resp = await client.get(models_url, headers=headers, timeout=list_timeout)
                 _raise_for_status(resp, unknown_on_5xx=False)
                 data = resp.json()
         except httpx.TransportError as exc:
@@ -1215,6 +1237,7 @@ def _egress_http_client(
         trust_env=False,
         verify=verify,
         follow_redirects=False,
+        cookies=_stateless_cookie_jar(),
         limits=_HTTP_POOL_LIMITS,
     )
 
@@ -1306,8 +1329,9 @@ class OpenAIProvider(_PooledHttpClientMixin):
         if self.key is not None:
             headers["authorization"] = "Bearer " + self.key.reveal()
         try:
-            async with self._client(timeout_s=min(self.timeout_s, 10.0)) as client:
-                resp = await client.get(models_url, headers=headers)
+            list_timeout = min(self.timeout_s, 10.0)
+            async with self._client(timeout_s=list_timeout) as client:
+                resp = await client.get(models_url, headers=headers, timeout=list_timeout)
                 _raise_for_status(resp, unknown_on_5xx=False)
                 data = resp.json()
         except httpx.TransportError as exc:
@@ -1553,8 +1577,9 @@ class GeminiProvider(_PooledHttpClientMixin):
         models_url = urlunsplit((parts.scheme, parts.netloc, base_path, "", ""))
         headers = {"x-goog-api-key": self.key.reveal()}
         try:
-            async with self._client(timeout_s=min(self.timeout_s, 10.0)) as client:
-                resp = await client.get(models_url, headers=headers)
+            list_timeout = min(self.timeout_s, 10.0)
+            async with self._client(timeout_s=list_timeout) as client:
+                resp = await client.get(models_url, headers=headers, timeout=list_timeout)
                 _raise_for_status(resp, unknown_on_5xx=False)
                 data = resp.json()
         except httpx.TransportError as exc:

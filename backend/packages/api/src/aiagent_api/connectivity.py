@@ -108,7 +108,7 @@ def _parse_trusted_networks_cached(raw: str | None) -> tuple[IPNetwork, ...]:
 
 def _parse_trusted_networks(env: Mapping[str, str] | None = None) -> tuple[IPNetwork, ...]:
     e = env if env is not None else os.environ
-    raw = e.get("AIAGENT_TRUSTED_PROXY_CIDRS") if "AIAGENT_TRUSTED_PROXY_CIDRS" in e else None
+    raw = e["AIAGENT_TRUSTED_PROXY_CIDRS"].strip() if "AIAGENT_TRUSTED_PROXY_CIDRS" in e else None
     return _parse_trusted_networks_cached(raw)
 
 
