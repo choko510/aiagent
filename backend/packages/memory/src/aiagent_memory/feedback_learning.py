@@ -61,7 +61,7 @@ def _iso_or_none(value: Any) -> str | None:
     return s or None
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class FeedbackProvenance:
     tenant_id: str
     user_id: str
@@ -70,7 +70,7 @@ class FeedbackProvenance:
     reason: str = ""
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class FeedbackEntry:
     entry_id: str
     key: str
@@ -88,7 +88,7 @@ class FeedbackEntry:
     revoked_at: str | None = None
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class FeedbackApplication:
     entry_id: str
     key: str

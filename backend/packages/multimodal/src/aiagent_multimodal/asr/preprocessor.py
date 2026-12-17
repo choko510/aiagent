@@ -62,7 +62,7 @@ SUPPORTED_VIDEO_EXTENSIONS: frozenset[str] = frozenset(
 SUPPORTED_MEDIA_EXTENSIONS: frozenset[str] = SUPPORTED_AUDIO_EXTENSIONS | SUPPORTED_VIDEO_EXTENSIONS
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class AudioStreamInfo:
     """Metadata for a single audio stream inside a media container."""
 
@@ -75,7 +75,7 @@ class AudioStreamInfo:
     duration_ms: int | None = None
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class MediaProbeInfo:
     """Container-level media probe summary."""
 

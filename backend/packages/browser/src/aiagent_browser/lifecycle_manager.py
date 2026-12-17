@@ -23,7 +23,7 @@ class BrowserCapacityError(RuntimeError):
     """Raised when max concurrent browser sessions is reached (fail-closed backpressure)."""
 
 
-@dataclass
+@dataclass(slots=True)
 class BrowserInstanceHandle:
     session_id: str
     tenant_id: str
@@ -57,7 +57,7 @@ def _env_int(name: str, default: int, *, minimum: int) -> int:
         return default
 
 
-@dataclass
+@dataclass(slots=True)
 class OnDemandBrowserManager:
     """Tracks on-demand Chromium browser handles with tenant-isolated reuse and safe idle reaping."""
 

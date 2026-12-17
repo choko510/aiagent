@@ -72,7 +72,7 @@ class CapabilityKind(StrEnum):
     FILESYSTEM = "filesystem"
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class SkillFile:
     relative_path: str
     sha256: str
@@ -88,7 +88,7 @@ class SkillFile:
         }
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class SkillSource:
     kind: SourceKind
     origin_uri: str | None = None
@@ -112,7 +112,7 @@ class SkillSource:
         }
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class HarnessCompatibility:
     harness_api: str = "1"
     platforms: tuple[str, ...] = ()
@@ -121,7 +121,7 @@ class HarnessCompatibility:
         return {"harnessApi": self.harness_api, "platforms": list(self.platforms)}
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class SkillDependency:
     skill_name: str
     range: str = "*"
@@ -131,7 +131,7 @@ class SkillDependency:
         return {"skillName": self.skill_name, "range": self.range, "optional": self.optional}
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class Signature:
     alg: str
     signature: str
@@ -141,7 +141,7 @@ class Signature:
         return {"alg": self.alg, "signature": self.signature, "keyId": self.key_id}
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class SkillManifestV1:
     name: str
     version: str
@@ -179,7 +179,7 @@ class SkillManifestV1:
         }
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class SecurityFinding:
     rule_id: str
     severity: Severity
@@ -207,7 +207,7 @@ class SecurityFinding:
         }
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class ScanResult:
     findings: tuple[SecurityFinding, ...]
     engine_version: str
@@ -274,7 +274,7 @@ class SkillRelease:
         }
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class SkillInstallation:
     id: str
     tenant_id: str
@@ -310,7 +310,7 @@ class SkillInstallation:
         }
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class SkillApproval:
     id: str
     tenant_id: str
@@ -333,7 +333,7 @@ class SkillApproval:
     reenable: bool = False
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class OperationReceipt:
     id: str
     tenant_id: str
@@ -358,7 +358,7 @@ class OperationReceipt:
         }
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class DependencyPin:
     """Exact dependency installation snapshot captured when a Run first loads the Skill surface."""
 
@@ -380,7 +380,7 @@ class DependencyPin:
         }
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class RunSkillPin:
     tenant_id: str
     run_id: str
@@ -415,7 +415,7 @@ class RunSkillPin:
         }
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class CatalogEntry:
     skill_id: str
     name: str
@@ -437,7 +437,7 @@ class CatalogEntry:
         }
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class SkillText:
     skill_id: str
     path: str

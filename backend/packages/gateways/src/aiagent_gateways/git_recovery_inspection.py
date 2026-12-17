@@ -28,7 +28,7 @@ class GitRecoveryUnavailable(RuntimeError):
     """Evidence cannot be inspected safely; UNKNOWN must be retained."""
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class GitRecoveryObservation:
     operation_id: str
     attempt_id: str

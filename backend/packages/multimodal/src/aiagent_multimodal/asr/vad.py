@@ -563,7 +563,7 @@ class EnergyVad:
         return 1.0 / (1.0 + math.exp(-z))
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class VadUtterance:
     """A single speech utterance segmented by ``VadSegmenter`` with exact sample offsets."""
 

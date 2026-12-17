@@ -77,7 +77,7 @@ def _uncertain(error: McpError) -> McpError:
     )
 
 
-@dataclass
+@dataclass(slots=True)
 class SdkSession:
     """Plain-data view of one live MCP session. Owns no policy and no registry state."""
 

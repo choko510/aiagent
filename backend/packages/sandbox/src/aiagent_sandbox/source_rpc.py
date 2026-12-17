@@ -95,7 +95,7 @@ class SourceAuthority:
             await asyncio.sleep(min(0.1, self._period / 2))
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class CapturedArtifact:
     """Bounded bytes and receipt obtained from the Supervisor capture context."""
 
@@ -103,7 +103,7 @@ class CapturedArtifact:
     proof: bytes = field(repr=False)
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class ArtifactTransfer:
     artifact: CapturedArtifact
     key: bytes = field(repr=False)
@@ -116,7 +116,7 @@ StagedCallback = Callable[[int], Awaitable[CapturedArtifact | None] | CapturedAr
 Registration = tuple[Callable[[], bool], StagedCallback] | tuple[Callable[[], bool], StagedCallback, bool]
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class SourceSession:
     session_id: str
     execution_id: str

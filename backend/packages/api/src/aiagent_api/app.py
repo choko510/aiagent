@@ -44,7 +44,7 @@ from aiagent_core.migrate import check_compatible
 from aiagent_core.resources import ResourceExhaustedError, ResourceGovernor
 from aiagent_core.step4_gate import capability_snapshot
 from aiagent_development.ntlint_disclosure import disclosure_request_sha256, public_disclosure
-from aiagent_domain import is_uuid7, uuid7
+from aiagent_domain import fast_json_dumps, fast_json_dumps_bytes, is_uuid7, uuid7
 from aiagent_domain.canonical import sha256_bytes
 from aiagent_domain.generated import (
     ApprovalDecisionCommandV1,
@@ -57,7 +57,13 @@ from aiagent_domain.generated import (
 from aiagent_domain.rpcwire import RpcError
 from aiagent_multimodal.pipeline import ParserExecutor
 from fastapi import Depends, FastAPI, Header, HTTPException, Request, Response
-from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, StreamingResponse
+from fastapi.responses import (
+    FileResponse,
+    HTMLResponse,
+    JSONResponse,
+    RedirectResponse,
+    StreamingResponse,
+)
 from pydantic import ValidationError
 
 from aiagent_api.artifact_gen_routes import build_artifact_gen_router
@@ -520,6 +526,13 @@ def _resolve_rust_web_dist_dir(
     return None
 
 
+class _FastJSONResponse(JSONResponse):
+    """Zero-warning orjson-backed JSONResponse (faster than stdlib json.dumps for dict payloads)."""
+
+    def render(self, content: Any) -> bytes:
+        return fast_json_dumps_bytes(content)
+
+
 def create_app(
     db: Database | None = None,
     *,
@@ -835,7 +848,7 @@ def create_app(
             if db is None:
                 state["db"].close()
 
-    app = FastAPI(title="aiagent-md API", version="0.3.0", lifespan=lifespan)
+    app = FastAPI(title="aiagent-md API", version="0.3.0", lifespan=lifespan, default_response_class=_FastJSONResponse)
     from .connectivity import (
         ConnectivityASGIMiddleware,
         build_connectivity_router,
@@ -1840,6 +1853,7 @@ def create_app(
     @app.get("/v1/tasks/{task_id}/events/stream")
     async def stream_task_events(
         task_id: str,
+        request: Request,
         s: S,
         after_offset: int = 0,
         limit: int = 100,
@@ -1888,21 +1902,37 @@ def create_app(
             state_code = initial_state
             batch = initial_events
             polls = 0
-            last_emit = _time.monotonic()
+            idle_polls = 0
+            started = _time.monotonic()
+            max_wall_s = max(1.0, poll_cap * 0.25)
+            last_emit = started
             heartbeat_s = 25.0
             while True:
                 if batch:
+                    idle_polls = 0
                     for ev in batch:
                         cursor = max(cursor, int(ev["offset"]))
-                        yield f"id: {ev['offset']}\nevent: {ev['kind']}\ndata: {json.dumps(ev, ensure_ascii=False)}\n\n"
+                        yield f"id: {ev['offset']}\nevent: {ev['kind']}\ndata: {fast_json_dumps(ev)}\n\n"
                     last_emit = _time.monotonic()
-                elif follow and (_time.monotonic() - last_emit) >= heartbeat_s:
-                    yield ": keepalive\n\n"
-                    last_emit = _time.monotonic()
+                else:
+                    idle_polls += 1
+                    if follow and (_time.monotonic() - last_emit) >= heartbeat_s:
+                        yield ": keepalive\n\n"
+                        last_emit = _time.monotonic()
                 polls += 1
-                if not follow or polls >= poll_cap or state_code in ("SUCCEEDED", "FAILED", "CANCELLED", "EXPIRED"):
+                now = _time.monotonic()
+                if (
+                    not follow
+                    or polls >= poll_cap
+                    or (now - started) >= max_wall_s
+                    or state_code in ("SUCCEEDED", "FAILED", "CANCELLED", "EXPIRED")
+                ):
                     break
-                await asyncio.sleep(0.25)
+                if await request.is_disconnected():
+                    break
+                # Adaptive backoff: 0.25s while active, backing off up to 1.0s when idle to cut DB load.
+                sleep_s = min(1.0, 0.25 * (1 + min(idle_polls, 3)), max(0.05, max_wall_s - (now - started)))
+                await asyncio.sleep(sleep_s)
                 state_code, batch = await asyncio.to_thread(load_events, cursor)
 
         return StreamingResponse(

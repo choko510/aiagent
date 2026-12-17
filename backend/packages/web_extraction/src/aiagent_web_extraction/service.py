@@ -164,7 +164,7 @@ def web_extraction_availability_decision(
     return True, "OK"
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class WebArtifactKeyRing:
     """AES-256-GCM key ring for encrypting web_extraction_artifacts at rest."""
 

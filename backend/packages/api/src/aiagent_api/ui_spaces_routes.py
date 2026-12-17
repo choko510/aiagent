@@ -32,7 +32,7 @@ from aiagent_core import commands
 from aiagent_core.commands import CommandError, Scope
 from aiagent_core.db import Database
 from aiagent_core.logging import redact as redact_secrets
-from aiagent_domain import uuid7
+from aiagent_domain import fast_json_dumps, uuid7
 from aiagent_domain.ui_ir import validate_surface
 from fastapi import APIRouter, Depends, Header, HTTPException, Request
 from fastapi.responses import StreamingResponse
@@ -4658,31 +4658,37 @@ def build_ui_spaces_router(
         async def _sse() -> AsyncIterator[str]:
             snap = initial_snap
             polls = 0
+            idle_polls = 0
             emitted_chunk_ids: set[str] = set()
             emitted_states: dict[str, str] = {}
             emitted_finals: set[str] = set()
             while True:
+                emitted_any = False
                 for d in snap["deltas"]:
                     cid = str(d["chunkId"])
                     if cid in emitted_chunk_ids:
                         continue
                     emitted_chunk_ids.add(cid)
-                    yield f"id: {d['cursor']}\nevent: message.delta\ndata: {json.dumps(d, ensure_ascii=False)}\n\n"
+                    emitted_any = True
+                    yield f"id: {d['cursor']}\nevent: message.delta\ndata: {fast_json_dumps(d)}\n\n"
                 for rid, st_obj in snap["states"].items():
                     if emitted_states.get(rid) != st_obj["state"]:
                         emitted_states[rid] = st_obj["state"]
-                        yield f"event: run.state\ndata: {json.dumps(st_obj, ensure_ascii=False)}\n\n"
+                        emitted_any = True
+                        yield f"event: run.state\ndata: {fast_json_dumps(st_obj)}\n\n"
                 for msg in snap["finals"]:
                     mid = str(msg["id"])
                     if mid not in emitted_finals:
                         emitted_finals.add(mid)
-                        yield f"event: message.final\ndata: {json.dumps({'message': msg}, ensure_ascii=False)}\n\n"
+                        emitted_any = True
+                        yield f"event: message.final\ndata: {fast_json_dumps({'message': msg})}\n\n"
                 polls += 1
                 if not follow or not snap["hasActive"] or polls >= poll_cap:
                     break
                 if await request.is_disconnected():
                     break
-                await asyncio.sleep(0.2)
+                idle_polls = 0 if emitted_any else min(idle_polls + 1, 3)
+                await asyncio.sleep(min(0.8, 0.2 * (1 + idle_polls)))
                 snap = await asyncio.to_thread(_poll_next)
 
         return StreamingResponse(

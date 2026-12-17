@@ -40,7 +40,7 @@ _SECRET_VALUE_RE: Final = re.compile(
 )
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class ActionProposal:
     proposal_id: str
     action: str
@@ -55,7 +55,7 @@ class ActionProposal:
     target_name: str | None = None
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class JevDecision:
     enabled: bool
     accepted_proposals: tuple[ActionProposal, ...]
@@ -63,7 +63,7 @@ class JevDecision:
     budget_spent_micro_usd: int
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class JevTransportManifest:
     """Pinned server-side transport manifest (`JEV-004`)."""
 
@@ -78,7 +78,7 @@ class JevTransportManifest:
     max_response_bytes: int = 65_536
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class LiveSnapshotElement:
     """Single observed interactive element in the current live page snapshot."""
 
@@ -89,7 +89,7 @@ class LiveSnapshotElement:
     is_sensitive_input: bool = False
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class LivePageSnapshot:
     """Bounded read-only live page snapshot owned by BrowserSession."""
 
@@ -128,7 +128,7 @@ class LivePageSnapshot:
         }
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class JevJudgmentRequest:
     """Bounded judgment request schema (`schema_version=1`)."""
 
@@ -145,7 +145,7 @@ class JevJudgmentRequest:
     timeout_s: float = 5.0
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class JevUsageRecord:
     """Tool Ledger usage record for Jev transport invocations (`JEV-012`)."""
 
@@ -161,7 +161,7 @@ class JevUsageRecord:
     error_code: str | None = None
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class JevJudgmentOutcome:
     """Validated non-authoritative judgment result returned to Gateway."""
 

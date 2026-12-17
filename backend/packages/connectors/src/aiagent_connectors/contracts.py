@@ -13,8 +13,6 @@ from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 from aiagent_core import config
 from aiagent_core.logging import redact as redact_core_secrets
 from aiagent_domain.canonical import canonical_json, sha256_hex
-from jsonschema import Draft202012Validator
-from jsonschema.exceptions import SchemaError
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 PROVIDER_ID_RE = re.compile(r"^[a-z][a-z0-9]*(?:[-_][a-z0-9]+)*$")
@@ -240,6 +238,9 @@ def validate_static_json_schema(schema: dict[str, Any], *, where: str) -> None:
     if schema_uri is not None and schema_uri not in ALLOWED_SCHEMA_URIS:
         raise ManifestValidationError("UNKNOWN_SCHEMA", f"{where}: unsupported $schema {schema_uri!r}")
     _check_no_remote_refs(schema, where)
+    from jsonschema import Draft202012Validator
+    from jsonschema.exceptions import SchemaError
+
     try:
         Draft202012Validator.check_schema(schema)
     except SchemaError as exc:

@@ -39,7 +39,7 @@ _SENSITIVE_HEADER_NAMES: frozenset[str] = frozenset(
 )
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class SentinelAuditRecord:
     """Secret-free outbound request audit entry."""
 
@@ -61,7 +61,7 @@ PermitIssuer = Callable[..., Awaitable[str] | str]
 _EMPTY_BODY_SHA256 = hashlib.sha256(b"").hexdigest()
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class SentinelPermitContext:
     """Trusted per-request execution binding carried into Sentinel cc. permit issuance (R17-01)."""
 
@@ -310,7 +310,7 @@ def adapt_sentinel_permit_issuer(
     return None
 
 
-@dataclass
+@dataclass(slots=True)
 class SentinelEgressPolicy:
     """Strict egress enforcement policy for X SDK HTTP traffic."""
 

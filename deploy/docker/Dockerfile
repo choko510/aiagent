@@ -50,6 +50,7 @@ COPY backend/migrations /opt/aiagent/migrations
 ENV PATH=/opt/venv/bin:$PATH \
     PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
+    MALLOC_ARENA_MAX=2 \
     AIAGENT_PROFILE=production \
     AIAGENT_DEPLOYMENT_MODE=docker \
     AIAGENT_MIGRATIONS_DIR=/opt/aiagent/migrations \

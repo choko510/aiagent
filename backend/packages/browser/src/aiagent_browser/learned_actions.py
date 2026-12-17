@@ -256,7 +256,7 @@ def _normalize_url_path(url_or_path: str) -> str:
     return raw if raw.startswith("/") else f"/{raw}"
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class DomFingerprint:
     origin: str
     url_pattern: str
@@ -273,7 +273,7 @@ class DomFingerprint:
         )
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class RecordedBrowserStep:
     step_id: str
     action: str
@@ -464,7 +464,7 @@ def validate_and_sanitize_steps(
     return tuple(sanitized), agg_sec, agg_approval
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class ActionPreconditions:
     origin: str
     url_path_pattern: str = "/"
@@ -492,7 +492,7 @@ class ActionPreconditions:
         )
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class ActionPostcondition:
     expected_url_prefix: str | None = None
     required_text_substrings: tuple[str, ...] = ()
@@ -518,7 +518,7 @@ class ActionPostcondition:
         )
 
 
-@dataclass
+@dataclass(slots=True)
 class LearnedActionRecord:
     """Canonical R11 Learned Browser Action record (LBA-001..014)."""
 
@@ -598,7 +598,7 @@ class LearnedActionRecord:
         )
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class LearnedReplayResult:
     """Structured outcome for R11 validated learned browser action replay (LBA-004..007)."""
 
@@ -884,7 +884,7 @@ def deserialize_pg_row_to_record(row: Any) -> LearnedActionRecord:
     )
 
 
-@dataclass
+@dataclass(slots=True)
 class BrowserRecipe:
     recipe_id: str
     tenant_id: str
@@ -899,7 +899,7 @@ class BrowserRecipe:
     llm_calls_saved: int = 0
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class RunSessionFence:
     run_id: str
     session_id: str
@@ -910,7 +910,7 @@ class RunSessionFence:
     workspace_id: str | None = None
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class ReplayOutcome:
     status: ReplayStatus
     outputs: list[dict[str, Any]] = field(default_factory=list)

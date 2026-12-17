@@ -21,7 +21,7 @@ from .models import Coverage, Identity, ReadError
 from .paths import display_path
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class ProjectionFile:
     path: str
     blob_id: str
@@ -29,7 +29,7 @@ class ProjectionFile:
     size: int
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class ProjectionManifest:
     identity: Identity
     tree: str

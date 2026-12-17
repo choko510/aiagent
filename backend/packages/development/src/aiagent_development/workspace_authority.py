@@ -28,7 +28,7 @@ from .code_intelligence.projection_stream import ProjectionStreamReceipt
 from .contracts import InvalidEvidence, ScopeDenied, StaleReference
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class SnapshotRef:
     id: str
     binding_id: str
@@ -41,7 +41,7 @@ class SnapshotRef:
     hash_strength: str
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class GitCommitBinding:
     id: str
     generation: int
@@ -258,7 +258,7 @@ def _snapshot_ref(row: Row) -> SnapshotRef:
     )
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class PreparedExecution:
     """A DB-bound preparation, not an execution grant or verified Cell receipt."""
 

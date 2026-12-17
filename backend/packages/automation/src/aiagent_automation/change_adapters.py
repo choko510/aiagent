@@ -80,7 +80,7 @@ def redact_source_url(raw_url: str | None) -> str | None:
     return urlunsplit((parts.scheme.lower(), netloc, parts.path or "/", "&".join(safe_pairs), ""))
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class EntityMappingResolution:
     entity_id: str | None
     mapping_revision: str | None

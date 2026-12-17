@@ -14,14 +14,14 @@ from .models import Coverage, Identity, ReadError
 from .paths import display_path, validate_git_path
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class ImpactCandidate:
     path: str
     reasons: tuple[str, ...]
     confidence: str = "HEURISTIC"
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class ImpactAnalysisResult:
     identity: Identity
     changed: tuple[str, ...]

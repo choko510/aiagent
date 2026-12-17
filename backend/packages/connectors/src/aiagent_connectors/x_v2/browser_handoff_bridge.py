@@ -155,7 +155,7 @@ def _is_non_pg_double_error(exc: Exception) -> bool:
     return sqlstate == "42P01" or isinstance(exc, (AttributeError, NotImplementedError, TypeError))
 
 
-@dataclass
+@dataclass(slots=True)
 class HandoffBinding:
     """Single-use binding between an X handoff ticket and a PostgreSQL `agent.browser_sessions` row."""
 
@@ -182,7 +182,7 @@ class HandoffBinding:
     claim_expires_at: str | None = None
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class HandoffClaim:
     """Atomic worker ownership claim acquired on PostgreSQL before handoff verification (R19-02)."""
 

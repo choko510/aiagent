@@ -12,7 +12,7 @@ import json
 import os
 import sys
 from collections.abc import AsyncIterator, Callable, Coroutine, Sequence
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from aiagent_core import config, memory_tombstones, resources
 from aiagent_core.control import Claim
@@ -39,7 +39,9 @@ from .providers import (
 )
 from .router import ModelCatalog, ModelCatalogEntry, ProviderMetadata, Route, RouteRates
 from .sentinel_port import RpcSentinel
-from .tool_gateway import ToolGateway
+
+if TYPE_CHECKING:
+    from .tool_gateway import ToolGateway
 
 
 def build_model_server(
@@ -1400,6 +1402,8 @@ def main_tool() -> None:
 
     ntlint_runtime = configured_ntlint_runtime(db)
     ntlint_service = NtlintDryRunServiceAdapter(ntlint_runtime) if ntlint_runtime is not None else None
+    from .tool_gateway import ToolGateway
+
     gw = ToolGateway(
         db,
         executors_from_env(db=db, sentinel=sentinel),

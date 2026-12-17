@@ -101,7 +101,7 @@ def _derive_models_url(endpoint_url: str, default_path: str = "/v1/models") -> s
     return urlunsplit((parts.scheme, parts.netloc, new_path, "", ""))
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class EmbeddingCapability:
     provider: str
     external_recipient: bool
@@ -109,7 +109,7 @@ class EmbeddingCapability:
     max_input_chars: int = 8000
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class Capability:
     tools: bool
     streaming: bool
@@ -133,7 +133,7 @@ class Capability:
     cost_state: str = "UNKNOWN"
 
 
-@dataclass
+@dataclass(slots=True)
 class ProviderEvent:
     type: str  # text | reasoning | tool_start | tool_args | tool_end | usage | stop
     text: str = ""

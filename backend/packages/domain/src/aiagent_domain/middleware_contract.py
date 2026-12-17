@@ -26,7 +26,7 @@ class MiddlewarePhase(StrEnum):
     ON_RESUME = "on_resume"
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class MiddlewareDecision:
     allow: bool
     middleware_name: str
@@ -34,7 +34,7 @@ class MiddlewareDecision:
     mutations: dict[str, Any] = field(default_factory=dict)
 
 
-@dataclass
+@dataclass(slots=True)
 class MiddlewareContext:
     run_id: str
     tenant_id: str
@@ -83,7 +83,7 @@ class RuntimeHookExtension(Protocol):
     async def on_phase(self, ctx: MiddlewareContext) -> MiddlewareDecision: ...
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class HookRegistration:
     """Declarative registration record binding a RuntimeHookExtension to a MiddlewareChain (R16-07)."""
 

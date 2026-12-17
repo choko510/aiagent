@@ -17,14 +17,14 @@ from .contracts import RegistrySnapshot, ToolEntry, ToolRef, compute_surface_dig
 from .errors import ErrorCode, McpError
 
 
-@dataclass(frozen=True, order=True)
+@dataclass(frozen=True, order=True, slots=True)
 class SnapshotKey:
     tenant_id: str
     owner_user_id: str
     provider_id: str
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class RunScope:
     """The Run admission identity a pin belongs to. It cannot be changed by a later provider pin."""
 
@@ -36,7 +36,7 @@ class RunScope:
     goal_revision: int = 0
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class RunPin:
     run_id: str
     key: SnapshotKey
@@ -52,7 +52,7 @@ class RunPin:
     revoked: bool = False
 
 
-@dataclass
+@dataclass(slots=True)
 class SnapshotStore:
     limits: AdapterLimits
     _current: dict[SnapshotKey, RegistrySnapshot] = field(default_factory=dict)

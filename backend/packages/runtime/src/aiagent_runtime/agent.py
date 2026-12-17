@@ -112,14 +112,14 @@ class GatewayRejected(Exception):
         self.code = code
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class Gateways:
     model: RpcClient
     tool: RpcClient
     sandbox_receipt_reader: Any = None
 
 
-@dataclass
+@dataclass(slots=True)
 class ContextUse:
     """One-shot use of an already committed Context HEAD for the next main inference.
 
@@ -132,7 +132,7 @@ class ContextUse:
     consumed: bool = False
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class RunCtx:
     """Per-run services passed through RunnableConfig (never a module global): several runs share one process."""
 

@@ -209,7 +209,7 @@ class ErasureTombstoneError(PrivacyError):
 # ---------------------------------------------------------------------------
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class PrivacyStoreDescriptor:
     """Authoritative descriptor for a personal-data-bearing store."""
 

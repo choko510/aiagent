@@ -121,7 +121,7 @@ class WatchObservationCollector(Protocol):
     ) -> Mapping[str, Any] | None: ...
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class WatchTickReport:
     slots_claimed: int = 0
     tasks_created: int = 0

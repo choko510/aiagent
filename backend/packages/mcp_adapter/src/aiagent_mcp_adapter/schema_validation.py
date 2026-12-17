@@ -152,7 +152,7 @@ def clone_arguments(arguments: Any, *, max_bytes: int, max_depth: int = MAX_JSON
     return copied
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class CompiledSchema:
     schema: dict[str, Any]
     digest: str

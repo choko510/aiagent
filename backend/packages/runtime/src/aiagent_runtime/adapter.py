@@ -56,7 +56,7 @@ class DerivedStateMismatch(Exception):
     """Framework state disagrees with the aiagent-md Checkpoint HEAD."""
 
 
-@dataclass
+@dataclass(slots=True)
 class SegmentOutcome:
     status: str  # FINAL | AWAITING_APPROVAL | UNKNOWN_EFFECT | REBUILD | FENCEDOUT | STALEGOAL | CANCELLED | PAUSED | REVOKED | BUDGET | ERROR
     text: str | None = None

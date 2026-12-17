@@ -205,7 +205,7 @@ def verify_git_worker_result(key: bytes, envelope: Any, expected: dict[str, Any]
     return result
 
 
-@dataclass
+@dataclass(slots=True)
 class _Session:
     payload: dict[str, Any]
     deadline: float

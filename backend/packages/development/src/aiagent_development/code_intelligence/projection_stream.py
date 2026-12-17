@@ -21,7 +21,7 @@ _MAX_WIRE = 128 * 1024 * 1024
 _MAX_CHUNK = 64 * 1024
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class ProjectionStreamReceipt:
     """Digest and size of the exact complete wire bytes, not an auth receipt."""
 

@@ -20,7 +20,7 @@ from .errors import ErrorCode, McpError
 from .sdk_transport import SdkSession, SdkStreamableHttpTransport
 
 
-@dataclass
+@dataclass(slots=True)
 class SessionManager:
     transport: SdkStreamableHttpTransport
     credentials: CredentialBroker

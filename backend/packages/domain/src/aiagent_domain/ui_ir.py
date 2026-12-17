@@ -322,7 +322,7 @@ class _RejectError(Exception):
         self.message = message
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class ValidationResult:
     """Result returned by surface, theme, and action-intent validators."""
 
@@ -1257,7 +1257,7 @@ def validate_action_intent(raw_or_obj: str | bytes | Mapping[str, Any]) -> Valid
         return ValidationResult(valid=False, reject_code=exc.code, message=exc.message)
 
 
-@dataclass
+@dataclass(slots=True)
 class SurfaceStreamState:
     """Per-surface monotonic revision & sequence state preserving last valid surface on error (CUI-T03)."""
 
@@ -1275,7 +1275,7 @@ class SurfaceStreamState:
         return rev if isinstance(rev, int) else None
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class StreamApplyResult:
     accepted: bool
     surface_id: str
@@ -1347,7 +1347,7 @@ def _apply_patch_ops(base_surface: dict[str, Any], ops: list[Any], new_revision:
     return candidate
 
 
-@dataclass
+@dataclass(slots=True)
 class _QueuedFrame:
     surface_id: str
     seq: int
@@ -1355,7 +1355,7 @@ class _QueuedFrame:
     frame: dict[str, Any]
 
 
-@dataclass
+@dataclass(slots=True)
 class SurfaceUpdateQueue:
     """Bounded coalescing queue & stream revision guard across up to 16 active surfaces."""
 

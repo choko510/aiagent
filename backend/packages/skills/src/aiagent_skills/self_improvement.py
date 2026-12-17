@@ -6,6 +6,7 @@ import difflib
 import hashlib
 import json
 import re
+from collections import deque
 from collections.abc import Awaitable, Callable, Iterable, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
@@ -181,7 +182,7 @@ class SkillGovernanceError(PermissionError):
     """Raised when an AI attempts self-approval, privilege escalation, or unsafe hook recursion."""
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class TaskExperience:
     task_id: str
     tenant_id: str
@@ -192,7 +193,7 @@ class TaskExperience:
     verified_success: bool
 
 
-@dataclass
+@dataclass(slots=True)
 class SkillCandidate:
     candidate_id: str
     name: str
@@ -209,7 +210,7 @@ class SkillCandidate:
     baseline_score: float = 0.0
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class LearningEvaluation:
     candidate_id: str
     learned_quality: float
@@ -346,9 +347,9 @@ class BoundedHookDispatcher:
 
     async def dispatch(self, event_type: str, payload: dict[str, Any]) -> int:
         processed = 0
-        queue: list[tuple[str, dict[str, Any], int, frozenset[str]]] = [(event_type, payload, 0, frozenset())]
+        queue: deque[tuple[str, dict[str, Any], int, frozenset[str]]] = deque([(event_type, payload, 0, frozenset())])
         while queue:
-            ev, data, depth, active_hooks = queue.pop(0)
+            ev, data, depth, active_hooks = queue.popleft()
             if depth > self._max_depth:
                 raise SkillGovernanceError(f"hook recursion depth {depth} exceeds max_depth={self._max_depth}")
             for hook_id, handler in self._hooks.get(ev, []):
@@ -368,7 +369,7 @@ class BoundedHookDispatcher:
 # ---------------------------------------------------------------------------
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class LearningOptInPolicy:
     tenant_id: str
     owner_user_id: str
@@ -383,7 +384,7 @@ class LearningOptInPolicy:
     updated_at: str | None = None
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class VerifiedExperienceRecord:
     tenant_id: str
     experience_id: str
@@ -413,7 +414,7 @@ class VerifiedExperienceRecord:
     created_at: str | None = None
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class DurableSkillCandidate:
     tenant_id: str
     candidate_id: str
@@ -451,7 +452,7 @@ class DurableSkillCandidate:
     updated_at: str | None = None
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class CandidateEvaluationRecord:
     tenant_id: str
     evaluation_id: str

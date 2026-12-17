@@ -178,7 +178,7 @@ def _iter_pcm_chunks(
         yield arr[offset : offset + chunk_samples]
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class AsrJobRecord:
     """Tenant-scoped snapshot of a tracked transcription job."""
 
@@ -196,7 +196,7 @@ class AsrJobRecord:
     segments_so_far: int = 0
 
 
-@dataclass
+@dataclass(slots=True)
 class _MutableJobEntry:
     job_id: str
     tenant_id: str
@@ -1380,7 +1380,7 @@ class TranscriptionService:
         self._io_executor.shutdown(wait=False)
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class FrameAnnotation:
     """Optional visual/frame annotation anchored to a video timestamp."""
 
@@ -1389,7 +1389,7 @@ class FrameAnnotation:
     metadata: dict[str, Any] = field(default_factory=dict)
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class AnnotatedTranscriptSegment:
     """A transcript segment paired with overlapping visual frame annotations."""
 
@@ -1397,7 +1397,7 @@ class AnnotatedTranscriptSegment:
     frame_annotations: tuple[FrameAnnotation, ...] = ()
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class VideoTranscriptionResult:
     """Result of transcribing a video file, gracefully supporting silent/no-audio videos."""
 

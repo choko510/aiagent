@@ -304,7 +304,7 @@ def configured_runtime_mcp_provider(
     return False, mismatch_reason
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class McpRegisteredProvider:
     id: str
     tenant_id: str

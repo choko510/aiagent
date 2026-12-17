@@ -28,7 +28,7 @@ class QueueError(Exception):
     pass
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class Job:
     id: int
     queue: str

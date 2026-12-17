@@ -281,7 +281,7 @@ def evaluate_session_compatibility(
     return "separated_per_provider"
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class MonitoringStopEvent:
     """Notification emitted to monitoring/polling subscribers on auth expiry or revocation."""
 
@@ -298,7 +298,7 @@ class MonitoringStopEvent:
 MonitoringStopCallback = Callable[[MonitoringStopEvent], Any]
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class XHandoffSession:
     """UI-safe Human Browser Handoff ticket (never holds cookies or passwords)."""
 
@@ -605,7 +605,7 @@ class XBrowserHandoffService:
         self._sessions.pop(handoff_id, None)
 
 
-@dataclass
+@dataclass(slots=True)
 class _EncryptedVaultRecord:
     credential_ref: str
     tenant_id: str
@@ -626,7 +626,7 @@ class _EncryptedVaultRecord:
         self.revoked = True
 
 
-@dataclass
+@dataclass(slots=True)
 class _AccountConnectionRecord:
     tenant_id: str
     owner_id: str

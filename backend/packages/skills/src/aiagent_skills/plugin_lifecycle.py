@@ -131,7 +131,7 @@ class PluginPermissionError(PermissionError):
     """Raised when a non-operator attempts to mutate an operator-owned plugin or AI self-approves."""
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class PluginManifest:
     plugin_id: str
     version: str
@@ -186,7 +186,7 @@ class PluginManifest:
         )
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class SecurityFinding:
     code: str
     severity: str  # 'critical' | 'high' | 'medium' | 'low'
@@ -202,7 +202,7 @@ class SecurityFinding:
         }
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class PluginScanReport:
     passed: bool
     content_digest: str
@@ -210,7 +210,7 @@ class PluginScanReport:
     findings: tuple[SecurityFinding, ...]
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class CapabilityDiff:
     from_version: str | None
     to_version: str
@@ -221,7 +221,7 @@ class CapabilityDiff:
     requires_reapproval: bool
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class PluginRecord:
     tenant_id: str
     plugin_id: str
@@ -1473,7 +1473,7 @@ class PostgresPluginStore:
             return _row_to_plugin_record(_row_to_dict(row1, cur1)), _row_to_plugin_record(_row_to_dict(row2, cur2))
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class PublisherKeyRecord:
     """Auditable Owner/Operator-managed publisher trust store key (R16-06 / B-05)."""
 

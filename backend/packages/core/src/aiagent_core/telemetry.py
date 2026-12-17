@@ -199,7 +199,7 @@ def redact_span_attributes(attrs: Mapping[str, Any] | None) -> dict[str, Any]:
     return cleaned
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class SpanContext:
     """W3C Trace Context identifier pair."""
 
@@ -289,14 +289,14 @@ def inject_trace_context(
     return headers
 
 
-@dataclass
+@dataclass(slots=True)
 class SpanEvent:
     name: str
     timestamp_ns: int
     attributes: dict[str, Any] = field(default_factory=dict)
 
 
-@dataclass
+@dataclass(slots=True)
 class CompletedSpan:
     """Immutable snapshot of a finished span ready for OTLP export or inspection."""
 

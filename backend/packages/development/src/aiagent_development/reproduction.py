@@ -20,7 +20,7 @@ _NON_FAILURE_ENV_EXIT_CODES = frozenset({2, 3, 4, 5})
 ReceiptVerifier = Callable[[ExecutionRequest, ExecutionEvidence], bool]
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class ReproductionProof:
     test_id: str
     pre_fix_commit: str

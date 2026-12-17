@@ -116,7 +116,7 @@ class AsrWorkerOnlyParserExecutor:
         return self._parser.parse(inp)
 
 
-@dataclass
+@dataclass(slots=True)
 class Pipeline:
     limits: MmiLimits
     executor: ParserExecutor

@@ -41,7 +41,7 @@ from .paths import safe_relative_path
 # ---------------------------------------------------------------------------
 # DEV-15 (BE-45): Parallel Patch Tournament
 # ---------------------------------------------------------------------------
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class PatchCandidate:
     candidate_id: str
     base_sha: str
@@ -55,7 +55,7 @@ class PatchCandidate:
     cost_micro_usd: int = 0
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class TournamentOutcome:
     base_sha: str
     winner_id: str | None
@@ -485,7 +485,7 @@ class RealPatchTournamentRunner:
 # ---------------------------------------------------------------------------
 # DEV-16 (BE-46): Cross-Repo Development
 # ---------------------------------------------------------------------------
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class RepoChangePlan:
     repo_id: str
     target_version: str
@@ -493,7 +493,7 @@ class RepoChangePlan:
     approved: bool = False
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class CrossRepoIntegrationPlan:
     ordered_repos: tuple[str, ...]
     unapproved_repos: tuple[str, ...]
@@ -717,7 +717,7 @@ MANDATORY_QUALITY_GATES: frozenset[str] = frozenset(
 )
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class ReviewPreference:
     pref_id: str
     repo_id: str
@@ -768,7 +768,7 @@ class ReviewPreferenceLearner:
 # ---------------------------------------------------------------------------
 # DEV-18 (BE-48): Cloud Environment Templates
 # ---------------------------------------------------------------------------
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class CloudEnvTemplate:
     template_id: str
     tenant_id: str
@@ -919,7 +919,7 @@ def _percentile(values: Sequence[float], pct: float) -> float:
     return float(ordered[idx])
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class BenchmarkComparison:
     passed: bool
     baseline_mean_ms: float

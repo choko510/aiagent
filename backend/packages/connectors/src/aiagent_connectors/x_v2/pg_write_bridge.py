@@ -62,7 +62,7 @@ def _as_utc(value: datetime | str) -> datetime:
     return dt.astimezone(UTC) if dt.tzinfo else dt.replace(tzinfo=UTC)
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class XWriteReservation:
     """Result of `verify_and_reserve_write_tx` before external network dispatch."""
 

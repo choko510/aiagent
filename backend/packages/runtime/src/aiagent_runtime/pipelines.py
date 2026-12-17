@@ -60,7 +60,7 @@ _TERMINAL_OR_CANCELLED_RUN_STATUSES = frozenset(
 )
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class PipelineStep:
     step_id: str
     tool_name: str
@@ -71,7 +71,7 @@ class PipelineStep:
     timeout_s: float | None = None
 
 
-@dataclass
+@dataclass(slots=True)
 class PipelineCheckpoint:
     pipeline_id: str
     completed_outputs: dict[str, dict[str, Any]] = field(default_factory=dict)
@@ -81,7 +81,7 @@ class PipelineCheckpoint:
     definition_digest: str = ""
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class PipelineResult:
     pipeline_id: str
     succeeded: bool

@@ -498,7 +498,7 @@ def build_next_action_context(
     return "\n".join(lines), receipt
 
 
-@dataclass
+@dataclass(slots=True)
 class PersistentGoal:
     goal_id: str
     tenant_id: str
@@ -585,7 +585,7 @@ class PersistentGoal:
         )
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class HeartbeatDecision:
     goal_id: str
     action: HeartbeatAction

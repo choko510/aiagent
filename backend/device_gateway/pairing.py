@@ -241,10 +241,13 @@ class PairingService:
     def _scope(conn: psycopg.Connection, tenant: str, owner: str) -> None:
         if not _SAFE_SCOPE_ID_RE.fullmatch(tenant) or not _SAFE_SCOPE_ID_RE.fullmatch(owner):
             raise PairingRejected()
-        conn.execute("SELECT set_config('lock_timeout', '2s', true)")
-        conn.execute("SELECT set_config('statement_timeout', '5s', true)")
-        conn.execute("SELECT set_config('aiagent.tenant_id', %s, true)", (tenant,))
-        conn.execute("SELECT set_config('aiagent.owner_id', %s, true)", (owner,))
+        conn.execute(
+            "SELECT set_config('lock_timeout', '2s', true), "
+            "set_config('statement_timeout', '5s', true), "
+            "set_config('aiagent.tenant_id', %s, true), "
+            "set_config('aiagent.owner_id', %s, true)",
+            (tenant, owner),
+        )
 
     @staticmethod
     def _now(conn: psycopg.Connection) -> int:

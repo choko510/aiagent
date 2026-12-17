@@ -213,7 +213,7 @@ class _UploadState(StrEnum):
     ABORTED = "aborted"
 
 
-@dataclass
+@dataclass(slots=True)
 class _UploadSession:
     upload_id: str
     tenant_id: str
@@ -233,7 +233,7 @@ class _UploadSession:
         return self.state is _UploadState.COMMITTED
 
 
-@dataclass
+@dataclass(slots=True)
 class _WorkerJobEntry:
     job_id: str
     tenant_id: str

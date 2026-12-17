@@ -299,7 +299,7 @@ def _derive_dev_github_pr_binding(safe_args: Any, *, intent_id: str, request_sha
     return expected_path, hashlib.sha256(payload).hexdigest()
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class DestinationPolicy:
     name: str
     scheme: str
@@ -311,7 +311,7 @@ class DestinationPolicy:
     needs_permit: bool = True  # False only for standing destinations such as model providers
 
 
-@dataclass
+@dataclass(slots=True)
 class EgressConfig:
     destinations: dict[str, DestinationPolicy] = field(default_factory=dict)
     static_tokens: dict[str, str] = field(default_factory=dict)  # identity -> token (non-permit identities)

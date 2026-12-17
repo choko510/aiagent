@@ -21,7 +21,7 @@ class TelegramAuthError(PermissionError):
     """Raised when an unpaired chat, invalid signature, or replayed update is received."""
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class PairedChat:
     chat_id: int
     tenant_id: str
@@ -29,7 +29,7 @@ class PairedChat:
     active: bool = True
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class ParsedTelegramCommand:
     update_id: int
     chat_id: int

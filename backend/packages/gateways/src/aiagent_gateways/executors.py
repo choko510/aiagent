@@ -53,7 +53,7 @@ def valid_receipt(value: Any) -> bool:
     )
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class Destination:
     scheme: str
     host: str

@@ -258,7 +258,7 @@ def _collect_browser_ro_paths(workspace_root: Path | None = None) -> tuple[tuple
     return tuple(dict.fromkeys(extra_ro)), pw_dir
 
 
-@dataclass
+@dataclass(slots=True)
 class Limits:
     cpu_s: int = 30
     memory_bytes: int = 512 * 1024 * 1024
@@ -396,7 +396,7 @@ def _prepare_cgroup_v2_delegation(
         return base
 
 
-@dataclass
+@dataclass(slots=True)
 class _BrowserCgroup:
     """Per-cell cgroup v2 resource controller for Browser Cells (R3-04: memory.max, pids.max, cpu.max)."""
 
@@ -481,7 +481,7 @@ def _process_group_rss_bytes(pgid: int) -> int:
     return total
 
 
-@dataclass
+@dataclass(slots=True)
 class Supervisor:
     root: Path
     grant_key: bytes

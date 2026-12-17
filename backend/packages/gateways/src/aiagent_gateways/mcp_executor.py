@@ -47,7 +47,7 @@ from .executors import Destination, ExecutorFailed, ExecutorUnknown
 WriteEffectVerifier = Callable[[ToolEntry, NormalizedResult], bool]
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class McpCallContext:
     effect_key: str
     tool_ref: ToolRef
@@ -60,7 +60,7 @@ class McpCallContext:
     write_contract: Any | None = None
 
 
-@dataclass
+@dataclass(slots=True)
 class McpToolExecutor:
     store: SnapshotStore
     sessions: SessionManager

@@ -42,7 +42,7 @@ _STATUS = re.compile(r"^HTTP/1\.[01] (\d{3})(?: .*)?$")
 _TOKEN = re.compile(r"^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$")
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class EgressTarget:
     scheme: str
     host: str
@@ -61,7 +61,7 @@ class EgressTarget:
         return f"{self.scheme}://{netloc}{self.path_and_query}"
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class EgressRequest:
     method: str
     target: EgressTarget
@@ -76,7 +76,7 @@ class EgressRequest:
         return None
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class EgressResponse:
     status: int
     headers: tuple[tuple[str, str], ...]
@@ -111,7 +111,7 @@ def parse_target(url: str, *, allow_loopback: bool = False) -> EgressTarget:
     return EgressTarget(origin.scheme, origin.host, origin.port, path_and_query)
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class _ProxyAddress:
     host: str
     port: int

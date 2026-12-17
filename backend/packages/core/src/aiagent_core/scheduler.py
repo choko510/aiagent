@@ -81,7 +81,7 @@ def choose(slots: list[datetime], policy: str, max_catchup: int, now: datetime) 
     return slots[-max_catchup:]
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class Fired:
     schedule_id: str
     slot_at: datetime

@@ -31,7 +31,7 @@ from .pg_store import PreviewBroker, PreviewLeaseDetails
 _MAX_STDOUT_BYTES = 131_072
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class DebugReport:
     commit_sha: str
     source_url_redacted: str

@@ -73,7 +73,7 @@ class TombstoneError(RuntimeError):
     pass
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class Tombstone:
     generation: int
     kind: str
@@ -87,7 +87,7 @@ class Tombstone:
     chain_head: str
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class TombstoneSnapshot:
     """Verified external log state; `max_revocation_generation` is the newest revocation.
 

@@ -30,7 +30,7 @@ from collections.abc import AsyncIterator
 from datetime import UTC, datetime
 from hashlib import sha256
 from pathlib import PurePosixPath
-from typing import Any, ClassVar, Literal, Protocol, cast
+from typing import TYPE_CHECKING, Any, ClassVar, Literal, Protocol, cast
 
 from aiagent_browser import BrowserError, browser_live_observe_availability_decision
 from aiagent_core import config, control
@@ -53,7 +53,9 @@ from psycopg.types.json import Jsonb
 
 from .executors import Destination, Executor, ExecutorFailed, ExecutorUnknown, valid_receipt
 from .mcp_authority import RunAdmission
-from .mcp_executor import McpCallContext
+
+if TYPE_CHECKING:
+    from .mcp_executor import McpCallContext
 from .search_router import PostgresSearchBudgetReserver
 
 log = logging.getLogger("aiagent.tool_gateway")
@@ -1161,6 +1163,8 @@ class ToolGateway:
         admission = RunAdmission.from_claim(claim, str(row["workspace_id"]))
         deadline_raw = row.get("deadline_at")
         deadline_epoch_s = deadline_raw.timestamp() if isinstance(deadline_raw, datetime) else None
+        from .mcp_executor import McpCallContext
+
         ctx = McpCallContext(
             effect_key="",
             tool_ref=tool_ref,
@@ -2048,6 +2052,8 @@ class ToolGateway:
             approval_required=bool(entry.approval_required),
             executor="mcp",
         )
+        from .mcp_executor import McpCallContext
+
         context = McpCallContext(
             effect_key="",
             tool_ref=ref_from_entry(entry),
@@ -2894,6 +2900,8 @@ class ToolGateway:
                     effect="FAILED",
                 )
         if mcp_context is not None:
+            from .mcp_executor import McpCallContext
+
             cast(Any, executor).context[effect_key] = McpCallContext(
                 effect_key=effect_key,
                 tool_ref=mcp_context.tool_ref,

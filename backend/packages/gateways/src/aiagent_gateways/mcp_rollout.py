@@ -189,7 +189,7 @@ def _parse_write_allowlist_from_env(env: Mapping[str, str]) -> frozenset[tuple[s
     return frozenset(pairs)
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class McpVaultProductionGateDecision:
     """Fail-closed admission decision for Vault-authenticated read-only MCP in production."""
 
@@ -213,7 +213,7 @@ class McpVaultProductionGateDecision:
         }
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class McpToolSafetyResult:
     """Outcome of static MCP tool safety validation."""
 
@@ -231,7 +231,7 @@ class McpToolSafetyResult:
         }
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class McpWriteRolloutContract:
     """Explicit production rollout contract for a single MCP write tool invocation."""
 
@@ -249,7 +249,7 @@ class McpWriteRolloutContract:
     unknown_state_reconciliation_configured: bool = False
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class McpWriteRolloutDecision:
     """Fail-closed decision for MCP write tool rollout."""
 

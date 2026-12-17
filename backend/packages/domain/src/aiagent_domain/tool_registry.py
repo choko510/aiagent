@@ -23,7 +23,7 @@ class ToolRegistryError(ValueError):
     """Raised when a tool manifest violates schema, contract compatibility, or security invariants."""
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class ToolProviderIdentity:
     provider_id: str
     kind: str
@@ -31,7 +31,7 @@ class ToolProviderIdentity:
     owner_campaign: str
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class ToolContractVersion:
     major: int
     minor: int
@@ -60,7 +60,7 @@ class ToolContractVersion:
         return f"{self.major}.{self.minor}.{self.patch}"
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class ToolManifest:
     tool_key: str
     contract_version: ToolContractVersion

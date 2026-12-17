@@ -38,14 +38,14 @@ class IndexStatus(StrEnum):
     UNAVAILABLE = "UNAVAILABLE"
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class SourceProvenance:
     path: str
     blob_id: str
     digest: str
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class IndexManifest:
     identity: Identity
     tree: str
@@ -59,7 +59,7 @@ class IndexManifest:
     execution_evidence: str | None = None
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class SymbolLocation:
     symbol: str
     path: str
@@ -72,7 +72,7 @@ class SymbolLocation:
     confidence: str = "PRECISE_INDEX_REPORTED"
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class Implementation:
     implementing: str
     implemented: str
@@ -80,7 +80,7 @@ class Implementation:
     confidence: str = "PRECISE_INDEX_REPORTED"
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class ReferenceRelationship:
     source: str
     target: str
@@ -105,7 +105,7 @@ class GraphLimitExceeded(ReadError):
     """The tuple-returning convenience API cannot return a complete result."""
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class SymbolGraph:
     manifest: IndexManifest
     locations: tuple[SymbolLocation, ...]
@@ -319,7 +319,7 @@ class SymbolGraph:
         return self._complete(self.query_related_files(symbol, local_path=local_path, deadline=deadline, limit=limit))
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class LoadResult:
     status: IndexStatus
     graph: SymbolGraph | None
@@ -631,7 +631,7 @@ def fallback_text(
     return result, search(reader, inv, query)
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class NavigationResult:
     index: LoadResult | None
     locations: tuple[SymbolLocation, ...]

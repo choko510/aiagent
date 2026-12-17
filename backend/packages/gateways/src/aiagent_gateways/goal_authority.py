@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from typing import Any
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class PersistentGoalPolicy:
     """Authoritative DB-resolved restrictions for a task/run bound to a Persistent Goal or GoalSpec."""
 

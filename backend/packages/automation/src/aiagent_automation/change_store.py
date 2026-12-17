@@ -190,7 +190,7 @@ def format_change_notification(
     return safe_title, safe_summary[:4000], urls[:16]
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class WatchRegistration:
     tenant_id: str
     watch_id: str

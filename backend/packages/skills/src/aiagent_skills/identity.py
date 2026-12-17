@@ -22,7 +22,7 @@ PUBLISHER_RE = re.compile(r"\A[a-z0-9][a-z0-9._-]{0,63}\Z")
 PROTECTED_BUILTIN_NAMES = frozenset({"nihongo", "price-research"})
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class SkillIdentity:
     source: SourceKind
     slug: str

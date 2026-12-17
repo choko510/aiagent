@@ -342,6 +342,9 @@ class SubprocessArtifactWorker:
             "PYTHONDONTWRITEBYTECODE": "1",
             "PYTHONIOENCODING": "utf-8",
             "MPLCONFIGDIR": str(mpl_dir),
+            "OPENBLAS_NUM_THREADS": "1",
+            "OMP_NUM_THREADS": "1",
+            "MKL_NUM_THREADS": "1",
             "TMPDIR": workdir,
             "TEMP": workdir,
             "TMP": workdir,
@@ -583,6 +586,31 @@ def _apply_posix_rlimits(
         _clamp(resource.RLIMIT_NPROC, max(1, int(pid_limit)))
 
 
+def _preload_format_libs(fmt: ArtifactFormat) -> None:
+    """Preload only the format-specific libraries before RLIMIT_AS/NPROC is enforced in the child worker."""
+    if fmt == "xlsx":
+        import openpyxl  # noqa: F401
+        import xlsxwriter  # noqa: F401
+    elif fmt == "docx":
+        import docx  # noqa: F401
+    elif fmt == "pptx":
+        import pptx  # noqa: F401
+    elif fmt == "pdf":
+        import reportlab  # noqa: F401
+    elif fmt in {"png", "svg"}:
+        import matplotlib
+
+        matplotlib.use("Agg")
+        import matplotlib.pyplot
+
+        if fmt == "png":
+            from PIL import Image
+    elif fmt == "html":
+        import jinja2  # noqa: F401
+    if fmt in {"pdf", "docx", "pptx"}:
+        from PIL import Image  # noqa: F401
+
+
 def _run_child() -> int:
     try:
         raw_req = sys.stdin.buffer.read(40 * 1024 * 1024)
@@ -600,6 +628,7 @@ def _run_child() -> int:
         cwd = Path.cwd().resolve()
         if not out_path.is_relative_to(cwd):
             raise ArtifactGenError("UNSAFE_PATH", "outputPath escaped worker directory")
+        _preload_format_libs(fmt)
         if block_network:
             _block_network_sockets()
         _apply_posix_rlimits(

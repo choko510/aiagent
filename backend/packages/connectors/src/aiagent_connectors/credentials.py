@@ -44,7 +44,7 @@ from .contracts import (
 from .store import ConnectorStore
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class SecretMaterial:
     """In-memory sealed wrapper; repr/str never reveal token, client_secret, or cookie bytes."""
 
@@ -252,7 +252,7 @@ class CredentialVaultCrypto:
             ) from exc
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class RefreshResult:
     ok: bool
     access_token: str = ""
@@ -265,7 +265,7 @@ class RefreshResult:
     pre_send: bool = False
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class OAuthClientConfig:
     """OAuth2 client identity and optional sealed secret; repr never leaks client_secret."""
 

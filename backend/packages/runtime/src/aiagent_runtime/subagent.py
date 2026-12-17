@@ -38,7 +38,7 @@ _HOST_PROFILE_FALLBACK_CAPS: dict[str, int] = {
 }
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class SubagentLimits:
     max_depth: int = 2
     max_concurrent: int = 3
@@ -89,7 +89,7 @@ class SubagentLimits:
         )
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class SubagentSpec:
     subagent_id: str
     role: str
@@ -101,7 +101,7 @@ class SubagentSpec:
     execution_mode: ExecutionMode = ExecutionMode.IN_PROCESS
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class SubagentResult:
     subagent_id: str
     role: str
@@ -115,7 +115,7 @@ class SubagentResult:
 SubagentRunner = Callable[[SubagentSpec], Awaitable[SubagentResult]]
 
 
-@dataclass
+@dataclass(slots=True)
 class AggregatedSubagentOutcome:
     results: list[SubagentResult]
     total_cost_micro_usd: int

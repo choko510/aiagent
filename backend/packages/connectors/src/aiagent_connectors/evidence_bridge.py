@@ -41,7 +41,7 @@ from .contracts import (
 MAX_BOUNDED_RAW_SNIPPET_BYTES = 16_384  # 16 KiB cap for bounded encrypted raw evidence
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class ConnectorEvidenceReceipt:
     observation_id: str
     evidence_id: str

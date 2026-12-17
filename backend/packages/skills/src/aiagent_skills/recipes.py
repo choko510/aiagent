@@ -61,7 +61,7 @@ class RecipeGovernanceError(PermissionError):
     """Raised on AI self-approval, digest mismatch, or revoked recipe execution."""
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class RecipeStepSpec:
     step_id: str
     tool_name: str
@@ -101,7 +101,7 @@ class RecipeStepSpec:
         )
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class AgentRecipeSpec:
     recipe_id: str
     version: int
@@ -116,7 +116,7 @@ class AgentRecipeSpec:
     signature: dict[str, Any] = field(default_factory=dict)
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class ValidatedRecipe:
     spec: AgentRecipeSpec
     topological_order: tuple[str, ...]
@@ -125,7 +125,7 @@ class ValidatedRecipe:
     digest: str
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class RecipeRecord:
     tenant_id: str
     recipe_id: str
@@ -151,7 +151,7 @@ class RecipeRecord:
     updated_at: str | None = None
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class RecipeRunRecord:
     tenant_id: str
     recipe_run_id: str
@@ -770,7 +770,7 @@ class PostgresRecipeStore:
             return _row_to_recipe_run(_row_to_dict(row, cur))
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class RunFenceState:
     """Live fencing snapshot checked before every recipe step (PLG-011)."""
 
@@ -780,7 +780,7 @@ class RunFenceState:
     paused: bool = False
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class StepExecutionOutcome:
     """Normalized result returned by the delegated CAMP-A ToolGateway / pipeline callback."""
 

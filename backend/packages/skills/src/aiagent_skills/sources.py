@@ -111,7 +111,7 @@ class EgressPort(Protocol):
     def fetch_bytes(self, url: str, *, max_bytes: int) -> bytes: ...
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class GitHubLocator:
     owner: str
     repo: str
@@ -119,7 +119,7 @@ class GitHubLocator:
     subdir: str | None
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class ResolvedSource:
     source: SkillSource
     archive: bytes
@@ -206,7 +206,7 @@ class GitHubResolver:
         return ResolvedSource(source=source, archive=archive, publisher_verified=True)
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class ClawHubRelease:
     version: str
     artifact_sha256: str

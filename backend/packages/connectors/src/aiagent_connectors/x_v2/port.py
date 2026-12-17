@@ -53,7 +53,7 @@ class XProviderPort(Protocol):
     async def execute(self, query: XResearchQuery, ctx: XExecutionContext) -> XQueryResult: ...
 
 
-@dataclass
+@dataclass(slots=True)
 class _CircuitState:
     health: XCapabilityHealth = XCapabilityHealth.HEALTHY
     consecutive_failures: int = 0
@@ -140,7 +140,7 @@ class CapabilityCircuitBreaker:
         return out
 
 
-@dataclass
+@dataclass(slots=True)
 class XRateLimitBudget:
     """Per-tenant, per-provider bounded rate-limit and usage tracker."""
 

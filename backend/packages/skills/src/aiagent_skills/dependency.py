@@ -25,7 +25,7 @@ _VERSION_RE = re.compile(
 
 
 @total_ordering
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class Version:
     major: int
     minor: int
@@ -103,7 +103,7 @@ def _partial(value: str) -> tuple[int, int, int]:
     return numbers[0], numbers[1], numbers[2]
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class VersionRange:
     """Comma/space-separated AND comparators with `||` alternatives."""
 
@@ -206,7 +206,7 @@ class VersionRange:
         return version == target
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class DependencyResolution:
     pins: dict[str, str]
     order: tuple[str, ...]
@@ -272,7 +272,7 @@ class DependencyResolver:
         return DependencyResolution(pins, tuple(order), tuple(sorted(optional_missing)), dependency_digest(pins))
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class ExternalAvailability:
     tools: frozenset[str]
     mcp_tools: frozenset[str]

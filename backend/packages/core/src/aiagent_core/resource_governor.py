@@ -34,7 +34,7 @@ class AdmissionAction(StrEnum):
     REJECT_DRAINING = "reject_draining"
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class ResourceLimits:
     max_ram_mb: int = 4096
     ram_high_watermark_pct: float = 85.0
@@ -46,7 +46,7 @@ class ResourceLimits:
     idle_shutdown_seconds: float = 300.0
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class HostTelemetry:
     used_ram_mb: int
     cpu_pct: float
@@ -54,14 +54,14 @@ class HostTelemetry:
     open_fds: int
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class AdmissionDecision:
     allowed: bool
     action: AdmissionAction
     reason: str = ""
 
 
-@dataclass
+@dataclass(slots=True)
 class WorkerHealthState:
     worker_id: str
     last_active_epoch: float

@@ -14,7 +14,7 @@ from typing import Any, Protocol
 from .errors import ErrorCode, McpError
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class Credential:
     """A short-lived credential resolved by the Credential Broker inside the worker.
 
@@ -30,14 +30,14 @@ class Credential:
         return self.value
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class ToolPage:
     raw: Mapping[str, Any]
     tools: tuple[Mapping[str, Any], ...]
     next_cursor: str | None
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class SessionInfo:
     protocol_revision: str
     server_name: str

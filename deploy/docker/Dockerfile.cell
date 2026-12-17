@@ -24,6 +24,7 @@ COPY --from=cell-build /opt/venv /opt/venv
 ENV PATH=/opt/venv/bin:$PATH \
     PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
+    MALLOC_ARENA_MAX=2 \
     PLAYWRIGHT_BROWSERS_PATH=/opt/pw-browsers \
     AIAGENT_DEPLOYMENT_MODE=docker \
     AIAGENT_SANDBOX_CELL_UID=10002 \

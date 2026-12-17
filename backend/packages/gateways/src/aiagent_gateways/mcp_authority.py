@@ -32,7 +32,7 @@ _TERMINAL_RUN_STATES = frozenset(
 _DDL = Path(__file__).with_name("mcp_authority.sql").read_text(encoding="utf-8")
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class RunAdmission:
     tenant_id: str
     owner_user_id: str

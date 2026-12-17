@@ -50,7 +50,7 @@ class RealtimeEventKind(StrEnum):
     SESSION_CLOSED = "session_closed"
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class RealtimeAsrEvent:
     """Event emitted by ``RealtimeAsrSession``.
 

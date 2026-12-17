@@ -142,7 +142,7 @@ class ImmutableSkillBackend:
             raise SkillScopeViolation("Skill file is not valid UTF-8") from None
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class DisclosureSlice:
     text: str
     next_offset: int | None

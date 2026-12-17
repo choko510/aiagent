@@ -1958,7 +1958,7 @@ def _validate_release_inputs(extension_id: str, version: str, package_kind: str,
         _validate_theme_manifest_v2(extension_id, manifest)
 
 
-@dataclass
+@dataclass(slots=True)
 class _WorkspaceV2State:
     config_revision: int = 1
     revocation_epoch: int = 1

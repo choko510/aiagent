@@ -24,7 +24,7 @@ from cryptography.exceptions import InvalidTag
 from .context_keys import KeyRing
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class VerifiedGitPatch:
     artifact_id: str
     parent: str
