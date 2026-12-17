@@ -1239,6 +1239,9 @@ def main_model() -> None:
     if config.profile() == "production" and providers.keys() == {"fake"}:
         providers.pop("fake", None)
         routes.pop("fake-gateway", None)
+        if catalog is not None:
+            catalog.providers_meta.pop("fake", None)
+            catalog.models_meta.pop("fake-gateway", None)
         print(
             "model_gateway: starting without static provider keys (user-managed AI connections mode; FakeModel disabled in production)",
             file=sys.stderr,

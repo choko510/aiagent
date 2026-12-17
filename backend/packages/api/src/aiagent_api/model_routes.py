@@ -59,14 +59,18 @@ def _merge_user_connection_models(
     *,
     tenant_id: str,
     owner_user_id: str | None,
+    workspace_id: str | None = None,
     ai_connection_store: Any,
 ) -> dict[str, Any]:
-    if ai_connection_store is None or not owner_user_id:
+    if ai_connection_store is None or not owner_user_id or not workspace_id:
         return catalog
     selector_fn = getattr(ai_connection_store, "list_models_for_selector", None)
     if not callable(selector_fn):
         return catalog
-    user_models = selector_fn(tenant_id, owner_user_id)
+    try:
+        user_models = selector_fn(tenant_id, owner_user_id, workspace_id)
+    except (KeyError, RuntimeError):
+        return catalog
     if not user_models:
         return catalog
     merged = dict(catalog)
@@ -95,6 +99,7 @@ async def fetch_model_catalog(
     *,
     provider: Any = None,
     owner_user_id: str | None = None,
+    workspace_id: str | None = None,
     ai_connection_store: Any = None,
 ) -> dict[str, Any]:
     if provider is not None:
@@ -120,6 +125,7 @@ async def fetch_model_catalog(
         catalog,
         tenant_id=tenant_id,
         owner_user_id=owner_user_id,
+        workspace_id=workspace_id,
         ai_connection_store=ai_connection_store,
     )
 
@@ -295,6 +301,7 @@ def build_model_router(
             s.tenant_id,
             provider=model_catalog_provider,
             owner_user_id=s.user_id,
+            workspace_id=s.workspace_id,
             ai_connection_store=ai_connection_store,
         )
 

@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use crate::navigation::PrimarySection;
 use client_transport::ai_connections::{
     AiConnectionDto, AiConnectionModelDto, AiProviderDefinitionDto, AiProvidersResponseDto,
-    CliConnectionDto, clear_unused_secrets,
+    CliConnectionDto, clear_unused_secrets, normalize_ui_category,
 };
 use client_ui_model::SettingsSectionId;
 use std::fmt;
@@ -1548,25 +1548,21 @@ impl AiConnectionsState {
             return;
         };
         let keep_current = self.selected_provider_id.as_deref().is_some_and(|pid| {
-            schema
-                .providers
-                .iter()
-                .any(|p| p.provider_id == pid && p.category == self.selected_category)
+            schema.providers.iter().any(|p| {
+                p.provider_id == pid && normalize_ui_category(&p.category) == self.selected_category
+            })
         });
         if !keep_current {
             self.selected_provider_id = schema
                 .providers
                 .iter()
-                .find(|p| p.category == self.selected_category)
+                .find(|p| normalize_ui_category(&p.category) == self.selected_category)
                 .map(|p| p.provider_id.clone());
         }
     }
 
     pub fn select_category(&mut self, category: &str) {
-        let normalized = match category.trim() {
-            "api_key" | "local_ai" | "custom" | "subscription" => category.trim(),
-            _ => "api_key",
-        };
+        let normalized = normalize_ui_category(category);
         if self.selected_category != normalized {
             self.clear_form();
             self.selected_category = normalized.to_owned();
@@ -1635,6 +1631,18 @@ impl AiConnectionsState {
             .find(|c| c.id == connection_id)
             .cloned()
         {
+            if let Some(cat) = self
+                .providers_schema
+                .as_ref()
+                .and_then(|s| {
+                    s.providers
+                        .iter()
+                        .find(|p| p.provider_id == conn.provider_id)
+                })
+                .map(|p| normalize_ui_category(&p.category))
+            {
+                self.selected_category = cat.to_owned();
+            }
             self.selected_provider_id = Some(conn.provider_id.clone());
             self.storage_target =
                 if conn.storage_target == "device_only" && self.device_only_supported {

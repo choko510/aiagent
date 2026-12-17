@@ -3477,6 +3477,128 @@ class PrivacyService:
                         [_scrub_secrets({"record_kind": "notification_digest_queue", **dict(r)}) for r in page],
                     )
 
+        # 18. User-managed AI connections & CLI metadata (pg_ai_connections; encrypted_secret & secret_key_id excluded)
+        if _can_query_table(conn, "agent.ai_connections", "SELECT"):
+            for page in _iter_paged(
+                conn,
+                f"""
+                SELECT tenant_id, id, owner_user_id, workspace_id, display_name,
+                       provider_id, route_kind, storage_target, normalized_endpoint,
+                       auth_mode, secret_generation, default_model, allowed_purposes,
+                       allow_autonomous, allow_metered_fallback, status, last_verified_at,
+                       last_error_code, schema_revision, config_json, created_at,
+                       updated_at, deleted_at
+                FROM agent.ai_connections
+                WHERE tenant_id = %s{art_pred}
+                ORDER BY created_at ASC, id ASC
+                """,
+                (tenant_id, *art_extra),
+                batch_size=batch_size,
+            ):
+                yield "ai_connections", [_scrub_secrets({"record_kind": "ai_connection", **dict(r)}) for r in page]
+
+        if _can_query_table(conn, "agent.ai_connection_models", "SELECT"):
+            if subject_type == "user":
+                acm_sql = """
+                    SELECT tenant_id, connection_id, owner_user_id, provider_id, model_id,
+                           version_id, display_name, source, observed_at, availability,
+                           is_new, changed, deprecated, deprecation_date, replacement_model,
+                           capabilities_json, limits_json, pricing_json, pricing_generation,
+                           manual_overrides_json, conflicts_json, sync_generation, updated_at
+                    FROM agent.ai_connection_models
+                    WHERE tenant_id = %s AND owner_user_id = %s
+                    ORDER BY updated_at ASC, connection_id ASC, model_id ASC
+                """
+                acm_params: tuple[Any, ...] = (tenant_id, subject_id)
+            elif subject_type == "workspace":
+                acm_sql = """
+                    SELECT m.tenant_id, m.connection_id, m.owner_user_id, m.provider_id, m.model_id,
+                           m.version_id, m.display_name, m.source, m.observed_at, m.availability,
+                           m.is_new, m.changed, m.deprecated, m.deprecation_date, m.replacement_model,
+                           m.capabilities_json, m.limits_json, m.pricing_json, m.pricing_generation,
+                           m.manual_overrides_json, m.conflicts_json, m.sync_generation, m.updated_at
+                    FROM agent.ai_connection_models m
+                    WHERE m.tenant_id = %s
+                      AND EXISTS (
+                          SELECT 1 FROM agent.ai_connections ac
+                          WHERE ac.tenant_id = m.tenant_id
+                            AND ac.id = m.connection_id
+                            AND ac.workspace_id = %s
+                      )
+                    ORDER BY m.updated_at ASC, m.connection_id ASC, m.model_id ASC
+                """
+                acm_params = (tenant_id, subject_id)
+            else:
+                acm_sql = """
+                    SELECT tenant_id, connection_id, owner_user_id, provider_id, model_id,
+                           version_id, display_name, source, observed_at, availability,
+                           is_new, changed, deprecated, deprecation_date, replacement_model,
+                           capabilities_json, limits_json, pricing_json, pricing_generation,
+                           manual_overrides_json, conflicts_json, sync_generation, updated_at
+                    FROM agent.ai_connection_models
+                    WHERE tenant_id = %s
+                    ORDER BY updated_at ASC, connection_id ASC, model_id ASC
+                """
+                acm_params = (tenant_id,)
+            for page in _iter_paged(conn, acm_sql, acm_params, batch_size=batch_size):
+                yield (
+                    "ai_connections",
+                    [_scrub_secrets({"record_kind": "ai_connection_model", **dict(r)}) for r in page],
+                )
+
+        if _can_query_table(conn, "agent.ai_local_host_allowlist", "SELECT"):
+            for page in _iter_paged(
+                conn,
+                f"""
+                SELECT tenant_id, id, owner_user_id, workspace_id, scheme, host, port,
+                       path_prefix, allow_unauthenticated_http, approved_at, revoked_at
+                FROM agent.ai_local_host_allowlist
+                WHERE tenant_id = %s{art_pred}
+                ORDER BY approved_at ASC, id ASC
+                """,
+                (tenant_id, *art_extra),
+                batch_size=batch_size,
+            ):
+                yield (
+                    "ai_connections",
+                    [_scrub_secrets({"record_kind": "ai_local_host_allowlist", **dict(r)}) for r in page],
+                )
+
+        if _can_query_table(conn, "agent.ai_cli_connections", "SELECT"):
+            for page in _iter_paged(
+                conn,
+                f"""
+                SELECT tenant_id, id, owner_user_id, workspace_id, cli_kind, server_label,
+                       status, secret_generation, quota_remaining_json, quota_observed_at,
+                       last_verified_at, last_error_code, created_at, updated_at, deleted_at
+                FROM agent.ai_cli_connections
+                WHERE tenant_id = %s{art_pred}
+                ORDER BY created_at ASC, id ASC
+                """,
+                (tenant_id, *art_extra),
+                batch_size=batch_size,
+            ):
+                yield "ai_connections", [_scrub_secrets({"record_kind": "ai_cli_connection", **dict(r)}) for r in page]
+
+        if _can_query_table(conn, "agent.ai_cli_import_tickets", "SELECT"):
+            for page in _iter_paged(
+                conn,
+                f"""
+                SELECT tenant_id, id, owner_user_id, workspace_id, cli_kind, device_id,
+                       server_id, server_label, purpose, target_connection_id,
+                       target_generation, status, expires_at, consumed_at, created_at
+                FROM agent.ai_cli_import_tickets
+                WHERE tenant_id = %s{art_pred}
+                ORDER BY created_at ASC, id ASC
+                """,
+                (tenant_id, *art_extra),
+                batch_size=batch_size,
+            ):
+                yield (
+                    "ai_connections",
+                    [_scrub_secrets({"record_kind": "ai_cli_import_ticket", **dict(r)}) for r in page],
+                )
+
     def execute_dsar_export_job(
         self,
         tenant_id: str,

@@ -79,7 +79,7 @@ class LocalAllowlistRule:
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "scheme", self.scheme.strip().lower())
-        object.__setattr__(self, "host", self.host.strip().lower().strip("[]"))
+        object.__setattr__(self, "host", self.host.strip().lower().strip("[]").rstrip("."))
         prefix = self.path_prefix.strip() or "/"
         if not prefix.startswith("/"):
             prefix = "/" + prefix
@@ -113,8 +113,23 @@ def _is_metadata_ip(ip_obj: IPAddr) -> bool:
     return ip_obj in BLOCKED_METADATA_IPS or ip_obj.is_link_local
 
 
+_IPV6_NAT64_NET = ipaddress.IPv6Network("64:ff9b::/96")
+_IPV6_NAT64_LOCAL_NET = ipaddress.IPv6Network("64:ff9b:1::/48")
+_IPV6_6TO4_NET = ipaddress.IPv6Network("2002::/16")
+_IPV6_TEREDO_NET = ipaddress.IPv6Network("2001::/32")
+
+
 def _is_public_global_ip(ip_obj: IPAddr) -> bool:
     if _is_metadata_ip(ip_obj):
+        return False
+    if isinstance(ip_obj, ipaddress.IPv6Address) and (
+        ip_obj in _IPV6_NAT64_NET
+        or ip_obj in _IPV6_NAT64_LOCAL_NET
+        or ip_obj in _IPV6_6TO4_NET
+        or ip_obj in _IPV6_TEREDO_NET
+        or ip_obj.sixtofour is not None
+        or ip_obj.teredo is not None
+    ):
         return False
     if (
         ip_obj.is_private
@@ -130,6 +145,9 @@ def _is_public_global_ip(ip_obj: IPAddr) -> bool:
 
 def _normalize_path(raw_path: str) -> str:
     path = raw_path.strip()
+    low_path = path.lower()
+    if ".." in path or "%2e" in low_path or "\\" in path or "%5c" in low_path:
+        raise SSRFGuardError("INVALID_PATH", "endpoint path must not contain traversal segments or backslashes")
     while "//" in path:
         path = path.replace("//", "/")
     path = path.rstrip("/")
@@ -159,7 +177,7 @@ def normalize_openai_compat_base_url(url: str) -> str:
         raise SSRFGuardError("USERINFO_FORBIDDEN", "endpoint URL must not contain userinfo")
     if parts.query or parts.fragment:
         raise SSRFGuardError("QUERY_OR_FRAGMENT_FORBIDDEN", "endpoint URL must not contain query or fragment")
-    host = (parts.hostname or "").strip().lower()
+    host = (parts.hostname or "").strip().lower().rstrip(".")
     if not host:
         raise SSRFGuardError("INVALID_URL", "endpoint URL must include a hostname")
     try:
@@ -232,7 +250,7 @@ def validate_openai_compat_endpoint(
     base_url = normalize_openai_compat_base_url(url)
     parts = urlsplit(base_url)
     scheme = parts.scheme.lower()
-    host = (parts.hostname or "").strip().lower()
+    host = (parts.hostname or "").strip().lower().rstrip(".")
     port = parts.port or (443 if scheme == "https" else 80)
     path = parts.path
 

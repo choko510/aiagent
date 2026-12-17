@@ -62,6 +62,8 @@ pub struct CodexTransferOutcome {
 pub struct CodexTransferError {
     pub code: String,
     pub message: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub upstream_status: Option<u16>,
 }
 
 /// Resolves the Codex `auth.json` path strictly from `CODEX_HOME` or `%USERPROFILE%\.codex\auth.json`.
@@ -120,63 +122,92 @@ fn non_empty_str(val: Option<&Value>) -> bool {
         .is_some_and(|s| !s.trim().is_empty())
 }
 
-/// Validates a Codex `auth.json` file on disk without ever exposing its secret contents.
+/// Single-read helper that validates all ancestor paths for symlinks, checks size bounds,
+/// and parses `auth.json` once (eliminating double-read TOCTOU).
+/// Returns `(CodexInspectResult, Option<Value>)` where the parsed JSON is only present when `Ready`.
 #[must_use]
-pub fn inspect_codex_auth_file(path: &Path) -> CodexInspectResult {
-    // Reject symlinked parent directory
-    if let Some(parent) = path.parent()
-        && let Ok(parent_meta) = std::fs::symlink_metadata(parent)
-        && parent_meta.file_type().is_symlink()
-    {
-        return CodexInspectResult::SymlinkRejected;
+pub fn read_and_inspect_codex_auth_file(path: &Path) -> (CodexInspectResult, Option<Value>) {
+    // Walk ALL ancestors (including the file itself) to reject any symlink in the path hierarchy.
+    for ancestor in path.ancestors() {
+        if ancestor.as_os_str().is_empty() {
+            continue;
+        }
+        if let Ok(anc_meta) = std::fs::symlink_metadata(ancestor)
+            && anc_meta.file_type().is_symlink()
+        {
+            return (CodexInspectResult::SymlinkRejected, None);
+        }
     }
 
     let meta = match std::fs::symlink_metadata(path) {
         Ok(m) => m,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
             if config_indicates_os_credential_store(path) {
-                return CodexInspectResult::UnsupportedOsCredentialStore {
-                    guidance: OS_CREDENTIAL_STORE_GUIDANCE.to_owned(),
-                };
+                return (
+                    CodexInspectResult::UnsupportedOsCredentialStore {
+                        guidance: OS_CREDENTIAL_STORE_GUIDANCE.to_owned(),
+                    },
+                    None,
+                );
             }
-            return CodexInspectResult::NotFound;
+            return (CodexInspectResult::NotFound, None);
         }
         Err(err) => {
-            return CodexInspectResult::ReadError {
-                reason: err.kind().to_string(),
-            };
+            return (
+                CodexInspectResult::ReadError {
+                    reason: err.kind().to_string(),
+                },
+                None,
+            );
         }
     };
 
     if meta.file_type().is_symlink() {
-        return CodexInspectResult::SymlinkRejected;
+        return (CodexInspectResult::SymlinkRejected, None);
     }
     if !meta.file_type().is_file() {
-        return CodexInspectResult::ReadError {
-            reason: "not a regular file".to_owned(),
-        };
+        return (
+            CodexInspectResult::ReadError {
+                reason: "not a regular file".to_owned(),
+            },
+            None,
+        );
     }
     if meta.len() > MAX_CODEX_AUTH_FILE_BYTES {
-        return CodexInspectResult::FileTooLarge {
-            max_bytes: MAX_CODEX_AUTH_FILE_BYTES,
-        };
+        return (
+            CodexInspectResult::FileTooLarge {
+                max_bytes: MAX_CODEX_AUTH_FILE_BYTES,
+            },
+            None,
+        );
     }
 
     let raw = match std::fs::read(path) {
         Ok(bytes) => bytes,
         Err(err) => {
-            return CodexInspectResult::ReadError {
-                reason: err.kind().to_string(),
-            };
+            return (
+                CodexInspectResult::ReadError {
+                    reason: err.kind().to_string(),
+                },
+                None,
+            );
         }
     };
+    if raw.len() as u64 > MAX_CODEX_AUTH_FILE_BYTES {
+        return (
+            CodexInspectResult::FileTooLarge {
+                max_bytes: MAX_CODEX_AUTH_FILE_BYTES,
+            },
+            None,
+        );
+    }
 
     let parsed: Value = match serde_json::from_slice(&raw) {
         Ok(v) => v,
-        Err(_) => return CodexInspectResult::InvalidJson,
+        Err(_) => return (CodexInspectResult::InvalidJson, None),
     };
     let Some(obj) = parsed.as_object() else {
-        return CodexInspectResult::InvalidJson;
+        return (CodexInspectResult::InvalidJson, None);
     };
 
     let has_api_key = non_empty_str(obj.get("OPENAI_API_KEY"))
@@ -198,17 +229,17 @@ pub fn inspect_codex_auth_file(path: &Path) -> CodexInspectResult {
         .map(|s| s.trim().to_ascii_lowercase());
 
     if has_api_key && has_chatgpt_tokens {
-        return CodexInspectResult::UnsupportedMixedFormat;
+        return (CodexInspectResult::UnsupportedMixedFormat, None);
     }
     if has_api_key || matches!(auth_mode.as_deref(), Some("api_key" | "apikey")) {
-        return CodexInspectResult::UnsupportedApiKeyFormat;
+        return (CodexInspectResult::UnsupportedApiKeyFormat, None);
     }
 
     if has_chatgpt_tokens {
         if let Some(ref mode) = auth_mode
             && mode != "chatgpt"
         {
-            return CodexInspectResult::UnsupportedUnknownFormat;
+            return (CodexInspectResult::UnsupportedUnknownFormat, None);
         }
         // Only non-secret hint metadata (never tokens)
         let account_hint = obj
@@ -217,19 +248,53 @@ pub fn inspect_codex_auth_file(path: &Path) -> CodexInspectResult {
             .and_then(Value::as_str)
             .map(|s| s.trim().to_owned())
             .filter(|s| !s.is_empty());
-        return CodexInspectResult::Ready {
-            path_display: path.display().to_string(),
-            account_hint,
-        };
+        return (
+            CodexInspectResult::Ready {
+                path_display: path.display().to_string(),
+                account_hint,
+            },
+            Some(parsed),
+        );
     }
 
     if config_indicates_os_credential_store(path) {
-        return CodexInspectResult::UnsupportedOsCredentialStore {
-            guidance: OS_CREDENTIAL_STORE_GUIDANCE.to_owned(),
-        };
+        return (
+            CodexInspectResult::UnsupportedOsCredentialStore {
+                guidance: OS_CREDENTIAL_STORE_GUIDANCE.to_owned(),
+            },
+            None,
+        );
     }
 
-    CodexInspectResult::UnsupportedUnknownFormat
+    (CodexInspectResult::UnsupportedUnknownFormat, None)
+}
+
+/// Validates a Codex `auth.json` file on disk without ever exposing its secret contents.
+#[must_use]
+pub fn inspect_codex_auth_file(path: &Path) -> CodexInspectResult {
+    read_and_inspect_codex_auth_file(path).0
+}
+
+/// Builds the exact JSON envelope required by backend `PUT /v1/cli-connections/imports/{ticket_id}`:
+/// `{ "deviceId": ..., "serverId": ..., "targetGeneration": ..., "authJson": <parsed json> }`.
+#[must_use]
+pub fn build_codex_transfer_envelope(
+    device_id: &str,
+    server_id: &str,
+    target_generation: Option<u64>,
+    auth_json: Value,
+) -> Value {
+    let mut map = serde_json::Map::new();
+    map.insert("deviceId".to_owned(), Value::String(device_id.to_owned()));
+    map.insert("serverId".to_owned(), Value::String(server_id.to_owned()));
+    if let Some(generation) = target_generation {
+        map.insert(
+            "targetGeneration".to_owned(),
+            Value::Number(generation.into()),
+        );
+    }
+    map.insert("authJson".to_owned(), auth_json);
+    Value::Object(map)
 }
 
 /// Validates a transfer ticket ID segment to prevent path traversal or query injection.
@@ -245,50 +310,64 @@ pub fn validate_ticket_id(ticket_id: &str) -> Result<&str, CodexTransferError> {
         return Err(CodexTransferError {
             code: "invalid_ticket_id".to_owned(),
             message: "インポートチケット ID が不正です。".to_owned(),
+            upstream_status: None,
         });
     }
     Ok(trimmed)
 }
 
-/// Reads the validated Codex `auth.json` file directly in Rust and sends it via
-/// `PUT <upstream_origin>/v1/cli-connections/imports/<ticket_id>` over verified TLS
-/// with redirects disabled. NEVER deletes the local file and NEVER returns or logs secrets.
+/// Reads and validates Codex `auth.json` in a single read directly in Rust and sends the
+/// backend JSON envelope via `PUT <upstream_origin>/v1/cli-connections/imports/<ticket_id>`
+/// over verified TLS with redirects disabled. NEVER deletes the local file and NEVER returns or logs secrets.
+#[allow(clippy::too_many_arguments)]
 pub async fn transfer_codex_auth_direct(
     http: &reqwest::Client,
     upstream_origin: &str,
     ticket_id: &str,
+    device_id: &str,
+    server_id: &str,
+    target_generation: Option<u64>,
     caller_headers: &[(String, String)],
     auth_path: &Path,
 ) -> Result<CodexTransferOutcome, CodexTransferError> {
     let valid_ticket = validate_ticket_id(ticket_id)?;
+    let valid_device = device_id.trim();
+    let valid_server = server_id.trim();
+    if valid_device.is_empty() || valid_server.is_empty() {
+        return Err(CodexTransferError {
+            code: "missing_transfer_metadata".to_owned(),
+            message: "deviceId および serverId は必須です。".to_owned(),
+            upstream_status: None,
+        });
+    }
 
-    match inspect_codex_auth_file(auth_path) {
-        CodexInspectResult::Ready { .. } => {}
-        other => {
+    let (inspect_result, parsed_auth) = read_and_inspect_codex_auth_file(auth_path);
+    let auth_json = match (inspect_result, parsed_auth) {
+        (CodexInspectResult::Ready { .. }, Some(val)) => val,
+        (other, _) => {
             return Err(CodexTransferError {
                 code: "inspect_failed".to_owned(),
                 message: format!("認証ファイルの検証に失敗しました: {other:?}"),
+                upstream_status: None,
             });
         }
-    }
+    };
 
-    let raw_bytes = std::fs::read(auth_path).map_err(|err| CodexTransferError {
-        code: "read_failed".to_owned(),
-        message: format!("認証ファイルの読み込みに失敗しました: {}", err.kind()),
+    let envelope =
+        build_codex_transfer_envelope(valid_device, valid_server, target_generation, auth_json);
+    let body_bytes = serde_json::to_vec(&envelope).map_err(|_| CodexTransferError {
+        code: "serialize_failed".to_owned(),
+        message: "転送ペイロードの構築に失敗しました。".to_owned(),
+        upstream_status: None,
     })?;
-    if raw_bytes.len() as u64 > MAX_CODEX_AUTH_FILE_BYTES {
-        return Err(CodexTransferError {
-            code: "file_too_large".to_owned(),
-            message: "認証ファイルサイズが上限 (256 KiB) を超えています。".to_owned(),
-        });
-    }
 
     let base = upstream_origin.trim().trim_end_matches('/');
     let target_url = format!("{base}/v1/cli-connections/imports/{valid_ticket}");
     let mut req = http
         .put(&target_url)
         .header("content-type", "application/json")
-        .body(raw_bytes);
+        .header("Origin", base)
+        .body(body_bytes);
 
     // Forward only safe session authentication headers from the caller
     for (k, v) in caller_headers {
@@ -303,6 +382,7 @@ pub async fn transfer_codex_auth_direct(
     let resp = req.send().await.map_err(|_| CodexTransferError {
         code: "upstream_network_error".to_owned(),
         message: "サーバーへの転送に失敗しました（TLS またはネットワークエラー）。".to_owned(),
+        upstream_status: Some(502),
     })?;
 
     let status = resp.status().as_u16();
@@ -310,6 +390,7 @@ pub async fn transfer_codex_auth_direct(
         return Err(CodexTransferError {
             code: format!("upstream_http_{status}"),
             message: format!("サーバーが転送を拒否しました (HTTP {status})。"),
+            upstream_status: Some(status),
         });
     }
 
@@ -478,6 +559,62 @@ mod tests {
         symlink(&real_subdir, &link_dir).unwrap();
         assert_eq!(
             inspect_codex_auth_file(&link_dir.join("auth.json")),
+            CodexInspectResult::SymlinkRejected
+        );
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn single_read_produces_exact_transfer_envelope_with_parsed_auth_json() {
+        let dir = unique_temp_dir("envelope_ok");
+        let auth = dir.join("auth.json");
+        fs::write(
+            &auth,
+            r#"{
+                "auth_mode": "chatgpt",
+                "tokens": {
+                    "access_token": "tok-access-123",
+                    "refresh_token": "tok-refresh-456"
+                }
+            }"#,
+        )
+        .unwrap();
+
+        let (inspect, parsed_opt) = read_and_inspect_codex_auth_file(&auth);
+        assert!(matches!(inspect, CodexInspectResult::Ready { .. }));
+        let parsed = parsed_opt.expect("parsed auth json");
+        let env = build_codex_transfer_envelope("win-dev-1", "srv-main", Some(2), parsed);
+        assert_eq!(env["deviceId"], "win-dev-1");
+        assert_eq!(env["serverId"], "srv-main");
+        assert_eq!(env["targetGeneration"], 2);
+        assert_eq!(env["authJson"]["auth_mode"], "chatgpt");
+        assert_eq!(env["authJson"]["tokens"]["access_token"], "tok-access-123");
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn rejects_symlink_on_any_ancestor_directory() {
+        use std::os::unix::fs::symlink;
+
+        let dir = unique_temp_dir("ancestor_symlink");
+        let real_root = dir.join("real_root");
+        let nested = real_root.join("level1").join("level2");
+        fs::create_dir_all(&nested).unwrap();
+        fs::write(
+            nested.join("auth.json"),
+            r#"{"tokens":{"access_token":"tok"}}"#,
+        )
+        .unwrap();
+
+        let link_root = dir.join("link_root");
+        symlink(&real_root, &link_root).unwrap();
+        let target_via_grandparent_symlink =
+            link_root.join("level1").join("level2").join("auth.json");
+        assert_eq!(
+            inspect_codex_auth_file(&target_via_grandparent_symlink),
             CodexInspectResult::SymlinkRejected
         );
 

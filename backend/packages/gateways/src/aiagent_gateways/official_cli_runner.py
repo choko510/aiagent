@@ -298,7 +298,54 @@ def _parse_jsonl_events(lines: list[str], *, secrets: list[str]) -> list[CliEven
     return events
 
 
-def _build_scrubbed_env(isolated_dir: Path, *, tools_disabled: bool) -> dict[str, str]:
+def _normalize_allowed_scope(allowed_scope: Any) -> str:
+    if isinstance(allowed_scope, str):
+        cleaned = allowed_scope.strip()
+        if not cleaned:
+            raise ValueError("ALLOWED_SCOPE_REQUIRED")
+        return cleaned
+    if isinstance(allowed_scope, (list, tuple)):
+        items = [str(x).strip() for x in allowed_scope if isinstance(x, str) and x.strip()]
+        if not items:
+            raise ValueError("ALLOWED_SCOPE_REQUIRED")
+        return json.dumps(items, separators=(",", ":"))
+    if isinstance(allowed_scope, Mapping):
+        if not allowed_scope:
+            raise ValueError("ALLOWED_SCOPE_REQUIRED")
+        return json.dumps(dict(allowed_scope), sort_keys=True, separators=(",", ":"))
+    raise ValueError("ALLOWED_SCOPE_REQUIRED")
+
+
+def _read_auth_file_no_symlink(auth_file: Path) -> bytes | None:
+    if not auth_file.exists() or auth_file.is_symlink():
+        return None
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+    try:
+        fd = os.open(str(auth_file), flags)
+    except OSError:
+        return None
+    try:
+        chunks: list[bytes] = []
+        total = 0
+        while True:
+            chunk = os.read(fd, 65536)
+            if not chunk:
+                break
+            total += len(chunk)
+            if total > MAX_CODEX_AUTH_BYTES + 1:
+                return None
+            chunks.append(chunk)
+        return b"".join(chunks)
+    finally:
+        os.close(fd)
+
+
+def _build_scrubbed_env(
+    isolated_dir: Path,
+    *,
+    tools_disabled: bool,
+    allowed_scope: str | None = None,
+) -> dict[str, str]:
     safe_path = os.environ.get("PATH", "/usr/local/bin:/usr/bin:/bin")
     env: dict[str, str] = {
         "PATH": safe_path,
@@ -310,6 +357,8 @@ def _build_scrubbed_env(isolated_dir: Path, *, tools_disabled: bool) -> dict[str
         "LANG": "C.UTF-8",
         "AIAGENT_CLI_TOOLS_DISABLED": "1" if tools_disabled else "0",
     }
+    if allowed_scope is not None:
+        env["AIAGENT_CLI_ALLOWED_SCOPE"] = allowed_scope
     return env
 
 
@@ -401,6 +450,8 @@ class OfficialCodexRunner:
         timeout_s: float = 300.0,
         require_isolation: bool = False,
         extra_args: list[str] | None = None,
+        allowed_scope: Any = None,
+        on_reconnect_required: Callable[[str], None] | None = None,
     ) -> CodexRunResult:
         """Run a delegated Codex CLI task with concurrency=1 per connection and isolated auth.json."""
         aad = {
@@ -430,9 +481,13 @@ class OfficialCodexRunner:
                 sub_p.mkdir(exist_ok=True)
                 os.chmod(sub_p, 0o700)
 
+            normalized_scope = _normalize_allowed_scope(allowed_scope) if allowed_scope is not None else None
             auth_file = run_dir / "auth.json"
             original_bytes = auth_plaintext.encode("utf-8")
-            fd = os.open(str(auth_file), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            if auth_file.is_symlink():
+                raise IsolationCheckError("AUTH_SYMLINK_DETECTED", "refusing to overwrite symlinked auth.json")
+            open_flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0)
+            fd = os.open(str(auth_file), open_flags, 0o600)
             try:
                 os.write(fd, original_bytes)
             finally:
@@ -440,7 +495,7 @@ class OfficialCodexRunner:
             os.chmod(auth_file, 0o600)
 
             try:
-                tool_env = _build_scrubbed_env(run_dir, tools_disabled=False)
+                tool_env = _build_scrubbed_env(run_dir, tools_disabled=False, allowed_scope=normalized_scope)
                 isolated = self._isolation_checker(auth_file, tool_env)
                 tools_disabled = False
                 if not isolated:
@@ -450,7 +505,7 @@ class OfficialCodexRunner:
                             "refusing Codex CLI execution because auth file isolation could not be verified",
                         )
                     tools_disabled = True
-                    tool_env = _build_scrubbed_env(run_dir, tools_disabled=True)
+                    tool_env = _build_scrubbed_env(run_dir, tools_disabled=True, allowed_scope=normalized_scope)
 
                 cmd = [self._codex_binary, "exec", "--json"]
                 if tools_disabled:
@@ -462,12 +517,17 @@ class OfficialCodexRunner:
                 try:
                     outcome = await self._subprocess_runner(cmd, tool_env, run_dir, timeout_s)
                 except asyncio.CancelledError:
-                    # On cancel, never restore old generation; check if auth file mutated.
-                    mutated = auth_file.exists() and auth_file.read_bytes() != original_bytes
-                    del mutated
+                    # On cancel, never restore old generation; notify caller if auth file was mutated/replaced.
+                    current_bytes = _read_auth_file_no_symlink(auth_file)
+                    mutated = current_bytes is None or current_bytes != original_bytes
+                    if mutated and on_reconnect_required is not None:
+                        on_reconnect_required(connection_id)
                     raise
                 except TimeoutError:
-                    mutated = auth_file.exists() and auth_file.read_bytes() != original_bytes
+                    current_bytes = _read_auth_file_no_symlink(auth_file)
+                    mutated = current_bytes is None or current_bytes != original_bytes
+                    if mutated and on_reconnect_required is not None:
+                        on_reconnect_required(connection_id)
                     return CodexRunResult(
                         status="cancelled",
                         events=[CliEvent(type="cancelled", payload={"reason": "timeout"})],
@@ -489,9 +549,17 @@ class OfficialCodexRunner:
                 )
 
                 if outcome.exit_code == 0:
-                    # Clean exit: seal updated auth.json into next generation.
+                    # Clean exit: refuse symlinked auth.json and seal updated auth.json into next generation.
+                    if auth_file.is_symlink():
+                        if on_reconnect_required is not None:
+                            on_reconnect_required(connection_id)
+                        raise IsolationCheckError(
+                            "AUTH_SYMLINK_DETECTED",
+                            "refusing to read symlinked auth.json after CLI execution",
+                        )
                     next_gen = generation + 1
-                    updated_bytes = auth_file.read_bytes() if auth_file.exists() else original_bytes
+                    read_bytes = _read_auth_file_no_symlink(auth_file)
+                    updated_bytes = read_bytes if read_bytes is not None else original_bytes
                     validate_codex_auth_json(updated_bytes)
                     next_aad = {**aad, "generation": next_gen}
                     ct, kid = self._crypto.seal(updated_bytes.decode("utf-8"), aad=next_aad)
@@ -507,7 +575,8 @@ class OfficialCodexRunner:
                     )
 
                 # Abnormal exit: NEVER restore old generation; mark reconnect_required if auth state is unknown/mutated.
-                mutated_or_missing = (not auth_file.exists()) or (auth_file.read_bytes() != original_bytes)
+                current_bytes = _read_auth_file_no_symlink(auth_file)
+                mutated_or_missing = (current_bytes is None) or (current_bytes != original_bytes)
                 decision = classify_cli_failure(
                     exit_code=outcome.exit_code,
                     error_code=outcome.error_code,

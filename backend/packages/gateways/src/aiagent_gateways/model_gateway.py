@@ -492,6 +492,81 @@ class ModelGateway:
         self._attempt_routes: dict[str, Route] = {}
         self._cost_ledger_meta: dict[str, dict[str, Any]] = {}
 
+    def resolve_user_connection_provider(
+        self,
+        *,
+        connection_id: str,
+        provider_id: str,
+        route_kind: str,
+        api_key: config.Secret | None = None,
+        normalized_endpoint: str | None = None,
+        model: str | None = None,
+        model_prefix: str = "",
+        is_local: bool = False,
+        timeout_s: float = 120.0,
+        acompletion_fn: Callable[..., Awaitable[Any]] | None = None,
+        extra_headers: dict[str, str] | None = None,
+    ) -> tuple[Any, Route]:
+        """Lazily instantiate a per-connection provider (LiteLLM or OpenAI-compatible) without importing litellm."""
+        if route_kind == "litellm":
+            if api_key is None:
+                raise ValueError("API_KEY_REQUIRED")
+            from .litellm_provider import LiteLLMProvider
+
+            provider: Any = LiteLLMProvider(
+                provider_id=provider_id,
+                api_key=api_key,
+                model_prefix=model_prefix,
+                timeout_s=timeout_s,
+                acompletion_fn=acompletion_fn,
+            )
+        elif route_kind in ("openai_compatible", "native"):
+            from .providers import OpenAIProvider
+
+            chat_url: str | None = None
+            if normalized_endpoint:
+                ep = normalized_endpoint.rstrip("/")
+                chat_url = ep if ep.endswith("/chat/completions") else f"{ep}/chat/completions"
+            provider = OpenAIProvider(
+                key=api_key,
+                proxy=None,
+                url=chat_url,
+                provider_name=provider_id,
+                external_recipient=not is_local,
+                timeout_s=timeout_s,
+                extra_headers=extra_headers,
+            )
+        else:
+            raise ValueError(f"unsupported user connection route_kind {route_kind!r}")
+
+        route = Route(
+            provider=f"conn:{connection_id}",
+            provider_model=(model or provider_id),
+        )
+        return provider, route
+
+    def select_connection_routes(
+        self,
+        usable_routes: list[Route],
+        *,
+        connection_id: str | None = None,
+    ) -> list[Route]:
+        """Order routes using per-connection RouteBreaker isolation."""
+        return select_ordered_routes(usable_routes, self._breaker, connection_id=connection_id)
+
+    def record_connection_outcome(
+        self,
+        route: Route,
+        *,
+        success: bool,
+        connection_id: str | None = None,
+    ) -> None:
+        """Record a route success/failure on the per-connection RouteBreaker."""
+        if success:
+            self._breaker.record_success(route, connection_id=connection_id)
+        else:
+            self._breaker.record_failure(route, connection_id=connection_id)
+
     def _resolve_mcp_specs(self, claim: Claim, stream: str, tool_names: list[str]) -> dict[str, ToolSpec]:
         if stream != "main" or self._mcp_authority is None or not any(t.startswith("mcp_") for t in tool_names):
             return {}

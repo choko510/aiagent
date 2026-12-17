@@ -8,7 +8,7 @@ use client_core::ProductWorkspaceState;
 use client_transport::ai_connections::{
     AiConnectionDto, AiConnectionModelDto, AiProviderDefinitionDto, AiProviderFieldDto,
     AiProvidersResponseDto, CliConnectionDto, ProviderSchemaCheckResult, evaluate_visible_fields,
-    validate_provider_schema,
+    normalize_ui_category, validate_provider_schema,
 };
 use client_view_model::markdown::HtmlEscaped;
 use std::collections::BTreeMap;
@@ -105,7 +105,7 @@ fn render_dynamic_field_html(
                     control_html,
                     "<div class=\"v8-ai-secret-edit\" data-testid=\"ai-secret-edit-{id}\">\
                        <span class=\"v8-badge v8-badge-ok\" data-testid=\"ai-secret-registered\">登録済み</span>\
-                       <input id=\"{input_id}\" name=\"{id}\" type=\"password\" class=\"v8-input\" autocomplete=\"new-password\" placeholder=\"変更する場合のみ新しい値を入力\" data-ai-form-field=\"{id}\"{aria_req}{max_len_attr} />\
+                       <input id=\"{input_id}\" type=\"password\" class=\"v8-input\" autocomplete=\"new-password\" placeholder=\"変更する場合のみ新しい値を入力\" data-ai-form-field=\"{id}\"{aria_req}{max_len_attr} />\
                        <div class=\"v8-toolbar\">\
                          <button type=\"button\" class=\"v8-btn\" data-ai-action=\"rotate-secret\" data-ai-conn-id=\"{conn}\" data-ai-field-id=\"{id}\">キーを交換</button>\
                          <button type=\"button\" class=\"v8-btn v8-danger\" data-ai-action=\"delete-secret\" data-ai-conn-id=\"{conn}\" data-ai-field-id=\"{id}\">キーを削除</button>\
@@ -118,7 +118,7 @@ fn render_dynamic_field_html(
             } else {
                 let _ = write!(
                     control_html,
-                    "<input id=\"{input_id}\" name=\"{id}\" type=\"password\" class=\"v8-input\" autocomplete=\"new-password\" value=\"\" data-ai-form-field=\"{id}\"{aria_req}{max_len_attr} />",
+                    "<input id=\"{input_id}\" type=\"password\" class=\"v8-input\" autocomplete=\"new-password\" value=\"\" data-ai-form-field=\"{id}\"{aria_req}{max_len_attr} />",
                     input_id = HtmlEscaped(&input_id),
                     id = HtmlEscaped(&field.id),
                 );
@@ -342,7 +342,7 @@ fn render_provider_form_html(
     };
 
     format!(
-        "<form id=\"v8-ai-connection-form\" class=\"v8-form\" data-ai-provider-id=\"{pid}\" data-ai-edit-mode=\"{edit_flag}\" data-testid=\"ai-connection-form\">\
+        "<form id=\"v8-ai-connection-form\" method=\"post\" class=\"v8-form\" data-ai-provider-id=\"{pid}\" data-ai-edit-mode=\"{edit_flag}\" data-testid=\"ai-connection-form\">\
            <h3>{pname}</h3>\
            {network_note}\
            <fieldset class=\"v8-fieldset\" data-testid=\"ai-storage-target-selector\">\
@@ -578,7 +578,7 @@ pub fn render_ai_connections_section_html(ws: &ProductWorkspaceState) -> String 
         let matching: Vec<&AiProviderDefinitionDto> = schema
             .providers
             .iter()
-            .filter(|p| p.category == ai.selected_category)
+            .filter(|p| normalize_ui_category(&p.category) == ai.selected_category)
             .collect();
 
         if !matching.is_empty() {
@@ -723,8 +723,10 @@ pub fn render_ai_models_section_html(ws: &ProductWorkspaceState) -> String {
             "自動値"
         };
         let reset_btn = if model.has_manual_override {
+            let conn_id = model.connection_id.as_deref().unwrap_or("");
             format!(
-                "<button type=\"button\" class=\"v8-btn\" data-ai-model-action=\"reset-override\" data-ai-model-id=\"{}\" data-testid=\"model-reset-override\">自動値に戻す</button>",
+                "<button type=\"button\" class=\"v8-btn\" data-ai-model-action=\"reset-override\" data-ai-conn-id=\"{}\" data-ai-model-id=\"{}\" data-testid=\"model-reset-override\">自動値に戻す</button>",
+                HtmlEscaped(conn_id),
                 HtmlEscaped(&model.model_id),
             )
         } else {
@@ -1066,6 +1068,7 @@ mod tests {
             model_id: "openai/gpt-5".into(),
             display_name: "GPT-5".into(),
             provider_id: "openai".into(),
+            connection_id: Some("conn-openai-1".into()),
             source: "litellm_catalog".into(),
             observed_at: Some("2026-12-17T05:30:00Z".into()),
             availability: "unverified".into(),
@@ -1103,6 +1106,7 @@ mod tests {
                 model_id: "anthropic/claude-sonnet-4".into(),
                 display_name: "Claude Sonnet 4".into(),
                 provider_id: "anthropic".into(),
+                connection_id: Some("conn-anth-1".into()),
                 source: "litellm".into(),
                 observed_at: None,
                 availability: "available".into(),
@@ -1134,5 +1138,113 @@ mod tests {
         ctrl.select_settings_section(client_core::SettingsSectionId::AiModels);
         let models_html = ctrl.render_workspace_body_html();
         assert!(models_html.contains(r#"id="v8-settings-ai-models""#));
+    }
+
+    #[test]
+    fn connection_form_uses_post_method_and_secret_inputs_omit_name_attribute() {
+        let mut ws = sample_workspace_with_schema();
+        let create_html = render_ai_connections_section_html(&ws);
+        assert!(create_html.contains(r#"<form id="v8-ai-connection-form" method="post""#));
+        assert!(create_html.contains(r#"id="v8-ai-field-apiKey" type="password""#));
+        assert!(!create_html.contains(r#"name="apiKey""#));
+
+        // Edit mode secret input must also omit name="..."
+        ws.ai_connections.connections.push(AiConnectionDto {
+            id: "conn-sec-1".into(),
+            display_name: "OpenAI".into(),
+            provider_id: "openai".into(),
+            route_kind: "litellm".into(),
+            storage_target: "server".into(),
+            normalized_endpoint: None,
+            status: "connected".into(),
+            last_verified_at: None,
+            last_error_code: None,
+            default_model: None,
+            allow_autonomous: false,
+            allow_metered_fallback: false,
+            secret_generation: 1,
+            has_secret: true,
+            schema_revision: 1,
+        });
+        ws.ai_connections.begin_edit_connection("conn-sec-1");
+        let edit_html = render_ai_connections_section_html(&ws);
+        assert!(edit_html.contains(r#"<form id="v8-ai-connection-form" method="post""#));
+        assert!(!edit_html.contains(r#"name="apiKey""#));
+    }
+
+    #[test]
+    fn begin_edit_connection_switches_category_using_normalized_backend_category() {
+        let mut ws = sample_workspace_with_schema();
+        if let Some(schema) = &mut ws.ai_connections.providers_schema {
+            schema.providers.push(AiProviderDefinitionDto {
+                provider_id: "ollama".into(),
+                display_name: "Ollama".into(),
+                category: "local".into(),
+                route_kind: "local".into(),
+                auth_modes: vec!["none".into()],
+                fields: vec![],
+                actions: vec!["verify".into()],
+                verified: true,
+                enabled_for_execution: true,
+                is_local: true,
+                network_condition: Some("localhost".into()),
+                windows_only: false,
+            });
+        }
+        ws.ai_connections.connections.push(AiConnectionDto {
+            id: "conn-local-1".into(),
+            display_name: "Local Ollama".into(),
+            provider_id: "ollama".into(),
+            route_kind: "local".into(),
+            storage_target: "server".into(),
+            normalized_endpoint: Some("http://127.0.0.1:11434/v1".into()),
+            status: "connected".into(),
+            last_verified_at: None,
+            last_error_code: None,
+            default_model: None,
+            allow_autonomous: false,
+            allow_metered_fallback: false,
+            secret_generation: 0,
+            has_secret: false,
+            schema_revision: 1,
+        });
+        assert_eq!(ws.ai_connections.selected_category, "api_key");
+        ws.ai_connections.begin_edit_connection("conn-local-1");
+        assert_eq!(ws.ai_connections.selected_category, "local_ai");
+        assert_eq!(
+            ws.ai_connections.selected_provider_id.as_deref(),
+            Some("ollama")
+        );
+        let html = render_ai_connections_section_html(&ws);
+        assert!(html.contains(r#"data-active-category="local_ai""#));
+        assert!(html.contains("Ollama"));
+    }
+
+    #[test]
+    fn reset_override_button_includes_data_ai_conn_id() {
+        let mut ws = ProductWorkspaceState::default();
+        ws.ai_connections.models.push(AiConnectionModelDto {
+            model_id: "openai/gpt-5".into(),
+            display_name: "GPT-5".into(),
+            provider_id: "openai".into(),
+            connection_id: Some("conn-xyz-99".into()),
+            source: "litellm".into(),
+            observed_at: None,
+            availability: "available".into(),
+            is_new: false,
+            changed: false,
+            deprecated: false,
+            deprecation_date: None,
+            replacement_model: None,
+            capabilities: vec!["tools".into()],
+            max_context_tokens: None,
+            max_output_tokens: None,
+            pricing: None,
+            has_manual_override: true,
+        });
+        let html = render_ai_models_section_html(&ws);
+        assert!(html.contains(r#"data-ai-model-action="reset-override""#));
+        assert!(html.contains(r#"data-ai-conn-id="conn-xyz-99""#));
+        assert!(html.contains(r#"data-ai-model-id="openai/gpt-5""#));
     }
 }

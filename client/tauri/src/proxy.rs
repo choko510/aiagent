@@ -766,14 +766,36 @@ async fn handle_connection(stream: TcpStream, state: ProxyState) -> Result<(), S
             } else {
                 #[cfg(target_os = "windows")]
                 {
-                    let ticket_opt = serde_json::from_slice::<serde_json::Value>(&body)
-                        .ok()
+                    let parsed_req = serde_json::from_slice::<serde_json::Value>(&body).ok();
+                    let ticket_opt = parsed_req.as_ref().and_then(|v| {
+                        v.get("ticketId")
+                            .or_else(|| v.get("ticket_id"))
+                            .and_then(|s| s.as_str())
+                            .map(str::to_string)
+                    });
+                    let device_id = parsed_req
+                        .as_ref()
                         .and_then(|v| {
-                            v.get("ticketId")
-                                .or_else(|| v.get("ticket_id"))
+                            v.get("deviceId")
+                                .or_else(|| v.get("device_id"))
                                 .and_then(|s| s.as_str())
                                 .map(str::to_string)
-                        });
+                        })
+                        .unwrap_or_default();
+                    let server_id = parsed_req
+                        .as_ref()
+                        .and_then(|v| {
+                            v.get("serverId")
+                                .or_else(|| v.get("server_id"))
+                                .and_then(|s| s.as_str())
+                                .map(str::to_string)
+                        })
+                        .unwrap_or_default();
+                    let target_generation = parsed_req.as_ref().and_then(|v| {
+                        v.get("targetGeneration")
+                            .or_else(|| v.get("target_generation"))
+                            .and_then(|n| n.as_u64())
+                    });
                     let (status, reason, payload) = match ticket_opt {
                         Some(ticket_id) => {
                             let codex_home = std::env::var("CODEX_HOME").ok();
@@ -788,6 +810,9 @@ async fn handle_connection(stream: TcpStream, state: ProxyState) -> Result<(), S
                                         &state.http,
                                         &upstream,
                                         &ticket_id,
+                                        &device_id,
+                                        &server_id,
+                                        target_generation,
                                         &headers,
                                         &path,
                                     )
@@ -799,12 +824,24 @@ async fn handle_connection(stream: TcpStream, state: ProxyState) -> Result<(), S
                                             serde_json::to_string(&outcome)
                                                 .unwrap_or_else(|_| "{}".to_owned()),
                                         ),
-                                        Err(err) => (
-                                            400,
-                                            "Bad Request",
-                                            serde_json::to_string(&err)
-                                                .unwrap_or_else(|_| "{}".to_owned()),
-                                        ),
+                                        Err(err) => {
+                                            let st = err.upstream_status.unwrap_or(400);
+                                            let rsn = match st {
+                                                401 => "Unauthorized",
+                                                403 => "Forbidden",
+                                                404 => "Not Found",
+                                                409 => "Conflict",
+                                                410 => "Gone",
+                                                502 => "Bad Gateway",
+                                                _ => "Bad Request",
+                                            };
+                                            (
+                                                st,
+                                                rsn,
+                                                serde_json::to_string(&err)
+                                                    .unwrap_or_else(|_| "{}".to_owned()),
+                                            )
+                                        }
                                     }
                                 }
                                 None => (

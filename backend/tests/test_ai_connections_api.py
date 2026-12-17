@@ -26,12 +26,13 @@ from aiagent_gateways.ai_provider_registry import ProviderSchemaRegistry
 from aiagent_gateways.catalog_sync import ModelCatalogSyncService, ModelMetadataRecord
 from aiagent_gateways.context_keys import KeyRing
 from aiagent_gateways.official_cli_runner import OfficialCodexRunner, SubprocessOutcome
-from fastapi import FastAPI, Header, HTTPException
+from fastapi import FastAPI, Header, HTTPException, Request
 from fastapi.testclient import TestClient
 
 TENANT_A = str(uuid7())
 USER_A = str(uuid7())
 WORKSPACE_A = str(uuid7())
+WORKSPACE_A2 = str(uuid7())
 
 USER_B = str(uuid7())
 WORKSPACE_B = str(uuid7())
@@ -63,18 +64,26 @@ def _build_test_app(
     | None = None,
     dns_resolver: Callable[[str, int], list[str]] | None = None,
     clock_fn: Callable[[], float] | None = None,
+    reauth_checker: Callable[[Request, Scope], bool] | None = None,
 ) -> tuple[FastAPI, InMemoryAiConnectionStore, AiConnectionCrypto]:
     mem_store = store if store is not None else InMemoryAiConnectionStore()
     active_crypto = crypto if crypto is not None else _make_crypto()
 
     tokens = {
         "Bearer tok-a": Scope(TENANT_A, USER_A, WORKSPACE_A),
+        "Bearer tok-a-ws2": Scope(TENANT_A, USER_A, WORKSPACE_A2),
         "Bearer tok-b": Scope(TENANT_A, USER_B, WORKSPACE_B),
     }
 
-    async def scope_dep(authorization: str | None = Header(default=None)) -> Scope:
+    async def scope_dep(
+        request: Request,
+        authorization: str | None = Header(default=None),
+        x_test_reauth_at: str | None = Header(default=None),
+    ) -> Scope:
         if authorization not in tokens:
             raise HTTPException(401, "unauthenticated")
+        if x_test_reauth_at is not None:
+            request.state.reauthenticated_at = float(x_test_reauth_at)
         return tokens[authorization]
 
     def _no_db() -> Any:
@@ -94,6 +103,7 @@ def _build_test_app(
             model_fetcher=model_fetcher,
             dns_resolver=dns_resolver,
             clock_fn=clock_fn,
+            reauth_checker=reauth_checker,
         )
     )
     app.include_router(
@@ -248,7 +258,7 @@ def test_p0a_full_lifecycle_isolation_secret_redaction_and_device_only() -> None
     assert r_fail_rot.json()["detail"]["error"] == "SECRET_VERIFICATION_FAILED"
     assert bad_secret not in r_fail_rot.text
     assert secret_v1 not in r_fail_rot.text
-    stored_after_fail = store.get_connection(TENANT_A, USER_A, conn_id)
+    stored_after_fail = store.get_connection(TENANT_A, USER_A, WORKSPACE_A, conn_id)
     assert stored_after_fail is not None
     assert stored_after_fail.secret_generation == 1
     assert stored_after_fail.encrypted_secret is not None
@@ -687,12 +697,12 @@ def test_p1_p2_p3_cli_import_ticket_lifecycle_and_validation() -> None:
     hdr_a = {"Authorization": "Bearer tok-a"}
     hdr_b = {"Authorization": "Bearer tok-b"}
 
-    # 1. Requires reauthenticated=True
+    # 1. Requires server-side reauthentication (client JSON boolean alone is never trusted)
     r_no_reauth = client.post(
         "/v1/cli-connections/imports",
         headers=hdr_a,
         json={
-            "reauthenticated": False,
+            "reauthenticated": True,
             "cliKind": "codex_cli",
             "deviceId": "win-dev-1",
             "serverId": "srv-1",
@@ -701,14 +711,13 @@ def test_p1_p2_p3_cli_import_ticket_lifecycle_and_validation() -> None:
         },
     )
     assert r_no_reauth.status_code == 403
-    assert r_no_reauth.json()["detail"]["error"] == "REAUTH_REQUIRED"
+    assert r_no_reauth.json()["detail"]["error"] == "REAUTHENTICATION_REQUIRED"
 
     # 2. Issue ticket (TTL = 120s) -> test expiry after 121s (410 TICKET_EXPIRED)
     r_t1 = client.post(
         "/v1/cli-connections/imports",
-        headers=hdr_a,
+        headers={**hdr_a, "X-Test-Reauth-At": str(now_box[0])},
         json={
-            "reauthenticated": True,
             "cliKind": "codex_cli",
             "deviceId": "win-dev-1",
             "serverId": "srv-1",
@@ -732,9 +741,8 @@ def test_p1_p2_p3_cli_import_ticket_lifecycle_and_validation() -> None:
     # 3. Issue fresh ticket -> test wrong user (403), wrong device/server (403), wrong generation (409), bad auth.json (400)
     r_t2 = client.post(
         "/v1/cli-connections/imports",
-        headers=hdr_a,
+        headers={**hdr_a, "X-Test-Reauth-At": str(now_box[0])},
         json={
-            "reauthenticated": True,
             "cliKind": "codex_cli",
             "deviceId": "win-dev-1",
             "serverId": "srv-1",
@@ -822,9 +830,8 @@ def test_p1_p2_p3_cli_import_ticket_lifecycle_and_validation() -> None:
     # 5. Reconnect with invalid auth.json keeps old generation (1) completely intact
     r_t3 = client.post(
         "/v1/cli-connections/imports",
-        headers=hdr_a,
+        headers={**hdr_a, "X-Test-Reauth-At": str(now_box[0])},
         json={
-            "reauthenticated": True,
             "cliKind": "codex_cli",
             "deviceId": "win-dev-1",
             "serverId": "srv-1",
@@ -842,7 +849,7 @@ def test_p1_p2_p3_cli_import_ticket_lifecycle_and_validation() -> None:
         json={"deviceId": "win-dev-1", "serverId": "srv-1", "authJson": mixed_auth},
     )
     assert r_bad_reconn.status_code == 400
-    existing_cli = store.get_cli_connection(TENANT_A, USER_A, cli_conn_id)
+    existing_cli = store.get_cli_connection(TENANT_A, USER_A, WORKSPACE_A, cli_conn_id)
     assert existing_cli is not None
     assert existing_cli.secret_generation == 1
     assert existing_cli.status == "connected"
@@ -896,11 +903,12 @@ async def test_p1_p2_p3_cli_task_delegation_and_revoke_stops_inflight_and_queued
     transport = httpx.ASGITransport(app=app)
     async with httpx.AsyncClient(transport=transport, base_url="http://test") as ac:
         # Import Codex CLI connection
+        import time as _time
+
         t_resp = await ac.post(
             "/v1/cli-connections/imports",
-            headers=hdr_a,
+            headers={**hdr_a, "X-Test-Reauth-At": str(_time.time())},
             json={
-                "reauthenticated": True,
                 "cliKind": "codex_cli",
                 "deviceId": "win-1",
                 "serverId": "srv-1",
@@ -965,3 +973,431 @@ async def test_p1_p2_p3_cli_task_delegation_and_revoke_stops_inflight_and_queued
         # P4: litellm still never imported
         assert "litellm" not in sys.modules
         assert os.environ.get("OPENAI_API_KEY") is None or "litellm" not in sys.modules
+
+
+# ===========================================================================
+# Security & Spec Audit Remediation Regression Tests (P0 / P1 / P2)
+# ===========================================================================
+
+
+def test_audit_p0_workspace_isolation_same_user_cross_workspace() -> None:
+    app, _store, _crypto = _build_test_app(
+        dns_resolver=lambda host, _port: ["127.0.0.1"] if host == "localhost" else ["93.184.216.34"],
+        clock_fn=lambda: 1_760_000_000.0,
+    )
+    client = TestClient(app)
+    hdr_ws1 = {"Authorization": "Bearer tok-a"}
+    hdr_ws2 = {"Authorization": "Bearer tok-a-ws2"}
+
+    # Create connection in WS1
+    r_conn = client.post(
+        "/v1/ai-connections",
+        headers=hdr_ws1,
+        json={"providerId": "openai", "fields": {"displayName": "WS1 OpenAI", "apiKey": "sk-ws1-secret"}},
+    )
+    assert r_conn.status_code == 201
+    conn_id = r_conn.json()["id"]
+
+    # Same user in WS2 cannot list, inspect, update, delete, or see models for WS1 connection
+    assert client.get("/v1/ai-connections", headers=hdr_ws2).json()["connections"] == []
+    assert (
+        client.patch(f"/v1/ai-connections/{conn_id}", headers=hdr_ws2, json={"displayName": "hijack"}).status_code
+        == 404
+    )
+    assert client.delete(f"/v1/ai-connections/{conn_id}", headers=hdr_ws2).status_code == 404
+    assert client.get(f"/v1/ai-connections/{conn_id}/models", headers=hdr_ws2).status_code == 404
+    ws2_models = client.get("/v1/models", headers=hdr_ws2).json()["models"]
+    ws1_models = client.get("/v1/models", headers=hdr_ws1).json()["models"]
+    assert not any(m.get("connectionId") == conn_id for m in ws2_models)
+    assert any(m.get("connectionId") == conn_id for m in ws1_models)
+
+    # Allowlist rule in WS1 is invisible & non-deletable from WS2
+    r_rule = client.post(
+        "/v1/ai-local-allowlist",
+        headers=hdr_ws1,
+        json={"scheme": "http", "host": "localhost", "port": 11434, "allowUnauthenticatedHttp": True},
+    )
+    assert r_rule.status_code == 201
+    rule_id = r_rule.json()["id"]
+    assert client.get("/v1/ai-local-allowlist", headers=hdr_ws2).json()["rules"] == []
+    assert client.delete(f"/v1/ai-local-allowlist/{rule_id}", headers=hdr_ws2).status_code == 404
+
+    # CLI import ticket issued in WS1 cannot be consumed from WS2; CLI connection is workspace-scoped
+    r_ticket = client.post(
+        "/v1/cli-connections/imports",
+        headers={**hdr_ws1, "X-Test-Reauth-At": "1760000000.0"},
+        json={
+            "cliKind": "codex_cli",
+            "deviceId": "dev-1",
+            "serverId": "srv-1",
+            "serverLabel": "WS1 Codex",
+            "purpose": "initial_import",
+        },
+    )
+    assert r_ticket.status_code == 201
+    tid = r_ticket.json()["ticketId"]
+    assert (
+        client.put(
+            f"/v1/cli-connections/imports/{tid}",
+            headers=hdr_ws2,
+            json={"deviceId": "dev-1", "serverId": "srv-1", "authJson": VALID_CODEX_AUTH},
+        ).status_code
+        == 403
+    )
+    r_imp = client.put(
+        f"/v1/cli-connections/imports/{tid}",
+        headers=hdr_ws1,
+        json={"deviceId": "dev-1", "serverId": "srv-1", "authJson": VALID_CODEX_AUTH},
+    )
+    assert r_imp.status_code == 200
+    cli_id = r_imp.json()["id"]
+    assert client.get("/v1/cli-connections", headers=hdr_ws2).json()["connections"] == []
+    assert client.delete(f"/v1/cli-connections/{cli_id}", headers=hdr_ws2).status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_audit_p0_atomic_ticket_double_consume_and_rejected_status() -> None:
+    now_val = 1_760_000_000.0
+    app, store, _crypto = _build_test_app(clock_fn=lambda: now_val)
+    hdr_a = {"Authorization": "Bearer tok-a"}
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as ac:
+        r_t = await ac.post(
+            "/v1/cli-connections/imports",
+            headers={**hdr_a, "X-Test-Reauth-At": str(now_val)},
+            json={
+                "cliKind": "codex_cli",
+                "deviceId": "dev-race",
+                "serverId": "srv-race",
+                "serverLabel": "Race Box",
+                "purpose": "initial_import",
+            },
+        )
+        assert r_t.status_code == 201
+        tid = r_t.json()["ticketId"]
+
+        # Concurrent PUTs must atomically allow exactly one consumption
+        res1, res2 = await asyncio.gather(
+            ac.put(
+                f"/v1/cli-connections/imports/{tid}",
+                headers=hdr_a,
+                json={"deviceId": "dev-race", "serverId": "srv-race", "authJson": VALID_CODEX_AUTH},
+            ),
+            ac.put(
+                f"/v1/cli-connections/imports/{tid}",
+                headers=hdr_a,
+                json={"deviceId": "dev-race", "serverId": "srv-race", "authJson": VALID_CODEX_AUTH},
+            ),
+        )
+        statuses = sorted([res1.status_code, res2.status_code])
+        assert statuses == [200, 409]
+        failed = res1 if res1.status_code == 409 else res2
+        assert failed.json()["detail"]["error"] == "TICKET_ALREADY_USED"
+
+        # Rejected ticket must return 409 TICKET_REJECTED
+        r_t2 = await ac.post(
+            "/v1/cli-connections/imports",
+            headers={**hdr_a, "X-Test-Reauth-At": str(now_val)},
+            json={
+                "cliKind": "codex_cli",
+                "deviceId": "dev-rej",
+                "serverId": "srv-rej",
+                "serverLabel": "Rej Box",
+                "purpose": "initial_import",
+            },
+        )
+        assert r_t2.status_code == 201
+        tid2 = r_t2.json()["ticketId"]
+        t2_obj = store.get_import_ticket_any_owner(tid2)
+        assert t2_obj is not None
+        t2_obj.status = "rejected"
+        r_rej = await ac.put(
+            f"/v1/cli-connections/imports/{tid2}",
+            headers=hdr_a,
+            json={"deviceId": "dev-rej", "serverId": "srv-rej", "authJson": VALID_CODEX_AUTH},
+        )
+        assert r_rej.status_code == 409
+        assert r_rej.json()["detail"]["error"] == "TICKET_REJECTED"
+
+
+def test_audit_p0_provider_gates_patch_ssrf_plaintext_secret_and_reauth_freshness() -> None:
+    now_box = [1_760_000_000.0]
+    app, _store, _crypto = _build_test_app(
+        dns_resolver=lambda host, _port: ["127.0.0.1"] if host == "localhost" else ["93.184.216.34"],
+        clock_fn=lambda: now_box[0],
+    )
+    client = TestClient(app)
+    hdr_a = {"Authorization": "Bearer tok-a"}
+
+    # 1. Official CLI / OAuth / disabled P5 / unverified providers blocked on POST /v1/ai-connections
+    r_codex = client.post(
+        "/v1/ai-connections",
+        headers=hdr_a,
+        json={"providerId": "codex_cli", "fields": {}},
+    )
+    assert r_codex.status_code == 400
+    assert r_codex.json()["detail"]["error"] == "USE_CLI_OR_OAUTH_ENDPOINT"
+
+    for disabled_pid in ("claude_code_cli", "chatgpt_siwc", "xai", "openrouter", "cohere"):
+        r_dis = client.post(
+            "/v1/ai-connections",
+            headers=hdr_a,
+            json={"providerId": disabled_pid, "fields": {"apiKey": "sk-test"}},
+        )
+        assert r_dis.status_code == 403, f"expected 403 for {disabled_pid}, got {r_dis.status_code}"
+        assert r_dis.json()["detail"]["error"] == "PROVIDER_NOT_ENABLED"
+
+    # 2. Whitespace-only displayName falls back cleanly to provider_id, and repeated DELETE returns 404
+    r_ws_name = client.post(
+        "/v1/ai-connections",
+        headers=hdr_a,
+        json={"providerId": "openai", "fields": {"displayName": "   ", "apiKey": "sk-test-123"}},
+    )
+    assert r_ws_name.status_code == 201
+    assert r_ws_name.json()["displayName"] == "OpenAI"
+    conn_id = r_ws_name.json()["id"]
+
+    # 3. PATCH cannot mutate baseUrl/normalizedEndpoint on non-openai_compatible connections (native / litellm)
+    r_patch_ep = client.patch(
+        f"/v1/ai-connections/{conn_id}",
+        headers=hdr_a,
+        json={"baseUrl": "https://evil.example.com/v1"},
+    )
+    assert r_patch_ep.status_code == 400
+    assert r_patch_ep.json()["detail"]["error"] == "ENDPOINT_IMMUTABLE"
+
+    # Repeated DELETE -> second call returns 404
+    assert client.delete(f"/v1/ai-connections/{conn_id}", headers=hdr_a).status_code == 200
+    assert client.delete(f"/v1/ai-connections/{conn_id}", headers=hdr_a).status_code == 404
+
+    # 4. Plaintext HTTP / auth_mode=="none" connection cannot attach a secret via PUT /secret
+    assert (
+        client.post(
+            "/v1/ai-local-allowlist",
+            headers=hdr_a,
+            json={"scheme": "http", "host": "localhost", "port": 11434, "allowUnauthenticatedHttp": True},
+        ).status_code
+        == 201
+    )
+    r_ollama = client.post(
+        "/v1/ai-connections",
+        headers=hdr_a,
+        json={
+            "providerId": "ollama",
+            "fields": {"baseUrl": "http://localhost:11434/v1", "modelId": "llama3.2", "authMode": "none"},
+        },
+    )
+    assert r_ollama.status_code == 201
+    ollama_id = r_ollama.json()["id"]
+    r_http_sec = client.put(
+        f"/v1/ai-connections/{ollama_id}/secret",
+        headers=hdr_a,
+        json={"expectedGeneration": 1, "secret": "sk-should-fail"},
+    )
+    assert r_http_sec.status_code == 400
+    assert r_http_sec.json()["detail"]["error"] == "PLAINTEXT_HTTP_SECRET_FORBIDDEN"
+
+    # 5. Server-side reauthentication freshness: expired (>300s) rejected, fresh (<=300s) accepted
+    r_stale = client.post(
+        "/v1/cli-connections/imports",
+        headers={**hdr_a, "X-Test-Reauth-At": str(now_box[0] - 301.0)},
+        json={
+            "reauthenticated": True,
+            "cliKind": "codex_cli",
+            "deviceId": "d1",
+            "serverId": "s1",
+            "serverLabel": "Stale",
+            "purpose": "initial_import",
+        },
+    )
+    assert r_stale.status_code == 403
+    assert r_stale.json()["detail"]["error"] == "REAUTHENTICATION_REQUIRED"
+
+    r_fresh = client.post(
+        "/v1/cli-connections/imports",
+        headers={**hdr_a, "X-Test-Reauth-At": str(now_box[0] - 60.0)},
+        json={
+            "cliKind": "codex_cli",
+            "deviceId": "d1",
+            "serverId": "s1",
+            "serverLabel": "Fresh",
+            "purpose": "initial_import",
+        },
+    )
+    assert r_fresh.status_code == 201
+
+
+def test_audit_p1_external_recipient_allowlist_dot_and_autonomous_revalidation() -> None:
+    app, store, _crypto = _build_test_app(
+        dns_resolver=lambda host, _port: ["127.0.0.1"] if host == "localhost" else ["93.184.216.34"],
+    )
+    client = TestClient(app)
+    hdr_a = {"Authorization": "Bearer tok-a"}
+
+    # 1. Metadata host with trailing root dot rejected on allowlist
+    r_meta = client.post(
+        "/v1/ai-local-allowlist",
+        headers=hdr_a,
+        json={"scheme": "http", "host": "metadata.google.internal.", "port": 80, "allowUnauthenticatedHttp": True},
+    )
+    assert r_meta.status_code == 400
+    assert r_meta.json()["detail"]["error"] == "METADATA_BLOCKED"
+
+    # 2. externalRecipient is True for external openai_compatible and False for local ollama
+    assert (
+        client.post(
+            "/v1/ai-local-allowlist",
+            headers=hdr_a,
+            json={"scheme": "http", "host": "localhost", "port": 11434, "allowUnauthenticatedHttp": True},
+        ).status_code
+        == 201
+    )
+    r_local = client.post(
+        "/v1/ai-connections",
+        headers=hdr_a,
+        json={
+            "providerId": "ollama",
+            "fields": {"baseUrl": "http://localhost:11434/v1", "modelId": "llama3.2", "authMode": "none"},
+        },
+    )
+    assert r_local.status_code == 201
+
+    r_ext = client.post(
+        "/v1/ai-connections",
+        headers=hdr_a,
+        json={
+            "providerId": "openai_compatible",
+            "fields": {
+                "displayName": "External Compat",
+                "baseUrl": "https://api.example.com/v1",
+                "modelId": "compat-gpt",
+                "apiKey": "sk-ext-123",
+            },
+        },
+    )
+    assert r_ext.status_code == 201
+
+    models = client.get("/v1/models", headers=hdr_a).json()["models"]
+    local_models = [m for m in models if m.get("providerId") == "ollama"]
+    ext_models = [m for m in models if m.get("providerId") == "openai_compatible"]
+    assert local_models and all(m["externalRecipient"] is False for m in local_models)
+    assert ext_models and all(m["externalRecipient"] is True for m in ext_models)
+
+    # 3. Changing defaultModel while allowAutonomous=True resets allowAutonomous when new model is ineligible
+    r_oa = client.post(
+        "/v1/ai-connections",
+        headers=hdr_a,
+        json={"providerId": "openai", "fields": {"apiKey": "sk-oa-123"}},
+    )
+    assert r_oa.status_code == 201
+    oa_id = r_oa.json()["id"]
+    from aiagent_gateways.catalog_sync import PricingInfo
+
+    priced = ModelMetadataRecord(
+        provider_id="openai",
+        model_id="gpt-4o-verified",
+        version_id="v1",
+        display_name="GPT-4o Verified",
+        source="verified_connection",
+        observed_at="2026-12-17T00:00:00Z",
+        availability="verified",
+        pricing=PricingInfo(input_micro_usd_per_1m=2_500_000, output_micro_usd_per_1m=10_000_000),
+    )
+    unpriced = ModelMetadataRecord(
+        provider_id="openai",
+        model_id="unpriced-custom-model",
+        version_id="v1",
+        display_name="Unpriced Model",
+        source="verified_connection",
+        observed_at="2026-12-17T00:00:00Z",
+        availability="verified",
+        pricing=None,
+    )
+    store.upsert_connection_models(TENANT_A, USER_A, oa_id, [priced, unpriced], 1)
+
+    r_en = client.patch(
+        f"/v1/ai-connections/{oa_id}",
+        headers=hdr_a,
+        json={"defaultModel": "gpt-4o-verified", "allowAutonomous": True},
+    )
+    assert r_en.status_code == 200
+    assert r_en.json()["allowAutonomous"] is True
+
+    r_switch = client.patch(
+        f"/v1/ai-connections/{oa_id}",
+        headers=hdr_a,
+        json={"defaultModel": "unpriced-custom-model"},
+    )
+    assert r_switch.status_code == 200
+    assert r_switch.json()["defaultModel"] == "unpriced-custom-model"
+    assert r_switch.json()["allowAutonomous"] is False
+
+
+@pytest.mark.asyncio
+async def test_audit_p1_cli_task_kind_and_allowed_scope_enforcement(tmp_path: Path) -> None:
+    crypto = _make_crypto()
+    captured_envs: list[dict[str, str]] = []
+
+    async def mock_subproc(cmd: list[str], env: dict[str, str], cwd: Path, timeout_s: float) -> SubprocessOutcome:
+        del cmd, cwd, timeout_s
+        captured_envs.append(dict(env))
+        return SubprocessOutcome(exit_code=0, stdout_lines=[json.dumps({"type": "completed", "ok": True})])
+
+    runner = OfficialCodexRunner(crypto=crypto, base_run_dir=tmp_path / "runs", subprocess_runner=mock_subproc)
+    now_val = 1_760_000_000.0
+    app, store, _ = _build_test_app(crypto=crypto, cli_runner=runner, clock_fn=lambda: now_val)
+    hdr_a = {"Authorization": "Bearer tok-a"}
+
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as ac:
+        r_t = await ac.post(
+            "/v1/cli-connections/imports",
+            headers={**hdr_a, "X-Test-Reauth-At": str(now_val)},
+            json={
+                "cliKind": "codex_cli",
+                "deviceId": "d-scope",
+                "serverId": "s-scope",
+                "serverLabel": "Scope Box",
+                "purpose": "initial_import",
+            },
+        )
+        assert r_t.status_code == 201
+        tid = r_t.json()["ticketId"]
+        r_imp = await ac.put(
+            f"/v1/cli-connections/imports/{tid}",
+            headers=hdr_a,
+            json={"deviceId": "d-scope", "serverId": "s-scope", "authJson": VALID_CODEX_AUTH},
+        )
+        assert r_imp.status_code == 200
+        cli_id = r_imp.json()["id"]
+
+        # Empty allowedScope rejected
+        r_empty = await ac.post(
+            f"/v1/cli-connections/{cli_id}/tasks",
+            headers=hdr_a,
+            json={"prompt": "do work", "allowedScope": {}},
+        )
+        assert r_empty.status_code == 400
+        assert r_empty.json()["detail"]["error"] == "ALLOWED_SCOPE_REQUIRED"
+
+        # Valid allowedScope forwarded to runner env as AIAGENT_CLI_ALLOWED_SCOPE
+        r_ok = await ac.post(
+            f"/v1/cli-connections/{cli_id}/tasks",
+            headers=hdr_a,
+            json={"prompt": "do work", "allowedScope": {"paths": ["backend/"]}},
+        )
+        assert r_ok.status_code == 200
+        assert len(captured_envs) == 1
+        assert json.loads(captured_envs[0]["AIAGENT_CLI_ALLOWED_SCOPE"]) == {"paths": ["backend/"]}
+
+        # Unsupported/disabled cli_kind rejected before invoking runner
+        cli_obj = store.get_cli_connection(TENANT_A, USER_A, WORKSPACE_A, cli_id)
+        assert cli_obj is not None
+        cli_obj.cli_kind = "claude_code_cli"
+        r_bad_kind = await ac.post(
+            f"/v1/cli-connections/{cli_id}/tasks",
+            headers=hdr_a,
+            json={"prompt": "do work", "allowedScope": {"paths": ["backend/"]}},
+        )
+        assert r_bad_kind.status_code == 403
+        assert r_bad_kind.json()["detail"]["error"] == "CLAUDE_CODE_CLI_DISABLED"

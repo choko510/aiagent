@@ -9931,6 +9931,996 @@ pub mod wasm_net {
         });
     }
 
+    fn tauri_codex_bridge_obj() -> Option<JsValue> {
+        let win = web_sys::window()?;
+        let val = Reflect::get(&win, &JsValue::from_str("__AIAGENT_TAURI_CODEX__")).ok()?;
+        if val.is_undefined() || val.is_null() {
+            None
+        } else {
+            Some(val)
+        }
+    }
+
+    async fn call_tauri_codex_method(
+        method_name: &str,
+        arg: Option<JsValue>,
+    ) -> Result<serde_json::Value, String> {
+        let bridge = tauri_codex_bridge_obj()
+            .ok_or_else(|| "Windows デスクトップの Codex ブリッジが利用できません。".to_owned())?;
+        let func_val = Reflect::get(&bridge, &JsValue::from_str(method_name))
+            .map_err(|_| format!("Codex ブリッジメソッド '{method_name}' が見つかりません。"))?;
+        let func = func_val.dyn_into::<js_sys::Function>().map_err(|_| {
+            format!("Codex ブリッジ '{method_name}' は呼び出し可能ではありません。")
+        })?;
+        let call_res = match arg {
+            Some(a) => func.call1(&bridge, &a),
+            None => func.call0(&bridge),
+        }
+        .map_err(|_| format!("Codex ブリッジ '{method_name}' の呼び出しに失敗しました。"))?;
+        let promise = call_res
+            .dyn_into::<js_sys::Promise>()
+            .map_err(|_| "Codex ブリッジが Promise を返しませんでした。".to_owned())?;
+        let resolved = JsFuture::from(promise)
+            .await
+            .map_err(|_| format!("Codex ブリッジ '{method_name}' の実行に失敗しました。"))?;
+        let json_str = js_sys::JSON::stringify(&resolved)
+            .ok()
+            .and_then(|s| s.as_string())
+            .unwrap_or_else(|| "{}".to_owned());
+        serde_json::from_str::<serde_json::Value>(&json_str)
+            .map_err(|_| "Codex ブリッジ応答の解析に失敗しました。".to_owned())
+    }
+
+    /// Probes `window.__AIAGENT_TAURI_CODEX__.getCapabilities()` and updates
+    /// `Action::AiSetCodexBridgeCapabilities`.
+    pub fn spawn_probe_codex_bridge(with_ctrl: ControllerAccessor, patch_ui: fn()) {
+        spawn_local(async move {
+            let mut epoch = 0u64;
+            with_ctrl(&mut |c| {
+                epoch = c.state.session.scope.session_epoch;
+            });
+            let supported = match call_tauri_codex_method("getCapabilities", None).await {
+                Ok(val) => val
+                    .get("codexImportSupported")
+                    .and_then(serde_json::Value::as_bool)
+                    .unwrap_or(false),
+                Err(_) => false,
+            };
+            with_ctrl(&mut |c| {
+                if c.state.session.scope.session_epoch == epoch {
+                    let _ =
+                        c.dispatch(client_core::Action::AiSetCodexBridgeCapabilities { supported });
+                }
+            });
+            patch_ui();
+        });
+    }
+
+    /// Calls `window.__AIAGENT_TAURI_CODEX__.inspectCodex()` first; only opens the Section 3.3
+    /// consent dialog when `status == "ready"`, otherwise displays inspect error/guidance.
+    pub fn spawn_inspect_codex_for_import(
+        will_replace: bool,
+        with_ctrl: ControllerAccessor,
+        patch_ui: fn(),
+    ) {
+        spawn_local(async move {
+            let origin = app_origin().unwrap_or_default();
+            let mut epoch = 0u64;
+            with_ctrl(&mut |c| {
+                epoch = c.state.session.scope.session_epoch;
+                c.state.workspace.ai_connections.codex_consent_pending = false;
+                c.state.workspace.ai_connections.status_message =
+                    Some("ローカルの Codex 認証状態を確認しています...".to_owned());
+            });
+            patch_ui();
+
+            match call_tauri_codex_method("inspectCodex", None).await {
+                Ok(val) => {
+                    let status = val
+                        .get("status")
+                        .and_then(serde_json::Value::as_str)
+                        .unwrap_or("unknown")
+                        .to_owned();
+                    let guidance = val
+                        .get("guidance")
+                        .or_else(|| val.get("reason"))
+                        .or_else(|| val.get("message"))
+                        .and_then(serde_json::Value::as_str)
+                        .map(str::to_owned);
+                    let account_hint = val
+                        .get("account_hint")
+                        .or_else(|| val.get("accountHint"))
+                        .and_then(serde_json::Value::as_str)
+                        .map(str::to_owned);
+                    let path_display = val
+                        .get("path_display")
+                        .or_else(|| val.get("pathDisplay"))
+                        .and_then(serde_json::Value::as_str)
+                        .map(str::to_owned);
+
+                    with_ctrl(&mut |c| {
+                        if c.state.session.scope.session_epoch != epoch {
+                            return;
+                        }
+                        c.state.workspace.ai_connections.codex_inspect_status =
+                            Some(status.clone());
+                        if status == "ready" {
+                            c.state.workspace.ai_connections.codex_inspect_detail =
+                                path_display.clone();
+                            c.state.workspace.ai_connections.status_message = None;
+                            let _ = c.dispatch(client_core::Action::AiSetCodexConsentPending {
+                                pending: true,
+                                target_server: if origin.is_empty() {
+                                    None
+                                } else {
+                                    Some(origin.clone())
+                                },
+                                target_user: account_hint.clone(),
+                                will_replace,
+                            });
+                        } else {
+                            let detail = guidance.clone().unwrap_or_else(|| {
+                                format!("Codex 認証ファイルを読み込めませんでした ({status})。")
+                            });
+                            c.state.workspace.ai_connections.codex_inspect_detail =
+                                Some(detail.clone());
+                            c.state.workspace.ai_connections.status_message = Some(detail);
+                            let _ = c.dispatch(client_core::Action::AiSetCodexConsentPending {
+                                pending: false,
+                                target_server: None,
+                                target_user: None,
+                                will_replace: false,
+                            });
+                        }
+                    });
+                }
+                Err(err) => {
+                    with_ctrl(&mut |c| {
+                        if c.state.session.scope.session_epoch == epoch {
+                            c.state.workspace.ai_connections.codex_inspect_status =
+                                Some("error".to_owned());
+                            c.state.workspace.ai_connections.codex_inspect_detail =
+                                Some(err.clone());
+                            c.state.workspace.ai_connections.status_message = Some(err.clone());
+                            c.state.workspace.ai_connections.codex_consent_pending = false;
+                        }
+                    });
+                }
+            }
+            patch_ui();
+        });
+    }
+
+    /// Requests a one-time import ticket from `POST /v1/cli-connections/imports` and invokes
+    /// `window.__AIAGENT_TAURI_CODEX__.transferCodex({ ticketId, deviceId, serverId, targetGeneration })`,
+    /// refreshing CLI connections on completion.
+    pub fn spawn_confirm_codex_import(with_ctrl: ControllerAccessor, patch_ui: fn()) {
+        spawn_local(async move {
+            let Ok(origin) = app_origin() else {
+                return;
+            };
+            let mut epoch = 0u64;
+            let mut csrf = None;
+            let mut will_replace = false;
+            let mut existing_codex_id: Option<String> = None;
+            with_ctrl(&mut |c| {
+                epoch = c.state.session.scope.session_epoch;
+                csrf = c.csrf_token_str().map(str::to_owned);
+                will_replace = c.state.workspace.ai_connections.codex_will_replace;
+                existing_codex_id = c
+                    .state
+                    .workspace
+                    .ai_connections
+                    .cli_connections
+                    .iter()
+                    .find(|cli| {
+                        let k = cli.cli_kind.to_ascii_lowercase();
+                        k == "codex_cli" || k == "codex"
+                    })
+                    .map(|cli| cli.id.clone());
+                c.state.workspace.ai_connections.status_message =
+                    Some("Codex 接続チケットを発行しています...".to_owned());
+            });
+            patch_ui();
+
+            let device_id_default = "tauri-windows-desktop";
+            let purpose = if will_replace || existing_codex_id.is_some() {
+                "reconnect"
+            } else {
+                "initial_import"
+            };
+            let mut req_body = serde_json::json!({
+                "reauthenticated": true,
+                "cliKind": "codex_cli",
+                "deviceId": device_id_default,
+                "serverId": origin,
+                "serverLabel": origin,
+                "purpose": purpose,
+            });
+            if let Some(target_id) = existing_codex_id
+                && let Some(obj) = req_body.as_object_mut()
+            {
+                obj.insert(
+                    "targetConnectionId".to_owned(),
+                    serde_json::Value::String(target_id),
+                );
+            }
+
+            let ticket_resp = match build_workspace_api_request(
+                &origin,
+                HttpMethod::Post,
+                client_transport::routes::ROUTE_CLI_CONNECTION_IMPORTS,
+                csrf.as_deref(),
+                None,
+                Some(req_body.to_string()),
+            ) {
+                Ok(req) => execute_api_json::<serde_json::Value>(&req).await,
+                Err(e) => Err(e),
+            };
+
+            let (ticket_id, device_id, server_id, target_gen) = match ticket_resp {
+                Ok((status, Some(val))) if (200..300).contains(&status) => {
+                    let tid = val
+                        .get("ticketId")
+                        .or_else(|| val.get("ticket_id"))
+                        .and_then(serde_json::Value::as_str)
+                        .unwrap_or("")
+                        .to_owned();
+                    let did = val
+                        .get("deviceId")
+                        .or_else(|| val.get("device_id"))
+                        .and_then(serde_json::Value::as_str)
+                        .unwrap_or(device_id_default)
+                        .to_owned();
+                    let sid = val
+                        .get("serverId")
+                        .or_else(|| val.get("server_id"))
+                        .and_then(serde_json::Value::as_str)
+                        .unwrap_or(&origin)
+                        .to_owned();
+                    let tgen = val
+                        .get("targetGeneration")
+                        .or_else(|| val.get("target_generation"))
+                        .and_then(serde_json::Value::as_u64);
+                    (tid, did, sid, tgen)
+                }
+                Ok((status, _)) => {
+                    with_ctrl(&mut |c| {
+                        if c.state.session.scope.session_epoch == epoch {
+                            c.state.workspace.ai_connections.codex_consent_pending = false;
+                            c.state.workspace.ai_connections.status_message = Some(format!(
+                                "インポートチケットの発行に失敗しました (HTTP {status})。"
+                            ));
+                        }
+                    });
+                    patch_ui();
+                    return;
+                }
+                Err(err) => {
+                    with_ctrl(&mut |c| {
+                        if c.state.session.scope.session_epoch == epoch {
+                            c.state.workspace.ai_connections.codex_consent_pending = false;
+                            c.state.workspace.ai_connections.status_message =
+                                Some(format!("インポートチケットの発行エラー: {err}"));
+                        }
+                    });
+                    patch_ui();
+                    return;
+                }
+            };
+
+            if ticket_id.is_empty() {
+                with_ctrl(&mut |c| {
+                    if c.state.session.scope.session_epoch == epoch {
+                        c.state.workspace.ai_connections.codex_consent_pending = false;
+                        c.state.workspace.ai_connections.status_message =
+                            Some("サーバーから有効な ticketId が返されませんでした。".to_owned());
+                    }
+                });
+                patch_ui();
+                return;
+            }
+
+            let arg_obj = Object::new();
+            let _ = Reflect::set(
+                &arg_obj,
+                &JsValue::from_str("ticketId"),
+                &JsValue::from_str(&ticket_id),
+            );
+            let _ = Reflect::set(
+                &arg_obj,
+                &JsValue::from_str("deviceId"),
+                &JsValue::from_str(&device_id),
+            );
+            let _ = Reflect::set(
+                &arg_obj,
+                &JsValue::from_str("serverId"),
+                &JsValue::from_str(&server_id),
+            );
+            if let Some(generation) = target_gen {
+                let _ = Reflect::set(
+                    &arg_obj,
+                    &JsValue::from_str("targetGeneration"),
+                    &JsValue::from_f64(generation as f64),
+                );
+            }
+
+            match call_tauri_codex_method("transferCodex", Some(arg_obj.into())).await {
+                Ok(res) => {
+                    let ok = res
+                        .get("transferred")
+                        .and_then(serde_json::Value::as_bool)
+                        .unwrap_or(false);
+                    let msg = if ok {
+                        "Codex の接続を完了しました。".to_owned()
+                    } else {
+                        res.get("message")
+                            .or_else(|| res.get("reason"))
+                            .and_then(serde_json::Value::as_str)
+                            .map(str::to_owned)
+                            .unwrap_or_else(|| "Codex の転送に失敗しました。".to_owned())
+                    };
+                    with_ctrl(&mut |c| {
+                        if c.state.session.scope.session_epoch == epoch {
+                            c.state.workspace.ai_connections.codex_consent_pending = false;
+                            c.state.workspace.ai_connections.status_message = Some(msg.clone());
+                        }
+                    });
+                    patch_ui();
+                    if ok {
+                        spawn_refresh_ai_connections(with_ctrl, patch_ui);
+                    }
+                }
+                Err(err) => {
+                    with_ctrl(&mut |c| {
+                        if c.state.session.scope.session_epoch == epoch {
+                            c.state.workspace.ai_connections.codex_consent_pending = false;
+                            c.state.workspace.ai_connections.status_message = Some(err.clone());
+                        }
+                    });
+                    patch_ui();
+                }
+            }
+        });
+    }
+
+    /// Submits a create (`POST /v1/ai-connections`) or edit (`PATCH /v1/ai-connections/{id}`)
+    /// AI connection payload.
+    pub fn spawn_submit_ai_connection(
+        provider_id: String,
+        storage_target: String,
+        schema_revision: u32,
+        editing_conn_id: Option<String>,
+        fields_payload: std::collections::BTreeMap<String, serde_json::Value>,
+        with_ctrl: ControllerAccessor,
+        patch_ui: fn(),
+    ) {
+        spawn_local(async move {
+            let Ok(origin) = app_origin() else {
+                return;
+            };
+            let mut epoch = 0u64;
+            let mut csrf = None;
+            with_ctrl(&mut |c| {
+                epoch = c.state.session.scope.session_epoch;
+                csrf = c.csrf_token_str().map(str::to_owned);
+            });
+
+            let (method, route_res, body_val) = if let Some(ref conn_id) = editing_conn_id {
+                let mut patch_map = serde_json::Map::new();
+                for (k, v) in fields_payload {
+                    patch_map.insert(k, v);
+                }
+                patch_map.insert(
+                    "storageTarget".to_owned(),
+                    serde_json::Value::String(storage_target),
+                );
+                patch_map.insert(
+                    "schemaRevision".to_owned(),
+                    serde_json::Value::Number(schema_revision.into()),
+                );
+                (
+                    HttpMethod::Patch,
+                    client_transport::routes::route_ai_connection(conn_id),
+                    serde_json::Value::Object(patch_map),
+                )
+            } else {
+                (
+                    HttpMethod::Post,
+                    Ok(client_transport::routes::ROUTE_AI_CONNECTIONS.to_owned()),
+                    serde_json::json!({
+                        "providerId": provider_id,
+                        "storageTarget": storage_target,
+                        "schemaRevision": schema_revision,
+                        "fields": fields_payload,
+                    }),
+                )
+            };
+
+            let Ok(path) = route_res else {
+                return;
+            };
+            match build_workspace_api_request(
+                &origin,
+                method,
+                &path,
+                csrf.as_deref(),
+                None,
+                Some(body_val.to_string()),
+            ) {
+                Ok(req) => match execute_api_json::<serde_json::Value>(&req).await {
+                    Ok((status, _)) if (200..300).contains(&status) => {
+                        let ok_msg = if editing_conn_id.is_some() {
+                            "AI 接続を更新しました。".to_owned()
+                        } else {
+                            "AI 接続を保存しました。".to_owned()
+                        };
+                        with_ctrl(&mut |c| {
+                            if c.state.session.scope.session_epoch == epoch {
+                                c.state.workspace.ai_connections.status_message =
+                                    Some(ok_msg.clone());
+                            }
+                        });
+                        patch_ui();
+                        spawn_refresh_ai_connections(with_ctrl, patch_ui);
+                        return;
+                    }
+                    Ok((status, Some(val))) => {
+                        if status == 409
+                            && let Some(latest) = val.get("latestSchema")
+                            && let Some(parsed) =
+                                crate::workspace::parse_ai_providers_json(&latest.to_string())
+                        {
+                            with_ctrl(&mut |c| {
+                                if c.state.session.scope.session_epoch == epoch {
+                                    c.state
+                                        .workspace
+                                        .ai_connections
+                                        .apply_providers_schema(parsed.clone());
+                                    c.state.workspace.ai_connections.status_message = Some(
+                                        "プロバイダ定義が更新されました。入力内容を確認して再度保存してください。"
+                                            .to_owned(),
+                                    );
+                                }
+                            });
+                        } else {
+                            let err_code = val
+                                .get("detail")
+                                .and_then(|d| d.get("error").or(Some(d)))
+                                .or_else(|| val.get("error"))
+                                .and_then(serde_json::Value::as_str)
+                                .unwrap_or("request_failed");
+                            with_ctrl(&mut |c| {
+                                if c.state.session.scope.session_epoch == epoch {
+                                    c.state.workspace.ai_connections.status_message = Some(
+                                        format!(
+                                            "AI 接続の保存に失敗しました (HTTP {status}: {err_code})。"
+                                        ),
+                                    );
+                                }
+                            });
+                        }
+                    }
+                    Ok((status, None)) => {
+                        with_ctrl(&mut |c| {
+                            if c.state.session.scope.session_epoch == epoch {
+                                c.state.workspace.ai_connections.status_message =
+                                    Some(format!("AI 接続の保存に失敗しました (HTTP {status})。"));
+                            }
+                        });
+                    }
+                    Err(err) => {
+                        with_ctrl(&mut |c| {
+                            if c.state.session.scope.session_epoch == epoch {
+                                c.state.workspace.ai_connections.status_message =
+                                    Some(format!("AI 接続の保存エラー: {err}"));
+                            }
+                        });
+                    }
+                },
+                Err(err) => {
+                    with_ctrl(&mut |c| {
+                        if c.state.session.scope.session_epoch == epoch {
+                            c.state.workspace.ai_connections.status_message = Some(err.clone());
+                        }
+                    });
+                }
+            }
+            patch_ui();
+        });
+    }
+
+    /// Calls `POST /v1/ai-connections/{id}/verify` and refreshes connections.
+    pub fn spawn_verify_ai_connection(
+        conn_id: String,
+        with_ctrl: ControllerAccessor,
+        patch_ui: fn(),
+    ) {
+        spawn_local(async move {
+            let Ok(origin) = app_origin() else {
+                return;
+            };
+            let Ok(path) = client_transport::routes::route_ai_connection_action(&conn_id, "verify")
+            else {
+                return;
+            };
+            let mut epoch = 0u64;
+            let mut csrf = None;
+            with_ctrl(&mut |c| {
+                epoch = c.state.session.scope.session_epoch;
+                csrf = c.csrf_token_str().map(str::to_owned);
+            });
+            if let Ok(req) = build_workspace_api_request(
+                &origin,
+                HttpMethod::Post,
+                &path,
+                csrf.as_deref(),
+                None,
+                Some("{}".to_owned()),
+            ) {
+                match execute_api_json::<serde_json::Value>(&req).await {
+                    Ok((status, _)) if (200..300).contains(&status) => {
+                        with_ctrl(&mut |c| {
+                            if c.state.session.scope.session_epoch == epoch {
+                                c.state.workspace.ai_connections.status_message =
+                                    Some("接続確認が完了しました。".to_owned());
+                            }
+                        });
+                        patch_ui();
+                        spawn_refresh_ai_connections(with_ctrl, patch_ui);
+                        return;
+                    }
+                    Ok((status, _)) => {
+                        with_ctrl(&mut |c| {
+                            if c.state.session.scope.session_epoch == epoch {
+                                c.state.workspace.ai_connections.status_message =
+                                    Some(format!("接続確認に失敗しました (HTTP {status})。"));
+                            }
+                        });
+                    }
+                    Err(err) => {
+                        with_ctrl(&mut |c| {
+                            if c.state.session.scope.session_epoch == epoch {
+                                c.state.workspace.ai_connections.status_message = Some(err.clone());
+                            }
+                        });
+                    }
+                }
+            }
+            patch_ui();
+        });
+    }
+
+    /// Calls `PUT /v1/ai-connections/{id}/secret` to rotate a connection's secret.
+    pub fn spawn_rotate_ai_connection_secret(
+        conn_id: String,
+        expected_generation: u32,
+        new_secret: String,
+        with_ctrl: ControllerAccessor,
+        patch_ui: fn(),
+    ) {
+        spawn_local(async move {
+            let Ok(origin) = app_origin() else {
+                return;
+            };
+            let Ok(path) = client_transport::routes::route_ai_connection_action(&conn_id, "secret")
+            else {
+                return;
+            };
+            let mut epoch = 0u64;
+            let mut csrf = None;
+            with_ctrl(&mut |c| {
+                epoch = c.state.session.scope.session_epoch;
+                csrf = c.csrf_token_str().map(str::to_owned);
+            });
+            let body = serde_json::json!({
+                "expectedGeneration": expected_generation,
+                "secret": new_secret,
+                "verify": true,
+            });
+            if let Ok(req) = build_workspace_api_request(
+                &origin,
+                HttpMethod::Put,
+                &path,
+                csrf.as_deref(),
+                None,
+                Some(body.to_string()),
+            ) {
+                match execute_api_json::<serde_json::Value>(&req).await {
+                    Ok((status, _)) if (200..300).contains(&status) => {
+                        with_ctrl(&mut |c| {
+                            if c.state.session.scope.session_epoch == epoch {
+                                c.state.workspace.ai_connections.clear_form();
+                                c.state.workspace.ai_connections.status_message =
+                                    Some("秘密キーを交換しました。".to_owned());
+                            }
+                        });
+                        patch_ui();
+                        spawn_refresh_ai_connections(with_ctrl, patch_ui);
+                        return;
+                    }
+                    Ok((status, _)) => {
+                        with_ctrl(&mut |c| {
+                            if c.state.session.scope.session_epoch == epoch {
+                                c.state.workspace.ai_connections.status_message =
+                                    Some(format!("秘密キーの交換に失敗しました (HTTP {status})。"));
+                            }
+                        });
+                    }
+                    Err(err) => {
+                        with_ctrl(&mut |c| {
+                            if c.state.session.scope.session_epoch == epoch {
+                                c.state.workspace.ai_connections.status_message = Some(err.clone());
+                            }
+                        });
+                    }
+                }
+            }
+            patch_ui();
+        });
+    }
+
+    /// Calls `DELETE /v1/ai-connections/{id}` and refreshes connections.
+    pub fn spawn_delete_ai_connection(
+        conn_id: String,
+        with_ctrl: ControllerAccessor,
+        patch_ui: fn(),
+    ) {
+        spawn_local(async move {
+            let Ok(origin) = app_origin() else {
+                return;
+            };
+            let Ok(path) = client_transport::routes::route_ai_connection(&conn_id) else {
+                return;
+            };
+            let mut epoch = 0u64;
+            let mut csrf = None;
+            with_ctrl(&mut |c| {
+                epoch = c.state.session.scope.session_epoch;
+                csrf = c.csrf_token_str().map(str::to_owned);
+            });
+            if let Ok(req) = build_workspace_api_request(
+                &origin,
+                HttpMethod::Delete,
+                &path,
+                csrf.as_deref(),
+                None,
+                None,
+            ) {
+                match execute_api_json::<serde_json::Value>(&req).await {
+                    Ok((status, _)) if (200..300).contains(&status) => {
+                        with_ctrl(&mut |c| {
+                            if c.state.session.scope.session_epoch == epoch {
+                                if c.state
+                                    .workspace
+                                    .ai_connections
+                                    .editing_connection_id
+                                    .as_deref()
+                                    == Some(conn_id.as_str())
+                                {
+                                    c.state.workspace.ai_connections.clear_form();
+                                }
+                                c.state.workspace.ai_connections.status_message =
+                                    Some("AI 接続を削除しました。".to_owned());
+                            }
+                        });
+                        patch_ui();
+                        spawn_refresh_ai_connections(with_ctrl, patch_ui);
+                        return;
+                    }
+                    Ok((status, _)) => {
+                        with_ctrl(&mut |c| {
+                            if c.state.session.scope.session_epoch == epoch {
+                                c.state.workspace.ai_connections.status_message =
+                                    Some(format!("AI 接続の削除に失敗しました (HTTP {status})。"));
+                            }
+                        });
+                    }
+                    Err(err) => {
+                        with_ctrl(&mut |c| {
+                            if c.state.session.scope.session_epoch == epoch {
+                                c.state.workspace.ai_connections.status_message = Some(err.clone());
+                            }
+                        });
+                    }
+                }
+            }
+            patch_ui();
+        });
+    }
+
+    /// Calls `DELETE /v1/cli-connections/{id}` and refreshes CLI connections.
+    pub fn spawn_disconnect_cli_connection(
+        cli_id: String,
+        with_ctrl: ControllerAccessor,
+        patch_ui: fn(),
+    ) {
+        spawn_local(async move {
+            let Ok(origin) = app_origin() else {
+                return;
+            };
+            let Ok(path) = client_transport::routes::route_cli_connection(&cli_id) else {
+                return;
+            };
+            let mut epoch = 0u64;
+            let mut csrf = None;
+            with_ctrl(&mut |c| {
+                epoch = c.state.session.scope.session_epoch;
+                csrf = c.csrf_token_str().map(str::to_owned);
+            });
+            if let Ok(req) = build_workspace_api_request(
+                &origin,
+                HttpMethod::Delete,
+                &path,
+                csrf.as_deref(),
+                None,
+                None,
+            ) {
+                match execute_api_json::<serde_json::Value>(&req).await {
+                    Ok((status, _)) if (200..300).contains(&status) => {
+                        with_ctrl(&mut |c| {
+                            if c.state.session.scope.session_epoch == epoch {
+                                c.state.workspace.ai_connections.status_message =
+                                    Some("CLI 接続を解除しました。".to_owned());
+                            }
+                        });
+                        patch_ui();
+                        spawn_refresh_ai_connections(with_ctrl, patch_ui);
+                        return;
+                    }
+                    Ok((status, _)) => {
+                        with_ctrl(&mut |c| {
+                            if c.state.session.scope.session_epoch == epoch {
+                                c.state.workspace.ai_connections.status_message =
+                                    Some(format!("CLI 接続の解除に失敗しました (HTTP {status})。"));
+                            }
+                        });
+                    }
+                    Err(err) => {
+                        with_ctrl(&mut |c| {
+                            if c.state.session.scope.session_epoch == epoch {
+                                c.state.workspace.ai_connections.status_message = Some(err.clone());
+                            }
+                        });
+                    }
+                }
+            }
+            patch_ui();
+        });
+    }
+
+    /// Calls `POST /v1/ai-connections/{id}/models/sync` for the target connection (or all registered connections).
+    pub fn spawn_sync_ai_models(
+        target_conn_id: Option<String>,
+        with_ctrl: ControllerAccessor,
+        patch_ui: fn(),
+    ) {
+        spawn_local(async move {
+            let Ok(origin) = app_origin() else {
+                return;
+            };
+            let mut epoch = 0u64;
+            let mut csrf = None;
+            let mut conn_ids: Vec<String> = Vec::new();
+            with_ctrl(&mut |c| {
+                epoch = c.state.session.scope.session_epoch;
+                csrf = c.csrf_token_str().map(str::to_owned);
+                if let Some(ref cid) = target_conn_id {
+                    conn_ids.push(cid.clone());
+                } else {
+                    conn_ids = c
+                        .state
+                        .workspace
+                        .ai_connections
+                        .connections
+                        .iter()
+                        .map(|conn| conn.id.clone())
+                        .collect();
+                }
+                c.state.workspace.ai_connections.sync_status = "syncing".to_owned();
+            });
+            patch_ui();
+
+            if conn_ids.is_empty() {
+                with_ctrl(&mut |c| {
+                    if c.state.session.scope.session_epoch == epoch {
+                        c.state.workspace.ai_connections.sync_status = "idle".to_owned();
+                        c.state.workspace.ai_connections.status_message =
+                            Some("同期対象の AI 接続が登録されていません。".to_owned());
+                    }
+                });
+                patch_ui();
+                return;
+            }
+
+            let mut any_ok = false;
+            let mut last_err: Option<String> = None;
+            for cid in conn_ids {
+                let Ok(base) = client_transport::routes::route_ai_connection_models(&cid) else {
+                    continue;
+                };
+                let sync_path = format!("{base}/sync");
+                if let Ok(req) = build_workspace_api_request(
+                    &origin,
+                    HttpMethod::Post,
+                    &sync_path,
+                    csrf.as_deref(),
+                    None,
+                    Some("{}".to_owned()),
+                ) {
+                    match execute_api_json::<serde_json::Value>(&req).await {
+                        Ok((status, _)) if (200..300).contains(&status) => {
+                            any_ok = true;
+                        }
+                        Ok((status, _)) => {
+                            last_err = Some(format!("モデル同期に失敗しました (HTTP {status})。"));
+                        }
+                        Err(err) => {
+                            last_err = Some(err);
+                        }
+                    }
+                }
+            }
+
+            with_ctrl(&mut |c| {
+                if c.state.session.scope.session_epoch == epoch {
+                    if any_ok {
+                        c.state.workspace.ai_connections.sync_status = "ok".to_owned();
+                        c.state.workspace.ai_connections.status_message =
+                            Some("モデル一覧を同期しました。".to_owned());
+                    } else if let Some(ref err) = last_err {
+                        c.state.workspace.ai_connections.sync_status = "error".to_owned();
+                        c.state.workspace.ai_connections.status_message = Some(err.clone());
+                    }
+                }
+            });
+            patch_ui();
+            if any_ok {
+                spawn_refresh_ai_connections(with_ctrl, patch_ui);
+            }
+        });
+    }
+
+    /// Calls `DELETE /v1/ai-connections/{conn_id}/models/{model_id}/override` and refreshes models.
+    pub fn spawn_reset_ai_model_override(
+        conn_id: String,
+        model_id: String,
+        with_ctrl: ControllerAccessor,
+        patch_ui: fn(),
+    ) {
+        spawn_local(async move {
+            let Ok(origin) = app_origin() else {
+                return;
+            };
+            let Ok(path) =
+                client_transport::routes::route_ai_connection_model_override(&conn_id, &model_id)
+            else {
+                return;
+            };
+            let mut epoch = 0u64;
+            let mut csrf = None;
+            with_ctrl(&mut |c| {
+                epoch = c.state.session.scope.session_epoch;
+                csrf = c.csrf_token_str().map(str::to_owned);
+            });
+            if let Ok(req) = build_workspace_api_request(
+                &origin,
+                HttpMethod::Delete,
+                &path,
+                csrf.as_deref(),
+                None,
+                None,
+            ) {
+                match execute_api_json::<serde_json::Value>(&req).await {
+                    Ok((status, _)) if (200..300).contains(&status) => {
+                        with_ctrl(&mut |c| {
+                            if c.state.session.scope.session_epoch == epoch {
+                                c.state.workspace.ai_connections.status_message =
+                                    Some("モデルの上書き設定を自動値に戻しました。".to_owned());
+                            }
+                        });
+                        patch_ui();
+                        spawn_refresh_ai_connections(with_ctrl, patch_ui);
+                        return;
+                    }
+                    Ok((status, _)) => {
+                        with_ctrl(&mut |c| {
+                            if c.state.session.scope.session_epoch == epoch {
+                                c.state.workspace.ai_connections.status_message = Some(format!(
+                                    "上書きのリセットに失敗しました (HTTP {status})。"
+                                ));
+                            }
+                        });
+                    }
+                    Err(err) => {
+                        with_ctrl(&mut |c| {
+                            if c.state.session.scope.session_epoch == epoch {
+                                c.state.workspace.ai_connections.status_message = Some(err.clone());
+                            }
+                        });
+                    }
+                }
+            }
+            patch_ui();
+        });
+    }
+
+    /// Dispatches a dedicated Codex CLI task to `POST /v1/cli-connections/{conn_id}/tasks`
+    /// with `{ "prompt": ..., "allowedScope": "workspace" }`.
+    pub fn spawn_delegate_codex_task(
+        conn_id: String,
+        prompt: String,
+        with_ctrl: ControllerAccessor,
+        patch_ui: fn(),
+    ) {
+        spawn_local(async move {
+            let Ok(origin) = app_origin() else {
+                return;
+            };
+            let Ok(path) = client_transport::routes::route_cli_connection_action(&conn_id, "tasks")
+            else {
+                return;
+            };
+            let mut epoch = 0u64;
+            let mut csrf = None;
+            with_ctrl(&mut |c| {
+                epoch = c.state.session.scope.session_epoch;
+                csrf = c.csrf_token_str().map(str::to_owned);
+                c.state.workspace.feedback_banner =
+                    Some("Codex CLI タスクを依頼しています...".to_owned());
+                c.state.workspace.error_banner = None;
+            });
+            patch_ui();
+
+            let body = serde_json::json!({
+                "prompt": prompt,
+                "allowedScope": "workspace",
+            });
+            if let Ok(req) = build_workspace_api_request(
+                &origin,
+                HttpMethod::Post,
+                &path,
+                csrf.as_deref(),
+                None,
+                Some(body.to_string()),
+            ) {
+                match execute_api_json::<serde_json::Value>(&req).await {
+                    Ok((status, Some(val))) if (200..300).contains(&status) => {
+                        let task_status = val
+                            .get("status")
+                            .and_then(serde_json::Value::as_str)
+                            .unwrap_or("completed");
+                        with_ctrl(&mut |c| {
+                            if c.state.session.scope.session_epoch == epoch {
+                                c.state.workspace.feedback_banner = Some(format!(
+                                    "Codex CLI タスクを実行しました ({task_status})。"
+                                ));
+                            }
+                        });
+                    }
+                    Ok((status, _)) => {
+                        with_ctrl(&mut |c| {
+                            if c.state.session.scope.session_epoch == epoch {
+                                c.state.workspace.error_banner = Some(format!(
+                                    "Codex CLI タスクの実行に失敗しました (HTTP {status})。"
+                                ));
+                            }
+                        });
+                    }
+                    Err(err) => {
+                        with_ctrl(&mut |c| {
+                            if c.state.session.scope.session_epoch == epoch {
+                                c.state.workspace.error_banner =
+                                    Some(format!("Codex CLI タスクの実行エラー: {err}"));
+                            }
+                        });
+                    }
+                }
+            }
+            patch_ui();
+        });
+    }
+
     static OAUTH_CALLBACK_LISTENER_INSTALLED: std::sync::atomic::AtomicBool =
         std::sync::atomic::AtomicBool::new(false);
 

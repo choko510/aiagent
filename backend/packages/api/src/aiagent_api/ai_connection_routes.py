@@ -17,12 +17,14 @@ Security invariants:
 import asyncio
 import copy
 import json
+import threading
 import uuid
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Annotated, Any, Protocol
 
+import httpx
 from aiagent_core.commands import Scope
 from aiagent_core.db import Database
 from aiagent_domain import uuid7
@@ -60,6 +62,7 @@ from aiagent_gateways.ssrf_guard import (
     _is_metadata_ip,
     _unwrap_ip,
     validate_openai_compat_endpoint,
+    verify_connected_ip,
 )
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, Response
 from fastapi.responses import JSONResponse
@@ -91,6 +94,25 @@ _UPSTREAM_API_KEY_REVOCATION_NOTE = "提供元側でのAPIキー失効は各プ�
 _UPSTREAM_CLI_REVOCATION_NOTE = (
     "提供元側（ChatGPT / Claude）のセッション管理画面からも必要に応じてサインアウト・失効を行ってください。"
 )
+_DEFAULT_PROVIDER_REGISTRY = ProviderSchemaRegistry()
+
+
+class TicketConsumeError(RuntimeError):
+    """Raised when atomic one-time CLI import ticket consumption fails."""
+
+    def __init__(self, status_code: int, error_code: str) -> None:
+        super().__init__(error_code)
+        self.status_code = status_code
+        self.error_code = error_code
+
+
+def _is_external_recipient(provider_id: str, registry: ProviderSchemaRegistry | None = None) -> bool:
+    reg = registry if registry is not None else _DEFAULT_PROVIDER_REGISTRY
+    try:
+        defn = reg.get_provider(provider_id)
+        return not bool(defn.get("isLocal", False))
+    except Exception:
+        return True
 
 
 def _now_utc(clock_fn: Callable[[], float] | None = None) -> datetime:
@@ -366,16 +388,20 @@ class PendingJobRecord:
 
 class AiConnectionStore(Protocol):
     def create_connection(self, conn: StoredAiConnection) -> StoredAiConnection: ...
-    def list_connections(self, tenant_id: str, owner_user_id: str) -> list[StoredAiConnection]: ...
-    def get_connection(self, tenant_id: str, owner_user_id: str, connection_id: str) -> StoredAiConnection | None: ...
+    def list_connections(self, tenant_id: str, owner_user_id: str, workspace_id: str) -> list[StoredAiConnection]: ...
+    def get_connection(
+        self, tenant_id: str, owner_user_id: str, workspace_id: str, connection_id: str
+    ) -> StoredAiConnection | None: ...
     def save_connection(self, conn: StoredAiConnection) -> StoredAiConnection: ...
     def revoke_connection(
-        self, tenant_id: str, owner_user_id: str, connection_id: str, now: datetime
+        self, tenant_id: str, owner_user_id: str, workspace_id: str, connection_id: str, now: datetime
     ) -> tuple[bool, int]: ...
-    def get_connection_generation(self, tenant_id: str, owner_user_id: str, connection_id: str) -> int | None: ...
+    def get_connection_generation(
+        self, tenant_id: str, owner_user_id: str, workspace_id: str, connection_id: str
+    ) -> int | None: ...
 
     def list_connection_models(
-        self, tenant_id: str, owner_user_id: str, connection_id: str
+        self, tenant_id: str, owner_user_id: str, workspace_id: str, connection_id: str
     ) -> list[tuple[ModelMetadataRecord, list[str] | None]]: ...
     def upsert_connection_models(
         self,
@@ -386,7 +412,7 @@ class AiConnectionStore(Protocol):
         sync_generation: int,
     ) -> None: ...
     def get_connection_model(
-        self, tenant_id: str, owner_user_id: str, connection_id: str, model_id: str
+        self, tenant_id: str, owner_user_id: str, workspace_id: str, connection_id: str, model_id: str
     ) -> tuple[ModelMetadataRecord, list[str] | None] | None: ...
     def save_connection_model(
         self,
@@ -410,9 +436,11 @@ class AiConnectionStore(Protocol):
         model_count: int,
     ) -> None: ...
 
-    def list_allowlist(self, tenant_id: str, owner_user_id: str) -> list[StoredAllowlistRule]: ...
+    def list_allowlist(self, tenant_id: str, owner_user_id: str, workspace_id: str) -> list[StoredAllowlistRule]: ...
     def create_allowlist_rule(self, rule: StoredAllowlistRule) -> StoredAllowlistRule: ...
-    def delete_allowlist_rule(self, tenant_id: str, owner_user_id: str, rule_id: str, now: datetime) -> bool: ...
+    def delete_allowlist_rule(
+        self, tenant_id: str, owner_user_id: str, workspace_id: str, rule_id: str, now: datetime
+    ) -> bool: ...
 
     def create_import_ticket(self, ticket: StoredCliImportTicket) -> StoredCliImportTicket: ...
     def get_import_ticket_any_owner(
@@ -426,22 +454,37 @@ class AiConnectionStore(Protocol):
         *,
         tenant_id: str | None = None,
     ) -> None: ...
-    def list_cli_connections(self, tenant_id: str, owner_user_id: str) -> list[StoredCliConnection]: ...
+    def consume_ticket_and_save_cli_connection(
+        self,
+        *,
+        tenant_id: str,
+        owner_user_id: str,
+        workspace_id: str,
+        ticket_id: str,
+        now: datetime,
+        conn: StoredCliConnection,
+    ) -> StoredCliConnection: ...
+    def list_cli_connections(
+        self, tenant_id: str, owner_user_id: str, workspace_id: str
+    ) -> list[StoredCliConnection]: ...
     def get_cli_connection(
-        self, tenant_id: str, owner_user_id: str, connection_id: str
+        self, tenant_id: str, owner_user_id: str, workspace_id: str, connection_id: str
     ) -> StoredCliConnection | None: ...
     def save_cli_connection(self, conn: StoredCliConnection) -> StoredCliConnection: ...
     def revoke_cli_connection(
-        self, tenant_id: str, owner_user_id: str, connection_id: str, now: datetime
+        self, tenant_id: str, owner_user_id: str, workspace_id: str, connection_id: str, now: datetime
     ) -> tuple[bool, int]: ...
 
-    def list_models_for_selector(self, tenant_id: str, owner_user_id: str) -> list[dict[str, Any]]: ...
+    def list_models_for_selector(
+        self, tenant_id: str, owner_user_id: str, workspace_id: str
+    ) -> list[dict[str, Any]]: ...
 
 
 class InMemoryAiConnectionStore:
     """Thread-safe deterministic in-memory store for unit and FastAPI TestClient suites."""
 
     def __init__(self) -> None:
+        self._lock = threading.Lock()
         self._connections: dict[tuple[str, str], StoredAiConnection] = {}
         self._models: dict[tuple[str, str], dict[str, tuple[ModelMetadataRecord, list[str] | None]]] = {}
         self._sync_state: dict[tuple[str, str], dict[str, Any]] = {}
@@ -487,18 +530,30 @@ class InMemoryAiConnectionStore:
         self._connections[(conn.tenant_id, conn.id)] = conn
         return conn
 
-    def list_connections(self, tenant_id: str, owner_user_id: str) -> list[StoredAiConnection]:
+    def list_connections(self, tenant_id: str, owner_user_id: str, workspace_id: str) -> list[StoredAiConnection]:
         out = [
             c
             for (tid, _), c in self._connections.items()
-            if tid == tenant_id and c.owner_user_id == owner_user_id and c.deleted_at is None and c.status != "revoked"
+            if tid == tenant_id
+            and c.owner_user_id == owner_user_id
+            and c.workspace_id == workspace_id
+            and c.deleted_at is None
+            and c.status != "revoked"
         ]
         out.sort(key=lambda c: c.updated_at, reverse=True)
         return out
 
-    def get_connection(self, tenant_id: str, owner_user_id: str, connection_id: str) -> StoredAiConnection | None:
+    def get_connection(
+        self, tenant_id: str, owner_user_id: str, workspace_id: str, connection_id: str
+    ) -> StoredAiConnection | None:
         c = self._connections.get((tenant_id, connection_id))
-        if c is None or c.owner_user_id != owner_user_id or c.deleted_at is not None or c.status == "revoked":
+        if (
+            c is None
+            or c.owner_user_id != owner_user_id
+            or c.workspace_id != workspace_id
+            or c.deleted_at is not None
+            or c.status == "revoked"
+        ):
             return None
         return c
 
@@ -507,10 +562,16 @@ class InMemoryAiConnectionStore:
         return conn
 
     def revoke_connection(
-        self, tenant_id: str, owner_user_id: str, connection_id: str, now: datetime
+        self, tenant_id: str, owner_user_id: str, workspace_id: str, connection_id: str, now: datetime
     ) -> tuple[bool, int]:
         c = self._connections.get((tenant_id, connection_id))
-        if c is None or c.owner_user_id != owner_user_id:
+        if (
+            c is None
+            or c.owner_user_id != owner_user_id
+            or c.workspace_id != workspace_id
+            or c.deleted_at is not None
+            or c.status == "revoked"
+        ):
             return False, 0
         c.status = "revoked"
         c.encrypted_secret = None
@@ -520,16 +581,18 @@ class InMemoryAiConnectionStore:
         cancelled = self._cancel_jobs(tenant_id, owner_user_id, connection_id)
         return True, cancelled
 
-    def get_connection_generation(self, tenant_id: str, owner_user_id: str, connection_id: str) -> int | None:
-        c = self.get_connection(tenant_id, owner_user_id, connection_id)
+    def get_connection_generation(
+        self, tenant_id: str, owner_user_id: str, workspace_id: str, connection_id: str
+    ) -> int | None:
+        c = self.get_connection(tenant_id, owner_user_id, workspace_id, connection_id)
         return c.secret_generation if c is not None else None
 
     # --- Connection Models ---
 
     def list_connection_models(
-        self, tenant_id: str, owner_user_id: str, connection_id: str
+        self, tenant_id: str, owner_user_id: str, workspace_id: str, connection_id: str
     ) -> list[tuple[ModelMetadataRecord, list[str] | None]]:
-        if self.get_connection(tenant_id, owner_user_id, connection_id) is None:
+        if self.get_connection(tenant_id, owner_user_id, workspace_id, connection_id) is None:
             return []
         bucket = self._models.get((tenant_id, connection_id), {})
         return list(bucket.values())
@@ -558,9 +621,9 @@ class InMemoryAiConnectionStore:
         self._models[(tenant_id, connection_id)] = updated
 
     def get_connection_model(
-        self, tenant_id: str, owner_user_id: str, connection_id: str, model_id: str
+        self, tenant_id: str, owner_user_id: str, workspace_id: str, connection_id: str, model_id: str
     ) -> tuple[ModelMetadataRecord, list[str] | None] | None:
-        if self.get_connection(tenant_id, owner_user_id, connection_id) is None:
+        if self.get_connection(tenant_id, owner_user_id, workspace_id, connection_id) is None:
             return None
         return self._models.get((tenant_id, connection_id), {}).get(model_id)
 
@@ -608,20 +671,30 @@ class InMemoryAiConnectionStore:
 
     # --- Local Allowlist ---
 
-    def list_allowlist(self, tenant_id: str, owner_user_id: str) -> list[StoredAllowlistRule]:
+    def list_allowlist(self, tenant_id: str, owner_user_id: str, workspace_id: str) -> list[StoredAllowlistRule]:
         return [
             r
             for (tid, _), r in self._allowlist.items()
-            if tid == tenant_id and r.owner_user_id == owner_user_id and r.revoked_at is None
+            if tid == tenant_id
+            and r.owner_user_id == owner_user_id
+            and r.workspace_id == workspace_id
+            and r.revoked_at is None
         ]
 
     def create_allowlist_rule(self, rule: StoredAllowlistRule) -> StoredAllowlistRule:
         self._allowlist[(rule.tenant_id, rule.id)] = rule
         return rule
 
-    def delete_allowlist_rule(self, tenant_id: str, owner_user_id: str, rule_id: str, now: datetime) -> bool:
+    def delete_allowlist_rule(
+        self, tenant_id: str, owner_user_id: str, workspace_id: str, rule_id: str, now: datetime
+    ) -> bool:
         rule = self._allowlist.get((tenant_id, rule_id))
-        if rule is None or rule.owner_user_id != owner_user_id or rule.revoked_at is not None:
+        if (
+            rule is None
+            or rule.owner_user_id != owner_user_id
+            or rule.workspace_id != workspace_id
+            or rule.revoked_at is not None
+        ):
             return False
         rule.revoked_at = now
         return True
@@ -653,18 +726,54 @@ class InMemoryAiConnectionStore:
             if consumed_at is not None:
                 t.consumed_at = consumed_at
 
-    def list_cli_connections(self, tenant_id: str, owner_user_id: str) -> list[StoredCliConnection]:
+    def consume_ticket_and_save_cli_connection(
+        self,
+        *,
+        tenant_id: str,
+        owner_user_id: str,
+        workspace_id: str,
+        ticket_id: str,
+        now: datetime,
+        conn: StoredCliConnection,
+    ) -> StoredCliConnection:
+        with self._lock:
+            t = self._cli_tickets.get(ticket_id)
+            if t is None:
+                raise TicketConsumeError(404, "TICKET_NOT_FOUND")
+            if t.tenant_id != tenant_id or t.owner_user_id != owner_user_id or t.workspace_id != workspace_id:
+                raise TicketConsumeError(403, "TICKET_OWNER_MISMATCH")
+            if t.status == "rejected":
+                raise TicketConsumeError(409, "TICKET_REJECTED")
+            if t.status == "consumed":
+                raise TicketConsumeError(409, "TICKET_ALREADY_USED")
+            if t.status == "expired" or now > t.expires_at:
+                t.status = "expired"
+                raise TicketConsumeError(410, "TICKET_EXPIRED")
+            if t.status != "issued":
+                raise TicketConsumeError(409, "TICKET_INVALID_STATE")
+            t.status = "consumed"
+            t.consumed_at = now
+            self._cli_connections[(conn.tenant_id, conn.id)] = conn
+            return conn
+
+    def list_cli_connections(self, tenant_id: str, owner_user_id: str, workspace_id: str) -> list[StoredCliConnection]:
         out = [
             c
             for (tid, _), c in self._cli_connections.items()
-            if tid == tenant_id and c.owner_user_id == owner_user_id and c.deleted_at is None and c.status != "revoked"
+            if tid == tenant_id
+            and c.owner_user_id == owner_user_id
+            and c.workspace_id == workspace_id
+            and c.deleted_at is None
+            and c.status != "revoked"
         ]
         out.sort(key=lambda c: c.updated_at, reverse=True)
         return out
 
-    def get_cli_connection(self, tenant_id: str, owner_user_id: str, connection_id: str) -> StoredCliConnection | None:
+    def get_cli_connection(
+        self, tenant_id: str, owner_user_id: str, workspace_id: str, connection_id: str
+    ) -> StoredCliConnection | None:
         c = self._cli_connections.get((tenant_id, connection_id))
-        if c is None or c.owner_user_id != owner_user_id or c.deleted_at is not None:
+        if c is None or c.owner_user_id != owner_user_id or c.workspace_id != workspace_id or c.deleted_at is not None:
             return None
         return c
 
@@ -673,10 +782,16 @@ class InMemoryAiConnectionStore:
         return conn
 
     def revoke_cli_connection(
-        self, tenant_id: str, owner_user_id: str, connection_id: str, now: datetime
+        self, tenant_id: str, owner_user_id: str, workspace_id: str, connection_id: str, now: datetime
     ) -> tuple[bool, int]:
         c = self._cli_connections.get((tenant_id, connection_id))
-        if c is None or c.owner_user_id != owner_user_id:
+        if (
+            c is None
+            or c.owner_user_id != owner_user_id
+            or c.workspace_id != workspace_id
+            or c.deleted_at is not None
+            or c.status == "revoked"
+        ):
             return False, 0
         c.status = "revoked"
         c.encrypted_secret = None
@@ -688,11 +803,12 @@ class InMemoryAiConnectionStore:
 
     # --- Model selector projection ---
 
-    def list_models_for_selector(self, tenant_id: str, owner_user_id: str) -> list[dict[str, Any]]:
+    def list_models_for_selector(self, tenant_id: str, owner_user_id: str, workspace_id: str) -> list[dict[str, Any]]:
         entries: list[dict[str, Any]] = []
-        for conn in self.list_connections(tenant_id, owner_user_id):
+        for conn in self.list_connections(tenant_id, owner_user_id, workspace_id):
             selectable = conn.status not in ("invalid_key", "permission_denied", "revoked")
-            synced = self.list_connection_models(tenant_id, owner_user_id, conn.id)
+            ext_recipient = _is_external_recipient(conn.provider_id)
+            synced = self.list_connection_models(tenant_id, owner_user_id, workspace_id, conn.id)
             if synced:
                 for rec, _ in synced:
                     entries.append(
@@ -708,7 +824,7 @@ class InMemoryAiConnectionStore:
                             "status": conn.status.upper(),
                             "capabilities": dict(rec.capabilities),
                             "pricing": _pricing_to_dict(rec.pricing),
-                            "externalRecipient": conn.route_kind != "openai_compatible",
+                            "externalRecipient": ext_recipient,
                         }
                     )
             elif conn.default_model:
@@ -724,10 +840,10 @@ class InMemoryAiConnectionStore:
                         "selectable": selectable,
                         "status": conn.status.upper(),
                         "capabilities": None,
-                        "externalRecipient": conn.route_kind != "openai_compatible",
+                        "externalRecipient": ext_recipient,
                     }
                 )
-        for cli_conn in self.list_cli_connections(tenant_id, owner_user_id):
+        for cli_conn in self.list_cli_connections(tenant_id, owner_user_id, workspace_id):
             entries.append(
                 {
                     "model": f"{cli_conn.cli_kind}:{cli_conn.id}",
@@ -833,26 +949,32 @@ class PostgresAiConnectionStore:
             )
         return conn
 
-    def list_connections(self, tenant_id: str, owner_user_id: str) -> list[StoredAiConnection]:
-        with self._get_db().tx(tenant=tenant_id) as c:
+    def list_connections(self, tenant_id: str, owner_user_id: str, workspace_id: str) -> list[StoredAiConnection]:
+        db = self._get_db()
+        if db is None:
+            return []
+        with db.tx(tenant=tenant_id) as c:
             rows = c.execute(
                 """
                 SELECT * FROM agent.ai_connections
-                WHERE tenant_id=%s AND owner_user_id=%s AND deleted_at IS NULL AND status <> 'revoked'
+                WHERE tenant_id=%s AND owner_user_id=%s AND workspace_id=%s AND deleted_at IS NULL AND status <> 'revoked'
                 ORDER BY updated_at DESC
                 """,
-                (tenant_id, owner_user_id),
+                (tenant_id, owner_user_id, workspace_id),
             ).fetchall()
         return [self._row_to_connection(r) for r in rows]
 
-    def get_connection(self, tenant_id: str, owner_user_id: str, connection_id: str) -> StoredAiConnection | None:
+    def get_connection(
+        self, tenant_id: str, owner_user_id: str, workspace_id: str, connection_id: str
+    ) -> StoredAiConnection | None:
         with self._get_db().tx(tenant=tenant_id) as c:
             row = c.execute(
                 """
                 SELECT * FROM agent.ai_connections
-                WHERE tenant_id=%s AND owner_user_id=%s AND id=%s AND deleted_at IS NULL AND status <> 'revoked'
+                WHERE tenant_id=%s AND owner_user_id=%s AND workspace_id=%s AND id=%s
+                  AND deleted_at IS NULL AND status <> 'revoked'
                 """,
-                (tenant_id, owner_user_id, connection_id),
+                (tenant_id, owner_user_id, workspace_id, connection_id),
             ).fetchone()
         return self._row_to_connection(row) if row is not None else None
 
@@ -865,7 +987,7 @@ class PostgresAiConnectionStore:
                     secret_generation=%s, default_model=%s, allowed_purposes=%s::jsonb,
                     allow_autonomous=%s, allow_metered_fallback=%s, status=%s, last_verified_at=%s,
                     last_error_code=%s, config_json=%s::jsonb, updated_at=%s, deleted_at=%s
-                WHERE tenant_id=%s AND owner_user_id=%s AND id=%s
+                WHERE tenant_id=%s AND owner_user_id=%s AND workspace_id=%s AND id=%s
                 """,
                 (
                     conn.display_name,
@@ -885,27 +1007,31 @@ class PostgresAiConnectionStore:
                     conn.deleted_at,
                     conn.tenant_id,
                     conn.owner_user_id,
+                    conn.workspace_id,
                     conn.id,
                 ),
             )
         return conn
 
     def revoke_connection(
-        self, tenant_id: str, owner_user_id: str, connection_id: str, now: datetime
+        self, tenant_id: str, owner_user_id: str, workspace_id: str, connection_id: str, now: datetime
     ) -> tuple[bool, int]:
         with self._get_db().tx(tenant=tenant_id) as c:
             cur = c.execute(
                 """
                 UPDATE agent.ai_connections
                 SET status='revoked', encrypted_secret=NULL, secret_key_id=NULL, deleted_at=%s, updated_at=%s
-                WHERE tenant_id=%s AND owner_user_id=%s AND id=%s
+                WHERE tenant_id=%s AND owner_user_id=%s AND workspace_id=%s AND id=%s
+                  AND deleted_at IS NULL AND status <> 'revoked'
                 """,
-                (now, now, tenant_id, owner_user_id, connection_id),
+                (now, now, tenant_id, owner_user_id, workspace_id, connection_id),
             )
             return bool(cur.rowcount and cur.rowcount > 0), 0
 
-    def get_connection_generation(self, tenant_id: str, owner_user_id: str, connection_id: str) -> int | None:
-        conn = self.get_connection(tenant_id, owner_user_id, connection_id)
+    def get_connection_generation(
+        self, tenant_id: str, owner_user_id: str, workspace_id: str, connection_id: str
+    ) -> int | None:
+        conn = self.get_connection(tenant_id, owner_user_id, workspace_id, connection_id)
         return conn.secret_generation if conn is not None else None
 
     @staticmethod
@@ -913,11 +1039,21 @@ class PostgresAiConnectionStore:
         limits = dict(row["limits_json"] or {})
         overrides = dict(row["manual_overrides_json"] or {})
         purposes_ov = overrides.pop("allowedPurposes", None)
+        raw_base = row.get("base_snapshot_json")
+        base_snap: dict[str, Any] = dict(raw_base) if isinstance(raw_base, Mapping) and raw_base else {}
+        base_display_name = str(base_snap.get("display_name") or row["display_name"])
+        base_caps = (
+            dict(base_snap["capabilities"])
+            if isinstance(base_snap.get("capabilities"), Mapping)
+            else dict(row["capabilities_json"] or {})
+        )
+        base_max_ctx = base_snap.get("max_context_tokens", limits.get("max_context_tokens"))
+        base_max_out = base_snap.get("max_output_tokens", limits.get("max_output_tokens"))
         rec = ModelMetadataRecord(
             provider_id=str(row["provider_id"]),
             model_id=str(row["model_id"]),
-            version_id=str(row["version_id"] or ""),
-            display_name=str(row["display_name"]),
+            version_id=str(row["version_id"] or "")[:128],
+            display_name=base_display_name,
             source=str(row["source"]),
             observed_at=row["observed_at"].isoformat()
             if isinstance(row["observed_at"], datetime)
@@ -928,18 +1064,22 @@ class PostgresAiConnectionStore:
             deprecated=bool(row["deprecated"]),
             deprecation_date=row["deprecation_date"],
             replacement_model=row["replacement_model"],
-            capabilities=dict(row["capabilities_json"] or {}),
-            max_context_tokens=limits.get("max_context_tokens"),
-            max_output_tokens=limits.get("max_output_tokens"),
+            capabilities=base_caps,
+            max_context_tokens=base_max_ctx,
+            max_output_tokens=base_max_out,
             pricing=_pricing_from_dict(row["pricing_json"]),
-            manual_overrides=overrides,
             conflicts=list(row["conflicts_json"] or []),
+            _base_snapshot=base_snap,
         )
+        if overrides:
+            rec.apply_manual_overrides(overrides)
         return rec, list(purposes_ov) if isinstance(purposes_ov, list) else None
 
     def list_connection_models(
-        self, tenant_id: str, owner_user_id: str, connection_id: str
+        self, tenant_id: str, owner_user_id: str, workspace_id: str, connection_id: str
     ) -> list[tuple[ModelMetadataRecord, list[str] | None]]:
+        if self.get_connection(tenant_id, owner_user_id, workspace_id, connection_id) is None:
+            return []
         with self._get_db().tx(tenant=tenant_id) as c:
             rows = c.execute(
                 """
@@ -962,24 +1102,35 @@ class PostgresAiConnectionStore:
         now = datetime.now(UTC)
         with self._get_db().tx(tenant=tenant_id) as c:
             for rec in records:
+                ver_id = str(rec.version_id or "")[:128]
                 limits = {
                     "max_context_tokens": rec.max_context_tokens,
                     "max_output_tokens": rec.max_output_tokens,
                 }
+                base_snap = (
+                    dict(rec._base_snapshot)
+                    if rec._base_snapshot
+                    else {
+                        "display_name": rec.display_name,
+                        "capabilities": dict(rec.capabilities),
+                        "max_context_tokens": rec.max_context_tokens,
+                        "max_output_tokens": rec.max_output_tokens,
+                    }
+                )
                 c.execute(
                     """
                     INSERT INTO agent.ai_connection_models (
                         tenant_id, connection_id, owner_user_id, provider_id, model_id, version_id,
                         display_name, source, observed_at, availability, is_new, changed, deprecated,
                         deprecation_date, replacement_model, capabilities_json, limits_json,
-                        pricing_json, pricing_generation, manual_overrides_json, conflicts_json,
-                        sync_generation, updated_at
+                        pricing_json, pricing_generation, manual_overrides_json, base_snapshot_json,
+                        conflicts_json, sync_generation, updated_at
                     ) VALUES (
                         %s, %s, %s, %s, %s, %s,
                         %s, %s, %s, %s, %s, %s, %s,
                         %s, %s, %s::jsonb, %s::jsonb,
                         %s::jsonb, %s, %s::jsonb, %s::jsonb,
-                        %s, %s
+                        %s::jsonb, %s, %s
                     )
                     ON CONFLICT (tenant_id, connection_id, model_id, version_id) DO UPDATE SET
                         display_name=EXCLUDED.display_name,
@@ -994,6 +1145,8 @@ class PostgresAiConnectionStore:
                         capabilities_json=EXCLUDED.capabilities_json,
                         limits_json=EXCLUDED.limits_json,
                         pricing_json=EXCLUDED.pricing_json,
+                        pricing_generation=EXCLUDED.pricing_generation,
+                        base_snapshot_json=EXCLUDED.base_snapshot_json,
                         conflicts_json=EXCLUDED.conflicts_json,
                         sync_generation=EXCLUDED.sync_generation,
                         updated_at=EXCLUDED.updated_at
@@ -1004,7 +1157,7 @@ class PostgresAiConnectionStore:
                         owner_user_id,
                         rec.provider_id,
                         rec.model_id,
-                        rec.version_id,
+                        ver_id,
                         rec.display_name,
                         rec.source,
                         rec.observed_at,
@@ -1019,6 +1172,7 @@ class PostgresAiConnectionStore:
                         json.dumps(_pricing_to_dict(rec.pricing) or {}),
                         rec.pricing.pricing_generation if rec.pricing is not None else 1,
                         json.dumps(rec.manual_overrides),
+                        json.dumps(base_snap),
                         json.dumps(rec.conflicts),
                         sync_generation,
                         now,
@@ -1026,8 +1180,10 @@ class PostgresAiConnectionStore:
                 )
 
     def get_connection_model(
-        self, tenant_id: str, owner_user_id: str, connection_id: str, model_id: str
+        self, tenant_id: str, owner_user_id: str, workspace_id: str, connection_id: str, model_id: str
     ) -> tuple[ModelMetadataRecord, list[str] | None] | None:
+        if self.get_connection(tenant_id, owner_user_id, workspace_id, connection_id) is None:
+            return None
         with self._get_db().tx(tenant=tenant_id) as c:
             row = c.execute(
                 """
@@ -1054,13 +1210,14 @@ class PostgresAiConnectionStore:
             "max_context_tokens": record.max_context_tokens,
             "max_output_tokens": record.max_output_tokens,
         }
+        ver_id = str(record.version_id or "")[:128]
         with self._get_db().tx(tenant=tenant_id) as c:
             c.execute(
                 """
                 UPDATE agent.ai_connection_models
                 SET display_name=%s, capabilities_json=%s::jsonb, limits_json=%s::jsonb,
                     manual_overrides_json=%s::jsonb, updated_at=%s
-                WHERE tenant_id=%s AND owner_user_id=%s AND connection_id=%s AND model_id=%s
+                WHERE tenant_id=%s AND owner_user_id=%s AND connection_id=%s AND model_id=%s AND version_id=%s
                 """,
                 (
                     record.display_name,
@@ -1072,6 +1229,7 @@ class PostgresAiConnectionStore:
                     owner_user_id,
                     connection_id,
                     record.model_id,
+                    ver_id,
                 ),
             )
 
@@ -1131,15 +1289,15 @@ class PostgresAiConnectionStore:
                 ),
             )
 
-    def list_allowlist(self, tenant_id: str, owner_user_id: str) -> list[StoredAllowlistRule]:
+    def list_allowlist(self, tenant_id: str, owner_user_id: str, workspace_id: str) -> list[StoredAllowlistRule]:
         with self._get_db().tx(tenant=tenant_id) as c:
             rows = c.execute(
                 """
                 SELECT * FROM agent.ai_local_host_allowlist
-                WHERE tenant_id=%s AND owner_user_id=%s AND revoked_at IS NULL
+                WHERE tenant_id=%s AND owner_user_id=%s AND workspace_id=%s AND revoked_at IS NULL
                 ORDER BY approved_at DESC
                 """,
-                (tenant_id, owner_user_id),
+                (tenant_id, owner_user_id, workspace_id),
             ).fetchall()
         return [
             StoredAllowlistRule(
@@ -1183,15 +1341,17 @@ class PostgresAiConnectionStore:
             )
         return rule
 
-    def delete_allowlist_rule(self, tenant_id: str, owner_user_id: str, rule_id: str, now: datetime) -> bool:
+    def delete_allowlist_rule(
+        self, tenant_id: str, owner_user_id: str, workspace_id: str, rule_id: str, now: datetime
+    ) -> bool:
         with self._get_db().tx(tenant=tenant_id) as c:
             cur = c.execute(
                 """
                 UPDATE agent.ai_local_host_allowlist
                 SET revoked_at=%s
-                WHERE tenant_id=%s AND owner_user_id=%s AND id=%s AND revoked_at IS NULL
+                WHERE tenant_id=%s AND owner_user_id=%s AND workspace_id=%s AND id=%s AND revoked_at IS NULL
                 """,
-                (now, tenant_id, owner_user_id, rule_id),
+                (now, tenant_id, owner_user_id, workspace_id, rule_id),
             )
             return bool(cur.rowcount and cur.rowcount > 0)
 
@@ -1201,9 +1361,9 @@ class PostgresAiConnectionStore:
                 """
                 INSERT INTO agent.ai_cli_import_tickets (
                     id, tenant_id, owner_user_id, workspace_id, cli_kind, device_id, server_id,
-                    purpose, target_connection_id, target_generation, status, expires_at,
-                    consumed_at, created_at
-                ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                    server_label, purpose, target_connection_id, target_generation, status,
+                    expires_at, consumed_at, created_at
+                ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
                 """,
                 (
                     ticket.id,
@@ -1213,6 +1373,7 @@ class PostgresAiConnectionStore:
                     ticket.cli_kind,
                     ticket.device_id,
                     ticket.server_id,
+                    ticket.server_label,
                     ticket.purpose,
                     ticket.target_connection_id,
                     ticket.target_generation,
@@ -1244,7 +1405,7 @@ class PostgresAiConnectionStore:
             cli_kind=str(row["cli_kind"]),
             device_id=str(row["device_id"]),
             server_id=str(row["server_id"]),
-            server_label=str(row["server_id"]),
+            server_label=str(row["server_label"]),
             purpose=str(row["purpose"]),
             target_connection_id=str(row["target_connection_id"]) if row["target_connection_id"] is not None else None,
             target_generation=int(row["target_generation"]),
@@ -1271,6 +1432,89 @@ class PostgresAiConnectionStore:
                 (status, consumed_at, tenant_id, ticket_id),
             )
 
+    def consume_ticket_and_save_cli_connection(
+        self,
+        *,
+        tenant_id: str,
+        owner_user_id: str,
+        workspace_id: str,
+        ticket_id: str,
+        now: datetime,
+        conn: StoredCliConnection,
+    ) -> StoredCliConnection:
+        with self._get_db().tx(tenant=tenant_id) as c:
+            updated = c.execute(
+                """
+                UPDATE agent.ai_cli_import_tickets
+                SET status='consumed', consumed_at=%s
+                WHERE tenant_id=%s AND id=%s AND owner_user_id=%s AND workspace_id=%s
+                  AND status='issued' AND expires_at >= %s
+                RETURNING id
+                """,
+                (now, tenant_id, ticket_id, owner_user_id, workspace_id, now),
+            ).fetchone()
+            if updated is None:
+                cur_row = c.execute(
+                    "SELECT status, expires_at FROM agent.ai_cli_import_tickets WHERE tenant_id=%s AND id=%s",
+                    (tenant_id, ticket_id),
+                ).fetchone()
+                if cur_row is None:
+                    raise TicketConsumeError(404, "TICKET_NOT_FOUND")
+                cur_status = str(cur_row["status"])
+                if cur_status == "rejected":
+                    raise TicketConsumeError(409, "TICKET_REJECTED")
+                if cur_status == "consumed":
+                    raise TicketConsumeError(409, "TICKET_ALREADY_USED")
+                if cur_status == "expired" or now > cur_row["expires_at"]:
+                    raise TicketConsumeError(410, "TICKET_EXPIRED")
+                raise TicketConsumeError(409, "TICKET_ALREADY_USED")
+
+            c.execute(
+                """
+                INSERT INTO agent.ai_cli_connections (
+                    id, tenant_id, owner_user_id, workspace_id, cli_kind, server_label, status,
+                    encrypted_secret, secret_key_id, secret_generation, quota_remaining_json,
+                    quota_observed_at, last_verified_at, last_error_code, created_at, updated_at, deleted_at
+                ) VALUES (
+                    %s, %s, %s, %s, %s, %s, %s,
+                    %s, %s, %s, %s::jsonb,
+                    %s, %s, %s, %s, %s, %s
+                )
+                ON CONFLICT (tenant_id, id) DO UPDATE SET
+                    server_label=EXCLUDED.server_label,
+                    status=EXCLUDED.status,
+                    encrypted_secret=EXCLUDED.encrypted_secret,
+                    secret_key_id=EXCLUDED.secret_key_id,
+                    secret_generation=EXCLUDED.secret_generation,
+                    quota_remaining_json=EXCLUDED.quota_remaining_json,
+                    quota_observed_at=EXCLUDED.quota_observed_at,
+                    last_verified_at=EXCLUDED.last_verified_at,
+                    last_error_code=EXCLUDED.last_error_code,
+                    updated_at=EXCLUDED.updated_at,
+                    deleted_at=EXCLUDED.deleted_at
+                """,
+                (
+                    conn.id,
+                    conn.tenant_id,
+                    conn.owner_user_id,
+                    conn.workspace_id,
+                    conn.cli_kind,
+                    conn.server_label,
+                    conn.status,
+                    conn.encrypted_secret,
+                    conn.secret_key_id,
+                    conn.secret_generation,
+                    json.dumps(conn.quota_remaining) if conn.quota_remaining is not None else None,
+                    conn.quota_observed_at,
+                    conn.last_verified_at,
+                    conn.last_error_code,
+                    conn.created_at,
+                    conn.updated_at,
+                    conn.deleted_at,
+                ),
+            )
+        return conn
+
     @staticmethod
     def _row_to_cli_conn(row: Mapping[str, Any]) -> StoredCliConnection:
         raw_enc = row["encrypted_secret"]
@@ -1294,26 +1538,32 @@ class PostgresAiConnectionStore:
             deleted_at=row["deleted_at"],
         )
 
-    def list_cli_connections(self, tenant_id: str, owner_user_id: str) -> list[StoredCliConnection]:
-        with self._get_db().tx(tenant=tenant_id) as c:
+    def list_cli_connections(self, tenant_id: str, owner_user_id: str, workspace_id: str) -> list[StoredCliConnection]:
+        db = self._get_db()
+        if db is None:
+            return []
+        with db.tx(tenant=tenant_id) as c:
             rows = c.execute(
                 """
                 SELECT * FROM agent.ai_cli_connections
-                WHERE tenant_id=%s AND owner_user_id=%s AND deleted_at IS NULL AND status <> 'revoked'
+                WHERE tenant_id=%s AND owner_user_id=%s AND workspace_id=%s
+                  AND deleted_at IS NULL AND status <> 'revoked'
                 ORDER BY updated_at DESC
                 """,
-                (tenant_id, owner_user_id),
+                (tenant_id, owner_user_id, workspace_id),
             ).fetchall()
         return [self._row_to_cli_conn(r) for r in rows]
 
-    def get_cli_connection(self, tenant_id: str, owner_user_id: str, connection_id: str) -> StoredCliConnection | None:
+    def get_cli_connection(
+        self, tenant_id: str, owner_user_id: str, workspace_id: str, connection_id: str
+    ) -> StoredCliConnection | None:
         with self._get_db().tx(tenant=tenant_id) as c:
             row = c.execute(
                 """
                 SELECT * FROM agent.ai_cli_connections
-                WHERE tenant_id=%s AND owner_user_id=%s AND id=%s AND deleted_at IS NULL
+                WHERE tenant_id=%s AND owner_user_id=%s AND workspace_id=%s AND id=%s AND deleted_at IS NULL
                 """,
-                (tenant_id, owner_user_id, connection_id),
+                (tenant_id, owner_user_id, workspace_id, connection_id),
             ).fetchone()
         return self._row_to_cli_conn(row) if row is not None else None
 
@@ -1366,24 +1616,28 @@ class PostgresAiConnectionStore:
         return conn
 
     def revoke_cli_connection(
-        self, tenant_id: str, owner_user_id: str, connection_id: str, now: datetime
+        self, tenant_id: str, owner_user_id: str, workspace_id: str, connection_id: str, now: datetime
     ) -> tuple[bool, int]:
         with self._get_db().tx(tenant=tenant_id) as c:
             cur = c.execute(
                 """
                 UPDATE agent.ai_cli_connections
                 SET status='revoked', encrypted_secret=NULL, secret_key_id=NULL, deleted_at=%s, updated_at=%s
-                WHERE tenant_id=%s AND owner_user_id=%s AND id=%s
+                WHERE tenant_id=%s AND owner_user_id=%s AND workspace_id=%s AND id=%s
+                  AND deleted_at IS NULL AND status <> 'revoked'
                 """,
-                (now, now, tenant_id, owner_user_id, connection_id),
+                (now, now, tenant_id, owner_user_id, workspace_id, connection_id),
             )
             return bool(cur.rowcount and cur.rowcount > 0), 0
 
-    def list_models_for_selector(self, tenant_id: str, owner_user_id: str) -> list[dict[str, Any]]:
+    def list_models_for_selector(self, tenant_id: str, owner_user_id: str, workspace_id: str) -> list[dict[str, Any]]:
+        if self._get_db() is None:
+            return []
         entries: list[dict[str, Any]] = []
-        for conn in self.list_connections(tenant_id, owner_user_id):
+        for conn in self.list_connections(tenant_id, owner_user_id, workspace_id):
             selectable = conn.status not in ("invalid_key", "permission_denied", "revoked")
-            synced = self.list_connection_models(tenant_id, owner_user_id, conn.id)
+            ext_recipient = _is_external_recipient(conn.provider_id)
+            synced = self.list_connection_models(tenant_id, owner_user_id, workspace_id, conn.id)
             if synced:
                 for rec, _ in synced:
                     entries.append(
@@ -1399,7 +1653,7 @@ class PostgresAiConnectionStore:
                             "status": conn.status.upper(),
                             "capabilities": dict(rec.capabilities),
                             "pricing": _pricing_to_dict(rec.pricing),
-                            "externalRecipient": conn.route_kind != "openai_compatible",
+                            "externalRecipient": ext_recipient,
                         }
                     )
             elif conn.default_model:
@@ -1415,10 +1669,10 @@ class PostgresAiConnectionStore:
                         "selectable": selectable,
                         "status": conn.status.upper(),
                         "capabilities": None,
-                        "externalRecipient": conn.route_kind != "openai_compatible",
+                        "externalRecipient": ext_recipient,
                     }
                 )
-        for cli_conn in self.list_cli_connections(tenant_id, owner_user_id):
+        for cli_conn in self.list_cli_connections(tenant_id, owner_user_id, workspace_id):
             entries.append(
                 {
                     "model": f"{cli_conn.cli_kind}:{cli_conn.id}",
@@ -1448,7 +1702,7 @@ def _validate_allowlist_rule_input(body: dict[str, Any]) -> tuple[str, str, int,
     if scheme not in ("http", "https"):
         raise HTTPException(400, detail={"error": "INVALID_SCHEME", "message": "scheme must be 'http' or 'https'"})
 
-    host = str(body.get("host") or "").strip().lower().strip("[]")
+    host = str(body.get("host") or "").strip().lower().strip("[]").rstrip(".")
     if not host or len(host) > 255 or any(ch.isspace() for ch in host):
         raise HTTPException(400, detail={"error": "INVALID_HOST", "message": "host must be a valid hostname or IP"})
 
@@ -1474,7 +1728,15 @@ def _validate_allowlist_rule_input(body: dict[str, Any]) -> tuple[str, str, int,
         )
 
     path_prefix = str(body.get("pathPrefix") or "/").strip() or "/"
-    if not path_prefix.startswith("/") or len(path_prefix) > 256:
+    low_pref = path_prefix.lower()
+    if (
+        not path_prefix.startswith("/")
+        or len(path_prefix) > 256
+        or ".." in path_prefix
+        or "%2e" in low_pref
+        or "\\" in path_prefix
+        or "%5c" in low_pref
+    ):
         raise HTTPException(400, detail={"error": "INVALID_PATH_PREFIX"})
 
     allow_http = body.get("allowUnauthenticatedHttp", False)
@@ -1494,7 +1756,7 @@ def _default_bundled_models_for_connection(conn: StoredAiConnection, now_iso: st
             ModelMetadataRecord(
                 provider_id=conn.provider_id,
                 model_id=conn.default_model,
-                version_id=conn.default_model,
+                version_id=conn.default_model[:128],
                 display_name=conn.default_model,
                 source="verified_connection",
                 observed_at=now_iso,
@@ -1502,6 +1764,181 @@ def _default_bundled_models_for_connection(conn: StoredAiConnection, now_iso: st
             )
         )
     return out
+
+
+def _resolve_models_probe_target(
+    conn: StoredAiConnection,
+    *,
+    registry: ProviderSchemaRegistry,
+    allowlist_rules: Sequence[LocalAllowlistRule],
+    dns_resolver: Callable[[str, int], list[str]] | None,
+) -> tuple[str, set[str], bool, dict[str, str]] | None:
+    try:
+        defn = registry.get_provider(conn.provider_id)
+    except Exception:
+        defn = {}
+    is_local = bool(defn.get("isLocal", False))
+
+    if conn.route_kind == "openai_compatible" and conn.normalized_endpoint:
+        norm = validate_openai_compat_endpoint(
+            conn.normalized_endpoint,
+            is_local=is_local,
+            auth_mode=conn.auth_mode,
+            allowlist=allowlist_rules,
+            resolver=dns_resolver,
+        )
+        return norm.models_url, set(norm.resolved_ips), norm.is_local, {}
+
+    if conn.route_kind == "native" and conn.provider_id == "openai":
+        norm = validate_openai_compat_endpoint(
+            "https://api.openai.com/v1",
+            is_local=False,
+            auth_mode=conn.auth_mode,
+            allowlist=(),
+            resolver=dns_resolver,
+        )
+        return norm.models_url, set(norm.resolved_ips), False, {}
+
+    if conn.route_kind == "native" and conn.provider_id == "anthropic":
+        norm = validate_openai_compat_endpoint(
+            "https://api.anthropic.com/v1",
+            is_local=False,
+            auth_mode=conn.auth_mode,
+            allowlist=(),
+            resolver=dns_resolver,
+        )
+        return norm.models_url, set(norm.resolved_ips), False, {"anthropic-version": "2023-06-01"}
+
+    return None
+
+
+def _verify_httpx_connected_ip(resp: httpx.Response, *, is_local: bool, allowed_ips: set[str]) -> None:
+    net_stream = resp.extensions.get("network_stream")
+    if net_stream is not None and hasattr(net_stream, "get_extra_info"):
+        peer = net_stream.get_extra_info("peername")
+        if isinstance(peer, tuple) and peer and isinstance(peer[0], str):
+            verify_connected_ip(peer[0], is_local=is_local, allowed_ips=allowed_ips)
+
+
+async def _default_verify_connection(
+    conn: StoredAiConnection,
+    secret_plain: str | None,
+    *,
+    paid_test: bool = False,
+    registry: ProviderSchemaRegistry,
+    allowlist_rules: Sequence[LocalAllowlistRule],
+    dns_resolver: Callable[[str, int], list[str]] | None,
+) -> dict[str, Any]:
+    del paid_test
+    try:
+        target = _resolve_models_probe_target(
+            conn,
+            registry=registry,
+            allowlist_rules=allowlist_rules,
+            dns_resolver=dns_resolver,
+        )
+    except SSRFGuardError as exc:
+        return {"status": "offline", "errorCode": exc.code}
+    if target is None:
+        return {"status": "unverified", "errorCode": None}
+
+    models_url, allowed_ips, is_local, extra_headers = target
+    headers: dict[str, str] = {"Accept": "application/json", **extra_headers}
+    if secret_plain:
+        if conn.provider_id == "anthropic":
+            headers["x-api-key"] = secret_plain
+        else:
+            headers["Authorization"] = f"Bearer {secret_plain}"
+
+    try:
+        async with httpx.AsyncClient(follow_redirects=False, trust_env=False, timeout=10.0) as client:
+            resp = await client.get(models_url, headers=headers)
+            _verify_httpx_connected_ip(resp, is_local=is_local, allowed_ips=allowed_ips)
+    except SSRFGuardError as exc:
+        return {"status": "offline", "errorCode": exc.code}
+    except (httpx.HTTPError, OSError):
+        return {"status": "unverified", "errorCode": None}
+
+    if 200 <= resp.status_code < 300:
+        return {"status": "connected", "errorCode": None}
+    if resp.status_code == 401:
+        return {"status": "invalid_key", "errorCode": "HTTP_401"}
+    if resp.status_code == 403:
+        return {"status": "permission_denied", "errorCode": "HTTP_403"}
+    if resp.status_code == 429:
+        return {"status": "quota_exhausted", "errorCode": "HTTP_429"}
+    if 300 <= resp.status_code < 400:
+        return {"status": "offline", "errorCode": "REDIRECT_BLOCKED"}
+    if resp.status_code == 404:
+        return {"status": "unverified", "errorCode": "MODELS_ENDPOINT_UNSUPPORTED"}
+    return {"status": "offline", "errorCode": f"HTTP_{resp.status_code}"}
+
+
+async def _default_fetch_models(
+    conn: StoredAiConnection,
+    secret_plain: str | None,
+    *,
+    now_iso: str,
+    registry: ProviderSchemaRegistry,
+    allowlist_rules: Sequence[LocalAllowlistRule],
+    dns_resolver: Callable[[str, int], list[str]] | None,
+) -> list[ModelMetadataRecord]:
+    try:
+        target = _resolve_models_probe_target(
+            conn,
+            registry=registry,
+            allowlist_rules=allowlist_rules,
+            dns_resolver=dns_resolver,
+        )
+    except SSRFGuardError:
+        return _default_bundled_models_for_connection(conn, now_iso)
+    if target is None:
+        return _default_bundled_models_for_connection(conn, now_iso)
+
+    models_url, allowed_ips, is_local, extra_headers = target
+    headers: dict[str, str] = {"Accept": "application/json", **extra_headers}
+    if secret_plain:
+        if conn.provider_id == "anthropic":
+            headers["x-api-key"] = secret_plain
+        else:
+            headers["Authorization"] = f"Bearer {secret_plain}"
+
+    try:
+        async with httpx.AsyncClient(follow_redirects=False, trust_env=False, timeout=10.0) as client:
+            resp = await client.get(models_url, headers=headers)
+            _verify_httpx_connected_ip(resp, is_local=is_local, allowed_ips=allowed_ips)
+        if not (200 <= resp.status_code < 300):
+            return _default_bundled_models_for_connection(conn, now_iso)
+        payload = resp.json()
+    except (SSRFGuardError, httpx.HTTPError, OSError, ValueError):
+        return _default_bundled_models_for_connection(conn, now_iso)
+
+    raw_items = payload.get("data") if isinstance(payload, dict) else None
+    if not isinstance(raw_items, list):
+        raw_items = payload.get("models") if isinstance(payload, dict) else None
+    if not isinstance(raw_items, list):
+        return _default_bundled_models_for_connection(conn, now_iso)
+
+    records: list[ModelMetadataRecord] = []
+    for item in raw_items:
+        if not isinstance(item, Mapping):
+            continue
+        mid = str(item.get("id") or item.get("name") or "").strip()
+        if not mid or len(mid) > 256:
+            continue
+        dname = str(item.get("display_name") or item.get("displayName") or mid).strip()[:256]
+        records.append(
+            ModelMetadataRecord(
+                provider_id=conn.provider_id,
+                model_id=mid,
+                version_id=mid[:128],
+                display_name=dname,
+                source="verified_connection",
+                observed_at=now_iso,
+                availability="verified",
+            )
+        )
+    return records if records else _default_bundled_models_for_connection(conn, now_iso)
 
 
 # ---------------------------------------------------------------------------
@@ -1523,6 +1960,7 @@ def build_ai_connection_router(
     | None = None,
     dns_resolver: Callable[[str, int], list[str]] | None = None,
     clock_fn: Callable[[], float] | None = None,
+    reauth_checker: Callable[[Request, Scope], bool] | None = None,
 ) -> APIRouter:
     router = APIRouter()
     S = Annotated[Scope, Depends(scope_dep)]
@@ -1569,6 +2007,22 @@ def build_ai_connection_router(
             "purpose": purpose,
         }
 
+    def _default_reauth_check(request: Request, s: Scope) -> bool:
+        reauth_at = getattr(request.state, "reauthenticated_at", None)
+        if reauth_at is not None:
+            now_dt = _now_utc(clock_fn)
+            if isinstance(reauth_at, (int, float)) and not isinstance(reauth_at, bool):
+                reauth_dt: datetime | None = datetime.fromtimestamp(float(reauth_at), tz=UTC)
+            elif isinstance(reauth_at, datetime):
+                reauth_dt = reauth_at if reauth_at.tzinfo is not None else reauth_at.replace(tzinfo=UTC)
+            else:
+                reauth_dt = None
+            if reauth_dt is not None:
+                age_s = (now_dt - reauth_dt).total_seconds()
+                if 0 <= age_s <= 300:
+                    return True
+        return bool(getattr(s, "reauthenticated", False))
+
     # ------------------------------------------------------------------
     # 1. Dynamic Provider Schema Registry
     # ------------------------------------------------------------------
@@ -1614,6 +2068,28 @@ def build_ai_connection_router(
             )
         if storage_target != "server":
             raise HTTPException(400, detail={"error": "INVALID_STORAGE_TARGET"})
+
+        try:
+            pre_defn = active_registry.get_provider(provider_id)
+        except Exception:
+            pre_defn = None
+        if pre_defn is not None:
+            if not pre_defn.get("enabledForExecution", False):
+                raise HTTPException(
+                    403,
+                    detail={
+                        "error": "PROVIDER_NOT_ENABLED",
+                        "message": f"provider {provider_id!r} is not enabled for execution",
+                    },
+                )
+            if str(pre_defn.get("routeKind") or "") in ("official_cli", "official_oauth"):
+                raise HTTPException(
+                    400,
+                    detail={
+                        "error": "USE_CLI_OR_OAUTH_ENDPOINT",
+                        "message": "CLI and OAuth connections must use their dedicated import/OAuth endpoints",
+                    },
+                )
 
         raw_rev = body.get("schemaRevision", active_registry.schema_revision)
         if isinstance(raw_rev, bool) or not isinstance(raw_rev, int):
@@ -1677,7 +2153,9 @@ def build_ai_connection_router(
         normalized_endpoint: str | None = None
         if route_kind == "openai_compatible":
             base_url = str(config_json.get("baseUrl") or "")
-            allowlist_rules = [r.to_guard_rule() for r in active_store.list_allowlist(s.tenant_id, s.user_id)]
+            allowlist_rules = [
+                r.to_guard_rule() for r in active_store.list_allowlist(s.tenant_id, s.user_id, s.workspace_id)
+            ]
             try:
                 norm = validate_openai_compat_endpoint(
                     base_url,
@@ -1708,7 +2186,10 @@ def build_ai_connection_router(
             except AiConnectionCryptoError as exc:
                 raise HTTPException(500, detail={"error": exc.code}) from None
 
-        display_name = str(config_json.get("displayName") or defn.get("displayName") or provider_id).strip()[:120]
+        raw_dn = config_json.get("displayName")
+        dn_clean = raw_dn.strip() if isinstance(raw_dn, str) else ""
+        fallback_dn = str(defn.get("displayName") or provider_id).strip() or provider_id
+        display_name = (dn_clean or fallback_dn)[:120]
         default_model_raw = config_json.get("defaultModel") or config_json.get("modelId")
         default_model = (
             str(default_model_raw).strip() if isinstance(default_model_raw, str) and default_model_raw.strip() else None
@@ -1745,7 +2226,7 @@ def build_ai_connection_router(
     @router.get("/v1/ai-connections")
     async def list_ai_connections(s: S) -> dict[str, Any]:
         active_store = _resolve_store()
-        conns = active_store.list_connections(s.tenant_id, s.user_id)
+        conns = active_store.list_connections(s.tenant_id, s.user_id, s.workspace_id)
         return {"connections": [c.to_safe_dto() for c in conns]}
 
     @router.post("/v1/ai-connections/{connection_id}/verify")
@@ -1764,7 +2245,7 @@ def build_ai_connection_router(
             )
 
         active_store = _resolve_store()
-        conn = active_store.get_connection(s.tenant_id, s.user_id, cid)
+        conn = active_store.get_connection(s.tenant_id, s.user_id, s.workspace_id, cid)
         if conn is None:
             raise HTTPException(404, detail={"error": "NOT_FOUND"})
 
@@ -1797,7 +2278,20 @@ def build_ai_connection_router(
                 new_status = "offline"
                 err_code = redact_secrets(type(exc).__name__, secrets_list)[:128]
         else:
-            new_status = "unverified"
+            allowlist_rules = [
+                r.to_guard_rule() for r in active_store.list_allowlist(s.tenant_id, s.user_id, s.workspace_id)
+            ]
+            default_res = await _default_verify_connection(
+                conn,
+                secret_plain,
+                paid_test=paid_test,
+                registry=active_registry,
+                allowlist_rules=allowlist_rules,
+                dns_resolver=dns_resolver,
+            )
+            cand = str(default_res.get("status") or "unverified")
+            err_code = str(default_res["errorCode"]) if default_res.get("errorCode") else None
+            new_status = cand if cand in _VALID_VERIFY_STATUSES else "unverified"
 
         now = _now_utc(clock_fn)
         conn.status = new_status
@@ -1827,9 +2321,17 @@ def build_ai_connection_router(
         verify_before_commit = bool(body.get("verify", False))
 
         active_store = _resolve_store()
-        conn = active_store.get_connection(s.tenant_id, s.user_id, cid)
+        conn = active_store.get_connection(s.tenant_id, s.user_id, s.workspace_id, cid)
         if conn is None:
             raise HTTPException(404, detail={"error": "NOT_FOUND"})
+        if conn.auth_mode == "none" or (conn.normalized_endpoint or "").startswith("http://"):
+            raise HTTPException(
+                400,
+                detail={
+                    "error": "PLAINTEXT_HTTP_SECRET_FORBIDDEN",
+                    "message": "Secrets cannot be attached to unauthenticated or plaintext HTTP connections",
+                },
+            )
         if conn.secret_generation != expected_gen:
             raise HTTPException(
                 409,
@@ -1884,31 +2386,40 @@ def build_ai_connection_router(
         body = await _parse_json_body(request)
 
         active_store = _resolve_store()
-        conn = active_store.get_connection(s.tenant_id, s.user_id, cid)
+        conn = active_store.get_connection(s.tenant_id, s.user_id, s.workspace_id, cid)
         if conn is None:
             raise HTTPException(404, detail={"error": "NOT_FOUND"})
 
         # Check endpoint change first (Section 6.4).
         new_endpoint_raw = body.get("baseUrl", body.get("normalizedEndpoint"))
         if new_endpoint_raw is not None:
+            if conn.route_kind != "openai_compatible":
+                raise HTTPException(
+                    400,
+                    detail={
+                        "error": "ENDPOINT_IMMUTABLE",
+                        "message": "Endpoint cannot be modified on native or litellm connections",
+                    },
+                )
             if not isinstance(new_endpoint_raw, str) or not new_endpoint_raw.strip():
                 raise HTTPException(400, detail={"error": "INVALID_ENDPOINT"})
             new_endpoint_str = new_endpoint_raw.strip()
-            if conn.route_kind == "openai_compatible":
-                defn = active_registry.get_provider(conn.provider_id)
-                is_local = bool(defn.get("isLocal", False))
-                allowlist_rules = [r.to_guard_rule() for r in active_store.list_allowlist(s.tenant_id, s.user_id)]
-                try:
-                    norm = validate_openai_compat_endpoint(
-                        new_endpoint_str,
-                        is_local=is_local,
-                        auth_mode=conn.auth_mode,
-                        allowlist=allowlist_rules,
-                        resolver=dns_resolver,
-                    )
-                except SSRFGuardError as exc:
-                    raise HTTPException(400, detail={"error": exc.code, "message": exc.message}) from None
-                new_endpoint_str = norm.base_url
+            defn = active_registry.get_provider(conn.provider_id)
+            is_local = bool(defn.get("isLocal", False))
+            allowlist_rules = [
+                r.to_guard_rule() for r in active_store.list_allowlist(s.tenant_id, s.user_id, s.workspace_id)
+            ]
+            try:
+                norm = validate_openai_compat_endpoint(
+                    new_endpoint_str,
+                    is_local=is_local,
+                    auth_mode=conn.auth_mode,
+                    allowlist=allowlist_rules,
+                    resolver=dns_resolver,
+                )
+            except SSRFGuardError as exc:
+                raise HTTPException(400, detail={"error": exc.code, "message": exc.message}) from None
+            new_endpoint_str = norm.base_url
 
             if new_endpoint_str != conn.normalized_endpoint:
                 if conn.encrypted_secret is not None:
@@ -1957,40 +2468,39 @@ def build_ai_connection_router(
                 raise HTTPException(400, detail={"error": "INVALID_ALLOW_METERED_FALLBACK"})
             conn.allow_metered_fallback = bool(body["allowMeteredFallback"])
 
+        def _autonomous_eligible() -> tuple[bool, str]:
+            synced_models = active_store.list_connection_models(s.tenant_id, s.user_id, s.workspace_id, conn.id)
+            if not synced_models:
+                return False, "Autonomous execution requires synced model metadata with known pricing"
+            target_model = conn.default_model
+            if target_model:
+                matched = [rec for rec, _ in synced_models if rec.model_id == target_model]
+                if not matched or not matched[0].can_run_autonomous():
+                    return (
+                        False,
+                        "Selected model has unknown/conflicting pricing or is not eligible for autonomous use",
+                    )
+                return True, ""
+            if not any(rec.can_run_autonomous() for rec, _ in synced_models):
+                return False, "No synced model on this connection has verified pricing for autonomous use"
+            return True, ""
+
         if "allowAutonomous" in body:
             if type(body["allowAutonomous"]) is not bool:
                 raise HTTPException(400, detail={"error": "INVALID_ALLOW_AUTONOMOUS"})
             if body["allowAutonomous"] is True:
                 # Unknown pricing or pricing conflict blocks autonomous execution (P0-D).
-                synced_models = active_store.list_connection_models(s.tenant_id, s.user_id, conn.id)
-                if not synced_models:
+                ok, reason = _autonomous_eligible()
+                if not ok:
                     raise HTTPException(
                         400,
-                        detail={
-                            "error": "UNKNOWN_PRICING_BLOCKS_AUTONOMOUS",
-                            "message": "Autonomous execution requires synced model metadata with known pricing",
-                        },
-                    )
-                target_model = conn.default_model
-                if target_model:
-                    matched = [rec for rec, _ in synced_models if rec.model_id == target_model]
-                    if not matched or not matched[0].can_run_autonomous():
-                        raise HTTPException(
-                            400,
-                            detail={
-                                "error": "UNKNOWN_PRICING_BLOCKS_AUTONOMOUS",
-                                "message": "Selected model has unknown/conflicting pricing or is not eligible for autonomous use",
-                            },
-                        )
-                elif not any(rec.can_run_autonomous() for rec, _ in synced_models):
-                    raise HTTPException(
-                        400,
-                        detail={
-                            "error": "UNKNOWN_PRICING_BLOCKS_AUTONOMOUS",
-                            "message": "No synced model on this connection has verified pricing for autonomous use",
-                        },
+                        detail={"error": "UNKNOWN_PRICING_BLOCKS_AUTONOMOUS", "message": reason},
                     )
             conn.allow_autonomous = bool(body["allowAutonomous"])
+        elif "defaultModel" in body and conn.allow_autonomous:
+            ok, _ = _autonomous_eligible()
+            if not ok:
+                conn.allow_autonomous = False
 
         conn.updated_at = _now_utc(clock_fn)
         active_store.save_connection(conn)
@@ -2000,7 +2510,9 @@ def build_ai_connection_router(
     async def delete_ai_connection(connection_id: str, s: S) -> dict[str, Any]:
         cid = _parse_uuid_or_404(connection_id)
         active_store = _resolve_store()
-        deleted, cancelled_jobs = active_store.revoke_connection(s.tenant_id, s.user_id, cid, _now_utc(clock_fn))
+        deleted, cancelled_jobs = active_store.revoke_connection(
+            s.tenant_id, s.user_id, s.workspace_id, cid, _now_utc(clock_fn)
+        )
         if not deleted:
             raise HTTPException(404, detail={"error": "NOT_FOUND"})
         return {
@@ -2024,11 +2536,11 @@ def build_ai_connection_router(
     ) -> dict[str, Any]:
         cid = _parse_uuid_or_404(connection_id)
         active_store = _resolve_store()
-        conn = active_store.get_connection(s.tenant_id, s.user_id, cid)
+        conn = active_store.get_connection(s.tenant_id, s.user_id, s.workspace_id, cid)
         if conn is None:
             raise HTTPException(404, detail={"error": "NOT_FOUND"})
 
-        items = active_store.list_connection_models(s.tenant_id, s.user_id, cid)
+        items = active_store.list_connection_models(s.tenant_id, s.user_id, s.workspace_id, cid)
         q_low = q.strip().lower() if q else None
         prov_low = provider.strip().lower() if provider else None
         cap_key = capability.strip() if capability else None
@@ -2056,7 +2568,7 @@ def build_ai_connection_router(
     async def sync_ai_connection_models(connection_id: str, s: S) -> dict[str, Any]:
         cid = _parse_uuid_or_404(connection_id)
         active_store = _resolve_store()
-        conn = active_store.get_connection(s.tenant_id, s.user_id, cid)
+        conn = active_store.get_connection(s.tenant_id, s.user_id, s.workspace_id, cid)
         if conn is None:
             raise HTTPException(404, detail={"error": "NOT_FOUND"})
 
@@ -2067,7 +2579,27 @@ def build_ai_connection_router(
         async def _fetch() -> list[dict[str, Any]] | list[ModelMetadataRecord]:
             if model_fetcher is not None:
                 return await model_fetcher(conn)
-            return _default_bundled_models_for_connection(conn, now.isoformat())
+            secret_plain: str | None = None
+            if conn.encrypted_secret is not None and conn.secret_key_id is not None:
+                try:
+                    secret_plain = _resolve_crypto().unseal(
+                        conn.encrypted_secret,
+                        key_id=conn.secret_key_id,
+                        aad=_conn_aad(s, conn.id, conn.secret_generation, purpose="ai_connection"),
+                    )
+                except AiConnectionCryptoError:
+                    secret_plain = None
+            allowlist_rules = [
+                r.to_guard_rule() for r in active_store.list_allowlist(s.tenant_id, s.user_id, s.workspace_id)
+            ]
+            return await _default_fetch_models(
+                conn,
+                secret_plain,
+                now_iso=now.isoformat(),
+                registry=active_registry,
+                allowlist_rules=allowlist_rules,
+                dns_resolver=dns_resolver,
+            )
 
         try:
             res = await active_sync.sync_scope(
@@ -2076,7 +2608,9 @@ def build_ai_connection_router(
                 is_public=False,
                 manual=True,
                 expected_generation=expected_gen,
-                generation_check=lambda: active_store.get_connection_generation(s.tenant_id, s.user_id, cid),
+                generation_check=lambda: active_store.get_connection_generation(
+                    s.tenant_id, s.user_id, s.workspace_id, cid
+                ),
             )
         except SyncCooldownError as exc:
             raise HTTPException(
@@ -2135,7 +2669,7 @@ def build_ai_connection_router(
         cid = _parse_uuid_or_404(connection_id)
         body = await _parse_json_body(request)
         active_store = _resolve_store()
-        pair = active_store.get_connection_model(s.tenant_id, s.user_id, cid, model_id)
+        pair = active_store.get_connection_model(s.tenant_id, s.user_id, s.workspace_id, cid, model_id)
         if pair is None:
             raise HTTPException(404, detail={"error": "NOT_FOUND"})
         rec, purposes_ov = pair
@@ -2180,7 +2714,7 @@ def build_ai_connection_router(
     async def delete_model_override(connection_id: str, model_id: str, s: S) -> dict[str, Any]:
         cid = _parse_uuid_or_404(connection_id)
         active_store = _resolve_store()
-        pair = active_store.get_connection_model(s.tenant_id, s.user_id, cid, model_id)
+        pair = active_store.get_connection_model(s.tenant_id, s.user_id, s.workspace_id, cid, model_id)
         if pair is None:
             raise HTTPException(404, detail={"error": "NOT_FOUND"})
         rec, _ = pair
@@ -2195,7 +2729,7 @@ def build_ai_connection_router(
     @router.get("/v1/ai-local-allowlist")
     async def list_local_allowlist(s: S) -> dict[str, Any]:
         active_store = _resolve_store()
-        rules = active_store.list_allowlist(s.tenant_id, s.user_id)
+        rules = active_store.list_allowlist(s.tenant_id, s.user_id, s.workspace_id)
         return {"rules": [r.to_dto() for r in rules]}
 
     @router.post("/v1/ai-local-allowlist", status_code=201)
@@ -2220,7 +2754,9 @@ def build_ai_connection_router(
     @router.delete("/v1/ai-local-allowlist/{rule_id}")
     async def delete_local_allowlist_rule(rule_id: str, s: S) -> dict[str, Any]:
         rid = _parse_uuid_or_404(rule_id)
-        deleted = _resolve_store().delete_allowlist_rule(s.tenant_id, s.user_id, rid, _now_utc(clock_fn))
+        deleted = _resolve_store().delete_allowlist_rule(
+            s.tenant_id, s.user_id, s.workspace_id, rid, _now_utc(clock_fn)
+        )
         if not deleted:
             raise HTTPException(404, detail={"error": "NOT_FOUND"})
         return {"deleted": True, "id": rid}
@@ -2232,8 +2768,9 @@ def build_ai_connection_router(
     @router.post("/v1/cli-connections/imports", status_code=201)
     async def create_cli_import_ticket(request: Request, s: S) -> JSONResponse:
         body = await _parse_json_body(request)
-        if body.get("reauthenticated") is not True:
-            raise HTTPException(403, detail={"error": "REAUTH_REQUIRED"})
+        checker = reauth_checker if reauth_checker is not None else _default_reauth_check
+        if not checker(request, s):
+            raise HTTPException(403, detail={"error": "REAUTHENTICATION_REQUIRED"})
 
         cli_kind = str(body.get("cliKind") or "").strip()
         if cli_kind == "claude_code_cli":
@@ -2263,7 +2800,7 @@ def build_ai_connection_router(
         if purpose == "reconnect":
             if target_conn_id is None:
                 raise HTTPException(400, detail={"error": "TARGET_CONNECTION_ID_REQUIRED"})
-            existing = active_store.get_cli_connection(s.tenant_id, s.user_id, target_conn_id)
+            existing = active_store.get_cli_connection(s.tenant_id, s.user_id, s.workspace_id, target_conn_id)
             if existing is None or existing.status == "revoked":
                 raise HTTPException(404, detail={"error": "NOT_FOUND"})
 
@@ -2312,9 +2849,15 @@ def build_ai_connection_router(
         if ticket is None:
             raise HTTPException(404, detail={"error": "TICKET_NOT_FOUND"})
 
-        if ticket.tenant_id != s.tenant_id or ticket.owner_user_id != s.user_id:
+        if (
+            ticket.tenant_id != s.tenant_id
+            or ticket.owner_user_id != s.user_id
+            or ticket.workspace_id != s.workspace_id
+        ):
             raise HTTPException(403, detail={"error": "TICKET_OWNER_MISMATCH"})
 
+        if ticket.status == "rejected":
+            raise HTTPException(409, detail={"error": "TICKET_REJECTED"})
         if ticket.status == "consumed":
             raise HTTPException(409, detail={"error": "TICKET_ALREADY_USED"})
 
@@ -2322,6 +2865,8 @@ def build_ai_connection_router(
         if ticket.status == "expired" or now > ticket.expires_at:
             active_store.mark_ticket_status(ticket.id, "expired", tenant_id=s.tenant_id)
             raise HTTPException(410, detail={"error": "TICKET_EXPIRED"})
+        if ticket.status != "issued":
+            raise HTTPException(409, detail={"error": "TICKET_INVALID_STATE"})
 
         device_id = str(body.get("deviceId") or "").strip()
         server_id = str(body.get("serverId") or "").strip()
@@ -2337,7 +2882,9 @@ def build_ai_connection_router(
         if ticket.purpose == "reconnect":
             if ticket.target_connection_id is None:
                 raise HTTPException(400, detail={"error": "TARGET_CONNECTION_ID_REQUIRED"})
-            existing_conn = active_store.get_cli_connection(s.tenant_id, s.user_id, ticket.target_connection_id)
+            existing_conn = active_store.get_cli_connection(
+                s.tenant_id, s.user_id, s.workspace_id, ticket.target_connection_id
+            )
             if existing_conn is None or existing_conn.status == "revoked":
                 raise HTTPException(404, detail={"error": "NOT_FOUND"})
             if existing_conn.secret_generation != ticket.target_generation:
@@ -2380,9 +2927,42 @@ def build_ai_connection_router(
         if existing_conn is not None:
             conn_id = existing_conn.id
             next_gen = existing_conn.secret_generation + 1
+            target_conn = StoredCliConnection(
+                id=existing_conn.id,
+                tenant_id=existing_conn.tenant_id,
+                owner_user_id=existing_conn.owner_user_id,
+                workspace_id=existing_conn.workspace_id,
+                cli_kind=existing_conn.cli_kind,
+                server_label=existing_conn.server_label,
+                status="connected",
+                encrypted_secret=None,
+                secret_key_id=None,
+                secret_generation=next_gen,
+                quota_remaining=existing_conn.quota_remaining,
+                quota_observed_at=existing_conn.quota_observed_at,
+                last_verified_at=existing_conn.last_verified_at,
+                last_error_code=None,
+                created_at=existing_conn.created_at,
+                updated_at=now,
+                deleted_at=None,
+            )
         else:
             conn_id = str(uuid7())
             next_gen = 1
+            target_conn = StoredCliConnection(
+                id=conn_id,
+                tenant_id=s.tenant_id,
+                owner_user_id=s.user_id,
+                workspace_id=s.workspace_id,
+                cli_kind=ticket.cli_kind,
+                server_label=ticket.server_label,
+                status="connected",
+                encrypted_secret=None,
+                secret_key_id=None,
+                secret_generation=next_gen,
+                created_at=now,
+                updated_at=now,
+            )
 
         try:
             ct, kid = _resolve_crypto().seal(
@@ -2392,45 +2972,35 @@ def build_ai_connection_router(
         except AiConnectionCryptoError as exc:
             raise HTTPException(500, detail={"error": exc.code}) from None
 
-        # Atomically mark ticket consumed and activate new generation (no automatic paid inference!).
-        active_store.mark_ticket_status(ticket.id, "consumed", consumed_at=now, tenant_id=s.tenant_id)
-        if existing_conn is not None:
-            existing_conn.encrypted_secret = ct
-            existing_conn.secret_key_id = kid
-            existing_conn.secret_generation = next_gen
-            existing_conn.status = "connected"
-            existing_conn.last_error_code = None
-            existing_conn.updated_at = now
-            active_store.save_cli_connection(existing_conn)
-            return existing_conn.to_safe_dto()
+        target_conn.encrypted_secret = ct
+        target_conn.secret_key_id = kid
 
-        new_conn = StoredCliConnection(
-            id=conn_id,
-            tenant_id=s.tenant_id,
-            owner_user_id=s.user_id,
-            workspace_id=s.workspace_id,
-            cli_kind=ticket.cli_kind,
-            server_label=ticket.server_label,
-            status="connected",
-            encrypted_secret=ct,
-            secret_key_id=kid,
-            secret_generation=next_gen,
-            created_at=now,
-            updated_at=now,
-        )
-        active_store.save_cli_connection(new_conn)
-        return new_conn.to_safe_dto()
+        # Atomically mark ticket consumed and activate new generation in a single transaction/lock.
+        try:
+            saved = active_store.consume_ticket_and_save_cli_connection(
+                tenant_id=s.tenant_id,
+                owner_user_id=s.user_id,
+                workspace_id=s.workspace_id,
+                ticket_id=ticket.id,
+                now=now,
+                conn=target_conn,
+            )
+        except TicketConsumeError as exc:
+            raise HTTPException(exc.status_code, detail={"error": exc.error_code}) from None
+        return saved.to_safe_dto()
 
     @router.get("/v1/cli-connections")
     async def list_cli_connections(s: S) -> dict[str, Any]:
-        conns = _resolve_store().list_cli_connections(s.tenant_id, s.user_id)
+        conns = _resolve_store().list_cli_connections(s.tenant_id, s.user_id, s.workspace_id)
         return {"connections": [c.to_safe_dto() for c in conns]}
 
     @router.delete("/v1/cli-connections/{connection_id}")
     async def delete_cli_connection(connection_id: str, s: S) -> dict[str, Any]:
         cid = _parse_uuid_or_404(connection_id)
         active_store = _resolve_store()
-        deleted, cancelled_jobs = active_store.revoke_cli_connection(s.tenant_id, s.user_id, cid, _now_utc(clock_fn))
+        deleted, cancelled_jobs = active_store.revoke_cli_connection(
+            s.tenant_id, s.user_id, s.workspace_id, cid, _now_utc(clock_fn)
+        )
         if not deleted:
             raise HTTPException(404, detail={"error": "NOT_FOUND"})
 
@@ -2458,22 +3028,44 @@ def build_ai_connection_router(
         allowed_scope = body.get("allowedScope")
         if not isinstance(prompt, str) or not prompt.strip():
             raise HTTPException(400, detail={"error": "PROMPT_REQUIRED"})
-        if not allowed_scope:
+        if (
+            not allowed_scope
+            or (isinstance(allowed_scope, str) and not allowed_scope.strip())
+            or (isinstance(allowed_scope, list) and not any(isinstance(x, str) and x.strip() for x in allowed_scope))
+        ):
             raise HTTPException(400, detail={"error": "ALLOWED_SCOPE_REQUIRED"})
         raw_timeout = body.get("timeoutSeconds", 300.0)
         if isinstance(raw_timeout, bool) or not isinstance(raw_timeout, (int, float)) or raw_timeout <= 0:
             raise HTTPException(400, detail={"error": "INVALID_TIMEOUT"})
 
         active_store = _resolve_store()
-        conn = active_store.get_cli_connection(s.tenant_id, s.user_id, cid)
+        conn = active_store.get_cli_connection(s.tenant_id, s.user_id, s.workspace_id, cid)
         if conn is None:
             raise HTTPException(404, detail={"error": "NOT_FOUND"})
+        if conn.cli_kind == "claude_code_cli" and not is_claude_code_enabled():
+            raise HTTPException(403, detail={"error": "CLAUDE_CODE_CLI_DISABLED"})
+        if conn.cli_kind != "codex_cli":
+            raise HTTPException(
+                400,
+                detail={
+                    "error": "UNSUPPORTED_CLI_KIND",
+                    "message": f"CLI kind {conn.cli_kind!r} is not supported for delegated task execution",
+                },
+            )
         if conn.status == "revoked":
             raise HTTPException(410, detail={"error": "CONNECTION_REVOKED"})
         if conn.status in ("reconnect_required", "quota_exhausted", "cli_incompatible"):
             raise HTTPException(409, detail={"error": f"CLI_CONNECTION_{conn.status.upper()}"})
         if conn.encrypted_secret is None or conn.secret_key_id is None:
             raise HTTPException(409, detail={"error": "CLI_CREDENTIAL_MISSING"})
+
+        def _mark_reconnect(_conn_id: str) -> None:
+            cur = active_store.get_cli_connection(s.tenant_id, s.user_id, s.workspace_id, cid)
+            if cur is not None and cur.status != "revoked":
+                cur.status = "reconnect_required"
+                cur.last_error_code = "RECONNECT_REQUIRED"
+                cur.updated_at = _now_utc(clock_fn)
+                active_store.save_cli_connection(cur)
 
         run_coro = _resolve_cli_runner().run_task(
             tenant_id=s.tenant_id,
@@ -2485,6 +3077,8 @@ def build_ai_connection_router(
             sealed_auth_key_id=conn.secret_key_id,
             prompt=prompt.strip(),
             timeout_s=float(raw_timeout),
+            allowed_scope=allowed_scope,
+            on_reconnect_required=_mark_reconnect,
         )
         task: asyncio.Task[Any] = asyncio.create_task(run_coro)
         inflight_cli_tasks.setdefault(cid, set()).add(task)
@@ -2494,6 +3088,8 @@ def build_ai_connection_router(
             raise HTTPException(409, detail={"error": "CONNECTION_REVOKED"}) from None
         except IsolationCheckError as exc:
             raise HTTPException(403, detail={"error": exc.code}) from None
+        except ValueError as exc:
+            raise HTTPException(400, detail={"error": str(exc)}) from None
         finally:
             bucket = inflight_cli_tasks.get(cid)
             if bucket is not None:
@@ -2502,7 +3098,7 @@ def build_ai_connection_router(
                     inflight_cli_tasks.pop(cid, None)
 
         # Re-check connection state after run (guard against revocation mid-flight).
-        refreshed = active_store.get_cli_connection(s.tenant_id, s.user_id, cid)
+        refreshed = active_store.get_cli_connection(s.tenant_id, s.user_id, s.workspace_id, cid)
         now = _now_utc(clock_fn)
         if refreshed is not None and refreshed.status != "revoked":
             if (
@@ -2552,5 +3148,6 @@ __all__ = [
     "StoredAllowlistRule",
     "StoredCliConnection",
     "StoredCliImportTicket",
+    "TicketConsumeError",
     "build_ai_connection_router",
 ]

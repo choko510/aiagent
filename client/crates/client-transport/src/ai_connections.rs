@@ -88,7 +88,7 @@ impl AiFieldVisibilityRuleDto {
             },
             Value::Number(num) => actual.trim() == num.to_string(),
             Value::Null => actual.is_empty(),
-            other => actual == other.to_string(),
+            other => actual == other,
         }
     }
 }
@@ -145,11 +145,99 @@ impl AiProviderFieldDto {
     }
 }
 
+/// Normalizes backend provider category strings (`native`, `litellm`, `local`, `custom`, `subscription`)
+/// into the 4 canonical UI category tab IDs (`api_key`, `local_ai`, `custom`, `subscription`).
+#[must_use]
+pub fn normalize_ui_category(backend_category: &str) -> &'static str {
+    match backend_category.trim().to_ascii_lowercase().as_str() {
+        "native" | "litellm" | "api_key" => "api_key",
+        "local" | "local_ai" => "local_ai",
+        "custom" => "custom",
+        "subscription" => "subscription",
+        _ => "api_key",
+    }
+}
+
+fn deserialize_capabilities<'de, D>(deserializer: D) -> Result<Vec<String>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum WireCapabilities {
+        List(Vec<String>),
+        Map(BTreeMap<String, String>),
+        Null,
+    }
+    match Option::<WireCapabilities>::deserialize(deserializer)? {
+        Some(WireCapabilities::List(list)) => Ok(list),
+        Some(WireCapabilities::Map(map)) => Ok(map
+            .into_iter()
+            .filter_map(|(k, v)| {
+                if v.trim().eq_ignore_ascii_case("supported") {
+                    Some(k)
+                } else {
+                    None
+                }
+            })
+            .collect()),
+        Some(WireCapabilities::Null) | None => Ok(Vec::new()),
+    }
+}
+
+fn deserialize_quota_remaining<'de, D>(deserializer: D) -> Result<Option<String>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let opt = Option::<Value>::deserialize(deserializer)?;
+    let Some(val) = opt else {
+        return Ok(None);
+    };
+    match val {
+        Value::Null => Ok(None),
+        Value::String(s) => {
+            let trimmed = s.trim();
+            if trimmed.is_empty() {
+                Ok(None)
+            } else {
+                Ok(Some(trimmed.to_owned()))
+            }
+        }
+        Value::Object(map) => {
+            let mut parts: Vec<String> = Vec::new();
+            let mut keys: Vec<&String> = map.keys().collect();
+            keys.sort();
+            for k in keys {
+                if let Some(v) = map.get(k) {
+                    if v.is_null() {
+                        continue;
+                    }
+                    let rendered = match v {
+                        Value::String(s) => s.trim().to_owned(),
+                        Value::Number(n) => n.to_string(),
+                        Value::Bool(b) => b.to_string(),
+                        other => other.to_string(),
+                    };
+                    if !rendered.is_empty() {
+                        parts.push(format!("{k}: {rendered}"));
+                    }
+                }
+            }
+            if parts.is_empty() {
+                Ok(None)
+            } else {
+                Ok(Some(parts.join(", ")))
+            }
+        }
+        other => Ok(Some(other.to_string())),
+    }
+}
+
 /// Single AI provider schema returned by `GET /v1/ai-providers`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AiProviderDefinitionDto {
-    #[serde(alias = "provider_id")]
+    #[serde(alias = "id", alias = "provider_id")]
     pub provider_id: String,
     #[serde(alias = "display_name")]
     pub display_name: String,
@@ -168,7 +256,7 @@ pub struct AiProviderDefinitionDto {
     pub enabled_for_execution: bool,
     #[serde(default, alias = "is_local")]
     pub is_local: bool,
-    #[serde(default, alias = "network_condition")]
+    #[serde(default, alias = "networkNote", alias = "network_condition")]
     pub network_condition: Option<String>,
     #[serde(default, alias = "windows_only")]
     pub windows_only: bool,
@@ -226,12 +314,14 @@ pub struct AiConnectionDto {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AiConnectionModelDto {
-    #[serde(alias = "model_id")]
+    #[serde(alias = "model", alias = "model_id")]
     pub model_id: String,
-    #[serde(alias = "display_name")]
+    #[serde(default, alias = "display_name")]
     pub display_name: String,
-    #[serde(alias = "provider_id")]
+    #[serde(default, alias = "provider_id")]
     pub provider_id: String,
+    #[serde(default, alias = "connection_id")]
+    pub connection_id: Option<String>,
     #[serde(default)]
     pub source: String,
     #[serde(default, alias = "observed_at")]
@@ -248,7 +338,7 @@ pub struct AiConnectionModelDto {
     pub deprecation_date: Option<String>,
     #[serde(default, alias = "replacement_model")]
     pub replacement_model: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_capabilities")]
     pub capabilities: Vec<String>,
     #[serde(default, alias = "max_context_tokens")]
     pub max_context_tokens: Option<u64>,
@@ -275,7 +365,11 @@ pub struct CliConnectionDto {
     pub status: String,
     #[serde(default, alias = "last_verified_at")]
     pub last_verified_at: Option<String>,
-    #[serde(default, alias = "quota_remaining")]
+    #[serde(
+        default,
+        alias = "quota_remaining",
+        deserialize_with = "deserialize_quota_remaining"
+    )]
     pub quota_remaining: Option<String>,
     #[serde(default, alias = "quota_observed_at")]
     pub quota_observed_at: Option<String>,
@@ -553,17 +647,14 @@ pub fn build_submission_payload(
                     payload.insert(field.id.clone(), Value::String(raw_trimmed.to_owned()));
                 }
             }
-            "select" => {
+            "select"
                 if !field.options.is_empty()
-                    && !field.options.iter().any(|o| o.value == raw_trimmed)
-                {
-                    errors.insert(
-                        field.id.clone(),
-                        format!("{} の選択値が不正です。", field.label),
-                    );
-                } else {
-                    payload.insert(field.id.clone(), Value::String(raw_trimmed.to_owned()));
-                }
+                    && !field.options.iter().any(|o| o.value == raw_trimmed) =>
+            {
+                errors.insert(
+                    field.id.clone(),
+                    format!("{} の選択値が不正です。", field.label),
+                );
             }
             _ => {
                 payload.insert(field.id.clone(), Value::String(raw_trimmed.to_owned()));
@@ -786,5 +877,116 @@ mod tests {
         let edit_ok = build_submission_payload(&defn, &values, true).expect("edit allows keep");
         assert!(!edit_ok.contains_key("apiKey"));
         assert_eq!(edit_ok.get("authMode"), Some(&json!("api_key")));
+    }
+
+    #[test]
+    fn backend_wire_contract_deserialization_and_category_normalization() {
+        // Provider with "id", "native"/"litellm"/"local", and "networkNote"
+        let raw_providers = json!({
+            "schemaVersion": 1,
+            "revision": 3,
+            "providers": [
+                {
+                    "id": "openai",
+                    "displayName": "OpenAI",
+                    "category": "native",
+                    "networkNote": "Public HTTPS"
+                },
+                {
+                    "id": "deepseek",
+                    "displayName": "DeepSeek",
+                    "category": "litellm"
+                },
+                {
+                    "id": "ollama",
+                    "displayName": "Ollama",
+                    "category": "local",
+                    "networkNote": "LAN / localhost allowlist required"
+                }
+            ]
+        });
+        let parsed: AiProvidersResponseDto = serde_json::from_value(raw_providers).unwrap();
+        assert_eq!(parsed.providers.len(), 3);
+        assert_eq!(parsed.providers[0].provider_id, "openai");
+        assert_eq!(
+            parsed.providers[0].network_condition.as_deref(),
+            Some("Public HTTPS")
+        );
+        assert_eq!(
+            normalize_ui_category(&parsed.providers[0].category),
+            "api_key"
+        );
+        assert_eq!(
+            normalize_ui_category(&parsed.providers[1].category),
+            "api_key"
+        );
+        assert_eq!(
+            normalize_ui_category(&parsed.providers[2].category),
+            "local_ai"
+        );
+        assert_eq!(normalize_ui_category("custom"), "custom");
+        assert_eq!(normalize_ui_category("subscription"), "subscription");
+        assert_eq!(normalize_ui_category("unknown_cat"), "api_key");
+
+        // AiConnectionModelDto with "model" alias, capabilities map/vec/null, and connectionId
+        let model_map: AiConnectionModelDto = serde_json::from_value(json!({
+            "model": "gpt-4o",
+            "connectionId": "conn-123",
+            "capabilities": {
+                "tools": "supported",
+                "vision": "supported",
+                "audio": "unsupported"
+            }
+        }))
+        .unwrap();
+        assert_eq!(model_map.model_id, "gpt-4o");
+        assert_eq!(model_map.display_name, "");
+        assert_eq!(model_map.provider_id, "");
+        assert_eq!(model_map.connection_id.as_deref(), Some("conn-123"));
+        assert_eq!(model_map.capabilities, vec!["tools", "vision"]);
+
+        let model_vec: AiConnectionModelDto = serde_json::from_value(json!({
+            "modelId": "claude-sonnet-4",
+            "displayName": "Claude Sonnet 4",
+            "providerId": "anthropic",
+            "capabilities": ["tools", "streaming"]
+        }))
+        .unwrap();
+        assert_eq!(model_vec.capabilities, vec!["tools", "streaming"]);
+
+        let model_null: AiConnectionModelDto = serde_json::from_value(json!({
+            "modelId": "llama3",
+            "capabilities": null
+        }))
+        .unwrap();
+        assert!(model_null.capabilities.is_empty());
+
+        // CliConnectionDto with quotaRemaining as object, string, or null
+        let cli_obj: CliConnectionDto = serde_json::from_value(json!({
+            "id": "cli-1",
+            "cliKind": "codex_cli",
+            "quotaRemaining": { "daily": 42, "reset": "2026-12-18T00:00:00Z" }
+        }))
+        .unwrap();
+        assert_eq!(
+            cli_obj.quota_remaining.as_deref(),
+            Some("daily: 42, reset: 2026-12-18T00:00:00Z")
+        );
+
+        let cli_str: CliConnectionDto = serde_json::from_value(json!({
+            "id": "cli-2",
+            "cliKind": "codex_cli",
+            "quotaRemaining": "80% remaining"
+        }))
+        .unwrap();
+        assert_eq!(cli_str.quota_remaining.as_deref(), Some("80% remaining"));
+
+        let cli_null: CliConnectionDto = serde_json::from_value(json!({
+            "id": "cli-3",
+            "cliKind": "codex_cli",
+            "quotaRemaining": null
+        }))
+        .unwrap();
+        assert_eq!(cli_null.quota_remaining, None);
     }
 }

@@ -176,13 +176,23 @@
       });
       return res.json();
     },
-    async transferCodex(ticketId) {
+    async transferCodex(params) {
+      const opts = typeof params === "string" ? { ticketId: params } : (params || {});
+      const body = {
+        ticketId: String(opts.ticketId || ""),
+        deviceId: String(opts.deviceId || ""),
+        serverId: String(opts.serverId || ""),
+      };
+      if (opts.targetGeneration !== undefined && opts.targetGeneration !== null) {
+        body.targetGeneration = Number(opts.targetGeneration);
+      }
       const res = await fetch("/_tauri/codex/transfer", {
         method: "POST",
         headers: bridgeHeaders({ "Content-Type": "application/json" }),
-        body: JSON.stringify({ ticketId: String(ticketId || "") }),
+        body: JSON.stringify(body),
       });
-      return res.json();
+      const data = await res.json().catch(() => ({}));
+      return Object.assign({ ok: res.ok, httpStatus: res.status }, data);
     },
   });
 

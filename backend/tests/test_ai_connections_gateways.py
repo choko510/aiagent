@@ -942,3 +942,210 @@ def test_route_breaker_connection_id_isolation_and_backwards_compatibility() -> 
 
     breaker.record_success(route, connection_id="conn-user-a")
     assert breaker.is_open(route, connection_id="conn-user-a") is False
+
+
+# ---------------------------------------------------------------------------
+# 8. Security & Spec Audit Remediation Regression Tests (P1 / P2 Gateways)
+# ---------------------------------------------------------------------------
+def test_audit_p1_ssrf_guard_trailing_dot_traversal_and_ipv6_transition_blocks() -> None:
+    # Trailing DNS root dot on metadata host must be blocked
+    with pytest.raises(SSRFGuardError) as exc_dot:
+        validate_openai_compat_endpoint(
+            "https://metadata.google.internal./v1",
+            is_local=False,
+            auth_mode="bearer",
+            resolver=lambda _h, _p: ["93.184.216.34"],
+        )
+    assert exc_dot.value.code == "METADATA_BLOCKED"
+
+    # Path traversal and backslashes rejected
+    for bad_url in (
+        "https://api.example.com/v1/../admin",
+        "https://api.example.com/v1/%2e%2e/admin",
+        "https://api.example.com/v1/%2E%2E/admin",
+        r"https://api.example.com/v1\admin",
+    ):
+        with pytest.raises(SSRFGuardError) as exc_path:
+            normalize_openai_compat_base_url(bad_url)
+        assert exc_path.value.code == "INVALID_PATH"
+
+    # IPv6 NAT64, 6to4, and Teredo transition addresses rejected
+    for transition_ip in ("64:ff9b::169.254.169.254", "2002:c0a8:101::1", "2001:0000::1"):
+        with pytest.raises(SSRFGuardError) as exc_v6:
+            verify_connected_ip(transition_ip, is_local=False)
+        assert exc_v6.value.code == "DNS_REBINDING_BLOCKED"
+
+
+@pytest.mark.asyncio
+async def test_audit_p1_catalog_sync_version_clamp_cooldown_race_and_dedup_mass_drop() -> None:
+    from aiagent_gateways.catalog_sync import record_from_dict
+
+    # version_id > 128 chars is clamped cleanly
+    rec = record_from_dict(
+        {
+            "provider_id": "openai",
+            "model_id": "gpt-4o",
+            "version_id": "v" * 200,
+            "display_name": "GPT-4o",
+            "source": "verified_connection",
+            "observed_at": "2026-12-17T00:00:00Z",
+            "availability": "verified",
+        }
+    )
+    assert len(rec.version_id) == 128
+
+    # Concurrent manual syncs cannot race past the 60s cooldown check
+    clock = [2000.0]
+    svc = ModelCatalogSyncService(now_fn=lambda: clock[0], external_sync_enabled=True)
+
+    def _item(mid: str) -> dict[str, Any]:
+        return {
+            "provider_id": "deepseek",
+            "model_id": mid,
+            "display_name": mid,
+            "source": "verified_connection",
+            "observed_at": "2026-12-17T00:00:00Z",
+            "availability": "verified",
+        }
+
+    async def slow_fetch() -> list[dict[str, Any]]:
+        await asyncio.sleep(0.05)
+        return [_item("m1"), _item("m2"), _item("m3"), _item("m4")]
+
+    results = await asyncio.gather(
+        svc.sync_scope("conn:race", slow_fetch, manual=True),
+        svc.sync_scope("conn:race", slow_fetch, manual=True),
+        return_exceptions=True,
+    )
+    succeeded = [r for r in results if not isinstance(r, BaseException)]
+    cooldown_errs = [r for r in results if isinstance(r, SyncCooldownError)]
+    assert len(succeeded) == 1
+    assert len(cooldown_errs) == 1
+
+    # Duplicate items in response cannot bypass >50% mass-drop check
+    clock[0] += 61.0
+    res_dup_drop = await svc.sync_scope(
+        "conn:race",
+        lambda: asyncio.sleep(0, result=[_item("m1"), _item("m1"), _item("m1"), _item("m1")]),
+        manual=True,
+    )
+    assert res_dup_drop.status == "mass_drop_retained"
+    assert len(svc.get_snapshot("conn:race")) == 4
+
+
+@pytest.mark.asyncio
+async def test_audit_p1_codex_runner_symlink_refusal_and_cancel_reconnect_callback(tmp_path: Path) -> None:
+    crypto = AiConnectionCrypto(KeyRing.single(os.urandom(32), "k1"))
+    aad = _sample_aad(purpose="codex_cli_auth")
+    initial_auth = json.dumps({"auth_mode": "chatgpt", "tokens": {"access_token": "tok-initial"}})
+    ct, kid = crypto.seal(initial_auth, aad=aad)
+
+    # 1. Symlink auth.json written during execution triggers reconnect_required instead of reading target
+    secret_target = tmp_path / "host_secret.txt"
+    secret_target.write_text('{"auth_mode":"chatgpt","tokens":{"access_token":"stolen"}}', encoding="utf-8")
+
+    async def symlink_runner(_cmd: list[str], _env: dict[str, str], cwd: Path, _timeout: float) -> SubprocessOutcome:
+        auth_p = cwd / "auth.json"
+        auth_p.unlink()
+        auth_p.symlink_to(secret_target)
+        return SubprocessOutcome(exit_code=0, stdout_lines=[json.dumps({"type": "completed"})])
+
+    sym_reconnected: list[str] = []
+    runner_sym = OfficialCodexRunner(crypto=crypto, base_run_dir=tmp_path / "sym", subprocess_runner=symlink_runner)
+    with pytest.raises(IsolationCheckError) as exc_sym:
+        await runner_sym.run_task(
+            tenant_id="tenant-1",
+            owner_user_id="user-1",
+            workspace_id="ws-1",
+            connection_id="conn-1",
+            generation=1,
+            sealed_auth_ciphertext=ct,
+            sealed_auth_key_id=kid,
+            prompt="test symlink",
+            on_reconnect_required=sym_reconnected.append,
+        )
+    assert exc_sym.value.code == "AUTH_SYMLINK_DETECTED"
+    assert sym_reconnected == ["conn-1"]
+
+    # 2. CancelledError after auth.json mutation invokes on_reconnect_required callback
+    started = asyncio.Event()
+    reconnect_called: list[str] = []
+
+    def on_reconnect(conn_id: str) -> None:
+        reconnect_called.append(conn_id)
+
+    async def cancel_mutating_runner(
+        _cmd: list[str], _env: dict[str, str], cwd: Path, _timeout: float
+    ) -> SubprocessOutcome:
+        (cwd / "auth.json").write_text(
+            json.dumps({"auth_mode": "chatgpt", "tokens": {"access_token": "mutated-before-cancel"}}),
+            encoding="utf-8",
+        )
+        started.set()
+        await asyncio.sleep(10)
+        return SubprocessOutcome(exit_code=0, stdout_lines=[])
+
+    runner_cancel = OfficialCodexRunner(
+        crypto=crypto, base_run_dir=tmp_path / "cancel", subprocess_runner=cancel_mutating_runner
+    )
+    task = asyncio.create_task(
+        runner_cancel.run_task(
+            tenant_id="tenant-1",
+            owner_user_id="user-1",
+            workspace_id="ws-1",
+            connection_id="conn-1",
+            generation=1,
+            sealed_auth_ciphertext=ct,
+            sealed_auth_key_id=kid,
+            prompt="test cancel",
+            on_reconnect_required=on_reconnect,
+        )
+    )
+    await asyncio.wait_for(started.wait(), timeout=2.0)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert reconnect_called == ["conn-1"]
+
+
+def test_audit_p2_model_gateway_resolve_user_connection_and_route_breaker() -> None:
+    from aiagent_gateways.model_gateway import ModelGateway
+    from aiagent_gateways.providers import OpenAIProvider
+
+    gw = ModelGateway(db=None, providers={}, routes={})
+
+    # LiteLLM route resolves lazily without importing litellm
+    litellm_prov, litellm_route = gw.resolve_user_connection_provider(
+        connection_id="conn-u1",
+        route_kind="litellm",
+        provider_id="deepseek",
+        api_key=Secret("sk-deepseek-test"),
+        model="deepseek-chat",
+        model_prefix="deepseek/",
+    )
+    assert isinstance(litellm_prov, LiteLLMProvider)
+    assert litellm_route == Route("conn:conn-u1", "deepseek-chat")
+    assert "litellm" not in sys.modules
+
+    # OpenAI-compatible route resolves to OpenAIProvider
+    compat_prov, compat_route = gw.resolve_user_connection_provider(
+        connection_id="conn-u2",
+        route_kind="openai_compatible",
+        provider_id="ollama",
+        api_key=None,
+        normalized_endpoint="http://localhost:11434/v1",
+        model="llama3.2",
+        is_local=True,
+    )
+    assert isinstance(compat_prov, OpenAIProvider)
+    assert compat_route == Route("conn:conn-u2", "llama3.2")
+
+    # Per-connection RouteBreaker isolation through ModelGateway helpers
+    r1 = Route("openai", "gpt-4o")
+    r2 = Route("anthropic", "claude-sonnet-4-5")
+    for _ in range(5):
+        gw.record_connection_outcome(r1, connection_id="conn-u1", success=False)
+    assert gw.select_connection_routes([r1, r2], connection_id="conn-u1") == [r2]
+    assert gw.select_connection_routes([r1, r2], connection_id="conn-u2") == [r1, r2]
+    gw.record_connection_outcome(r1, connection_id="conn-u1", success=True)
+    assert gw.select_connection_routes([r1, r2], connection_id="conn-u1") == [r1, r2]

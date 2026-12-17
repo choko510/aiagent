@@ -120,6 +120,7 @@ class ModelMetadataRecord:
     _base_snapshot: dict[str, Any] = field(default_factory=dict, repr=False)
 
     def __post_init__(self) -> None:
+        self.version_id = str(self.version_id or "")[:128]
         merged_caps = default_unknown_capabilities()
         for k in CAPABILITY_KEYS:
             val = self.capabilities.get(k, "unknown")
@@ -572,7 +573,7 @@ def record_from_dict(raw: Mapping[str, Any]) -> ModelMetadataRecord:
     return ModelMetadataRecord(
         provider_id=str(raw["provider_id"]),
         model_id=str(raw["model_id"]),
-        version_id=str(raw.get("version_id") or raw["model_id"]),
+        version_id=str(raw.get("version_id") or raw["model_id"]).strip()[:128],
         display_name=str(raw["display_name"]),
         source=str(raw["source"]),
         observed_at=str(raw["observed_at"]),
@@ -685,26 +686,25 @@ class ModelCatalogSyncService:
                 reason="external_sync_disabled",
             )
 
-        now = self._now()
-        rl_until = self._rate_limit_until.get(scope, 0.0)
-        if now < rl_until:
-            return SyncResult(
-                scope=scope,
-                status="rate_limited",
-                model_count=len(self._snapshots.get(scope, {})),
-                retry_after_s=rl_until - now,
-                reason="rate_limit_backoff",
-            )
-
-        if manual:
-            last_manual = self._last_manual_sync_at.get(scope)
-            if last_manual is not None:
-                elapsed = now - last_manual
-                if elapsed < self.MANUAL_SYNC_COOLDOWN_S:
-                    raise SyncCooldownError(self.MANUAL_SYNC_COOLDOWN_S - elapsed)
-
         lock = self._lock_for(scope)
         async with lock:
+            now = self._now()
+            rl_until = self._rate_limit_until.get(scope, 0.0)
+            if now < rl_until:
+                return SyncResult(
+                    scope=scope,
+                    status="rate_limited",
+                    model_count=len(self._snapshots.get(scope, {})),
+                    retry_after_s=rl_until - now,
+                    reason="rate_limit_backoff",
+                )
+
+            if manual:
+                last_manual = self._last_manual_sync_at.get(scope)
+                if last_manual is not None:
+                    elapsed = now - last_manual
+                    if elapsed < self.MANUAL_SYNC_COOLDOWN_S:
+                        raise SyncCooldownError(self.MANUAL_SYNC_COOLDOWN_S - elapsed)
             # Re-check generation before fetching.
             if generation_check is not None and expected_generation is not None:
                 current_gen = generation_check()
@@ -767,21 +767,23 @@ class ModelCatalogSyncService:
                     )
                 raise
 
-            # Mass-drop guard: retain last known good if empty or >50% models vanish suddenly.
-            if prev and (len(parsed) == 0 or len(parsed) < len(prev) * MASS_DROP_THRESHOLD):
+            new_map: dict[str, ModelMetadataRecord] = {}
+            for rec in parsed:
+                key = f"{rec.provider_id}:{rec.model_id}"
+                new_map[key] = rec
+
+            # Mass-drop guard on deduplicated model keys: retain last known good if empty or >50% vanish.
+            if prev and (len(new_map) == 0 or len(new_map) < len(prev) * MASS_DROP_THRESHOLD):
                 return SyncResult(
                     scope=scope,
                     status="mass_drop_retained",
                     model_count=len(prev),
-                    reason=f"mass_drop_detected ({len(prev)} -> {len(parsed)})",
+                    reason=f"mass_drop_detected ({len(prev)} -> {len(new_map)})",
                 )
 
-            new_map: dict[str, ModelMetadataRecord] = {}
-            for rec in parsed:
-                key = f"{rec.provider_id}:{rec.model_id}"
+            for key, rec in new_map.items():
                 if key not in prev:
                     rec.is_new = True
-                new_map[key] = rec
 
             self._snapshots[scope] = new_map
             ts = self._now()
