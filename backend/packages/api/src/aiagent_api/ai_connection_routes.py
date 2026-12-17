@@ -463,6 +463,7 @@ class AiConnectionStore(Protocol):
         ticket_id: str,
         now: datetime,
         conn: StoredCliConnection,
+        expected_generation: int | None = None,
     ) -> StoredCliConnection: ...
     def list_cli_connections(
         self, tenant_id: str, owner_user_id: str, workspace_id: str
@@ -735,6 +736,7 @@ class InMemoryAiConnectionStore:
         ticket_id: str,
         now: datetime,
         conn: StoredCliConnection,
+        expected_generation: int | None = None,
     ) -> StoredCliConnection:
         with self._lock:
             t = self._cli_tickets.get(ticket_id)
@@ -751,6 +753,15 @@ class InMemoryAiConnectionStore:
                 raise TicketConsumeError(410, "TICKET_EXPIRED")
             if t.status != "issued":
                 raise TicketConsumeError(409, "TICKET_INVALID_STATE")
+            if expected_generation is not None:
+                existing = self._cli_connections.get((conn.tenant_id, conn.id))
+                if (
+                    existing is None
+                    or existing.owner_user_id != owner_user_id
+                    or existing.workspace_id != workspace_id
+                    or existing.secret_generation != expected_generation
+                ):
+                    raise TicketConsumeError(409, "GENERATION_MISMATCH")
             t.status = "consumed"
             t.consumed_at = now
             self._cli_connections[(conn.tenant_id, conn.id)] = conn
@@ -1441,6 +1452,7 @@ class PostgresAiConnectionStore:
         ticket_id: str,
         now: datetime,
         conn: StoredCliConnection,
+        expected_generation: int | None = None,
     ) -> StoredCliConnection:
         with self._get_db().tx(tenant=tenant_id) as c:
             updated = c.execute(
@@ -1469,50 +1481,78 @@ class PostgresAiConnectionStore:
                     raise TicketConsumeError(410, "TICKET_EXPIRED")
                 raise TicketConsumeError(409, "TICKET_ALREADY_USED")
 
-            c.execute(
-                """
-                INSERT INTO agent.ai_cli_connections (
-                    id, tenant_id, owner_user_id, workspace_id, cli_kind, server_label, status,
-                    encrypted_secret, secret_key_id, secret_generation, quota_remaining_json,
-                    quota_observed_at, last_verified_at, last_error_code, created_at, updated_at, deleted_at
-                ) VALUES (
-                    %s, %s, %s, %s, %s, %s, %s,
-                    %s, %s, %s, %s::jsonb,
-                    %s, %s, %s, %s, %s, %s
+            if expected_generation is not None:
+                cas_row = c.execute(
+                    """
+                    UPDATE agent.ai_cli_connections
+                    SET server_label=%s,
+                        status=%s,
+                        encrypted_secret=%s,
+                        secret_key_id=%s,
+                        secret_generation=%s,
+                        quota_remaining_json=%s::jsonb,
+                        quota_observed_at=%s,
+                        last_verified_at=%s,
+                        last_error_code=%s,
+                        updated_at=%s,
+                        deleted_at=%s
+                    WHERE tenant_id=%s AND id=%s AND owner_user_id=%s AND workspace_id=%s AND secret_generation=%s
+                    RETURNING id
+                    """,
+                    (
+                        conn.server_label,
+                        conn.status,
+                        conn.encrypted_secret,
+                        conn.secret_key_id,
+                        conn.secret_generation,
+                        json.dumps(conn.quota_remaining) if conn.quota_remaining is not None else None,
+                        conn.quota_observed_at,
+                        conn.last_verified_at,
+                        conn.last_error_code,
+                        conn.updated_at,
+                        conn.deleted_at,
+                        conn.tenant_id,
+                        conn.id,
+                        conn.owner_user_id,
+                        conn.workspace_id,
+                        expected_generation,
+                    ),
+                ).fetchone()
+                if cas_row is None:
+                    raise TicketConsumeError(409, "GENERATION_MISMATCH")
+            else:
+                c.execute(
+                    """
+                    INSERT INTO agent.ai_cli_connections (
+                        id, tenant_id, owner_user_id, workspace_id, cli_kind, server_label, status,
+                        encrypted_secret, secret_key_id, secret_generation, quota_remaining_json,
+                        quota_observed_at, last_verified_at, last_error_code, created_at, updated_at, deleted_at
+                    ) VALUES (
+                        %s, %s, %s, %s, %s, %s, %s,
+                        %s, %s, %s, %s::jsonb,
+                        %s, %s, %s, %s, %s, %s
+                    )
+                    """,
+                    (
+                        conn.id,
+                        conn.tenant_id,
+                        conn.owner_user_id,
+                        conn.workspace_id,
+                        conn.cli_kind,
+                        conn.server_label,
+                        conn.status,
+                        conn.encrypted_secret,
+                        conn.secret_key_id,
+                        conn.secret_generation,
+                        json.dumps(conn.quota_remaining) if conn.quota_remaining is not None else None,
+                        conn.quota_observed_at,
+                        conn.last_verified_at,
+                        conn.last_error_code,
+                        conn.created_at,
+                        conn.updated_at,
+                        conn.deleted_at,
+                    ),
                 )
-                ON CONFLICT (tenant_id, id) DO UPDATE SET
-                    server_label=EXCLUDED.server_label,
-                    status=EXCLUDED.status,
-                    encrypted_secret=EXCLUDED.encrypted_secret,
-                    secret_key_id=EXCLUDED.secret_key_id,
-                    secret_generation=EXCLUDED.secret_generation,
-                    quota_remaining_json=EXCLUDED.quota_remaining_json,
-                    quota_observed_at=EXCLUDED.quota_observed_at,
-                    last_verified_at=EXCLUDED.last_verified_at,
-                    last_error_code=EXCLUDED.last_error_code,
-                    updated_at=EXCLUDED.updated_at,
-                    deleted_at=EXCLUDED.deleted_at
-                """,
-                (
-                    conn.id,
-                    conn.tenant_id,
-                    conn.owner_user_id,
-                    conn.workspace_id,
-                    conn.cli_kind,
-                    conn.server_label,
-                    conn.status,
-                    conn.encrypted_secret,
-                    conn.secret_key_id,
-                    conn.secret_generation,
-                    json.dumps(conn.quota_remaining) if conn.quota_remaining is not None else None,
-                    conn.quota_observed_at,
-                    conn.last_verified_at,
-                    conn.last_error_code,
-                    conn.created_at,
-                    conn.updated_at,
-                    conn.deleted_at,
-                ),
-            )
         return conn
 
     @staticmethod
@@ -1857,7 +1897,7 @@ async def _default_verify_connection(
     except SSRFGuardError as exc:
         return {"status": "offline", "errorCode": exc.code}
     except (httpx.HTTPError, OSError):
-        return {"status": "unverified", "errorCode": None}
+        return {"status": "offline", "errorCode": "NETWORK_UNREACHABLE"}
 
     if 200 <= resp.status_code < 300:
         return {"status": "connected", "errorCode": None}
@@ -2338,14 +2378,31 @@ def build_ai_connection_router(
                 detail={"error": "GENERATION_MISMATCH", "currentGeneration": conn.secret_generation},
             )
 
-        if verify_before_commit and verify_fn is not None:
-            try:
-                res = verify_fn(conn, new_secret, paid_test=False)
-                if hasattr(res, "__await__"):
-                    res = await res
-                status_val = str(res.get("status") if isinstance(res, dict) else res)
-            except Exception:
-                status_val = "offline"
+        if verify_before_commit:
+            if verify_fn is not None:
+                try:
+                    res = verify_fn(conn, new_secret, paid_test=False)
+                    if hasattr(res, "__await__"):
+                        res = await res
+                    status_val = str(res.get("status") if isinstance(res, dict) else res)
+                except Exception:
+                    status_val = "offline"
+            else:
+                allowlist_rules = [
+                    r.to_guard_rule() for r in active_store.list_allowlist(s.tenant_id, s.user_id, s.workspace_id)
+                ]
+                try:
+                    default_res = await _default_verify_connection(
+                        conn,
+                        new_secret,
+                        paid_test=False,
+                        registry=active_registry,
+                        allowlist_rules=allowlist_rules,
+                        dns_resolver=dns_resolver,
+                    )
+                    status_val = str(default_res.get("status") or "unverified")
+                except Exception:
+                    status_val = "offline"
             if status_val != "connected":
                 # Keep old secret & generation completely intact!
                 raise HTTPException(
@@ -2370,7 +2427,7 @@ def build_ai_connection_router(
         conn.encrypted_secret = ct
         conn.secret_key_id = kid
         conn.secret_generation = next_gen
-        if verify_before_commit and verify_fn is not None:
+        if verify_before_commit:
             conn.status = "connected"
             conn.last_verified_at = now
             conn.last_error_code = None
@@ -2404,6 +2461,8 @@ def build_ai_connection_router(
             if not isinstance(new_endpoint_raw, str) or not new_endpoint_raw.strip():
                 raise HTTPException(400, detail={"error": "INVALID_ENDPOINT"})
             new_endpoint_str = new_endpoint_raw.strip()
+            if len(new_endpoint_str) > 1024:
+                raise HTTPException(400, detail={"error": "ENDPOINT_TOO_LONG"})
             defn = active_registry.get_provider(conn.provider_id)
             is_local = bool(defn.get("isLocal", False))
             allowlist_rules = [
@@ -2420,6 +2479,8 @@ def build_ai_connection_router(
             except SSRFGuardError as exc:
                 raise HTTPException(400, detail={"error": exc.code, "message": exc.message}) from None
             new_endpoint_str = norm.base_url
+            if len(new_endpoint_str) > 1024:
+                raise HTTPException(400, detail={"error": "ENDPOINT_TOO_LONG"})
 
             if new_endpoint_str != conn.normalized_endpoint:
                 if conn.encrypted_secret is not None:
@@ -2984,6 +3045,7 @@ def build_ai_connection_router(
                 ticket_id=ticket.id,
                 now=now,
                 conn=target_conn,
+                expected_generation=existing_conn.secret_generation if existing_conn is not None else None,
             )
         except TicketConsumeError as exc:
             raise HTTPException(exc.status_code, detail={"error": exc.error_code}) from None

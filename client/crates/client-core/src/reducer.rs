@@ -2167,6 +2167,10 @@ pub fn reduce(state: &mut AppState, action: Action) -> Vec<Effect> {
             state.workspace.ai_connections.codex_target_server = target_server;
             state.workspace.ai_connections.codex_target_user = target_user;
             state.workspace.ai_connections.codex_will_replace = will_replace;
+            if !pending || !will_replace {
+                state.workspace.ai_connections.codex_reconnect_connection_id = None;
+                state.workspace.ai_connections.codex_reconnect_generation = None;
+            }
             Vec::new()
         }
 

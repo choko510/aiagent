@@ -9871,6 +9871,7 @@ pub mod wasm_net {
                     }
                 });
             }
+            let mut loaded_conns: Vec<client_transport::AiConnectionDto> = Vec::new();
             if let Ok(req) = build_workspace_api_request(
                 &origin,
                 HttpMethod::Get,
@@ -9882,6 +9883,7 @@ pub mod wasm_net {
                 && (200..300).contains(&status)
             {
                 let conns = crate::workspace::parse_ai_connections_json(&val.to_string());
+                loaded_conns = conns.clone();
                 with_ctrl(&mut |c| {
                     if c.state.session.scope.session_epoch == epoch {
                         c.state.workspace.ai_connections.connections = conns.clone();
@@ -9905,14 +9907,84 @@ pub mod wasm_net {
                     }
                 });
             }
-            if let Ok(req) = build_workspace_api_request(
-                &origin,
-                HttpMethod::Get,
-                client_transport::routes::ROUTE_MODELS,
-                None,
-                None,
-                None,
-            ) && let Ok((status, Some(val))) = execute_api_json::<serde_json::Value>(&req).await
+            let active_conns: Vec<&client_transport::AiConnectionDto> = loaded_conns
+                .iter()
+                .filter(|conn| {
+                    !matches!(
+                        conn.status.trim().to_ascii_lowercase().as_str(),
+                        "deleted" | "disabled" | "revoked"
+                    )
+                })
+                .collect();
+            let mut per_conn_ok = false;
+            if !active_conns.is_empty() {
+                let mut aggregated_models = Vec::new();
+                let mut latest_sync_at: Option<String> = None;
+                let mut aggregated_sync_status = "idle".to_owned();
+                for conn in active_conns {
+                    let Ok(models_path) =
+                        client_transport::routes::route_ai_connection_models(&conn.id)
+                    else {
+                        continue;
+                    };
+                    if let Ok(req) = build_workspace_api_request(
+                        &origin,
+                        HttpMethod::Get,
+                        &models_path,
+                        None,
+                        None,
+                        None,
+                    ) && let Ok((status, Some(val))) =
+                        execute_api_json::<serde_json::Value>(&req).await
+                        && (200..300).contains(&status)
+                    {
+                        per_conn_ok = true;
+                        let (mut conn_models, last_sync, sync_status) =
+                            crate::workspace::parse_ai_models_json(&val.to_string());
+                        for m in &mut conn_models {
+                            m.connection_id = Some(conn.id.clone());
+                            if m.provider_id.is_empty() {
+                                m.provider_id = conn.provider_id.clone();
+                            }
+                        }
+                        aggregated_models.extend(conn_models);
+                        if let Some(ts) = last_sync
+                            && latest_sync_at.as_ref().is_none_or(|prev| ts > *prev)
+                        {
+                            latest_sync_at = Some(ts);
+                        }
+                        if sync_status == "error"
+                            || (sync_status == "syncing" && aggregated_sync_status != "error")
+                            || aggregated_sync_status == "idle"
+                        {
+                            aggregated_sync_status = sync_status;
+                        }
+                    }
+                }
+                if per_conn_ok {
+                    with_ctrl(&mut |c| {
+                        if c.state.session.scope.session_epoch == epoch {
+                            c.state.workspace.ai_connections.models = aggregated_models.clone();
+                            if latest_sync_at.is_some() {
+                                c.state.workspace.ai_connections.last_sync_at =
+                                    latest_sync_at.clone();
+                            }
+                            c.state.workspace.ai_connections.sync_status =
+                                aggregated_sync_status.clone();
+                        }
+                    });
+                }
+            }
+            if !per_conn_ok
+                && let Ok(req) = build_workspace_api_request(
+                    &origin,
+                    HttpMethod::Get,
+                    client_transport::routes::ROUTE_MODELS,
+                    None,
+                    None,
+                    None,
+                )
+                && let Ok((status, Some(val))) = execute_api_json::<serde_json::Value>(&req).await
                 && (200..300).contains(&status)
             {
                 let (models, last_sync, sync_status) =
@@ -10092,7 +10164,7 @@ pub mod wasm_net {
     }
 
     /// Requests a one-time import ticket from `POST /v1/cli-connections/imports` and invokes
-    /// `window.__AIAGENT_TAURI_CODEX__.transferCodex({ ticketId, deviceId, serverId, targetGeneration })`,
+    /// `window.__AIAGENT_TAURI_CODEX__.transferCodex({ ticketId, deviceId, serverId, targetGeneration, csrfToken })`,
     /// refreshing CLI connections on completion.
     pub fn spawn_confirm_codex_import(with_ctrl: ControllerAccessor, patch_ui: fn()) {
         spawn_local(async move {
@@ -10101,30 +10173,37 @@ pub mod wasm_net {
             };
             let mut epoch = 0u64;
             let mut csrf = None;
-            let mut will_replace = false;
             let mut existing_codex_id: Option<String> = None;
+            let mut existing_generation: u64 = 0;
             with_ctrl(&mut |c| {
                 epoch = c.state.session.scope.session_epoch;
                 csrf = c.csrf_token_str().map(str::to_owned);
-                will_replace = c.state.workspace.ai_connections.codex_will_replace;
-                existing_codex_id = c
-                    .state
-                    .workspace
-                    .ai_connections
-                    .cli_connections
-                    .iter()
-                    .find(|cli| {
-                        let k = cli.cli_kind.to_ascii_lowercase();
-                        k == "codex_cli" || k == "codex"
-                    })
-                    .map(|cli| cli.id.clone());
+                let ai = &c.state.workspace.ai_connections;
+                if let Some(ref sel_id) = ai.codex_reconnect_connection_id {
+                    existing_codex_id = Some(sel_id.clone());
+                    existing_generation = ai
+                        .codex_reconnect_generation
+                        .or_else(|| {
+                            ai.cli_connections
+                                .iter()
+                                .find(|cli| cli.id == *sel_id)
+                                .map(|cli| cli.secret_generation)
+                        })
+                        .unwrap_or(0);
+                } else if let Some(cli) = ai.cli_connections.iter().find(|cli| {
+                    let k = cli.cli_kind.to_ascii_lowercase();
+                    k == "codex_cli" || k == "codex"
+                }) {
+                    existing_codex_id = Some(cli.id.clone());
+                    existing_generation = cli.secret_generation;
+                }
                 c.state.workspace.ai_connections.status_message =
                     Some("Codex 接続チケットを発行しています...".to_owned());
             });
             patch_ui();
 
             let device_id_default = "tauri-windows-desktop";
-            let purpose = if will_replace || existing_codex_id.is_some() {
+            let purpose = if existing_codex_id.is_some() {
                 "reconnect"
             } else {
                 "initial_import"
@@ -10137,12 +10216,17 @@ pub mod wasm_net {
                 "serverLabel": origin,
                 "purpose": purpose,
             });
-            if let Some(target_id) = existing_codex_id
+            if purpose == "reconnect"
+                && let Some(target_id) = existing_codex_id
                 && let Some(obj) = req_body.as_object_mut()
             {
                 obj.insert(
                     "targetConnectionId".to_owned(),
                     serde_json::Value::String(target_id),
+                );
+                obj.insert(
+                    "targetGeneration".to_owned(),
+                    serde_json::Value::Number(existing_generation.max(1).into()),
                 );
             }
 
@@ -10244,6 +10328,15 @@ pub mod wasm_net {
                     &JsValue::from_f64(generation as f64),
                 );
             }
+            if let Some(ref token) = csrf
+                && !token.is_empty()
+            {
+                let _ = Reflect::set(
+                    &arg_obj,
+                    &JsValue::from_str("csrfToken"),
+                    &JsValue::from_str(token),
+                );
+            }
 
             match call_tauri_codex_method("transferCodex", Some(arg_obj.into())).await {
                 Ok(res) => {
@@ -10263,6 +10356,11 @@ pub mod wasm_net {
                     with_ctrl(&mut |c| {
                         if c.state.session.scope.session_epoch == epoch {
                             c.state.workspace.ai_connections.codex_consent_pending = false;
+                            c.state
+                                .workspace
+                                .ai_connections
+                                .codex_reconnect_connection_id = None;
+                            c.state.workspace.ai_connections.codex_reconnect_generation = None;
                             c.state.workspace.ai_connections.status_message = Some(msg.clone());
                         }
                     });
@@ -10301,15 +10399,30 @@ pub mod wasm_net {
             };
             let mut epoch = 0u64;
             let mut csrf = None;
+            let mut secret_field_ids = std::collections::BTreeSet::new();
             with_ctrl(&mut |c| {
                 epoch = c.state.session.scope.session_epoch;
                 csrf = c.csrf_token_str().map(str::to_owned);
+                if let Some(schema) = &c.state.workspace.ai_connections.providers_schema
+                    && let Some(defn) = schema
+                        .providers
+                        .iter()
+                        .find(|p| p.provider_id == provider_id)
+                {
+                    for f in &defn.fields {
+                        if f.is_secret() {
+                            secret_field_ids.insert(f.id.clone());
+                        }
+                    }
+                }
             });
 
             let (method, route_res, body_val) = if let Some(ref conn_id) = editing_conn_id {
                 let mut patch_map = serde_json::Map::new();
                 for (k, v) in fields_payload {
-                    patch_map.insert(k, v);
+                    if !secret_field_ids.contains(&k) {
+                        patch_map.insert(k, v);
+                    }
                 }
                 patch_map.insert(
                     "storageTarget".to_owned(),
@@ -10357,6 +10470,7 @@ pub mod wasm_net {
                         };
                         with_ctrl(&mut |c| {
                             if c.state.session.scope.session_epoch == epoch {
+                                c.state.workspace.ai_connections.clear_form();
                                 c.state.workspace.ai_connections.status_message =
                                     Some(ok_msg.clone());
                             }

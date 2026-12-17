@@ -375,6 +375,8 @@ pub struct CliConnectionDto {
     pub quota_observed_at: Option<String>,
     #[serde(default, alias = "last_error_code")]
     pub last_error_code: Option<String>,
+    #[serde(default, alias = "secret_generation")]
+    pub secret_generation: u64,
 }
 
 // ============================================================================
@@ -988,5 +990,23 @@ mod tests {
         }))
         .unwrap();
         assert_eq!(cli_null.quota_remaining, None);
+        assert_eq!(cli_null.secret_generation, 0);
+
+        // CliConnectionDto secretGeneration (camelCase, snake_case, and default 0)
+        let cli_gen_camel: CliConnectionDto = serde_json::from_value(json!({
+            "id": "cli-4",
+            "cliKind": "codex_cli",
+            "secretGeneration": 3
+        }))
+        .unwrap();
+        assert_eq!(cli_gen_camel.secret_generation, 3);
+
+        let cli_gen_snake: CliConnectionDto = serde_json::from_value(json!({
+            "id": "cli-5",
+            "cli_kind": "codex_cli",
+            "secret_generation": 7
+        }))
+        .unwrap();
+        assert_eq!(cli_gen_snake.secret_generation, 7);
     }
 }

@@ -594,7 +594,7 @@ class OfficialCodexRunner:
                     failure=decision,
                 )
             finally:
-                if auth_file.exists():
+                if auth_file.exists() or auth_file.is_symlink():
                     try:
                         auth_file.unlink()
                     except OSError:

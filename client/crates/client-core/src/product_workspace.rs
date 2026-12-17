@@ -1418,6 +1418,8 @@ pub struct AiConnectionsState {
     pub codex_target_server: Option<String>,
     pub codex_target_user: Option<String>,
     pub codex_will_replace: bool,
+    pub codex_reconnect_connection_id: Option<String>,
+    pub codex_reconnect_generation: Option<u64>,
     pub status_message: Option<String>,
     pub field_errors: BTreeMap<String, String>,
 }
@@ -1448,6 +1450,8 @@ impl Default for AiConnectionsState {
             codex_target_server: None,
             codex_target_user: None,
             codex_will_replace: false,
+            codex_reconnect_connection_id: None,
+            codex_reconnect_generation: None,
             status_message: None,
             field_errors: BTreeMap::new(),
         }
@@ -1512,6 +1516,14 @@ impl fmt::Debug for AiConnectionsState {
             )
             .field("codex_inspect_status", &self.codex_inspect_status)
             .field("codex_consent_pending", &self.codex_consent_pending)
+            .field(
+                "codex_reconnect_connection_id",
+                &self.codex_reconnect_connection_id,
+            )
+            .field(
+                "codex_reconnect_generation",
+                &self.codex_reconnect_generation,
+            )
             .field("status_message", &self.status_message)
             .field("field_errors", &self.field_errors)
             .finish()
@@ -1654,10 +1666,13 @@ impl AiConnectionsState {
             self.form_values
                 .insert("displayName".to_owned(), conn.display_name);
             if let Some(ep) = conn.normalized_endpoint {
-                self.form_values.insert("endpoint".to_owned(), ep);
+                self.form_values.insert("endpoint".to_owned(), ep.clone());
+                self.form_values.insert("baseUrl".to_owned(), ep);
             }
             if let Some(model) = conn.default_model {
-                self.form_values.insert("defaultModel".to_owned(), model);
+                self.form_values
+                    .insert("defaultModel".to_owned(), model.clone());
+                self.form_values.insert("modelId".to_owned(), model);
             }
         }
     }

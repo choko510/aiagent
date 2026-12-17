@@ -1048,6 +1048,7 @@ mod tests {
             quota_remaining: None,
             quota_observed_at: None,
             last_error_code: None,
+            secret_generation: 1,
         });
 
         let html = render_ai_connections_section_html(&ws);
@@ -1246,5 +1247,57 @@ mod tests {
         assert!(html.contains(r#"data-ai-model-action="reset-override""#));
         assert!(html.contains(r#"data-ai-conn-id="conn-xyz-99""#));
         assert!(html.contains(r#"data-ai-model-id="openai/gpt-5""#));
+    }
+
+    #[test]
+    fn begin_edit_connection_prefills_base_url_and_model_id_aliases() {
+        let mut ws = sample_workspace_with_schema();
+        ws.ai_connections.connections.push(AiConnectionDto {
+            id: "conn-compat-1".into(),
+            display_name: "OpenAI Compat".into(),
+            provider_id: "openai".into(),
+            route_kind: "litellm".into(),
+            storage_target: "server".into(),
+            normalized_endpoint: Some("https://compat.example.com/v1".into()),
+            status: "connected".into(),
+            last_verified_at: None,
+            last_error_code: None,
+            default_model: Some("gpt-5-mini".into()),
+            allow_autonomous: false,
+            allow_metered_fallback: false,
+            secret_generation: 2,
+            has_secret: true,
+            schema_revision: 1,
+        });
+
+        ws.ai_connections.begin_edit_connection("conn-compat-1");
+        assert_eq!(
+            ws.ai_connections
+                .form_values
+                .get("endpoint")
+                .map(String::as_str),
+            Some("https://compat.example.com/v1")
+        );
+        assert_eq!(
+            ws.ai_connections
+                .form_values
+                .get("baseUrl")
+                .map(String::as_str),
+            Some("https://compat.example.com/v1")
+        );
+        assert_eq!(
+            ws.ai_connections
+                .form_values
+                .get("defaultModel")
+                .map(String::as_str),
+            Some("gpt-5-mini")
+        );
+        assert_eq!(
+            ws.ai_connections
+                .form_values
+                .get("modelId")
+                .map(String::as_str),
+            Some("gpt-5-mini")
+        );
     }
 }

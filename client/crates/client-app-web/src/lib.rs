@@ -4788,6 +4788,11 @@ mod wasm_entry {
         if let Some(codex_action) = btn.get_attribute("data-ai-codex-action") {
             match codex_action.as_str() {
                 "start-import" => {
+                    CONTROLLER.with(|c| {
+                        let ai = &mut c.borrow_mut().state.workspace.ai_connections;
+                        ai.codex_reconnect_connection_id = None;
+                        ai.codex_reconnect_generation = None;
+                    });
                     wasm_net::spawn_inspect_codex_for_import(false, with_controller, patch_dom);
                 }
                 "confirm-import" => {
@@ -4812,6 +4817,19 @@ mod wasm_entry {
             let cli_id = btn.get_attribute("data-cli-conn-id");
             match cli_action.as_str() {
                 "reconnect" => {
+                    CONTROLLER.with(|c| {
+                        let ai = &mut c.borrow_mut().state.workspace.ai_connections;
+                        let selected_id =
+                            cli_id.as_deref().map(str::trim).filter(|s| !s.is_empty());
+                        let matched_gen = selected_id.and_then(|id| {
+                            ai.cli_connections
+                                .iter()
+                                .find(|cli| cli.id == id)
+                                .map(|cli| cli.secret_generation)
+                        });
+                        ai.codex_reconnect_connection_id = selected_id.map(str::to_owned);
+                        ai.codex_reconnect_generation = matched_gen;
+                    });
                     wasm_net::spawn_inspect_codex_for_import(true, with_controller, patch_dom);
                 }
                 "disconnect" => {
@@ -7832,12 +7850,35 @@ mod wasm_entry {
                     return None;
                 };
                 let is_edit = ai.editing_connection_id.is_some();
+                if is_edit {
+                    let has_secret_input = defn.fields.iter().any(|f| {
+                        f.is_secret()
+                            && ai
+                                .form_values
+                                .get(&f.id)
+                                .is_some_and(|v| !v.trim().is_empty())
+                    });
+                    if has_secret_input {
+                        ai.clear_transient_secrets();
+                        ai.status_message = Some(
+                            "APIキーの変更は「キーを交換」操作から実行してください。".to_owned(),
+                        );
+                        return None;
+                    }
+                }
                 match client_transport::ai_connections::build_submission_payload(
                     &defn,
                     &ai.form_values,
                     is_edit,
                 ) {
-                    Ok(payload) => {
+                    Ok(mut payload) => {
+                        if is_edit {
+                            for field in &defn.fields {
+                                if field.is_secret() {
+                                    payload.remove(&field.id);
+                                }
+                            }
+                        }
                         let provider_id = defn.provider_id.clone();
                         let storage_target = ai.storage_target.clone();
                         let schema_revision = ai
@@ -7847,7 +7888,6 @@ mod wasm_entry {
                             .unwrap_or(1);
                         let editing_id = ai.editing_connection_id.clone();
                         ai.clear_transient_secrets();
-                        ai.clear_form();
                         Some((
                             provider_id,
                             storage_target,

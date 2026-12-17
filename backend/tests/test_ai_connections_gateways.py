@@ -1149,3 +1149,56 @@ def test_audit_p2_model_gateway_resolve_user_connection_and_route_breaker() -> N
     assert gw.select_connection_routes([r1, r2], connection_id="conn-u2") == [r1, r2]
     gw.record_connection_outcome(r1, connection_id="conn-u1", success=True)
     assert gw.select_connection_routes([r1, r2], connection_id="conn-u1") == [r1, r2]
+
+
+@pytest.mark.asyncio
+async def test_audit_pass2_p2_codex_runner_unlinks_dangling_auth_symlink(tmp_path: Path) -> None:
+    crypto = AiConnectionCrypto(KeyRing.single(os.urandom(32), "k1"))
+    auth_str = json.dumps(
+        {"auth_mode": "chatgpt", "tokens": {"access_token": "tok-dangling-sym", "refresh_token": "ref-1"}}
+    )
+    ct, kid = crypto.seal(
+        auth_str,
+        aad={
+            "tenant_id": "tenant-1",
+            "owner_user_id": "user-1",
+            "workspace_id": "ws-1",
+            "connection_id": "conn-dangling",
+            "generation": 1,
+            "purpose": "codex_cli_auth",
+        },
+    )
+
+    dangling_target = tmp_path / "nonexistent-target.json"
+    observed_auth_paths: list[Path] = []
+
+    async def dangling_symlink_runner(
+        _cmd: list[str], _env: dict[str, str], cwd: Path, _timeout: float
+    ) -> SubprocessOutcome:
+        auth_p = cwd / "auth.json"
+        observed_auth_paths.append(auth_p)
+        auth_p.unlink()
+        auth_p.symlink_to(dangling_target)
+        assert auth_p.is_symlink() and not auth_p.exists()
+        return SubprocessOutcome(exit_code=0, stdout_lines=[json.dumps({"type": "completed"})])
+
+    runner = OfficialCodexRunner(
+        crypto=crypto,
+        base_run_dir=tmp_path / "dangling-runs",
+        subprocess_runner=dangling_symlink_runner,
+    )
+    with pytest.raises(IsolationCheckError) as exc_info:
+        await runner.run_task(
+            tenant_id="tenant-1",
+            owner_user_id="user-1",
+            workspace_id="ws-1",
+            connection_id="conn-dangling",
+            generation=1,
+            sealed_auth_ciphertext=ct,
+            sealed_auth_key_id=kid,
+            prompt="test dangling symlink cleanup",
+        )
+    assert exc_info.value.code == "AUTH_SYMLINK_DETECTED"
+    assert len(observed_auth_paths) == 1
+    assert not observed_auth_paths[0].is_symlink()
+    assert not observed_auth_paths[0].exists()

@@ -186,9 +186,13 @@
       if (opts.targetGeneration !== undefined && opts.targetGeneration !== null) {
         body.targetGeneration = Number(opts.targetGeneration);
       }
+      const extraHeaders = { "Content-Type": "application/json" };
+      if (opts.csrfToken && String(opts.csrfToken).trim()) {
+        extraHeaders["X-CSRF-Token"] = String(opts.csrfToken).trim();
+      }
       const res = await fetch("/_tauri/codex/transfer", {
         method: "POST",
-        headers: bridgeHeaders({ "Content-Type": "application/json" }),
+        headers: bridgeHeaders(extraHeaders),
         body: JSON.stringify(body),
       });
       const data = await res.json().catch(() => ({}));

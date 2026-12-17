@@ -1401,3 +1401,310 @@ async def test_audit_p1_cli_task_kind_and_allowed_scope_enforcement(tmp_path: Pa
         )
         assert r_bad_kind.status_code == 403
         assert r_bad_kind.json()["detail"]["error"] == "CLAUDE_CODE_CLI_DISABLED"
+
+
+# ===========================================================================
+# Second-Pass Audit Remediation Regression Tests (P1-1, P2-1, P2-3, P2-4)
+# ===========================================================================
+
+
+def test_audit_pass2_p1_rotate_secret_verify_falls_back_to_default_verifier(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import aiagent_api.ai_connection_routes as routes_mod
+
+    app, store, crypto = _build_test_app(
+        verify_fn=None,
+        dns_resolver=lambda _host, _port: ["93.184.216.34"],
+        clock_fn=lambda: 1_760_000_000.0,
+    )
+    client = TestClient(app)
+    hdr_a = {"Authorization": "Bearer tok-a"}
+
+    r_create = client.post(
+        "/v1/ai-connections",
+        headers=hdr_a,
+        json={"providerId": "openai", "fields": {"displayName": "Rotate Default", "apiKey": "sk-old-secret"}},
+    )
+    assert r_create.status_code == 201
+    conn_id = r_create.json()["id"]
+    before = store.get_connection(TENANT_A, USER_A, WORKSPACE_A, conn_id)
+    assert before is not None
+    old_ct = before.encrypted_secret
+
+    calls: list[tuple[str | None, int]] = []
+    next_result: list[dict[str, Any]] = [{"status": "invalid_key", "errorCode": "HTTP_401"}]
+
+    async def fake_default_verify(
+        conn: Any,
+        secret_plain: str | None,
+        *,
+        paid_test: bool = False,
+        registry: Any,
+        allowlist_rules: Any,
+        dns_resolver: Any,
+    ) -> dict[str, Any]:
+        del conn, paid_test, registry, allowlist_rules, dns_resolver
+        calls.append((secret_plain, len(calls)))
+        return next_result[0]
+
+    monkeypatch.setattr(routes_mod, "_default_verify_connection", fake_default_verify)
+
+    # 1. Failing default verification rejects with 400 and keeps old secret & generation intact
+    r_fail = client.put(
+        f"/v1/ai-connections/{conn_id}/secret",
+        headers=hdr_a,
+        json={"expectedGeneration": 1, "secret": "sk-bad-new", "verify": True},
+    )
+    assert r_fail.status_code == 400
+    assert r_fail.json()["detail"]["error"] == "SECRET_VERIFICATION_FAILED"
+    assert r_fail.json()["detail"]["status"] == "invalid_key"
+    assert r_fail.json()["detail"]["currentGeneration"] == 1
+    after_fail = store.get_connection(TENANT_A, USER_A, WORKSPACE_A, conn_id)
+    assert after_fail is not None
+    assert after_fail.secret_generation == 1
+    assert after_fail.encrypted_secret == old_ct
+
+    # 2. Passing default verification commits new secret, bumps generation, and sets status=connected
+    next_result[0] = {"status": "connected", "errorCode": None}
+    r_ok = client.put(
+        f"/v1/ai-connections/{conn_id}/secret",
+        headers=hdr_a,
+        json={"expectedGeneration": 1, "secret": "sk-good-new", "verify": True},
+    )
+    assert r_ok.status_code == 200
+    body_ok = r_ok.json()
+    assert body_ok["secretGeneration"] == 2
+    assert body_ok["status"] == "connected"
+    assert [c[0] for c in calls] == ["sk-bad-new", "sk-good-new"]
+
+    after_ok = store.get_connection(TENANT_A, USER_A, WORKSPACE_A, conn_id)
+    assert after_ok is not None and after_ok.encrypted_secret is not None and after_ok.secret_key_id is not None
+    unsealed = crypto.unseal(
+        after_ok.encrypted_secret,
+        key_id=after_ok.secret_key_id,
+        aad={
+            "tenant_id": TENANT_A,
+            "owner_user_id": USER_A,
+            "workspace_id": WORKSPACE_A,
+            "connection_id": conn_id,
+            "generation": 2,
+            "purpose": "ai_connection",
+        },
+    )
+    assert unsealed == "sk-good-new"
+
+
+def test_audit_pass2_p2_patch_endpoint_too_long_rejected() -> None:
+    app, store, _ = _build_test_app(
+        dns_resolver=lambda _host, _port: ["93.184.216.34"],
+        clock_fn=lambda: 1_760_000_000.0,
+    )
+    client = TestClient(app)
+    hdr_a = {"Authorization": "Bearer tok-a"}
+
+    r_create = client.post(
+        "/v1/ai-connections",
+        headers=hdr_a,
+        json={
+            "providerId": "openai_compatible",
+            "fields": {
+                "displayName": "Compat Length",
+                "baseUrl": "https://api.example.com/v1",
+                "modelId": "gpt-compat",
+                "apiKey": "sk-compat-123",
+            },
+        },
+    )
+    assert r_create.status_code == 201
+    conn_id = r_create.json()["id"]
+
+    long_url = "https://api.example.com/" + ("a" * 1020)
+    assert len(long_url) > 1024
+    r_patch = client.patch(
+        f"/v1/ai-connections/{conn_id}",
+        headers=hdr_a,
+        json={"baseUrl": long_url, "reenterSecret": "sk-compat-456", "confirmEndpointChange": True},
+    )
+    assert r_patch.status_code == 400
+    assert r_patch.json()["detail"]["error"] == "ENDPOINT_TOO_LONG"
+
+    stored = store.get_connection(TENANT_A, USER_A, WORKSPACE_A, conn_id)
+    assert stored is not None
+    assert stored.normalized_endpoint == "https://api.example.com/v1"
+
+
+def test_audit_pass2_p2_postgres_cli_reconnect_cas_prevents_concurrent_overwrite() -> None:
+    from contextlib import contextmanager
+    from datetime import UTC, datetime
+
+    from aiagent_api.ai_connection_routes import (
+        InMemoryAiConnectionStore,
+        PostgresAiConnectionStore,
+        StoredCliConnection,
+        StoredCliImportTicket,
+        TicketConsumeError,
+    )
+
+    executed: list[tuple[str, tuple[Any, ...]]] = []
+    cas_result: list[dict[str, Any] | None] = [None]
+
+    class _FakeResult:
+        def __init__(self, row: dict[str, Any] | None) -> None:
+            self._row = row
+
+        def fetchone(self) -> dict[str, Any] | None:
+            return self._row
+
+    class _FakeCursor:
+        def execute(self, sql: str, params: tuple[Any, ...] = ()) -> _FakeResult:
+            executed.append((sql, params))
+            if "UPDATE agent.ai_cli_import_tickets" in sql:
+                return _FakeResult({"id": "ticket-1"})
+            if "UPDATE agent.ai_cli_connections" in sql:
+                return _FakeResult(cas_result[0])
+            return _FakeResult(None)
+
+    class _FakeDB:
+        @contextmanager
+        def tx(self, *, tenant: str) -> Any:
+            del tenant
+            yield _FakeCursor()
+
+    now = datetime(2026, 12, 17, 0, 0, tzinfo=UTC)
+    conn = StoredCliConnection(
+        id="cli-conn-1",
+        tenant_id=TENANT_A,
+        owner_user_id=USER_A,
+        workspace_id=WORKSPACE_A,
+        cli_kind="codex_cli",
+        server_label="Home",
+        status="connected",
+        encrypted_secret=b"ct",
+        secret_key_id="k1",
+        secret_generation=2,
+        created_at=now,
+        updated_at=now,
+    )
+
+    pg_store = PostgresAiConnectionStore(get_db=lambda: _FakeDB())  # type: ignore[arg-type,return-value]
+
+    # 1. CAS UPDATE returning 0 rows raises 409 GENERATION_MISMATCH
+    with pytest.raises(TicketConsumeError) as exc_info:
+        pg_store.consume_ticket_and_save_cli_connection(
+            tenant_id=TENANT_A,
+            owner_user_id=USER_A,
+            workspace_id=WORKSPACE_A,
+            ticket_id="ticket-1",
+            now=now,
+            conn=conn,
+            expected_generation=1,
+        )
+    assert exc_info.value.status_code == 409
+    assert exc_info.value.error_code == "GENERATION_MISMATCH"
+    cas_sql, cas_params = executed[-1]
+    assert "UPDATE agent.ai_cli_connections" in cas_sql
+    assert "AND secret_generation=%s" in cas_sql
+    assert "RETURNING id" in cas_sql
+    assert cas_params[-1] == 1
+
+    # 2. CAS UPDATE returning matching row succeeds
+    cas_result[0] = {"id": conn.id}
+    saved = pg_store.consume_ticket_and_save_cli_connection(
+        tenant_id=TENANT_A,
+        owner_user_id=USER_A,
+        workspace_id=WORKSPACE_A,
+        ticket_id="ticket-2",
+        now=now,
+        conn=conn,
+        expected_generation=1,
+    )
+    assert saved.id == conn.id
+
+    # 3. InMemory store also enforces CAS generation match on concurrent reconnect tickets
+    mem_store = InMemoryAiConnectionStore()
+    mem_store.save_cli_connection(conn)  # already at generation 2
+    mem_store.create_import_ticket(
+        StoredCliImportTicket(
+            id="t-stale",
+            tenant_id=TENANT_A,
+            owner_user_id=USER_A,
+            workspace_id=WORKSPACE_A,
+            cli_kind="codex_cli",
+            device_id="d1",
+            server_id="s1",
+            server_label="Home",
+            purpose="reconnect",
+            target_connection_id=conn.id,
+            target_generation=1,
+            status="issued",
+            expires_at=datetime(2026, 12, 17, 1, 0, tzinfo=UTC),
+            created_at=now,
+        )
+    )
+    with pytest.raises(TicketConsumeError) as mem_exc:
+        mem_store.consume_ticket_and_save_cli_connection(
+            tenant_id=TENANT_A,
+            owner_user_id=USER_A,
+            workspace_id=WORKSPACE_A,
+            ticket_id="t-stale",
+            now=now,
+            conn=conn,
+            expected_generation=1,
+        )
+    assert mem_exc.value.status_code == 409
+    assert mem_exc.value.error_code == "GENERATION_MISMATCH"
+
+
+@pytest.mark.asyncio
+async def test_audit_pass2_p2_default_verify_network_error_maps_to_offline(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from datetime import UTC, datetime
+
+    import aiagent_api.ai_connection_routes as routes_mod
+    from aiagent_api.ai_connection_routes import StoredAiConnection, _default_verify_connection
+
+    now = datetime(2026, 12, 17, 0, 0, tzinfo=UTC)
+    conn = StoredAiConnection(
+        id="conn-net-1",
+        tenant_id=TENANT_A,
+        owner_user_id=USER_A,
+        workspace_id=WORKSPACE_A,
+        provider_id="openai",
+        route_kind="native",
+        display_name="OpenAI Net",
+        normalized_endpoint=None,
+        auth_mode="bearer",
+        encrypted_secret=b"ct",
+        secret_key_id="k1",
+        secret_generation=1,
+        status="unverified",
+        created_at=now,
+        updated_at=now,
+    )
+
+    class _FailingClient:
+        def __init__(self, *args: Any, **kwargs: Any) -> None:
+            del args, kwargs
+
+        async def __aenter__(self) -> _FailingClient:
+            return self
+
+        async def __aexit__(self, *args: Any) -> None:
+            del args
+
+        async def get(self, _url: str, headers: dict[str, str] | None = None) -> Any:
+            del headers
+            raise httpx.ConnectError("connection refused")
+
+    monkeypatch.setattr(routes_mod.httpx, "AsyncClient", _FailingClient)
+
+    res = await _default_verify_connection(
+        conn,
+        "sk-test-123",
+        registry=routes_mod._DEFAULT_PROVIDER_REGISTRY,
+        allowlist_rules=(),
+        dns_resolver=lambda _host, _port: ["93.184.216.34"],
+    )
+    assert res == {"status": "offline", "errorCode": "NETWORK_UNREACHABLE"}

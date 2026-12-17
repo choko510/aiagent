@@ -620,4 +620,90 @@ mod tests {
 
         let _ = fs::remove_dir_all(&dir);
     }
+
+    #[test]
+    fn bridge_js_attaches_csrf_token_header_on_codex_transfer() {
+        let bridge_src = include_str!("bridge.js");
+        assert!(
+            bridge_src.contains("opts.csrfToken"),
+            "bridge.js must read opts.csrfToken in transferCodex"
+        );
+        assert!(
+            bridge_src.contains(r#"extraHeaders["X-CSRF-Token"]"#),
+            "bridge.js must attach X-CSRF-Token header when opts.csrfToken is non-empty"
+        );
+    }
+
+    #[tokio::test]
+    async fn transfer_codex_auth_direct_forwards_csrf_token_and_auth_headers_only() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let dir = unique_temp_dir("csrf_forward");
+        let auth = dir.join("auth.json");
+        fs::write(
+            &auth,
+            r#"{
+                "auth_mode": "chatgpt",
+                "tokens": {
+                    "access_token": "tok-access-csrf",
+                    "refresh_token": "tok-refresh-csrf"
+                }
+            }"#,
+        )
+        .unwrap();
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server_task = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut buf = vec![0u8; 8192];
+            let n = socket.read(&mut buf).await.unwrap();
+            let req_text = String::from_utf8_lossy(&buf[..n]).to_string();
+            let resp = concat!(
+                "HTTP/1.1 200 OK\r\n",
+                "Content-Type: application/json\r\n",
+                "Content-Length: 11\r\n",
+                "Connection: close\r\n",
+                "\r\n",
+                "{\"ok\":true}",
+            );
+            socket.write_all(resp.as_bytes()).await.unwrap();
+            req_text
+        });
+
+        let http = reqwest::Client::new();
+        let caller_headers = vec![
+            ("Cookie".to_owned(), "session=abc123".to_owned()),
+            ("X-CSRF-Token".to_owned(), "csrf-token-xyz-999".to_owned()),
+            (
+                "X-Tauri-Bridge-Token".to_owned(),
+                "must-not-forward".to_owned(),
+            ),
+        ];
+
+        let outcome = transfer_codex_auth_direct(
+            &http,
+            &format!("http://{addr}"),
+            "ticket_csrf_1234",
+            "win-dev-1",
+            "https://agent.example.com",
+            Some(2),
+            &caller_headers,
+            &auth,
+        )
+        .await
+        .expect("direct transfer should succeed");
+        assert!(outcome.transferred);
+        assert_eq!(outcome.upstream_status, 200);
+
+        let captured = server_task.await.unwrap();
+        let captured_lower = captured.to_ascii_lowercase();
+        assert!(captured.starts_with("PUT /v1/cli-connections/imports/ticket_csrf_1234 HTTP/"));
+        assert!(captured_lower.contains("x-csrf-token: csrf-token-xyz-999"));
+        assert!(captured_lower.contains("cookie: session=abc123"));
+        assert!(!captured_lower.contains("x-tauri-bridge-token"));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
 }
