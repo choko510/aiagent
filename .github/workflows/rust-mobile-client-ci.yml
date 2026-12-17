@@ -83,9 +83,6 @@ env:
     -p client-transport
     -p client-runtime
     -p client-app-web
-    -p client-mobile-shell
-    -p client-app-android
-    -p client-app-ios
 
 jobs:
   rust-core-linux:
@@ -108,14 +105,14 @@ jobs:
       - name: Verify platform dependency isolation (zero Windows device crate leakage)
         working-directory: .
         run: python3 client/scripts/verify-platform-isolation.py
-      - name: Run 10 UI crate tests (default strict HTTPS features)
+      - name: Run 7 UI crate tests (default strict HTTPS features)
         run: cargo test ${{ env.UI_CRATES_ARGS }} --locked
-      - name: Run 10 UI crate tests (loopback-http live transport tests)
-        run: cargo test ${{ env.UI_CRATES_ARGS }} --locked --features client-runtime/allow-loopback-http,client-app-android/allow-loopback-http,client-app-ios/allow-loopback-http
-      - name: Clippy on 10 UI crates (strict -D warnings)
+      - name: Run 7 UI crate tests (loopback-http live transport tests)
+        run: cargo test ${{ env.UI_CRATES_ARGS }} --locked --features client-runtime/allow-loopback-http
+      - name: Clippy on 7 UI crates (strict -D warnings)
         run: cargo clippy ${{ env.UI_CRATES_ARGS }} --all-targets --locked -- -D warnings
       - name: Release check (strict HTTPS fail-closed across desktop/runtime/mobile)
-        run: cargo check --release --locked -p client-runtime -p client-app-android -p client-app-ios
+        run: cargo check --release --locked -p client-runtime -p client-app-web
       - name: Negative release check (allow-loopback-http must fail in release)
         run: |
           if cargo check --release --locked -p client-transport --features allow-loopback-http; then
@@ -157,7 +154,7 @@ jobs:
       - name: Clippy & Runnable WASM Bundle Build
         working-directory: client
         run: |
-          cargo clippy --target wasm32-unknown-unknown -p client-app-web -p client-mobile-shell --locked -- -D warnings
+          cargo clippy --target wasm32-unknown-unknown -p client-app-web --locked -- -D warnings
           bash -n scripts/build-web-wasm.sh
           ./scripts/build-web-wasm.sh --out-dir dist/rust-web
           test -f dist/rust-web/pkg/client_app_web.js
@@ -625,85 +622,40 @@ jobs:
           if-no-files-found: error
 
   rust-ios-sim:
-    name: iOS C-FFI Check & Unsigned XCFramework / Simulator Build (Opt-in / Dispatch)
+    name: iOS Tauri v2 + Web/WASM Unsigned IPA Build (Opt-in / Dispatch)
     if: github.event_name == 'workflow_dispatch' && inputs.run_windows_and_ios == true
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: aarch64-apple-ios,aarch64-apple-ios-sim
+          targets: aarch64-apple-ios,wasm32-unknown-unknown
       - uses: Swatinem/rust-cache@v2
         with:
-          workspaces: client
+          workspaces: |
+            client
+            client/tauri
       - name: Verify platform dependency isolation (iOS)
         run: python3 client/scripts/verify-platform-isolation.py
-      - name: Build XCFramework & Unsigned iOS Simulator App
-        working-directory: client
-        run: |
-          bash -n scripts/build-ios-xcframework.sh
-          ./scripts/build-ios-xcframework.sh
-      - name: Emit iOS artifact sizes JSON
-        working-directory: client
-        run: |
-          python3 - << 'PYEOF'
-          import datetime
-          import hashlib
-          import json
-          import os
-          from pathlib import Path
-
-          def sha256_file(path: Path) -> str:
-              h = hashlib.sha256()
-              with path.open("rb") as f:
-                  for chunk in iter(lambda: f.read(65536), b""):
-                      h.update(chunk)
-              return h.hexdigest()
-
-          def dir_size_bytes(path: Path) -> int:
-              return sum(p.stat().st_size for p in path.rglob("*") if p.is_file())
-
-          artifacts = {}
-          for target in ("aarch64-apple-ios", "aarch64-apple-ios-sim"):
-              lib = Path("target") / target / "release" / "libclient_app_ios.a"
-              if lib.is_file():
-                  artifacts[f"{target}/libclient_app_ios.a"] = {
-                      "bytes": lib.stat().st_size,
-                      "sha256": sha256_file(lib),
-                  }
-
-          xcfw_candidates = [
-              Path("ios/Frameworks/ClientAppIosFFI.xcframework"),
-              Path("dist/ios/ClientAppIosFFI.xcframework"),
-              Path("ios/ClientAppIosFFI.xcframework"),
-              Path("dist/ClientAppIosFFI.xcframework"),
-          ]
-          for xcfw in xcfw_candidates:
-              if xcfw.exists():
-                  artifacts["ClientAppIosFFI.xcframework"] = {
-                      "path": str(xcfw),
-                      "bytes": dir_size_bytes(xcfw),
-                  }
-                  break
-
-          out_dir = Path("dist")
-          out_dir.mkdir(parents=True, exist_ok=True)
-          out_path = out_dir / "ios-artifact-sizes.json"
-          report = {
-              "git_sha": os.environ.get("GITHUB_SHA", ""),
-              "runner_os": os.environ.get("RUNNER_OS", ""),
-              "generated_at_utc": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
-              "artifacts": artifacts,
-          }
-          out_path.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
-          print(out_path.read_text(encoding="utf-8"))
-          PYEOF
-      - name: Upload iOS artifact sizes JSON
-        uses: actions/upload-artifact@v4
+      - name: Cache wasm-bindgen-cli 0.2.130
+        uses: actions/cache@v4
         with:
-          name: rust-ios-artifact-sizes-${{ github.sha }}
-          path: client/dist/ios-artifact-sizes.json
-          if-no-files-found: error
+          path: ~/.cache/wasm-bindgen-0.2.130
+          key: wasm-bindgen-0.2.130-${{ runner.os }}-${{ runner.arch }}
+      - name: Cache cargo-tauri v2
+        id: cargo-tauri-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cargo/bin/cargo-tauri
+          key: cargo-tauri-v2-${{ runner.os }}-${{ runner.arch }}
+      - name: Install cargo-tauri v2 & xcodegen
+        run: |
+          command -v cargo-tauri >/dev/null 2>&1 || cargo install --locked tauri-cli --version ^2.0
+          command -v xcodegen >/dev/null 2>&1 || brew install xcodegen
+      - name: Build Unified Tauri v2 Unsigned iOS IPA
+        run: |
+          bash -n client/scripts/build-ios-ipa.sh
+          bash client/scripts/build-ios-ipa.sh "${PWD}/client/dist/aiagent-ios-unsigned.ipa"
 
   soak-60m:
     name: R12-06 60-Minute Integrated Soak Test (Opt-in / Dispatch)

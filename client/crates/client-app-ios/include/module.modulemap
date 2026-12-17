@@ -1,4 +1,0 @@
-module ClientAppIosFFI {
-    header "client_app_ios.h"
-    export *
-}

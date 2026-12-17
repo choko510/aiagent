@@ -47,9 +47,6 @@ FORBIDDEN_IN_TAURI_SHELL = {
 
 CHECKS = [
     ("client-app-web", "wasm32-unknown-unknown", ALL_DEVICE_CRATES, set()),
-    ("client-app-android", "aarch64-linux-android", ALL_DEVICE_CRATES, set()),
-    ("client-app-android", "x86_64-linux-android", ALL_DEVICE_CRATES, set()),
-    ("client-app-ios", "aarch64-apple-ios", ALL_DEVICE_CRATES, set()),
 ]
 
 

@@ -37,7 +37,7 @@ fn wave5_audit_c_p0_02_all_29_backend_v2_routes_are_reachable_from_non_test_clie
         backend_routes
     );
 
-    // 2. Desktop shares Web UI directly via client/tauri (Tauri v2 unified shell)
+    // 2. Desktop, Android, and iOS all share Web UI directly via client/tauri (Tauri v2 unified shell)
     let tauri_proxy = fs::read_to_string(repo_root.join("client/tauri/src/proxy.rs"))
         .expect("read client/tauri/src/proxy.rs");
     assert!(
@@ -57,10 +57,6 @@ fn wave5_audit_c_p0_02_all_29_backend_v2_routes_are_reachable_from_non_test_clie
         .unwrap(),
         fs::read_to_string(repo_root.join("client/crates/client-app-web/src/lib.rs")).unwrap(),
     );
-    let android_src =
-        fs::read_to_string(repo_root.join("client/crates/client-app-android/src/lib.rs")).unwrap();
-    let ios_src =
-        fs::read_to_string(repo_root.join("client/crates/client-app-ios/src/session.rs")).unwrap();
     let runtime_src =
         fs::read_to_string(repo_root.join("client/crates/client-runtime/src/studio.rs")).unwrap();
 
@@ -211,14 +207,6 @@ fn wave5_audit_c_p0_02_all_29_backend_v2_routes_are_reachable_from_non_test_clie
         assert!(
             symbols.iter().any(|sym| web_src.contains(sym)),
             "Web non-test src/ missing route handler symbol {symbols:?} for {method} {path}"
-        );
-        assert!(
-            symbols.iter().any(|sym| android_src.contains(sym)),
-            "Android non-test src/ missing route handler symbol {symbols:?} for {method} {path}"
-        );
-        assert!(
-            symbols.iter().any(|sym| ios_src.contains(sym)),
-            "iOS non-test src/ missing route handler symbol {symbols:?} for {method} {path}"
         );
         // Desktop reaches all 29 routes through StudioV2Command + StudioV2RuntimeCommand
         assert!(
