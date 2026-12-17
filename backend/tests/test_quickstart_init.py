@@ -5,7 +5,9 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+import pytest
 import yaml
+from aiagent_core import config
 from aiagent_core.quickstart_init import CELL_SECRET_NAMES, run_quickstart_init
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -78,3 +80,17 @@ def test_compose_quickstart_yaml_valid_and_self_contained() -> None:
     cell_vols = services["cell"]["volumes"]
     assert any("quickstart_cell_secrets:/run/secrets:ro" in v for v in cell_vols)
     assert not any("quickstart_secrets:" in v for v in cell_vols)
+    # Default profile must not require host-side isolation attestation in zero-config quickstart
+    for svc_name in ("sentinel", "relay", "cell", "model-gateway", "api"):
+        assert services[svc_name]["environment"]["AIAGENT_PROFILE"] == "${AIAGENT_PROFILE:-development}"
+
+
+def test_secret_empty_file_optional_vs_required(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    empty_file = tmp_path / "anthropic_api_key"
+    empty_file.write_text("", encoding="utf-8")
+    monkeypatch.setenv("AIAGENT_ANTHROPIC_API_KEY_FILE", str(empty_file))
+    monkeypatch.delenv("AIAGENT_ANTHROPIC_API_KEY", raising=False)
+
+    assert config.secret("AIAGENT_ANTHROPIC_API_KEY", required=False) is None
+    with pytest.raises(config.ConfigError, match="is empty"):
+        config.secret("AIAGENT_ANTHROPIC_API_KEY", required=True)

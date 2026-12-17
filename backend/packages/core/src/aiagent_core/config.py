@@ -101,7 +101,9 @@ def secret(name: str, *, required: bool = True) -> Secret | None:
         except OSError as e:
             raise ConfigError(f"cannot read secret file for {name}") from e
         if not value:
-            raise ConfigError(f"secret file for {name} is empty")
+            if required:
+                raise ConfigError(f"secret file for {name} is empty")
+            return None
         return Secret(value)
     inline = os.environ.get(name)
     if inline:

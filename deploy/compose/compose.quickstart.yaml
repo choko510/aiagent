@@ -25,7 +25,7 @@ x-hardening: &hardening
   restart: unless-stopped
   stop_grace_period: 30s
   environment: &env
-    AIAGENT_PROFILE: ${AIAGENT_PROFILE:-production}
+    AIAGENT_PROFILE: ${AIAGENT_PROFILE:-development}
     AIAGENT_UNLOCK_ALL: ${AIAGENT_UNLOCK_ALL:-1}
     AIAGENT_ALLOW_OPTIONAL_WORKERS: ${AIAGENT_ALLOW_OPTIONAL_WORKERS:-1}
     AIAGENT_DEPLOYMENT_MODE: ${AIAGENT_DEPLOYMENT_MODE:-docker}
@@ -350,7 +350,7 @@ services:
     volumes:
       - quickstart_cell_secrets:/run/secrets:ro
     environment:
-      AIAGENT_PROFILE: ${AIAGENT_PROFILE:-production}
+      AIAGENT_PROFILE: ${AIAGENT_PROFILE:-development}
       AIAGENT_DEPLOYMENT_MODE: ${AIAGENT_DEPLOYMENT_MODE:-docker}
       AIAGENT_SANDBOX_CELL_UID: "10002"
       AIAGENT_SANDBOX_REQUIRE_NETNS: "1"
