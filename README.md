@@ -25,7 +25,24 @@ Python バックエンド（FastAPI / DeepAgents + LangGraph / PostgreSQL + pgve
 
 ## クイックスタート（Docker-First）
 
-### 1. 本番環境（Linux x86_64 / arm64・Windows 11 + WSL2）
+### 0. 最短クイックスタート（`git clone`・ローカルビルド不要）
+
+単一イメージ（`ghcr.io/choko510/aiagent:latest`）と自動初期化コンテナ（`init`）により、`.env` に LLM の API キーを書くだけで起動できます。
+
+```bash
+# 1. Compose ファイルを 1 つだけ取得
+curl -fsSLO https://raw.githubusercontent.com/choko510/aiagent-md/main/deploy/compose/compose.quickstart.yaml
+
+# 2. 利用する LLM プロバイダの API キーを .env に記載（Anthropic / OpenAI / Gemini / OpenAI 互換に対応）
+echo "ANTHROPIC_API_KEY=sk-ant-..." > .env
+
+# 3. 起動（初回は secrets・egress.json を自動生成し、DB マイグレーション後に起動）
+docker compose -f compose.quickstart.yaml up -d
+```
+
+起動後はブラウザで `http://127.0.0.1:8080` を開いてください（`.env` の設定例は [`deploy/compose/.env.quickstart.example`](deploy/compose/.env.quickstart.example) を参照）。
+
+### 1. 本番環境（厳格なホスト側シークレット管理・Linux x86_64 / arm64・Windows 11 + WSL2）
 
 ワンラインインストーラ、または `deploy/scripts/aiagent-ops` を使用します。
 
