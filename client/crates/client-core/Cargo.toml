@@ -6,5 +6,6 @@ license.workspace = true
 
 [dependencies]
 client-theme = { path = "../client-theme" }
+client-transport = { path = "../client-transport", default-features = false }
 client-ui-model = { path = "../client-ui-model" }
 serde.workspace = true

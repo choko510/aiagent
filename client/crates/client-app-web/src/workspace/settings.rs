@@ -53,6 +53,12 @@ pub fn render_settings_tab_html_with_privacy(
     }
 
     let section_body_html = match ws.active_settings_section {
+        SettingsSectionId::AiConnections => {
+            crate::workspace::ai_connections::render_ai_connections_section_html(ws)
+        }
+        SettingsSectionId::AiModels => {
+            crate::workspace::ai_connections::render_ai_models_section_html(ws)
+        }
         SettingsSectionId::Privacy => render_privacy_settings_section_html(privacy_vm),
         SettingsSectionId::General => {
             let schema = ws

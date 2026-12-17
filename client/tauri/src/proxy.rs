@@ -604,6 +604,299 @@ async fn handle_connection(stream: TcpStream, state: ProxyState) -> Result<(), S
                 None,
             )
             .await?;
+        } else if path_only == "/_tauri/capabilities" {
+            let token_ok = header_value(&headers, "x-tauri-bridge-token")
+                .is_some_and(|t| t == state.bridge_token.as_str());
+            let origin_ok = is_allowed_same_origin(&headers, &expected_origin, false);
+            if !token_ok || !origin_ok {
+                write_simple_response(
+                    stream_mut,
+                    403,
+                    "Forbidden",
+                    "application/json; charset=utf-8",
+                    br#"{"error":"forbidden"}"#,
+                    false,
+                    None,
+                    None,
+                )
+                .await?;
+                return Ok(());
+            }
+            if method.eq_ignore_ascii_case("GET") {
+                let platform = if cfg!(target_os = "windows") {
+                    "windows"
+                } else {
+                    "other"
+                };
+                let payload = serde_json::json!({
+                    "platform": platform,
+                    "codexImportSupported": cfg!(target_os = "windows"),
+                })
+                .to_string();
+                write_simple_response(
+                    stream_mut,
+                    200,
+                    "OK",
+                    "application/json; charset=utf-8",
+                    payload.as_bytes(),
+                    keep_alive,
+                    None,
+                    None,
+                )
+                .await?;
+            } else {
+                write_simple_response(
+                    stream_mut,
+                    405,
+                    "Method Not Allowed",
+                    "text/plain",
+                    b"Method Not Allowed",
+                    keep_alive,
+                    None,
+                    None,
+                )
+                .await?;
+            }
+        } else if path_only == "/_tauri/codex/inspect" {
+            let token_ok = header_value(&headers, "x-tauri-bridge-token")
+                .is_some_and(|t| t == state.bridge_token.as_str());
+            let origin_ok = is_allowed_same_origin(&headers, &expected_origin, false);
+            if !token_ok || !origin_ok {
+                write_simple_response(
+                    stream_mut,
+                    403,
+                    "Forbidden",
+                    "application/json; charset=utf-8",
+                    br#"{"error":"forbidden"}"#,
+                    false,
+                    None,
+                    None,
+                )
+                .await?;
+                return Ok(());
+            }
+            if !method.eq_ignore_ascii_case("GET") {
+                write_simple_response(
+                    stream_mut,
+                    405,
+                    "Method Not Allowed",
+                    "text/plain",
+                    b"Method Not Allowed",
+                    keep_alive,
+                    None,
+                    None,
+                )
+                .await?;
+            } else {
+                #[cfg(target_os = "windows")]
+                {
+                    let codex_home = std::env::var("CODEX_HOME").ok();
+                    let userprofile = std::env::var("USERPROFILE").ok();
+                    let result = match crate::codex_import::resolve_codex_auth_path(
+                        codex_home.as_deref(),
+                        userprofile.as_deref(),
+                    ) {
+                        Some(path) => crate::codex_import::inspect_codex_auth_file(&path),
+                        None => crate::codex_import::CodexInspectResult::NotFound,
+                    };
+                    let payload =
+                        serde_json::to_string(&result).unwrap_or_else(|_| "{}".to_owned());
+                    write_simple_response(
+                        stream_mut,
+                        200,
+                        "OK",
+                        "application/json; charset=utf-8",
+                        payload.as_bytes(),
+                        keep_alive,
+                        None,
+                        None,
+                    )
+                    .await?;
+                }
+                #[cfg(not(target_os = "windows"))]
+                {
+                    let payload = serde_json::json!({
+                        "error": "codex_import_windows_only",
+                        "reason": "このPCのCodexインポートはWindowsデスクトップアプリでのみ利用できます"
+                    })
+                    .to_string();
+                    write_simple_response(
+                        stream_mut,
+                        403,
+                        "Forbidden",
+                        "application/json; charset=utf-8",
+                        payload.as_bytes(),
+                        keep_alive,
+                        None,
+                        None,
+                    )
+                    .await?;
+                }
+            }
+        } else if path_only == "/_tauri/codex/transfer" {
+            let token_ok = header_value(&headers, "x-tauri-bridge-token")
+                .is_some_and(|t| t == state.bridge_token.as_str());
+            let origin_ok = is_allowed_same_origin(&headers, &expected_origin, true);
+            if !token_ok || !origin_ok {
+                write_simple_response(
+                    stream_mut,
+                    403,
+                    "Forbidden",
+                    "application/json; charset=utf-8",
+                    br#"{"error":"forbidden"}"#,
+                    false,
+                    None,
+                    None,
+                )
+                .await?;
+                return Ok(());
+            }
+            if !method.eq_ignore_ascii_case("POST") {
+                write_simple_response(
+                    stream_mut,
+                    405,
+                    "Method Not Allowed",
+                    "text/plain",
+                    b"Method Not Allowed",
+                    keep_alive,
+                    None,
+                    None,
+                )
+                .await?;
+            } else {
+                #[cfg(target_os = "windows")]
+                {
+                    let parsed_req = serde_json::from_slice::<serde_json::Value>(&body).ok();
+                    let ticket_opt = parsed_req.as_ref().and_then(|v| {
+                        v.get("ticketId")
+                            .or_else(|| v.get("ticket_id"))
+                            .and_then(|s| s.as_str())
+                            .map(str::to_string)
+                    });
+                    let device_id = parsed_req
+                        .as_ref()
+                        .and_then(|v| {
+                            v.get("deviceId")
+                                .or_else(|| v.get("device_id"))
+                                .and_then(|s| s.as_str())
+                                .map(str::to_string)
+                        })
+                        .unwrap_or_default();
+                    let server_id = parsed_req
+                        .as_ref()
+                        .and_then(|v| {
+                            v.get("serverId")
+                                .or_else(|| v.get("server_id"))
+                                .and_then(|s| s.as_str())
+                                .map(str::to_string)
+                        })
+                        .unwrap_or_default();
+                    let target_generation = parsed_req.as_ref().and_then(|v| {
+                        v.get("targetGeneration")
+                            .or_else(|| v.get("target_generation"))
+                            .and_then(|n| n.as_u64())
+                    });
+                    let (status, reason, payload) = match ticket_opt {
+                        Some(ticket_id) => {
+                            let codex_home = std::env::var("CODEX_HOME").ok();
+                            let userprofile = std::env::var("USERPROFILE").ok();
+                            match crate::codex_import::resolve_codex_auth_path(
+                                codex_home.as_deref(),
+                                userprofile.as_deref(),
+                            ) {
+                                Some(path) => {
+                                    let upstream = state.get_server_url().await;
+                                    match crate::codex_import::transfer_codex_auth_direct(
+                                        &state.http,
+                                        &upstream,
+                                        &ticket_id,
+                                        &device_id,
+                                        &server_id,
+                                        target_generation,
+                                        &headers,
+                                        &path,
+                                    )
+                                    .await
+                                    {
+                                        Ok(outcome) => (
+                                            200,
+                                            "OK",
+                                            serde_json::to_string(&outcome)
+                                                .unwrap_or_else(|_| "{}".to_owned()),
+                                        ),
+                                        Err(err) => {
+                                            let st = err.upstream_status.unwrap_or(400);
+                                            let rsn = match st {
+                                                401 => "Unauthorized",
+                                                403 => "Forbidden",
+                                                404 => "Not Found",
+                                                409 => "Conflict",
+                                                410 => "Gone",
+                                                502 => "Bad Gateway",
+                                                _ => "Bad Request",
+                                            };
+                                            (
+                                                st,
+                                                rsn,
+                                                serde_json::to_string(&err)
+                                                    .unwrap_or_else(|_| "{}".to_owned()),
+                                            )
+                                        }
+                                    }
+                                }
+                                None => (
+                                    404,
+                                    "Not Found",
+                                    serde_json::json!({
+                                        "code": "not_found",
+                                        "message": "ローカルの Codex 認証ファイルが見つかりません。"
+                                    })
+                                    .to_string(),
+                                ),
+                            }
+                        }
+                        None => (
+                            400,
+                            "Bad Request",
+                            serde_json::json!({
+                                "code": "invalid_ticket_id",
+                                "message": "ticketId is required"
+                            })
+                            .to_string(),
+                        ),
+                    };
+                    write_simple_response(
+                        stream_mut,
+                        status,
+                        reason,
+                        "application/json; charset=utf-8",
+                        payload.as_bytes(),
+                        keep_alive,
+                        None,
+                        None,
+                    )
+                    .await?;
+                }
+                #[cfg(not(target_os = "windows"))]
+                {
+                    let payload = serde_json::json!({
+                        "error": "codex_import_windows_only",
+                        "reason": "このPCのCodexインポートはWindowsデスクトップアプリでのみ利用できます"
+                    })
+                    .to_string();
+                    write_simple_response(
+                        stream_mut,
+                        403,
+                        "Forbidden",
+                        "application/json; charset=utf-8",
+                        payload.as_bytes(),
+                        keep_alive,
+                        None,
+                        None,
+                    )
+                    .await?;
+                }
+            }
         } else if path_only == "/_tauri/server" {
             let token_ok = header_value(&headers, "x-tauri-bridge-token")
                 .is_some_and(|t| t == state.bridge_token.as_str());

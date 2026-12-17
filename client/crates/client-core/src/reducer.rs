@@ -19,6 +19,9 @@ use crate::sse::{
 };
 use crate::studio::{StudioPackageKind, StudioReleaseRecord, StudioState};
 use client_theme::{ThemeSnapshot, builtin_dark};
+use client_transport::ai_connections::{
+    AiConnectionDto, AiConnectionModelDto, AiProvidersResponseDto, CliConnectionDto,
+};
 use serde::{Deserialize, Serialize};
 
 /// Outcome of an approval decision network call.
@@ -356,6 +359,54 @@ pub enum Action {
         logical_op_id: Option<String>,
         error: String,
         now_ms: u64,
+    },
+
+    // --- AI Connections & Models (v0.4) ---
+    AiProvidersLoaded {
+        session_epoch: u64,
+        response: AiProvidersResponseDto,
+    },
+    AiConnectionsLoaded {
+        session_epoch: u64,
+        connections: Vec<AiConnectionDto>,
+    },
+    AiCliConnectionsLoaded {
+        session_epoch: u64,
+        cli_connections: Vec<CliConnectionDto>,
+    },
+    AiModelsLoaded {
+        session_epoch: u64,
+        models: Vec<AiConnectionModelDto>,
+        last_sync_at: Option<String>,
+        sync_status: String,
+    },
+    AiSelectCategory {
+        category: String,
+    },
+    AiSelectProvider {
+        provider_id: Option<String>,
+    },
+    AiSetStorageTarget {
+        storage_target: String,
+    },
+    AiSetFormField {
+        field_id: String,
+        value: String,
+    },
+    AiClearForm,
+    AiSetModelFilters {
+        query: String,
+        provider: String,
+        capability: String,
+    },
+    AiSetCodexBridgeCapabilities {
+        supported: bool,
+    },
+    AiSetCodexConsentPending {
+        pending: bool,
+        target_server: Option<String>,
+        target_user: Option<String>,
+        will_replace: bool,
     },
 
     // --- Idempotency Reconciliation ---
@@ -1999,6 +2050,126 @@ pub fn reduce(state: &mut AppState, action: Action) -> Vec<Effect> {
                     receipt.status = RemoteDeviceReceiptStatus::Failed { reason: error };
                     receipt.updated_at_ms = now_ms;
                 }
+            }
+            Vec::new()
+        }
+
+        Action::AiProvidersLoaded {
+            session_epoch,
+            response,
+        } => {
+            if state.session.scope.is_stale_response(session_epoch, None) {
+                return Vec::new();
+            }
+            state
+                .workspace
+                .ai_connections
+                .apply_providers_schema(response);
+            Vec::new()
+        }
+
+        Action::AiConnectionsLoaded {
+            session_epoch,
+            connections,
+        } => {
+            if state.session.scope.is_stale_response(session_epoch, None) {
+                return Vec::new();
+            }
+            state.workspace.ai_connections.connections = connections;
+            Vec::new()
+        }
+
+        Action::AiCliConnectionsLoaded {
+            session_epoch,
+            cli_connections,
+        } => {
+            if state.session.scope.is_stale_response(session_epoch, None) {
+                return Vec::new();
+            }
+            state.workspace.ai_connections.cli_connections = cli_connections;
+            Vec::new()
+        }
+
+        Action::AiModelsLoaded {
+            session_epoch,
+            models,
+            last_sync_at,
+            sync_status,
+        } => {
+            if state.session.scope.is_stale_response(session_epoch, None) {
+                return Vec::new();
+            }
+            state.workspace.ai_connections.models = models;
+            if last_sync_at.is_some() {
+                state.workspace.ai_connections.last_sync_at = last_sync_at;
+            }
+            state.workspace.ai_connections.sync_status = sync_status;
+            Vec::new()
+        }
+
+        Action::AiSelectCategory { category } => {
+            state.workspace.ai_connections.select_category(&category);
+            Vec::new()
+        }
+
+        Action::AiSelectProvider { provider_id } => {
+            state.workspace.ai_connections.select_provider(provider_id);
+            Vec::new()
+        }
+
+        Action::AiSetStorageTarget { storage_target } => {
+            state
+                .workspace
+                .ai_connections
+                .set_storage_target(&storage_target);
+            Vec::new()
+        }
+
+        Action::AiSetFormField { field_id, value } => {
+            state
+                .workspace
+                .ai_connections
+                .set_form_field(&field_id, value);
+            Vec::new()
+        }
+
+        Action::AiClearForm => {
+            state.workspace.ai_connections.clear_form();
+            Vec::new()
+        }
+
+        Action::AiSetModelFilters {
+            query,
+            provider,
+            capability,
+        } => {
+            state.workspace.ai_connections.model_filter_query = query;
+            state.workspace.ai_connections.model_filter_provider = provider;
+            state.workspace.ai_connections.model_filter_capability = capability;
+            Vec::new()
+        }
+
+        Action::AiSetCodexBridgeCapabilities { supported } => {
+            state
+                .workspace
+                .ai_connections
+                .windows_codex_bridge_supported = supported;
+            Vec::new()
+        }
+
+        Action::AiSetCodexConsentPending {
+            pending,
+            target_server,
+            target_user,
+            will_replace,
+        } => {
+            state.workspace.ai_connections.codex_consent_pending = pending;
+            state.workspace.ai_connections.codex_target_server = target_server;
+            state.workspace.ai_connections.codex_target_user = target_user;
+            state.workspace.ai_connections.codex_will_replace = will_replace;
+            if !pending || !will_replace {
+                state.workspace.ai_connections.codex_reconnect_connection_id = None;
+                state.workspace.ai_connections.codex_reconnect_generation = None;
             }
             Vec::new()
         }

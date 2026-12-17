@@ -54,26 +54,80 @@ def _unwired_catalog(*, reason: str = "MODEL_GATEWAY_UNWIRED") -> dict[str, Any]
     }
 
 
+def _merge_user_connection_models(
+    catalog: dict[str, Any],
+    *,
+    tenant_id: str,
+    owner_user_id: str | None,
+    workspace_id: str | None = None,
+    ai_connection_store: Any,
+) -> dict[str, Any]:
+    if ai_connection_store is None or not owner_user_id or not workspace_id:
+        return catalog
+    selector_fn = getattr(ai_connection_store, "list_models_for_selector", None)
+    if not callable(selector_fn):
+        return catalog
+    try:
+        user_models = selector_fn(tenant_id, owner_user_id, workspace_id)
+    except (KeyError, RuntimeError):
+        return catalog
+    if not user_models:
+        return catalog
+    merged = dict(catalog)
+    existing = list(merged.get("models") or [])
+    seen: set[tuple[str, str | None]] = {
+        (str(item.get("model")), str(item.get("connectionId")) if item.get("connectionId") is not None else None)
+        for item in existing
+        if isinstance(item, dict)
+    }
+    for entry in user_models:
+        if not isinstance(entry, dict):
+            continue
+        key = (
+            str(entry.get("model")),
+            str(entry.get("connectionId")) if entry.get("connectionId") is not None else None,
+        )
+        if key not in seen:
+            existing.append(dict(entry))
+            seen.add(key)
+    merged["models"] = existing
+    return merged
+
+
 async def fetch_model_catalog(
     tenant_id: str,
     *,
     provider: Any = None,
+    owner_user_id: str | None = None,
+    workspace_id: str | None = None,
+    ai_connection_store: Any = None,
 ) -> dict[str, Any]:
     if provider is not None:
         if callable(provider):
             res = provider(tenant_id)
             if hasattr(res, "__await__"):
                 res = await res
-            return dict(res)
-        if hasattr(provider, "catalog_snapshot"):
-            return dict(provider.catalog_snapshot(tenant_id=tenant_id))
-    client = _rpc_client()
-    if client is None:
-        return _unwired_catalog(reason="MODEL_GATEWAY_UNWIRED")
-    try:
-        return dict(await client.call("model.catalog", {"tenantId": tenant_id}))
-    except (RpcError, OSError, EOFError, TimeoutError):
-        return _unwired_catalog(reason="MODEL_GATEWAY_UNREACHABLE")
+            catalog = dict(res)
+        elif hasattr(provider, "catalog_snapshot"):
+            catalog = dict(provider.catalog_snapshot(tenant_id=tenant_id))
+        else:
+            catalog = _unwired_catalog(reason="MODEL_GATEWAY_UNWIRED")
+    else:
+        client = _rpc_client()
+        if client is None:
+            catalog = _unwired_catalog(reason="MODEL_GATEWAY_UNWIRED")
+        else:
+            try:
+                catalog = dict(await client.call("model.catalog", {"tenantId": tenant_id}))
+            except (RpcError, OSError, EOFError, TimeoutError):
+                catalog = _unwired_catalog(reason="MODEL_GATEWAY_UNREACHABLE")
+    return _merge_user_connection_models(
+        catalog,
+        tenant_id=tenant_id,
+        owner_user_id=owner_user_id,
+        workspace_id=workspace_id,
+        ai_connection_store=ai_connection_store,
+    )
 
 
 async def fetch_model_health(*, provider: Any = None) -> dict[str, Any]:
@@ -236,13 +290,20 @@ def build_model_router(
     scope_dep: Callable[..., Any],
     *,
     model_catalog_provider: Any = None,
+    ai_connection_store: Any = None,
 ) -> APIRouter:
     router = APIRouter()
     S = Annotated[Scope, Depends(scope_dep)]
 
     @router.get("/v1/models")
     async def list_models(s: S) -> dict[str, Any]:
-        return await fetch_model_catalog(s.tenant_id, provider=model_catalog_provider)
+        return await fetch_model_catalog(
+            s.tenant_id,
+            provider=model_catalog_provider,
+            owner_user_id=s.user_id,
+            workspace_id=s.workspace_id,
+            ai_connection_store=ai_connection_store,
+        )
 
     @router.get("/v1/models/health")
     async def models_health(s: S) -> dict[str, Any]:

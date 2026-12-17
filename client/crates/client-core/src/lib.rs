@@ -81,7 +81,10 @@ pub use chat::{
     VirtualWindow, VirtualizerState, estimate_message_height,
 };
 pub use client_theme::ExtensionRenderPhaseTiming;
-pub use client_ui_model::SettingsSectionId;
+pub use client_ui_model::{
+    SETTINGS_SECTION_AI_CONNECTIONS, SETTINGS_SECTION_AI_MODELS, SETTINGS_SECTION_GENERAL,
+    SETTINGS_SECTION_PRIVACY, SettingsSectionId,
+};
 pub use compatibility::{
     CascadeDisableImpact, CompatibilityDiagnostic, CompatibilityEngine, CompositionContext,
     CompositionPlan, ConflictCategory, DiagnosticSeverity, ExtensionCandidate,
@@ -107,6 +110,7 @@ pub use ports::{
     ClockPort, FixedClock, KeyValueStoragePort, MemoryKvStore, MemorySecretStore, PortError,
     REDACTED_PLACEHOLDER, SecretStorePort, SecretString, redact_secret_text, zeroize_bytes,
 };
+pub use product_workspace::AiConnectionsState;
 pub use reducer::{
     Action, AppState, ApprovalSettleResult, Effect, logout_and_purge, reduce,
     switch_account_or_workspace,

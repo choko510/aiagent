@@ -69,7 +69,9 @@ def test_inline_secrets_refused_in_production(monkeypatch: pytest.MonkeyPatch, t
     assert "from-file" not in repr(config.secret("AIAGENT_X"))
 
 
-def test_model_gateway_refuses_fake_only_in_production(tmp_path: Path) -> None:
+def test_model_gateway_refuses_fake_only_in_production(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """v0.4 invariant: in production with no static provider keys, main_model() strips fake/fake-gateway
+    and enters user-managed AI connections mode instead of exposing FakeModel in production."""
     att = tmp_path / "iso.json"
     att.write_text(json.dumps({k: True for k in config.REQUIRED_ATTESTATION}))
     for name, val in (("keys", "runtime=" + "11" * 32), ("dsn", "postgresql://x:y@127.0.0.1:1/z")):
@@ -84,4 +86,42 @@ def test_model_gateway_refuses_fake_only_in_production(tmp_path: Path) -> None:
             "AIAGENT_MODEL_GATEWAY_ENDPOINT": "tcp:127.0.0.1:0",
         },
     )
-    assert r.returncode == 2 and "FakeModel only" in r.stderr, r.stderr[-800:]
+    assert "user-managed AI connections mode; FakeModel disabled in production" in r.stderr, r.stderr[-800:]
+    assert "FakeModel only" not in r.stderr
+
+    # Also verify in-process that main_model() does NOT register 'fake' or 'fake-gateway' on ModelGateway.
+    from aiagent_gateways import servers
+    from aiagent_gateways.context_keys import KeyRing
+
+    captured: dict[str, object] = {}
+
+    class _StopInit(Exception):
+        pass
+
+    class _DummyDB:
+        def __init__(self, *args: object, **kwargs: object) -> None:
+            pass
+
+    def _capture_gw(db: object, providers: dict[str, object], routes: dict[str, object], **kwargs: object) -> object:
+        captured["providers"] = dict(providers)
+        captured["routes"] = dict(routes)
+        captured["catalog"] = kwargs.get("catalog")
+        raise _StopInit()
+
+    monkeypatch.setenv("AIAGENT_PROFILE", "production")
+    monkeypatch.setenv("AIAGENT_ISOLATION_ATTESTATION_FILE", str(att))
+    monkeypatch.setenv("AIAGENT_MODEL_GATEWAY_RPC_KEYS_FILE", str(tmp_path / "keys"))
+    monkeypatch.setenv("AIAGENT_MODEL_GATEWAY_DSN_FILE", str(tmp_path / "dsn"))
+    monkeypatch.setenv("AIAGENT_MODEL_GATEWAY_ENDPOINT", "tcp:127.0.0.1:0")
+    for k in list(os.environ):
+        if k.startswith(("OPENAI_", "ANTHROPIC_", "GEMINI_", "AIAGENT_MODEL_PROVIDER", "AIAGENT_MODEL_ROUTES")):
+            monkeypatch.delenv(k, raising=False)
+
+    monkeypatch.setattr(servers, "Database", _DummyDB)
+    monkeypatch.setattr(servers, "load_key_ring", lambda: KeyRing.single(b"\x22" * 32, "k1"))
+    monkeypatch.setattr(servers, "ModelGateway", _capture_gw)
+    with pytest.raises(_StopInit):
+        servers.main_model()
+
+    assert "fake" not in captured["providers"]  # type: ignore[operator]
+    assert "fake-gateway" not in captured["routes"]  # type: ignore[operator]

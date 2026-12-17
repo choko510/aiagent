@@ -161,6 +161,45 @@
     obs.observe(root, { childList: true, subtree: true });
   }
 
+  window.__AIAGENT_TAURI_CODEX__ = Object.freeze({
+    async getCapabilities() {
+      const res = await fetch("/_tauri/capabilities", {
+        cache: "no-store",
+        headers: bridgeHeaders(),
+      });
+      return res.ok ? res.json() : { platform: "other", codexImportSupported: false };
+    },
+    async inspectCodex() {
+      const res = await fetch("/_tauri/codex/inspect", {
+        cache: "no-store",
+        headers: bridgeHeaders(),
+      });
+      return res.json();
+    },
+    async transferCodex(params) {
+      const opts = typeof params === "string" ? { ticketId: params } : (params || {});
+      const body = {
+        ticketId: String(opts.ticketId || ""),
+        deviceId: String(opts.deviceId || ""),
+        serverId: String(opts.serverId || ""),
+      };
+      if (opts.targetGeneration !== undefined && opts.targetGeneration !== null) {
+        body.targetGeneration = Number(opts.targetGeneration);
+      }
+      const extraHeaders = { "Content-Type": "application/json" };
+      if (opts.csrfToken && String(opts.csrfToken).trim()) {
+        extraHeaders["X-CSRF-Token"] = String(opts.csrfToken).trim();
+      }
+      const res = await fetch("/_tauri/codex/transfer", {
+        method: "POST",
+        headers: bridgeHeaders(extraHeaders),
+        body: JSON.stringify(body),
+      });
+      const data = await res.json().catch(() => ({}));
+      return Object.assign({ ok: res.ok, httpStatus: res.status }, data);
+    },
+  });
+
   if (document.readyState !== "loading") {
     startObserver();
   } else {

@@ -1636,22 +1636,59 @@ impl WebAppController {
     pub fn render_model_options_html(&self) -> String {
         let selected = self.state.chat.selected_model.as_deref();
         let mut buf = String::new();
-        if self.available_models.is_empty() {
+        let mut seen = std::collections::BTreeSet::new();
+
+        if self.available_models.is_empty() && self.state.workspace.ai_connections.models.is_empty()
+        {
             buf.push_str("<option value=\"\">Default Model</option>");
-            return buf;
+        } else {
+            buf.push_str("<optgroup label=\"チャットモデル\">");
+            for model in &self.available_models {
+                seen.insert(model.as_str());
+                let sel_attr = if selected == Some(model.as_str()) {
+                    " selected"
+                } else {
+                    ""
+                };
+                buf.push_str(&format!(
+                    "<option value=\"{}\"{sel_attr}>{}</option>",
+                    escape_html(model),
+                    escape_html(model),
+                ));
+            }
+            for conn_model in &self.state.workspace.ai_connections.models {
+                if !seen.insert(conn_model.model_id.as_str()) {
+                    continue;
+                }
+                let sel_attr = if selected == Some(conn_model.model_id.as_str()) {
+                    " selected"
+                } else {
+                    ""
+                };
+                let label = if conn_model.display_name.is_empty() {
+                    conn_model.model_id.as_str()
+                } else {
+                    conn_model.display_name.as_str()
+                };
+                buf.push_str(&format!(
+                    "<option value=\"{}\" data-model-provider=\"{}\"{sel_attr}>{}</option>",
+                    escape_html(&conn_model.model_id),
+                    escape_html(&conn_model.provider_id),
+                    escape_html(label),
+                ));
+            }
+            buf.push_str("</optgroup>");
         }
-        for model in &self.available_models {
-            let sel_attr = if selected == Some(model.as_str()) {
-                " selected"
-            } else {
-                ""
-            };
-            buf.push_str(&format!(
-                "<option value=\"{}\"{sel_attr}>{}</option>",
-                escape_html(model),
-                escape_html(model),
-            ));
-        }
+
+        // Dedicated CLI agent option clearly separated from normal chat models
+        let codex_sel = if selected == Some("cli:codex") {
+            " selected"
+        } else {
+            ""
+        };
+        buf.push_str(&format!(
+            "<optgroup label=\"CLI エージェント\"><option value=\"cli:codex\" data-model-kind=\"cli-codex\"{codex_sel}>Codexに依頼</option></optgroup>"
+        ));
         buf
     }
 
@@ -3454,7 +3491,7 @@ mod wasm_entry {
             return;
         };
         let Some(btn) = target
-            .closest("button, [data-space-id], [data-channel-id], [data-chat-id], [data-panel-tab], [data-approval-decision], [data-reconcile-approvals], [data-select-artifact], [data-download-artifact], [data-cancel-task], [data-studio-rollback], [data-studio-action], [data-v2-studio-action], [data-v2-mgr-action], [data-v2-safe-action], [data-v2-bisect-action], [data-v2-confirm-approve], [data-v2-confirm-cancel], [data-v2-reconcile-capability-receipt], [data-v2-watchdog-recover], [data-v2-action], [data-v2-action-id], [data-v2-capability], [data-v2-ext-action], [data-v2-slot-action], [data-action][data-ext-id], [data-workspace-tab], [data-settings-section-tab], [data-console-subtab], [data-workspace-refresh], [data-workspace-emergency-reset], [data-console-task-action], [data-console-device-estop], [data-workspace-hub-section], [data-workspace-hub-locale], [data-workspace-hub-action]")
+            .closest("button, [data-space-id], [data-channel-id], [data-chat-id], [data-panel-tab], [data-approval-decision], [data-reconcile-approvals], [data-select-artifact], [data-download-artifact], [data-cancel-task], [data-studio-rollback], [data-studio-action], [data-v2-studio-action], [data-v2-mgr-action], [data-v2-safe-action], [data-v2-bisect-action], [data-v2-confirm-approve], [data-v2-confirm-cancel], [data-v2-reconcile-capability-receipt], [data-v2-watchdog-recover], [data-v2-action], [data-v2-action-id], [data-v2-capability], [data-v2-ext-action], [data-v2-slot-action], [data-action][data-ext-id], [data-workspace-tab], [data-settings-section-tab], [data-ai-category], [data-ai-action], [data-ai-codex-action], [data-ai-cli-action], [data-ai-models-action], [data-ai-model-action], [data-console-subtab], [data-workspace-refresh], [data-workspace-emergency-reset], [data-console-task-action], [data-console-device-estop], [data-workspace-hub-section], [data-workspace-hub-locale], [data-workspace-hub-action]")
             .ok()
             .flatten()
         else {
@@ -4628,6 +4665,203 @@ mod wasm_entry {
                     c.borrow_mut().select_settings_section(sec);
                 });
                 patch_dom();
+                if matches!(
+                    sec,
+                    client_core::SettingsSectionId::AiConnections
+                        | client_core::SettingsSectionId::AiModels
+                ) {
+                    wasm_net::spawn_refresh_ai_connections(with_controller, patch_dom);
+                    if sec == client_core::SettingsSectionId::AiConnections {
+                        wasm_net::spawn_probe_codex_bridge(with_controller, patch_dom);
+                    }
+                }
+            }
+            return;
+        }
+        if let Some(cat_str) = btn.get_attribute("data-ai-category") {
+            CONTROLLER.with(|c| {
+                c.borrow_mut()
+                    .state
+                    .workspace
+                    .ai_connections
+                    .select_category(&cat_str);
+            });
+            patch_dom();
+            return;
+        }
+        if let Some(ai_action) = btn.get_attribute("data-ai-action") {
+            let conn_id = btn.get_attribute("data-ai-conn-id");
+            let field_id = btn.get_attribute("data-ai-field-id");
+            match ai_action.as_str() {
+                "cancel-form" => {
+                    CONTROLLER.with(|c| {
+                        let _ = c.borrow_mut().dispatch(Action::AiClearForm);
+                    });
+                    patch_dom();
+                }
+                "verify" => {
+                    if let Some(cid) = conn_id {
+                        wasm_net::spawn_verify_ai_connection(cid, with_controller, patch_dom);
+                    }
+                }
+                "edit" => {
+                    if let Some(cid) = conn_id.as_deref() {
+                        CONTROLLER.with(|c| {
+                            c.borrow_mut()
+                                .state
+                                .workspace
+                                .ai_connections
+                                .begin_edit_connection(cid);
+                        });
+                        patch_dom();
+                    }
+                }
+                "rotate" => {
+                    if let Some(cid) = conn_id {
+                        CONTROLLER.with(|c| {
+                            let ai = &mut c.borrow_mut().state.workspace.ai_connections;
+                            ai.begin_edit_connection(&cid);
+                            ai.rotating_connection_id = Some(cid);
+                            ai.status_message = Some(
+                                "新しい秘密キーを入力し、「キーを交換」を押してください。"
+                                    .to_owned(),
+                            );
+                        });
+                        patch_dom();
+                    }
+                }
+                "rotate-secret" => {
+                    if let Some(cid) = conn_id {
+                        let fid = field_id.unwrap_or_else(|| "apiKey".to_owned());
+                        let mut dom_secret = String::new();
+                        if let Some(doc) = web_sys::window().and_then(|w| w.document())
+                            && let Some(el) = doc.get_element_by_id(&format!("v8-ai-field-{fid}"))
+                            && let Ok(inp) = el.dyn_into::<HtmlInputElement>()
+                        {
+                            dom_secret = inp.value();
+                            inp.set_value("");
+                        }
+                        let (secret, expected_gen) = CONTROLLER.with(|c| {
+                            let ai = &mut c.borrow_mut().state.workspace.ai_connections;
+                            let state_secret =
+                                ai.form_values.get(&fid).cloned().unwrap_or_default();
+                            ai.clear_transient_secrets();
+                            let effective = if !dom_secret.trim().is_empty() {
+                                dom_secret.trim().to_owned()
+                            } else {
+                                state_secret.trim().to_owned()
+                            };
+                            let generation = ai
+                                .connections
+                                .iter()
+                                .find(|conn| conn.id == cid)
+                                .map(|conn| conn.secret_generation)
+                                .unwrap_or(1);
+                            (effective, generation)
+                        });
+                        if secret.is_empty() {
+                            CONTROLLER.with(|c| {
+                                c.borrow_mut().state.workspace.ai_connections.status_message =
+                                    Some("交換する新しい秘密キーを入力してください。".to_owned());
+                            });
+                            patch_dom();
+                        } else {
+                            wasm_net::spawn_rotate_ai_connection_secret(
+                                cid,
+                                expected_gen,
+                                secret,
+                                with_controller,
+                                patch_dom,
+                            );
+                        }
+                    }
+                }
+                "delete" | "delete-secret" => {
+                    if let Some(cid) = conn_id {
+                        wasm_net::spawn_delete_ai_connection(cid, with_controller, patch_dom);
+                    }
+                }
+                _ => {}
+            }
+            return;
+        }
+        if let Some(codex_action) = btn.get_attribute("data-ai-codex-action") {
+            match codex_action.as_str() {
+                "start-import" => {
+                    CONTROLLER.with(|c| {
+                        let ai = &mut c.borrow_mut().state.workspace.ai_connections;
+                        ai.codex_reconnect_connection_id = None;
+                        ai.codex_reconnect_generation = None;
+                    });
+                    wasm_net::spawn_inspect_codex_for_import(false, with_controller, patch_dom);
+                }
+                "confirm-import" => {
+                    wasm_net::spawn_confirm_codex_import(with_controller, patch_dom);
+                }
+                "cancel-import" => {
+                    CONTROLLER.with(|c| {
+                        let _ = c.borrow_mut().dispatch(Action::AiSetCodexConsentPending {
+                            pending: false,
+                            target_server: None,
+                            target_user: None,
+                            will_replace: false,
+                        });
+                    });
+                    patch_dom();
+                }
+                _ => {}
+            }
+            return;
+        }
+        if let Some(cli_action) = btn.get_attribute("data-ai-cli-action") {
+            let cli_id = btn.get_attribute("data-cli-conn-id");
+            match cli_action.as_str() {
+                "reconnect" => {
+                    CONTROLLER.with(|c| {
+                        let ai = &mut c.borrow_mut().state.workspace.ai_connections;
+                        let selected_id =
+                            cli_id.as_deref().map(str::trim).filter(|s| !s.is_empty());
+                        let matched_gen = selected_id.and_then(|id| {
+                            ai.cli_connections
+                                .iter()
+                                .find(|cli| cli.id == id)
+                                .map(|cli| cli.secret_generation)
+                        });
+                        ai.codex_reconnect_connection_id = selected_id.map(str::to_owned);
+                        ai.codex_reconnect_generation = matched_gen;
+                    });
+                    wasm_net::spawn_inspect_codex_for_import(true, with_controller, patch_dom);
+                }
+                "disconnect" => {
+                    if let Some(cid) = cli_id {
+                        wasm_net::spawn_disconnect_cli_connection(cid, with_controller, patch_dom);
+                    }
+                }
+                _ => {}
+            }
+            return;
+        }
+        if let Some(models_action) = btn.get_attribute("data-ai-models-action") {
+            if models_action == "sync" {
+                let conn_id = btn
+                    .get_attribute("data-ai-conn-id")
+                    .filter(|s| !s.trim().is_empty());
+                wasm_net::spawn_sync_ai_models(conn_id, with_controller, patch_dom);
+            }
+            return;
+        }
+        if let Some(model_action) = btn.get_attribute("data-ai-model-action") {
+            if model_action == "reset-override" {
+                let conn_id = btn.get_attribute("data-ai-conn-id").unwrap_or_default();
+                let model_id = btn.get_attribute("data-ai-model-id").unwrap_or_default();
+                if !conn_id.trim().is_empty() && !model_id.trim().is_empty() {
+                    wasm_net::spawn_reset_ai_model_override(
+                        conn_id,
+                        model_id,
+                        with_controller,
+                        patch_dom,
+                    );
+                }
             }
             return;
         }
@@ -4648,6 +4882,9 @@ mod wasm_entry {
             match refresh_kind.as_str() {
                 "settings" => {
                     wasm_net::spawn_refresh_workspace_settings(with_controller, patch_dom)
+                }
+                "ai-connections" => {
+                    wasm_net::spawn_refresh_ai_connections(with_controller, patch_dom)
                 }
                 "console" => wasm_net::spawn_refresh_console_subtab(with_controller, patch_dom),
                 "marketplace" => wasm_net::spawn_refresh_marketplace(with_controller, patch_dom),
@@ -7604,6 +7841,84 @@ mod wasm_entry {
             }
             return;
         }
+        if id == "v8-ai-connection-form" {
+            ev.prevent_default();
+            let submit_plan = CONTROLLER.with(|c| {
+                let ai = &mut c.borrow_mut().state.workspace.ai_connections;
+                let Some(defn) = ai.active_provider_definition().cloned() else {
+                    ai.status_message = Some("プロバイダ定義が選択されていません。".to_owned());
+                    return None;
+                };
+                let is_edit = ai.editing_connection_id.is_some();
+                if is_edit {
+                    let has_secret_input = defn.fields.iter().any(|f| {
+                        f.is_secret()
+                            && ai
+                                .form_values
+                                .get(&f.id)
+                                .is_some_and(|v| !v.trim().is_empty())
+                    });
+                    if has_secret_input {
+                        ai.clear_transient_secrets();
+                        ai.status_message = Some(
+                            "APIキーの変更は「キーを交換」操作から実行してください。".to_owned(),
+                        );
+                        return None;
+                    }
+                }
+                match client_transport::ai_connections::build_submission_payload(
+                    &defn,
+                    &ai.form_values,
+                    is_edit,
+                ) {
+                    Ok(mut payload) => {
+                        if is_edit {
+                            for field in &defn.fields {
+                                if field.is_secret() {
+                                    payload.remove(&field.id);
+                                }
+                            }
+                        }
+                        let provider_id = defn.provider_id.clone();
+                        let storage_target = ai.storage_target.clone();
+                        let schema_revision = ai
+                            .providers_schema
+                            .as_ref()
+                            .map(|s| s.revision)
+                            .unwrap_or(1);
+                        let editing_id = ai.editing_connection_id.clone();
+                        ai.clear_transient_secrets();
+                        Some((
+                            provider_id,
+                            storage_target,
+                            schema_revision,
+                            editing_id,
+                            payload,
+                        ))
+                    }
+                    Err(field_errors) => {
+                        ai.field_errors = field_errors;
+                        ai.status_message = Some("入力内容を確認してください。".to_owned());
+                        None
+                    }
+                }
+            });
+            patch_dom();
+            if let Some((provider_id, storage_target, schema_revision, editing_id, payload)) =
+                submit_plan
+            {
+                wasm_net::spawn_submit_ai_connection(
+                    provider_id,
+                    storage_target,
+                    schema_revision,
+                    editing_id,
+                    payload,
+                    with_controller,
+                    patch_dom,
+                );
+            }
+            return;
+        }
         if id == "v8-composer" {
             ev.prevent_default();
             if let Some(doc) = web_sys::window().and_then(|w| w.document())
@@ -7611,6 +7926,11 @@ mod wasm_entry {
                 && let Ok(textarea) = ta_el.dyn_into::<HtmlTextAreaElement>()
             {
                 let draft = textarea.value();
+                if try_dispatch_codex_cli_task(&draft) {
+                    textarea.set_value("");
+                    patch_dom();
+                    return;
+                }
                 let t = now_ms();
                 let _ = wasm_net::restore_unresolved_idempotency_from_storage(with_controller);
                 let (submitted, effects) = CONTROLLER.with(|c| {
@@ -7629,6 +7949,45 @@ mod wasm_entry {
         }
     }
 
+    fn try_dispatch_codex_cli_task(draft: &str) -> bool {
+        let is_codex = CONTROLLER
+            .with(|c| c.borrow().state.chat.selected_model.as_deref() == Some("cli:codex"));
+        if !is_codex {
+            return false;
+        }
+        let prompt = draft.trim().to_owned();
+        if prompt.is_empty() {
+            return true;
+        }
+        let codex_conn_id = CONTROLLER.with(|c| {
+            let ctrl = c.borrow();
+            ctrl.state
+                .workspace
+                .ai_connections
+                .cli_connections
+                .iter()
+                .find(|cli| {
+                    let kind = cli.cli_kind.to_ascii_lowercase();
+                    let status = cli.status.to_ascii_lowercase();
+                    (kind == "codex_cli" || kind == "codex")
+                        && matches!(status.as_str(), "connected" | "active" | "healthy")
+                })
+                .map(|cli| cli.id.clone())
+        });
+        if let Some(conn_id) = codex_conn_id {
+            wasm_net::spawn_delegate_codex_task(conn_id, prompt, with_controller, patch_dom);
+        } else {
+            CONTROLLER.with(|c| {
+                let mut ctrl = c.borrow_mut();
+                ctrl.state.workspace.error_banner = Some(
+                    "Codex CLI が未接続です。「設定 → AI接続 → サブスクリプション」から Codex を接続してください。"
+                        .to_owned(),
+                );
+            });
+        }
+        true
+    }
+
     fn handle_delegated_change(ev: Event) {
         let Some(target) = ev.target().and_then(|t| t.dyn_into::<Element>().ok()) else {
             return;
@@ -7642,6 +8001,97 @@ mod wasm_entry {
             {
                 CONTROLLER.with(|c| {
                     c.borrow_mut().state.workspace.notify_selected_binding_id = bid;
+                });
+                patch_dom();
+            }
+            return;
+        }
+        if target.id() == "v8-ai-provider-select" {
+            if let Ok(val) = js_sys::Reflect::get(&target, &JsValue::from_str("value"))
+                && let Some(pid) = val.as_string()
+            {
+                let selected = if pid.trim().is_empty() {
+                    None
+                } else {
+                    Some(pid)
+                };
+                CONTROLLER.with(|c| {
+                    let _ = c.borrow_mut().dispatch(Action::AiSelectProvider {
+                        provider_id: selected,
+                    });
+                });
+                patch_dom();
+            }
+            return;
+        }
+        if let Some(storage_target) = target.get_attribute("data-ai-storage-target") {
+            CONTROLLER.with(|c| {
+                let _ = c
+                    .borrow_mut()
+                    .dispatch(Action::AiSetStorageTarget { storage_target });
+            });
+            patch_dom();
+            return;
+        }
+        if let Some(field_id) = target.get_attribute("data-ai-form-field") {
+            let value = if target
+                .get_attribute("type")
+                .is_some_and(|t| t.eq_ignore_ascii_case("checkbox"))
+            {
+                let checked = js_sys::Reflect::get(&target, &JsValue::from_str("checked"))
+                    .ok()
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false);
+                if checked { "true" } else { "false" }.to_owned()
+            } else {
+                js_sys::Reflect::get(&target, &JsValue::from_str("value"))
+                    .ok()
+                    .and_then(|v| v.as_string())
+                    .unwrap_or_default()
+            };
+            CONTROLLER.with(|c| {
+                let _ = c
+                    .borrow_mut()
+                    .dispatch(Action::AiSetFormField { field_id, value });
+            });
+            patch_dom();
+            return;
+        }
+        if let Some(filter_kind) = target.get_attribute("data-ai-model-filter") {
+            if let Ok(val) = js_sys::Reflect::get(&target, &JsValue::from_str("value"))
+                && let Some(s) = val.as_string()
+            {
+                CONTROLLER.with(|c| {
+                    let mut ctrl = c.borrow_mut();
+                    let mut query = ctrl
+                        .state
+                        .workspace
+                        .ai_connections
+                        .model_filter_query
+                        .clone();
+                    let mut provider = ctrl
+                        .state
+                        .workspace
+                        .ai_connections
+                        .model_filter_provider
+                        .clone();
+                    let mut capability = ctrl
+                        .state
+                        .workspace
+                        .ai_connections
+                        .model_filter_capability
+                        .clone();
+                    match filter_kind.as_str() {
+                        "query" => query = s,
+                        "provider" => provider = s,
+                        "capability" => capability = s,
+                        _ => {}
+                    }
+                    let _ = ctrl.dispatch(Action::AiSetModelFilters {
+                        query,
+                        provider,
+                        capability,
+                    });
                 });
                 patch_dom();
             }
@@ -7810,6 +8260,58 @@ mod wasm_entry {
                     return;
                 };
                 if capture_v2_declarative_control(&el) {
+                    return;
+                }
+                if let Some(field_id) = el.get_attribute("data-ai-form-field") {
+                    if let Ok(val) = js_sys::Reflect::get(&el, &JsValue::from_str("value"))
+                        && let Some(s) = val.as_string()
+                    {
+                        CONTROLLER.with(|c| {
+                            let _ = c
+                                .borrow_mut()
+                                .dispatch(Action::AiSetFormField { field_id, value: s });
+                        });
+                    }
+                    return;
+                }
+                if let Some(filter_kind) = el.get_attribute("data-ai-model-filter") {
+                    if let Ok(val) = js_sys::Reflect::get(&el, &JsValue::from_str("value"))
+                        && let Some(s) = val.as_string()
+                    {
+                        CONTROLLER.with(|c| {
+                            let mut ctrl = c.borrow_mut();
+                            let mut query = ctrl
+                                .state
+                                .workspace
+                                .ai_connections
+                                .model_filter_query
+                                .clone();
+                            let mut provider = ctrl
+                                .state
+                                .workspace
+                                .ai_connections
+                                .model_filter_provider
+                                .clone();
+                            let mut capability = ctrl
+                                .state
+                                .workspace
+                                .ai_connections
+                                .model_filter_capability
+                                .clone();
+                            match filter_kind.as_str() {
+                                "query" => query = s,
+                                "provider" => provider = s,
+                                "capability" => capability = s,
+                                _ => {}
+                            }
+                            let _ = ctrl.dispatch(Action::AiSetModelFilters {
+                                query,
+                                provider,
+                                capability,
+                            });
+                        });
+                        patch_dom();
+                    }
                     return;
                 }
                 let eid = el.id();
@@ -8098,6 +8600,15 @@ mod wasm_entry {
                     && el.id() == "v8-input"
                     && let Some(ta) = el.dyn_ref::<HtmlTextAreaElement>()
                 {
+                    if !ev.is_composing()
+                        && !ev.shift_key()
+                        && try_dispatch_codex_cli_task(&ta.value())
+                    {
+                        ev.prevent_default();
+                        ta.set_value("");
+                        patch_dom();
+                        return;
+                    }
                     let t = now_ms();
                     let _ = wasm_net::restore_unresolved_idempotency_from_storage(with_controller);
                     let (submitted, effects) = CONTROLLER.with(|c| {

@@ -1649,7 +1649,7 @@ def test_scenario_e_unified_migrations_rls_privacy_dsar_erasure_and_core2g_postu
     url, db, role_urls = w4_db
 
     # 1) APP_SCHEMA_VERSION == 1 & migration round-trip v1 -> v0 -> v1
-    assert migrate.APP_SCHEMA_VERSION == 1
+    assert migrate.APP_SCHEMA_VERSION >= 2
     prev_allow = os.environ.get("AIAGENT_ALLOW_DOWN")
     os.environ["AIAGENT_ALLOW_DOWN"] = "1"
     try:
@@ -1662,7 +1662,7 @@ def test_scenario_e_unified_migrations_rls_privacy_dsar_erasure_and_core2g_postu
             os.environ["AIAGENT_ALLOW_DOWN"] = prev_allow
 
     status_rows = migrate.status(url)
-    assert max(v for v, _name, st in status_rows if st == "applied") == 1
+    assert max(v for v, _name, st in status_rows if st == "applied") == migrate.APP_SCHEMA_VERSION
 
     # 2) Privacy inventory JSON parity (store_id & implemented_tables)
     repo_root = Path(__file__).resolve().parents[2]

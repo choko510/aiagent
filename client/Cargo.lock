@@ -394,6 +394,7 @@ name = "client-core"
 version = "0.1.0"
 dependencies = [
  "client-theme",
+ "client-transport",
  "client-ui-model",
  "serde",
 ]

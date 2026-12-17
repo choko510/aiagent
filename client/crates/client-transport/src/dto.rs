@@ -1,3 +1,8 @@
+pub use crate::ai_connections::{
+    AiConnectionDto, AiConnectionModelDto, AiFieldVisibilityRuleDto, AiProviderDefinitionDto,
+    AiProviderFieldDto, AiProviderFieldOptionDto, AiProvidersResponseDto, CliConnectionDto,
+};
+
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::fmt;

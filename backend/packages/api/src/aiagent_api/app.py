@@ -66,6 +66,7 @@ from fastapi.responses import (
 )
 from pydantic import ValidationError
 
+from aiagent_api.ai_connection_routes import PostgresAiConnectionStore, build_ai_connection_router
 from aiagent_api.artifact_gen_routes import build_artifact_gen_router
 from aiagent_api.asr_routes import AsrRuntimeContainer, build_asr_router
 from aiagent_api.extraction_routes import build_extraction_router
@@ -580,6 +581,16 @@ def create_app(
     ui_customization_store: Any = None,
     ui_task_dispatcher: Any = None,
     model_studio_invoker: Any = None,
+    ai_connection_store: Any = None,
+    ai_provider_registry: Any = None,
+    ai_connection_crypto: Any = None,
+    ai_catalog_sync_service: Any = None,
+    ai_cli_runner: Any = None,
+    ai_connection_verify_fn: Any = None,
+    ai_connection_model_fetcher: Any = None,
+    ai_connection_dns_resolver: Any = None,
+    ai_connection_clock_fn: Any = None,
+    ai_connection_reauth_checker: Any = None,
 ) -> FastAPI:
     from aiagent_core.fault_injection import validate_fault_injection_config
 
@@ -1105,11 +1116,31 @@ def create_app(
             radar_allowed_domains=resolved_radar_domains,
         )
     )
+    resolved_ai_connection_store = (
+        ai_connection_store if ai_connection_store is not None else PostgresAiConnectionStore(get_db)
+    )
     app.include_router(
         build_model_router(
             get_db,
             scope,
             model_catalog_provider=model_catalog_provider,
+            ai_connection_store=resolved_ai_connection_store,
+        )
+    )
+    app.include_router(
+        build_ai_connection_router(
+            get_db,
+            scope,
+            store=resolved_ai_connection_store,
+            registry=ai_provider_registry,
+            crypto=ai_connection_crypto,
+            sync_service=ai_catalog_sync_service,
+            cli_runner=ai_cli_runner,
+            verify_fn=ai_connection_verify_fn,
+            model_fetcher=ai_connection_model_fetcher,
+            dns_resolver=ai_connection_dns_resolver,
+            clock_fn=ai_connection_clock_fn,
+            reauth_checker=ai_connection_reauth_checker,
         )
     )
     app.include_router(

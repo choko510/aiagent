@@ -6,6 +6,7 @@
 
 use client_view_model::markdown::HtmlEscaped;
 use std::fmt::Write as _;
+pub mod ai_connections;
 pub mod console;
 pub mod marketplace;
 pub mod multimodal;
@@ -14,6 +15,11 @@ pub mod settings;
 use client_core::{ProductWorkspaceState, WorkspaceTab};
 use client_view_model::{PrivacyControlViewModel, PrivacyViewModelState};
 
+pub use ai_connections::{
+    CODEX_CONSENT_WARNING_TEXT, parse_ai_connections_json, parse_ai_models_json,
+    parse_ai_providers_json, parse_cli_connections_json, render_ai_connections_section_html,
+    render_ai_models_section_html,
+};
 pub use console::{
     ALL_CONSOLE_SUBTABS, apply_console_subtab_payload, console_subtab_route,
     parse_console_tasks_json, parse_task_detail_json,
