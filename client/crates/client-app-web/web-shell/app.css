@@ -886,16 +886,18 @@ a:focus-visible {
 }
 
 .v8-history-actions {
-  display: none;
+  display: flex;
   flex-wrap: wrap;
   gap: 4px;
   padding: 2px 8px 6px 28px;
+  opacity: 0.72;
+  transition: opacity 0.12s;
 }
 
 .v8-history-row:hover .v8-history-actions,
 .v8-history-row:focus-within .v8-history-actions,
 .v8-history-row.v8-history-row-open .v8-history-actions {
-  display: flex;
+  opacity: 1;
 }
 
 .v8-history-rename-form {
@@ -2205,9 +2207,15 @@ a:focus-visible {
   .v8-channel-btn,
   .v8-tab-btn,
   .v8-subtab-btn,
-  .v8-iconbtn {
+  .v8-iconbtn,
+  .v8-ghost-btn,
+  .v8-send-btn {
     min-height: 44px;
     min-width: 44px;
+  }
+  .v8-send-btn {
+    width: 44px;
+    height: 44px;
   }
   .v8-channels[data-mode="drawer"],
   .v8-history-overlay {

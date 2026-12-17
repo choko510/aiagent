@@ -51,7 +51,7 @@ use std::collections::{BTreeMap, BTreeSet};
 pub const BUILTIN_WARM_LIGHT_JSON: &str = r##"{
   "schemaVersion": 1,
   "id": "builtin.warm-light",
-  "name": "Warm Light (V8)",
+  "name": "aiagent ウォームライト",
   "base": "light",
   "colors": {
     "background": "#fbf8f3",
@@ -995,7 +995,7 @@ impl WebAppController {
                     "Message #{i}: **Rust/WASM DOM** virtualization check with `client-core`.\n```rust\nlet idx = {i};\n```"
                 )
             } else {
-                format!("Message #{i}: Spaces V8 virtualized timeline entry.")
+                format!("Message #{i}: aiagent virtualized timeline entry.")
             };
             self.state.chat.messages.push(ChatMessage {
                 id: format!("msg-{i:05}"),
@@ -2379,7 +2379,7 @@ impl WebAppController {
                     "<p class=\"v8-hint\">会話の途中で話題を分岐すると、今のチャンネルを離れずに別の話を進められます。</p>".to_owned()
                 };
                 format!(
-                    "<section aria-label=\"スレッド\" data-thread-loading=\"{}\">\
+                    "<section aria-label=\"Thread\" data-thread-loading=\"{}\">\
                      <div class=\"v8-sidelabel\">関連する話題</div>\
                      {err_html}\
                      <form id=\"v8-create-thread-form\" class=\"v8-inline-form\">\
@@ -2399,7 +2399,6 @@ impl WebAppController {
     #[must_use]
     pub fn render_trusted_shell_html(&self) -> String {
         let ts = self.trusted_shell_view_model();
-        let ico_stop = icon("stop");
         let ico_moon = icon("moon");
         let ico_logout = icon("logout");
         let auth_label = match &ts.auth_status {
@@ -2442,7 +2441,6 @@ impl WebAppController {
         format!(
             "<header id=\"v8-trusted-shell\" class=\"v8-trusted-shell\" role=\"banner\" aria-label=\"保護操作バー\" data-z-index=\"{}\" data-min-height=\"{}\" data-cui-t18-locked=\"{}\">\
              <div class=\"v8-trusted-left\">\
-               <button id=\"btn-emergency-stop\" type=\"button\" class=\"v8-emergency-stop\" aria-label=\"緊急停止 ({})\" title=\"実行中のエージェントをすべて停止\">{ico_stop}<span>緊急停止</span></button>\
                <span id=\"v8-status-bar\" class=\"v8-trusted-auth\" data-testid=\"trusted-auth\" role=\"status\" aria-live=\"polite\">{}</span>\
                {approval_badge}\
                {takeover_badge}\
@@ -2456,7 +2454,6 @@ impl WebAppController {
             TRUSTED_SHELL_Z_INDEX,
             TRUSTED_SHELL_MIN_HEIGHT_PX as u32,
             !self.state.studio.wasm_enabled && !self.state.session.capabilities.wasm_guest_enabled,
-            escape_html(&ts.emergency_stop.label),
             auth_label,
             escape_html(self.theme_preset.id()),
             escape_html(self.theme_preset.label()),
@@ -4091,31 +4088,6 @@ mod wasm_entry {
                 && let Ok(html_el) = input_el.dyn_into::<HtmlElement>()
             {
                 html_el.click();
-            }
-            return;
-        }
-        if id == "btn-emergency-stop" {
-            let mut active_task_ids = Vec::new();
-            CONTROLLER.with(|c| {
-                let mut ctrl = c.borrow_mut();
-                ctrl.state.workspace.safe_start.emergency_stopped = true;
-                for item in &ctrl.state.activity.feed {
-                    if item.status.eq_ignore_ascii_case("running")
-                        && let Some(ref tid) = item.task_id
-                    {
-                        active_task_ids.push(tid.clone());
-                    }
-                }
-                for task in &ctrl.state.workspace.console_tasks {
-                    if task.state.eq_ignore_ascii_case("running")
-                        && !active_task_ids.iter().any(|x| x == &task.id)
-                    {
-                        active_task_ids.push(task.id.clone());
-                    }
-                }
-            });
-            for tid in active_task_ids {
-                wasm_net::spawn_cancel_task(tid, with_controller, patch_dom);
             }
             return;
         }

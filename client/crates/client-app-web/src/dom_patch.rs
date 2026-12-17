@@ -343,7 +343,6 @@ pub fn render_skeleton_html(
     trusted_min_height: u32,
 ) -> String {
     let ico_spark = icon("spark");
-    let ico_stop = icon("stop");
     let ico_moon = icon("moon");
     let ico_logout = icon("logout");
     let ico_home = icon("home");
@@ -384,7 +383,6 @@ pub fn render_skeleton_html(
           <div id=\"v8-shell-view\" class=\"v8-shell-view\" hidden>\
             <header id=\"v8-trusted-shell\" class=\"v8-trusted-shell\" role=\"banner\" aria-label=\"保護操作バー\" data-z-index=\"{trusted_z_index}\" data-min-height=\"{trusted_min_height}\" data-cui-t18-locked=\"true\">\
               <div class=\"v8-trusted-left\">\
-                <button id=\"btn-emergency-stop\" type=\"button\" class=\"v8-emergency-stop\" aria-label=\"緊急停止 (EMERGENCY STOP)\" title=\"実行中のエージェントをすべて停止\">{ico_stop}<span>緊急停止</span></button>\
                 <span id=\"v8-status-bar\" class=\"v8-trusted-auth\" data-testid=\"trusted-auth\" role=\"status\" aria-live=\"polite\">未ログイン</span>\
                 <span id=\"v8-approval-badge\" class=\"v8-trusted-badge\" role=\"status\" aria-live=\"assertive\" hidden></span>\
                 <span id=\"v8-takeover-badge\" class=\"v8-trusted-takeover\" role=\"status\" hidden></span>\
