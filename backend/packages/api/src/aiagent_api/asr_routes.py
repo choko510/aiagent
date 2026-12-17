@@ -36,7 +36,7 @@ from collections.abc import AsyncIterator, Callable
 from pathlib import Path
 from typing import Annotated, Any
 
-from aiagent_domain import fast_json_dumps
+from aiagent_domain.canonical import fast_json_dumps, fast_json_loads
 from aiagent_multimodal.asr.admission import AsrAdmissionController
 from aiagent_multimodal.asr.agent_bridge import format_transcript_for_agent
 from aiagent_multimodal.asr.config import (
@@ -1462,9 +1462,9 @@ def build_asr_router(
         async def _local_sse() -> AsyncIterator[str]:
             try:
                 async for evt in rt.transcription_service.subscribe_job_events(job_id, tenant_id, user_id):
-                    yield f"data: {json.dumps(evt, ensure_ascii=False)}\n\n"
+                    yield f"data: {fast_json_dumps(evt)}\n\n"
             except AsrError as exc:
-                yield f"data: {json.dumps({'jobId': job_id, 'error': exc.to_public_dict()})}\n\n"
+                yield f"data: {fast_json_dumps({'jobId': job_id, 'error': exc.to_public_dict()})}\n\n"
 
         return StreamingResponse(_local_sse(), media_type="text/event-stream")
 
@@ -1780,7 +1780,7 @@ def build_asr_router(
                             await websocket.close(code=1009)
                             break
                         try:
-                            control = json.loads(raw_text)
+                            control = fast_json_loads(raw_text)
                         except json.JSONDecodeError:
                             await _send_safe({"eventKind": "error", "message": "Invalid JSON control frame."})
                             continue

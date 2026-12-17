@@ -222,8 +222,7 @@ class SubprocessWebExtractionWorker:
 
             try:
                 while True:
-                    rc = proc.poll()
-                    if rc is not None:
+                    if proc.poll() is not None:
                         break
                     if cancel_event is not None and cancel_event.is_set():
                         self._kill_proc_group(proc)
@@ -232,7 +231,8 @@ class SubprocessWebExtractionWorker:
                         except subprocess.TimeoutExpired:
                             pass
                         raise WebExtractionError("CANCELLED", "extraction cancelled during execution", http_status=409)
-                    if time.monotonic() >= deadline:
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0.0:
                         self._kill_proc_group(proc)
                         try:
                             proc.wait(timeout=2.0)
@@ -244,7 +244,12 @@ class SubprocessWebExtractionWorker:
                             http_status=504,
                             retryable=True,
                         )
-                    time.sleep(0.015)
+                    wait_slice = min(0.05, remaining) if cancel_event is not None else remaining
+                    try:
+                        proc.wait(timeout=wait_slice)
+                        break
+                    except subprocess.TimeoutExpired:
+                        continue
             finally:
                 if proc.poll() is None:
                     self._kill_proc_group(proc)

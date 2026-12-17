@@ -39,6 +39,19 @@ _PDF_ACTIVE_RE = re.compile(
     rb"/(?:Encrypt|JavaScript|JS|Launch|OpenAction|AA|EmbeddedFile|EmbeddedFiles|RichMedia|XFA)\b"
 )
 _PDF_OBJ_RE = re.compile(rb"(\d+)\s+(\d+)\s+obj\b(.*?)\bendobj", re.S)
+_PDF_STREAM_RE = re.compile(rb"(<<.*?>>)\s*stream\r?\n(.*?)\r?\n?endstream", re.S)
+_PDF_BFCHAR_RE = re.compile(rb"beginbfchar(.*?)endbfchar", re.S)
+_PDF_CMAP_PAIR_RE = re.compile(rb"<([0-9A-Fa-f]+)>\s*<([0-9A-Fa-f]+)>")
+_PDF_CID_FONT_RE = re.compile(rb"/Name\s*(/F\d+).*?/Encoding\s*/(?:UniJIS-UCS2-H|Identity-H)", re.S)
+_PDF_PAGES_RE = re.compile(rb"/Type\s*/Pages\b")
+_PDF_PAGE_RE = re.compile(rb"/Type\s*/Page(?![sA-Za-z])")
+_PDF_KIDS_RE = re.compile(rb"/Kids\s*\[(.*?)\]", re.S)
+_PDF_OBJ_REF_RE = re.compile(rb"(\d+)\s+\d+\s+R")
+_PDF_CONTENTS_ARR_RE = re.compile(rb"/Contents\s*\[(.*?)\]", re.S)
+_PDF_CONTENTS_ONE_RE = re.compile(rb"/Contents\s+(\d+)\s+\d+\s+R")
+_PDF_FONT_RE = re.compile(rb"(/F\d+)\b")
+_PDF_WS_RE = re.compile(rb"\s+")
+_PDF_HEX_RE = re.compile(rb"[0-9A-Fa-f]+")
 
 
 @dataclass(frozen=True, slots=True)
@@ -525,40 +538,37 @@ def _extract_pdf_page_texts_raw(raw_bytes: bytes) -> list[str]:
     # Parse ToUnicode CMaps if present
     cmap: dict[int, str] = {}
     for body in objects.values():
-        sm = re.search(rb"(<<.*?>>)\s*stream\r?\n(.*?)\r?\n?endstream", body, re.S)
+        sm = _PDF_STREAM_RE.search(body)
         if sm is None:
             continue
         decoded = _decode_pdf_stream_body(sm.group(1), sm.group(2))
         if b"begincmap" not in decoded:
             continue
-        for sec in re.finditer(rb"beginbfchar(.*?)endbfchar", decoded, re.S):
-            for cm in re.finditer(rb"<([0-9A-Fa-f]+)>\s*<([0-9A-Fa-f]+)>", sec.group(1)):
+        for sec in _PDF_BFCHAR_RE.finditer(decoded):
+            for cm in _PDF_CMAP_PAIR_RE.finditer(sec.group(1)):
                 cid = int(cm.group(1), 16)
                 cmap[cid] = bytes.fromhex(cm.group(2).decode("ascii")).decode("utf-16-be", errors="ignore")
 
-    cid_fonts = {
-        m.group(1)
-        for m in re.finditer(rb"/Name\s*(/F\d+).*?/Encoding\s*/(?:UniJIS-UCS2-H|Identity-H)", raw_bytes, re.S)
-    }
+    cid_fonts = {m.group(1) for m in _PDF_CID_FONT_RE.finditer(raw_bytes)}
 
     # Resolve ordered pages via /Type /Pages tree or /Type /Page objects in id order.
     page_bodies: list[bytes] = []
-    pages_roots = [b for b in objects.values() if re.search(rb"/Type\s*/Pages\b", b)]
+    pages_roots = [b for b in objects.values() if _PDF_PAGES_RE.search(b)]
     visited_pages: set[int] = set()
 
     def _collect_kids(node_body: bytes) -> None:
-        kids_m = re.search(rb"/Kids\s*\[(.*?)\]", node_body, re.S)
+        kids_m = _PDF_KIDS_RE.search(node_body)
         if kids_m is None:
             return
-        for ref_m in re.finditer(rb"(\d+)\s+\d+\s+R", kids_m.group(1)):
+        for ref_m in _PDF_OBJ_REF_RE.finditer(kids_m.group(1)):
             kid_id = int(ref_m.group(1))
             if kid_id in visited_pages or kid_id not in objects:
                 continue
             visited_pages.add(kid_id)
             kid_body = objects[kid_id]
-            if re.search(rb"/Type\s*/Pages\b", kid_body):
+            if _PDF_PAGES_RE.search(kid_body):
                 _collect_kids(kid_body)
-            elif re.search(rb"/Type\s*/Page(?![sA-Za-z])", kid_body):
+            elif _PDF_PAGE_RE.search(kid_body):
                 page_bodies.append(kid_body)
 
     if pages_roots:
@@ -570,7 +580,7 @@ def _extract_pdf_page_texts_raw(raw_bytes: bytes) -> list[str]:
     if not page_bodies:
         for obj_id in sorted(objects):
             body = objects[obj_id]
-            if re.search(rb"/Type\s*/Page(?![sA-Za-z])", body):
+            if _PDF_PAGE_RE.search(body):
                 page_bodies.append(body)
 
     def _decode_bytes_text(raw_t: bytes, is_cid: bool) -> str:
@@ -578,9 +588,9 @@ def _extract_pdf_page_texts_raw(raw_bytes: bytes) -> list[str]:
             return ""
         if cmap and len(raw_t) % 2 == 0:
             mapped = [
-                cmap[int.from_bytes(raw_t[i : i + 2], "big")]
+                mapped_ch
                 for i in range(0, len(raw_t), 2)
-                if int.from_bytes(raw_t[i : i + 2], "big") in cmap
+                if (mapped_ch := cmap.get(int.from_bytes(raw_t[i : i + 2], "big"))) is not None
             ]
             if mapped:
                 return "".join(mapped)
@@ -595,11 +605,11 @@ def _extract_pdf_page_texts_raw(raw_bytes: bytes) -> list[str]:
     page_texts: list[str] = []
     for pbody in page_bodies:
         content_ids: list[int] = []
-        arr_m = re.search(rb"/Contents\s*\[(.*?)\]", pbody, re.S)
+        arr_m = _PDF_CONTENTS_ARR_RE.search(pbody)
         if arr_m is not None:
-            content_ids = [int(x.group(1)) for x in re.finditer(rb"(\d+)\s+\d+\s+R", arr_m.group(1))]
+            content_ids = [int(x.group(1)) for x in _PDF_OBJ_REF_RE.finditer(arr_m.group(1))]
         else:
-            one_m = re.search(rb"/Contents\s+(\d+)\s+\d+\s+R", pbody)
+            one_m = _PDF_CONTENTS_ONE_RE.search(pbody)
             if one_m is not None:
                 content_ids = [int(one_m.group(1))]
         chunks: list[str] = []
@@ -607,7 +617,7 @@ def _extract_pdf_page_texts_raw(raw_bytes: bytes) -> list[str]:
             cobj = objects.get(cid)
             if cobj is None:
                 continue
-            sm = re.search(rb"(<<.*?>>)\s*stream\r?\n(.*?)\r?\n?endstream", cobj, re.S)
+            sm = _PDF_STREAM_RE.search(cobj)
             if sm is None:
                 continue
             stream_bytes = _decode_pdf_stream_body(sm.group(1), sm.group(2))
@@ -618,7 +628,7 @@ def _extract_pdf_page_texts_raw(raw_bytes: bytes) -> list[str]:
             n = len(stream_bytes)
             while i < n:
                 if stream_bytes[i : i + 2] == b"/F":
-                    fm = re.match(rb"(/F\d+)\b", stream_bytes[i:])
+                    fm = _PDF_FONT_RE.match(stream_bytes, i)
                     if fm:
                         is_cid = fm.group(1) in cid_fonts or bool(cid_fonts)
                         i += len(fm.group(1))
@@ -652,8 +662,8 @@ def _extract_pdf_page_texts_raw(raw_bytes: bytes) -> list[str]:
                 if stream_bytes[i] == 0x3C and stream_bytes[i : i + 2] != b"<<":
                     end = stream_bytes.find(b">", i + 1)
                     if end != -1:
-                        hex_body = re.sub(rb"\s+", b"", stream_bytes[i + 1 : end])
-                        if hex_body and re.fullmatch(rb"[0-9A-Fa-f]+", hex_body):
+                        hex_body = _PDF_WS_RE.sub(b"", stream_bytes[i + 1 : end])
+                        if hex_body and _PDF_HEX_RE.fullmatch(hex_body):
                             if len(hex_body) % 2 == 1:
                                 hex_body += b"0"
                             txt = _decode_bytes_text(bytes.fromhex(hex_body.decode("ascii")), is_cid)
