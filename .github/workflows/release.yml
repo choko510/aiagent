@@ -237,31 +237,58 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-      - name: Build & Push GHCR images
+      - name: Compute image tags & OCI metadata
+        id: img
         run: |
-          EXTRA_ARGS=""
-          if [[ "${{ needs.meta.outputs.with_asr }}" == "true" ]]; then
-            EXTRA_ARGS="--with-asr"
-          fi
-          sh deploy/docker/build.sh \
-            --prefix ghcr.io/choko510/aiagent \
-            --tag "${{ needs.meta.outputs.docker_tag }}" \
-            --platform linux/amd64,linux/arm64 \
-            ${EXTRA_ARGS} \
-            --push
-      - name: Tag & Push latest (stable release only)
-        if: ${{ needs.meta.outputs.is_prerelease != 'true' }}
-        run: |
-          EXTRA_ARGS=""
-          if [[ "${{ needs.meta.outputs.with_asr }}" == "true" ]]; then
-            EXTRA_ARGS="--with-asr"
-          fi
-          sh deploy/docker/build.sh \
-            --prefix ghcr.io/choko510/aiagent \
-            --tag latest \
-            --platform linux/amd64,linux/arm64 \
-            ${EXTRA_ARGS} \
-            --push
+          REV="$(git rev-parse --short HEAD 2>/dev/null || echo dev)"
+          CREATED="$(date -u +"%Y-%m-%dT%H:%M:%SZ")"
+          {
+            echo "rev=${REV}"
+            echo "created=${CREATED}"
+            echo "tags<<EOF"
+            echo "ghcr.io/choko510/aiagent:${{ needs.meta.outputs.docker_tag }}"
+            if [[ "${{ needs.meta.outputs.is_prerelease }}" != "true" ]]; then
+              echo "ghcr.io/choko510/aiagent:latest"
+            fi
+            echo "EOF"
+            echo "asr_tags<<EOF"
+            echo "ghcr.io/choko510/aiagent:asr-${{ needs.meta.outputs.docker_tag }}"
+            if [[ "${{ needs.meta.outputs.is_prerelease }}" != "true" ]]; then
+              echo "ghcr.io/choko510/aiagent:asr-latest"
+            fi
+            echo "EOF"
+          } >> "$GITHUB_OUTPUT"
+      - name: Build & Push unified GHCR image (ghcr.io/choko510/aiagent)
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: deploy/docker/Dockerfile
+          target: unified
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ steps.img.outputs.tags }}
+          build-args: |
+            OCI_REVISION=${{ steps.img.outputs.rev }}
+            OCI_CREATED=${{ steps.img.outputs.created }}
+            PACKAGES=aiagent-api aiagent-runtime aiagent-gateways aiagent-sentinel aiagent-core aiagent-sandbox aiagent-browser aiagent-memory aiagent-development aiagent-skills aiagent-automation aiagent-mcp-adapter aiagent-event-ingestion aiagent-connectors
+            INSTALL_BROWSER=auto
+          cache-from: type=gha,scope=release-unified
+          cache-to: type=gha,mode=max,scope=release-unified
+      - name: Build & Push optional ASR tag (same GHCR package)
+        if: ${{ needs.meta.outputs.with_asr == 'true' }}
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: deploy/docker/Dockerfile.asr
+          target: asr-runtime
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ steps.img.outputs.asr_tags }}
+          build-args: |
+            OCI_REVISION=${{ steps.img.outputs.rev }}
+            OCI_CREATED=${{ steps.img.outputs.created }}
+          cache-from: type=gha,scope=release-asr
+          cache-to: type=gha,mode=max,scope=release-asr
       - name: Package self-host deploy bundle
         run: |
           mkdir -p dist
@@ -318,9 +345,10 @@ jobs:
           [[ -z "${COMMITS}" ]] && COMMITS="- No new commits"
 
           cat <<EOF > release-body.md
-          ### Docker Images (GHCR)
+          ### Docker Image (GHCR — Single Unified Image)
           \`\`\`bash
-          AIAGENT_IMAGE_PREFIX=ghcr.io/choko510/aiagent TAG=${DOCKER_TAG} docker compose -f deploy/compose/compose.yaml pull
+          docker pull ghcr.io/choko510/aiagent:${DOCKER_TAG}
+          TAG=${DOCKER_TAG} docker compose -f deploy/compose/compose.yaml -f deploy/compose/compose.single-image.yaml up -d
           \`\`\`
 
           ### Notes

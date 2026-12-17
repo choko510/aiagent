@@ -76,14 +76,14 @@ USER 10001:10001
 
 # Multi-stage React-free Rust/WASM Web Client builder (R10 / CAMP-J R4 0097).
 # Built ONLY when targeting api-runtime (BuildKit skips this stage for runtime/gateways/sentinel/migrate).
-FROM ${RUST_IMAGE} AS rust-web-builder
+FROM --platform=$BUILDPLATFORM ${RUST_IMAGE} AS rust-web-builder
 ARG WASM_BINDGEN_VERSION=0.2.130
-ARG TARGETARCH
+ARG BUILDARCH
 RUN apt-get update && apt-get install -y --no-install-recommends \
       ca-certificates curl \
     && rm -rf /var/lib/apt/lists/* \
     && rustup target add wasm32-unknown-unknown \
-    && ARCH="${TARGETARCH:-$(dpkg --print-architecture)}" \
+    && ARCH="${BUILDARCH:-$(dpkg --print-architecture)}" \
     && if [ "${ARCH}" = "amd64" ]; then \
          WB_TARGET="x86_64-unknown-linux-musl"; \
          WB_SHA256="9687f3bb551b9f66f37ed32a40d7913a00f7962db653054e56857bc306c3227f"; \
@@ -112,4 +112,34 @@ USER root
 COPY --from=rust-web-builder --chown=10001:10001 /opt/aiagent/rust-web-dist /opt/aiagent/rust-web-dist
 RUN chmod -R a+rX /opt/aiagent/rust-web-dist
 ENV AIAGENT_RUST_WEB_DIST_DIR=/opt/aiagent/rust-web-dist
+USER 10001:10001
+
+# Single unified distribution image (ghcr.io/choko510/aiagent:<tag>).
+# Bundles all backend services, Rust/WASM web UI, Playwright/Chromium, OCR/fonts,
+# untrusted execution cell supervisor (uid 10002), and device-gateway into one image.
+FROM api-runtime AS unified
+LABEL org.opencontainers.image.title="aiagent-md"
+USER root
+RUN groupadd -g 10002 cell && useradd -u 10002 -g 10002 -M -s /usr/sbin/nologin cell
+COPY backend/device_gateway/__init__.py \
+     backend/device_gateway/agent_store.py \
+     backend/device_gateway/attestation.py \
+     backend/device_gateway/connections.py \
+     backend/device_gateway/gates.py \
+     backend/device_gateway/maintenance.py \
+     backend/device_gateway/pairing.py \
+     backend/device_gateway/pyproject.toml \
+     backend/device_gateway/registry.py \
+     backend/device_gateway/relay_rpc.py \
+     backend/device_gateway/server.py \
+     backend/device_gateway/wss.py \
+     /tmp/device_gateway/
+COPY backend/device_gateway/schemas /tmp/device_gateway/schemas
+RUN /opt/venv/bin/pip install --no-cache-dir PyNaCl==1.6.2 && \
+    (/opt/venv/bin/pip install --no-cache-dir --no-deps --no-build-isolation /tmp/device_gateway || \
+      (/opt/venv/bin/pip install --no-cache-dir setuptools wheel && \
+       /opt/venv/bin/pip install --no-cache-dir --no-deps --no-build-isolation /tmp/device_gateway && \
+       /opt/venv/bin/pip uninstall -y setuptools wheel)) && \
+    rm -rf /tmp/device_gateway && \
+    find /opt/venv -type d -name "__pycache__" -prune -exec rm -rf {} +
 USER 10001:10001

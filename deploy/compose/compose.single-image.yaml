@@ -1,0 +1,34 @@
+# Single-Image Compose Overlay (ghcr.io/choko510/aiagent:<tag>).
+# Runs all services from one pulled container image without local builds:
+#   docker pull ghcr.io/choko510/aiagent:latest
+#   docker compose -f deploy/compose/compose.yaml -f deploy/compose/compose.single-image.yaml up -d
+#
+# When also enabling Windows Device Gateway (--profile device), override its image with:
+#   docker compose -f deploy/compose/compose.yaml -f deploy/compose/compose.edge-l7.yaml \
+#     -f deploy/compose/compose.device-gateway.yaml -f deploy/compose/compose.single-image.yaml --profile device up -d
+
+services:
+  migrate:
+    image: ${AIAGENT_IMAGE:-ghcr.io/choko510/aiagent:${TAG:-latest}}
+  api:
+    image: ${AIAGENT_IMAGE:-ghcr.io/choko510/aiagent:${TAG:-latest}}
+  edge:
+    image: ${AIAGENT_IMAGE:-ghcr.io/choko510/aiagent:${TAG:-latest}}
+  relay:
+    image: ${AIAGENT_IMAGE:-ghcr.io/choko510/aiagent:${TAG:-latest}}
+  runtime:
+    image: ${AIAGENT_IMAGE:-ghcr.io/choko510/aiagent:${TAG:-latest}}
+  model-gateway:
+    image: ${AIAGENT_IMAGE:-ghcr.io/choko510/aiagent:${TAG:-latest}}
+  tool-gateway:
+    image: ${AIAGENT_IMAGE:-ghcr.io/choko510/aiagent:${TAG:-latest}}
+  sentinel:
+    image: ${AIAGENT_IMAGE:-ghcr.io/choko510/aiagent:${TAG:-latest}}
+  cell:
+    image: ${AIAGENT_IMAGE:-ghcr.io/choko510/aiagent:${TAG:-latest}}
+    user: "0:0"
+    command: ["python", "-m", "aiagent_sandbox.supervisor"]
+    environment:
+      AIAGENT_SANDBOX_CELL_UID: "10002"
+      AIAGENT_SANDBOX_REQUIRE_NETNS: "1"
+      AIAGENT_SANDBOX_ROOT: /var/lib/aiagent/cells
