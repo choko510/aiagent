@@ -11,7 +11,6 @@ from __future__ import annotations
 import asyncio
 import base64
 import contextlib
-import copy
 import hashlib
 import inspect
 import json
@@ -27,6 +26,7 @@ from pathlib import Path
 from typing import Any
 
 from aiagent_core.rpc import Endpoint, RpcServer, parse_keys
+from aiagent_domain.canonical import fast_clone
 from aiagent_domain.rpcwire import RpcError
 
 from aiagent_multimodal.asr.admission import AsrAdmissionController
@@ -565,11 +565,11 @@ class AsrWorkerRuntime:
                 "tenant_id": entry.tenant_id,
                 "user_id": entry.user_id,
                 "state": entry.state.value,
-                "progress": copy.deepcopy(entry.progress),
+                "progress": fast_clone(entry.progress),
                 "retryable": entry.retryable,
                 "interrupted": entry.interrupted,
-                "error": copy.deepcopy(entry.error),
-                "result": copy.deepcopy(entry.result),
+                "error": fast_clone(entry.error),
+                "result": fast_clone(entry.result),
                 "created_at": entry.created_wall_at,
                 "updated_at": entry.updated_wall_at,
                 "worker_boot_id": self._worker_boot_id,
@@ -853,7 +853,7 @@ class AsrWorkerRuntime:
             old_config = self._config
             old_enabled = self._enabled
             self._config_state = ConfigGenerationState.APPLYING
-            candidate = copy.deepcopy(old_config)
+            candidate = fast_clone(old_config)
             new_enabled = old_enabled
 
         async def _rollback_config() -> None:
@@ -1455,7 +1455,7 @@ class AsrWorkerRuntime:
                 "state": entry.state.value,
                 "is_terminal": entry.state.is_terminal,
                 "worker_pid": os.getpid(),
-                "progress": copy.deepcopy(entry.progress),
+                "progress": fast_clone(entry.progress),
                 "interrupted": entry.interrupted,
                 "retryable": entry.retryable,
                 "result": entry.result,

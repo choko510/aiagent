@@ -74,28 +74,30 @@ class _DsnPool:
             with psycopg.connect(self._dsn, autocommit=True, row_factory=dict_row, connect_timeout=5) as conn:
                 yield conn
             return
-        with self._lock:
-            if self._pool is None:
-                self._pool = _ConnectionPool(
-                    self._dsn,
-                    min_size=1,
-                    max_size=4,
-                    name=self._name,
-                    open=True,
-                    kwargs={"autocommit": True, "row_factory": dict_row, "connect_timeout": 5},
-                    max_idle=300.0,
-                    max_lifetime=3600.0,
-                    timeout=10.0,
-                )
-            pool = self._pool
+        pool = self._pool
+        if pool is None:
+            with self._lock:
+                if self._pool is None:
+                    self._pool = _ConnectionPool(
+                        self._dsn,
+                        min_size=1,
+                        max_size=4,
+                        name=self._name,
+                        open=True,
+                        kwargs={"autocommit": True, "row_factory": dict_row, "connect_timeout": 5},
+                        max_idle=300.0,
+                        max_lifetime=3600.0,
+                        timeout=10.0,
+                    )
+                pool = self._pool
         with pool.connection() as conn:
             yield conn
 
     def close(self) -> None:
         with self._lock:
-            if self._pool is not None:
-                self._pool.close()
-                self._pool = None
+            pool, self._pool = self._pool, None
+        if pool is not None:
+            pool.close()
 
 
 class AgentPostgresDeviceStore:

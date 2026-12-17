@@ -22,6 +22,11 @@ from uuid import UUID
 
 from .contracts import IntelligenceError, Principal, RecordProvenance, SourceRecord, currency_exponent, ensure_utc
 
+_CSS_TOKEN_RE = re.compile(r"[a-z0-9_-]+")
+_ALNUM_TOKEN_RE = re.compile(r"[a-z0-9]+")
+_ASCII_TITLE_TOKEN_RE = re.compile(r"[A-Za-z0-9-]{2,}")
+_CJK_TITLE_TOKEN_RE = re.compile(r"[\u3040-\u30ff\u3400-\u9fff]{2,}")
+
 
 def _is_valid_uuid(value: str) -> bool:
     try:
@@ -124,7 +129,7 @@ def _is_offer_container(el: Any) -> bool:
         return True
     if el.get("data-offer") is not None or el.get("data-product") is not None or el.get("itemscope") is not None:
         return True
-    tokens = set(re.findall(r"[a-z0-9_-]+", f"{el.get('class') or ''} {el.get('id') or ''}".lower()))
+    tokens = set(_CSS_TOKEN_RE.findall(f"{el.get('class') or ''} {el.get('id') or ''}".lower()))
     return bool(tokens & _OFFER_CLASS_TOKENS)
 
 
@@ -132,7 +137,7 @@ def _is_noise_subtree(el: Any) -> bool:
     tag = str(getattr(el, "tag", "") or "").lower()
     if tag in {"aside", "script", "style", "noscript"}:
         return True
-    tokens = set(re.findall(r"[a-z0-9_-]+", f"{el.get('class') or ''} {el.get('id') or ''}".lower()))
+    tokens = set(_CSS_TOKEN_RE.findall(f"{el.get('class') or ''} {el.get('id') or ''}".lower()))
     return bool(tokens & _AD_OR_NOISE_TOKENS)
 
 
@@ -305,10 +310,10 @@ def _verify_wex_record_claims(
         return False
     sid_tokens = [
         tok
-        for tok in re.findall(r"[a-z0-9]+", rec_sid.lower())
+        for tok in _ALNUM_TOKEN_RE.findall(rec_sid.lower())
         if tok not in {"com", "jp", "net", "org", "test", "www", "http", "https"}
     ]
-    url_tokens = set(re.findall(r"[a-z0-9]+", stored.artifact.base_url.lower()))
+    url_tokens = set(_ALNUM_TOKEN_RE.findall(stored.artifact.base_url.lower()))
     if sid_tokens and not all(tok in url_tokens for tok in sid_tokens):
         return False
 
@@ -497,8 +502,8 @@ def _verify_wex_record_claims(
 
     title_raw = str(scoped.get("title") or "").strip()
     if title_raw:
-        ascii_tokens = [tok.lower() for tok in re.findall(r"[A-Za-z0-9-]{2,}", title_raw) if len(tok) >= 2]
-        cjk_tokens = re.findall(r"[\u3040-\u30ff\u3400-\u9fff]{2,}", title_raw)
+        ascii_tokens = [tok.lower() for tok in _ASCII_TITLE_TOKEN_RE.findall(title_raw) if len(tok) >= 2]
+        cjk_tokens = _CJK_TITLE_TOKEN_RE.findall(title_raw)
         if not ascii_tokens and not cjk_tokens:
             if title_raw.lower() not in scope_low:
                 return False

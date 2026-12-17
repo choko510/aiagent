@@ -9,7 +9,9 @@ fallback, budget, privacy gating and the response checkpoint. Credentials are in
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
+import http.cookiejar
 import ipaddress
 import json
 import math
@@ -17,7 +19,9 @@ import os
 import re
 import ssl
 import uuid
+import weakref
 from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from typing import Any
 from urllib.parse import urlsplit, urlunsplit
@@ -960,7 +964,71 @@ class FakeModelProvider:
 
 
 # ------------------------------------------------------------------------------------------------ Anthropic
-class AnthropicProvider:
+class _DiscardCookiePolicy(http.cookiejar.DefaultCookiePolicy):
+    """Cookie policy that never stores or sends cookies, keeping pooled AsyncClients strictly stateless."""
+
+    def set_ok(self, cookie: Any, request: Any) -> bool:
+        del cookie, request
+        return False
+
+    def return_ok(self, cookie: Any, request: Any) -> bool:
+        del cookie, request
+        return False
+
+
+def _stateless_cookie_jar() -> http.cookiejar.CookieJar:
+    return http.cookiejar.CookieJar(policy=_DiscardCookiePolicy())
+
+
+class _PooledHttpClientMixin:
+    """Reuses a loop-bound keep-alive `httpx.AsyncClient` across requests to avoid per-call TLS handshakes."""
+
+    proxy: str | None
+    proxy_token: Secret | None
+    timeout_s: float
+    verify: bool | ssl.SSLContext
+
+    @asynccontextmanager
+    async def _client(self, *, timeout_s: float | None = None) -> AsyncIterator[httpx.AsyncClient]:
+        eff_timeout = self.timeout_s if timeout_s is None else timeout_s
+        if _egress_http_client is not _ORIG_EGRESS_HTTP_CLIENT:
+            async with _egress_http_client(self.proxy, self.proxy_token, eff_timeout, self.verify) as cli:
+                yield cli
+            return
+        loop = asyncio.get_running_loop()
+        pool_map: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, httpx.AsyncClient] | None = getattr(
+            self, "_pooled_clients", None
+        )
+        if pool_map is None:
+            pool_map = weakref.WeakKeyDictionary()
+            self._pooled_clients = pool_map
+        pooled_cli: httpx.AsyncClient | None = pool_map.get(loop)
+        if pooled_cli is None or pooled_cli.is_closed:
+            stale_clients = [cli for lp, cli in list(pool_map.items()) if lp is not loop]
+            for lp in [lp for lp in list(pool_map.keys()) if lp is not loop]:
+                pool_map.pop(lp, None)
+            for stale_cli in stale_clients:
+                if not stale_cli.is_closed:
+                    try:
+                        await stale_cli.aclose()
+                    except Exception:
+                        pass
+            pooled_cli = _egress_http_client(self.proxy, self.proxy_token, self.timeout_s, self.verify)
+            pool_map[loop] = pooled_cli
+        yield pooled_cli
+
+    async def aclose(self) -> None:
+        pool_map = getattr(self, "_pooled_clients", None)
+        if not pool_map:
+            return
+        clients = list(pool_map.values())
+        pool_map.clear()
+        for cli in clients:
+            if not cli.is_closed:
+                await cli.aclose()
+
+
+class AnthropicProvider(_PooledHttpClientMixin):
     """Anthropic Messages API (streaming). The key comes from the gateway's secret file only; HTTP goes through the
     Trusted Egress proxy (`proxy`), never directly. Not exercised in CI (no credential)."""
 
@@ -987,11 +1055,6 @@ class AnthropicProvider:
         self.max_context_chars = max_context_chars
         self.max_output_tokens = max_output_tokens
         self.url = validate_provider_endpoint(url or self.URL, external_recipient=external_recipient)
-
-    def _client(self, *, timeout_s: float | None = None) -> httpx.AsyncClient:
-        return _egress_http_client(
-            self.proxy, self.proxy_token, self.timeout_s if timeout_s is None else timeout_s, self.verify
-        )
 
     def capability(self, model: str) -> Capability:
         del model
@@ -1020,8 +1083,9 @@ class AnthropicProvider:
         models_url = _derive_models_url(self.url, "/v1/models")
         headers = {"x-api-key": self.key.reveal(), "anthropic-version": "2023-06-01"}
         try:
-            async with self._client(timeout_s=min(self.timeout_s, 10.0)) as client:
-                resp = await client.get(models_url, headers=headers)
+            list_timeout = min(self.timeout_s, 10.0)
+            async with self._client(timeout_s=list_timeout) as client:
+                resp = await client.get(models_url, headers=headers, timeout=list_timeout)
                 _raise_for_status(resp, unknown_on_5xx=False)
                 data = resp.json()
         except httpx.TransportError as exc:
@@ -1152,6 +1216,9 @@ class AnthropicProvider:
             raise ProviderError("INCOMPLETE_STREAM", False)
 
 
+_HTTP_POOL_LIMITS = httpx.Limits(max_connections=32, max_keepalive_connections=16, keepalive_expiry=60.0)
+
+
 def _egress_http_client(
     proxy_url: str | None,
     proxy_token: Secret | None,
@@ -1164,7 +1231,18 @@ def _egress_http_client(
         proxy = httpx.Proxy(proxy_url, headers={"Proxy-Authorization": f"Aiagent model_gateway:{tok}"})
     # Never follow HTTP redirects automatically: Sentinel pins destinations and
     # redirects could leak provider API keys to unintended hosts.
-    return httpx.AsyncClient(proxy=proxy, timeout=timeout_s, trust_env=False, verify=verify, follow_redirects=False)
+    return httpx.AsyncClient(
+        proxy=proxy,
+        timeout=timeout_s,
+        trust_env=False,
+        verify=verify,
+        follow_redirects=False,
+        cookies=_stateless_cookie_jar(),
+        limits=_HTTP_POOL_LIMITS,
+    )
+
+
+_ORIG_EGRESS_HTTP_CLIENT = _egress_http_client
 
 
 def _raise_for_status(resp: httpx.Response, *, unknown_on_5xx: bool) -> None:
@@ -1178,7 +1256,7 @@ def _raise_for_status(resp: httpx.Response, *, unknown_on_5xx: bool) -> None:
 
 
 # ------------------------------------------------------------------------------------------------ OpenAI / Compatible
-class OpenAIProvider:
+class OpenAIProvider(_PooledHttpClientMixin):
     """OpenAI Chat Completions & OpenAI-compatible (OpenRouter/DeepSeek/Ollama/vLLM) streaming provider."""
 
     URL = "https://api.openai.com/v1/chat/completions"
@@ -1218,11 +1296,6 @@ class OpenAIProvider:
         }
         self.supports_tools = supports_tools
 
-    def _client(self, *, timeout_s: float | None = None) -> httpx.AsyncClient:
-        return _egress_http_client(
-            self.proxy, self.proxy_token, self.timeout_s if timeout_s is None else timeout_s, self.verify
-        )
-
     def capability(self, model: str) -> Capability:
         # OpenAI reasoning models (o-series and GPT-5+) reject `max_tokens` and require `max_completion_tokens`.
         norm = model.strip().lower()
@@ -1256,8 +1329,9 @@ class OpenAIProvider:
         if self.key is not None:
             headers["authorization"] = "Bearer " + self.key.reveal()
         try:
-            async with self._client(timeout_s=min(self.timeout_s, 10.0)) as client:
-                resp = await client.get(models_url, headers=headers)
+            list_timeout = min(self.timeout_s, 10.0)
+            async with self._client(timeout_s=list_timeout) as client:
+                resp = await client.get(models_url, headers=headers, timeout=list_timeout)
                 _raise_for_status(resp, unknown_on_5xx=False)
                 data = resp.json()
         except httpx.TransportError as exc:
@@ -1438,7 +1512,7 @@ class OpenAIProvider:
 
 
 # ------------------------------------------------------------------------------------------------ Gemini
-class GeminiProvider:
+class GeminiProvider(_PooledHttpClientMixin):
     """Google Gemini `:streamGenerateContent?alt=sse` streaming provider (header API key, never URL query)."""
 
     URL_TEMPLATE = "https://generativelanguage.googleapis.com/v1beta/models/{model}:streamGenerateContent?alt=sse"
@@ -1472,11 +1546,6 @@ class GeminiProvider:
         self.timeout_s = timeout_s
         self.verify = verify
 
-    def _client(self, *, timeout_s: float | None = None) -> httpx.AsyncClient:
-        return _egress_http_client(
-            self.proxy, self.proxy_token, self.timeout_s if timeout_s is None else timeout_s, self.verify
-        )
-
     def capability(self, model: str) -> Capability:
         norm = model.strip().lower()
         supports_reasoning = "2.5" in norm or "thinking" in norm
@@ -1508,8 +1577,9 @@ class GeminiProvider:
         models_url = urlunsplit((parts.scheme, parts.netloc, base_path, "", ""))
         headers = {"x-goog-api-key": self.key.reveal()}
         try:
-            async with self._client(timeout_s=min(self.timeout_s, 10.0)) as client:
-                resp = await client.get(models_url, headers=headers)
+            list_timeout = min(self.timeout_s, 10.0)
+            async with self._client(timeout_s=list_timeout) as client:
+                resp = await client.get(models_url, headers=headers, timeout=list_timeout)
                 _raise_for_status(resp, unknown_on_5xx=False)
                 data = resp.json()
         except httpx.TransportError as exc:

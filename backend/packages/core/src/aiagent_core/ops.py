@@ -3654,8 +3654,10 @@ def _logical_restore_db(target_dsn: str, dump_file: Path) -> None:
                 col_idents,
                 placeholders,
             )
-            for row in rows:
-                c.execute(stmt, [_decode_cell(v, col_types.get(col, "")) for col, v in zip(cols, row, strict=True)])
+            col_type_list = [col_types.get(col, "") for col in cols]
+            decoded_rows = [[_decode_cell(v, ct) for ct, v in zip(col_type_list, row, strict=True)] for row in rows]
+            with c.cursor() as cur:
+                cur.executemany(stmt, decoded_rows)
         for s_fq, pair in sequences.items():
             ss, sn = s_fq.split(".", 1)
             last_val, is_called = int(pair[0]), bool(pair[1])

@@ -1424,7 +1424,7 @@ def main_tool() -> None:
             config.env_int("AIAGENT_HEALTH_PORT", 0) or None,
             background_tasks=[idle_cleanup_task],
             governor=gov,
-            on_close=gw.close,
+            on_close=gw.aclose,
         )
     )
 

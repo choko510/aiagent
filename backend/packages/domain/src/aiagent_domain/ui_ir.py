@@ -13,7 +13,6 @@ Implements the provisional v1 declarative UI validation & streaming invariants:
 
 from __future__ import annotations
 
-import copy
 import json
 import math
 import re
@@ -22,6 +21,8 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import Any, TypeGuard
+
+from aiagent_domain.canonical import fast_clone
 
 SCHEMA_VERSION = 1
 CATALOG_ID = "aiagent.basic.v1"
@@ -966,7 +967,7 @@ def _validate_surface_mapping(obj: Mapping[str, Any]) -> dict[str, Any]:
                 sub_visiting.add(nid)
                 raise _RejectError(RejectCode.UNREACHABLE_NODE, f"unreachable node '{nid}'")
 
-    return copy.deepcopy(dict(obj))
+    return fast_clone(dict(obj))
 
 
 def validate_surface(raw_or_obj: str | bytes | Mapping[str, Any]) -> ValidationResult:
@@ -1187,7 +1188,7 @@ def _validate_theme_mapping(obj: Mapping[str, Any]) -> dict[str, Any]:
     ):
         raise _RejectError(RejectCode.THEME_INVALID_MANIFEST, "opacity.disabled must be 0.35..0.85")
 
-    return copy.deepcopy(dict(obj))
+    return fast_clone(dict(obj))
 
 
 def validate_theme(raw_or_obj: str | bytes | Mapping[str, Any]) -> ValidationResult:
@@ -1239,7 +1240,7 @@ def _validate_action_intent_mapping(obj: Mapping[str, Any]) -> dict[str, Any]:
     if not isinstance(payload, Mapping):
         raise _RejectError(RejectCode.INVALID_ACTION_INTENT, "payload must be an object")
 
-    return copy.deepcopy(dict(obj))
+    return fast_clone(dict(obj))
 
 
 def validate_action_intent(raw_or_obj: str | bytes | Mapping[str, Any]) -> ValidationResult:
@@ -1287,7 +1288,7 @@ class StreamApplyResult:
 
 
 def _apply_patch_ops(base_surface: dict[str, Any], ops: list[Any], new_revision: int) -> dict[str, Any]:
-    candidate = copy.deepcopy(base_surface)
+    candidate = fast_clone(base_surface)
     candidate["revision"] = new_revision
     nodes: list[dict[str, Any]] = list(candidate.get("nodes", []))
     node_index = {n["id"]: idx for idx, n in enumerate(nodes) if isinstance(n, dict) and isinstance(n.get("id"), str)}
@@ -1300,7 +1301,7 @@ def _apply_patch_ops(base_surface: dict[str, Any], ops: list[Any], new_revision:
             dm = raw_op.get("dataModel")
             if not isinstance(dm, Mapping):
                 raise _RejectError(RejectCode.INVALID_STREAM_PATCH, "replace_data_model requires object dataModel")
-            candidate["dataModel"] = copy.deepcopy(dict(dm))
+            candidate["dataModel"] = fast_clone(dict(dm))
         elif op == "set_fallback_text":
             ft = raw_op.get("fallbackText")
             if not isinstance(ft, str) or not ft:
@@ -1313,7 +1314,7 @@ def _apply_patch_ops(base_surface: dict[str, Any], ops: list[Any], new_revision:
                 raise _RejectError(RejectCode.INVALID_STREAM_PATCH, "update_node_props requires valid nodeId and props")
             target_node = dict(nodes[node_index[nid]])
             merged_props = dict(target_node.get("props") or {})
-            merged_props.update(copy.deepcopy(dict(props_patch)))
+            merged_props.update(fast_clone(dict(props_patch)))
             target_node["props"] = merged_props
             nodes[node_index[nid]] = target_node
         elif op == "replace_node":
@@ -1323,17 +1324,17 @@ def _apply_patch_ops(base_surface: dict[str, Any], ops: list[Any], new_revision:
             nid = new_node["id"]
             if nid not in node_index:
                 raise _RejectError(RejectCode.INVALID_STREAM_PATCH, f"replace_node target missing: {nid}")
-            nodes[node_index[nid]] = copy.deepcopy(dict(new_node))
+            nodes[node_index[nid]] = fast_clone(dict(new_node))
         elif op == "upsert_node":
             new_node = raw_op.get("node")
             if not isinstance(new_node, Mapping) or not isinstance(new_node.get("id"), str):
                 raise _RejectError(RejectCode.INVALID_STREAM_PATCH, "upsert_node requires node with id")
             nid = new_node["id"]
             if nid in node_index:
-                nodes[node_index[nid]] = copy.deepcopy(dict(new_node))
+                nodes[node_index[nid]] = fast_clone(dict(new_node))
             else:
                 node_index[nid] = len(nodes)
-                nodes.append(copy.deepcopy(dict(new_node)))
+                nodes.append(fast_clone(dict(new_node)))
         elif op == "remove_node":
             nid = raw_op.get("nodeId")
             if not isinstance(nid, str) or nid not in node_index:
@@ -1385,7 +1386,7 @@ class SurfaceUpdateQueue:
         st = self.surfaces.get(surface_id)
         if st is None or st.last_valid_surface is None:
             return None
-        return copy.deepcopy(st.last_valid_surface)
+        return fast_clone(st.last_valid_surface)
 
     def apply_frame(self, frame: Mapping[str, Any]) -> StreamApplyResult:
         """Apply a snapshot or patch frame immediately with full monotonic/semantic validation."""
@@ -1652,9 +1653,7 @@ class SurfaceUpdateQueue:
         if len(self._queue) >= self.max_queued_updates:
             return False, RejectCode.QUEUE_OVERFLOW
 
-        self._queue.append(
-            _QueuedFrame(surface_id=surface_id, seq=seq, kind=str(kind), frame=copy.deepcopy(dict(frame)))
-        )
+        self._queue.append(_QueuedFrame(surface_id=surface_id, seq=seq, kind=str(kind), frame=fast_clone(dict(frame))))
         return True, None
 
     def drain(self, now_ms: int) -> list[StreamApplyResult]:

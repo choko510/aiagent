@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import contextvars
 import os
+import threading
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Annotated, Any
@@ -30,15 +31,6 @@ from aiagent_domain.tools import (
     SKILLS_DIR,
     TOOLS,
     packaged_nihongo_lite,
-)
-from deepagents import create_deep_agent
-from deepagents.backends import CompositeBackend, FilesystemBackend, StateBackend
-from deepagents.middleware.filesystem import FilesystemMiddleware
-from deepagents.middleware.summarization import create_summarization_middleware
-from deepagents.profiles.harness.harness_profiles import (
-    GeneralPurposeSubagentProfile,
-    HarnessProfile,
-    register_harness_profile,
 )
 from langchain.agents.middleware import AgentMiddleware
 from langchain_core.callbacks import AsyncCallbackManagerForLLMRun
@@ -72,11 +64,30 @@ SYSTEM_PROMPT = (
     f"\n\n{NIHONGO_AUTHORITY_BOUNDARY}"
 )
 
-# DeepAgents adds a general-purpose subagent that inherits every main-agent tool unless the harness profile resolved
-# for the model disables it. Profiles are keyed by provider; ours is the model class name.
-register_harness_profile(
-    "gatewaychatmodel", HarnessProfile(general_purpose_subagent=GeneralPurposeSubagentProfile(enabled=False))
-)
+_DEEPAGENTS_PROFILE_REGISTERED = False
+_DEEPAGENTS_PROFILE_LOCK = threading.Lock()
+
+
+def _ensure_deepagents_profile() -> None:
+    """Register DeepAgents harness profile lazily on first graph build to cut worker startup time/RSS."""
+    global _DEEPAGENTS_PROFILE_REGISTERED
+    if _DEEPAGENTS_PROFILE_REGISTERED:
+        return
+    with _DEEPAGENTS_PROFILE_LOCK:
+        if _DEEPAGENTS_PROFILE_REGISTERED:
+            return
+        from deepagents.profiles.harness.harness_profiles import (
+            GeneralPurposeSubagentProfile,
+            HarnessProfile,
+            register_harness_profile,
+        )
+
+        # DeepAgents adds a general-purpose subagent that inherits every main-agent tool unless the harness profile
+        # resolved for the model disables it. Profiles are keyed by provider; ours is the model class name.
+        register_harness_profile(
+            "gatewaychatmodel", HarnessProfile(general_purpose_subagent=GeneralPurposeSubagentProfile(enabled=False))
+        )
+        _DEEPAGENTS_PROFILE_REGISTERED = True
 
 
 def fault(point: str) -> None:
@@ -2282,6 +2293,8 @@ def _summarizer(stream: str) -> Callable[[list[BaseMessage]], Any]:
 
 
 def _fs_backend() -> Any:
+    from deepagents.backends import CompositeBackend, FilesystemBackend, StateBackend
+
     routes: dict[str, Any] = {}
     if SKILLS_DIR.is_dir():
         routes["/skills/"] = FilesystemBackend(root_dir=str(SKILLS_DIR), virtual_mode=True)
@@ -2298,6 +2311,11 @@ def build_graph(
     extra_system_prompt: str = "",
     allowed_tools: frozenset[str] | None = None,
 ) -> Any:
+    _ensure_deepagents_profile()
+    from deepagents import create_deep_agent
+    from deepagents.middleware.filesystem import FilesystemMiddleware
+    from deepagents.middleware.summarization import create_summarization_middleware
+
     model_profile = {"max_input_tokens": max_input_tokens}
     model = GatewayChatModel(gw_stream="main", profile=model_profile)
     backend = _fs_backend()

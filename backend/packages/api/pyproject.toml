@@ -3,7 +3,7 @@ name = "aiagent-api"
 version = "0.3.0"
 description = "FastAPI public API"
 requires-python = ">=3.12,<3.14"
-dependencies = ["aiagent-core", "aiagent-automation", "aiagent-connectors", "aiagent-development", "aiagent-event-ingestion", "aiagent-intelligence", "aiagent-skills", "aiagent-multimodal", "aiagent-web-extraction", "aiagent-artifact-generation", "fastapi>=0.120", "uvicorn>=0.38", "websockets>=14.0"]
+dependencies = ["aiagent-core", "aiagent-automation", "aiagent-connectors", "aiagent-development", "aiagent-event-ingestion", "aiagent-intelligence", "aiagent-skills", "aiagent-multimodal", "aiagent-web-extraction", "aiagent-artifact-generation", "fastapi>=0.120", "uvicorn>=0.38", "httptools>=0.6.4", "uvloop>=0.21.0; sys_platform != 'win32'", "websockets>=14.0"]
 
 [build-system]
 requires = ["uv_build>=0.9,<0.13"]

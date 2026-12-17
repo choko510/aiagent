@@ -26,6 +26,7 @@ import time
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
+from functools import lru_cache
 from pathlib import Path
 
 from . import docker_attestation
@@ -951,12 +952,10 @@ def public_origin(env: Mapping[str, str] | None = None) -> str | None:
     return f"{scheme}://{formatted_host}:{port}"
 
 
-def allowed_hosts(env: Mapping[str, str] | None = None) -> list[str]:
-    """Read optional `AIAGENT_ALLOWED_HOSTS` (comma-separated lowercase host or host:port entries)."""
-    e = env if env is not None else os.environ
-    raw = e.get("AIAGENT_ALLOWED_HOSTS", "").strip()
+@lru_cache(maxsize=32)
+def _parse_allowed_hosts_cached(raw: str) -> tuple[str, ...]:
     if not raw:
-        return []
+        return ()
     out: list[str] = []
     for item in raw.split(","):
         cleaned = item.strip().lower()
@@ -965,7 +964,13 @@ def allowed_hosts(env: Mapping[str, str] | None = None) -> list[str]:
         if cleaned == "*" or any(ch.isspace() or "/" in cleaned or "@" in cleaned for ch in cleaned):
             raise ConfigError(f"AIAGENT_ALLOWED_HOSTS contains invalid entry {cleaned!r}")
         out.append(cleaned)
-    return out
+    return tuple(out)
+
+
+def allowed_hosts(env: Mapping[str, str] | None = None) -> list[str]:
+    """Read optional `AIAGENT_ALLOWED_HOSTS` (comma-separated lowercase host or host:port entries)."""
+    e = env if env is not None else os.environ
+    return list(_parse_allowed_hosts_cached(e.get("AIAGENT_ALLOWED_HOSTS", "").strip()))
 
 
 def trusted_proxy_cidrs(env: Mapping[str, str] | None = None) -> list[str]:

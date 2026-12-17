@@ -8,7 +8,6 @@ migration or any third-party dependency.
 
 from __future__ import annotations
 
-import copy
 import json
 import os
 import threading
@@ -16,6 +15,8 @@ import time
 import uuid
 from pathlib import Path
 from typing import Any, Final
+
+from aiagent_domain.canonical import fast_clone
 
 _TERMINAL_STATES: Final[frozenset[str]] = frozenset({"completed", "failed", "cancelled", "expired"})
 _IN_FLIGHT_STATES: Final[frozenset[str]] = frozenset({"accepted", "preprocessing", "queued", "running", "cancelling"})
@@ -91,11 +92,11 @@ class AsrJobJournal:
             "tenant_id": str(entry.get("tenant_id") or ""),
             "user_id": str(entry.get("user_id") or ""),
             "state": str(entry.get("state") or "queued"),
-            "progress": copy.deepcopy(entry.get("progress")),
+            "progress": fast_clone(entry.get("progress")),
             "retryable": bool(entry.get("retryable", False)),
             "interrupted": bool(entry.get("interrupted", False)),
-            "error": copy.deepcopy(entry.get("error")),
-            "result": copy.deepcopy(entry.get("result")),
+            "error": fast_clone(entry.get("error")),
+            "result": fast_clone(entry.get("result")),
             "created_at": float(entry.get("created_at", now)),
             "updated_at": float(entry.get("updated_at", now)),
             "worker_boot_id": str(entry.get("worker_boot_id") or self._worker_boot_id),
@@ -154,13 +155,13 @@ class AsrJobJournal:
         """Return a copy of the stored journal entry for ``job_id``, or ``None``."""
         with self._lock:
             item = self._entries.get(job_id)
-            return copy.deepcopy(item) if item is not None else None
+            return fast_clone(item) if item is not None else None
 
     def list_jobs(self) -> list[dict[str, Any]]:
         """Return copies of all journaled job snapshots ordered by ``created_at``."""
         with self._lock:
             ordered = sorted(self._entries.values(), key=lambda item: float(item.get("created_at", 0.0)))
-            return [copy.deepcopy(item) for item in ordered]
+            return [fast_clone(item) for item in ordered]
 
     def reconcile_interrupted_jobs(self) -> list[dict[str, Any]]:
         """Mark in-flight jobs from prior worker boots as retryable ``WORKER_RESTARTED`` failures."""
@@ -180,7 +181,7 @@ class AsrJobJournal:
                         "retryable": True,
                     }
                     item["updated_at"] = now
-                    reconciled.append(copy.deepcopy(item))
+                    reconciled.append(fast_clone(item))
             if reconciled:
                 self._evict_terminal_locked()
                 self._persist_locked()

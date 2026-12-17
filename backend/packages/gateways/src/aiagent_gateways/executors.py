@@ -6,10 +6,13 @@ effect key (= idempotency key towards the remote side). It must classify failure
 
 from __future__ import annotations
 
+import asyncio
 import hmac
 import json
 import os
-from collections.abc import Mapping
+import weakref
+from collections.abc import AsyncIterator, Mapping
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from hashlib import sha256
 from typing import Any, Protocol, cast
@@ -119,9 +122,51 @@ class HttpMessageExecutor:
     def destination(self) -> Destination | None:
         return self._dest
 
-    def _client(self, permit: str | None) -> httpx.AsyncClient:
+    @asynccontextmanager
+    async def _client(self, permit: str | None) -> AsyncIterator[httpx.AsyncClient]:
+        from .providers import _stateless_cookie_jar
+
         del permit
-        return httpx.AsyncClient(proxy=None, timeout=self.timeout_s, trust_env=False)
+        loop = asyncio.get_running_loop()
+        pool_map: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, httpx.AsyncClient] | None = getattr(
+            self, "_pooled_clients", None
+        )
+        if pool_map is None:
+            pool_map = weakref.WeakKeyDictionary()
+            self._pooled_clients = pool_map
+        cli = pool_map.get(loop)
+        if cli is None or cli.is_closed:
+            stale_clients = [c for lp, c in list(pool_map.items()) if lp is not loop]
+            for lp in [lp for lp in list(pool_map.keys()) if lp is not loop]:
+                pool_map.pop(lp, None)
+            for stale_cli in stale_clients:
+                if not stale_cli.is_closed:
+                    try:
+                        await stale_cli.aclose()
+                    except Exception:
+                        pass
+            cli = httpx.AsyncClient(
+                proxy=None,
+                timeout=self.timeout_s,
+                trust_env=False,
+                follow_redirects=False,
+                cookies=_stateless_cookie_jar(),
+                limits=httpx.Limits(max_connections=16, max_keepalive_connections=8, keepalive_expiry=60.0),
+            )
+            pool_map[loop] = cli
+        yield cli
+
+    async def aclose(self) -> None:
+        pool_map: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, httpx.AsyncClient] | None = getattr(
+            self, "_pooled_clients", None
+        )
+        if not pool_map:
+            return
+        clients = list(pool_map.values())
+        pool_map.clear()
+        for cli in clients:
+            if not cli.is_closed:
+                await cli.aclose()
 
     def _headers(self, effect_key: str) -> dict[str, str]:
         h = {"Idempotency-Key": effect_key}

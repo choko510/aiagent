@@ -33,6 +33,7 @@ from aiagent_core.commands import CommandError, Scope
 from aiagent_core.db import Database
 from aiagent_core.logging import redact as redact_secrets
 from aiagent_domain import fast_json_dumps, uuid7
+from aiagent_domain.canonical import fast_json_dumps_bytes, fast_json_loads
 from aiagent_domain.ui_ir import validate_surface
 from fastapi import APIRouter, Depends, Header, HTTPException, Request
 from fastapi.responses import StreamingResponse
@@ -209,7 +210,7 @@ async def _parse_json_dict(
             return {}
         raise HTTPException(422, detail={"error": "INVALID_JSON"})
     try:
-        parsed = json.loads(raw)
+        parsed = fast_json_loads(raw)
     except ValueError:
         raise HTTPException(422, detail={"error": "INVALID_JSON"}) from None
     if not isinstance(parsed, dict):
@@ -312,10 +313,7 @@ def _message_dto(row: dict[str, Any]) -> dict[str, Any]:
 
 
 def _encode_stream_cursor(created_at: datetime, model_attempt_id: str, seq: int) -> str:
-    raw = json.dumps(
-        [created_at.astimezone(UTC).isoformat(), str(model_attempt_id), int(seq)],
-        separators=(",", ":"),
-    ).encode("utf-8")
+    raw = fast_json_dumps_bytes([created_at.astimezone(UTC).isoformat(), str(model_attempt_id), int(seq)])
     return base64.urlsafe_b64encode(raw).decode("ascii").rstrip("=")
 
 
@@ -325,7 +323,7 @@ def _decode_stream_cursor(raw_cursor: str) -> tuple[datetime, str, int]:
         raise UiSpacesError("INVALID_STREAM_CURSOR", 422)
     try:
         pad = "=" * (-len(s) % 4)
-        parsed = json.loads(base64.urlsafe_b64decode(s + pad).decode("utf-8"))
+        parsed = fast_json_loads(base64.urlsafe_b64decode(s + pad))
         if not isinstance(parsed, list) or len(parsed) != 3:
             raise ValueError("cursor tuple length")
         raw_ts, raw_attempt, raw_seq = parsed
@@ -365,7 +363,7 @@ def _msg_sort_key(row: dict[str, Any]) -> tuple[datetime, str]:
 def _encode_message_cursor(created_at: Any, msg_id: str) -> str:
     dt = _parse_utc_dt(created_at)
     uid = str(uuid.UUID(str(msg_id))).lower()
-    raw = json.dumps([dt.isoformat(), uid], separators=(",", ":")).encode("utf-8")
+    raw = fast_json_dumps_bytes([dt.isoformat(), uid])
     return base64.urlsafe_b64encode(raw).decode("ascii")
 
 
@@ -377,7 +375,7 @@ def _decode_message_cursor(raw_cursor: str) -> tuple[datetime, str]:
         raise UiSpacesError("INVALID_CURSOR", 422)
     try:
         decoded = base64.b64decode(s.encode("ascii"), altchars=b"-_", validate=True)
-        parsed = json.loads(decoded.decode("utf-8"))
+        parsed = fast_json_loads(decoded)
         if not isinstance(parsed, list) or len(parsed) != 2:
             raise ValueError("cursor tuple length")
         raw_ts, raw_id = parsed

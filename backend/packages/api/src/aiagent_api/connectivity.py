@@ -33,6 +33,7 @@ import time
 from collections import OrderedDict, deque
 from collections.abc import Awaitable, Callable, Mapping, MutableMapping
 from dataclasses import dataclass
+from functools import lru_cache
 from pathlib import Path
 from typing import Any, Protocol
 from urllib.parse import urlsplit
@@ -98,9 +99,17 @@ class EffectiveRequestOrigin:
         return f"{formatted_host}:{self.port}"
 
 
-def _parse_trusted_networks(env: Mapping[str, str] | None = None) -> tuple[IPNetwork, ...]:
-    cidrs = config.trusted_proxy_cidrs(env)
+@lru_cache(maxsize=32)
+def _parse_trusted_networks_cached(raw: str | None) -> tuple[IPNetwork, ...]:
+    env_arg: dict[str, str] = {} if raw is None else {"AIAGENT_TRUSTED_PROXY_CIDRS": raw}
+    cidrs = config.trusted_proxy_cidrs(env_arg)
     return tuple(ipaddress.ip_network(c, strict=False) for c in cidrs)
+
+
+def _parse_trusted_networks(env: Mapping[str, str] | None = None) -> tuple[IPNetwork, ...]:
+    e = env if env is not None else os.environ
+    raw = e["AIAGENT_TRUSTED_PROXY_CIDRS"].strip() if "AIAGENT_TRUSTED_PROXY_CIDRS" in e else None
+    return _parse_trusted_networks_cached(raw)
 
 
 def _ip_in_networks(raw_ip: str, networks: tuple[IPNetwork, ...]) -> bool:
