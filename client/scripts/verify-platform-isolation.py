@@ -47,9 +47,6 @@ FORBIDDEN_IN_TAURI_SHELL = {
 
 CHECKS = [
     ("client-app-web", "wasm32-unknown-unknown", ALL_DEVICE_CRATES, set()),
-    ("client-app-android", "aarch64-linux-android", ALL_DEVICE_CRATES, set()),
-    ("client-app-android", "x86_64-linux-android", ALL_DEVICE_CRATES, set()),
-    ("client-app-ios", "aarch64-apple-ios", ALL_DEVICE_CRATES, set()),
 ]
 
 
@@ -127,8 +124,12 @@ def main() -> int:
 
     tauri_manifest = manifest.parent / "tauri" / "Cargo.toml"
     all_checks = [(manifest, pkg, target, forbidden, expected_present) for pkg, target, forbidden, expected_present in CHECKS]
+    forbidden_mobile_tauri = FORBIDDEN_IN_TAURI_SHELL | {"webview2-com", "windows-core", "windows-sys", "winapi"}
     if tauri_manifest.is_file():
         all_checks.append((tauri_manifest, "aiagent-tauri", "x86_64-pc-windows-msvc", FORBIDDEN_IN_TAURI_SHELL, set()))
+        all_checks.append((tauri_manifest, "aiagent-tauri", "aarch64-linux-android", forbidden_mobile_tauri, set()))
+        all_checks.append((tauri_manifest, "aiagent-tauri", "x86_64-linux-android", forbidden_mobile_tauri, set()))
+        all_checks.append((tauri_manifest, "aiagent-tauri", "aarch64-apple-ios", forbidden_mobile_tauri, set()))
 
     for mpath, pkg, target, forbidden, expected_present in all_checks:
         closure = reachable_packages(mpath, pkg, target)

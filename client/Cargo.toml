@@ -9,9 +9,6 @@ members = [
     "crates/client-transport",
     "crates/client-runtime",
     "crates/client-app-web",
-    "crates/client-mobile-shell",
-    "crates/client-app-android",
-    "crates/client-app-ios",
     # Windows-only Local Device Agent & IPC crates
     # NOTE: Non-Windows product builds MUST NOT select or depend on these crates.
     "windows/device-core",

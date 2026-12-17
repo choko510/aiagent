@@ -1,3 +1,5 @@
 /dist
 /target
 /gen/schemas
+/gen/android
+/gen/apple

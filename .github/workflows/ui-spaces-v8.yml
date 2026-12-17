@@ -34,9 +34,6 @@ env:
     -p client-transport
     -p client-runtime
     -p client-app-web
-    -p client-mobile-shell
-    -p client-app-android
-    -p client-app-ios
 
 jobs:
   rust-only-guard-and-wasm:
@@ -59,10 +56,10 @@ jobs:
       - name: Verify platform dependency isolation
         run: python3 client/scripts/verify-platform-isolation.py
       - name: Rust/WASM Clippy check
-        run: cargo clippy --target wasm32-unknown-unknown -p client-app-web -p client-mobile-shell --manifest-path client/Cargo.toml -- -D warnings
+        run: cargo clippy --target wasm32-unknown-unknown -p client-app-web --manifest-path client/Cargo.toml -- -D warnings
 
   rust-ui-client:
-    name: Rust 10 UI crates test, clippy & release check
+    name: Rust 7 UI crates test, clippy & release check
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -75,9 +72,9 @@ jobs:
           workspaces: client
           shared-key: ui-spaces-v8-linux
           cache-on-failure: true
-      - name: Cargo 10 UI crates test
+      - name: Cargo 7 UI crates test
         run: cargo test ${{ env.UI_CRATES_ARGS }} --locked --manifest-path client/Cargo.toml
-      - name: Cargo 10 UI crates clippy
+      - name: Cargo 7 UI crates clippy
         run: cargo clippy ${{ env.UI_CRATES_ARGS }} --all-targets --locked --manifest-path client/Cargo.toml -- -D warnings
       - name: Cargo release check/build
         run: cargo check --release --locked -p client-runtime -p client-app-web --manifest-path client/Cargo.toml
