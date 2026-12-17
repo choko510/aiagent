@@ -1406,6 +1406,7 @@ def build_asr_router(
     @router.get("/jobs/{job_id}/events")
     async def stream_asr_job_events(
         job_id: str,
+        request: Request,
         s: Any = scope_dep,
     ) -> StreamingResponse:
         tenant_id = str(s.tenant_id)
@@ -1442,6 +1443,8 @@ def build_asr_router(
                     else:
                         idle_polls = min(idle_polls + 1, 4)
                     if payload.get("isTerminal"):
+                        break
+                    if await request.is_disconnected():
                         break
                     await asyncio.sleep(min(0.5, 0.1 * (1 + idle_polls)))
                     try:

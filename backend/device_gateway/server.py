@@ -322,6 +322,11 @@ class DeviceGatewayServer:
             self._health_server.close()
             with contextlib.suppress(Exception):
                 await asyncio.wait_for(self._health_server.wait_closed(), timeout=2.0)
+        for resource in (self.store, self.pairing):
+            close_fn = getattr(resource, "close", None)
+            if callable(close_fn):
+                with contextlib.suppress(Exception):
+                    close_fn()
         emit_audit_log(_LOGGER, "device_gateway_shutdown_complete", drained_connections=active_before)
 
 

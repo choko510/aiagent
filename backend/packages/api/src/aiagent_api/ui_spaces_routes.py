@@ -4663,17 +4663,19 @@ def build_ui_spaces_router(
             emitted_states: dict[str, str] = {}
             emitted_finals: set[str] = set()
             while True:
+                emitted_any = False
                 for d in snap["deltas"]:
                     cid = str(d["chunkId"])
                     if cid in emitted_chunk_ids:
                         continue
                     emitted_chunk_ids.add(cid)
-                    yield f"id: {d['cursor']}\nevent: message.delta\ndata: {json.dumps(d, ensure_ascii=False)}\n\n"
+                    emitted_any = True
+                    yield f"id: {d['cursor']}\nevent: message.delta\ndata: {fast_json_dumps(d)}\n\n"
                 for rid, st_obj in snap["states"].items():
                     if emitted_states.get(rid) != st_obj["state"]:
                         emitted_states[rid] = st_obj["state"]
-                        yield f"event: run.state\ndata: {json.dumps(st_obj, ensure_ascii=False)}\n\n"
-                emitted_any = False
+                        emitted_any = True
+                        yield f"event: run.state\ndata: {fast_json_dumps(st_obj)}\n\n"
                 for msg in snap["finals"]:
                     mid = str(msg["id"])
                     if mid not in emitted_finals:

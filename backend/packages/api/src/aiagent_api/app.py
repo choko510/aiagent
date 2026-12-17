@@ -1853,6 +1853,7 @@ def create_app(
     @app.get("/v1/tasks/{task_id}/events/stream")
     async def stream_task_events(
         task_id: str,
+        request: Request,
         s: S,
         after_offset: int = 0,
         limit: int = 100,
@@ -1902,7 +1903,9 @@ def create_app(
             batch = initial_events
             polls = 0
             idle_polls = 0
-            last_emit = _time.monotonic()
+            started = _time.monotonic()
+            max_wall_s = max(1.0, poll_cap * 0.25)
+            last_emit = started
             heartbeat_s = 25.0
             while True:
                 if batch:
@@ -1917,10 +1920,19 @@ def create_app(
                         yield ": keepalive\n\n"
                         last_emit = _time.monotonic()
                 polls += 1
-                if not follow or polls >= poll_cap or state_code in ("SUCCEEDED", "FAILED", "CANCELLED", "EXPIRED"):
+                now = _time.monotonic()
+                if (
+                    not follow
+                    or polls >= poll_cap
+                    or (now - started) >= max_wall_s
+                    or state_code in ("SUCCEEDED", "FAILED", "CANCELLED", "EXPIRED")
+                ):
+                    break
+                if await request.is_disconnected():
                     break
                 # Adaptive backoff: 0.25s while active, backing off up to 1.0s when idle to cut DB load.
-                await asyncio.sleep(min(1.0, 0.25 * (1 + min(idle_polls, 3))))
+                sleep_s = min(1.0, 0.25 * (1 + min(idle_polls, 3)), max(0.05, max_wall_s - (now - started)))
+                await asyncio.sleep(sleep_s)
                 state_code, batch = await asyncio.to_thread(load_events, cursor)
 
         return StreamingResponse(

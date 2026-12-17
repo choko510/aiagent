@@ -342,6 +342,9 @@ class SubprocessArtifactWorker:
             "PYTHONDONTWRITEBYTECODE": "1",
             "PYTHONIOENCODING": "utf-8",
             "MPLCONFIGDIR": str(mpl_dir),
+            "OPENBLAS_NUM_THREADS": "1",
+            "OMP_NUM_THREADS": "1",
+            "MKL_NUM_THREADS": "1",
             "TMPDIR": workdir,
             "TEMP": workdir,
             "TMP": workdir,
@@ -594,9 +597,14 @@ def _preload_format_libs(fmt: ArtifactFormat) -> None:
         import pptx  # noqa: F401
     elif fmt == "pdf":
         import reportlab  # noqa: F401
-    elif fmt == "png":
-        import matplotlib  # noqa: F401
-        from PIL import Image
+    elif fmt in {"png", "svg"}:
+        import matplotlib
+
+        matplotlib.use("Agg")
+        import matplotlib.pyplot
+
+        if fmt == "png":
+            from PIL import Image
     elif fmt == "html":
         import jinja2  # noqa: F401
     if fmt in {"pdf", "docx", "pptx"}:

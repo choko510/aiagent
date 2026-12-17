@@ -33,7 +33,7 @@ def _prepare_threshold() -> int | None:
 
 
 def connect(url: str, *, autocommit: bool = True) -> psycopg.Connection[Row]:
-    conn = psycopg.connect(url, autocommit=autocommit, row_factory=dict_row, prepare_threshold=_prepare_threshold())
+    conn = psycopg.connect(url, autocommit=autocommit, row_factory=dict_row, prepare_threshold=None)
     configure(conn)
     return conn
 

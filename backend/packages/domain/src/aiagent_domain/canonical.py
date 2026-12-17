@@ -15,12 +15,11 @@ except ImportError:  # pragma: no cover
 
 
 def _has_nonfinite_float(obj: Any) -> bool:
-    t = type(obj)
-    if t is float:
+    if isinstance(obj, float):
         return not math.isfinite(obj)
-    if t is dict:
+    if isinstance(obj, dict):
         return any(_has_nonfinite_float(v) for v in obj.values())
-    if t is list or t is tuple:
+    if isinstance(obj, (list, tuple)):
         return any(_has_nonfinite_float(v) for v in obj)
     return False
 
@@ -28,40 +27,32 @@ def _has_nonfinite_float(obj: Any) -> bool:
 def canonical_json_bytes(obj: Any) -> bytes:
     """Compact, key-sorted UTF-8 canonical JSON bytes (allow_nan=False).
 
-    Uses `orjson` on the fast path (~6-7x faster than stdlib `json.dumps`) and falls back
-    to stdlib `json.dumps` on non-64-bit ints or non-str dict keys, preserving byte-for-byte
-    equivalence for HMAC signatures and SHA-256 digests.
+    Uses stdlib `json.dumps` so float formatting (e.g. `< 1e-4`), container subclasses,
+    and strict JSON type rejection remain 100% byte-for-byte identical across all services
+    and persisted HMAC/SHA-256 digests.
     """
-    if _orjson is not None:
-        try:
-            raw: bytes = _orjson.dumps(obj, option=_orjson.OPT_SORT_KEYS)
-        except TypeError:
-            return json.dumps(obj, sort_keys=True, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode(
-                "utf-8"
-            )
-        if b"null" in raw and _has_nonfinite_float(obj):
-            raise ValueError("Out of range float values are not JSON compliant")
-        return raw
     return json.dumps(obj, sort_keys=True, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode("utf-8")
 
 
 def canonical_json(obj: Any) -> str:
-    return canonical_json_bytes(obj).decode("utf-8")
+    return json.dumps(obj, sort_keys=True, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
 
 
-def fast_json_dumps_bytes(obj: Any) -> bytes:
-    """Fast compact UTF-8 JSON bytes for non-signature hot paths (SSE, telemetry, cache)."""
+def fast_json_dumps_bytes(obj: Any, *, allow_nan: bool = False) -> bytes:
+    """Fast compact UTF-8 JSON bytes for non-signature hot paths (API responses, SSE, telemetry)."""
     if _orjson is not None:
         try:
             res: bytes = _orjson.dumps(obj)
-            return res
         except TypeError:
-            pass
-    return json.dumps(obj, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+            return json.dumps(obj, ensure_ascii=False, separators=(",", ":"), allow_nan=allow_nan).encode("utf-8")
+        if not allow_nan and b"null" in res and _has_nonfinite_float(obj):
+            raise ValueError("Out of range float values are not JSON compliant")
+        return res
+    return json.dumps(obj, ensure_ascii=False, separators=(",", ":"), allow_nan=allow_nan).encode("utf-8")
 
 
-def fast_json_dumps(obj: Any) -> str:
-    return fast_json_dumps_bytes(obj).decode("utf-8")
+def fast_json_dumps(obj: Any, *, allow_nan: bool = False) -> str:
+    return fast_json_dumps_bytes(obj, allow_nan=allow_nan).decode("utf-8")
 
 
 def fast_json_loads(raw: str | bytes | bytearray | memoryview) -> Any:
