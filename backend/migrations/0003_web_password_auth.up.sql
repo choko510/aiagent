@@ -6,7 +6,7 @@ CREATE TABLE agent.user_password_credentials (
   user_id uuid NOT NULL,
   workspace_id uuid NOT NULL,
   username text NOT NULL CHECK (length(username) BETWEEN 2 AND 64 AND username ~ '^[A-Za-z0-9._-]+$'),
-  username_norm text NOT NULL UNIQUE CHECK (username_norm = lower(username)),
+  username_norm text NOT NULL CHECK (username_norm = lower(username)),
   password_hash text NOT NULL CHECK (length(password_hash) BETWEEN 32 AND 512),
   failed_attempts integer NOT NULL DEFAULT 0 CHECK (failed_attempts >= 0),
   locked_until timestamptz,
@@ -17,17 +17,21 @@ CREATE TABLE agent.user_password_credentials (
   FOREIGN KEY (tenant_id, workspace_id, user_id) REFERENCES agent.workspaces(tenant_id, id, owner_user_id)
 );
 
-CREATE INDEX user_password_credentials_username_norm_idx
+CREATE UNIQUE INDEX user_password_credentials_username_norm_idx
   ON agent.user_password_credentials (username_norm)
   WHERE revoked_at IS NULL;
 
+-- Match agent.web_sessions: ENABLE RLS (without FORCE) so SECURITY DEFINER functions owned by
+-- a non-superuser migration role work on managed PostgreSQL while PUBLIC/aiagent_api have no table grants.
 ALTER TABLE agent.user_password_credentials ENABLE ROW LEVEL SECURITY;
-ALTER TABLE agent.user_password_credentials FORCE ROW LEVEL SECURITY;
 REVOKE ALL ON agent.user_password_credentials FROM PUBLIC;
 
 CREATE POLICY user_password_credentials_ops_all ON agent.user_password_credentials TO aiagent_ops
   USING (true) WITH CHECK (true);
-GRANT SELECT ON agent.user_password_credentials TO aiagent_ops;
+GRANT SELECT (
+  tenant_id, user_id, workspace_id, username, username_norm,
+  failed_attempts, locked_until, created_at, updated_at, revoked_at
+) ON agent.user_password_credentials TO aiagent_ops;
 
 -- Check whether initial Web UI setup is needed (0 tenants) and whether any active password login exists.
 CREATE FUNCTION agent.web_auth_setup_status()
@@ -96,7 +100,7 @@ BEGIN
   RETURN QUERY SELECT p_session_id, p_tenant_id, p_user_id, p_workspace_id, p_csrf_token, v_expires;
 END $$;
 
--- Look up an active password credential by normalized username.
+-- Look up an active password credential by normalized username with DB-clock lock status.
 CREATE FUNCTION agent.lookup_password_credential(p_username_norm text)
 RETURNS TABLE(
   tenant_id uuid,
@@ -105,10 +109,25 @@ RETURNS TABLE(
   username text,
   password_hash text,
   failed_attempts integer,
-  locked_until timestamptz
+  locked_until timestamptz,
+  is_locked boolean,
+  retry_after_seconds integer
 )
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, agent AS $$
-  SELECT c.tenant_id, c.user_id, c.workspace_id, c.username, c.password_hash, c.failed_attempts, c.locked_until
+  SELECT
+    c.tenant_id,
+    c.user_id,
+    c.workspace_id,
+    c.username,
+    c.password_hash,
+    c.failed_attempts,
+    c.locked_until,
+    (c.locked_until IS NOT NULL AND c.locked_until > clock_timestamp()) AS is_locked,
+    CASE
+      WHEN c.locked_until IS NOT NULL AND c.locked_until > clock_timestamp()
+      THEN GREATEST(1, ceil(extract(epoch FROM (c.locked_until - clock_timestamp())))::integer)
+      ELSE 0
+    END AS retry_after_seconds
     FROM agent.user_password_credentials c
     JOIN agent.tenant_memberships m ON m.tenant_id = c.tenant_id AND m.user_id = c.user_id
     JOIN agent.tenants t ON t.id = c.tenant_id
@@ -124,42 +143,60 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, agent AS $$
 $$;
 
 -- Record a failed password login attempt and apply temporary lockout after max attempts.
+-- Does not extend an already active lockout window on racing failures.
 CREATE FUNCTION agent.record_password_login_failure(
   p_tenant_id uuid,
   p_user_id uuid,
   p_max_attempts integer,
   p_lock_secs integer
-) RETURNS TABLE(failed_attempts integer, locked_until timestamptz)
+) RETURNS TABLE(
+  failed_attempts integer,
+  locked_until timestamptz,
+  is_locked boolean,
+  retry_after_seconds integer
+)
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, agent AS $$
 DECLARE
+  v_now timestamptz := clock_timestamp();
   v_attempts integer;
   v_locked timestamptz;
 BEGIN
   UPDATE agent.user_password_credentials c
      SET failed_attempts = CASE
-           WHEN c.locked_until IS NOT NULL AND c.locked_until <= clock_timestamp() THEN 1
+           WHEN c.locked_until IS NOT NULL AND c.locked_until > v_now THEN c.failed_attempts
+           WHEN c.locked_until IS NOT NULL AND c.locked_until <= v_now THEN 1
            ELSE c.failed_attempts + 1
          END,
          locked_until = CASE
+           WHEN c.locked_until IS NOT NULL AND c.locked_until > v_now THEN c.locked_until
            WHEN (CASE
-                   WHEN c.locked_until IS NOT NULL AND c.locked_until <= clock_timestamp() THEN 1
+                   WHEN c.locked_until IS NOT NULL AND c.locked_until <= v_now THEN 1
                    ELSE c.failed_attempts + 1
                  END) >= p_max_attempts
-           THEN clock_timestamp() + make_interval(secs => p_lock_secs)
+           THEN v_now + make_interval(secs => p_lock_secs)
            ELSE NULL
          END,
-         updated_at = clock_timestamp()
+         updated_at = v_now
    WHERE c.tenant_id = p_tenant_id
      AND c.user_id = p_user_id
      AND c.revoked_at IS NULL
   RETURNING c.failed_attempts, c.locked_until INTO v_attempts, v_locked;
 
   IF v_attempts IS NOT NULL THEN
-    RETURN QUERY SELECT v_attempts, v_locked;
+    RETURN QUERY SELECT
+      v_attempts,
+      v_locked,
+      (v_locked IS NOT NULL AND v_locked > v_now),
+      CASE
+        WHEN v_locked IS NOT NULL AND v_locked > v_now
+        THEN GREATEST(1, ceil(extract(epoch FROM (v_locked - v_now)))::integer)
+        ELSE 0
+      END;
   END IF;
 END $$;
 
 -- Reset failure counter and issue a Web session after password verification succeeds.
+-- Re-checks active lock status under FOR UPDATE to block racing logins against locked accounts.
 CREATE FUNCTION agent.create_web_session_for_password_user(
   p_tenant_id uuid,
   p_user_id uuid,
@@ -171,6 +208,7 @@ CREATE FUNCTION agent.create_web_session_for_password_user(
 ) RETURNS TABLE(session_id uuid, tenant_id uuid, user_id uuid, workspace_id uuid, csrf_token text, expires_at timestamptz)
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, agent AS $$
 DECLARE
+  v_now timestamptz := clock_timestamp();
   v_ok boolean;
   v_expires timestamptz;
 BEGIN
@@ -188,11 +226,13 @@ BEGIN
      AND c.user_id = p_user_id
      AND c.workspace_id = p_workspace_id
      AND c.revoked_at IS NULL
+     AND (c.locked_until IS NULL OR c.locked_until <= v_now)
      AND m.disabled_at IS NULL
      AND t.disabled_at IS NULL
      AND u.disabled_at IS NULL
      AND w.disabled_at IS NULL
-   LIMIT 1;
+   LIMIT 1
+   FOR UPDATE OF c;
   IF NOT COALESCE(v_ok, false) THEN
     RETURN;
   END IF;
@@ -200,11 +240,11 @@ BEGIN
   UPDATE agent.user_password_credentials
      SET failed_attempts = 0,
          locked_until = NULL,
-         updated_at = clock_timestamp()
+         updated_at = v_now
    WHERE tenant_id = p_tenant_id
      AND user_id = p_user_id;
 
-  v_expires := clock_timestamp() + make_interval(secs => p_ttl_secs);
+  v_expires := v_now + make_interval(secs => p_ttl_secs);
   INSERT INTO agent.web_sessions(id, session_sha256, csrf_token, tenant_id, user_id, workspace_id, expires_at)
   VALUES (p_session_id, p_session_sha256, p_csrf_token, p_tenant_id, p_user_id, p_workspace_id, v_expires);
 

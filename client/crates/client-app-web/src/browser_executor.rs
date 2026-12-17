@@ -4971,44 +4971,62 @@ pub mod wasm_net {
                         },
                         Err(_) => None,
                     };
+                    let mut updated = false;
                     with_ctrl(&mut |c| {
+                        if c.state.session.status == AuthStatus::Authenticated || c.login_busy {
+                            return;
+                        }
+                        updated = true;
                         c.state.session.status = AuthStatus::Unauthenticated;
                         if let Some(st) = &setup_status {
                             c.needs_initial_setup = st.needs_setup;
                             c.password_auth_enabled = st.password_auth_enabled;
-                            if st.needs_setup {
-                                c.login_mode = crate::LoginViewMode::Setup;
-                                c.login_status_message =
-                                    "初回セットアップ: 管理者ユーザー名とパスワードを作成してください。"
-                                        .to_owned();
-                            } else if st.password_auth_enabled {
-                                c.login_mode = crate::LoginViewMode::Password;
-                                c.login_status_message =
-                                    "ユーザー名とパスワードを入力してログインしてください。"
-                                        .to_owned();
-                            } else {
-                                c.login_mode = crate::LoginViewMode::Token;
-                                c.login_status_message =
-                                    "未認証です。アクセストークンを入力してログインしてください。"
-                                        .to_owned();
+                            if !c.login_mode_user_selected {
+                                if st.needs_setup {
+                                    c.login_mode = crate::LoginViewMode::Setup;
+                                    c.login_status_message =
+                                        "初回セットアップ: 管理者ユーザー名とパスワードを作成してください。"
+                                            .to_owned();
+                                } else if st.password_auth_enabled {
+                                    c.login_mode = crate::LoginViewMode::Password;
+                                    c.login_status_message =
+                                        "ユーザー名とパスワードを入力してログインしてください。"
+                                            .to_owned();
+                                } else {
+                                    c.login_mode = crate::LoginViewMode::Token;
+                                    c.login_status_message =
+                                        "未認証です。アクセストークンを入力してログインしてください。"
+                                            .to_owned();
+                                }
                             }
-                        } else {
+                        } else if !c.login_mode_user_selected {
                             c.login_status_message =
                                 "未認証です。アクセストークンを入力してログインしてください。"
                                     .to_owned();
                         }
                     });
-                    patch_ui();
+                    if updated {
+                        patch_ui();
+                    }
                 }
                 Err(err) => {
+                    let mut updated = false;
                     with_ctrl(&mut |c| {
+                        if c.state.session.status == AuthStatus::Authenticated || c.login_busy {
+                            return;
+                        }
+                        updated = true;
                         c.state.session.status = AuthStatus::Unauthenticated;
-                        c.login_status_message =
-                            "セッション確認に失敗しました。トークンでログインしてください。"
-                                .to_owned();
+                        if !c.login_mode_user_selected {
+                            c.login_status_message =
+                                "セッション確認に失敗しました。トークンでログインしてください。"
+                                    .to_owned();
+                        }
                         c.login_error = Some(err.clone());
                     });
-                    patch_ui();
+                    if updated {
+                        patch_ui();
+                    }
                 }
             }
         });
@@ -5130,10 +5148,26 @@ pub mod wasm_net {
                     fetch_initial_workspace_data(&origin, epoch, with_ctrl, patch_ui).await;
                 }
                 Ok((409, _)) => {
+                    let setup_status = match build_auth_setup_status_get(&origin) {
+                        Ok(sreq) => match execute_api_json::<AuthSetupStatusDto>(&sreq).await {
+                            Ok((200, Some(s))) => Some(s),
+                            _ => None,
+                        },
+                        Err(_) => None,
+                    };
                     with_ctrl(&mut |c| {
                         c.login_busy = false;
                         c.needs_initial_setup = false;
-                        c.login_mode = crate::LoginViewMode::Password;
+                        let pw_enabled = setup_status
+                            .as_ref()
+                            .map(|s| s.password_auth_enabled)
+                            .unwrap_or(c.password_auth_enabled);
+                        c.password_auth_enabled = pw_enabled;
+                        c.login_mode = if pw_enabled {
+                            crate::LoginViewMode::Password
+                        } else {
+                            crate::LoginViewMode::Token
+                        };
                         c.login_error = Some(
                             "初期セットアップはすでに完了しています。ログインしてください。"
                                 .to_owned(),
@@ -5303,6 +5337,7 @@ pub mod wasm_net {
             with_ctrl(&mut |c| {
                 let _ = c.dispatch(Action::LogoutAndPurge { reason: None });
                 urls_to_revoke = c.purge_ephemeral_ui_state();
+                c.login_mode_user_selected = false;
                 c.login_status_message =
                     "ログアウトしました。再度ログインしてください。".to_owned();
             });
@@ -5312,6 +5347,33 @@ pub mod wasm_net {
             }
             revoke_object_urls(&urls_to_revoke);
             patch_ui();
+            if let Ok(origin) = app_origin()
+                && let Ok(sreq) = build_auth_setup_status_get(&origin)
+                && let Ok((200, Some(st))) = execute_api_json::<AuthSetupStatusDto>(&sreq).await
+            {
+                let mut updated = false;
+                with_ctrl(&mut |c| {
+                    if c.state.session.status == AuthStatus::Authenticated
+                        || c.login_busy
+                        || c.login_mode_user_selected
+                    {
+                        return;
+                    }
+                    updated = true;
+                    c.needs_initial_setup = st.needs_setup;
+                    c.password_auth_enabled = st.password_auth_enabled;
+                    c.login_mode = if st.needs_setup {
+                        crate::LoginViewMode::Setup
+                    } else if st.password_auth_enabled {
+                        crate::LoginViewMode::Password
+                    } else {
+                        crate::LoginViewMode::Token
+                    };
+                });
+                if updated {
+                    patch_ui();
+                }
+            }
         });
     }
 

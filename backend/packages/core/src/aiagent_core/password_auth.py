@@ -8,13 +8,13 @@ import hmac
 import re
 import secrets
 
-USERNAME_RE = re.compile(r"^[A-Za-z0-9._-]{2,64}$")
+USERNAME_RE = re.compile(r"\A[A-Za-z0-9._-]{2,64}\Z")
 PASSWORD_MIN_LEN = 8
 PASSWORD_MAX_LEN = 128
 
 _SCRYPT_N = 16384
 _SCRYPT_R = 8
-_SCRYPT_P = 1
+_SCRYPT_P = 2
 _SCRYPT_DKLEN = 32
 _SCRYPT_MAXMEM = 64 * 1024 * 1024
 
@@ -50,7 +50,7 @@ def validate_username(raw: object) -> str:
     if not isinstance(raw, str):
         raise PasswordValidationError("INVALID_USERNAME", "Username must be a string.")
     cleaned = raw.strip()
-    if not USERNAME_RE.match(cleaned):
+    if not USERNAME_RE.fullmatch(cleaned):
         raise PasswordValidationError(
             "INVALID_USERNAME",
             "Username must be 2-64 characters using only letters, digits, '.', '_', or '-'.",

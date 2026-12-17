@@ -329,6 +329,7 @@ pub struct WebAppController {
     pub login_mode: LoginViewMode,
     pub needs_initial_setup: bool,
     pub password_auth_enabled: bool,
+    pub login_mode_user_selected: bool,
     pub dom_patches: DomPatchTracker,
     pub event_registry: DelegatedEventRegistry,
     pub available_models: Vec<String>,
@@ -416,6 +417,7 @@ impl WebAppController {
             login_mode: LoginViewMode::Token,
             needs_initial_setup: false,
             password_auth_enabled: false,
+            login_mode_user_selected: false,
             dom_patches: DomPatchTracker::default(),
             event_registry: DelegatedEventRegistry::default(),
             available_models: Vec::new(),
@@ -1231,7 +1233,7 @@ impl WebAppController {
             LoginViewMode::Token => "ユーザー名・パスワードでログイン",
         };
         format!(
-            "<section id=\"v8-login-view\" class=\"v8-login-view\" aria-label=\"ログイン\"{hidden_attr}>\
+            "<section id=\"v8-login-view\" class=\"v8-login-view\" aria-labelledby=\"v8-login-title\"{hidden_attr}>\
               <div class=\"v8-login-card\">\
                 <h1 id=\"v8-login-title\" class=\"v8-login-title\">{title_text}</h1>\
                 <p id=\"v8-login-status\" class=\"v8-login-status\" role=\"status\" aria-live=\"polite\">{}</p>\
@@ -3329,11 +3331,18 @@ mod wasm_entry {
                     "v8-v2-confirm-modal",
                     !plan.attrs.v2_confirm_modal_open,
                 );
-                if let Some(btn) = doc.get_element_by_id("btn-login-submit") {
-                    if plan.attrs.login_busy {
-                        let _ = btn.set_attribute("disabled", "");
-                    } else {
-                        let _ = btn.remove_attribute("disabled");
+                for btn_id in [
+                    "btn-login-submit",
+                    "btn-setup-submit",
+                    "btn-password-login-submit",
+                    "btn-switch-auth-mode",
+                ] {
+                    if let Some(btn) = doc.get_element_by_id(btn_id) {
+                        if plan.attrs.login_busy {
+                            let _ = btn.set_attribute("disabled", "");
+                        } else {
+                            let _ = btn.remove_attribute("disabled");
+                        }
                     }
                 }
             }
@@ -3595,8 +3604,14 @@ mod wasm_entry {
 
         let id = btn.id();
         if id == "btn-switch-auth-mode" {
+            let mut switched = false;
             CONTROLLER.with(|c| {
                 let mut ctrl = c.borrow_mut();
+                if ctrl.login_busy {
+                    return;
+                }
+                switched = true;
+                ctrl.login_mode_user_selected = true;
                 ctrl.login_error = None;
                 ctrl.login_mode = match ctrl.login_mode {
                     LoginViewMode::Setup | LoginViewMode::Password => {
@@ -3617,7 +3632,9 @@ mod wasm_entry {
                     }
                 };
             });
-            patch_dom();
+            if switched {
+                patch_dom();
+            }
             return;
         }
         if id == "btn-logout" {
@@ -6546,6 +6563,9 @@ mod wasm_entry {
         let id = target.id();
         if id == "v8-setup-form" {
             ev.prevent_default();
+            if CONTROLLER.with(|c| c.borrow().login_busy) {
+                return;
+            }
             if let Some(doc) = web_sys::window().and_then(|w| w.document())
                 && let Some(u_el) = doc.get_element_by_id("v8-setup-username")
                 && let Ok(u_in) = u_el.dyn_into::<HtmlInputElement>()
@@ -6565,10 +6585,12 @@ mod wasm_entry {
                     patch_dom();
                     return;
                 }
-                if password.len() < 8 {
+                let pw_chars = password.chars().count();
+                if !(8..=128).contains(&pw_chars) || password.trim().is_empty() {
                     CONTROLLER.with(|c| {
-                        c.borrow_mut().login_error =
-                            Some("パスワードは8文字以上で入力してください。".to_owned());
+                        c.borrow_mut().login_error = Some(
+                            "パスワードは8〜128文字（空白のみ不可）で入力してください。".to_owned(),
+                        );
                     });
                     patch_dom();
                     return;
@@ -6581,6 +6603,9 @@ mod wasm_entry {
         }
         if id == "v8-password-login-form" {
             ev.prevent_default();
+            if CONTROLLER.with(|c| c.borrow().login_busy) {
+                return;
+            }
             if let Some(doc) = web_sys::window().and_then(|w| w.document())
                 && let Some(u_el) = doc.get_element_by_id("v8-login-username")
                 && let Ok(u_in) = u_el.dyn_into::<HtmlInputElement>()
@@ -6596,6 +6621,9 @@ mod wasm_entry {
         }
         if id == "v8-login-form" {
             ev.prevent_default();
+            if CONTROLLER.with(|c| c.borrow().login_busy) {
+                return;
+            }
             if let Some(doc) = web_sys::window().and_then(|w| w.document())
                 && let Some(input_el) = doc.get_element_by_id("v8-login-token")
                 && let Ok(input) = input_el.dyn_into::<HtmlInputElement>()

@@ -12,6 +12,7 @@ import logging
 import os
 import re
 import secrets
+import time
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
@@ -1389,48 +1390,110 @@ def create_app(
         )
         return resp
 
+    _password_kdf_sem = asyncio.Semaphore(4)
+    _auth_ip_attempts: dict[str, list[float]] = {}
+    _AUTH_IP_WINDOW_S = 60.0
+    _AUTH_IP_MAX_ATTEMPTS = 20
+    _AUTH_NO_STORE_HEADERS = {"Cache-Control": "no-store"}
+
+    def _require_json_content_type(request: Request) -> None:
+        ctype = (request.headers.get("content-type") or "").split(";", 1)[0].strip().lower()
+        if ctype != "application/json":
+            raise HTTPException(
+                415,
+                detail={"error": "UNSUPPORTED_MEDIA_TYPE"},
+                headers=_AUTH_NO_STORE_HEADERS,
+            )
+
+    def _check_auth_ip_rate_limit(request: Request) -> None:
+        now_m = time.monotonic()
+        client_ip = resolve_trusted_forwarded_context(request).client_ip or (
+            request.client.host if request.client else "unknown"
+        )
+        if len(_auth_ip_attempts) >= 4096 and client_ip not in _auth_ip_attempts:
+            cutoff = now_m - _AUTH_IP_WINDOW_S
+            stale = [k for k, ts in _auth_ip_attempts.items() if not ts or ts[-1] < cutoff]
+            for k in stale:
+                _auth_ip_attempts.pop(k, None)
+            if len(_auth_ip_attempts) >= 4096:
+                _auth_ip_attempts.pop(next(iter(_auth_ip_attempts)), None)
+        cutoff = now_m - _AUTH_IP_WINDOW_S
+        recent = [t for t in _auth_ip_attempts.get(client_ip, []) if t > cutoff]
+        if len(recent) >= _AUTH_IP_MAX_ATTEMPTS:
+            retry_after = max(1, int(_AUTH_IP_WINDOW_S - (now_m - recent[0])) + 1)
+            _auth_ip_attempts[client_ip] = recent
+            raise HTTPException(
+                429,
+                detail={"error": "RATE_LIMITED", "retryAfterSeconds": retry_after},
+                headers={"Retry-After": str(retry_after), "Cache-Control": "no-store"},
+            )
+        recent.append(now_m)
+        _auth_ip_attempts[client_ip] = recent
+
+    async def _run_password_kdf(fn: Any, *args: Any) -> Any:
+        try:
+            await asyncio.wait_for(_password_kdf_sem.acquire(), timeout=2.0)
+        except TimeoutError:
+            raise HTTPException(
+                503,
+                detail={"error": "AUTH_BUSY", "retryAfterSeconds": 2},
+                headers={"Retry-After": "2", "Cache-Control": "no-store"},
+            ) from None
+        try:
+            return await asyncio.to_thread(fn, *args)
+        finally:
+            _password_kdf_sem.release()
+
     @app.get("/v1/auth/setup-status")
-    async def get_auth_setup_status() -> dict[str, Any]:
+    async def get_auth_setup_status() -> JSONResponse:
         row = await asyncio.to_thread(get_db().one, "SELECT * FROM agent.web_auth_setup_status()")
         if row is None:
-            return {"schemaVersion": "1.0", "needsSetup": False, "passwordAuthEnabled": False}
-        return {
-            "schemaVersion": "1.0",
-            "needsSetup": bool(row["needs_setup"]),
-            "passwordAuthEnabled": bool(row["password_auth_enabled"]),
-        }
+            payload = {"schemaVersion": "1.0", "needsSetup": False, "passwordAuthEnabled": False}
+        else:
+            payload = {
+                "schemaVersion": "1.0",
+                "needsSetup": bool(row["needs_setup"]),
+                "passwordAuthEnabled": bool(row["password_auth_enabled"]),
+            }
+        return JSONResponse(payload, headers=_AUTH_NO_STORE_HEADERS)
 
     @app.post("/v1/auth/setup", status_code=201)
     async def complete_initial_setup(request: Request) -> JSONResponse:
         from aiagent_core import password_auth
 
         if not _same_origin_request(request):
-            raise HTTPException(403, detail={"error": "CSRF_ORIGIN_MISMATCH"})
+            raise HTTPException(403, detail={"error": "CSRF_ORIGIN_MISMATCH"}, headers=_AUTH_NO_STORE_HEADERS)
+        _require_json_content_type(request)
+        _check_auth_ip_rate_limit(request)
         raw_body = await request.body()
         if len(raw_body) > 4096:
-            raise HTTPException(413, "too large")
+            raise HTTPException(413, "too large", headers=_AUTH_NO_STORE_HEADERS)
         try:
             parsed = fast_json_loads(raw_body)
         except ValueError:
-            raise HTTPException(422, detail={"error": "INVALID_JSON"}) from None
+            raise HTTPException(422, detail={"error": "INVALID_JSON"}, headers=_AUTH_NO_STORE_HEADERS) from None
         if not isinstance(parsed, dict):
-            raise HTTPException(422, detail={"error": "INVALID_REQUEST"})
+            raise HTTPException(422, detail={"error": "INVALID_REQUEST"}, headers=_AUTH_NO_STORE_HEADERS)
         try:
             username = password_auth.validate_username(parsed.get("username"))
             password = password_auth.validate_password(parsed.get("password"))
         except password_auth.PasswordValidationError as exc:
-            raise HTTPException(422, detail={"error": exc.code, "message": exc.message}) from None
+            raise HTTPException(
+                422,
+                detail={"error": exc.code, "message": exc.message},
+                headers=_AUTH_NO_STORE_HEADERS,
+            ) from None
 
         ttl_s = _SESSION_TTL_DEFAULT
         if parsed.get("ttlSeconds") is not None:
             try:
                 ttl_s = int(parsed["ttlSeconds"])
             except (TypeError, ValueError):
-                raise HTTPException(422, detail={"error": "INVALID_TTL"}) from None
+                raise HTTPException(422, detail={"error": "INVALID_TTL"}, headers=_AUTH_NO_STORE_HEADERS) from None
             if not (60 <= ttl_s <= 604800):
-                raise HTTPException(422, detail={"error": "INVALID_TTL"})
+                raise HTTPException(422, detail={"error": "INVALID_TTL"}, headers=_AUTH_NO_STORE_HEADERS)
 
-        pw_hash = await asyncio.to_thread(password_auth.hash_password, password)
+        pw_hash = await _run_password_kdf(password_auth.hash_password, password)
         tenant_id = uuid7()
         user_id = uuid7()
         workspace_id = uuid7()
@@ -1447,7 +1510,7 @@ def create_app(
 
         row = await asyncio.to_thread(create_initial)
         if row is None:
-            raise HTTPException(409, detail={"error": "ALREADY_INITIALIZED"})
+            raise HTTPException(409, detail={"error": "ALREADY_INITIALIZED"}, headers=_AUTH_NO_STORE_HEADERS)
 
         is_secure = resolve_trusted_forwarded_context(request).scheme == "https" or config.profile() == "production"
         resp = JSONResponse(
@@ -1463,6 +1526,7 @@ def create_app(
                 "expiresAt": row["expires_at"].isoformat(),
             },
             status_code=201,
+            headers=_AUTH_NO_STORE_HEADERS,
         )
         resp.set_cookie(
             key=_SESSION_COOKIE,
@@ -1480,16 +1544,18 @@ def create_app(
         from aiagent_core import password_auth
 
         if not _same_origin_request(request):
-            raise HTTPException(403, detail={"error": "CSRF_ORIGIN_MISMATCH"})
+            raise HTTPException(403, detail={"error": "CSRF_ORIGIN_MISMATCH"}, headers=_AUTH_NO_STORE_HEADERS)
+        _require_json_content_type(request)
+        _check_auth_ip_rate_limit(request)
         raw_body = await request.body()
         if len(raw_body) > 4096:
-            raise HTTPException(413, "too large")
+            raise HTTPException(413, "too large", headers=_AUTH_NO_STORE_HEADERS)
         try:
             parsed = fast_json_loads(raw_body)
         except ValueError:
-            raise HTTPException(422, detail={"error": "INVALID_JSON"}) from None
+            raise HTTPException(422, detail={"error": "INVALID_JSON"}, headers=_AUTH_NO_STORE_HEADERS) from None
         if not isinstance(parsed, dict):
-            raise HTTPException(422, detail={"error": "INVALID_REQUEST"})
+            raise HTTPException(422, detail={"error": "INVALID_REQUEST"}, headers=_AUTH_NO_STORE_HEADERS)
         raw_username = parsed.get("username")
         raw_password = parsed.get("password")
         if (
@@ -1500,16 +1566,16 @@ def create_app(
             or len(raw_username) > 128
             or len(raw_password) > password_auth.PASSWORD_MAX_LEN
         ):
-            raise HTTPException(401, detail={"error": "INVALID_CREDENTIALS"})
+            raise HTTPException(401, detail={"error": "INVALID_CREDENTIALS"}, headers=_AUTH_NO_STORE_HEADERS)
 
         ttl_s = _SESSION_TTL_DEFAULT
         if parsed.get("ttlSeconds") is not None:
             try:
                 ttl_s = int(parsed["ttlSeconds"])
             except (TypeError, ValueError):
-                raise HTTPException(422, detail={"error": "INVALID_TTL"}) from None
+                raise HTTPException(422, detail={"error": "INVALID_TTL"}, headers=_AUTH_NO_STORE_HEADERS) from None
             if not (60 <= ttl_s <= 604800):
-                raise HTTPException(422, detail={"error": "INVALID_TTL"})
+                raise HTTPException(422, detail={"error": "INVALID_TTL"}, headers=_AUTH_NO_STORE_HEADERS)
 
         username_norm = raw_username.strip().lower()
         cred = await asyncio.to_thread(
@@ -1518,34 +1584,32 @@ def create_app(
             (username_norm,),
         )
         if cred is None:
-            await asyncio.to_thread(password_auth.verify_password, raw_password, password_auth.DUMMY_PASSWORD_HASH)
-            raise HTTPException(401, detail={"error": "INVALID_CREDENTIALS"})
+            await _run_password_kdf(password_auth.verify_password, raw_password, password_auth.DUMMY_PASSWORD_HASH)
+            raise HTTPException(401, detail={"error": "INVALID_CREDENTIALS"}, headers=_AUTH_NO_STORE_HEADERS)
 
-        locked_until = cred.get("locked_until")
-        now_utc = datetime.now(UTC)
-        if isinstance(locked_until, datetime) and locked_until > now_utc:
-            retry_after = max(1, int((locked_until - now_utc).total_seconds()))
+        if bool(cred.get("is_locked")):
+            retry_after = max(1, int(cred.get("retry_after_seconds") or 1))
             raise HTTPException(
                 429,
                 detail={"error": "ACCOUNT_LOCKED", "retryAfterSeconds": retry_after},
-                headers={"Retry-After": str(retry_after)},
+                headers={"Retry-After": str(retry_after), "Cache-Control": "no-store"},
             )
 
-        ok = await asyncio.to_thread(password_auth.verify_password, raw_password, str(cred["password_hash"]))
+        ok = await _run_password_kdf(password_auth.verify_password, raw_password, str(cred["password_hash"]))
         if not ok:
             fail_row = await asyncio.to_thread(
                 get_db().one,
                 "SELECT * FROM agent.record_password_login_failure(%s,%s,%s,%s)",
                 (cred["tenant_id"], cred["user_id"], 5, 300),
             )
-            if fail_row and isinstance(fail_row.get("locked_until"), datetime) and fail_row["locked_until"] > now_utc:
-                retry_after = max(1, int((fail_row["locked_until"] - now_utc).total_seconds()))
+            if fail_row and bool(fail_row.get("is_locked")):
+                retry_after = max(1, int(fail_row.get("retry_after_seconds") or 1))
                 raise HTTPException(
                     429,
                     detail={"error": "ACCOUNT_LOCKED", "retryAfterSeconds": retry_after},
-                    headers={"Retry-After": str(retry_after)},
+                    headers={"Retry-After": str(retry_after), "Cache-Control": "no-store"},
                 )
-            raise HTTPException(401, detail={"error": "INVALID_CREDENTIALS"})
+            raise HTTPException(401, detail={"error": "INVALID_CREDENTIALS"}, headers=_AUTH_NO_STORE_HEADERS)
 
         sess_id = uuid7()
         sess_secret = secrets.token_urlsafe(32)
@@ -1557,7 +1621,7 @@ def create_app(
             (cred["tenant_id"], cred["user_id"], cred["workspace_id"], sess_id, sess_sha, csrf_tok, ttl_s),
         )
         if row is None:
-            raise HTTPException(401, detail={"error": "INVALID_CREDENTIALS"})
+            raise HTTPException(401, detail={"error": "INVALID_CREDENTIALS"}, headers=_AUTH_NO_STORE_HEADERS)
 
         is_secure = resolve_trusted_forwarded_context(request).scheme == "https" or config.profile() == "production"
         resp = JSONResponse(
@@ -1573,6 +1637,7 @@ def create_app(
                 "expiresAt": row["expires_at"].isoformat(),
             },
             status_code=201,
+            headers=_AUTH_NO_STORE_HEADERS,
         )
         resp.set_cookie(
             key=_SESSION_COOKIE,

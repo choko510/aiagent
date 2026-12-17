@@ -190,6 +190,17 @@ body {
   color: var(--color-text);
 }
 
+.v8-btn-link:focus-visible {
+  outline: 2px solid var(--color-accent, #3b82f6);
+  outline-offset: 2px;
+  border-radius: 4px;
+}
+
+.v8-btn-link:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
 /* Protected Trusted Shell Bar (non-overridable, z-index 10000, min-height 44px) */
 .v8-trusted-shell {
   position: relative;
