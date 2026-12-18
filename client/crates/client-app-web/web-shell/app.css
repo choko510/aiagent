@@ -8,19 +8,19 @@
 :root,
 [data-theme="dark"] {
   color-scheme: dark;
-  --rail: #17181c;
-  --bg: #25262c;
-  --side: #202126;
-  --raised: #2d2e36;
+  --rail: var(--aiagent-surface, #17181c);
+  --bg: var(--aiagent-background, #25262c);
+  --side: var(--aiagent-surface, #202126);
+  --raised: var(--aiagent-surface-elevated, #2d2e36);
   --hover: #ffffff08;
   --selected: #383941;
-  --line: #ffffff0d;
-  --fg: #e7e7eb;
+  --line: var(--aiagent-border, #ffffff0d);
+  --fg: var(--aiagent-foreground, #e7e7eb);
   --muted: #9b9da8;
-  --accent: #aaa8fa;
-  --solid: #7773ce;
-  --green: #80c9ab;
-  --danger: #ef9999;
+  --accent: var(--aiagent-accent, #aaa8fa);
+  --solid: var(--aiagent-accent, #7773ce);
+  --green: var(--aiagent-success, #80c9ab);
+  --danger: var(--aiagent-danger, #ef9999);
 
   --color-background: var(--bg);
   --color-surface: var(--side);
@@ -31,34 +31,34 @@
   --color-text: var(--fg);
   --color-muted: var(--muted);
   --color-accent-solid: var(--solid);
-  --color-on-accent: #ffffff;
-  --color-danger: #d94a4a;
+  --color-on-accent: var(--aiagent-accent-foreground, #ffffff);
+  --color-danger: var(--aiagent-danger, #d94a4a);
 
-  --protected-shell-bg: #17181c;
-  --protected-shell-text: #e7e7eb;
-  --protected-shell-border: #ffffff0d;
-  --protected-stop-bg: #c62828;
-  --protected-stop-fg: #ffffff;
-  --protected-approve-bg: #1f5f3d;
-  --protected-approve-fg: #ffffff;
-  --protected-focus-ring: #aaa8fa;
+  --protected-shell-bg: var(--aiagent-protected-bg, #17181c);
+  --protected-shell-text: var(--aiagent-protected-fg, #e7e7eb);
+  --protected-shell-border: var(--aiagent-protected-border, #ffffff0d);
+  --protected-stop-bg: var(--aiagent-protected-stop-bg, #c62828);
+  --protected-stop-fg: var(--aiagent-protected-stop-fg, #ffffff);
+  --protected-approve-bg: var(--aiagent-protected-approval-bg, #1f5f3d);
+  --protected-approve-fg: var(--aiagent-protected-approval-fg, #ffffff);
+  --protected-focus-ring: var(--aiagent-protected-focus-outline, #aaa8fa);
 }
 
 [data-theme="light"] {
   color-scheme: light;
-  --rail: #e7e7ed;
-  --bg: #fafafa;
-  --side: #f0f0f4;
-  --raised: #ffffff;
+  --rail: var(--aiagent-surface, #e7e7ed);
+  --bg: var(--aiagent-background, #fafafa);
+  --side: var(--aiagent-surface, #f0f0f4);
+  --raised: var(--aiagent-surface-elevated, #ffffff);
   --hover: #00000006;
   --selected: #e1e1eb;
-  --line: #00000010;
-  --fg: #292932;
+  --line: var(--aiagent-border, #00000010);
+  --fg: var(--aiagent-foreground, #292932);
   --muted: #767681;
-  --accent: #6860bb;
-  --solid: #7773ce;
-  --green: #328768;
-  --danger: #c62828;
+  --accent: var(--aiagent-accent, #6860bb);
+  --solid: var(--aiagent-accent, #7773ce);
+  --green: var(--aiagent-success, #328768);
+  --danger: var(--aiagent-danger, #c62828);
 
   --color-background: var(--bg);
   --color-surface: var(--side);
@@ -69,34 +69,34 @@
   --color-text: var(--fg);
   --color-muted: var(--muted);
   --color-accent-solid: var(--solid);
-  --color-on-accent: #ffffff;
-  --color-danger: #b33434;
+  --color-on-accent: var(--aiagent-accent-foreground, #ffffff);
+  --color-danger: var(--aiagent-danger, #b33434);
 
-  --protected-shell-bg: #e7e7ed;
-  --protected-shell-text: #292932;
-  --protected-shell-border: #00000012;
-  --protected-stop-bg: #c62828;
-  --protected-stop-fg: #ffffff;
-  --protected-approve-bg: #1f5f3d;
-  --protected-approve-fg: #ffffff;
-  --protected-focus-ring: #6860bb;
+  --protected-shell-bg: var(--aiagent-protected-bg, #e7e7ed);
+  --protected-shell-text: var(--aiagent-protected-fg, #292932);
+  --protected-shell-border: var(--aiagent-protected-border, #00000012);
+  --protected-stop-bg: var(--aiagent-protected-stop-bg, #c62828);
+  --protected-stop-fg: var(--aiagent-protected-stop-fg, #ffffff);
+  --protected-approve-bg: var(--aiagent-protected-approval-bg, #1f5f3d);
+  --protected-approve-fg: var(--aiagent-protected-approval-fg, #ffffff);
+  --protected-focus-ring: var(--aiagent-protected-focus-outline, #6860bb);
 }
 
 [data-theme="warm-light"] {
   color-scheme: light;
-  --rail: #ece5da;
-  --bg: #fbf8f3;
-  --side: #f3eee6;
-  --raised: #fffdf9;
+  --rail: var(--aiagent-surface, #ece5da);
+  --bg: var(--aiagent-background, #fbf8f3);
+  --side: var(--aiagent-surface, #f3eee6);
+  --raised: var(--aiagent-surface-elevated, #fffdf9);
   --hover: #2c27220a;
   --selected: #e5dccf;
-  --line: #2c272214;
-  --fg: #2c2722;
+  --line: var(--aiagent-border, #2c272214);
+  --fg: var(--aiagent-foreground, #2c2722);
   --muted: #6e655c;
-  --accent: #8c4f27;
-  --solid: #8c4f27;
-  --green: #328768;
-  --danger: #b33434;
+  --accent: var(--aiagent-accent, #8c4f27);
+  --solid: var(--aiagent-accent, #8c4f27);
+  --green: var(--aiagent-success, #328768);
+  --danger: var(--aiagent-danger, #b33434);
 
   --color-background: var(--bg);
   --color-surface: var(--side);
@@ -107,17 +107,17 @@
   --color-text: var(--fg);
   --color-muted: var(--muted);
   --color-accent-solid: var(--solid);
-  --color-on-accent: #ffffff;
-  --color-danger: #b33434;
+  --color-on-accent: var(--aiagent-accent-foreground, #ffffff);
+  --color-danger: var(--aiagent-danger, #b33434);
 
-  --protected-shell-bg: #ece5da;
-  --protected-shell-text: #2c2722;
-  --protected-shell-border: #2c272216;
-  --protected-stop-bg: #c62828;
-  --protected-stop-fg: #ffffff;
-  --protected-approve-bg: #1f5f3d;
-  --protected-approve-fg: #ffffff;
-  --protected-focus-ring: #9a5b32;
+  --protected-shell-bg: var(--aiagent-protected-bg, #ece5da);
+  --protected-shell-text: var(--aiagent-protected-fg, #2c2722);
+  --protected-shell-border: var(--aiagent-protected-border, #2c272216);
+  --protected-stop-bg: var(--aiagent-protected-stop-bg, #c62828);
+  --protected-stop-fg: var(--aiagent-protected-stop-fg, #ffffff);
+  --protected-approve-bg: var(--aiagent-protected-approval-bg, #1f5f3d);
+  --protected-approve-fg: var(--aiagent-protected-approval-fg, #ffffff);
+  --protected-focus-ring: var(--aiagent-protected-focus-outline, #9a5b32);
 }
 
 * {
@@ -135,8 +135,8 @@ body {
   overflow-x: clip;
   background: var(--bg);
   color: var(--fg);
-  font-family: var(--typography-font-family, system-ui, -apple-system, 'Segoe UI', sans-serif);
-  font-size: var(--typography-base-font-size, 14px);
+  font-family: var(--aiagent-font-family, var(--typography-font-family, system-ui, -apple-system, 'Segoe UI', sans-serif));
+  font-size: var(--aiagent-font-size-base, var(--typography-base-font-size, 14px));
   line-height: var(--typography-base-line-height, 1.65);
 }
 
@@ -358,8 +358,8 @@ a:focus-visible {
 
 .v8-trusted-shell .v8-iconbtn:hover,
 .v8-trusted-shell .v8-ghost-btn:hover {
-  background: rgba(255, 255, 255, 0.08);
-  color: #ffffff;
+  background: var(--hover);
+  color: var(--protected-shell-text);
 }
 
 /* ==========================================================================
@@ -944,7 +944,7 @@ a:focus-visible {
   display: flex;
   align-items: center;
   gap: 12px;
-  padding: 0 22px;
+  padding: 8px 22px;
   border-bottom: 1px solid var(--line);
   background: var(--bg);
   box-shadow: 0 2px 8px rgba(0, 0, 0, 0.06);
@@ -1109,6 +1109,8 @@ a:focus-visible {
 .v8-root[data-new-chat="true"] #v8-chat-section {
   flex: 0 1 auto;
   margin-top: auto;
+  overflow-y: auto;
+  max-height: 100%;
 }
 
 .v8-root[data-new-chat="true"] .v8-composer-wrap {
@@ -2144,6 +2146,235 @@ a:focus-visible {
 }
 
 /* ==========================================================================
+   Customization V2 Extensions, Studio 2.0, Extension Manager & CUI Surfaces
+   ========================================================================== */
+.v2-slot-anchor:empty {
+  display: none;
+}
+
+#v8-slot-navigation-items {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  padding: 0 4px;
+}
+
+#v8-slot-navigation-items .cui-surface,
+#v8-slot-navigation-items .cui-button,
+#v8-slot-navigation-items .v2-btn {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+#v8-slot-chat-header-widgets,
+#v8-slot-chat-header-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-width: 0;
+}
+
+.v2-btn,
+.v2-recovery-btn,
+.cui-button,
+.cui-tab {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 7px 12px;
+  border-radius: var(--aiagent-radius-sm, 8px);
+  border: 1px solid var(--line);
+  background: var(--raised);
+  color: var(--fg);
+  font-size: 12.5px;
+  font-weight: 500;
+  line-height: 1.3;
+  cursor: pointer;
+  transition: background 0.12s ease, border-color 0.12s ease, filter 0.12s ease;
+}
+
+.v2-btn:hover:not(:disabled),
+.v2-recovery-btn:hover:not(:disabled),
+.cui-button:hover:not(:disabled),
+.cui-tab:hover:not(:disabled) {
+  background: var(--selected);
+  border-color: var(--accent);
+}
+
+.v2-btn:disabled,
+.v2-recovery-btn:disabled,
+.cui-button:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.v2-btn-primary,
+.cui-button-primary {
+  background: var(--solid);
+  color: var(--color-on-accent, #ffffff);
+  border-color: transparent;
+}
+
+.v2-btn-primary:hover:not(:disabled),
+.cui-button-primary:hover:not(:disabled) {
+  background: var(--solid);
+  filter: brightness(1.1);
+}
+
+.v2-touch-44,
+.cui-touch-target {
+  min-height: 44px;
+  min-width: 44px;
+}
+
+.v2-studio,
+.v2-ext-manager,
+.v2-safe-mode,
+.v2-bisect-panel {
+  margin-top: 16px;
+  padding: 16px;
+  border-radius: var(--aiagent-radius-md, 12px);
+  background: var(--side);
+  border: 1px solid var(--line);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.v2-studio h3,
+.v2-ext-manager h3,
+.v2-safe-mode h3,
+.v2-bisect-panel h3 {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 700;
+  color: var(--fg);
+}
+
+.v2-studio-prompt,
+.v2-studio-actions,
+.v2-sync-bar,
+.v2-safe-actions,
+.v2-bisect-controls,
+.v2-confirm-actions,
+.v2-surface-recovery-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.v2-studio-input,
+.cui-text-input input,
+.cui-textarea textarea,
+.cui-select select,
+.cui-number-input input,
+.cui-datetime-input input {
+  padding: 8px 11px;
+  border-radius: var(--aiagent-radius-sm, 8px);
+  border: 1px solid var(--line);
+  background: var(--raised);
+  color: var(--fg);
+  font-size: 13px;
+}
+
+.v2-studio-input {
+  flex: 1 1 240px;
+  min-width: 180px;
+}
+
+.v2-installed-item,
+.v2-marketplace-pkg,
+.v2-recovery-item {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: var(--aiagent-radius-sm, 8px);
+  background: var(--raised);
+  border: 1px solid var(--line);
+  list-style: none;
+}
+
+.v2-confirm-dialog {
+  position: fixed;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  z-index: 20000;
+  width: min(520px, calc(100vw - 24px));
+  max-height: calc(100dvh - 48px);
+  overflow-y: auto;
+  padding: 20px;
+  border-radius: var(--aiagent-radius-lg, 13px);
+  background: var(--raised);
+  color: var(--fg);
+  border: 2px solid var(--solid);
+  box-shadow: 0 20px 60px rgba(0, 0, 0, 0.55);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.v2-surface-error-banner,
+.v2-quarantined-badge,
+.v2-capability-recovery-banner {
+  padding: 10px 12px;
+  border-radius: var(--aiagent-radius-sm, 8px);
+  border: 1px solid var(--color-danger);
+  background: rgba(217, 74, 74, 0.12);
+  color: var(--fg);
+  font-size: 12.5px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.cui-surface,
+.cui-card,
+.cui-callout {
+  padding: 10px 12px;
+  border-radius: var(--aiagent-radius-md, 10px);
+  background: var(--side);
+  border: 1px solid var(--line);
+  color: var(--fg);
+}
+
+.cui-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.cui-column {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.cui-badge,
+.cui-provenance-chrome,
+.v2-provenance-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: var(--raised);
+  border: 1px solid var(--line);
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+/* ==========================================================================
    Responsive Breakpoints: Desktop (1440px), Tablet (768px), Mobile (360/390px)
    ========================================================================== */
 @media (min-width: 1024px) {
@@ -2178,7 +2409,7 @@ a:focus-visible {
     width: min(340px, calc(100vw - 64px));
   }
   .v8-main-header {
-    padding: 0 13px;
+    padding: 6px 13px;
     gap: 8px;
   }
   .v8-headglyph,
@@ -2233,7 +2464,7 @@ a:focus-visible {
   }
   .v8-main-header {
     min-height: 56px;
-    padding: 0 10px;
+    padding: 6px 10px;
   }
   .v8-activity-body,
   .v8-page-inner {

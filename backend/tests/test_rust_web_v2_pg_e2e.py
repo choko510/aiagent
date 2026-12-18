@@ -167,7 +167,8 @@ def test_pg_chromium_rust_wasm_platform_v2_studio_lifecycle_and_reload(
                 for slot in ALL_16_SLOTS:
                     cnt = await page.locator(f'[data-product-anchor="{slot}"]').count()
                     assert cnt >= 1, f"Missing live product anchor for slot {slot}"
-                assert await page.locator("#v8-trusted-shell #btn-emergency-stop").count() == 1
+                assert await page.locator('#v8-trusted-shell[data-cui-t18-locked="true"]').count() == 1
+                assert await page.locator("#v8-trusted-shell #btn-logout").count() == 1
 
                 # 3. Navigate to Studio tab via real click
                 await page.locator("#btn-nav-studio").click()
@@ -722,7 +723,8 @@ def test_pg_chromium_rust_wasm_r11_all_6_reference_extensions_e2e(
                 await page.locator(
                     '[data-product-anchor="home.widgets"] [data-v2-ext="ext.custom-home"]'
                 ).first.wait_for(timeout=15000)
-                assert await page.locator("#v8-trusted-shell #btn-emergency-stop").count() == 1
+                assert await page.locator('#v8-trusted-shell[data-cui-t18-locked="true"]').count() == 1
+                assert await page.locator("#v8-trusted-shell #btn-logout").count() == 1
 
                 return {
                     "page_errors": page_errors,
