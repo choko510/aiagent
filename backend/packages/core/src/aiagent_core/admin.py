@@ -575,33 +575,47 @@ def main(argv: list[str] | None = None) -> int:
         )
         return 0 if erasure_report["reconciled"] else 2
     elif a.cmd == "reset-password":
-        from .password_auth import hash_password, validate_password, validate_username
+        from .password_auth import PasswordValidationError, hash_password, validate_password, validate_username
 
-        uname = validate_username(a.username)
-        if a.password_file is not None:
-            raw_pw = a.password_file.read_text(encoding="utf-8").strip()
-        elif a.stdin:
-            raw_pw = sys.stdin.read().strip()
-        else:
-            raise SystemExit("reset-password requires --password-file or --stdin (never pass secrets in argv)")
-        valid_pw = validate_password(raw_pw)
+        try:
+            uname = validate_username(a.username)
+            if a.password_file is not None:
+                raw_pw = a.password_file.read_text(encoding="utf-8").rstrip("\r\n")
+            elif a.stdin:
+                raw_pw = sys.stdin.read().rstrip("\r\n")
+            else:
+                raise SystemExit("reset-password requires --password-file or --stdin (never pass secrets in argv)")
+            valid_pw = validate_password(raw_pw)
+        except PasswordValidationError as exc:
+            raise SystemExit(f"{exc.code}: {exc.message}") from None
+
         pw_hash = hash_password(valid_pw)
-        with connect(dsn) as c:
+        with connect(dsn) as c, c.transaction():
             row = c.execute(
-                "SELECT tenant_id, user_id FROM agent.user_password_credentials"
-                " WHERE username_norm = %s AND revoked_at IS NULL LIMIT 1",
+                """
+                SELECT c.tenant_id, c.user_id,
+                       (m.disabled_at IS NOT NULL OR u.disabled_at IS NOT NULL) AS disabled
+                  FROM agent.user_password_credentials c
+                  JOIN agent.tenant_memberships m ON m.tenant_id = c.tenant_id AND m.user_id = c.user_id
+                  JOIN agent.users u ON u.id = c.user_id
+                 WHERE c.username_norm = %s AND c.revoked_at IS NULL
+                 LIMIT 1
+                """,
                 (uname.lower(),),
             ).fetchone()
             if row is None:
                 raise SystemExit(f"user not found: {uname}")
             ok = c.execute(
-                "SELECT agent.admin_reset_user_password(%s, %s, %s, %s) AS ok",
-                (row["tenant_id"], row["user_id"], pw_hash, not a.no_force_change),
+                "SELECT agent.ops_reset_user_password(%s, %s, %s, %s, %s) AS ok",
+                (row["tenant_id"], row["user_id"], pw_hash, not a.no_force_change, True),
             ).fetchone()
-            c.commit()
         if not ok or not ok["ok"]:
             raise SystemExit(f"failed to reset password for {uname}")
-        print(f"password reset for username={uname} force_change={not a.no_force_change}")
+        disabled_note = " (WARNING: account is currently disabled)" if row.get("disabled") else ""
+        print(
+            f"password reset for username={uname} force_change={not a.no_force_change} "
+            f"revoked_sessions_and_api_tokens=True{disabled_note}"
+        )
     else:
         print(gc(dsn, a.days))
     return 0

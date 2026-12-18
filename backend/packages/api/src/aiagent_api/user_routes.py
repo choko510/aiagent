@@ -14,14 +14,17 @@ Provides:
   - POST   /v1/admin/users/{user_id}/reset-password
 
 Never returns password hashes, session tokens, or CSRF secrets in list/profile projections.
+All responses carry Cache-Control: no-store.
 """
 
 import asyncio
 import secrets
+import unicodedata
 import uuid
 from collections.abc import Callable
 from typing import Annotated, Any, Literal
 
+import psycopg
 from aiagent_core.commands import Scope
 from aiagent_core.db import Database
 from aiagent_core.password_auth import (
@@ -32,10 +35,13 @@ from aiagent_core.password_auth import (
     validate_username,
     verify_password,
 )
-from fastapi import APIRouter, Depends, HTTPException, Request
+from aiagent_domain import uuid7
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
 _NO_STORE_HEADERS = {"Cache-Control": "no-store"}
+_USERNAME_UNIQUE_CONSTRAINT = "user_password_credentials_username_norm_idx"
 
 
 class UpdateProfileRequest(BaseModel):
@@ -67,6 +73,10 @@ class AdminResetPasswordRequest(BaseModel):
     mustChangePassword: bool = True
 
 
+def _no_store_json(payload: dict[str, Any], status_code: int = 200) -> JSONResponse:
+    return JSONResponse(payload, status_code=status_code, headers=_NO_STORE_HEADERS)
+
+
 def _validate_uuid(raw: str, err_code: str) -> str:
     try:
         return str(uuid.UUID(raw))
@@ -77,6 +87,15 @@ def _validate_uuid(raw: str, err_code: str) -> str:
 def _clean_display_name(raw: str | None) -> str | None:
     if raw is None:
         return None
+    if any(unicodedata.category(ch) in ("Cc", "Cf") for ch in raw):
+        raise HTTPException(
+            status_code=400,
+            detail={
+                "error": "INVALID_DISPLAY_NAME",
+                "message": "Display name must not contain control or formatting characters.",
+            },
+            headers=_NO_STORE_HEADERS,
+        )
     cleaned = raw.strip()
     if not cleaned:
         return None
@@ -90,11 +109,18 @@ def _clean_display_name(raw: str | None) -> str | None:
 
 
 def _generate_temp_password() -> str:
-    return secrets.token_urlsafe(12)
+    return secrets.token_urlsafe(16)
 
 
 def _format_iso(value: Any) -> str | None:
     return value.isoformat() if value is not None else None
+
+
+def _is_username_unique_violation(exc: Exception) -> bool:
+    if isinstance(exc, psycopg.errors.UniqueViolation):
+        cname = getattr(getattr(exc, "diag", None), "constraint_name", None)
+        return cname in (None, _USERNAME_UNIQUE_CONSTRAINT)
+    return False
 
 
 def build_user_management_router(
@@ -102,15 +128,17 @@ def build_user_management_router(
     scope_dep: Callable[..., Any],
     admin_dep: Callable[..., Any],
     run_kdf: Callable[..., Any],
+    check_ip_rate_limit: Callable[[Request], None] | None = None,
 ) -> APIRouter:
     router = APIRouter(tags=["user-management"])
     S = Annotated[Scope, Depends(scope_dep)]
     AdminS = Annotated[Scope, Depends(admin_dep)]
+    _in_flight_pw_users: set[str] = set()
 
     # ---- Self-service account endpoints ----
 
     @router.get("/v1/account/me")
-    async def get_account_me(s: S) -> dict[str, Any]:
+    async def get_account_me(s: S) -> JSONResponse:
         row = await asyncio.to_thread(
             get_db().one,
             "SELECT * FROM agent.get_user_account_profile(%s, %s)",
@@ -119,36 +147,43 @@ def build_user_management_router(
         if row is None:
             raise HTTPException(status_code=404, detail={"error": "ACCOUNT_NOT_FOUND"}, headers=_NO_STORE_HEADERS)
         role_code = str(row["role_code"])
-        return {
-            "schemaVersion": "1.0",
-            "tenantId": str(row["tenant_id"]),
-            "userId": str(row["user_id"]),
-            "workspaceId": str(row["workspace_id"]) if row.get("workspace_id") else s.workspace_id,
-            "roleCode": role_code,
-            "isAdmin": role_code == "admin",
-            "username": row.get("username"),
-            "displayName": row.get("display_name"),
-            "hasPassword": bool(row.get("has_password")),
-            "mustChangePassword": bool(row.get("must_change_password")),
-            "createdAt": _format_iso(row.get("created_at")),
-        }
+        return _no_store_json(
+            {
+                "schemaVersion": "1.0",
+                "tenantId": str(row["tenant_id"]),
+                "userId": str(row["user_id"]),
+                "workspaceId": str(row["workspace_id"]) if row.get("workspace_id") else s.workspace_id,
+                "roleCode": role_code,
+                "isAdmin": role_code == "admin",
+                "username": row.get("username"),
+                "displayName": row.get("display_name"),
+                "hasPassword": bool(row.get("has_password")),
+                "mustChangePassword": bool(row.get("must_change_password")),
+                "createdAt": _format_iso(row.get("created_at")),
+            }
+        )
 
     @router.patch("/v1/account/profile")
-    async def update_account_profile(body: UpdateProfileRequest, s: S) -> dict[str, Any]:
+    async def update_account_profile(body: UpdateProfileRequest, s: S) -> JSONResponse:
         clean_name = _clean_display_name(body.displayName)
         row = await asyncio.to_thread(
             get_db().one,
             "SELECT agent.update_user_display_name(%s, %s, %s) AS display_name",
             (s.tenant_id, s.user_id, clean_name),
         )
-        return {
-            "schemaVersion": "1.0",
-            "userId": s.user_id,
-            "displayName": row["display_name"] if row else None,
-        }
+        return _no_store_json(
+            {
+                "schemaVersion": "1.0",
+                "userId": s.user_id,
+                "displayName": row["display_name"] if row else None,
+            }
+        )
 
     @router.post("/v1/account/password")
-    async def change_account_password(request: Request, body: ChangePasswordRequest, s: S) -> dict[str, Any]:
+    async def change_account_password(request: Request, body: ChangePasswordRequest, s: S) -> JSONResponse:
+        if check_ip_rate_limit is not None:
+            check_ip_rate_limit(request)
+
         try:
             new_pw = validate_password(body.newPassword)
         except PasswordValidationError as exc:
@@ -158,50 +193,82 @@ def build_user_management_router(
                 headers=_NO_STORE_HEADERS,
             ) from None
 
-        pw_row = await asyncio.to_thread(
-            get_db().one,
-            "SELECT password_hash FROM agent.get_own_password_hash(%s, %s)",
-            (s.tenant_id, s.user_id),
-        )
-        if pw_row is None or not pw_row.get("password_hash"):
-            await run_kdf(verify_password, body.currentPassword, DUMMY_PASSWORD_HASH)
+        if s.user_id in _in_flight_pw_users:
             raise HTTPException(
-                status_code=400,
-                detail={"error": "PASSWORD_AUTH_NOT_CONFIGURED"},
-                headers=_NO_STORE_HEADERS,
+                status_code=429,
+                detail={"error": "RATE_LIMITED", "retryAfterSeconds": 2},
+                headers={"Retry-After": "2", "Cache-Control": "no-store"},
             )
+        _in_flight_pw_users.add(s.user_id)
+        try:
+            pw_row = await asyncio.to_thread(
+                get_db().one,
+                "SELECT * FROM agent.get_own_password_hash(%s, %s)",
+                (s.tenant_id, s.user_id),
+            )
+            if pw_row is None or not pw_row.get("password_hash"):
+                await run_kdf(verify_password, body.currentPassword, DUMMY_PASSWORD_HASH)
+                raise HTTPException(
+                    status_code=400,
+                    detail={"error": "PASSWORD_AUTH_NOT_CONFIGURED"},
+                    headers=_NO_STORE_HEADERS,
+                )
 
-        ok = await run_kdf(verify_password, body.currentPassword, str(pw_row["password_hash"]))
-        if not ok:
-            raise HTTPException(
-                status_code=401,
-                detail={"error": "INVALID_CURRENT_PASSWORD"},
-                headers=_NO_STORE_HEADERS,
-            )
+            if bool(pw_row.get("is_locked")):
+                retry_after = max(1, int(pw_row.get("retry_after_seconds") or 1))
+                raise HTTPException(
+                    status_code=429,
+                    detail={"error": "ACCOUNT_LOCKED", "retryAfterSeconds": retry_after},
+                    headers={"Retry-After": str(retry_after), "Cache-Control": "no-store"},
+                )
 
-        new_hash = await run_kdf(hash_password, new_pw)
-        keep_session_id = getattr(request.state, "auth_session_id", None)
-        res = await asyncio.to_thread(
-            get_db().one,
-            "SELECT agent.change_user_password(%s, %s, %s, %s) AS revoked_count",
-            (s.tenant_id, s.user_id, new_hash, keep_session_id),
-        )
-        revoked_count = int(res["revoked_count"]) if res and res["revoked_count"] is not None else -1
-        if revoked_count < 0:
-            raise HTTPException(
-                status_code=404,
-                detail={"error": "PASSWORD_CREDENTIAL_NOT_FOUND"},
-                headers=_NO_STORE_HEADERS,
+            ok = await run_kdf(verify_password, body.currentPassword, str(pw_row["password_hash"]))
+            if not ok:
+                fail_row = await asyncio.to_thread(
+                    get_db().one,
+                    "SELECT * FROM agent.record_password_login_failure(%s,%s,%s,%s)",
+                    (s.tenant_id, s.user_id, 5, 300),
+                )
+                if fail_row and bool(fail_row.get("is_locked")):
+                    retry_after = max(1, int(fail_row.get("retry_after_seconds") or 1))
+                    raise HTTPException(
+                        status_code=429,
+                        detail={"error": "ACCOUNT_LOCKED", "retryAfterSeconds": retry_after},
+                        headers={"Retry-After": str(retry_after), "Cache-Control": "no-store"},
+                    )
+                raise HTTPException(
+                    status_code=401,
+                    detail={"error": "INVALID_CURRENT_PASSWORD"},
+                    headers=_NO_STORE_HEADERS,
+                )
+
+            new_hash = await run_kdf(hash_password, new_pw)
+            keep_session_id = getattr(request.state, "auth_session_id", None)
+            res = await asyncio.to_thread(
+                get_db().one,
+                "SELECT agent.change_user_password(%s, %s, %s, %s) AS revoked_count",
+                (s.tenant_id, s.user_id, new_hash, keep_session_id),
             )
-        return {
-            "schemaVersion": "1.0",
-            "ok": True,
-            "revokedOtherSessions": revoked_count,
-            "mustChangePassword": False,
-        }
+            revoked_count = int(res["revoked_count"]) if res and res["revoked_count"] is not None else -1
+            if revoked_count < 0:
+                raise HTTPException(
+                    status_code=404,
+                    detail={"error": "PASSWORD_CREDENTIAL_NOT_FOUND"},
+                    headers=_NO_STORE_HEADERS,
+                )
+            return _no_store_json(
+                {
+                    "schemaVersion": "1.0",
+                    "ok": True,
+                    "revokedOtherSessions": revoked_count,
+                    "mustChangePassword": False,
+                }
+            )
+        finally:
+            _in_flight_pw_users.discard(s.user_id)
 
     @router.get("/v1/account/sessions")
-    async def list_account_sessions(request: Request, s: S) -> dict[str, Any]:
+    async def list_account_sessions(request: Request, s: S) -> JSONResponse:
         current_sid = getattr(request.state, "auth_session_id", None)
         rows = await asyncio.to_thread(
             get_db().all,
@@ -217,10 +284,10 @@ def build_user_management_router(
             }
             for r in rows
         ]
-        return {"schemaVersion": "1.0", "sessions": sessions}
+        return _no_store_json({"schemaVersion": "1.0", "sessions": sessions})
 
     @router.delete("/v1/account/sessions/{session_id}")
-    async def revoke_account_session(session_id: str, s: S) -> dict[str, Any]:
+    async def revoke_account_session(session_id: str, s: S) -> JSONResponse:
         sid = _validate_uuid(session_id, "INVALID_SESSION_ID")
         row = await asyncio.to_thread(
             get_db().one,
@@ -229,16 +296,20 @@ def build_user_management_router(
         )
         if not row or not row["revoked"]:
             raise HTTPException(status_code=404, detail={"error": "SESSION_NOT_FOUND"}, headers=_NO_STORE_HEADERS)
-        return {"schemaVersion": "1.0", "ok": True, "sessionId": sid}
+        return _no_store_json({"schemaVersion": "1.0", "ok": True, "sessionId": sid})
 
     # ---- Admin-only user management endpoints ----
 
     @router.get("/v1/admin/users")
-    async def admin_list_users(s: AdminS) -> dict[str, Any]:
+    async def admin_list_users(
+        s: AdminS,
+        limit: int = Query(default=200, ge=1, le=500),
+        offset: int = Query(default=0, ge=0),
+    ) -> JSONResponse:
         rows = await asyncio.to_thread(
             get_db().all,
-            "SELECT * FROM agent.admin_list_tenant_users(%s)",
-            (s.tenant_id,),
+            "SELECT * FROM agent.admin_list_tenant_users(%s, %s, %s, %s)",
+            (s.tenant_id, s.user_id, limit, offset),
         )
         users = [
             {
@@ -257,10 +328,10 @@ def build_user_management_router(
             }
             for r in rows
         ]
-        return {"schemaVersion": "1.0", "users": users}
+        return _no_store_json({"schemaVersion": "1.0", "users": users, "limit": limit, "offset": offset})
 
     @router.post("/v1/admin/users", status_code=201)
-    async def admin_create_user(body: AdminCreateUserRequest, s: AdminS) -> dict[str, Any]:
+    async def admin_create_user(body: AdminCreateUserRequest, s: AdminS) -> JSONResponse:
         try:
             username = validate_username(body.username)
             temp_pw = (
@@ -277,14 +348,15 @@ def build_user_management_router(
 
         clean_name = _clean_display_name(body.displayName)
         pw_hash = await run_kdf(hash_password, temp_pw)
-        user_id = str(uuid.uuid4())
-        workspace_id = str(uuid.uuid4())
+        user_id = uuid7()
+        workspace_id = uuid7()
         try:
             row = await asyncio.to_thread(
                 get_db().one,
-                "SELECT * FROM agent.admin_create_tenant_user(%s, %s, %s, %s, %s, %s, %s, %s)",
+                "SELECT * FROM agent.admin_create_tenant_user(%s, %s, %s, %s, %s, %s, %s, %s, %s)",
                 (
                     s.tenant_id,
+                    s.user_id,
                     user_id,
                     workspace_id,
                     username,
@@ -295,7 +367,7 @@ def build_user_management_router(
                 ),
             )
         except Exception as exc:
-            if "unique" in str(exc).lower() or "duplicate" in str(exc).lower():
+            if _is_username_unique_violation(exc):
                 raise HTTPException(
                     status_code=409,
                     detail={"error": "USERNAME_ALREADY_EXISTS"},
@@ -304,28 +376,31 @@ def build_user_management_router(
             raise
 
         assert row is not None
-        return {
-            "schemaVersion": "1.0",
-            "userId": str(row["user_id"]),
-            "workspaceId": str(row["workspace_id"]),
-            "roleCode": str(row["role_code"]),
-            "username": str(row["username"]),
-            "displayName": row.get("display_name"),
-            "mustChangePassword": bool(row.get("must_change_password")),
-            "createdAt": _format_iso(row.get("created_at")),
-            # Returned exactly once on creation so the admin can hand it to the new user.
-            "temporaryPassword": temp_pw,
-        }
+        return _no_store_json(
+            {
+                "schemaVersion": "1.0",
+                "userId": str(row["user_id"]),
+                "workspaceId": str(row["workspace_id"]),
+                "roleCode": str(row["role_code"]),
+                "username": str(row["username"]),
+                "displayName": row.get("display_name"),
+                "mustChangePassword": bool(row.get("must_change_password")),
+                "createdAt": _format_iso(row.get("created_at")),
+                # Returned exactly once on creation so the admin can hand it to the new user.
+                "temporaryPassword": temp_pw,
+            },
+            status_code=201,
+        )
 
     @router.patch("/v1/admin/users/{user_id}")
-    async def admin_update_user(user_id: str, body: AdminUpdateUserRequest, s: AdminS) -> dict[str, Any]:
+    async def admin_update_user(user_id: str, body: AdminUpdateUserRequest, s: AdminS) -> JSONResponse:
         target_uid = _validate_uuid(user_id, "INVALID_USER_ID")
         set_display = body.setDisplayName or body.displayName is not None
         clean_name = _clean_display_name(body.displayName) if set_display else None
         row = await asyncio.to_thread(
             get_db().one,
-            "SELECT * FROM agent.admin_update_tenant_user(%s, %s, %s, %s, %s, %s)",
-            (s.tenant_id, target_uid, body.roleCode, clean_name, set_display, body.disabled),
+            "SELECT * FROM agent.admin_update_tenant_user(%s, %s, %s, %s, %s, %s, %s)",
+            (s.tenant_id, s.user_id, target_uid, body.roleCode, clean_name, set_display, body.disabled),
         )
         if row is None or row["status"] == "NOT_FOUND":
             raise HTTPException(status_code=404, detail={"error": "USER_NOT_FOUND"}, headers=_NO_STORE_HEADERS)
@@ -335,20 +410,28 @@ def build_user_management_router(
                 detail={"error": "LAST_ADMIN_CANNOT_BE_REMOVED"},
                 headers=_NO_STORE_HEADERS,
             )
-        return {
-            "schemaVersion": "1.0",
-            "userId": target_uid,
-            "roleCode": str(row["role_code"]),
-            "disabled": bool(row["disabled"]),
-            "displayName": row.get("display_name"),
-        }
+        if row["status"] == "GLOBALLY_DISABLED":
+            raise HTTPException(
+                status_code=409,
+                detail={"error": "USER_GLOBALLY_DISABLED"},
+                headers=_NO_STORE_HEADERS,
+            )
+        return _no_store_json(
+            {
+                "schemaVersion": "1.0",
+                "userId": target_uid,
+                "roleCode": str(row["role_code"]),
+                "disabled": bool(row["disabled"]),
+                "displayName": row.get("display_name"),
+            }
+        )
 
     @router.post("/v1/admin/users/{user_id}/reset-password")
     async def admin_reset_password(
         user_id: str,
         s: AdminS,
         body: AdminResetPasswordRequest | None = None,
-    ) -> dict[str, Any]:
+    ) -> JSONResponse:
         target_uid = _validate_uuid(user_id, "INVALID_USER_ID")
         raw_pw = body.temporaryPassword if body else None
         must_change = body.mustChangePassword if body else True
@@ -364,8 +447,8 @@ def build_user_management_router(
         pw_hash = await run_kdf(hash_password, temp_pw)
         row = await asyncio.to_thread(
             get_db().one,
-            "SELECT agent.admin_reset_user_password(%s, %s, %s, %s) AS ok",
-            (s.tenant_id, target_uid, pw_hash, must_change),
+            "SELECT agent.admin_reset_user_password(%s, %s, %s, %s, %s, %s) AS ok",
+            (s.tenant_id, s.user_id, target_uid, pw_hash, must_change, True),
         )
         if not row or not row["ok"]:
             raise HTTPException(
@@ -373,12 +456,14 @@ def build_user_management_router(
                 detail={"error": "PASSWORD_CREDENTIAL_NOT_FOUND"},
                 headers=_NO_STORE_HEADERS,
             )
-        return {
-            "schemaVersion": "1.0",
-            "ok": True,
-            "userId": target_uid,
-            "mustChangePassword": must_change,
-            "temporaryPassword": temp_pw,
-        }
+        return _no_store_json(
+            {
+                "schemaVersion": "1.0",
+                "ok": True,
+                "userId": target_uid,
+                "mustChangePassword": must_change,
+                "temporaryPassword": temp_pw,
+            }
+        )
 
     return router

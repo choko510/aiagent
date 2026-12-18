@@ -879,6 +879,24 @@ def create_app(
     def get_db() -> Database:
         return state["db"]
 
+    _PASSWORD_CHANGE_ALLOWED_ROUTES = frozenset(
+        {
+            ("GET", "/v1/auth/session"),
+            ("DELETE", "/v1/auth/session"),
+            ("GET", "/v1/account/me"),
+            ("POST", "/v1/account/password"),
+        }
+    )
+
+    def _enforce_password_change_gate(request: Request, s: Scope) -> Scope:
+        if s.must_change_password and (request.method.upper(), request.url.path) not in _PASSWORD_CHANGE_ALLOWED_ROUTES:
+            raise HTTPException(
+                status_code=403,
+                detail={"error": "PASSWORD_CHANGE_REQUIRED"},
+                headers={"Cache-Control": "no-store"},
+            )
+        return s
+
     async def scope(request: Request, authorization: Annotated[str | None, Header()] = None) -> Scope:
         if authorization:
             if not authorization.startswith("Bearer ") or len(authorization) > 400:
@@ -888,7 +906,16 @@ def create_app(
             if row is None:
                 raise HTTPException(401, "unauthenticated")
             request.state.auth_session_binding = sha256_bytes(f"bearer:{h}".encode())
-            return Scope(row["tenant_id"], row["user_id"], row["workspace_id"], str(row.get("role_code") or "member"))
+            return _enforce_password_change_gate(
+                request,
+                Scope(
+                    row["tenant_id"],
+                    row["user_id"],
+                    row["workspace_id"],
+                    str(row.get("role_code") or "member"),
+                    bool(row.get("must_change_password")),
+                ),
+            )
 
         raw_cookie = request.cookies.get(_SESSION_COOKIE)
         if not raw_cookie or len(raw_cookie) > 256:
@@ -906,7 +933,16 @@ def create_app(
                 raise HTTPException(403, detail={"error": "CSRF_INVALID"})
         request.state.auth_session_binding = sha256_bytes(f"session:{s_hash}".encode())
         request.state.auth_session_id = str(row["session_id"]) if row.get("session_id") else None
-        return Scope(row["tenant_id"], row["user_id"], row["workspace_id"], str(row.get("role_code") or "member"))
+        return _enforce_password_change_gate(
+            request,
+            Scope(
+                row["tenant_id"],
+                row["user_id"],
+                row["workspace_id"],
+                str(row.get("role_code") or "member"),
+                bool(row.get("must_change_password")),
+            ),
+        )
 
     async def require_admin(s: Annotated[Scope, Depends(scope)]) -> Scope:
         if not s.is_admin:
@@ -1360,6 +1396,7 @@ def create_app(
                 "workspaceId": str(row["workspace_id"]),
                 "roleCode": str(row.get("role_code") or "member"),
                 "isAdmin": str(row.get("role_code") or "member").strip().lower() == "admin",
+                "mustChangePassword": bool(row.get("must_change_password")),
                 "csrfToken": None,
             }
         raw_cookie = request.cookies.get(_SESSION_COOKIE)
@@ -1378,6 +1415,7 @@ def create_app(
             "workspaceId": str(row["workspace_id"]),
             "roleCode": str(row.get("role_code") or "member"),
             "isAdmin": str(row.get("role_code") or "member").strip().lower() == "admin",
+            "mustChangePassword": bool(row.get("must_change_password")),
             "csrfToken": str(row["csrf_token"]),
             "expiresAt": row["expires_at"].isoformat(),
         }
@@ -1456,7 +1494,9 @@ def create_app(
 
     from .user_routes import build_user_management_router
 
-    app.include_router(build_user_management_router(get_db, scope, require_admin, _run_password_kdf))
+    app.include_router(
+        build_user_management_router(get_db, scope, require_admin, _run_password_kdf, _check_auth_ip_rate_limit)
+    )
 
     @app.get("/v1/auth/setup-status")
     async def get_auth_setup_status() -> JSONResponse:
@@ -1536,6 +1576,9 @@ def create_app(
                 "tenantId": str(row["tenant_id"]),
                 "userId": str(row["user_id"]),
                 "workspaceId": str(row["workspace_id"]),
+                "roleCode": "admin",
+                "isAdmin": True,
+                "mustChangePassword": False,
                 "csrfToken": str(row["csrf_token"]),
                 "expiresAt": row["expires_at"].isoformat(),
             },
@@ -1647,6 +1690,9 @@ def create_app(
                 "tenantId": str(row["tenant_id"]),
                 "userId": str(row["user_id"]),
                 "workspaceId": str(row["workspace_id"]),
+                "roleCode": str(cred.get("role_code") or "member"),
+                "isAdmin": str(cred.get("role_code") or "member").strip().lower() == "admin",
+                "mustChangePassword": bool(cred.get("must_change_password")),
                 "csrfToken": str(row["csrf_token"]),
                 "expiresAt": row["expires_at"].isoformat(),
             },

@@ -47,6 +47,7 @@ class Scope:
     user_id: str
     workspace_id: str
     role_code: str = "member"
+    must_change_password: bool = False
 
     @property
     def is_admin(self) -> bool:
