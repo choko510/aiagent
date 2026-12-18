@@ -573,7 +573,7 @@ def test_pg_chromium_rust_wasm_web_full_ui_e2e_and_perf(
                 # 7. File attachment (#v8-file-input) -> 3-step Upload -> message send with attachment
                 await page.locator("#v8-file-input").set_input_files(str(upload_file))
                 await page.wait_for_function(
-                    """() => Array.from(document.querySelectorAll('#v8-attachment-drafts .v8-attachment-chip'))
+                    """() => Array.from(document.querySelectorAll('#v8-attachment-drafts .v8-attachment-chip[data-upload-state="completed"]'))
                         .some(el => el.innerText.includes('r8-prices.csv'))""",
                     timeout=15000,
                 )

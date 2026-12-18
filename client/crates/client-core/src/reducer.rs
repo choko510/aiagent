@@ -737,6 +737,15 @@ pub fn reduce(state: &mut AppState, action: Action) -> Vec<Effect> {
             space_id,
             channel_id,
         } => {
+            let revoked_urls: Vec<String> = state
+                .chat
+                .attachments
+                .drain(..)
+                .filter_map(|a| a.preview_object_url)
+                .collect();
+            for url in &revoked_urls {
+                state.session.unregister_object_url(url);
+            }
             state
                 .navigation
                 .select_channel(space_id, channel_id.clone());
@@ -746,26 +755,38 @@ pub fn reduce(state: &mut AppState, action: Action) -> Vec<Effect> {
             state.chat.clear_messages();
             state.chat.active_streams.clear();
             let epoch = state.session.scope.session_epoch;
-            vec![
-                Effect::FetchChannelMessages {
-                    session_epoch: epoch,
-                    channel_id: channel_id.clone(),
-                    thread_id: None,
-                    before: None,
-                    after: None,
-                },
-                Effect::ConnectSseStream {
-                    session_epoch: epoch,
-                    channel_id,
-                    last_event_id: None,
-                },
-            ]
+            let mut effects = Vec::new();
+            if !revoked_urls.is_empty() {
+                effects.push(Effect::RevokeObjectUrls { urls: revoked_urls });
+            }
+            effects.push(Effect::FetchChannelMessages {
+                session_epoch: epoch,
+                channel_id: channel_id.clone(),
+                thread_id: None,
+                before: None,
+                after: None,
+            });
+            effects.push(Effect::ConnectSseStream {
+                session_epoch: epoch,
+                channel_id,
+                last_event_id: None,
+            });
+            effects
         }
 
         Action::SelectPersonalChat {
             chat_id,
             channel_id,
         } => {
+            let revoked_urls: Vec<String> = state
+                .chat
+                .attachments
+                .drain(..)
+                .filter_map(|a| a.preview_object_url)
+                .collect();
+            for url in &revoked_urls {
+                state.session.unregister_object_url(url);
+            }
             state
                 .navigation
                 .select_personal_chat(chat_id, channel_id.clone());
@@ -775,20 +796,23 @@ pub fn reduce(state: &mut AppState, action: Action) -> Vec<Effect> {
             state.chat.clear_messages();
             state.chat.active_streams.clear();
             let epoch = state.session.scope.session_epoch;
-            vec![
-                Effect::FetchChannelMessages {
-                    session_epoch: epoch,
-                    channel_id: channel_id.clone(),
-                    thread_id: None,
-                    before: None,
-                    after: None,
-                },
-                Effect::ConnectSseStream {
-                    session_epoch: epoch,
-                    channel_id,
-                    last_event_id: None,
-                },
-            ]
+            let mut effects = Vec::new();
+            if !revoked_urls.is_empty() {
+                effects.push(Effect::RevokeObjectUrls { urls: revoked_urls });
+            }
+            effects.push(Effect::FetchChannelMessages {
+                session_epoch: epoch,
+                channel_id: channel_id.clone(),
+                thread_id: None,
+                before: None,
+                after: None,
+            });
+            effects.push(Effect::ConnectSseStream {
+                session_epoch: epoch,
+                channel_id,
+                last_event_id: None,
+            });
+            effects
         }
 
         Action::OpenSection { section } => {
@@ -879,8 +903,25 @@ pub fn reduce(state: &mut AppState, action: Action) -> Vec<Effect> {
         }
 
         Action::RemoveAttachmentDraft { local_id } => {
-            state.chat.attachments.retain(|a| a.local_id != local_id);
-            Vec::new()
+            let mut revoked = Vec::new();
+            state.chat.attachments.retain(|a| {
+                if a.local_id == local_id {
+                    if let Some(ref url) = a.preview_object_url {
+                        revoked.push(url.clone());
+                    }
+                    false
+                } else {
+                    true
+                }
+            });
+            for url in &revoked {
+                state.session.unregister_object_url(url);
+            }
+            if revoked.is_empty() {
+                Vec::new()
+            } else {
+                vec![Effect::RevokeObjectUrls { urls: revoked }]
+            }
         }
 
         Action::SubmitDraft {
@@ -965,7 +1006,19 @@ pub fn reduce(state: &mut AppState, action: Action) -> Vec<Effect> {
             };
 
             state.chat.draft_text.clear();
-            state.chat.attachments.clear();
+            let revoked_urls: Vec<String> = state
+                .chat
+                .attachments
+                .drain(..)
+                .filter_map(|a| a.preview_object_url)
+                .collect();
+            for url in &revoked_urls {
+                state.session.unregister_object_url(url);
+            }
+            let mut effects = Vec::new();
+            if !revoked_urls.is_empty() {
+                effects.push(Effect::RevokeObjectUrls { urls: revoked_urls });
+            }
 
             if state.navigation.section == PrimarySection::Home
                 && state.navigation.composer_placement == ComposerPlacement::Centered
@@ -977,7 +1030,7 @@ pub fn reduce(state: &mut AppState, action: Action) -> Vec<Effect> {
                     .transition_home_to_chat(chat_id.clone(), channel_id.clone());
                 state.session.scope.channel_id = Some(channel_id.clone());
                 state.chat.channel_id = Some(channel_id.clone());
-                return vec![Effect::CreatePersonalChatAndPostMessage {
+                effects.push(Effect::CreatePersonalChatAndPostMessage {
                     session_epoch: epoch,
                     chat_id,
                     channel_id,
@@ -986,7 +1039,8 @@ pub fn reduce(state: &mut AppState, action: Action) -> Vec<Effect> {
                     artifact_ids,
                     idempotency_key,
                     logical_op_id,
-                }];
+                });
+                return effects;
             }
 
             let Some(channel_id) = state
@@ -995,10 +1049,10 @@ pub fn reduce(state: &mut AppState, action: Action) -> Vec<Effect> {
                 .clone()
                 .or_else(|| state.navigation.active_channel_id().map(str::to_owned))
             else {
-                return Vec::new();
+                return effects;
             };
 
-            vec![Effect::PostMessage {
+            effects.push(Effect::PostMessage {
                 session_epoch: epoch,
                 channel_id,
                 thread_id: state.chat.thread_id.clone(),
@@ -1007,7 +1061,8 @@ pub fn reduce(state: &mut AppState, action: Action) -> Vec<Effect> {
                 artifact_ids,
                 idempotency_key,
                 logical_op_id,
-            }]
+            });
+            effects
         }
 
         Action::MessagesPageLoaded {

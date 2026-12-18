@@ -1531,9 +1531,11 @@ def test_r11_legacy_07_ui2b_flyout_chat_crud_drafts_branch_proposal_and_theme_pg
             page.wait_for_selector("[data-accept-proposal]", timeout=10000)
             page.click("[data-accept-proposal]")
             page.wait_for_function("() => !document.querySelector('[data-accept-proposal]')", timeout=10000)
+            page.wait_for_load_state("networkidle", timeout=10000)
 
             # 5) Settings theme switching
             page.click("#btn-nav-workspace")
+            page.wait_for_selector('[data-workspace-tab="settings"]', state="visible", timeout=10000)
             page.click('[data-workspace-tab="settings"]')
             page.wait_for_selector('[data-set-theme="light"]', timeout=10000)
             page.click('[data-set-theme="light"]')
