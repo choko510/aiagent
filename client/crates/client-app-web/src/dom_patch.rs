@@ -543,7 +543,7 @@ pub fn render_skeleton_html(
                               <option value=\"weekly_mon\">毎週 月曜</option>\
                               <option value=\"weekly_fri\">毎週 金曜</option>\
                               <option value=\"monthly_1\">毎月 1日</option>\
-                              <option value=\"hourly\">毎時（毎時間）</option>\
+                              <option value=\"hourly\">毎時（毎時間・分のみ使用）</option>\
                             </select>\
                           </label>\
                           <label class=\"v8-field-stack\">\
@@ -569,6 +569,7 @@ pub fn render_skeleton_html(
                           <button type=\"submit\" class=\"v8-btn v8-primary\">スケジュールを追加</button>\
                         </div>\
                       </form>\
+                      <div id=\"v8-schedule-status\" class=\"v8-status-banner\" role=\"status\" aria-live=\"polite\" hidden></div>\
                       <ul id=\"v8-schedule-list\" class=\"v8-schedule-list\" role=\"list\"></ul>\
                     </section>\
                   </div>\

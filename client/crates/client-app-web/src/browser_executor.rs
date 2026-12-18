@@ -10276,16 +10276,10 @@ pub mod wasm_net {
                         spawn_refresh_ai_connections(with_ctrl, patch_ui);
                     }
                     Ok((status, val)) => {
-                        let msg = val
-                            .and_then(|v| {
-                                v.get("detail")
-                                    .and_then(|d| d.get("message"))
-                                    .and_then(|m| m.as_str())
-                                    .map(str::to_owned)
-                            })
-                            .unwrap_or_else(|| {
-                                format!("許可ルールの追加に失敗しました (HTTP {status})")
-                            });
+                        let msg = extract_api_error_message(
+                            val.as_ref(),
+                            format!("許可ルールの追加に失敗しました (HTTP {status})"),
+                        );
                         with_ctrl(&mut |c| {
                             c.state.workspace.ai_connections.status_message = Some(msg.clone());
                         });
@@ -10303,12 +10297,46 @@ pub mod wasm_net {
         });
     }
 
+    fn extract_api_error_message(val: Option<&serde_json::Value>, fallback: String) -> String {
+        val.and_then(|v| {
+            v.get("detail")
+                .and_then(|d| {
+                    d.get("message")
+                        .or_else(|| d.get("error"))
+                        .and_then(|m| m.as_str())
+                        .or_else(|| d.as_str())
+                })
+                .or_else(|| v.get("message").and_then(|m| m.as_str()))
+                .or_else(|| v.get("error").and_then(|m| m.as_str()))
+                .filter(|s| !s.trim().is_empty())
+                .map(str::to_owned)
+        })
+        .unwrap_or(fallback)
+    }
+
+    fn is_safe_path_segment(raw: &str) -> bool {
+        !raw.is_empty()
+            && !raw.contains('/')
+            && !raw.contains('\\')
+            && !raw.contains("..")
+            && !raw.chars().any(char::is_whitespace)
+    }
+
     pub fn spawn_delete_ai_local_allowlist_rule(
         rule_id: String,
         with_ctrl: ControllerAccessor,
         patch_ui: fn(),
     ) {
         spawn_local(async move {
+            let trimmed = rule_id.trim();
+            if !is_safe_path_segment(trimmed) {
+                with_ctrl(&mut |c| {
+                    c.state.workspace.ai_connections.status_message =
+                        Some("無効なルールIDのため削除できませんでした。".to_owned());
+                });
+                patch_ui();
+                return;
+            }
             let Ok(origin) = app_origin() else {
                 return;
             };
@@ -10324,7 +10352,7 @@ pub mod wasm_net {
             let path = format!(
                 "{}/{}",
                 client_transport::routes::ROUTE_AI_LOCAL_ALLOWLIST,
-                rule_id.trim()
+                trimmed
             );
             if let Ok(req) = build_workspace_api_request(
                 &origin,
@@ -10333,14 +10361,33 @@ pub mod wasm_net {
                 csrf.as_deref(),
                 None,
                 None,
-            ) && let Ok((status, _)) = execute_api_json::<serde_json::Value>(&req).await
-                && (200..300).contains(&status)
-            {
-                with_ctrl(&mut |c| {
-                    c.state.workspace.ai_connections.status_message =
-                        Some("ローカル AI 許可ルールを削除しました。".to_owned());
-                });
-                spawn_refresh_ai_connections(with_ctrl, patch_ui);
+            ) {
+                match execute_api_json::<serde_json::Value>(&req).await {
+                    Ok((status, _)) if (200..300).contains(&status) => {
+                        with_ctrl(&mut |c| {
+                            c.state.workspace.ai_connections.status_message =
+                                Some("ローカル AI 許可ルールを削除しました。".to_owned());
+                        });
+                        spawn_refresh_ai_connections(with_ctrl, patch_ui);
+                    }
+                    Ok((status, val)) => {
+                        let msg = extract_api_error_message(
+                            val.as_ref(),
+                            format!("許可ルールの削除に失敗しました (HTTP {status})"),
+                        );
+                        with_ctrl(&mut |c| {
+                            c.state.workspace.ai_connections.status_message = Some(msg.clone());
+                        });
+                        patch_ui();
+                    }
+                    Err(err) => {
+                        with_ctrl(&mut |c| {
+                            c.state.workspace.ai_connections.status_message =
+                                Some(format!("通信エラー: {err}"));
+                        });
+                        patch_ui();
+                    }
+                }
             }
         });
     }
@@ -10468,10 +10515,42 @@ pub mod wasm_net {
                 csrf.as_deref(),
                 None,
                 Some(body),
-            ) && let Ok((status, _)) = execute_api_json::<serde_json::Value>(&req).await
-                && (200..300).contains(&status)
-            {
-                spawn_refresh_schedules(with_ctrl, patch_ui);
+            ) {
+                match execute_api_json::<serde_json::Value>(&req).await {
+                    Ok((status, _)) if (200..300).contains(&status) => {
+                        if let Some(doc) = web_sys::window().and_then(|w| w.document()) {
+                            for field_id in ["v8-schedule-goal", "v8-schedule-cron"] {
+                                if let Some(el) = doc
+                                    .get_element_by_id(field_id)
+                                    .and_then(|e| e.dyn_into::<web_sys::HtmlInputElement>().ok())
+                                {
+                                    el.set_value("");
+                                }
+                            }
+                        }
+                        with_ctrl(&mut |c| {
+                            c.schedule_status_message =
+                                Some("定期スケジュールを追加しました。".to_owned());
+                        });
+                        spawn_refresh_schedules(with_ctrl, patch_ui);
+                    }
+                    Ok((status, val)) => {
+                        let msg = extract_api_error_message(
+                            val.as_ref(),
+                            format!("定期スケジュールの追加に失敗しました (HTTP {status})"),
+                        );
+                        with_ctrl(&mut |c| {
+                            c.schedule_status_message = Some(msg.clone());
+                        });
+                        patch_ui();
+                    }
+                    Err(err) => {
+                        with_ctrl(&mut |c| {
+                            c.schedule_status_message = Some(format!("通信エラー: {err}"));
+                        });
+                        patch_ui();
+                    }
+                }
             }
         });
     }
@@ -10487,6 +10566,7 @@ pub mod wasm_net {
                 return;
             };
             let mut csrf: Option<String> = None;
+            let mut record_version: Option<u64> = None;
             with_ctrl(&mut |c| {
                 csrf = c
                     .state
@@ -10494,29 +10574,61 @@ pub mod wasm_net {
                     .csrf_token
                     .as_ref()
                     .map(|s| s.expose().to_owned());
+                record_version = c
+                    .autonomy_panel
+                    .schedules
+                    .iter()
+                    .find(|s| s.schedule_id == schedule_id)
+                    .map(|s| s.record_version);
             });
-            let (method, path_res) = match action.as_str() {
-                "pause" => (
-                    HttpMethod::Post,
-                    client_transport::routes::route_schedule_action(&schedule_id, "pause"),
-                ),
-                "resume" => (
-                    HttpMethod::Post,
-                    client_transport::routes::route_schedule_action(&schedule_id, "resume"),
-                ),
-                "delete" => (
-                    HttpMethod::Delete,
-                    client_transport::routes::route_schedule(&schedule_id),
-                ),
+            let (action_verb, success_msg) = match action.as_str() {
+                "pause" => ("pause", "スケジュールを一時停止しました。"),
+                "resume" => ("resume", "スケジュールを再開しました。"),
+                "disable" | "delete" => ("disable", "スケジュールを無効化しました。"),
                 _ => return,
             };
-            if let Ok(path) = path_res
-                && let Ok(req) =
-                    build_workspace_api_request(&origin, method, &path, csrf.as_deref(), None, None)
-                && let Ok((status, _)) = execute_api_json::<serde_json::Value>(&req).await
-                && (200..300).contains(&status)
-            {
-                spawn_refresh_schedules(with_ctrl, patch_ui);
+            let Ok(path) =
+                client_transport::routes::route_schedule_action(&schedule_id, action_verb)
+            else {
+                with_ctrl(&mut |c| {
+                    c.schedule_status_message = Some("無効なスケジュールIDです。".to_owned());
+                });
+                patch_ui();
+                return;
+            };
+            let Ok(mut plan) =
+                build_same_origin_fetch_plan(&origin, &path, HttpMethod::Post, csrf.as_deref())
+            else {
+                return;
+            };
+            if let Some(ver) = record_version {
+                plan.headers
+                    .insert("if-match".to_owned(), format!("\"{ver}\""));
+            }
+            let req = WebApiRequest::from_plan(plan, None);
+            match execute_api_json::<serde_json::Value>(&req).await {
+                Ok((status, _)) if (200..300).contains(&status) => {
+                    with_ctrl(&mut |c| {
+                        c.schedule_status_message = Some(success_msg.to_owned());
+                    });
+                    spawn_refresh_schedules(with_ctrl, patch_ui);
+                }
+                Ok((status, val)) => {
+                    let msg = extract_api_error_message(
+                        val.as_ref(),
+                        format!("スケジュール操作に失敗しました (HTTP {status})"),
+                    );
+                    with_ctrl(&mut |c| {
+                        c.schedule_status_message = Some(msg.clone());
+                    });
+                    patch_ui();
+                }
+                Err(err) => {
+                    with_ctrl(&mut |c| {
+                        c.schedule_status_message = Some(format!("通信エラー: {err}"));
+                    });
+                    patch_ui();
+                }
             }
         });
     }

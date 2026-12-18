@@ -174,7 +174,7 @@ pub fn render_settings_tab_html_with_privacy(
                     </div>\
                     <dl class=\"v8-kv-grid\">\
                       <div class=\"v8-kv-cell\"><dt>ワークスペース</dt><dd>{}</dd></div>\
-                      <div class=\"v8-kv-cell\"><dt>スキーマバージョン</dt><dd>{}</dd></div>\
+                      <div class=\"v8-kv-cell\"><dt>スキーマバージョン (Schema Version)</dt><dd>{}</dd></div>\
                       <div class=\"v8-kv-cell\"><dt>データベース</dt><dd><span class=\"v8-status-pill\" data-tone=\"{db_tone}\">{db_badge}</span></dd></div>\
                       <div class=\"v8-kv-cell\"><dt>ゲートウェイ</dt><dd><span class=\"v8-status-pill\" data-tone=\"{gw_tone}\">{gw_badge}</span></dd></div>\
                       <div class=\"v8-kv-cell\"><dt>ディスパッチ</dt><dd><span class=\"v8-status-pill\" data-tone=\"{dispatch_tone}\">{dispatch_badge}</span></dd></div>\

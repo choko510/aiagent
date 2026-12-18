@@ -160,6 +160,8 @@
   --protected-approve-bg: #1f5f3d;
   --protected-approve-fg: #ffffff;
   --protected-focus-ring: #38bdf8;
+  --card-shadow: 0 1px 3px rgba(0, 0, 0, 0.3), 0 8px 24px rgba(0, 0, 0, 0.28);
+  --composer-shadow: 0 8px 28px rgba(0, 0, 0, 0.42);
 }
 
 * {
@@ -2622,19 +2624,12 @@ a:focus-visible {
   display: none;
 }
 
-.v8-root:not([data-active-section="chat"]) #btn-load-older,
-.v8-root:not([data-active-section="chat"]) #btn-open-notes,
-.v8-root:not([data-active-section="chat"]) #btn-open-artifacts,
-.v8-root:not([data-active-section="chat"]) #btn-open-runs,
-.v8-root:not([data-active-section="chat"]) #btn-open-observe,
-.v8-root:not([data-active-section="chat"]) .v8-header-sep,
-.v8-root:not([data-active-section="chat"]) #btn-panel-toggle {
+.v8-root:not([data-active-section="chat"]) #btn-load-older {
   display: none;
 }
 
 @media (min-width: 901px) {
-  .v8-root:not([data-active-section="chat"]) #v8-channels,
-  .v8-root:not([data-active-section="chat"]) .v8-main-header {
+  .v8-root:not([data-active-section="chat"]) #v8-channels {
     display: none;
   }
 }
@@ -3083,7 +3078,8 @@ a:focus-visible {
   color: #d97706;
 }
 
-[data-theme="dark"] .v8-status-pill[data-tone="warn"] {
+[data-theme="dark"] .v8-status-pill[data-tone="warn"],
+[data-safe-mode="true"] .v8-status-pill[data-tone="warn"] {
   color: #fbbf24;
 }
 
@@ -3536,38 +3532,6 @@ a:focus-visible {
   margin: 0;
 }
 
-.v8-console-subtabs {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-  padding: 0;
-  margin: 0;
-}
-
-.v8-console-subtabs .v8-subtab-btn {
-  border-radius: 999px;
-  padding: 8px 15px;
-  font-size: 13px;
-  font-weight: 600;
-  border: 1px solid var(--line);
-  background: var(--bg);
-  color: var(--fg);
-  cursor: pointer;
-  transition: background 140ms ease, color 140ms ease, border-color 140ms ease;
-}
-
-.v8-console-subtabs .v8-subtab-btn:hover {
-  background: var(--hover);
-  border-color: var(--accent);
-}
-
-.v8-console-subtabs .v8-subtab-btn[aria-selected="true"] {
-  background: var(--solid);
-  color: #ffffff;
-  border-color: var(--solid);
-  box-shadow: 0 2px 8px rgba(2, 132, 199, 0.24);
-}
-
 .v8-console-subbody-card {
   gap: 16px;
 }
@@ -3673,9 +3637,7 @@ a:focus-visible {
 
 /* Gentle tactile hover & press on buttons, tabs, and nav items */
 .v8-btn,
-.v8-ws-tab,
 .v8-ai-subtabs .v8-tab-btn,
-.v8-console-subtabs .v8-subtab-btn,
 .v8-settings-nav-btn,
 .v8-filter-btn,
 .v8-iconbtn,
@@ -3694,9 +3656,7 @@ a:focus-visible {
 }
 
 .v8-btn:active:not(:disabled),
-.v8-ws-tab:active,
 .v8-ai-subtabs .v8-tab-btn:active,
-.v8-console-subtabs .v8-subtab-btn:active,
 .v8-settings-nav-btn:active,
 .v8-filter-btn:active {
   transform: scale(0.975);
@@ -3756,8 +3716,7 @@ a:focus-visible {
 }
 
 .v8-allowlist-row,
-.v8-schedule-row,
-.v8-kv-item {
+.v8-schedule-row {
   transition:
     transform var(--dur-fast) var(--ease-out-expo),
     border-color var(--dur-fast) var(--ease-smooth),
@@ -3785,7 +3744,7 @@ a:focus-visible {
 .v8-root input:not([type="checkbox"]):not([type="radio"]):focus,
 .v8-root select:focus,
 .v8-root textarea:focus {
-  outline: none;
+  outline: 2px solid transparent;
   border-color: var(--accent);
   box-shadow: 0 0 0 3px var(--accent-soft);
 }
@@ -3802,22 +3761,6 @@ a:focus-visible {
   box-shadow:
     0 12px 34px rgba(2, 132, 199, 0.13),
     0 0 0 3px var(--accent-soft);
-}
-
-.v8-send {
-  transition:
-    transform var(--dur-fast) var(--ease-out-expo),
-    background-color var(--dur-fast) var(--ease-smooth),
-    box-shadow var(--dur-med) var(--ease-out-expo);
-}
-
-.v8-send:hover:not(:disabled) {
-  transform: scale(1.05);
-  box-shadow: 0 4px 14px rgba(2, 132, 199, 0.34);
-}
-
-.v8-send:active:not(:disabled) {
-  transform: scale(0.95);
 }
 
 .v8-msg {

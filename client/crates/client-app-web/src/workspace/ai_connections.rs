@@ -1431,4 +1431,46 @@ mod tests {
             Some("gpt-5-mini")
         );
     }
+
+    #[test]
+    fn parse_ai_local_allowlist_json_handles_camel_snake_and_invalid_payloads() {
+        let raw = r#"{
+            "rules": [
+                {
+                    "id": "rule-1",
+                    "scheme": "http",
+                    "host": "127.0.0.1",
+                    "port": 11434,
+                    "pathPrefix": "/v1",
+                    "allowUnauthenticatedHttp": true
+                },
+                {
+                    "id": "rule-2",
+                    "scheme": "https",
+                    "host": "ollama.local",
+                    "port": 8443,
+                    "path_prefix": "/api",
+                    "allow_unauthenticated_http": false
+                },
+                {
+                    "id": "missing-host"
+                }
+            ]
+        }"#;
+        let parsed = parse_ai_local_allowlist_json(raw);
+        assert_eq!(parsed.len(), 2);
+        assert_eq!(parsed[0].id, "rule-1");
+        assert_eq!(parsed[0].host, "127.0.0.1");
+        assert_eq!(parsed[0].port, 11434);
+        assert_eq!(parsed[0].path_prefix, "/v1");
+        assert!(parsed[0].allow_unauthenticated_http);
+        assert_eq!(parsed[1].id, "rule-2");
+        assert_eq!(parsed[1].scheme, "https");
+        assert_eq!(parsed[1].port, 8443);
+        assert_eq!(parsed[1].path_prefix, "/api");
+        assert!(!parsed[1].allow_unauthenticated_http);
+
+        assert!(parse_ai_local_allowlist_json("not json").is_empty());
+        assert!(parse_ai_local_allowlist_json("{}").is_empty());
+    }
 }

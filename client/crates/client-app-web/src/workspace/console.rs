@@ -138,7 +138,7 @@ pub fn render_console_tab_html_with_locale(
     let mut subtabs_html = String::new();
     for (group_title, items) in groups {
         subtabs_html.push_str(&format!(
-            "<div class=\"v8-console-nav-group\"><div class=\"v8-settings-nav-title\">{}</div>",
+            "<div class=\"v8-console-nav-group\" role=\"presentation\"><div class=\"v8-settings-sidebar-label\">{}</div>",
             escape_html(group_title)
         ));
         for &sub in *items {
