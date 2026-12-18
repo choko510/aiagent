@@ -599,7 +599,7 @@ pub fn render_skeleton_html(
                   </form>\
                   <div class=\"v8-compose-meta\">\
                     <span><i class=\"v8-dot\"></i>aiagent</span>\
-                    <span>Enter 送信 · Shift + Enter 改行</span>\
+                    <span>Enter 送信 · Shift + Enter 改行 · ドロップ / 貼付で添付</span>\
                   </div>\
                   <div id=\"v8-slot-composer-shortcuts\" class=\"v2-slot-anchor\" data-product-anchor=\"composer.shortcuts\"></div>\
                 </div>\

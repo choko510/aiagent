@@ -9,7 +9,6 @@ use std::fmt::Write as _;
 pub mod ai_connections;
 pub mod console;
 pub mod marketplace;
-pub mod multimodal;
 pub mod settings;
 
 use client_core::{ProductWorkspaceState, WorkspaceTab};
@@ -182,7 +181,6 @@ pub fn render_workspace_hub_html_with_privacy_and_locale(
         WorkspaceTab::Settings,
         WorkspaceTab::Console,
         WorkspaceTab::Marketplace,
-        WorkspaceTab::Multimodal,
     ] {
         let active = ws.active_tab == tab
             || (tab == WorkspaceTab::Marketplace && ws.active_tab == WorkspaceTab::Installed);
@@ -209,7 +207,7 @@ pub fn render_workspace_hub_html_with_privacy_and_locale(
         WorkspaceTab::Marketplace | WorkspaceTab::Installed => {
             marketplace::render_marketplace_tab_html(ws)
         }
-        WorkspaceTab::Multimodal => multimodal::render_multimodal_tab_html(ws),
+        WorkspaceTab::Multimodal => console::render_console_tab_html_with_locale(ws, locale),
     };
 
     format!(
@@ -261,7 +259,7 @@ mod tests {
 
     #[test]
     fn marketplace_and_multimodal_render_real_interactive_forms_and_confirm_dialog() {
-        let mut ws = ProductWorkspaceState {
+        let ws = ProductWorkspaceState {
             active_tab: WorkspaceTab::Marketplace,
             pending_confirmation: Some(PendingWorkspaceConfirmation {
                 action_kind: "skill_revoke".into(),
@@ -305,11 +303,7 @@ mod tests {
         assert!(!mkt_html.contains("style="));
         assert!(!mkt_html.contains("<script"));
 
-        ws.active_tab = WorkspaceTab::Multimodal;
-        let mm_html = render_workspace_hub_html("ws-prod", 1, 1, "Dark", &ws);
-        assert!(mm_html.contains("v8-multimodal-upload-form"));
-        assert!(!mm_html.contains("style="));
-        assert!(!mm_html.contains("<script"));
+        assert!(!mkt_html.contains("data-workspace-tab=\"multimodal\""));
     }
 
     #[test]

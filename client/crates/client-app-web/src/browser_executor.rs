@@ -6808,14 +6808,48 @@ pub mod wasm_net {
     }
 
     /// 3-Step Attachment Upload (`init` -> `chunks/{i}` -> `complete`).
+    #[allow(clippy::too_many_arguments)]
     pub fn spawn_upload_attachment(
+        pending_local_id: String,
         file_name: String,
         media_type: String,
         bytes: Vec<u8>,
+        preview_object_url: Option<String>,
         idempotency_key: String,
         with_ctrl: ControllerAccessor,
         patch_ui: fn(),
     ) {
+        let mark_failed = move |with_ctrl: ControllerAccessor,
+                                patch_ui: fn(),
+                                epoch: u64,
+                                local_id: &str,
+                                fname: &str,
+                                reason: String| {
+            let mut same_epoch = false;
+            with_ctrl(&mut |c| {
+                if c.state.session.scope.session_epoch != epoch {
+                    return;
+                }
+                same_epoch = true;
+                if let Some(d) = c
+                    .state
+                    .chat
+                    .attachments
+                    .iter_mut()
+                    .find(|d| d.local_id == local_id)
+                {
+                    d.status = client_core::AttachmentUploadStatus::Failed {
+                        reason: reason.clone(),
+                    };
+                }
+                c.last_notice = Some(format!(
+                    "添付「{fname}」のアップロードに失敗しました: {reason}"
+                ));
+            });
+            if same_epoch {
+                patch_ui();
+            }
+        };
         spawn_local(async move {
             let Ok(origin) = app_origin() else {
                 return;
@@ -6890,6 +6924,14 @@ pub mod wasm_net {
                             "attachment upload init rejected",
                         );
                     }
+                    mark_failed(
+                        with_ctrl,
+                        patch_ui,
+                        epoch,
+                        &pending_local_id,
+                        &file_name,
+                        format!("HTTP {status}"),
+                    );
                     return;
                 }
                 Err(err) => {
@@ -6897,9 +6939,19 @@ pub mod wasm_net {
                         ws_idem_settle(
                             with_ctrl,
                             handle,
-                            WsIdemSettlement::Unknown { reason: err },
+                            WsIdemSettlement::Unknown {
+                                reason: err.clone(),
+                            },
                         );
                     }
+                    mark_failed(
+                        with_ctrl,
+                        patch_ui,
+                        epoch,
+                        &pending_local_id,
+                        &file_name,
+                        err,
+                    );
                     return;
                 }
             };
@@ -7007,7 +7059,7 @@ pub mod wasm_net {
                     }
                 }
             }
-            if let Ok((cstatus, Some(done))) = complete_res
+            if let Ok((cstatus, Some(ref done))) = complete_res
                 && (200..300).contains(&cstatus)
             {
                 let mut same_epoch = false;
@@ -7016,6 +7068,9 @@ pub mod wasm_net {
                         return;
                     }
                     same_epoch = true;
+                    let _ = c.dispatch(Action::RemoveAttachmentDraft {
+                        local_id: pending_local_id.clone(),
+                    });
                     let _ = c.dispatch(Action::AddAttachmentDraft {
                         draft: client_core::AttachmentDraft {
                             local_id: init_resp.upload_id.clone(),
@@ -7027,7 +7082,7 @@ pub mod wasm_net {
                             artifact_id: Some(done.artifact_id.clone()),
                             progress_bytes: bytes.len() as u64,
                             status: client_core::AttachmentUploadStatus::Completed,
-                            preview_object_url: None,
+                            preview_object_url: preview_object_url.clone(),
                         },
                     });
                     c.state.activity.artifacts.insert(
@@ -7045,6 +7100,19 @@ pub mod wasm_net {
                 if same_epoch {
                     patch_ui();
                 }
+            } else {
+                let reason = match complete_res {
+                    Ok((cstatus, _)) => format!("HTTP {cstatus}"),
+                    Err(err) => err,
+                };
+                mark_failed(
+                    with_ctrl,
+                    patch_ui,
+                    epoch,
+                    &pending_local_id,
+                    &file_name,
+                    reason,
+                );
             }
         });
     }

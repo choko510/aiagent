@@ -1800,11 +1800,40 @@ impl WebAppController {
     pub fn render_attachment_drafts_html(&self) -> String {
         let mut buf = String::new();
         for att in &self.state.chat.attachments {
+            let (kind_slug, kind_label) = attachment_kind_badge_ja(&att.media_type, &att.file_name);
+            let size_label = format_byte_size(att.byte_length);
+            let thumb_html = att
+                .preview_object_url
+                .as_deref()
+                .filter(|u| u.starts_with("blob:"))
+                .map(|u| {
+                    format!(
+                        "<img class=\"v8-attachment-thumb\" src=\"{}\" alt=\"{}\" />",
+                        escape_html(u),
+                        escape_html(&att.file_name),
+                    )
+                })
+                .unwrap_or_default();
+            let (state_attr, state_html) = match &att.status {
+                client_core::AttachmentUploadStatus::Pending
+                | client_core::AttachmentUploadStatus::Uploading => (
+                    "uploading",
+                    "<span class=\"v8-attachment-state\" data-state=\"uploading\">送信中…</span>"
+                        .to_owned(),
+                ),
+                client_core::AttachmentUploadStatus::Completed => ("completed", String::new()),
+                client_core::AttachmentUploadStatus::Failed { reason } => (
+                    "failed",
+                    format!(
+                        "<span class=\"v8-attachment-state\" data-state=\"failed\" title=\"{}\">失敗</span>",
+                        escape_html(reason),
+                    ),
+                ),
+            };
+            let escaped_id = escape_html(&att.local_id);
+            let escaped_name = escape_html(&att.file_name);
             buf.push_str(&format!(
-                "<span class=\"v8-attachment-chip\" data-local-id=\"{}\">{} ({} B)</span>",
-                escape_html(&att.local_id),
-                escape_html(&att.file_name),
-                att.byte_length,
+                "<span class=\"v8-attachment-chip\" data-local-id=\"{escaped_id}\" data-upload-state=\"{state_attr}\">                   {thumb_html}                   <span class=\"v8-attachment-kind\" data-kind=\"{kind_slug}\">{kind_label}</span>                   <span class=\"v8-attachment-meta\">                     <span class=\"v8-attachment-name\" title=\"{escaped_name}\">{escaped_name}</span>                     <span class=\"v8-attachment-size\">{size_label}</span>                   </span>                   {state_html}                   <button type=\"button\" class=\"v8-attachment-remove\" data-remove-attachment=\"{escaped_id}\" aria-label=\"{escaped_name} を削除\" title=\"添付を削除\">×</button>                 </span>"
             ));
         }
         buf
@@ -4021,7 +4050,7 @@ mod wasm_entry {
             return;
         };
         let Some(btn) = target
-            .closest("button, [data-space-id], [data-channel-id], [data-chat-id], [data-panel-tab], [data-approval-decision], [data-reconcile-approvals], [data-select-artifact], [data-download-artifact], [data-cancel-task], [data-studio-rollback], [data-studio-action], [data-v2-studio-action], [data-v2-mgr-action], [data-v2-safe-action], [data-v2-bisect-action], [data-v2-confirm-approve], [data-v2-confirm-cancel], [data-v2-reconcile-capability-receipt], [data-v2-watchdog-recover], [data-v2-action], [data-v2-action-id], [data-v2-capability], [data-v2-ext-action], [data-v2-slot-action], [data-action][data-ext-id], [data-workspace-tab], [data-settings-section-tab], [data-ai-category], [data-ai-action], [data-ai-codex-action], [data-ai-cli-action], [data-ai-models-action], [data-ai-model-action], [data-console-subtab], [data-workspace-refresh], [data-workspace-emergency-reset], [data-console-task-action], [data-console-device-estop], [data-workspace-hub-section], [data-workspace-hub-locale], [data-workspace-hub-action], [data-ai-allowlist-delete], [data-schedule-action], [data-hub-collapse-toggle]")
+            .closest("button, [data-space-id], [data-channel-id], [data-chat-id], [data-panel-tab], [data-approval-decision], [data-reconcile-approvals], [data-select-artifact], [data-download-artifact], [data-cancel-task], [data-studio-rollback], [data-studio-action], [data-v2-studio-action], [data-v2-mgr-action], [data-v2-safe-action], [data-v2-bisect-action], [data-v2-confirm-approve], [data-v2-confirm-cancel], [data-v2-reconcile-capability-receipt], [data-v2-watchdog-recover], [data-v2-action], [data-v2-action-id], [data-v2-capability], [data-v2-ext-action], [data-v2-slot-action], [data-action][data-ext-id], [data-workspace-tab], [data-settings-section-tab], [data-ai-category], [data-ai-action], [data-ai-codex-action], [data-ai-cli-action], [data-ai-models-action], [data-ai-model-action], [data-console-subtab], [data-workspace-refresh], [data-workspace-emergency-reset], [data-console-task-action], [data-console-device-estop], [data-workspace-hub-section], [data-workspace-hub-locale], [data-workspace-hub-action], [data-ai-allowlist-delete], [data-schedule-action], [data-hub-collapse-toggle], [data-remove-attachment]")
             .ok()
             .flatten()
         else {
@@ -5513,6 +5542,27 @@ mod wasm_entry {
                 patch_dom();
                 wasm_net::spawn_refresh_console_subtab(with_controller, patch_dom);
             }
+            return;
+        }
+        if let Some(local_id) = btn.get_attribute("data-remove-attachment") {
+            let preview_url = CONTROLLER.with(|c| {
+                let mut ctrl = c.borrow_mut();
+                let url = ctrl
+                    .state
+                    .chat
+                    .attachments
+                    .iter()
+                    .find(|a| a.local_id == local_id)
+                    .and_then(|a| a.preview_object_url.clone());
+                let _ = ctrl.dispatch(Action::RemoveAttachmentDraft {
+                    local_id: local_id.clone(),
+                });
+                url
+            });
+            if let Some(url) = preview_url {
+                let _ = web_sys::Url::revoke_object_url(&url);
+            }
+            patch_dom();
             return;
         }
         if btn.get_attribute("data-hub-collapse-toggle").is_some() {
@@ -8949,9 +8999,16 @@ mod wasm_entry {
         let Ok(input) = target.dyn_into::<HtmlInputElement>() else {
             return;
         };
-        let Some(files) = input.files() else {
+        if let Some(files) = input.files() {
+            enqueue_picked_files(&files);
+        }
+        input.set_value("");
+    }
+
+    fn enqueue_picked_files(files: &web_sys::FileList) {
+        if files.length() == 0 {
             return;
-        };
+        }
         let mut candidates = Vec::new();
         for i in 0..files.length() {
             if let Some(file) = files.get(i) {
@@ -8963,8 +9020,28 @@ mod wasm_entry {
             }
         }
         let policy = CONTROLLER.with(|c| c.borrow().pick_policy);
-        if validate_picked_files(&candidates, &policy).is_err() {
-            input.set_value("");
+        if let Err(err) = validate_picked_files(&candidates, &policy) {
+            let notice = match err {
+                BrowserAdapterError::BatchTooManyFiles { max_files, .. } => {
+                    format!("一度に添付できるファイルは最大 {max_files} 件までです。")
+                }
+                BrowserAdapterError::FileEmpty { file_name } => {
+                    format!("空のファイル「{file_name}」は添付できません。")
+                }
+                BrowserAdapterError::FileTooLarge {
+                    file_name,
+                    max_bytes,
+                    ..
+                } => format!(
+                    "「{file_name}」はサイズ上限（{}）を超えています。",
+                    format_byte_size(max_bytes)
+                ),
+                other => format!("ファイルを添付できませんでした: {other:?}"),
+            };
+            CONTROLLER.with(|c| {
+                c.borrow_mut().last_notice = Some(notice);
+            });
+            patch_dom();
             return;
         }
         let (captured_epoch, captured_channel_id) = CONTROLLER.with(|c| {
@@ -8974,14 +9051,44 @@ mod wasm_entry {
                 ctrl.state.chat.channel_id.clone(),
             )
         });
+        let now_ms = js_sys::Date::now() as u64;
         for i in 0..files.length() {
             if let Some(file) = files.get(i) {
-                let fname = file.name();
+                let fname = if file.name().trim().is_empty() {
+                    format!("pasted-{now_ms}-{i}.png")
+                } else {
+                    file.name()
+                };
                 let mtype = if file.type_().is_empty() {
                     "application/octet-stream".to_owned()
                 } else {
                     file.type_()
                 };
+                let byte_len = file.size() as u64;
+                let pending_local_id = format!("pending-{now_ms}-{i}");
+                let preview_object_url = if mtype.starts_with("image/") {
+                    web_sys::Url::create_object_url_with_blob(&file).ok()
+                } else {
+                    None
+                };
+                CONTROLLER.with(|c| {
+                    let mut ctrl = c.borrow_mut();
+                    let _ = ctrl.dispatch(Action::AddAttachmentDraft {
+                        draft: client_core::AttachmentDraft {
+                            local_id: pending_local_id.clone(),
+                            file_name: fname.clone(),
+                            media_type: mtype.clone(),
+                            byte_length: byte_len,
+                            sha256: None,
+                            upload_id: None,
+                            artifact_id: None,
+                            progress_bytes: 0,
+                            status: client_core::AttachmentUploadStatus::Uploading,
+                            preview_object_url: preview_object_url.clone(),
+                        },
+                    });
+                });
+                patch_dom();
                 let idem = String::new();
                 let expected_channel_id = captured_channel_id.clone();
                 spawn_local(async move {
@@ -8996,9 +9103,11 @@ mod wasm_entry {
                         }
                         let bytes = Uint8Array::new(&buf_val).to_vec();
                         wasm_net::spawn_upload_attachment(
+                            pending_local_id,
                             fname,
                             mtype,
                             bytes,
+                            preview_object_url,
                             idem,
                             with_controller,
                             patch_dom,
@@ -9007,7 +9116,6 @@ mod wasm_entry {
                 });
             }
         }
-        input.set_value("");
     }
 
     /// Mounts the Spaces V8 Rust/WASM Web App ONCE with incremental DOM patching,
@@ -9071,6 +9179,74 @@ mod wasm_entry {
             &root_target,
             "change",
             OwnedClosure::Event(Closure::new(handle_delegated_change)),
+        )?;
+        bind_event(
+            &mut bindings,
+            &root_target,
+            "dragover",
+            OwnedClosure::Event(Closure::new(|ev: Event| {
+                let Some(el) = ev.target().and_then(|t| t.dyn_into::<Element>().ok()) else {
+                    return;
+                };
+                if let Ok(Some(wrap)) = el.closest(".v8-composer-wrap") {
+                    ev.prevent_default();
+                    let _ = wrap.set_attribute("data-drop-active", "true");
+                }
+            })),
+        )?;
+        bind_event(
+            &mut bindings,
+            &root_target,
+            "dragleave",
+            OwnedClosure::Event(Closure::new(|ev: Event| {
+                let Some(el) = ev.target().and_then(|t| t.dyn_into::<Element>().ok()) else {
+                    return;
+                };
+                if let Ok(Some(wrap)) = el.closest(".v8-composer-wrap") {
+                    let _ = wrap.remove_attribute("data-drop-active");
+                }
+            })),
+        )?;
+        bind_event(
+            &mut bindings,
+            &root_target,
+            "drop",
+            OwnedClosure::Event(Closure::new(|ev: Event| {
+                let Some(el) = ev.target().and_then(|t| t.dyn_into::<Element>().ok()) else {
+                    return;
+                };
+                if let Ok(Some(wrap)) = el.closest(".v8-composer-wrap") {
+                    ev.prevent_default();
+                    let _ = wrap.remove_attribute("data-drop-active");
+                    if let Ok(drag_ev) = ev.dyn_into::<web_sys::DragEvent>()
+                        && let Some(dt) = drag_ev.data_transfer()
+                        && let Some(files) = dt.files()
+                    {
+                        enqueue_picked_files(&files);
+                    }
+                }
+            })),
+        )?;
+        bind_event(
+            &mut bindings,
+            &root_target,
+            "paste",
+            OwnedClosure::Event(Closure::new(|ev: Event| {
+                let Some(el) = ev.target().and_then(|t| t.dyn_into::<Element>().ok()) else {
+                    return;
+                };
+                if el.id() != "v8-input" {
+                    return;
+                }
+                if let Ok(clip_ev) = ev.dyn_into::<web_sys::ClipboardEvent>()
+                    && let Some(dt) = clip_ev.clipboard_data()
+                    && let Some(files) = dt.files()
+                    && files.length() > 0
+                {
+                    clip_ev.prevent_default();
+                    enqueue_picked_files(&files);
+                }
+            })),
         )?;
         bind_event(
             &mut bindings,
@@ -9991,6 +10167,54 @@ pub fn format_cron_human_ja(cron_expr: &str) -> String {
     cron_expr.to_owned()
 }
 
+#[must_use]
+pub fn format_byte_size(bytes: u64) -> String {
+    const KB: u64 = 1024;
+    const MB: u64 = 1024 * 1024;
+    if bytes >= MB {
+        format!("{:.1} MB", bytes as f64 / MB as f64)
+    } else if bytes >= KB {
+        format!("{:.1} KB", bytes as f64 / KB as f64)
+    } else {
+        format!("{bytes} B")
+    }
+}
+
+#[must_use]
+pub fn attachment_kind_badge_ja(media_type: &str, file_name: &str) -> (&'static str, &'static str) {
+    let mime = media_type.trim().to_ascii_lowercase();
+    let lower_name = file_name.trim().to_ascii_lowercase();
+    if mime.starts_with("image/")
+        || lower_name.ends_with(".png")
+        || lower_name.ends_with(".jpg")
+        || lower_name.ends_with(".jpeg")
+        || lower_name.ends_with(".webp")
+        || lower_name.ends_with(".gif")
+    {
+        ("image", "画像")
+    } else if mime == "application/pdf" || lower_name.ends_with(".pdf") {
+        ("pdf", "PDF")
+    } else if mime.starts_with("audio/")
+        || lower_name.ends_with(".mp3")
+        || lower_name.ends_with(".wav")
+        || lower_name.ends_with(".m4a")
+    {
+        ("audio", "音声")
+    } else if mime.starts_with("video/") || lower_name.ends_with(".mp4") {
+        ("video", "動画")
+    } else if mime == "text/csv" || lower_name.ends_with(".csv") || lower_name.ends_with(".xlsx") {
+        ("data", "表データ")
+    } else if mime.starts_with("text/")
+        || lower_name.ends_with(".md")
+        || lower_name.ends_with(".json")
+        || lower_name.ends_with(".txt")
+    {
+        ("text", "テキスト")
+    } else {
+        ("file", "ファイル")
+    }
+}
+
 fn format_timezone_human_ja(tz: &str) -> String {
     match tz.trim() {
         "Asia/Tokyo" => "日本時間".to_owned(),
@@ -10094,5 +10318,67 @@ mod autonomy_web_wiring_tests {
         assert!(html.contains("data-schedule-action=\"pause\""));
         assert!(html.contains("data-schedule-action=\"disable\""));
         assert!(!html.contains("data-schedule-action=\"delete\""));
+    }
+
+    #[test]
+    fn chat_attachment_chips_render_kind_size_thumb_status_and_remove_button() {
+        assert_eq!(format_byte_size(512), "512 B");
+        assert_eq!(format_byte_size(2048), "2.0 KB");
+        assert_eq!(format_byte_size(2 * 1024 * 1024), "2.0 MB");
+        assert_eq!(
+            attachment_kind_badge_ja("image/png", "pic.png"),
+            ("image", "画像")
+        );
+        assert_eq!(
+            attachment_kind_badge_ja("application/pdf", "spec.pdf"),
+            ("pdf", "PDF")
+        );
+        assert_eq!(
+            attachment_kind_badge_ja("audio/wav", "memo.wav"),
+            ("audio", "音声")
+        );
+        assert_eq!(
+            attachment_kind_badge_ja("text/csv", "data.csv"),
+            ("data", "表データ")
+        );
+
+        let mut ctrl = WebAppController::new();
+        let _ = ctrl.dispatch(Action::AddAttachmentDraft {
+            draft: client_core::AttachmentDraft {
+                local_id: "att-1".to_owned(),
+                file_name: "screen<shot>.png".to_owned(),
+                media_type: "image/png".to_owned(),
+                byte_length: 1536,
+                sha256: None,
+                upload_id: Some("att-1".to_owned()),
+                artifact_id: Some("art-1".to_owned()),
+                progress_bytes: 1536,
+                status: client_core::AttachmentUploadStatus::Completed,
+                preview_object_url: Some("blob:https://example.local/abc".to_owned()),
+            },
+        });
+        let _ = ctrl.dispatch(Action::AddAttachmentDraft {
+            draft: client_core::AttachmentDraft {
+                local_id: "att-2".to_owned(),
+                file_name: "report.pdf".to_owned(),
+                media_type: "application/pdf".to_owned(),
+                byte_length: 420,
+                sha256: None,
+                upload_id: None,
+                artifact_id: None,
+                progress_bytes: 0,
+                status: client_core::AttachmentUploadStatus::Uploading,
+                preview_object_url: None,
+            },
+        });
+        let html = ctrl.render_attachment_drafts_html();
+        assert!(html.contains("screen&lt;shot&gt;.png"));
+        assert!(html.contains("1.5 KB"));
+        assert!(html.contains("v8-attachment-thumb"));
+        assert!(html.contains("data-kind=\"image\""));
+        assert!(html.contains("data-kind=\"pdf\""));
+        assert!(html.contains("送信中…"));
+        assert!(html.contains("data-remove-attachment=\"att-1\""));
+        assert!(html.contains("data-remove-attachment=\"att-2\""));
     }
 }

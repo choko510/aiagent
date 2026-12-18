@@ -962,86 +962,20 @@ def test_r11_full_product_parity_real_chromium_and_pg15(
             passed_flows.add("R11-MARKETPLACE-MCP-LIFECYCLE-E2E")
             passed_flows.add("HF05-MCP-FULL-DISCOVER-PIN-ENABLE-UPGRADE-CRED-VERIFY-REVOKE-E2E")
 
-            # 11. REAL Multimodal E2E: Upload -> Create Job -> Run Job -> Context -> Grounded Q&A (+ citations) -> Handoff -> Revoke
-            page.click("button[data-workspace-tab='multimodal']")
-            page.wait_for_selector("#v8-multimodal-upload-form", timeout=10_000)
-            page.wait_for_selector("[data-testid='multimodal-status-summary']", timeout=10_000)
+            # 11. REAL Chat Attachment E2E: dedicated Multimodal tab removed; attach directly in chat composer -> verify rich chip & remove
+            assert page.locator("button[data-workspace-tab='multimodal']").count() == 0
+            page.click("#btn-nav-home")
+            page.wait_for_selector("#v8-composer", timeout=10_000)
             sample_file = tmp_path / "r11-sample.csv"
             sample_file.write_text("item,price\nrustparity,\u00a54200\n", encoding="utf-8")
-            page.set_input_files("#v8-multimodal-file-input", str(sample_file))
-            page.click("#v8-multimodal-upload-form button[type='submit']")
-            page.wait_for_selector("#v8-multimodal-ask-form", timeout=15_000)
-
-            page.click("button[data-ws-action='mm_create_job']")
-            page.wait_for_selector("li[data-mm-job-id]", timeout=15_000)
-            assert page.locator("#v8-multimodal-view .v8-error-banner").count() == 0
-
-            page.click("button[data-ws-action='mm_run_job']")
-            page.wait_for_timeout(800)
-
-            # UI mm_create_job requests ["summary"] (unverifiable free-text); run an ["amount"]
-            # parse job on the same artifact so grounded Q&A produces independently anchored citations.
-            mm_artifact_id = page.locator(".v8-mm-artifact").first.get_attribute("data-artifact-id")
-            assert mm_artifact_id, "Missing data-artifact-id on .v8-mm-artifact"
-            with httpx.Client(base_url=base_url, timeout=10.0) as api_client:
-                amt_job = api_client.post(
-                    f"/v1/multimodal/artifacts/{mm_artifact_id}/jobs",
-                    headers={"Authorization": f"Bearer {token}", "Idempotency-Key": "hf06-mm-amount-job"},
-                    json={"fields": ["amount"], "allowOcr": False, "idempotencyKey": "hf06-mm-amount-job"},
-                )
-                assert amt_job.status_code in (200, 201, 202), amt_job.text
-                amt_job_data = amt_job.json()
-                amt_job_id = amt_job_data.get("jobId") or amt_job_data["job"]["jobId"]
-                amt_run = api_client.post(
-                    f"/v1/multimodal/jobs/{amt_job_id}/run",
-                    headers={"Authorization": f"Bearer {token}"},
-                )
-                assert amt_run.status_code == 200, amt_run.text
-
-            page.click("button[data-ws-action='mm_load_context']")
-            page.wait_for_selector(".v8-mm-artifact:has-text('rustparity')", timeout=15_000)
-            page.fill("#v8-multimodal-question", "What is the price of rustparity?")
-            page.click("#v8-multimodal-ask-form button[type='submit']")
-            page.wait_for_selector(".v8-mm-answer", timeout=15_000)
-            answer_text = page.locator(".v8-mm-answer p").first.inner_text().strip()
-            assert "4200" in answer_text, f"Expected grounded price 4200 in answer, got: {answer_text!r}"
-            # Verify citation/anchor rendered in DOM (either .v8-mm-citations li or anchored count > 0)
-            citation_count = page.locator(".v8-mm-citations li").count()
-            artifact_header = page.locator(".v8-mm-artifact p").first.inner_text()
-            assert citation_count >= 1, (
-                f"Expected >= 1 grounded citation rendered in .v8-mm-citations, got {citation_count} "
-                f"(answer={answer_text!r}, header={artifact_header!r})"
-            )
-            assert len(page.locator(".v8-mm-citations li").first.inner_text().strip()) > 0
-            passed_flows.add("HF06-MULTIMODAL-GROUNDED-QA-CITATION-DOM")
-
-            # Handoff to Task (strict TaskSubmitCommandV1, HTTP 200/201, persisted in PG15)
-            with page.expect_response(
-                lambda r: r.url.endswith("/v1/tasks") and r.request.method == "POST", timeout=15_000
-            ) as handoff_resp:
-                page.click("button[data-ws-action='mm_handoff_task']")
-            assert handoff_resp.value.status in (200, 201), f"Multimodal handoff failed: {handoff_resp.value.status}"
-            handoff_task_id = handoff_resp.value.json().get("taskId") or handoff_resp.value.json().get("id")
-            assert handoff_task_id, "Handoff response missing taskId"
-            with db.conn() as conn:
-                hrow = conn.execute(
-                    "SELECT id FROM agent.tasks WHERE tenant_id = %s AND id = %s", (tenant_id, handoff_task_id)
-                ).fetchone()
-                assert hrow is not None, "Multimodal handoff task not persisted in PostgreSQL 15"
-            assert page.locator(".v8-error-banner").count() == 0
-
-            # Revoke Multimodal Artifact via confirmation dialog and verify reload persistence
-            page.click("button[data-ws-confirm-kind='mm_revoke_artifact']")
-            page.wait_for_selector("#v8-workspace-confirm-dialog", timeout=10_000)
-            page.click("button[data-ws-confirm-execute='1']")
-            page.wait_for_selector("#v8-multimodal-ask-form", state="detached", timeout=15_000)
-            page.reload(wait_until="networkidle", timeout=30_000)
-            page.wait_for_selector(".v8-workspace-hub", timeout=20_000)
-            page.click("button[data-workspace-tab='multimodal']")
-            page.wait_for_selector("#v8-multimodal-upload-form", timeout=10_000)
-            assert page.locator("#v8-multimodal-ask-form").count() == 0
-            assert "v8-json-preview" not in page.inner_html("#v8-multimodal-view")
-            passed_flows.add("R11-MULTIMODAL-E2E-JOB-CONTEXT-QA-HANDOFF-REVOKE")
+            page.set_input_files("#v8-file-input", str(sample_file))
+            page.wait_for_selector(".v8-attachment-chip[data-upload-state='completed']", timeout=15_000)
+            chip_html = page.locator(".v8-attachment-chip").first.inner_html()
+            assert "r11-sample.csv" in chip_html
+            assert "表データ" in chip_html
+            page.click("button[data-remove-attachment]")
+            page.wait_for_selector(".v8-attachment-chip", state="detached", timeout=10_000)
+            passed_flows.add("R11-CHAT-ATTACHMENT-UPLOAD-PREVIEW-REMOVE-E2E")
 
             # 12. Mobile 390x844 viewport layout check
             page.set_viewport_size({"width": 390, "height": 844})
