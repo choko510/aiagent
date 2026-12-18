@@ -2060,6 +2060,9 @@ fn r12_fix_p2_1_web_passive_session_invalidation_and_epoch_rotation_purge_v2_sta
         csrf_token: None,
         auth_mode: None,
         expires_at: None,
+        role_code: None,
+        is_admin: None,
+        must_change_password: None,
     };
     let still_authed = apply_auth_session_response(&mut ctrl, &unauth_dto);
     assert!(!still_authed);
