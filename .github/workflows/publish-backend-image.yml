@@ -1,0 +1,93 @@
+name: Publish Backend Docker Image
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - "backend/**"
+      - "contracts/**"
+      - "client/crates/**"
+      - "client/Cargo.toml"
+      - "client/Cargo.lock"
+      - "deploy/docker/Dockerfile"
+      - "deploy/compose/compose.quickstart.yaml"
+      - ".github/workflows/publish-backend-image.yml"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Primary Docker tag to publish (default: main)"
+        required: false
+        default: "main"
+      also_update_latest:
+        description: "Also move the :latest tag to this build"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+  packages: write
+
+concurrency:
+  group: publish-backend-image-${{ github.ref }}-${{ github.event_name }}-${{ inputs.tag || 'main' }}
+  cancel-in-progress: ${{ github.event_name != 'workflow_dispatch' }}
+
+jobs:
+  publish-unified-image:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Compute image tags & OCI metadata
+        id: img
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+          INPUT_ALSO_LATEST: ${{ inputs.also_update_latest }}
+        run: |
+          set -euo pipefail
+          REV="$(git rev-parse --short HEAD 2>/dev/null || echo dev)"
+          CREATED="$(date -u +"%Y-%m-%dT%H:%M:%SZ")"
+          PRIMARY_TAG="main"
+          ALSO_LATEST="false"
+          if [[ "${GITHUB_EVENT_NAME}" == "workflow_dispatch" ]]; then
+            PRIMARY_TAG="${INPUT_TAG:-main}"
+            ALSO_LATEST="${INPUT_ALSO_LATEST:-false}"
+          fi
+          if ! [[ "${PRIMARY_TAG}" =~ ^[A-Za-z0-9_][A-Za-z0-9._-]{0,63}$ ]]; then
+            echo "Invalid Docker tag: ${PRIMARY_TAG}" >&2
+            exit 1
+          fi
+          {
+            echo "rev=${REV}"
+            echo "created=${CREATED}"
+            echo "tags<<EOF"
+            echo "ghcr.io/choko510/aiagent:${PRIMARY_TAG}"
+            echo "ghcr.io/choko510/aiagent:sha-${REV}"
+            if [[ "${ALSO_LATEST}" == "true" ]]; then
+              echo "ghcr.io/choko510/aiagent:latest"
+            fi
+            echo "EOF"
+          } >> "$GITHUB_OUTPUT"
+      - name: Build & Push unified GHCR image (ghcr.io/choko510/aiagent)
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: deploy/docker/Dockerfile
+          target: unified
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ steps.img.outputs.tags }}
+          build-args: |
+            OCI_REVISION=${{ steps.img.outputs.rev }}
+            OCI_CREATED=${{ steps.img.outputs.created }}
+            PACKAGES=aiagent-api aiagent-runtime aiagent-gateways aiagent-sentinel aiagent-core aiagent-sandbox aiagent-browser aiagent-memory aiagent-development aiagent-skills aiagent-automation aiagent-mcp-adapter aiagent-event-ingestion aiagent-connectors
+            INSTALL_BROWSER=auto
+          cache-from: type=gha,scope=release-unified
+          cache-to: type=gha,mode=max,scope=release-unified

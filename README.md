@@ -37,11 +37,22 @@ curl -fsSLO https://raw.githubusercontent.com/choko510/aiagent/main/deploy/compo
 # 2. 利用する LLM プロバイダの API キーを .env に記載（Anthropic / OpenAI / Gemini / OpenAI 互換に対応）
 echo "ANTHROPIC_API_KEY=sk-ant-..." > .env
 
-# 3. 起動（初回は secrets・egress.json を自動生成し、DB マイグレーション後に起動）
+# 3. 更新トリガー用ディレクトリを作成して起動（初回は secrets・egress.json を自動生成し、DB マイグレーション後に起動）
+mkdir -p .aiagent-updater
 docker compose -f compose.quickstart.yaml up -d
 ```
 
 起動後はブラウザで `http://127.0.0.1:8080` を開いてください。初回アクセス時はブラウザ上でそのまま初期管理者アカウントを作成してログインできます（既存の管理トークン認証も併用可能。`.env` の設定例は [`deploy/compose/.env.quickstart.example`](deploy/compose/.env.quickstart.example) を参照）。
+
+#### ホスト側トリガー方式でのサーバー更新（コンテナ追加ゼロ・`docker.sock` 非マウント）
+
+`compose.quickstart.yaml` を置いたディレクトリで初回に 1 コマンド実行すると、ホスト側に軽量な `systemd.path` ウォッチャーが登録され、Web UI（管理者のみ）から更新確認・適用が可能になります。
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/choko510/aiagent/main/deploy/scripts/install-host-updater.sh | sh
+```
+
+`.env` に `TAG=main` を追記しておけば、`main` マージ時の自動ビルド（`ghcr.io/choko510/aiagent:main`）へそのまま追従できます。
 
 ### 1. 本番環境（厳格なホスト側シークレット管理・Linux x86_64 / arm64・Windows 11 + WSL2）
 
