@@ -475,6 +475,10 @@ pub const SETTINGS_SECTION_AI_CONNECTIONS: &str = "ai-connections";
 pub const SETTINGS_SECTION_AI_MODELS: &str = "ai-models";
 /// Canonical built-in section key for the Privacy & Data Lifecycle Settings tab (`R16-08`).
 pub const SETTINGS_SECTION_PRIVACY: &str = "privacy";
+/// Canonical built-in section key for self-service Account settings.
+pub const SETTINGS_SECTION_ACCOUNT: &str = "account";
+/// Canonical built-in section key for Admin User Management settings.
+pub const SETTINGS_SECTION_USERS: &str = "users";
 
 /// Built-in sections rendered inside the unified Rust client Settings screen
 /// (hosted alongside `SlotId::SettingsSections` extension contributions).
@@ -483,6 +487,8 @@ pub const SETTINGS_SECTION_PRIVACY: &str = "privacy";
 pub enum SettingsSectionId {
     #[default]
     General,
+    Account,
+    Users,
     AiConnections,
     AiModels,
     Privacy,
@@ -493,6 +499,8 @@ impl SettingsSectionId {
     pub const fn all() -> &'static [Self] {
         &[
             Self::General,
+            Self::Account,
+            Self::Users,
             Self::AiConnections,
             Self::AiModels,
             Self::Privacy,
@@ -503,6 +511,8 @@ impl SettingsSectionId {
     pub fn parse(raw: &str) -> Option<Self> {
         match raw.trim().to_ascii_lowercase().as_str() {
             "general" | "status" | "system" => Some(Self::General),
+            "account" | "profile" | "password" => Some(Self::Account),
+            "users" | "user-management" | "members" => Some(Self::Users),
             "ai-connections" | "ai_connections" | "ai" | "connections" => Some(Self::AiConnections),
             "ai-models" | "ai_models" | "models" => Some(Self::AiModels),
             "privacy" | "dsar" | "erasure" | "retention" => Some(Self::Privacy),
@@ -514,6 +524,8 @@ impl SettingsSectionId {
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::General => SETTINGS_SECTION_GENERAL,
+            Self::Account => SETTINGS_SECTION_ACCOUNT,
+            Self::Users => SETTINGS_SECTION_USERS,
             Self::AiConnections => SETTINGS_SECTION_AI_CONNECTIONS,
             Self::AiModels => SETTINGS_SECTION_AI_MODELS,
             Self::Privacy => SETTINGS_SECTION_PRIVACY,
@@ -524,6 +536,8 @@ impl SettingsSectionId {
     pub const fn label(self) -> &'static str {
         match self {
             Self::General => "一般・システム状態",
+            Self::Account => "アカウント",
+            Self::Users => "ユーザー管理",
             Self::AiConnections => "AI接続",
             Self::AiModels => "モデル",
             Self::Privacy => "プライバシー・データ管理",

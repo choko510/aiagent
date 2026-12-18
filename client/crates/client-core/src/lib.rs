@@ -82,8 +82,8 @@ pub use chat::{
 };
 pub use client_theme::ExtensionRenderPhaseTiming;
 pub use client_ui_model::{
-    SETTINGS_SECTION_AI_CONNECTIONS, SETTINGS_SECTION_AI_MODELS, SETTINGS_SECTION_GENERAL,
-    SETTINGS_SECTION_PRIVACY, SettingsSectionId,
+    SETTINGS_SECTION_ACCOUNT, SETTINGS_SECTION_AI_CONNECTIONS, SETTINGS_SECTION_AI_MODELS,
+    SETTINGS_SECTION_GENERAL, SETTINGS_SECTION_PRIVACY, SETTINGS_SECTION_USERS, SettingsSectionId,
 };
 pub use compatibility::{
     CascadeDisableImpact, CompatibilityDiagnostic, CompatibilityEngine, CompositionContext,
@@ -140,11 +140,13 @@ pub use sync_v2::{
 };
 
 pub use product_workspace::{
-    CapabilityBadge, ConsoleSubTab, ConsoleTaskSummary, EmergencyStopStatus, InstalledSkillItem,
-    LegacyUrlRoute, MarketplaceCatalogItem, McpDiscoverySnapshot, McpProviderItem, McpUpgradeDraft,
+    AccountProfileState, AccountSessionSummary, AdminUserEntry, AdminUsersState, CapabilityBadge,
+    ConsoleSubTab, ConsoleTaskSummary, EmergencyStopStatus, InstalledSkillItem, LegacyUrlRoute,
+    MarketplaceCatalogItem, McpDiscoverySnapshot, McpProviderItem, McpUpgradeDraft,
     MultimodalArtifactSummary, PendingWorkspaceConfirmation, ProductWorkspaceState,
     ReconciliationUiStatus, SafeStartState, SkillReleaseSnapshot, SystemStatusSnapshot,
-    WorkspaceOperationIntent, WorkspaceTab, migrate_legacy_safestart_json, parse_legacy_url_query,
+    SystemUpdateState, WorkspaceOperationIntent, WorkspaceTab, migrate_legacy_safestart_json,
+    parse_legacy_url_query,
 };
 
 pub use remote_devices::{

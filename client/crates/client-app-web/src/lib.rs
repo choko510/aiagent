@@ -4050,7 +4050,7 @@ mod wasm_entry {
             return;
         };
         let Some(btn) = target
-            .closest("button, [data-space-id], [data-channel-id], [data-chat-id], [data-panel-tab], [data-approval-decision], [data-reconcile-approvals], [data-select-artifact], [data-download-artifact], [data-cancel-task], [data-studio-rollback], [data-studio-action], [data-v2-studio-action], [data-v2-mgr-action], [data-v2-safe-action], [data-v2-bisect-action], [data-v2-confirm-approve], [data-v2-confirm-cancel], [data-v2-reconcile-capability-receipt], [data-v2-watchdog-recover], [data-v2-action], [data-v2-action-id], [data-v2-capability], [data-v2-ext-action], [data-v2-slot-action], [data-action][data-ext-id], [data-workspace-tab], [data-settings-section-tab], [data-ai-category], [data-ai-action], [data-ai-codex-action], [data-ai-cli-action], [data-ai-models-action], [data-ai-model-action], [data-console-subtab], [data-workspace-refresh], [data-workspace-emergency-reset], [data-console-task-action], [data-console-device-estop], [data-workspace-hub-section], [data-workspace-hub-locale], [data-workspace-hub-action], [data-ai-allowlist-delete], [data-schedule-action], [data-hub-collapse-toggle], [data-remove-attachment]")
+            .closest("button, [data-space-id], [data-channel-id], [data-chat-id], [data-panel-tab], [data-approval-decision], [data-reconcile-approvals], [data-select-artifact], [data-download-artifact], [data-cancel-task], [data-studio-rollback], [data-studio-action], [data-v2-studio-action], [data-v2-mgr-action], [data-v2-safe-action], [data-v2-bisect-action], [data-v2-confirm-approve], [data-v2-confirm-cancel], [data-v2-reconcile-capability-receipt], [data-v2-watchdog-recover], [data-v2-action], [data-v2-action-id], [data-v2-capability], [data-v2-ext-action], [data-v2-slot-action], [data-action][data-ext-id], [data-workspace-tab], [data-settings-section-tab], [data-ai-category], [data-ai-action], [data-ai-codex-action], [data-ai-cli-action], [data-ai-models-action], [data-ai-model-action], [data-console-subtab], [data-workspace-refresh], [data-workspace-emergency-reset], [data-console-task-action], [data-console-device-estop], [data-workspace-hub-section], [data-workspace-hub-locale], [data-workspace-hub-action], [data-ai-allowlist-delete], [data-schedule-action], [data-hub-collapse-toggle], [data-remove-attachment], [data-system-update-action], [data-account-action], [data-account-session-revoke], [data-admin-user-action], [data-admin-user-role], [data-admin-user-toggle-disabled], [data-admin-user-reset-pw]")
             .ok()
             .flatten()
         else {
@@ -5328,10 +5328,20 @@ mod wasm_entry {
         if let Some(sec_str) = btn.get_attribute("data-settings-section-tab") {
             if let Some(sec) = client_core::SettingsSectionId::parse(&sec_str) {
                 CONTROLLER.with(|c| {
-                    c.borrow_mut().select_settings_section(sec);
+                    let mut ctrl = c.borrow_mut();
+                    ctrl.state.workspace.admin_users.last_temp_username = None;
+                    ctrl.state.workspace.admin_users.last_temp_password = None;
+                    ctrl.select_settings_section(sec);
                 });
                 patch_dom();
                 if matches!(
+                    sec,
+                    client_core::SettingsSectionId::General
+                        | client_core::SettingsSectionId::Account
+                        | client_core::SettingsSectionId::Users
+                ) {
+                    wasm_net::spawn_refresh_workspace_settings(with_controller, patch_dom);
+                } else if matches!(
                     sec,
                     client_core::SettingsSectionId::AiConnections
                         | client_core::SettingsSectionId::AiModels
@@ -5573,6 +5583,207 @@ mod wasm_entry {
             } else if let Some(sched_id) = btn.get_attribute("data-schedule-id") {
                 wasm_net::spawn_schedule_action(sched_id, sched_action, with_controller, patch_dom);
             }
+            return;
+        }
+        if let Some(upd_action) = btn.get_attribute("data-system-update-action") {
+            if upd_action == "apply" {
+                let confirmed = web_sys::window()
+                    .and_then(|w| {
+                        w.confirm_with_message(
+                            "バックエンドのアップデートを開始します（事前バックアップ後にサーバーが一時再起動します）。続行しますか？",
+                        )
+                        .ok()
+                    })
+                    .unwrap_or(false);
+                if !confirmed {
+                    return;
+                }
+            }
+            wasm_net::spawn_system_update_action(upd_action, with_controller, patch_dom);
+            return;
+        }
+        if let Some(acc_action) = btn.get_attribute("data-account-action") {
+            if let Some(doc) = web_sys::window().and_then(|w| w.document()) {
+                match acc_action.as_str() {
+                    "save-profile" => {
+                        let val = doc
+                            .get_element_by_id("v8-account-display-name")
+                            .and_then(|e| e.dyn_into::<HtmlInputElement>().ok())
+                            .map(|i| i.value())
+                            .unwrap_or_default();
+                        wasm_net::spawn_account_save_profile(val, with_controller, patch_dom);
+                    }
+                    "change-password" => {
+                        let cur_pw = doc
+                            .get_element_by_id("v8-account-current-pw")
+                            .and_then(|e| e.dyn_into::<HtmlInputElement>().ok())
+                            .map(|i| i.value())
+                            .unwrap_or_default();
+                        let new_pw = doc
+                            .get_element_by_id("v8-account-new-pw")
+                            .and_then(|e| e.dyn_into::<HtmlInputElement>().ok())
+                            .map(|i| i.value())
+                            .unwrap_or_default();
+                        let confirm_pw = doc
+                            .get_element_by_id("v8-account-confirm-pw")
+                            .and_then(|e| e.dyn_into::<HtmlInputElement>().ok())
+                            .map(|i| i.value())
+                            .unwrap_or_default();
+                        if cur_pw.is_empty() || new_pw.len() < 8 {
+                            CONTROLLER.with(|c| {
+                                let mut ctrl = c.borrow_mut();
+                                ctrl.state.workspace.account.feedback = Some(
+                                    "現在のパスワードと 8 文字以上の新しいパスワードを入力してください。"
+                                        .to_owned(),
+                                );
+                                ctrl.state.workspace.account.feedback_is_error = true;
+                            });
+                            patch_dom();
+                            return;
+                        }
+                        if new_pw != confirm_pw {
+                            CONTROLLER.with(|c| {
+                                let mut ctrl = c.borrow_mut();
+                                ctrl.state.workspace.account.feedback = Some(
+                                    "新しいパスワードと確認用パスワードが一致しません。".to_owned(),
+                                );
+                                ctrl.state.workspace.account.feedback_is_error = true;
+                            });
+                            patch_dom();
+                            return;
+                        }
+                        wasm_net::spawn_account_change_password(
+                            cur_pw,
+                            new_pw,
+                            with_controller,
+                            patch_dom,
+                        );
+                    }
+                    _ => {}
+                }
+            }
+            return;
+        }
+        if let Some(sid) = btn.get_attribute("data-account-session-revoke") {
+            wasm_net::spawn_account_revoke_session(sid, with_controller, patch_dom);
+            return;
+        }
+        if let Some(adm_action) = btn.get_attribute("data-admin-user-action") {
+            if adm_action == "dismiss-temp-pw" {
+                CONTROLLER.with(|c| {
+                    let mut ctrl = c.borrow_mut();
+                    ctrl.state.workspace.admin_users.last_temp_username = None;
+                    ctrl.state.workspace.admin_users.last_temp_password = None;
+                });
+                patch_dom();
+                return;
+            }
+            if adm_action == "create"
+                && let Some(doc) = web_sys::window().and_then(|w| w.document())
+            {
+                let uname = doc
+                    .get_element_by_id("v8-admin-new-username")
+                    .and_then(|e| e.dyn_into::<HtmlInputElement>().ok())
+                    .map(|i| i.value().trim().to_owned())
+                    .unwrap_or_default();
+                if uname.len() < 2 {
+                    CONTROLLER.with(|c| {
+                        let mut ctrl = c.borrow_mut();
+                        ctrl.state.workspace.admin_users.feedback =
+                            Some("ユーザー名は 2 文字以上で入力してください。".to_owned());
+                        ctrl.state.workspace.admin_users.feedback_is_error = true;
+                    });
+                    patch_dom();
+                    return;
+                }
+                let dname = doc
+                    .get_element_by_id("v8-admin-new-display")
+                    .and_then(|e| e.dyn_into::<HtmlInputElement>().ok())
+                    .map(|i| i.value())
+                    .unwrap_or_default();
+                let role = doc
+                    .get_element_by_id("v8-admin-new-role")
+                    .and_then(|e| js_sys::Reflect::get(&e, &"value".into()).ok())
+                    .and_then(|v| v.as_string())
+                    .unwrap_or_else(|| "member".to_owned());
+                wasm_net::spawn_admin_create_user(uname, dname, role, with_controller, patch_dom);
+            }
+            return;
+        }
+        if let Some(next_role) = btn.get_attribute("data-admin-user-role")
+            && let Some(uid) = btn.get_attribute("data-target-user-id")
+        {
+            let uname = btn
+                .get_attribute("data-target-username")
+                .unwrap_or_default();
+            let confirmed = web_sys::window()
+                .and_then(|w| {
+                    w.confirm_with_message(&format!(
+                        "ユーザー {uname} のロールを {next_role} に変更しますか？"
+                    ))
+                    .ok()
+                })
+                .unwrap_or(false);
+            if !confirmed {
+                return;
+            }
+            wasm_net::spawn_admin_update_user(
+                uid,
+                Some(next_role),
+                None,
+                with_controller,
+                patch_dom,
+            );
+            return;
+        }
+        if let Some(toggle_val) = btn.get_attribute("data-admin-user-toggle-disabled")
+            && let Some(uid) = btn.get_attribute("data-target-user-id")
+        {
+            let disabled = toggle_val == "true";
+            let uname = btn
+                .get_attribute("data-target-username")
+                .unwrap_or_default();
+            let verb = if disabled {
+                "無効化（全セッション・トークン失効）"
+            } else {
+                "再有効化"
+            };
+            let confirmed = web_sys::window()
+                .and_then(|w| {
+                    w.confirm_with_message(&format!("ユーザー {uname} を{verb}しますか？"))
+                        .ok()
+                })
+                .unwrap_or(false);
+            if !confirmed {
+                return;
+            }
+            wasm_net::spawn_admin_update_user(
+                uid,
+                None,
+                Some(disabled),
+                with_controller,
+                patch_dom,
+            );
+            return;
+        }
+        if btn.get_attribute("data-admin-user-reset-pw").is_some()
+            && let Some(uid) = btn.get_attribute("data-target-user-id")
+        {
+            let uname = btn
+                .get_attribute("data-target-username")
+                .unwrap_or_default();
+            let confirmed = web_sys::window()
+                .and_then(|w| {
+                    w.confirm_with_message(&format!(
+                        "ユーザー {uname} のパスワードを強制リセットし、既存のセッションとAPIトークンを失効しますか？"
+                    ))
+                    .ok()
+                })
+                .unwrap_or(false);
+            if !confirmed {
+                return;
+            }
+            wasm_net::spawn_admin_reset_password(uid, uname, with_controller, patch_dom);
             return;
         }
         if let Some(refresh_kind) = btn.get_attribute("data-workspace-refresh") {

@@ -46,6 +46,12 @@ class Scope:
     tenant_id: str
     user_id: str
     workspace_id: str
+    role_code: str = "member"
+    must_change_password: bool = False
+
+    @property
+    def is_admin(self) -> bool:
+        return str(self.role_code).strip().lower() == "admin"
 
     @property
     def actor(self) -> dict[str, str]:
