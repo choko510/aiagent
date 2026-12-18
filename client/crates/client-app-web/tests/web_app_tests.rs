@@ -1077,6 +1077,9 @@ fn live_api_request_builders_and_dto_reducers_cover_all_endpoints() {
             workspace_id: Some("ws-live".to_owned()),
             csrf_token: Some("csrf-live-999".to_owned()),
             expires_at: None,
+            role_code: None,
+            is_admin: None,
+            must_change_password: None,
         },
     );
     assert!(authed);
@@ -2155,6 +2158,9 @@ fn authed_controller(tenant: &str, account: &str, workspace: &str) -> WebAppCont
         workspace_id: Some(workspace.to_owned()),
         csrf_token: Some("secret-csrf-token-must-never-persist".to_owned()),
         expires_at: None,
+        role_code: None,
+        is_admin: None,
+        must_change_password: None,
     };
     assert!(apply_auth_session_response(&mut ctrl, &dto));
     ctrl
@@ -2243,6 +2249,9 @@ fn r11_idem_backend_commit_response_lost_blocks_bypass_across_navigation_and_rec
         workspace_id: Some("ws-1".to_owned()),
         csrf_token: Some("new-secret-csrf-token".to_owned()),
         expires_at: None,
+        role_code: None,
+        is_admin: None,
+        must_change_password: None,
     };
     assert!(apply_auth_session_response(&mut ctrl, &reauth_dto));
     ctrl.state.session.scope.session_epoch = prev_epoch.saturating_add(1);

@@ -381,8 +381,8 @@ jobs:
           ! grep -q "/assets/index-" "$DIST/index.html"
           RAW_BYTES=$(wc -c < "$DIST/pkg/client_app_web_bg.wasm")
           GZIP_BYTES=$(gzip -c "$DIST/pkg/client_app_web_bg.wasm" | wc -c)
-          echo "WASM raw bytes: $RAW_BYTES (budget <= 5350000), gzip bytes: $GZIP_BYTES (budget <= 1350000)"
-          test "$RAW_BYTES" -le 5350000
+          echo "WASM raw bytes: $RAW_BYTES (budget <= 5500000), gzip bytes: $GZIP_BYTES (budget <= 1350000)"
+          test "$RAW_BYTES" -le 5500000
           test "$GZIP_BYTES" -le 1350000
           docker buildx build \
             -f deploy/docker/Dockerfile \

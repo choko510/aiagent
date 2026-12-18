@@ -275,6 +275,35 @@ impl TransportIdentityEnvelope {
 
 // --- R10 Unified Rust-only Routes (Settings, Console, Marketplace, Extensions, Multimodal, Studio) ---
 pub const ROUTE_SYSTEM_STATUS: &str = "/v1/system/status";
+pub const ROUTE_SYSTEM_UPDATE_STATUS: &str = "/v1/system/update/status";
+pub const ROUTE_SYSTEM_UPDATE_CHECK: &str = "/v1/system/update/check";
+pub const ROUTE_SYSTEM_UPDATE_APPLY: &str = "/v1/system/update/apply";
+pub const ROUTE_ACCOUNT_ME: &str = "/v1/account/me";
+pub const ROUTE_ACCOUNT_PROFILE: &str = "/v1/account/profile";
+pub const ROUTE_ACCOUNT_PASSWORD: &str = "/v1/account/password";
+pub const ROUTE_ACCOUNT_SESSIONS: &str = "/v1/account/sessions";
+pub const ROUTE_ADMIN_USERS: &str = "/v1/admin/users";
+
+#[must_use]
+pub fn account_session_item(session_id: &str) -> String {
+    format!(
+        "/v1/account/sessions/{}",
+        percent_encode_component(session_id)
+    )
+}
+
+#[must_use]
+pub fn admin_user_item(user_id: &str) -> String {
+    format!("/v1/admin/users/{}", percent_encode_component(user_id))
+}
+
+#[must_use]
+pub fn admin_user_reset_password(user_id: &str) -> String {
+    format!(
+        "/v1/admin/users/{}/reset-password",
+        percent_encode_component(user_id)
+    )
+}
 pub const ROUTE_STEP4_CAPABILITIES: &str = "/v1/step4/capabilities";
 pub const ROUTE_WEB_EXTRACTION_ARTIFACTS: &str = "/v1/web-extraction/artifacts";
 pub const ROUTE_INTELLIGENCE_STATUS: &str = "/v1/intelligence/status";

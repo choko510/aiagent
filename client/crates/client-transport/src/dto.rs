@@ -30,6 +30,12 @@ pub struct AuthSessionDto {
     #[serde(default)]
     pub workspace_id: Option<String>,
     #[serde(default)]
+    pub role_code: Option<String>,
+    #[serde(default)]
+    pub is_admin: Option<bool>,
+    #[serde(default)]
+    pub must_change_password: Option<bool>,
+    #[serde(default)]
     pub csrf_token: Option<String>,
     #[serde(default)]
     pub expires_at: Option<String>,
@@ -44,6 +50,9 @@ impl fmt::Debug for AuthSessionDto {
             .field("tenant_id", &self.tenant_id)
             .field("user_id", &self.user_id)
             .field("workspace_id", &self.workspace_id)
+            .field("role_code", &self.role_code)
+            .field("is_admin", &self.is_admin)
+            .field("must_change_password", &self.must_change_password)
             .field(
                 "csrf_token",
                 &self.csrf_token.as_ref().map(|_| "<REDACTED>"),
