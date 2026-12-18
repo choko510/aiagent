@@ -179,6 +179,10 @@ impl SessionState {
         }
     }
 
+    pub fn unregister_object_url(&mut self, url: &str) {
+        self.object_urls.retain(|u| u != url);
+    }
+
     /// Synchronously clears all session credentials, capabilities, and scope identifiers,
     /// bumps `session_epoch`, and returns any registered object URLs to revoke.
     pub fn purge_and_bump_epoch(&mut self, status: AuthStatus) -> Vec<String> {

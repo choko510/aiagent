@@ -3614,7 +3614,7 @@ a:focus-visible {
   }
 }
 
-/* Unified White Rounded Cards for Console, Marketplace & Multimodal */
+/* Unified White Rounded Cards for Console & Marketplace */
 .v8-ws-card-stack {
   display: flex;
   flex-direction: column;

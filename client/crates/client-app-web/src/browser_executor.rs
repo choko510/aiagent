@@ -6811,6 +6811,7 @@ pub mod wasm_net {
     #[allow(clippy::too_many_arguments)]
     pub fn spawn_upload_attachment(
         pending_local_id: String,
+        expected_channel_id: Option<String>,
         file_name: String,
         media_type: String,
         bytes: Vec<u8>,
@@ -6822,15 +6823,18 @@ pub mod wasm_net {
         let mark_failed = move |with_ctrl: ControllerAccessor,
                                 patch_ui: fn(),
                                 epoch: u64,
+                                expected_channel: &Option<String>,
                                 local_id: &str,
                                 fname: &str,
+                                preview_url: &Option<String>,
                                 reason: String| {
-            let mut same_epoch = false;
+            let mut updated = false;
             with_ctrl(&mut |c| {
-                if c.state.session.scope.session_epoch != epoch {
+                if c.state.session.scope.session_epoch != epoch
+                    || &c.state.chat.channel_id != expected_channel
+                {
                     return;
                 }
-                same_epoch = true;
                 if let Some(d) = c
                     .state
                     .chat
@@ -6841,25 +6845,38 @@ pub mod wasm_net {
                     d.status = client_core::AttachmentUploadStatus::Failed {
                         reason: reason.clone(),
                     };
+                    c.last_notice = Some(format!(
+                        "添付「{fname}」のアップロードに失敗しました: {reason}"
+                    ));
+                    updated = true;
                 }
-                c.last_notice = Some(format!(
-                    "添付「{fname}」のアップロードに失敗しました: {reason}"
-                ));
             });
-            if same_epoch {
+            if updated {
                 patch_ui();
+            } else if let Some(url) = preview_url {
+                revoke_object_urls(std::slice::from_ref(url));
             }
         };
         spawn_local(async move {
-            let Ok(origin) = app_origin() else {
-                return;
-            };
             let mut csrf = None;
             let mut epoch = 0u64;
             with_ctrl(&mut |c| {
                 csrf = c.csrf_token_str().map(str::to_owned);
                 epoch = c.state.session.scope.session_epoch;
             });
+            let Ok(origin) = app_origin() else {
+                mark_failed(
+                    with_ctrl,
+                    patch_ui,
+                    epoch,
+                    &expected_channel_id,
+                    &pending_local_id,
+                    &file_name,
+                    &preview_object_url,
+                    "アプリのオリジンを取得できませんでした".to_owned(),
+                );
+                return;
+            };
             let idem_handle = if idempotency_key.trim().is_empty() {
                 let file_sha = sha256_hex(&bytes);
                 let logical_id = build_chat_upload_logical_id(&file_name, &file_sha);
@@ -6869,6 +6886,16 @@ pub mod wasm_net {
                     client_core::OperationKind::UploadInit,
                     &bytes,
                 ) else {
+                    mark_failed(
+                        with_ctrl,
+                        patch_ui,
+                        epoch,
+                        &expected_channel_id,
+                        &pending_local_id,
+                        &file_name,
+                        &preview_object_url,
+                        "アップロードの初期化に失敗しました".to_owned(),
+                    );
                     return;
                 };
                 Some(handle)
@@ -6897,6 +6924,16 @@ pub mod wasm_net {
                         },
                     );
                 }
+                mark_failed(
+                    with_ctrl,
+                    patch_ui,
+                    epoch,
+                    &expected_channel_id,
+                    &pending_local_id,
+                    &file_name,
+                    &preview_object_url,
+                    "アップロード初期化リクエストの生成に失敗しました".to_owned(),
+                );
                 return;
             };
             let init_resp = match execute_api_json::<AttachmentUploadInitResponse>(&init_req).await
@@ -6913,6 +6950,16 @@ pub mod wasm_net {
                             },
                         );
                     }
+                    mark_failed(
+                        with_ctrl,
+                        patch_ui,
+                        epoch,
+                        &expected_channel_id,
+                        &pending_local_id,
+                        &file_name,
+                        &preview_object_url,
+                        format!("HTTP {status} (空レスポンス)"),
+                    );
                     return;
                 }
                 Ok((status, _)) => {
@@ -6928,8 +6975,10 @@ pub mod wasm_net {
                         with_ctrl,
                         patch_ui,
                         epoch,
+                        &expected_channel_id,
                         &pending_local_id,
                         &file_name,
+                        &preview_object_url,
                         format!("HTTP {status}"),
                     );
                     return;
@@ -6948,8 +6997,10 @@ pub mod wasm_net {
                         with_ctrl,
                         patch_ui,
                         epoch,
+                        &expected_channel_id,
                         &pending_local_id,
                         &file_name,
+                        &preview_object_url,
                         err,
                     );
                     return;
@@ -6974,6 +7025,16 @@ pub mod wasm_net {
                             },
                         );
                     }
+                    mark_failed(
+                        with_ctrl,
+                        patch_ui,
+                        epoch,
+                        &expected_channel_id,
+                        &pending_local_id,
+                        &file_name,
+                        &preview_object_url,
+                        "チャンク送信リクエストの生成に失敗しました".to_owned(),
+                    );
                     return;
                 };
                 let Ok(resp) = execute_fetch_raw(&chunk_plan, None, Some(chunk)).await else {
@@ -6986,6 +7047,16 @@ pub mod wasm_net {
                             },
                         );
                     }
+                    mark_failed(
+                        with_ctrl,
+                        patch_ui,
+                        epoch,
+                        &expected_channel_id,
+                        &pending_local_id,
+                        &file_name,
+                        &preview_object_url,
+                        "チャンク送信中にネットワークエラーが発生しました".to_owned(),
+                    );
                     return;
                 };
                 if !(200..300).contains(&resp.status()) {
@@ -6997,6 +7068,16 @@ pub mod wasm_net {
                             "attachment chunk rejected",
                         );
                     }
+                    mark_failed(
+                        with_ctrl,
+                        patch_ui,
+                        epoch,
+                        &expected_channel_id,
+                        &pending_local_id,
+                        &file_name,
+                        &preview_object_url,
+                        format!("チャンク送信失敗 (HTTP {})", resp.status()),
+                    );
                     return;
                 }
             }
@@ -7015,6 +7096,16 @@ pub mod wasm_net {
                         },
                     );
                 }
+                mark_failed(
+                    with_ctrl,
+                    patch_ui,
+                    epoch,
+                    &expected_channel_id,
+                    &pending_local_id,
+                    &file_name,
+                    &preview_object_url,
+                    "アップロード完了リクエストの生成に失敗しました".to_owned(),
+                );
                 return;
             };
             let complete_res =
@@ -7062,46 +7153,50 @@ pub mod wasm_net {
             if let Ok((cstatus, Some(ref done))) = complete_res
                 && (200..300).contains(&cstatus)
             {
-                let mut same_epoch = false;
+                let mut updated_in_place = false;
                 with_ctrl(&mut |c| {
-                    if c.state.session.scope.session_epoch != epoch {
+                    if c.state.session.scope.session_epoch != epoch
+                        || c.state.chat.channel_id != expected_channel_id
+                    {
                         return;
                     }
-                    same_epoch = true;
-                    let _ = c.dispatch(Action::RemoveAttachmentDraft {
-                        local_id: pending_local_id.clone(),
-                    });
-                    let _ = c.dispatch(Action::AddAttachmentDraft {
-                        draft: client_core::AttachmentDraft {
-                            local_id: init_resp.upload_id.clone(),
-                            file_name: file_name.clone(),
-                            media_type: media_type.clone(),
-                            byte_length: bytes.len() as u64,
-                            sha256: done.sha256.clone(),
-                            upload_id: Some(init_resp.upload_id.clone()),
-                            artifact_id: Some(done.artifact_id.clone()),
-                            progress_bytes: bytes.len() as u64,
-                            status: client_core::AttachmentUploadStatus::Completed,
-                            preview_object_url: preview_object_url.clone(),
-                        },
-                    });
-                    c.state.activity.artifacts.insert(
-                        done.artifact_id.clone(),
-                        ArtifactItem {
-                            artifact_id: done.artifact_id.clone(),
-                            file_name: file_name.clone(),
-                            mime_type: media_type.clone(),
-                            byte_length: bytes.len() as u64,
-                            preview_state: ArtifactPreviewState::NotLoaded,
-                            download_state: ArtifactDownloadState::Idle,
-                        },
-                    );
+                    if let Some(existing) = c
+                        .state
+                        .chat
+                        .attachments
+                        .iter_mut()
+                        .find(|d| d.local_id == pending_local_id)
+                    {
+                        existing.local_id = init_resp.upload_id.clone();
+                        existing.sha256 = done.sha256.clone();
+                        existing.upload_id = Some(init_resp.upload_id.clone());
+                        existing.artifact_id = Some(done.artifact_id.clone());
+                        existing.progress_bytes = bytes.len() as u64;
+                        existing.status = client_core::AttachmentUploadStatus::Completed;
+                        c.state.activity.artifacts.insert(
+                            done.artifact_id.clone(),
+                            ArtifactItem {
+                                artifact_id: done.artifact_id.clone(),
+                                file_name: file_name.clone(),
+                                mime_type: media_type.clone(),
+                                byte_length: bytes.len() as u64,
+                                preview_state: ArtifactPreviewState::NotLoaded,
+                                download_state: ArtifactDownloadState::Idle,
+                            },
+                        );
+                        updated_in_place = true;
+                    }
                 });
-                if same_epoch {
+                if updated_in_place {
                     patch_ui();
+                } else if let Some(ref url) = preview_object_url {
+                    revoke_object_urls(std::slice::from_ref(url));
                 }
             } else {
                 let reason = match complete_res {
+                    Ok((cstatus, None)) if (200..300).contains(&cstatus) => {
+                        format!("HTTP {cstatus} (空レスポンス)")
+                    }
                     Ok((cstatus, _)) => format!("HTTP {cstatus}"),
                     Err(err) => err,
                 };
@@ -7109,8 +7204,10 @@ pub mod wasm_net {
                     with_ctrl,
                     patch_ui,
                     epoch,
+                    &expected_channel_id,
                     &pending_local_id,
                     &file_name,
+                    &preview_object_url,
                     reason,
                 );
             }

@@ -1604,7 +1604,19 @@ impl ChatTimelineState {
         if self.ime_guard.should_suppress_enter_submit(now_ms) {
             return false;
         }
-        !self.draft_text.trim().is_empty() || !self.attachments.is_empty()
+        if self.attachments.iter().any(|a| {
+            matches!(
+                a.status,
+                AttachmentUploadStatus::Pending | AttachmentUploadStatus::Uploading
+            )
+        }) {
+            return false;
+        }
+        let has_ready_attachment = self
+            .attachments
+            .iter()
+            .any(|a| a.status == AttachmentUploadStatus::Completed && a.artifact_id.is_some());
+        !self.draft_text.trim().is_empty() || has_ready_attachment
     }
 
     pub fn toggle_pin_message(&mut self, message_id: &str) {

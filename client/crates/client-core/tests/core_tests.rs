@@ -1992,3 +1992,144 @@ fn p2_01_brand_new_running_run_cursorless_run_state_after_eviction_reconciles_vi
     assert_eq!(active.state, "RUNNING");
     assert_eq!(active.task_id.as_deref(), Some("task-new"));
 }
+
+#[test]
+fn chat_draft_submit_blocks_uploading_and_failed_only_attachments() {
+    let mut state = AppState::default();
+    login_default(&mut state);
+    state.chat.channel_id = Some("ch-1".to_owned());
+
+    // Uploading attachment blocks submit even with text
+    state.chat.draft_text = "check this file".to_owned();
+    let _ = reduce(
+        &mut state,
+        Action::AddAttachmentDraft {
+            draft: AttachmentDraft {
+                local_id: "pending-1".to_owned(),
+                file_name: "photo.png".to_owned(),
+                media_type: "image/png".to_owned(),
+                byte_length: 1024,
+                sha256: None,
+                upload_id: None,
+                artifact_id: None,
+                progress_bytes: 0,
+                status: AttachmentUploadStatus::Uploading,
+                preview_object_url: Some("blob:https://app/p1".to_owned()),
+            },
+        },
+    );
+    assert!(!state.chat.can_submit_draft(1_000));
+
+    // Failed attachment alone with empty text cannot submit
+    state.chat.draft_text.clear();
+    state.chat.attachments[0].status = AttachmentUploadStatus::Failed {
+        reason: "HTTP 500".to_owned(),
+    };
+    assert!(!state.chat.can_submit_draft(1_000));
+
+    // Completed attachment with artifact_id allows empty-text submit
+    state.chat.attachments[0].status = AttachmentUploadStatus::Completed;
+    state.chat.attachments[0].artifact_id = Some("art-1".to_owned());
+    assert!(state.chat.can_submit_draft(1_000));
+}
+
+#[test]
+fn attachment_preview_object_urls_revoked_on_remove_submit_and_channel_switch() {
+    let mut state = AppState::default();
+    login_default(&mut state);
+    state.chat.channel_id = Some("ch-1".to_owned());
+
+    let make_draft = |id: &str, url: &str, completed: bool| AttachmentDraft {
+        local_id: id.to_owned(),
+        file_name: format!("{id}.png"),
+        media_type: "image/png".to_owned(),
+        byte_length: 512,
+        sha256: None,
+        upload_id: completed.then(|| id.to_owned()),
+        artifact_id: completed.then(|| format!("art-{id}")),
+        progress_bytes: 512,
+        status: if completed {
+            AttachmentUploadStatus::Completed
+        } else {
+            AttachmentUploadStatus::Uploading
+        },
+        preview_object_url: Some(url.to_owned()),
+    };
+
+    // 1. RemoveAttachmentDraft revokes & unregisters preview URL
+    let _ = reduce(
+        &mut state,
+        Action::AddAttachmentDraft {
+            draft: make_draft("a1", "blob:https://app/a1", true),
+        },
+    );
+    assert!(
+        state
+            .session
+            .object_urls
+            .contains(&"blob:https://app/a1".to_owned())
+    );
+    let eff_rm = reduce(
+        &mut state,
+        Action::RemoveAttachmentDraft {
+            local_id: "a1".to_owned(),
+        },
+    );
+    assert!(
+        !state
+            .session
+            .object_urls
+            .contains(&"blob:https://app/a1".to_owned())
+    );
+    assert!(eff_rm.contains(&Effect::RevokeObjectUrls {
+        urls: vec!["blob:https://app/a1".to_owned()]
+    }));
+
+    // 2. SubmitDraft revokes & unregisters preview URL
+    let _ = reduce(
+        &mut state,
+        Action::AddAttachmentDraft {
+            draft: make_draft("a2", "blob:https://app/a2", true),
+        },
+    );
+    let eff_sub = reduce(
+        &mut state,
+        Action::SubmitDraft {
+            logical_op_id: "cm-1".to_owned(),
+            now_ms: 1_000,
+        },
+    );
+    assert!(
+        !state
+            .session
+            .object_urls
+            .contains(&"blob:https://app/a2".to_owned())
+    );
+    assert!(eff_sub.contains(&Effect::RevokeObjectUrls {
+        urls: vec!["blob:https://app/a2".to_owned()]
+    }));
+
+    // 3. SelectChannel revokes & unregisters preview URL
+    let _ = reduce(
+        &mut state,
+        Action::AddAttachmentDraft {
+            draft: make_draft("a3", "blob:https://app/a3", false),
+        },
+    );
+    let eff_ch = reduce(
+        &mut state,
+        Action::SelectChannel {
+            space_id: "sp-1".to_owned(),
+            channel_id: "ch-2".to_owned(),
+        },
+    );
+    assert!(
+        !state
+            .session
+            .object_urls
+            .contains(&"blob:https://app/a3".to_owned())
+    );
+    assert!(eff_ch.contains(&Effect::RevokeObjectUrls {
+        urls: vec!["blob:https://app/a3".to_owned()]
+    }));
+}

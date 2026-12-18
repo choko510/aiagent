@@ -5319,7 +5319,7 @@ mod wasm_entry {
                         wasm_net::spawn_refresh_marketplace(with_controller, patch_dom);
                     }
                     client_core::WorkspaceTab::Multimodal => {
-                        wasm_net::spawn_refresh_multimodal(with_controller, patch_dom);
+                        wasm_net::spawn_refresh_console_subtab(with_controller, patch_dom);
                     }
                 }
             }
@@ -5545,23 +5545,12 @@ mod wasm_entry {
             return;
         }
         if let Some(local_id) = btn.get_attribute("data-remove-attachment") {
-            let preview_url = CONTROLLER.with(|c| {
-                let mut ctrl = c.borrow_mut();
-                let url = ctrl
-                    .state
-                    .chat
-                    .attachments
-                    .iter()
-                    .find(|a| a.local_id == local_id)
-                    .and_then(|a| a.preview_object_url.clone());
-                let _ = ctrl.dispatch(Action::RemoveAttachmentDraft {
+            let effects = CONTROLLER.with(|c| {
+                c.borrow_mut().dispatch(Action::RemoveAttachmentDraft {
                     local_id: local_id.clone(),
-                });
-                url
+                })
             });
-            if let Some(url) = preview_url {
-                let _ = web_sys::Url::revoke_object_url(&url);
-            }
+            wasm_net::spawn_execute_effects(effects, with_controller, patch_dom);
             patch_dom();
             return;
         }
@@ -5596,7 +5585,6 @@ mod wasm_entry {
                 }
                 "console" => wasm_net::spawn_refresh_console_subtab(with_controller, patch_dom),
                 "marketplace" => wasm_net::spawn_refresh_marketplace(with_controller, patch_dom),
-                "multimodal" => wasm_net::spawn_refresh_multimodal(with_controller, patch_dom),
                 _ => {}
             }
             return;
@@ -8624,54 +8612,6 @@ mod wasm_entry {
             }
             return;
         }
-        if id == "v8-multimodal-upload-form" {
-            ev.prevent_default();
-            if let Some(doc) = web_sys::window().and_then(|w| w.document())
-                && let Some(el) = doc.get_element_by_id("v8-multimodal-file-input")
-                && let Ok(input) = el.dyn_into::<HtmlInputElement>()
-                && let Some(files) = input.files()
-                && let Some(file) = files.get(0)
-            {
-                let (captured_epoch, captured_gen) = CONTROLLER.with(|c| {
-                    let ctrl = c.borrow();
-                    (
-                        ctrl.state.session.scope.session_epoch,
-                        ctrl.state.workspace.active_request_generation,
-                    )
-                });
-                let fname = file.name();
-                let mime = {
-                    let m = file.type_();
-                    if m.is_empty() {
-                        "application/octet-stream".to_owned()
-                    } else {
-                        m
-                    }
-                };
-                let ab_promise = file.array_buffer();
-                wasm_bindgen_futures::spawn_local(async move {
-                    if let Ok(ab) = wasm_bindgen_futures::JsFuture::from(ab_promise).await {
-                        let fence_ok = CONTROLLER.with(|c| {
-                            let ctrl = c.borrow();
-                            ctrl.state.session.scope.session_epoch == captured_epoch
-                                && ctrl.state.workspace.active_request_generation == captured_gen
-                        });
-                        if !fence_ok {
-                            return;
-                        }
-                        let bytes = js_sys::Uint8Array::new(&ab).to_vec();
-                        wasm_net::spawn_multimodal_workspace_upload(
-                            fname,
-                            mime,
-                            bytes,
-                            with_controller,
-                            patch_dom,
-                        );
-                    }
-                });
-            }
-            return;
-        }
         if id == "v8-console-create-task-form" {
             ev.prevent_default();
             if let Some(doc) = web_sys::window().and_then(|w| w.document()) {
@@ -8693,21 +8633,6 @@ mod wasm_entry {
                         with_controller,
                         patch_dom,
                     );
-                }
-            }
-            return;
-        }
-        if id == "v8-multimodal-ask-form" {
-            ev.prevent_default();
-            if let Some(art_id) = target.get_attribute("data-artifact-id")
-                && let Some(doc) = web_sys::window().and_then(|w| w.document())
-                && let Some(input_el) = doc.get_element_by_id("v8-multimodal-question")
-                && let Ok(input) = input_el.dyn_into::<HtmlInputElement>()
-            {
-                let question = input.value().trim().to_owned();
-                input.set_value("");
-                if !question.is_empty() {
-                    wasm_net::spawn_multimodal_ask(art_id, question, with_controller, patch_dom);
                 }
             }
             return;
@@ -9000,31 +8925,111 @@ mod wasm_entry {
             return;
         };
         if let Some(files) = input.files() {
-            enqueue_picked_files(&files);
+            let picked = files_from_file_list(&files);
+            enqueue_picked_files(&picked);
         }
         input.set_value("");
     }
 
-    fn enqueue_picked_files(files: &web_sys::FileList) {
-        if files.length() == 0 {
-            return;
-        }
-        let mut candidates = Vec::new();
-        for i in 0..files.length() {
-            if let Some(file) = files.get(i) {
-                candidates.push(PickedFileCandidate {
-                    file_name: file.name(),
-                    mime_type: file.type_(),
-                    byte_len: file.size() as u64,
-                });
+    thread_local! {
+        static NEXT_ATTACHMENT_SEQ: std::cell::Cell<u64> = const { std::cell::Cell::new(1) };
+    }
+
+    fn next_attachment_seq() -> u64 {
+        NEXT_ATTACHMENT_SEQ.with(|seq| {
+            let cur = seq.get();
+            seq.set(cur.saturating_add(1));
+            cur
+        })
+    }
+
+    fn files_from_file_list(list: &web_sys::FileList) -> Vec<web_sys::File> {
+        let mut out = Vec::with_capacity(list.length() as usize);
+        for i in 0..list.length() {
+            if let Some(file) = list.get(i) {
+                out.push(file);
             }
         }
-        let policy = CONTROLLER.with(|c| c.borrow().pick_policy);
+        out
+    }
+
+    fn extension_for_mime(mime: &str) -> &'static str {
+        let base = mime.split(';').next().unwrap_or(mime).trim();
+        match base {
+            "image/png" => "png",
+            "image/jpeg" | "image/jpg" => "jpg",
+            "image/gif" => "gif",
+            "image/webp" => "webp",
+            "image/avif" => "avif",
+            "application/pdf" => "pdf",
+            "text/plain" => "txt",
+            "text/markdown" => "md",
+            "text/csv" => "csv",
+            "application/json" => "json",
+            "audio/mpeg" => "mp3",
+            "audio/wav" | "audio/x-wav" => "wav",
+            "video/mp4" => "mp4",
+            "video/webm" => "webm",
+            _ => "bin",
+        }
+    }
+
+    fn enqueue_picked_files(files: &[web_sys::File]) {
+        if files.is_empty() {
+            return;
+        }
+        let mut candidates = Vec::with_capacity(files.len());
+        let mut new_bytes: u64 = 0;
+        for file in files {
+            let byte_len = file.size() as u64;
+            new_bytes = new_bytes.saturating_add(byte_len);
+            candidates.push(PickedFileCandidate {
+                file_name: file.name(),
+                mime_type: file.type_(),
+                byte_len,
+            });
+        }
+        let (policy, existing_count, existing_bytes) = CONTROLLER.with(|c| {
+            let ctrl = c.borrow();
+            let count = ctrl.state.chat.attachments.len();
+            let total: u64 = ctrl
+                .state
+                .chat
+                .attachments
+                .iter()
+                .map(|a| a.byte_length)
+                .sum();
+            (ctrl.pick_policy, count, total)
+        });
+        if existing_count.saturating_add(candidates.len()) > policy.max_batch_files {
+            CONTROLLER.with(|c| {
+                c.borrow_mut().last_notice = Some(format!(
+                    "添付できるファイルは合計 {} 件までです。",
+                    policy.max_batch_files
+                ));
+            });
+            patch_dom();
+            return;
+        }
+        if existing_bytes.saturating_add(new_bytes) > policy.max_batch_bytes {
+            CONTROLLER.with(|c| {
+                c.borrow_mut().last_notice = Some(format!(
+                    "添付ファイルの合計サイズ上限（{}）を超えています。",
+                    format_byte_size(policy.max_batch_bytes)
+                ));
+            });
+            patch_dom();
+            return;
+        }
         if let Err(err) = validate_picked_files(&candidates, &policy) {
             let notice = match err {
                 BrowserAdapterError::BatchTooManyFiles { max_files, .. } => {
                     format!("一度に添付できるファイルは最大 {max_files} 件までです。")
                 }
+                BrowserAdapterError::BatchTooLarge { max_bytes, .. } => format!(
+                    "添付ファイルの合計サイズ上限（{}）を超えています。",
+                    format_byte_size(max_bytes)
+                ),
                 BrowserAdapterError::FileEmpty { file_name } => {
                     format!("空のファイル「{file_name}」は添付できません。")
                 }
@@ -9052,58 +9057,71 @@ mod wasm_entry {
             )
         });
         let now_ms = js_sys::Date::now() as u64;
-        for i in 0..files.length() {
-            if let Some(file) = files.get(i) {
-                let fname = if file.name().trim().is_empty() {
-                    format!("pasted-{now_ms}-{i}.png")
-                } else {
-                    file.name()
-                };
-                let mtype = if file.type_().is_empty() {
-                    "application/octet-stream".to_owned()
-                } else {
-                    file.type_()
-                };
-                let byte_len = file.size() as u64;
-                let pending_local_id = format!("pending-{now_ms}-{i}");
-                let preview_object_url = if mtype.starts_with("image/") {
-                    web_sys::Url::create_object_url_with_blob(&file).ok()
-                } else {
-                    None
-                };
-                CONTROLLER.with(|c| {
-                    let mut ctrl = c.borrow_mut();
-                    let _ = ctrl.dispatch(Action::AddAttachmentDraft {
-                        draft: client_core::AttachmentDraft {
-                            local_id: pending_local_id.clone(),
-                            file_name: fname.clone(),
-                            media_type: mtype.clone(),
-                            byte_length: byte_len,
-                            sha256: None,
-                            upload_id: None,
-                            artifact_id: None,
-                            progress_bytes: 0,
-                            status: client_core::AttachmentUploadStatus::Uploading,
-                            preview_object_url: preview_object_url.clone(),
-                        },
-                    });
+        for file in files {
+            let seq = next_attachment_seq();
+            let mtype = if file.type_().is_empty() {
+                "application/octet-stream".to_owned()
+            } else {
+                file.type_()
+            };
+            let fname = if file.name().trim().is_empty() {
+                let ext = extension_for_mime(&mtype);
+                format!("pasted-{now_ms}-{seq}.{ext}")
+            } else {
+                file.name()
+            };
+            let byte_len = file.size() as u64;
+            let pending_local_id = format!("pending-{seq}");
+            let preview_object_url = if mtype.starts_with("image/") {
+                web_sys::Url::create_object_url_with_blob(file).ok()
+            } else {
+                None
+            };
+            CONTROLLER.with(|c| {
+                let mut ctrl = c.borrow_mut();
+                let _ = ctrl.dispatch(Action::AddAttachmentDraft {
+                    draft: client_core::AttachmentDraft {
+                        local_id: pending_local_id.clone(),
+                        file_name: fname.clone(),
+                        media_type: mtype.clone(),
+                        byte_length: byte_len,
+                        sha256: None,
+                        upload_id: None,
+                        artifact_id: None,
+                        progress_bytes: 0,
+                        status: client_core::AttachmentUploadStatus::Uploading,
+                        preview_object_url: preview_object_url.clone(),
+                    },
                 });
-                patch_dom();
-                let idem = String::new();
-                let expected_channel_id = captured_channel_id.clone();
-                spawn_local(async move {
-                    if let Ok(buf_val) = JsFuture::from(file.array_buffer()).await {
+            });
+            patch_dom();
+            let idem = String::new();
+            let expected_channel_id = captured_channel_id.clone();
+            let file_cloned = file.clone();
+            spawn_local(async move {
+                match JsFuture::from(file_cloned.array_buffer()).await {
+                    Ok(buf_val) => {
                         let fence_ok = CONTROLLER.with(|c| {
                             let ctrl = c.borrow();
                             ctrl.state.session.scope.session_epoch == captured_epoch
                                 && ctrl.state.chat.channel_id == expected_channel_id
+                                && ctrl
+                                    .state
+                                    .chat
+                                    .attachments
+                                    .iter()
+                                    .any(|a| a.local_id == pending_local_id)
                         });
                         if !fence_ok {
+                            if let Some(ref url) = preview_object_url {
+                                wasm_net::revoke_object_urls(std::slice::from_ref(url));
+                            }
                             return;
                         }
                         let bytes = Uint8Array::new(&buf_val).to_vec();
                         wasm_net::spawn_upload_attachment(
                             pending_local_id,
+                            expected_channel_id,
                             fname,
                             mtype,
                             bytes,
@@ -9113,8 +9131,38 @@ mod wasm_entry {
                             patch_dom,
                         );
                     }
-                });
-            }
+                    Err(_) => {
+                        let mut updated = false;
+                        CONTROLLER.with(|c| {
+                            let mut ctrl = c.borrow_mut();
+                            if ctrl.state.session.scope.session_epoch != captured_epoch
+                                || ctrl.state.chat.channel_id != expected_channel_id
+                            {
+                                return;
+                            }
+                            if let Some(d) = ctrl
+                                .state
+                                .chat
+                                .attachments
+                                .iter_mut()
+                                .find(|a| a.local_id == pending_local_id)
+                            {
+                                d.status = client_core::AttachmentUploadStatus::Failed {
+                                    reason: "ファイルの読み込みに失敗しました".to_owned(),
+                                };
+                                ctrl.last_notice =
+                                    Some(format!("添付「{fname}」の読み込みに失敗しました。"));
+                                updated = true;
+                            }
+                        });
+                        if updated {
+                            patch_dom();
+                        } else if let Some(ref url) = preview_object_url {
+                            wasm_net::revoke_object_urls(std::slice::from_ref(url));
+                        }
+                    }
+                }
+            });
         }
     }
 
@@ -9188,9 +9236,17 @@ mod wasm_entry {
                 let Some(el) = ev.target().and_then(|t| t.dyn_into::<Element>().ok()) else {
                     return;
                 };
-                if let Ok(Some(wrap)) = el.closest(".v8-composer-wrap") {
-                    ev.prevent_default();
-                    let _ = wrap.set_attribute("data-drop-active", "true");
+                if let Ok(Some(wrap)) = el.closest(".v8-composer-wrap")
+                    && let Ok(drag_ev) = ev.dyn_into::<web_sys::DragEvent>()
+                    && let Some(dt) = drag_ev.data_transfer()
+                {
+                    let types = dt.types();
+                    let has_files = (0..types.length())
+                        .any(|i| types.get(i).as_string().as_deref() == Some("Files"));
+                    if has_files {
+                        drag_ev.prevent_default();
+                        let _ = wrap.set_attribute("data-drop-active", "true");
+                    }
                 }
             })),
         )?;
@@ -9203,7 +9259,14 @@ mod wasm_entry {
                     return;
                 };
                 if let Ok(Some(wrap)) = el.closest(".v8-composer-wrap") {
-                    let _ = wrap.remove_attribute("data-drop-active");
+                    let leaving_to_child = ev
+                        .dyn_ref::<web_sys::MouseEvent>()
+                        .and_then(|me| me.related_target())
+                        .and_then(|rt| rt.dyn_into::<web_sys::Node>().ok())
+                        .is_some_and(|node| wrap.contains(Some(&node)));
+                    if !leaving_to_child {
+                        let _ = wrap.remove_attribute("data-drop-active");
+                    }
                 }
             })),
         )?;
@@ -9222,7 +9285,8 @@ mod wasm_entry {
                         && let Some(dt) = drag_ev.data_transfer()
                         && let Some(files) = dt.files()
                     {
-                        enqueue_picked_files(&files);
+                        let picked = files_from_file_list(&files);
+                        enqueue_picked_files(&picked);
                     }
                 }
             })),
@@ -9240,11 +9304,26 @@ mod wasm_entry {
                 }
                 if let Ok(clip_ev) = ev.dyn_into::<web_sys::ClipboardEvent>()
                     && let Some(dt) = clip_ev.clipboard_data()
-                    && let Some(files) = dt.files()
-                    && files.length() > 0
                 {
-                    clip_ev.prevent_default();
-                    enqueue_picked_files(&files);
+                    let mut pasted_files = dt
+                        .files()
+                        .map(|fl| files_from_file_list(&fl))
+                        .unwrap_or_default();
+                    if pasted_files.is_empty() {
+                        let items = dt.items();
+                        for i in 0..items.length() {
+                            if let Some(item) = items.get(i)
+                                && item.kind() == "file"
+                                && let Ok(Some(file)) = item.get_as_file()
+                            {
+                                pasted_files.push(file);
+                            }
+                        }
+                    }
+                    if !pasted_files.is_empty() {
+                        clip_ev.prevent_default();
+                        enqueue_picked_files(&pasted_files);
+                    }
                 }
             })),
         )?;

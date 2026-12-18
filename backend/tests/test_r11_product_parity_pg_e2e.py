@@ -4,7 +4,7 @@ Verifies real UI -> Backend -> PostgreSQL 15 mutations, confirmation dialogs wit
 and TOCTOU generation fencing, 2-skill update picker & rollback, full MCP lifecycle through a
 deterministic local HTTP MCP server + Sentinel + EgressProxy (loopback test allowance via
 `allow_loopback_for_tests=True` and `allow_marketplace_loopback_for_tests=True` under
-`AIAGENT_PROFILE=test`), multimodal grounded Q&A citations, reload persistence, zero
+`AIAGENT_PROFILE=test`), integrated chat attachments, reload persistence, zero
 raw-JSON-only Console degradation, strict CSP, zero React revival, and real negative controls.
 """
 
@@ -330,7 +330,7 @@ def test_r11_full_product_parity_real_chromium_and_pg15(
 ) -> None:
     """Real Chromium + PG15 full UI parity test covering Console 11 subtabs, HF-02 2-skill
     update/rollback, HF-03 TOCTOU confirmation fencing, HF-05 full MCP lifecycle via real
-    Sentinel + EgressProxy + local HTTP MCP server, Multimodal grounded Q&A citations,
+    Sentinel + EgressProxy + local HTTP MCP server, integrated chat attachments,
     Artifacts, confirmation dialogs, DB persistence, and reload survival."""
     dist_dir = _resolve_rust_web_dist()
     wasm_present = (dist_dir / "pkg" / "client_app_web_bg.wasm").is_file()
