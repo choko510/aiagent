@@ -346,6 +346,7 @@ pub fn render_skeleton_html(
     trusted_min_height: u32,
 ) -> String {
     let ico_spark = icon("spark");
+    let ico_studio = icon("studio");
     let ico_moon = icon("moon");
     let ico_logout = icon("logout");
     let ico_home = icon("home");
@@ -368,7 +369,7 @@ pub fn render_skeleton_html(
     let ico_down = icon("down");
 
     format!(
-        "<div id=\"v8-root\" class=\"v8-root\" data-form-factor=\"{initial_form_factor}\" data-theme=\"{initial_theme_id}\" data-theme-id=\"builtin.{initial_theme_id}\" data-safe-mode=\"false\" data-auth-state=\"unauthenticated\" data-home-section=\"true\" data-new-chat=\"true\">\
+        "<div id=\"v8-root\" class=\"v8-root\" data-form-factor=\"{initial_form_factor}\" data-theme=\"{initial_theme_id}\" data-theme-id=\"builtin.{initial_theme_id}\" data-safe-mode=\"false\" data-auth-state=\"unauthenticated\" data-active-section=\"chat\" data-home-section=\"true\" data-new-chat=\"true\">\
           <div id=\"v8-safestart-banner\" data-testid=\"v8-safestart-banner\" class=\"v8-warning-banner\" role=\"status\" hidden>セーフモード有効 — 拡張テーマを分離し内蔵ダークテーマで起動中（Ctrl+Alt+Shift+R でリセット）</div>\
           <section id=\"v8-login-view\" class=\"v8-login-view\" aria-label=\"ログイン\">\
             <div class=\"v8-login-card\">\
@@ -418,14 +419,14 @@ pub fn render_skeleton_html(
             </header>\
             <div class=\"v8-body\">\
               <nav id=\"v8-rail\" class=\"v8-rail\" aria-label=\"スペースナビゲーション\" data-orientation=\"left-vertical\">\
-                <button id=\"btn-home\" type=\"button\" class=\"v8-rail-btn v8-rail-home\" aria-label=\"ホームとチャット履歴\" title=\"ホーム\" aria-expanded=\"false\" aria-current=\"page\">{ico_home}</button>\
-                <button id=\"btn-nav-activity\" type=\"button\" class=\"v8-rail-btn v8-rail-activity\" data-section=\"activity\" aria-label=\"アクティビティ\" title=\"アクティビティ\" aria-current=\"false\">{ico_activity}<span id=\"v8-rail-activity-badge\" class=\"v8-rail-badge\" hidden></span></button>\
+                <button id=\"btn-home\" type=\"button\" class=\"v8-rail-btn v8-rail-home\" aria-label=\"ホームとチャット履歴\" title=\"ホーム\" aria-expanded=\"false\" aria-current=\"page\">{ico_home}<span class=\"v8-rail-label\">ホーム</span></button>\
+                <button id=\"btn-nav-activity\" type=\"button\" class=\"v8-rail-btn v8-rail-activity\" data-section=\"activity\" aria-label=\"アクティビティ\" title=\"アクティビティ\" aria-current=\"false\">{ico_activity}<span class=\"v8-rail-label\">状況</span><span id=\"v8-rail-activity-badge\" class=\"v8-rail-badge\" hidden></span></button>\
                 <hr class=\"v8-rail-sep\" />\
                 <div id=\"v8-space-list\" class=\"v8-space-list\" role=\"group\" aria-label=\"スペース一覧\"></div>\
                 <button id=\"btn-create-space\" type=\"button\" class=\"v8-rail-btn v8-rail-add\" aria-label=\"新しいスペースを作成\" title=\"スペースを作成\">{ico_plus}</button>\
                 <div class=\"v8-rail-spacer\"></div>\
-                <button id=\"btn-nav-studio\" type=\"button\" class=\"v8-rail-btn v8-rail-util\" data-section=\"studio\" aria-label=\"カスタマイズスタジオ\" title=\"カスタマイズスタジオ\" aria-current=\"false\">{ico_spark}</button>\
-                <button id=\"btn-nav-workspace\" type=\"button\" class=\"v8-rail-btn v8-rail-util\" data-section=\"workspace\" aria-label=\"ワークスペースと設定\" title=\"ワークスペース・設定\" aria-current=\"false\">{ico_settings}</button>\
+                <button id=\"btn-nav-studio\" type=\"button\" class=\"v8-rail-btn v8-rail-util\" data-section=\"studio\" aria-label=\"カスタマイズスタジオ\" title=\"カスタマイズスタジオ\" aria-current=\"false\">{ico_studio}<span class=\"v8-rail-label\">スタジオ</span></button>\
+                <button id=\"btn-nav-workspace\" type=\"button\" class=\"v8-rail-btn v8-rail-util\" data-section=\"workspace\" aria-label=\"ワークスペースと設定\" title=\"ワークスペース・設定\" aria-current=\"false\">{ico_settings}<span class=\"v8-rail-label\">設定</span></button>\
                 <div id=\"v8-slot-navigation-items\" class=\"v2-slot-anchor\" data-product-anchor=\"navigation.items\"></div>\
               </nav>\
               <aside id=\"v8-channels\" class=\"v8-channels\" aria-label=\"チャンネル一覧\" data-mode=\"inline\" aria-hidden=\"false\">\
@@ -520,6 +521,57 @@ pub fn render_skeleton_html(
                     </div>\
                     <div id=\"v8-slot-notifications-items\" class=\"v2-slot-anchor\" data-product-anchor=\"notifications.items\"></div>\
                     <ul id=\"v8-activity-list\" class=\"v8-activity-list\" role=\"list\"></ul>\
+                    <section id=\"v8-activity-schedules-section\" class=\"v8-settings-card v8-activity-schedules\" aria-label=\"定期スケジュール\">\
+                      <div class=\"v8-settings-card-head\">\
+                        <div>\
+                          <h3 class=\"v8-settings-card-title\">定期スケジュール</h3>\
+                          <p class=\"v8-settings-card-desc\">頻度と時刻を選ぶだけで、AIに定期タスクを自動実行させられます。</p>\
+                        </div>\
+                        <button type=\"button\" class=\"v8-btn\" data-schedule-action=\"refresh\">再読込</button>\
+                      </div>\
+                      <form id=\"v8-schedule-create-form\" class=\"v8-schedule-form\" data-schedule-create-form=\"1\">\
+                        <div class=\"v8-schedule-grid\">\
+                          <label class=\"v8-field-stack\">\
+                            <span class=\"v8-field-caption\">実行する内容</span>\
+                            <input id=\"v8-schedule-goal\" name=\"goal\" type=\"text\" placeholder=\"例: 毎朝ニュースと未処理タスクを要約\" required />\
+                          </label>\
+                          <label class=\"v8-field-stack\">\
+                            <span class=\"v8-field-caption\">繰り返し</span>\
+                            <select id=\"v8-schedule-cadence\" name=\"cadence\" aria-label=\"繰り返し頻度\">\
+                              <option value=\"weekdays\" selected>平日（月〜金）</option>\
+                              <option value=\"daily\">毎日</option>\
+                              <option value=\"weekly_mon\">毎週 月曜</option>\
+                              <option value=\"weekly_fri\">毎週 金曜</option>\
+                              <option value=\"monthly_1\">毎月 1日</option>\
+                              <option value=\"hourly\">毎時（毎時間・分のみ使用）</option>\
+                            </select>\
+                          </label>\
+                          <label class=\"v8-field-stack\">\
+                            <span class=\"v8-field-caption\">時刻</span>\
+                            <input id=\"v8-schedule-time\" name=\"time\" type=\"time\" value=\"09:00\" aria-label=\"実行時刻\" required />\
+                          </label>\
+                          <label class=\"v8-field-stack\">\
+                            <span class=\"v8-field-caption\">タイムゾーン</span>\
+                            <select id=\"v8-schedule-tz\" name=\"timezone_id\" aria-label=\"タイムゾーン\">\
+                              <option value=\"Asia/Tokyo\" selected>日本時間 (Asia/Tokyo)</option>\
+                              <option value=\"UTC\">協定世界時 (UTC)</option>\
+                              <option value=\"America/Los_Angeles\">米国太平洋 (Los Angeles)</option>\
+                              <option value=\"America/New_York\">米国東部 (New York)</option>\
+                              <option value=\"Europe/London\">英国 (London)</option>\
+                            </select>\
+                          </label>\
+                        </div>\
+                        <div class=\"v8-schedule-form-footer\">\
+                          <details class=\"v8-cron-advanced\">\
+                            <summary>上級者向け: Cron式を直接指定</summary>\
+                            <input id=\"v8-schedule-cron\" name=\"cron_expr\" type=\"text\" placeholder=\"空欄なら上の設定から自動生成（例: 0 9 * * 1-5）\" aria-label=\"カスタムCron式\" />\
+                          </details>\
+                          <button type=\"submit\" class=\"v8-btn v8-primary\">スケジュールを追加</button>\
+                        </div>\
+                      </form>\
+                      <div id=\"v8-schedule-status\" class=\"v8-status-banner\" role=\"status\" aria-live=\"polite\" hidden></div>\
+                      <ul id=\"v8-schedule-list\" class=\"v8-schedule-list\" role=\"list\"></ul>\
+                    </section>\
                   </div>\
                 </section>\
                 <section id=\"v8-studio\" class=\"v8-section-panel\" aria-label=\"AIカスタマイズスタジオ\" data-wasm-enabled=\"false\" hidden>\

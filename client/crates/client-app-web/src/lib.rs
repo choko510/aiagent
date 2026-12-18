@@ -380,6 +380,8 @@ pub struct WebAppController {
     pub workspace_hub_section: client_view_model::WorkspaceHubSection,
     pub workspace_hub_locale: client_view_model::WorkspaceLocale,
     pub workspace_hub_domains: workspace_hub::WebWorkspaceHubDomains,
+    pub workspace_hub_expanded: bool,
+    pub schedule_status_message: Option<String>,
 }
 
 impl Default for WebAppController {
@@ -464,6 +466,8 @@ impl WebAppController {
             workspace_hub_section: client_view_model::WorkspaceHubSection::Autonomy,
             workspace_hub_locale: client_view_model::WorkspaceLocale::Ja,
             workspace_hub_domains: workspace_hub::WebWorkspaceHubDomains::default(),
+            workspace_hub_expanded: false,
+            schedule_status_message: None,
         }
     }
 
@@ -1670,13 +1674,24 @@ impl WebAppController {
             &privacy_vm,
             self.workspace_hub_locale,
         );
-        let shared_parity = workspace_hub::render_shared_workspace_hub_parity_html_with_domains(
-            &self.state.workspace,
-            &self.workspace_hub_domains,
-            self.workspace_hub_section,
-            self.workspace_hub_locale,
-        );
-        html.push_str(&shared_parity);
+        if self.state.workspace.active_tab == client_core::WorkspaceTab::Console {
+            let shared_parity = workspace_hub::render_shared_workspace_hub_parity_html_with_domains(
+                &self.state.workspace,
+                &self.workspace_hub_domains,
+                self.workspace_hub_section,
+                self.workspace_hub_locale,
+            );
+            let open_attr = if self.workspace_hub_expanded {
+                " open"
+            } else {
+                ""
+            };
+            html.push_str(&format!(
+                "<details class=\"v8-hub-collapse\"{open_attr}><summary class=\"v8-hub-collapse-summary\" data-hub-collapse-toggle=\"1\">詳細ハブを開く（ゴール・監視・Telegram・開発サイクル）</summary>"
+            ));
+            html.push_str(&shared_parity);
+            html.push_str("</details>");
+        }
         html
     }
 
@@ -2543,7 +2558,7 @@ impl WebAppController {
         let ico_home = icon("home");
         let ico_activity = icon("activity");
         let ico_plus = icon("plus");
-        let ico_spark = icon("spark");
+        let ico_studio = icon("studio");
         let ico_settings = icon("settings");
         let act_active = matches!(self.state.navigation.section, PrimarySection::Activity);
         let studio_active = matches!(self.state.navigation.section, PrimarySection::Studio);
@@ -2562,14 +2577,14 @@ impl WebAppController {
         };
         format!(
             "<nav id=\"v8-rail\" class=\"v8-rail\" aria-label=\"スペースナビゲーション\" data-orientation=\"left-vertical\">\
-             <button id=\"btn-home\" type=\"button\" class=\"v8-rail-btn v8-rail-home\" aria-label=\"ホームとチャット履歴\" title=\"ホーム\" aria-expanded=\"{history_open}\" aria-current=\"{}\">{ico_home}</button>\
-             <button id=\"btn-nav-activity\" type=\"button\" class=\"v8-rail-btn v8-rail-activity\" data-section=\"activity\" aria-label=\"アクティビティ\" title=\"アクティビティ\" aria-current=\"{}\">{ico_activity}{badge_html}</button>\
+             <button id=\"btn-home\" type=\"button\" class=\"v8-rail-btn v8-rail-home\" aria-label=\"ホームとチャット履歴\" title=\"ホーム\" aria-expanded=\"{history_open}\" aria-current=\"{}\">{ico_home}<span class=\"v8-rail-label\">ホーム</span></button>\
+             <button id=\"btn-nav-activity\" type=\"button\" class=\"v8-rail-btn v8-rail-activity\" data-section=\"activity\" aria-label=\"アクティビティ\" title=\"アクティビティ\" aria-current=\"{}\">{ico_activity}<span class=\"v8-rail-label\">状況</span>{badge_html}</button>\
              <hr class=\"v8-rail-sep\" />\
              <div id=\"v8-space-list\" class=\"v8-space-list\" role=\"group\" aria-label=\"スペース一覧\">{spaces_html}</div>\
              <button id=\"btn-create-space\" type=\"button\" class=\"v8-rail-btn v8-rail-add\" aria-label=\"新しいスペースを作成\" title=\"スペースを作成\">{ico_plus}</button>\
              <div class=\"v8-rail-spacer\"></div>\
-             <button id=\"btn-nav-studio\" type=\"button\" class=\"v8-rail-btn v8-rail-util\" data-section=\"studio\" aria-label=\"カスタマイズスタジオ\" title=\"カスタマイズスタジオ\" aria-current=\"{}\">{ico_spark}</button>\
-             <button id=\"btn-nav-workspace\" type=\"button\" class=\"v8-rail-btn v8-rail-util\" data-section=\"workspace\" aria-label=\"ワークスペースと設定\" title=\"ワークスペース・設定\" aria-current=\"{}\">{ico_settings}</button>\
+             <button id=\"btn-nav-studio\" type=\"button\" class=\"v8-rail-btn v8-rail-util\" data-section=\"studio\" aria-label=\"カスタマイズスタジオ\" title=\"カスタマイズスタジオ\" aria-current=\"{}\">{ico_studio}<span class=\"v8-rail-label\">スタジオ</span></button>\
+             <button id=\"btn-nav-workspace\" type=\"button\" class=\"v8-rail-btn v8-rail-util\" data-section=\"workspace\" aria-label=\"ワークスペースと設定\" title=\"ワークスペース・設定\" aria-current=\"{}\">{ico_settings}<span class=\"v8-rail-label\">設定</span></button>\
              </nav>",
             if is_home { "page" } else { "false" },
             if act_active { "page" } else { "false" },
@@ -3120,8 +3135,9 @@ impl WebAppController {
 
         let main_body = match &self.state.navigation.section {
             PrimarySection::Activity => format!(
-                "<section id=\"v8-activity\" aria-label=\"Activity\"><div id=\"v8-slot-notifications-items\" class=\"v2-slot-anchor\" data-product-anchor=\"notifications.items\">{slot_notif}</div><ul id=\"v8-activity-list\" role=\"list\">{}</ul>{}</section>",
+                "<section id=\"v8-activity\" aria-label=\"Activity\"><div id=\"v8-slot-notifications-items\" class=\"v2-slot-anchor\" data-product-anchor=\"notifications.items\">{slot_notif}</div><ul id=\"v8-activity-list\" role=\"list\">{}</ul><section id=\"v8-activity-schedules-section\" class=\"v8-settings-card v8-activity-schedules\" aria-label=\"定期スケジュール\"><div id=\"v8-schedule-status\" class=\"v8-status-banner\" role=\"status\" aria-live=\"polite\" hidden></div><ul id=\"v8-schedule-list\" class=\"v8-schedule-list\" role=\"list\">{}</ul></section>{}</section>",
                 self.render_activity_list_items_html(),
+                self.render_schedule_list_items_html(),
                 self.render_autonomy_panel_html(),
             ),
             PrimarySection::Studio => format!(
@@ -3164,9 +3180,20 @@ impl WebAppController {
         } else {
             "false"
         };
+        let active_section_kind = match self.state.navigation.section {
+            PrimarySection::Activity => "activity",
+            PrimarySection::Studio => "studio",
+            PrimarySection::Console
+            | PrimarySection::Ntlint
+            | PrimarySection::Marketplace
+            | PrimarySection::Device => "workspace",
+            PrimarySection::Home
+            | PrimarySection::PersonalChat { .. }
+            | PrimarySection::Space { .. } => "chat",
+        };
         let header_subtitle = self.current_header_subtitle();
         format!(
-            "<div id=\"v8-root\" class=\"v8-root\" data-form-factor=\"{form_factor_attr}\" data-theme=\"{}\" data-theme-id=\"builtin.{}\" data-safe-mode=\"{safe_mode_attr}\" data-auth-state=\"{auth_attr}\" data-home-section=\"{is_home_section}\" data-new-chat=\"{is_new_chat}\">\
+            "<div id=\"v8-root\" class=\"v8-root\" data-form-factor=\"{form_factor_attr}\" data-theme=\"{}\" data-theme-id=\"builtin.{}\" data-safe-mode=\"{safe_mode_attr}\" data-auth-state=\"{auth_attr}\" data-active-section=\"{active_section_kind}\" data-home-section=\"{is_home_section}\" data-new-chat=\"{is_new_chat}\">\
              {}\
              <div id=\"v8-shell-view\" class=\"v8-shell-view\"{shell_hidden}>\
                {}\
@@ -3504,6 +3531,8 @@ mod wasm_entry {
                             "false"
                         },
                     );
+                    let _ =
+                        root.set_attribute("data-active-section", &plan.attrs.active_section_kind);
                     let _ = root.set_attribute(
                         "data-home-section",
                         if plan.attrs.is_home_section {
@@ -3650,6 +3679,29 @@ mod wasm_entry {
                     "v8-workspace",
                     plan.attrs.active_section_kind != "workspace",
                 );
+                if plan.attrs.active_section_kind == "activity" {
+                    if let Some(sched_el) = doc.get_element_by_id("v8-schedule-list") {
+                        let sched_html =
+                            CONTROLLER.with(|c| c.borrow().render_schedule_list_items_html());
+                        if sched_el.inner_html() != sched_html {
+                            sched_el.set_inner_html(&sched_html);
+                        }
+                    }
+                    if let Some(status_el) = doc.get_element_by_id("v8-schedule-status") {
+                        let status_msg =
+                            CONTROLLER.with(|c| c.borrow().schedule_status_message.clone());
+                        match status_msg {
+                            Some(msg) if !msg.is_empty() => {
+                                status_el.set_text_content(Some(&msg));
+                                let _ = status_el.remove_attribute("hidden");
+                            }
+                            _ => {
+                                status_el.set_text_content(Some(""));
+                                let _ = status_el.set_attribute("hidden", "");
+                            }
+                        }
+                    }
+                }
 
                 if let Some(ch_panel) = doc.get_element_by_id("v8-channels") {
                     let _ = ch_panel.set_attribute("data-mode", &plan.attrs.channel_panel_mode);
@@ -3969,7 +4021,7 @@ mod wasm_entry {
             return;
         };
         let Some(btn) = target
-            .closest("button, [data-space-id], [data-channel-id], [data-chat-id], [data-panel-tab], [data-approval-decision], [data-reconcile-approvals], [data-select-artifact], [data-download-artifact], [data-cancel-task], [data-studio-rollback], [data-studio-action], [data-v2-studio-action], [data-v2-mgr-action], [data-v2-safe-action], [data-v2-bisect-action], [data-v2-confirm-approve], [data-v2-confirm-cancel], [data-v2-reconcile-capability-receipt], [data-v2-watchdog-recover], [data-v2-action], [data-v2-action-id], [data-v2-capability], [data-v2-ext-action], [data-v2-slot-action], [data-action][data-ext-id], [data-workspace-tab], [data-settings-section-tab], [data-ai-category], [data-ai-action], [data-ai-codex-action], [data-ai-cli-action], [data-ai-models-action], [data-ai-model-action], [data-console-subtab], [data-workspace-refresh], [data-workspace-emergency-reset], [data-console-task-action], [data-console-device-estop], [data-workspace-hub-section], [data-workspace-hub-locale], [data-workspace-hub-action]")
+            .closest("button, [data-space-id], [data-channel-id], [data-chat-id], [data-panel-tab], [data-approval-decision], [data-reconcile-approvals], [data-select-artifact], [data-download-artifact], [data-cancel-task], [data-studio-rollback], [data-studio-action], [data-v2-studio-action], [data-v2-mgr-action], [data-v2-safe-action], [data-v2-bisect-action], [data-v2-confirm-approve], [data-v2-confirm-cancel], [data-v2-reconcile-capability-receipt], [data-v2-watchdog-recover], [data-v2-action], [data-v2-action-id], [data-v2-capability], [data-v2-ext-action], [data-v2-slot-action], [data-action][data-ext-id], [data-workspace-tab], [data-settings-section-tab], [data-ai-category], [data-ai-action], [data-ai-codex-action], [data-ai-cli-action], [data-ai-models-action], [data-ai-model-action], [data-console-subtab], [data-workspace-refresh], [data-workspace-emergency-reset], [data-console-task-action], [data-console-device-estop], [data-workspace-hub-section], [data-workspace-hub-locale], [data-workspace-hub-action], [data-ai-allowlist-delete], [data-schedule-action], [data-hub-collapse-toggle]")
             .ok()
             .flatten()
         else {
@@ -4392,6 +4444,7 @@ mod wasm_entry {
             patch_dom();
             wasm_net::spawn_execute_effects(effects, with_controller, patch_dom);
             wasm_net::spawn_refresh_activity(with_controller, patch_dom);
+            wasm_net::spawn_refresh_schedules(with_controller, patch_dom);
             return;
         }
         if id == "btn-nav-studio" {
@@ -5459,6 +5512,27 @@ mod wasm_entry {
                 });
                 patch_dom();
                 wasm_net::spawn_refresh_console_subtab(with_controller, patch_dom);
+            }
+            return;
+        }
+        if btn.get_attribute("data-hub-collapse-toggle").is_some() {
+            ev.prevent_default();
+            CONTROLLER.with(|c| {
+                let mut ctrl = c.borrow_mut();
+                ctrl.workspace_hub_expanded = !ctrl.workspace_hub_expanded;
+            });
+            patch_dom();
+            return;
+        }
+        if let Some(rule_id) = btn.get_attribute("data-ai-allowlist-delete") {
+            wasm_net::spawn_delete_ai_local_allowlist_rule(rule_id, with_controller, patch_dom);
+            return;
+        }
+        if let Some(sched_action) = btn.get_attribute("data-schedule-action") {
+            if sched_action == "refresh" {
+                wasm_net::spawn_refresh_schedules(with_controller, patch_dom);
+            } else if let Some(sched_id) = btn.get_attribute("data-schedule-id") {
+                wasm_net::spawn_schedule_action(sched_id, sched_action, with_controller, patch_dom);
             }
             return;
         }
@@ -7209,6 +7283,108 @@ mod wasm_entry {
                         prompt,
                         Some(3600),
                         channel_id,
+                        with_controller,
+                        patch_dom,
+                    );
+                }
+            }
+            return;
+        }
+        if id == "v8-ai-allowlist-form" {
+            ev.prevent_default();
+            if let Some(doc) = web_sys::window().and_then(|w| w.document()) {
+                let scheme = doc
+                    .get_element_by_id("v8-allowlist-scheme")
+                    .and_then(|e| js_sys::Reflect::get(&e, &JsValue::from_str("value")).ok())
+                    .and_then(|v| v.as_string())
+                    .unwrap_or_else(|| "http".to_owned());
+                let host = doc
+                    .get_element_by_id("v8-allowlist-host")
+                    .and_then(|e| e.dyn_into::<HtmlInputElement>().ok())
+                    .map(|i| i.value().trim().to_owned())
+                    .unwrap_or_default();
+                let parsed_port = doc
+                    .get_element_by_id("v8-allowlist-port")
+                    .and_then(|e| e.dyn_into::<HtmlInputElement>().ok())
+                    .and_then(|i| i.value().trim().parse::<u16>().ok())
+                    .filter(|&p| p >= 1);
+                let path_prefix = doc
+                    .get_element_by_id("v8-allowlist-path")
+                    .and_then(|e| e.dyn_into::<HtmlInputElement>().ok())
+                    .map(|i| i.value().trim().to_owned())
+                    .unwrap_or_else(|| "/".to_owned());
+                let allow_http = doc
+                    .get_element_by_id("v8-allowlist-http")
+                    .and_then(|e| e.dyn_into::<HtmlInputElement>().ok())
+                    .map(|i| i.checked())
+                    .unwrap_or(false);
+                if host.is_empty() {
+                    CONTROLLER.with(|c| {
+                        c.borrow_mut().state.workspace.ai_connections.status_message =
+                            Some("ホスト名を入力してください。".to_owned());
+                    });
+                    patch_dom();
+                    return;
+                }
+                let Some(port) = parsed_port else {
+                    CONTROLLER.with(|c| {
+                        c.borrow_mut().state.workspace.ai_connections.status_message =
+                            Some("ポート番号は 1〜65535 の整数で入力してください。".to_owned());
+                    });
+                    patch_dom();
+                    return;
+                };
+                wasm_net::spawn_create_ai_local_allowlist_rule(
+                    scheme,
+                    host,
+                    port,
+                    path_prefix,
+                    allow_http,
+                    with_controller,
+                    patch_dom,
+                );
+            }
+            return;
+        }
+        if id == "v8-schedule-create-form" {
+            ev.prevent_default();
+            if let Some(doc) = web_sys::window().and_then(|w| w.document()) {
+                let goal = doc
+                    .get_element_by_id("v8-schedule-goal")
+                    .and_then(|e| e.dyn_into::<HtmlInputElement>().ok())
+                    .map(|i| i.value().trim().to_owned())
+                    .unwrap_or_default();
+                let custom_cron = doc
+                    .get_element_by_id("v8-schedule-cron")
+                    .and_then(|e| e.dyn_into::<HtmlInputElement>().ok())
+                    .map(|i| i.value().trim().to_owned())
+                    .unwrap_or_default();
+                let cadence = doc
+                    .get_element_by_id("v8-schedule-cadence")
+                    .and_then(|e| js_sys::Reflect::get(&e, &JsValue::from_str("value")).ok())
+                    .and_then(|v| v.as_string())
+                    .unwrap_or_else(|| "weekdays".to_owned());
+                let time_str = doc
+                    .get_element_by_id("v8-schedule-time")
+                    .and_then(|e| e.dyn_into::<HtmlInputElement>().ok())
+                    .map(|i| i.value().trim().to_owned())
+                    .unwrap_or_else(|| "09:00".to_owned());
+                let cron_expr = if !custom_cron.is_empty() {
+                    custom_cron
+                } else {
+                    build_cron_from_picker(&cadence, &time_str)
+                };
+                let tz = doc
+                    .get_element_by_id("v8-schedule-tz")
+                    .and_then(|e| js_sys::Reflect::get(&e, &JsValue::from_str("value")).ok())
+                    .and_then(|v| v.as_string())
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or_else(|| "Asia/Tokyo".to_owned());
+                if !goal.is_empty() && !cron_expr.is_empty() {
+                    wasm_net::spawn_create_schedule(
+                        goal,
+                        cron_expr,
+                        tz,
                         with_controller,
                         patch_dom,
                     );
@@ -9596,6 +9772,56 @@ impl WebAppController {
 
     /// Renders the zero-React Rust Autonomy Controls panel HTML (`C-P1 #5`).
     #[must_use]
+    pub fn render_schedule_list_items_html(&self) -> String {
+        if self.autonomy_panel.schedules.is_empty() {
+            return "<li class=\"v8-cap-empty v8-muted\">登録済みの定期スケジュールはありません。上のフォームから追加できます。</li>".to_owned();
+        }
+        let mut out = String::new();
+        for s in &self.autonomy_panel.schedules {
+            let (badge, tone, toggle_action, toggle_label) = if s.enabled {
+                ("有効", "ok", "pause", "一時停止")
+            } else {
+                ("停止中", "warn", "resume", "再開")
+            };
+            let raw_cron = s.cron_expr.as_deref().unwrap_or("");
+            let human_sched = if raw_cron.trim().is_empty() {
+                "1回限り".to_owned()
+            } else {
+                format_cron_human_ja(raw_cron)
+            };
+            let tz_label = format_timezone_human_ja(&s.timezone_id);
+            let goal_str = if s.goal.trim().is_empty() {
+                s.schedule_id.as_str()
+            } else {
+                s.goal.as_str()
+            };
+            let _ = std::fmt::Write::write_fmt(
+                &mut out,
+                format_args!(
+                    "<li class=\"v8-schedule-row\" data-schedule-id=\"{}\">\
+                       <div class=\"v8-schedule-meta\">\
+                         <strong>{}</strong>\
+                         <span class=\"v8-status-pill\" data-tone=\"{tone}\">{badge}</span>\
+                         <span class=\"v8-schedule-when\" title=\"Cron: {}\">{} · {}</span>\
+                       </div>\
+                       <div class=\"v8-schedule-actions\">\
+                         <button type=\"button\" class=\"v8-btn\" data-schedule-action=\"{toggle_action}\" data-schedule-id=\"{}\">{toggle_label}</button>\
+                         <button type=\"button\" class=\"v8-btn v8-btn-subtle-danger\" data-schedule-action=\"disable\" data-schedule-id=\"{}\">無効化</button>\
+                       </div>\
+                     </li>",
+                    escape_html(&s.schedule_id),
+                    escape_html(goal_str),
+                    escape_html(raw_cron),
+                    escape_html(&human_sched),
+                    escape_html(&tz_label),
+                    escape_html(&s.schedule_id),
+                    escape_html(&s.schedule_id),
+                ),
+            );
+        }
+        out
+    }
+
     pub fn render_autonomy_panel_html(&self) -> String {
         use client_view_model::autonomy::{AutonomyTab, ScheduleControlVm};
         let mut tabs_html = String::new();
@@ -9681,6 +9907,101 @@ impl WebAppController {
     }
 }
 
+/// Converts the human-friendly schedule picker inputs into a standard 5-field Cron expression.
+#[must_use]
+pub fn build_cron_from_picker(cadence: &str, time_hhmm: &str) -> String {
+    let mut parts = time_hhmm.trim().split(':');
+    let hour: u32 = parts
+        .next()
+        .and_then(|h| h.parse().ok())
+        .filter(|&h| h < 24)
+        .unwrap_or(9);
+    let min: u32 = parts
+        .next()
+        .and_then(|m| m.parse().ok())
+        .filter(|&m| m < 60)
+        .unwrap_or(0);
+    match cadence {
+        "daily" => format!("{min} {hour} * * *"),
+        "weekly_mon" => format!("{min} {hour} * * 1"),
+        "weekly_fri" => format!("{min} {hour} * * 5"),
+        "monthly_1" => format!("{min} {hour} 1 * *"),
+        "hourly" => format!("{min} * * * *"),
+        _ => format!("{min} {hour} * * 1-5"),
+    }
+}
+
+/// Converts a 5-field Cron expression into readable Japanese (falling back to the raw string).
+#[must_use]
+pub fn format_cron_human_ja(cron_expr: &str) -> String {
+    let fields: Vec<&str> = cron_expr.split_whitespace().collect();
+    if fields.len() != 5 {
+        return cron_expr.to_owned();
+    }
+    let (min_f, hour_f, dom_f, mon_f, dow_f) =
+        (fields[0], fields[1], fields[2], fields[3], fields[4]);
+    if mon_f != "*" {
+        return cron_expr.to_owned();
+    }
+    if let Some(step) = min_f.strip_prefix("*/")
+        && hour_f == "*"
+        && dom_f == "*"
+        && dow_f == "*"
+        && let Ok(n) = step.parse::<u32>()
+    {
+        return format!("{n}分ごと");
+    }
+    let Ok(min) = min_f.parse::<u32>() else {
+        return cron_expr.to_owned();
+    };
+    if min >= 60 {
+        return cron_expr.to_owned();
+    }
+    if hour_f == "*" && dom_f == "*" && dow_f == "*" {
+        return format!("毎時 {min:02}分");
+    }
+    let Ok(hour) = hour_f.parse::<u32>() else {
+        return cron_expr.to_owned();
+    };
+    if hour >= 24 {
+        return cron_expr.to_owned();
+    }
+    let hhmm = format!("{hour:02}:{min:02}");
+    if dom_f == "*" {
+        return match dow_f {
+            "*" => format!("毎日 {hhmm}"),
+            "1-5" | "MON-FRI" => format!("平日（月〜金） {hhmm}"),
+            "0,6" | "6,0" | "SAT,SUN" => format!("週末（土日） {hhmm}"),
+            "0" | "7" | "SUN" => format!("毎週 日曜 {hhmm}"),
+            "1" | "MON" => format!("毎週 月曜 {hhmm}"),
+            "2" | "TUE" => format!("毎週 火曜 {hhmm}"),
+            "3" | "WED" => format!("毎週 水曜 {hhmm}"),
+            "4" | "THU" => format!("毎週 木曜 {hhmm}"),
+            "5" | "FRI" => format!("毎週 金曜 {hhmm}"),
+            "6" | "SAT" => format!("毎週 土曜 {hhmm}"),
+            _ => cron_expr.to_owned(),
+        };
+    }
+    if dow_f == "*"
+        && let Ok(day) = dom_f.parse::<u32>()
+        && (1..=31).contains(&day)
+    {
+        return format!("毎月{day}日 {hhmm}");
+    }
+    cron_expr.to_owned()
+}
+
+fn format_timezone_human_ja(tz: &str) -> String {
+    match tz.trim() {
+        "Asia/Tokyo" => "日本時間".to_owned(),
+        "UTC" => "UTC".to_owned(),
+        "America/Los_Angeles" => "米国太平洋".to_owned(),
+        "America/New_York" => "米国東部".to_owned(),
+        "Europe/London" => "英国時間".to_owned(),
+        other => other.to_owned(),
+    }
+}
+
 #[cfg(test)]
 mod autonomy_web_wiring_tests {
     use super::*;
@@ -9720,5 +10041,58 @@ mod autonomy_web_wiring_tests {
         assert!(html.contains("id=\"v8-autonomy-panel\""));
         assert!(html.contains("data-endless-run-enabled=\"false\""));
         assert!(html.contains("REVISION_CONFLICT"));
+    }
+
+    #[test]
+    fn cron_picker_and_human_ja_formatting_cover_common_and_edge_cases() {
+        assert_eq!(build_cron_from_picker("weekdays", "09:00"), "0 9 * * 1-5");
+        assert_eq!(build_cron_from_picker("daily", "07:30"), "30 7 * * *");
+        assert_eq!(build_cron_from_picker("weekly_mon", "10:15"), "15 10 * * 1");
+        assert_eq!(build_cron_from_picker("weekly_fri", "18:45"), "45 18 * * 5");
+        assert_eq!(build_cron_from_picker("monthly_1", "00:05"), "5 0 1 * *");
+        assert_eq!(build_cron_from_picker("hourly", "23:40"), "40 * * * *");
+
+        assert_eq!(format_cron_human_ja("0 9 * * 1-5"), "平日（月〜金） 09:00");
+        assert_eq!(format_cron_human_ja("30 7 * * *"), "毎日 07:30");
+        assert_eq!(format_cron_human_ja("15 * * * *"), "毎時 15分");
+        assert_eq!(format_cron_human_ja("*/10 * * * *"), "10分ごと");
+        assert_eq!(format_cron_human_ja("0 8 1 * *"), "毎月1日 08:00");
+        assert_eq!(format_cron_human_ja("0 9 * * 0,6"), "週末（土日） 09:00");
+        assert_eq!(format_cron_human_ja("invalid cron"), "invalid cron");
+
+        assert_eq!(format_timezone_human_ja("Asia/Tokyo"), "日本時間");
+        assert_eq!(format_timezone_human_ja("UTC"), "UTC");
+        assert_eq!(format_timezone_human_ja("Asia/Singapore"), "Asia/Singapore");
+    }
+
+    #[test]
+    fn render_schedule_list_items_html_uses_disable_action_and_escapes_fields() {
+        let mut ctrl = WebAppController::new();
+        assert!(
+            ctrl.render_schedule_list_items_html()
+                .contains("登録済みの定期スケジュールはありません")
+        );
+
+        ctrl.autonomy_panel
+            .schedules
+            .push(client_view_model::autonomy::ScheduleControlVm {
+                schedule_id: "sched-1".to_owned(),
+                goal: "毎朝<要約>".to_owned(),
+                kind: "cron".to_owned(),
+                cron_expr: Some("0 9 * * 1-5".to_owned()),
+                timezone_id: "Asia/Tokyo".to_owned(),
+                catchup_policy: "skip".to_owned(),
+                next_fire_at: None,
+                enabled: true,
+                record_version: 2,
+                definition_revision: 1,
+            });
+        let html = ctrl.render_schedule_list_items_html();
+        assert!(html.contains("毎朝&lt;要約&gt;"));
+        assert!(html.contains("平日（月〜金） 09:00"));
+        assert!(html.contains("日本時間"));
+        assert!(html.contains("data-schedule-action=\"pause\""));
+        assert!(html.contains("data-schedule-action=\"disable\""));
+        assert!(!html.contains("data-schedule-action=\"delete\""));
     }
 }

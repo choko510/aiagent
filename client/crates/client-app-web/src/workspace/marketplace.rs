@@ -64,9 +64,17 @@ pub fn render_marketplace_tab_html(ws: &ProductWorkspaceState) -> String {
     let mcp_section = render_mcp_providers_section(ws);
 
     format!(
-        "<section id=\"v8-marketplace-view\" aria-label=\"Marketplace and Extensions\">\
-           <div class=\"v8-toolbar\">\
-             <button type=\"button\" class=\"v8-btn\" data-workspace-refresh=\"marketplace\">カタログ・拡張機能を再読込</button>\
+        "<section id=\"v8-marketplace-view\" class=\"v8-ws-card-stack\" aria-label=\"Marketplace and Extensions\">\
+           <div class=\"v8-settings-card\">\
+             <div class=\"v8-settings-card-head\">\
+               <div>\
+                 <h3 class=\"v8-settings-card-title\">マーケットプレイス</h3>\
+                 <p class=\"v8-settings-card-desc\">スキルや MCP プロバイダの検索・取り込み・インストールを管理します。</p>\
+               </div>\
+               <div class=\"v8-settings-actions\">\
+                 <button type=\"button\" class=\"v8-btn\" data-workspace-refresh=\"marketplace\">カタログ・拡張機能を再読込</button>\
+               </div>\
+             </div>\
            </div>\
            {catalog_section}\
            {ingest_section}\
@@ -79,7 +87,7 @@ pub fn render_marketplace_tab_html(ws: &ProductWorkspaceState) -> String {
 fn render_catalog_section(ws: &ProductWorkspaceState) -> String {
     let mut rows = String::new();
     if ws.marketplace_items.is_empty() {
-        rows.push_str("<li class=\"v8-muted\">カタログ項目がありません。検索または再読込を実行してください。</li>");
+        rows.push_str("<li class=\"v8-empty-box\">表示できるカタログ項目がありません。上の検索バーか「再読込」から取得できます。</li>");
     } else {
         for item in &ws.marketplace_items {
             let _ = write!(
@@ -143,21 +151,24 @@ fn render_catalog_section(ws: &ProductWorkspaceState) -> String {
 
     format!(
         "<div class=\"v8-panel\" id=\"v8-mkt-catalog-panel\">\
-           <h3>Marketplace Catalog</h3>\
-           <form id=\"v8-mkt-search-form\" class=\"v8-inline-form\">\
-             <input id=\"v8-mkt-query\" type=\"text\" value=\"{q}\" placeholder=\"スキル・MCPを検索...\" />\
+           <div>\
+             <h3 class=\"v8-settings-card-title\">カタログから探す</h3>\
+             <p class=\"v8-settings-card-desc\">公開されているスキルや MCP ツールをキーワード・ソース別に検索できます。</p>\
+           </div>\
+           <form id=\"v8-mkt-search-form\" class=\"v8-mkt-search-grid\">\
+             <input id=\"v8-mkt-query\" type=\"text\" value=\"{q}\" placeholder=\"スキルやツール名で検索...\" />\
              <select id=\"v8-mkt-source\" aria-label=\"Source Filter\">\
-               <option value=\"\">All Sources</option>\
+               <option value=\"\">すべてのソース</option>\
                <option value=\"clawhub\">ClawHub</option>\
                <option value=\"github\">GitHub</option>\
-               <option value=\"registry\">Registry</option>\
+               <option value=\"registry\">公式レジストリ</option>\
              </select>\
              <select id=\"v8-mkt-kind\" aria-label=\"Kind Filter\">\
-               <option value=\"\">All Kinds</option>\
-               <option value=\"skill\">Skill</option>\
-               <option value=\"mcp\">MCP</option>\
+               <option value=\"\">すべての種別</option>\
+               <option value=\"skill\">スキル</option>\
+               <option value=\"mcp\">MCP ツール</option>\
              </select>\
-             <button type=\"submit\" class=\"v8-btn\">検索</button>\
+             <button type=\"submit\" class=\"v8-btn v8-primary\">検索</button>\
            </form>\
            <ul class=\"v8-list\">{rows}</ul>\
            {pagination_html}\
@@ -247,22 +258,36 @@ fn render_skill_ingest_section(ws: &ProductWorkspaceState) -> String {
 
     format!(
         "<div class=\"v8-panel\" id=\"v8-skill-ingest-panel\">\
-           <h3>Skill Ingestion &amp; Staging</h3>\
-           <form id=\"v8-skill-stage-github-form\" class=\"v8-inline-form\">\
-             <input id=\"v8-skill-github-url\" type=\"url\" placeholder=\"GitHub リポジトリURL (https://github.com/org/repo)\" required />\
-             <input id=\"v8-skill-github-ref\" type=\"text\" placeholder=\"ref / commit SHA (任意)\" />\
-             <button type=\"submit\" class=\"v8-btn\">GitHubからステージ</button>\
-           </form>\
-           <form id=\"v8-skill-stage-clawhub-form\" class=\"v8-inline-form\">\
-             <input id=\"v8-skill-clawhub-owner\" type=\"text\" placeholder=\"ClawHub Owner Handle\" required />\
-             <input id=\"v8-skill-clawhub-slug\" type=\"text\" placeholder=\"ClawHub スキルID / slug\" required />\
-             <input id=\"v8-skill-clawhub-ver\" type=\"text\" placeholder=\"バージョン (任意)\" />\
-             <button type=\"submit\" class=\"v8-btn\">ClawHubからステージ</button>\
-           </form>\
-           <form id=\"v8-skill-stage-zip-form\" class=\"v8-inline-form\">\
-             <input id=\"v8-skill-zip-file\" type=\"file\" accept=\".zip,application/zip\" aria-label=\"Skill ZIP archive\" />\
-             <button type=\"submit\" class=\"v8-btn\">ZIPをアップロード・ステージ</button>\
-           </form>\
+           <div>\
+             <h3 class=\"v8-settings-card-title\">新しいスキルを取り込む</h3>\
+             <p class=\"v8-settings-card-desc\">GitHub・ClawHub・ZIP のいずれかからスキルを取り込み、安全性を確認してからインストールできます。</p>\
+           </div>\
+           <div class=\"v8-ingest-methods\">\
+             <div class=\"v8-subblock\">\
+               <h4 class=\"v8-subblock-title\">GitHub リポジトリから追加</h4>\
+               <form id=\"v8-skill-stage-github-form\" class=\"v8-inline-form\">\
+                 <input id=\"v8-skill-github-url\" type=\"url\" placeholder=\"https://github.com/owner/repo\" required />\
+                 <input id=\"v8-skill-github-ref\" type=\"text\" placeholder=\"ブランチ / コミット（任意）\" />\
+                 <button type=\"submit\" class=\"v8-btn\">取り込む</button>\
+               </form>\
+             </div>\
+             <div class=\"v8-subblock\">\
+               <h4 class=\"v8-subblock-title\">ClawHub から追加</h4>\
+               <form id=\"v8-skill-stage-clawhub-form\" class=\"v8-inline-form\">\
+                 <input id=\"v8-skill-clawhub-owner\" type=\"text\" placeholder=\"作成者ハンドル\" required />\
+                 <input id=\"v8-skill-clawhub-slug\" type=\"text\" placeholder=\"スキルID\" required />\
+                 <input id=\"v8-skill-clawhub-ver\" type=\"text\" placeholder=\"バージョン（任意）\" />\
+                 <button type=\"submit\" class=\"v8-btn\">取り込む</button>\
+               </form>\
+             </div>\
+             <div class=\"v8-subblock\">\
+               <h4 class=\"v8-subblock-title\">ZIP ファイルから追加</h4>\
+               <form id=\"v8-skill-stage-zip-form\" class=\"v8-inline-form\">\
+                 <input id=\"v8-skill-zip-file\" type=\"file\" accept=\".zip,application/zip\" aria-label=\"Skill ZIP archive\" />\
+                 <button type=\"submit\" class=\"v8-btn\">アップロード</button>\
+               </form>\
+             </div>\
+           </div>\
            {job_html}\
            {files_html}\
            {preview_html}\
@@ -388,7 +413,7 @@ fn render_skill_update_picker(ws: &ProductWorkspaceState) -> String {
 fn render_installed_skills_section(ws: &ProductWorkspaceState) -> String {
     let mut rows = String::new();
     if ws.installed_skills.is_empty() {
-        rows.push_str("<li class=\"v8-muted\">インストール済みスキルはありません。</li>");
+        rows.push_str("<li class=\"v8-empty-box\">インストール済みのスキルはまだありません。</li>");
     } else {
         for sk in &ws.installed_skills {
             let toggle_btn = if sk.enabled {
@@ -493,7 +518,7 @@ fn render_installed_skills_section(ws: &ProductWorkspaceState) -> String {
 
     format!(
         "<div class=\"v8-panel\" id=\"v8-installed-skills-panel\">\
-           <h3>Installed Skills</h3>\
+           <h3 class=\"v8-settings-card-title\">インストール済みスキル</h3>\
            <ul class=\"v8-list\">{rows}</ul>\
            {update_picker_html}\
            {history_html}\
@@ -691,7 +716,9 @@ fn render_mcp_upgrade_panel(ws: &ProductWorkspaceState) -> String {
 fn render_mcp_providers_section(ws: &ProductWorkspaceState) -> String {
     let mut rows = String::new();
     if ws.mcp_providers.is_empty() {
-        rows.push_str("<li class=\"v8-muted\">登録済みMCPプロバイダはありません。</li>");
+        rows.push_str(
+            "<li class=\"v8-empty-box\">登録済みの MCP プロバイダはまだありません。</li>",
+        );
     } else {
         for p in &ws.mcp_providers {
             let raw_id = if p.provider_id.is_empty() {
@@ -768,26 +795,28 @@ fn render_mcp_providers_section(ws: &ProductWorkspaceState) -> String {
 
     format!(
         "<div class=\"v8-panel\" id=\"v8-mcp-providers-panel\">\
-           <h3>MCP Providers</h3>\
-           <form id=\"v8-mcp-discover-form\" class=\"v8-inline-form\">\
-             <input id=\"v8-mcp-discover-url\" type=\"url\" placeholder=\"MCP エンドポイントURLを探索 (https://...)\" required />\
-             <button type=\"submit\" class=\"v8-btn\">Discover</button>\
-           </form>\
-           <form id=\"v8-mcp-register-form\" class=\"v8-inline-form\">\
-             <input id=\"v8-mcp-reg-name\" type=\"text\" placeholder=\"プロバイダ名\" required />\
-             <input id=\"v8-mcp-reg-url\" type=\"url\" placeholder=\"エンドポイントURL (https://...)\" required />\
-             <input id=\"v8-mcp-reg-version\" type=\"text\" value=\"1.0.0\" placeholder=\"ピン留めバージョン (例: 1.0.0)\" required />\
-             <select id=\"v8-mcp-reg-transport\" aria-label=\"Transport\">\
-               <option value=\"streamable_http\">Streamable HTTP</option>\
-               <option value=\"sse\">SSE</option>\
-             </select>\
-             <select id=\"v8-mcp-auth-mode\" name=\"authMode\" aria-label=\"Auth Mode\">\
-               <option value=\"none\" selected>Auth: None</option>\
-               <option value=\"bearer\">Auth: Bearer Token</option>\
-               <option value=\"api_key_header\">Auth: API Key Header</option>\
-             </select>\
-             <button type=\"submit\" class=\"v8-btn\">MCPプロバイダ登録</button>\
-           </form>\
+           <div>\
+             <h3 class=\"v8-settings-card-title\">MCP プロバイダ</h3>\
+             <p class=\"v8-settings-card-desc\">外部ツールを提供する MCP サーバーを URL から自動検出または手動登録します。</p>\
+           </div>\
+           <div class=\"v8-subblock\">\
+             <h4 class=\"v8-subblock-title\">1. URL から自動検出</h4>\
+             <form id=\"v8-mcp-discover-form\" class=\"v8-inline-form\">\
+               <input id=\"v8-mcp-discover-url\" type=\"url\" placeholder=\"https://example.com/mcp\" required />\
+               <button type=\"submit\" class=\"v8-btn\">自動検出</button>\
+             </form>\
+           </div>\
+           <div class=\"v8-subblock\">\
+             <h4 class=\"v8-subblock-title\">2. 手動で登録</h4>\
+             <form id=\"v8-mcp-register-form\" class=\"v8-mcp-reg-grid\">\
+               <label class=\"v8-field-stack\"><span class=\"v8-field-caption\">プロバイダ名</span><input id=\"v8-mcp-reg-name\" type=\"text\" placeholder=\"例: GitHub MCP\" required /></label>\
+               <label class=\"v8-field-stack\"><span class=\"v8-field-caption\">エンドポイントURL</span><input id=\"v8-mcp-reg-url\" type=\"url\" placeholder=\"https://...\" required /></label>\
+               <label class=\"v8-field-stack\"><span class=\"v8-field-caption\">バージョン</span><input id=\"v8-mcp-reg-version\" type=\"text\" value=\"1.0.0\" required /></label>\
+               <label class=\"v8-field-stack\"><span class=\"v8-field-caption\">通信方式</span><select id=\"v8-mcp-reg-transport\" aria-label=\"Transport\"><option value=\"streamable_http\">Streamable HTTP</option><option value=\"sse\">SSE</option></select></label>\
+               <label class=\"v8-field-stack\"><span class=\"v8-field-caption\">認証方式</span><select id=\"v8-mcp-auth-mode\" name=\"authMode\" aria-label=\"Auth Mode\"><option value=\"none\" selected>認証なし</option><option value=\"bearer\">Bearer トークン</option><option value=\"api_key_header\">APIキーヘッダー</option></select></label>\
+               <button type=\"submit\" class=\"v8-btn v8-primary\">登録する</button>\
+             </form>\
+           </div>\
            {discovered_html}\
            {upgrade_panel_html}\
            {cred_form}\

@@ -5,6 +5,7 @@
 //! escaped via [`HtmlEscaped`]. Zero provider-specific hardcoded branches.
 
 use client_core::ProductWorkspaceState;
+use client_core::product_workspace::AiLocalAllowlistRule;
 use client_transport::ai_connections::{
     AiConnectionDto, AiConnectionModelDto, AiProviderDefinitionDto, AiProviderFieldDto,
     AiProvidersResponseDto, CliConnectionDto, ProviderSchemaCheckResult, evaluate_visible_fields,
@@ -624,6 +625,8 @@ pub fn render_ai_connections_section_html(ws: &ProductWorkspaceState) -> String 
 
     let subscription_html = if ai.selected_category == "subscription" {
         render_subscription_codex_section_html(ws)
+    } else if matches!(ai.selected_category.as_str(), "local" | "local_ai") {
+        render_local_allowlist_section_html(&ai.local_allowlist)
     } else {
         String::new()
     };
@@ -631,16 +634,24 @@ pub fn render_ai_connections_section_html(ws: &ProductWorkspaceState) -> String 
     let connections_list_html = render_connections_list_html(&ai.connections);
 
     format!(
-        "<div id=\"v8-settings-ai-connections\" data-settings-section=\"ai-connections\" data-active-category=\"{cat}\">\
-           <div class=\"v8-toolbar\">\
-             <button type=\"button\" class=\"v8-btn\" data-workspace-refresh=\"ai-connections\">AI接続を再読込</button>\
+        "<div id=\"v8-settings-ai-connections\" class=\"v8-ai-conn-wrap\" data-settings-section=\"ai-connections\" data-active-category=\"{cat}\">\
+           <div class=\"v8-settings-card-head\">\
+             <div>\
+               <h3 class=\"v8-settings-card-title\">AI接続</h3>\
+               <p class=\"v8-settings-card-desc\">プロバイダ別のAPIキーやローカル推論サーバーへの接続を管理します。</p>\
+             </div>\
+             <div class=\"v8-settings-actions\">\
+               <button type=\"button\" class=\"v8-btn\" data-workspace-refresh=\"ai-connections\">AI接続を再読込</button>\
+             </div>\
            </div>\
            {status_html}\
-           <nav class=\"v8-subtabs\" role=\"tablist\" aria-label=\"AI接続カテゴリ\" data-testid=\"ai-category-tabs\">{category_tabs_html}</nav>\
-           {provider_selector_html}\
-           {active_form_html}\
+           <nav class=\"v8-subtabs v8-ai-subtabs\" role=\"tablist\" aria-label=\"AI接続カテゴリ\" data-testid=\"ai-category-tabs\">{category_tabs_html}</nav>\
+           <div class=\"v8-ai-provider-panel\">\
+             {provider_selector_html}\
+             {active_form_html}\
+           </div>\
            {subscription_html}\
-           {connections_list_html}\
+           <div class=\"v8-ai-connections-block\">{connections_list_html}</div>\
          </div>",
         cat = HtmlEscaped(&ai.selected_category),
     )
@@ -849,6 +860,126 @@ pub fn parse_ai_models_json(raw: &str) -> (Vec<AiConnectionModelDto>, Option<Str
         .unwrap_or("ok")
         .to_owned();
     (models, last_sync, sync_status)
+}
+
+#[must_use]
+pub fn parse_ai_local_allowlist_json(raw: &str) -> Vec<AiLocalAllowlistRule> {
+    let Ok(val) = serde_json::from_str::<serde_json::Value>(raw) else {
+        return Vec::new();
+    };
+    let Some(arr) = val
+        .get("rules")
+        .and_then(|v| v.as_array())
+        .or_else(|| val.as_array())
+    else {
+        return Vec::new();
+    };
+    arr.iter()
+        .filter_map(|item| {
+            let id = item.get("id")?.as_str()?.to_owned();
+            let scheme = item
+                .get("scheme")
+                .and_then(|v| v.as_str())
+                .unwrap_or("http")
+                .to_owned();
+            let host = item.get("host")?.as_str()?.to_owned();
+            let port = item
+                .get("port")
+                .and_then(|v| v.as_u64())
+                .and_then(|p| u16::try_from(p).ok())
+                .unwrap_or(11434);
+            let path_prefix = item
+                .get("pathPrefix")
+                .or_else(|| item.get("path_prefix"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("/")
+                .to_owned();
+            let allow_unauthenticated_http = item
+                .get("allowUnauthenticatedHttp")
+                .or_else(|| item.get("allow_unauthenticated_http"))
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            Some(AiLocalAllowlistRule {
+                id,
+                scheme,
+                host,
+                port,
+                path_prefix,
+                allow_unauthenticated_http,
+            })
+        })
+        .collect()
+}
+
+fn render_local_allowlist_section_html(rules: &[AiLocalAllowlistRule]) -> String {
+    let mut rows = String::new();
+    if rules.is_empty() {
+        rows.push_str(
+            "<li class=\"v8-cap-empty v8-muted\">許可ルールはまだ登録されていません。Ollama や vLLM 等のローカル接続先ホストを追加してください。</li>",
+        );
+    } else {
+        for r in rules {
+            let http_badge = if r.allow_unauthenticated_http {
+                "HTTP許可"
+            } else {
+                "標準"
+            };
+            let _ = write!(
+                rows,
+                "<li class=\"v8-allowlist-row\" data-allowlist-id=\"{}\">\
+                   <div class=\"v8-allowlist-meta\">\
+                     <strong>{}://{}:{}{}</strong>\
+                     <span class=\"v8-status-pill\" data-tone=\"ok\">{http_badge}</span>\
+                   </div>\
+                   <button type=\"button\" class=\"v8-btn v8-btn-subtle-danger\" data-ai-allowlist-delete=\"{}\">削除</button>\
+                 </li>",
+                HtmlEscaped(&r.id),
+                HtmlEscaped(&r.scheme),
+                HtmlEscaped(&r.host),
+                r.port,
+                HtmlEscaped(&r.path_prefix),
+                HtmlEscaped(&r.id),
+            );
+        }
+    }
+    format!(
+        "<section id=\"v8-ai-local-allowlist-card\" class=\"v8-subcard\" aria-label=\"ローカルAI接続許可リスト\">\
+           <div class=\"v8-settings-card-head\">\
+             <div>\
+               <h4 class=\"v8-settings-card-title\">ローカル AI 接続許可リスト</h4>\
+               <p class=\"v8-settings-card-desc\">SSRF 保護を維持しつつ、許可したローカル／LAN 推論サーバーのみ接続を許可します。</p>\
+             </div>\
+           </div>\
+           <form id=\"v8-ai-allowlist-form\" class=\"v8-allowlist-form\" data-ai-allowlist-form=\"1\">\
+             <div class=\"v8-allowlist-grid\">\
+               <label class=\"v8-field-stack\">\
+                 <span class=\"v8-field-caption\">プロトコル</span>\
+                 <select id=\"v8-allowlist-scheme\" name=\"scheme\" aria-label=\"スキーム\">\
+                   <option value=\"http\" selected>http</option>\
+                   <option value=\"https\">https</option>\
+                 </select>\
+               </label>\
+               <label class=\"v8-field-stack\">\
+                 <span class=\"v8-field-caption\">ホスト</span>\
+                 <input id=\"v8-allowlist-host\" name=\"host\" type=\"text\" placeholder=\"127.0.0.1 / host.docker.internal\" required />\
+               </label>\
+               <label class=\"v8-field-stack\">\
+                 <span class=\"v8-field-caption\">ポート</span>\
+                 <input id=\"v8-allowlist-port\" name=\"port\" type=\"number\" min=\"1\" max=\"65535\" value=\"11434\" aria-label=\"ポート\" required />\
+               </label>\
+               <label class=\"v8-field-stack\">\
+                 <span class=\"v8-field-caption\">パス接頭辞</span>\
+                 <input id=\"v8-allowlist-path\" name=\"pathPrefix\" type=\"text\" value=\"/\" placeholder=\"/v1\" aria-label=\"パス接頭辞\" />\
+               </label>\
+             </div>\
+             <div class=\"v8-allowlist-actions\">\
+               <label class=\"v8-check-label\"><input id=\"v8-allowlist-http\" name=\"allowUnauthenticatedHttp\" type=\"checkbox\" checked /> 非認証 HTTP を許可</label>\
+               <button type=\"submit\" class=\"v8-btn v8-primary\">許可ホストを追加</button>\
+             </div>\
+           </form>\
+           <ul class=\"v8-allowlist-list\" role=\"list\">{rows}</ul>\
+         </section>"
+    )
 }
 
 #[cfg(test)]
@@ -1299,5 +1430,47 @@ mod tests {
                 .map(String::as_str),
             Some("gpt-5-mini")
         );
+    }
+
+    #[test]
+    fn parse_ai_local_allowlist_json_handles_camel_snake_and_invalid_payloads() {
+        let raw = r#"{
+            "rules": [
+                {
+                    "id": "rule-1",
+                    "scheme": "http",
+                    "host": "127.0.0.1",
+                    "port": 11434,
+                    "pathPrefix": "/v1",
+                    "allowUnauthenticatedHttp": true
+                },
+                {
+                    "id": "rule-2",
+                    "scheme": "https",
+                    "host": "ollama.local",
+                    "port": 8443,
+                    "path_prefix": "/api",
+                    "allow_unauthenticated_http": false
+                },
+                {
+                    "id": "missing-host"
+                }
+            ]
+        }"#;
+        let parsed = parse_ai_local_allowlist_json(raw);
+        assert_eq!(parsed.len(), 2);
+        assert_eq!(parsed[0].id, "rule-1");
+        assert_eq!(parsed[0].host, "127.0.0.1");
+        assert_eq!(parsed[0].port, 11434);
+        assert_eq!(parsed[0].path_prefix, "/v1");
+        assert!(parsed[0].allow_unauthenticated_http);
+        assert_eq!(parsed[1].id, "rule-2");
+        assert_eq!(parsed[1].scheme, "https");
+        assert_eq!(parsed[1].port, 8443);
+        assert_eq!(parsed[1].path_prefix, "/api");
+        assert!(!parsed[1].allow_unauthenticated_http);
+
+        assert!(parse_ai_local_allowlist_json("not json").is_empty());
+        assert!(parse_ai_local_allowlist_json("{}").is_empty());
     }
 }
