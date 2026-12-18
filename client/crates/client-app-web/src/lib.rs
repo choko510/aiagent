@@ -3076,8 +3076,22 @@ impl WebAppController {
             }
         };
 
+        let is_home_section = matches!(
+            self.state.navigation.section,
+            PrimarySection::Home | PrimarySection::PersonalChat { .. }
+        );
+        let is_new_chat = matches!(self.state.navigation.section, PrimarySection::Home)
+            && self.state.chat.messages.is_empty();
+        let safe_mode_attr = if self.state.workspace.safe_start.safe_mode
+            || self.state.workspace.safe_start.emergency_stopped
+        {
+            "true"
+        } else {
+            "false"
+        };
+        let header_subtitle = self.current_header_subtitle();
         format!(
-            "<div id=\"v8-root\" class=\"v8-root\" data-form-factor=\"{form_factor_attr}\" data-theme=\"{}\" data-auth-state=\"{auth_attr}\">\
+            "<div id=\"v8-root\" class=\"v8-root\" data-form-factor=\"{form_factor_attr}\" data-theme=\"{}\" data-theme-id=\"builtin.{}\" data-safe-mode=\"{safe_mode_attr}\" data-auth-state=\"{auth_attr}\" data-home-section=\"{is_home_section}\" data-new-chat=\"{is_new_chat}\">\
              {}\
              <div id=\"v8-shell-view\" class=\"v8-shell-view\"{shell_hidden}>\
                {}\
@@ -3089,7 +3103,7 @@ impl WebAppController {
                  <main id=\"v8-main\" class=\"v8-main\" aria-label=\"メインコンテンツ\">\
                    <div class=\"v8-main-header\">\
                      <button id=\"btn-drawer\" type=\"button\" class=\"v8-iconbtn v8-drawer-toggle\" aria-label=\"チャンネルドロワー開閉\" aria-expanded=\"{}\">☰</button>\
-                     <div class=\"v8-headtitle\"><h1 id=\"v8-title\" class=\"v8-title\">{}</h1></div>\
+                     <div class=\"v8-headtitle\"><h1 id=\"v8-title\" class=\"v8-title\">{}</h1><small id=\"v8-subtitle\" class=\"v8-subtitle\">{}</small></div>\
                      <div id=\"v8-slot-chat-header-widgets\" class=\"v2-slot-anchor\" data-product-anchor=\"chat.header.widgets\">{slot_hdr_widgets}</div>\
                      <div class=\"v8-main-actions\">\
                        <button id=\"btn-load-older\" type=\"button\" class=\"v8-iconbtn\" aria-label=\"過去ログを読み込む\">過去ログ</button>\
@@ -3124,6 +3138,7 @@ impl WebAppController {
              </div>\
              </div>",
             escape_html(self.theme_preset.id()),
+            escape_html(self.theme_preset.id()),
             self.render_login_view_html(),
             self.render_trusted_shell_html(),
             self.render_space_rail_html(),
@@ -3131,6 +3146,7 @@ impl WebAppController {
             self.render_history_overlay_html(),
             self.channel_drawer_open,
             escape_html(&header_title),
+            escape_html(&header_subtitle),
             self.render_attachment_drafts_html(),
             self.render_right_panel_html(),
         )
@@ -3787,10 +3803,15 @@ mod wasm_entry {
             let _ = root.set_attribute("data-safe-mode", if safe_mode { "true" } else { "false" });
             let _ = root.set_attribute("data-theme-id", &theme_id);
         }
+        if safe_mode {
+            let _ = crate::customization_v2_ui::clear_theme_v2_cssom(&doc);
+        }
         if let Some(banner) = doc.get_element_by_id("v8-safestart-banner") {
             if safe_mode {
                 let _ = banner.remove_attribute("hidden");
-                banner.set_text_content(Some(&format!("Safe Mode active ({safe_reason})")));
+                banner.set_text_content(Some(&format!(
+                    "セーフモード有効（{safe_reason}）— 拡張テーマを分離し内蔵ダークテーマで起動中"
+                )));
             } else {
                 let _ = banner.set_attribute("hidden", "");
             }
@@ -3863,6 +3884,9 @@ mod wasm_entry {
             CONTROLLER.with(|c| {
                 c.borrow_mut().cycle_theme();
             });
+            if let Some(doc) = web_sys::window().and_then(|w| w.document()) {
+                let _ = crate::customization_v2_ui::clear_theme_v2_cssom(&doc);
+            }
             patch_dom();
             return;
         }
@@ -3888,48 +3912,80 @@ mod wasm_entry {
             return;
         }
         if id == "btn-panel-toggle" {
+            let mut opened_channel: Option<String> = None;
             CONTROLLER.with(|c| {
                 let mut ctrl = c.borrow_mut();
                 if matches!(ctrl.state.navigation.right_panel, RightPanel::Closed) {
-                    ctrl.state.navigation.right_panel = RightPanel::Thread {
-                        thread_id: "current".to_owned(),
-                    };
+                    opened_channel = ctrl.state.chat.channel_id.clone();
+                    let _ = ctrl.dispatch(Action::OpenRightPanel {
+                        panel: RightPanel::Thread {
+                            thread_id: "current".to_owned(),
+                        },
+                    });
                 } else {
-                    ctrl.state.navigation.right_panel = RightPanel::Closed;
+                    let _ = ctrl.dispatch(Action::OpenRightPanel {
+                        panel: RightPanel::Closed,
+                    });
                 }
             });
             patch_dom();
+            if let Some(cid) = opened_channel {
+                wasm_net::spawn_list_threads(cid, with_controller, patch_dom);
+            }
             return;
         }
         if id == "btn-open-notes" || id == "btn-channel-notes" {
-            let scope_id = CONTROLLER.with(|c| {
-                c.borrow()
-                    .state
-                    .chat
-                    .channel_id
-                    .clone()
-                    .unwrap_or_else(|| "default".to_owned())
-            });
+            let mut resolved_note_scope: Option<(String, String)> = None;
             CONTROLLER.with(|c| {
                 let mut ctrl = c.borrow_mut();
                 ctrl.channel_drawer_open = false;
-                let _ = ctrl.dispatch(Action::OpenRightPanel {
-                    panel: RightPanel::Notes {
-                        scope_kind: "channel".to_owned(),
-                        scope_id,
-                    },
-                });
+                let kind = ctrl.note_scope_kind.clone();
+                resolved_note_scope = ctrl.resolve_note_scope(&kind);
+                if let Some((ref sk, ref sid)) = resolved_note_scope {
+                    ctrl.note_scope_kind = sk.clone();
+                    ctrl.note_scope_id = sid.clone();
+                    let _ = ctrl.dispatch(Action::OpenRightPanel {
+                        panel: RightPanel::Notes {
+                            scope_kind: sk.clone(),
+                            scope_id: sid.clone(),
+                        },
+                    });
+                } else {
+                    let fallback_id = ctrl
+                        .state
+                        .chat
+                        .channel_id
+                        .clone()
+                        .unwrap_or_else(|| "default".to_owned());
+                    let _ = ctrl.dispatch(Action::OpenRightPanel {
+                        panel: RightPanel::Notes {
+                            scope_kind: "channel".to_owned(),
+                            scope_id: fallback_id,
+                        },
+                    });
+                }
             });
             patch_dom();
+            if let Some((sk, sid)) = resolved_note_scope {
+                wasm_net::spawn_list_notes(sk, sid, with_controller, patch_dom);
+            }
             return;
         }
         if id == "btn-new-thread" {
-            CONTROLLER.with(|c| {
-                c.borrow_mut().state.navigation.right_panel = RightPanel::Thread {
-                    thread_id: "current".to_owned(),
-                };
+            let active_channel = CONTROLLER.with(|c| {
+                let mut ctrl = c.borrow_mut();
+                let cid = ctrl.state.chat.channel_id.clone();
+                let _ = ctrl.dispatch(Action::OpenRightPanel {
+                    panel: RightPanel::Thread {
+                        thread_id: "current".to_owned(),
+                    },
+                });
+                cid
             });
             patch_dom();
+            if let Some(cid) = active_channel {
+                wasm_net::spawn_list_threads(cid, with_controller, patch_dom);
+            }
             return;
         }
         if id == "btn-flyout-archived" {
@@ -3965,6 +4021,9 @@ mod wasm_entry {
                     }
                 }
             });
+            if let Some(doc) = web_sys::window().and_then(|w| w.document()) {
+                let _ = crate::customization_v2_ui::clear_theme_v2_cssom(&doc);
+            }
             patch_dom();
             return;
         }
