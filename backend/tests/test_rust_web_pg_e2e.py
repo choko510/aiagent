@@ -564,7 +564,7 @@ def test_pg_chromium_rust_wasm_web_full_ui_e2e_and_perf(
                 await page.wait_for_function(
                     """() => {
                         const t = document.querySelector('#v8-title');
-                        return t && t.textContent && t.textContent.includes('Space:');
+                        return t && t.textContent && t.textContent.includes('r8-live');
                     }""",
                     timeout=10000,
                 )

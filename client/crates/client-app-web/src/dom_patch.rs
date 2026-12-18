@@ -11,6 +11,7 @@
 //!   are preserved unconditionally.
 //! - Zero inline `style="..."`, zero inline `<script>`, zero `on*=` attributes (strict CSP).
 
+use crate::icons::icon;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -101,6 +102,7 @@ pub enum DomPatchRegion {
     RightTabs,
     RightTabBody,
     MainTitle,
+    MainSubtitle,
     LoginError,
     LoginStatus,
     ThemeLabel,
@@ -108,6 +110,7 @@ pub enum DomPatchRegion {
     TakeoverBadge,
     AttachmentDrafts,
     ModelSelect,
+    RailActivityBadge,
     SlotNavigationItems,
     SlotChatHeaderActions,
     SlotChatHeaderWidgets,
@@ -143,6 +146,7 @@ impl DomPatchRegion {
             Self::RightTabs => "v8-tabs",
             Self::RightTabBody => "v8-tab-body",
             Self::MainTitle => "v8-title",
+            Self::MainSubtitle => "v8-subtitle",
             Self::LoginError => "v8-login-error",
             Self::LoginStatus => "v8-login-status",
             Self::ThemeLabel => "v8-theme-label",
@@ -150,6 +154,7 @@ impl DomPatchRegion {
             Self::TakeoverBadge => "v8-takeover-badge",
             Self::AttachmentDrafts => "v8-attachment-drafts",
             Self::ModelSelect => "v8-model-select",
+            Self::RailActivityBadge => "v8-rail-activity-badge",
             Self::SlotNavigationItems => "v8-slot-navigation-items",
             Self::SlotChatHeaderActions => "v8-slot-chat-header-actions",
             Self::SlotChatHeaderWidgets => "v8-slot-chat-header-widgets",
@@ -177,11 +182,13 @@ impl DomPatchRegion {
             Self::ChannelsHeader
                 | Self::StatusBar
                 | Self::MainTitle
+                | Self::MainSubtitle
                 | Self::LoginError
                 | Self::LoginStatus
                 | Self::ThemeLabel
                 | Self::ApprovalBadge
                 | Self::TakeoverBadge
+                | Self::RailActivityBadge
         )
     }
 
@@ -219,7 +226,10 @@ pub struct DomAttributesSnapshot {
     pub form_factor: String,
     pub composer_placement: String,
     pub active_section_kind: String, // "chat" | "activity" | "studio" | "workspace"
-    pub channel_panel_mode: String,  // "inline" | "drawer"
+    pub is_new_chat: bool,
+    pub is_home_section: bool,
+    pub active_activity_filter: String,
+    pub channel_panel_mode: String, // "inline" | "drawer"
     pub channel_panel_visible: bool,
     pub history_open: bool,
     pub right_panel_mode: String, // "docked" | "sheet"
@@ -332,82 +342,133 @@ pub fn render_skeleton_html(
     trusted_z_index: u32,
     trusted_min_height: u32,
 ) -> String {
+    let ico_spark = icon("spark");
+    let ico_moon = icon("moon");
+    let ico_logout = icon("logout");
+    let ico_home = icon("home");
+    let ico_activity = icon("activity");
+    let ico_plus = icon("plus");
+    let ico_settings = icon("settings");
+    let ico_menu = icon("menu");
+    let ico_chat = icon("chat");
+    let ico_close = icon("close");
+    let ico_chevron_left = icon("chevron_left");
+    let ico_note = icon("note");
+    let ico_file = icon("file");
+    let ico_shield = icon("shield");
+    let ico_eye = icon("eye");
+    let ico_panel = icon("panel");
+    let ico_history = icon("history");
+    let ico_clip = icon("clip");
+    let ico_fork = icon("fork");
+    let ico_send = icon("send");
+    let ico_down = icon("down");
+
     format!(
-        "<div id=\"v8-root\" class=\"v8-root\" data-form-factor=\"{initial_form_factor}\" data-theme=\"{initial_theme_id}\" data-theme-id=\"builtin.{initial_theme_id}\" data-safe-mode=\"false\" data-auth-state=\"unauthenticated\">\
-          <div id=\"v8-safestart-banner\" data-testid=\"v8-safestart-banner\" class=\"v8-warning-banner\" role=\"status\" hidden>Safe-Start 有効 — 拡張テーマを分離し内蔵ダークテーマで起動中 (Ctrl+Alt+Shift+R でリセット)</div>\
+        "<div id=\"v8-root\" class=\"v8-root\" data-form-factor=\"{initial_form_factor}\" data-theme=\"{initial_theme_id}\" data-theme-id=\"builtin.{initial_theme_id}\" data-safe-mode=\"false\" data-auth-state=\"unauthenticated\" data-home-section=\"true\" data-new-chat=\"true\">\
+          <div id=\"v8-safestart-banner\" data-testid=\"v8-safestart-banner\" class=\"v8-warning-banner\" role=\"status\" hidden>セーフモード有効 — 拡張テーマを分離し内蔵ダークテーマで起動中（Ctrl+Alt+Shift+R でリセット）</div>\
           <section id=\"v8-login-view\" class=\"v8-login-view\" aria-label=\"ログイン\">\
             <div class=\"v8-login-card\">\
-              <h1 class=\"v8-login-title\">Spaces V8</h1>\
-              <p id=\"v8-login-status\" class=\"v8-login-status\" role=\"status\" aria-live=\"polite\">セッションを確認しています...</p>\
+              <div class=\"v8-welcome-logo\">{ico_spark}</div>\
+              <h1 class=\"v8-login-title\">aiagent</h1>\
+              <p id=\"v8-login-status\" class=\"v8-login-status\" role=\"status\" aria-live=\"polite\">セッションを確認しています…</p>\
               <form id=\"v8-login-form\" class=\"v8-login-form\" autocomplete=\"off\">\
                 <label class=\"v8-login-label\" for=\"v8-login-token\">アクセストークン</label>\
                 <input id=\"v8-login-token\" name=\"token\" type=\"password\" class=\"v8-login-input\" placeholder=\"認証トークンを入力\" required />\
                 <p id=\"v8-login-error\" class=\"v8-login-error\" role=\"alert\" aria-live=\"assertive\"></p>\
-                <button id=\"btn-login-submit\" type=\"submit\" class=\"v8-btn-primary\">ログイン</button>\
+                <button id=\"btn-login-submit\" type=\"submit\" class=\"v8-btn-primary v8-login-submit\">ログイン</button>\
               </form>\
             </div>\
           </section>\
           <div id=\"v8-shell-view\" class=\"v8-shell-view\" hidden>\
-            <header id=\"v8-trusted-shell\" class=\"v8-trusted-shell\" role=\"banner\" aria-label=\"Trusted Shell Bar\" data-z-index=\"{trusted_z_index}\" data-min-height=\"{trusted_min_height}\" data-cui-t18-locked=\"true\">\
+            <header id=\"v8-trusted-shell\" class=\"v8-trusted-shell\" role=\"banner\" aria-label=\"保護操作バー\" data-z-index=\"{trusted_z_index}\" data-min-height=\"{trusted_min_height}\" data-cui-t18-locked=\"true\">\
               <div class=\"v8-trusted-left\">\
-                <button id=\"btn-emergency-stop\" type=\"button\" class=\"v8-emergency-stop\" aria-label=\"Emergency Stop all active agent runs\">EMERGENCY STOP</button>\
-                <span id=\"v8-status-bar\" class=\"v8-trusted-auth\" data-testid=\"trusted-auth\" role=\"status\" aria-live=\"polite\">Signed out</span>\
+                <span id=\"v8-status-bar\" class=\"v8-trusted-auth\" data-testid=\"trusted-auth\" role=\"status\" aria-live=\"polite\">未ログイン</span>\
                 <span id=\"v8-approval-badge\" class=\"v8-trusted-badge\" role=\"status\" aria-live=\"assertive\" hidden></span>\
                 <span id=\"v8-takeover-badge\" class=\"v8-trusted-takeover\" role=\"status\" hidden></span>\
               </div>\
               <div class=\"v8-trusted-right\">\
-                <span id=\"v8-theme-label\" class=\"v8-trusted-theme\" data-theme=\"{initial_theme_id}\">Theme: Dark</span>\
-                <button id=\"btn-theme-cycle\" type=\"button\" class=\"v8-btn\" aria-label=\"テーマ切替\">切替</button>\
-                <button id=\"btn-logout\" type=\"button\" class=\"v8-btn\" aria-label=\"ログアウト\">ログアウト</button>\
+                <span id=\"v8-theme-label\" class=\"v8-trusted-theme\" data-theme=\"{initial_theme_id}\">ダーク</span>\
+                <button id=\"btn-theme-cycle\" type=\"button\" class=\"v8-iconbtn\" aria-label=\"テーマ切替\" title=\"テーマ切替\">{ico_moon}</button>\
+                <button id=\"btn-logout\" type=\"button\" class=\"v8-ghost-btn\" aria-label=\"ログアウト\" title=\"ログアウト\">{ico_logout}<span>ログアウト</span></button>\
               </div>\
               <div id=\"v8-v2-confirm-modal\" class=\"v8-v2-confirm-modal\" data-testid=\"v2-trusted-confirm-modal\" data-protected-shell=\"true\" hidden></div>\
             </header>\
             <div class=\"v8-body\">\
               <nav id=\"v8-rail\" class=\"v8-rail\" aria-label=\"スペースナビゲーション\" data-orientation=\"left-vertical\">\
-                <button id=\"btn-home\" type=\"button\" class=\"v8-rail-btn\" aria-label=\"ホームとチャット履歴\" aria-expanded=\"false\" aria-current=\"page\">Home</button>\
+                <button id=\"btn-home\" type=\"button\" class=\"v8-rail-btn v8-rail-home\" aria-label=\"ホームとチャット履歴\" title=\"ホーム\" aria-expanded=\"false\" aria-current=\"page\">{ico_home}</button>\
+                <button id=\"btn-nav-activity\" type=\"button\" class=\"v8-rail-btn v8-rail-activity\" data-section=\"activity\" aria-label=\"アクティビティ\" title=\"アクティビティ\" aria-current=\"false\">{ico_activity}<span id=\"v8-rail-activity-badge\" class=\"v8-rail-badge\" hidden></span></button>\
+                <hr class=\"v8-rail-sep\" />\
                 <div id=\"v8-space-list\" class=\"v8-space-list\" role=\"group\" aria-label=\"スペース一覧\"></div>\
-                <button id=\"btn-create-space\" type=\"button\" class=\"v8-rail-btn\" aria-label=\"新しいスペースを作成\">+Space</button>\
-                <button id=\"btn-nav-activity\" type=\"button\" class=\"v8-rail-btn\" data-section=\"activity\" aria-label=\"Activity\" aria-current=\"false\">Activity</button>\
-                <button id=\"btn-nav-studio\" type=\"button\" class=\"v8-rail-btn\" data-section=\"studio\" aria-label=\"Studio\" aria-current=\"false\">Studio</button>\
-                <button id=\"btn-nav-workspace\" type=\"button\" class=\"v8-rail-btn\" data-section=\"workspace\" aria-label=\"Workspace\" aria-current=\"false\">Workspace</button>\
+                <button id=\"btn-create-space\" type=\"button\" class=\"v8-rail-btn v8-rail-add\" aria-label=\"新しいスペースを作成\" title=\"スペースを作成\">{ico_plus}</button>\
+                <div class=\"v8-rail-spacer\"></div>\
+                <button id=\"btn-nav-studio\" type=\"button\" class=\"v8-rail-btn v8-rail-util\" data-section=\"studio\" aria-label=\"カスタマイズスタジオ\" title=\"カスタマイズスタジオ\" aria-current=\"false\">{ico_spark}</button>\
+                <button id=\"btn-nav-workspace\" type=\"button\" class=\"v8-rail-btn v8-rail-util\" data-section=\"workspace\" aria-label=\"ワークスペースと設定\" title=\"ワークスペース・設定\" aria-current=\"false\">{ico_settings}</button>\
                 <div id=\"v8-slot-navigation-items\" class=\"v2-slot-anchor\" data-product-anchor=\"navigation.items\"></div>\
               </nav>\
               <aside id=\"v8-channels\" class=\"v8-channels\" aria-label=\"チャンネル一覧\" data-mode=\"inline\" aria-hidden=\"false\">\
                 <div class=\"v8-channels-top\">\
-                  <div id=\"v8-channels-header\" class=\"v8-channels-header\">#</div>\
-                  <button id=\"btn-create-channel\" type=\"button\" class=\"v8-btn\" aria-label=\"チャンネル作成\">+</button>\
+                  <b id=\"v8-channels-header\" class=\"v8-channels-header\">スペース</b>\
+                  <span class=\"v8-desktop-down\">{ico_down}</span>\
                 </div>\
-                <form id=\"v8-new-space-form\" class=\"v8-inline-form\" aria-label=\"スペース作成フォーム\" hidden>\
-                  <input id=\"v8-new-space-name\" name=\"name\" type=\"text\" class=\"v8-inline-input\" placeholder=\"新しいスペース名\" required />\
-                  <button id=\"btn-new-space-submit\" type=\"submit\" class=\"v8-btn-primary\">スペース作成</button>\
-                </form>\
-                <form id=\"v8-new-channel-form\" class=\"v8-inline-form\" aria-label=\"チャンネル作成フォーム\" hidden>\
-                  <input id=\"v8-new-channel-name\" name=\"name\" type=\"text\" class=\"v8-inline-input\" placeholder=\"新しいチャンネル名\" required />\
-                  <button id=\"btn-new-channel-submit\" type=\"submit\" class=\"v8-btn-primary\">チャンネル作成</button>\
-                </form>\
-                <ul id=\"v8-channel-list\" class=\"v8-channel-list\" role=\"list\"></ul>\
+                <div class=\"v8-chanbody\">\
+                  <form id=\"v8-new-space-form\" class=\"v8-inline-form\" aria-label=\"スペース作成フォーム\" hidden>\
+                    <input id=\"v8-new-space-name\" name=\"name\" type=\"text\" class=\"v8-inline-input\" placeholder=\"新しいスペース名\" required />\
+                    <button id=\"btn-new-space-submit\" type=\"submit\" class=\"v8-btn-primary\">スペースを作成</button>\
+                  </form>\
+                  <div class=\"v8-changroup\">\
+                    <span>テキストチャンネル</span>\
+                    <button id=\"btn-create-channel\" type=\"button\" class=\"v8-mini-iconbtn\" aria-label=\"チャンネルを追加\" title=\"チャンネルを追加\">{ico_plus}</button>\
+                  </div>\
+                  <form id=\"v8-new-channel-form\" class=\"v8-inline-form\" aria-label=\"チャンネル作成フォーム\" hidden>\
+                    <input id=\"v8-new-channel-name\" name=\"name\" type=\"text\" class=\"v8-inline-input\" placeholder=\"新しいチャンネル名\" required />\
+                    <button id=\"btn-new-channel-submit\" type=\"submit\" class=\"v8-btn-primary\">チャンネルを作成</button>\
+                  </form>\
+                  <ul id=\"v8-channel-list\" class=\"v8-channel-list\" role=\"list\"></ul>\
+                  <div class=\"v8-changroup\"><span>スペース資料</span></div>\
+                  <button id=\"btn-channel-notes\" type=\"button\" class=\"v8-channel-btn\">{ico_note}<span>共有メモ</span></button>\
+                </div>\
+                <div class=\"v8-chanfooter\">\
+                  <b><i class=\"v8-dot\"></i>aiagent</b>スペース内で話題を整理\
+                </div>\
               </aside>\
               <aside id=\"v8-history-overlay\" class=\"v8-history-overlay\" aria-label=\"最近のチャット履歴\" aria-hidden=\"true\" hidden>\
                 <div class=\"v8-history-top\">\
-                  <span class=\"v8-history-header\">チャット履歴</span>\
-                  <button id=\"btn-new-chat\" type=\"button\" class=\"v8-btn\" aria-label=\"新しいチャット\">+新規</button>\
+                  <b class=\"v8-history-header\">チャット</b>\
+                  <button id=\"btn-history-close\" type=\"button\" class=\"v8-iconbtn\" aria-label=\"履歴を閉じる\" title=\"閉じる\">{ico_chevron_left}</button>\
                 </div>\
-                <div class=\"v8-toolbar\">\
-                  <input id=\"v8-flyout-search\" data-testid=\"v8-flyout-search\" type=\"search\" class=\"v8-inline-input\" placeholder=\"チャット検索...\" aria-label=\"チャット検索\" />\
-                  <button id=\"btn-flyout-archived\" data-testid=\"v8-flyout-archived-toggle\" type=\"button\" class=\"v8-btn\">アーカイブ</button>\
+                <div class=\"v8-chanbody\">\
+                  <button id=\"btn-new-chat\" type=\"button\" class=\"v8-home-new\" aria-label=\"新しいチャット\">{ico_plus}<span>新しいチャット</span></button>\
+                  <div class=\"v8-history-search-row\">\
+                    <input id=\"v8-flyout-search\" data-testid=\"v8-flyout-search\" type=\"search\" class=\"v8-home-search\" placeholder=\"チャットを検索\" aria-label=\"チャットを検索\" />\
+                    <button id=\"btn-flyout-archived\" data-testid=\"v8-flyout-archived-toggle\" type=\"button\" class=\"v8-smallbtn\" title=\"アーカイブ表示を切替\">アーカイブ</button>\
+                  </div>\
+                  <div class=\"v8-changroup\"><span>最近のチャット</span></div>\
+                  <ul id=\"v8-history-list\" class=\"v8-history-list\" role=\"list\"></ul>\
+                  <p class=\"v8-hint\">話題ごとに独立したチャット。長く続く話題はスペースにまとめられます。</p>\
                 </div>\
-                <ul id=\"v8-history-list\" class=\"v8-history-list\" role=\"list\"></ul>\
+                <div class=\"v8-chanfooter\">\
+                  <b>個人チャット</b>ホームを押すと一覧を開閉\
+                </div>\
               </aside>\
               <main id=\"v8-main\" class=\"v8-main\" aria-label=\"メインコンテンツ\">\
                 <div class=\"v8-main-header\">\
-                  <button id=\"btn-drawer\" type=\"button\" class=\"v8-btn\" aria-label=\"チャンネルドロワー開閉\" aria-expanded=\"false\">Channels</button>\
-                  <h1 id=\"v8-title\" class=\"v8-title\">Home — 新しいチャット</h1>\
+                  <button id=\"btn-drawer\" type=\"button\" class=\"v8-iconbtn v8-drawer-toggle\" aria-label=\"チャンネルドロワー開閉\" title=\"スペース・チャンネル一覧\" aria-expanded=\"false\">{ico_menu}</button>\
+                  <button id=\"btn-history-toggle\" type=\"button\" class=\"v8-iconbtn v8-fly-history\" aria-label=\"チャット履歴を開く\" title=\"チャット履歴\" aria-expanded=\"false\">{ico_menu}</button>\
+                  <div class=\"v8-headglyph\">{ico_chat}</div>\
+                  <div class=\"v8-headtitle\">\
+                    <h1 id=\"v8-title\" class=\"v8-title\">新しいチャット</h1>\
+                    <small id=\"v8-subtitle\" class=\"v8-subtitle\">個人チャット</small>\
+                  </div>\
                   <div id=\"v8-slot-chat-header-widgets\" class=\"v2-slot-anchor\" data-product-anchor=\"chat.header.widgets\"></div>\
                   <div class=\"v8-main-actions\">\
-                    <button id=\"btn-load-older\" type=\"button\" class=\"v8-btn\">過去ログ</button>\
-                    <button id=\"btn-open-artifacts\" type=\"button\" class=\"v8-btn\">Artifacts</button>\
-                    <button id=\"btn-open-runs\" type=\"button\" class=\"v8-btn\">Approvals</button>\
-                    <button id=\"btn-open-observe\" type=\"button\" class=\"v8-btn\">Observe</button>\
+                    <button id=\"btn-load-older\" type=\"button\" class=\"v8-iconbtn\" aria-label=\"過去ログを読み込む\" title=\"過去ログを読み込む\">{ico_history}</button>\
+                    <button id=\"btn-open-notes\" type=\"button\" class=\"v8-iconbtn\" aria-label=\"共有メモ\" title=\"共有メモ\">{ico_note}</button>\
+                    <button id=\"btn-open-artifacts\" type=\"button\" class=\"v8-iconbtn\" aria-label=\"成果物\" title=\"成果物\">{ico_file}</button>\
+                    <button id=\"btn-open-runs\" type=\"button\" class=\"v8-iconbtn\" aria-label=\"実行・承認\" title=\"実行・承認\">{ico_shield}</button>\
+                    <button id=\"btn-open-observe\" type=\"button\" class=\"v8-iconbtn\" aria-label=\"ライブ閲覧\" title=\"ライブ閲覧\">{ico_eye}</button>\
+                    <span class=\"v8-header-sep\"></span>\
+                    <button id=\"btn-panel-toggle\" type=\"button\" class=\"v8-iconbtn\" aria-label=\"ワークスペースパネルを開閉\" title=\"ワークスペース\" aria-expanded=\"false\">{ico_panel}</button>\
                     <div id=\"v8-slot-chat-header-actions\" class=\"v2-slot-anchor\" data-product-anchor=\"chat.header.actions\"></div>\
                   </div>\
                 </div>\
@@ -417,48 +478,70 @@ pub fn render_skeleton_html(
                   <div id=\"v8-slot-home-layout\" class=\"v2-slot-anchor\" data-product-anchor=\"home.layout\"></div>\
                   <div id=\"v8-slot-home-widgets\" class=\"v2-slot-anchor\" data-product-anchor=\"home.widgets\"></div>\
                   <div id=\"v8-feed\" class=\"v8-feed\" role=\"log\" aria-live=\"polite\" tabindex=\"0\">\
-                    <div id=\"v8-message-list\" class=\"v8-message-list\"></div>\
+                    <div class=\"v8-feed-inner\">\
+                      <div id=\"v8-message-list\" class=\"v8-message-list\"></div>\
+                    </div>\
                   </div>\
                   <div id=\"v8-slot-chat-message-actions\" class=\"v2-slot-anchor\" data-product-anchor=\"chat.message.actions\"></div>\
                   <div id=\"v8-slot-chat-message-footer\" class=\"v2-slot-anchor\" data-product-anchor=\"chat.message.footer\"></div>\
                 </section>\
-                <section id=\"v8-activity\" class=\"v8-section-panel\" aria-label=\"Activity\" hidden>\
-                  <div class=\"v8-toolbar\" role=\"tablist\" aria-label=\"Activity Filters\">\
-                    <button type=\"button\" class=\"v8-btn\" data-activity-filter=\"all\" data-testid=\"activity-filter-all\">All</button>\
-                    <button type=\"button\" class=\"v8-btn\" data-activity-filter=\"approval\" data-testid=\"activity-filter-approval\">Approvals</button>\
-                    <button type=\"button\" class=\"v8-btn\" data-activity-filter=\"running\" data-testid=\"activity-filter-running\">Running</button>\
-                    <button type=\"button\" class=\"v8-btn\" data-activity-filter=\"watch\" data-testid=\"activity-filter-watch\">Watches</button>\
-                    <button type=\"button\" class=\"v8-btn\" data-activity-filter=\"completed\" data-testid=\"activity-filter-completed\">Completed</button>\
+                <section id=\"v8-activity\" class=\"v8-section-panel\" aria-label=\"アクティビティ\" hidden>\
+                  <div class=\"v8-activity-body\">\
+                    <h2 class=\"v8-activity-heading\">AIの作業状況</h2>\
+                    <p class=\"v8-activity-lead\">離れている間の作業や承認待ちを、ここから確認できます。</p>\
+                    <div class=\"v8-activity-filters\" role=\"tablist\" aria-label=\"アクティビティフィルター\">\
+                      <button type=\"button\" class=\"v8-filter-btn\" data-activity-filter=\"all\" data-testid=\"activity-filter-all\">すべて</button>\
+                      <button type=\"button\" class=\"v8-filter-btn\" data-activity-filter=\"approval\" data-testid=\"activity-filter-approval\">承認待ち</button>\
+                      <button type=\"button\" class=\"v8-filter-btn\" data-activity-filter=\"running\" data-testid=\"activity-filter-running\">実行中</button>\
+                      <button type=\"button\" class=\"v8-filter-btn\" data-activity-filter=\"watch\" data-testid=\"activity-filter-watch\">定期監視</button>\
+                      <button type=\"button\" class=\"v8-filter-btn\" data-activity-filter=\"completed\" data-testid=\"activity-filter-completed\">完了</button>\
+                    </div>\
+                    <div id=\"v8-slot-notifications-items\" class=\"v2-slot-anchor\" data-product-anchor=\"notifications.items\"></div>\
+                    <ul id=\"v8-activity-list\" class=\"v8-activity-list\" role=\"list\"></ul>\
                   </div>\
-                  <div id=\"v8-slot-notifications-items\" class=\"v2-slot-anchor\" data-product-anchor=\"notifications.items\"></div>\
-                  <ul id=\"v8-activity-list\" class=\"v8-activity-list\" role=\"list\"></ul>\
                 </section>\
-                <section id=\"v8-studio\" class=\"v8-section-panel\" aria-label=\"AI Customization Studio\" data-wasm-enabled=\"false\" hidden>\
-                  <div id=\"v8-studio-body\"></div>\
-                  <div id=\"v8-slot-settings-sections\" class=\"v2-slot-anchor\" data-product-anchor=\"settings.sections\"></div>\
+                <section id=\"v8-studio\" class=\"v8-section-panel\" aria-label=\"AIカスタマイズスタジオ\" data-wasm-enabled=\"false\" hidden>\
+                  <div class=\"v8-page-inner\">\
+                    <div id=\"v8-studio-body\"></div>\
+                    <div id=\"v8-slot-settings-sections\" class=\"v2-slot-anchor\" data-product-anchor=\"settings.sections\"></div>\
+                  </div>\
                 </section>\
-                <section id=\"v8-workspace\" class=\"v8-section-panel\" aria-label=\"Workspace\" hidden>\
-                  <div id=\"v8-slot-workspace-dashboard\" class=\"v2-slot-anchor\" data-product-anchor=\"workspace.dashboard\"></div>\
-                  <div id=\"v8-workspace-body\"></div>\
+                <section id=\"v8-workspace\" class=\"v8-section-panel\" aria-label=\"ワークスペース\" hidden>\
+                  <div class=\"v8-page-inner\">\
+                    <div id=\"v8-slot-workspace-dashboard\" class=\"v2-slot-anchor\" data-product-anchor=\"workspace.dashboard\"></div>\
+                    <div id=\"v8-workspace-body\"></div>\
+                  </div>\
                 </section>\
-                <div id=\"v8-attachment-drafts\" class=\"v8-attachment-drafts\" aria-label=\"添付ファイル一覧\"></div>\
-                <div id=\"v8-slot-composer-actions\" class=\"v2-slot-anchor\" data-product-anchor=\"composer.actions\"></div>\
-                <form id=\"v8-composer\" class=\"v8-composer\" data-placement=\"centered\">\
-                  <select id=\"v8-model-select\" class=\"v8-model-select\" aria-label=\"モデル選択\"></select>\
-                  <input id=\"v8-file-input\" type=\"file\" class=\"v8-file-input\" multiple hidden />\
-                  <button id=\"btn-attach\" type=\"button\" class=\"v8-btn\" aria-label=\"ファイル添付\">添付</button>\
-                  <textarea id=\"v8-input\" rows=\"2\" aria-label=\"メッセージ入力\" placeholder=\"メッセージを入力（Shift+Enterで改行）\"></textarea>\
-                  <button id=\"btn-send\" type=\"submit\" class=\"v8-btn-primary\">送信</button>\
-                </form>\
-                <div id=\"v8-slot-composer-shortcuts\" class=\"v2-slot-anchor\" data-product-anchor=\"composer.shortcuts\"></div>\
+                <div class=\"v8-composer-wrap\">\
+                  <div id=\"v8-attachment-drafts\" class=\"v8-attachment-drafts\" aria-label=\"添付ファイル一覧\"></div>\
+                  <div id=\"v8-slot-composer-actions\" class=\"v2-slot-anchor\" data-product-anchor=\"composer.actions\"></div>\
+                  <form id=\"v8-composer\" class=\"v8-composer\" data-placement=\"centered\">\
+                    <input id=\"v8-file-input\" type=\"file\" class=\"v8-file-input\" multiple hidden />\
+                    <button id=\"btn-attach\" type=\"button\" class=\"v8-iconbtn\" aria-label=\"ファイルを添付\" title=\"ファイルを添付\">{ico_clip}</button>\
+                    <select id=\"v8-model-select\" class=\"v8-model-select\" aria-label=\"モデル選択\"></select>\
+                    <button id=\"btn-new-thread\" type=\"button\" class=\"v8-iconbtn\" aria-label=\"話題を分岐\" title=\"話題を分岐\">{ico_fork}</button>\
+                    <textarea id=\"v8-input\" rows=\"1\" aria-label=\"メッセージ入力\" placeholder=\"何でも聞いてください…\"></textarea>\
+                    <button id=\"btn-send\" type=\"submit\" class=\"v8-send-btn\" aria-label=\"送信\" title=\"送信\">{ico_send}</button>\
+                  </form>\
+                  <div class=\"v8-compose-meta\">\
+                    <span><i class=\"v8-dot\"></i>aiagent</span>\
+                    <span>Enter 送信 · Shift + Enter 改行</span>\
+                  </div>\
+                  <div id=\"v8-slot-composer-shortcuts\" class=\"v2-slot-anchor\" data-product-anchor=\"composer.shortcuts\"></div>\
+                </div>\
               </main>\
-              <aside id=\"v8-side\" class=\"v8-side\" aria-label=\"詳細パネル\" data-mode=\"docked\" aria-hidden=\"true\" hidden>\
-                <div id=\"v8-tabs\" role=\"tablist\" aria-label=\"詳細タブ\"></div>\
-                <div id=\"v8-tab-body\" role=\"tabpanel\"></div>\
+              <aside id=\"v8-side\" class=\"v8-side\" aria-label=\"ワークスペースパネル\" data-mode=\"docked\" aria-hidden=\"true\" hidden>\
+                <div class=\"v8-sidetop\">\
+                  {ico_panel}\
+                  <strong>ワークスペース</strong>\
+                  <button id=\"btn-close-panel\" type=\"button\" class=\"v8-iconbtn\" aria-label=\"パネルを閉じる\" title=\"閉じる\">{ico_close}</button>\
+                </div>\
+                <div id=\"v8-tabs\" class=\"v8-tabs\" role=\"tablist\" aria-label=\"詳細タブ\"></div>\
+                <div id=\"v8-tab-body\" class=\"v8-sidecontent\" role=\"tabpanel\"></div>\
                 <div id=\"v8-slot-workspace-panels\" class=\"v2-slot-anchor\" data-product-anchor=\"workspace.panels\"></div>\
               </aside>\
             </div>\
-            <nav id=\"v8-slot-mobile-bottom-navigation\" class=\"v2-slot-anchor v2-mobile-bottom-nav\" data-product-anchor=\"mobile.bottom_navigation\" aria-label=\"Mobile Bottom Navigation\"></nav>\
+            <nav id=\"v8-slot-mobile-bottom-navigation\" class=\"v2-slot-anchor v2-mobile-bottom-nav\" data-product-anchor=\"mobile.bottom_navigation\" aria-label=\"モバイルナビゲーション\"></nav>\
           </div>\
         </div>"
     )

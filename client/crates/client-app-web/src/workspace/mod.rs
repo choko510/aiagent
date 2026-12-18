@@ -34,11 +34,11 @@ pub use settings::parse_capabilities_json;
 #[must_use]
 pub const fn workspace_tab_label(tab: WorkspaceTab) -> &'static str {
     match tab {
-        WorkspaceTab::Settings => "Settings",
-        WorkspaceTab::Console => "Console",
-        WorkspaceTab::Marketplace => "Marketplace",
-        WorkspaceTab::Installed => "Installed",
-        WorkspaceTab::Multimodal => "Multimodal",
+        WorkspaceTab::Settings => "設定",
+        WorkspaceTab::Console => "コンソール",
+        WorkspaceTab::Marketplace => "マーケットプレイス",
+        WorkspaceTab::Installed => "導入済み",
+        WorkspaceTab::Multimodal => "マルチモーダル",
     }
 }
 

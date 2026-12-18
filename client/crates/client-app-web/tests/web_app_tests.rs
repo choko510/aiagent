@@ -271,7 +271,7 @@ fn v8_dom_projection_covers_all_sections_trusted_shell_and_aria() {
         "data-min-height=\"{}\"",
         TRUSTED_SHELL_MIN_HEIGHT_PX as u32
     )));
-    assert!(home_html.contains("EMERGENCY STOP"));
+    assert!(!home_html.contains("id=\"btn-emergency-stop\""));
     assert!(home_html.contains("data-orientation=\"left-vertical\""));
     assert!(home_html.contains("id=\"v8-history-overlay\""));
     assert!(home_html.contains("role=\"log\" aria-live=\"polite\""));
@@ -297,7 +297,7 @@ fn v8_dom_projection_covers_all_sections_trusted_shell_and_aria() {
         },
     });
     let space_html = ctrl.render_app_shell_html();
-    assert!(space_html.contains("Space: dev / #general"));
+    assert!(space_html.contains("id=\"v8-title\"") && space_html.contains("general"));
     assert!(space_html.contains("release-report.txt"));
     assert!(space_html.contains("role=\"tablist\""));
     assert!(space_html.contains("role=\"tabpanel\""));

@@ -143,6 +143,47 @@ pub fn apply_theme_v2_cssom(
     Ok(applied)
 }
 
+/// Clears all `--aiagent-*` Theme v2 CSSOM properties from `document.documentElement.style`
+/// so built-in presets and Safe-Start recovery take effect cleanly without stale overrides.
+#[cfg(target_arch = "wasm32")]
+pub fn clear_theme_v2_cssom(document: &web_sys::Document) -> Result<usize, String> {
+    use wasm_bindgen::{JsCast, JsValue};
+
+    let root = document
+        .document_element()
+        .ok_or_else(|| "document.documentElement unavailable".to_string())?;
+    let style = js_sys::Reflect::get(&root, &JsValue::from_str("style"))
+        .map_err(|_| "failed to access documentElement.style".to_string())?;
+    let len = js_sys::Reflect::get(&style, &JsValue::from_str("length"))
+        .ok()
+        .and_then(|v| v.as_f64())
+        .unwrap_or(0.0) as u32;
+    let item_fn = js_sys::Reflect::get(&style, &JsValue::from_str("item"))
+        .map_err(|_| "failed to access style.item".to_string())?
+        .dyn_into::<js_sys::Function>()
+        .map_err(|_| "style.item is not callable".to_string())?;
+    let remove_prop = js_sys::Reflect::get(&style, &JsValue::from_str("removeProperty"))
+        .map_err(|_| "failed to access style.removeProperty".to_string())?
+        .dyn_into::<js_sys::Function>()
+        .map_err(|_| "style.removeProperty is not callable".to_string())?;
+
+    let mut keys = Vec::new();
+    for idx in 0..len {
+        if let Ok(val) = item_fn.call1(&style, &JsValue::from_f64(f64::from(idx)))
+            && let Some(name) = val.as_string()
+            && name.starts_with("--aiagent-")
+        {
+            keys.push(name);
+        }
+    }
+    let mut removed = 0usize;
+    for k in &keys {
+        let _ = remove_prop.call1(&style, &JsValue::from_str(k));
+        removed += 1;
+    }
+    Ok(removed)
+}
+
 /// Native host-testable CSSOM Theme v2 applicator updating an in-memory property map.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn apply_theme_v2_cssom(
@@ -157,6 +198,14 @@ pub fn apply_theme_v2_cssom(
         previous.insert(k.clone(), v.clone());
     }
     diff
+}
+
+/// Native host-testable helper clearing all `--aiagent-*` CSSOM properties.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn clear_theme_v2_cssom(previous: &mut BTreeMap<String, String>) -> usize {
+    let before = previous.len();
+    previous.retain(|k, _| !k.starts_with("--aiagent-"));
+    before.saturating_sub(previous.len())
 }
 
 // =============================================================================
