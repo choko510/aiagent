@@ -10225,6 +10225,801 @@ pub mod wasm_net {
                     }
                 });
             }
+            let mut is_admin = false;
+            if let Ok(req) = build_workspace_api_request(
+                &origin,
+                HttpMethod::Get,
+                client_transport::routes::ROUTE_ACCOUNT_ME,
+                None,
+                None,
+                None,
+            ) && let Ok((status, Some(val))) = execute_api_json::<serde_json::Value>(&req).await
+                && (200..300).contains(&status)
+            {
+                is_admin = val
+                    .get("isAdmin")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false);
+                with_ctrl(&mut |c| {
+                    if c.state.session.scope.session_epoch == epoch {
+                        apply_account_me_value(&mut c.state.workspace.account, &val);
+                    }
+                });
+            }
+            if let Ok(req) = build_workspace_api_request(
+                &origin,
+                HttpMethod::Get,
+                client_transport::routes::ROUTE_ACCOUNT_SESSIONS,
+                None,
+                None,
+                None,
+            ) && let Ok((status, Some(val))) = execute_api_json::<serde_json::Value>(&req).await
+                && (200..300).contains(&status)
+            {
+                with_ctrl(&mut |c| {
+                    if c.state.session.scope.session_epoch == epoch {
+                        apply_account_sessions_value(&mut c.state.workspace.account, &val);
+                    }
+                });
+            }
+            if is_admin {
+                if let Ok(req) = build_workspace_api_request(
+                    &origin,
+                    HttpMethod::Get,
+                    client_transport::routes::ROUTE_SYSTEM_UPDATE_STATUS,
+                    None,
+                    None,
+                    None,
+                ) && let Ok((status, Some(val))) =
+                    execute_api_json::<serde_json::Value>(&req).await
+                    && (200..300).contains(&status)
+                {
+                    with_ctrl(&mut |c| {
+                        if c.state.session.scope.session_epoch == epoch {
+                            apply_system_update_value(&mut c.state.workspace.system_update, &val);
+                        }
+                    });
+                }
+                if let Ok(req) = build_workspace_api_request(
+                    &origin,
+                    HttpMethod::Get,
+                    client_transport::routes::ROUTE_ADMIN_USERS,
+                    None,
+                    None,
+                    None,
+                ) && let Ok((status, Some(val))) =
+                    execute_api_json::<serde_json::Value>(&req).await
+                    && (200..300).contains(&status)
+                {
+                    with_ctrl(&mut |c| {
+                        if c.state.session.scope.session_epoch == epoch {
+                            apply_admin_users_value(&mut c.state.workspace.admin_users, &val);
+                        }
+                    });
+                }
+            }
+            patch_ui();
+        });
+    }
+
+    fn apply_account_me_value(acc: &mut client_core::AccountProfileState, val: &serde_json::Value) {
+        acc.loaded = true;
+        acc.user_id = val
+            .get("userId")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_owned();
+        acc.username = val
+            .get("username")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_owned();
+        acc.display_name = val
+            .get("displayName")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_owned();
+        acc.role_code = val
+            .get("roleCode")
+            .and_then(|v| v.as_str())
+            .unwrap_or("member")
+            .to_owned();
+        acc.is_admin = val
+            .get("isAdmin")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+        acc.has_password = val
+            .get("hasPassword")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+        acc.must_change_password = val
+            .get("mustChangePassword")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+    }
+
+    fn apply_account_sessions_value(
+        acc: &mut client_core::AccountProfileState,
+        val: &serde_json::Value,
+    ) {
+        let mut out = Vec::new();
+        if let Some(arr) = val.get("sessions").and_then(|v| v.as_array()) {
+            for item in arr {
+                out.push(client_core::AccountSessionSummary {
+                    session_id: item
+                        .get("sessionId")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .to_owned(),
+                    created_at: item
+                        .get("createdAt")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .to_owned(),
+                    expires_at: item
+                        .get("expiresAt")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .to_owned(),
+                    current: item
+                        .get("current")
+                        .and_then(|v| v.as_bool())
+                        .unwrap_or(false),
+                });
+            }
+        }
+        acc.sessions = out;
+    }
+
+    fn apply_admin_users_value(au: &mut client_core::AdminUsersState, val: &serde_json::Value) {
+        au.loaded = true;
+        let mut out = Vec::new();
+        if let Some(arr) = val.get("users").and_then(|v| v.as_array()) {
+            for item in arr {
+                out.push(client_core::AdminUserEntry {
+                    user_id: item
+                        .get("userId")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .to_owned(),
+                    workspace_id: item
+                        .get("workspaceId")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .to_owned(),
+                    role_code: item
+                        .get("roleCode")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("member")
+                        .to_owned(),
+                    username: item
+                        .get("username")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .to_owned(),
+                    display_name: item
+                        .get("displayName")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .to_owned(),
+                    has_password: item
+                        .get("hasPassword")
+                        .and_then(|v| v.as_bool())
+                        .unwrap_or(false),
+                    must_change_password: item
+                        .get("mustChangePassword")
+                        .and_then(|v| v.as_bool())
+                        .unwrap_or(false),
+                    disabled: item
+                        .get("disabled")
+                        .and_then(|v| v.as_bool())
+                        .unwrap_or(false),
+                    is_self: item
+                        .get("isSelf")
+                        .and_then(|v| v.as_bool())
+                        .unwrap_or(false),
+                    created_at: item
+                        .get("createdAt")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .to_owned(),
+                });
+            }
+        }
+        au.users = out;
+    }
+
+    fn apply_system_update_value(su: &mut client_core::SystemUpdateState, val: &serde_json::Value) {
+        su.loaded = true;
+        su.host_ready = val
+            .get("hostReady")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+        su.state = val
+            .get("state")
+            .and_then(|v| v.as_str())
+            .unwrap_or("idle")
+            .to_owned();
+        su.step = val
+            .get("step")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_owned();
+        su.target_tag = val
+            .get("targetTag")
+            .and_then(|v| v.as_str())
+            .unwrap_or("latest")
+            .to_owned();
+        su.current_image_id = val
+            .get("currentImageId")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_owned();
+        su.latest_digest = val
+            .get("latestDigest")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_owned();
+        su.update_available = val.get("updateAvailable").and_then(|v| v.as_bool());
+        su.message = val
+            .get("message")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_owned();
+        su.backup_file = val
+            .get("backupFile")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_owned();
+        su.setup_command = val
+            .get("setupCommand")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_owned();
+        su.updated_at = val
+            .get("updatedAt")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_owned();
+    }
+
+    pub fn spawn_system_update_action(
+        action: String,
+        with_ctrl: ControllerAccessor,
+        patch_ui: fn(),
+    ) {
+        spawn_local(async move {
+            let Ok(origin) = app_origin() else {
+                return;
+            };
+            let mut csrf: Option<String> = None;
+            with_ctrl(&mut |c| {
+                csrf = c
+                    .state
+                    .session
+                    .csrf_token
+                    .as_ref()
+                    .map(|s| s.expose().to_owned());
+                c.state.workspace.system_update.busy = true;
+            });
+            patch_ui();
+
+            let route = if action == "apply" {
+                client_transport::routes::ROUTE_SYSTEM_UPDATE_APPLY
+            } else {
+                client_transport::routes::ROUTE_SYSTEM_UPDATE_CHECK
+            };
+            let ok_trigger = if let Ok(req) = build_workspace_api_request(
+                &origin,
+                HttpMethod::Post,
+                route,
+                csrf.as_deref(),
+                None,
+                Some("{}".to_owned()),
+            ) {
+                match execute_api_json::<serde_json::Value>(&req).await {
+                    Ok((status, Some(val))) if (200..300).contains(&status) => {
+                        with_ctrl(&mut |c| {
+                            apply_system_update_value(&mut c.state.workspace.system_update, &val);
+                        });
+                        patch_ui();
+                        true
+                    }
+                    Ok((status, val)) => {
+                        let detail = val
+                            .as_ref()
+                            .and_then(|v| v.get("detail"))
+                            .map(|v| v.to_string())
+                            .unwrap_or_else(|| format!("HTTP {status}"));
+                        with_ctrl(&mut |c| {
+                            c.state.workspace.system_update.message =
+                                format!("更新リクエスト失敗: {detail}");
+                            c.state.workspace.system_update.busy = false;
+                        });
+                        patch_ui();
+                        false
+                    }
+                    Err(e) => {
+                        with_ctrl(&mut |c| {
+                            c.state.workspace.system_update.message = format!("通信エラー: {e}");
+                            c.state.workspace.system_update.busy = false;
+                        });
+                        patch_ui();
+                        false
+                    }
+                }
+            } else {
+                false
+            };
+
+            if !ok_trigger {
+                return;
+            }
+
+            let max_polls: u32 = if action == "apply" { 45 } else { 15 };
+            let sleep_ms: i32 = if action == "apply" { 3000 } else { 2000 };
+            for _ in 0..max_polls {
+                gloo_sleep_ms(sleep_ms).await;
+                if let Ok(req) = build_workspace_api_request(
+                    &origin,
+                    HttpMethod::Get,
+                    client_transport::routes::ROUTE_SYSTEM_UPDATE_STATUS,
+                    None,
+                    None,
+                    None,
+                ) {
+                    match execute_api_json::<serde_json::Value>(&req).await {
+                        Ok((status, Some(val))) if (200..300).contains(&status) => {
+                            let mut finished = false;
+                            with_ctrl(&mut |c| {
+                                apply_system_update_value(
+                                    &mut c.state.workspace.system_update,
+                                    &val,
+                                );
+                                let st = c.state.workspace.system_update.state.as_str();
+                                if st != "checking" && st != "updating" {
+                                    c.state.workspace.system_update.busy = false;
+                                    finished = true;
+                                }
+                            });
+                            patch_ui();
+                            if finished {
+                                return;
+                            }
+                        }
+                        _ if action == "apply" => {
+                            with_ctrl(&mut |c| {
+                                c.state.workspace.system_update.state = "updating".to_owned();
+                                c.state.workspace.system_update.message =
+                                    "サーバー再起動中です。復帰を待機しています...".to_owned();
+                            });
+                            patch_ui();
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            with_ctrl(&mut |c| {
+                c.state.workspace.system_update.busy = false;
+            });
+            patch_ui();
+        });
+    }
+
+    pub fn spawn_account_save_profile(
+        display_name: String,
+        with_ctrl: ControllerAccessor,
+        patch_ui: fn(),
+    ) {
+        spawn_local(async move {
+            let Ok(origin) = app_origin() else {
+                return;
+            };
+            let mut csrf: Option<String> = None;
+            with_ctrl(&mut |c| {
+                csrf = c
+                    .state
+                    .session
+                    .csrf_token
+                    .as_ref()
+                    .map(|s| s.expose().to_owned());
+                c.state.workspace.account.busy = true;
+            });
+            patch_ui();
+            let body = serde_json::json!({ "displayName": display_name }).to_string();
+            if let Ok(req) = build_workspace_api_request(
+                &origin,
+                HttpMethod::Patch,
+                client_transport::routes::ROUTE_ACCOUNT_PROFILE,
+                csrf.as_deref(),
+                None,
+                Some(body),
+            ) {
+                match execute_api_json::<serde_json::Value>(&req).await {
+                    Ok((status, Some(val))) if (200..300).contains(&status) => {
+                        let saved = val
+                            .get("displayName")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("")
+                            .to_owned();
+                        with_ctrl(&mut |c| {
+                            c.state.workspace.account.display_name = saved.clone();
+                            c.state.workspace.account.feedback =
+                                Some("表示名を保存しました。".to_owned());
+                            c.state.workspace.account.feedback_is_error = false;
+                            c.state.workspace.account.busy = false;
+                        });
+                    }
+                    Ok((status, _)) => {
+                        with_ctrl(&mut |c| {
+                            c.state.workspace.account.feedback =
+                                Some(format!("表示名の保存に失敗しました (HTTP {status})"));
+                            c.state.workspace.account.feedback_is_error = true;
+                            c.state.workspace.account.busy = false;
+                        });
+                    }
+                    Err(e) => {
+                        with_ctrl(&mut |c| {
+                            c.state.workspace.account.feedback = Some(format!("通信エラー: {e}"));
+                            c.state.workspace.account.feedback_is_error = true;
+                            c.state.workspace.account.busy = false;
+                        });
+                    }
+                }
+            }
+            patch_ui();
+        });
+    }
+
+    pub fn spawn_account_change_password(
+        current_pw: String,
+        new_pw: String,
+        with_ctrl: ControllerAccessor,
+        patch_ui: fn(),
+    ) {
+        spawn_local(async move {
+            let Ok(origin) = app_origin() else {
+                return;
+            };
+            let mut csrf: Option<String> = None;
+            with_ctrl(&mut |c| {
+                csrf = c
+                    .state
+                    .session
+                    .csrf_token
+                    .as_ref()
+                    .map(|s| s.expose().to_owned());
+                c.state.workspace.account.busy = true;
+            });
+            patch_ui();
+            let body = serde_json::json!({
+                "currentPassword": current_pw,
+                "newPassword": new_pw,
+            })
+            .to_string();
+            if let Ok(req) = build_workspace_api_request(
+                &origin,
+                HttpMethod::Post,
+                client_transport::routes::ROUTE_ACCOUNT_PASSWORD,
+                csrf.as_deref(),
+                None,
+                Some(body),
+            ) {
+                match execute_api_json::<serde_json::Value>(&req).await {
+                    Ok((status, _)) if (200..300).contains(&status) => {
+                        with_ctrl(&mut |c| {
+                            c.state.workspace.account.must_change_password = false;
+                            c.state.workspace.account.feedback = Some(
+                                "パスワードを変更しました（他端末のセッションはログアウト済み）。"
+                                    .to_owned(),
+                            );
+                            c.state.workspace.account.feedback_is_error = false;
+                            c.state.workspace.account.busy = false;
+                        });
+                        spawn_refresh_workspace_settings(with_ctrl, patch_ui);
+                    }
+                    Ok((status, _)) => {
+                        with_ctrl(&mut |c| {
+                            c.state.workspace.account.feedback = Some(format!(
+                                "パスワード変更に失敗しました (HTTP {status}。現在のパスワードと 8 文字以上の条件を確認してください)"
+                            ));
+                            c.state.workspace.account.feedback_is_error = true;
+                            c.state.workspace.account.busy = false;
+                        });
+                    }
+                    Err(e) => {
+                        with_ctrl(&mut |c| {
+                            c.state.workspace.account.feedback = Some(format!("通信エラー: {e}"));
+                            c.state.workspace.account.feedback_is_error = true;
+                            c.state.workspace.account.busy = false;
+                        });
+                    }
+                }
+            }
+            patch_ui();
+        });
+    }
+
+    pub fn spawn_account_revoke_session(
+        session_id: String,
+        with_ctrl: ControllerAccessor,
+        patch_ui: fn(),
+    ) {
+        spawn_local(async move {
+            let Ok(origin) = app_origin() else {
+                return;
+            };
+            let mut csrf: Option<String> = None;
+            with_ctrl(&mut |c| {
+                csrf = c
+                    .state
+                    .session
+                    .csrf_token
+                    .as_ref()
+                    .map(|s| s.expose().to_owned());
+                c.state.workspace.account.busy = true;
+            });
+            patch_ui();
+            let route = client_transport::routes::account_session_item(&session_id);
+            if let Ok(req) = build_workspace_api_request(
+                &origin,
+                HttpMethod::Delete,
+                &route,
+                csrf.as_deref(),
+                None,
+                None,
+            ) {
+                match execute_api_json::<serde_json::Value>(&req).await {
+                    Ok((status, _)) if (200..300).contains(&status) => {
+                        with_ctrl(&mut |c| {
+                            c.state.workspace.account.feedback =
+                                Some("セッションをログアウトしました。".to_owned());
+                            c.state.workspace.account.feedback_is_error = false;
+                            c.state.workspace.account.busy = false;
+                        });
+                        spawn_refresh_workspace_settings(with_ctrl, patch_ui);
+                    }
+                    Ok((status, _)) => {
+                        with_ctrl(&mut |c| {
+                            c.state.workspace.account.feedback =
+                                Some(format!("セッション失効に失敗しました (HTTP {status})"));
+                            c.state.workspace.account.feedback_is_error = true;
+                            c.state.workspace.account.busy = false;
+                        });
+                    }
+                    Err(e) => {
+                        with_ctrl(&mut |c| {
+                            c.state.workspace.account.feedback = Some(format!("通信エラー: {e}"));
+                            c.state.workspace.account.feedback_is_error = true;
+                            c.state.workspace.account.busy = false;
+                        });
+                    }
+                }
+            }
+            patch_ui();
+        });
+    }
+
+    pub fn spawn_admin_create_user(
+        username: String,
+        display_name: String,
+        role_code: String,
+        with_ctrl: ControllerAccessor,
+        patch_ui: fn(),
+    ) {
+        spawn_local(async move {
+            let Ok(origin) = app_origin() else {
+                return;
+            };
+            let mut csrf: Option<String> = None;
+            with_ctrl(&mut |c| {
+                csrf = c
+                    .state
+                    .session
+                    .csrf_token
+                    .as_ref()
+                    .map(|s| s.expose().to_owned());
+                c.state.workspace.admin_users.busy = true;
+            });
+            patch_ui();
+            let body = serde_json::json!({
+                "username": username,
+                "displayName": if display_name.trim().is_empty() { serde_json::Value::Null } else { serde_json::Value::String(display_name) },
+                "roleCode": role_code,
+                "mustChangePassword": true,
+            })
+            .to_string();
+            if let Ok(req) = build_workspace_api_request(
+                &origin,
+                HttpMethod::Post,
+                client_transport::routes::ROUTE_ADMIN_USERS,
+                csrf.as_deref(),
+                None,
+                Some(body),
+            ) {
+                match execute_api_json::<serde_json::Value>(&req).await {
+                    Ok((status, Some(val))) if (200..300).contains(&status) => {
+                        let created_u = val
+                            .get("username")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("")
+                            .to_owned();
+                        let temp_pw = val
+                            .get("temporaryPassword")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("")
+                            .to_owned();
+                        with_ctrl(&mut |c| {
+                            c.state.workspace.admin_users.last_temp_username =
+                                Some(created_u.clone());
+                            c.state.workspace.admin_users.last_temp_password =
+                                Some(temp_pw.clone());
+                            c.state.workspace.admin_users.feedback =
+                                Some("新規ユーザーを作成しました。".to_owned());
+                            c.state.workspace.admin_users.feedback_is_error = false;
+                            c.state.workspace.admin_users.busy = false;
+                        });
+                        spawn_refresh_workspace_settings(with_ctrl, patch_ui);
+                    }
+                    Ok((status, _)) => {
+                        with_ctrl(&mut |c| {
+                            c.state.workspace.admin_users.feedback =
+                                Some(format!("ユーザー作成に失敗しました (HTTP {status})"));
+                            c.state.workspace.admin_users.feedback_is_error = true;
+                            c.state.workspace.admin_users.busy = false;
+                        });
+                    }
+                    Err(e) => {
+                        with_ctrl(&mut |c| {
+                            c.state.workspace.admin_users.feedback =
+                                Some(format!("通信エラー: {e}"));
+                            c.state.workspace.admin_users.feedback_is_error = true;
+                            c.state.workspace.admin_users.busy = false;
+                        });
+                    }
+                }
+            }
+            patch_ui();
+        });
+    }
+
+    pub fn spawn_admin_update_user(
+        user_id: String,
+        role_code: Option<String>,
+        disabled: Option<bool>,
+        with_ctrl: ControllerAccessor,
+        patch_ui: fn(),
+    ) {
+        spawn_local(async move {
+            let Ok(origin) = app_origin() else {
+                return;
+            };
+            let mut csrf: Option<String> = None;
+            with_ctrl(&mut |c| {
+                csrf = c
+                    .state
+                    .session
+                    .csrf_token
+                    .as_ref()
+                    .map(|s| s.expose().to_owned());
+                c.state.workspace.admin_users.busy = true;
+            });
+            patch_ui();
+            let mut obj = serde_json::Map::new();
+            if let Some(r) = role_code {
+                obj.insert("roleCode".to_owned(), serde_json::Value::String(r));
+            }
+            if let Some(d) = disabled {
+                obj.insert("disabled".to_owned(), serde_json::Value::Bool(d));
+            }
+            let route = client_transport::routes::admin_user_item(&user_id);
+            if let Ok(req) = build_workspace_api_request(
+                &origin,
+                HttpMethod::Patch,
+                &route,
+                csrf.as_deref(),
+                None,
+                Some(serde_json::Value::Object(obj).to_string()),
+            ) {
+                match execute_api_json::<serde_json::Value>(&req).await {
+                    Ok((status, _)) if (200..300).contains(&status) => {
+                        with_ctrl(&mut |c| {
+                            c.state.workspace.admin_users.feedback =
+                                Some("ユーザー設定を更新しました。".to_owned());
+                            c.state.workspace.admin_users.feedback_is_error = false;
+                            c.state.workspace.admin_users.busy = false;
+                        });
+                        spawn_refresh_workspace_settings(with_ctrl, patch_ui);
+                    }
+                    Ok((status, _)) => {
+                        with_ctrl(&mut |c| {
+                            c.state.workspace.admin_users.feedback = Some(format!(
+                                "更新に失敗しました (HTTP {status}。最後の管理者は降格・無効化できません)"
+                            ));
+                            c.state.workspace.admin_users.feedback_is_error = true;
+                            c.state.workspace.admin_users.busy = false;
+                        });
+                    }
+                    Err(e) => {
+                        with_ctrl(&mut |c| {
+                            c.state.workspace.admin_users.feedback =
+                                Some(format!("通信エラー: {e}"));
+                            c.state.workspace.admin_users.feedback_is_error = true;
+                            c.state.workspace.admin_users.busy = false;
+                        });
+                    }
+                }
+            }
+            patch_ui();
+        });
+    }
+
+    pub fn spawn_admin_reset_password(
+        user_id: String,
+        username: String,
+        with_ctrl: ControllerAccessor,
+        patch_ui: fn(),
+    ) {
+        spawn_local(async move {
+            let Ok(origin) = app_origin() else {
+                return;
+            };
+            let mut csrf: Option<String> = None;
+            with_ctrl(&mut |c| {
+                csrf = c
+                    .state
+                    .session
+                    .csrf_token
+                    .as_ref()
+                    .map(|s| s.expose().to_owned());
+                c.state.workspace.admin_users.busy = true;
+            });
+            patch_ui();
+            let route = client_transport::routes::admin_user_reset_password(&user_id);
+            if let Ok(req) = build_workspace_api_request(
+                &origin,
+                HttpMethod::Post,
+                &route,
+                csrf.as_deref(),
+                None,
+                Some("{}".to_owned()),
+            ) {
+                match execute_api_json::<serde_json::Value>(&req).await {
+                    Ok((status, Some(val))) if (200..300).contains(&status) => {
+                        let temp_pw = val
+                            .get("temporaryPassword")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("")
+                            .to_owned();
+                        with_ctrl(&mut |c| {
+                            c.state.workspace.admin_users.last_temp_username =
+                                Some(username.clone());
+                            c.state.workspace.admin_users.last_temp_password =
+                                Some(temp_pw.clone());
+                            c.state.workspace.admin_users.feedback =
+                                Some("仮パスワードを再発行しました。".to_owned());
+                            c.state.workspace.admin_users.feedback_is_error = false;
+                            c.state.workspace.admin_users.busy = false;
+                        });
+                    }
+                    Ok((status, _)) => {
+                        with_ctrl(&mut |c| {
+                            c.state.workspace.admin_users.feedback =
+                                Some(format!("パスワードリセットに失敗しました (HTTP {status})"));
+                            c.state.workspace.admin_users.feedback_is_error = true;
+                            c.state.workspace.admin_users.busy = false;
+                        });
+                    }
+                    Err(e) => {
+                        with_ctrl(&mut |c| {
+                            c.state.workspace.admin_users.feedback =
+                                Some(format!("通信エラー: {e}"));
+                            c.state.workspace.admin_users.feedback_is_error = true;
+                            c.state.workspace.admin_users.busy = false;
+                        });
+                    }
+                }
+            }
             patch_ui();
         });
     }

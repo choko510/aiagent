@@ -39,12 +39,12 @@ pub use v2::{
     MAX_GLOBAL_EXPANDED_NODES, MAX_KV_KEYS_PER_EXT, MAX_KV_STORAGE_BYTES_PER_EXT,
     MAX_KV_VALUE_BYTES, MAX_NODES_V2, ManifestEventsV2, ManifestV2, MessageExtensionScopeKey,
     ProvenanceV2, RESERVED_PREFIXES, RepeatSpecV2, ResourceBudgetV2, SCHEMA_VERSION_V1,
-    SCHEMA_VERSION_V2, SETTINGS_SECTION_AI_CONNECTIONS, SETTINGS_SECTION_AI_MODELS,
-    SETTINGS_SECTION_GENERAL, SETTINGS_SECTION_PRIVACY, SettingsSectionId, SlotId, SlotKind,
-    SurfaceV1, SurfaceV2, UiActionV2, UiNodeV2, classify_slot_id, has_reserved_prefix,
-    is_valid_capability_id_v2, upgrade_v1_to_v2, validate_manifest_v2, validate_manifest_v2_raw,
-    validate_manifest_v2_str, validate_surface_v2, validate_surface_v2_raw,
-    validate_surface_v2_str,
+    SCHEMA_VERSION_V2, SETTINGS_SECTION_ACCOUNT, SETTINGS_SECTION_AI_CONNECTIONS,
+    SETTINGS_SECTION_AI_MODELS, SETTINGS_SECTION_GENERAL, SETTINGS_SECTION_PRIVACY,
+    SETTINGS_SECTION_USERS, SettingsSectionId, SlotId, SlotKind, SurfaceV1, SurfaceV2, UiActionV2,
+    UiNodeV2, classify_slot_id, has_reserved_prefix, is_valid_capability_id_v2, upgrade_v1_to_v2,
+    validate_manifest_v2, validate_manifest_v2_raw, validate_manifest_v2_str, validate_surface_v2,
+    validate_surface_v2_raw, validate_surface_v2_str,
 };
 pub use validator::{
     contains_external_url, contrast_ratio, has_unsafe_control_char, is_hex_color,

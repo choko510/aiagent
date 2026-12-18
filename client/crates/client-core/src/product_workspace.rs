@@ -150,6 +150,82 @@ pub struct SystemStatusSnapshot {
     pub loaded: bool,
 }
 
+/// Self-service session entry from `GET /v1/account/sessions`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AccountSessionSummary {
+    pub session_id: String,
+    pub created_at: String,
+    pub expires_at: String,
+    pub current: bool,
+}
+
+/// Self-service account state (`GET /v1/account/me`, sessions, profile/password feedback).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AccountProfileState {
+    pub loaded: bool,
+    pub user_id: String,
+    pub username: String,
+    pub display_name: String,
+    pub role_code: String,
+    pub is_admin: bool,
+    pub has_password: bool,
+    pub must_change_password: bool,
+    pub sessions: Vec<AccountSessionSummary>,
+    pub feedback: Option<String>,
+    pub feedback_is_error: bool,
+    pub busy: bool,
+}
+
+/// Admin user row from `GET /v1/admin/users`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AdminUserEntry {
+    pub user_id: String,
+    pub workspace_id: String,
+    pub role_code: String,
+    pub username: String,
+    pub display_name: String,
+    pub has_password: bool,
+    pub must_change_password: bool,
+    pub disabled: bool,
+    pub is_self: bool,
+    pub created_at: String,
+}
+
+/// Admin user management UI state (`Settings -> Users`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AdminUsersState {
+    pub loaded: bool,
+    pub users: Vec<AdminUserEntry>,
+    pub last_temp_username: Option<String>,
+    pub last_temp_password: Option<String>,
+    pub feedback: Option<String>,
+    pub feedback_is_error: bool,
+    pub busy: bool,
+}
+
+/// Host-triggered Quickstart server updater state (`GET /v1/system/update/status`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SystemUpdateState {
+    pub loaded: bool,
+    pub host_ready: bool,
+    pub state: String,
+    pub step: String,
+    pub target_tag: String,
+    pub current_image_id: String,
+    pub latest_digest: String,
+    pub update_available: Option<bool>,
+    pub message: String,
+    pub backup_file: String,
+    pub setup_command: String,
+    pub updated_at: String,
+    pub busy: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CapabilityBadge {
@@ -1709,6 +1785,9 @@ pub struct ProductWorkspaceState {
     pub loading_section: Option<String>,
     pub pending_confirmation: Option<PendingWorkspaceConfirmation>,
     pub system_status: SystemStatusSnapshot,
+    pub system_update: SystemUpdateState,
+    pub account: AccountProfileState,
+    pub admin_users: AdminUsersState,
     pub capabilities: Vec<CapabilityBadge>,
     // Console: Tasks & Approvals
     pub console_tasks: Vec<ConsoleTaskSummary>,
