@@ -299,6 +299,37 @@ a:focus-visible {
   color: var(--danger);
 }
 
+.v8-login-mode-switch {
+  margin-top: 12px;
+  text-align: center;
+}
+
+.v8-btn-link {
+  background: none;
+  border: none;
+  padding: 4px 6px;
+  color: var(--muted);
+  font: inherit;
+  font-size: 12px;
+  text-decoration: underline;
+  cursor: pointer;
+}
+
+.v8-btn-link:hover {
+  color: var(--fg);
+}
+
+.v8-btn-link:focus-visible {
+  outline: 2px solid var(--protected-focus-ring);
+  outline-offset: 2px;
+  border-radius: 4px;
+}
+
+.v8-btn-link:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
 .v8-login-submit {
   width: 100%;
   padding: 10px 16px;

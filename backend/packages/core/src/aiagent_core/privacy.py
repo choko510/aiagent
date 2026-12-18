@@ -561,9 +561,10 @@ PRIVACY_DATA_INVENTORY: tuple[PrivacyStoreDescriptor, ...] = (
             "agent.browser_takeover_input_receipts",
             "agent.learned_browser_actions",
             "agent.web_sessions",
+            "agent.user_password_credentials",
         ),
         secret_redaction_rule="omit_cookies_csrf_and_session_hashes",  # noqa: S106
-        description="Browser automation sessions, learned browser actions, and web session metadata (session tokens scrubbed).",
+        description="Browser automation sessions, learned browser actions, web session metadata, and password login metadata (session tokens and password hashes scrubbed).",
     ),
     PrivacyStoreDescriptor(
         store_id="pg_event_subscriptions_and_watches",

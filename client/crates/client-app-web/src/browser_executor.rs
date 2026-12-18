@@ -291,6 +291,121 @@ pub fn build_auth_session_login(
     })
 }
 
+/// Response DTO for `GET /v1/auth/setup-status`.
+#[derive(Debug, Clone, PartialEq, Eq, Default, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AuthSetupStatusDto {
+    #[serde(default)]
+    pub needs_setup: bool,
+    #[serde(default)]
+    pub password_auth_enabled: bool,
+}
+
+/// Request DTO for `POST /v1/auth/setup` and `POST /v1/auth/password-login`.
+#[derive(Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PasswordAuthRequestDto {
+    pub username: String,
+    pub password: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ttl_seconds: Option<u64>,
+}
+
+impl std::fmt::Debug for PasswordAuthRequestDto {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PasswordAuthRequestDto")
+            .field("username", &self.username)
+            .field("password", &"<redacted>")
+            .field("ttl_seconds", &self.ttl_seconds)
+            .finish()
+    }
+}
+
+/// Builds a same-origin `GET /v1/auth/setup-status` probe request.
+pub fn build_auth_setup_status_get(app_origin: &str) -> Result<WebApiRequest, BrowserAdapterError> {
+    let plan = build_same_origin_fetch_plan(
+        app_origin,
+        routes::ROUTE_AUTH_SETUP_STATUS,
+        HttpMethod::Get,
+        None,
+    )?;
+    Ok(WebApiRequest::from_plan(plan, None))
+}
+
+fn build_password_auth_post(
+    app_origin: &str,
+    route: &str,
+    username: &str,
+    password: &str,
+    ttl_seconds: Option<u64>,
+    existing_csrf: Option<&str>,
+) -> Result<WebApiRequest, BrowserAdapterError> {
+    let trimmed_user = username.trim();
+    if trimmed_user.is_empty() || password.is_empty() {
+        return Err(BrowserAdapterError::InvalidHeaderValue(
+            "username and password must not be empty".to_owned(),
+        ));
+    }
+    let mut plan = if let Some(csrf) = existing_csrf.filter(|s| !s.trim().is_empty()) {
+        build_same_origin_fetch_plan(app_origin, route, HttpMethod::Post, Some(csrf))?
+    } else {
+        let mut p = build_same_origin_fetch_plan(app_origin, route, HttpMethod::Get, None)?;
+        p.method = HttpMethod::Post;
+        p.headers
+            .insert("Content-Type".to_owned(), "application/json".to_owned());
+        p
+    };
+    plan.headers
+        .insert("Content-Type".to_owned(), "application/json".to_owned());
+    let body = serde_json::to_string(&PasswordAuthRequestDto {
+        username: trimmed_user.to_owned(),
+        password: password.to_owned(),
+        ttl_seconds,
+    })
+    .map_err(|e| BrowserAdapterError::InvalidHeaderValue(e.to_string()))?;
+    Ok(WebApiRequest {
+        plan,
+        body_json: Some(body),
+        allow_missing_csrf_for_login: true,
+    })
+}
+
+/// Builds a same-origin `POST /v1/auth/setup` initial administrator creation request.
+pub fn build_auth_initial_setup(
+    app_origin: &str,
+    username: &str,
+    password: &str,
+    ttl_seconds: Option<u64>,
+    existing_csrf: Option<&str>,
+) -> Result<WebApiRequest, BrowserAdapterError> {
+    build_password_auth_post(
+        app_origin,
+        routes::ROUTE_AUTH_SETUP,
+        username,
+        password,
+        ttl_seconds,
+        existing_csrf,
+    )
+}
+
+/// Builds a same-origin `POST /v1/auth/password-login` username/password login request.
+pub fn build_auth_password_login(
+    app_origin: &str,
+    username: &str,
+    password: &str,
+    ttl_seconds: Option<u64>,
+    existing_csrf: Option<&str>,
+) -> Result<WebApiRequest, BrowserAdapterError> {
+    build_password_auth_post(
+        app_origin,
+        routes::ROUTE_AUTH_PASSWORD_LOGIN,
+        username,
+        password,
+        ttl_seconds,
+        existing_csrf,
+    )
+}
+
 /// Builds a same-origin `DELETE /v1/auth/session` logout request (requires `X-CSRF-Token`).
 pub fn build_auth_session_logout(
     app_origin: &str,
@@ -4849,23 +4964,69 @@ pub mod wasm_net {
                     }
                 }
                 Ok(_) => {
+                    let setup_status = match build_auth_setup_status_get(&origin) {
+                        Ok(sreq) => match execute_api_json::<AuthSetupStatusDto>(&sreq).await {
+                            Ok((200, Some(s))) => Some(s),
+                            _ => None,
+                        },
+                        Err(_) => None,
+                    };
+                    let mut updated = false;
                     with_ctrl(&mut |c| {
+                        if c.state.session.status == AuthStatus::Authenticated || c.login_busy {
+                            return;
+                        }
+                        updated = true;
                         c.state.session.status = AuthStatus::Unauthenticated;
-                        c.login_status_message =
-                            "未認証です。アクセストークンを入力してログインしてください。"
-                                .to_owned();
+                        if let Some(st) = &setup_status {
+                            c.needs_initial_setup = st.needs_setup;
+                            c.password_auth_enabled = st.password_auth_enabled;
+                            if !c.login_mode_user_selected {
+                                if st.needs_setup {
+                                    c.login_mode = crate::LoginViewMode::Setup;
+                                    c.login_status_message =
+                                        "初回セットアップ: 管理者ユーザー名とパスワードを作成してください。"
+                                            .to_owned();
+                                } else if st.password_auth_enabled {
+                                    c.login_mode = crate::LoginViewMode::Password;
+                                    c.login_status_message =
+                                        "ユーザー名とパスワードを入力してログインしてください。"
+                                            .to_owned();
+                                } else {
+                                    c.login_mode = crate::LoginViewMode::Token;
+                                    c.login_status_message =
+                                        "未認証です。アクセストークンを入力してログインしてください。"
+                                            .to_owned();
+                                }
+                            }
+                        } else if !c.login_mode_user_selected {
+                            c.login_status_message =
+                                "未認証です。アクセストークンを入力してログインしてください。"
+                                    .to_owned();
+                        }
                     });
-                    patch_ui();
+                    if updated {
+                        patch_ui();
+                    }
                 }
                 Err(err) => {
+                    let mut updated = false;
                     with_ctrl(&mut |c| {
+                        if c.state.session.status == AuthStatus::Authenticated || c.login_busy {
+                            return;
+                        }
+                        updated = true;
                         c.state.session.status = AuthStatus::Unauthenticated;
-                        c.login_status_message =
-                            "セッション確認に失敗しました。トークンでログインしてください。"
-                                .to_owned();
+                        if !c.login_mode_user_selected {
+                            c.login_status_message =
+                                "セッション確認に失敗しました。トークンでログインしてください。"
+                                    .to_owned();
+                        }
                         c.login_error = Some(err.clone());
                     });
-                    patch_ui();
+                    if updated {
+                        patch_ui();
+                    }
                 }
             }
         });
@@ -4933,6 +5094,204 @@ pub mod wasm_net {
         });
     }
 
+    /// Executes `POST /v1/auth/setup` to provision the initial admin user and establish a Web session.
+    pub fn spawn_initial_setup(
+        username: String,
+        password: String,
+        with_ctrl: ControllerAccessor,
+        patch_ui: fn(),
+    ) {
+        spawn_local(async move {
+            let Ok(origin) = app_origin() else {
+                return;
+            };
+            let mut existing_csrf = None;
+            with_ctrl(&mut |c| {
+                c.login_busy = true;
+                c.login_error = None;
+                c.login_status_message = "管理者アカウントを作成しています...".to_owned();
+                existing_csrf = c.csrf_token_str().map(str::to_owned);
+            });
+            patch_ui();
+
+            let req = match build_auth_initial_setup(
+                &origin,
+                &username,
+                &password,
+                None,
+                existing_csrf.as_deref(),
+            ) {
+                Ok(r) => r,
+                Err(err) => {
+                    with_ctrl(&mut |c| {
+                        c.login_busy = false;
+                        c.login_error = Some(err.to_string());
+                    });
+                    patch_ui();
+                    return;
+                }
+            };
+
+            match execute_api_json::<AuthSessionDto>(&req).await {
+                Ok((status, Some(dto))) if (200..300).contains(&status) && dto.authenticated => {
+                    let mut epoch = 0;
+                    with_ctrl(&mut |c| {
+                        c.login_busy = false;
+                        c.needs_initial_setup = false;
+                        c.password_auth_enabled = true;
+                        c.login_mode = crate::LoginViewMode::Password;
+                        let _ = apply_auth_session_response(c, &dto);
+                        epoch = c.state.session.scope.session_epoch;
+                    });
+                    restore_unresolved_idempotency_from_storage(with_ctrl);
+                    patch_ui();
+                    fetch_initial_workspace_data(&origin, epoch, with_ctrl, patch_ui).await;
+                }
+                Ok((409, _)) => {
+                    let setup_status = match build_auth_setup_status_get(&origin) {
+                        Ok(sreq) => match execute_api_json::<AuthSetupStatusDto>(&sreq).await {
+                            Ok((200, Some(s))) => Some(s),
+                            _ => None,
+                        },
+                        Err(_) => None,
+                    };
+                    with_ctrl(&mut |c| {
+                        c.login_busy = false;
+                        c.needs_initial_setup = false;
+                        let pw_enabled = setup_status
+                            .as_ref()
+                            .map(|s| s.password_auth_enabled)
+                            .unwrap_or(c.password_auth_enabled);
+                        c.password_auth_enabled = pw_enabled;
+                        c.login_mode = if pw_enabled {
+                            crate::LoginViewMode::Password
+                        } else {
+                            crate::LoginViewMode::Token
+                        };
+                        c.login_error = Some(
+                            "初期セットアップはすでに完了しています。ログインしてください。"
+                                .to_owned(),
+                        );
+                        c.login_status_message = "セットアップ済み".to_owned();
+                    });
+                    patch_ui();
+                }
+                Ok((422, _)) => {
+                    with_ctrl(&mut |c| {
+                        c.login_busy = false;
+                        c.login_error = Some(
+                            "ユーザー名（英数字・._- 2〜64文字）またはパスワード（8文字以上）を確認してください。"
+                                .to_owned(),
+                        );
+                        c.login_status_message = "初回セットアップ".to_owned();
+                    });
+                    patch_ui();
+                }
+                Ok((status, _)) => {
+                    with_ctrl(&mut |c| {
+                        c.login_busy = false;
+                        c.login_error =
+                            Some(format!("セットアップに失敗しました (HTTP {status})。"));
+                        c.login_status_message = "初回セットアップ".to_owned();
+                    });
+                    patch_ui();
+                }
+                Err(err) => {
+                    with_ctrl(&mut |c| {
+                        c.login_busy = false;
+                        c.login_error = Some(format!("通信エラー: {err}"));
+                        c.login_status_message = "初回セットアップ".to_owned();
+                    });
+                    patch_ui();
+                }
+            }
+        });
+    }
+
+    /// Executes `POST /v1/auth/password-login` with username and password, then loads workspace data.
+    pub fn spawn_login_with_password(
+        username: String,
+        password: String,
+        with_ctrl: ControllerAccessor,
+        patch_ui: fn(),
+    ) {
+        spawn_local(async move {
+            let Ok(origin) = app_origin() else {
+                return;
+            };
+            let mut existing_csrf = None;
+            with_ctrl(&mut |c| {
+                c.login_busy = true;
+                c.login_error = None;
+                c.login_status_message = "ログイン中...".to_owned();
+                existing_csrf = c.csrf_token_str().map(str::to_owned);
+            });
+            patch_ui();
+
+            let req = match build_auth_password_login(
+                &origin,
+                &username,
+                &password,
+                None,
+                existing_csrf.as_deref(),
+            ) {
+                Ok(r) => r,
+                Err(err) => {
+                    with_ctrl(&mut |c| {
+                        c.login_busy = false;
+                        c.login_error = Some(err.to_string());
+                    });
+                    patch_ui();
+                    return;
+                }
+            };
+
+            match execute_api_json::<AuthSessionDto>(&req).await {
+                Ok((status, Some(dto))) if (200..300).contains(&status) && dto.authenticated => {
+                    let mut epoch = 0;
+                    with_ctrl(&mut |c| {
+                        c.login_busy = false;
+                        c.password_auth_enabled = true;
+                        let _ = apply_auth_session_response(c, &dto);
+                        epoch = c.state.session.scope.session_epoch;
+                    });
+                    restore_unresolved_idempotency_from_storage(with_ctrl);
+                    patch_ui();
+                    fetch_initial_workspace_data(&origin, epoch, with_ctrl, patch_ui).await;
+                }
+                Ok((429, _)) => {
+                    with_ctrl(&mut |c| {
+                        c.login_busy = false;
+                        c.login_error = Some(
+                            "ログイン試行回数が上限に達しました。しばらく待ってから再度お試しください。"
+                                .to_owned(),
+                        );
+                        c.login_status_message = "ロック中".to_owned();
+                    });
+                    patch_ui();
+                }
+                Ok((status, _)) => {
+                    with_ctrl(&mut |c| {
+                        c.login_busy = false;
+                        c.login_error = Some(format!(
+                            "ログインに失敗しました (HTTP {status})。ユーザー名とパスワードを確認してください。"
+                        ));
+                        c.login_status_message = "未認証".to_owned();
+                    });
+                    patch_ui();
+                }
+                Err(err) => {
+                    with_ctrl(&mut |c| {
+                        c.login_busy = false;
+                        c.login_error = Some(format!("通信エラー: {err}"));
+                        c.login_status_message = "未認証".to_owned();
+                    });
+                    patch_ui();
+                }
+            }
+        });
+    }
+
     /// Executes `DELETE /v1/auth/session` and purges all scoped state, SSE, WS, and Object URLs.
     pub fn spawn_logout_and_purge(with_ctrl: ControllerAccessor, patch_ui: fn()) {
         spawn_local(async move {
@@ -4978,6 +5337,7 @@ pub mod wasm_net {
             with_ctrl(&mut |c| {
                 let _ = c.dispatch(Action::LogoutAndPurge { reason: None });
                 urls_to_revoke = c.purge_ephemeral_ui_state();
+                c.login_mode_user_selected = false;
                 c.login_status_message =
                     "ログアウトしました。再度ログインしてください。".to_owned();
             });
@@ -4987,6 +5347,33 @@ pub mod wasm_net {
             }
             revoke_object_urls(&urls_to_revoke);
             patch_ui();
+            if let Ok(origin) = app_origin()
+                && let Ok(sreq) = build_auth_setup_status_get(&origin)
+                && let Ok((200, Some(st))) = execute_api_json::<AuthSetupStatusDto>(&sreq).await
+            {
+                let mut updated = false;
+                with_ctrl(&mut |c| {
+                    if c.state.session.status == AuthStatus::Authenticated
+                        || c.login_busy
+                        || c.login_mode_user_selected
+                    {
+                        return;
+                    }
+                    updated = true;
+                    c.needs_initial_setup = st.needs_setup;
+                    c.password_auth_enabled = st.password_auth_enabled;
+                    c.login_mode = if st.needs_setup {
+                        crate::LoginViewMode::Setup
+                    } else if st.password_auth_enabled {
+                        crate::LoginViewMode::Password
+                    } else {
+                        crate::LoginViewMode::Token
+                    };
+                });
+                if updated {
+                    patch_ui();
+                }
+            }
         });
     }
 

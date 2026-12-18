@@ -528,10 +528,11 @@
         "agent.browser_takeover_leases",
         "agent.browser_takeover_input_receipts",
         "agent.learned_browser_actions",
-        "agent.web_sessions"
+        "agent.web_sessions",
+        "agent.user_password_credentials"
       ],
       "secret_redaction_rule": "omit_cookies_csrf_and_session_hashes",
-      "description": "Browser automation sessions, learned browser actions, and web session metadata (session tokens scrubbed).",
+      "description": "Browser automation sessions, learned browser actions, web session metadata, and password login metadata (session tokens and password hashes scrubbed).",
       "exportMode": "metadata_redacted",
       "erasureMode": "retain_with_justification",
       "retentionSupported": false,
@@ -543,7 +544,8 @@
         "agent.browser_takeover_leases",
         "agent.browser_takeover_input_receipts",
         "agent.learned_browser_actions",
-        "agent.web_sessions"
+        "agent.web_sessions",
+        "agent.user_password_credentials"
       ]
     },
     {

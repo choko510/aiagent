@@ -292,6 +292,26 @@ pub struct WebAppStatusSnapshot {
 }
 
 /// Host & WASM shared controller for the Spaces V8 Rust/WASM DOM Web App.
+/// Active authentication screen mode shown inside `#v8-login-view`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum LoginViewMode {
+    #[default]
+    Token,
+    Setup,
+    Password,
+}
+
+impl LoginViewMode {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Token => "token",
+            Self::Setup => "setup",
+            Self::Password => "password",
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct WebAppController {
     pub state: AppState,
@@ -308,6 +328,10 @@ pub struct WebAppController {
     pub login_busy: bool,
     pub login_error: Option<String>,
     pub login_status_message: String,
+    pub login_mode: LoginViewMode,
+    pub needs_initial_setup: bool,
+    pub password_auth_enabled: bool,
+    pub login_mode_user_selected: bool,
     pub dom_patches: DomPatchTracker,
     pub event_registry: DelegatedEventRegistry,
     pub available_models: Vec<String>,
@@ -392,6 +416,10 @@ impl WebAppController {
             login_busy: false,
             login_error: None,
             login_status_message: "セッションを確認しています...".to_owned(),
+            login_mode: LoginViewMode::Token,
+            needs_initial_setup: false,
+            password_auth_enabled: false,
+            login_mode_user_selected: false,
             dom_patches: DomPatchTracker::default(),
             event_registry: DelegatedEventRegistry::default(),
             available_models: Vec::new(),
@@ -1181,19 +1209,63 @@ impl WebAppController {
             ""
         };
         let err_text = self.login_error.as_deref().unwrap_or("");
+        let title_text = if self.login_mode == LoginViewMode::Setup {
+            "初回セットアップ"
+        } else {
+            "aiagent"
+        };
+        let setup_hidden = if self.login_mode == LoginViewMode::Setup {
+            ""
+        } else {
+            " hidden"
+        };
+        let pw_hidden = if self.login_mode == LoginViewMode::Password {
+            ""
+        } else {
+            " hidden"
+        };
+        let token_hidden = if self.login_mode == LoginViewMode::Token {
+            ""
+        } else {
+            " hidden"
+        };
+        let switch_label = match self.login_mode {
+            LoginViewMode::Setup | LoginViewMode::Password => "アクセストークンでログイン",
+            LoginViewMode::Token if self.needs_initial_setup => "初回セットアップに戻る",
+            LoginViewMode::Token => "ユーザー名・パスワードでログイン",
+        };
         let ico_spark = icon("spark");
         format!(
             "<section id=\"v8-login-view\" class=\"v8-login-view\" aria-label=\"ログイン\"{hidden_attr}>\
               <div class=\"v8-login-card\">\
                 <div class=\"v8-welcome-logo\">{ico_spark}</div>\
-                <h1 class=\"v8-login-title\">aiagent</h1>\
+                <h1 id=\"v8-login-title\" class=\"v8-login-title\">{title_text}</h1>\
                 <p id=\"v8-login-status\" class=\"v8-login-status\" role=\"status\" aria-live=\"polite\">{}</p>\
-                <form id=\"v8-login-form\" class=\"v8-login-form\" autocomplete=\"off\">\
+                <form id=\"v8-setup-form\" class=\"v8-login-form\"{setup_hidden}>\
+                  <label class=\"v8-login-label\" for=\"v8-setup-username\">ユーザー名</label>\
+                  <input id=\"v8-setup-username\" name=\"username\" type=\"text\" class=\"v8-login-input\" autocomplete=\"username\" placeholder=\"admin (英数字・._- 2〜64文字)\" minlength=\"2\" maxlength=\"64\" pattern=\"[A-Za-z0-9._-]+\" required />\
+                  <label class=\"v8-login-label\" for=\"v8-setup-password\">パスワード</label>\
+                  <input id=\"v8-setup-password\" name=\"password\" type=\"password\" class=\"v8-login-input\" autocomplete=\"new-password\" placeholder=\"8文字以上のパスワード\" minlength=\"8\" maxlength=\"128\" required />\
+                  <label class=\"v8-login-label\" for=\"v8-setup-password-confirm\">パスワード（確認）</label>\
+                  <input id=\"v8-setup-password-confirm\" name=\"passwordConfirm\" type=\"password\" class=\"v8-login-input\" autocomplete=\"new-password\" placeholder=\"もう一度パスワードを入力\" minlength=\"8\" maxlength=\"128\" required />\
+                  <button id=\"btn-setup-submit\" type=\"submit\" class=\"v8-btn-primary v8-login-submit\">管理者アカウントを作成して開始</button>\
+                </form>\
+                <form id=\"v8-password-login-form\" class=\"v8-login-form\"{pw_hidden}>\
+                  <label class=\"v8-login-label\" for=\"v8-login-username\">ユーザー名</label>\
+                  <input id=\"v8-login-username\" name=\"username\" type=\"text\" class=\"v8-login-input\" autocomplete=\"username\" placeholder=\"ユーザー名を入力\" required />\
+                  <label class=\"v8-login-label\" for=\"v8-login-password\">パスワード</label>\
+                  <input id=\"v8-login-password\" name=\"password\" type=\"password\" class=\"v8-login-input\" autocomplete=\"current-password\" placeholder=\"パスワードを入力\" required />\
+                  <button id=\"btn-password-login-submit\" type=\"submit\" class=\"v8-btn-primary v8-login-submit\">ログイン</button>\
+                </form>\
+                <form id=\"v8-login-form\" class=\"v8-login-form\" autocomplete=\"off\"{token_hidden}>\
                   <label class=\"v8-login-label\" for=\"v8-login-token\">アクセストークン</label>\
                   <input id=\"v8-login-token\" name=\"token\" type=\"password\" class=\"v8-login-input\" placeholder=\"認証トークンを入力\" required />\
-                  <p id=\"v8-login-error\" class=\"v8-login-error\" role=\"alert\" aria-live=\"assertive\">{}</p>\
                   <button id=\"btn-login-submit\" type=\"submit\" class=\"v8-btn-primary v8-login-submit\">ログイン</button>\
                 </form>\
+                <p id=\"v8-login-error\" class=\"v8-login-error\" role=\"alert\" aria-live=\"assertive\">{}</p>\
+                <div class=\"v8-login-mode-switch\">\
+                  <button id=\"btn-switch-auth-mode\" type=\"button\" class=\"v8-btn-link\">{switch_label}</button>\
+                </div>\
               </div>\
             </section>",
             escape_html(&self.login_status_message),
@@ -2957,6 +3029,9 @@ impl WebAppController {
             has_approval_badge: !approval_badge_text.is_empty(),
             has_takeover_badge: !takeover_badge_text.is_empty(),
             login_busy: self.login_busy,
+            login_mode: self.login_mode.as_str().to_owned(),
+            needs_initial_setup: self.needs_initial_setup,
+            password_auth_enabled: self.password_auth_enabled,
             new_space_form_open: self.new_space_form_open,
             new_channel_form_open: self.new_channel_form_open,
             v2_confirm_modal_open: self.customization_v2.has_pending_confirmation(),
@@ -3532,6 +3607,28 @@ mod wasm_entry {
                 }
                 set_hidden_by_id(&doc, "v8-login-view", plan.attrs.authenticated);
                 set_hidden_by_id(&doc, "v8-shell-view", !plan.attrs.authenticated);
+                set_hidden_by_id(&doc, "v8-setup-form", plan.attrs.login_mode != "setup");
+                set_hidden_by_id(
+                    &doc,
+                    "v8-password-login-form",
+                    plan.attrs.login_mode != "password",
+                );
+                set_hidden_by_id(&doc, "v8-login-form", plan.attrs.login_mode != "token");
+                if let Some(title_el) = doc.get_element_by_id("v8-login-title") {
+                    title_el.set_text_content(Some(if plan.attrs.login_mode == "setup" {
+                        "初回セットアップ"
+                    } else {
+                        "aiagent"
+                    }));
+                }
+                if let Some(sw_el) = doc.get_element_by_id("btn-switch-auth-mode") {
+                    let label = match plan.attrs.login_mode.as_str() {
+                        "setup" | "password" => "アクセストークンでログイン",
+                        _ if plan.attrs.needs_initial_setup => "初回セットアップに戻る",
+                        _ => "ユーザー名・パスワードでログイン",
+                    };
+                    sw_el.set_text_content(Some(label));
+                }
 
                 set_hidden_by_id(
                     &doc,
@@ -3603,11 +3700,18 @@ mod wasm_entry {
                     "v8-v2-confirm-modal",
                     !plan.attrs.v2_confirm_modal_open,
                 );
-                if let Some(btn) = doc.get_element_by_id("btn-login-submit") {
-                    if plan.attrs.login_busy {
-                        let _ = btn.set_attribute("disabled", "");
-                    } else {
-                        let _ = btn.remove_attribute("disabled");
+                for btn_id in [
+                    "btn-login-submit",
+                    "btn-setup-submit",
+                    "btn-password-login-submit",
+                    "btn-switch-auth-mode",
+                ] {
+                    if let Some(btn) = doc.get_element_by_id(btn_id) {
+                        if plan.attrs.login_busy {
+                            let _ = btn.set_attribute("disabled", "");
+                        } else {
+                            let _ = btn.remove_attribute("disabled");
+                        }
                     }
                 }
             }
@@ -3873,6 +3977,40 @@ mod wasm_entry {
         };
 
         let id = btn.id();
+        if id == "btn-switch-auth-mode" {
+            let mut switched = false;
+            CONTROLLER.with(|c| {
+                let mut ctrl = c.borrow_mut();
+                if ctrl.login_busy {
+                    return;
+                }
+                switched = true;
+                ctrl.login_mode_user_selected = true;
+                ctrl.login_error = None;
+                ctrl.login_mode = match ctrl.login_mode {
+                    LoginViewMode::Setup | LoginViewMode::Password => {
+                        ctrl.login_status_message =
+                            "アクセストークンを入力してログインしてください。".to_owned();
+                        LoginViewMode::Token
+                    }
+                    LoginViewMode::Token if ctrl.needs_initial_setup => {
+                        ctrl.login_status_message =
+                            "初回セットアップ: 管理者ユーザー名とパスワードを作成してください。"
+                                .to_owned();
+                        LoginViewMode::Setup
+                    }
+                    LoginViewMode::Token => {
+                        ctrl.login_status_message =
+                            "ユーザー名とパスワードを入力してログインしてください。".to_owned();
+                        LoginViewMode::Password
+                    }
+                };
+            });
+            if switched {
+                patch_dom();
+            }
+            return;
+        }
         if id == "btn-logout" {
             PENDING_SKILL_ZIP.with(|slot| {
                 *slot.borrow_mut() = None;
@@ -6869,8 +7007,69 @@ mod wasm_entry {
             return;
         }
         let id = target.id();
+        if id == "v8-setup-form" {
+            ev.prevent_default();
+            if CONTROLLER.with(|c| c.borrow().login_busy) {
+                return;
+            }
+            if let Some(doc) = web_sys::window().and_then(|w| w.document())
+                && let Some(u_el) = doc.get_element_by_id("v8-setup-username")
+                && let Ok(u_in) = u_el.dyn_into::<HtmlInputElement>()
+                && let Some(p_el) = doc.get_element_by_id("v8-setup-password")
+                && let Ok(p_in) = p_el.dyn_into::<HtmlInputElement>()
+                && let Some(c_el) = doc.get_element_by_id("v8-setup-password-confirm")
+                && let Ok(c_in) = c_el.dyn_into::<HtmlInputElement>()
+            {
+                let username = u_in.value().trim().to_owned();
+                let password = p_in.value();
+                let confirm = c_in.value();
+                if password != confirm {
+                    CONTROLLER.with(|c| {
+                        c.borrow_mut().login_error =
+                            Some("確認用パスワードが一致しません。".to_owned());
+                    });
+                    patch_dom();
+                    return;
+                }
+                let pw_chars = password.chars().count();
+                if !(8..=128).contains(&pw_chars) || password.trim().is_empty() {
+                    CONTROLLER.with(|c| {
+                        c.borrow_mut().login_error = Some(
+                            "パスワードは8〜128文字（空白のみ不可）で入力してください。".to_owned(),
+                        );
+                    });
+                    patch_dom();
+                    return;
+                }
+                p_in.set_value("");
+                c_in.set_value("");
+                wasm_net::spawn_initial_setup(username, password, with_controller, patch_dom);
+            }
+            return;
+        }
+        if id == "v8-password-login-form" {
+            ev.prevent_default();
+            if CONTROLLER.with(|c| c.borrow().login_busy) {
+                return;
+            }
+            if let Some(doc) = web_sys::window().and_then(|w| w.document())
+                && let Some(u_el) = doc.get_element_by_id("v8-login-username")
+                && let Ok(u_in) = u_el.dyn_into::<HtmlInputElement>()
+                && let Some(p_el) = doc.get_element_by_id("v8-login-password")
+                && let Ok(p_in) = p_el.dyn_into::<HtmlInputElement>()
+            {
+                let username = u_in.value().trim().to_owned();
+                let password = p_in.value();
+                p_in.set_value("");
+                wasm_net::spawn_login_with_password(username, password, with_controller, patch_dom);
+            }
+            return;
+        }
         if id == "v8-login-form" {
             ev.prevent_default();
+            if CONTROLLER.with(|c| c.borrow().login_busy) {
+                return;
+            }
             if let Some(doc) = web_sys::window().and_then(|w| w.document())
                 && let Some(input_el) = doc.get_element_by_id("v8-login-token")
                 && let Ok(input) = input_el.dyn_into::<HtmlInputElement>()
