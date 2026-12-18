@@ -1492,8 +1492,6 @@ def create_app(
         finally:
             _password_kdf_sem.release()
 
-    from .user_routes import build_user_management_router
-
     from .system_update_routes import build_system_update_router
     from .user_routes import build_user_management_router
 

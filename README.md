@@ -37,7 +37,8 @@ curl -fsSLO https://raw.githubusercontent.com/choko510/aiagent/main/deploy/compo
 # 2. 利用する LLM プロバイダの API キーを .env に記載（Anthropic / OpenAI / Gemini / OpenAI 互換に対応）
 echo "ANTHROPIC_API_KEY=sk-ant-..." > .env
 
-# 3. 起動（初回は secrets・egress.json を自動生成し、DB マイグレーション後に起動）
+# 3. 更新トリガー用ディレクトリを作成して起動（初回は secrets・egress.json を自動生成し、DB マイグレーション後に起動）
+mkdir -p .aiagent-updater
 docker compose -f compose.quickstart.yaml up -d
 ```
 

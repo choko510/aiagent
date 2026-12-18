@@ -7,7 +7,10 @@ systemd.path watcher (deploy/scripts/host-updater.sh) handles GHCR digest checks
 pre-update pg_dump backups, docker compose pull/up, and /readyz verification.
 """
 
+import asyncio
+import errno
 import json
+import logging
 import os
 import re
 import uuid
@@ -19,9 +22,12 @@ from typing import Annotated, Any
 from aiagent_core.commands import Scope
 from aiagent_core.logging import redact as redact_secrets
 from fastapi import APIRouter, Depends, HTTPException
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
-_TAG_RE = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
+_LOG = logging.getLogger(__name__)
+_TAG_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9._-]{0,63}$")
+_NO_STORE_HEADERS = {"Cache-Control": "no-store"}
 _SETUP_COMMAND = (
     "curl -fsSL https://raw.githubusercontent.com/choko510/aiagent/main/deploy/scripts/install-host-updater.sh | sh"
 )
@@ -48,14 +54,15 @@ def _validate_tag(tag: str | None) -> str:
     if not _TAG_RE.fullmatch(eff):
         raise HTTPException(
             status_code=400,
-            detail="INVALID_UPDATE_TAG: tag must match ^[A-Za-z0-9._-]{1,64}$",
+            detail="INVALID_UPDATE_TAG: tag must match ^[A-Za-z0-9_][A-Za-z0-9._-]{0,63}$",
+            headers=_NO_STORE_HEADERS,
         )
     return eff
 
 
 def _read_json_file(path: Path) -> dict[str, Any] | None:
     try:
-        if not path.is_file():
+        if not path.is_file() or path.is_symlink():
             return None
         data = json.loads(path.read_text(encoding="utf-8"))
         return data if isinstance(data, dict) else None
@@ -63,30 +70,63 @@ def _read_json_file(path: Path) -> dict[str, Any] | None:
         return None
 
 
-def _write_request_atomic(updater_dir: Path, payload: dict[str, Any]) -> None:
+def _write_request_exclusive(updater_dir: Path, payload: dict[str, Any]) -> None:
+    """Atomically create update-request.json without overwriting an existing pending request."""
     if not updater_dir.is_dir():
         raise HTTPException(
             status_code=503,
             detail="HOST_UPDATER_UNCONFIGURED: updater trigger directory is not mounted.",
+            headers=_NO_STORE_HEADERS,
         )
     req_path = updater_dir / "update-request.json"
     tmp_path = updater_dir / f".update-request.{os.getpid()}.{uuid.uuid4().hex[:8]}.tmp"
+    raw_bytes = json.dumps(payload, ensure_ascii=False, indent=2).encode("utf-8")
     try:
-        tmp_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+        flags = os.O_CREAT | os.O_EXCL | os.O_WRONLY | getattr(os, "O_NOFOLLOW", 0)
+        fd = os.open(str(tmp_path), flags, 0o644)
         try:
-            os.chmod(tmp_path, 0o644)
-        except OSError:
-            pass
-        os.replace(tmp_path, req_path)
+            os.write(fd, raw_bytes)
+        finally:
+            os.close(fd)
+        try:
+            os.link(str(tmp_path), str(req_path))
+        except FileExistsError:
+            raise HTTPException(
+                status_code=409,
+                detail="UPDATE_IN_PROGRESS",
+                headers=_NO_STORE_HEADERS,
+            ) from None
+        except OSError as link_exc:
+            if link_exc.errno == errno.EEXIST:
+                raise HTTPException(
+                    status_code=409,
+                    detail="UPDATE_IN_PROGRESS",
+                    headers=_NO_STORE_HEADERS,
+                ) from None
+            # Fallback for filesystems that disallow hardlinks (e.g. some bind mounts)
+            if req_path.exists():
+                raise HTTPException(
+                    status_code=409,
+                    detail="UPDATE_IN_PROGRESS",
+                    headers=_NO_STORE_HEADERS,
+                ) from None
+            os.replace(tmp_path, req_path)
+            return
+        tmp_path.unlink(missing_ok=True)
+    except HTTPException:
+        tmp_path.unlink(missing_ok=True)
+        raise
     except OSError as exc:
         try:
             tmp_path.unlink(missing_ok=True)
         except OSError:
             pass
+        _LOG.warning("Failed to write host updater trigger: %s", redact_secrets(str(exc)))
         raise HTTPException(
             status_code=503,
-            detail=f"HOST_UPDATER_NOT_WRITABLE: {redact_secrets(str(exc))[:160]}",
-        ) from exc
+            detail="HOST_UPDATER_NOT_WRITABLE: updater trigger directory is not writable.",
+            headers=_NO_STORE_HEADERS,
+        ) from None
 
 
 def _project_status(updater_dir: Path) -> dict[str, Any]:
@@ -132,6 +172,8 @@ def _project_status(updater_dir: Path) -> dict[str, Any]:
         raw_state = "checking"
 
     raw_msg = str(status_data.get("message") or "")
+    raw_backup = status_data.get("backupFile")
+    safe_backup = os.path.basename(str(raw_backup)) if raw_backup else None
     return {
         "hostReady": host_ready,
         "dirWritable": writable,
@@ -142,7 +184,7 @@ def _project_status(updater_dir: Path) -> dict[str, Any]:
         "latestDigest": status_data.get("latestDigest"),
         "updateAvailable": status_data.get("updateAvailable"),
         "message": redact_secrets(raw_msg)[:300],
-        "backupFile": status_data.get("backupFile"),
+        "backupFile": safe_backup,
         "pendingAction": pending_action,
         "updatedAt": status_data.get("updatedAt"),
         "setupCommand": _SETUP_COMMAND,
@@ -152,65 +194,78 @@ def _project_status(updater_dir: Path) -> dict[str, Any]:
 def build_system_update_router(admin_dep: Callable[..., Any]) -> APIRouter:
     router = APIRouter(prefix="/v1/system/update", tags=["system-update"])
     AdminS = Annotated[Scope, Depends(admin_dep)]
+    _trigger_lock = asyncio.Lock()
 
     @router.get("/status")
-    async def get_system_update_status(_scope: AdminS) -> dict[str, Any]:
+    async def get_system_update_status(_scope: AdminS) -> JSONResponse:
         """Return secret-free host updater status for Settings -> General UI."""
-        return _project_status(_updater_dir())
+        payload = await asyncio.to_thread(_project_status, _updater_dir())
+        return JSONResponse(payload, headers=_NO_STORE_HEADERS)
 
     @router.post("/check", status_code=202)
     async def trigger_system_update_check(
         _scope: AdminS,
         body: SystemUpdateActionRequest | None = None,
-    ) -> dict[str, Any]:
+    ) -> JSONResponse:
         """Queue a non-destructive GHCR digest check on the host updater."""
         tag = _validate_tag(body.tag if body else None)
         udir = _updater_dir()
-        cur = _project_status(udir)
-        if cur["state"] == "updating":
-            raise HTTPException(status_code=409, detail="UPDATE_IN_PROGRESS")
-        req_id = f"chk-{uuid.uuid4().hex[:12]}"
-        _write_request_atomic(
-            udir,
-            {
-                "requestId": req_id,
-                "action": "check",
-                "tag": tag,
-                "requestedAt": datetime.now(UTC).isoformat(),
-            },
-        )
-        out = _project_status(udir)
+        async with _trigger_lock:
+            cur = await asyncio.to_thread(_project_status, udir)
+            if cur["state"] == "updating":
+                raise HTTPException(status_code=409, detail="UPDATE_IN_PROGRESS", headers=_NO_STORE_HEADERS)
+            if not cur["hostReady"]:
+                raise HTTPException(
+                    status_code=503,
+                    detail="HOST_UPDATER_NOT_READY: run install-host-updater.sh on the host first.",
+                    headers=_NO_STORE_HEADERS,
+                )
+            req_id = f"chk-{uuid.uuid4().hex[:12]}"
+            await asyncio.to_thread(
+                _write_request_exclusive,
+                udir,
+                {
+                    "requestId": req_id,
+                    "action": "check",
+                    "tag": tag,
+                    "requestedAt": datetime.now(UTC).isoformat(),
+                },
+            )
+            out = await asyncio.to_thread(_project_status, udir)
         out["requestId"] = req_id
-        return out
+        return JSONResponse(out, status_code=202, headers=_NO_STORE_HEADERS)
 
     @router.post("/apply", status_code=202)
     async def trigger_system_update_apply(
         _scope: AdminS,
         body: SystemUpdateActionRequest | None = None,
-    ) -> dict[str, Any]:
+    ) -> JSONResponse:
         """Queue a host-side server update (backup -> pull -> migrate -> restart)."""
         tag = _validate_tag(body.tag if body else None)
         udir = _updater_dir()
-        cur = _project_status(udir)
-        if cur["state"] == "updating":
-            raise HTTPException(status_code=409, detail="UPDATE_IN_PROGRESS")
-        if not cur["hostReady"]:
-            raise HTTPException(
-                status_code=503,
-                detail="HOST_UPDATER_NOT_READY: run install-host-updater.sh on the host first.",
+        async with _trigger_lock:
+            cur = await asyncio.to_thread(_project_status, udir)
+            if cur["state"] == "updating":
+                raise HTTPException(status_code=409, detail="UPDATE_IN_PROGRESS", headers=_NO_STORE_HEADERS)
+            if not cur["hostReady"]:
+                raise HTTPException(
+                    status_code=503,
+                    detail="HOST_UPDATER_NOT_READY: run install-host-updater.sh on the host first.",
+                    headers=_NO_STORE_HEADERS,
+                )
+            req_id = f"upd-{uuid.uuid4().hex[:12]}"
+            await asyncio.to_thread(
+                _write_request_exclusive,
+                udir,
+                {
+                    "requestId": req_id,
+                    "action": "apply",
+                    "tag": tag,
+                    "requestedAt": datetime.now(UTC).isoformat(),
+                },
             )
-        req_id = f"upd-{uuid.uuid4().hex[:12]}"
-        _write_request_atomic(
-            udir,
-            {
-                "requestId": req_id,
-                "action": "apply",
-                "tag": tag,
-                "requestedAt": datetime.now(UTC).isoformat(),
-            },
-        )
-        out = _project_status(udir)
+            out = await asyncio.to_thread(_project_status, udir)
         out["requestId"] = req_id
-        return out
+        return JSONResponse(out, status_code=202, headers=_NO_STORE_HEADERS)
 
     return router

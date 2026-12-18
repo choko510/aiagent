@@ -29,8 +29,8 @@ permissions:
   packages: write
 
 concurrency:
-  group: publish-backend-image-${{ github.ref }}
-  cancel-in-progress: true
+  group: publish-backend-image-${{ github.ref }}-${{ github.event_name }}-${{ inputs.tag || 'main' }}
+  cancel-in-progress: ${{ github.event_name != 'workflow_dispatch' }}
 
 jobs:
   publish-unified-image:
@@ -47,15 +47,22 @@ jobs:
           password: ${{ secrets.GITHUB_TOKEN }}
       - name: Compute image tags & OCI metadata
         id: img
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+          INPUT_ALSO_LATEST: ${{ inputs.also_update_latest }}
         run: |
+          set -euo pipefail
           REV="$(git rev-parse --short HEAD 2>/dev/null || echo dev)"
           CREATED="$(date -u +"%Y-%m-%dT%H:%M:%SZ")"
           PRIMARY_TAG="main"
           ALSO_LATEST="false"
           if [[ "${GITHUB_EVENT_NAME}" == "workflow_dispatch" ]]; then
-            PRIMARY_TAG="${{ inputs.tag }}"
-            [[ -z "${PRIMARY_TAG}" ]] && PRIMARY_TAG="main"
-            ALSO_LATEST="${{ inputs.also_update_latest }}"
+            PRIMARY_TAG="${INPUT_TAG:-main}"
+            ALSO_LATEST="${INPUT_ALSO_LATEST:-false}"
+          fi
+          if ! [[ "${PRIMARY_TAG}" =~ ^[A-Za-z0-9_][A-Za-z0-9._-]{0,63}$ ]]; then
+            echo "Invalid Docker tag: ${PRIMARY_TAG}" >&2
+            exit 1
           fi
           {
             echo "rev=${REV}"
