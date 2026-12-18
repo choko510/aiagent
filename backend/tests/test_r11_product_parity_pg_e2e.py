@@ -964,7 +964,9 @@ def test_r11_full_product_parity_real_chromium_and_pg15(
 
             # 11. REAL Chat Attachment E2E: dedicated Multimodal tab removed; attach directly in chat composer -> verify rich chip & remove
             assert page.locator("button[data-workspace-tab='multimodal']").count() == 0
-            page.click("#btn-nav-home")
+            page.click("#btn-home")
+            page.wait_for_selector("#btn-new-chat", timeout=10_000)
+            page.click("#btn-new-chat")
             page.wait_for_selector("#v8-composer", timeout=10_000)
             sample_file = tmp_path / "r11-sample.csv"
             sample_file.write_text("item,price\nrustparity,\u00a54200\n", encoding="utf-8")
