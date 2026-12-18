@@ -2,7 +2,7 @@
 #
 # No git clone, no manual secrets/ generation, no egress.json editing required:
 #   1. Download this file:
-#        curl -fsSLO https://raw.githubusercontent.com/choko510/aiagent-md/main/deploy/compose/compose.quickstart.yaml
+#        curl -fsSLO https://raw.githubusercontent.com/choko510/aiagent/main/deploy/compose/compose.quickstart.yaml
 #   2. Put at least one LLM API key in `.env`:
 #        echo "ANTHROPIC_API_KEY=sk-ant-..." > .env
 #        # (or OPENAI_API_KEY=... / GEMINI_API_KEY=... / OPENAI_COMPAT_API_KEY=...)
@@ -176,10 +176,13 @@ services:
       AIAGENT_DEVICE_ENABLED: ${AIAGENT_DEVICE_ENABLED:-1}
       AIAGENT_DEVICE_REAL_DRIVERS_ENABLED: ${AIAGENT_DEVICE_REAL_DRIVERS_ENABLED:-1}
       AIAGENT_RUST_WEB_DIST_DIR: ${AIAGENT_RUST_WEB_DIST_DIR:-/opt/aiagent/rust-web-dist}
+      AIAGENT_UPDATER_DIR: ${AIAGENT_UPDATER_DIR:-/run/aiagent/updater}
+      AIAGENT_UPDATE_TARGET_TAG: ${TAG:-latest}
     volumes:
       - quickstart_secrets:/run/secrets:ro
       - memory_tombstones:/var/lib/aiagent/memory-tombstones
       - privacy_storage:/var/lib/aiagent/privacy-storage
+      - ${AIAGENT_UPDATER_HOST_DIR:-./.aiagent-updater}:/run/aiagent/updater
     command: ["python", "-m", "aiagent_api.app"]
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8080/readyz', timeout=3).status == 200 else 1)"]
