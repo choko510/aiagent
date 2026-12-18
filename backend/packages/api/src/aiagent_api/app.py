@@ -888,7 +888,7 @@ def create_app(
             if row is None:
                 raise HTTPException(401, "unauthenticated")
             request.state.auth_session_binding = sha256_bytes(f"bearer:{h}".encode())
-            return Scope(row["tenant_id"], row["user_id"], row["workspace_id"])
+            return Scope(row["tenant_id"], row["user_id"], row["workspace_id"], str(row.get("role_code") or "member"))
 
         raw_cookie = request.cookies.get(_SESSION_COOKIE)
         if not raw_cookie or len(raw_cookie) > 256:
@@ -905,7 +905,13 @@ def create_app(
             if not csrf_hdr or not hmac.compare_digest(csrf_hdr, expected_csrf):
                 raise HTTPException(403, detail={"error": "CSRF_INVALID"})
         request.state.auth_session_binding = sha256_bytes(f"session:{s_hash}".encode())
-        return Scope(row["tenant_id"], row["user_id"], row["workspace_id"])
+        request.state.auth_session_id = str(row["session_id"]) if row.get("session_id") else None
+        return Scope(row["tenant_id"], row["user_id"], row["workspace_id"], str(row.get("role_code") or "member"))
+
+    async def require_admin(s: Annotated[Scope, Depends(scope)]) -> Scope:
+        if not s.is_admin:
+            raise HTTPException(status_code=403, detail={"error": "ADMIN_REQUIRED"})
+        return s
 
     S = Annotated[Scope, Depends(scope)]
 
@@ -1352,6 +1358,8 @@ def create_app(
                 "tenantId": str(row["tenant_id"]),
                 "userId": str(row["user_id"]),
                 "workspaceId": str(row["workspace_id"]),
+                "roleCode": str(row.get("role_code") or "member"),
+                "isAdmin": str(row.get("role_code") or "member").strip().lower() == "admin",
                 "csrfToken": None,
             }
         raw_cookie = request.cookies.get(_SESSION_COOKIE)
@@ -1368,6 +1376,8 @@ def create_app(
             "tenantId": str(row["tenant_id"]),
             "userId": str(row["user_id"]),
             "workspaceId": str(row["workspace_id"]),
+            "roleCode": str(row.get("role_code") or "member"),
+            "isAdmin": str(row.get("role_code") or "member").strip().lower() == "admin",
             "csrfToken": str(row["csrf_token"]),
             "expiresAt": row["expires_at"].isoformat(),
         }
@@ -1443,6 +1453,10 @@ def create_app(
             return await asyncio.to_thread(fn, *args)
         finally:
             _password_kdf_sem.release()
+
+    from .user_routes import build_user_management_router
+
+    app.include_router(build_user_management_router(get_db, scope, require_admin, _run_password_kdf))
 
     @app.get("/v1/auth/setup-status")
     async def get_auth_setup_status() -> JSONResponse:

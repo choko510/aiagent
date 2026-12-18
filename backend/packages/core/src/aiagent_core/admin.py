@@ -429,6 +429,7 @@ def main(argv: list[str] | None = None) -> int:
             "memory-reconcile",
             "erasure-tombstone-init",
             "erasure-reconcile",
+            "reset-password",
         ],
     )
     ap.add_argument("--days", type=int, default=30)
@@ -441,6 +442,9 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--tombstone-log-path", type=Path, default=None)
     ap.add_argument("--tombstone-hmac-key-file", type=Path, default=None)
     ap.add_argument("--blob-root", type=Path, default=None)
+    ap.add_argument("--username", default=None)
+    ap.add_argument("--password-file", type=Path, default=None)
+    ap.add_argument("--no-force-change", action="store_true")
     a = ap.parse_args(argv)
     if a.cmd == "erasure-tombstone-init":
         from . import privacy as _privacy
@@ -570,6 +574,34 @@ def main(argv: list[str] | None = None) -> int:
             f"processed={erasure_report['tombstonesProcessed']} conflicts={erasure_report['skippedLegalHoldCount']}"
         )
         return 0 if erasure_report["reconciled"] else 2
+    elif a.cmd == "reset-password":
+        from .password_auth import hash_password, validate_password, validate_username
+
+        uname = validate_username(a.username)
+        if a.password_file is not None:
+            raw_pw = a.password_file.read_text(encoding="utf-8").strip()
+        elif a.stdin:
+            raw_pw = sys.stdin.read().strip()
+        else:
+            raise SystemExit("reset-password requires --password-file or --stdin (never pass secrets in argv)")
+        valid_pw = validate_password(raw_pw)
+        pw_hash = hash_password(valid_pw)
+        with connect(dsn) as c:
+            row = c.execute(
+                "SELECT tenant_id, user_id FROM agent.user_password_credentials"
+                " WHERE username_norm = %s AND revoked_at IS NULL LIMIT 1",
+                (uname.lower(),),
+            ).fetchone()
+            if row is None:
+                raise SystemExit(f"user not found: {uname}")
+            ok = c.execute(
+                "SELECT agent.admin_reset_user_password(%s, %s, %s, %s) AS ok",
+                (row["tenant_id"], row["user_id"], pw_hash, not a.no_force_change),
+            ).fetchone()
+            c.commit()
+        if not ok or not ok["ok"]:
+            raise SystemExit(f"failed to reset password for {uname}")
+        print(f"password reset for username={uname} force_change={not a.no_force_change}")
     else:
         print(gc(dsn, a.days))
     return 0
