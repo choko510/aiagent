@@ -2418,13 +2418,13 @@ class PrivacyService:
         batch_size: int = DEFAULT_DSAR_BATCH_SIZE,
     ) -> Iterator[tuple[str, list[dict[str, Any]]]]:
         """Yield `(store_key, scrubbed_rows_batch)` in bounded pages without full in-memory buffering."""
-        # 1. Workspaces
+        # 1. Workspaces (including user display_name identity metadata)
         ws_pred, ws_extra = self._subject_predicate(
-            subject_type, subject_id, user_col="owner_user_id", workspace_col="id"
+            subject_type, subject_id, user_col="w.owner_user_id", workspace_col="w.id"
         )
         for page in _iter_paged(
             conn,
-            f"SELECT tenant_id, id, owner_user_id, created_at, disabled_at FROM agent.workspaces WHERE tenant_id = %s{ws_pred} ORDER BY created_at ASC, id ASC",
+            f"SELECT w.tenant_id, w.id, w.owner_user_id, u.display_name, w.created_at, w.disabled_at FROM agent.workspaces w LEFT JOIN agent.users u ON u.id = w.owner_user_id WHERE w.tenant_id = %s{ws_pred} ORDER BY w.created_at ASC, w.id ASC",
             (tenant_id, *ws_extra),
             batch_size=batch_size,
         ):
