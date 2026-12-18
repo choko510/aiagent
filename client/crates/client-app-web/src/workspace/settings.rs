@@ -59,7 +59,7 @@ fn render_server_updater_card_html(ws: &ProductWorkspaceState) -> String {
     } else {
         format!("{}", HtmlEscaped(&su.message))
     };
-    let check_disabled = if su.busy || su.state == "updating" {
+    let check_disabled = if su.busy || !su.host_ready || su.state == "updating" {
         " disabled"
     } else {
         ""
@@ -133,8 +133,13 @@ fn render_account_section_html(ws: &ProductWorkspaceState) -> String {
     let feedback_html = match &acc.feedback {
         Some(msg) if !msg.is_empty() => {
             let tone = if acc.feedback_is_error { "warn" } else { "ok" };
+            let role_attr = if acc.feedback_is_error {
+                "alert"
+            } else {
+                "status"
+            };
             format!(
-                "<p class=\"v8-status-pill\" data-tone=\"{tone}\" data-testid=\"account-feedback\">{}</p>",
+                "<p class=\"v8-status-pill\" role=\"{role_attr}\" aria-live=\"polite\" data-tone=\"{tone}\" data-testid=\"account-feedback\">{}</p>",
                 HtmlEscaped(msg),
             )
         }
@@ -159,7 +164,7 @@ fn render_account_section_html(ws: &ProductWorkspaceState) -> String {
             let _ = write!(
                 sessions_html,
                 "<li class=\"v8-cap-item\"><span class=\"v8-cap-name\"><code>{}</code></span><span class=\"v8-cap-detail\">作成: {} / 期限: {}</span>{badge}</li>",
-                HtmlEscaped(&sess.session_id[..sess.session_id.len().min(8)]),
+                HtmlEscaped(&sess.session_id.chars().take(8).collect::<String>()),
                 HtmlEscaped(&sess.created_at),
                 HtmlEscaped(&sess.expires_at),
             );
@@ -167,6 +172,13 @@ fn render_account_section_html(ws: &ProductWorkspaceState) -> String {
     }
 
     let disabled_attr = if acc.busy { " disabled" } else { "" };
+    let password_card_html = if acc.loaded && !acc.has_password {
+        "<section class=\"v8-settings-card\" aria-label=\"パスワード変更\"><div class=\"v8-settings-card-head\"><div><h3 class=\"v8-settings-card-title\">パスワード変更</h3><p class=\"v8-settings-card-desc\">このアカウントではパスワード認証が設定されていません（トークン認証）。</p></div></div></section>".to_owned()
+    } else {
+        format!(
+            "<section class=\"v8-settings-card\" aria-label=\"パスワード変更\">              <div class=\"v8-settings-card-head\">                <div>                  <h3 class=\"v8-settings-card-title\">パスワード変更</h3>                  <p class=\"v8-settings-card-desc\">変更すると他の端末のセッションは自動的にログアウトされます</p>                </div>              </div>              <div class=\"v8-form-row\">                <label for=\"v8-account-current-pw\">現在のパスワード</label>                <input id=\"v8-account-current-pw\" class=\"v8-input\" type=\"password\" autocomplete=\"current-password\" />              </div>              <div class=\"v8-form-row\">                <label for=\"v8-account-new-pw\">新しいパスワード（8文字以上）</label>                <input id=\"v8-account-new-pw\" class=\"v8-input\" type=\"password\" autocomplete=\"new-password\" />              </div>              <div class=\"v8-form-row\">                <label for=\"v8-account-confirm-pw\">新しいパスワード（確認）</label>                <input id=\"v8-account-confirm-pw\" class=\"v8-input\" type=\"password\" autocomplete=\"new-password\" />                <button type=\"button\" class=\"v8-btn v8-btn-primary\" data-account-action=\"change-password\" data-testid=\"account-change-pw-btn\"{disabled_attr}>パスワードを変更</button>              </div>            </section>"
+        )
+    };
 
     format!(
         "<div id=\"v8-settings-account\" class=\"v8-settings-stack\" data-settings-section=\"account\">\
@@ -190,23 +202,7 @@ fn render_account_section_html(ws: &ProductWorkspaceState) -> String {
               <button type=\"button\" class=\"v8-btn v8-btn-primary\" data-account-action=\"save-profile\" data-testid=\"account-save-profile-btn\"{disabled_attr}>表示名を保存</button>\
             </div>\
           </section>\
-          <section class=\"v8-settings-card\" aria-label=\"パスワード変更\">\
-            <div class=\"v8-settings-card-head\">\
-              <div>\
-                <h3 class=\"v8-settings-card-title\">パスワード変更</h3>\
-                <p class=\"v8-settings-card-desc\">変更すると他の端末のセッションは自動的にログアウトされます</p>\
-              </div>\
-            </div>\
-            <div class=\"v8-form-row\">\
-              <label for=\"v8-account-current-pw\">現在のパスワード</label>\
-              <input id=\"v8-account-current-pw\" type=\"password\" autocomplete=\"current-password\" />\
-            </div>\
-            <div class=\"v8-form-row\">\
-              <label for=\"v8-account-new-pw\">新しいパスワード（8文字以上）</label>\
-              <input id=\"v8-account-new-pw\" type=\"password\" autocomplete=\"new-password\" />\
-              <button type=\"button\" class=\"v8-btn v8-btn-primary\" data-account-action=\"change-password\" data-testid=\"account-change-pw-btn\"{disabled_attr}>パスワードを変更</button>\
-            </div>\
-          </section>\
+          {password_card_html}\
           <section class=\"v8-settings-card\" aria-label=\"アクティブセッション\">\
             <div class=\"v8-settings-card-head\">\
               <div>\
@@ -223,6 +219,9 @@ fn render_account_section_html(ws: &ProductWorkspaceState) -> String {
 }
 
 fn render_admin_users_section_html(ws: &ProductWorkspaceState) -> String {
+    if !ws.account.loaded {
+        return "<div id=\"v8-settings-users\" class=\"v8-settings-card\" data-settings-section=\"users\"><h3 class=\"v8-settings-card-title\">ユーザー管理</h3><p class=\"v8-muted\">権限を確認しています…</p></div>".to_owned();
+    }
     if !ws.account.is_admin {
         return "<div id=\"v8-settings-users\" class=\"v8-settings-card\" data-settings-section=\"users\"><h3 class=\"v8-settings-card-title\">ユーザー管理</h3><p class=\"v8-muted\">このセクションは管理者（admin）のみ利用できます。</p></div>".to_owned();
     }
@@ -231,8 +230,13 @@ fn render_admin_users_section_html(ws: &ProductWorkspaceState) -> String {
     let feedback_html = match &au.feedback {
         Some(msg) if !msg.is_empty() => {
             let tone = if au.feedback_is_error { "warn" } else { "ok" };
+            let role_attr = if au.feedback_is_error {
+                "alert"
+            } else {
+                "status"
+            };
             format!(
-                "<p class=\"v8-status-pill\" data-tone=\"{tone}\" data-testid=\"admin-users-feedback\">{}</p>",
+                "<p class=\"v8-status-pill\" role=\"{role_attr}\" aria-live=\"polite\" data-tone=\"{tone}\" data-testid=\"admin-users-feedback\">{}</p>",
                 HtmlEscaped(msg),
             )
         }
@@ -241,7 +245,7 @@ fn render_admin_users_section_html(ws: &ProductWorkspaceState) -> String {
 
     let temp_pw_banner = match (&au.last_temp_username, &au.last_temp_password) {
         (Some(uname), Some(pw)) if !pw.is_empty() => format!(
-            "<div class=\"v8-settings-hints\" role=\"status\" data-testid=\"admin-temp-password-banner\"><h4>仮パスワードを発行しました（1回のみ表示）</h4><p>ユーザー <code>{}</code> の仮パスワード: <code>{}</code>（初回ログイン時に変更が必要です）</p></div>",
+            "<div class=\"v8-settings-hints\" role=\"status\" data-testid=\"admin-temp-password-banner\"><div class=\"v8-settings-card-head\"><h4>仮パスワードを発行しました（1回のみ表示）</h4><button type=\"button\" class=\"v8-btn\" data-admin-user-action=\"dismiss-temp-pw\" data-testid=\"admin-dismiss-temp-pw-btn\">閉じる</button></div><p>ユーザー <code>{}</code> の仮パスワード: <code>{}</code>（初回ログイン時に変更が必要です）</p></div>",
             HtmlEscaped(uname),
             HtmlEscaped(pw),
         ),
@@ -279,6 +283,11 @@ fn render_admin_users_section_html(ws: &ProductWorkspaceState) -> String {
             let toggle_disabled_label = if u.disabled { "有効化" } else { "無効化" };
             let toggle_disabled_val = if u.disabled { "false" } else { "true" };
             let self_tag = if u.is_self { " (自分)" } else { "" };
+            let disable_toggle_attr = if au.busy || (u.is_self && !u.disabled) {
+                " disabled"
+            } else {
+                ""
+            };
             let display_part = if u.display_name.is_empty() {
                 String::new()
             } else {
@@ -291,9 +300,9 @@ fn render_admin_users_section_html(ws: &ProductWorkspaceState) -> String {
                   <span class=\"v8-status-pill\" data-tone=\"{role_tone}\">{role}</span>\
                   {status_pill}\
                   <div class=\"v8-toolbar\">\
-                    <button type=\"button\" class=\"v8-btn\" data-admin-user-role=\"{next_role}\" data-target-user-id=\"{uid}\"{disabled_attr}>{next_role_label}</button>\
-                    <button type=\"button\" class=\"v8-btn\" data-admin-user-reset-pw=\"1\" data-target-user-id=\"{uid}\" data-target-username=\"{uname}\"{disabled_attr}>PWリセット</button>\
-                    <button type=\"button\" class=\"v8-btn v8-btn-subtle-danger\" data-admin-user-toggle-disabled=\"{toggle_disabled_val}\" data-target-user-id=\"{uid}\"{disabled_attr}>{toggle_disabled_label}</button>\
+                    <button type=\"button\" class=\"v8-btn\" aria-label=\"{uname} のロールを {next_role} へ変更\" data-admin-user-role=\"{next_role}\" data-target-user-id=\"{uid}\" data-target-username=\"{uname}\"{disabled_attr}>{next_role_label}</button>\
+                    <button type=\"button\" class=\"v8-btn\" aria-label=\"{uname} のパスワードをリセット\" data-admin-user-reset-pw=\"1\" data-target-user-id=\"{uid}\" data-target-username=\"{uname}\"{disabled_attr}>PWリセット</button>\
+                    <button type=\"button\" class=\"v8-btn v8-btn-subtle-danger\" aria-label=\"{uname} を{toggle_disabled_label}\" data-admin-user-toggle-disabled=\"{toggle_disabled_val}\" data-target-user-id=\"{uid}\" data-target-username=\"{uname}\"{disable_toggle_attr}>{toggle_disabled_label}</button>\
                   </div>\
                 </li>",
                 uid = HtmlEscaped(&u.user_id),
@@ -339,7 +348,7 @@ fn render_admin_users_section_html(ws: &ProductWorkspaceState) -> String {
                 <p class=\"v8-settings-card-desc\">最後のアクティブな管理者は降格・無効化できません</p>\
               </div>\
             </div>\
-            <ul class=\"v8-cap-list\">{rows_html}</ul>\
+            <ul class=\"v8-admin-user-list\">{rows_html}</ul>\
           </section>\
         </div>"
     )
@@ -595,6 +604,7 @@ mod tests {
     #[test]
     fn admin_sees_users_tab_and_server_updater_card() {
         let mut ws = ProductWorkspaceState::default();
+        ws.account.loaded = true;
         ws.account.is_admin = true;
         ws.system_update.host_ready = true;
         ws.system_update.state = "idle".to_owned();
@@ -617,5 +627,34 @@ mod tests {
         let users_html = render_settings_tab_html("default", 1, 0, "ダーク", &ws);
         assert!(users_html.contains("alice"));
         assert!(users_html.contains("admin へ昇格"));
+    }
+
+    #[test]
+    fn settings_escapes_xss_and_handles_utf8_session_id_safely() {
+        let mut ws = ProductWorkspaceState::default();
+        ws.account.loaded = true;
+        ws.account.is_admin = true;
+        ws.account.username = "<script>alert(1)</script>".to_owned();
+        ws.account.display_name = "\" onmouseover=\"alert(2)".to_owned();
+        ws.account
+            .sessions
+            .push(client_core::AccountSessionSummary {
+                session_id: "あいうえおかきくけこ".to_owned(),
+                created_at: "2026-12-19".to_owned(),
+                expires_at: "2026-12-20".to_owned(),
+                current: false,
+            });
+        ws.admin_users.last_temp_username = Some("<b>u</b>".to_owned());
+        ws.admin_users.last_temp_password = Some("pw<img src=x>".to_owned());
+        ws.active_settings_section = SettingsSectionId::Account;
+        let acc_html = render_settings_tab_html("ws", 1, 0, "Dark", &ws);
+        assert!(!acc_html.contains("<script>"));
+        assert!(acc_html.contains("&lt;script&gt;"));
+        assert!(acc_html.contains("あいうえおかきく"));
+
+        ws.active_settings_section = SettingsSectionId::Users;
+        let users_html = render_settings_tab_html("ws", 1, 0, "Dark", &ws);
+        assert!(!users_html.contains("<img src=x>"));
+        assert!(users_html.contains("admin-dismiss-temp-pw-btn"));
     }
 }

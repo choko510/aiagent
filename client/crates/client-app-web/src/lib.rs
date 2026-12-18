@@ -5299,7 +5299,10 @@ mod wasm_entry {
         if let Some(sec_str) = btn.get_attribute("data-settings-section-tab") {
             if let Some(sec) = client_core::SettingsSectionId::parse(&sec_str) {
                 CONTROLLER.with(|c| {
-                    c.borrow_mut().select_settings_section(sec);
+                    let mut ctrl = c.borrow_mut();
+                    ctrl.state.workspace.admin_users.last_temp_username = None;
+                    ctrl.state.workspace.admin_users.last_temp_password = None;
+                    ctrl.select_settings_section(sec);
                 });
                 patch_dom();
                 if matches!(
@@ -5544,6 +5547,19 @@ mod wasm_entry {
             return;
         }
         if let Some(upd_action) = btn.get_attribute("data-system-update-action") {
+            if upd_action == "apply" {
+                let confirmed = web_sys::window()
+                    .and_then(|w| {
+                        w.confirm_with_message(
+                            "バックエンドのアップデートを開始します（事前バックアップ後にサーバーが一時再起動します）。続行しますか？",
+                        )
+                        .ok()
+                    })
+                    .unwrap_or(false);
+                if !confirmed {
+                    return;
+                }
+            }
             wasm_net::spawn_system_update_action(upd_action, with_controller, patch_dom);
             return;
         }
@@ -5562,21 +5578,41 @@ mod wasm_entry {
                         let cur_pw = doc
                             .get_element_by_id("v8-account-current-pw")
                             .and_then(|e| e.dyn_into::<HtmlInputElement>().ok())
-                            .map(|i| {
-                                let v = i.value();
-                                i.set_value("");
-                                v
-                            })
+                            .map(|i| i.value())
                             .unwrap_or_default();
                         let new_pw = doc
                             .get_element_by_id("v8-account-new-pw")
                             .and_then(|e| e.dyn_into::<HtmlInputElement>().ok())
-                            .map(|i| {
-                                let v = i.value();
-                                i.set_value("");
-                                v
-                            })
+                            .map(|i| i.value())
                             .unwrap_or_default();
+                        let confirm_pw = doc
+                            .get_element_by_id("v8-account-confirm-pw")
+                            .and_then(|e| e.dyn_into::<HtmlInputElement>().ok())
+                            .map(|i| i.value())
+                            .unwrap_or_default();
+                        if cur_pw.is_empty() || new_pw.len() < 8 {
+                            CONTROLLER.with(|c| {
+                                let mut ctrl = c.borrow_mut();
+                                ctrl.state.workspace.account.feedback = Some(
+                                    "現在のパスワードと 8 文字以上の新しいパスワードを入力してください。"
+                                        .to_owned(),
+                                );
+                                ctrl.state.workspace.account.feedback_is_error = true;
+                            });
+                            patch_dom();
+                            return;
+                        }
+                        if new_pw != confirm_pw {
+                            CONTROLLER.with(|c| {
+                                let mut ctrl = c.borrow_mut();
+                                ctrl.state.workspace.account.feedback = Some(
+                                    "新しいパスワードと確認用パスワードが一致しません。".to_owned(),
+                                );
+                                ctrl.state.workspace.account.feedback_is_error = true;
+                            });
+                            patch_dom();
+                            return;
+                        }
                         wasm_net::spawn_account_change_password(
                             cur_pw,
                             new_pw,
@@ -5594,14 +5630,33 @@ mod wasm_entry {
             return;
         }
         if let Some(adm_action) = btn.get_attribute("data-admin-user-action") {
+            if adm_action == "dismiss-temp-pw" {
+                CONTROLLER.with(|c| {
+                    let mut ctrl = c.borrow_mut();
+                    ctrl.state.workspace.admin_users.last_temp_username = None;
+                    ctrl.state.workspace.admin_users.last_temp_password = None;
+                });
+                patch_dom();
+                return;
+            }
             if adm_action == "create"
                 && let Some(doc) = web_sys::window().and_then(|w| w.document())
             {
                 let uname = doc
                     .get_element_by_id("v8-admin-new-username")
                     .and_then(|e| e.dyn_into::<HtmlInputElement>().ok())
-                    .map(|i| i.value())
+                    .map(|i| i.value().trim().to_owned())
                     .unwrap_or_default();
+                if uname.len() < 2 {
+                    CONTROLLER.with(|c| {
+                        let mut ctrl = c.borrow_mut();
+                        ctrl.state.workspace.admin_users.feedback =
+                            Some("ユーザー名は 2 文字以上で入力してください。".to_owned());
+                        ctrl.state.workspace.admin_users.feedback_is_error = true;
+                    });
+                    patch_dom();
+                    return;
+                }
                 let dname = doc
                     .get_element_by_id("v8-admin-new-display")
                     .and_then(|e| e.dyn_into::<HtmlInputElement>().ok())
@@ -5619,6 +5674,20 @@ mod wasm_entry {
         if let Some(next_role) = btn.get_attribute("data-admin-user-role")
             && let Some(uid) = btn.get_attribute("data-target-user-id")
         {
+            let uname = btn
+                .get_attribute("data-target-username")
+                .unwrap_or_default();
+            let confirmed = web_sys::window()
+                .and_then(|w| {
+                    w.confirm_with_message(&format!(
+                        "ユーザー {uname} のロールを {next_role} に変更しますか？"
+                    ))
+                    .ok()
+                })
+                .unwrap_or(false);
+            if !confirmed {
+                return;
+            }
             wasm_net::spawn_admin_update_user(
                 uid,
                 Some(next_role),
@@ -5632,6 +5701,23 @@ mod wasm_entry {
             && let Some(uid) = btn.get_attribute("data-target-user-id")
         {
             let disabled = toggle_val == "true";
+            let uname = btn
+                .get_attribute("data-target-username")
+                .unwrap_or_default();
+            let verb = if disabled {
+                "無効化（全セッション・トークン失効）"
+            } else {
+                "再有効化"
+            };
+            let confirmed = web_sys::window()
+                .and_then(|w| {
+                    w.confirm_with_message(&format!("ユーザー {uname} を{verb}しますか？"))
+                        .ok()
+                })
+                .unwrap_or(false);
+            if !confirmed {
+                return;
+            }
             wasm_net::spawn_admin_update_user(
                 uid,
                 None,
@@ -5647,6 +5733,17 @@ mod wasm_entry {
             let uname = btn
                 .get_attribute("data-target-username")
                 .unwrap_or_default();
+            let confirmed = web_sys::window()
+                .and_then(|w| {
+                    w.confirm_with_message(&format!(
+                        "ユーザー {uname} のパスワードを強制リセットし、既存のセッションとAPIトークンを失効しますか？"
+                    ))
+                    .ok()
+                })
+                .unwrap_or(false);
+            if !confirmed {
+                return;
+            }
             wasm_net::spawn_admin_reset_password(uid, uname, with_controller, patch_dom);
             return;
         }

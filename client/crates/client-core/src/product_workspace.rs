@@ -224,6 +224,8 @@ pub struct SystemUpdateState {
     pub setup_command: String,
     pub updated_at: String,
     pub busy: bool,
+    #[serde(skip)]
+    pub poll_generation: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -2032,6 +2034,9 @@ impl ProductWorkspaceState {
         self.multimodal_jobs.clear();
         self.multimodal_status_summary = None;
         self.ai_connections.purge();
+        self.system_update = SystemUpdateState::default();
+        self.account = AccountProfileState::default();
+        self.admin_users = AdminUsersState::default();
         self.active_settings_section = SettingsSectionId::General;
         self.privacy_admin = false;
         self.safe_start.emergency_stopped = false;
@@ -2389,6 +2394,42 @@ mod tests {
         assert!(ws.pending_confirmation.is_none());
         assert_eq!(ws.active_request_generation, prev_req_gen + 1);
         assert_eq!(ws.mcp_discovery_generation, prev_disc_gen + 1);
+    }
+
+    #[test]
+    fn purge_clears_account_admin_users_and_system_update_state() {
+        let mut ws = ProductWorkspaceState::default();
+        ws.account.is_admin = true;
+        ws.account.username = "admin".to_owned();
+        ws.account.sessions.push(AccountSessionSummary {
+            session_id: "s1".to_owned(),
+            created_at: "2026-01-01".to_owned(),
+            expires_at: "2026-01-02".to_owned(),
+            current: true,
+        });
+        ws.admin_users.last_temp_username = Some("bob".to_owned());
+        ws.admin_users.last_temp_password = Some("SecretTemp123!".to_owned());
+        ws.admin_users.users.push(AdminUserEntry {
+            user_id: "u1".to_owned(),
+            workspace_id: "w1".to_owned(),
+            role_code: "admin".to_owned(),
+            username: "admin".to_owned(),
+            display_name: "Admin".to_owned(),
+            has_password: true,
+            must_change_password: false,
+            disabled: false,
+            is_self: true,
+            created_at: "2026-01-01".to_owned(),
+        });
+        ws.system_update.host_ready = true;
+        ws.system_update.backup_file = "bak.sql.gz".to_owned();
+        ws.purge();
+        assert!(!ws.account.is_admin);
+        assert!(ws.account.sessions.is_empty());
+        assert!(ws.admin_users.last_temp_password.is_none());
+        assert!(ws.admin_users.users.is_empty());
+        assert!(!ws.system_update.host_ready);
+        assert!(ws.system_update.backup_file.is_empty());
     }
 
     #[test]
