@@ -18,7 +18,7 @@ pub fn render_multimodal_tab_html(ws: &ProductWorkspaceState) -> String {
         .unwrap_or_default();
 
     let upload_html = "<div class=\"v8-panel\" id=\"v8-multimodal-upload-panel\">\
-           <h3>Upload &amp; Ingest File</h3>\
+           <h3 class=\"v8-settings-card-title\">ファイルのアップロード・取り込み</h3>\
            <form id=\"v8-multimodal-upload-form\" class=\"v8-inline-form\">\
              <input id=\"v8-multimodal-file-input\" type=\"file\" aria-label=\"Upload multimodal file\" />\
              <button type=\"submit\" class=\"v8-btn\">アップロード・登録</button>\
@@ -51,7 +51,7 @@ pub fn render_multimodal_tab_html(ws: &ProductWorkspaceState) -> String {
             .as_deref()
             .map(|a| {
                 format!(
-                    "<div class=\"v8-mm-answer\"><h4>Grounded Answer</h4><p>{}</p>{citations_html}</div>",
+                    "<div class=\"v8-mm-answer\"><h4 class=\"v8-settings-card-title\">根拠付きの回答</h4><p>{}</p>{citations_html}</div>",
                     HtmlEscaped(a)
                 )
             })
@@ -101,18 +101,29 @@ pub fn render_multimodal_tab_html(ws: &ProductWorkspaceState) -> String {
             );
         }
         format!(
-            "<div class=\"v8-panel\"><h3>Multimodal Parse Jobs</h3><ul class=\"v8-list\">{rows}</ul></div>"
+            "<div class=\"v8-panel\"><h3 class=\"v8-settings-card-title\">解析ジョブ一覧</h3><ul class=\"v8-list\">{rows}</ul></div>"
         )
     };
 
     format!(
-        "<section id=\"v8-multimodal-view\" aria-label=\"Multimodal Ingestion and Q&A\">\
-           <div class=\"v8-toolbar\">\
-             <button type=\"button\" class=\"v8-btn\" data-workspace-refresh=\"multimodal\">マルチモーダル能力を再読込</button>\
+        "<section id=\"v8-multimodal-view\" class=\"v8-ws-card-stack\" aria-label=\"Multimodal Ingestion and Q&A\">\
+           <div class=\"v8-settings-card\">\
+             <div class=\"v8-settings-card-head\">\
+               <div>\
+                 <h3 class=\"v8-settings-card-title\">マルチモーダル</h3>\
+                 <p class=\"v8-settings-card-desc\">PDF・画像・音声などのファイルを取り込み、解析や根拠付きQ&amp;Aを実行します。</p>\
+               </div>\
+               <div class=\"v8-settings-actions\">\
+                 <button type=\"button\" class=\"v8-btn\" data-workspace-refresh=\"multimodal\">マルチモーダル能力を再読込</button>\
+               </div>\
+             </div>\
            </div>\
            {upload_html}\
-           {status_html}\
-           {art_html}\
+           <div class=\"v8-settings-card\">\
+             <h3 class=\"v8-settings-card-title\">選択中の成果物</h3>\
+             {status_html}\
+             {art_html}\
+           </div>\
            {jobs_html}\
          </section>"
     )

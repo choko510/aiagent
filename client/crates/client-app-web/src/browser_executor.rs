@@ -10229,6 +10229,298 @@ pub mod wasm_net {
         });
     }
 
+    pub fn spawn_create_ai_local_allowlist_rule(
+        scheme: String,
+        host: String,
+        port: u16,
+        path_prefix: String,
+        allow_unauthenticated_http: bool,
+        with_ctrl: ControllerAccessor,
+        patch_ui: fn(),
+    ) {
+        spawn_local(async move {
+            let Ok(origin) = app_origin() else {
+                return;
+            };
+            let mut csrf: Option<String> = None;
+            with_ctrl(&mut |c| {
+                csrf = c
+                    .state
+                    .session
+                    .csrf_token
+                    .as_ref()
+                    .map(|s| s.expose().to_owned());
+            });
+            let body = serde_json::json!({
+                "scheme": scheme,
+                "host": host,
+                "port": port,
+                "pathPrefix": if path_prefix.trim().is_empty() { "/" } else { path_prefix.trim() },
+                "allowUnauthenticatedHttp": allow_unauthenticated_http,
+            })
+            .to_string();
+            if let Ok(req) = build_workspace_api_request(
+                &origin,
+                HttpMethod::Post,
+                client_transport::routes::ROUTE_AI_LOCAL_ALLOWLIST,
+                csrf.as_deref(),
+                None,
+                Some(body),
+            ) {
+                match execute_api_json::<serde_json::Value>(&req).await {
+                    Ok((status, _)) if (200..300).contains(&status) => {
+                        with_ctrl(&mut |c| {
+                            c.state.workspace.ai_connections.status_message =
+                                Some("ローカル AI 許可ルールを追加しました。".to_owned());
+                        });
+                        spawn_refresh_ai_connections(with_ctrl, patch_ui);
+                    }
+                    Ok((status, val)) => {
+                        let msg = val
+                            .and_then(|v| {
+                                v.get("detail")
+                                    .and_then(|d| d.get("message"))
+                                    .and_then(|m| m.as_str())
+                                    .map(str::to_owned)
+                            })
+                            .unwrap_or_else(|| {
+                                format!("許可ルールの追加に失敗しました (HTTP {status})")
+                            });
+                        with_ctrl(&mut |c| {
+                            c.state.workspace.ai_connections.status_message = Some(msg.clone());
+                        });
+                        patch_ui();
+                    }
+                    Err(err) => {
+                        with_ctrl(&mut |c| {
+                            c.state.workspace.ai_connections.status_message =
+                                Some(format!("通信エラー: {err}"));
+                        });
+                        patch_ui();
+                    }
+                }
+            }
+        });
+    }
+
+    pub fn spawn_delete_ai_local_allowlist_rule(
+        rule_id: String,
+        with_ctrl: ControllerAccessor,
+        patch_ui: fn(),
+    ) {
+        spawn_local(async move {
+            let Ok(origin) = app_origin() else {
+                return;
+            };
+            let mut csrf: Option<String> = None;
+            with_ctrl(&mut |c| {
+                csrf = c
+                    .state
+                    .session
+                    .csrf_token
+                    .as_ref()
+                    .map(|s| s.expose().to_owned());
+            });
+            let path = format!(
+                "{}/{}",
+                client_transport::routes::ROUTE_AI_LOCAL_ALLOWLIST,
+                rule_id.trim()
+            );
+            if let Ok(req) = build_workspace_api_request(
+                &origin,
+                HttpMethod::Delete,
+                &path,
+                csrf.as_deref(),
+                None,
+                None,
+            ) && let Ok((status, _)) = execute_api_json::<serde_json::Value>(&req).await
+                && (200..300).contains(&status)
+            {
+                with_ctrl(&mut |c| {
+                    c.state.workspace.ai_connections.status_message =
+                        Some("ローカル AI 許可ルールを削除しました。".to_owned());
+                });
+                spawn_refresh_ai_connections(with_ctrl, patch_ui);
+            }
+        });
+    }
+
+    pub fn spawn_refresh_schedules(with_ctrl: ControllerAccessor, patch_ui: fn()) {
+        spawn_local(async move {
+            let Ok(origin) = app_origin() else {
+                return;
+            };
+            let mut epoch = 0u64;
+            with_ctrl(&mut |c| {
+                epoch = c.state.session.scope.session_epoch;
+            });
+            if let Ok(req) = build_workspace_api_request(
+                &origin,
+                HttpMethod::Get,
+                client_transport::routes::ROUTE_SCHEDULES,
+                None,
+                None,
+                None,
+            ) && let Ok((status, Some(val))) = execute_api_json::<serde_json::Value>(&req).await
+                && (200..300).contains(&status)
+            {
+                let items = val
+                    .get("schedules")
+                    .or_else(|| val.get("items"))
+                    .and_then(|v| v.as_array())
+                    .cloned()
+                    .unwrap_or_default();
+                let parsed: Vec<client_view_model::autonomy::ScheduleControlVm> = items
+                    .into_iter()
+                    .filter_map(|v| {
+                        let schedule_id = v
+                            .get("schedule_id")
+                            .or_else(|| v.get("scheduleId"))
+                            .or_else(|| v.get("id"))
+                            .and_then(|s| s.as_str())?
+                            .to_owned();
+                        Some(client_view_model::autonomy::ScheduleControlVm {
+                            schedule_id,
+                            goal: v
+                                .get("goal")
+                                .and_then(|s| s.as_str())
+                                .unwrap_or("")
+                                .to_owned(),
+                            kind: v
+                                .get("kind")
+                                .and_then(|s| s.as_str())
+                                .unwrap_or("cron")
+                                .to_owned(),
+                            cron_expr: v
+                                .get("cron_expr")
+                                .or_else(|| v.get("cronExpr"))
+                                .and_then(|s| s.as_str())
+                                .map(str::to_owned),
+                            timezone_id: v
+                                .get("timezone_id")
+                                .or_else(|| v.get("timezoneId"))
+                                .and_then(|s| s.as_str())
+                                .unwrap_or("Asia/Tokyo")
+                                .to_owned(),
+                            catchup_policy: v
+                                .get("catchup_policy")
+                                .and_then(|s| s.as_str())
+                                .unwrap_or("skip")
+                                .to_owned(),
+                            next_fire_at: v
+                                .get("next_fire_at")
+                                .or_else(|| v.get("nextFireAt"))
+                                .and_then(|s| s.as_str())
+                                .map(str::to_owned),
+                            enabled: v.get("enabled").and_then(|b| b.as_bool()).unwrap_or(true),
+                            record_version: v
+                                .get("record_version")
+                                .or_else(|| v.get("recordVersion"))
+                                .and_then(|n| n.as_u64())
+                                .unwrap_or(1),
+                            definition_revision: v
+                                .get("definition_revision")
+                                .and_then(|n| n.as_u64())
+                                .unwrap_or(1),
+                        })
+                    })
+                    .collect();
+                with_ctrl(&mut |c| {
+                    if c.state.session.scope.session_epoch == epoch {
+                        c.autonomy_panel.schedules = parsed.clone();
+                    }
+                });
+                patch_ui();
+            }
+        });
+    }
+
+    pub fn spawn_create_schedule(
+        goal: String,
+        cron_expr: String,
+        timezone_id: String,
+        with_ctrl: ControllerAccessor,
+        patch_ui: fn(),
+    ) {
+        spawn_local(async move {
+            let Ok(origin) = app_origin() else {
+                return;
+            };
+            let mut csrf: Option<String> = None;
+            with_ctrl(&mut |c| {
+                csrf = c
+                    .state
+                    .session
+                    .csrf_token
+                    .as_ref()
+                    .map(|s| s.expose().to_owned());
+            });
+            let body = serde_json::json!({
+                "goal": goal,
+                "cron_expr": cron_expr,
+                "timezone_id": if timezone_id.trim().is_empty() { "Asia/Tokyo" } else { timezone_id.trim() },
+            })
+            .to_string();
+            if let Ok(req) = build_workspace_api_request(
+                &origin,
+                HttpMethod::Post,
+                client_transport::routes::ROUTE_SCHEDULES,
+                csrf.as_deref(),
+                None,
+                Some(body),
+            ) && let Ok((status, _)) = execute_api_json::<serde_json::Value>(&req).await
+                && (200..300).contains(&status)
+            {
+                spawn_refresh_schedules(with_ctrl, patch_ui);
+            }
+        });
+    }
+
+    pub fn spawn_schedule_action(
+        schedule_id: String,
+        action: String,
+        with_ctrl: ControllerAccessor,
+        patch_ui: fn(),
+    ) {
+        spawn_local(async move {
+            let Ok(origin) = app_origin() else {
+                return;
+            };
+            let mut csrf: Option<String> = None;
+            with_ctrl(&mut |c| {
+                csrf = c
+                    .state
+                    .session
+                    .csrf_token
+                    .as_ref()
+                    .map(|s| s.expose().to_owned());
+            });
+            let (method, path_res) = match action.as_str() {
+                "pause" => (
+                    HttpMethod::Post,
+                    client_transport::routes::route_schedule_action(&schedule_id, "pause"),
+                ),
+                "resume" => (
+                    HttpMethod::Post,
+                    client_transport::routes::route_schedule_action(&schedule_id, "resume"),
+                ),
+                "delete" => (
+                    HttpMethod::Delete,
+                    client_transport::routes::route_schedule(&schedule_id),
+                ),
+                _ => return,
+            };
+            if let Ok(path) = path_res
+                && let Ok(req) =
+                    build_workspace_api_request(&origin, method, &path, csrf.as_deref(), None, None)
+                && let Ok((status, _)) = execute_api_json::<serde_json::Value>(&req).await
+                && (200..300).contains(&status)
+            {
+                spawn_refresh_schedules(with_ctrl, patch_ui);
+            }
+        });
+    }
+
     pub fn spawn_refresh_ai_connections(with_ctrl: ControllerAccessor, patch_ui: fn()) {
         spawn_local(async move {
             let Ok(origin) = app_origin() else {
@@ -10291,6 +10583,23 @@ pub mod wasm_net {
                 with_ctrl(&mut |c| {
                     if c.state.session.scope.session_epoch == epoch {
                         c.state.workspace.ai_connections.cli_connections = clis.clone();
+                    }
+                });
+            }
+            if let Ok(req) = build_workspace_api_request(
+                &origin,
+                HttpMethod::Get,
+                client_transport::routes::ROUTE_AI_LOCAL_ALLOWLIST,
+                None,
+                None,
+                None,
+            ) && let Ok((status, Some(val))) = execute_api_json::<serde_json::Value>(&req).await
+                && (200..300).contains(&status)
+            {
+                let rules = crate::workspace::parse_ai_local_allowlist_json(&val.to_string());
+                with_ctrl(&mut |c| {
+                    if c.state.session.scope.session_epoch == epoch {
+                        c.state.workspace.ai_connections.local_allowlist = rules.clone();
                     }
                 });
             }

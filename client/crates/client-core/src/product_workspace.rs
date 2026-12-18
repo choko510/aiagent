@@ -1393,12 +1393,23 @@ pub struct DevDesignCandidateItem {
 ///   NEVER serialized, and redacted in `Debug` output.
 /// - Unused secrets are scrubbed immediately on auth-mode switch, provider switch,
 ///   cancel, submit, or session purge.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AiLocalAllowlistRule {
+    pub id: String,
+    pub scheme: String,
+    pub host: String,
+    pub port: u16,
+    pub path_prefix: String,
+    pub allow_unauthenticated_http: bool,
+}
+
 #[derive(Clone)]
 pub struct AiConnectionsState {
     pub providers_schema: Option<AiProvidersResponseDto>,
     pub connections: Vec<AiConnectionDto>,
     pub cli_connections: Vec<CliConnectionDto>,
     pub models: Vec<AiConnectionModelDto>,
+    pub local_allowlist: Vec<AiLocalAllowlistRule>,
     pub selected_category: String,
     pub selected_provider_id: Option<String>,
     pub storage_target: String,
@@ -1431,6 +1442,7 @@ impl Default for AiConnectionsState {
             connections: Vec::new(),
             cli_connections: Vec::new(),
             models: Vec::new(),
+            local_allowlist: Vec::new(),
             selected_category: "api_key".to_owned(),
             selected_provider_id: None,
             storage_target: "server".to_owned(),

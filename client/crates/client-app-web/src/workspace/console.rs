@@ -56,18 +56,105 @@ pub fn render_console_tab_html_with_locale(
     ws: &ProductWorkspaceState,
     locale: client_view_model::WorkspaceLocale,
 ) -> String {
+    let ja = locale.is_ja();
+    let subtab_label_fn = |sub: ConsoleSubTab| -> &'static str {
+        if ja {
+            match sub {
+                ConsoleSubTab::Tasks => "タスク・承認",
+                ConsoleSubTab::Memory => "メモリ・ポリシー",
+                ConsoleSubTab::Browser => "ブラウザ操作",
+                ConsoleSubTab::Automation => "自動化・通知",
+                ConsoleSubTab::Device => "デバイス制御",
+                ConsoleSubTab::Extraction => "Web抽出",
+                ConsoleSubTab::Artifacts => "成果物",
+                ConsoleSubTab::Connectors => "外部コネクタ",
+                ConsoleSubTab::Intelligence => "インテリジェンス",
+                ConsoleSubTab::Events => "イベント・Webhook",
+                ConsoleSubTab::Development => "開発 / ntlint",
+            }
+        } else {
+            sub.label()
+        }
+    };
+    let groups: &[(&str, &[ConsoleSubTab])] = if ja {
+        &[
+            (
+                "実行・タスク",
+                &[
+                    ConsoleSubTab::Tasks,
+                    ConsoleSubTab::Automation,
+                    ConsoleSubTab::Artifacts,
+                ],
+            ),
+            (
+                "操作・外部連携",
+                &[
+                    ConsoleSubTab::Browser,
+                    ConsoleSubTab::Device,
+                    ConsoleSubTab::Extraction,
+                    ConsoleSubTab::Connectors,
+                ],
+            ),
+            (
+                "知識・開発",
+                &[
+                    ConsoleSubTab::Memory,
+                    ConsoleSubTab::Intelligence,
+                    ConsoleSubTab::Events,
+                    ConsoleSubTab::Development,
+                ],
+            ),
+        ]
+    } else {
+        &[
+            (
+                "Execution",
+                &[
+                    ConsoleSubTab::Tasks,
+                    ConsoleSubTab::Automation,
+                    ConsoleSubTab::Artifacts,
+                ],
+            ),
+            (
+                "Control & Links",
+                &[
+                    ConsoleSubTab::Browser,
+                    ConsoleSubTab::Device,
+                    ConsoleSubTab::Extraction,
+                    ConsoleSubTab::Connectors,
+                ],
+            ),
+            (
+                "Knowledge & Dev",
+                &[
+                    ConsoleSubTab::Memory,
+                    ConsoleSubTab::Intelligence,
+                    ConsoleSubTab::Events,
+                    ConsoleSubTab::Development,
+                ],
+            ),
+        ]
+    };
     let mut subtabs_html = String::new();
-    for sub in ALL_CONSOLE_SUBTABS {
-        let active = ws.active_console_sub_tab == sub;
+    for (group_title, items) in groups {
         subtabs_html.push_str(&format!(
-            "<button type=\"button\" role=\"tab\" tabindex=\"{}\" class=\"v8-subtab-btn\" data-console-subtab=\"{}\" data-testid=\"tab-{}\" aria-selected=\"{}\">{}</button>",
-            if active { "0" } else { "-1" },
-            sub.as_str(),
-            sub.as_str(),
-            if active { "true" } else { "false" },
-            escape_html(sub.label()),
+            "<div class=\"v8-console-nav-group\"><div class=\"v8-settings-nav-title\">{}</div>",
+            escape_html(group_title)
         ));
+        for &sub in *items {
+            let active = ws.active_console_sub_tab == sub;
+            subtabs_html.push_str(&format!(
+                "<button type=\"button\" role=\"tab\" tabindex=\"{}\" class=\"v8-settings-nav-btn v8-subtab-btn\" data-console-subtab=\"{}\" data-testid=\"tab-{}\" aria-selected=\"{}\">{}</button>",
+                if active { "0" } else { "-1" },
+                sub.as_str(),
+                sub.as_str(),
+                if active { "true" } else { "false" },
+                escape_html(subtab_label_fn(sub)),
+            ));
+        }
+        subtabs_html.push_str("</div>");
     }
+    let active_sub_title = subtab_label_fn(ws.active_console_sub_tab);
 
     let sub_body = match ws.active_console_sub_tab {
         ConsoleSubTab::Tasks => render_tasks_subtab(ws),
@@ -83,7 +170,6 @@ pub fn render_console_tab_html_with_locale(
         ConsoleSubTab::Development => render_development_subtab(ws),
     };
 
-    let ja = locale.is_ja();
     let (reconcile_attr, reconcile_label) = match ws.safe_start.reconciliation_status {
         ReconciliationUiStatus::Idle => ("idle", if ja { "待機" } else { "Idle" }),
         ReconciliationUiStatus::Reconciling => {
@@ -128,24 +214,42 @@ pub fn render_console_tab_html_with_locale(
     } else {
         "Reconcile Unresolved"
     };
+    let console_desc = if ja {
+        "左のメニューから管理したい機能を選んで操作できます。"
+    } else {
+        "Select a category from the left menu to manage operations."
+    };
     format!(
-        "<section id=\"v8-console-view\" aria-label=\"Agent Console\" data-subtab=\"{}\">\
-           <nav class=\"v8-console-subtabs\" role=\"tablist\" aria-label=\"Console Subtabs\">{subtabs_html}</nav>\
-           <div class=\"v8-toolbar\">\
-             <button type=\"button\" class=\"v8-btn\" data-workspace-refresh=\"console\">{reload_label}</button>\
-             <button id=\"v8-reconcile-unresolved-btn\" type=\"button\" class=\"v8-btn\" data-console-reconcile-unresolved=\"1\">{reconcile_btn_label}</button>\
-             <span id=\"v8-reconciliation-status\" data-reconcile-status=\"{reconcile_attr}\">{reconcile_label}{reconcile_detail}</span>\
+        "<section id=\"v8-console-view\" class=\"v8-settings-layout\" aria-label=\"Agent Console\" data-subtab=\"{}\">\
+           <aside class=\"v8-settings-sidebar v8-console-sidebar\">\
+             <nav class=\"v8-console-subtabs-vertical\" role=\"tablist\" aria-label=\"Console Subtabs\">{subtabs_html}</nav>\
+           </aside>\
+           <div class=\"v8-settings-main\">\
+             <div class=\"v8-settings-card v8-console-subbody-card\">\
+               <div class=\"v8-settings-card-head\">\
+                 <div>\
+                   <h3 class=\"v8-settings-card-title\">{active_title}</h3>\
+                   <p class=\"v8-settings-card-desc\">{console_desc}</p>\
+                 </div>\
+                 <div class=\"v8-settings-actions\">\
+                   <span id=\"v8-reconciliation-status\" class=\"v8-status-pill\" data-tone=\"ok\" data-reconcile-status=\"{reconcile_attr}\">{reconcile_label}{reconcile_detail}</span>\
+                   <button id=\"v8-reconcile-unresolved-btn\" type=\"button\" class=\"v8-btn\" data-console-reconcile-unresolved=\"1\">{reconcile_btn_label}</button>\
+                   <button type=\"button\" class=\"v8-btn\" data-workspace-refresh=\"console\">{reload_label}</button>\
+                 </div>\
+               </div>\
+               {sub_body}\
+             </div>\
            </div>\
-           {sub_body}\
          </section>",
         ws.active_console_sub_tab.as_str(),
+        active_title = escape_html(active_sub_title),
     )
 }
 
 fn render_tasks_subtab(ws: &ProductWorkspaceState) -> String {
     let mut rows = String::new();
     if ws.console_tasks.is_empty() {
-        rows.push_str("<li class=\"v8-muted\">タスクがありません。</li>");
+        rows.push_str("<li class=\"v8-empty-box\">タスクはまだありません。上のフォームから新しいタスクを作成できます。</li>");
     } else {
         for task in &ws.console_tasks {
             rows.push_str(&format!(
@@ -232,28 +336,45 @@ fn render_tasks_subtab(ws: &ProductWorkspaceState) -> String {
     };
 
     format!(
-        "<div class=\"v8-panel\">\
-           <form id=\"v8-console-task-filter-form\" class=\"v8-inline-form\">\
-             <input id=\"v8-console-task-search\" type=\"text\" value=\"{q}\" placeholder=\"タスク検索...\" />\
-             <select id=\"v8-console-task-status\" aria-label=\"Task Status Filter\">\
-               <option value=\"\">All States</option>\
-               <option value=\"RUNNING\">RUNNING</option>\
-               <option value=\"PAUSED\">PAUSED</option>\
-               <option value=\"WAITING_APPROVAL\">WAITING_APPROVAL</option>\
-               <option value=\"SUCCEEDED\">SUCCEEDED</option>\
-               <option value=\"FAILED\">FAILED</option>\
-               <option value=\"CANCELLED\">CANCELLED</option>\
-             </select>\
-             <button type=\"submit\" class=\"v8-btn\">絞り込み</button>\
-           </form>\
-           <form id=\"v8-console-create-task-form\" class=\"v8-inline-form\">\
-             <input id=\"v8-console-task-goal\" type=\"text\" value=\"{goal_draft}\" placeholder=\"新しいタスクの目標を入力...\" required />\
-             <input id=\"v8-console-task-profile\" type=\"text\" value=\"{prof_draft}\" placeholder=\"profile (default)\" />\
-             <input id=\"v8-console-task-deadline\" type=\"text\" value=\"{dl_draft}\" placeholder=\"deadline ISO8601 (任意)\" />\
-             <button type=\"submit\" class=\"v8-btn\">タスク作成</button>\
-           </form>\
+        "<div class=\"v8-panel v8-tasks-panel\">\
+           <div class=\"v8-subblock\">\
+             <h4 class=\"v8-subblock-title\">新しいタスクを作成</h4>\
+             <form id=\"v8-console-create-task-form\" class=\"v8-task-create-grid\">\
+               <label class=\"v8-field-stack\">\
+                 <span class=\"v8-field-caption\">AI に任せたい内容</span>\
+                 <input id=\"v8-console-task-goal\" type=\"text\" value=\"{goal_draft}\" placeholder=\"例: 最新の議事録を整理して要約を作成\" required />\
+               </label>\
+               <label class=\"v8-field-stack\">\
+                 <span class=\"v8-field-caption\">プロファイル（任意）</span>\
+                 <input id=\"v8-console-task-profile\" type=\"text\" value=\"{prof_draft}\" placeholder=\"default\" />\
+               </label>\
+               <label class=\"v8-field-stack\">\
+                 <span class=\"v8-field-caption\">期限（任意）</span>\
+                 <input id=\"v8-console-task-deadline\" type=\"text\" value=\"{dl_draft}\" placeholder=\"2026-12-31T18:00:00Z\" />\
+               </label>\
+               <button type=\"submit\" class=\"v8-btn v8-primary\">タスクを作成</button>\
+             </form>\
+           </div>\
            {retry_banner}\
-           <ul class=\"v8-task-list\">{rows}</ul>\
+           <div class=\"v8-subblock\">\
+             <div class=\"v8-subblock-head\">\
+               <h4 class=\"v8-subblock-title\">タスク一覧</h4>\
+               <form id=\"v8-console-task-filter-form\" class=\"v8-inline-form v8-compact-filter\">\
+                 <input id=\"v8-console-task-search\" type=\"text\" value=\"{q}\" placeholder=\"キーワードで検索...\" />\
+                 <select id=\"v8-console-task-status\" aria-label=\"Task Status Filter\">\
+                   <option value=\"\">すべての状態</option>\
+                   <option value=\"RUNNING\">実行中</option>\
+                   <option value=\"PAUSED\">一時停止</option>\
+                   <option value=\"WAITING_APPROVAL\">承認待ち</option>\
+                   <option value=\"SUCCEEDED\">完了</option>\
+                   <option value=\"FAILED\">失敗</option>\
+                   <option value=\"CANCELLED\">キャンセル</option>\
+                 </select>\
+                 <button type=\"submit\" class=\"v8-btn\">絞り込み</button>\
+               </form>\
+             </div>\
+             <ul class=\"v8-task-list\">{rows}</ul>\
+           </div>\
            {detail_html}\
          </div>",
         q = escape_html(&ws.console_tasks_query),

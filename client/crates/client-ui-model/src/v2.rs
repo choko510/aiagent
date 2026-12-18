@@ -523,10 +523,10 @@ impl SettingsSectionId {
     #[must_use]
     pub const fn label(self) -> &'static str {
         match self {
-            Self::General => "General & System Status",
+            Self::General => "一般・システム状態",
             Self::AiConnections => "AI接続",
             Self::AiModels => "モデル",
-            Self::Privacy => "Privacy & Data Lifecycle",
+            Self::Privacy => "プライバシー・データ管理",
         }
     }
 }
