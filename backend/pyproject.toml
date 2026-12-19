@@ -108,7 +108,7 @@ ignore_missing_imports = true
 follow_imports = "skip"
 
 [[tool.mypy.overrides]]
-module = ["xlsxwriter.*", "openpyxl.*", "reportlab.*", "onnxruntime.*", "twikit.*", "twscrape.*"]
+module = ["xlsxwriter.*", "openpyxl.*", "reportlab.*", "onnxruntime.*", "tokenizers.*", "twikit.*", "twscrape.*"]
 ignore_missing_imports = true
 follow_imports = "skip"
 

@@ -29,7 +29,7 @@ from psycopg.types.json import Jsonb
 
 from .context_artifacts import artifact_aad
 from .context_keys import KeyRing
-from .providers import FakeEmbeddingProvider, ProviderError
+from .providers import FakeEmbeddingProvider, LocalOnnxEmbeddingProvider, ProviderError
 
 _LOG = logging.getLogger("aiagent.memory_indexer")
 _MAX_INDEX_TEXT_BYTES = 32_768
@@ -223,16 +223,24 @@ class PostgresModelGatewayIndexQueue:
 
 
 def _is_local_only_embedding_provider(provider_name: str, provider: Any) -> bool:
-    if provider_name in ("fake", "local") or isinstance(provider, FakeEmbeddingProvider):
-        return True
     cap_fn = getattr(provider, "capability", None)
     if callable(cap_fn):
         try:
             cap = cap_fn("default")
-            return not bool(getattr(cap, "external_recipient", True))
+            if getattr(cap, "external_recipient", None) is True:
+                return False
+            if getattr(cap, "external_recipient", None) is False:
+                return True
         except Exception:
             return False
-    return not bool(getattr(provider, "external_recipient", True))
+    explicit_ext = getattr(provider, "external_recipient", None)
+    if explicit_ext is True:
+        return False
+    if explicit_ext is False:
+        return True
+    return provider_name in ("fake", "local") or isinstance(
+        provider, (FakeEmbeddingProvider, LocalOnnxEmbeddingProvider)
+    )
 
 
 def _run_embed_provider(
@@ -244,6 +252,21 @@ def _run_embed_provider(
     deadline_ms: int = 1500,
 ) -> tuple[float, ...]:
     timeout_s = max(0.05, float(deadline_ms) / 1000.0)
+
+    # Avoid double thread-pool / asyncio.run overhead for synchronous local ONNX providers.
+    if isinstance(provider, LocalOnnxEmbeddingProvider):
+        fut: concurrent.futures.Future[tuple[list[float], dict[str, int]]] | None = None
+        try:
+            executor = provider._get_executor()
+            fut = executor.submit(provider.embed_sync, model_name, text, purpose=purpose)
+            vec, _ = fut.result(timeout=timeout_s)
+            return tuple(float(x) for x in vec)
+        except (TimeoutError, concurrent.futures.TimeoutError) as exc:
+            if fut is not None:
+                fut.cancel()
+            raise SafeStop("EMBED_TIMEOUT") from exc
+        except ProviderError as exc:
+            raise SafeStop(f"PROVIDER_{exc.code}") from exc
 
     async def _call() -> tuple[float, ...]:
         vec, _ = await asyncio.wait_for(provider.embed(model_name, text, purpose=purpose), timeout=timeout_s)
@@ -258,13 +281,17 @@ def _run_embed_provider(
             raise SafeStop("EMBED_TIMEOUT") from exc
         except ProviderError as exc:
             raise SafeStop(f"PROVIDER_{exc.code}") from exc
-    with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
-        try:
-            return pool.submit(asyncio.run, _call()).result(timeout=timeout_s + 1.0)
-        except (TimeoutError, concurrent.futures.TimeoutError) as exc:
-            raise SafeStop("EMBED_TIMEOUT") from exc
-        except ProviderError as exc:
-            raise SafeStop(f"PROVIDER_{exc.code}") from exc
+    pool = concurrent.futures.ThreadPoolExecutor(max_workers=1)
+    timed_out = False
+    try:
+        return pool.submit(asyncio.run, _call()).result(timeout=timeout_s + 0.25)
+    except (TimeoutError, concurrent.futures.TimeoutError) as exc:
+        timed_out = True
+        raise SafeStop("EMBED_TIMEOUT") from exc
+    except ProviderError as exc:
+        raise SafeStop(f"PROVIDER_{exc.code}") from exc
+    finally:
+        pool.shutdown(wait=not timed_out, cancel_futures=timed_out)
 
 
 _UNTRUSTED_ORIGIN_TOKENS = frozenset(
@@ -309,7 +336,9 @@ def run_postgres_index_batch(
     MEM-02: Background indexing defaults to local/fake providers ONLY and explicitly refuses
     external remote embedding calls (`EXTERNAL_BACKGROUND_EMBEDDING_DISABLED`) unless an explicit
     authorized ModelGateway background policy authorizer approves the request. Delete jobs still
-    run unconditionally so revoked/deleted vectors never linger.
+    run unconditionally so revoked/deleted vectors never linger. Callers running repeated
+    batches with `provider="local"` should pass a shared `embedding_providers` mapping to
+    avoid reloading the ONNX session on each batch.
     """
     eff_profile = config.profile()
     allowed, reason = config.semantic_memory_availability_decision(profile=eff_profile)
@@ -318,11 +347,20 @@ def run_postgres_index_batch(
 
     provider_name, cfg_version, cfg_dims = config.configured_embedding_provider_and_model()
     model_name = cfg_version.split(":")[1]
-    providers = (
-        embedding_providers
-        if embedding_providers is not None
-        else ({"fake": FakeEmbeddingProvider(dimensions=cfg_dims)} if eff_profile != "production" else {})
-    )
+    owned_local_provider: LocalOnnxEmbeddingProvider | None = None
+    if embedding_providers is not None:
+        providers = embedding_providers
+    elif provider_name == "local" and os.environ.get("AIAGENT_MEMORY_EMBEDDING_MODEL_DIR", "").strip():
+        try:
+            owned_local_provider = LocalOnnxEmbeddingProvider.from_env(dimensions=cfg_dims)
+            providers = {"local": owned_local_provider}
+        except (config.ConfigError, ProviderError) as exc:
+            _LOG.warning("local embedding provider not wired in indexer batch: %s", exc)
+            providers = {}
+    elif eff_profile != "production":
+        providers = {"fake": FakeEmbeddingProvider(dimensions=cfg_dims)}
+    else:
+        providers = {}
     provider = providers.get(provider_name)
 
     class _ProviderEmbeddingPort:
@@ -375,7 +413,15 @@ def run_postgres_index_batch(
                     purpose=purpose,
                     deadline_ms=deadline_ms,
                 )
-            return _run_embed_provider(provider, model_name, text, purpose, deadline_ms=deadline_ms)
+            eff_deadline_ms = deadline_ms
+            if provider_name == "local":
+                raw_local_dl = os.environ.get("AIAGENT_MEMORY_EMBEDDING_LOCAL_DEADLINE_MS", "").strip()
+                if raw_local_dl.isascii() and raw_local_dl.isdigit():
+                    eff_deadline_ms = max(100, min(int(raw_local_dl), 60_000))
+                elif not getattr(provider, "is_loaded", True):
+                    # Allow extra headroom on cold-start (SHA-256 + ONNX session creation + ORT optimization).
+                    eff_deadline_ms = max(deadline_ms, 15_000)
+            return _run_embed_provider(provider, model_name, text, purpose, deadline_ms=eff_deadline_ms)
 
     lease = None
     if governor is not None:
@@ -397,6 +443,8 @@ def run_postgres_index_batch(
         worker = BoundedMemoryIndexer(queue, adapter, worker_id=worker_id, max_jobs_per_batch=max_jobs_per_batch)
         return worker.process_batch(now=now or datetime.now(UTC))
     finally:
+        if owned_local_provider is not None:
+            owned_local_provider.close()
         if governor is not None and lease is not None:
             governor.release(lease, run_id=worker_id, lease_epoch=1)
             governor.record_job_completed(inflight_jobs=0)

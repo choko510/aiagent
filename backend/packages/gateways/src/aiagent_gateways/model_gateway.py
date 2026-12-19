@@ -45,7 +45,13 @@ from aiagent_domain.tools import (
 from .context_dispatch import ContextAdmission
 from .context_keys import KeyRing
 from .privacy import StreamPrivacyGate
-from .providers import MAX_OUTPUT_TOKENS, FakeEmbeddingProvider, FakeModelProvider, ProviderError
+from .providers import (
+    MAX_OUTPUT_TOKENS,
+    FakeEmbeddingProvider,
+    FakeModelProvider,
+    LocalOnnxEmbeddingProvider,
+    ProviderError,
+)
 from .router import (
     ModelCatalog,
     ModelCatalogEntry,
@@ -778,7 +784,7 @@ class ModelGateway:
             if candidates & self.verified_free_models:
                 return True
         provider = self.providers.get(raw_provider) or self.embedding_providers.get(raw_provider)
-        if isinstance(provider, (FakeModelProvider, FakeEmbeddingProvider)):
+        if isinstance(provider, (FakeModelProvider, FakeEmbeddingProvider, LocalOnnxEmbeddingProvider)):
             return True
         eff_ext = external_recipient
         if eff_ext is None:
@@ -793,6 +799,8 @@ class ModelGateway:
                 eff_ext = bool(self.catalog.providers_meta[raw_provider].external_recipient)
         if eff_ext is False:
             return True
+        if eff_ext is True:
+            return False
         return p_name in _VERIFIED_FREE_PROVIDER_NAMES or any(
             p_name.startswith(pref) for pref in _VERIFIED_FREE_PROVIDER_PREFIXES
         )
@@ -886,6 +894,18 @@ class ModelGateway:
         usage_quality: str | None = None,
     ) -> tuple[RouteRates | None, PricingSource]:
         rate = self._resolve_embedding_rate(provider_name, model_name, canonical_version)
+        eff_external = external_recipient
+        if eff_external is None:
+            provider = self.embedding_providers.get(provider_name)
+            if provider is not None:
+                eff_external = getattr(provider, "external_recipient", None)
+            elif provider_name.strip().lower() == "local":
+                eff_external = False
+        if rate is None and provider_name.strip().lower() == "local" and eff_external is False:
+            return (
+                RouteRates(input_micro_usd_per_1m=0, output_micro_usd_per_1m=0, source="local_zero_cost"),
+                PRICING_SOURCE_VERIFIED_FREE,
+            )
         is_fallback = False
         if (
             rate is None
@@ -2829,6 +2849,7 @@ class ModelGateway:
         reason_code: str | None = None,
         model_name: str = "",
         model_version: str = "",
+        external_recipient: bool | None = None,
     ) -> tuple[PricingSource, int | None]:
         in_units = usage.get("input_tokens")
         out_units = usage.get("output_tokens", 0) if quality != "UNKNOWN" else None
@@ -2837,6 +2858,7 @@ class ModelGateway:
             provider_name,
             model_name,
             model_version,
+            external_recipient=external_recipient,
             usage_quality=quality,
         )
         if embed_pricing_source == PRICING_SOURCE_VERIFIED_FREE:
@@ -2961,6 +2983,7 @@ class ModelGateway:
                     reason_code="EMBED_TIMEOUT",
                     model_name=model_name,
                     model_version=canonical_version,
+                    external_recipient=bool(cap.external_recipient),
                 )
                 raise RpcError("EMBED_TIMEOUT") from None
             except ProviderError as exc:
@@ -2977,6 +3000,7 @@ class ModelGateway:
                     reason_code=f"PROVIDER_{exc.code}",
                     model_name=model_name,
                     model_version=canonical_version,
+                    external_recipient=bool(cap.external_recipient),
                 )
                 raise RpcError(f"PROVIDER_{exc.code}") from None
             except BaseException as exc:
@@ -2993,6 +3017,7 @@ class ModelGateway:
                     reason_code="CANCELLED" if cancelled else "EMBED_UNKNOWN",
                     model_name=model_name,
                     model_version=canonical_version,
+                    external_recipient=bool(cap.external_recipient),
                 )
                 raise
 
@@ -3012,6 +3037,7 @@ class ModelGateway:
                 quality="MEASURED",
                 model_name=model_name,
                 model_version=canonical_version,
+                external_recipient=bool(cap.external_recipient),
             )
             return {
                 "schemaVersion": "1.0",
@@ -3445,7 +3471,10 @@ class ModelGateway:
         model_name = parts[1] if len(parts) >= 2 else ""
         provider = self.embedding_providers.get(provider_name)
         cap = provider.capability(model_name) if provider is not None else None
+        ext_recipient = bool(cap.external_recipient) if cap is not None else (provider_name not in ("fake", "local"))
         rate = self._resolve_embedding_rate(provider_name, model_name, cfg_version)
+        if rate is None and provider_name == "local" and not ext_recipient:
+            rate = RouteRates(input_micro_usd_per_1m=0, output_micro_usd_per_1m=0, source="local_zero_cost")
         sem_ok, sem_reason = config.semantic_memory_availability_decision(profile=config.profile())
         return {
             "schemaVersion": "1.0",
@@ -3458,7 +3487,7 @@ class ModelGateway:
             "purposes": ["memory_index", "memory_search"],
             "meteringKindCode": "model_embed_tokens",
             "providerWired": provider is not None,
-            "externalRecipient": bool(cap.external_recipient) if cap is not None else (provider_name != "fake"),
+            "externalRecipient": ext_recipient,
             "rate": rate.to_projection() if rate is not None else {"configured": False},
         }
 
@@ -4115,7 +4144,11 @@ class ModelGateway:
         cap_fn = getattr(provider, "capability", None)
         cap = cap_fn(model_name) if callable(cap_fn) else None
         external_recipient = bool(
-            getattr(cap, "external_recipient", getattr(provider, "external_recipient", provider_name != "fake"))
+            getattr(
+                cap,
+                "external_recipient",
+                getattr(provider, "external_recipient", provider_name not in ("fake", "local")),
+            )
         )
         embed_rate, est_embed_pricing_source = self._resolve_embedding_pricing(
             provider_name,
@@ -4256,12 +4289,20 @@ class ModelGateway:
                     "items": items,
                 }
 
+        embed_timeout_s = 3.0
+        if provider_name == "local":
+            raw_local_dl = os.environ.get("AIAGENT_MEMORY_EMBEDDING_LOCAL_DEADLINE_MS", "").strip()
+            if raw_local_dl.isascii() and raw_local_dl.isdigit():
+                embed_timeout_s = max(0.1, min(int(raw_local_dl), 60_000) / 1000.0)
+            elif not getattr(provider, "is_loaded", True):
+                embed_timeout_s = 15.0
+
         embed_sent = False
         try:
             embed_sent = True
             embed_out = await asyncio.wait_for(
                 provider.embed(model_name, query, purpose="memory_search"),
-                timeout=3.0,
+                timeout=embed_timeout_s,
             )
             embed_usage: dict[str, int] = {}
             if isinstance(embed_out, tuple) and len(embed_out) >= 1 and isinstance(embed_out[0], list):

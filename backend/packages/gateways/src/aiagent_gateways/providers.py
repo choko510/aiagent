@@ -23,7 +23,7 @@ import weakref
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from urllib.parse import urlsplit, urlunsplit
 
 import httpx
@@ -1917,3 +1917,23 @@ class GeminiEmbeddingProvider:
         vec = [float(x) for x in values]
         tokens = max(1, len(text) // 4 + 1)
         return vec, {"input_tokens": tokens, "output_tokens": 0}
+
+
+if TYPE_CHECKING:
+    from .local_embedding import (
+        LocalEmbeddingConfig as LocalEmbeddingConfig,  # noqa: PLC0414
+    )
+    from .local_embedding import (
+        LocalEmbeddingModelSpec as LocalEmbeddingModelSpec,  # noqa: PLC0414
+    )
+    from .local_embedding import (
+        LocalOnnxEmbeddingProvider as LocalOnnxEmbeddingProvider,  # noqa: PLC0414
+    )
+
+
+def __getattr__(name: str) -> Any:
+    if name in ("LocalEmbeddingConfig", "LocalEmbeddingModelSpec", "LocalOnnxEmbeddingProvider"):
+        from . import local_embedding
+
+        return getattr(local_embedding, name)
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
