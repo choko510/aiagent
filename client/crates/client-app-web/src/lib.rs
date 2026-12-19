@@ -5349,6 +5349,13 @@ mod wasm_entry {
                     wasm_net::spawn_refresh_ai_connections(with_controller, patch_dom);
                     if sec == client_core::SettingsSectionId::AiConnections {
                         wasm_net::spawn_probe_codex_bridge(with_controller, patch_dom);
+                    } else if sec == client_core::SettingsSectionId::AiModels {
+                        wasm_net::spawn_local_embedding_model_action(
+                            "refresh".to_owned(),
+                            String::new(),
+                            with_controller,
+                            patch_dom,
+                        );
                     }
                 }
             }
@@ -5589,6 +5596,9 @@ mod wasm_entry {
             let model_id = btn
                 .get_attribute("data-embedding-model-id")
                 .unwrap_or_default();
+            if emb_action != "refresh" && model_id.trim().is_empty() {
+                return;
+            }
             if emb_action == "delete" {
                 let confirmed = web_sys::window()
                     .and_then(|w| {

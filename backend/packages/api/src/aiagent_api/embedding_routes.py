@@ -50,6 +50,8 @@ def build_embedding_router(
     def _status_payload(*, can_manage: bool) -> dict[str, Any]:
         payload = mgr.get_status(check_hashes=False)
         payload["canManage"] = bool(can_manage)
+        if not can_manage:
+            payload["cacheDir"] = ""
         return payload
 
     @router.get("/models")

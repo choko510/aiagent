@@ -2469,6 +2469,11 @@ mod tests {
         });
         ws.system_update.host_ready = true;
         ws.system_update.backup_file = "bak.sql.gz".to_owned();
+        ws.local_embedding_models.loaded = true;
+        ws.local_embedding_models.can_manage = true;
+        ws.local_embedding_models.active_model_id = Some("harrier-oss-v1-0.6b-int8".to_owned());
+        ws.local_embedding_models.feedback = Some("ok".to_owned());
+        ws.local_embedding_models.poll_generation = 7;
         ws.purge();
         assert!(!ws.account.is_admin);
         assert!(ws.account.sessions.is_empty());
@@ -2476,6 +2481,11 @@ mod tests {
         assert!(ws.admin_users.users.is_empty());
         assert!(!ws.system_update.host_ready);
         assert!(ws.system_update.backup_file.is_empty());
+        assert!(!ws.local_embedding_models.loaded);
+        assert!(!ws.local_embedding_models.can_manage);
+        assert!(ws.local_embedding_models.active_model_id.is_none());
+        assert!(ws.local_embedding_models.feedback.is_none());
+        assert_eq!(ws.local_embedding_models.poll_generation, 0);
     }
 
     #[test]

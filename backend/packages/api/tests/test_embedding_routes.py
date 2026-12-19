@@ -19,7 +19,9 @@ from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
 
 
-def _build_test_app(tmp_path: Path, *, is_admin: bool = True, offline_mode: bool = False) -> tuple[FastAPI, str]:
+def _build_test_app(
+    tmp_path: Path, *, is_admin: bool = True, offline_mode: bool = False, mark_downloading: bool = False
+) -> tuple[FastAPI, str]:
     onnx_bytes = b"ONNX-TEST-DATA"
     data_bytes = b"WEIGHTS-TEST-DATA" * 16
     tok_bytes = b'{"version":"1.0"}'
@@ -68,6 +70,14 @@ def _build_test_app(tmp_path: Path, *, is_admin: bool = True, offline_mode: bool
         manifests={model_id: manifest},
         opener=lambda u: io.BytesIO(payloads[u]),
     )
+    if mark_downloading:
+        mgr._set_progress(
+            model_id,
+            state="downloading",
+            downloaded_bytes=10,
+            total_bytes=manifest.total_size_bytes,
+            current_file="model_q4.onnx",
+        )
 
     def fake_scope() -> Scope:
         return Scope(tenant_id="t1", user_id="u1", workspace_id="w1", role_code="admin" if is_admin else "member")
@@ -122,6 +132,7 @@ def test_member_can_read_status_but_cannot_mutate(tmp_path: Path) -> None:
         r0 = client.get("/v1/embedding/models")
         assert r0.status_code == 200
         assert r0.json()["canManage"] is False
+        assert r0.json()["cacheDir"] == ""
 
         assert client.post(f"/v1/embedding/models/{model_id}/download").status_code == 403
         assert client.post(f"/v1/embedding/models/{model_id}/activate").status_code == 403
@@ -134,3 +145,17 @@ def test_offline_mode_download_returns_503(tmp_path: Path) -> None:
         r = client.post(f"/v1/embedding/models/{model_id}/download")
         assert r.status_code == 503
         assert r.json()["detail"]["error"] == "OFFLINE_MODEL_MISSING"
+
+
+def test_activate_uninstalled_returns_409_and_delete_while_downloading_returns_409(tmp_path: Path) -> None:
+    app, model_id = _build_test_app(tmp_path / "a", is_admin=True)
+    with TestClient(app) as client:
+        r_act = client.post(f"/v1/embedding/models/{model_id}/activate")
+        assert r_act.status_code == 409
+        assert r_act.json()["detail"]["error"] == "MODEL_NOT_INSTALLED"
+
+    app_busy, busy_model_id = _build_test_app(tmp_path / "b", is_admin=True, mark_downloading=True)
+    with TestClient(app_busy) as client:
+        r_del = client.delete(f"/v1/embedding/models/{busy_model_id}")
+        assert r_del.status_code == 409
+        assert r_del.json()["detail"]["error"] == "DOWNLOAD_IN_PROGRESS"

@@ -1058,4 +1058,24 @@ mod tests {
             "/v1/idempotency/receipts/k%261?operationName=ui.v2.capability&extensionId=ext%2Fa%3Fb%3Dc"
         );
     }
+
+    #[test]
+    fn embedding_model_routes_encode_model_id() {
+        assert_eq!(
+            embedding_model_item("harrier-oss-v1-0.6b-int8"),
+            "/v1/embedding/models/harrier-oss-v1-0.6b-int8"
+        );
+        assert_eq!(
+            embedding_model_download("harrier-oss-v1-0.6b-q4"),
+            "/v1/embedding/models/harrier-oss-v1-0.6b-q4/download"
+        );
+        assert_eq!(
+            embedding_model_activate("harrier-oss-v1-0.6b-q4"),
+            "/v1/embedding/models/harrier-oss-v1-0.6b-q4/activate"
+        );
+        assert_eq!(
+            embedding_model_item("bad/id?x=1"),
+            "/v1/embedding/models/bad%2Fid%3Fx%3D1"
+        );
+    }
 }

@@ -675,7 +675,11 @@ fn format_embedding_bytes(bytes: u64) -> String {
 #[must_use]
 pub fn render_local_embedding_models_card_html(ws: &ProductWorkspaceState) -> String {
     let emb = &ws.local_embedding_models;
-    let can_manage = emb.can_manage || ws.account.is_admin;
+    let can_manage = if emb.loaded {
+        emb.can_manage
+    } else {
+        ws.account.is_admin
+    };
 
     let provider_label = if emb.configured_provider.is_empty() {
         "未取得"
@@ -818,6 +822,25 @@ pub fn render_local_embedding_models_card_html(ws: &ProductWorkspaceState) -> St
         }
     }
 
+    let mut guidance_parts: Vec<&str> = Vec::new();
+    if emb.loaded && !emb.configured_provider.is_empty() && emb.configured_provider != "local" {
+        guidance_parts.push(
+            "現在ローカル以外のプロバイダが設定されています。ローカルモデルを利用するには AIAGENT_MEMORY_EMBEDDING_PROVIDER=local を設定してください。",
+        );
+    }
+    if emb.explicit_model_env_pinned {
+        guidance_parts.push(
+            "環境変数 AIAGENT_MEMORY_EMBEDDING_MODEL でモデルが固定されているため、UIからの切替ボタンは無効化されています。",
+        );
+    }
+    guidance_parts.push(
+        "モデル導入・切替後に実行中の model-gateway へ反映するには再起動が必要な場合があります。",
+    );
+    let guidance_html = format!(
+        "<p class=\"v8-muted\" data-testid=\"embedding-models-guidance\">{}</p>",
+        HtmlEscaped(&guidance_parts.join(" ")),
+    );
+
     let refresh_disabled = if emb.busy { " disabled" } else { "" };
     format!(
         "<section class=\"v8-settings-card\" aria-label=\"ローカル Embedding モデル\" data-testid=\"settings-local-embedding-models\">\
@@ -837,6 +860,7 @@ pub fn render_local_embedding_models_card_html(ws: &ProductWorkspaceState) -> St
              <div class=\"v8-kv-cell\"><dt>ダウンロード設定</dt><dd><span class=\"v8-status-pill\" data-tone=\"{offline_tone}\">{offline_badge}</span></dd></div>\
            </dl>\
            <ul class=\"v8-cap-list\">{rows_html}</ul>\
+           {guidance_html}\
          </section>",
         HtmlEscaped(provider_label),
         HtmlEscaped(active_label),
@@ -967,17 +991,19 @@ pub fn render_ai_models_section_html(ws: &ProductWorkspaceState) -> String {
     format!(
         "<div id=\"v8-settings-ai-models\" class=\"v8-settings-stack\" data-settings-section=\"ai-models\">\
            {local_embedding_card_html}\
-           <div class=\"v8-toolbar\">\
-             <span data-testid=\"ai-models-last-sync\">最終同期成功: {}</span>\
-             <span data-testid=\"ai-models-sync-status\">状態: {}</span>\
-             <button type=\"button\" class=\"v8-btn v8-primary\" data-ai-models-action=\"sync\" data-testid=\"ai-models-sync-now\">今すぐ更新</button>\
-           </div>\
-           <div class=\"v8-toolbar\" data-testid=\"ai-models-filters\">\
-             <input type=\"search\" class=\"v8-input\" placeholder=\"モデル名で検索\" value=\"{}\" data-ai-model-filter=\"query\" aria-label=\"モデル名で検索\" />\
-             <input type=\"text\" class=\"v8-input\" placeholder=\"プロバイダで絞り込み\" value=\"{}\" data-ai-model-filter=\"provider\" aria-label=\"プロバイダで絞り込み\" />\
-             <input type=\"text\" class=\"v8-input\" placeholder=\"必須能力 (例: vision, tools)\" value=\"{}\" data-ai-model-filter=\"capability\" aria-label=\"必須能力で絞り込み\" />\
-           </div>\
-           {table_html}\
+           <section class=\"v8-settings-card\" aria-label=\"接続済みAIモデル一覧\">\
+             <div class=\"v8-toolbar\">\
+               <span data-testid=\"ai-models-last-sync\">最終同期成功: {}</span>\
+               <span data-testid=\"ai-models-sync-status\">状態: {}</span>\
+               <button type=\"button\" class=\"v8-btn v8-primary\" data-ai-models-action=\"sync\" data-testid=\"ai-models-sync-now\">今すぐ更新</button>\
+             </div>\
+             <div class=\"v8-toolbar\" data-testid=\"ai-models-filters\">\
+               <input type=\"search\" class=\"v8-input\" placeholder=\"モデル名で検索\" value=\"{}\" data-ai-model-filter=\"query\" aria-label=\"モデル名で検索\" />\
+               <input type=\"text\" class=\"v8-input\" placeholder=\"プロバイダで絞り込み\" value=\"{}\" data-ai-model-filter=\"provider\" aria-label=\"プロバイダで絞り込み\" />\
+               <input type=\"text\" class=\"v8-input\" placeholder=\"必須能力 (例: vision, tools)\" value=\"{}\" data-ai-model-filter=\"capability\" aria-label=\"必須能力で絞り込み\" />\
+             </div>\
+             {table_html}\
+           </section>\
          </div>",
         HtmlEscaped(last_sync),
         HtmlEscaped(&ai.sync_status),
@@ -1730,5 +1756,45 @@ mod tests {
         assert!(html.contains("管理者のみ操作可"));
         assert!(!html.contains("data-embedding-model-action=\"download\""));
         assert!(!html.contains("data-embedding-model-action=\"delete\""));
+    }
+
+    #[test]
+    fn local_embedding_models_card_renders_progress_offline_and_guidance() {
+        let mut ws = ProductWorkspaceState::default();
+        ws.account.is_admin = true;
+        ws.local_embedding_models.loaded = true;
+        ws.local_embedding_models.can_manage = false;
+        ws.local_embedding_models.offline_mode = true;
+        ws.local_embedding_models.configured_provider = "openai".to_owned();
+        ws.local_embedding_models.explicit_model_env_pinned = true;
+        ws.local_embedding_models
+            .models
+            .push(client_core::LocalEmbeddingModelEntry {
+                model_id: "harrier-oss-v1-0.6b-q4".to_owned(),
+                display_name: "Harrier Q4".to_owned(),
+                description: "Quantized".to_owned(),
+                precision: "q4".to_owned(),
+                dimensions: 1024,
+                total_size_bytes: 400_000_000,
+                license: "MIT".to_owned(),
+                recommended_for: "CPU".to_owned(),
+                installed: false,
+                installed_size_bytes: 0,
+                is_active: false,
+                is_configured: false,
+                download_state: "downloading".to_owned(),
+                downloaded_bytes: 200_000_000,
+                download_percent: 50,
+                current_file: "model_q4.onnx_data".to_owned(),
+                error: String::new(),
+            });
+        let html = render_local_embedding_models_card_html(&ws);
+        // Server can_manage=false must take precedence over ws.account.is_admin=true once loaded.
+        assert!(html.contains("管理者のみ操作可"));
+        assert!(!html.contains("data-embedding-model-action=\"download\""));
+        assert!(html.contains("オフライン強制"));
+        assert!(html.contains("embedding-model-progress-harrier-oss-v1-0.6b-q4"));
+        assert!(html.contains("AIAGENT_MEMORY_EMBEDDING_PROVIDER=local"));
+        assert!(html.contains("AIAGENT_MEMORY_EMBEDDING_MODEL"));
     }
 }

@@ -23,6 +23,7 @@ import hashlib
 import http.client
 import ipaddress
 import json
+import logging
 import os
 import shutil
 import socket
@@ -53,6 +54,9 @@ DOWNLOAD_CHUNK_BYTES: int = 1024 * 1024
 MAX_REDIRECTS: int = 10
 DEFAULT_DOWNLOAD_TIMEOUT_SECONDS: float = 60.0
 _ACTIVE_MODEL_FILENAME: str = "active_model.json"
+
+
+_log = logging.getLogger(__name__)
 
 
 class EmbeddingModelManagerError(RuntimeError):
@@ -186,9 +190,12 @@ def default_embedding_cache_dir(env: Mapping[str, str] | None = None) -> Path:
     explicit = e.get("AIAGENT_MEMORY_EMBEDDING_CACHE_DIR", "").strip()
     if explicit:
         return Path(explicit).expanduser()
+    system_models = Path("/var/lib/aiagent/embedding-models")
+    if system_models.is_dir() and os.access(system_models, os.W_OK):
+        return system_models
     system_base = Path("/var/lib/aiagent")
     if system_base.is_dir() and os.access(system_base, os.W_OK):
-        return system_base / "embedding-models"
+        return system_models
     return Path.home() / ".cache" / "aiagent" / "embedding-models"
 
 
@@ -578,8 +585,14 @@ class LocalEmbeddingModelManager:
         tlock = self._get_thread_lock(model_id)
         with tlock:
             locks_dir = self._cache_dir / ".locks"
+            if locks_dir.is_symlink():
+                raise EmbeddingModelManagerError(
+                    "PATH_TRAVERSAL", "Lock directory must not be a symlink", status_code=400
+                )
             locks_dir.mkdir(parents=True, exist_ok=True)
             lock_path = locks_dir / f"{model_id}.lock"
+            if lock_path.is_symlink():
+                raise EmbeddingModelManagerError("PATH_TRAVERSAL", "Lock file must not be a symlink", status_code=400)
             with lock_path.open("a+b") as lock_fh:
                 fcntl.flock(lock_fh.fileno(), fcntl.LOCK_EX)
                 try:
@@ -766,9 +779,10 @@ class LocalEmbeddingModelManager:
                 tmp_path.unlink(missing_ok=True)
             if exc.errno == errno.ENOSPC:
                 raise EmbeddingModelManagerError("DISK_FULL", "No space left on device", status_code=507) from exc
+            _log.warning("Failed writing model file %r for %r: %s", spec.filename, model_id, exc)
             raise EmbeddingModelManagerError(
                 "DOWNLOAD_IO_ERROR",
-                f"Failed writing model file {spec.filename!r}: {exc}",
+                f"Failed writing model file {spec.filename!r}",
                 status_code=500,
             ) from exc
         except Exception:
@@ -874,16 +888,18 @@ class LocalEmbeddingModelManager:
                 )
                 raise
             except Exception as exc:
+                _log.warning("Model download failed for %r: %s", model_id, exc)
+                safe_msg = f"Model download failed for {model_id!r}"
                 self._set_progress(
                     model_id,
                     state="failed",
                     downloaded_bytes=0,
                     total_bytes=total_bytes,
-                    error=str(exc),
+                    error=safe_msg,
                 )
                 raise EmbeddingModelManagerError(
                     "DOWNLOAD_FAILED",
-                    f"Model download failed for {model_id!r}: {exc}",
+                    safe_msg,
                     status_code=500,
                 ) from exc
 
@@ -898,6 +914,12 @@ class LocalEmbeddingModelManager:
             )
         model_dir = self._safe_model_dir(model_id)
         with self._acquire_model_lock(model_id):
+            if self.is_downloading(model_id):
+                raise EmbeddingModelManagerError(
+                    "DOWNLOAD_IN_PROGRESS",
+                    f"Cannot delete {model_id!r} while download is in progress",
+                    status_code=409,
+                )
             if not model_dir.exists():
                 self._set_progress(model_id, state="idle", downloaded_bytes=0, total_bytes=0)
                 return False
@@ -953,15 +975,16 @@ class LocalEmbeddingModelManager:
     def activate_model(self, model_id: str) -> Path:
         """Select an already-installed pinned model as the active managed local model."""
         self.get_manifest(model_id)
-        ver = self.verify_model(model_id, check_hashes=False)
-        if not ver.is_valid:
-            raise EmbeddingModelManagerError(
-                "MODEL_NOT_INSTALLED",
-                f"Model {model_id!r} must be downloaded before activation",
-                status_code=409,
-            )
-        self._write_active_model_id(model_id)
-        return self._safe_model_dir(model_id)
+        with self._acquire_model_lock(model_id):
+            ver = self.verify_model(model_id, check_hashes=False)
+            if not ver.is_valid:
+                raise EmbeddingModelManagerError(
+                    "MODEL_NOT_INSTALLED",
+                    f"Model {model_id!r} must be downloaded before activation",
+                    status_code=409,
+                )
+            self._write_active_model_id(model_id)
+            return self._safe_model_dir(model_id)
 
     def resolve_installed_model_dir(self, preferred_model_id: str | None = None) -> tuple[str, Path] | None:
         """Return ``(model_id, model_dir)`` for the best installed managed model, or ``None``.

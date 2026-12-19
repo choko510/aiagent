@@ -238,3 +238,54 @@ def test_explicit_model_dir_takes_precedence_over_cache(tmp_path: Path) -> None:
         manager=mgr,
     )
     assert rdir == custom_dir
+
+
+def test_ensure_model_manifest_passes_local_embedding_integrity_check(tmp_path: Path) -> None:
+    from aiagent_gateways.local_embedding import (
+        LocalEmbeddingConfig,
+        resolve_local_model_spec,
+        verify_local_model_integrity,
+    )
+
+    manifest, payloads = _make_test_manifest(model_id="harrier-test-q4")
+    mgr = LocalEmbeddingModelManager(
+        tmp_path / "cache",
+        manifests={manifest.model_id: manifest},
+        opener=lambda u: io.BytesIO(payloads[u]),
+    )
+    model_dir = mgr.ensure_model(manifest.model_id)
+    cfg = LocalEmbeddingConfig(
+        model_dir=str(model_dir),
+        model_name=manifest.model_id,
+    )
+    spec = resolve_local_model_spec(cfg)
+    assert spec.onnx_path.name == manifest.onnx_file
+    assert spec.manifest_path == model_dir / "manifest.json"
+    verify_local_model_integrity(spec)
+
+
+def test_download_size_overflow_and_underflow_fail_closed(tmp_path: Path) -> None:
+    manifest, payloads = _make_test_manifest()
+    first_url = manifest.files[0].url
+
+    overflow = dict(payloads)
+    overflow[first_url] = payloads[first_url] + b"extra-bytes"
+    mgr_over = LocalEmbeddingModelManager(
+        tmp_path / "cache_over",
+        manifests={manifest.model_id: manifest},
+        opener=lambda u: io.BytesIO(overflow[u]),
+    )
+    with pytest.raises(EmbeddingModelManagerError) as exc_over:
+        mgr_over.ensure_model(manifest.model_id)
+    assert exc_over.value.code == "MODEL_CORRUPT"
+
+    underflow = dict(payloads)
+    underflow[first_url] = payloads[first_url][:-1]
+    mgr_under = LocalEmbeddingModelManager(
+        tmp_path / "cache_under",
+        manifests={manifest.model_id: manifest},
+        opener=lambda u: io.BytesIO(underflow[u]),
+    )
+    with pytest.raises(EmbeddingModelManagerError) as exc_under:
+        mgr_under.ensure_model(manifest.model_id)
+    assert exc_under.value.code == "MODEL_CORRUPT"
