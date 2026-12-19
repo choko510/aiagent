@@ -930,7 +930,7 @@ def configured_embedding_provider_and_model(env: Mapping[str, str] | None = None
         raise ConfigError("AIAGENT_MEMORY_EMBEDDING_MODEL must not contain ':'")
     dims_raw = e.get("AIAGENT_MEMORY_EMBEDDING_DIMS", "").strip()
     if dims_raw:
-        if not dims_raw.isdigit():
+        if not dims_raw.isascii() or not dims_raw.isdigit():
             raise ConfigError("AIAGENT_MEMORY_EMBEDDING_DIMS must be a positive integer")
         dims = int(dims_raw)
         if not (1 <= dims <= 4096):
@@ -942,7 +942,9 @@ def configured_embedding_provider_and_model(env: Mapping[str, str] | None = None
     else:
         dims = 1536
     version = f"{provider}:{model}:{dims}"
-    return provider, version[:128], dims
+    if len(version) > 128:
+        raise ConfigError("embedding model_version exceeds 128 characters")
+    return provider, version, dims
 
 
 def local_embedding_settings(env: Mapping[str, str] | None = None) -> LocalEmbeddingSettings:
@@ -962,7 +964,7 @@ def local_embedding_settings(env: Mapping[str, str] | None = None) -> LocalEmbed
 
     max_seq_raw = e.get("AIAGENT_MEMORY_EMBEDDING_MAX_SEQ_LENGTH", "").strip()
     if max_seq_raw:
-        if not max_seq_raw.isdigit():
+        if not max_seq_raw.isascii() or not max_seq_raw.isdigit():
             raise ConfigError("AIAGENT_MEMORY_EMBEDDING_MAX_SEQ_LENGTH must be an integer")
         max_seq_length = int(max_seq_raw)
         if not (32 <= max_seq_length <= 8192):
@@ -973,9 +975,11 @@ def local_embedding_settings(env: Mapping[str, str] | None = None) -> LocalEmbed
     default_threads = min(4, max(1, (os.cpu_count() or 2) // 2))
     threads_raw = e.get("AIAGENT_MEMORY_EMBEDDING_THREADS", "").strip()
     if threads_raw:
-        if not threads_raw.isdigit() or int(threads_raw) < 1:
+        if not threads_raw.isascii() or not threads_raw.isdigit():
             raise ConfigError("AIAGENT_MEMORY_EMBEDDING_THREADS must be a positive integer")
         threads = int(threads_raw)
+        if not (1 <= threads <= 64):
+            raise ConfigError("AIAGENT_MEMORY_EMBEDDING_THREADS must be between 1 and 64")
     else:
         threads = default_threads
 

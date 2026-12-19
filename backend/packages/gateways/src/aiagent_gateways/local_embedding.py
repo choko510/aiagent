@@ -10,14 +10,16 @@ Implements the same duck-typed embedding provider contract as `FakeEmbeddingProv
 Security & lazy-loading invariants:
 - Never imports `onnxruntime`, `tokenizers`, or `numpy` at module import time.
 - Performs zero network I/O during load or inference (local file paths only).
-- Prevents path traversal on `onnx_file` and symlink escapes outside `model_dir`.
+- Prevents path traversal on `onnx_file` and symlink escapes outside `model_dir`
+  (mount `model_dir` read-only in production to eliminate host-side TOCTOU).
 - Supports optional strict SHA-256 verification via `AIAGENT_MEMORY_EMBEDDING_MANIFEST_SHA256`
-  and/or `model_dir/manifest.json` (fail-closed on mismatch).
+  and/or `model_dir/manifest.json` (fail-closed on empty/partial/mismatched manifest).
 """
 
 from __future__ import annotations
 
 import asyncio
+import concurrent.futures
 import hashlib
 import hmac
 import json
@@ -42,6 +44,7 @@ MIN_SEQ_LENGTH = 32
 MAX_SEQ_LENGTH = 8192
 MIN_DIMENSIONS = 1
 MAX_DIMENSIONS = 4096
+MAX_THREADS = 64
 ONNX_CANDIDATE_FILENAMES: tuple[str, ...] = (
     "model_quantized.onnx",
     "model_int8.onnx",
@@ -49,15 +52,17 @@ ONNX_CANDIDATE_FILENAMES: tuple[str, ...] = (
     "model.onnx",
 )
 ALLOWED_POOLING_MODES: tuple[Literal["last_token", "mean"], ...] = ("last_token", "mean")
+SUPPORTED_ONNX_INPUTS: frozenset[str] = frozenset({"input_ids", "attention_mask", "token_type_ids", "position_ids"})
+PREFERRED_ONNX_OUTPUT_NAMES: tuple[str, ...] = (
+    "sentence_embedding",
+    "last_hidden_state",
+    "token_embeddings",
+)
 _HASH_CHUNK_BYTES = 1024 * 1024
 
 
-def default_local_embedding_threads() -> int:
-    return min(4, max(1, (os.cpu_count() or 2) // 2))
-
-
-def _validate_relative_filename(filename: str, *, field_name: str = "onnx_file") -> str:
-    """Validate that `filename` is a clean relative path without traversal or absolute prefixes."""
+def _validate_relative_filename(filename: str) -> str:
+    """Validate that `filename` is a clean relative POSIX path without traversal or absolute prefixes."""
     raw = filename.strip()
     if not raw or "\x00" in raw:
         raise ProviderError("EMBEDDING_MODEL_PATH_INVALID", False)
@@ -67,10 +72,9 @@ def _validate_relative_filename(filename: str, *, field_name: str = "onnx_file")
     parts = [p for p in normalized.split("/") if p]
     if not parts or any(p in (".", "..") for p in parts):
         raise ProviderError("EMBEDDING_MODEL_PATH_INVALID", False)
-    if Path(raw).is_absolute() or ".." in Path(raw).parts:
+    if Path(normalized).is_absolute() or ".." in Path(normalized).parts:
         raise ProviderError("EMBEDDING_MODEL_PATH_INVALID", False)
-    del field_name
-    return raw
+    return "/".join(parts)
 
 
 @dataclass(frozen=True, slots=True)
@@ -112,10 +116,10 @@ class LocalEmbeddingConfig:
             raise ProviderError("EMBEDDING_MODEL_CONFIG_INVALID", False)
         if not isinstance(self.max_seq_length, int) or not (MIN_SEQ_LENGTH <= self.max_seq_length <= MAX_SEQ_LENGTH):
             raise ProviderError("EMBEDDING_MODEL_CONFIG_INVALID", False)
-        if not isinstance(self.threads, int) or self.threads < 1:
+        if not isinstance(self.threads, int) or not (1 <= self.threads <= MAX_THREADS):
             raise ProviderError("EMBEDDING_MODEL_CONFIG_INVALID", False)
         if self.onnx_file:
-            _validate_relative_filename(self.onnx_file, field_name="onnx_file")
+            _validate_relative_filename(self.onnx_file)
         if self.manifest_sha256:
             cleaned = self.manifest_sha256.strip().lower()
             if len(cleaned) != 64 or any(c not in "0123456789abcdef" for c in cleaned):
@@ -191,7 +195,7 @@ def resolve_local_model_spec(cfg: LocalEmbeddingConfig) -> LocalEmbeddingModelSp
         onnx_path_opt: Path | None = None
         for candidate_name in ONNX_CANDIDATE_FILENAMES:
             raw_candidate = model_dir / candidate_name
-            if raw_candidate.exists():
+            if os.path.lexists(raw_candidate):
                 onnx_path_opt = _resolve_contained_file(
                     model_dir, candidate_name, missing_code="EMBEDDING_MODEL_FILE_MISSING"
                 )
@@ -204,7 +208,7 @@ def resolve_local_model_spec(cfg: LocalEmbeddingConfig) -> LocalEmbeddingModelSp
 
     manifest_candidate = model_dir / "manifest.json"
     manifest_path: Path | None = None
-    if manifest_candidate.exists():
+    if os.path.lexists(manifest_candidate):
         manifest_path = _resolve_contained_file(
             model_dir, "manifest.json", missing_code="EMBEDDING_MODEL_INTEGRITY_FAILED"
         )
@@ -221,18 +225,21 @@ def resolve_local_model_spec(cfg: LocalEmbeddingConfig) -> LocalEmbeddingModelSp
 
 def verify_local_model_integrity(spec: LocalEmbeddingModelSpec) -> None:
     """Strictly verify SHA-256 digests against env override and/or `manifest.json` (fail-closed)."""
+    onnx_verified = False
     if spec.expected_onnx_sha256 is not None:
         actual = _sha256_file(spec.onnx_path)
         if not hmac.compare_digest(actual, spec.expected_onnx_sha256):
             raise ProviderError("EMBEDDING_MODEL_INTEGRITY_FAILED", False)
+        onnx_verified = True
 
     if spec.manifest_path is not None:
         try:
             raw_manifest = json.loads(spec.manifest_path.read_text(encoding="utf-8"))
         except (OSError, ValueError) as exc:
             raise ProviderError("EMBEDDING_MODEL_INTEGRITY_FAILED", False) from exc
-        if not isinstance(raw_manifest, dict):
+        if not isinstance(raw_manifest, dict) or not raw_manifest:
             raise ProviderError("EMBEDDING_MODEL_INTEGRITY_FAILED", False)
+        verified_paths: set[Path] = set()
         for rel_name, expected in raw_manifest.items():
             if not isinstance(rel_name, str) or not isinstance(expected, str):
                 raise ProviderError("EMBEDDING_MODEL_INTEGRITY_FAILED", False)
@@ -243,6 +250,24 @@ def verify_local_model_integrity(spec: LocalEmbeddingModelSpec) -> None:
             actual = _sha256_file(target)
             if not hmac.compare_digest(actual, expected_norm):
                 raise ProviderError("EMBEDDING_MODEL_INTEGRITY_FAILED", False)
+            verified_paths.add(target)
+
+        if spec.tokenizer_path not in verified_paths:
+            raise ProviderError("EMBEDDING_MODEL_INTEGRITY_FAILED", False)
+        if not onnx_verified and spec.onnx_path not in verified_paths:
+            raise ProviderError("EMBEDDING_MODEL_INTEGRITY_FAILED", False)
+
+        # If adjacent external ONNX tensor data files exist, require them to be covered by manifest.json.
+        for ext_name in (f"{spec.onnx_path.name}.data", f"{spec.onnx_path.stem}.onnx_data"):
+            ext_candidate = spec.onnx_path.parent / ext_name
+            if os.path.lexists(ext_candidate):
+                resolved_ext = _resolve_contained_file(
+                    spec.model_dir,
+                    str(ext_candidate.relative_to(spec.model_dir)),
+                    missing_code="EMBEDDING_MODEL_INTEGRITY_FAILED",
+                )
+                if resolved_ext not in verified_paths:
+                    raise ProviderError("EMBEDDING_MODEL_INTEGRITY_FAILED", False)
 
 
 def _default_tokenizer_factory(tokenizer_path: Path, cfg: LocalEmbeddingConfig) -> Any:
@@ -254,15 +279,12 @@ def _default_tokenizer_factory(tokenizer_path: Path, cfg: LocalEmbeddingConfig) 
     tokenizer = Tokenizer.from_file(str(tokenizer_path))
     tokenizer.enable_truncation(max_length=cfg.max_seq_length)
 
-    pad_token = "[PAD]"  # noqa: S105
-    pad_id = 0
-    for candidate_tok in ("<|endoftext|>", "[PAD]", "<pad>", "</s>"):
-        tok_id = tokenizer.token_to_id(candidate_tok)
-        if tok_id is not None:
-            pad_token = candidate_tok
-            pad_id = int(tok_id)
-            break
-    tokenizer.enable_padding(pad_id=pad_id, pad_token=pad_token)
+    if getattr(tokenizer, "padding", None) is None:
+        for candidate_tok in ("<|endoftext|>", "[PAD]", "<pad>", "</s>"):
+            tok_id = tokenizer.token_to_id(candidate_tok)
+            if tok_id is not None:
+                tokenizer.enable_padding(direction="right", pad_id=int(tok_id), pad_token=candidate_tok)
+                break
     return tokenizer
 
 
@@ -288,6 +310,17 @@ def _default_session_factory(onnx_path: Path, cfg: LocalEmbeddingConfig) -> Any:
     return ort.InferenceSession(str(onnx_path), sess_options=sess_opts, providers=selected)
 
 
+def _select_output_name(session: Any) -> str | None:
+    raw_outputs = session.get_outputs() if hasattr(session, "get_outputs") else []
+    output_names = [str(out.name) for out in raw_outputs if getattr(out, "name", None)]
+    if not output_names:
+        return None
+    for preferred in PREFERRED_ONNX_OUTPUT_NAMES:
+        if preferred in output_names:
+            return preferred
+    return output_names[0]
+
+
 class LocalOnnxEmbeddingProvider:
     """Offline local ONNX Runtime embedding provider with lazy init, pooling, and L2 normalization."""
 
@@ -308,7 +341,9 @@ class LocalOnnxEmbeddingProvider:
         self._session: Any | None = None
         self._tokenizer: Any | None = None
         self._input_names: frozenset[str] = frozenset()
+        self._output_name: str | None = None
         self._spec: LocalEmbeddingModelSpec | None = None
+        self._executor: concurrent.futures.ThreadPoolExecutor | None = None
         self._closed = False
 
     @classmethod
@@ -324,12 +359,23 @@ class LocalOnnxEmbeddingProvider:
         del model
         return EmbeddingCapability(self.provider_name, False, self.dimensions, 8000)
 
-    def _ensure_loaded(self) -> tuple[Any, Any, frozenset[str]]:
+    def _get_executor(self) -> concurrent.futures.ThreadPoolExecutor:
+        with self._lock:
+            if self._closed:
+                raise ProviderError("EMBEDDING_PROVIDER_CLOSED", False)
+            if self._executor is None:
+                self._executor = concurrent.futures.ThreadPoolExecutor(
+                    max_workers=1,
+                    thread_name_prefix="local-embed",
+                )
+            return self._executor
+
+    def _ensure_loaded(self) -> tuple[Any, Any, frozenset[str], str | None]:
         if self._session is not None and self._tokenizer is not None:
-            return self._session, self._tokenizer, self._input_names
+            return self._session, self._tokenizer, self._input_names, self._output_name
         with self._lock:
             if self._session is not None and self._tokenizer is not None:
-                return self._session, self._tokenizer, self._input_names
+                return self._session, self._tokenizer, self._input_names, self._output_name
             if self._closed:
                 raise ProviderError("EMBEDDING_PROVIDER_CLOSED", False)
 
@@ -350,12 +396,18 @@ class LocalOnnxEmbeddingProvider:
 
             raw_inputs = session.get_inputs() if hasattr(session, "get_inputs") else []
             input_names = frozenset(str(inp.name) for inp in raw_inputs if getattr(inp, "name", None))
+            unsupported = input_names - SUPPORTED_ONNX_INPUTS
+            if unsupported:
+                raise ProviderError("EMBEDDING_MODEL_UNSUPPORTED_INPUTS", False)
+
+            output_name = _select_output_name(session)
 
             self._spec = spec
             self._tokenizer = tokenizer
             self._session = session
             self._input_names = input_names
-            return session, tokenizer, input_names
+            self._output_name = output_name
+            return session, tokenizer, input_names, output_name
 
     def _format_text(self, text: str, purpose: str) -> str:
         if purpose == "memory_search":
@@ -370,7 +422,7 @@ class LocalOnnxEmbeddingProvider:
         purpose: str = "memory_search",
     ) -> tuple[list[float], dict[str, int]]:
         del model
-        session, tokenizer, input_names = self._ensure_loaded()
+        session, tokenizer, input_names, output_name = self._ensure_loaded()
         try:
             import numpy as np
         except ImportError as exc:
@@ -397,11 +449,21 @@ class LocalOnnxEmbeddingProvider:
             pos = np.cumsum(attention_mask, axis=1) - 1
             feeds["position_ids"] = np.where(attention_mask > 0, pos, 0).astype(np.int64)
 
-        outputs = session.run(None, feeds)
+        requested_outputs = [output_name] if output_name is not None else None
+        try:
+            outputs = session.run(requested_outputs, feeds)
+        except ProviderError:
+            raise
+        except Exception as exc:
+            raise ProviderError("EMBEDDING_INFERENCE_FAILED", False) from exc
         if not outputs:
             raise ProviderError("INVALID_EMBEDDING_RESPONSE", False)
 
-        raw = np.asarray(outputs[0], dtype=np.float32)
+        try:
+            raw = np.asarray(outputs[0], dtype=np.float32)
+        except (TypeError, ValueError) as exc:
+            raise ProviderError("INVALID_EMBEDDING_RESPONSE", False) from exc
+
         if raw.ndim == 2:
             if raw.shape[0] < 1:
                 raise ProviderError("INVALID_EMBEDDING_RESPONSE", False)
@@ -409,16 +471,13 @@ class LocalOnnxEmbeddingProvider:
         elif raw.ndim == 3:
             if raw.shape[0] < 1 or raw.shape[1] != attention_mask.shape[1]:
                 raise ProviderError("INVALID_EMBEDDING_RESPONSE", False)
-            mask_f = attention_mask.astype(np.float32)
+            nonzero = np.flatnonzero(attention_mask[0] > 0)
+            if nonzero.size == 0:
+                raise ProviderError("INVALID_EMBEDDING_RESPONSE", False)
             if self.config.pooling == "last_token":
-                if int(attention_mask[0, -1]) == 1:
-                    pooled = raw[0, -1, :]
-                else:
-                    valid_count = int(attention_mask[0].sum())
-                    if valid_count <= 0:
-                        raise ProviderError("INVALID_EMBEDDING_RESPONSE", False)
-                    pooled = raw[0, valid_count - 1, :]
+                pooled = raw[0, int(nonzero[-1]), :]
             else:
+                mask_f = attention_mask.astype(np.float32)
                 denom = np.clip(mask_f.sum(axis=1, keepdims=True), 1e-9, None)
                 pooled = ((raw * mask_f[..., None]).sum(axis=1) / denom)[0]
         else:
@@ -445,14 +504,22 @@ class LocalOnnxEmbeddingProvider:
         *,
         purpose: str = "memory_search",
     ) -> tuple[list[float], dict[str, int]]:
-        return await asyncio.to_thread(self.embed_sync, model, text, purpose=purpose)
+        loop = asyncio.get_running_loop()
+        executor = self._get_executor()
+        return await loop.run_in_executor(executor, lambda: self.embed_sync(model, text, purpose=purpose))
 
     def close(self) -> None:
+        executor: concurrent.futures.ThreadPoolExecutor | None = None
         with self._lock:
             self._session = None
             self._tokenizer = None
             self._input_names = frozenset()
+            self._output_name = None
             self._closed = True
+            executor = self._executor
+            self._executor = None
+        if executor is not None:
+            executor.shutdown(wait=False, cancel_futures=True)
 
     async def aclose(self) -> None:
         self.close()

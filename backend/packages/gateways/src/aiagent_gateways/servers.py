@@ -1132,8 +1132,16 @@ def load_embedding_providers_from_env() -> dict[str, Any]:
     if config.profile() != "production":
         emb["fake"] = FakeEmbeddingProvider(dimensions=cfg_dims)
     model_dir = os.environ.get("AIAGENT_MEMORY_EMBEDDING_MODEL_DIR", "").strip()
-    if (provider_name == "local" or model_dir) and model_dir:
-        emb["local"] = LocalOnnxEmbeddingProvider.from_env(dimensions=cfg_dims)
+    if provider_name == "local" and model_dir:
+        from pathlib import Path
+
+        from .providers import ProviderError
+
+        if Path(model_dir).expanduser().is_dir():
+            try:
+                emb["local"] = LocalOnnxEmbeddingProvider.from_env(dimensions=cfg_dims)
+            except (config.ConfigError, ProviderError):
+                pass
     proxy_url = os.environ.get("AIAGENT_EGRESS_PROXY_MODEL")
     proxy_token = config.secret("AIAGENT_EGRESS_MODEL_TOKEN", required=False)
 

@@ -223,16 +223,24 @@ class PostgresModelGatewayIndexQueue:
 
 
 def _is_local_only_embedding_provider(provider_name: str, provider: Any) -> bool:
-    if provider_name in ("fake", "local") or isinstance(provider, (FakeEmbeddingProvider, LocalOnnxEmbeddingProvider)):
-        return True
     cap_fn = getattr(provider, "capability", None)
     if callable(cap_fn):
         try:
             cap = cap_fn("default")
-            return not bool(getattr(cap, "external_recipient", True))
+            if getattr(cap, "external_recipient", None) is True:
+                return False
+            if getattr(cap, "external_recipient", None) is False:
+                return True
         except Exception:
             return False
-    return not bool(getattr(provider, "external_recipient", True))
+    explicit_ext = getattr(provider, "external_recipient", None)
+    if explicit_ext is True:
+        return False
+    if explicit_ext is False:
+        return True
+    return provider_name in ("fake", "local") or isinstance(
+        provider, (FakeEmbeddingProvider, LocalOnnxEmbeddingProvider)
+    )
 
 
 def _run_embed_provider(
@@ -258,13 +266,17 @@ def _run_embed_provider(
             raise SafeStop("EMBED_TIMEOUT") from exc
         except ProviderError as exc:
             raise SafeStop(f"PROVIDER_{exc.code}") from exc
-    with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
-        try:
-            return pool.submit(asyncio.run, _call()).result(timeout=timeout_s + 1.0)
-        except (TimeoutError, concurrent.futures.TimeoutError) as exc:
-            raise SafeStop("EMBED_TIMEOUT") from exc
-        except ProviderError as exc:
-            raise SafeStop(f"PROVIDER_{exc.code}") from exc
+    pool = concurrent.futures.ThreadPoolExecutor(max_workers=1)
+    timed_out = False
+    try:
+        return pool.submit(asyncio.run, _call()).result(timeout=timeout_s + 0.25)
+    except (TimeoutError, concurrent.futures.TimeoutError) as exc:
+        timed_out = True
+        raise SafeStop("EMBED_TIMEOUT") from exc
+    except ProviderError as exc:
+        raise SafeStop(f"PROVIDER_{exc.code}") from exc
+    finally:
+        pool.shutdown(wait=not timed_out, cancel_futures=timed_out)
 
 
 _UNTRUSTED_ORIGIN_TOKENS = frozenset(
@@ -309,7 +321,9 @@ def run_postgres_index_batch(
     MEM-02: Background indexing defaults to local/fake providers ONLY and explicitly refuses
     external remote embedding calls (`EXTERNAL_BACKGROUND_EMBEDDING_DISABLED`) unless an explicit
     authorized ModelGateway background policy authorizer approves the request. Delete jobs still
-    run unconditionally so revoked/deleted vectors never linger.
+    run unconditionally so revoked/deleted vectors never linger. Callers running repeated
+    batches with `provider="local"` should pass a shared `embedding_providers` mapping to
+    avoid reloading the ONNX session on each batch.
     """
     eff_profile = config.profile()
     allowed, reason = config.semantic_memory_availability_decision(profile=eff_profile)

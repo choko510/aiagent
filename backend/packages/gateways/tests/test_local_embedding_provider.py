@@ -452,6 +452,10 @@ async def test_model_gateway_embedding_info_zero_cost_and_close(
     assert info["externalRecipient"] is False
     assert info["providerWired"] is True
     assert info["dimensions"] == 4
+    assert info["rate"]["configured"] is True
+    assert info["rate"]["inputMicroUsdPer1M"] == 0
+    assert info["rate"]["outputMicroUsdPer1M"] == 0
+    assert info["rate"]["source"] == "local_zero_cost"
 
     rate, pricing_source = gw._resolve_embedding_pricing(
         "local",
@@ -545,3 +549,291 @@ def test_mem0_adapter_with_local_onnx_provider_indexes_and_searches_without_plai
     for row in store._rows.values():
         assert not (forbidden & set(row.keys()))
         assert plaintext not in json.dumps(row, ensure_ascii=False, default=str)
+
+
+# ---------------------------------------------------------------------------
+# 6. Hardening & Review-Driven Edge-Case Tests
+# ---------------------------------------------------------------------------
+
+
+def test_config_rejects_oversized_version_unicode_digits_and_excessive_threads(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("AIAGENT_MEMORY_EMBEDDING_PROVIDER", "local")
+    monkeypatch.setenv("AIAGENT_MEMORY_EMBEDDING_MODEL", "a" * 120)
+    monkeypatch.setenv("AIAGENT_MEMORY_EMBEDDING_DIMS", "1024")
+    with pytest.raises(config.ConfigError, match="128"):
+        config.configured_embedding_provider_and_model()
+
+    monkeypatch.setenv("AIAGENT_MEMORY_EMBEDDING_MODEL", "harrier-oss-v1-0.6b-int8")
+    for unicode_digit in ("²", "٢"):
+        monkeypatch.setenv("AIAGENT_MEMORY_EMBEDDING_DIMS", unicode_digit)
+        with pytest.raises(config.ConfigError):
+            config.configured_embedding_provider_and_model()
+
+    monkeypatch.setenv("AIAGENT_MEMORY_EMBEDDING_DIMS", "1024")
+    monkeypatch.setenv("AIAGENT_MEMORY_EMBEDDING_THREADS", "1000")
+    with pytest.raises(config.ConfigError):
+        config.local_embedding_settings()
+
+    monkeypatch.setenv("AIAGENT_MEMORY_EMBEDDING_THREADS", "²")
+    with pytest.raises(config.ConfigError):
+        config.local_embedding_settings()
+
+    monkeypatch.delenv("AIAGENT_MEMORY_EMBEDDING_THREADS", raising=False)
+    monkeypatch.setenv("AIAGENT_MEMORY_EMBEDDING_MAX_SEQ_LENGTH", "²")
+    with pytest.raises(config.ConfigError):
+        config.local_embedding_settings()
+
+
+def test_manifest_rejects_empty_partial_external_data_and_broken_symlink(tmp_path: Path) -> None:
+    model_dir = _create_model_dir(tmp_path)
+    onnx_sha = hashlib.sha256((model_dir / "model_quantized.onnx").read_bytes()).hexdigest()
+    tok_sha = hashlib.sha256((model_dir / "tokenizer.json").read_bytes()).hexdigest()
+
+    # Empty manifest.json must fail closed
+    (model_dir / "manifest.json").write_text("{}", encoding="utf-8")
+    with pytest.raises(ProviderError) as exc_empty:
+        verify_local_model_integrity(
+            resolve_local_model_spec(LocalEmbeddingConfig(model_dir=str(model_dir), dimensions=4))
+        )
+    assert exc_empty.value.code == "EMBEDDING_MODEL_INTEGRITY_FAILED"
+
+    # Partial manifest (tokenizer only, missing onnx) must fail closed
+    (model_dir / "manifest.json").write_text(json.dumps({"tokenizer.json": tok_sha}), encoding="utf-8")
+    with pytest.raises(ProviderError) as exc_partial:
+        verify_local_model_integrity(
+            resolve_local_model_spec(LocalEmbeddingConfig(model_dir=str(model_dir), dimensions=4))
+        )
+    assert exc_partial.value.code == "EMBEDDING_MODEL_INTEGRITY_FAILED"
+
+    # Adjacent .onnx.data uncovered by manifest.json must fail closed
+    (model_dir / "model_quantized.onnx.data").write_bytes(b"EXTERNAL_WEIGHTS")
+    (model_dir / "manifest.json").write_text(
+        json.dumps({"model_quantized.onnx": onnx_sha, "tokenizer.json": tok_sha}),
+        encoding="utf-8",
+    )
+    with pytest.raises(ProviderError) as exc_ext:
+        verify_local_model_integrity(
+            resolve_local_model_spec(LocalEmbeddingConfig(model_dir=str(model_dir), dimensions=4))
+        )
+    assert exc_ext.value.code == "EMBEDDING_MODEL_INTEGRITY_FAILED"
+
+    # Covering .onnx.data in manifest.json passes
+    ext_sha = hashlib.sha256((model_dir / "model_quantized.onnx.data").read_bytes()).hexdigest()
+    (model_dir / "manifest.json").write_text(
+        json.dumps(
+            {
+                "model_quantized.onnx": onnx_sha,
+                "tokenizer.json": tok_sha,
+                "model_quantized.onnx.data": ext_sha,
+            }
+        ),
+        encoding="utf-8",
+    )
+    verify_local_model_integrity(resolve_local_model_spec(LocalEmbeddingConfig(model_dir=str(model_dir), dimensions=4)))
+
+    # Broken symlink for manifest.json must fail closed (not silently skipped)
+    (model_dir / "manifest.json").unlink()
+    (model_dir / "manifest.json").symlink_to(model_dir / "nonexistent-target.json")
+    with pytest.raises(ProviderError) as exc_sym:
+        resolve_local_model_spec(LocalEmbeddingConfig(model_dir=str(model_dir), dimensions=4))
+    assert exc_sym.value.code == "EMBEDDING_MODEL_INTEGRITY_FAILED"
+
+
+def test_onnx_multi_output_priority_unsupported_inputs_float16_and_internal_zero_mask(tmp_path: Path) -> None:
+    model_dir = _create_model_dir(tmp_path)
+    cfg = LocalEmbeddingConfig(model_dir=str(model_dir), dimensions=4, pooling="last_token", query_prefix="")
+    tok = _FakeTokenizer(model_dir / "tokenizer.json")
+
+    # Unsupported required input (e.g. use_cache_branch) must fail closed at load time
+    bad_input_sess = _FakeOnnxSession(
+        input_names=("input_ids", "attention_mask", "use_cache_branch"),
+        output_fn=lambda _f: np.array([[1.0, 0.0, 0.0, 0.0]], dtype=np.float32),
+    )
+    bad_prov = LocalOnnxEmbeddingProvider(
+        cfg,
+        _session_factory=lambda _p, _c: bad_input_sess,
+        _tokenizer_factory=lambda _p, _c: tok,
+    )
+    with pytest.raises(ProviderError) as exc_in:
+        bad_prov.embed_sync("m", "hello", purpose="memory_index")
+    assert exc_in.value.code == "EMBEDDING_MODEL_UNSUPPORTED_INPUTS"
+
+    # Multi-output session: prefers sentence_embedding over token_embeddings
+    class _MultiOutputSession:
+        def __init__(self) -> None:
+            self.requested: list[Any] = []
+
+        def get_inputs(self) -> list[Any]:
+            return [SimpleNamespace(name="input_ids"), SimpleNamespace(name="attention_mask")]
+
+        def get_outputs(self) -> list[Any]:
+            return [SimpleNamespace(name="token_embeddings"), SimpleNamespace(name="sentence_embedding")]
+
+        def run(self, output_names: Any, feeds: dict[str, Any]) -> list[np.ndarray[Any, Any]]:
+            del feeds
+            self.requested.append(output_names)
+            return [np.array([[3.0, 4.0, 0.0, 0.0]], dtype=np.float16)]
+
+    multi_sess = _MultiOutputSession()
+    multi_prov = LocalOnnxEmbeddingProvider(
+        cfg,
+        _session_factory=lambda _p, _c: multi_sess,
+        _tokenizer_factory=lambda _p, _c: tok,
+    )
+    vec, _ = multi_prov.embed_sync("m", "hello", purpose="memory_index")
+    assert multi_sess.requested == [["sentence_embedding"]]
+    assert vec == pytest.approx([0.6, 0.8, 0.0, 0.0], abs=1e-3)
+
+    # Internal-zero mask [1, 0, 1, 0, 0] must select index 2 (not index 1)
+    class _InternalZeroTokenizer:
+        def encode(self, _text: str) -> _FakeEncoded:
+            return _FakeEncoded(ids=[10, 0, 20, 0, 0], attention_mask=[1, 0, 1, 0, 0])
+
+    def _mask_out(_feeds: dict[str, Any]) -> np.ndarray[Any, Any]:
+        arr = np.zeros((1, 5, 4), dtype=np.float32)
+        arr[0, 1] = [1.0, 0.0, 0.0, 0.0]  # masked position
+        arr[0, 2] = [0.0, 0.0, 3.0, 4.0]  # last active token
+        return arr
+
+    mask_prov = LocalOnnxEmbeddingProvider(
+        cfg,
+        _session_factory=lambda _p, _c: _FakeOnnxSession(output_fn=_mask_out),
+        _tokenizer_factory=lambda _p, _c: _InternalZeroTokenizer(),
+    )
+    vec_m, _ = mask_prov.embed_sync("m", "hello", purpose="memory_index")
+    assert vec_m == pytest.approx([0.0, 0.0, 0.6, 0.8], abs=1e-5)
+
+    # Runtime exception from session.run is wrapped as ProviderError("EMBEDDING_INFERENCE_FAILED")
+    class _FailingSession(_FakeOnnxSession):
+        def run(self, output_names: Any, feeds: dict[str, Any]) -> list[np.ndarray[Any, Any]]:
+            del output_names, feeds
+            raise RuntimeError("ort crash")
+
+    fail_prov = LocalOnnxEmbeddingProvider(
+        cfg,
+        _session_factory=lambda _p, _c: _FailingSession(output_fn=lambda _f: np.zeros((1, 4))),
+        _tokenizer_factory=lambda _p, _c: tok,
+    )
+    with pytest.raises(ProviderError) as exc_run:
+        fail_prov.embed_sync("m", "hello", purpose="memory_index")
+    assert exc_run.value.code == "EMBEDDING_INFERENCE_FAILED"
+
+
+def test_missing_dependency_fails_closed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import builtins
+
+    model_dir = _create_model_dir(tmp_path)
+    cfg = LocalEmbeddingConfig(model_dir=str(model_dir), dimensions=4)
+    real_import = builtins.__import__
+
+    def _block_tokenizers(name: str, *args: Any, **kwargs: Any) -> Any:
+        if name == "tokenizers" or name.startswith("tokenizers."):
+            raise ImportError("No module named 'tokenizers'")
+        return real_import(name, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "__import__", _block_tokenizers)
+    provider = LocalOnnxEmbeddingProvider(cfg)
+    with pytest.raises(ProviderError) as exc:
+        provider.embed_sync("m", "hello", purpose="memory_index")
+    assert exc.value.code == "LOCAL_EMBEDDING_DEPENDENCY_MISSING"
+
+
+def test_embed_timeout_and_forbid_secrets_and_startup_resilience(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import time
+
+    from aiagent_context.models import SafeStop
+    from aiagent_gateways.memory_indexer import _run_embed_provider
+
+    model_dir = _create_model_dir(tmp_path)
+    cfg = LocalEmbeddingConfig(model_dir=str(model_dir), dimensions=4)
+    tok = _FakeTokenizer(model_dir / "tokenizer.json")
+
+    def _slow_out(_feeds: dict[str, Any]) -> np.ndarray[Any, Any]:
+        time.sleep(0.35)
+        return np.array([[1.0, 0.0, 0.0, 0.0]], dtype=np.float32)
+
+    slow_prov = LocalOnnxEmbeddingProvider(
+        cfg,
+        _session_factory=lambda _p, _c: _FakeOnnxSession(output_fn=_slow_out),
+        _tokenizer_factory=lambda _p, _c: tok,
+    )
+    with pytest.raises(SafeStop) as exc_to:
+        _run_embed_provider(slow_prov, "m", "hello", "memory_search", deadline_ms=50)
+    assert exc_to.value.code == "EMBED_TIMEOUT"
+    slow_prov.close()
+
+    # Invalid local env config must not crash load_embedding_providers_from_env()
+    monkeypatch.setenv("AIAGENT_PROFILE", "production")
+    monkeypatch.setenv("AIAGENT_MEMORY_EMBEDDING_PROVIDER", "local")
+    monkeypatch.setenv("AIAGENT_MEMORY_EMBEDDING_MODEL_DIR", str(model_dir))
+    monkeypatch.setenv("AIAGENT_MEMORY_EMBEDDING_ONNX_FILE", "../evil.onnx")
+    emb_bad = load_embedding_providers_from_env()
+    assert "local" not in emb_bad
+
+    # Non-local provider with MODEL_DIR set must NOT register local
+    monkeypatch.setenv("AIAGENT_MEMORY_EMBEDDING_PROVIDER", "openai")
+    monkeypatch.delenv("AIAGENT_MEMORY_EMBEDDING_ONNX_FILE", raising=False)
+    monkeypatch.delenv("AIAGENT_OPENAI_API_KEY", raising=False)
+    monkeypatch.delenv("AIAGENT_OPENAI_API_KEY_FILE", raising=False)
+    emb_other = load_embedding_providers_from_env()
+    assert "local" not in emb_other
+
+    # Secret-bearing text is rejected by Mem0SemanticAdapter before calling local provider
+    monkeypatch.setenv("AIAGENT_PROFILE", "development")
+    monkeypatch.setenv("AIAGENT_MEMORY_SEMANTIC_ENABLED", "1")
+    monkeypatch.setenv("AIAGENT_MEM0_DIR", str(tmp_path / "mem0-secret-check"))
+    called = {"n": 0}
+
+    class _SecretGuardPort:
+        @property
+        def model_version(self) -> str:
+            return f"local:{DEFAULT_LOCAL_EMBEDDING_MODEL}:4"
+
+        @property
+        def dimensions(self) -> int:
+            return 4
+
+        def embed(self, *_a: Any, **_kw: Any) -> tuple[float, ...]:
+            called["n"] += 1
+            return (1.0, 0.0, 0.0, 0.0)
+
+    adapter = Mem0SemanticAdapter(_SecretGuardPort(), InMemorySemanticVectorStore())
+    scope = Scope("tenant-1", "owner-1", "task-1", "run-1")
+    with pytest.raises(SafeStop):
+        adapter.search_candidates(scope, "my secret token is sk-1234567890abcdefghijklmnop", limit=3)
+    assert called["n"] == 0
+
+
+@pytest.mark.asyncio
+async def test_concurrent_embed_loads_once_and_respects_close(tmp_path: Path) -> None:
+    import asyncio
+
+    model_dir = _create_model_dir(tmp_path)
+    cfg = LocalEmbeddingConfig(model_dir=str(model_dir), dimensions=4)
+    load_count = {"sess": 0, "tok": 0}
+
+    def _sess_factory(_p: Path, _c: LocalEmbeddingConfig) -> Any:
+        load_count["sess"] += 1
+        return _FakeOnnxSession(output_fn=lambda _f: np.array([[1.0, 0.0, 0.0, 0.0]], dtype=np.float32))
+
+    def _tok_factory(p: Path, _c: LocalEmbeddingConfig) -> Any:
+        load_count["tok"] += 1
+        return _FakeTokenizer(p)
+
+    provider = LocalOnnxEmbeddingProvider(cfg, _session_factory=_sess_factory, _tokenizer_factory=_tok_factory)
+    results = await asyncio.gather(
+        provider.embed("m", "first query", purpose="memory_search"),
+        provider.embed("m", "second query", purpose="memory_search"),
+        provider.embed("m", "third doc", purpose="memory_index"),
+    )
+    assert len(results) == 3
+    assert load_count == {"sess": 1, "tok": 1}
+
+    await provider.aclose()
+    with pytest.raises(ProviderError) as exc_closed:
+        await provider.embed("m", "after close", purpose="memory_search")
+    assert exc_closed.value.code == "EMBEDDING_PROVIDER_CLOSED"
