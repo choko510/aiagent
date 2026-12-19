@@ -158,7 +158,17 @@ class PredictorCache:
 
         ctx_arr = np.array([list(context)], dtype=np.int64)
         outputs = self._session.run([self._output_name], {self._input_name: ctx_arr})
+        if not outputs:
+            raise AsrError(
+                AsrErrorCode.INFERENCE_FAILED,
+                "Decoder ONNX session returned empty outputs",
+            )
         dec_out = np.asarray(outputs[0], dtype=np.float32)
+        if dec_out.size == 0 or not bool(np.all(np.isfinite(dec_out))):
+            raise AsrError(
+                AsrErrorCode.INFERENCE_FAILED,
+                "Decoder returned empty or non-finite (NaN/Inf) output",
+            )
         if dec_out.ndim == 3:
             dec_out = dec_out[:, -1, :]
         elif dec_out.ndim == 1:
@@ -280,7 +290,11 @@ class KanariaAsrProvider:
             return self._loaded
 
     def apply_config(self, new_config: AsrConfig) -> bool:
-        """Apply updated AsrConfig; returns True if ONNX sessions were unloaded/reloaded."""
+        """Apply updated AsrConfig; returns True if ONNX sessions were unloaded/reloaded.
+
+        If verification or reload fails after unloading, `self._config` reverts to the previous
+        config while sessions remain unloaded until the next lazy load.
+        """
         new_config.validate()
         needs_session_reload = False
         was_loaded = False
@@ -299,8 +313,12 @@ class KanariaAsrProvider:
             self._config = new_config
             if needs_session_reload and was_loaded:
                 self._unload_locked()
-                if self._model_manager.verify_model(new_config.model_id, check_hashes=False).is_valid:
-                    self._load_locked()
+                try:
+                    if self._model_manager.verify_model(new_config.model_id, check_hashes=False).is_valid:
+                        self._load_locked()
+                except Exception:
+                    self._config = old
+                    raise
         return needs_session_reload and was_loaded
 
     def _encoder_filename(self) -> str:
@@ -666,7 +684,17 @@ class KanariaAsrProvider:
             feed[snap.encoder_input_names[1]] = np.array([features.shape[0]], dtype=np.int64)
 
         outputs = snap.encoder_session.run(list(snap.encoder_output_names), feed)
+        if not outputs:
+            raise AsrError(
+                AsrErrorCode.INFERENCE_FAILED,
+                "Encoder ONNX session returned empty outputs",
+            )
         enc_out = np.asarray(outputs[0], dtype=np.float32)
+        if not bool(np.all(np.isfinite(enc_out))):
+            raise AsrError(
+                AsrErrorCode.INFERENCE_FAILED,
+                "Encoder returned non-finite (NaN/Inf) output",
+            )
         if enc_out.ndim == 3:
             enc_out = enc_out[0]
 
@@ -835,15 +863,6 @@ class KanariaAsrProvider:
                 continue
             if 0 <= idx < len(snap.tokens):
                 pieces.append(snap.tokens[idx])
-        return "".join(pieces).replace("\u2581", " ").strip()
-
-    def _detokenize(self, token_ids: list[int]) -> str:
-        pieces: list[str] = []
-        for idx in token_ids:
-            if idx in {self._blank_id, self._unk_id, self._sos_eos_id}:
-                continue
-            if 0 <= idx < len(self._tokens):
-                pieces.append(self._tokens[idx])
         return "".join(pieces).replace("\u2581", " ").strip()
 
     def transcribe(self, request: TranscriptionRequest) -> TranscriptionResult:
