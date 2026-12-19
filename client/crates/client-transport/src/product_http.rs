@@ -31,7 +31,8 @@ use crate::dto::{
     AuthSessionDto, ChannelDto, ChannelEnvelope, CreateChannelRequest, CreateNoteRequest,
     CreatePersonalChatRequest, CreateSpaceRequest, CreateSpaceResponse, CreateThreadRequest,
     CreateWatchRequest, DownloadedArtifact, ItemsEnvelope, LoginRequestDto,
-    MAX_ATTACHMENT_CHUNK_BYTES, MessagePageDto, MessagePageQuery, NoteDto, NoteEnvelope,
+    MAX_ATTACHMENT_CHUNK_BYTES, MessagePageDto, MessagePageQuery, MultimodalCapabilitiesDto,
+    NoteDto, NoteEnvelope,
     PersonalChatDto, PersonalChatEnvelope, SendMessageRequest, SendMessageResponse, SpaceDto,
     SpaceEnvelope, StudioGenerateRequest, StudioGenerateResponse, StudioLifecycleRequest,
     StudioPreviewRequest, StudioPreviewResponse, StudioReleaseActionResponse,
@@ -1064,6 +1065,11 @@ impl ProductClient {
     // Attachments 3-Step Upload & Authorized Download
     // -----------------------------------------------------------------------
 
+    /// Fetches live multimodal upload limits and capabilities (`GET /v1/multimodal/capabilities`).
+    pub fn get_multimodal_capabilities(&self) -> Result<MultimodalCapabilitiesDto, TransportError> {
+        self.get_json("/v1/multimodal/capabilities")
+    }
+
     /// Step 1: `POST /v1/multimodal/uploads`
     pub fn upload_attachment_init(
         &self,
@@ -1117,6 +1123,13 @@ impl ProductClient {
 
         let status = resp.status().as_u16();
         let body = read_bounded_body(resp, self.config.max_response_bytes)?;
+        if status == 413 {
+            return Err(TransportError::HttpStatus {
+                status: 413,
+                code: Some("PAYLOAD_TOO_LARGE".to_string()),
+                message: "upload chunk rejected with HTTP 413 (request body exceeded server or reverse-proxy limit such as Cloudflare)".to_string(),
+            });
+        }
         self.check_status_and_handle_auth(status, &body)?;
         serde_json::from_slice(&body)
             .map_err(|e| TransportError::Parse(redact_secret_text(&e.to_string())))
@@ -1138,7 +1151,8 @@ impl ProductClient {
         )
     }
 
-    /// Full 3-step attachment upload helper (`init` -> `chunk`s with SHA-256 -> `complete`).
+    /// Full 3-step attachment upload helper (`init` -> `chunk`s with SHA-256 -> `complete`),
+    /// supporting server-advertised chunk size, idempotent chunk resume, and transient retry.
     pub fn upload_attachment_bytes(
         &self,
         file_name: &str,
@@ -1146,6 +1160,7 @@ impl ProductClient {
         bytes: &[u8],
         idempotency_key: &str,
     ) -> Result<AttachmentUploadCompleteResponse, TransportError> {
+        const MAX_CHUNK_ATTEMPTS: u32 = 3;
         if bytes.is_empty() {
             return Err(TransportError::Protocol(
                 "cannot upload empty attachment".to_string(),
@@ -1160,19 +1175,49 @@ impl ProductClient {
             idempotency_key: idempotency_key.to_string(),
         })?;
 
-        let chunk_size = init
-            .max_chunk_bytes
-            .unwrap_or(MAX_ATTACHMENT_CHUNK_BYTES)
-            .clamp(1, MAX_ATTACHMENT_CHUNK_BYTES);
+        let chunk_size = init.effective_chunk_bytes();
 
         for (idx, chunk) in bytes.chunks(chunk_size).enumerate() {
             let idx_u32 = u32::try_from(idx).map_err(|_| {
                 TransportError::Protocol("attachment exceeds maximum chunk count".to_string())
             })?;
-            self.upload_attachment_chunk(&init.upload_id, idx_u32, chunk)?;
+            if init.is_chunk_received(idx_u32, chunk_size) {
+                continue;
+            }
+            let mut attempt = 0u32;
+            loop {
+                attempt += 1;
+                match self.upload_attachment_chunk(&init.upload_id, idx_u32, chunk) {
+                    Ok(_) => break,
+                    Err(err)
+                        if attempt < MAX_CHUNK_ATTEMPTS
+                            && is_retryable_upload_transport_error(&err) =>
+                    {
+                        std::thread::sleep(std::time::Duration::from_millis(
+                            250 * u64::from(attempt),
+                        ));
+                    }
+                    Err(err) => return Err(err),
+                }
+            }
         }
 
-        self.upload_attachment_complete(&init.upload_id, Some(idempotency_key))
+        let mut complete_attempt = 0u32;
+        loop {
+            complete_attempt += 1;
+            match self.upload_attachment_complete(&init.upload_id, Some(idempotency_key)) {
+                Ok(done) => return Ok(done),
+                Err(err)
+                    if complete_attempt < MAX_CHUNK_ATTEMPTS
+                        && is_retryable_upload_transport_error(&err) =>
+                {
+                    std::thread::sleep(std::time::Duration::from_millis(
+                        250 * u64::from(complete_attempt),
+                    ));
+                }
+                Err(err) => return Err(err),
+            }
+        }
     }
 
     /// Authorized download with strict size cap (`max_download_bytes`).
@@ -2658,6 +2703,14 @@ impl ProductClient {
             code,
             message: redact_secret_text(&message),
         })
+    }
+}
+
+fn is_retryable_upload_transport_error(err: &TransportError) -> bool {
+    match err {
+        TransportError::Io(_) | TransportError::OutcomeUnknown { .. } => true,
+        TransportError::HttpStatus { status, .. } => *status == 429 || (500..=599).contains(status),
+        _ => false,
     }
 }
 

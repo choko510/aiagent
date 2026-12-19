@@ -28,11 +28,11 @@ use client_transport::{
     ActivityResponseDto, ApprovalDecisionRequest, AttachmentUploadInitRequest, AuthSessionDto,
     ChannelDto, ChatSseEvent, CreateChannelRequest, CreateNoteRequest, CreatePersonalChatRequest,
     CreateSpaceRequest, CreateThreadRequest, CreateWatchRequest, LoginRequestDto,
-    MAX_ATTACHMENT_CHUNK_BYTES, MessageDto, MessagePageDto, MessagePageQuery, NoteDto,
-    PersonalChatDto, SendMessageRequest, SendMessageResponse, SpaceDto, StudioGenerateRequest,
-    StudioLifecycleRequest, StudioReleaseDto, StudioRollbackRequest, StudioStateDto,
-    TaskControlRequest, ThreadDto, UpdateNoteRequest, UpdatePersonalChatRequest, WatchDto,
-    sha256_hex,
+    MAX_ATTACHMENT_CHUNK_BYTES, MessageDto, MessagePageDto, MessagePageQuery,
+    MultimodalCapabilitiesDto, NoteDto, PersonalChatDto, SendMessageRequest, SendMessageResponse,
+    SpaceDto, StudioGenerateRequest, StudioLifecycleRequest, StudioReleaseDto,
+    StudioRollbackRequest, StudioStateDto, TaskControlRequest, ThreadDto, UpdateNoteRequest,
+    UpdatePersonalChatRequest, WatchDto, sha256_hex,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -672,13 +672,66 @@ pub fn build_cancel_task_request(
     Ok(WebApiRequest::from_plan(plan, Some(body)))
 }
 
-/// 3-Step Attachment Upload Step 1: `POST /v1/multimodal/uploads`
-pub fn build_attachment_upload_init_request(
+/// Fetches server multimodal upload limits (`GET /v1/multimodal/capabilities`).
+pub fn build_multimodal_capabilities_request(
+    app_origin: &str,
+) -> Result<WebApiRequest, BrowserAdapterError> {
+    let plan = build_same_origin_fetch_plan(
+        app_origin,
+        routes::ROUTE_MULTIMODAL_CAPABILITIES,
+        HttpMethod::Get,
+        None,
+    )?;
+    Ok(WebApiRequest::from_plan(plan, None))
+}
+
+/// Applies server-advertised multimodal upload limits onto `ctrl.pick_policy`
+/// when `session_epoch` matches.
+pub fn apply_multimodal_capabilities_response(
+    ctrl: &mut WebAppController,
+    expected_epoch: u64,
+    dto: &MultimodalCapabilitiesDto,
+) -> bool {
+    if !ctrl.state.session.scope.matches_session_epoch(expected_epoch) {
+        return false;
+    }
+    let limits = dto.resolved_limits();
+    ctrl.pick_policy.apply_server_limits(
+        limits.max_file_bytes,
+        limits.max_task_bytes,
+        limits.max_task_files,
+    );
+    true
+}
+
+/// Returns whether an HTTP status from chunk/complete upload is transient and safe to retry.
+#[must_use]
+pub fn is_retryable_upload_status(status: u16) -> bool {
+    status == 429 || (500..=599).contains(&status)
+}
+
+/// Formats a user-facing upload HTTP error message, highlighting HTTP 413 proxy/server limits.
+#[must_use]
+pub fn format_upload_http_error(status: u16, stage: &str) -> String {
+    match status {
+        413 => format!(
+            "{stage}: ファイルまたはチャンクが容量上限を超えました (HTTP 413: サーバーまたは Cloudflare 等のプロキシ制限)"
+        ),
+        429 => format!("{stage}: リクエストが集中しています。しばらく待ってから再試行してください (HTTP 429)"),
+        502..=504 => format!("{stage}: サーバーまたはプロキシが一時的に応答しませんでした (HTTP {status})"),
+        _ => format!("{stage}: HTTP {status}"),
+    }
+}
+
+/// 3-Step Attachment Upload Step 1 (pre-hashed metadata variant for streaming uploads):
+/// `POST /v1/multimodal/uploads`
+pub fn build_attachment_upload_init_request_with_meta(
     app_origin: &str,
     csrf_token: Option<&str>,
     file_name: &str,
     declared_media_type: &str,
-    bytes: &[u8],
+    byte_length: u64,
+    sha256_hex_digest: &str,
     idempotency_key: &str,
 ) -> Result<WebApiRequest, BrowserAdapterError> {
     let clean_idem = validate_header_value(idempotency_key)?;
@@ -693,13 +746,34 @@ pub fn build_attachment_upload_init_request(
     let req = AttachmentUploadInitRequest {
         file_name: file_name.to_owned(),
         declared_media_type: declared_media_type.to_owned(),
-        byte_length: bytes.len() as u64,
-        sha256: sha256_hex(bytes),
+        byte_length,
+        sha256: sha256_hex_digest.to_owned(),
         idempotency_key: clean_idem,
     };
     let body = serde_json::to_string(&req)
         .map_err(|e| BrowserAdapterError::InvalidHeaderValue(e.to_string()))?;
     Ok(WebApiRequest::from_plan(plan, Some(body)))
+}
+
+/// 3-Step Attachment Upload Step 1: `POST /v1/multimodal/uploads`
+pub fn build_attachment_upload_init_request(
+    app_origin: &str,
+    csrf_token: Option<&str>,
+    file_name: &str,
+    declared_media_type: &str,
+    bytes: &[u8],
+    idempotency_key: &str,
+) -> Result<WebApiRequest, BrowserAdapterError> {
+    let digest = sha256_hex(bytes);
+    build_attachment_upload_init_request_with_meta(
+        app_origin,
+        csrf_token,
+        file_name,
+        declared_media_type,
+        bytes.len() as u64,
+        &digest,
+        idempotency_key,
+    )
 }
 
 /// 3-Step Attachment Upload Step 2: `PUT /v1/multimodal/uploads/{upload_id}/chunks/{index}`
@@ -5458,6 +5532,14 @@ pub mod wasm_net {
             });
         }
 
+        if let Ok(req) = build_multimodal_capabilities_request(origin)
+            && let Ok((200, Some(dto))) = execute_api_json::<MultimodalCapabilitiesDto>(&req).await
+        {
+            with_ctrl(&mut |c| {
+                let _ = apply_multimodal_capabilities_response(c, session_epoch, &dto);
+            });
+        }
+
         if let Ok(req) = build_list_artifacts_request(origin, 50)
             && let Ok((200, Some(dto))) = execute_api_json::<ArtifactListResponseDto>(&req).await
         {
@@ -6999,7 +7081,7 @@ pub mod wasm_net {
                         &pending_local_id,
                         &file_name,
                         &preview_object_url,
-                        format!("HTTP {status}"),
+                        format_upload_http_error(status, "アップロード初期化失敗"),
                     );
                     return;
                 }
@@ -7026,13 +7108,35 @@ pub mod wasm_net {
                     return;
                 }
             };
-            let chunks = split_attachment_chunks(&bytes, init_resp.max_chunk_bytes);
+            const MAX_CHUNK_ATTEMPTS: u32 = 3;
+            let chunk_size = init_resp.effective_chunk_bytes();
+            let chunks = split_attachment_chunks(&bytes, Some(chunk_size));
+            let mut uploaded_bytes = 0u64;
             for (idx, chunk) in chunks.iter().enumerate() {
+                let idx_u32 = idx as u32;
+                if init_resp.is_chunk_received(idx_u32, chunk_size) {
+                    uploaded_bytes = uploaded_bytes.saturating_add(chunk.len() as u64);
+                    with_ctrl(&mut |c| {
+                        if c.state.session.scope.session_epoch == epoch
+                            && c.state.chat.channel_id == expected_channel_id
+                            && let Some(existing) = c
+                                .state
+                                .chat
+                                .attachments
+                                .iter_mut()
+                                .find(|d| d.local_id == pending_local_id)
+                        {
+                            existing.upload_id = Some(init_resp.upload_id.clone());
+                            existing.progress_bytes = uploaded_bytes;
+                        }
+                    });
+                    continue;
+                }
                 let Ok(chunk_plan) = build_attachment_upload_chunk_plan(
                     &origin,
                     csrf.as_deref(),
                     &init_resp.upload_id,
-                    idx as u32,
+                    idx_u32,
                     chunk,
                 ) else {
                     if let Some(ref handle) = idem_handle {
@@ -7057,49 +7161,82 @@ pub mod wasm_net {
                     );
                     return;
                 };
-                let Ok(resp) = execute_fetch_raw(&chunk_plan, None, Some(chunk)).await else {
-                    if let Some(ref handle) = idem_handle {
-                        ws_idem_settle(
-                            with_ctrl,
-                            handle,
-                            WsIdemSettlement::Unknown {
-                                reason: "attachment chunk network error".to_owned(),
-                            },
-                        );
+                let mut attempt = 0u32;
+                loop {
+                    attempt += 1;
+                    match execute_fetch_raw(&chunk_plan, None, Some(chunk)).await {
+                        Ok(resp) if (200..300).contains(&resp.status()) => break,
+                        Ok(resp)
+                            if attempt < MAX_CHUNK_ATTEMPTS
+                                && is_retryable_upload_status(resp.status()) =>
+                        {
+                            gloo_sleep_ms(300 * attempt as i32).await;
+                        }
+                        Ok(resp) => {
+                            let st = resp.status();
+                            if let Some(ref handle) = idem_handle {
+                                ws_idem_settle_http_error(
+                                    with_ctrl,
+                                    handle,
+                                    st,
+                                    "attachment chunk rejected",
+                                );
+                            }
+                            mark_failed(
+                                with_ctrl,
+                                patch_ui,
+                                epoch,
+                                &expected_channel_id,
+                                &pending_local_id,
+                                &file_name,
+                                &preview_object_url,
+                                format_upload_http_error(st, "チャンク送信失敗"),
+                            );
+                            return;
+                        }
+                        Err(_) if attempt < MAX_CHUNK_ATTEMPTS => {
+                            gloo_sleep_ms(300 * attempt as i32).await;
+                        }
+                        Err(_) => {
+                            if let Some(ref handle) = idem_handle {
+                                ws_idem_settle(
+                                    with_ctrl,
+                                    handle,
+                                    WsIdemSettlement::Unknown {
+                                        reason: "attachment chunk network error".to_owned(),
+                                    },
+                                );
+                            }
+                            mark_failed(
+                                with_ctrl,
+                                patch_ui,
+                                epoch,
+                                &expected_channel_id,
+                                &pending_local_id,
+                                &file_name,
+                                &preview_object_url,
+                                "チャンク送信中にネットワークエラーが発生しました".to_owned(),
+                            );
+                            return;
+                        }
                     }
-                    mark_failed(
-                        with_ctrl,
-                        patch_ui,
-                        epoch,
-                        &expected_channel_id,
-                        &pending_local_id,
-                        &file_name,
-                        &preview_object_url,
-                        "チャンク送信中にネットワークエラーが発生しました".to_owned(),
-                    );
-                    return;
-                };
-                if !(200..300).contains(&resp.status()) {
-                    if let Some(ref handle) = idem_handle {
-                        ws_idem_settle_http_error(
-                            with_ctrl,
-                            handle,
-                            resp.status(),
-                            "attachment chunk rejected",
-                        );
-                    }
-                    mark_failed(
-                        with_ctrl,
-                        patch_ui,
-                        epoch,
-                        &expected_channel_id,
-                        &pending_local_id,
-                        &file_name,
-                        &preview_object_url,
-                        format!("チャンク送信失敗 (HTTP {})", resp.status()),
-                    );
-                    return;
                 }
+                uploaded_bytes = uploaded_bytes.saturating_add(chunk.len() as u64);
+                with_ctrl(&mut |c| {
+                    if c.state.session.scope.session_epoch == epoch
+                        && c.state.chat.channel_id == expected_channel_id
+                        && let Some(existing) = c
+                            .state
+                            .chat
+                            .attachments
+                            .iter_mut()
+                            .find(|d| d.local_id == pending_local_id)
+                    {
+                        existing.upload_id = Some(init_resp.upload_id.clone());
+                        existing.progress_bytes = uploaded_bytes;
+                    }
+                });
+                patch_ui();
             }
             let Ok(complete_req) = build_attachment_upload_complete_request(
                 &origin,
@@ -7128,8 +7265,21 @@ pub mod wasm_net {
                 );
                 return;
             };
-            let complete_res =
-                execute_api_json::<AttachmentUploadCompleteResponse>(&complete_req).await;
+            let mut complete_attempt = 0u32;
+            let complete_res = loop {
+                complete_attempt += 1;
+                let res =
+                    execute_api_json::<AttachmentUploadCompleteResponse>(&complete_req).await;
+                let retryable = match &res {
+                    Ok((st, _)) => is_retryable_upload_status(*st),
+                    Err(_) => true,
+                };
+                if retryable && complete_attempt < MAX_CHUNK_ATTEMPTS {
+                    gloo_sleep_ms(300 * complete_attempt as i32).await;
+                    continue;
+                }
+                break res;
+            };
             match &complete_res {
                 Ok((cstatus, Some(_))) if (200..300).contains(cstatus) => {
                     if let Some(ref handle) = idem_handle {
@@ -7217,7 +7367,684 @@ pub mod wasm_net {
                     Ok((cstatus, None)) if (200..300).contains(&cstatus) => {
                         format!("HTTP {cstatus} (空レスポンス)")
                     }
-                    Ok((cstatus, _)) => format!("HTTP {cstatus}"),
+                    Ok((cstatus, _)) => format_upload_http_error(cstatus, "アップロード完了失敗"),
+                    Err(err) => err,
+                };
+                mark_failed(
+                    with_ctrl,
+                    patch_ui,
+                    epoch,
+                    &expected_channel_id,
+                    &pending_local_id,
+                    &file_name,
+                    &preview_object_url,
+                    reason,
+                );
+            }
+        });
+    }
+
+    /// Reads a single `[start, end)` byte slice from a `web_sys::File` without loading
+    /// the whole file into WASM linear memory.
+    async fn read_file_slice_bytes(
+        file: &web_sys::File,
+        start: u64,
+        end: u64,
+    ) -> Result<Vec<u8>, String> {
+        let blob = file
+            .slice_with_f64_and_f64(start as f64, end as f64)
+            .map_err(|_| "ファイルスライスの作成に失敗しました".to_owned())?;
+        let buf_val = JsFuture::from(blob.array_buffer())
+            .await
+            .map_err(|_| "ファイルスライスの読み込みに失敗しました".to_owned())?;
+        Ok(js_sys::Uint8Array::new(&buf_val).to_vec())
+    }
+
+    /// Computes SHA-256 hex digest of a `web_sys::File` incrementally in `1 MiB` slices.
+    async fn stream_file_sha256_hex(
+        file: &web_sys::File,
+        byte_length: u64,
+    ) -> Result<String, String> {
+        let mut hasher = client_transport::StreamingSha256::new();
+        let step = MAX_ATTACHMENT_CHUNK_BYTES as u64;
+        let mut offset = 0u64;
+        while offset < byte_length {
+            let end = offset.saturating_add(step).min(byte_length);
+            let slice = read_file_slice_bytes(file, offset, end).await?;
+            hasher.update(&slice);
+            offset = end;
+        }
+        Ok(hasher.finalize_hex())
+    }
+
+    /// Executes 3-step attachment upload directly from a `web_sys::File` using streaming
+    /// `File.slice()` reads + incremental `StreamingSha256` hashing, server-advertised chunk
+    /// sizing, idempotent chunk resume, exponential-backoff retries, and live progress updates.
+    fn is_upload_draft_active(
+        with_ctrl: ControllerAccessor,
+        epoch: u64,
+        expected_ch: &Option<String>,
+        local_id: &str,
+    ) -> bool {
+        let mut active = false;
+        with_ctrl(&mut |c| {
+            active = c.state.session.scope.session_epoch == epoch
+                && &c.state.chat.channel_id == expected_ch
+                && c.state.chat.attachments.iter().any(|d| d.local_id == local_id);
+        });
+        active
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn spawn_upload_attachment_file(
+        captured_epoch: u64,
+        pending_local_id: String,
+        expected_channel_id: Option<String>,
+        file_name: String,
+        media_type: String,
+        file: web_sys::File,
+        preview_object_url: Option<String>,
+        idempotency_key: String,
+        with_ctrl: ControllerAccessor,
+        patch_ui: fn(),
+    ) {
+        let mark_failed = |with_ctrl: ControllerAccessor,
+                           patch_ui: fn(),
+                           epoch: u64,
+                           expected_ch: &Option<String>,
+                           local_id: &str,
+                           fname: &str,
+                           preview_url: &Option<String>,
+                           reason: String| {
+            let mut updated = false;
+            with_ctrl(&mut |c| {
+                if c.state.session.scope.session_epoch != epoch
+                    || &c.state.chat.channel_id != expected_ch
+                {
+                    return;
+                }
+                if let Some(existing) = c
+                    .state
+                    .chat
+                    .attachments
+                    .iter_mut()
+                    .find(|d| d.local_id == local_id)
+                {
+                    existing.status = client_core::AttachmentUploadStatus::Failed {
+                        reason: reason.clone(),
+                    };
+                    c.last_notice = Some(format!(
+                        "添付「{fname}」のアップロードに失敗しました ({reason})。"
+                    ));
+                    updated = true;
+                }
+            });
+            if updated {
+                patch_ui();
+            } else if let Some(url) = preview_url {
+                revoke_object_urls(std::slice::from_ref(url));
+            }
+        };
+
+        spawn_local(async move {
+            const MAX_ATTEMPTS: u32 = 3;
+            let epoch = captured_epoch;
+            if !is_upload_draft_active(with_ctrl, epoch, &expected_channel_id, &pending_local_id) {
+                if let Some(ref url) = preview_object_url {
+                    revoke_object_urls(std::slice::from_ref(url));
+                }
+                return;
+            }
+            let mut csrf = None;
+            with_ctrl(&mut |c| {
+                if c.state.session.scope.session_epoch == epoch {
+                    csrf = c.csrf_token_str().map(str::to_owned);
+                }
+            });
+            let raw_size = file.size();
+            let byte_length = if raw_size.is_finite() && raw_size >= 0.0 {
+                raw_size as u64
+            } else {
+                0
+            };
+            if byte_length == 0 {
+                mark_failed(
+                    with_ctrl,
+                    patch_ui,
+                    epoch,
+                    &expected_channel_id,
+                    &pending_local_id,
+                    &file_name,
+                    &preview_object_url,
+                    "空ファイルはアップロードできません".to_owned(),
+                );
+                return;
+            }
+            let Ok(origin) = app_origin() else {
+                mark_failed(
+                    with_ctrl,
+                    patch_ui,
+                    epoch,
+                    &expected_channel_id,
+                    &pending_local_id,
+                    &file_name,
+                    &preview_object_url,
+                    "アプリのオリジンを取得できませんでした".to_owned(),
+                );
+                return;
+            };
+
+            let file_sha = match stream_file_sha256_hex(&file, byte_length).await {
+                Ok(h) => h,
+                Err(err) => {
+                    mark_failed(
+                        with_ctrl,
+                        patch_ui,
+                        epoch,
+                        &expected_channel_id,
+                        &pending_local_id,
+                        &file_name,
+                        &preview_object_url,
+                        err,
+                    );
+                    return;
+                }
+            };
+
+            // Verify draft is still alive and in the same session/channel after hashing.
+            if !is_upload_draft_active(with_ctrl, epoch, &expected_channel_id, &pending_local_id) {
+                if let Some(ref url) = preview_object_url {
+                    revoke_object_urls(std::slice::from_ref(url));
+                }
+                return;
+            }
+
+            let idem_handle = if idempotency_key.trim().is_empty() {
+                let logical_id = build_chat_upload_logical_id(&file_name, &file_sha);
+                let payload_fp = format!("{file_name}:{media_type}:{byte_length}:{file_sha}");
+                let Ok(handle) = ws_idem_begin(
+                    with_ctrl,
+                    &logical_id,
+                    client_core::OperationKind::UploadInit,
+                    payload_fp.as_bytes(),
+                ) else {
+                    mark_failed(
+                        with_ctrl,
+                        patch_ui,
+                        epoch,
+                        &expected_channel_id,
+                        &pending_local_id,
+                        &file_name,
+                        &preview_object_url,
+                        "アップロードの初期化に失敗しました".to_owned(),
+                    );
+                    return;
+                };
+                Some(handle)
+            } else {
+                None
+            };
+            let eff_idem = idem_handle
+                .as_ref()
+                .map(|h| h.key.as_str())
+                .unwrap_or(idempotency_key.as_str());
+
+            let Ok(init_req) = build_attachment_upload_init_request_with_meta(
+                &origin,
+                csrf.as_deref(),
+                &file_name,
+                &media_type,
+                byte_length,
+                &file_sha,
+                eff_idem,
+            ) else {
+                if let Some(ref handle) = idem_handle {
+                    ws_idem_settle(
+                        with_ctrl,
+                        handle,
+                        WsIdemSettlement::FailedRetryable {
+                            http_status: None,
+                            reason: "attachment upload init request build failed".to_owned(),
+                        },
+                    );
+                }
+                mark_failed(
+                    with_ctrl,
+                    patch_ui,
+                    epoch,
+                    &expected_channel_id,
+                    &pending_local_id,
+                    &file_name,
+                    &preview_object_url,
+                    "アップロード初期化リクエストの生成に失敗しました".to_owned(),
+                );
+                return;
+            };
+
+            let mut init_attempt = 0u32;
+            let init_res = loop {
+                init_attempt += 1;
+                let res = execute_api_json::<AttachmentUploadInitResponse>(&init_req).await;
+                let retryable = match &res {
+                    Ok((st, _)) => is_retryable_upload_status(*st),
+                    Err(_) => true,
+                };
+                if retryable && init_attempt < MAX_ATTEMPTS {
+                    gloo_sleep_ms(300 * init_attempt as i32).await;
+                    continue;
+                }
+                break res;
+            };
+
+            let init_resp = match init_res {
+                Ok((status, Some(resp))) if (200..300).contains(&status) => resp,
+                Ok((status, None)) if (200..300).contains(&status) => {
+                    if let Some(ref handle) = idem_handle {
+                        ws_idem_settle(
+                            with_ctrl,
+                            handle,
+                            WsIdemSettlement::ProtocolErrorAfterPossibleCommit {
+                                http_status: status,
+                                reason: "attachment upload init missing body".to_owned(),
+                            },
+                        );
+                    }
+                    mark_failed(
+                        with_ctrl,
+                        patch_ui,
+                        epoch,
+                        &expected_channel_id,
+                        &pending_local_id,
+                        &file_name,
+                        &preview_object_url,
+                        format!("HTTP {status} (空レスポンス)"),
+                    );
+                    return;
+                }
+                Ok((status, _)) => {
+                    if let Some(ref handle) = idem_handle {
+                        ws_idem_settle_http_error(
+                            with_ctrl,
+                            handle,
+                            status,
+                            "attachment upload init rejected",
+                        );
+                    }
+                    mark_failed(
+                        with_ctrl,
+                        patch_ui,
+                        epoch,
+                        &expected_channel_id,
+                        &pending_local_id,
+                        &file_name,
+                        &preview_object_url,
+                        format_upload_http_error(status, "アップロード初期化失敗"),
+                    );
+                    return;
+                }
+                Err(err) => {
+                    if let Some(ref handle) = idem_handle {
+                        ws_idem_settle(
+                            with_ctrl,
+                            handle,
+                            WsIdemSettlement::Unknown {
+                                reason: err.clone(),
+                            },
+                        );
+                    }
+                    mark_failed(
+                        with_ctrl,
+                        patch_ui,
+                        epoch,
+                        &expected_channel_id,
+                        &pending_local_id,
+                        &file_name,
+                        &preview_object_url,
+                        err,
+                    );
+                    return;
+                }
+            };
+
+            let chunk_size = init_resp.effective_chunk_bytes();
+            let chunk_size_u64 = chunk_size as u64;
+            let total_chunks = byte_length.div_ceil(chunk_size_u64);
+            let mut uploaded_bytes = 0u64;
+
+            for idx in 0..total_chunks {
+                if !is_upload_draft_active(with_ctrl, epoch, &expected_channel_id, &pending_local_id) {
+                    if let Some(ref url) = preview_object_url {
+                        revoke_object_urls(std::slice::from_ref(url));
+                    }
+                    return;
+                }
+                let start = idx.saturating_mul(chunk_size_u64);
+                let end = start.saturating_add(chunk_size_u64).min(byte_length);
+                let slice_len = end.saturating_sub(start);
+                let Ok(idx_u32) = u32::try_from(idx) else {
+                    mark_failed(
+                        with_ctrl,
+                        patch_ui,
+                        epoch,
+                        &expected_channel_id,
+                        &pending_local_id,
+                        &file_name,
+                        &preview_object_url,
+                        "チャンク数が上限を超えました".to_owned(),
+                    );
+                    return;
+                };
+
+                if init_resp.is_chunk_received(idx_u32, chunk_size) {
+                    uploaded_bytes = uploaded_bytes.saturating_add(slice_len);
+                    with_ctrl(&mut |c| {
+                        if c.state.session.scope.session_epoch == epoch
+                            && c.state.chat.channel_id == expected_channel_id
+                            && let Some(existing) = c
+                                .state
+                                .chat
+                                .attachments
+                                .iter_mut()
+                                .find(|d| d.local_id == pending_local_id)
+                        {
+                            existing.upload_id = Some(init_resp.upload_id.clone());
+                            existing.progress_bytes = uploaded_bytes;
+                        }
+                    });
+                    continue;
+                }
+
+                let chunk_bytes = match read_file_slice_bytes(&file, start, end).await {
+                    Ok(b) => b,
+                    Err(err) => {
+                        if let Some(ref handle) = idem_handle {
+                            ws_idem_settle(
+                                with_ctrl,
+                                handle,
+                                WsIdemSettlement::FailedRetryable {
+                                    http_status: None,
+                                    reason: err.clone(),
+                                },
+                            );
+                        }
+                        mark_failed(
+                            with_ctrl,
+                            patch_ui,
+                            epoch,
+                            &expected_channel_id,
+                            &pending_local_id,
+                            &file_name,
+                            &preview_object_url,
+                            err,
+                        );
+                        return;
+                    }
+                };
+
+                let Ok(chunk_plan) = build_attachment_upload_chunk_plan(
+                    &origin,
+                    csrf.as_deref(),
+                    &init_resp.upload_id,
+                    idx_u32,
+                    &chunk_bytes,
+                ) else {
+                    if let Some(ref handle) = idem_handle {
+                        ws_idem_settle(
+                            with_ctrl,
+                            handle,
+                            WsIdemSettlement::FailedRetryable {
+                                http_status: None,
+                                reason: "attachment chunk request build failed".to_owned(),
+                            },
+                        );
+                    }
+                    mark_failed(
+                        with_ctrl,
+                        patch_ui,
+                        epoch,
+                        &expected_channel_id,
+                        &pending_local_id,
+                        &file_name,
+                        &preview_object_url,
+                        "チャンク送信リクエストの生成に失敗しました".to_owned(),
+                    );
+                    return;
+                };
+
+                let mut attempt = 0u32;
+                loop {
+                    attempt += 1;
+                    match execute_fetch_raw(&chunk_plan, None, Some(&chunk_bytes)).await {
+                        Ok(resp) if (200..300).contains(&resp.status()) => break,
+                        Ok(resp)
+                            if attempt < MAX_ATTEMPTS
+                                && is_retryable_upload_status(resp.status()) =>
+                        {
+                            gloo_sleep_ms(300 * attempt as i32).await;
+                            if !is_upload_draft_active(
+                                with_ctrl,
+                                epoch,
+                                &expected_channel_id,
+                                &pending_local_id,
+                            ) {
+                                if let Some(ref url) = preview_object_url {
+                                    revoke_object_urls(std::slice::from_ref(url));
+                                }
+                                return;
+                            }
+                        }
+                        Ok(resp) => {
+                            let st = resp.status();
+                            if let Some(ref handle) = idem_handle {
+                                ws_idem_settle_http_error(
+                                    with_ctrl,
+                                    handle,
+                                    st,
+                                    "attachment chunk rejected",
+                                );
+                            }
+                            mark_failed(
+                                with_ctrl,
+                                patch_ui,
+                                epoch,
+                                &expected_channel_id,
+                                &pending_local_id,
+                                &file_name,
+                                &preview_object_url,
+                                format_upload_http_error(st, "チャンク送信失敗"),
+                            );
+                            return;
+                        }
+                        Err(_) if attempt < MAX_ATTEMPTS => {
+                            gloo_sleep_ms(300 * attempt as i32).await;
+                            if !is_upload_draft_active(
+                                with_ctrl,
+                                epoch,
+                                &expected_channel_id,
+                                &pending_local_id,
+                            ) {
+                                if let Some(ref url) = preview_object_url {
+                                    revoke_object_urls(std::slice::from_ref(url));
+                                }
+                                return;
+                            }
+                        }
+                        Err(_) => {
+                            if let Some(ref handle) = idem_handle {
+                                ws_idem_settle(
+                                    with_ctrl,
+                                    handle,
+                                    WsIdemSettlement::Unknown {
+                                        reason: "attachment chunk network error".to_owned(),
+                                    },
+                                );
+                            }
+                            mark_failed(
+                                with_ctrl,
+                                patch_ui,
+                                epoch,
+                                &expected_channel_id,
+                                &pending_local_id,
+                                &file_name,
+                                &preview_object_url,
+                                "チャンク送信中にネットワークエラーが発生しました".to_owned(),
+                            );
+                            return;
+                        }
+                    }
+                }
+
+                uploaded_bytes = uploaded_bytes.saturating_add(slice_len);
+                with_ctrl(&mut |c| {
+                    if c.state.session.scope.session_epoch == epoch
+                        && c.state.chat.channel_id == expected_channel_id
+                        && let Some(existing) = c
+                            .state
+                            .chat
+                            .attachments
+                            .iter_mut()
+                            .find(|d| d.local_id == pending_local_id)
+                    {
+                        existing.upload_id = Some(init_resp.upload_id.clone());
+                        existing.progress_bytes = uploaded_bytes;
+                    }
+                });
+                patch_ui();
+            }
+
+            let Ok(complete_req) = build_attachment_upload_complete_request(
+                &origin,
+                csrf.as_deref(),
+                &init_resp.upload_id,
+            ) else {
+                if let Some(ref handle) = idem_handle {
+                    ws_idem_settle(
+                        with_ctrl,
+                        handle,
+                        WsIdemSettlement::FailedRetryable {
+                            http_status: None,
+                            reason: "attachment complete request build failed".to_owned(),
+                        },
+                    );
+                }
+                mark_failed(
+                    with_ctrl,
+                    patch_ui,
+                    epoch,
+                    &expected_channel_id,
+                    &pending_local_id,
+                    &file_name,
+                    &preview_object_url,
+                    "アップロード完了リクエストの生成に失敗しました".to_owned(),
+                );
+                return;
+            };
+
+            let mut complete_attempt = 0u32;
+            let complete_res = loop {
+                complete_attempt += 1;
+                let res =
+                    execute_api_json::<AttachmentUploadCompleteResponse>(&complete_req).await;
+                let retryable = match &res {
+                    Ok((st, _)) => is_retryable_upload_status(*st),
+                    Err(_) => true,
+                };
+                if retryable && complete_attempt < MAX_ATTEMPTS {
+                    gloo_sleep_ms(300 * complete_attempt as i32).await;
+                    continue;
+                }
+                break res;
+            };
+
+            match &complete_res {
+                Ok((cstatus, Some(_))) if (200..300).contains(cstatus) => {
+                    if let Some(ref handle) = idem_handle {
+                        ws_idem_settle(with_ctrl, handle, WsIdemSettlement::Succeeded);
+                    }
+                }
+                Ok((cstatus, None)) if (200..300).contains(cstatus) => {
+                    if let Some(ref handle) = idem_handle {
+                        ws_idem_settle(
+                            with_ctrl,
+                            handle,
+                            WsIdemSettlement::ProtocolErrorAfterPossibleCommit {
+                                http_status: *cstatus,
+                                reason: "attachment upload complete missing body".to_owned(),
+                            },
+                        );
+                    }
+                }
+                Ok((cstatus, _)) => {
+                    if let Some(ref handle) = idem_handle {
+                        ws_idem_settle_http_error(
+                            with_ctrl,
+                            handle,
+                            *cstatus,
+                            "attachment upload complete rejected",
+                        );
+                    }
+                }
+                Err(err) => {
+                    if let Some(ref handle) = idem_handle {
+                        ws_idem_settle(
+                            with_ctrl,
+                            handle,
+                            WsIdemSettlement::Unknown {
+                                reason: err.clone(),
+                            },
+                        );
+                    }
+                }
+            }
+
+            if let Ok((cstatus, Some(ref done))) = complete_res
+                && (200..300).contains(&cstatus)
+            {
+                let mut updated_in_place = false;
+                with_ctrl(&mut |c| {
+                    if c.state.session.scope.session_epoch != epoch
+                        || c.state.chat.channel_id != expected_channel_id
+                    {
+                        return;
+                    }
+                    if let Some(existing) = c
+                        .state
+                        .chat
+                        .attachments
+                        .iter_mut()
+                        .find(|d| d.local_id == pending_local_id)
+                    {
+                        existing.local_id = init_resp.upload_id.clone();
+                        existing.sha256 = done.sha256.clone().or_else(|| Some(file_sha.clone()));
+                        existing.upload_id = Some(init_resp.upload_id.clone());
+                        existing.artifact_id = Some(done.artifact_id.clone());
+                        existing.progress_bytes = byte_length;
+                        existing.status = client_core::AttachmentUploadStatus::Completed;
+                        c.state.activity.artifacts.insert(
+                            done.artifact_id.clone(),
+                            ArtifactItem {
+                                artifact_id: done.artifact_id.clone(),
+                                file_name: file_name.clone(),
+                                mime_type: media_type.clone(),
+                                byte_length,
+                                preview_state: ArtifactPreviewState::NotLoaded,
+                                download_state: ArtifactDownloadState::Idle,
+                            },
+                        );
+                        updated_in_place = true;
+                    }
+                });
+                if updated_in_place {
+                    patch_ui();
+                } else if let Some(ref url) = preview_object_url {
+                    revoke_object_urls(std::slice::from_ref(url));
+                }
+            } else {
+                let reason = match complete_res {
+                    Ok((cstatus, None)) if (200..300).contains(&cstatus) => {
+                        format!("HTTP {cstatus} (空レスポンス)")
+                    }
+                    Ok((cstatus, _)) => format_upload_http_error(cstatus, "アップロード完了失敗"),
                     Err(err) => err,
                 };
                 mark_failed(
@@ -20871,5 +21698,77 @@ mod r11_remediation_tests {
             "ch-r8-live",
             post_logout_stream_epoch
         ));
+    }
+
+    #[test]
+    fn resilient_upload_helpers_format_413_and_retryable_statuses_and_meta_init() {
+        assert!(is_retryable_upload_status(429));
+        assert!(is_retryable_upload_status(502));
+        assert!(is_retryable_upload_status(503));
+        assert!(!is_retryable_upload_status(413));
+        assert!(!is_retryable_upload_status(400));
+
+        let msg_413 = format_upload_http_error(413, "チャンク送信失敗");
+        assert!(msg_413.contains("HTTP 413"));
+        assert!(msg_413.contains("Cloudflare"));
+
+        let cap_req = build_multimodal_capabilities_request("https://app.example.com")
+            .expect("build capabilities request");
+        assert_eq!(cap_req.plan.method, HttpMethod::Get);
+        assert!(cap_req.plan.url.ends_with("/v1/multimodal/capabilities"));
+
+        let payload = b"streaming-chunk-payload";
+        let mut hasher = client_transport::StreamingSha256::new();
+        hasher.update(&payload[..10]);
+        hasher.update(&payload[10..]);
+        let streamed_sha = hasher.finalize_hex();
+        let direct_req = build_attachment_upload_init_request(
+            "https://app.example.com",
+            Some("csrf_tok"),
+            "large.bin",
+            "application/octet-stream",
+            payload,
+            "idem_001",
+        )
+        .expect("direct init");
+        let meta_req = build_attachment_upload_init_request_with_meta(
+            "https://app.example.com",
+            Some("csrf_tok"),
+            "large.bin",
+            "application/octet-stream",
+            payload.len() as u64,
+            &streamed_sha,
+            "idem_001",
+        )
+        .expect("meta init");
+        assert_eq!(direct_req.body_json, meta_req.body_json);
+
+        let mut ctrl = WebAppController::default();
+        let current_epoch = ctrl.state.session.scope.session_epoch;
+        let cap_dto = MultimodalCapabilitiesDto {
+            enabled: true,
+            upload_limits: Some(client_transport::MultimodalUploadLimitsDto {
+                max_file_bytes: Some(10 * 1024 * 1024),
+                max_task_bytes: Some(40 * 1024 * 1024),
+                max_task_files: Some(4),
+                max_chunk_bytes: Some(256 * 1024),
+                max_request_bytes: Some(64 * 1024 * 1024),
+            }),
+            ..Default::default()
+        };
+        assert!(!apply_multimodal_capabilities_response(
+            &mut ctrl,
+            current_epoch.saturating_add(1),
+            &cap_dto
+        ));
+        assert_eq!(ctrl.pick_policy.max_file_bytes, 20 * 1024 * 1024);
+        assert!(apply_multimodal_capabilities_response(
+            &mut ctrl,
+            current_epoch,
+            &cap_dto
+        ));
+        assert_eq!(ctrl.pick_policy.max_file_bytes, 10 * 1024 * 1024);
+        assert_eq!(ctrl.pick_policy.max_batch_bytes, 40 * 1024 * 1024);
+        assert_eq!(ctrl.pick_policy.max_batch_files, 4);
     }
 }

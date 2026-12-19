@@ -101,6 +101,9 @@ def safe_display_name(raw: str) -> str:
     return name[:255]
 
 
+_CHUNK_MIN = 64 * 1024
+
+
 @dataclass(frozen=True, slots=True)
 class ServiceConfig:
     upload_ttl_seconds: int = 3600
@@ -108,6 +111,19 @@ class ServiceConfig:
     job_ttl_seconds: int = 24 * 3600
     lease_seconds: int = 120
     chunk_bytes: int = 1 << 20
+
+    @classmethod
+    def from_env(cls, env: dict[str, str] | None = None) -> ServiceConfig:
+        source = os.environ if env is None else env
+        raw_chunk = source.get("AIAGENT_MULTIMODAL_CHUNK_BYTES", "").strip()
+        chunk_bytes = 1 << 20
+        if raw_chunk:
+            try:
+                parsed = int(raw_chunk)
+                chunk_bytes = min(max(parsed, _CHUNK_MIN), _CHUNK_MAX)
+            except ValueError:
+                chunk_bytes = 1 << 20
+        return cls(chunk_bytes=chunk_bytes)
 
 
 class MultimodalService:
@@ -201,9 +217,11 @@ class MultimodalService:
             idempotency_key=idempotency_key,
             expires_at=_plus(self.config.upload_ttl_seconds),
         )
+        effective_chunk = min(max(self.config.chunk_bytes, 1), _CHUNK_MAX)
         return {
             "uploadId": session.id,
-            "chunkBytes": self.config.chunk_bytes,
+            "chunkBytes": effective_chunk,
+            "maxChunkBytes": effective_chunk,
             "expectedBytes": session.expected_bytes,
             "receivedBytes": session.received_bytes,
             "chunkCount": session.chunk_count,

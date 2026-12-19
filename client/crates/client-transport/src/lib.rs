@@ -36,7 +36,7 @@ pub use dto::{
     AuthSessionDto, ChannelDto, ChannelEnvelope, CreateChannelRequest, CreateNoteRequest,
     CreatePersonalChatRequest, CreateSpaceRequest, CreateSpaceResponse, CreateThreadRequest,
     CreateWatchRequest, DownloadedArtifact, ItemsEnvelope, LoginRequestDto,
-    MAX_ATTACHMENT_CHUNK_BYTES, MessageDto, MessagePageDto, MessagePageInfoDto, MessagePageQuery,
+    MAX_ATTACHMENT_CHUNK_BYTES, MessageDto, MultimodalCapabilitiesDto, MultimodalUploadLimitsDto, MessagePageDto, MessagePageInfoDto, MessagePageQuery,
     NoteDto, NoteEnvelope, PersonalChatDto, PersonalChatEnvelope, SendMessageRequest,
     SendMessageResponse, SpaceDto, SpaceEnvelope, StudioGenerateRequest, StudioGenerateResponse,
     StudioLifecycleRequest, StudioPolicyDto, StudioPreviewRequest, StudioPreviewResponse,
@@ -59,12 +59,14 @@ pub use product_http::{
 pub use routes::{
     ROUTE_ARTIFACTS_GENERATED, ROUTE_AUTH_LOGIN, ROUTE_AUTH_PASSWORD_LOGIN, ROUTE_AUTH_SESSION,
     ROUTE_AUTH_SETUP, ROUTE_AUTH_SETUP_STATUS, ROUTE_CHANNELS_STANDALONE, ROUTE_MODELS,
-    ROUTE_MODELS_HEALTH, ROUTE_MULTIMODAL_UPLOADS, ROUTE_UI_ACTIVITY, ROUTE_UI_CHATS,
+    ROUTE_ASR_UPLOADS, ROUTE_MODELS_HEALTH, ROUTE_MULTIMODAL_CAPABILITIES,
+    ROUTE_MULTIMODAL_UPLOADS, ROUTE_UI_ACTIVITY, ROUTE_UI_CHATS,
     ROUTE_UI_NOTES, ROUTE_UI_SPACES, ROUTE_UI_STUDIO_GENERATE, ROUTE_UI_STUDIO_ROLLBACK,
     ROUTE_UI_STUDIO_SPACE_PROPOSAL, ROUTE_UI_STUDIO_STATE, ROUTE_WATCHES,
     ROUTE_WELL_KNOWN_DISCOVERY, SessionInstanceId, TransportIdentityEnvelope,
     TransportIdentityMismatch, TransportInstanceId, route_approval_decision,
-    route_artifact_download, route_multimodal_upload_chunk, route_multimodal_upload_complete,
+    route_artifact_download, route_asr_upload_chunk, route_asr_upload_complete,
+    route_multimodal_upload_chunk, route_multimodal_upload_complete,
     route_studio_release_action, route_task_action, route_ui_activity, route_ui_channel,
     route_ui_channel_messages, route_ui_channel_stream, route_ui_channel_threads, route_ui_chat,
     route_ui_note, route_ui_notes_scoped, route_ui_space, route_ui_space_channels,
@@ -76,7 +78,7 @@ pub use secret_store::{
     SECRET_KEY_SESSION_COOKIE, SecretStore, SecretStoreBackend, WindowsCredentialStoreAdapter,
     WindowsCredentialStorePolicy, scoped_secret_key,
 };
-pub use sha256::{sha256_bytes, sha256_hex};
+pub use sha256::{StreamingSha256, sha256_bytes, sha256_hex};
 pub use sse::{
     MAX_SSE_EVENT_BYTES, MAX_SSE_LINE_BYTES, MAX_SSE_QUEUE_LEN, OverflowPolicy, QueuePushOutcome,
     QueuedSseItem, SseCoalescingQueue, SseFrame, SseParser, SseQueueMetrics,

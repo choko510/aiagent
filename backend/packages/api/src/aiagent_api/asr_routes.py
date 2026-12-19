@@ -71,6 +71,7 @@ from fastapi import (
     Depends,
     File,
     Form,
+    Header,
     HTTPException,
     Request,
     UploadFile,
@@ -78,6 +79,8 @@ from fastapi import (
     WebSocketDisconnect,
 )
 from fastapi.responses import JSONResponse, StreamingResponse
+
+from aiagent_api.asr_chunked_upload import ASR_MAX_CHUNKS, AsrChunkedUploadError, AsrChunkedUploadManager
 
 _log = logging.getLogger("aiagent_api.asr_routes")
 
@@ -1018,6 +1021,47 @@ def build_asr_router(
         raise HTTPException(status_code=403, detail={"error": "OPERATOR_REQUIRED"})
 
     operator_dep: Any = Depends(_operator_scope)
+    chunked_uploads = AsrChunkedUploadManager(
+        on_reserve_spool=rt.admission.reserve_spool_bytes,
+        on_release_spool=rt.admission.release_spool_bytes,
+    )
+
+    def _chunk_err_to_http(exc: AsrChunkedUploadError) -> HTTPException:
+        return HTTPException(
+            status_code=exc.http_status,
+            detail={"code": exc.code, "error": exc.code, "message": exc.message},
+        )
+
+    async def _stream_path_to_worker(
+        path: Path,
+        *,
+        filename: str,
+        tenant_id: str,
+        user_id: str,
+    ) -> tuple[str, int]:
+        """Stream an assembled file on disk to the ASR worker without full-file buffering in API RAM."""
+        max_bytes = rt.config.max_input_bytes
+
+        async def _iter_file() -> AsyncIterator[bytes]:
+            with path.open("rb") as f:
+                while True:
+                    chunk = await asyncio.to_thread(f.read, _UPLOAD_CHUNK_BYTES)
+                    if not chunk:
+                        break
+                    yield chunk
+
+        rt.admission.acquire_upload(0)
+        try:
+            return await rt.require_remote_client().upload_stream(
+                _iter_file(),
+                filename=filename,
+                tenant_id=tenant_id,
+                user_id=user_id,
+                max_bytes=max_bytes,
+                chunk_size=_UPLOAD_CHUNK_BYTES,
+            )
+        finally:
+            rt.admission.release_upload(0)
 
     async def _stream_upload_to_worker(
         file: UploadFile,
@@ -1109,6 +1153,9 @@ def build_asr_router(
         except Exception:
             if tmp_path is not None:
                 tmp_path.unlink(missing_ok=True)
+                if tmp_path.parent.name.startswith("asrup-"):
+                    with contextlib.suppress(OSError):
+                        tmp_path.parent.rmdir()
             if spooled_bytes > 0:
                 rt.admission.release_spool_bytes(spooled_bytes)
             raise
@@ -1128,6 +1175,11 @@ def build_asr_router(
                     "defaultProvider": AsrProviderRegistry.DEFAULT_JAPANESE_PROVIDER_ID,
                     "providers": providers,
                     "workerPid": raw.get("worker_pid"),
+                    "chunkedUpload": {
+                        "enabled": True,
+                        "maxInputBytes": rt.config.max_input_bytes,
+                        "chunkBytes": chunked_uploads.default_chunk_bytes,
+                    },
                 }
             except AsrError as exc:
                 raise _asr_error_to_http(exc) from None
@@ -1137,6 +1189,11 @@ def build_asr_router(
             "enabled": rt.enabled,
             "defaultProvider": AsrProviderRegistry.DEFAULT_JAPANESE_PROVIDER_ID,
             "providers": providers,
+            "chunkedUpload": {
+                "enabled": True,
+                "maxInputBytes": rt.config.max_input_bytes,
+                "chunkBytes": chunked_uploads.default_chunk_bytes,
+            },
         }
 
     @router.get("/health")
@@ -1264,9 +1321,129 @@ def build_asr_router(
         except AsrError as exc:
             raise _asr_error_to_http(exc) from None
 
+    @router.post("/uploads", status_code=201)
+    async def begin_asr_upload(request: Request, s: Any = scope_dep) -> JSONResponse:
+        if not rt.enabled:
+            raise HTTPException(
+                status_code=503,
+                detail={"code": AsrErrorCode.PROVIDER_UNAVAILABLE.value, "message": "Native ASR is disabled."},
+            )
+        try:
+            body = fast_json_loads(await request.body())
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail={"error": "INVALID_JSON"}) from exc
+        if not isinstance(body, dict):
+            raise HTTPException(status_code=400, detail={"error": "INVALID_PAYLOAD"})
+        raw_is_video = body.get("isVideo", False)
+        if not isinstance(raw_is_video, bool):
+            raise HTTPException(
+                status_code=422,
+                detail={"code": "INVALID_IS_VIDEO", "message": "isVideo must be a boolean."},
+            )
+        try:
+            res = await asyncio.to_thread(
+                chunked_uploads.begin_upload,
+                tenant_id=str(s.tenant_id),
+                user_id=str(s.user_id),
+                filename=str(body.get("fileName") or ""),
+                declared_media_type=str(body.get("declaredMediaType") or "application/octet-stream"),
+                expected_bytes=body.get("byteLength"),
+                sha256=str(body.get("sha256") or ""),
+                is_video=raw_is_video,
+                idempotency_key=str(body.get("idempotencyKey") or ""),
+                max_input_bytes=rt.config.max_input_bytes,
+            )
+        except AsrChunkedUploadError as exc:
+            raise _chunk_err_to_http(exc) from None
+        return JSONResponse(res, status_code=201)
+
+    @router.put("/uploads/{upload_id}/chunks/{index}")
+    async def put_asr_upload_chunk(
+        upload_id: str,
+        index: int,
+        request: Request,
+        s: Any = scope_dep,
+        x_chunk_sha256: Annotated[str | None, Header()] = None,
+    ) -> JSONResponse:
+        if not rt.enabled:
+            raise HTTPException(
+                status_code=503,
+                detail={"code": AsrErrorCode.PROVIDER_UNAVAILABLE.value, "message": "Native ASR is disabled."},
+            )
+        if index < 0 or index >= ASR_MAX_CHUNKS:
+            raise HTTPException(
+                status_code=422,
+                detail={"code": "INVALID_CHUNK_INDEX", "message": "chunk index out of range"},
+            )
+        tenant_id = str(s.tenant_id)
+        user_id = str(s.user_id)
+        try:
+            max_chunk_bytes = chunked_uploads.get_chunk_limit(
+                tenant_id=tenant_id, user_id=user_id, upload_id=upload_id
+            )
+        except AsrChunkedUploadError as exc:
+            raise _chunk_err_to_http(exc) from None
+        total = 0
+        parts: list[bytes] = []
+        async for part in request.stream():
+            total += len(part)
+            if total > max_chunk_bytes:
+                raise HTTPException(
+                    status_code=413,
+                    detail={"code": "CHUNK_TOO_LARGE", "error": "CHUNK_TOO_LARGE", "maxChunkBytes": max_chunk_bytes},
+                )
+            parts.append(part)
+        if not parts:
+            raise HTTPException(status_code=422, detail={"code": "EMPTY_CHUNK", "error": "EMPTY_CHUNK"})
+        try:
+            res = await asyncio.to_thread(
+                chunked_uploads.put_chunk,
+                tenant_id=tenant_id,
+                user_id=user_id,
+                upload_id=upload_id,
+                index=index,
+                data=b"".join(parts),
+                claimed_sha256=x_chunk_sha256,
+            )
+        except AsrChunkedUploadError as exc:
+            raise _chunk_err_to_http(exc) from None
+        except AsrError as exc:
+            raise _asr_error_to_http(exc) from None
+        return JSONResponse(res)
+
+    @router.post("/uploads/{upload_id}/complete")
+    async def complete_asr_upload(
+        upload_id: str,
+        s: Any = scope_dep,
+        is_video: bool = False,
+    ) -> JSONResponse:
+        if not rt.enabled:
+            raise HTTPException(
+                status_code=503,
+                detail={"code": AsrErrorCode.PROVIDER_UNAVAILABLE.value, "message": "Native ASR is disabled."},
+            )
+        try:
+            fname, sess_is_video = chunked_uploads.get_session_meta(
+                tenant_id=str(s.tenant_id),
+                user_id=str(s.user_id),
+                upload_id=upload_id,
+            )
+            suffix = _safe_upload_extension(fname, is_video=(is_video or sess_is_video))
+            res = await asyncio.to_thread(
+                chunked_uploads.complete_upload,
+                tenant_id=str(s.tenant_id),
+                user_id=str(s.user_id),
+                upload_id=upload_id,
+                suffix=suffix,
+            )
+        except AsrChunkedUploadError as exc:
+            raise _chunk_err_to_http(exc) from None
+        return JSONResponse(res)
+
     async def _submit_async_job(
         *,
-        file: UploadFile,
+        file: UploadFile | None = None,
+        chunked_upload_id: str | None = None,
         tenant_id: str,
         user_id: str,
         language: str,
@@ -1276,20 +1453,58 @@ def build_asr_router(
         audio_track_index: int | None,
         idempotency_key: str | None = None,
     ) -> JSONResponse:
-        if rt.is_worker_mode:
-            upload_id, _ = await _stream_upload_to_worker(
-                file,
-                tenant_id=tenant_id,
-                user_id=user_id,
-                is_video=is_video,
+        if file is None and not chunked_upload_id:
+            raise HTTPException(
+                status_code=400,
+                detail={"code": AsrErrorCode.INVALID_AUDIO.value, "message": "Either file or upload_id is required."},
             )
+        if file is not None and chunked_upload_id:
+            raise HTTPException(
+                status_code=400,
+                detail={"code": AsrErrorCode.INVALID_AUDIO.value, "message": "Provide either file or upload_id, not both."},
+            )
+
+        if rt.is_worker_mode:
+            if chunked_upload_id:
+                try:
+                    assembled_path, spooled_bytes, fname, uploaded_is_video = await asyncio.to_thread(
+                        chunked_uploads.consume_completed,
+                        tenant_id=tenant_id,
+                        user_id=user_id,
+                        upload_id=chunked_upload_id,
+                    )
+                except AsrChunkedUploadError as exc:
+                    raise _chunk_err_to_http(exc) from None
+                eff_is_video = is_video or uploaded_is_video
+                try:
+                    worker_upload_id, _ = await _stream_path_to_worker(
+                        assembled_path,
+                        filename=fname,
+                        tenant_id=tenant_id,
+                        user_id=user_id,
+                    )
+                finally:
+                    assembled_path.unlink(missing_ok=True)
+                    with contextlib.suppress(OSError):
+                        assembled_path.parent.rmdir()
+                    if spooled_bytes > 0:
+                        rt.admission.release_spool_bytes(spooled_bytes)
+            else:
+                assert file is not None
+                eff_is_video = is_video
+                worker_upload_id, _ = await _stream_upload_to_worker(
+                    file,
+                    tenant_id=tenant_id,
+                    user_id=user_id,
+                    is_video=eff_is_video,
+                )
             submitted = await rt.require_remote_client().submit_job_uploaded(
-                upload_id=upload_id,
+                upload_id=worker_upload_id,
                 tenant_id=tenant_id,
                 user_id=user_id,
                 language=language,
                 decoding_mode=parsed_decoding,
-                is_video=is_video,
+                is_video=eff_is_video,
                 audio_track_index=audio_track_index,
                 idempotency_key=idempotency_key,
                 provider_id=provider_id,
@@ -1305,14 +1520,29 @@ def build_asr_router(
                 },
             )
 
-        tmp_path, spooled_bytes = await _read_upload_with_admission(file, is_video=is_video)
+        if chunked_upload_id:
+            try:
+                tmp_path, spooled_bytes, _, uploaded_is_video = await asyncio.to_thread(
+                    chunked_uploads.consume_completed,
+                    tenant_id=tenant_id,
+                    user_id=user_id,
+                    upload_id=chunked_upload_id,
+                )
+            except AsrChunkedUploadError as exc:
+                raise _chunk_err_to_http(exc) from None
+            eff_is_video = is_video or uploaded_is_video
+        else:
+            assert file is not None
+            eff_is_video = is_video
+            tmp_path, spooled_bytes = await _read_upload_with_admission(file, is_video=eff_is_video)
+
         job_id = f"tx-{uuid.uuid4().hex[:12]}"
         req = TranscriptionRequest(
             audio_path=tmp_path,
             language=language,
             provider_id=provider_id,
             decoding_mode=parsed_decoding,
-            priority=AsrJobPriority.BATCH if is_video else AsrJobPriority.INTERACTIVE,
+            priority=AsrJobPriority.BATCH if eff_is_video else AsrJobPriority.INTERACTIVE,
         )
         try:
             record = rt.transcription_service.submit_job(
@@ -1323,11 +1553,14 @@ def build_asr_router(
                 vad_backend=rt.create_vad_backend(),
                 owns_vad=True,
                 job_id=job_id,
-                is_video=is_video,
+                is_video=eff_is_video,
                 cleanup_path=tmp_path,
             )
         except Exception:
             tmp_path.unlink(missing_ok=True)
+            if tmp_path.parent.name.startswith("asrup-"):
+                with contextlib.suppress(OSError):
+                    tmp_path.parent.rmdir()
             rt.admission.release_spool_bytes(spooled_bytes)
             raise
         rt.track_async_spool_release(record.job_id, tenant_id, user_id, spooled_bytes)
@@ -1343,8 +1576,9 @@ def build_asr_router(
 
     @router.post("/jobs", status_code=202)
     async def create_asr_job(
-        file: Annotated[UploadFile, File(...)],
         s: Any = scope_dep,
+        file: Annotated[UploadFile | None, File()] = None,
+        upload_id: Annotated[str | None, Form()] = None,
         language: Annotated[str, Form()] = "ja",
         provider_id: Annotated[str | None, Form()] = None,
         decoding_mode: Annotated[str | None, Form()] = None,
@@ -1370,6 +1604,7 @@ def build_asr_router(
         try:
             return await _submit_async_job(
                 file=file,
+                chunked_upload_id=(upload_id.strip() if upload_id and upload_id.strip() else None),
                 tenant_id=str(s.tenant_id),
                 user_id=str(s.user_id),
                 language=language,
@@ -1382,7 +1617,8 @@ def build_asr_router(
         except AsrError as exc:
             raise _asr_error_to_http(exc) from None
         finally:
-            await file.close()
+            if file is not None:
+                await file.close()
 
     @router.get("/jobs/{job_id}")
     async def get_asr_job(
@@ -1500,8 +1736,9 @@ def build_asr_router(
 
     @router.post("/transcriptions")
     async def create_transcription(
-        file: Annotated[UploadFile, File(...)],
         s: Any = scope_dep,
+        file: Annotated[UploadFile | None, File()] = None,
+        upload_id: Annotated[str | None, Form()] = None,
         language: Annotated[str, Form()] = "ja",
         provider_id: Annotated[str | None, Form()] = None,
         decoding_mode: Annotated[str | None, Form()] = None,
@@ -1528,11 +1765,13 @@ def build_asr_router(
 
         tenant_id = str(s.tenant_id)
         user_id = str(s.user_id)
+        clean_upload_id = upload_id.strip() if upload_id and upload_id.strip() else None
 
         if async_mode:
             try:
                 return await _submit_async_job(
                     file=file,
+                    chunked_upload_id=clean_upload_id,
                     tenant_id=tenant_id,
                     user_id=user_id,
                     language=language,
@@ -1545,39 +1784,84 @@ def build_asr_router(
             except AsrError as exc:
                 raise _asr_error_to_http(exc) from None
             finally:
-                await file.close()
+                if file is not None:
+                    await file.close()
+
+        if file is None and not clean_upload_id:
+            raise HTTPException(
+                status_code=400,
+                detail={"code": AsrErrorCode.INVALID_AUDIO.value, "message": "Either file or upload_id is required."},
+            )
+        if file is not None and clean_upload_id:
+            raise HTTPException(
+                status_code=400,
+                detail={"code": AsrErrorCode.INVALID_AUDIO.value, "message": "Provide either file or upload_id, not both."},
+            )
 
         tmp_path: Path | None = None
         spooled_bytes = 0
         job_id = f"tx-{uuid.uuid4().hex[:12]}"
+        eff_is_video = is_video
         try:
             if rt.is_worker_mode:
-                upload_id, _ = await _stream_upload_to_worker(
-                    file,
-                    tenant_id=tenant_id,
-                    user_id=user_id,
-                    is_video=is_video,
-                )
+                if clean_upload_id:
+                    try:
+                        tmp_path, spooled_bytes, fname, uploaded_is_video = await asyncio.to_thread(
+                            chunked_uploads.consume_completed,
+                            tenant_id=tenant_id,
+                            user_id=user_id,
+                            upload_id=clean_upload_id,
+                        )
+                    except AsrChunkedUploadError as exc:
+                        raise _chunk_err_to_http(exc) from None
+                    eff_is_video = is_video or uploaded_is_video
+                    worker_upload_id, _ = await _stream_path_to_worker(
+                        tmp_path,
+                        filename=fname,
+                        tenant_id=tenant_id,
+                        user_id=user_id,
+                    )
+                else:
+                    assert file is not None
+                    worker_upload_id, _ = await _stream_upload_to_worker(
+                        file,
+                        tenant_id=tenant_id,
+                        user_id=user_id,
+                        is_video=eff_is_video,
+                    )
                 job = await rt.require_remote_client().transcribe_uploaded_sync(
-                    upload_id=upload_id,
+                    upload_id=worker_upload_id,
                     tenant_id=tenant_id,
                     user_id=user_id,
                     language=language,
                     decoding_mode=parsed_decoding,
-                    is_video=is_video,
+                    is_video=eff_is_video,
                     audio_track_index=audio_track_index,
                     idempotency_key=idempotency_key,
                     provider_id=provider_id,
                 )
                 worker_job_id = str(job.get("job_id", job_id))
                 result_raw = job.get("result") or {}
-                out = _worker_result_to_dict(result_raw, job_id=worker_job_id, is_video=is_video)
+                out = _worker_result_to_dict(result_raw, job_id=worker_job_id, is_video=eff_is_video)
                 if "worker_pid" in job:
                     out["workerPid"] = job["worker_pid"]
                 return out
 
-            tmp_path, spooled_bytes = await _read_upload_with_admission(file, is_video=is_video)
-            if is_video:
+            if clean_upload_id:
+                try:
+                    tmp_path, spooled_bytes, _, uploaded_is_video = await asyncio.to_thread(
+                        chunked_uploads.consume_completed,
+                        tenant_id=tenant_id,
+                        user_id=user_id,
+                        upload_id=clean_upload_id,
+                    )
+                except AsrChunkedUploadError as exc:
+                    raise _chunk_err_to_http(exc) from None
+                eff_is_video = is_video or uploaded_is_video
+            else:
+                assert file is not None
+                tmp_path, spooled_bytes = await _read_upload_with_admission(file, is_video=eff_is_video)
+            if eff_is_video:
                 video_res = await rt.video_service.transcribe_video(
                     tmp_path,
                     language=language,
@@ -1626,7 +1910,8 @@ def build_asr_router(
         except AsrError as exc:
             raise _asr_error_to_http(exc) from None
         finally:
-            await file.close()
+            if file is not None:
+                await file.close()
             if tmp_path is not None:
                 tmp_path.unlink(missing_ok=True)
             if spooled_bytes > 0:
