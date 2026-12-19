@@ -3057,8 +3057,6 @@ class TestR12ProductionHardening:
 
 def test_kanaria_predictor_and_encoder_reject_empty_and_non_finite_outputs() -> None:
     """Encoder and decoder outputs must fail closed on empty results or NaN/Inf values."""
-    from typing import Any
-
     import numpy as np
     from aiagent_multimodal.asr.kanaria import PredictorCache, _LoadedRuntimeSnapshot
 
