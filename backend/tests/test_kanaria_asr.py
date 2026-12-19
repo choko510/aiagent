@@ -3057,22 +3057,39 @@ class TestR12ProductionHardening:
 
 def test_kanaria_predictor_and_encoder_reject_empty_and_non_finite_outputs() -> None:
     """Encoder and decoder outputs must fail closed on empty results or NaN/Inf values."""
+    from typing import Any
+
     import numpy as np
     from aiagent_multimodal.asr.kanaria import PredictorCache, _LoadedRuntimeSnapshot
 
     class _StubSession:
-        def __init__(self, out: list[object]) -> None:
+        def __init__(self, out: list[Any]) -> None:
             self._out = out
 
-        def run(self, _names: object, _feed: object) -> list[object]:
+        def run(self, _names: Any, _feed: Any) -> list[Any]:
             return self._out
 
-    for bad_out in ([], [np.array([[np.nan, 0.0]], dtype=np.float32)], [np.array([[np.inf, 0.0]], dtype=np.float32)]):
+    bad_decoder_outs: list[list[Any]] = [
+        [],
+        [np.empty((0, 2), dtype=np.float32)],
+        [np.array([[np.nan, 0.0]], dtype=np.float32)],
+        [np.array([[np.inf, 0.0]], dtype=np.float32)],
+        [np.array([[-np.inf, 0.0]], dtype=np.float32)],
+    ]
+    for bad_out in bad_decoder_outs:
         cache = PredictorCache(_StubSession(bad_out), "ctx", "out")
         with pytest.raises(AsrError) as exc_dec:
             cache.get((-1, 0))
         assert exc_dec.value.code is AsrErrorCode.INFERENCE_FAILED
+        assert not cache._cache
 
+    bad_encoder_outs: list[list[Any]] = [
+        [],
+        [np.array([[np.nan, 0.0]], dtype=np.float32)],
+        [np.array([[np.inf, 0.0]], dtype=np.float32)],
+        [np.array([[-np.inf, 0.0]], dtype=np.float32)],
+    ]
+    for bad_out in bad_encoder_outs:
         snap = _LoadedRuntimeSnapshot(
             model_id="stub",
             beam_width=1,
@@ -3100,7 +3117,7 @@ def test_kanaria_predictor_and_encoder_reject_empty_and_non_finite_outputs() -> 
 def test_kanaria_apply_config_rolls_back_config_on_reload_failure(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """If reloading after apply_config() fails, self._config must revert to the previous config."""
+    """If verify_model() or reload fails after apply_config(), self._config must revert to the previous config."""
     from types import SimpleNamespace
 
     cfg_old = AsrConfig(model_cache_dir=tmp_path, offline_mode=True, encoder_threads=1)
@@ -3124,3 +3141,17 @@ def test_kanaria_apply_config_rolls_back_config_on_reload_failure(
         provider.apply_config(cfg_new)
     assert exc.value.code is AsrErrorCode.MODEL_CORRUPT
     assert provider._config == cfg_old
+    assert not provider.is_loaded()
+
+    # Also verify rollback when verify_model() itself raises.
+    provider._loaded = True
+
+    def _fail_verify(_model_id: str, check_hashes: bool = False) -> SimpleNamespace:
+        raise AsrError(AsrErrorCode.MODEL_NOT_FOUND, "missing")
+
+    monkeypatch.setattr(provider._model_manager, "verify_model", _fail_verify)
+    with pytest.raises(AsrError) as exc_verify:
+        provider.apply_config(cfg_new)
+    assert exc_verify.value.code is AsrErrorCode.MODEL_NOT_FOUND
+    assert provider._config == cfg_old
+    assert not provider.is_loaded()

@@ -164,10 +164,10 @@ class PredictorCache:
                 "Decoder ONNX session returned empty outputs",
             )
         dec_out = np.asarray(outputs[0], dtype=np.float32)
-        if not bool(np.all(np.isfinite(dec_out))):
+        if dec_out.size == 0 or not bool(np.all(np.isfinite(dec_out))):
             raise AsrError(
                 AsrErrorCode.INFERENCE_FAILED,
-                "Decoder returned non-finite (NaN/Inf) output",
+                "Decoder returned empty or non-finite (NaN/Inf) output",
             )
         if dec_out.ndim == 3:
             dec_out = dec_out[:, -1, :]
@@ -290,7 +290,11 @@ class KanariaAsrProvider:
             return self._loaded
 
     def apply_config(self, new_config: AsrConfig) -> bool:
-        """Apply updated AsrConfig; returns True if ONNX sessions were unloaded/reloaded."""
+        """Apply updated AsrConfig; returns True if ONNX sessions were unloaded/reloaded.
+
+        If verification or reload fails after unloading, `self._config` reverts to the previous
+        config while sessions remain unloaded until the next lazy load.
+        """
         new_config.validate()
         needs_session_reload = False
         was_loaded = False
@@ -309,12 +313,12 @@ class KanariaAsrProvider:
             self._config = new_config
             if needs_session_reload and was_loaded:
                 self._unload_locked()
-                if self._model_manager.verify_model(new_config.model_id, check_hashes=False).is_valid:
-                    try:
+                try:
+                    if self._model_manager.verify_model(new_config.model_id, check_hashes=False).is_valid:
                         self._load_locked()
-                    except Exception:
-                        self._config = old
-                        raise
+                except Exception:
+                    self._config = old
+                    raise
         return needs_session_reload and was_loaded
 
     def _encoder_filename(self) -> str:
