@@ -31,10 +31,24 @@ fn sha256_hex(path: &PathBuf) -> String {
     out
 }
 
+/// Spawn a short-lived child process and wait for it to exit so we get a real dead PID.
+fn obtain_dead_pid() -> u32 {
+    let mut child = Command::new(chrome_host_bin())
+        .arg("--help")
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("spawn short-lived helper for dead pid");
+    let pid = child.id();
+    let _ = child.wait();
+    pid
+}
+
 struct MockBrowserSession {
     child: Child,
     stdin: std::sync::Arc<std::sync::Mutex<Option<std::process::ChildStdin>>>,
     rx_requests: mpsc::Receiver<Value>,
+    rx_control: mpsc::Receiver<Value>,
 }
 
 impl MockBrowserSession {
@@ -75,6 +89,7 @@ impl MockBrowserSession {
         let mut stdout = child.stdout.take().expect("stdout");
 
         let (tx_requests, rx_requests) = mpsc::channel::<Value>();
+        let (tx_control, rx_control) = mpsc::channel::<Value>();
 
         // Reader thread: reads messages from host stdout and auto-answers op_request
         let stdin_for_reader = std::sync::Arc::clone(&stdin);
@@ -111,6 +126,8 @@ impl MockBrowserSession {
                             }
                         }
                     }
+                } else {
+                    let _ = tx_control.send(msg);
                 }
             }
         });
@@ -119,6 +136,7 @@ impl MockBrowserSession {
             child,
             stdin,
             rx_requests,
+            rx_control,
         };
 
         // Send initial extension_hello with granted tab
@@ -154,12 +172,13 @@ fn routes_concurrent_chrome_profiles_and_edge_without_collision_or_leakage() {
     let bridge_dir = tmp.path().join("chrome-bridges");
     std::fs::create_dir_all(&bridge_dir).unwrap();
 
-    // Seed a stale dead-PID lease file to verify automatic cleanup
+    // Seed a stale dead-PID lease file using a real exited child PID to verify automatic cleanup
+    let dead_pid = obtain_dead_pid();
     std::fs::write(
         bridge_dir.join("stale-dead-session.json"),
         serde_json::to_vec(&json!({
             "instanceId": "stale-dead-session",
-            "pid": 999999,
+            "pid": dead_pid,
             "browser": "chrome",
             "extensionId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
             "profileId": "dead-prof",
@@ -343,7 +362,43 @@ fn routes_concurrent_chrome_profiles_and_edge_without_collision_or_leakage() {
         .is_ok());
     assert!(chrome_personal.rx_requests.try_recv().is_err());
 
-    // 4. Test emergency user_cancel on Edge clears its allowedTabs in lease
+    // 4a. Duplicate extension_hello is rejected (prevents mid-session identity hijack)
+    // Drain initial host_hello control messages first
+    while chrome_work.rx_control.try_recv().is_ok() {}
+    chrome_work.send_msg(&json!({
+        "kind": "extension_hello",
+        "extensionId": ext_chrome,
+        "browser": "chrome",
+        "profileId": "hijacked-profile",
+        "allowedTabs": []
+    }));
+    let dup_reply = chrome_work
+        .rx_control
+        .recv_timeout(Duration::from_secs(2))
+        .expect("duplicate hello ack");
+    assert_eq!(dup_reply["ok"], Value::Bool(false));
+    assert_eq!(dup_reply["errorCode"], "CHROME_DUPLICATE_EXTENSION_HELLO");
+
+    // 4b. profile_label_update updates lease label cleanly without re-sending hello
+    chrome_work.send_msg(&json!({
+        "kind": "profile_label_update",
+        "profileLabel": "Chrome (Work Updated)"
+    }));
+    let label_deadline = Instant::now() + Duration::from_secs(3);
+    loop {
+        let current = list_live_chrome_sessions(&bridge_dir).unwrap();
+        let work_sess = current
+            .iter()
+            .find(|s| s.profile_id == "chrome-work")
+            .unwrap();
+        if work_sess.profile_label == "Chrome (Work Updated)" {
+            break;
+        }
+        assert!(Instant::now() < label_deadline, "profile label not updated");
+        std::thread::sleep(Duration::from_millis(30));
+    }
+
+    // 4c. Test emergency user_cancel on Edge clears its allowedTabs and blocks subsequent ops
     edge_default.send_msg(&json!({ "kind": "user_cancel" }));
     let cancel_deadline = Instant::now() + Duration::from_secs(3);
     loop {
@@ -358,6 +413,17 @@ fn routes_concurrent_chrome_profiles_and_edge_without_collision_or_leakage() {
         assert!(Instant::now() < cancel_deadline, "edge tabs not cleared");
         std::thread::sleep(Duration::from_millis(30));
     }
+
+    let canceled_resp = host
+        .invoke_typed(
+            &policy,
+            &binding_edge,
+            &ChromeTypedOp::GetPageState,
+            Duration::from_secs(3),
+        )
+        .expect("invoke returns structured denial");
+    assert_eq!(canceled_resp["ok"], Value::Bool(false));
+    assert_eq!(canceled_resp["errorCode"], "CHROME_TAB_NOT_GRANTED");
 
     // 5. Verify --list-sessions CLI output
     let list_out = Command::new(&bin)
@@ -395,4 +461,52 @@ fn routes_concurrent_chrome_profiles_and_edge_without_collision_or_leakage() {
     chrome_work.shutdown();
     chrome_personal.shutdown();
     edge_default.shutdown();
+
+    assert!(
+        list_live_chrome_sessions(&bridge_dir).unwrap().is_empty(),
+        "all lease files must be removed on clean shutdown"
+    );
+}
+
+#[test]
+fn rejects_extension_id_spoofing_against_cli_origin() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let bridge_dir = tmp.path().join("chrome-bridges");
+    std::fs::create_dir_all(&bridge_dir).unwrap();
+
+    let cli_ext = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    let spoofed_ext = "cccccccccccccccccccccccccccccccc";
+
+    let mut child = Command::new(chrome_host_bin())
+        .arg("--native-host")
+        .arg(format!("--bridge-dir={}", bridge_dir.display()))
+        .arg(format!("chrome-extension://{cli_ext}/"))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("spawn aiagent-chrome-host");
+
+    let mut stdin = child.stdin.take().expect("stdin");
+    let mut stdout = child.stdout.take().expect("stdout");
+
+    // Attempt to spoof a different extensionId in extension_hello
+    let spoof = encode_native_message(&json!({
+        "kind": "extension_hello",
+        "extensionId": spoofed_ext,
+        "browser": "chrome",
+        "profileId": "spoof-prof",
+        "allowedTabs": []
+    }))
+    .unwrap();
+    stdin.write_all(&spoof).unwrap();
+    stdin.flush().unwrap();
+
+    let resp = read_native_message(&mut stdout).expect("mismatch reply");
+    assert_eq!(resp["ok"], Value::Bool(false));
+    assert_eq!(resp["errorCode"], "CHROME_EXTENSION_ID_MISMATCH");
+
+    drop(stdin);
+    let _ = child.wait();
+    assert!(list_live_chrome_sessions(&bridge_dir).unwrap().is_empty());
 }

@@ -14,6 +14,7 @@ $ErrorActionPreference = "Stop"
 if ([string]::IsNullOrWhiteSpace($InstallDir)) {
     throw "InstallDir cannot be empty. Ensure LOCALAPPDATA is set or pass -InstallDir."
 }
+$InstallDir = [System.IO.Path]::GetFullPath($InstallDir)
 
 $SourceDir = $PSScriptRoot
 $ManifestPath = Join-Path $SourceDir "manifest.json"
@@ -70,7 +71,7 @@ if (-not $SkipChecksumVerify) {
     Write-Host "[install-user] Checksum verification PASSED."
 }
 
-# 3. Clean upgrade: gracefully stop running aiagent.exe and aiagent-device.exe for current user
+# 3. Clean upgrade: gracefully stop running aiagent.exe, aiagent-device.exe, and aiagent-chrome-host.exe for current user
 function Stop-UserProcessGracefully {
     param(
         [string]$ProcessName,
@@ -127,6 +128,7 @@ function Stop-UserProcessGracefully {
 
 Stop-UserProcessGracefully -ProcessName "aiagent" -TimeoutSeconds 10
 Stop-UserProcessGracefully -ProcessName "aiagent-device" -TimeoutSeconds 10
+Stop-UserProcessGracefully -ProcessName "aiagent-chrome-host" -TimeoutSeconds 5
 
 # 4. Prepare install layout while preserving %LOCALAPPDATA%\aiagent\data (journal/enrollment/policy)
 $BinDir = Join-Path $InstallDir "bin"
@@ -139,7 +141,6 @@ New-Item -ItemType Directory -Force -Path $DataDir | Out-Null
 Copy-Item -Path $GuiSrc -Destination (Join-Path $BinDir "aiagent.exe") -Force
 Copy-Item -Path $AgentSrc -Destination (Join-Path $BinDir "aiagent-device.exe") -Force
 if (Test-Path $ChromeHostSrc) {
-    Stop-UserProcessGracefully -ProcessName "aiagent-chrome-host" -TimeoutSeconds 5
     Copy-Item -Path $ChromeHostSrc -Destination (Join-Path $BinDir "aiagent-chrome-host.exe") -Force
 }
 if (Test-Path $ChromeExtSrc) {
@@ -190,6 +191,7 @@ foreach ($rawEntry in $ChromeExtensionIds) {
         }
     }
 }
+$NormalizedExtIds = @($NormalizedExtIds | Select-Object -Unique)
 $ChromeHostInstalledExe = Join-Path $BinDir "aiagent-chrome-host.exe"
 if ($NormalizedExtIds.Count -gt 0 -and (Test-Path $ChromeHostInstalledExe)) {
     $NmDir = Join-Path $InstallDir "native-messaging"

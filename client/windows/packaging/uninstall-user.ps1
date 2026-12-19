@@ -69,6 +69,7 @@ function Stop-UserProcessGracefully {
 
 Stop-UserProcessGracefully -ProcessName "aiagent" -TimeoutSeconds 10
 Stop-UserProcessGracefully -ProcessName "aiagent-device" -TimeoutSeconds 10
+Stop-UserProcessGracefully -ProcessName "aiagent-chrome-host" -TimeoutSeconds 5
 
 # 2. Remove optional HKCU Run startup entries (both legacy AiAgentDesktop and AiAgentDeviceService)
 $RunKeyPath = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Run"
@@ -142,7 +143,7 @@ if ($PurgeData) {
     }
     Write-Host "[uninstall-user] Complete uninstall (including user data purge) finished."
 } else {
-    foreach ($sub in @("bin", "chrome-extension", "native-messaging")) {
+    foreach ($sub in @("bin", "chrome-extension", "native-messaging", "chrome-bridges")) {
         $subPath = Join-Path $InstallDir $sub
         if (Test-Path $subPath) {
             Remove-Item -Path $subPath -Recurse -Force

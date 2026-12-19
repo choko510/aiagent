@@ -23,7 +23,7 @@ pub const DEFAULT_SNAPSHOT_ELEMENTS: u16 = 80;
 pub const MAX_QUERY_ELEMENTS: u16 = 100;
 pub const DEFAULT_QUERY_ELEMENTS: u16 = 25;
 pub const MIN_WAIT_TIMEOUT_MS: u32 = 100;
-pub const MAX_WAIT_TIMEOUT_MS: u32 = 8_000;
+pub const MAX_WAIT_TIMEOUT_MS: u32 = 7_000;
 pub const DEFAULT_WAIT_TIMEOUT_MS: u32 = 3_000;
 pub const MAX_SELECTOR_LEN: usize = 512;
 pub const MAX_SCROLL_DELTA: i32 = 50_000;
@@ -322,9 +322,11 @@ fn validate_selector(selector: &str) -> Result<(), ChromeDriverError> {
     Ok(())
 }
 
+/// Strictly fences `Navigate` to the exact `binding.origin` of the permitted tab,
+/// preventing cross-origin escapes even when other origins exist in `policy.allowed_origins`.
 fn validate_navigation_url(
     raw_url: &str,
-    policy: &ChromeNativePolicy,
+    binding: &ChromeTabBinding,
 ) -> Result<String, ChromeDriverError> {
     if raw_url.is_empty() || raw_url.len() > 2048 || raw_url.chars().any(char::is_control) {
         return Err(ChromeDriverError::InvalidOperation("INVALID_NAVIGATE_URL"));
@@ -341,7 +343,7 @@ fn validate_navigation_url(
         ));
     }
     let origin = parsed.origin().ascii_serialization();
-    if !policy.allowed_origins.contains(&origin) {
+    if origin != binding.origin {
         return Err(ChromeDriverError::OriginOrTabNotPermitted);
     }
     Ok(parsed.to_string())
@@ -367,9 +369,31 @@ const FORBIDDEN_MARKERS: &[&str] = &[
     "cdp_proxy",
 ];
 
-fn contains_forbidden_marker(text: &str) -> Option<&'static str> {
+/// Response-value markers exclude generic English prose words (`password`, `function(`)
+/// so normal web pages (e.g., "Forgot password?") do not break read/snapshot responses,
+/// while still scrubbing dangerous capability/cookie/storage/CDP payloads and blocking
+/// `password` in JSON field names.
+const FORBIDDEN_RESPONSE_VALUE_MARKERS: &[&str] = &[
+    "document.cookie",
+    "chrome.cookies",
+    "storagestate",
+    "localstorage",
+    "sessionstorage",
+    "savedpassword",
+    "runtime.evaluate",
+    "page.addscripttoevaluate",
+    "debugger.",
+    "network.getcookies",
+    "executescript",
+    "javascript:",
+    "eval(",
+    "raw_cdp",
+    "cdp_proxy",
+];
+
+fn contains_marker(text: &str, markers: &[&'static str]) -> Option<&'static str> {
     let lower = text.to_ascii_lowercase();
-    FORBIDDEN_MARKERS
+    markers
         .iter()
         .copied()
         .find(|marker| lower.contains(marker))
@@ -378,7 +402,7 @@ fn contains_forbidden_marker(text: &str) -> Option<&'static str> {
 pub fn validate_value_safe(val: &Value) -> Result<(), ChromeDriverError> {
     match val {
         Value::String(s) => {
-            if contains_forbidden_marker(s).is_some() {
+            if contains_marker(s, FORBIDDEN_MARKERS).is_some() {
                 return Err(ChromeDriverError::ForbiddenCapability(
                     "COOKIES_PASSWORDS_JS_OR_CDP_FORBIDDEN",
                 ));
@@ -391,12 +415,45 @@ pub fn validate_value_safe(val: &Value) -> Result<(), ChromeDriverError> {
         }
         Value::Object(map) => {
             for (k, v) in map {
-                if contains_forbidden_marker(k).is_some() {
+                if contains_marker(k, FORBIDDEN_MARKERS).is_some() {
                     return Err(ChromeDriverError::ForbiddenCapability(
                         "FORBIDDEN_FIELD_IN_CHROME_PAYLOAD",
                     ));
                 }
                 validate_value_safe(v)?;
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+/// Validates extension responses: forbids all dangerous markers in object keys (including
+/// `password`), and forbids cookie/storage/JS/CDP markers in string values while permitting
+/// benign page prose like `"Forgot password?"` (password input values are structurally
+/// redacted by `content.js`).
+pub fn validate_response_value_safe(val: &Value) -> Result<(), ChromeDriverError> {
+    match val {
+        Value::String(s) => {
+            if contains_marker(s, FORBIDDEN_RESPONSE_VALUE_MARKERS).is_some() {
+                return Err(ChromeDriverError::ForbiddenCapability(
+                    "COOKIES_PASSWORDS_JS_OR_CDP_FORBIDDEN",
+                ));
+            }
+        }
+        Value::Array(arr) => {
+            for v in arr {
+                validate_response_value_safe(v)?;
+            }
+        }
+        Value::Object(map) => {
+            for (k, v) in map {
+                if contains_marker(k, FORBIDDEN_MARKERS).is_some() {
+                    return Err(ChromeDriverError::ForbiddenCapability(
+                        "FORBIDDEN_FIELD_IN_CHROME_PAYLOAD",
+                    ));
+                }
+                validate_response_value_safe(v)?;
             }
         }
         _ => {}
@@ -549,9 +606,7 @@ pub fn build_native_request(
             label,
         } => {
             validate_selector(selector)?;
-            if value.as_deref().is_none_or(str::is_empty)
-                && label.as_deref().is_none_or(str::is_empty)
-            {
+            if value.is_none() && label.as_deref().is_none_or(str::is_empty) {
                 return Err(ChromeDriverError::InvalidOperation(
                     "SELECT_OPTION_VALUE_OR_LABEL_REQUIRED",
                 ));
@@ -577,7 +632,9 @@ pub fn build_native_request(
             if let Some(sel) = selector.as_deref() {
                 validate_selector(sel)?;
             }
-            if delta_x.abs() > MAX_SCROLL_DELTA || delta_y.abs() > MAX_SCROLL_DELTA {
+            if delta_x.unsigned_abs() > MAX_SCROLL_DELTA as u32
+                || delta_y.unsigned_abs() > MAX_SCROLL_DELTA as u32
+            {
                 return Err(ChromeDriverError::InvalidOperation(
                     "SCROLL_DELTA_OUT_OF_RANGE",
                 ));
@@ -617,12 +674,12 @@ pub fn build_native_request(
             })
         }
         ChromeTypedOp::Navigate { url } => {
-            if contains_forbidden_marker(url).is_some() {
+            if contains_marker(url, FORBIDDEN_MARKERS).is_some() {
                 return Err(ChromeDriverError::ForbiddenCapability(
                     "COOKIES_PASSWORDS_JS_OR_CDP_FORBIDDEN",
                 ));
             }
-            let normalized = validate_navigation_url(url, policy)?;
+            let normalized = validate_navigation_url(url, binding)?;
             json!({
                 "version": "1.0",
                 "op": "navigate",
@@ -665,8 +722,7 @@ pub fn read_native_message<R: Read>(reader: &mut R) -> Result<Value, ChromeDrive
         .read_exact(&mut body)
         .map_err(|_| ChromeDriverError::InvalidFrame)?;
     let val: Value = serde_json::from_slice(&body).map_err(|_| ChromeDriverError::InvalidFrame)?;
-    // Scrub any cookies/passwords/CDP attempts even in extension responses.
-    validate_value_safe(&val)?;
+    validate_response_value_safe(&val)?;
     Ok(val)
 }
 
@@ -721,12 +777,17 @@ impl ChromeNativeHost {
 
         let mut cmd = Command::new(bin);
         cmd.arg(format!("chrome-extension://{}/", binding.extension_id))
+            .arg("--invoke")
             .env_clear()
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null());
         if let Some(sys_root) = std::env::var_os("SystemRoot") {
             cmd.env("SystemRoot", sys_root);
+        }
+        #[cfg(unix)]
+        if let Some(xdg) = std::env::var_os("XDG_RUNTIME_DIR") {
+            cmd.env("XDG_RUNTIME_DIR", xdg);
         }
         if let Some(dir) = &self.bridge_dir {
             cmd.env("AIAGENT_CHROME_BRIDGE_DIR", dir);
@@ -900,7 +961,9 @@ mod tests {
 
     #[test]
     fn extended_typed_ops_enforce_bounds_read_only_and_origin_fencing() {
-        let (policy, binding) = sample_policy_and_binding();
+        let (mut policy, binding) = sample_policy_and_binding();
+        // Add a second allowed origin to verify Navigate still fences strictly to binding.origin.
+        policy.allow_origin("https://admin.example.com").unwrap();
 
         // Read-only classification
         assert!(ChromeTypedOp::Snapshot {
@@ -967,6 +1030,34 @@ mod tests {
         .unwrap();
         assert_eq!(nav["op"], "navigate");
 
+        // Cross-origin navigate to another policy-allowed origin MUST be rejected
+        assert_eq!(
+            build_native_request(
+                &policy,
+                &binding,
+                &ChromeTypedOp::Navigate {
+                    url: "https://admin.example.com/users".into(),
+                },
+            ),
+            Err(ChromeDriverError::OriginOrTabNotPermitted)
+        );
+
+        // Scroll i32::MIN must not panic or bypass bounds check
+        assert_eq!(
+            build_native_request(
+                &policy,
+                &binding,
+                &ChromeTypedOp::Scroll {
+                    selector: None,
+                    delta_x: i32::MIN,
+                    delta_y: 0,
+                },
+            ),
+            Err(ChromeDriverError::InvalidOperation(
+                "SCROLL_DELTA_OUT_OF_RANGE"
+            ))
+        );
+
         // Bounds & allowlist rejections
         assert_eq!(
             build_native_request(
@@ -1012,16 +1103,6 @@ mod tests {
             build_native_request(
                 &policy,
                 &binding,
-                &ChromeTypedOp::Navigate {
-                    url: "https://unpermitted.example.org/phish".into(),
-                },
-            ),
-            Err(ChromeDriverError::OriginOrTabNotPermitted)
-        );
-        assert_eq!(
-            build_native_request(
-                &policy,
-                &binding,
                 &ChromeTypedOp::SelectOption {
                     selector: "#sel".into(),
                     value: None,
@@ -1032,6 +1113,33 @@ mod tests {
                 "SELECT_OPTION_VALUE_OR_LABEL_REQUIRED"
             ))
         );
+    }
+
+    #[test]
+    fn response_validation_allows_benign_prose_but_blocks_sensitive_fields_and_apis() {
+        let benign = json!({
+            "ok": true,
+            "data": { "text": "Forgot password? Click here to reset." }
+        });
+        assert!(validate_response_value_safe(&benign).is_ok());
+
+        let leak_key = json!({
+            "ok": true,
+            "password": "secret"
+        });
+        assert!(matches!(
+            validate_response_value_safe(&leak_key),
+            Err(ChromeDriverError::ForbiddenCapability(_))
+        ));
+
+        let leak_cookie = json!({
+            "ok": true,
+            "data": "document.cookie=abc"
+        });
+        assert!(matches!(
+            validate_response_value_safe(&leak_cookie),
+            Err(ChromeDriverError::ForbiddenCapability(_))
+        ));
     }
 
     #[test]

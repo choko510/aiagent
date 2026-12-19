@@ -36,7 +36,7 @@ $Arch = switch -Regex ($Target) {
 
 $IpcProtocolVersion = 1
 
-# Resolve release executables for both GUI (aiagent-tauri) and Device Agent (aiagent-device-service)
+# Resolve release executables for GUI (aiagent-tauri), Device Agent (aiagent-device-service), and Chrome Native Host
 $GuiExeCandidates = @(
     (Join-Path $WorkspaceRoot "tauri\target\$Target\release\aiagent-tauri.exe"),
     (Join-Path $TargetDir "$Target\release\aiagent-tauri.exe")
@@ -59,10 +59,10 @@ if (-not $SkipBuild) {
         throw "cargo build --release --target $Target --bin aiagent-tauri --manifest-path $TauriManifestPath failed with exit code $LASTEXITCODE"
     }
 
-    Write-Host "[package-unified-windows]   2/2 aiagent-device-service -> aiagent-device.exe (per-user Local Device Agent)"
+    Write-Host "[package-unified-windows]   2/2 aiagent-device-service -> aiagent-device.exe + aiagent-chrome-host.exe"
     & cargo build --release --locked --target $Target -p aiagent-device-service --bin aiagent-device --bin aiagent-chrome-host --manifest-path $ManifestPath
     if ($LASTEXITCODE -ne 0) {
-        throw "cargo build --release --target $Target -p aiagent-device-service --bin aiagent-device failed with exit code $LASTEXITCODE"
+        throw "cargo build --release --target $Target -p aiagent-device-service --bin aiagent-device --bin aiagent-chrome-host failed with exit code $LASTEXITCODE"
     }
 }
 
@@ -74,6 +74,16 @@ if (-not $GuiSourceExe) {
 $AgentSourceExe = $AgentExeCandidates | Where-Object { Test-Path $_ } | Select-Object -First 1
 if (-not $AgentSourceExe) {
     throw "Device Agent release binary not found. Checked: $($AgentExeCandidates -join ', ')"
+}
+
+$ChromeHostSourceExe = $ChromeHostExeCandidates | Where-Object { Test-Path $_ } | Select-Object -First 1
+if (-not $ChromeHostSourceExe) {
+    throw "Chrome Native Messaging Host release binary not found. Checked: $($ChromeHostExeCandidates -join ', ')"
+}
+
+$ChromeExtSourceDir = Join-Path $WorkspaceRoot "windows\chrome-extension"
+if (-not (Test-Path $ChromeExtSourceDir)) {
+    throw "Chrome extension directory not found at $ChromeExtSourceDir"
 }
 
 if (-not (Test-Path $CargoLockPath)) {
@@ -142,20 +152,14 @@ if (Test-Path $StageDir) {
 }
 New-Item -ItemType Directory -Force -Path $StageDir | Out-Null
 
-# 1. Stage unified executables & per-user install/uninstall scripts
+# 1. Stage unified executables, Chrome extension & per-user install/uninstall scripts
 $StagedGuiExe = Join-Path $StageDir "aiagent.exe"
 $StagedAgentExe = Join-Path $StageDir "aiagent-device.exe"
+$StagedChromeHostExe = Join-Path $StageDir "aiagent-chrome-host.exe"
 Copy-Item -Path $GuiSourceExe -Destination $StagedGuiExe -Force
 Copy-Item -Path $AgentSourceExe -Destination $StagedAgentExe -Force
-$ChromeHostSourceExe = $ChromeHostExeCandidates | Where-Object { Test-Path $_ } | Select-Object -First 1
-if ($ChromeHostSourceExe) {
-    $StagedChromeHostExe = Join-Path $StageDir "aiagent-chrome-host.exe"
-    Copy-Item -Path $ChromeHostSourceExe -Destination $StagedChromeHostExe -Force
-}
-$ChromeExtSourceDir = Join-Path $WorkspaceRoot "windows\chrome-extension"
-if (Test-Path $ChromeExtSourceDir) {
-    Copy-Item -Path $ChromeExtSourceDir -Destination (Join-Path $StageDir "chrome-extension") -Recurse -Force
-}
+Copy-Item -Path $ChromeHostSourceExe -Destination $StagedChromeHostExe -Force
+Copy-Item -Path $ChromeExtSourceDir -Destination (Join-Path $StageDir "chrome-extension") -Recurse -Force
 
 $InstallScriptSrc = Join-Path $PackagingDir "install-user.ps1"
 $UninstallScriptSrc = Join-Path $PackagingDir "uninstall-user.ps1"
@@ -174,7 +178,7 @@ $SigningDetail = "No code-signing certificate configured; binaries are unsigned 
 $SignTool = Get-Command "signtool.exe" -ErrorAction SilentlyContinue
 if ($SignTool -and (-not [string]::IsNullOrWhiteSpace($SigningCertPath) -or -not [string]::IsNullOrWhiteSpace($SigningCertThumbprint))) {
     Write-Host "[package-unified-windows] Signing unified executables with signtool.exe..."
-    foreach ($exe in @($StagedGuiExe, $StagedAgentExe)) {
+    foreach ($exe in @($StagedGuiExe, $StagedAgentExe, $StagedChromeHostExe)) {
         if (-not [string]::IsNullOrWhiteSpace($SigningCertThumbprint)) {
             & $SignTool.Source sign /fd SHA256 /sha1 $SigningCertThumbprint /tr http://timestamp.digicert.com /td SHA256 $exe
         } else {
@@ -185,7 +189,7 @@ if ($SignTool -and (-not [string]::IsNullOrWhiteSpace($SigningCertPath) -or -not
         }
     }
     $SigningStatus = "SIGNED"
-    $SigningDetail = "Authenticode SHA256 signature applied to aiagent.exe and aiagent-device.exe."
+    $SigningDetail = "Authenticode SHA256 signature applied to aiagent.exe, aiagent-device.exe, and aiagent-chrome-host.exe."
 } else {
     Write-Host "[package-unified-windows] SIGNING_STATUS=UNSIGNED_LOCAL_TEST_ONLY (no signing key configured; leaving binaries unsigned)"
 }
@@ -193,6 +197,7 @@ if ($SignTool -and (-not [string]::IsNullOrWhiteSpace($SigningCertPath) -or -not
 # Compute binary hashes for manifest.json
 $GuiSha256 = (Get-FileHash -Path $StagedGuiExe -Algorithm SHA256).Hash.ToLowerInvariant()
 $AgentSha256 = (Get-FileHash -Path $StagedAgentExe -Algorithm SHA256).Hash.ToLowerInvariant()
+$ChromeHostSha256 = (Get-FileHash -Path $StagedChromeHostExe -Algorithm SHA256).Hash.ToLowerInvariant()
 
 # 3. Generate version-compatibility manifest.json
 Write-Host "[package-unified-windows] Generating manifest.json (IPC_PROTOCOL_VERSION=$IpcProtocolVersion)..."
@@ -224,6 +229,12 @@ $ManifestObj = [ordered]@{
             crate   = "aiagent-device-service"
             version = $AgentVersion
             sha256  = $AgentSha256
+        }
+        chrome_host = [ordered]@{
+            binary  = "aiagent-chrome-host.exe"
+            crate   = "aiagent-device-service"
+            version = $AgentVersion
+            sha256  = $ChromeHostSha256
         }
         ipc_protocol = [ordered]@{
             crate            = "aiagent-device-ipc"
@@ -352,7 +363,7 @@ $SbomCdx = [ordered]@{
             "bom-ref"   = "pkg:cargo/aiagent-windows-unified@$GuiVersion"
             name        = $PackageBaseName
             version     = $GuiVersion
-            description = "aiagent-md Unified Windows Native Client (aiagent.exe + aiagent-device.exe)"
+            description = "aiagent-md Unified Windows Native Client (aiagent.exe + aiagent-device.exe + aiagent-chrome-host.exe)"
             properties  = @(
                 [ordered]@{ name = "git_sha"; value = $GitShaFull },
                 [ordered]@{ name = "target"; value = $Target },
@@ -377,7 +388,7 @@ $LicenseLines = @(
     "aiagent-md Unified Windows Client - Third-Party Licenses",
     "========================================================",
     "GUI Version: $GuiVersion (aiagent-tauri -> aiagent.exe)",
-    "Agent Version: $AgentVersion (aiagent-device-service -> aiagent-device.exe)",
+    "Agent Version: $AgentVersion (aiagent-device-service -> aiagent-device.exe, aiagent-chrome-host.exe)",
     "IPC Protocol Version: $IpcProtocolVersion",
     "Git SHA: $GitShaFull",
     "Generated (UTC): $BuildTimestampUtc",
@@ -402,6 +413,7 @@ GUI_BINARY=aiagent.exe
 GUI_VERSION=$GuiVersion
 AGENT_CRATE=aiagent-device-service
 AGENT_BINARY=aiagent-device.exe
+CHROME_HOST_BINARY=aiagent-chrome-host.exe
 AGENT_VERSION=$AgentVersion
 IPC_PROTOCOL_VERSION=$IpcProtocolVersion
 GIT_SHA=$GitShaFull
@@ -428,6 +440,7 @@ aiagent-md — Unified Windows Native Client (Portable & Per-User Installer)
 
 GUI Binary    : aiagent.exe (aiagent-tauri v$GuiVersion, Tauri v2 WebView2 unified shell)
 Device Agent  : aiagent-device.exe (aiagent-device-service v$AgentVersion, per-user Local Device Agent)
+Chrome Host   : aiagent-chrome-host.exe (per-user Native Messaging Host for Chrome / Edge / Brave)
 IPC Protocol  : IPC_PROTOCOL_VERSION=$IpcProtocolVersion (Windows Named Pipe with owner-SID DACL)
 Target / Arch : $Target ($Arch)
 Git SHA       : $GitShaShort ($GitShaFull)
@@ -449,6 +462,7 @@ Security & Architecture:
 Per-User Install / Upgrade:
   powershell -ExecutionPolicy Bypass -File .\install-user.ps1
   powershell -ExecutionPolicy Bypass -File .\install-user.ps1 -EnableStartup
+  powershell -ExecutionPolicy Bypass -File .\install-user.ps1 -ChromeExtensionIds "<32-char-id>"
 
 Per-User Uninstall (preserves %LOCALAPPDATA%\aiagent user data by default):
   powershell -ExecutionPolicy Bypass -File .\uninstall-user.ps1
@@ -472,6 +486,7 @@ $ShaPath = Join-Path $StageDir "SHA256SUMS.txt"
 $FilesToHash = @(
     "aiagent.exe",
     "aiagent-device.exe",
+    "aiagent-chrome-host.exe",
     "manifest.json",
     "install-user.ps1",
     "uninstall-user.ps1",
@@ -500,12 +515,14 @@ Set-Content -Path $ZipShaPath -Value "$ZipHash  $(Split-Path -Leaf $PortableZip)
 
 $GuiSizeBytes = (Get-Item $StagedGuiExe).Length
 $AgentSizeBytes = (Get-Item $StagedAgentExe).Length
+$ChromeHostSizeBytes = (Get-Item $StagedChromeHostExe).Length
 $ZipSizeBytes = (Get-Item $PortableZip).Length
 
-Write-Host "[package-unified-windows] Staged bundle  : $StageDir"
-Write-Host "[package-unified-windows] Portable zip   : $PortableZip ($([math]::Round($ZipSizeBytes / 1MB, 3)) MiB)"
-Write-Host "[package-unified-windows] aiagent.exe    : $GuiSizeBytes bytes ($([math]::Round($GuiSizeBytes / 1MB, 3)) MiB)"
-Write-Host "[package-unified-windows] aiagent-device : $AgentSizeBytes bytes ($([math]::Round($AgentSizeBytes / 1MB, 3)) MiB)"
+Write-Host "[package-unified-windows] Staged bundle       : $StageDir"
+Write-Host "[package-unified-windows] Portable zip        : $PortableZip ($([math]::Round($ZipSizeBytes / 1MB, 3)) MiB)"
+Write-Host "[package-unified-windows] aiagent.exe         : $GuiSizeBytes bytes ($([math]::Round($GuiSizeBytes / 1MB, 3)) MiB)"
+Write-Host "[package-unified-windows] aiagent-device      : $AgentSizeBytes bytes ($([math]::Round($AgentSizeBytes / 1MB, 3)) MiB)"
+Write-Host "[package-unified-windows] aiagent-chrome-host : $ChromeHostSizeBytes bytes ($([math]::Round($ChromeHostSizeBytes / 1MB, 3)) MiB)"
 Write-Host "[package-unified-windows] SIGNING_STATUS=$SigningStatus"
-Write-Host "[package-unified-windows] ZIP SHA-256    : $ZipHash"
+Write-Host "[package-unified-windows] ZIP SHA-256         : $ZipHash"
 Get-Content $ShaPath | ForEach-Object { Write-Host "  $_" }

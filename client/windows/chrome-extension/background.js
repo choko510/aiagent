@@ -5,7 +5,7 @@ const NATIVE_HOST_NAME = "dev.choko510.aiagent.chrome_bridge";
 const MAX_RESPONSE_BYTES = 60 * 1024;
 const HEARTBEAT_ALARM = "aiagent-bridge-heartbeat";
 
-const FORBIDDEN_MARKERS = [
+const FORBIDDEN_REQUEST_MARKERS = [
   "document.cookie",
   "chrome.cookies",
   "storagestate",
@@ -25,12 +25,50 @@ const FORBIDDEN_MARKERS = [
   "cdp_proxy"
 ];
 
+// Response values may legitimately contain benign page prose like "Forgot password?"
+// or "function(x)" in docs, so check dangerous API / leak markers on values and
+// strict secret/storage names on object keys.
+const FORBIDDEN_RESPONSE_VALUE_MARKERS = [
+  "document.cookie",
+  "chrome.cookies",
+  "storagestate",
+  "localstorage",
+  "sessionstorage",
+  "savedpassword",
+  "runtime.evaluate",
+  "page.addscripttoevaluate",
+  "debugger.",
+  "network.getcookies",
+  "executescript",
+  "raw_cdp",
+  "cdp_proxy"
+];
+
+const FORBIDDEN_RESPONSE_KEYS = new Set([
+  "password",
+  "savedpassword",
+  "cookie",
+  "cookies",
+  "localstorage",
+  "sessionstorage",
+  "storagestate"
+]);
+
 let nativePort = null;
 let hostConnected = false;
 let hostInstanceId = null;
 let lastHostError = null;
 let reconnectTimer = null;
 let reconnectBackoffMs = 1000;
+let helloPromise = null;
+
+// Promise-chain mutex serializing all chrome.storage.session grantedTabs mutations
+let grantedTabsLock = Promise.resolve();
+function withGrantedTabsLock(fn) {
+  const next = grantedTabsLock.then(fn, fn);
+  grantedTabsLock = next.catch(() => {});
+  return next;
+}
 
 function randomHex(byteLen) {
   const bytes = new Uint8Array(byteLen);
@@ -74,17 +112,40 @@ function parseHttpOrigin(rawUrl) {
   }
 }
 
-function containsForbiddenMarker(val) {
+function containsForbiddenRequestMarker(val) {
   if (typeof val === "string") {
     const lower = val.toLowerCase();
-    return FORBIDDEN_MARKERS.some((m) => lower.includes(m));
+    return FORBIDDEN_REQUEST_MARKERS.some((m) => lower.includes(m));
   }
   if (Array.isArray(val)) {
-    return val.some((item) => containsForbiddenMarker(item));
+    return val.some((item) => containsForbiddenRequestMarker(item));
   }
   if (val && typeof val === "object") {
     for (const [k, v] of Object.entries(val)) {
-      if (containsForbiddenMarker(k) || containsForbiddenMarker(v)) {
+      if (containsForbiddenRequestMarker(k) || containsForbiddenRequestMarker(v)) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+function containsForbiddenResponseMarker(val) {
+  if (typeof val === "string") {
+    const lower = val.toLowerCase();
+    return FORBIDDEN_RESPONSE_VALUE_MARKERS.some((m) => lower.includes(m));
+  }
+  if (Array.isArray(val)) {
+    return val.some((item) => containsForbiddenResponseMarker(item));
+  }
+  if (val && typeof val === "object") {
+    for (const [k, v] of Object.entries(val)) {
+      const kLower = String(k).toLowerCase();
+      if (
+        FORBIDDEN_RESPONSE_KEYS.has(kLower) ||
+        FORBIDDEN_RESPONSE_VALUE_MARKERS.some((m) => kLower.includes(m)) ||
+        containsForbiddenResponseMarker(v)
+      ) {
         return true;
       }
     }
@@ -164,6 +225,13 @@ async function sendHello() {
 }
 
 async function syncTabsToHost() {
+  if (helloPromise) {
+    try {
+      await helloPromise;
+    } catch (_) {
+      // ignore
+    }
+  }
   const granted = await getGrantedTabsMap();
   postNativeSafe({
     kind: "tabs_sync",
@@ -183,6 +251,10 @@ function scheduleReconnect() {
 
 function connectNativeHost() {
   if (nativePort) return;
+  if (reconnectTimer !== null) {
+    clearTimeout(reconnectTimer);
+    reconnectTimer = null;
+  }
   try {
     const port = chrome.runtime.connectNative(NATIVE_HOST_NAME);
     nativePort = port;
@@ -200,14 +272,18 @@ function connectNativeHost() {
       nativePort = null;
       hostConnected = false;
       hostInstanceId = null;
+      helloPromise = null;
       scheduleReconnect();
     });
 
-    sendHello();
+    helloPromise = sendHello().catch((err) => {
+      lastHostError = String(err?.message || err);
+    });
   } catch (err) {
     lastHostError = String(err?.message || err);
     nativePort = null;
     hostConnected = false;
+    helloPromise = null;
     scheduleReconnect();
   }
 }
@@ -228,7 +304,7 @@ async function handleOpRequest(msg) {
       ...body
     });
 
-  if (containsForbiddenMarker(msg)) {
+  if (containsForbiddenRequestMarker(msg)) {
     reply({
       ok: false,
       errorCode: "CHROME_FORBIDDEN_CAPABILITY",
@@ -248,8 +324,11 @@ async function handleOpRequest(msg) {
   }
 
   const tabIdStr = String(msg.tabId || "");
-  const granted = await getGrantedTabsMap();
-  const grant = granted[tabIdStr];
+  const grant = await withGrantedTabsLock(async () => {
+    const granted = await getGrantedTabsMap();
+    return granted[tabIdStr] || null;
+  });
+
   if (!grant) {
     reply({
       ok: false,
@@ -277,8 +356,13 @@ async function handleOpRequest(msg) {
   try {
     tab = await chrome.tabs.get(numericTabId);
   } catch (_) {
-    delete granted[tabIdStr];
-    await saveGrantedTabsMap(granted);
+    await withGrantedTabsLock(async () => {
+      const granted = await getGrantedTabsMap();
+      if (granted[tabIdStr]) {
+        delete granted[tabIdStr];
+        await saveGrantedTabsMap(granted);
+      }
+    });
     await syncTabsToHost();
     reply({ ok: false, errorCode: "CHROME_TAB_CLOSED", error: "Target tab no longer exists" });
     return;
@@ -286,8 +370,13 @@ async function handleOpRequest(msg) {
 
   const liveOrigin = parseHttpOrigin(tab.url || "");
   if (!liveOrigin || liveOrigin !== grant.origin) {
-    delete granted[tabIdStr];
-    await saveGrantedTabsMap(granted);
+    await withGrantedTabsLock(async () => {
+      const granted = await getGrantedTabsMap();
+      if (granted[tabIdStr]) {
+        delete granted[tabIdStr];
+        await saveGrantedTabsMap(granted);
+      }
+    });
     await syncTabsToHost();
     reply({
       ok: false,
@@ -309,15 +398,39 @@ async function handleOpRequest(msg) {
       });
       return;
     }
-    try {
-      await chrome.tabs.update(numericTabId, { url: targetUrl });
-      const nextGen = newGenerationId();
+
+    const nextGen = newGenerationId();
+    const prevGen = grant.documentGeneration;
+    const prevUrl = grant.url;
+
+    // Record pendingNavigateUrl + nextGen atomically BEFORE chrome.tabs.update so
+    // chrome.tabs.onUpdated recognizes our own navigation and avoids double-rotating.
+    const prepared = await withGrantedTabsLock(async () => {
+      const granted = await getGrantedTabsMap();
+      const cur = granted[tabIdStr];
+      if (!cur || cur.documentGeneration !== prevGen) {
+        return false;
+      }
       granted[tabIdStr] = {
-        ...grant,
+        ...cur,
         url: targetUrl,
-        documentGeneration: nextGen
+        documentGeneration: nextGen,
+        pendingNavigateUrl: targetUrl
       };
       await saveGrantedTabsMap(granted);
+      return true;
+    });
+    if (!prepared) {
+      reply({
+        ok: false,
+        errorCode: "CHROME_TAB_GENERATION_OR_ORIGIN_MISMATCH",
+        error: "Tab grant changed concurrently before navigation"
+      });
+      return;
+    }
+
+    try {
+      await chrome.tabs.update(numericTabId, { url: targetUrl });
       await syncTabsToHost();
       reply({
         ok: true,
@@ -327,6 +440,20 @@ async function handleOpRequest(msg) {
         documentGeneration: nextGen
       });
     } catch (err) {
+      await withGrantedTabsLock(async () => {
+        const granted = await getGrantedTabsMap();
+        const cur = granted[tabIdStr];
+        if (cur && cur.documentGeneration === nextGen) {
+          granted[tabIdStr] = {
+            ...cur,
+            url: prevUrl,
+            documentGeneration: prevGen,
+            pendingNavigateUrl: null
+          };
+          await saveGrantedTabsMap(granted);
+        }
+      });
+      await syncTabsToHost();
       reply({
         ok: false,
         errorCode: "CHROME_NAVIGATE_FAILED",
@@ -356,7 +483,7 @@ async function handleOpRequest(msg) {
       key: msg.key ?? null
     });
 
-    if (containsForbiddenMarker(result)) {
+    if (containsForbiddenResponseMarker(result)) {
       reply({
         ok: false,
         errorCode: "CHROME_RESPONSE_SCRUBBED",
@@ -395,36 +522,66 @@ async function handleNativeMessage(msg) {
 }
 
 // Track tab navigation & closure to enforce strict origin & generation fencing
-chrome.tabs.onUpdated.addListener(async (tabId, changeInfo, tab) => {
+chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
+  if (!changeInfo.url && changeInfo.status !== "complete") return;
   const key = String(tabId);
-  const granted = await getGrantedTabsMap();
-  const existing = granted[key];
-  if (!existing) return;
+  withGrantedTabsLock(async () => {
+    const granted = await getGrantedTabsMap();
+    const existing = granted[key];
+    if (!existing) return false;
 
-  if (changeInfo.url || changeInfo.status === "complete") {
-    const liveOrigin = parseHttpOrigin(tab.url || changeInfo.url || "");
+    const effectiveUrl = changeInfo.url || tab.url || existing.url || "";
+    const liveOrigin = parseHttpOrigin(effectiveUrl);
     if (!liveOrigin || liveOrigin !== existing.origin) {
       delete granted[key];
     } else {
+      let nextGen = existing.documentGeneration;
+      let pendingNav = existing.pendingNavigateUrl || null;
+      if (changeInfo.url) {
+        if (pendingNav && changeInfo.url === pendingNav) {
+          // Matches our own navigate op; clear pending marker without double-rotating
+          pendingNav = null;
+        } else {
+          nextGen = newGenerationId();
+          pendingNav = null;
+        }
+      } else if (changeInfo.status === "complete" && pendingNav) {
+        pendingNav = null;
+      }
       granted[key] = {
         ...existing,
         title: tab.title || existing.title,
-        url: tab.url || existing.url,
-        documentGeneration: changeInfo.url ? newGenerationId() : existing.documentGeneration
+        url: effectiveUrl,
+        documentGeneration: nextGen,
+        pendingNavigateUrl: pendingNav
       };
     }
     await saveGrantedTabsMap(granted);
-    await syncTabsToHost();
-  }
+    return true;
+  })
+    .then((changed) => {
+      if (changed) return syncTabsToHost();
+    })
+    .catch((err) => {
+      lastHostError = String(err?.message || err);
+    });
 });
 
-chrome.tabs.onRemoved.addListener(async (tabId) => {
+chrome.tabs.onRemoved.addListener((tabId) => {
   const key = String(tabId);
-  const granted = await getGrantedTabsMap();
-  if (!granted[key]) return;
-  delete granted[key];
-  await saveGrantedTabsMap(granted);
-  await syncTabsToHost();
+  withGrantedTabsLock(async () => {
+    const granted = await getGrantedTabsMap();
+    if (!granted[key]) return false;
+    delete granted[key];
+    await saveGrantedTabsMap(granted);
+    return true;
+  })
+    .then((changed) => {
+      if (changed) return syncTabsToHost();
+    })
+    .catch((err) => {
+      lastHostError = String(err?.message || err);
+    });
 });
 
 // Popup UI message handler
@@ -468,34 +625,42 @@ chrome.runtime.onMessage.addListener((req, _sender, sendResponse) => {
         sendResponse({ ok: false, error: "HTTP/HTTPS のタブでのみ許可できます。" });
         return;
       }
-      const granted = await getGrantedTabsMap();
       const key = String(activeTab.id);
-      granted[key] = {
-        tabId: key,
-        origin,
-        documentGeneration: newGenerationId(),
-        title: activeTab.title || "",
-        url: activeTab.url || ""
-      };
-      await saveGrantedTabsMap(granted);
+      const binding = await withGrantedTabsLock(async () => {
+        const granted = await getGrantedTabsMap();
+        granted[key] = {
+          tabId: key,
+          origin,
+          documentGeneration: newGenerationId(),
+          title: activeTab.title || "",
+          url: activeTab.url || "",
+          pendingNavigateUrl: null
+        };
+        await saveGrantedTabsMap(granted);
+        return granted[key];
+      });
       if (!nativePort) connectNativeHost();
       await syncTabsToHost();
-      sendResponse({ ok: true, binding: granted[key] });
+      sendResponse({ ok: true, binding });
       return;
     }
 
     if (req?.type === "revoke_tab") {
       const key = String(req.tabId || "");
-      const granted = await getGrantedTabsMap();
-      delete granted[key];
-      await saveGrantedTabsMap(granted);
+      await withGrantedTabsLock(async () => {
+        const granted = await getGrantedTabsMap();
+        delete granted[key];
+        await saveGrantedTabsMap(granted);
+      });
       await syncTabsToHost();
       sendResponse({ ok: true });
       return;
     }
 
     if (req?.type === "emergency_cancel_all") {
-      await saveGrantedTabsMap({});
+      await withGrantedTabsLock(async () => {
+        await saveGrantedTabsMap({});
+      });
       postNativeSafe({ kind: "user_cancel" });
       sendResponse({ ok: true });
       return;
@@ -504,12 +669,27 @@ chrome.runtime.onMessage.addListener((req, _sender, sendResponse) => {
     if (req?.type === "set_profile_label") {
       const clean = String(req.label || "").trim().slice(0, 64);
       await chrome.storage.local.set({ profileLabel: clean });
-      await sendHello();
+      if (!nativePort) {
+        connectNativeHost();
+      } else {
+        if (helloPromise) {
+          try {
+            await helloPromise;
+          } catch (_) {
+            // ignore
+          }
+        }
+        postNativeSafe({ kind: "profile_label_update", profileLabel: clean });
+      }
       sendResponse({ ok: true, profileLabel: clean });
       return;
     }
 
     if (req?.type === "reconnect_host") {
+      if (reconnectTimer !== null) {
+        clearTimeout(reconnectTimer);
+        reconnectTimer = null;
+      }
       if (nativePort) {
         try {
           nativePort.disconnect();
@@ -519,6 +699,7 @@ chrome.runtime.onMessage.addListener((req, _sender, sendResponse) => {
         nativePort = null;
       }
       hostConnected = false;
+      helloPromise = null;
       reconnectBackoffMs = 1000;
       connectNativeHost();
       sendResponse({ ok: true });
@@ -532,7 +713,11 @@ chrome.runtime.onMessage.addListener((req, _sender, sendResponse) => {
   return true;
 });
 
-chrome.alarms.create(HEARTBEAT_ALARM, { periodInMinutes: 1 });
+chrome.alarms.get(HEARTBEAT_ALARM, (existing) => {
+  if (!existing) {
+    chrome.alarms.create(HEARTBEAT_ALARM, { periodInMinutes: 1 });
+  }
+});
 chrome.alarms.onAlarm.addListener((alarm) => {
   if (alarm.name !== HEARTBEAT_ALARM) return;
   if (!nativePort) {

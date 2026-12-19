@@ -5,26 +5,29 @@
 //! collisions:
 //!
 //! - Each browser-spawned `aiagent-chrome-host` instance owns its own per-instance IPC
-//!   endpoint (owner-SID DACL Named Pipe on Windows; `0o600` Unix Domain Socket on Unix)
-//!   and publishes an atomic JSON lease file in `%LOCALAPPDATA%\aiagent\chrome-bridges\`.
+//!   endpoint (owner-SID + Medium-IL DACL Overlapped Named Pipe on Windows; `0o600` Unix
+//!   Domain Socket on Unix) and publishes an atomic JSON lease file in
+//!   `%LOCALAPPDATA%\aiagent\chrome-bridges\`.
 //! - When `ChromeNativeHost::invoke_typed_cancellable` launches `aiagent-chrome-host` with
-//!   a typed `ChromeTypedOp` frame on stdin, the invoker scans live leases (pruning dead
-//!   PIDs), routes strictly by `(extensionId, profileId)` (preferring a matching
-//!   `(tabId, origin)`), forwards the request over the matched instance's IPC endpoint,
-//!   and returns the scrubbed 4-byte LE framed JSON response on stdout.
+//!   `--invoke` and a typed `ChromeTypedOp` frame on stdin, the invoker scans live leases
+//!   (pruning dead PIDs, skipping symlinks/oversized files), validates the target endpoint
+//!   prefix and server PID, routes strictly by `(extensionId, profileId)` (preferring a
+//!   matching `(tabId, origin)`), forwards the request over the matched instance's IPC
+//!   endpoint with bounded deadlines, and returns the scrubbed 4-byte LE framed JSON
+//!   response on stdout.
 
 use std::collections::HashMap;
 use std::fs;
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use aiagent_device_drivers::chrome_driver::{
     encode_native_message, read_native_message, valid_chrome_extension_id, valid_http_origin,
-    validate_value_safe, ChromeBridgeSession, ChromeBridgeTab, ChromeBrowserKind,
-    ChromeDriverError, NATIVE_MESSAGING_HOST_NAME,
+    validate_response_value_safe, validate_value_safe, ChromeBridgeSession, ChromeBridgeTab,
+    ChromeBrowserKind, ChromeDriverError, NATIVE_MESSAGING_HOST_NAME,
 };
 use serde_json::{json, Value};
 
@@ -33,6 +36,8 @@ use aiagent_device_drivers::chrome_driver::MAX_NATIVE_MESSAGE_BYTES;
 
 const DEFAULT_BRIDGE_REQUEST_TIMEOUT: Duration = Duration::from_secs(9);
 const LEASE_EXT: &str = "json";
+const MAX_LEASE_FILE_BYTES: u64 = 256 * 1024;
+const MAX_CONCURRENT_IPC_WORKERS: usize = 16;
 
 #[derive(Debug)]
 pub enum ChromeBridgeError {
@@ -88,20 +93,25 @@ fn now_ms() -> u64 {
         .unwrap_or(0)
 }
 
-fn generate_random_hex(bytes: usize) -> String {
+fn generate_random_hex(bytes: usize) -> Result<String, ChromeBridgeError> {
     let mut buf = vec![0u8; bytes];
-    if getrandom::getrandom(&mut buf).is_err() {
-        let ts = now_ms().to_le_bytes();
-        for (i, b) in buf.iter_mut().enumerate() {
-            *b = ts[i % ts.len()] ^ (i as u8);
-        }
-    }
+    getrandom::getrandom(&mut buf)
+        .map_err(|e| ChromeBridgeError::InvalidConfig(format!("CSPRNG unavailable: {e}")))?;
     let mut out = String::with_capacity(bytes * 2);
     for b in buf {
         use std::fmt::Write as _;
         let _ = write!(&mut out, "{b:02x}");
     }
-    out
+    Ok(out)
+}
+
+pub fn valid_profile_id(profile_id: &str) -> bool {
+    !profile_id.is_empty()
+        && profile_id.len() <= 128
+        && !profile_id.starts_with("pending-")
+        && profile_id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
 }
 
 /// Resolves the per-user bridge lease directory.
@@ -162,7 +172,10 @@ pub fn build_native_messaging_manifest(
                 "invalid Chrome extension ID '{ext_id}' (must be 32 chars in a..p)"
             )));
         }
-        allowed_origins.push(format!("chrome-extension://{trimmed}/"));
+        let origin = format!("chrome-extension://{trimmed}/");
+        if !allowed_origins.contains(&origin) {
+            allowed_origins.push(origin);
+        }
     }
     Ok(json!({
         "name": NATIVE_MESSAGING_HOST_NAME,
@@ -186,7 +199,8 @@ pub fn parse_extension_id_from_arg(arg: &str) -> Option<String> {
 }
 
 /// Lists all live browser sessions currently registered in `bridge_dir`, pruning stale
-/// lease files whose owning process PID is no longer alive.
+/// lease files whose owning process PID is no longer alive while skipping symlinks and
+/// oversized files.
 pub fn list_live_chrome_sessions(
     bridge_dir: &Path,
 ) -> Result<Vec<ChromeBridgeSession>, ChromeBridgeError> {
@@ -200,18 +214,22 @@ pub fn list_live_chrome_sessions(
         if path.extension().and_then(|e| e.to_str()) != Some(LEASE_EXT) {
             continue;
         }
+        let Ok(meta) = fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if !meta.file_type().is_file() || meta.len() > MAX_LEASE_FILE_BYTES {
+            continue;
+        }
         let Ok(raw) = fs::read(&path) else { continue };
         let Ok(session) = serde_json::from_slice::<ChromeBridgeSession>(&raw) else {
-            let _ = fs::remove_file(&path);
             continue;
         };
         if !is_process_alive(session.pid) {
             let _ = fs::remove_file(&path);
             #[cfg(unix)]
             {
-                let sock = PathBuf::from(&session.endpoint);
-                if sock.starts_with(bridge_dir) {
-                    let _ = fs::remove_file(sock);
+                if validate_endpoint_for_bridge_dir(bridge_dir, &session.endpoint).is_ok() {
+                    let _ = fs::remove_file(&session.endpoint);
                 }
             }
             continue;
@@ -296,31 +314,60 @@ pub fn invoke_via_bridge(
         });
     };
 
-    let response = send_bridge_rpc(&target.endpoint, request, timeout)?;
-    validate_value_safe(&response)?;
+    validate_endpoint_for_bridge_dir(bridge_dir, &target.endpoint)?;
+    let response = send_bridge_rpc(&target.endpoint, target.pid, request, timeout)?;
+    validate_response_value_safe(&response)?;
     Ok(response)
+}
+
+fn ensure_bridge_dir(bridge_dir: &Path) -> Result<(), ChromeBridgeError> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(bridge_dir)?;
+    }
+    #[cfg(not(unix))]
+    {
+        fs::create_dir_all(bridge_dir)?;
+    }
+    Ok(())
 }
 
 fn write_lease_atomic(
     bridge_dir: &Path,
     session: &ChromeBridgeSession,
 ) -> Result<PathBuf, ChromeBridgeError> {
-    fs::create_dir_all(bridge_dir)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = fs::set_permissions(bridge_dir, fs::Permissions::from_mode(0o700));
-    }
+    ensure_bridge_dir(bridge_dir)?;
     let lease_path = bridge_dir.join(format!("{}.{LEASE_EXT}", session.instance_id));
-    let tmp_path = bridge_dir.join(format!("{}.tmp", session.instance_id));
+    let nonce = generate_random_hex(4)?;
+    let tmp_path = bridge_dir.join(format!("{}.{nonce}.tmp", session.instance_id));
     let body = serde_json::to_vec_pretty(session)
         .map_err(|e| ChromeBridgeError::InvalidConfig(e.to_string()))?;
-    fs::write(&tmp_path, body)?;
+
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = fs::set_permissions(&tmp_path, fs::Permissions::from_mode(0o600));
+        use std::os::unix::fs::OpenOptionsExt;
+        let mut f = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&tmp_path)?;
+        f.write_all(&body)?;
+        f.sync_all()?;
     }
+    #[cfg(not(unix))]
+    {
+        let mut f = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp_path)?;
+        f.write_all(&body)?;
+        f.sync_all()?;
+    }
+
     fs::rename(&tmp_path, &lease_path)?;
     Ok(lease_path)
 }
@@ -341,12 +388,42 @@ impl Drop for LeaseCleanupGuard {
     }
 }
 
+struct WorkerSlotGuard {
+    counter: Arc<AtomicUsize>,
+}
+
+impl Drop for WorkerSlotGuard {
+    fn drop(&mut self) {
+        self.counter.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+fn try_acquire_worker_slot(counter: &Arc<AtomicUsize>) -> Option<WorkerSlotGuard> {
+    let mut cur = counter.load(Ordering::Acquire);
+    loop {
+        if cur >= MAX_CONCURRENT_IPC_WORKERS {
+            return None;
+        }
+        match counter.compare_exchange_weak(cur, cur + 1, Ordering::AcqRel, Ordering::Acquire) {
+            Ok(_) => {
+                return Some(WorkerSlotGuard {
+                    counter: Arc::clone(counter),
+                });
+            }
+            Err(next) => cur = next,
+        }
+    }
+}
+
 struct SharedHostState {
     session: Mutex<ChromeBridgeSession>,
+    pinned_extension_id: Option<String>,
+    hello_completed: AtomicBool,
     bridge_dir: PathBuf,
     pending: Mutex<HashMap<String, mpsc::SyncSender<Value>>>,
     next_req_id: AtomicU64,
     shutdown: AtomicBool,
+    active_workers: Arc<AtomicUsize>,
     stdout_writer: Mutex<Box<dyn Write + Send>>,
 }
 
@@ -373,6 +450,13 @@ impl SharedHostState {
     }
 
     fn dispatch_to_extension(&self, mut req: Value, timeout: Duration) -> Value {
+        if self.shutdown.load(Ordering::SeqCst) {
+            return json!({
+                "ok": false,
+                "errorCode": "CHROME_HOST_SHUTDOWN",
+                "error": "host is shutting down",
+            });
+        }
         if let Err(err) = validate_value_safe(&req) {
             return json!({
                 "ok": false,
@@ -381,12 +465,41 @@ impl SharedHostState {
             });
         }
 
-        let (expected_ext, expected_prof, browser_str) = match self.session.lock() {
-            Ok(s) => (
-                s.extension_id.clone(),
-                s.profile_id.clone(),
-                s.browser.as_str().to_owned(),
-            ),
+        let req_ext = req.get("extensionId").and_then(Value::as_str).unwrap_or("");
+        let req_prof = req.get("profileId").and_then(Value::as_str).unwrap_or("");
+        let req_tab = req.get("tabId").and_then(Value::as_str).unwrap_or("");
+        let req_origin = req.get("origin").and_then(Value::as_str).unwrap_or("");
+        let req_gen = req
+            .get("documentGeneration")
+            .and_then(Value::as_str)
+            .unwrap_or("");
+
+        let browser_str = match self.session.lock() {
+            Ok(s) => {
+                if req_ext != s.extension_id || req_prof != s.profile_id {
+                    return json!({
+                        "ok": false,
+                        "errorCode": "CHROME_SESSION_SCOPE_MISMATCH",
+                        "error": format!(
+                            "request target ({req_ext}/{req_prof}) does not match host ({}/{})",
+                            s.extension_id, s.profile_id
+                        ),
+                    });
+                }
+                let tab_permitted = s.allowed_tabs.iter().any(|t| {
+                    t.tab_id == req_tab
+                        && t.origin == req_origin
+                        && t.document_generation == req_gen
+                });
+                if !tab_permitted {
+                    return json!({
+                        "ok": false,
+                        "errorCode": "CHROME_TAB_NOT_GRANTED",
+                        "error": "target tab binding is not currently permitted on this browser session",
+                    });
+                }
+                s.browser.as_str().to_owned()
+            }
             Err(_) => {
                 return json!({
                     "ok": false,
@@ -396,18 +509,6 @@ impl SharedHostState {
             }
         };
 
-        let req_ext = req.get("extensionId").and_then(Value::as_str).unwrap_or("");
-        let req_prof = req.get("profileId").and_then(Value::as_str).unwrap_or("");
-        if req_ext != expected_ext || req_prof != expected_prof {
-            return json!({
-                "ok": false,
-                "errorCode": "CHROME_SESSION_SCOPE_MISMATCH",
-                "error": format!(
-                    "request target ({req_ext}/{req_prof}) does not match host ({expected_ext}/{expected_prof})"
-                ),
-            });
-        }
-
         let req_seq = self.next_req_id.fetch_add(1, Ordering::Relaxed) + 1;
         let request_id = format!("req-{}-{req_seq}", std::process::id());
         if let Some(obj) = req.as_object_mut() {
@@ -416,8 +517,24 @@ impl SharedHostState {
         }
 
         let (tx, rx) = mpsc::sync_channel::<Value>(1);
-        if let Ok(mut map) = self.pending.lock() {
-            map.insert(request_id.clone(), tx);
+        match self.pending.lock() {
+            Ok(mut map) => {
+                if self.shutdown.load(Ordering::SeqCst) {
+                    return json!({
+                        "ok": false,
+                        "errorCode": "CHROME_HOST_SHUTDOWN",
+                        "error": "host is shutting down",
+                    });
+                }
+                map.insert(request_id.clone(), tx);
+            }
+            Err(_) => {
+                return json!({
+                    "ok": false,
+                    "errorCode": "CHROME_HOST_STATE_LOCKED",
+                    "error": "pending request table lock poisoned",
+                });
+            }
         }
 
         if let Err(err) = self.write_to_extension(&req) {
@@ -433,7 +550,7 @@ impl SharedHostState {
 
         match rx.recv_timeout(timeout) {
             Ok(mut resp) => {
-                if let Err(err) = validate_value_safe(&resp) {
+                if let Err(err) = validate_response_value_safe(&resp) {
                     return json!({
                         "ok": false,
                         "errorCode": err.to_string(),
@@ -441,8 +558,7 @@ impl SharedHostState {
                     });
                 }
                 if let Some(obj) = resp.as_object_mut() {
-                    obj.entry("browser".to_owned())
-                        .or_insert_with(|| Value::String(browser_str));
+                    obj.insert("browser".to_owned(), Value::String(browser_str));
                 }
                 resp
             }
@@ -495,34 +611,65 @@ fn handle_extension_message(state: &SharedHostState, msg: Value) {
     let kind = msg.get("kind").and_then(Value::as_str).unwrap_or("");
     match kind {
         "extension_hello" => {
+            if state.hello_completed.load(Ordering::Acquire) {
+                let _ = state.write_to_extension(&json!({
+                    "kind": "error",
+                    "ok": false,
+                    "errorCode": "CHROME_DUPLICATE_EXTENSION_HELLO",
+                }));
+                return;
+            }
+            let claimed_ext = msg.get("extensionId").and_then(Value::as_str).unwrap_or("");
+            if !valid_chrome_extension_id(claimed_ext) {
+                let _ = state.write_to_extension(&json!({
+                    "kind": "error",
+                    "ok": false,
+                    "errorCode": "CHROME_INVALID_EXTENSION_ID",
+                }));
+                return;
+            }
+            if let Some(pinned) = state.pinned_extension_id.as_deref() {
+                if pinned != claimed_ext {
+                    let _ = state.write_to_extension(&json!({
+                        "kind": "error",
+                        "ok": false,
+                        "errorCode": "CHROME_EXTENSION_ID_MISMATCH",
+                    }));
+                    return;
+                }
+            }
+            let claimed_prof = msg.get("profileId").and_then(Value::as_str).unwrap_or("");
+            if !valid_profile_id(claimed_prof) {
+                let _ = state.write_to_extension(&json!({
+                    "kind": "error",
+                    "ok": false,
+                    "errorCode": "CHROME_INVALID_PROFILE_ID",
+                }));
+                return;
+            }
+
             if let Ok(mut s) = state.session.lock() {
-                if let Some(ext) = msg.get("extensionId").and_then(Value::as_str) {
-                    if valid_chrome_extension_id(ext) {
-                        s.extension_id = ext.to_owned();
-                    }
-                }
-                if let Some(prof) = msg.get("profileId").and_then(Value::as_str) {
-                    if !prof.is_empty() && prof.len() <= 128 {
-                        s.profile_id = prof.to_owned();
-                    }
-                }
+                s.extension_id = claimed_ext.to_owned();
+                s.profile_id = claimed_prof.to_owned();
                 if let Some(label) = msg.get("profileLabel").and_then(Value::as_str) {
                     s.profile_label = label.chars().take(64).collect();
                 }
-                if let Some(browser_str) = msg.get("browser").and_then(Value::as_str) {
-                    let parsed = match browser_str.to_ascii_lowercase().as_str() {
-                        "chrome" => ChromeBrowserKind::Chrome,
-                        "edge" | "msedge" => ChromeBrowserKind::Edge,
-                        "brave" => ChromeBrowserKind::Brave,
-                        "chromium" | "vivaldi" | "opera" => ChromeBrowserKind::Chromium,
-                        _ => s.browser,
-                    };
-                    s.browser = parsed;
+                if s.browser == ChromeBrowserKind::Unknown {
+                    if let Some(browser_str) = msg.get("browser").and_then(Value::as_str) {
+                        s.browser = match browser_str.to_ascii_lowercase().as_str() {
+                            "chrome" => ChromeBrowserKind::Chrome,
+                            "edge" | "msedge" => ChromeBrowserKind::Edge,
+                            "brave" => ChromeBrowserKind::Brave,
+                            "chromium" | "vivaldi" | "opera" => ChromeBrowserKind::Chromium,
+                            _ => ChromeBrowserKind::Unknown,
+                        };
+                    }
                 }
                 if msg.get("allowedTabs").is_some() {
                     s.allowed_tabs = parse_tabs_list(msg.get("allowedTabs"));
                 }
                 s.updated_at_ms = now_ms();
+                state.hello_completed.store(true, Ordering::Release);
                 let reply = json!({
                     "kind": "host_hello",
                     "ok": true,
@@ -534,6 +681,16 @@ fn handle_extension_message(state: &SharedHostState, msg: Value) {
                 drop(s);
                 let _ = state.persist_lease();
                 let _ = state.write_to_extension(&reply);
+            }
+        }
+        "profile_label_update" => {
+            if let Some(label) = msg.get("profileLabel").and_then(Value::as_str) {
+                if let Ok(mut s) = state.session.lock() {
+                    s.profile_label = label.chars().take(64).collect();
+                    s.updated_at_ms = now_ms();
+                }
+                let _ = state.persist_lease();
+                let _ = state.write_to_extension(&json!({ "kind": "ack", "ok": true }));
             }
         }
         "tabs_sync" => {
@@ -589,9 +746,6 @@ fn handle_extension_message(state: &SharedHostState, msg: Value) {
 /// Runs the persistent Browser Native Messaging Host loop using the provided `reader`
 /// (messages from Chrome/Edge/Brave extension) and `writer` (messages to extension),
 /// while serving a per-instance local IPC endpoint in `bridge_dir`.
-///
-/// If `initial_message` was already read for dual-mode detection, pass it as `Some(...)`
-/// so it is processed before reading further frames from `reader`.
 pub fn run_native_messaging_host_loop<R, W>(
     bridge_dir: PathBuf,
     initial_extension_id: String,
@@ -604,10 +758,16 @@ where
     R: Read,
     W: Write + Send + 'static,
 {
-    fs::create_dir_all(&bridge_dir)?;
-    let instance_id = format!("inst-{}-{}", std::process::id(), generate_random_hex(6));
+    ensure_bridge_dir(&bridge_dir)?;
+    let instance_id = format!("inst-{}-{}", std::process::id(), generate_random_hex(6)?);
     let endpoint = derive_instance_endpoint(&bridge_dir, &instance_id)?;
     let now = now_ms();
+
+    let pinned_extension_id = if valid_chrome_extension_id(&initial_extension_id) {
+        Some(initial_extension_id.clone())
+    } else {
+        None
+    };
 
     let session = ChromeBridgeSession {
         instance_id: instance_id.clone(),
@@ -631,14 +791,17 @@ where
 
     let state = Arc::new(SharedHostState {
         session: Mutex::new(session),
+        pinned_extension_id,
+        hello_completed: AtomicBool::new(false),
         bridge_dir,
         pending: Mutex::new(HashMap::new()),
         next_req_id: AtomicU64::new(0),
         shutdown: AtomicBool::new(false),
+        active_workers: Arc::new(AtomicUsize::new(0)),
         stdout_writer: Mutex::new(Box::new(writer)),
     });
 
-    let server_handle = spawn_ipc_server(endpoint.clone(), Arc::clone(&state))?;
+    let ipc_server = spawn_ipc_server(endpoint, Arc::clone(&state))?;
 
     if let Some(first) = initial_message {
         handle_extension_message(&state, first);
@@ -663,8 +826,7 @@ where
 
     state.shutdown.store(true, Ordering::SeqCst);
     state.cancel_all_pending("CHROME_HOST_SHUTDOWN");
-    wake_ipc_server(&endpoint);
-    let _ = server_handle.join();
+    ipc_server.shutdown_and_join();
     Ok(())
 }
 
@@ -682,8 +844,20 @@ pub fn detect_parent_browser_kind() -> ChromeBrowserKind {
 }
 
 // ---------------------------------------------------------------------------
-// Platform-specific IPC transport, process liveness, and Windows helpers
+// Platform-specific IPC transport, endpoint validation, process liveness
 // ---------------------------------------------------------------------------
+
+#[cfg(unix)]
+struct IpcServerHandle {
+    join_handle: std::thread::JoinHandle<()>,
+}
+
+#[cfg(unix)]
+impl IpcServerHandle {
+    fn shutdown_and_join(self) {
+        let _ = self.join_handle.join();
+    }
+}
 
 #[cfg(unix)]
 fn is_process_alive(pid: u32) -> bool {
@@ -709,62 +883,97 @@ fn derive_instance_endpoint(
 }
 
 #[cfg(unix)]
+fn validate_endpoint_for_bridge_dir(
+    bridge_dir: &Path,
+    endpoint: &str,
+) -> Result<(), ChromeBridgeError> {
+    let canonical_dir = fs::canonicalize(bridge_dir)?;
+    let ep_path = Path::new(endpoint);
+    let Some(parent) = ep_path.parent() else {
+        return Err(ChromeBridgeError::InvalidConfig(
+            "invalid bridge endpoint path".into(),
+        ));
+    };
+    let canonical_parent = fs::canonicalize(parent)?;
+    if canonical_parent != canonical_dir
+        || ep_path.extension().and_then(|e| e.to_str()) != Some("sock")
+    {
+        return Err(ChromeBridgeError::InvalidConfig(
+            "bridge endpoint outside bridge_dir".into(),
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
 fn spawn_ipc_server(
     endpoint: String,
     state: Arc<SharedHostState>,
-) -> Result<std::thread::JoinHandle<()>, ChromeBridgeError> {
+) -> Result<IpcServerHandle, ChromeBridgeError> {
     use std::os::unix::fs::PermissionsExt;
     use std::os::unix::net::UnixListener;
 
     let _ = fs::remove_file(&endpoint);
     let listener = UnixListener::bind(&endpoint)?;
     let _ = fs::set_permissions(&endpoint, fs::Permissions::from_mode(0o600));
-    listener.set_nonblocking(false)?;
+    listener.set_nonblocking(true)?;
 
-    let handle = std::thread::Builder::new()
+    let join_handle = std::thread::Builder::new()
         .name("chrome-bridge-ipc".into())
         .spawn(move || {
-            for incoming in listener.incoming() {
-                if state.shutdown.load(Ordering::SeqCst) {
-                    break;
-                }
-                let Ok(mut stream) = incoming else {
-                    if state.shutdown.load(Ordering::SeqCst) {
-                        break;
+            while !state.shutdown.load(Ordering::SeqCst) {
+                match listener.accept() {
+                    Ok((mut stream, _)) => {
+                        if state.shutdown.load(Ordering::SeqCst) {
+                            break;
+                        }
+                        let Some(slot) = try_acquire_worker_slot(&state.active_workers) else {
+                            let _ = stream.set_write_timeout(Some(Duration::from_secs(1)));
+                            if let Ok(framed) = encode_native_message(&json!({
+                                "ok": false,
+                                "errorCode": "CHROME_BRIDGE_BUSY",
+                                "error": "too many concurrent browser bridge requests",
+                            })) {
+                                let _ = stream.write_all(&framed);
+                            }
+                            continue;
+                        };
+                        let state_clone = Arc::clone(&state);
+                        std::thread::spawn(move || {
+                            let _slot = slot;
+                            let _ = stream.set_nonblocking(false);
+                            let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+                            let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
+                            let Ok(req) = read_native_message(&mut stream) else {
+                                return;
+                            };
+                            let resp = state_clone
+                                .dispatch_to_extension(req, DEFAULT_BRIDGE_REQUEST_TIMEOUT);
+                            if let Ok(framed) = encode_native_message(&resp) {
+                                let _ = stream.write_all(&framed);
+                                let _ = stream.flush();
+                            }
+                        });
                     }
-                    continue;
-                };
-                if state.shutdown.load(Ordering::SeqCst) {
-                    break;
-                }
-                let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
-                let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
-                let req = match read_native_message(&mut stream) {
-                    Ok(v) => v,
-                    Err(_) => continue,
-                };
-                let state_clone = Arc::clone(&state);
-                std::thread::spawn(move || {
-                    let resp =
-                        state_clone.dispatch_to_extension(req, DEFAULT_BRIDGE_REQUEST_TIMEOUT);
-                    if let Ok(framed) = encode_native_message(&resp) {
-                        let _ = stream.write_all(&framed);
-                        let _ = stream.flush();
+                    Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+                        std::thread::sleep(Duration::from_millis(20));
                     }
-                });
+                    Err(_) => {
+                        if state.shutdown.load(Ordering::SeqCst) {
+                            break;
+                        }
+                        std::thread::sleep(Duration::from_millis(50));
+                    }
+                }
             }
         })?;
-    Ok(handle)
-}
-
-#[cfg(unix)]
-fn wake_ipc_server(endpoint: &str) {
-    let _ = std::os::unix::net::UnixStream::connect(endpoint);
+    Ok(IpcServerHandle { join_handle })
 }
 
 #[cfg(unix)]
 fn send_bridge_rpc(
     endpoint: &str,
+    _expected_pid: u32,
     request: &Value,
     timeout: Duration,
 ) -> Result<Value, ChromeBridgeError> {
@@ -781,26 +990,60 @@ fn send_bridge_rpc(
 }
 
 #[cfg(windows)]
+struct OwnedWinHandle(windows_sys::Win32::Foundation::HANDLE);
+
+#[cfg(windows)]
+unsafe impl Send for OwnedWinHandle {}
+
+#[cfg(windows)]
+unsafe impl Sync for OwnedWinHandle {}
+
+#[cfg(windows)]
+impl Drop for OwnedWinHandle {
+    fn drop(&mut self) {
+        use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
+        if self.0 != 0 && self.0 != INVALID_HANDLE_VALUE {
+            // SAFETY: Handle is exclusively owned.
+            unsafe { CloseHandle(self.0) };
+        }
+    }
+}
+
+#[cfg(windows)]
+struct IpcServerHandle {
+    shutdown_event: Arc<OwnedWinHandle>,
+    join_handle: std::thread::JoinHandle<()>,
+}
+
+#[cfg(windows)]
+impl IpcServerHandle {
+    fn shutdown_and_join(self) {
+        use windows_sys::Win32::System::Threading::SetEvent;
+        // SAFETY: shutdown_event is a valid manual-reset Win32 Event handle.
+        unsafe { SetEvent(self.shutdown_event.0) };
+        let _ = self.join_handle.join();
+    }
+}
+
+#[cfg(windows)]
 fn is_process_alive(pid: u32) -> bool {
-    use windows_sys::Win32::Foundation::{CloseHandle, STILL_ACTIVE};
+    use windows_sys::Win32::Foundation::{CloseHandle, WAIT_TIMEOUT};
     use windows_sys::Win32::System::Threading::{
-        GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+        OpenProcess, WaitForSingleObject, PROCESS_SYNCHRONIZE,
     };
 
     if pid == 0 {
         return false;
     }
-    // SAFETY: OpenProcess with limited query rights is read-only.
-    let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+    // SAFETY: OpenProcess with PROCESS_SYNCHRONIZE is read-only.
+    let handle = unsafe { OpenProcess(PROCESS_SYNCHRONIZE, 0, pid) };
     if handle == 0 {
         return false;
     }
-    let mut exit_code: u32 = 0;
-    // SAFETY: handle is valid and exit_code is a valid stack pointer.
-    let ok = unsafe { GetExitCodeProcess(handle, &mut exit_code) };
-    // SAFETY: handle is owned and must be closed.
+    // SAFETY: handle is valid; timeout 0 returns WAIT_TIMEOUT iff process has not exited.
+    let wait_rc = unsafe { WaitForSingleObject(handle, 0) };
     unsafe { CloseHandle(handle) };
-    ok != 0 && exit_code == STILL_ACTIVE as u32
+    wait_rc == WAIT_TIMEOUT
 }
 
 #[cfg(windows)]
@@ -814,7 +1057,11 @@ fn windows_local_app_data_dir() -> Option<PathBuf> {
     let mut raw_path: *mut u16 = null_mut();
     // SAFETY: SHGetKnownFolderPath allocates a null-terminated UTF-16 string freed via CoTaskMemFree.
     let hr = unsafe { SHGetKnownFolderPath(&FOLDERID_LocalAppData, 0, 0, &mut raw_path) };
-    if hr != 0 || raw_path.is_null() {
+    if raw_path.is_null() {
+        return None;
+    }
+    if hr != 0 {
+        unsafe { CoTaskMemFree(raw_path as *const core::ffi::c_void) };
         return None;
     }
     let mut len = 0usize;
@@ -850,14 +1097,22 @@ fn windows_current_user_sid_string() -> Result<String, ChromeBridgeError> {
     unsafe {
         GetTokenInformation(token, TokenUser, null_mut(), 0, &mut needed);
     }
-    let mut buf = vec![0u8; needed as usize];
-    // SAFETY: buf is sized to `needed`.
+    let min_size = std::mem::size_of::<TOKEN_USER>();
+    if (needed as usize) < min_size {
+        unsafe { CloseHandle(token) };
+        return Err(ChromeBridgeError::Io(io::Error::other(
+            "GetTokenInformation returned invalid TOKEN_USER buffer size",
+        )));
+    }
+    // Allocate as Vec<u64> to guarantee 8-byte alignment required by TOKEN_USER on 64-bit Windows.
+    let word_count = (needed as usize).div_ceil(std::mem::size_of::<u64>());
+    let mut aligned_buf = vec![0u64; word_count];
     let ok = unsafe {
         GetTokenInformation(
             token,
             TokenUser,
-            buf.as_mut_ptr() as *mut core::ffi::c_void,
-            needed,
+            aligned_buf.as_mut_ptr() as *mut core::ffi::c_void,
+            (word_count * std::mem::size_of::<u64>()) as u32,
             &mut needed,
         )
     };
@@ -865,8 +1120,8 @@ fn windows_current_user_sid_string() -> Result<String, ChromeBridgeError> {
     if ok == 0 {
         return Err(ChromeBridgeError::Io(io::Error::last_os_error()));
     }
-    // SAFETY: buf contains TOKEN_USER returned by GetTokenInformation.
-    let token_user = unsafe { &*(buf.as_ptr() as *const TOKEN_USER) };
+    // SAFETY: aligned_buf is 8-byte aligned and at least size_of::<TOKEN_USER>() bytes.
+    let token_user = unsafe { &*(aligned_buf.as_ptr() as *const TOKEN_USER) };
     let mut sid_ptr: *mut u16 = null_mut();
     if unsafe { ConvertSidToStringSidW(token_user.User.Sid, &mut sid_ptr) } == 0
         || sid_ptr.is_null()
@@ -888,10 +1143,7 @@ fn windows_current_user_sid_string() -> Result<String, ChromeBridgeError> {
 }
 
 #[cfg(windows)]
-fn derive_instance_endpoint(
-    _bridge_dir: &Path,
-    instance_id: &str,
-) -> Result<String, ChromeBridgeError> {
+fn windows_user_pipe_prefix() -> Result<String, ChromeBridgeError> {
     use sha2::{Digest, Sha256};
 
     let sid = windows_current_user_sid_string()?;
@@ -901,9 +1153,39 @@ fn derive_instance_endpoint(
         use std::fmt::Write as _;
         let _ = write!(&mut sid_hash, "{b:02x}");
     }
-    Ok(format!(
-        r"\\.\pipe\aiagent-chrome-v1-{sid_hash}-{instance_id}"
-    ))
+    Ok(format!(r"\\.\pipe\aiagent-chrome-v1-{sid_hash}-"))
+}
+
+#[cfg(windows)]
+fn derive_instance_endpoint(
+    _bridge_dir: &Path,
+    instance_id: &str,
+) -> Result<String, ChromeBridgeError> {
+    let prefix = windows_user_pipe_prefix()?;
+    Ok(format!("{prefix}{instance_id}"))
+}
+
+#[cfg(windows)]
+fn validate_endpoint_for_bridge_dir(
+    _bridge_dir: &Path,
+    endpoint: &str,
+) -> Result<(), ChromeBridgeError> {
+    let prefix = windows_user_pipe_prefix()?;
+    let Some(suffix) = endpoint.strip_prefix(&prefix) else {
+        return Err(ChromeBridgeError::InvalidConfig(
+            "named pipe endpoint does not match current user scope".into(),
+        ));
+    };
+    if suffix.is_empty()
+        || !suffix
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+    {
+        return Err(ChromeBridgeError::InvalidConfig(
+            "named pipe endpoint suffix contains invalid characters".into(),
+        ));
+    }
+    Ok(())
 }
 
 #[cfg(windows)]
@@ -916,7 +1198,10 @@ fn to_wide_null(s: &str) -> Vec<u16> {
 }
 
 #[cfg(windows)]
-fn create_owner_only_pipe(pipe_name: &str, first: bool) -> Result<isize, ChromeBridgeError> {
+fn create_owner_only_pipe(
+    pipe_name: &str,
+    first: bool,
+) -> Result<windows_sys::Win32::Foundation::HANDLE, ChromeBridgeError> {
     use std::ptr::null_mut;
     use windows_sys::Win32::Foundation::{LocalFree, INVALID_HANDLE_VALUE};
     use windows_sys::Win32::Security::Authorization::{
@@ -924,14 +1209,14 @@ fn create_owner_only_pipe(pipe_name: &str, first: bool) -> Result<isize, ChromeB
     };
     use windows_sys::Win32::Security::{PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES};
     use windows_sys::Win32::Storage::FileSystem::{
-        FILE_FLAG_FIRST_PIPE_INSTANCE, PIPE_ACCESS_DUPLEX,
+        FILE_FLAG_FIRST_PIPE_INSTANCE, FILE_FLAG_OVERLAPPED, PIPE_ACCESS_DUPLEX,
     };
     use windows_sys::Win32::System::Pipes::{
         CreateNamedPipeW, PIPE_READMODE_BYTE, PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_WAIT,
     };
 
     let sid = windows_current_user_sid_string()?;
-    let sddl = format!("D:P(A;;GA;;;{sid})");
+    let sddl = format!("D:P(A;;GA;;;{sid})S:(ML;;NW;;;ME)");
     let sddl_w = to_wide_null(&sddl);
     let mut sd: PSECURITY_DESCRIPTOR = null_mut();
     // SAFETY: SDDL string is valid null-terminated UTF-16.
@@ -952,7 +1237,7 @@ fn create_owner_only_pipe(pipe_name: &str, first: bool) -> Result<isize, ChromeB
         bInheritHandle: 0,
     };
     let pipe_w = to_wide_null(pipe_name);
-    let mut open_mode = PIPE_ACCESS_DUPLEX;
+    let mut open_mode = PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED;
     if first {
         open_mode |= FILE_FLAG_FIRST_PIPE_INSTANCE;
     }
@@ -963,7 +1248,7 @@ fn create_owner_only_pipe(pipe_name: &str, first: bool) -> Result<isize, ChromeB
             pipe_w.as_ptr(),
             open_mode,
             PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
-            16,
+            MAX_CONCURRENT_IPC_WORKERS as u32,
             buf_size,
             buf_size,
             5_000,
@@ -978,12 +1263,30 @@ fn create_owner_only_pipe(pipe_name: &str, first: bool) -> Result<isize, ChromeB
 }
 
 #[cfg(windows)]
-fn read_exact_handle(handle: isize, buf: &mut [u8]) -> io::Result<()> {
-    use std::ptr::null_mut;
+fn read_exact_overlapped(
+    handle: windows_sys::Win32::Foundation::HANDLE,
+    buf: &mut [u8],
+    deadline: std::time::Instant,
+) -> io::Result<()> {
+    use std::ptr::{null, null_mut};
+    use windows_sys::Win32::Foundation::{GetLastError, ERROR_IO_PENDING, WAIT_OBJECT_0};
     use windows_sys::Win32::Storage::FileSystem::ReadFile;
+    use windows_sys::Win32::System::Threading::{CreateEventW, WaitForSingleObject};
+    use windows_sys::Win32::System::IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED};
+
+    let ev_raw = unsafe { CreateEventW(null(), 1, 0, null()) };
+    if ev_raw == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let ev = OwnedWinHandle(ev_raw);
 
     let mut offset = 0usize;
     while offset < buf.len() {
+        let Some(remaining) = deadline.checked_duration_since(std::time::Instant::now()) else {
+            return Err(io::Error::new(io::ErrorKind::TimedOut, "pipe read timeout"));
+        };
+        let mut ov: OVERLAPPED = unsafe { std::mem::zeroed() };
+        ov.hEvent = ev.0;
         let mut read_bytes: u32 = 0;
         let ok = unsafe {
             ReadFile(
@@ -991,11 +1294,28 @@ fn read_exact_handle(handle: isize, buf: &mut [u8]) -> io::Result<()> {
                 buf[offset..].as_mut_ptr(),
                 (buf.len() - offset) as u32,
                 &mut read_bytes,
-                null_mut(),
+                &mut ov,
             )
         };
-        if ok == 0 || read_bytes == 0 {
-            return Err(io::Error::last_os_error());
+        if ok == 0 {
+            if unsafe { GetLastError() } != ERROR_IO_PENDING {
+                return Err(io::Error::last_os_error());
+            }
+            let wait_ms = remaining.as_millis().min(u32::MAX as u128) as u32;
+            let wait_rc = unsafe { WaitForSingleObject(ev.0, wait_ms) };
+            if wait_rc != WAIT_OBJECT_0 {
+                unsafe {
+                    CancelIoEx(handle, &ov);
+                    let _ = GetOverlappedResult(handle, &ov, &mut read_bytes, 1);
+                }
+                return Err(io::Error::new(io::ErrorKind::TimedOut, "pipe read timeout"));
+            }
+            if unsafe { GetOverlappedResult(handle, &ov, &mut read_bytes, 0) } == 0 {
+                return Err(io::Error::last_os_error());
+            }
+        }
+        if read_bytes == 0 {
+            return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "pipe closed"));
         }
         offset += read_bytes as usize;
     }
@@ -1003,12 +1323,33 @@ fn read_exact_handle(handle: isize, buf: &mut [u8]) -> io::Result<()> {
 }
 
 #[cfg(windows)]
-fn write_all_handle(handle: isize, buf: &[u8]) -> io::Result<()> {
-    use std::ptr::null_mut;
+fn write_all_overlapped(
+    handle: windows_sys::Win32::Foundation::HANDLE,
+    buf: &[u8],
+    deadline: std::time::Instant,
+) -> io::Result<()> {
+    use std::ptr::null;
+    use windows_sys::Win32::Foundation::{GetLastError, ERROR_IO_PENDING, WAIT_OBJECT_0};
     use windows_sys::Win32::Storage::FileSystem::{FlushFileBuffers, WriteFile};
+    use windows_sys::Win32::System::Threading::{CreateEventW, WaitForSingleObject};
+    use windows_sys::Win32::System::IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED};
+
+    let ev_raw = unsafe { CreateEventW(null(), 1, 0, null()) };
+    if ev_raw == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let ev = OwnedWinHandle(ev_raw);
 
     let mut offset = 0usize;
     while offset < buf.len() {
+        let Some(remaining) = deadline.checked_duration_since(std::time::Instant::now()) else {
+            return Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                "pipe write timeout",
+            ));
+        };
+        let mut ov: OVERLAPPED = unsafe { std::mem::zeroed() };
+        ov.hEvent = ev.0;
         let mut written: u32 = 0;
         let ok = unsafe {
             WriteFile(
@@ -1016,11 +1357,31 @@ fn write_all_handle(handle: isize, buf: &[u8]) -> io::Result<()> {
                 buf[offset..].as_ptr(),
                 (buf.len() - offset) as u32,
                 &mut written,
-                null_mut(),
+                &mut ov,
             )
         };
-        if ok == 0 || written == 0 {
-            return Err(io::Error::last_os_error());
+        if ok == 0 {
+            if unsafe { GetLastError() } != ERROR_IO_PENDING {
+                return Err(io::Error::last_os_error());
+            }
+            let wait_ms = remaining.as_millis().min(u32::MAX as u128) as u32;
+            let wait_rc = unsafe { WaitForSingleObject(ev.0, wait_ms) };
+            if wait_rc != WAIT_OBJECT_0 {
+                unsafe {
+                    CancelIoEx(handle, &ov);
+                    let _ = GetOverlappedResult(handle, &ov, &mut written, 1);
+                }
+                return Err(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    "pipe write timeout",
+                ));
+            }
+            if unsafe { GetOverlappedResult(handle, &ov, &mut written, 0) } == 0 {
+                return Err(io::Error::last_os_error());
+            }
+        }
+        if written == 0 {
+            return Err(io::Error::new(io::ErrorKind::WriteZero, "pipe write zero"));
         }
         offset += written as usize;
     }
@@ -1029,17 +1390,20 @@ fn write_all_handle(handle: isize, buf: &[u8]) -> io::Result<()> {
 }
 
 #[cfg(windows)]
-fn read_framed_handle(handle: isize) -> Result<Value, ChromeBridgeError> {
+fn read_framed_handle(
+    handle: windows_sys::Win32::Foundation::HANDLE,
+    deadline: std::time::Instant,
+) -> Result<Value, ChromeBridgeError> {
     let mut len_buf = [0u8; 4];
-    read_exact_handle(handle, &mut len_buf)?;
+    read_exact_overlapped(handle, &mut len_buf, deadline)?;
     let len = u32::from_le_bytes(len_buf) as usize;
     if len == 0 || len > MAX_NATIVE_MESSAGE_BYTES {
         return Err(ChromeDriverError::MessageTooLarge.into());
     }
     let mut body = vec![0u8; len];
-    read_exact_handle(handle, &mut body)?;
+    read_exact_overlapped(handle, &mut body, deadline)?;
     let val: Value = serde_json::from_slice(&body).map_err(|_| ChromeDriverError::InvalidFrame)?;
-    validate_value_safe(&val)?;
+    validate_response_value_safe(&val)?;
     Ok(val)
 }
 
@@ -1047,16 +1411,36 @@ fn read_framed_handle(handle: isize) -> Result<Value, ChromeBridgeError> {
 fn spawn_ipc_server(
     endpoint: String,
     state: Arc<SharedHostState>,
-) -> Result<std::thread::JoinHandle<()>, ChromeBridgeError> {
-    use std::ptr::null_mut;
-    use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, ERROR_PIPE_CONNECTED};
+) -> Result<IpcServerHandle, ChromeBridgeError> {
+    use std::ptr::null;
+    use windows_sys::Win32::Foundation::{
+        CloseHandle, GetLastError, ERROR_IO_PENDING, ERROR_PIPE_CONNECTED, WAIT_OBJECT_0,
+    };
     use windows_sys::Win32::System::Pipes::{ConnectNamedPipe, DisconnectNamedPipe};
+    use windows_sys::Win32::System::Threading::{
+        CreateEventW, ResetEvent, WaitForMultipleObjects, INFINITE,
+    };
+    use windows_sys::Win32::System::IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED};
+
+    let shutdown_ev_raw = unsafe { CreateEventW(null(), 1, 0, null()) };
+    if shutdown_ev_raw == 0 {
+        return Err(ChromeBridgeError::Io(io::Error::last_os_error()));
+    }
+    let shutdown_event = Arc::new(OwnedWinHandle(shutdown_ev_raw));
+    let shutdown_for_thread = Arc::clone(&shutdown_event);
 
     let first_pipe = create_owner_only_pipe(&endpoint, true)?;
-    let handle = std::thread::Builder::new()
+    let join_handle = std::thread::Builder::new()
         .name("chrome-bridge-pipe".into())
         .spawn(move || {
+            let connect_ev_raw = unsafe { CreateEventW(null(), 1, 0, null()) };
+            if connect_ev_raw == 0 {
+                unsafe { CloseHandle(first_pipe) };
+                return;
+            }
+            let connect_ev = OwnedWinHandle(connect_ev_raw);
             let mut next_pipe = Some(first_pipe);
+
             loop {
                 if state.shutdown.load(Ordering::SeqCst) {
                     if let Some(h) = next_pipe.take() {
@@ -1068,11 +1452,41 @@ fn spawn_ipc_server(
                     Some(h) => h,
                     None => match create_owner_only_pipe(&endpoint, false) {
                         Ok(h) => h,
-                        Err(_) => break,
+                        Err(_) => {
+                            std::thread::sleep(Duration::from_millis(50));
+                            continue;
+                        }
                     },
                 };
-                let connected = unsafe { ConnectNamedPipe(pipe, null_mut()) } != 0
-                    || unsafe { GetLastError() } == ERROR_PIPE_CONNECTED;
+
+                unsafe { ResetEvent(connect_ev.0) };
+                let mut ov: OVERLAPPED = unsafe { std::mem::zeroed() };
+                ov.hEvent = connect_ev.0;
+                let mut connected = unsafe { ConnectNamedPipe(pipe, &mut ov) } != 0;
+                if !connected {
+                    let err = unsafe { GetLastError() };
+                    if err == ERROR_PIPE_CONNECTED {
+                        connected = true;
+                    } else if err == ERROR_IO_PENDING {
+                        let handles = [connect_ev.0, shutdown_for_thread.0];
+                        let wait_rc =
+                            unsafe { WaitForMultipleObjects(2, handles.as_ptr(), 0, INFINITE) };
+                        if wait_rc == WAIT_OBJECT_0 {
+                            let mut transferred: u32 = 0;
+                            connected =
+                                unsafe { GetOverlappedResult(pipe, &ov, &mut transferred, 0) } != 0;
+                        } else {
+                            unsafe {
+                                CancelIoEx(pipe, &ov);
+                                let mut transferred: u32 = 0;
+                                let _ = GetOverlappedResult(pipe, &ov, &mut transferred, 1);
+                                CloseHandle(pipe);
+                            }
+                            break;
+                        }
+                    }
+                }
+
                 if !connected || state.shutdown.load(Ordering::SeqCst) {
                     unsafe {
                         DisconnectNamedPipe(pipe);
@@ -1083,13 +1497,39 @@ fn spawn_ipc_server(
                     }
                     continue;
                 }
+
+                let Some(slot) = try_acquire_worker_slot(&state.active_workers) else {
+                    if let Ok(framed) = encode_native_message(&json!({
+                        "ok": false,
+                        "errorCode": "CHROME_BRIDGE_BUSY",
+                        "error": "too many concurrent browser bridge requests",
+                    })) {
+                        let _ = write_all_overlapped(
+                            pipe,
+                            &framed,
+                            std::time::Instant::now() + Duration::from_secs(1),
+                        );
+                    }
+                    unsafe {
+                        DisconnectNamedPipe(pipe);
+                        CloseHandle(pipe);
+                    }
+                    continue;
+                };
+
                 let state_clone = Arc::clone(&state);
                 std::thread::spawn(move || {
-                    if let Ok(req) = read_framed_handle(pipe) {
+                    let _slot = slot;
+                    let io_deadline = std::time::Instant::now() + Duration::from_secs(5);
+                    if let Ok(req) = read_framed_handle(pipe, io_deadline) {
                         let resp =
                             state_clone.dispatch_to_extension(req, DEFAULT_BRIDGE_REQUEST_TIMEOUT);
                         if let Ok(framed) = encode_native_message(&resp) {
-                            let _ = write_all_handle(pipe, &framed);
+                            let _ = write_all_overlapped(
+                                pipe,
+                                &framed,
+                                std::time::Instant::now() + Duration::from_secs(5),
+                            );
                         }
                     }
                     unsafe {
@@ -1099,39 +1539,16 @@ fn spawn_ipc_server(
                 });
             }
         })?;
-    Ok(handle)
-}
-
-#[cfg(windows)]
-fn wake_ipc_server(endpoint: &str) {
-    use std::ptr::null_mut;
-    use windows_sys::Win32::Foundation::{
-        CloseHandle, GENERIC_READ, GENERIC_WRITE, INVALID_HANDLE_VALUE,
-    };
-    use windows_sys::Win32::Storage::FileSystem::{
-        CreateFileW, OPEN_EXISTING, SECURITY_IDENTIFICATION, SECURITY_SQOS_PRESENT,
-    };
-
-    let pipe_w = to_wide_null(endpoint);
-    let h = unsafe {
-        CreateFileW(
-            pipe_w.as_ptr(),
-            GENERIC_READ | GENERIC_WRITE,
-            0,
-            null_mut(),
-            OPEN_EXISTING,
-            SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION,
-            0,
-        )
-    };
-    if h != INVALID_HANDLE_VALUE && h != 0 {
-        unsafe { CloseHandle(h) };
-    }
+    Ok(IpcServerHandle {
+        shutdown_event,
+        join_handle,
+    })
 }
 
 #[cfg(windows)]
 fn send_bridge_rpc(
     endpoint: &str,
+    expected_pid: u32,
     request: &Value,
     timeout: Duration,
 ) -> Result<Value, ChromeBridgeError> {
@@ -1141,13 +1558,17 @@ fn send_bridge_rpc(
         INVALID_HANDLE_VALUE,
     };
     use windows_sys::Win32::Storage::FileSystem::{
-        CreateFileW, OPEN_EXISTING, SECURITY_IDENTIFICATION, SECURITY_SQOS_PRESENT,
+        CreateFileW, FILE_FLAG_OVERLAPPED, OPEN_EXISTING, SECURITY_IDENTIFICATION,
+        SECURITY_SQOS_PRESENT,
     };
-    use windows_sys::Win32::System::Pipes::WaitNamedPipeW;
+    use windows_sys::Win32::System::Pipes::{GetNamedPipeServerProcessId, WaitNamedPipeW};
 
+    let deadline = std::time::Instant::now() + timeout;
     let pipe_w = to_wide_null(endpoint);
-    let wait_ms = timeout.as_millis().min(10_000) as u32;
     let handle = loop {
+        let Some(remaining) = deadline.checked_duration_since(std::time::Instant::now()) else {
+            return Err(ChromeBridgeError::Timeout);
+        };
         let h = unsafe {
             CreateFileW(
                 pipe_w.as_ptr(),
@@ -1155,7 +1576,7 @@ fn send_bridge_rpc(
                 0,
                 null_mut(),
                 OPEN_EXISTING,
-                SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION,
+                FILE_FLAG_OVERLAPPED | SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION,
                 0,
             )
         };
@@ -1163,6 +1584,7 @@ fn send_bridge_rpc(
             break h;
         }
         if unsafe { GetLastError() } == ERROR_PIPE_BUSY {
+            let wait_ms = remaining.as_millis().clamp(1, 10_000) as u32;
             if unsafe { WaitNamedPipeW(pipe_w.as_ptr(), wait_ms) } == 0 {
                 return Err(ChromeBridgeError::Timeout);
             }
@@ -1171,10 +1593,20 @@ fn send_bridge_rpc(
         return Err(ChromeBridgeError::Io(io::Error::last_os_error()));
     };
 
+    let mut server_pid: u32 = 0;
+    let pid_ok = unsafe { GetNamedPipeServerProcessId(handle, &mut server_pid) } != 0;
+    if !pid_ok || (expected_pid != 0 && server_pid != expected_pid) {
+        unsafe { CloseHandle(handle) };
+        return Err(ChromeBridgeError::InvalidConfig(format!(
+            "named pipe server PID mismatch (expected={expected_pid}, actual={server_pid})"
+        )));
+    }
+
     let framed = encode_native_message(request)?;
-    let write_res = write_all_handle(handle, &framed);
+    let write_res = write_all_overlapped(handle, &framed, deadline);
     let res = match write_res {
-        Ok(()) => read_framed_handle(handle),
+        Ok(()) => read_framed_handle(handle, deadline),
+        Err(e) if e.kind() == io::ErrorKind::TimedOut => Err(ChromeBridgeError::Timeout),
         Err(e) => Err(ChromeBridgeError::Io(e)),
     };
     unsafe { CloseHandle(handle) };

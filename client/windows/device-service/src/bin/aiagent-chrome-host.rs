@@ -1,22 +1,21 @@
 //! `aiagent-chrome-host` — Dual-mode Native Messaging Host & Multi-Browser Bridge Invoker.
 //!
-//! 1. **Browser Native Messaging Host mode** (spawned by Chrome, Edge, or Brave):
-//!    - Automatically activates when `--native-host` or `--parent-window=...` is passed,
-//!      or when the first 4-byte LE framed JSON message on stdin is an extension control
-//!      message (`"kind": "extension_hello"`, etc.).
-//!    - Creates an isolated per-instance IPC endpoint + atomic lease in the bridge dir,
-//!      enabling Chrome, Edge, Brave, and multiple profiles to run concurrently.
-//! 2. **Invoker mode** (spawned by `aiagent-device.exe` / `ChromeNativeHost`):
-//!    - Activates when the first 4-byte LE framed JSON message on stdin is a typed
-//!      `ChromeTypedOp` request (`"op": ...` without `"kind"`).
+//! 1. **Invoker mode** (spawned by `aiagent-device.exe` / `ChromeNativeHost`):
+//!    - Explicitly activated via `--invoke` (or when the first framed stdin message has
+//!      `"op"` without `"kind"` and neither `--native-host` nor `--parent-window=` is set).
 //!    - Routes strictly by `(extensionId, profileId)` to the matching live browser host,
 //!      writes the scrubbed 4-byte LE response to stdout, and exits `0`.
+//! 2. **Browser Native Messaging Host mode** (spawned by Chrome, Edge, or Brave):
+//!    - Default when launched by a browser (`--native-host`, `--parent-window=...`, or
+//!      extension control frame).
+//!    - Creates an isolated per-instance IPC endpoint + atomic lease in the bridge dir,
+//!      enabling Chrome, Edge, Brave, and multiple profiles to run concurrently.
 //! 3. **Utility CLI**:
 //!    - `--list-sessions [--bridge-dir <path>]`
 //!    - `--write-manifest --extension-id <id> [--extension-id <id2>...] [--host-path <path>] --output <path>`
 
 use std::io::{self, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Duration;
 
@@ -33,6 +32,52 @@ fn write_framed_stdout(val: &Value) -> io::Result<()> {
     let mut out = io::stdout().lock();
     out.write_all(&framed)?;
     out.flush()
+}
+
+fn run_invoker(bridge_dir: &Path, req: &Value) -> ExitCode {
+    match invoke_via_bridge(bridge_dir, req, Duration::from_secs(9)) {
+        Ok(resp) => {
+            if write_framed_stdout(&resp).is_err() {
+                return ExitCode::from(1);
+            }
+            ExitCode::SUCCESS
+        }
+        Err(ChromeBridgeError::SessionNotFound {
+            extension_id,
+            profile_id,
+            available,
+        }) => {
+            let summary: Vec<Value> = available
+                .iter()
+                .map(|s| {
+                    json!({
+                        "browser": s.browser.as_str(),
+                        "extensionId": s.extension_id,
+                        "profileId": s.profile_id,
+                        "profileLabel": s.profile_label,
+                        "tabCount": s.allowed_tabs.len(),
+                    })
+                })
+                .collect();
+            let _ = write_framed_stdout(&json!({
+                "ok": false,
+                "errorCode": "CHROME_BRIDGE_SESSION_NOT_FOUND",
+                "error": format!(
+                    "No live browser session matched extensionId={extension_id} profileId={profile_id}"
+                ),
+                "availableSessions": summary,
+            }));
+            ExitCode::SUCCESS
+        }
+        Err(err) => {
+            let _ = write_framed_stdout(&json!({
+                "ok": false,
+                "errorCode": "CHROME_BRIDGE_INVOKE_FAILED",
+                "error": err.to_string(),
+            }));
+            ExitCode::SUCCESS
+        }
+    }
 }
 
 fn main() -> ExitCode {
@@ -117,9 +162,11 @@ fn main() -> ExitCode {
         }
     };
 
-    let force_host = args
-        .iter()
-        .any(|a| a == "--native-host" || a.starts_with("--parent-window="));
+    let force_invoke = args.iter().any(|a| a == "--invoke");
+    let force_host = !force_invoke
+        && args
+            .iter()
+            .any(|a| a == "--native-host" || a.starts_with("--parent-window="));
     let initial_ext_id = args
         .iter()
         .find_map(|a| parse_extension_id_from_arg(a))
@@ -145,7 +192,6 @@ fn main() -> ExitCode {
         };
     }
 
-    // Dual-mode auto-detection via the first 4-byte LE framed JSON message on stdin.
     let mut stdin = io::stdin();
     let first_msg = match read_native_message(&mut stdin) {
         Ok(msg) => msg,
@@ -159,53 +205,12 @@ fn main() -> ExitCode {
         }
     };
 
-    let is_invoker_request =
-        first_msg.get("op").and_then(Value::as_str).is_some() && first_msg.get("kind").is_none();
+    let is_invoker_request = force_invoke
+        || (first_msg.get("op").and_then(Value::as_str).is_some()
+            && first_msg.get("kind").is_none());
 
     if is_invoker_request {
-        match invoke_via_bridge(&bridge_dir, &first_msg, Duration::from_secs(9)) {
-            Ok(resp) => {
-                if write_framed_stdout(&resp).is_err() {
-                    return ExitCode::from(1);
-                }
-                ExitCode::SUCCESS
-            }
-            Err(ChromeBridgeError::SessionNotFound {
-                extension_id,
-                profile_id,
-                available,
-            }) => {
-                let summary: Vec<Value> = available
-                    .iter()
-                    .map(|s| {
-                        json!({
-                            "browser": s.browser.as_str(),
-                            "extensionId": s.extension_id,
-                            "profileId": s.profile_id,
-                            "profileLabel": s.profile_label,
-                            "tabCount": s.allowed_tabs.len(),
-                        })
-                    })
-                    .collect();
-                let _ = write_framed_stdout(&json!({
-                    "ok": false,
-                    "errorCode": "CHROME_BRIDGE_SESSION_NOT_FOUND",
-                    "error": format!(
-                        "No live browser session matched extensionId={extension_id} profileId={profile_id}"
-                    ),
-                    "availableSessions": summary,
-                }));
-                ExitCode::SUCCESS
-            }
-            Err(err) => {
-                let _ = write_framed_stdout(&json!({
-                    "ok": false,
-                    "errorCode": "CHROME_BRIDGE_INVOKE_FAILED",
-                    "error": err.to_string(),
-                }));
-                ExitCode::SUCCESS
-            }
-        }
+        run_invoker(&bridge_dir, &first_msg)
     } else {
         let stdout = io::stdout();
         match run_native_messaging_host_loop(

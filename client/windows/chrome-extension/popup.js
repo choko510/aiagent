@@ -27,15 +27,16 @@ function renderStatus(status) {
   const labelInput = document.getElementById("profileLabelInput");
   const extIdCode = document.getElementById("extIdCode");
   const profileIdCode = document.getElementById("profileIdCode");
+  const browserLabel = String(status.browser || "unknown").toUpperCase();
 
   if (status.hostConnected) {
     pill.textContent = "接続済み";
     pill.className = "pill pill-ok";
-    browserMeta.textContent = `${status.browser.toUpperCase()} / ホスト稼働中`;
+    browserMeta.textContent = `${browserLabel} / ホスト稼働中`;
   } else {
     pill.textContent = "未接続";
     pill.className = "pill pill-off";
-    browserMeta.textContent = `${status.browser.toUpperCase()} / ${status.lastHostError || "ホスト未検出"}`;
+    browserMeta.textContent = `${browserLabel} / ${status.lastHostError || "ホスト未検出"}`;
   }
 
   extIdCode.textContent = status.extensionId || "-";
