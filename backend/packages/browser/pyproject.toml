@@ -1,9 +1,12 @@
 [project]
 name = "aiagent-browser"
 version = "0.1.0"
-description = "Fail-closed fixture-only Browser Worker for STEP 4"
+description = "Fail-closed Camoufox Browser Worker for STEP 4"
 requires-python = ">=3.12,<3.14"
-dependencies = ["playwright>=1.55,<2"]
+dependencies = [
+    "playwright>=1.55,<2",
+    "camoufox>=0.5.11,<0.6",
+]
 
 [project.optional-dependencies]
 test = ["pytest>=9,<10", "pytest-asyncio>=1,<2"]

@@ -83,22 +83,26 @@ jobs:
           enable-cache: true
           cache-dependency-glob: backend/uv.lock
       - run: uv sync --locked --python ${{ matrix.python }}
-      - name: Cache Playwright Chromium browser
+      - name: Cache Playwright Chromium and Camoufox browsers
         id: pw-cache
         uses: actions/cache@v4
         with:
-          path: ~/.cache/ms-playwright
-          key: playwright-${{ runner.os }}-${{ hashFiles('backend/uv.lock') }}
-      - name: Install Chromium and enable unprivileged userns sandbox on Ubuntu 24.04
+          path: |
+            ~/.cache/ms-playwright
+            ~/.cache/camoucat
+          key: browsers-${{ runner.os }}-${{ hashFiles('backend/uv.lock') }}
+      - name: Install Camoufox + Chromium (E2E) and enable unprivileged userns sandbox on Ubuntu 24.04
         run: |
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           for attempt in 1 2 3; do
             if [[ "${{ steps.pw-cache.outputs.cache-hit }}" == "true" ]]; then
-              uv run --python ${{ matrix.python }} python -m playwright install-deps chromium && break
+              uv run --python ${{ matrix.python }} python -m playwright install-deps chromium firefox && break
             else
-              uv run --python ${{ matrix.python }} python -m playwright install --with-deps chromium && break
+              uv run --python ${{ matrix.python }} python -m playwright install --with-deps chromium &&
+              uv run --python ${{ matrix.python }} python -m playwright install-deps firefox &&
+              uv run --python ${{ matrix.python }} camoucat fetch && break
             fi
-            echo "Playwright install retry $attempt/3..." >&2
+            echo "Browser install retry $attempt/3..." >&2
             sleep 5
           done
       - name: Run integration partitions (separate pytest processes and databases)
@@ -209,22 +213,26 @@ jobs:
           enable-cache: true
           cache-dependency-glob: backend/uv.lock
       - run: uv sync --locked --python ${{ matrix.python }}
-      - name: Cache Playwright Chromium browser
+      - name: Cache Playwright Chromium and Camoufox browsers
         id: pw-cache
         uses: actions/cache@v4
         with:
-          path: ~/.cache/ms-playwright
-          key: playwright-${{ runner.os }}-${{ hashFiles('backend/uv.lock') }}
-      - name: Install Chromium and enable unprivileged userns sandbox on Ubuntu 24.04
+          path: |
+            ~/.cache/ms-playwright
+            ~/.cache/camoucat
+          key: browsers-${{ runner.os }}-${{ hashFiles('backend/uv.lock') }}
+      - name: Install Camoufox + Chromium (E2E) and enable unprivileged userns sandbox on Ubuntu 24.04
         run: |
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           for attempt in 1 2 3; do
             if [[ "${{ steps.pw-cache.outputs.cache-hit }}" == "true" ]]; then
-              uv run --python ${{ matrix.python }} python -m playwright install-deps chromium && break
+              uv run --python ${{ matrix.python }} python -m playwright install-deps chromium firefox && break
             else
-              uv run --python ${{ matrix.python }} python -m playwright install --with-deps chromium && break
+              uv run --python ${{ matrix.python }} python -m playwright install --with-deps chromium &&
+              uv run --python ${{ matrix.python }} python -m playwright install-deps firefox &&
+              uv run --python ${{ matrix.python }} camoucat fetch && break
             fi
-            echo "Playwright install retry $attempt/3..." >&2
+            echo "Browser install retry $attempt/3..." >&2
             sleep 5
           done
       - name: Run integration core shard 2 (separate pytest process and database)
@@ -281,22 +289,26 @@ jobs:
           enable-cache: true
           cache-dependency-glob: backend/uv.lock
       - run: uv sync --locked --python ${{ matrix.python }}
-      - name: Cache Playwright Chromium browser
+      - name: Cache Playwright Chromium and Camoufox browsers
         id: pw-cache
         uses: actions/cache@v4
         with:
-          path: ~/.cache/ms-playwright
-          key: playwright-${{ runner.os }}-${{ hashFiles('backend/uv.lock') }}
-      - name: Install Chromium and enable unprivileged userns sandbox on Ubuntu 24.04
+          path: |
+            ~/.cache/ms-playwright
+            ~/.cache/camoucat
+          key: browsers-${{ runner.os }}-${{ hashFiles('backend/uv.lock') }}
+      - name: Install Camoufox + Chromium (E2E) and enable unprivileged userns sandbox on Ubuntu 24.04
         run: |
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           for attempt in 1 2 3; do
             if [[ "${{ steps.pw-cache.outputs.cache-hit }}" == "true" ]]; then
-              uv run --python ${{ matrix.python }} python -m playwright install-deps chromium && break
+              uv run --python ${{ matrix.python }} python -m playwright install-deps chromium firefox && break
             else
-              uv run --python ${{ matrix.python }} python -m playwright install --with-deps chromium && break
+              uv run --python ${{ matrix.python }} python -m playwright install --with-deps chromium &&
+              uv run --python ${{ matrix.python }} python -m playwright install-deps firefox &&
+              uv run --python ${{ matrix.python }} camoucat fetch && break
             fi
-            echo "Playwright install retry $attempt/3..." >&2
+            echo "Browser install retry $attempt/3..." >&2
             sleep 5
           done
       - name: Context Worker integration (separate pytest process and database)
@@ -322,22 +334,26 @@ jobs:
           enable-cache: true
           cache-dependency-glob: backend/uv.lock
       - run: uv sync --locked --python ${{ matrix.python }}
-      - name: Cache Playwright Chromium browser
+      - name: Cache Playwright Chromium and Camoufox browsers
         id: pw-cache
         uses: actions/cache@v4
         with:
-          path: ~/.cache/ms-playwright
-          key: playwright-${{ runner.os }}-${{ hashFiles('backend/uv.lock') }}
-      - name: Install Chromium and enable unprivileged userns sandbox on Ubuntu 24.04
+          path: |
+            ~/.cache/ms-playwright
+            ~/.cache/camoucat
+          key: browsers-${{ runner.os }}-${{ hashFiles('backend/uv.lock') }}
+      - name: Install Camoufox + Chromium (E2E) and enable unprivileged userns sandbox on Ubuntu 24.04
         run: |
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           for attempt in 1 2 3; do
             if [[ "${{ steps.pw-cache.outputs.cache-hit }}" == "true" ]]; then
-              uv run --python ${{ matrix.python }} python -m playwright install-deps chromium && break
+              uv run --python ${{ matrix.python }} python -m playwright install-deps chromium firefox && break
             else
-              uv run --python ${{ matrix.python }} python -m playwright install --with-deps chromium && break
+              uv run --python ${{ matrix.python }} python -m playwright install --with-deps chromium &&
+              uv run --python ${{ matrix.python }} python -m playwright install-deps firefox &&
+              uv run --python ${{ matrix.python }} camoucat fetch && break
             fi
-            echo "Playwright install retry $attempt/3..." >&2
+            echo "Browser install retry $attempt/3..." >&2
             sleep 5
           done
       - name: STEP 4 isolated mock and fixture tests (not production integration)

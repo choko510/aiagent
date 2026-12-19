@@ -1,4 +1,4 @@
-"""Wave 4 Gate tests: Jev Adapter, Lightpanda/Scrapling Adapters, Search Router, and Observe/Takeover separation (BE-23..29)."""
+"""Wave 4 Gate tests: Jev Adapter, Scrapling Adapter, Search Router, and Observe/Takeover separation (BE-23..29)."""
 
 from __future__ import annotations
 
@@ -7,7 +7,6 @@ from aiagent_browser.jev_adapter import ActionProposal, JevAdvisoryAdapter
 from aiagent_browser.takeover_controller import BrowserSessionControl, ObservationMode, TakeoverError
 from aiagent_web_extraction.search_and_adapters import (
     FetchStrategy,
-    LightpandaAdapter,
     ScraplingAdapter,
     SearchProviderSpec,
     SearchResultItem,
@@ -41,7 +40,7 @@ async def _ok() -> bool:
 
 
 @pytest.mark.asyncio
-async def test_be24_25_26_search_router_failover_and_lightpanda_scrapling_probes() -> None:
+async def test_be24_25_26_search_router_failover_and_scrapling_probes() -> None:
     router = SearchRouter(
         [
             SearchProviderSpec("primary", supports_freshness=True, max_retries=1, priority=1),
@@ -58,11 +57,6 @@ async def test_be24_25_26_search_router_failover_and_lightpanda_scrapling_probes
     assert used == "fallback" and len(items) == 1 and len(errs) == 2
     assert router.select_fetch_strategy(url="https://example.com/data.json") == FetchStrategy.HTTP_FETCH
     assert router.select_fetch_strategy(url="https://app.example", requires_js=True) == FetchStrategy.BROWSER_FETCH
-
-    lp_off = LightpandaAdapter(enabled=False)
-    assert lp_off.probe().status == "DISABLED_BY_DEFAULT"
-    lp_missing = LightpandaAdapter(enabled=True, binary_name="nonexistent-lightpanda-bin")
-    assert lp_missing.probe().status == "PARKED_EXTERNAL"
 
     cmp = ScraplingAdapter.compare_with_baseline(
         baseline_fields=10, adapter_fields=10, baseline_ms=50.0, adapter_ms=45.0

@@ -78,26 +78,25 @@ jobs:
       - name: Scope policy regression tests
         working-directory: .github/ci
         run: python -m unittest -v test_scope.py
-      - name: Cache Playwright Chromium browser
-        id: pw-cache
+      - name: Cache Camoufox browser
+        id: camoufox-cache
         if: ${{ !cancelled() && steps.scope.outputs.browser == 'true' }}
         uses: actions/cache@v4
         with:
-          path: ~/.cache/ms-playwright
-          key: playwright-${{ runner.os }}-${{ hashFiles('backend/packages/browser/pyproject.toml', 'backend/uv.lock') }}
-      - name: Browser isolated package and Chromium fixture tests
+          path: ~/.cache/camoucat
+          key: camoufox-${{ runner.os }}-${{ hashFiles('backend/packages/browser/pyproject.toml', 'backend/uv.lock') }}
+      - name: Browser isolated package and Camoufox fixture tests
         if: ${{ !cancelled() && steps.scope.outputs.browser == 'true' }}
         env:
-          AIAGENT_REQUIRE_CHROMIUM: "1"
+          AIAGENT_REQUIRE_BROWSER: "1"
         run: |
           python -m venv "$RUNNER_TEMP/browser-venv"
           source "$RUNNER_TEMP/browser-venv/bin/activate"
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           python -m pip install -e 'backend/packages/browser[test]' 'ruff>=0.14'
-          if [[ "${{ steps.pw-cache.outputs.cache-hit }}" == "true" ]]; then
-            python -m playwright install-deps chromium
-          else
-            python -m playwright install --with-deps chromium
+          python -m playwright install-deps firefox
+          if [[ "${{ steps.camoufox-cache.outputs.cache-hit }}" != "true" ]]; then
+            camoucat fetch
           fi
           python -m compileall -q backend/packages/browser/src backend/packages/browser/tests
           ruff check backend/packages/browser/src backend/packages/browser/tests
