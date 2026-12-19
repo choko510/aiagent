@@ -44,6 +44,9 @@ $GuiExeCandidates = @(
 $AgentExeCandidates = @(
     (Join-Path $TargetDir "$Target\release\aiagent-device.exe")
 )
+$ChromeHostExeCandidates = @(
+    (Join-Path $TargetDir "$Target\release\aiagent-chrome-host.exe")
+)
 
 if (-not $SkipBuild) {
     if (-not (Test-Path $TauriDistIndex)) {
@@ -57,7 +60,7 @@ if (-not $SkipBuild) {
     }
 
     Write-Host "[package-unified-windows]   2/2 aiagent-device-service -> aiagent-device.exe (per-user Local Device Agent)"
-    & cargo build --release --locked --target $Target -p aiagent-device-service --bin aiagent-device --manifest-path $ManifestPath
+    & cargo build --release --locked --target $Target -p aiagent-device-service --bin aiagent-device --bin aiagent-chrome-host --manifest-path $ManifestPath
     if ($LASTEXITCODE -ne 0) {
         throw "cargo build --release --target $Target -p aiagent-device-service --bin aiagent-device failed with exit code $LASTEXITCODE"
     }
@@ -144,6 +147,15 @@ $StagedGuiExe = Join-Path $StageDir "aiagent.exe"
 $StagedAgentExe = Join-Path $StageDir "aiagent-device.exe"
 Copy-Item -Path $GuiSourceExe -Destination $StagedGuiExe -Force
 Copy-Item -Path $AgentSourceExe -Destination $StagedAgentExe -Force
+$ChromeHostSourceExe = $ChromeHostExeCandidates | Where-Object { Test-Path $_ } | Select-Object -First 1
+if ($ChromeHostSourceExe) {
+    $StagedChromeHostExe = Join-Path $StageDir "aiagent-chrome-host.exe"
+    Copy-Item -Path $ChromeHostSourceExe -Destination $StagedChromeHostExe -Force
+}
+$ChromeExtSourceDir = Join-Path $WorkspaceRoot "windows\chrome-extension"
+if (Test-Path $ChromeExtSourceDir) {
+    Copy-Item -Path $ChromeExtSourceDir -Destination (Join-Path $StageDir "chrome-extension") -Recurse -Force
+}
 
 $InstallScriptSrc = Join-Path $PackagingDir "install-user.ps1"
 $UninstallScriptSrc = Join-Path $PackagingDir "uninstall-user.ps1"
