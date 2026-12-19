@@ -63,13 +63,16 @@ if [[ -z "${TARGET}" ]]; then
   esac
 fi
 
+CMAKE_ARCH=""
 case "${TARGET}" in
   aarch64-apple-darwin)
     ARCH_LABEL="arm64"
+    CMAKE_ARCH="arm64"
     RUST_TARGETS=("aarch64-apple-darwin")
     ;;
   x86_64-apple-darwin)
     ARCH_LABEL="x86_64"
+    CMAKE_ARCH="x86_64"
     RUST_TARGETS=("x86_64-apple-darwin")
     ;;
   universal-apple-darwin)
@@ -105,6 +108,9 @@ if ! command -v hdiutil >/dev/null 2>&1; then
 fi
 
 export MACOSX_DEPLOYMENT_TARGET="${MACOSX_DEPLOYMENT_TARGET:-11.0}"
+if [[ -n "${CMAKE_ARCH}" ]]; then
+  export CMAKE_OSX_ARCHITECTURES="${CMAKE_OSX_ARCHITECTURES:-${CMAKE_ARCH}}"
+fi
 
 echo "==> 1. Ensuring Rust macOS target(s) are installed: ${RUST_TARGETS[*]}..."
 for t in "${RUST_TARGETS[@]}"; do
@@ -118,7 +124,7 @@ cd "${TAURI_DIR}"
 
 TAURI_ARGS=(tauri build --ci --bundles app --target "${TARGET}")
 if [[ -n "${APP_VERSION}" ]]; then
-  if [[ "${APP_VERSION}" =~ ^[0-9]+\.[0-9]+\.[0-9]+([+-][0-9A-Za-z.-]+)?$ ]]; then
+  if [[ "${APP_VERSION}" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$ ]]; then
     TAURI_ARGS+=(--config "{\"version\":\"${APP_VERSION}\"}")
   else
     echo "[build-macos-dmg] Note: '${APP_VERSION}' is not SemVer; keeping version from tauri.conf.json."
@@ -146,18 +152,18 @@ if [[ ! -f "${INFO_PLIST}" ]]; then
   exit 1
 fi
 
-echo "==> 4. Configuring ATS NSAllowsLocalNetworking in Info.plist..."
-/usr/libexec/PlistBuddy -c "Add :NSAppTransportSecurity dict" "${INFO_PLIST}" 2>/dev/null || true
-/usr/libexec/PlistBuddy -c "Delete :NSAppTransportSecurity:NSAllowsLocalNetworking" "${INFO_PLIST}" 2>/dev/null || true
-/usr/libexec/PlistBuddy -c "Add :NSAppTransportSecurity:NSAllowsLocalNetworking bool true" "${INFO_PLIST}"
+echo "==> 4. Verifying ATS NSAllowsLocalNetworking in merged Info.plist..."
+LOCAL_NET="$(/usr/libexec/PlistBuddy -c "Print :NSAppTransportSecurity:NSAllowsLocalNetworking" "${INFO_PLIST}" 2>/dev/null || true)"
+if [[ "${LOCAL_NET}" != "true" ]]; then
+  echo "[build-macos-dmg] ERROR: NSAllowsLocalNetworking is not true in ${INFO_PLIST} (got '${LOCAL_NET}')" >&2
+  exit 1
+fi
 
-SIGN_IDENTITY="${APPLE_SIGNING_IDENTITY:--}"
-if [[ "${SIGN_IDENTITY}" == "-" ]]; then
+if [[ -z "${APPLE_SIGNING_IDENTITY:-}" || "${APPLE_SIGNING_IDENTITY}" == "-" ]]; then
   echo "==> 5. Applying ad-hoc code signature to $(basename "${APP_PATH}")..."
   codesign --force --deep --sign - "${APP_PATH}"
 else
-  echo "==> 5. Signing $(basename "${APP_PATH}") with configured identity..."
-  codesign --force --deep --options runtime --sign "${SIGN_IDENTITY}" "${APP_PATH}"
+  echo "==> 5. Using Tauri-applied signature for configured APPLE_SIGNING_IDENTITY..."
 fi
 codesign --verify --deep --strict --verbose=2 "${APP_PATH}"
 
@@ -169,12 +175,25 @@ ln -s /Applications "${STAGE_DIR}/Applications"
 
 mkdir -p "$(dirname "${DMG_OUT}")"
 rm -f "${DMG_OUT}"
-hdiutil create \
-  -volname "aiagent-md" \
-  -srcfolder "${STAGE_DIR}" \
-  -ov \
-  -format UDZO \
-  "${DMG_OUT}"
+DMG_CREATED=0
+for attempt in 1 2 3; do
+  if hdiutil create \
+    -volname "aiagent-md" \
+    -srcfolder "${STAGE_DIR}" \
+    -ov \
+    -format UDZO \
+    "${DMG_OUT}"; then
+    DMG_CREATED=1
+    break
+  fi
+  echo "[build-macos-dmg] WARN: hdiutil create attempt ${attempt} failed; retrying in 3s..." >&2
+  rm -f "${DMG_OUT}"
+  sleep 3
+done
+if [[ "${DMG_CREATED}" -ne 1 ]]; then
+  echo "[build-macos-dmg] ERROR: hdiutil create failed after 3 attempts." >&2
+  exit 1
+fi
 
 echo "==> 7. Verifying DMG integrity..."
 hdiutil verify "${DMG_OUT}"

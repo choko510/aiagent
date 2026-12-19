@@ -622,16 +622,25 @@ jobs:
           if-no-files-found: error
 
   rust-macos-dmg:
-    name: macOS Tauri v2 + Web/WASM DMG Build (Opt-in / Dispatch)
+    name: macOS Tauri v2 + Web/WASM DMG Build (${{ matrix.arch }}, Opt-in / Dispatch)
     if: github.event_name == 'workflow_dispatch' && inputs.run_windows_and_ios == true
     runs-on: macos-15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: aarch64-apple-darwin
+            arch: arm64
+          - target: x86_64-apple-darwin
+            arch: x86_64
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: aarch64-apple-darwin,wasm32-unknown-unknown
+          targets: ${{ matrix.target }},wasm32-unknown-unknown
       - uses: Swatinem/rust-cache@v2
         with:
+          key: ci-macos-${{ matrix.arch }}
           workspaces: |
             client
             client/tauri
@@ -648,13 +657,14 @@ jobs:
         with:
           path: ~/.cargo/bin/cargo-tauri
           key: cargo-tauri-v2.11-${{ runner.os }}-${{ runner.arch }}
-      - name: Install cargo-tauri v2 (>=2.11)
-        if: steps.cargo-tauri-cache.outputs.cache-hit != 'true'
-        run: cargo install --locked tauri-cli --version ^2.11
-      - name: Build Unified Tauri v2 macOS DMG (arm64)
+      - name: Install cargo-tauri v2 (>=2.11) & cmake
+        run: |
+          command -v cargo-tauri >/dev/null 2>&1 || cargo install --locked tauri-cli --version ^2.11
+          command -v cmake >/dev/null 2>&1 || brew install cmake
+      - name: Build Unified Tauri v2 macOS DMG (${{ matrix.arch }})
         run: |
           bash -n client/scripts/build-macos-dmg.sh
-          bash client/scripts/build-macos-dmg.sh --target aarch64-apple-darwin --out "${PWD}/client/dist/aiagent-macos-arm64.dmg"
+          bash client/scripts/build-macos-dmg.sh --target "${{ matrix.target }}" --out "${PWD}/client/dist/aiagent-macos-${{ matrix.arch }}.dmg"
 
   rust-ios-sim:
     name: iOS Tauri v2 + Web/WASM Unsigned IPA Build (Opt-in / Dispatch)

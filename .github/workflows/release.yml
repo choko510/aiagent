@@ -144,7 +144,7 @@ jobs:
 
   build-macos:
     needs: meta
-    runs-on: macos-latest
+    runs-on: macos-15
     timeout-minutes: 45
     strategy:
       fail-fast: false
@@ -159,13 +159,12 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.target }},wasm32-unknown-unknown
-      - uses: actions/cache@v4
+      - uses: Swatinem/rust-cache@v2
         with:
-          path: |
-            ~/.cargo/registry/cache
-            ~/.cargo/registry/index
-            ~/.cargo/git/db
-          key: release-cargo-${{ runner.os }}-${{ matrix.arch }}-${{ hashFiles('client/Cargo.lock', 'client/tauri/Cargo.lock') }}
+          key: release-macos-${{ matrix.arch }}
+          workspaces: |
+            client
+            client/tauri
       - name: Cache wasm-bindgen-cli 0.2.130
         uses: actions/cache@v4
         with:
@@ -177,9 +176,10 @@ jobs:
         with:
           path: ~/.cargo/bin/cargo-tauri
           key: cargo-tauri-v2.11-${{ runner.os }}-${{ runner.arch }}
-      - name: Install cargo-tauri v2 (>=2.11)
-        if: steps.cargo-tauri-cache.outputs.cache-hit != 'true'
-        run: cargo install --locked tauri-cli --version ^2.11
+      - name: Install cargo-tauri v2 (>=2.11) & cmake
+        run: |
+          command -v cargo-tauri >/dev/null 2>&1 || cargo install --locked tauri-cli --version ^2.11
+          command -v cmake >/dev/null 2>&1 || brew install cmake
       - name: Build Unified Tauri v2 macOS DMG (${{ matrix.arch }})
         run: |
           mkdir -p dist
@@ -435,7 +435,7 @@ jobs:
           - **macOS (\`.dmg\`)**: Ad-hoc signed builds for Apple Silicon (\`arm64\`) and Intel (\`x86_64\`), macOS 11+. Because they are not notarized, open via right-click -> Open or run \`xattr -cr /Applications/aiagent-md.app\` on first launch.
           - **iOS (\`.ipa\`)**: Unsigned build for self-signing / sideloading (e.g. LiveContainer, AltStore, SideStore).
           - **Android (\`.apk\`)**: Signed Release APK.
-          - Verify checksums with \`SHA256SUMS.txt\` or build provenance with \`gh attestation verify <file> --repo choko510/aiagent-md\`.
+          - Verify checksums with \`SHA256SUMS.txt\` or build provenance with \`gh attestation verify <file> --repo choko510/aiagent\`.
 
           <details>
           <summary>Commits (${RANGE_LABEL})</summary>
