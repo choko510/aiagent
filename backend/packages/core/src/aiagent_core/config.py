@@ -28,6 +28,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from functools import lru_cache
 from pathlib import Path
+from typing import TypedDict
 
 from . import docker_attestation
 
@@ -888,20 +889,117 @@ def semantic_autosave_availability_decision(
     return True, "OK"
 
 
-def configured_embedding_provider_and_model() -> tuple[str, str, int]:
-    """Return (provider, model_version, dimensions) without importing mem0 or touching secrets."""
-    provider = os.environ.get("AIAGENT_MEMORY_EMBEDDING_PROVIDER", "fake").strip().lower() or "fake"
-    model = os.environ.get("AIAGENT_MEMORY_EMBEDDING_MODEL", "").strip()
+DEFAULT_LOCAL_EMBEDDING_MODEL = "harrier-oss-v1-0.6b-int8"
+DEFAULT_LOCAL_EMBEDDING_DIMS = 1024
+DEFAULT_LOCAL_EMBEDDING_QUERY_PREFIX = (
+    "Instruct: Given a user memory query, retrieve relevant past memories and context\nQuery: "
+)
+
+
+class LocalEmbeddingSettings(TypedDict):
+    model: str
+    dimensions: int
+    model_dir: str
+    onnx_file: str
+    pooling: str
+    max_seq_length: int
+    threads: int
+    query_prefix: str
+    doc_prefix: str
+    manifest_sha256: str
+    execution_providers: tuple[str, ...]
+
+
+def configured_embedding_provider_and_model(env: Mapping[str, str] | None = None) -> tuple[str, str, int]:
+    """Return (provider, model_version, dimensions) without importing mem0/onnxruntime or touching secrets."""
+    e = env if env is not None else os.environ
+    provider = e.get("AIAGENT_MEMORY_EMBEDDING_PROVIDER", "fake").strip().lower() or "fake"
+    if ":" in provider:
+        raise ConfigError("AIAGENT_MEMORY_EMBEDDING_PROVIDER must not contain ':'")
+    model = e.get("AIAGENT_MEMORY_EMBEDDING_MODEL", "").strip()
     if not model:
-        model = (
-            "embed-v1"
-            if provider == "fake"
-            else ("text-embedding-3-small" if provider == "openai" else "text-embedding-004")
-        )
-    dims_raw = os.environ.get("AIAGENT_MEMORY_EMBEDDING_DIMS", "").strip()
-    dims = int(dims_raw) if dims_raw.isdigit() and int(dims_raw) > 0 else (64 if provider == "fake" else 1536)
+        if provider == "fake":
+            model = "embed-v1"
+        elif provider == "local":
+            model = DEFAULT_LOCAL_EMBEDDING_MODEL
+        elif provider == "openai":
+            model = "text-embedding-3-small"
+        else:
+            model = "text-embedding-004"
+    if ":" in model:
+        raise ConfigError("AIAGENT_MEMORY_EMBEDDING_MODEL must not contain ':'")
+    dims_raw = e.get("AIAGENT_MEMORY_EMBEDDING_DIMS", "").strip()
+    if dims_raw:
+        if not dims_raw.isdigit():
+            raise ConfigError("AIAGENT_MEMORY_EMBEDDING_DIMS must be a positive integer")
+        dims = int(dims_raw)
+        if not (1 <= dims <= 4096):
+            raise ConfigError("AIAGENT_MEMORY_EMBEDDING_DIMS must be between 1 and 4096")
+    elif provider == "fake":
+        dims = 64
+    elif provider == "local":
+        dims = DEFAULT_LOCAL_EMBEDDING_DIMS
+    else:
+        dims = 1536
     version = f"{provider}:{model}:{dims}"
     return provider, version[:128], dims
+
+
+def local_embedding_settings(env: Mapping[str, str] | None = None) -> LocalEmbeddingSettings:
+    """Read local ONNX embedding environment settings without importing runtime dependencies."""
+    e = env if env is not None else os.environ
+    _provider, version, dims = configured_embedding_provider_and_model(env=e)
+    parts = version.split(":")
+    model = parts[1] if len(parts) >= 2 else DEFAULT_LOCAL_EMBEDDING_MODEL
+    if _provider != "local" and not e.get("AIAGENT_MEMORY_EMBEDDING_MODEL", "").strip():
+        model = DEFAULT_LOCAL_EMBEDDING_MODEL
+    if _provider != "local" and not e.get("AIAGENT_MEMORY_EMBEDDING_DIMS", "").strip():
+        dims = DEFAULT_LOCAL_EMBEDDING_DIMS
+
+    pooling = e.get("AIAGENT_MEMORY_EMBEDDING_POOLING", "last_token").strip().lower() or "last_token"
+    if pooling not in ("last_token", "mean"):
+        raise ConfigError("AIAGENT_MEMORY_EMBEDDING_POOLING must be 'last_token' or 'mean'")
+
+    max_seq_raw = e.get("AIAGENT_MEMORY_EMBEDDING_MAX_SEQ_LENGTH", "").strip()
+    if max_seq_raw:
+        if not max_seq_raw.isdigit():
+            raise ConfigError("AIAGENT_MEMORY_EMBEDDING_MAX_SEQ_LENGTH must be an integer")
+        max_seq_length = int(max_seq_raw)
+        if not (32 <= max_seq_length <= 8192):
+            raise ConfigError("AIAGENT_MEMORY_EMBEDDING_MAX_SEQ_LENGTH must be between 32 and 8192")
+    else:
+        max_seq_length = 512
+
+    default_threads = min(4, max(1, (os.cpu_count() or 2) // 2))
+    threads_raw = e.get("AIAGENT_MEMORY_EMBEDDING_THREADS", "").strip()
+    if threads_raw:
+        if not threads_raw.isdigit() or int(threads_raw) < 1:
+            raise ConfigError("AIAGENT_MEMORY_EMBEDDING_THREADS must be a positive integer")
+        threads = int(threads_raw)
+    else:
+        threads = default_threads
+
+    query_prefix = e.get("AIAGENT_MEMORY_EMBEDDING_QUERY_PREFIX", DEFAULT_LOCAL_EMBEDDING_QUERY_PREFIX)
+    doc_prefix = e.get("AIAGENT_MEMORY_EMBEDDING_DOC_PREFIX", "")
+
+    ep_raw = e.get("AIAGENT_MEMORY_EMBEDDING_EXECUTION_PROVIDERS", "").strip()
+    execution_providers = (
+        tuple(tok.strip() for tok in ep_raw.split(",") if tok.strip()) if ep_raw else ("CPUExecutionProvider",)
+    )
+
+    return {
+        "model": model,
+        "dimensions": dims,
+        "model_dir": e.get("AIAGENT_MEMORY_EMBEDDING_MODEL_DIR", "").strip(),
+        "onnx_file": e.get("AIAGENT_MEMORY_EMBEDDING_ONNX_FILE", "").strip(),
+        "pooling": pooling,
+        "max_seq_length": max_seq_length,
+        "threads": threads,
+        "query_prefix": query_prefix,
+        "doc_prefix": doc_prefix,
+        "manifest_sha256": e.get("AIAGENT_MEMORY_EMBEDDING_MANIFEST_SHA256", "").strip(),
+        "execution_providers": execution_providers,
+    }
 
 
 INGRESS_MODES = ("local_only", "cloudflare_tunnel", "tailscale", "reverse_proxy", "custom")

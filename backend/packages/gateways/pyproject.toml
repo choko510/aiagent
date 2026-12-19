@@ -5,6 +5,9 @@ description = "Model Gateway and Tool Gateway (independent processes)"
 requires-python = ">=3.12,<3.14"
 dependencies = ["aiagent-browser", "aiagent-connectors", "aiagent-core", "aiagent-context", "aiagent-development", "aiagent-intelligence", "aiagent-mcp-adapter", "aiagent-memory", "aiagent-skills", "aiagent-multimodal", "aiagent-web-extraction", "aiagent-artifact-generation", "cryptography==50.0.2", "aiagent-sandbox", "httpx==0.28.1", "jsonschema>=4.25.0"]
 
+[project.optional-dependencies]
+local-embedding = ["numpy>=2.0,<3", "onnxruntime>=1.24.4", "tokenizers>=0.21,<1"]
+
 [build-system]
 requires = ["uv_build>=0.9,<0.13"]
 build-backend = "uv_build"

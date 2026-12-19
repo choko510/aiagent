@@ -34,6 +34,7 @@ from .providers import (
     FakeModelProvider,
     GeminiEmbeddingProvider,
     GeminiProvider,
+    LocalOnnxEmbeddingProvider,
     OpenAIEmbeddingProvider,
     OpenAIProvider,
 )
@@ -1126,10 +1127,13 @@ def load_model_config_from_env() -> tuple[dict[str, Any], dict[str, list[Route]]
 
 def load_embedding_providers_from_env() -> dict[str, Any]:
     """Configure gateway-held embedding providers (secrets never leave Model Gateway)."""
-    _, _, cfg_dims = config.configured_embedding_provider_and_model()
+    provider_name, _, cfg_dims = config.configured_embedding_provider_and_model()
     emb: dict[str, Any] = {}
     if config.profile() != "production":
         emb["fake"] = FakeEmbeddingProvider(dimensions=cfg_dims)
+    model_dir = os.environ.get("AIAGENT_MEMORY_EMBEDDING_MODEL_DIR", "").strip()
+    if (provider_name == "local" or model_dir) and model_dir:
+        emb["local"] = LocalOnnxEmbeddingProvider.from_env(dimensions=cfg_dims)
     proxy_url = os.environ.get("AIAGENT_EGRESS_PROXY_MODEL")
     proxy_token = config.secret("AIAGENT_EGRESS_MODEL_TOKEN", required=False)
 

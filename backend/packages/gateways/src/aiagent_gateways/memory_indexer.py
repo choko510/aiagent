@@ -29,7 +29,7 @@ from psycopg.types.json import Jsonb
 
 from .context_artifacts import artifact_aad
 from .context_keys import KeyRing
-from .providers import FakeEmbeddingProvider, ProviderError
+from .providers import FakeEmbeddingProvider, LocalOnnxEmbeddingProvider, ProviderError
 
 _LOG = logging.getLogger("aiagent.memory_indexer")
 _MAX_INDEX_TEXT_BYTES = 32_768
@@ -223,7 +223,7 @@ class PostgresModelGatewayIndexQueue:
 
 
 def _is_local_only_embedding_provider(provider_name: str, provider: Any) -> bool:
-    if provider_name in ("fake", "local") or isinstance(provider, FakeEmbeddingProvider):
+    if provider_name in ("fake", "local") or isinstance(provider, (FakeEmbeddingProvider, LocalOnnxEmbeddingProvider)):
         return True
     cap_fn = getattr(provider, "capability", None)
     if callable(cap_fn):
@@ -318,11 +318,16 @@ def run_postgres_index_batch(
 
     provider_name, cfg_version, cfg_dims = config.configured_embedding_provider_and_model()
     model_name = cfg_version.split(":")[1]
-    providers = (
-        embedding_providers
-        if embedding_providers is not None
-        else ({"fake": FakeEmbeddingProvider(dimensions=cfg_dims)} if eff_profile != "production" else {})
-    )
+    owned_local_provider: LocalOnnxEmbeddingProvider | None = None
+    if embedding_providers is not None:
+        providers = embedding_providers
+    elif provider_name == "local" and os.environ.get("AIAGENT_MEMORY_EMBEDDING_MODEL_DIR", "").strip():
+        owned_local_provider = LocalOnnxEmbeddingProvider.from_env(dimensions=cfg_dims)
+        providers = {"local": owned_local_provider}
+    elif eff_profile != "production":
+        providers = {"fake": FakeEmbeddingProvider(dimensions=cfg_dims)}
+    else:
+        providers = {}
     provider = providers.get(provider_name)
 
     class _ProviderEmbeddingPort:
@@ -397,6 +402,8 @@ def run_postgres_index_batch(
         worker = BoundedMemoryIndexer(queue, adapter, worker_id=worker_id, max_jobs_per_batch=max_jobs_per_batch)
         return worker.process_batch(now=now or datetime.now(UTC))
     finally:
+        if owned_local_provider is not None:
+            owned_local_provider.close()
         if governor is not None and lease is not None:
             governor.release(lease, run_id=worker_id, lease_epoch=1)
             governor.record_job_completed(inflight_jobs=0)

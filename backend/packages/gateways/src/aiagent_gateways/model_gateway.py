@@ -45,7 +45,13 @@ from aiagent_domain.tools import (
 from .context_dispatch import ContextAdmission
 from .context_keys import KeyRing
 from .privacy import StreamPrivacyGate
-from .providers import MAX_OUTPUT_TOKENS, FakeEmbeddingProvider, FakeModelProvider, ProviderError
+from .providers import (
+    MAX_OUTPUT_TOKENS,
+    FakeEmbeddingProvider,
+    FakeModelProvider,
+    LocalOnnxEmbeddingProvider,
+    ProviderError,
+)
 from .router import (
     ModelCatalog,
     ModelCatalogEntry,
@@ -778,7 +784,7 @@ class ModelGateway:
             if candidates & self.verified_free_models:
                 return True
         provider = self.providers.get(raw_provider) or self.embedding_providers.get(raw_provider)
-        if isinstance(provider, (FakeModelProvider, FakeEmbeddingProvider)):
+        if isinstance(provider, (FakeModelProvider, FakeEmbeddingProvider, LocalOnnxEmbeddingProvider)):
             return True
         eff_ext = external_recipient
         if eff_ext is None:
@@ -886,6 +892,18 @@ class ModelGateway:
         usage_quality: str | None = None,
     ) -> tuple[RouteRates | None, PricingSource]:
         rate = self._resolve_embedding_rate(provider_name, model_name, canonical_version)
+        eff_external = external_recipient
+        if eff_external is None:
+            provider = self.embedding_providers.get(provider_name)
+            if provider is not None:
+                eff_external = getattr(provider, "external_recipient", None)
+            elif provider_name.strip().lower() == "local":
+                eff_external = False
+        if rate is None and provider_name.strip().lower() == "local" and eff_external is False:
+            return (
+                RouteRates(input_micro_usd_per_1m=0, output_micro_usd_per_1m=0, source="local_zero_cost"),
+                PRICING_SOURCE_VERIFIED_FREE,
+            )
         is_fallback = False
         if (
             rate is None
@@ -3458,7 +3476,9 @@ class ModelGateway:
             "purposes": ["memory_index", "memory_search"],
             "meteringKindCode": "model_embed_tokens",
             "providerWired": provider is not None,
-            "externalRecipient": bool(cap.external_recipient) if cap is not None else (provider_name != "fake"),
+            "externalRecipient": bool(cap.external_recipient)
+            if cap is not None
+            else (provider_name not in ("fake", "local")),
             "rate": rate.to_projection() if rate is not None else {"configured": False},
         }
 
@@ -4115,7 +4135,11 @@ class ModelGateway:
         cap_fn = getattr(provider, "capability", None)
         cap = cap_fn(model_name) if callable(cap_fn) else None
         external_recipient = bool(
-            getattr(cap, "external_recipient", getattr(provider, "external_recipient", provider_name != "fake"))
+            getattr(
+                cap,
+                "external_recipient",
+                getattr(provider, "external_recipient", provider_name not in ("fake", "local")),
+            )
         )
         embed_rate, est_embed_pricing_source = self._resolve_embedding_pricing(
             provider_name,
