@@ -90,28 +90,33 @@ jobs:
           path: |
             ~/.cache/ms-playwright
             ~/.cache/camoucat
-          key: browsers-${{ runner.os }}-${{ hashFiles('backend/uv.lock') }}
+          key: browsers-v2-${{ runner.os }}-${{ hashFiles('backend/uv.lock') }}
       - name: Install Camoufox + Chromium (E2E) and enable unprivileged userns sandbox on Ubuntu 24.04
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          pw_ok=0
           for attempt in 1 2 3; do
             if [[ "${{ steps.pw-cache.outputs.cache-hit }}" == "true" ]]; then
-              uv run --python ${{ matrix.python }} python -m playwright install-deps chromium firefox && break
+              uv run --python ${{ matrix.python }} python -m playwright install-deps chromium firefox && pw_ok=1 && break
             else
               uv run --python ${{ matrix.python }} python -m playwright install --with-deps chromium &&
-              uv run --python ${{ matrix.python }} python -m playwright install-deps firefox && break
+              uv run --python ${{ matrix.python }} python -m playwright install-deps firefox && pw_ok=1 && break
             fi
             echo "Playwright install retry $attempt/3..." >&2
             sleep 5
           done
-          if [[ "${{ steps.pw-cache.outputs.cache-hit }}" != "true" ]]; then
+          test "$pw_ok" -eq 1
+          if ! find "$HOME/.cache/camoucat" -type f -name 'camou*-bin' -perm -111 2>/dev/null | grep -q .; then
+            cf_ok=0
             for attempt in 1 2 3; do
-              uv run --python ${{ matrix.python }} camoucat fetch && break
+              uv run --python ${{ matrix.python }} camoucat fetch && cf_ok=1 && break
               echo "camoucat fetch retry $attempt/3..." >&2
               sleep $((attempt * 5))
             done
+            test "$cf_ok" -eq 1
+            find "$HOME/.cache/camoucat" -type f -name 'camou*-bin' -perm -111 2>/dev/null | grep -q .
           fi
       - name: Run integration partitions (separate pytest processes and databases)
         env:
@@ -229,28 +234,33 @@ jobs:
           path: |
             ~/.cache/ms-playwright
             ~/.cache/camoucat
-          key: browsers-${{ runner.os }}-${{ hashFiles('backend/uv.lock') }}
+          key: browsers-v2-${{ runner.os }}-${{ hashFiles('backend/uv.lock') }}
       - name: Install Camoufox + Chromium (E2E) and enable unprivileged userns sandbox on Ubuntu 24.04
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          pw_ok=0
           for attempt in 1 2 3; do
             if [[ "${{ steps.pw-cache.outputs.cache-hit }}" == "true" ]]; then
-              uv run --python ${{ matrix.python }} python -m playwright install-deps chromium firefox && break
+              uv run --python ${{ matrix.python }} python -m playwright install-deps chromium firefox && pw_ok=1 && break
             else
               uv run --python ${{ matrix.python }} python -m playwright install --with-deps chromium &&
-              uv run --python ${{ matrix.python }} python -m playwright install-deps firefox && break
+              uv run --python ${{ matrix.python }} python -m playwright install-deps firefox && pw_ok=1 && break
             fi
             echo "Playwright install retry $attempt/3..." >&2
             sleep 5
           done
-          if [[ "${{ steps.pw-cache.outputs.cache-hit }}" != "true" ]]; then
+          test "$pw_ok" -eq 1
+          if ! find "$HOME/.cache/camoucat" -type f -name 'camou*-bin' -perm -111 2>/dev/null | grep -q .; then
+            cf_ok=0
             for attempt in 1 2 3; do
-              uv run --python ${{ matrix.python }} camoucat fetch && break
+              uv run --python ${{ matrix.python }} camoucat fetch && cf_ok=1 && break
               echo "camoucat fetch retry $attempt/3..." >&2
               sleep $((attempt * 5))
             done
+            test "$cf_ok" -eq 1
+            find "$HOME/.cache/camoucat" -type f -name 'camou*-bin' -perm -111 2>/dev/null | grep -q .
           fi
       - name: Run integration core shard 2 (separate pytest process and database)
         env:
@@ -314,28 +324,33 @@ jobs:
           path: |
             ~/.cache/ms-playwright
             ~/.cache/camoucat
-          key: browsers-${{ runner.os }}-${{ hashFiles('backend/uv.lock') }}
+          key: browsers-v2-${{ runner.os }}-${{ hashFiles('backend/uv.lock') }}
       - name: Install Camoufox + Chromium (E2E) and enable unprivileged userns sandbox on Ubuntu 24.04
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          pw_ok=0
           for attempt in 1 2 3; do
             if [[ "${{ steps.pw-cache.outputs.cache-hit }}" == "true" ]]; then
-              uv run --python ${{ matrix.python }} python -m playwright install-deps chromium firefox && break
+              uv run --python ${{ matrix.python }} python -m playwright install-deps chromium firefox && pw_ok=1 && break
             else
               uv run --python ${{ matrix.python }} python -m playwright install --with-deps chromium &&
-              uv run --python ${{ matrix.python }} python -m playwright install-deps firefox && break
+              uv run --python ${{ matrix.python }} python -m playwright install-deps firefox && pw_ok=1 && break
             fi
             echo "Playwright install retry $attempt/3..." >&2
             sleep 5
           done
-          if [[ "${{ steps.pw-cache.outputs.cache-hit }}" != "true" ]]; then
+          test "$pw_ok" -eq 1
+          if ! find "$HOME/.cache/camoucat" -type f -name 'camou*-bin' -perm -111 2>/dev/null | grep -q .; then
+            cf_ok=0
             for attempt in 1 2 3; do
-              uv run --python ${{ matrix.python }} camoucat fetch && break
+              uv run --python ${{ matrix.python }} camoucat fetch && cf_ok=1 && break
               echo "camoucat fetch retry $attempt/3..." >&2
               sleep $((attempt * 5))
             done
+            test "$cf_ok" -eq 1
+            find "$HOME/.cache/camoucat" -type f -name 'camou*-bin' -perm -111 2>/dev/null | grep -q .
           fi
       - name: Context Worker integration (separate pytest process and database)
         env:
@@ -368,28 +383,33 @@ jobs:
           path: |
             ~/.cache/ms-playwright
             ~/.cache/camoucat
-          key: browsers-${{ runner.os }}-${{ hashFiles('backend/uv.lock') }}
+          key: browsers-v2-${{ runner.os }}-${{ hashFiles('backend/uv.lock') }}
       - name: Install Camoufox + Chromium (E2E) and enable unprivileged userns sandbox on Ubuntu 24.04
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          pw_ok=0
           for attempt in 1 2 3; do
             if [[ "${{ steps.pw-cache.outputs.cache-hit }}" == "true" ]]; then
-              uv run --python ${{ matrix.python }} python -m playwright install-deps chromium firefox && break
+              uv run --python ${{ matrix.python }} python -m playwright install-deps chromium firefox && pw_ok=1 && break
             else
               uv run --python ${{ matrix.python }} python -m playwright install --with-deps chromium &&
-              uv run --python ${{ matrix.python }} python -m playwright install-deps firefox && break
+              uv run --python ${{ matrix.python }} python -m playwright install-deps firefox && pw_ok=1 && break
             fi
             echo "Playwright install retry $attempt/3..." >&2
             sleep 5
           done
-          if [[ "${{ steps.pw-cache.outputs.cache-hit }}" != "true" ]]; then
+          test "$pw_ok" -eq 1
+          if ! find "$HOME/.cache/camoucat" -type f -name 'camou*-bin' -perm -111 2>/dev/null | grep -q .; then
+            cf_ok=0
             for attempt in 1 2 3; do
-              uv run --python ${{ matrix.python }} camoucat fetch && break
+              uv run --python ${{ matrix.python }} camoucat fetch && cf_ok=1 && break
               echo "camoucat fetch retry $attempt/3..." >&2
               sleep $((attempt * 5))
             done
+            test "$cf_ok" -eq 1
+            find "$HOME/.cache/camoucat" -type f -name 'camou*-bin' -perm -111 2>/dev/null | grep -q .
           fi
       - name: STEP 4 isolated mock and fixture tests (not production integration)
         env:

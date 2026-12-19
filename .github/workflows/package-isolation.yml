@@ -84,7 +84,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ~/.cache/camoucat
-          key: camoufox-${{ runner.os }}-${{ hashFiles('backend/packages/browser/pyproject.toml', 'backend/uv.lock') }}
+          key: camoufox-v2-${{ runner.os }}-${{ hashFiles('backend/packages/browser/pyproject.toml', 'backend/uv.lock') }}
       - name: Browser isolated package and Camoufox fixture tests
         if: ${{ !cancelled() && steps.scope.outputs.browser == 'true' }}
         env:
@@ -95,17 +95,22 @@ jobs:
           source "$RUNNER_TEMP/browser-venv/bin/activate"
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           python -m pip install -e 'backend/packages/browser[test]' 'ruff>=0.14'
+          pw_ok=0
           for attempt in 1 2 3; do
-            python -m playwright install-deps firefox && break
+            python -m playwright install-deps firefox && pw_ok=1 && break
             echo "playwright install-deps retry $attempt/3..." >&2
             sleep 5
           done
-          if [[ "${{ steps.camoufox-cache.outputs.cache-hit }}" != "true" ]]; then
+          test "$pw_ok" -eq 1
+          if ! find "$HOME/.cache/camoucat" -type f -name 'camou*-bin' -perm -111 2>/dev/null | grep -q .; then
+            cf_ok=0
             for attempt in 1 2 3; do
-              camoucat fetch && break
+              camoucat fetch && cf_ok=1 && break
               echo "camoucat fetch retry $attempt/3..." >&2
               sleep $((attempt * 5))
             done
+            test "$cf_ok" -eq 1
+            find "$HOME/.cache/camoucat" -type f -name 'camou*-bin' -perm -111 2>/dev/null | grep -q .
           fi
           python -m compileall -q backend/packages/browser/src backend/packages/browser/tests
           ruff check backend/packages/browser/src backend/packages/browser/tests
