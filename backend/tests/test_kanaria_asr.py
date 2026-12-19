@@ -3053,3 +3053,74 @@ class TestR12ProductionHardening:
             assert mgr.verify_model("dummy-ro-model", check_hashes=True).is_valid
         finally:
             cache_dir.chmod(0o755)
+
+
+def test_kanaria_predictor_and_encoder_reject_empty_and_non_finite_outputs() -> None:
+    """Encoder and decoder outputs must fail closed on empty results or NaN/Inf values."""
+    import numpy as np
+    from aiagent_multimodal.asr.kanaria import PredictorCache, _LoadedRuntimeSnapshot
+
+    class _StubSession:
+        def __init__(self, out: list[object]) -> None:
+            self._out = out
+
+        def run(self, _names: object, _feed: object) -> list[object]:
+            return self._out
+
+    for bad_out in ([], [np.array([[np.nan, 0.0]], dtype=np.float32)], [np.array([[np.inf, 0.0]], dtype=np.float32)]):
+        cache = PredictorCache(_StubSession(bad_out), "ctx", "out")
+        with pytest.raises(AsrError) as exc_dec:
+            cache.get((-1, 0))
+        assert exc_dec.value.code is AsrErrorCode.INFERENCE_FAILED
+
+        snap = _LoadedRuntimeSnapshot(
+            model_id="stub",
+            beam_width=1,
+            encoder_session=_StubSession(bad_out),
+            decoder_session=_StubSession([]),
+            joiner_session=_StubSession([]),
+            encoder_input_names=("x",),
+            encoder_output_names=("y",),
+            decoder_input_name="ctx",
+            decoder_output_name="out",
+            joiner_input_names=("e", "d"),
+            joiner_output_name="logits",
+            tokens=("<blk>",),
+            blank_id=0,
+            unk_id=0,
+            sos_eos_id=0,
+            decoder_initial_context=(-1, 0),
+            max_symbols_per_frame=1,
+        )
+        with pytest.raises(AsrError) as exc_enc:
+            KanariaAsrProvider._run_encoder_with_snapshot(snap, np.zeros((10, 80), dtype=np.float32))
+        assert exc_enc.value.code is AsrErrorCode.INFERENCE_FAILED
+
+
+def test_kanaria_apply_config_rolls_back_config_on_reload_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """If reloading after apply_config() fails, self._config must revert to the previous config."""
+    from types import SimpleNamespace
+
+    cfg_old = AsrConfig(model_cache_dir=tmp_path, offline_mode=True, encoder_threads=1)
+    cfg_new = AsrConfig(model_cache_dir=tmp_path, offline_mode=True, encoder_threads=2)
+    provider = KanariaAsrProvider(config=cfg_old)
+    provider._loaded = True
+
+    monkeypatch.setattr(provider, "_unload_locked", lambda: setattr(provider, "_loaded", False))
+    monkeypatch.setattr(
+        provider._model_manager,
+        "verify_model",
+        lambda _model_id, check_hashes=False: SimpleNamespace(is_valid=True),
+    )
+
+    def _fail_load() -> None:
+        raise AsrError(AsrErrorCode.MODEL_CORRUPT, "boom")
+
+    monkeypatch.setattr(provider, "_load_locked", _fail_load)
+
+    with pytest.raises(AsrError) as exc:
+        provider.apply_config(cfg_new)
+    assert exc.value.code is AsrErrorCode.MODEL_CORRUPT
+    assert provider._config == cfg_old
