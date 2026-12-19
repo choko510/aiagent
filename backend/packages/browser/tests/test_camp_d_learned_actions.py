@@ -15,13 +15,11 @@ from __future__ import annotations
 
 import http.server
 import json
-import os
 import threading
 import urllib.parse
 from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import UTC, datetime
-from pathlib import Path
 from typing import Any
 
 import pytest
@@ -42,14 +40,10 @@ from aiagent_browser.learned_actions import (
     compute_structural_dom_fingerprint,
 )
 from aiagent_browser.service import BrowserSessionService
-from aiagent_browser.worker import PlaywrightBrowserWorker
+from aiagent_browser.worker import PlaywrightBrowserWorker, _resolve_camoufox_executable
 from aiagent_domain import uuid7
 
-_CHROMIUM_BIN = (
-    os.environ.get("AIAGENT_CHROMIUM_EXECUTABLE")
-    or os.environ.get("AIAGENT_BROWSER_CHROMIUM_EXECUTABLE")
-    or ("/usr/bin/chromium" if Path("/usr/bin/chromium").is_file() else None)
-)
+_BROWSER_BIN = _resolve_camoufox_executable(None)
 
 
 # ---------------------------------------------------------------------------
@@ -587,8 +581,8 @@ def test_r11_pg_audit_gap_closure_and_restart_persistence() -> None:
 async def test_r11_real_chromium_record_restart_replay_auth_deny_and_dom_drift(
     fixture_server: tuple[str, _WorkbenchState],
 ) -> None:
-    if not _CHROMIUM_BIN:
-        pytest.skip("Chromium executable not available")
+    if not _BROWSER_BIN:
+        pytest.skip("Camoufox executable not available")
 
     base_url, srv_state = fixture_server
     srv_state.dom_version = "v1"
@@ -596,7 +590,7 @@ async def test_r11_real_chromium_record_restart_replay_auth_deny_and_dom_drift(
     wid = "44444444-4444-7444-8444-444444444444"
     policy = _make_live_policy(base_url)
 
-    worker = PlaywrightBrowserWorker(executable_path=_CHROMIUM_BIN)
+    worker = PlaywrightBrowserWorker()
     try:
         # ---- STEP 1: Record a real action sequence on v1 DOM (with secret sanitization) ----
         auth_v1 = _make_authority(lease_epoch="1")
@@ -769,13 +763,13 @@ async def test_r11_real_chromium_record_restart_replay_auth_deny_and_dom_drift(
 async def test_r11_real_chromium_approval_gated_external_commit_and_postcondition_failure(
     fixture_server: tuple[str, _WorkbenchState],
 ) -> None:
-    if not _CHROMIUM_BIN:
-        pytest.skip("Chromium executable not available")
+    if not _BROWSER_BIN:
+        pytest.skip("Camoufox executable not available")
 
     base_url, srv_state = fixture_server
     srv_state.dom_version = "v1"
     policy = _make_live_policy(base_url)
-    worker = PlaywrightBrowserWorker(executable_path=_CHROMIUM_BIN)
+    worker = PlaywrightBrowserWorker()
     approval_port = _ToggleApprovalPort(approved=False)
 
     try:
@@ -853,8 +847,8 @@ async def test_r11_browser_session_executor_wiring_end_to_end(
     fixture_server: tuple[str, _WorkbenchState],
 ) -> None:
     """Verify BrowserSessionExecutor wires record, restart reload, live replay, and drift fallback."""
-    if not _CHROMIUM_BIN:
-        pytest.skip("Chromium executable not available")
+    if not _BROWSER_BIN:
+        pytest.skip("Camoufox executable not available")
 
     from aiagent_gateways.browser_executor import BrowserSessionExecutor
 
@@ -865,7 +859,7 @@ async def test_r11_browser_session_executor_wiring_end_to_end(
     wid = "44444444-4444-7444-8444-444444444444"
     policy = _make_live_policy(base_url)
 
-    worker = PlaywrightBrowserWorker(executable_path=_CHROMIUM_BIN)
+    worker = PlaywrightBrowserWorker()
     exec1 = BrowserSessionExecutor(
         fake_db,  # type: ignore[arg-type]
         allowed_web_hosts=frozenset({"127.0.0.3"}),

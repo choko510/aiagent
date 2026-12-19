@@ -77,6 +77,7 @@ run_build() {
       -t "$tag_ref"
     if [ -n "$target" ]; then set -- "$@" --target "$target"; fi
     if [ -n "$packages" ]; then set -- "$@" --build-arg PACKAGES="$packages" --build-arg INSTALL_BROWSER="$install_browser"; fi
+    if [ -n "${GITHUB_TOKEN:-}" ]; then set -- "$@" --secret id=github_token,env=GITHUB_TOKEN; fi
     if [ "$PUSH" = "1" ]; then
       set -- "$@" --push
     elif echo "$PLATFORM" | grep -q ","; then
@@ -92,6 +93,7 @@ run_build() {
       -t "$tag_ref"
     if [ -n "$target" ]; then set -- "$@" --target "$target"; fi
     if [ -n "$packages" ]; then set -- "$@" --build-arg PACKAGES="$packages" --build-arg INSTALL_BROWSER="$install_browser"; fi
+    if [ -n "${GITHUB_TOKEN:-}" ]; then set -- "$@" --secret id=github_token,env=GITHUB_TOKEN; fi
     run_docker "$@" .
   fi
 }

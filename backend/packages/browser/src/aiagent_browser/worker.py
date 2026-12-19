@@ -243,18 +243,43 @@ _CAMOUFOX_BIN_NAMES: tuple[str, ...] = (
 )
 
 
+_SANDBOX_DISABLE_ENV_VARS: tuple[str, ...] = (
+    "MOZ_DISABLE_CONTENT_SANDBOX",
+    "MOZ_DISABLE_GMP_SANDBOX",
+    "MOZ_DISABLE_RDD_SANDBOX",
+    "MOZ_DISABLE_SOCKET_PROCESS_SANDBOX",
+)
+
+
+def _is_executable_file(path: Path) -> bool:
+    if not path.is_file():
+        return False
+    if os.name == "nt":
+        return True
+    return os.access(path, os.X_OK)
+
+
+def _natural_path_sort_key(path: Path) -> tuple[tuple[int, int | str], ...]:
+    parts = re.split(r"(\d+)", str(path).replace("\\", "/"))
+    return tuple((1, int(p)) if p.isdigit() else (0, p) for p in parts)
+
+
 def _find_camoufox_binary_under(root: Path) -> str | None:
-    if root.is_file():
+    if _is_executable_file(root):
         return str(root)
     if not root.is_dir():
         return None
     for rel in _CAMOUFOX_BIN_NAMES:
         direct = root / rel
-        if direct.is_file():
+        if _is_executable_file(direct):
             return str(direct)
     for rel in _CAMOUFOX_BIN_NAMES:
         leaf = Path(rel).name
-        matches = sorted((p for p in root.rglob(leaf) if p.is_file()), reverse=True)
+        matches = sorted(
+            (p for p in root.rglob(leaf) if _is_executable_file(p)),
+            key=_natural_path_sort_key,
+            reverse=True,
+        )
         for cand in matches:
             if str(cand).replace("\\", "/").endswith(rel):
                 return str(cand)
@@ -265,13 +290,13 @@ def _resolve_camoufox_executable(explicit_path: str | None) -> str | None:
     """Locate a pre-installed Camoufox/Camoucat binary without triggering network downloads (fail-closed)."""
     if explicit_path:
         p = Path(explicit_path)
-        return str(p) if p.is_file() else None
+        return str(p) if _is_executable_file(p) else None
 
     for env_key in ("AIAGENT_CAMOUFOX_EXECUTABLE", "CAMOUCAT_EXECUTABLE_PATH", "CAMOUFOX_EXECUTABLE_PATH"):
         raw = os.environ.get(env_key, "").strip()
         if raw:
             p = Path(raw)
-            return str(p) if p.is_file() else None
+            return str(p) if _is_executable_file(p) else None
 
     search_roots: list[Path] = []
     if env_root := os.environ.get("CAMOUCAT_INSTALL_ROOT", "").strip():
@@ -319,12 +344,7 @@ class PlaywrightBrowserWorker:
         self._pages: dict[str, _PrivatePage] = {}
         self._session_scopes: dict[str, tuple[str, str, str]] = {}
         self._lock = asyncio.Lock()
-        env_exec = (
-            os.environ.get("AIAGENT_CAMOUFOX_EXECUTABLE", "").strip()
-            or os.environ.get("CAMOUCAT_EXECUTABLE_PATH", "").strip()
-            or os.environ.get("CAMOUFOX_EXECUTABLE_PATH", "").strip()
-        )
-        self._executable_path = executable_path if executable_path is not None else (env_exec or None)
+        self._executable_path = executable_path
         env_proxy = os.environ.get("AIAGENT_EGRESS_PROXY", "").strip()
         self._proxy = proxy if proxy is not None else (env_proxy or None)
         self._lifecycle = (
@@ -354,10 +374,14 @@ class PlaywrightBrowserWorker:
             raise BrowserError("BROWSER_START_BLOCKED")
         try:
             self._playwright = await async_playwright().start()
+            sanitized_env = {k: v for k, v in os.environ.items() if k not in _SANDBOX_DISABLE_ENV_VARS}
             launch_kwargs: dict[str, Any] = {
                 "headless": True,
                 "executable_path": exec_path,
                 "telemetry": False,
+                "geoip": False,
+                "window": (1280, 720),
+                "env": sanitized_env,
             }
             if self._proxy:
                 launch_kwargs["proxy"] = {"server": self._proxy}
@@ -607,7 +631,16 @@ class PlaywrightBrowserWorker:
                         try:
                             await page.goto(origin_url, wait_until="domcontentloaded", timeout=10_000)
                         except Exception as nav_exc:
-                            if "ERR_BLOCKED_BY_ADMINISTRATOR" not in str(nav_exc):
+                            msg = str(nav_exc)
+                            if not any(
+                                token in msg
+                                for token in (
+                                    "ERR_BLOCKED_BY_ADMINISTRATOR",
+                                    "ERR_BLOCKED_BY_CLIENT",
+                                    "NS_ERROR_ABORT",
+                                    "NS_ERROR_FAILURE",
+                                )
+                            ):
                                 raise
                             await asyncio.sleep(0.05)
                             with contextlib.suppress(Exception):
@@ -648,6 +681,7 @@ class PlaywrightBrowserWorker:
             if not allowed:
                 self._record_blocked(obj.blocked_requests, reason, "document")
                 raise BrowserError("EGRESS_DENIED")
+            blocked_before = len(obj.blocked_requests)
             try:
                 tab = self._tab(session_id, tab_id)
                 page = tab.page
@@ -672,7 +706,14 @@ class PlaywrightBrowserWorker:
             except BrowserError:
                 raise
             except Exception as exc:
-                if "ERR_BLOCKED_BY_CLIENT" in str(exc):
+                new_blocked = obj.blocked_requests[blocked_before:]
+                doc_blocked = any(res_type == "document" for _, res_type in new_blocked)
+                err_msg = str(exc)
+                if (
+                    doc_blocked
+                    or "ERR_BLOCKED_BY_CLIENT" in err_msg
+                    or (new_blocked and ("NS_ERROR_ABORT" in err_msg or "NS_ERROR_FAILURE" in err_msg))
+                ):
                     with contextlib.suppress(Exception):
                         await page.goto("about:blank", wait_until="domcontentloaded", timeout=2000)
                     raise BrowserError("EGRESS_DENIED") from exc

@@ -4,6 +4,7 @@ version = "0.1.0"
 description = "Fail-closed Camoufox Browser Worker for STEP 4"
 requires-python = ">=3.12,<3.14"
 dependencies = [
+    # camoucore==0.8.3 (via camoufox>=0.5.11) constrains playwright<1.63
     "playwright>=1.55,<2",
     "camoufox>=0.5.11,<0.6",
 ]

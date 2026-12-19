@@ -89,14 +89,23 @@ jobs:
         if: ${{ !cancelled() && steps.scope.outputs.browser == 'true' }}
         env:
           AIAGENT_REQUIRE_BROWSER: "1"
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           python -m venv "$RUNNER_TEMP/browser-venv"
           source "$RUNNER_TEMP/browser-venv/bin/activate"
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           python -m pip install -e 'backend/packages/browser[test]' 'ruff>=0.14'
-          python -m playwright install-deps firefox
+          for attempt in 1 2 3; do
+            python -m playwright install-deps firefox && break
+            echo "playwright install-deps retry $attempt/3..." >&2
+            sleep 5
+          done
           if [[ "${{ steps.camoufox-cache.outputs.cache-hit }}" != "true" ]]; then
-            camoucat fetch
+            for attempt in 1 2 3; do
+              camoucat fetch && break
+              echo "camoucat fetch retry $attempt/3..." >&2
+              sleep $((attempt * 5))
+            done
           fi
           python -m compileall -q backend/packages/browser/src backend/packages/browser/tests
           ruff check backend/packages/browser/src backend/packages/browser/tests

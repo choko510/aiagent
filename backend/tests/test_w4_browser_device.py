@@ -132,7 +132,12 @@ def _stop_rpc_server_thread(loop: asyncio.AbstractEventLoop, t: threading.Thread
     t.join(timeout=5.0)
 
 
-@pytest.mark.skipif(os.name != "nt" and os.environ.get("AIAGENT_REQUIRE_CHROMIUM") != "1", reason="Chromium check")
+@pytest.mark.skipif(
+    os.name != "nt"
+    and os.environ.get("AIAGENT_REQUIRE_BROWSER") != "1"
+    and os.environ.get("AIAGENT_REQUIRE_CHROMIUM") != "1",
+    reason="Chromium check",
+)
 def test_w4_bd_t01_t02_chromium_observe_tab_privacy_takeover_and_isolation(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -181,7 +186,11 @@ def test_w4_bd_t01_t02_chromium_observe_tab_privacy_takeover_and_isolation(
         try:
             asyncio.run(executor._on_persistent_loop(pw_worker.start(sid1)))
         except BrowserError as exc:
-            if exc.code == "BROWSER_START_BLOCKED" and os.environ.get("AIAGENT_REQUIRE_CHROMIUM") != "1":
+            if (
+                exc.code == "BROWSER_START_BLOCKED"
+                and os.environ.get("AIAGENT_REQUIRE_BROWSER") != "1"
+                and os.environ.get("AIAGENT_REQUIRE_CHROMIUM") != "1"
+            ):
                 pytest.skip("Playwright Chromium prerequisites unavailable")
             raise
 
@@ -390,7 +399,11 @@ def test_w4_bd_t04_slow_consumer_missing_session_and_idle_chromium_cleanup(
         try:
             asyncio.run(exec_slow._on_persistent_loop(pw_slow.start(sid_s)))
         except BrowserError as exc:
-            if exc.code == "BROWSER_START_BLOCKED" and os.environ.get("AIAGENT_REQUIRE_CHROMIUM") != "1":
+            if (
+                exc.code == "BROWSER_START_BLOCKED"
+                and os.environ.get("AIAGENT_REQUIRE_BROWSER") != "1"
+                and os.environ.get("AIAGENT_REQUIRE_CHROMIUM") != "1"
+            ):
                 pytest.skip("Playwright Chromium prerequisites unavailable")
             raise
         asyncio.run(
@@ -475,7 +488,11 @@ def test_w4_bd_t04_slow_consumer_missing_session_and_idle_chromium_cleanup(
         try:
             asyncio.run(executor._on_persistent_loop(pw_worker.start(sid)))
         except BrowserError as exc:
-            if exc.code == "BROWSER_START_BLOCKED" and os.environ.get("AIAGENT_REQUIRE_CHROMIUM") != "1":
+            if (
+                exc.code == "BROWSER_START_BLOCKED"
+                and os.environ.get("AIAGENT_REQUIRE_BROWSER") != "1"
+                and os.environ.get("AIAGENT_REQUIRE_CHROMIUM") != "1"
+            ):
                 pytest.skip("Playwright Chromium prerequisites unavailable")
             raise
         assert pw_worker._browser is not None
