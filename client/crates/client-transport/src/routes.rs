@@ -283,6 +283,7 @@ pub const ROUTE_ACCOUNT_PROFILE: &str = "/v1/account/profile";
 pub const ROUTE_ACCOUNT_PASSWORD: &str = "/v1/account/password";
 pub const ROUTE_ACCOUNT_SESSIONS: &str = "/v1/account/sessions";
 pub const ROUTE_ADMIN_USERS: &str = "/v1/admin/users";
+pub const ROUTE_EMBEDDING_MODELS: &str = "/v1/embedding/models";
 
 #[must_use]
 pub fn account_session_item(session_id: &str) -> String {
@@ -302,6 +303,30 @@ pub fn admin_user_reset_password(user_id: &str) -> String {
     format!(
         "/v1/admin/users/{}/reset-password",
         percent_encode_component(user_id)
+    )
+}
+
+#[must_use]
+pub fn embedding_model_download(model_id: &str) -> String {
+    format!(
+        "/v1/embedding/models/{}/download",
+        percent_encode_component(model_id)
+    )
+}
+
+#[must_use]
+pub fn embedding_model_activate(model_id: &str) -> String {
+    format!(
+        "/v1/embedding/models/{}/activate",
+        percent_encode_component(model_id)
+    )
+}
+
+#[must_use]
+pub fn embedding_model_item(model_id: &str) -> String {
+    format!(
+        "/v1/embedding/models/{}",
+        percent_encode_component(model_id)
     )
 }
 pub const ROUTE_STEP4_CAPABILITIES: &str = "/v1/step4/capabilities";

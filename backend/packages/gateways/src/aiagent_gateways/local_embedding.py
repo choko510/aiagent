@@ -156,9 +156,15 @@ class LocalEmbeddingConfig:
         exec_providers = tuple(str(p) for p in raw["execution_providers"] if str(p).strip()) or (
             "CPUExecutionProvider",
         )
+        resolved_model_dir = str(raw["model_dir"])
+        resolved_model_name = str(raw["model"])
+        if not resolved_model_dir:
+            from .local_embedding_manager import resolve_local_embedding_model_dir
+
+            resolved_model_dir, resolved_model_name = resolve_local_embedding_model_dir(env=env)
         return cls(
-            model_dir=str(raw["model_dir"]),
-            model_name=str(raw["model"]),
+            model_dir=resolved_model_dir,
+            model_name=resolved_model_name,
             dimensions=dims,
             onnx_file=str(raw["onnx_file"]),
             pooling=pooling,

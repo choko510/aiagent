@@ -657,6 +657,194 @@ pub fn render_ai_connections_section_html(ws: &ProductWorkspaceState) -> String 
     )
 }
 
+fn format_embedding_bytes(bytes: u64) -> String {
+    const MIB: f64 = 1024.0 * 1024.0;
+    const GIB: f64 = 1024.0 * 1024.0 * 1024.0;
+    if bytes >= 1024 * 1024 * 1024 {
+        format!("{:.2} GB", (bytes as f64) / GIB)
+    } else if bytes >= 1024 * 1024 {
+        format!("{:.0} MB", (bytes as f64) / MIB)
+    } else if bytes >= 1024 {
+        format!("{} KB", bytes / 1024)
+    } else {
+        format!("{bytes} B")
+    }
+}
+
+/// Renders the Local ONNX Embedding Models management card inside `SettingsSectionId::AiModels`.
+#[must_use]
+pub fn render_local_embedding_models_card_html(ws: &ProductWorkspaceState) -> String {
+    let emb = &ws.local_embedding_models;
+    let can_manage = emb.can_manage || ws.account.is_admin;
+
+    let provider_label = if emb.configured_provider.is_empty() {
+        "未取得"
+    } else {
+        emb.configured_provider.as_str()
+    };
+    let active_label = if emb.explicit_model_dir_configured {
+        "手動ディレクトリ指定 (AIAGENT_MEMORY_EMBEDDING_MODEL_DIR)"
+    } else if let Some(mid) = emb.active_model_id.as_deref() {
+        mid
+    } else {
+        "未導入"
+    };
+    let (offline_badge, offline_tone) = if emb.offline_mode {
+        ("オフライン強制", "warn")
+    } else {
+        ("オンライン導入可", "ok")
+    };
+
+    let feedback_html = match &emb.feedback {
+        Some(msg) if !msg.is_empty() => {
+            let tone = if emb.feedback_is_error { "warn" } else { "ok" };
+            let role_attr = if emb.feedback_is_error {
+                "alert"
+            } else {
+                "status"
+            };
+            format!(
+                "<p class=\"v8-status-pill\" role=\"{role_attr}\" aria-live=\"polite\" data-tone=\"{tone}\" data-testid=\"embedding-models-feedback\">{}</p>",
+                HtmlEscaped(msg),
+            )
+        }
+        _ => String::new(),
+    };
+
+    let mut rows_html = String::new();
+    if !emb.loaded && emb.models.is_empty() {
+        rows_html.push_str(
+            "<li class=\"v8-cap-empty v8-muted\" data-testid=\"embedding-models-loading\">ローカル Embedding モデル情報を読み込み中…「状態を再読込」で最新状態を取得できます。</li>",
+        );
+    } else if emb.models.is_empty() {
+        rows_html.push_str(
+            "<li class=\"v8-cap-empty v8-muted\" data-testid=\"embedding-models-empty\">利用可能なピン留めモデル定義が見つかりません。</li>",
+        );
+    } else {
+        for m in &emb.models {
+            let is_downloading =
+                m.download_state == "downloading" || m.download_state == "verifying";
+            let (status_label, status_tone) = if m.download_state == "downloading" {
+                (format!("ダウンロード中 ({}%)", m.download_percent), "warn")
+            } else if m.download_state == "verifying" {
+                ("SHA-256 検証中…".to_owned(), "warn")
+            } else if m.is_active && m.installed {
+                ("利用中".to_owned(), "ok")
+            } else if m.installed {
+                ("導入済み".to_owned(), "ok")
+            } else if m.download_state == "failed" {
+                ("失敗".to_owned(), "warn")
+            } else {
+                ("未導入".to_owned(), "muted")
+            };
+
+            let progress_html = if is_downloading {
+                let file_note = if m.current_file.is_empty() {
+                    String::new()
+                } else {
+                    format!(" · {}", HtmlEscaped(&m.current_file))
+                };
+                format!(
+                    "<div class=\"v8-muted\" data-testid=\"embedding-model-progress-{mid}\"><progress value=\"{pct}\" max=\"100\"></progress> <span>{dl} / {tot} ({pct}%){file_note}</span></div>",
+                    mid = HtmlEscaped(&m.model_id),
+                    pct = m.download_percent,
+                    dl = HtmlEscaped(&format_embedding_bytes(m.downloaded_bytes)),
+                    tot = HtmlEscaped(&format_embedding_bytes(m.total_size_bytes)),
+                )
+            } else if !m.error.is_empty() {
+                format!(
+                    "<p class=\"v8-field-error\" role=\"alert\" data-testid=\"embedding-model-error-{}\">{}</p>",
+                    HtmlEscaped(&m.model_id),
+                    HtmlEscaped(&m.error),
+                )
+            } else {
+                String::new()
+            };
+
+            let actions_html = if !can_manage {
+                "<span class=\"v8-muted\">管理者のみ操作可</span>".to_owned()
+            } else if is_downloading {
+                "<button type=\"button\" class=\"v8-btn\" disabled>ダウンロード中…</button>"
+                    .to_owned()
+            } else if m.installed {
+                let disabled_attr = if emb.busy { " disabled" } else { "" };
+                let activate_btn = if !m.is_active
+                    && !emb.explicit_model_dir_configured
+                    && !emb.explicit_model_env_pinned
+                {
+                    format!(
+                        "<button type=\"button\" class=\"v8-btn v8-btn-primary\" data-embedding-model-action=\"activate\" data-embedding-model-id=\"{mid}\" data-testid=\"embedding-model-activate-{mid}\"{disabled_attr}>このモデルを使用</button>",
+                        mid = HtmlEscaped(&m.model_id),
+                    )
+                } else {
+                    String::new()
+                };
+                format!(
+                    "{activate_btn}<button type=\"button\" class=\"v8-btn v8-btn-subtle-danger\" data-embedding-model-action=\"delete\" data-embedding-model-id=\"{mid}\" data-testid=\"embedding-model-delete-{mid}\"{disabled_attr}>削除</button>",
+                    mid = HtmlEscaped(&m.model_id),
+                )
+            } else {
+                let dl_disabled = if emb.busy || emb.offline_mode {
+                    " disabled"
+                } else {
+                    ""
+                };
+                format!(
+                    "<button type=\"button\" class=\"v8-btn v8-btn-primary\" data-embedding-model-action=\"download\" data-embedding-model-id=\"{mid}\" data-testid=\"embedding-model-download-{mid}\"{dl_disabled}>ダウンロードして導入</button>",
+                    mid = HtmlEscaped(&m.model_id),
+                )
+            };
+
+            let _ = write!(
+                rows_html,
+                "<li class=\"v8-cap-item\" data-embedding-model-row=\"{mid}\">\
+                   <div>\
+                     <strong>{dname}</strong> <code>{mid}</code> \
+                     <span class=\"v8-status-pill\" data-tone=\"{status_tone}\">{status}</span>\
+                     <div class=\"v8-cap-detail\">{desc}</div>\
+                     <small class=\"v8-muted\">サイズ: {size} / {dims}次元 / {prec} / {lic} / {rec}</small>\
+                     {progress_html}\
+                   </div>\
+                   <div class=\"v8-toolbar\">{actions_html}</div>\
+                 </li>",
+                mid = HtmlEscaped(&m.model_id),
+                dname = HtmlEscaped(&m.display_name),
+                status = HtmlEscaped(&status_label),
+                desc = HtmlEscaped(&m.description),
+                size = HtmlEscaped(&format_embedding_bytes(m.total_size_bytes)),
+                dims = m.dimensions,
+                prec = HtmlEscaped(&m.precision.to_ascii_uppercase()),
+                lic = HtmlEscaped(&m.license),
+                rec = HtmlEscaped(&m.recommended_for),
+            );
+        }
+    }
+
+    let refresh_disabled = if emb.busy { " disabled" } else { "" };
+    format!(
+        "<section class=\"v8-settings-card\" aria-label=\"ローカル Embedding モデル\" data-testid=\"settings-local-embedding-models\">\
+           <div class=\"v8-settings-card-head\">\
+             <div>\
+               <h3 class=\"v8-settings-card-title\">ローカル Embedding モデル（オンプレミス記憶検索）</h3>\
+               <p class=\"v8-settings-card-desc\">外部APIキー・課金なしで記憶の意味検索を実行できる ONNX モデルを管理画面から導入できます（SHA-256 検証付き・PyTorch 不要）</p>\
+             </div>\
+             <div class=\"v8-toolbar\">\
+               <button type=\"button\" class=\"v8-btn\" data-embedding-model-action=\"refresh\" data-testid=\"embedding-models-refresh-btn\"{refresh_disabled}>状態を再読込</button>\
+             </div>\
+           </div>\
+           {feedback_html}\
+           <dl class=\"v8-kv-grid\">\
+             <div class=\"v8-kv-cell\"><dt>現在のプロバイダ</dt><dd><code>{}</code></dd></div>\
+             <div class=\"v8-kv-cell\"><dt>有効なローカルモデル</dt><dd><code>{}</code></dd></div>\
+             <div class=\"v8-kv-cell\"><dt>ダウンロード設定</dt><dd><span class=\"v8-status-pill\" data-tone=\"{offline_tone}\">{offline_badge}</span></dd></div>\
+           </dl>\
+           <ul class=\"v8-cap-list\">{rows_html}</ul>\
+         </section>",
+        HtmlEscaped(provider_label),
+        HtmlEscaped(active_label),
+    )
+}
+
 /// Renders `SettingsSectionId::AiModels` ("設定 → AI接続 → モデル").
 #[must_use]
 pub fn render_ai_models_section_html(ws: &ProductWorkspaceState) -> String {
@@ -776,8 +964,11 @@ pub fn render_ai_models_section_html(ws: &ProductWorkspaceState) -> String {
         )
     };
 
+    let local_embedding_card_html = render_local_embedding_models_card_html(ws);
+
     format!(
-        "<div id=\"v8-settings-ai-models\" data-settings-section=\"ai-models\">\
+        "<div id=\"v8-settings-ai-models\" class=\"v8-settings-stack\" data-settings-section=\"ai-models\">\
+           {local_embedding_card_html}\
            <div class=\"v8-toolbar\">\
              <span data-testid=\"ai-models-last-sync\">最終同期成功: {}</span>\
              <span data-testid=\"ai-models-sync-status\">状態: {}</span>\
@@ -1472,5 +1663,74 @@ mod tests {
 
         assert!(parse_ai_local_allowlist_json("not json").is_empty());
         assert!(parse_ai_local_allowlist_json("{}").is_empty());
+    }
+
+    #[test]
+    fn local_embedding_models_card_shows_admin_controls_and_escapes_xss() {
+        let mut ws = ProductWorkspaceState::default();
+        ws.account.is_admin = true;
+        ws.local_embedding_models.loaded = true;
+        ws.local_embedding_models.can_manage = true;
+        ws.local_embedding_models.configured_provider = "local".to_owned();
+        ws.local_embedding_models
+            .models
+            .push(client_core::LocalEmbeddingModelEntry {
+                model_id: "harrier-oss-v1-0.6b-q4".to_owned(),
+                display_name: "Harrier <script>alert(1)</script>".to_owned(),
+                description: "軽量版".to_owned(),
+                precision: "q4".to_owned(),
+                dimensions: 1024,
+                license: "MIT".to_owned(),
+                recommended_for: "16GB RAM".to_owned(),
+                installed: false,
+                is_active: false,
+                is_configured: true,
+                total_size_bytes: 408_319_767,
+                installed_size_bytes: 0,
+                download_state: "not_installed".to_owned(),
+                downloaded_bytes: 0,
+                download_percent: 0,
+                current_file: String::new(),
+                error: String::new(),
+            });
+        let html = render_local_embedding_models_card_html(&ws);
+        assert!(html.contains("settings-local-embedding-models"));
+        assert!(html.contains("data-embedding-model-action=\"download\""));
+        assert!(!html.contains("<script>"));
+        assert!(!html.contains("style=\""));
+        assert!(html.contains("&lt;script&gt;"));
+    }
+
+    #[test]
+    fn local_embedding_models_card_hides_mutating_buttons_for_member() {
+        let mut ws = ProductWorkspaceState::default();
+        ws.account.is_admin = false;
+        ws.local_embedding_models.loaded = true;
+        ws.local_embedding_models.can_manage = false;
+        ws.local_embedding_models
+            .models
+            .push(client_core::LocalEmbeddingModelEntry {
+                model_id: "harrier-oss-v1-0.6b-int8".to_owned(),
+                display_name: "Harrier INT8".to_owned(),
+                description: "標準".to_owned(),
+                precision: "int8".to_owned(),
+                dimensions: 1024,
+                license: "MIT".to_owned(),
+                recommended_for: "標準".to_owned(),
+                installed: false,
+                is_active: false,
+                is_configured: true,
+                total_size_bytes: 715_629_047,
+                installed_size_bytes: 0,
+                download_state: "not_installed".to_owned(),
+                downloaded_bytes: 0,
+                download_percent: 0,
+                current_file: String::new(),
+                error: String::new(),
+            });
+        let html = render_local_embedding_models_card_html(&ws);
+        assert!(html.contains("管理者のみ操作可"));
+        assert!(!html.contains("data-embedding-model-action=\"download\""));
+        assert!(!html.contains("data-embedding-model-action=\"delete\""));
     }
 }

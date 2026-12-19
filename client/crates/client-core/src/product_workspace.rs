@@ -228,6 +228,50 @@ pub struct SystemUpdateState {
     pub poll_generation: u64,
 }
 
+/// Single pinned local ONNX embedding model entry (`GET /v1/embedding/models`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LocalEmbeddingModelEntry {
+    pub model_id: String,
+    pub display_name: String,
+    pub description: String,
+    pub precision: String,
+    pub dimensions: u32,
+    pub license: String,
+    pub recommended_for: String,
+    pub installed: bool,
+    pub is_active: bool,
+    pub is_configured: bool,
+    pub total_size_bytes: u64,
+    pub installed_size_bytes: u64,
+    pub download_state: String,
+    pub downloaded_bytes: u64,
+    pub download_percent: u8,
+    pub current_file: String,
+    pub error: String,
+}
+
+/// Local ONNX embedding model catalog & download state (`GET /v1/embedding/models`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LocalEmbeddingModelsState {
+    pub loaded: bool,
+    pub can_manage: bool,
+    pub offline_mode: bool,
+    pub configured_provider: String,
+    pub configured_model: String,
+    pub cache_dir: String,
+    pub active_model_id: Option<String>,
+    pub explicit_model_dir_configured: bool,
+    pub explicit_model_env_pinned: bool,
+    pub models: Vec<LocalEmbeddingModelEntry>,
+    pub busy: bool,
+    pub feedback: Option<String>,
+    pub feedback_is_error: bool,
+    #[serde(skip)]
+    pub poll_generation: u64,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CapabilityBadge {
@@ -1788,6 +1832,7 @@ pub struct ProductWorkspaceState {
     pub pending_confirmation: Option<PendingWorkspaceConfirmation>,
     pub system_status: SystemStatusSnapshot,
     pub system_update: SystemUpdateState,
+    pub local_embedding_models: LocalEmbeddingModelsState,
     pub account: AccountProfileState,
     pub admin_users: AdminUsersState,
     pub capabilities: Vec<CapabilityBadge>,
@@ -2035,6 +2080,7 @@ impl ProductWorkspaceState {
         self.multimodal_status_summary = None;
         self.ai_connections.purge();
         self.system_update = SystemUpdateState::default();
+        self.local_embedding_models = LocalEmbeddingModelsState::default();
         self.account = AccountProfileState::default();
         self.admin_users = AdminUsersState::default();
         self.active_settings_section = SettingsSectionId::General;

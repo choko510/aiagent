@@ -1492,6 +1492,7 @@ def create_app(
         finally:
             _password_kdf_sem.release()
 
+    from .embedding_routes import build_embedding_router
     from .system_update_routes import build_system_update_router
     from .user_routes import build_user_management_router
 
@@ -1499,6 +1500,7 @@ def create_app(
         build_user_management_router(get_db, scope, require_admin, _run_password_kdf, _check_auth_ip_rate_limit)
     )
     app.include_router(build_system_update_router(require_admin))
+    app.include_router(build_embedding_router(scope, require_admin))
 
     @app.get("/v1/auth/setup-status")
     async def get_auth_setup_status() -> JSONResponse:

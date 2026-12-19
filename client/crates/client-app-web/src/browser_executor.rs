@@ -10447,6 +10447,25 @@ pub mod wasm_net {
                     }
                 });
             }
+            if let Ok(req) = build_workspace_api_request(
+                &origin,
+                HttpMethod::Get,
+                client_transport::routes::ROUTE_EMBEDDING_MODELS,
+                None,
+                None,
+                None,
+            ) && let Ok((status, Some(val))) = execute_api_json::<serde_json::Value>(&req).await
+                && (200..300).contains(&status)
+            {
+                with_ctrl(&mut |c| {
+                    if c.state.session.scope.session_epoch == epoch {
+                        apply_local_embedding_models_value(
+                            &mut c.state.workspace.local_embedding_models,
+                            &val,
+                        );
+                    }
+                });
+            }
             if is_admin {
                 if let Ok(req) = build_workspace_api_request(
                     &origin,
@@ -10694,6 +10713,351 @@ pub mod wasm_net {
             .and_then(|v| v.as_str())
             .unwrap_or("")
             .to_owned();
+    }
+
+    fn apply_local_embedding_models_value(
+        st: &mut client_core::LocalEmbeddingModelsState,
+        val: &serde_json::Value,
+    ) {
+        st.loaded = true;
+        if let Some(v) = val.get("canManage").and_then(|x| x.as_bool()) {
+            st.can_manage = v;
+        }
+        if let Some(v) = val.get("offlineMode").and_then(|x| x.as_bool()) {
+            st.offline_mode = v;
+        }
+        if let Some(v) = val.get("configuredProvider").and_then(|x| x.as_str()) {
+            st.configured_provider = v.to_owned();
+        }
+        if let Some(v) = val.get("configuredModel").and_then(|x| x.as_str()) {
+            st.configured_model = v.to_owned();
+        }
+        if let Some(v) = val.get("cacheDir").and_then(|x| x.as_str()) {
+            st.cache_dir = v.to_owned();
+        }
+        st.active_model_id = val
+            .get("activeModelId")
+            .and_then(|x| x.as_str())
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
+        st.explicit_model_dir_configured = val
+            .get("explicitModelDirConfigured")
+            .and_then(|x| x.as_bool())
+            .unwrap_or(false);
+        st.explicit_model_env_pinned = val
+            .get("explicitModelEnvPinned")
+            .and_then(|x| x.as_bool())
+            .unwrap_or(false);
+        if let Some(arr) = val.get("models").and_then(|x| x.as_array()) {
+            st.models = arr
+                .iter()
+                .filter_map(|item| {
+                    let mid = item.get("modelId")?.as_str()?.to_owned();
+                    Some(client_core::LocalEmbeddingModelEntry {
+                        model_id: mid,
+                        display_name: item
+                            .get("displayName")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("")
+                            .to_owned(),
+                        description: item
+                            .get("description")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("")
+                            .to_owned(),
+                        precision: item
+                            .get("precision")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("")
+                            .to_owned(),
+                        dimensions: item
+                            .get("dimensions")
+                            .and_then(|v| v.as_u64())
+                            .unwrap_or(1024) as u32,
+                        license: item
+                            .get("license")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("")
+                            .to_owned(),
+                        recommended_for: item
+                            .get("recommendedFor")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("")
+                            .to_owned(),
+                        installed: item
+                            .get("installed")
+                            .and_then(|v| v.as_bool())
+                            .unwrap_or(false),
+                        is_active: item
+                            .get("isActive")
+                            .and_then(|v| v.as_bool())
+                            .unwrap_or(false),
+                        is_configured: item
+                            .get("isConfigured")
+                            .and_then(|v| v.as_bool())
+                            .unwrap_or(false),
+                        total_size_bytes: item
+                            .get("totalSizeBytes")
+                            .and_then(|v| v.as_u64())
+                            .unwrap_or(0),
+                        installed_size_bytes: item
+                            .get("installedSizeBytes")
+                            .and_then(|v| v.as_u64())
+                            .unwrap_or(0),
+                        download_state: item
+                            .get("downloadState")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("not_installed")
+                            .to_owned(),
+                        downloaded_bytes: item
+                            .get("downloadedBytes")
+                            .and_then(|v| v.as_u64())
+                            .unwrap_or(0),
+                        download_percent: item
+                            .get("downloadPercent")
+                            .and_then(|v| v.as_u64())
+                            .unwrap_or(0)
+                            .min(100) as u8,
+                        current_file: item
+                            .get("currentFile")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("")
+                            .to_owned(),
+                        error: item
+                            .get("error")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("")
+                            .to_owned(),
+                    })
+                })
+                .collect();
+        }
+    }
+
+    pub fn spawn_local_embedding_model_action(
+        action: String,
+        model_id: String,
+        with_ctrl: ControllerAccessor,
+        patch_ui: fn(),
+    ) {
+        spawn_local(async move {
+            let Ok(origin) = app_origin() else {
+                return;
+            };
+            let mut csrf: Option<String> = None;
+            let mut epoch: u64 = 0;
+            let mut my_gen: u64 = 0;
+            with_ctrl(&mut |c| {
+                epoch = c.state.session.scope.session_epoch;
+                csrf = c
+                    .state
+                    .session
+                    .csrf_token
+                    .as_ref()
+                    .map(|s| s.expose().to_owned());
+                c.state.workspace.local_embedding_models.poll_generation = c
+                    .state
+                    .workspace
+                    .local_embedding_models
+                    .poll_generation
+                    .saturating_add(1);
+                my_gen = c.state.workspace.local_embedding_models.poll_generation;
+                c.state.workspace.local_embedding_models.busy = true;
+                c.state.workspace.local_embedding_models.feedback = None;
+                c.state.workspace.local_embedding_models.feedback_is_error = false;
+            });
+            patch_ui();
+
+            let (method, route, body_opt) = match action.as_str() {
+                "download" => (
+                    HttpMethod::Post,
+                    client_transport::routes::embedding_model_download(&model_id),
+                    Some("{}".to_owned()),
+                ),
+                "activate" => (
+                    HttpMethod::Post,
+                    client_transport::routes::embedding_model_activate(&model_id),
+                    Some("{}".to_owned()),
+                ),
+                "delete" => (
+                    HttpMethod::Delete,
+                    client_transport::routes::embedding_model_item(&model_id),
+                    None,
+                ),
+                _ => (
+                    HttpMethod::Get,
+                    client_transport::routes::ROUTE_EMBEDDING_MODELS.to_owned(),
+                    None,
+                ),
+            };
+            let csrf_opt = if matches!(method, HttpMethod::Get) {
+                None
+            } else {
+                csrf.as_deref()
+            };
+            let req = match build_workspace_api_request(
+                &origin, method, &route, csrf_opt, None, body_opt,
+            ) {
+                Ok(r) => r,
+                Err(e) => {
+                    with_ctrl(&mut |c| {
+                        if c.state.session.scope.session_epoch == epoch {
+                            c.state.workspace.local_embedding_models.feedback =
+                                Some(format!("リクエスト構築エラー: {e}"));
+                            c.state.workspace.local_embedding_models.feedback_is_error = true;
+                            c.state.workspace.local_embedding_models.busy = false;
+                        }
+                    });
+                    patch_ui();
+                    return;
+                }
+            };
+
+            let mut should_poll = false;
+            match execute_api_text(&req).await {
+                Ok((status, body)) if (200..300).contains(&status) => {
+                    if let Ok(val) = serde_json::from_str::<serde_json::Value>(&body) {
+                        with_ctrl(&mut |c| {
+                            if c.state.session.scope.session_epoch == epoch {
+                                apply_local_embedding_models_value(
+                                    &mut c.state.workspace.local_embedding_models,
+                                    &val,
+                                );
+                                let any_dl =
+                                    c.state.workspace.local_embedding_models.models.iter().any(
+                                        |m| {
+                                            m.download_state == "downloading"
+                                                || m.download_state == "verifying"
+                                        },
+                                    );
+                                should_poll = any_dl || status == 202;
+                                c.state.workspace.local_embedding_models.busy = false;
+                                c.state.workspace.local_embedding_models.feedback =
+                                    match action.as_str() {
+                                        "download" if should_poll => Some(format!(
+                                            "{model_id} のダウンロードを開始しました…"
+                                        )),
+                                        "download" => Some(format!("{model_id} は導入済みです。")),
+                                        "activate" => {
+                                            Some(format!("{model_id} を有効モデルに設定しました。"))
+                                        }
+                                        "delete" => Some(format!(
+                                            "{model_id} をキャッシュから削除しました。"
+                                        )),
+                                        _ => None,
+                                    };
+                                c.state.workspace.local_embedding_models.feedback_is_error = false;
+                            }
+                        });
+                    }
+                    patch_ui();
+                }
+                Ok((status, body)) => {
+                    let detail = extract_api_error_detail(status, &body);
+                    with_ctrl(&mut |c| {
+                        if c.state.session.scope.session_epoch == epoch {
+                            c.state.workspace.local_embedding_models.feedback =
+                                Some(format!("操作に失敗しました: {detail}"));
+                            c.state.workspace.local_embedding_models.feedback_is_error = true;
+                            c.state.workspace.local_embedding_models.busy = false;
+                        }
+                    });
+                    patch_ui();
+                    return;
+                }
+                Err(e) => {
+                    with_ctrl(&mut |c| {
+                        if c.state.session.scope.session_epoch == epoch {
+                            c.state.workspace.local_embedding_models.feedback =
+                                Some(format!("通信エラー: {e}"));
+                            c.state.workspace.local_embedding_models.feedback_is_error = true;
+                            c.state.workspace.local_embedding_models.busy = false;
+                        }
+                    });
+                    patch_ui();
+                    return;
+                }
+            }
+
+            if !should_poll {
+                return;
+            }
+
+            // Poll download progress every 2 seconds (up to 10 minutes = 300 polls).
+            for _ in 0..300u32 {
+                gloo_sleep_ms(2000).await;
+                let mut still_active = false;
+                with_ctrl(&mut |c| {
+                    still_active = c.state.session.scope.session_epoch == epoch
+                        && c.state.workspace.local_embedding_models.poll_generation == my_gen;
+                });
+                if !still_active {
+                    return;
+                }
+                if let Ok(poll_req) = build_workspace_api_request(
+                    &origin,
+                    HttpMethod::Get,
+                    client_transport::routes::ROUTE_EMBEDDING_MODELS,
+                    None,
+                    None,
+                    None,
+                ) && let Ok((status, Some(val))) =
+                    execute_api_json::<serde_json::Value>(&poll_req).await
+                    && (200..300).contains(&status)
+                {
+                    let mut done = false;
+                    with_ctrl(&mut |c| {
+                        if c.state.session.scope.session_epoch != epoch
+                            || c.state.workspace.local_embedding_models.poll_generation != my_gen
+                        {
+                            done = true;
+                            return;
+                        }
+                        apply_local_embedding_models_value(
+                            &mut c.state.workspace.local_embedding_models,
+                            &val,
+                        );
+                        let any_dl =
+                            c.state
+                                .workspace
+                                .local_embedding_models
+                                .models
+                                .iter()
+                                .any(|m| {
+                                    m.download_state == "downloading"
+                                        || m.download_state == "verifying"
+                                });
+                        if !any_dl {
+                            done = true;
+                            if let Some(target) = c
+                                .state
+                                .workspace
+                                .local_embedding_models
+                                .models
+                                .iter()
+                                .find(|m| m.model_id == model_id)
+                            {
+                                if target.installed {
+                                    c.state.workspace.local_embedding_models.feedback =
+                                        Some(format!("{model_id} の導入が完了しました。"));
+                                    c.state.workspace.local_embedding_models.feedback_is_error =
+                                        false;
+                                } else if !target.error.is_empty() {
+                                    c.state.workspace.local_embedding_models.feedback =
+                                        Some(format!("ダウンロード失敗: {}", target.error));
+                                    c.state.workspace.local_embedding_models.feedback_is_error =
+                                        true;
+                                }
+                            }
+                        }
+                    });
+                    patch_ui();
+                    if done {
+                        return;
+                    }
+                }
+            }
+        });
     }
 
     pub fn spawn_system_update_action(
