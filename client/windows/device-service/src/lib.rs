@@ -3,7 +3,8 @@
 //! Owns the device state machine, pairing orchestration, WSS runtime supervisor,
 //! durable configuration & policy store, SQLite WAL journal ownership, single-instance
 //! lock, lock-free emergency stop, account/origin scope isolation, dedicated Named Pipe
-//! IPC server, Windows per-user lifecycle management, and versioned data migration.
+//! IPC server, Windows per-user lifecycle management, Chrome/Edge/Brave Native Messaging
+//! multi-browser bridge host, and versioned data migration.
 
 #[cfg(all(feature = "integration-fixture", not(debug_assertions)))]
 compile_error!("integration-fixture must not be enabled in release builds");
@@ -12,6 +13,7 @@ compile_error!("integration-fixture must not be enabled in release builds");
 compile_error!("simulator-recovery must not be enabled in release builds");
 
 pub mod artifact_uploader;
+pub mod chrome_bridge_host;
 pub mod dto;
 pub mod ipc_server;
 pub mod lifecycle;
@@ -20,6 +22,11 @@ pub mod service;
 pub mod store;
 pub mod supervisor;
 
+pub use chrome_bridge_host::{
+    build_native_messaging_manifest, default_chrome_bridge_dir, invoke_via_bridge,
+    list_live_chrome_sessions, run_native_messaging_host_loop, select_session_for_request,
+    ChromeBridgeError,
+};
 pub use dto::{
     ensure_debug_only_feature_allowed, guard_release_only_feature, AuditQueryFilter,
     AuditQueryResult, DevicePermissions, DeviceSnapshot, JournalEntryDto, LocalPolicyInput,

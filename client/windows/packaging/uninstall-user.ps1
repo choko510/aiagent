@@ -69,6 +69,7 @@ function Stop-UserProcessGracefully {
 
 Stop-UserProcessGracefully -ProcessName "aiagent" -TimeoutSeconds 10
 Stop-UserProcessGracefully -ProcessName "aiagent-device" -TimeoutSeconds 10
+Stop-UserProcessGracefully -ProcessName "aiagent-chrome-host" -TimeoutSeconds 5
 
 # 2. Remove optional HKCU Run startup entries (both legacy AiAgentDesktop and AiAgentDeviceService)
 $RunKeyPath = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Run"
@@ -79,6 +80,19 @@ if (Test-Path $RunKeyPath) {
             Remove-ItemProperty -Path $RunKeyPath -Name $valName -ErrorAction SilentlyContinue
             Write-Host "[uninstall-user] Removed HKCU Run startup entry: $valName"
         }
+    }
+}
+
+# 2b. Remove per-user Native Messaging Host registry keys (Chrome / Edge / Brave)
+$BrowserNmKeys = @(
+    "HKCU:\Software\Google\Chrome\NativeMessagingHosts\dev.choko510.aiagent.chrome_bridge",
+    "HKCU:\Software\Microsoft\Edge\NativeMessagingHosts\dev.choko510.aiagent.chrome_bridge",
+    "HKCU:\Software\BraveSoftware\Brave-Browser\NativeMessagingHosts\dev.choko510.aiagent.chrome_bridge"
+)
+foreach ($regKey in $BrowserNmKeys) {
+    if (Test-Path $regKey) {
+        Remove-Item -Path $regKey -Recurse -Force
+        Write-Host "[uninstall-user] Removed Native Messaging Host registry key: $regKey"
     }
 }
 
@@ -129,10 +143,12 @@ if ($PurgeData) {
     }
     Write-Host "[uninstall-user] Complete uninstall (including user data purge) finished."
 } else {
-    $BinDir = Join-Path $InstallDir "bin"
-    if (Test-Path $BinDir) {
-        Remove-Item -Path $BinDir -Recurse -Force
-        Write-Host "[uninstall-user] Removed binaries directory: $BinDir"
+    foreach ($sub in @("bin", "chrome-extension", "native-messaging", "chrome-bridges")) {
+        $subPath = Join-Path $InstallDir $sub
+        if (Test-Path $subPath) {
+            Remove-Item -Path $subPath -Recurse -Force
+            Write-Host "[uninstall-user] Removed directory: $subPath"
+        }
     }
     $MetaFiles = @(
         "manifest.json",

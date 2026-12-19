@@ -1,0 +1,21 @@
+{
+  "manifest_version": 3,
+  "name": "AI Agent Scoped Browser Bridge",
+  "version": "0.1.0",
+  "description": "Scoped, user-consented local browser bridge for AI Agent on Windows (Chrome / Edge / Brave). No cookies, no passwords, no arbitrary JS, no raw CDP.",
+  "permissions": [
+    "activeTab",
+    "tabs",
+    "scripting",
+    "storage",
+    "nativeMessaging",
+    "alarms"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "action": {
+    "default_title": "AI Agent Browser Bridge",
+    "default_popup": "popup.html"
+  }
+}

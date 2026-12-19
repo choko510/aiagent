@@ -2,8 +2,8 @@
 ; Aligned with client/windows/packaging/install-user.ps1 and uninstall-user.ps1:
 ;   - Strictly per-user, non-admin install under %LOCALAPPDATA%\aiagent (never HKLM / UAC)
 ;   - Binaries installed into {app}\bin, preserving {app}\data across upgrades
-;   - Gracefully stops running aiagent.exe and headless aiagent-device.exe before upgrade/uninstall
-;   - Cleans up HKCU Run startup entries and optionally purges {app}\data on uninstall
+;   - Gracefully stops running aiagent.exe, aiagent-device.exe, and aiagent-chrome-host.exe before upgrade/uninstall
+;   - Cleans up HKCU Run & NativeMessagingHosts entries and optionally purges {app}\data on uninstall
 
 #ifndef AppVersion
   #define AppVersion "0.1.0"
@@ -68,6 +68,8 @@ Name: "{app}\data"
 [Files]
 Source: "{#StageDir}\aiagent.exe"; DestDir: "{app}\bin"; Flags: ignoreversion
 Source: "{#StageDir}\aiagent-device.exe"; DestDir: "{app}\bin"; Flags: ignoreversion
+Source: "{#StageDir}\aiagent-chrome-host.exe"; DestDir: "{app}\bin"; Flags: ignoreversion
+Source: "{#StageDir}\chrome-extension\*"; DestDir: "{app}\chrome-extension"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "{#StageDir}\manifest.json"; DestDir: "{app}"; Flags: ignoreversion skipifsourcedoesntexist
 Source: "{#StageDir}\sbom.cdx.json"; DestDir: "{app}"; Flags: ignoreversion skipifsourcedoesntexist
 Source: "{#StageDir}\SHA256SUMS.txt"; DestDir: "{app}"; Flags: ignoreversion skipifsourcedoesntexist
@@ -76,6 +78,10 @@ Source: "{#StageDir}\BUILD-METADATA.txt"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#StageDir}\README-WINDOWS.txt"; DestDir: "{app}"; Flags: ignoreversion skipifsourcedoesntexist
 Source: "{#StageDir}\install-user.ps1"; DestDir: "{app}"; Flags: ignoreversion skipifsourcedoesntexist
 Source: "{#StageDir}\uninstall-user.ps1"; DestDir: "{app}"; Flags: ignoreversion skipifsourcedoesntexist
+
+[UninstallDelete]
+Type: filesandordirs; Name: "{app}\native-messaging"
+Type: filesandordirs; Name: "{app}\chrome-bridges"
 
 [Icons]
 Name: "{autoprograms}\AI Agent"; Filename: "{app}\bin\aiagent.exe"; WorkingDir: "{app}\bin"
@@ -92,13 +98,15 @@ procedure StopRunningProcesses();
 var
   ResultCode: Integer;
 begin
-  { Attempt graceful stop first for GUI and headless device daemon }
+  { Attempt graceful stop first for GUI, headless device daemon, and Chrome native host }
   Exec('taskkill.exe', '/IM aiagent.exe /T', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
   Exec('taskkill.exe', '/IM aiagent-device.exe /T', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  Exec('taskkill.exe', '/IM aiagent-chrome-host.exe /T', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
   Sleep(1000);
   { Force-terminate if still running so upgrade/uninstall will not hit file locks }
   Exec('taskkill.exe', '/F /IM aiagent.exe /T', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
   Exec('taskkill.exe', '/F /IM aiagent-device.exe /T', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  Exec('taskkill.exe', '/F /IM aiagent-chrome-host.exe /T', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
   Sleep(300);
 end;
 
@@ -124,6 +132,9 @@ begin
     { Clean up both current and legacy HKCU Run entries even if created by install-user.ps1 }
     RegDeleteValue(HKCU, 'Software\Microsoft\Windows\CurrentVersion\Run', 'AiAgentDeviceService');
     RegDeleteValue(HKCU, 'Software\Microsoft\Windows\CurrentVersion\Run', 'AiAgentDesktop');
+    RegDeleteKeyIncludingSubkeys(HKCU, 'Software\Google\Chrome\NativeMessagingHosts\dev.choko510.aiagent.chrome_bridge');
+    RegDeleteKeyIncludingSubkeys(HKCU, 'Software\Microsoft\Edge\NativeMessagingHosts\dev.choko510.aiagent.chrome_bridge');
+    RegDeleteKeyIncludingSubkeys(HKCU, 'Software\BraveSoftware\Brave-Browser\NativeMessagingHosts\dev.choko510.aiagent.chrome_bridge');
 
     DataDir := ExpandConstant('{app}\data');
     if DirExists(DataDir) and (not UninstallSilent) then
