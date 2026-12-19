@@ -255,13 +255,15 @@ def _run_embed_provider(
 
     # Avoid double thread-pool / asyncio.run overhead for synchronous local ONNX providers.
     if isinstance(provider, LocalOnnxEmbeddingProvider):
-        executor = provider._get_executor()
-        fut = executor.submit(provider.embed_sync, model_name, text, purpose=purpose)
+        fut: concurrent.futures.Future[tuple[list[float], dict[str, int]]] | None = None
         try:
+            executor = provider._get_executor()
+            fut = executor.submit(provider.embed_sync, model_name, text, purpose=purpose)
             vec, _ = fut.result(timeout=timeout_s)
             return tuple(float(x) for x in vec)
         except (TimeoutError, concurrent.futures.TimeoutError) as exc:
-            fut.cancel()
+            if fut is not None:
+                fut.cancel()
             raise SafeStop("EMBED_TIMEOUT") from exc
         except ProviderError as exc:
             raise SafeStop(f"PROVIDER_{exc.code}") from exc

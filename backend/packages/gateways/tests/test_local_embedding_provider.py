@@ -888,3 +888,15 @@ def test_load_embedding_providers_logs_warning_on_missing_or_invalid_local_dir(
         emb = load_embedding_providers_from_env()
     assert "local" not in emb
     assert any("EMBEDDING_MODEL_DIR_MISSING" in rec.message for rec in caplog.records)
+
+
+def test_run_embed_provider_maps_closed_local_provider_to_safe_stop(tmp_path: Path) -> None:
+    from aiagent_context.models import SafeStop
+    from aiagent_gateways.memory_indexer import _run_embed_provider
+
+    model_dir = _create_model_dir(tmp_path)
+    prov = LocalOnnxEmbeddingProvider(LocalEmbeddingConfig(model_dir=str(model_dir), dimensions=4))
+    prov.close()
+    with pytest.raises(SafeStop) as exc:
+        _run_embed_provider(prov, "m", "hello", "memory_search", deadline_ms=500)
+    assert exc.value.code == "PROVIDER_EMBEDDING_PROVIDER_CLOSED"

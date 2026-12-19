@@ -4289,12 +4289,20 @@ class ModelGateway:
                     "items": items,
                 }
 
+        embed_timeout_s = 3.0
+        if provider_name == "local":
+            raw_local_dl = os.environ.get("AIAGENT_MEMORY_EMBEDDING_LOCAL_DEADLINE_MS", "").strip()
+            if raw_local_dl.isascii() and raw_local_dl.isdigit():
+                embed_timeout_s = max(0.1, min(int(raw_local_dl), 60_000) / 1000.0)
+            elif not getattr(provider, "is_loaded", True):
+                embed_timeout_s = 15.0
+
         embed_sent = False
         try:
             embed_sent = True
             embed_out = await asyncio.wait_for(
                 provider.embed(model_name, query, purpose="memory_search"),
-                timeout=3.0,
+                timeout=embed_timeout_s,
             )
             embed_usage: dict[str, int] = {}
             if isinstance(embed_out, tuple) and len(embed_out) >= 1 and isinstance(embed_out[0], list):
