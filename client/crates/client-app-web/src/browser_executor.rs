@@ -7420,8 +7420,24 @@ pub mod wasm_net {
     /// Executes 3-step attachment upload directly from a `web_sys::File` using streaming
     /// `File.slice()` reads + incremental `StreamingSha256` hashing, server-advertised chunk
     /// sizing, idempotent chunk resume, exponential-backoff retries, and live progress updates.
+    fn is_upload_draft_active(
+        with_ctrl: ControllerAccessor,
+        epoch: u64,
+        expected_ch: &Option<String>,
+        local_id: &str,
+    ) -> bool {
+        let mut active = false;
+        with_ctrl(&mut |c| {
+            active = c.state.session.scope.session_epoch == epoch
+                && &c.state.chat.channel_id == expected_ch
+                && c.state.chat.attachments.iter().any(|d| d.local_id == local_id);
+        });
+        active
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub fn spawn_upload_attachment_file(
+        captured_epoch: u64,
         pending_local_id: String,
         expected_channel_id: Option<String>,
         file_name: String,
@@ -7472,13 +7488,25 @@ pub mod wasm_net {
 
         spawn_local(async move {
             const MAX_ATTEMPTS: u32 = 3;
+            let epoch = captured_epoch;
+            if !is_upload_draft_active(with_ctrl, epoch, &expected_channel_id, &pending_local_id) {
+                if let Some(ref url) = preview_object_url {
+                    revoke_object_urls(std::slice::from_ref(url));
+                }
+                return;
+            }
             let mut csrf = None;
-            let mut epoch = 0u64;
             with_ctrl(&mut |c| {
-                csrf = c.csrf_token_str().map(str::to_owned);
-                epoch = c.state.session.scope.session_epoch;
+                if c.state.session.scope.session_epoch == epoch {
+                    csrf = c.csrf_token_str().map(str::to_owned);
+                }
             });
-            let byte_length = file.size() as u64;
+            let raw_size = file.size();
+            let byte_length = if raw_size.is_finite() && raw_size >= 0.0 {
+                raw_size as u64
+            } else {
+                0
+            };
             if byte_length == 0 {
                 mark_failed(
                     with_ctrl,
@@ -7524,17 +7552,7 @@ pub mod wasm_net {
             };
 
             // Verify draft is still alive and in the same session/channel after hashing.
-            let mut still_active = false;
-            with_ctrl(&mut |c| {
-                still_active = c.state.session.scope.session_epoch == epoch
-                    && c.state.chat.channel_id == expected_channel_id
-                    && c.state
-                        .chat
-                        .attachments
-                        .iter()
-                        .any(|d| d.local_id == pending_local_id);
-            });
-            if !still_active {
+            if !is_upload_draft_active(with_ctrl, epoch, &expected_channel_id, &pending_local_id) {
                 if let Some(ref url) = preview_object_url {
                     revoke_object_urls(std::slice::from_ref(url));
                 }
@@ -7694,10 +7712,28 @@ pub mod wasm_net {
             let mut uploaded_bytes = 0u64;
 
             for idx in 0..total_chunks {
+                if !is_upload_draft_active(with_ctrl, epoch, &expected_channel_id, &pending_local_id) {
+                    if let Some(ref url) = preview_object_url {
+                        revoke_object_urls(std::slice::from_ref(url));
+                    }
+                    return;
+                }
                 let start = idx.saturating_mul(chunk_size_u64);
                 let end = start.saturating_add(chunk_size_u64).min(byte_length);
                 let slice_len = end.saturating_sub(start);
-                let idx_u32 = idx as u32;
+                let Ok(idx_u32) = u32::try_from(idx) else {
+                    mark_failed(
+                        with_ctrl,
+                        patch_ui,
+                        epoch,
+                        &expected_channel_id,
+                        &pending_local_id,
+                        &file_name,
+                        &preview_object_url,
+                        "チャンク数が上限を超えました".to_owned(),
+                    );
+                    return;
+                };
 
                 if init_resp.is_chunk_received(idx_u32, chunk_size) {
                     uploaded_bytes = uploaded_bytes.saturating_add(slice_len);
@@ -7785,6 +7821,17 @@ pub mod wasm_net {
                                 && is_retryable_upload_status(resp.status()) =>
                         {
                             gloo_sleep_ms(300 * attempt as i32).await;
+                            if !is_upload_draft_active(
+                                with_ctrl,
+                                epoch,
+                                &expected_channel_id,
+                                &pending_local_id,
+                            ) {
+                                if let Some(ref url) = preview_object_url {
+                                    revoke_object_urls(std::slice::from_ref(url));
+                                }
+                                return;
+                            }
                         }
                         Ok(resp) => {
                             let st = resp.status();
@@ -7810,6 +7857,17 @@ pub mod wasm_net {
                         }
                         Err(_) if attempt < MAX_ATTEMPTS => {
                             gloo_sleep_ms(300 * attempt as i32).await;
+                            if !is_upload_draft_active(
+                                with_ctrl,
+                                epoch,
+                                &expected_channel_id,
+                                &pending_local_id,
+                            ) {
+                                if let Some(ref url) = preview_object_url {
+                                    revoke_object_urls(std::slice::from_ref(url));
+                                }
+                                return;
+                            }
                         }
                         Err(_) => {
                             if let Some(ref handle) = idem_handle {
@@ -21684,5 +21742,33 @@ mod r11_remediation_tests {
         )
         .expect("meta init");
         assert_eq!(direct_req.body_json, meta_req.body_json);
+
+        let mut ctrl = WebAppController::default();
+        let current_epoch = ctrl.state.session.scope.session_epoch;
+        let cap_dto = MultimodalCapabilitiesDto {
+            enabled: true,
+            upload_limits: Some(client_transport::MultimodalUploadLimitsDto {
+                max_file_bytes: Some(10 * 1024 * 1024),
+                max_task_bytes: Some(40 * 1024 * 1024),
+                max_task_files: Some(4),
+                max_chunk_bytes: Some(256 * 1024),
+                max_request_bytes: Some(64 * 1024 * 1024),
+            }),
+            ..Default::default()
+        };
+        assert!(!apply_multimodal_capabilities_response(
+            &mut ctrl,
+            current_epoch.saturating_add(1),
+            &cap_dto
+        ));
+        assert_eq!(ctrl.pick_policy.max_file_bytes, 20 * 1024 * 1024);
+        assert!(apply_multimodal_capabilities_response(
+            &mut ctrl,
+            current_epoch,
+            &cap_dto
+        ));
+        assert_eq!(ctrl.pick_policy.max_file_bytes, 10 * 1024 * 1024);
+        assert_eq!(ctrl.pick_policy.max_batch_bytes, 40 * 1024 * 1024);
+        assert_eq!(ctrl.pick_policy.max_batch_files, 4);
     }
 }

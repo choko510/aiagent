@@ -702,25 +702,14 @@ impl AttachmentUploadInitResponse {
             .clamp(1, MAX_ATTACHMENT_CHUNK_BYTES)
     }
 
-    /// Returns whether chunk `index` has already been received by the server (for resume).
+    /// Returns whether chunk `index` is explicitly reported as received by the server.
+    ///
+    /// Deliberately does NOT infer completeness from `chunk_count` or `received_bytes` alone,
+    /// because out-of-order chunk uploads can leave gaps (e.g. chunk 1 present while chunk 0
+    /// is missing). When `received_indices` is omitted, callers fall back to idempotent replay.
     #[must_use]
-    pub fn is_chunk_received(&self, index: u32, chunk_size: usize) -> bool {
-        if !self.received_indices.is_empty() {
-            return self.received_indices.contains(&index);
-        }
-        if let Some(count) = self.chunk_count
-            && count > 0
-        {
-            return index < count;
-        }
-        if let Some(received) = self.received_bytes
-            && received > 0
-            && chunk_size > 0
-        {
-            let contiguous = (received / chunk_size as u64) as u32;
-            return index < contiguous;
-        }
-        false
+    pub fn is_chunk_received(&self, index: u32, _chunk_size: usize) -> bool {
+        self.received_indices.contains(&index)
     }
 }
 
@@ -957,8 +946,9 @@ mod hf01_dto_tests {
         assert_eq!(resp.max_chunk_bytes, Some(262_144));
         assert_eq!(resp.effective_chunk_bytes(), 262_144);
         assert_eq!(resp.status.as_deref(), Some("OPEN"));
-        assert!(resp.is_chunk_received(0, 262_144));
-        assert!(resp.is_chunk_received(1, 262_144));
+        // Without explicit receivedIndices, never guess from chunkCount / receivedBytes.
+        assert!(!resp.is_chunk_received(0, 262_144));
+        assert!(!resp.is_chunk_received(1, 262_144));
         assert!(!resp.is_chunk_received(2, 262_144));
 
         let with_indices = r#"{

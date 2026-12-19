@@ -80,7 +80,7 @@ from fastapi import (
 )
 from fastapi.responses import JSONResponse, StreamingResponse
 
-from aiagent_api.asr_chunked_upload import AsrChunkedUploadError, AsrChunkedUploadManager
+from aiagent_api.asr_chunked_upload import ASR_MAX_CHUNKS, AsrChunkedUploadError, AsrChunkedUploadManager
 
 _log = logging.getLogger("aiagent_api.asr_routes")
 
@@ -1153,6 +1153,9 @@ def build_asr_router(
         except Exception:
             if tmp_path is not None:
                 tmp_path.unlink(missing_ok=True)
+                if tmp_path.parent.name.startswith("asrup-"):
+                    with contextlib.suppress(OSError):
+                        tmp_path.parent.rmdir()
             if spooled_bytes > 0:
                 rt.admission.release_spool_bytes(spooled_bytes)
             raise
@@ -1331,6 +1334,12 @@ def build_asr_router(
             raise HTTPException(status_code=400, detail={"error": "INVALID_JSON"}) from exc
         if not isinstance(body, dict):
             raise HTTPException(status_code=400, detail={"error": "INVALID_PAYLOAD"})
+        raw_is_video = body.get("isVideo", False)
+        if not isinstance(raw_is_video, bool):
+            raise HTTPException(
+                status_code=422,
+                detail={"code": "INVALID_IS_VIDEO", "message": "isVideo must be a boolean."},
+            )
         try:
             res = await asyncio.to_thread(
                 chunked_uploads.begin_upload,
@@ -1340,7 +1349,7 @@ def build_asr_router(
                 declared_media_type=str(body.get("declaredMediaType") or "application/octet-stream"),
                 expected_bytes=body.get("byteLength"),
                 sha256=str(body.get("sha256") or ""),
-                is_video=bool(body.get("isVideo", False)),
+                is_video=raw_is_video,
                 idempotency_key=str(body.get("idempotencyKey") or ""),
                 max_input_bytes=rt.config.max_input_bytes,
             )
@@ -1360,6 +1369,11 @@ def build_asr_router(
             raise HTTPException(
                 status_code=503,
                 detail={"code": AsrErrorCode.PROVIDER_UNAVAILABLE.value, "message": "Native ASR is disabled."},
+            )
+        if index < 0 or index >= ASR_MAX_CHUNKS:
+            raise HTTPException(
+                status_code=422,
+                detail={"code": "INVALID_CHUNK_INDEX", "message": "chunk index out of range"},
             )
         tenant_id = str(s.tenant_id)
         user_id = str(s.user_id)
@@ -1544,6 +1558,9 @@ def build_asr_router(
             )
         except Exception:
             tmp_path.unlink(missing_ok=True)
+            if tmp_path.parent.name.startswith("asrup-"):
+                with contextlib.suppress(OSError):
+                    tmp_path.parent.rmdir()
             rt.admission.release_spool_bytes(spooled_bytes)
             raise
         rt.track_async_spool_release(record.job_id, tenant_id, user_id, spooled_bytes)

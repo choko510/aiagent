@@ -183,44 +183,6 @@ def test_multimodal_capabilities_and_configured_chunk_limit(tmp_path: Path, monk
     )
     assert too_big.status_code == 413
     assert too_big.json()["detail"]["maxChunkBytes"] == 128 * 1024
-    return
-
-    cap = client.get("/v1/multimodal/capabilities")
-    assert cap.status_code == 200
-    body = cap.json()
-    assert body["maxFileBytes"] == 20 * 1024 * 1024
-    assert body["maxTaskBytes"] == 80 * 1024 * 1024
-    assert body["maxTaskFiles"] == 10
-    assert body["maxChunkBytes"] == 128 * 1024
-    assert body["uploadLimits"]["maxFileBytes"] == 20 * 1024 * 1024
-    assert body["uploadLimits"]["maxChunkBytes"] == 128 * 1024
-
-    payload = b"a" * (200 * 1024)
-    sha = hashlib.sha256(payload).hexdigest()
-    init = client.post(
-        "/v1/multimodal/uploads",
-        json={
-            "fileName": "sample.txt",
-            "declaredMediaType": "text/plain",
-            "byteLength": len(payload),
-            "sha256": sha,
-            "idempotencyKey": "mmi-chunk-test-1",
-        },
-    )
-    assert init.status_code == 201
-    init_json = init.json()
-    assert init_json["chunkBytes"] == 128 * 1024
-    assert init_json["maxChunkBytes"] == 128 * 1024
-    upload_id = init_json["uploadId"]
-
-    # Oversized chunk (> 128 KiB) rejected with 413
-    too_big = client.put(
-        f"/v1/multimodal/uploads/{upload_id}/chunks/0",
-        content=b"x" * (128 * 1024 + 1),
-        headers={"Content-Type": "application/octet-stream"},
-    )
-    assert too_big.status_code == 413
-    assert too_big.json()["detail"]["maxChunkBytes"] == 128 * 1024
 
 
 def test_asr_chunk_bytes_resolution_bounded_by_max_request_bytes() -> None:
@@ -417,3 +379,133 @@ def test_asr_chunked_upload_expiry_releases_spool(tmp_path: Path) -> None:
     purged = mgr.purge_expired(now=time.time() + 120)
     assert purged == 1
     assert sum(released) == len(payload)
+
+
+def test_asr_chunked_upload_edge_cases_and_session_cap(tmp_path: Path) -> None:
+    from aiagent_api.asr_chunked_upload import AsrChunkedUploadError, AsrChunkedUploadManager
+
+    spool_used = [0]
+
+    def _reserve(n: int) -> None:
+        spool_used[0] += n
+
+    def _release(n: int) -> None:
+        spool_used[0] -= n
+
+    mgr = AsrChunkedUploadManager(
+        base_dir=tmp_path / "spool",
+        max_sessions_per_principal=2,
+        on_reserve_spool=_reserve,
+        on_release_spool=_release,
+        env={"AIAGENT_ASR_UPLOAD_CHUNK_BYTES": str(64 * 1024)},
+    )
+
+    # byteLength=0 rejected
+    with pytest.raises(AsrChunkedUploadError) as exc_zero:
+        mgr.begin_upload(
+            tenant_id="t1",
+            user_id="u1",
+            filename="empty.wav",
+            declared_media_type="audio/wav",
+            expected_bytes=0,
+            sha256=hashlib.sha256(b"").hexdigest(),
+            is_video=False,
+            idempotency_key="idem-zero",
+            max_input_bytes=10 * 1024 * 1024,
+        )
+    assert exc_zero.value.http_status == 422
+
+    # 1-byte upload succeeds and spool returns to 0 after close
+    one_byte = b"x"
+    s1 = mgr.begin_upload(
+        tenant_id="t1",
+        user_id="u1",
+        filename="one.wav",
+        declared_media_type="audio/wav",
+        expected_bytes=1,
+        sha256=hashlib.sha256(one_byte).hexdigest(),
+        is_video=False,
+        idempotency_key="idem-one",
+        max_input_bytes=10 * 1024 * 1024,
+    )
+    mgr.put_chunk(tenant_id="t1", user_id="u1", upload_id=s1["uploadId"], index=0, data=one_byte)
+    done = mgr.complete_upload(tenant_id="t1", user_id="u1", upload_id=s1["uploadId"], suffix=".wav")
+    assert done["state"] == "completed"
+    # Spool should reflect 1x steady state after assembly finishes (2x peak released).
+    assert spool_used[0] == 1
+
+    # Conflicting replay on same chunk index returns 409
+    s2 = mgr.begin_upload(
+        tenant_id="t1",
+        user_id="u1",
+        filename="exact.wav",
+        declared_media_type="audio/wav",
+        expected_bytes=128 * 1024,
+        sha256=hashlib.sha256(b"a" * (64 * 1024) + b"b" * (64 * 1024)).hexdigest(),
+        is_video=False,
+        idempotency_key="idem-exact",
+        max_input_bytes=10 * 1024 * 1024,
+    )
+    # Third active session for same principal exceeds limit (2) -> 429
+    with pytest.raises(AsrChunkedUploadError) as exc_cap:
+        mgr.begin_upload(
+            tenant_id="t1",
+            user_id="u1",
+            filename="third.wav",
+            declared_media_type="audio/wav",
+            expected_bytes=1,
+            sha256=hashlib.sha256(b"z").hexdigest(),
+            is_video=False,
+            idempotency_key="idem-third",
+            max_input_bytes=10 * 1024 * 1024,
+        )
+    assert exc_cap.value.http_status == 429
+
+    chunk0 = b"a" * (64 * 1024)
+    chunk1 = b"b" * (64 * 1024)
+    mgr.put_chunk(tenant_id="t1", user_id="u1", upload_id=s2["uploadId"], index=0, data=chunk0)
+    with pytest.raises(AsrChunkedUploadError) as exc_conflict:
+        mgr.put_chunk(tenant_id="t1", user_id="u1", upload_id=s2["uploadId"], index=0, data=chunk1)
+    assert exc_conflict.value.http_status == 409
+
+    # Non-contiguous chunks (0 and 2) rejected on complete
+    with pytest.raises(AsrChunkedUploadError) as exc_incomp:
+        mgr.put_chunk(tenant_id="t1", user_id="u1", upload_id=s2["uploadId"], index=2, data=chunk1)
+        mgr.complete_upload(tenant_id="t1", user_id="u1", upload_id=s2["uploadId"], suffix=".wav")
+    assert exc_incomp.value.http_status == 409
+
+    mgr.close()
+    assert spool_used[0] == 0
+
+
+def test_asr_routes_reject_invalid_index_and_non_bool_is_video(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("AIAGENT_ASR_UPLOAD_CHUNK_BYTES", str(64 * 1024))
+    cfg = AsrConfig(model_cache_dir=tmp_path, max_input_bytes=10 * 1024 * 1024)
+    provider = _StubAsrProvider(text="ok")
+    reg = AsrProviderRegistry()
+    reg.register(provider)
+    scheduler = AsrInferenceScheduler(provider, config=cfg)
+    container = AsrRuntimeContainer(config=cfg, enabled=True, registry=reg, scheduler=scheduler)
+    scope = _StubScope(tenant_id="tenant-a", user_id="user-1")
+    app = FastAPI()
+    app.include_router(build_asr_router(lambda: scope, container=container))
+    client = TestClient(app)
+
+    bad_video = client.post(
+        "/v1/asr/uploads",
+        json={
+            "fileName": "test.wav",
+            "byteLength": 10,
+            "sha256": hashlib.sha256(b"0" * 10).hexdigest(),
+            "isVideo": "false",
+            "idempotencyKey": "idem-bad-video",
+        },
+    )
+    assert bad_video.status_code == 422
+
+    bad_idx = client.put(
+        "/v1/asr/uploads/asrup-nonexistent/chunks/999999",
+        content=b"abc",
+        headers={"Content-Type": "application/octet-stream"},
+    )
+    assert bad_idx.status_code == 422

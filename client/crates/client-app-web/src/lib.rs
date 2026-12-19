@@ -9308,8 +9308,8 @@ mod wasm_entry {
             let idem = String::new();
             let expected_channel_id = captured_channel_id.clone();
             let file_cloned = file.clone();
-            let _ = captured_epoch;
             wasm_net::spawn_upload_attachment_file(
+                captured_epoch,
                 pending_local_id,
                 expected_channel_id,
                 fname,
