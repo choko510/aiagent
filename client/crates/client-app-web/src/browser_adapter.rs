@@ -25,10 +25,10 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fmt;
 
-/// Default per-file attachment upload limit (25 MiB).
-pub const DEFAULT_MAX_PICK_FILE_BYTES: u64 = 25 * 1024 * 1024;
-/// Default total batch upload limit (100 MiB).
-pub const DEFAULT_MAX_BATCH_BYTES: u64 = 100 * 1024 * 1024;
+/// Default per-file attachment upload limit (20 MiB, matching backend `MmiLimits.max_file_bytes`).
+pub const DEFAULT_MAX_PICK_FILE_BYTES: u64 = 20 * 1024 * 1024;
+/// Default total batch upload limit (80 MiB, matching backend `MmiLimits.max_task_bytes`).
+pub const DEFAULT_MAX_BATCH_BYTES: u64 = 80 * 1024 * 1024;
 /// Default maximum files per picker/drag-drop batch.
 pub const DEFAULT_MAX_BATCH_FILES: usize = 10;
 /// Maximum clipboard payload size (1 MiB).
@@ -578,6 +578,33 @@ impl Default for AttachmentPickPolicy {
     }
 }
 
+impl AttachmentPickPolicy {
+    /// Updates policy limits from server-advertised `/v1/multimodal/capabilities` values,
+    /// ignoring zero/unset fields so defaults remain intact on partial responses.
+    pub fn apply_server_limits(
+        &mut self,
+        max_file_bytes: Option<u64>,
+        max_batch_bytes: Option<u64>,
+        max_batch_files: Option<usize>,
+    ) {
+        if let Some(v) = max_file_bytes
+            && v > 0
+        {
+            self.max_file_bytes = v;
+        }
+        if let Some(v) = max_batch_bytes
+            && v > 0
+        {
+            self.max_batch_bytes = v;
+        }
+        if let Some(v) = max_batch_files
+            && v > 0
+        {
+            self.max_batch_files = v;
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PickedFileCandidate {
     pub file_name: String,
@@ -1083,5 +1110,24 @@ mod tests {
         assert_eq!(adapter.state.after_cursor(), Some("cur_live_002"));
         adapter.seed_cursor_if_empty("cur_stale_000");
         assert_eq!(adapter.state.after_cursor(), Some("cur_live_002"));
+    }
+
+    #[test]
+    fn attachment_pick_policy_defaults_match_backend_and_apply_server_limits() {
+        let mut policy = AttachmentPickPolicy::default();
+        assert_eq!(policy.max_file_bytes, 20 * 1024 * 1024);
+        assert_eq!(policy.max_batch_bytes, 80 * 1024 * 1024);
+        assert_eq!(policy.max_batch_files, 10);
+
+        policy.apply_server_limits(Some(12 * 1024 * 1024), Some(48 * 1024 * 1024), Some(5));
+        assert_eq!(policy.max_file_bytes, 12 * 1024 * 1024);
+        assert_eq!(policy.max_batch_bytes, 48 * 1024 * 1024);
+        assert_eq!(policy.max_batch_files, 5);
+
+        // Zero / None values are ignored.
+        policy.apply_server_limits(Some(0), None, Some(0));
+        assert_eq!(policy.max_file_bytes, 12 * 1024 * 1024);
+        assert_eq!(policy.max_batch_bytes, 48 * 1024 * 1024);
+        assert_eq!(policy.max_batch_files, 5);
     }
 }

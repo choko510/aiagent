@@ -22,6 +22,7 @@ from aiagent_core.capability_gate import (
     evaluate_capability,
     require_capability,
 )
+from aiagent_core.config import max_request_body_bytes
 from aiagent_core.evidence import CanonicalEvidenceStore
 from aiagent_core.privacy_storage import is_ephemeral_temp_path, resolve_privacy_storage_root
 from aiagent_core.resources import ResourceExhaustedError, ResourceGovernor
@@ -366,7 +367,7 @@ def build_router(
                     blobs=blobs,
                     executor=chosen,
                     limits=limits,
-                    config=ServiceConfig(),
+                    config=ServiceConfig.from_env(),
                     isolation_note=note,
                     evidence_store=CanonicalEvidenceStore(
                         db=db,
@@ -421,6 +422,21 @@ def build_router(
 
     _unsupported_formats = ["html", "doc", "xls", "ppt", "docm", "xlsm", "pptm", "svg", "zip", "rtf"]
 
+    def _upload_limits_fields(limits: MmiLimits, chunk_bytes: int) -> dict[str, Any]:
+        eff_chunk = min(max(chunk_bytes, 1), 1 << 20)
+        req_max = max_request_body_bytes()
+        upload_limits = {
+            "maxFileBytes": limits.max_file_bytes,
+            "maxTaskBytes": limits.max_task_bytes,
+            "maxTaskFiles": limits.max_task_files,
+            "maxChunkBytes": eff_chunk,
+            "maxRequestBytes": req_max,
+        }
+        return {
+            **upload_limits,
+            "uploadLimits": upload_limits,
+        }
+
     @router.get("/capabilities")
     async def capabilities(_p: P) -> JSONResponse:
         decision = evaluate_capability(
@@ -445,6 +461,7 @@ def build_router(
                         "formulaEvaluationPolicy": "unknown_unless_independently_evaluated",
                         "resourceGoverned": resource_governor is not None,
                         "capabilityGate": decision.to_dict(),
+                        **_upload_limits_fields(MmiLimits(), ServiceConfig.from_env().chunk_bytes),
                         "note": "isolated ASR worker RPC (audio/video only)",
                     }
                 )
@@ -477,6 +494,7 @@ def build_router(
                         "formulaEvaluationPolicy": "unknown_unless_independently_evaluated",
                         "resourceGoverned": resource_governor is not None,
                         "capabilityGate": decision.to_dict(),
+                        **_upload_limits_fields(MmiLimits(), ServiceConfig.from_env().chunk_bytes),
                         "note": "attested isolated parser sandbox active in production",
                     }
                 )
@@ -493,6 +511,7 @@ def build_router(
                     "formulaEvaluationPolicy": "unknown_unless_independently_evaluated",
                     "resourceGoverned": resource_governor is not None,
                     "capabilityGate": decision.to_dict(),
+                    **_upload_limits_fields(MmiLimits(), ServiceConfig.from_env().chunk_bytes),
                     "note": "production multimodal admission is disabled until an attested isolated worker exists",
                 }
             )
@@ -522,6 +541,7 @@ def build_router(
                 "formulaEvaluationPolicy": "unknown_unless_independently_evaluated",
                 "resourceGoverned": resource_governor is not None,
                 "capabilityGate": decision.to_dict(),
+                **_upload_limits_fields(service.limits, service.config.chunk_bytes),
                 "note": service.isolation_note,
             }
         )
@@ -560,16 +580,17 @@ def build_router(
     ) -> JSONResponse:
         if index < 0 or index > 65535:
             raise HTTPException(422, detail={"error": "INVALID_CHUNK_INDEX"})
+        service = get_service()
+        max_chunk_bytes = min(max(service.config.chunk_bytes, 1), 1 << 20)
         total = 0
         parts: list[bytes] = []
         async for part in request.stream():
             total += len(part)
-            if total > (1 << 20):
-                raise HTTPException(413, detail={"error": "MAX_INPUT"})
+            if total > max_chunk_bytes:
+                raise HTTPException(413, detail={"error": "MAX_INPUT", "maxChunkBytes": max_chunk_bytes})
             parts.append(part)
         if not parts:
             raise HTTPException(422, detail={"error": "EMPTY_CHUNK"})
-        service = get_service()
         try:
             result = await asyncio.to_thread(service.put_chunk, p, upload_id, index, b"".join(parts), x_chunk_sha256)
         except MmiError as exc:
