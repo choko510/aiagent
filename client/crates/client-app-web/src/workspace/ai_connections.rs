@@ -684,10 +684,8 @@ pub fn render_local_embedding_models_card_html(ws: &ProductWorkspaceState) -> St
     };
     let active_label = if emb.explicit_model_dir_configured {
         "手動ディレクトリ指定 (AIAGENT_MEMORY_EMBEDDING_MODEL_DIR)"
-    } else if let Some(mid) = emb.active_model_id.as_deref() {
-        mid
     } else {
-        "未導入"
+        emb.active_model_id.as_deref().unwrap_or("未導入")
     };
     let (offline_badge, offline_tone) = if emb.offline_mode {
         ("オフライン強制", "warn")
