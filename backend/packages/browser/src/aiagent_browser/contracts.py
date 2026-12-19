@@ -525,6 +525,8 @@ class BrowserNetworkPolicy:
     allow_http: bool = False
     allow_private_addrs: frozenset[str] = frozenset()
     allow_subresources: bool = False
+    block_heavy_resources: bool = False
+    blocked_resource_types: frozenset[str] = frozenset()
     max_download_bytes: int = 2 * 1024 * 1024
 
     def __post_init__(self) -> None:

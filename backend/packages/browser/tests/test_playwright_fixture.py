@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import asyncio
 import os
 import stat
+import sys
+import types
 from pathlib import Path
 from typing import Any
 
@@ -101,6 +104,9 @@ async def test_worker_passes_hardened_camoufox_launch_kwargs_and_cleans_up_on_er
         assert kw["telemetry"] is False
         assert kw["geoip"] is False
         assert kw["window"] == (1280, 720)
+        assert kw["block_webrtc"] is True
+        assert kw["firefox_user_prefs"]["browser.cache.disk.enable"] is False
+        assert kw["firefox_user_prefs"]["browser.sessionhistory.max_total_viewers"] == 0
         assert kw["proxy"] == {"server": "http://127.0.0.1:8080"}
         assert "MOZ_DISABLE_CONTENT_SANDBOX" not in kw["env"]
     finally:
@@ -194,3 +200,262 @@ async def test_camoufox_strict_click_submit_and_ambiguity_guards():
         assert await worker.click("session-action", BrowserTarget("test_id", "go")) == "NEEDS_LOGIN"
     finally:
         await worker.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_parallel_sessions_do_not_serialize_on_slow_navigation(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Two sessions must enter page.goto concurrently without blocking each other on a global lock."""
+    from aiagent_browser.contracts import BrowserNetworkPolicy
+
+    fake_bin = tmp_path / "camoucat-bin"
+    fake_bin.write_text("#!/bin/sh\n", encoding="utf-8")
+    fake_bin.chmod(0o755)
+
+    entered: set[str] = set()
+    both_entered = asyncio.Event()
+
+    class _FakeResp:
+        status = 200
+
+        def __init__(self) -> None:
+            self.headers: dict[str, str] = {}
+
+    class _FakeLocator:
+        async def count(self) -> int:
+            return 0
+
+    class _FakePage:
+        def __init__(self) -> None:
+            self.url = "about:blank"
+
+        def is_closed(self) -> bool:
+            return False
+
+        def locator(self, _sel: str) -> _FakeLocator:
+            return _FakeLocator()
+
+        async def goto(self, url: str, **_kwargs: Any) -> _FakeResp:
+            self.url = url
+            entered.add(url)
+            if len(entered) >= 2:
+                both_entered.set()
+            # Would deadlock if worker serialized sessions under a single global lock.
+            await asyncio.wait_for(both_entered.wait(), timeout=2.0)
+            return _FakeResp()
+
+    class _FakeContext:
+        async def route(self, _pattern: str, _handler: Any) -> None:
+            return None
+
+        async def unroute(self, _pattern: str) -> None:
+            return None
+
+        async def new_page(self) -> _FakePage:
+            return _FakePage()
+
+        async def close(self) -> None:
+            return None
+
+    class _FakeBrowser:
+        def __init__(self) -> None:
+            self.connected = True
+
+        def is_connected(self) -> bool:
+            return self.connected
+
+        async def new_context(self, **_kwargs: Any) -> _FakeContext:
+            return _FakeContext()
+
+        async def close(self) -> None:
+            self.connected = False
+
+    class _FakePlaywright:
+        async def stop(self) -> None:
+            return None
+
+    class _FakePlaywrightStarter:
+        async def start(self) -> _FakePlaywright:
+            return _FakePlaywright()
+
+    async def fake_async_new_browser(_pw: Any, **_kwargs: Any) -> _FakeBrowser:
+        return _FakeBrowser()
+
+    monkeypatch.setattr("playwright.async_api.async_playwright", _FakePlaywrightStarter)
+    fake_camoucat = types.ModuleType("camoucat")
+    fake_async_api = types.ModuleType("camoucat.async_api")
+    fake_async_api.AsyncNewBrowser = fake_async_new_browser  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "camoucat", fake_camoucat)
+    monkeypatch.setitem(sys.modules, "camoucat.async_api", fake_async_api)
+
+    policy = BrowserNetworkPolicy(allowed_hosts=frozenset({"example.com"}), allow_https=True)
+    worker = PlaywrightBrowserWorker(executable_path=str(fake_bin), idle_grace_s=0.0)
+    try:
+        await asyncio.gather(
+            worker.start("s1", network_policy=policy),
+            worker.start("s2", network_policy=policy),
+        )
+        r1, r2 = await asyncio.gather(
+            worker.navigate_live("s1", "https://example.com/a"),
+            worker.navigate_live("s2", "https://example.com/b"),
+        )
+        assert r1 == "OK"
+        assert r2 == "OK"
+        assert both_entered.is_set()
+    finally:
+        await worker.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_warm_idle_grace_and_periodic_recycle(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """Browser stays warm during idle_grace_s, shuts down after grace, and recycles after N sessions."""
+    fake_bin = tmp_path / "camoucat-bin"
+    fake_bin.write_text("#!/bin/sh\n", encoding="utf-8")
+    fake_bin.chmod(0o755)
+
+    launches = 0
+    closes = 0
+
+    class _FakePage:
+        def is_closed(self) -> bool:
+            return False
+
+    class _FakeContext:
+        async def route(self, _pattern: str, _handler: Any) -> None:
+            return None
+
+        async def unroute(self, _pattern: str) -> None:
+            return None
+
+        async def new_page(self) -> _FakePage:
+            return _FakePage()
+
+        async def close(self) -> None:
+            return None
+
+    class _FakeBrowser:
+        def __init__(self) -> None:
+            self.connected = True
+
+        def is_connected(self) -> bool:
+            return self.connected
+
+        async def new_context(self, **_kwargs: Any) -> _FakeContext:
+            return _FakeContext()
+
+        async def close(self) -> None:
+            nonlocal closes
+            if self.connected:
+                self.connected = False
+                closes += 1
+
+    class _FakePlaywright:
+        async def stop(self) -> None:
+            return None
+
+    class _FakePlaywrightStarter:
+        async def start(self) -> _FakePlaywright:
+            return _FakePlaywright()
+
+    async def fake_async_new_browser(_pw: Any, **_kwargs: Any) -> _FakeBrowser:
+        nonlocal launches
+        launches += 1
+        return _FakeBrowser()
+
+    monkeypatch.setattr("playwright.async_api.async_playwright", _FakePlaywrightStarter)
+    fake_camoucat = types.ModuleType("camoucat")
+    fake_async_api = types.ModuleType("camoucat.async_api")
+    fake_async_api.AsyncNewBrowser = fake_async_new_browser  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "camoucat", fake_camoucat)
+    monkeypatch.setitem(sys.modules, "camoucat.async_api", fake_async_api)
+
+    worker = PlaywrightBrowserWorker(
+        executable_path=str(fake_bin),
+        idle_grace_s=60.0,
+        recycle_after_sessions=2,
+    )
+    try:
+        # 1) Session 1 closes -> browser stays warm during grace window.
+        await worker.start("s1")
+        await worker.close("s1")
+        assert launches == 1
+        assert closes == 0
+        assert worker.lifecycle_status()["browserProcessRunning"] is True
+
+        # 2) Session 2 reuses the warm browser, and closing it hits recycle_after_sessions=2 -> recycles immediately.
+        await worker.start("s2")
+        assert launches == 1
+        await worker.close("s2")
+        assert closes == 1
+        assert worker.lifecycle_status()["browserProcessRunning"] is False
+
+        # 3) Fresh launch stays warm until idle_grace_s elapses in reap_idle_sessions.
+        await worker.start("s3")
+        await worker.close("s3")
+        assert launches == 2
+        assert closes == 1
+        assert worker._idle_since is not None
+        idle_t0 = worker._idle_since
+        await worker.reap_idle_sessions(now=idle_t0 + 30.0)
+        assert closes == 1
+        await worker.reap_idle_sessions(now=idle_t0 + 61.0)
+        assert closes == 2
+    finally:
+        await worker.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_heavy_resource_blocking_aborts_image_media_font() -> None:
+    """block_heavy_resources=True aborts image/media/font while allowing script/xhr subresources."""
+    from aiagent_browser.contracts import BrowserNetworkPolicy
+
+    registered_handler: list[Any] = []
+
+    class _FakeContext:
+        async def unroute(self, _pattern: str) -> None:
+            return None
+
+        async def route(self, _pattern: str, handler: Any) -> None:
+            registered_handler.append(handler)
+
+    class _FakeReq:
+        def __init__(self, url: str, resource_type: str) -> None:
+            self.url = url
+            self.resource_type = resource_type
+
+    class _FakeRoute:
+        def __init__(self, url: str, resource_type: str) -> None:
+            self.request = _FakeReq(url, resource_type)
+            self.aborted: str | None = None
+            self.continued = False
+
+        async def abort(self, reason: str) -> None:
+            self.aborted = reason
+
+        async def continue_(self) -> None:
+            self.continued = True
+
+    worker = PlaywrightBrowserWorker()
+    policy = BrowserNetworkPolicy(
+        allowed_hosts=frozenset({"example.com"}),
+        allow_https=True,
+        allow_subresources=True,
+        js_policy="session",
+        block_heavy_resources=True,
+    )
+    blocked: list[tuple[str, str]] = []
+    await worker._install_egress_filter(_FakeContext(), policy, blocked)  # type: ignore[arg-type]
+    handler = registered_handler[0]
+
+    for rtype in ("image", "media", "font"):
+        r = _FakeRoute(f"https://example.com/asset.{rtype}", rtype)
+        await handler(r)
+        assert r.aborted == "blockedbyclient"
+        assert r.continued is False
+
+    for rtype in ("script", "xhr", "stylesheet"):
+        r = _FakeRoute(f"https://example.com/app.{rtype}", rtype)
+        await handler(r)
+        assert r.aborted is None
+        assert r.continued is True
