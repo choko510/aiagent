@@ -342,7 +342,7 @@ services:
       AIAGENT_BRAVE_SEARCH_API_KEY: ${AIAGENT_BRAVE_SEARCH_API_KEY:-}
       AIAGENT_BRAVE_SEARCH_API_KEY_FILE: ${AIAGENT_BRAVE_SEARCH_API_KEY_FILE:-}
       AIAGENT_SEARCH_TIMEOUT_SECONDS: ${AIAGENT_SEARCH_TIMEOUT_SECONDS:-15}
-    shm_size: ${AIAGENT_BROWSER_SHM_SIZE:-512m}
+    shm_size: ${AIAGENT_BROWSER_SHM_SIZE:-128m}
     command: ["python", "-m", "aiagent_gateways.servers", "tool"]
     deploy: {resources: {limits: {cpus: "0.75", memory: 384m, pids: 256}}}
 

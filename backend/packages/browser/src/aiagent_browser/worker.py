@@ -99,6 +99,9 @@ class _PrivatePage:
     network_policy: BrowserNetworkPolicy = field(default_factory=BrowserNetworkPolicy)
     download_dir: Path | None = None
     blocked_requests: list[tuple[str, str]] = field(default_factory=list)
+    blocked_heavy_counts: dict[str, int] = field(default_factory=dict)
+    egress_block_seq: list[int] = field(default_factory=lambda: [0])
+    egress_doc_block_seq: list[int] = field(default_factory=lambda: [0])
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
 
 
@@ -380,11 +383,13 @@ class PlaywrightBrowserWorker:
         self._playwright: Playwright | None = None
         self._browser: Browser | None = None
         self._pages: dict[str, _PrivatePage] = {}
-        self._starting_sessions: set[str] = set()
+        self._starting_sessions: dict[str, object] = {}
+        self._restore_locks: dict[str, asyncio.Lock] = {}
         self._session_scopes: dict[str, tuple[str, str, str]] = {}
         self._browser_lock = asyncio.Lock()
         self._executable_path = executable_path
         self._cached_executable_path: str | None = None
+        self._cached_executable_env_key: tuple[str | None, ...] | None = None
         env_proxy = os.environ.get("AIAGENT_EGRESS_PROXY", "").strip()
         self._proxy = proxy if proxy is not None else (env_proxy or None)
         self._lifecycle = (
@@ -410,6 +415,7 @@ class PlaywrightBrowserWorker:
         self._block_webrtc = block_webrtc
         self._idle_since: float | None = None
         self._sessions_served_since_launch: int = 0
+        self._browser_launch_gen: int = 0
         self._reaper_task: asyncio.Task[None] | None = None
 
     @contextlib.asynccontextmanager
@@ -424,11 +430,19 @@ class PlaywrightBrowserWorker:
             yield obj
 
     def _resolve_executable_cached(self) -> str | None:
+        env_key: tuple[str | None, ...] = (
+            self._executable_path,
+            os.environ.get("AIAGENT_CAMOUFOX_EXECUTABLE", "").strip(),
+            os.environ.get("CAMOUCAT_EXECUTABLE_PATH", "").strip(),
+            os.environ.get("CAMOUFOX_EXECUTABLE_PATH", "").strip(),
+            os.environ.get("CAMOUCAT_INSTALL_ROOT", "").strip(),
+        )
         cached = self._cached_executable_path
-        if cached and _is_executable_file(Path(cached)):
+        if cached and self._cached_executable_env_key == env_key and _is_executable_file(Path(cached)):
             return cached
         resolved = _resolve_camoufox_executable(self._executable_path)
         self._cached_executable_path = resolved
+        self._cached_executable_env_key = env_key if resolved is not None else None
         return resolved
 
     async def _browser_or_start(self) -> Browser:
@@ -461,53 +475,76 @@ class PlaywrightBrowserWorker:
                 launch_kwargs["proxy"] = {"server": self._proxy}
             browser = await AsyncNewBrowser(self._playwright, **launch_kwargs)
             self._browser = cast("Browser", browser)
+            self._browser_launch_gen += 1
             self._sessions_served_since_launch = 0
             self._idle_since = None
         except Exception as exc:
+            self._cached_executable_path = None
+            self._cached_executable_env_key = None
             await self._shutdown_browser()
             raise BrowserError("BROWSER_START_BLOCKED") from exc
         return self._browser
 
     @staticmethod
-    def _record_blocked(blocked: list[tuple[str, str]], reason: str, resource_type: str) -> None:
+    def _record_blocked(
+        blocked: list[tuple[str, str]],
+        reason: str,
+        resource_type: str,
+        *,
+        block_seq: list[int] | None = None,
+        doc_seq: list[int] | None = None,
+    ) -> None:
         if len(blocked) >= 128:
             blocked.pop(0)
         blocked.append((reason, resource_type))
+        if block_seq is not None:
+            block_seq[0] += 1
+        if doc_seq is not None and resource_type == "document":
+            doc_seq[0] += 1
 
     async def _install_egress_filter(
         self,
         context: BrowserContext,
         policy: BrowserNetworkPolicy,
         blocked: list[tuple[str, str]],
+        *,
+        heavy_counts: dict[str, int] | None = None,
+        block_seq: list[int] | None = None,
+        doc_seq: list[int] | None = None,
     ) -> None:
         """Install Sentinel/Egress-aware request filter on the BrowserContext (R5)."""
-        extra_blocked = (_HEAVY_RESOURCE_TYPES if policy.block_heavy_resources else frozenset()) | (
-            policy.blocked_resource_types
-        )
+        extra_blocked = (
+            (_HEAVY_RESOURCE_TYPES if policy.block_heavy_resources else frozenset())
+            | frozenset(t.strip().lower() for t in policy.blocked_resource_types if isinstance(t, str) and t.strip())
+        ) - {"document"}
 
         async def _egress_route(route: Route) -> None:
             req = route.request
             res_type = str(req.resource_type or "other").lower()
             url = str(req.url or "")
             if res_type in _DISALLOWED_RESOURCE_TYPES:
-                self._record_blocked(blocked, f"disallowed_resource:{res_type}", res_type)
-                await route.abort("blockedbyclient")
-                return
-            if res_type in extra_blocked:
-                self._record_blocked(blocked, f"blocked_resource:{res_type}", res_type)
+                self._record_blocked(
+                    blocked, f"disallowed_resource:{res_type}", res_type, block_seq=block_seq, doc_seq=doc_seq
+                )
                 await route.abort("blockedbyclient")
                 return
             allowed, reason = policy.is_url_allowed(url)
             if not allowed:
-                self._record_blocked(blocked, reason, res_type)
+                self._record_blocked(blocked, reason, res_type, block_seq=block_seq, doc_seq=doc_seq)
                 await route.abort("blockedbyclient")
                 return
             if res_type == "script" and not policy.is_js_allowed_for_url(url):
-                self._record_blocked(blocked, "js_policy_denied", res_type)
+                self._record_blocked(blocked, "js_policy_denied", res_type, block_seq=block_seq, doc_seq=doc_seq)
                 await route.abort("blockedbyclient")
                 return
             if res_type != "document" and not policy.allow_subresources:
-                self._record_blocked(blocked, "subresource_denied", res_type)
+                self._record_blocked(blocked, "subresource_denied", res_type, block_seq=block_seq, doc_seq=doc_seq)
+                await route.abort("blockedbyclient")
+                return
+            if res_type in extra_blocked:
+                # Performance optimization only: do not pollute security egress audit log.
+                if heavy_counts is not None:
+                    heavy_counts[res_type] = heavy_counts.get(res_type, 0) + 1
                 await route.abort("blockedbyclient")
                 return
             if res_type == "document":
@@ -523,7 +560,9 @@ class PlaywrightBrowserWorker:
                         next_url = urljoin(url, loc)
                         next_ok, next_reason = policy.is_url_allowed(next_url)
                         if not next_ok:
-                            self._record_blocked(blocked, f"redirect:{next_reason}", res_type)
+                            self._record_blocked(
+                                blocked, f"redirect:{next_reason}", res_type, block_seq=block_seq, doc_seq=doc_seq
+                            )
                             await route.fulfill(
                                 status=403,
                                 body="EGRESS_DENIED",
@@ -553,6 +592,7 @@ class PlaywrightBrowserWorker:
     ) -> None:
         policy = network_policy if network_policy is not None else BrowserNetworkPolicy()
         effective_js = bool(allow_js or policy.js_policy != "deny")
+        start_token = object()
         async with self._browser_lock:
             if session_id in self._pages or session_id in self._starting_sessions:
                 raise BrowserError("DUPLICATE_SESSION")
@@ -574,10 +614,13 @@ class PlaywrightBrowserWorker:
                 await self._maybe_handle_idle_locked()
                 raise
             self._idle_since = None
-            self._starting_sessions.add(session_id)
+            self._starting_sessions[session_id] = start_token
 
         context: BrowserContext | None = None
         blocked: list[tuple[str, str]] = []
+        heavy_counts: dict[str, int] = {}
+        block_seq: list[int] = [0]
+        doc_seq: list[int] = [0]
         try:
             ctx_kwargs: dict[str, Any] = {
                 "java_script_enabled": effective_js,
@@ -589,39 +632,65 @@ class PlaywrightBrowserWorker:
             if storage_state is not None:
                 ctx_kwargs["storage_state"] = storage_state
             context = await browser.new_context(**ctx_kwargs)
-            await self._install_egress_filter(context, policy, blocked)
+            await self._install_egress_filter(
+                context,
+                policy,
+                blocked,
+                heavy_counts=heavy_counts,
+                block_seq=block_seq,
+                doc_seq=doc_seq,
+            )
             page = await context.new_page()
-        except Exception as exc:
+        except BaseException as exc:
             if context is not None:
-                try:
-                    await context.close()
-                except Exception:
-                    pass
-            async with self._browser_lock:
-                self._starting_sessions.discard(session_id)
-                self._lifecycle.close_session(session_id)
-                await self._maybe_handle_idle_locked()
-            raise BrowserError("BROWSER_START_BLOCKED") from exc
-
-        async with self._browser_lock:
-            self._starting_sessions.discard(session_id)
-            if self._browser is not browser or not browser.is_connected():
-                self._lifecycle.close_session(session_id)
                 with contextlib.suppress(Exception):
                     await context.close()
-                raise BrowserError("BROWSER_CRASHED")
-            first_tab = _PrivateTab(tab_id="tab-1", page=page)
-            self._pages[session_id] = _PrivatePage(
-                context=context,
-                page=page,
-                tabs={"tab-1": first_tab},
-                active_tab_id="tab-1",
-                next_tab_seq=2,
-                network_policy=policy,
-                blocked_requests=blocked,
-            )
-            self._session_scopes[session_id] = (tenant_id, user_id, task_id)
-            self._sessions_served_since_launch += 1
+
+            async def _rollback_start() -> None:
+                async with self._browser_lock:
+                    if self._starting_sessions.get(session_id) is start_token:
+                        self._starting_sessions.pop(session_id, None)
+                        self._lifecycle.close_session(session_id)
+                        await self._maybe_handle_idle_locked()
+
+            with contextlib.suppress(BaseException):
+                await asyncio.shield(_rollback_start())
+            if isinstance(exc, Exception):
+                raise BrowserError("BROWSER_START_BLOCKED") from exc
+            raise
+
+        aborted = False
+        async with self._browser_lock:
+            token_valid = self._starting_sessions.get(session_id) is start_token
+            browser_valid = self._browser is browser and browser.is_connected()
+            if not token_valid or not browser_valid:
+                if token_valid:
+                    self._starting_sessions.pop(session_id, None)
+                    self._lifecycle.close_session(session_id)
+                    await self._maybe_handle_idle_locked()
+                aborted = True
+            else:
+                self._starting_sessions.pop(session_id, None)
+                first_tab = _PrivateTab(tab_id="tab-1", page=page)
+                self._pages[session_id] = _PrivatePage(
+                    context=context,
+                    page=page,
+                    tabs={"tab-1": first_tab},
+                    active_tab_id="tab-1",
+                    next_tab_seq=2,
+                    network_policy=policy,
+                    blocked_requests=blocked,
+                    blocked_heavy_counts=heavy_counts,
+                    egress_block_seq=block_seq,
+                    egress_doc_block_seq=doc_seq,
+                )
+                self._session_scopes[session_id] = (tenant_id, user_id, task_id)
+                self._sessions_served_since_launch += 1
+
+        if aborted:
+            with contextlib.suppress(Exception):
+                await context.close()
+            raise BrowserError("BROWSER_CRASHED")
 
     def blocked_requests_for(self, session_id: str) -> tuple[tuple[str, str], ...]:
         """Return bounded audit log of blocked egress requests `(reason, resource_type)`."""
@@ -742,7 +811,14 @@ class PlaywrightBrowserWorker:
                                 await page.goto("about:blank", wait_until="domcontentloaded", timeout=3_000)
                             await page.set_content(html, wait_until="domcontentloaded", timeout=10_000)
                     finally:
-                        await self._install_egress_filter(obj.context, obj.network_policy, obj.blocked_requests)
+                        await self._install_egress_filter(
+                            obj.context,
+                            obj.network_policy,
+                            obj.blocked_requests,
+                            heavy_counts=obj.blocked_heavy_counts,
+                            block_seq=obj.egress_block_seq,
+                            doc_seq=obj.egress_doc_block_seq,
+                        )
                     tab.logical_url = origin_url
                 else:
                     await page.set_content(html, wait_until="domcontentloaded", timeout=10_000)
@@ -776,7 +852,8 @@ class PlaywrightBrowserWorker:
             if not allowed:
                 self._record_blocked(obj.blocked_requests, reason, "document")
                 raise BrowserError("EGRESS_DENIED")
-            blocked_before = len(obj.blocked_requests)
+            block_seq_before = obj.egress_block_seq[0]
+            doc_seq_before = obj.egress_doc_block_seq[0]
             try:
                 tab = self._tab(session_id, tab_id)
                 page = tab.page
@@ -801,13 +878,13 @@ class PlaywrightBrowserWorker:
             except BrowserError:
                 raise
             except Exception as exc:
-                new_blocked = obj.blocked_requests[blocked_before:]
-                doc_blocked = any(res_type == "document" for _, res_type in new_blocked)
+                doc_blocked = obj.egress_doc_block_seq[0] > doc_seq_before
+                egress_blocked = obj.egress_block_seq[0] > block_seq_before
                 err_msg = str(exc)
                 if (
                     doc_blocked
                     or "ERR_BLOCKED_BY_CLIENT" in err_msg
-                    or (new_blocked and ("NS_ERROR_ABORT" in err_msg or "NS_ERROR_FAILURE" in err_msg))
+                    or (egress_blocked and ("NS_ERROR_ABORT" in err_msg or "NS_ERROR_FAILURE" in err_msg))
                 ):
                     with contextlib.suppress(Exception):
                         await page.goto("about:blank", wait_until="domcontentloaded", timeout=2000)
@@ -1630,24 +1707,26 @@ class PlaywrightBrowserWorker:
         allow_js: bool = False,
         network_policy: BrowserNetworkPolicy | None = None,
     ) -> None:
-        async with self._browser_lock:
-            tenant_id, user_id, task_id = self._session_scopes.get(session_id, ("default", "default", "default"))
-            prev_obj = self._pages.get(session_id)
-            effective_policy = (
-                network_policy
-                if network_policy is not None
-                else (prev_obj.network_policy if prev_obj is not None else None)
+        restore_lock = self._restore_locks.setdefault(session_id, asyncio.Lock())
+        async with restore_lock:
+            async with self._browser_lock:
+                tenant_id, user_id, task_id = self._session_scopes.get(session_id, ("default", "default", "default"))
+                prev_obj = self._pages.get(session_id)
+                effective_policy = (
+                    network_policy
+                    if network_policy is not None
+                    else (prev_obj.network_policy if prev_obj is not None else None)
+                )
+            await self._close_session(session_id, shutdown_if_idle=False)
+            await self.start(
+                session_id,
+                storage_state=storage_state,
+                allow_js=allow_js,
+                network_policy=effective_policy,
+                tenant_id=tenant_id,
+                user_id=user_id,
+                task_id=task_id,
             )
-        await self._close_session(session_id, shutdown_if_idle=False)
-        await self.start(
-            session_id,
-            storage_state=storage_state,
-            allow_js=allow_js,
-            network_policy=effective_policy,
-            tenant_id=tenant_id,
-            user_id=user_id,
-            task_id=task_id,
-        )
 
     async def observe(self, session_id: str, *, tab_id: str | None = None) -> str:
         async with self._session_guard(session_id):
@@ -1897,7 +1976,8 @@ class PlaywrightBrowserWorker:
         needs_recycle = (
             self._recycle_after_sessions > 0 and self._sessions_served_since_launch >= self._recycle_after_sessions
         )
-        if force_shutdown or needs_recycle or self._idle_grace_s <= 0.0:
+        browser_dead = self._browser is not None and not self._browser.is_connected()
+        if force_shutdown or needs_recycle or browser_dead or self._idle_grace_s <= 0.0:
             await self._shutdown_browser()
             return
         if self._idle_since is None:
@@ -1916,7 +1996,12 @@ class PlaywrightBrowserWorker:
     async def reap_idle_sessions(self, *, now: float | None = None) -> list[str]:
         """Reap idle sessions past AIAGENT_BROWSER_IDLE_TIMEOUT_S and shut down browser past grace."""
         popped: list[_PrivatePage] = []
+        ts = time.monotonic() if now is None else now
         async with self._browser_lock:
+            launch_gen = self._browser_launch_gen
+            served_before = self._sessions_served_since_launch
+            for starting_sid in self._starting_sessions:
+                self._lifecycle.touch(starting_sid, now=ts)
             reaped = self._lifecycle.reap_idle(now=now)
             for session_id in reaped:
                 self._session_scopes.pop(session_id, None)
@@ -1926,8 +2011,11 @@ class PlaywrightBrowserWorker:
         for obj in popped:
             await self._dispose_page_obj(obj)
         async with self._browser_lock:
+            same_generation = (
+                self._browser_launch_gen == launch_gen and self._sessions_served_since_launch == served_before
+            )
             await self._maybe_handle_idle_locked(
-                force_shutdown=bool(reaped) and self._auto_shutdown_when_idle,
+                force_shutdown=bool(reaped) and same_generation and self._auto_shutdown_when_idle,
                 now=now,
             )
         return reaped
@@ -1961,9 +2049,13 @@ class PlaywrightBrowserWorker:
 
     async def _close_session(self, session_id: str, *, shutdown_if_idle: bool = True) -> None:
         async with self._browser_lock:
+            self._starting_sessions.pop(session_id, None)
             self._session_scopes.pop(session_id, None)
             obj = self._pages.pop(session_id, None)
             self._lifecycle.close_session(session_id)
+            rlock = self._restore_locks.get(session_id)
+            if rlock is not None and not rlock.locked():
+                self._restore_locks.pop(session_id, None)
         if obj is not None:
             await self._dispose_page_obj(obj)
         if shutdown_if_idle:
@@ -2099,6 +2191,7 @@ class PlaywrightBrowserWorker:
             self._pages.clear()
             self._session_scopes.clear()
             self._starting_sessions.clear()
+            self._restore_locks.clear()
             self._lifecycle.close_all()
         for obj in objs:
             await self._dispose_page_obj(obj)
