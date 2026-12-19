@@ -142,11 +142,11 @@ pub use sync_v2::{
 pub use product_workspace::{
     AccountProfileState, AccountSessionSummary, AdminUserEntry, AdminUsersState, CapabilityBadge,
     ConsoleSubTab, ConsoleTaskSummary, EmergencyStopStatus, InstalledSkillItem, LegacyUrlRoute,
-    MarketplaceCatalogItem, McpDiscoverySnapshot, McpProviderItem, McpUpgradeDraft,
-    MultimodalArtifactSummary, PendingWorkspaceConfirmation, ProductWorkspaceState,
-    ReconciliationUiStatus, SafeStartState, SkillReleaseSnapshot, SystemStatusSnapshot,
-    SystemUpdateState, WorkspaceOperationIntent, WorkspaceTab, migrate_legacy_safestart_json,
-    parse_legacy_url_query,
+    LocalEmbeddingModelEntry, LocalEmbeddingModelsState, MarketplaceCatalogItem,
+    McpDiscoverySnapshot, McpProviderItem, McpUpgradeDraft, MultimodalArtifactSummary,
+    PendingWorkspaceConfirmation, ProductWorkspaceState, ReconciliationUiStatus, SafeStartState,
+    SkillReleaseSnapshot, SystemStatusSnapshot, SystemUpdateState, WorkspaceOperationIntent,
+    WorkspaceTab, migrate_legacy_safestart_json, parse_legacy_url_query,
 };
 
 pub use remote_devices::{

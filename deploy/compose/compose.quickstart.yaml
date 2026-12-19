@@ -182,6 +182,7 @@ services:
       - quickstart_secrets:/run/secrets:ro
       - memory_tombstones:/var/lib/aiagent/memory-tombstones
       - privacy_storage:/var/lib/aiagent/privacy-storage
+      - embedding_models:/var/lib/aiagent/embedding-models
       - ${AIAGENT_UPDATER_HOST_DIR:-./.aiagent-updater}:/run/aiagent/updater
     command: ["python", "-m", "aiagent_api.app"]
     healthcheck:
@@ -273,6 +274,7 @@ services:
     volumes:
       - quickstart_secrets:/run/secrets:ro
       - memory_tombstones:/var/lib/aiagent/memory-tombstones:ro
+      - embedding_models:/var/lib/aiagent/embedding-models
     command: ["python", "-m", "aiagent_gateways.servers", "model"]
     deploy: {resources: {limits: {cpus: "0.75", memory: 384m, pids: 256}}}
 
@@ -377,6 +379,7 @@ volumes:
   pgdata: {}
   memory_tombstones: {}
   privacy_storage: {}
+  embedding_models: {}
   quickstart_secrets: {}
   quickstart_pg_secret: {}
   quickstart_cell_secrets: {}
