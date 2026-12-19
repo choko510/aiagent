@@ -837,3 +837,54 @@ async def test_concurrent_embed_loads_once_and_respects_close(tmp_path: Path) ->
     with pytest.raises(ProviderError) as exc_closed:
         await provider.embed("m", "after close", purpose="memory_search")
     assert exc_closed.value.code == "EMBEDDING_PROVIDER_CLOSED"
+
+
+def test_external_data_without_manifest_fails_closed_when_env_sha256_set(tmp_path: Path) -> None:
+    model_dir = _create_model_dir(tmp_path)
+    onnx_sha = hashlib.sha256((model_dir / "model_quantized.onnx").read_bytes()).hexdigest()
+    (model_dir / "model_quantized.onnx.data").write_bytes(b"EXTERNAL_WEIGHTS_BLOB")
+
+    cfg = LocalEmbeddingConfig(model_dir=str(model_dir), dimensions=4, manifest_sha256=onnx_sha)
+    spec = resolve_local_model_spec(cfg)
+    with pytest.raises(ProviderError) as exc:
+        verify_local_model_integrity(spec)
+    assert exc.value.code == "EMBEDDING_MODEL_INTEGRITY_FAILED"
+
+
+@pytest.mark.asyncio
+async def test_warmup_and_awarmup_preload_atomic_runtime(tmp_path: Path) -> None:
+    model_dir = _create_model_dir(tmp_path)
+    cfg = LocalEmbeddingConfig(model_dir=str(model_dir), dimensions=4)
+    loads = {"n": 0}
+
+    def _sess(_p: Path, _c: LocalEmbeddingConfig) -> Any:
+        loads["n"] += 1
+        return _FakeOnnxSession(output_fn=lambda _f: np.array([[1.0, 0.0, 0.0, 0.0]], dtype=np.float32))
+
+    prov = LocalOnnxEmbeddingProvider(
+        cfg,
+        _session_factory=_sess,
+        _tokenizer_factory=lambda p, _c: _FakeTokenizer(p),
+    )
+    assert prov.is_loaded is False
+    await prov.awarmup()
+    assert prov.is_loaded is True
+    assert loads["n"] == 1
+    # Subsequent embed reuses the warmed runtime without reloading.
+    await prov.embed("m", "hello", purpose="memory_search")
+    assert loads["n"] == 1
+    await prov.aclose()
+    assert prov.is_loaded is False
+
+
+def test_load_embedding_providers_logs_warning_on_missing_or_invalid_local_dir(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    monkeypatch.setenv("AIAGENT_PROFILE", "production")
+    monkeypatch.setenv("AIAGENT_MEMORY_EMBEDDING_PROVIDER", "local")
+    monkeypatch.setenv("AIAGENT_MEMORY_EMBEDDING_MODEL_DIR", str(tmp_path / "missing-dir"))
+
+    with caplog.at_level("WARNING", logger="aiagent.servers"):
+        emb = load_embedding_providers_from_env()
+    assert "local" not in emb
+    assert any("EMBEDDING_MODEL_DIR_MISSING" in rec.message for rec in caplog.records)

@@ -3037,6 +3037,7 @@ class ModelGateway:
                 quality="MEASURED",
                 model_name=model_name,
                 model_version=canonical_version,
+                external_recipient=bool(cap.external_recipient),
             )
             return {
                 "schemaVersion": "1.0",

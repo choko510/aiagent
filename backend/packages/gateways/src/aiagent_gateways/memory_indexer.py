@@ -253,6 +253,19 @@ def _run_embed_provider(
 ) -> tuple[float, ...]:
     timeout_s = max(0.05, float(deadline_ms) / 1000.0)
 
+    # Avoid double thread-pool / asyncio.run overhead for synchronous local ONNX providers.
+    if isinstance(provider, LocalOnnxEmbeddingProvider):
+        executor = provider._get_executor()
+        fut = executor.submit(provider.embed_sync, model_name, text, purpose=purpose)
+        try:
+            vec, _ = fut.result(timeout=timeout_s)
+            return tuple(float(x) for x in vec)
+        except (TimeoutError, concurrent.futures.TimeoutError) as exc:
+            fut.cancel()
+            raise SafeStop("EMBED_TIMEOUT") from exc
+        except ProviderError as exc:
+            raise SafeStop(f"PROVIDER_{exc.code}") from exc
+
     async def _call() -> tuple[float, ...]:
         vec, _ = await asyncio.wait_for(provider.embed(model_name, text, purpose=purpose), timeout=timeout_s)
         return tuple(float(x) for x in vec)
@@ -336,8 +349,12 @@ def run_postgres_index_batch(
     if embedding_providers is not None:
         providers = embedding_providers
     elif provider_name == "local" and os.environ.get("AIAGENT_MEMORY_EMBEDDING_MODEL_DIR", "").strip():
-        owned_local_provider = LocalOnnxEmbeddingProvider.from_env(dimensions=cfg_dims)
-        providers = {"local": owned_local_provider}
+        try:
+            owned_local_provider = LocalOnnxEmbeddingProvider.from_env(dimensions=cfg_dims)
+            providers = {"local": owned_local_provider}
+        except (config.ConfigError, ProviderError) as exc:
+            _LOG.warning("local embedding provider not wired in indexer batch: %s", exc)
+            providers = {}
     elif eff_profile != "production":
         providers = {"fake": FakeEmbeddingProvider(dimensions=cfg_dims)}
     else:
@@ -394,7 +411,15 @@ def run_postgres_index_batch(
                     purpose=purpose,
                     deadline_ms=deadline_ms,
                 )
-            return _run_embed_provider(provider, model_name, text, purpose, deadline_ms=deadline_ms)
+            eff_deadline_ms = deadline_ms
+            if provider_name == "local":
+                raw_local_dl = os.environ.get("AIAGENT_MEMORY_EMBEDDING_LOCAL_DEADLINE_MS", "").strip()
+                if raw_local_dl.isascii() and raw_local_dl.isdigit():
+                    eff_deadline_ms = max(100, min(int(raw_local_dl), 60_000))
+                elif not getattr(provider, "is_loaded", True):
+                    # Allow extra headroom on cold-start (SHA-256 + ONNX session creation + ORT optimization).
+                    eff_deadline_ms = max(deadline_ms, 15_000)
+            return _run_embed_provider(provider, model_name, text, purpose, deadline_ms=eff_deadline_ms)
 
     lease = None
     if governor is not None:

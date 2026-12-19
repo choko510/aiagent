@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import os
 import sys
 from collections.abc import AsyncIterator, Callable, Coroutine, Sequence
@@ -40,6 +41,8 @@ from .providers import (
 )
 from .router import ModelCatalog, ModelCatalogEntry, ProviderMetadata, Route, RouteRates
 from .sentinel_port import RpcSentinel
+
+log = logging.getLogger("aiagent.servers")
 
 if TYPE_CHECKING:
     from .tool_gateway import ToolGateway
@@ -1132,16 +1135,22 @@ def load_embedding_providers_from_env() -> dict[str, Any]:
     if config.profile() != "production":
         emb["fake"] = FakeEmbeddingProvider(dimensions=cfg_dims)
     model_dir = os.environ.get("AIAGENT_MEMORY_EMBEDDING_MODEL_DIR", "").strip()
-    if provider_name == "local" and model_dir:
+    if provider_name == "local":
         from pathlib import Path
 
         from .providers import ProviderError
 
-        if Path(model_dir).expanduser().is_dir():
+        if not model_dir:
+            log.warning("local embedding provider not wired: AIAGENT_MEMORY_EMBEDDING_MODEL_DIR is unset")
+        elif not Path(model_dir).expanduser().is_dir():
+            log.warning("local embedding provider not wired: EMBEDDING_MODEL_DIR_MISSING")
+        else:
             try:
                 emb["local"] = LocalOnnxEmbeddingProvider.from_env(dimensions=cfg_dims)
-            except (config.ConfigError, ProviderError):
-                pass
+            except ProviderError as exc:
+                log.warning("local embedding provider not wired: %s", exc.code)
+            except config.ConfigError as exc:
+                log.warning("local embedding provider not wired: CONFIG_ERROR (%s)", exc)
     proxy_url = os.environ.get("AIAGENT_EGRESS_PROXY_MODEL")
     proxy_token = config.secret("AIAGENT_EGRESS_MODEL_TOKEN", required=False)
 

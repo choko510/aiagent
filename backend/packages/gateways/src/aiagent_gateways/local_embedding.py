@@ -5,6 +5,7 @@ Implements the same duck-typed embedding provider contract as `FakeEmbeddingProv
 - `capability(model: str) -> EmbeddingCapability`
 - `embed_sync(model: str, text: str, *, purpose: str = "memory_search") -> tuple[list[float], dict[str, int]]`
 - `async def embed(model: str, text: str, *, purpose: str = "memory_search") -> tuple[list[float], dict[str, int]]`
+- `warmup() -> None` / `async def awarmup() -> None`
 - `close() -> None` / `async def aclose() -> None`
 
 Security & lazy-loading invariants:
@@ -13,7 +14,8 @@ Security & lazy-loading invariants:
 - Prevents path traversal on `onnx_file` and symlink escapes outside `model_dir`
   (mount `model_dir` read-only in production to eliminate host-side TOCTOU).
 - Supports optional strict SHA-256 verification via `AIAGENT_MEMORY_EMBEDDING_MANIFEST_SHA256`
-  and/or `model_dir/manifest.json` (fail-closed on empty/partial/mismatched manifest).
+  and/or `model_dir/manifest.json` (fail-closed on empty/partial/mismatched manifest or
+  unverified external `.onnx.data` / `.onnx_data` weight files).
 """
 
 from __future__ import annotations
@@ -35,9 +37,9 @@ from aiagent_core import config as core_config
 
 from .providers import EmbeddingCapability, ProviderError
 
-DEFAULT_LOCAL_EMBEDDING_MODEL = "harrier-oss-v1-0.6b-int8"
-DEFAULT_LOCAL_EMBEDDING_DIMS = 1024
-DEFAULT_QUERY_PREFIX = "Instruct: Given a user memory query, retrieve relevant past memories and context\nQuery: "
+DEFAULT_LOCAL_EMBEDDING_MODEL = core_config.DEFAULT_LOCAL_EMBEDDING_MODEL
+DEFAULT_LOCAL_EMBEDDING_DIMS = core_config.DEFAULT_LOCAL_EMBEDDING_DIMS
+DEFAULT_QUERY_PREFIX = core_config.DEFAULT_LOCAL_EMBEDDING_QUERY_PREFIX
 DEFAULT_DOC_PREFIX = ""
 DEFAULT_MAX_SEQ_LENGTH = 512
 MIN_SEQ_LENGTH = 32
@@ -86,6 +88,17 @@ class LocalEmbeddingModelSpec:
     tokenizer_path: Path
     manifest_path: Path | None = None
     expected_onnx_sha256: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class _LoadedLocalRuntime:
+    """Immutable runtime bundle swapped atomically between `_ensure_loaded()` and `close()`."""
+
+    session: Any
+    tokenizer: Any
+    input_names: frozenset[str]
+    output_name: str | None
+    spec: LocalEmbeddingModelSpec
 
 
 @dataclass(frozen=True, slots=True)
@@ -183,6 +196,15 @@ def _resolve_contained_file(base_dir: Path, rel_name: str, *, missing_code: str)
     return candidate
 
 
+def _adjacent_external_data_candidates(onnx_path: Path) -> tuple[Path, ...]:
+    candidates: list[Path] = []
+    for ext_name in (f"{onnx_path.name}.data", f"{onnx_path.stem}.onnx_data"):
+        ext_candidate = onnx_path.parent / ext_name
+        if os.path.lexists(ext_candidate):
+            candidates.append(ext_candidate)
+    return tuple(candidates)
+
+
 def resolve_local_model_spec(cfg: LocalEmbeddingConfig) -> LocalEmbeddingModelSpec:
     """Resolve and verify required local model directory files without opening network sockets."""
     model_dir = Path(cfg.model_dir).expanduser().resolve()
@@ -231,6 +253,10 @@ def verify_local_model_integrity(spec: LocalEmbeddingModelSpec) -> None:
         if not hmac.compare_digest(actual, spec.expected_onnx_sha256):
             raise ProviderError("EMBEDDING_MODEL_INTEGRITY_FAILED", False)
         onnx_verified = True
+        # If external ONNX weight files exist alongside the graph without manifest.json, fail closed
+        # because a single ONNX SHA-256 cannot attest the external tensor payload.
+        if spec.manifest_path is None and _adjacent_external_data_candidates(spec.onnx_path):
+            raise ProviderError("EMBEDDING_MODEL_INTEGRITY_FAILED", False)
 
     if spec.manifest_path is not None:
         try:
@@ -257,17 +283,14 @@ def verify_local_model_integrity(spec: LocalEmbeddingModelSpec) -> None:
         if not onnx_verified and spec.onnx_path not in verified_paths:
             raise ProviderError("EMBEDDING_MODEL_INTEGRITY_FAILED", False)
 
-        # If adjacent external ONNX tensor data files exist, require them to be covered by manifest.json.
-        for ext_name in (f"{spec.onnx_path.name}.data", f"{spec.onnx_path.stem}.onnx_data"):
-            ext_candidate = spec.onnx_path.parent / ext_name
-            if os.path.lexists(ext_candidate):
-                resolved_ext = _resolve_contained_file(
-                    spec.model_dir,
-                    str(ext_candidate.relative_to(spec.model_dir)),
-                    missing_code="EMBEDDING_MODEL_INTEGRITY_FAILED",
-                )
-                if resolved_ext not in verified_paths:
-                    raise ProviderError("EMBEDDING_MODEL_INTEGRITY_FAILED", False)
+        for ext_candidate in _adjacent_external_data_candidates(spec.onnx_path):
+            resolved_ext = _resolve_contained_file(
+                spec.model_dir,
+                str(ext_candidate.relative_to(spec.model_dir)),
+                missing_code="EMBEDDING_MODEL_INTEGRITY_FAILED",
+            )
+            if resolved_ext not in verified_paths:
+                raise ProviderError("EMBEDDING_MODEL_INTEGRITY_FAILED", False)
 
 
 def _default_tokenizer_factory(tokenizer_path: Path, cfg: LocalEmbeddingConfig) -> Any:
@@ -276,6 +299,8 @@ def _default_tokenizer_factory(tokenizer_path: Path, cfg: LocalEmbeddingConfig) 
     except ImportError as exc:
         raise ProviderError("LOCAL_EMBEDDING_DEPENDENCY_MISSING", False) from exc
 
+    # Note: For `last_token` pooling on Qwen3/Harrier decoder-based embedding models,
+    # ensure the exported `tokenizer.json` post-processor appends EOS as expected by the model.
     tokenizer = Tokenizer.from_file(str(tokenizer_path))
     tokenizer.enable_truncation(max_length=cfg.max_seq_length)
 
@@ -338,13 +363,23 @@ class LocalOnnxEmbeddingProvider:
         self._session_factory = _session_factory
         self._tokenizer_factory = _tokenizer_factory
         self._lock = threading.Lock()
-        self._session: Any | None = None
-        self._tokenizer: Any | None = None
-        self._input_names: frozenset[str] = frozenset()
-        self._output_name: str | None = None
-        self._spec: LocalEmbeddingModelSpec | None = None
+        self._runtime: _LoadedLocalRuntime | None = None
         self._executor: concurrent.futures.ThreadPoolExecutor | None = None
         self._closed = False
+
+    @property
+    def is_loaded(self) -> bool:
+        return self._runtime is not None
+
+    @property
+    def _session(self) -> Any | None:
+        rt = self._runtime
+        return rt.session if rt is not None else None
+
+    @property
+    def _tokenizer(self) -> Any | None:
+        rt = self._runtime
+        return rt.tokenizer if rt is not None else None
 
     @classmethod
     def from_env(
@@ -357,6 +392,8 @@ class LocalOnnxEmbeddingProvider:
 
     def capability(self, model: str) -> EmbeddingCapability:
         del model
+        # Gateway intake caps text at 2000 (search) / 8000 (index) chars; longer inputs are
+        # truncated cleanly to `self.config.max_seq_length` tokens by the local tokenizer.
         return EmbeddingCapability(self.provider_name, False, self.dimensions, 8000)
 
     def _get_executor(self) -> concurrent.futures.ThreadPoolExecutor:
@@ -370,12 +407,14 @@ class LocalOnnxEmbeddingProvider:
                 )
             return self._executor
 
-    def _ensure_loaded(self) -> tuple[Any, Any, frozenset[str], str | None]:
-        if self._session is not None and self._tokenizer is not None:
-            return self._session, self._tokenizer, self._input_names, self._output_name
+    def _ensure_loaded(self) -> _LoadedLocalRuntime:
+        rt = self._runtime
+        if rt is not None:
+            return rt
         with self._lock:
-            if self._session is not None and self._tokenizer is not None:
-                return self._session, self._tokenizer, self._input_names, self._output_name
+            rt = self._runtime
+            if rt is not None:
+                return rt
             if self._closed:
                 raise ProviderError("EMBEDDING_PROVIDER_CLOSED", False)
 
@@ -401,13 +440,25 @@ class LocalOnnxEmbeddingProvider:
                 raise ProviderError("EMBEDDING_MODEL_UNSUPPORTED_INPUTS", False)
 
             output_name = _select_output_name(session)
+            loaded = _LoadedLocalRuntime(
+                session=session,
+                tokenizer=tokenizer,
+                input_names=input_names,
+                output_name=output_name,
+                spec=spec,
+            )
+            self._runtime = loaded
+            return loaded
 
-            self._spec = spec
-            self._tokenizer = tokenizer
-            self._session = session
-            self._input_names = input_names
-            self._output_name = output_name
-            return session, tokenizer, input_names, output_name
+    def warmup(self) -> None:
+        """Synchronously verify and load the local ONNX session ahead of the first embed call."""
+        self._ensure_loaded()
+
+    async def awarmup(self) -> None:
+        """Asynchronously verify and load the local ONNX session on the dedicated worker thread."""
+        loop = asyncio.get_running_loop()
+        executor = self._get_executor()
+        await loop.run_in_executor(executor, self.warmup)
 
     def _format_text(self, text: str, purpose: str) -> str:
         if purpose == "memory_search":
@@ -422,14 +473,14 @@ class LocalOnnxEmbeddingProvider:
         purpose: str = "memory_search",
     ) -> tuple[list[float], dict[str, int]]:
         del model
-        session, tokenizer, input_names, output_name = self._ensure_loaded()
+        rt = self._ensure_loaded()
         try:
             import numpy as np
         except ImportError as exc:
             raise ProviderError("LOCAL_EMBEDDING_DEPENDENCY_MISSING", False) from exc
 
         formatted = self._format_text(text, purpose)
-        encoded = tokenizer.encode(formatted)
+        encoded = rt.tokenizer.encode(formatted)
         ids_seq = list(encoded.ids)
         mask_seq = list(encoded.attention_mask)
         if not ids_seq or len(ids_seq) != len(mask_seq):
@@ -439,19 +490,19 @@ class LocalOnnxEmbeddingProvider:
         attention_mask = np.asarray([mask_seq], dtype=np.int64)
 
         feeds: dict[str, Any] = {}
-        if not input_names or "input_ids" in input_names:
+        if not rt.input_names or "input_ids" in rt.input_names:
             feeds["input_ids"] = input_ids
-        if not input_names or "attention_mask" in input_names:
+        if not rt.input_names or "attention_mask" in rt.input_names:
             feeds["attention_mask"] = attention_mask
-        if "token_type_ids" in input_names:
+        if "token_type_ids" in rt.input_names:
             feeds["token_type_ids"] = np.zeros_like(input_ids, dtype=np.int64)
-        if "position_ids" in input_names:
+        if "position_ids" in rt.input_names:
             pos = np.cumsum(attention_mask, axis=1) - 1
             feeds["position_ids"] = np.where(attention_mask > 0, pos, 0).astype(np.int64)
 
-        requested_outputs = [output_name] if output_name is not None else None
+        requested_outputs = [rt.output_name] if rt.output_name is not None else None
         try:
-            outputs = session.run(requested_outputs, feeds)
+            outputs = rt.session.run(requested_outputs, feeds)
         except ProviderError:
             raise
         except Exception as exc:
@@ -511,10 +562,7 @@ class LocalOnnxEmbeddingProvider:
     def close(self) -> None:
         executor: concurrent.futures.ThreadPoolExecutor | None = None
         with self._lock:
-            self._session = None
-            self._tokenizer = None
-            self._input_names = frozenset()
-            self._output_name = None
+            self._runtime = None
             self._closed = True
             executor = self._executor
             self._executor = None
