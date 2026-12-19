@@ -39,7 +39,7 @@ from .contracts import (
     derive_quality_state,
     utc_now_iso,
 )
-from .search_and_adapters import LightpandaAdapter, ScraplingAdapter, SearchProviderSpec, SearchRouter
+from .search_and_adapters import ScraplingAdapter, SearchProviderSpec, SearchRouter
 from .worker import SubprocessWebExtractionWorker
 
 _TRUTHY = frozenset({"1", "true", "yes", "on"})
@@ -1426,7 +1426,6 @@ class WebExtractionService:
         self.limits = limits
 
         self.search_router = SearchRouter([SearchProviderSpec("default", priority=1)])
-        self.lightpanda = LightpandaAdapter()
         self.scrapling = ScraplingAdapter()
 
     def register_artifact(

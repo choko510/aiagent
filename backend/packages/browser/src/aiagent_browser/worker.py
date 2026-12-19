@@ -16,7 +16,7 @@ from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
 from http.cookies import CookieError, SimpleCookie
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Literal
+from typing import TYPE_CHECKING, Any, Literal, cast
 from urllib.parse import urljoin, urlsplit
 
 from .contracts import (
@@ -233,43 +233,88 @@ _DOM_INSPECT_JS = """(maxElements) => {
 }"""
 
 
-def _resolve_dev_chromium_executable(default_executable: str | None) -> str | None:
-    """In non-production profiles, locate an installed Chromium binary if Playwright's default is absent."""
-    if default_executable and Path(default_executable).is_file():
-        return None
-    if os.environ.get("AIAGENT_PROFILE", "production").strip().lower() == "production":
-        return None
-    cache_roots: list[Path] = []
-    if (env_cache := os.environ.get("PLAYWRIGHT_BROWSERS_PATH", "").strip()) and env_cache != "0":
-        cache_roots.append(Path(env_cache))
-    if default_executable:
-        with_parents = Path(default_executable).parents
-        if len(with_parents) >= 3:
-            cache_roots.append(with_parents[2])
-    if local_app := os.environ.get("LOCALAPPDATA", "").strip():
-        cache_roots.append(Path(local_app) / "ms-playwright")
-    cache_roots.append(Path.home() / ".cache" / "ms-playwright")
+_CAMOUFOX_BIN_NAMES: tuple[str, ...] = (
+    "camoucat-bin",
+    "camoufox-bin",
+    "camoucat.exe",
+    "camoufox.exe",
+    "Camoucat.app/Contents/MacOS/camoucat",
+    "Camoufox.app/Contents/MacOS/camoufox",
+)
 
-    rel_candidates = (
-        "chrome-headless-shell-win64/chrome-headless-shell.exe",
-        "chrome-win64/chrome.exe",
-        "chrome-linux/chrome",
-        "chrome-headless-shell-linux64/chrome-headless-shell",
-        "chrome-mac/Chromium.app/Contents/MacOS/Chromium",
-    )
-    for root in cache_roots:
-        if not root.is_dir():
-            continue
-        for prefix in ("chromium_headless_shell-", "chromium-"):
-            dirs = sorted((d for d in root.glob(f"{prefix}*") if d.is_dir()), reverse=True)
-            for d in dirs:
-                for rel in rel_candidates:
-                    cand = d / rel
-                    if cand.is_file():
-                        return str(cand)
-    for sys_candidate in ("/usr/bin/chromium", "/usr/bin/chromium-browser", "/usr/bin/google-chrome"):
-        if Path(sys_candidate).is_file():
-            return sys_candidate
+
+_SANDBOX_DISABLE_ENV_VARS: tuple[str, ...] = (
+    "MOZ_DISABLE_CONTENT_SANDBOX",
+    "MOZ_DISABLE_GMP_SANDBOX",
+    "MOZ_DISABLE_RDD_SANDBOX",
+    "MOZ_DISABLE_SOCKET_PROCESS_SANDBOX",
+)
+
+
+def _is_executable_file(path: Path) -> bool:
+    if not path.is_file():
+        return False
+    if os.name == "nt":
+        return True
+    return os.access(path, os.X_OK)
+
+
+def _natural_path_sort_key(path: Path) -> tuple[tuple[int, int | str], ...]:
+    parts = re.split(r"(\d+)", str(path).replace("\\", "/"))
+    return tuple((1, int(p)) if p.isdigit() else (0, p) for p in parts)
+
+
+def _find_camoufox_binary_under(root: Path) -> str | None:
+    if _is_executable_file(root):
+        return str(root)
+    if not root.is_dir():
+        return None
+    for rel in _CAMOUFOX_BIN_NAMES:
+        direct = root / rel
+        if _is_executable_file(direct):
+            return str(direct)
+    for rel in _CAMOUFOX_BIN_NAMES:
+        leaf = Path(rel).name
+        matches = sorted(
+            (p for p in root.rglob(leaf) if _is_executable_file(p)),
+            key=_natural_path_sort_key,
+            reverse=True,
+        )
+        for cand in matches:
+            if str(cand).replace("\\", "/").endswith(rel):
+                return str(cand)
+    return None
+
+
+def _resolve_camoufox_executable(explicit_path: str | None) -> str | None:
+    """Locate a pre-installed Camoufox/Camoucat binary without triggering network downloads (fail-closed)."""
+    if explicit_path:
+        p = Path(explicit_path)
+        return str(p) if _is_executable_file(p) else None
+
+    for env_key in ("AIAGENT_CAMOUFOX_EXECUTABLE", "CAMOUCAT_EXECUTABLE_PATH", "CAMOUFOX_EXECUTABLE_PATH"):
+        raw = os.environ.get(env_key, "").strip()
+        if raw:
+            p = Path(raw)
+            return str(p) if _is_executable_file(p) else None
+
+    search_roots: list[Path] = []
+    if env_root := os.environ.get("CAMOUCAT_INSTALL_ROOT", "").strip():
+        search_roots.append(Path(env_root))
+    search_roots.append(Path("/opt/camoufox"))
+    if xdg := os.environ.get("XDG_CACHE_HOME", "").strip():
+        search_roots.append(Path(xdg) / "camoucat")
+        search_roots.append(Path(xdg) / "camoufox")
+    if local_app := os.environ.get("LOCALAPPDATA", "").strip():
+        search_roots.append(Path(local_app) / "camoucat")
+        search_roots.append(Path(local_app) / "camoufox")
+    search_roots.append(Path.home() / ".cache" / "camoucat")
+    search_roots.append(Path.home() / ".cache" / "camoufox")
+
+    for root in search_roots:
+        found = _find_camoufox_binary_under(root)
+        if found:
+            return found
     return None
 
 
@@ -282,7 +327,7 @@ def _sanitize_download_filename(suggested: str) -> str:
 
 
 class PlaywrightBrowserWorker:
-    """Sandboxed Playwright Chromium worker enforcing Sentinel/Egress policy and Browser Action Engine."""
+    """Sandboxed Playwright Camoufox worker enforcing Sentinel/Egress policy and Browser Action Engine."""
 
     def __init__(
         self,
@@ -299,11 +344,7 @@ class PlaywrightBrowserWorker:
         self._pages: dict[str, _PrivatePage] = {}
         self._session_scopes: dict[str, tuple[str, str, str]] = {}
         self._lock = asyncio.Lock()
-        env_exec = (
-            os.environ.get("AIAGENT_CHROMIUM_EXECUTABLE", "").strip()
-            or os.environ.get("AIAGENT_BROWSER_CHROMIUM_EXECUTABLE", "").strip()
-        )
-        self._executable_path = executable_path if executable_path is not None else (env_exec or None)
+        self._executable_path = executable_path
         env_proxy = os.environ.get("AIAGENT_EGRESS_PROXY", "").strip()
         self._proxy = proxy if proxy is not None else (env_proxy or None)
         self._lifecycle = (
@@ -319,26 +360,33 @@ class PlaywrightBrowserWorker:
         self._reaper_task: asyncio.Task[None] | None = None
 
     async def _browser_or_start(self) -> Browser:
-        # Import remains private so callers never obtain Page/CDP handles.
+        # Import remains private so callers never obtain raw Playwright Page/Browser handles.
+        from camoucat.async_api import AsyncNewBrowser  # type: ignore[import-untyped]
         from playwright.async_api import async_playwright
 
         if self._browser is not None and self._browser.is_connected():
             return self._browser
         if self._browser is not None or self._playwright is not None:
-            # A crashed CDP connection is discarded; no storage state is restored.
+            # A crashed browser connection is discarded; no storage state is restored.
             await self._shutdown_browser()
+        exec_path = _resolve_camoufox_executable(self._executable_path)
+        if not exec_path:
+            raise BrowserError("BROWSER_START_BLOCKED")
         try:
             self._playwright = await async_playwright().start()
-            # No --no-sandbox fallback. An unsandboxed browser is NOT an acceptable production profile.
-            launch_kwargs: dict[str, Any] = {"headless": True, "chromium_sandbox": True}
-            exec_path = self._executable_path
-            if exec_path is None:
-                exec_path = _resolve_dev_chromium_executable(self._playwright.chromium.executable_path)
-            if exec_path:
-                launch_kwargs["executable_path"] = exec_path
+            sanitized_env = {k: v for k, v in os.environ.items() if k not in _SANDBOX_DISABLE_ENV_VARS}
+            launch_kwargs: dict[str, Any] = {
+                "headless": True,
+                "executable_path": exec_path,
+                "telemetry": False,
+                "geoip": False,
+                "window": (1280, 720),
+                "env": sanitized_env,
+            }
             if self._proxy:
                 launch_kwargs["proxy"] = {"server": self._proxy}
-            self._browser = await self._playwright.chromium.launch(**launch_kwargs)
+            browser = await AsyncNewBrowser(self._playwright, **launch_kwargs)
+            self._browser = cast("Browser", browser)
         except Exception as exc:
             await self._shutdown_browser()
             raise BrowserError("BROWSER_START_BLOCKED") from exc
@@ -583,7 +631,16 @@ class PlaywrightBrowserWorker:
                         try:
                             await page.goto(origin_url, wait_until="domcontentloaded", timeout=10_000)
                         except Exception as nav_exc:
-                            if "ERR_BLOCKED_BY_ADMINISTRATOR" not in str(nav_exc):
+                            msg = str(nav_exc)
+                            if not any(
+                                token in msg
+                                for token in (
+                                    "ERR_BLOCKED_BY_ADMINISTRATOR",
+                                    "ERR_BLOCKED_BY_CLIENT",
+                                    "NS_ERROR_ABORT",
+                                    "NS_ERROR_FAILURE",
+                                )
+                            ):
                                 raise
                             await asyncio.sleep(0.05)
                             with contextlib.suppress(Exception):
@@ -624,6 +681,7 @@ class PlaywrightBrowserWorker:
             if not allowed:
                 self._record_blocked(obj.blocked_requests, reason, "document")
                 raise BrowserError("EGRESS_DENIED")
+            blocked_before = len(obj.blocked_requests)
             try:
                 tab = self._tab(session_id, tab_id)
                 page = tab.page
@@ -648,7 +706,14 @@ class PlaywrightBrowserWorker:
             except BrowserError:
                 raise
             except Exception as exc:
-                if "ERR_BLOCKED_BY_CLIENT" in str(exc):
+                new_blocked = obj.blocked_requests[blocked_before:]
+                doc_blocked = any(res_type == "document" for _, res_type in new_blocked)
+                err_msg = str(exc)
+                if (
+                    doc_blocked
+                    or "ERR_BLOCKED_BY_CLIENT" in err_msg
+                    or (new_blocked and ("NS_ERROR_ABORT" in err_msg or "NS_ERROR_FAILURE" in err_msg))
+                ):
                     with contextlib.suppress(Exception):
                         await page.goto("about:blank", wait_until="domcontentloaded", timeout=2000)
                     raise BrowserError("EGRESS_DENIED") from exc

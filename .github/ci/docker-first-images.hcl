@@ -55,6 +55,7 @@ target "gateways" {
     INSTALL_BROWSER = "auto"
   }
   tags       = ["${AIAGENT_IMAGE_PREFIX}/gateways:${TAG}"]
+  secret     = ["type=env,id=github_token,src=GITHUB_TOKEN"]
   output     = ["type=docker"]
   cache-from = ["type=gha,scope=df-gateways,timeout=2m"]
   cache-to   = ["type=gha,scope=df-gateways,mode=max,timeout=2m,ignore-error=true"]
@@ -97,6 +98,7 @@ target "all" {
     INSTALL_BROWSER = "auto"
   }
   tags       = ["${AIAGENT_IMAGE_PREFIX}/all:${TAG}"]
+  secret     = ["type=env,id=github_token,src=GITHUB_TOKEN"]
   output     = ["type=docker"]
   cache-from = ["type=gha,scope=df-all,timeout=2m"]
   cache-to   = ["type=gha,scope=df-all,mode=max,timeout=2m,ignore-error=true"]

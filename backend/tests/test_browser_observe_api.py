@@ -1633,7 +1633,11 @@ def test_cross_process_rpc_relay_with_real_playwright_chromium(monkeypatch: pyte
         try:
             asyncio.run(executor._on_persistent_loop(pw_worker.start(sid1)))
         except BrowserError as exc:
-            if exc.code == "BROWSER_START_BLOCKED" and os.environ.get("AIAGENT_REQUIRE_CHROMIUM") != "1":
+            if (
+                exc.code == "BROWSER_START_BLOCKED"
+                and os.environ.get("AIAGENT_REQUIRE_BROWSER") != "1"
+                and os.environ.get("AIAGENT_REQUIRE_CHROMIUM") != "1"
+            ):
                 pytest.skip("NOT_RUN: Playwright Chromium binary/sandbox prerequisites unavailable in environment")
             raise
 

@@ -37,7 +37,7 @@ from aiagent_browser.takeover_controller import (
     TakeoverHandoffManager,
     evaluate_capsolver_policy,
 )
-from aiagent_browser.worker import PlaywrightBrowserWorker
+from aiagent_browser.worker import PlaywrightBrowserWorker, _resolve_camoufox_executable
 from aiagent_core.capability_gate import CAPABILITY_CONTRACTS, evaluate_capability
 from aiagent_core.config import Secret
 from aiagent_core.db import Database
@@ -86,7 +86,7 @@ def _migrated_pg_url(base_url: str):
         drop_database(env.name)
 
 
-CHROMIUM_EXE = os.environ.get("AIAGENT_CHROMIUM_EXECUTABLE", "/usr/bin/chromium")
+CAMOUFOX_EXE = _resolve_camoufox_executable(None)
 
 
 class _LocalFixtureHandler(http.server.BaseHTTPRequestHandler):
@@ -394,8 +394,8 @@ def test_r14_takeover_one_time_ticket_replay_and_isolation() -> None:
 @pytest.mark.asyncio
 async def test_r14_real_chromium_orchestration_extraction_and_pg_persistence(local_fixture_server: str) -> None:
     """R14: Real Chromium JS render + Learned Actions PG restart/drift + Extraction PG + Privacy Erasure."""
-    if not Path(CHROMIUM_EXE).exists():
-        pytest.skip(f"Chromium binary not found at {CHROMIUM_EXE}")
+    if not CAMOUFOX_EXE:
+        pytest.skip("Camoufox binary not found")
 
     # 1. Orchestration ladder detects SPA/JS requirement and escalates to JS_RENDERING under allowlist policy
     _LocalFixtureHandler.state["dom_version"] = 1
@@ -416,7 +416,7 @@ async def test_r14_real_chromium_orchestration_extraction_and_pg_persistence(loc
     assert decision.selected_tier == WebTier.JS_RENDERING, f"got {decision}"
 
     # 2. Real Playwright Chromium renders JS fixture under explicit network policy
-    worker = PlaywrightBrowserWorker(executable_path=CHROMIUM_EXE)
+    worker = PlaywrightBrowserWorker()
     session_id = str(uuid7())
     tenant_id = uuid7()
     owner_id = uuid7()

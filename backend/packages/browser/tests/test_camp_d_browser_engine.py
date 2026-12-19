@@ -13,7 +13,6 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import http.server
-import os
 import threading
 import urllib.parse
 from collections.abc import Iterator
@@ -32,14 +31,10 @@ from aiagent_browser.contracts import (
     clamp_action_timeout,
     get_action_policy,
 )
-from aiagent_browser.worker import PlaywrightBrowserWorker
+from aiagent_browser.worker import PlaywrightBrowserWorker, _resolve_camoufox_executable
 from aiagent_gateways.web_orchestrator import WebOrchestrator, detect_js_required_signals
 
-_CHROMIUM_BIN = (
-    os.environ.get("AIAGENT_CHROMIUM_EXECUTABLE")
-    or os.environ.get("AIAGENT_BROWSER_CHROMIUM_EXECUTABLE")
-    or ("/usr/bin/chromium" if Path("/usr/bin/chromium").is_file() else None)
-)
+_BROWSER_BIN = _resolve_camoufox_executable(None)
 
 
 class _FixtureHandler(http.server.BaseHTTPRequestHandler):
@@ -206,7 +201,7 @@ def fixture_server() -> Iterator[str]:
 
 
 def _make_worker() -> PlaywrightBrowserWorker:
-    return PlaywrightBrowserWorker(executable_path=_CHROMIUM_BIN)
+    return PlaywrightBrowserWorker()
 
 
 def _policy_for_fixture(
