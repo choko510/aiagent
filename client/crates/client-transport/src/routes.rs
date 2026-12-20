@@ -30,6 +30,7 @@ pub const ROUTE_UI_NOTES: &str = "/v1/ui/notes";
 pub const ROUTE_UI_ACTIVITY: &str = "/v1/ui/activity";
 pub const ROUTE_WATCHES: &str = "/v1/watches";
 pub const ROUTE_MULTIMODAL_UPLOADS: &str = "/v1/multimodal/uploads";
+pub const ROUTE_ASR_UPLOADS: &str = "/v1/asr/uploads";
 pub const ROUTE_ARTIFACTS_GENERATED: &str = "/v1/artifacts/generated";
 pub const ROUTE_UI_STUDIO_STATE: &str = "/v1/ui/studio/state";
 pub const ROUTE_UI_STUDIO_GENERATE: &str = "/v1/ui/studio/generate";
@@ -128,6 +129,16 @@ pub fn route_multimodal_upload_chunk(upload_id: &str, chunk_index: usize) -> Str
 #[must_use]
 pub fn route_multimodal_upload_complete(upload_id: &str) -> String {
     format!("{ROUTE_MULTIMODAL_UPLOADS}/{upload_id}/complete")
+}
+
+#[must_use]
+pub fn route_asr_upload_chunk(upload_id: &str, chunk_index: usize) -> String {
+    format!("{ROUTE_ASR_UPLOADS}/{upload_id}/chunks/{chunk_index}")
+}
+
+#[must_use]
+pub fn route_asr_upload_complete(upload_id: &str) -> String {
+    format!("{ROUTE_ASR_UPLOADS}/{upload_id}/complete")
 }
 
 #[must_use]
@@ -283,6 +294,7 @@ pub const ROUTE_ACCOUNT_PROFILE: &str = "/v1/account/profile";
 pub const ROUTE_ACCOUNT_PASSWORD: &str = "/v1/account/password";
 pub const ROUTE_ACCOUNT_SESSIONS: &str = "/v1/account/sessions";
 pub const ROUTE_ADMIN_USERS: &str = "/v1/admin/users";
+pub const ROUTE_EMBEDDING_MODELS: &str = "/v1/embedding/models";
 
 #[must_use]
 pub fn account_session_item(session_id: &str) -> String {
@@ -302,6 +314,30 @@ pub fn admin_user_reset_password(user_id: &str) -> String {
     format!(
         "/v1/admin/users/{}/reset-password",
         percent_encode_component(user_id)
+    )
+}
+
+#[must_use]
+pub fn embedding_model_download(model_id: &str) -> String {
+    format!(
+        "/v1/embedding/models/{}/download",
+        percent_encode_component(model_id)
+    )
+}
+
+#[must_use]
+pub fn embedding_model_activate(model_id: &str) -> String {
+    format!(
+        "/v1/embedding/models/{}/activate",
+        percent_encode_component(model_id)
+    )
+}
+
+#[must_use]
+pub fn embedding_model_item(model_id: &str) -> String {
+    format!(
+        "/v1/embedding/models/{}",
+        percent_encode_component(model_id)
     )
 }
 pub const ROUTE_STEP4_CAPABILITIES: &str = "/v1/step4/capabilities";
@@ -1031,6 +1067,26 @@ mod tests {
         assert_eq!(
             idempotency_receipt_with_extension("k&1", "ui.v2.capability", "ext/a?b=c"),
             "/v1/idempotency/receipts/k%261?operationName=ui.v2.capability&extensionId=ext%2Fa%3Fb%3Dc"
+        );
+    }
+
+    #[test]
+    fn embedding_model_routes_encode_model_id() {
+        assert_eq!(
+            embedding_model_item("harrier-oss-v1-0.6b-int8"),
+            "/v1/embedding/models/harrier-oss-v1-0.6b-int8"
+        );
+        assert_eq!(
+            embedding_model_download("harrier-oss-v1-0.6b-q4"),
+            "/v1/embedding/models/harrier-oss-v1-0.6b-q4/download"
+        );
+        assert_eq!(
+            embedding_model_activate("harrier-oss-v1-0.6b-q4"),
+            "/v1/embedding/models/harrier-oss-v1-0.6b-q4/activate"
+        );
+        assert_eq!(
+            embedding_model_item("bad/id?x=1"),
+            "/v1/embedding/models/bad%2Fid%3Fx%3D1"
         );
     }
 }

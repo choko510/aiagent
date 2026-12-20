@@ -350,12 +350,22 @@ def run_postgres_index_batch(
     owned_local_provider: LocalOnnxEmbeddingProvider | None = None
     if embedding_providers is not None:
         providers = embedding_providers
-    elif provider_name == "local" and os.environ.get("AIAGENT_MEMORY_EMBEDDING_MODEL_DIR", "").strip():
+    elif provider_name == "local":
+        from .local_embedding_manager import EmbeddingModelManagerError, resolve_local_embedding_model_dir
+
         try:
-            owned_local_provider = LocalOnnxEmbeddingProvider.from_env(dimensions=cfg_dims)
-            providers = {"local": owned_local_provider}
-        except (config.ConfigError, ProviderError) as exc:
-            _LOG.warning("local embedding provider not wired in indexer batch: %s", exc)
+            resolved_dir, _ = resolve_local_embedding_model_dir()
+        except EmbeddingModelManagerError as exc:
+            _LOG.warning("local embedding provider not wired in indexer batch: %s", exc.code)
+            resolved_dir = ""
+        if resolved_dir:
+            try:
+                owned_local_provider = LocalOnnxEmbeddingProvider.from_env(dimensions=cfg_dims)
+                providers = {"local": owned_local_provider}
+            except (config.ConfigError, ProviderError) as exc:
+                _LOG.warning("local embedding provider not wired in indexer batch: %s", exc)
+                providers = {}
+        else:
             providers = {}
     elif eff_profile != "production":
         providers = {"fake": FakeEmbeddingProvider(dimensions=cfg_dims)}

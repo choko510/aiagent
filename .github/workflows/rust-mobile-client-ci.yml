@@ -51,7 +51,7 @@ on:
   workflow_dispatch:
     inputs:
       run_windows_and_ios:
-        description: "Run Windows release packaging and macOS iOS unsigned IPA build"
+        description: "Run Windows release packaging, macOS DMG build, and iOS unsigned IPA build"
         required: false
         default: false
         type: boolean
@@ -623,6 +623,51 @@ jobs:
           name: rust-windows-artifact-sizes-${{ github.sha }}
           path: client/dist/windows-artifact-sizes.json
           if-no-files-found: error
+
+  rust-macos-dmg:
+    name: macOS Tauri v2 + Web/WASM DMG Build (${{ matrix.arch }}, Opt-in / Dispatch)
+    if: github.event_name == 'workflow_dispatch' && inputs.run_windows_and_ios == true
+    runs-on: macos-15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: aarch64-apple-darwin
+            arch: arm64
+          - target: x86_64-apple-darwin
+            arch: x86_64
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }},wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ci-macos-${{ matrix.arch }}
+          workspaces: |
+            client
+            client/tauri
+      - name: Verify platform dependency isolation (macOS)
+        run: python3 client/scripts/verify-platform-isolation.py
+      - name: Cache wasm-bindgen-cli 0.2.130
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/wasm-bindgen-0.2.130
+          key: wasm-bindgen-0.2.130-${{ runner.os }}-${{ runner.arch }}
+      - name: Cache cargo-tauri v2 (>=2.11)
+        id: cargo-tauri-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cargo/bin/cargo-tauri
+          key: cargo-tauri-v2.11-${{ runner.os }}-${{ runner.arch }}
+      - name: Install cargo-tauri v2 (>=2.11) & cmake
+        run: |
+          command -v cargo-tauri >/dev/null 2>&1 || cargo install --locked tauri-cli --version ^2.11
+          command -v cmake >/dev/null 2>&1 || brew install cmake
+      - name: Build Unified Tauri v2 macOS DMG (${{ matrix.arch }})
+        run: |
+          bash -n client/scripts/build-macos-dmg.sh
+          bash client/scripts/build-macos-dmg.sh --target "${{ matrix.target }}" --out "${PWD}/client/dist/aiagent-macos-${{ matrix.arch }}.dmg"
 
   rust-ios-sim:
     name: iOS Tauri v2 + Web/WASM Unsigned IPA Build (Opt-in / Dispatch)

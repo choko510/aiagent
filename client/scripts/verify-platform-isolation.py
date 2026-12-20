@@ -130,6 +130,8 @@ def main() -> int:
         all_checks.append((tauri_manifest, "aiagent-tauri", "aarch64-linux-android", forbidden_mobile_tauri, set()))
         all_checks.append((tauri_manifest, "aiagent-tauri", "x86_64-linux-android", forbidden_mobile_tauri, set()))
         all_checks.append((tauri_manifest, "aiagent-tauri", "aarch64-apple-ios", forbidden_mobile_tauri, set()))
+        all_checks.append((tauri_manifest, "aiagent-tauri", "aarch64-apple-darwin", forbidden_mobile_tauri, set()))
+        all_checks.append((tauri_manifest, "aiagent-tauri", "x86_64-apple-darwin", forbidden_mobile_tauri, set()))
 
     for mpath, pkg, target, forbidden, expected_present in all_checks:
         closure = reachable_packages(mpath, pkg, target)
