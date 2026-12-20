@@ -1340,6 +1340,12 @@ def build_asr_router(
                 status_code=422,
                 detail={"code": "INVALID_IS_VIDEO", "message": "isVideo must be a boolean."},
             )
+        raw_byte_length = body.get("byteLength")
+        if not isinstance(raw_byte_length, int) or isinstance(raw_byte_length, bool) or raw_byte_length < 1:
+            raise HTTPException(
+                status_code=422,
+                detail={"code": "INVALID_BYTELENGTH", "message": "byteLength must be a positive integer"},
+            )
         try:
             res = await asyncio.to_thread(
                 chunked_uploads.begin_upload,
@@ -1347,7 +1353,7 @@ def build_asr_router(
                 user_id=str(s.user_id),
                 filename=str(body.get("fileName") or ""),
                 declared_media_type=str(body.get("declaredMediaType") or "application/octet-stream"),
-                expected_bytes=body.get("byteLength"),
+                expected_bytes=raw_byte_length,
                 sha256=str(body.get("sha256") or ""),
                 is_video=raw_is_video,
                 idempotency_key=str(body.get("idempotencyKey") or ""),
@@ -1819,6 +1825,7 @@ def build_asr_router(
                     except AsrChunkedUploadError as exc:
                         raise _chunk_err_to_http(exc) from None
                     eff_is_video = is_video or uploaded_is_video
+                    assert tmp_path is not None
                     worker_upload_id, _ = await _stream_path_to_worker(
                         tmp_path,
                         filename=fname,
