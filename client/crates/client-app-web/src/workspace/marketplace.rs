@@ -820,7 +820,7 @@ fn render_mcp_providers_section(ws: &ProductWorkspaceState) -> String {
                 )
             } else {
                 format!(
-                    "<button type=\"button\" class=\"v8-btn v8-btn-primary\" data-ws-confirm-kind=\"mcp_enable\" data-target-id=\"{id}\" data-confirm-title=\"MCP有効化\" data-confirm-detail=\"プロバイダ {name} を有効化しますか？\">有効化</button>"
+                    "<button type=\"button\" class=\"v8-btn v8-primary\" data-ws-confirm-kind=\"mcp_enable\" data-target-id=\"{id}\" data-confirm-title=\"MCP有効化\" data-confirm-detail=\"プロバイダ {name} を有効化しますか？\">有効化</button>"
                 )
             };
             let _ = write!(

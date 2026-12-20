@@ -945,12 +945,12 @@ def test_pg_chromium_rust_wasm_web_full_ui_e2e_and_perf(
                 rel1_id = (rel1_body.get("release") or {}).get("id")
                 rel1_sha = rel1_body.get("artifactSha256")
                 assert rel1_id, f"Missing release.id in /v1/ui/studio/generate: {rel1_body}"
+                assert rel1_sha, f"Missing artifactSha256 in /v1/ui/studio/generate: {rel1_body}"
                 for step_action in ("approve", "install", "activate"):
-                    payload = {"expectedArtifactSha256": rel1_sha} if rel1_sha else {}
                     act_res = await page.request.post(
                         f"{base_url}/v1/ui/studio/releases/{rel1_id}/{step_action}",
                         headers=csrf_headers,
-                        data=payload,
+                        data={"expectedArtifactSha256": rel1_sha},
                     )
                     assert act_res.status == 200
 
@@ -964,12 +964,12 @@ def test_pg_chromium_rust_wasm_web_full_ui_e2e_and_perf(
                 rel2_id = (rel2_body.get("release") or {}).get("id")
                 rel2_sha = rel2_body.get("artifactSha256")
                 assert rel2_id and rel2_id != rel1_id, f"Invalid rel2_id: {rel2_body}"
+                assert rel2_sha, f"Missing artifactSha256 in /v1/ui/studio/generate: {rel2_body}"
                 for step_action in ("approve", "install", "activate"):
-                    payload = {"expectedArtifactSha256": rel2_sha} if rel2_sha else {}
                     act_res = await page.request.post(
                         f"{base_url}/v1/ui/studio/releases/{rel2_id}/{step_action}",
                         headers=csrf_headers,
-                        data=payload,
+                        data={"expectedArtifactSha256": rel2_sha},
                     )
                     assert act_res.status == 200
 
@@ -979,12 +979,18 @@ def test_pg_chromium_rust_wasm_web_full_ui_e2e_and_perf(
                     data={"packageKind": "client-theme", "confirmReauth": True},
                 )
                 assert rb_res.status == 200
+                rb_body = await rb_res.json()
+                assert rb_body.get("restoredTo") == rel1_id, f"Unexpected rollback target: {rb_body}"
+                assert (rb_body.get("activeRelease") or {}).get("id") == rel1_id, f"Unexpected activeRelease: {rb_body}"
                 rev_res = await page.request.post(
                     f"{base_url}/v1/ui/studio/releases/{rel1_id}/revoke",
                     headers=csrf_headers,
                     data={},
                 )
                 assert rev_res.status == 200
+                rev_body = await rev_res.json()
+                assert (rev_body.get("release") or {}).get("status") == "REVOKED", f"Unexpected revoke status: {rev_body}"
+                assert isinstance(rev_body.get("revocationEpoch"), int), f"Missing revocationEpoch: {rev_body}"
                 flows["16_studio_real_state_generate_proposal_lifecycle_and_rollback"] = "PASSED"
 
                 # Return to personal chat for perf sampling & reload recovery

@@ -4218,7 +4218,7 @@ a:focus-visible {
   box-shadow: 0 0 0 1px var(--accent);
 }
 
-/* Studio Topbar, 3-col KPI grid & Rail label fit */
+/* Studio Topbar & Rail label fit */
 .v8-studio-topbar {
   display: flex;
   align-items: center;
@@ -4226,6 +4226,10 @@ a:focus-visible {
   flex-wrap: wrap;
   gap: 12px;
   margin-bottom: 18px;
+}
+
+#v8-studio-body > .v2-safe-mode {
+  margin: 0 0 16px;
 }
 
 .v8-studio-title-group {
