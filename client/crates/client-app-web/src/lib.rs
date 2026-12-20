@@ -312,6 +312,28 @@ impl LoginViewMode {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum StudioSubTab {
+    #[default]
+    Studio,
+    Themes,
+    Marketplace,
+    Mcp,
+}
+
+impl StudioSubTab {
+    #[must_use]
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "studio" | "extensions" => Some(Self::Studio),
+            "themes" | "theme" => Some(Self::Themes),
+            "marketplace" | "skills" => Some(Self::Marketplace),
+            "mcp" => Some(Self::Mcp),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct WebAppController {
     pub state: AppState,
@@ -341,6 +363,7 @@ pub struct WebAppController {
     pub selected_artifact_id: Option<String>,
     pub studio_releases: Vec<client_core::StudioReleaseRecord>,
     pub studio_last_proposal: Option<String>,
+    pub studio_subtab: StudioSubTab,
     pub sse_reconnect_count: u64,
     pub sse_resync_count: u64,
     pub sse_last_status: Option<u16>,
@@ -431,6 +454,7 @@ impl WebAppController {
             selected_artifact_id: None,
             studio_releases: Vec::new(),
             studio_last_proposal: None,
+            studio_subtab: StudioSubTab::Studio,
             sse_reconnect_count: 0,
             sse_resync_count: 0,
             sse_last_status: None,
@@ -1576,85 +1600,99 @@ impl WebAppController {
 
     #[must_use]
     pub fn render_studio_body_html(&self) -> String {
-        let draft_status = self
-            .state
-            .studio
-            .current_draft
-            .as_ref()
-            .map(|d| {
-                format!(
-                    "現在のドラフト: {}（{:?}）",
-                    escape_html(&d.draft_id),
-                    d.status
-                )
-            })
-            .unwrap_or_else(|| "作成中のドラフトはありません".to_owned());
-        let active_theme_rel = self
-            .state
-            .studio
-            .active_theme_release
-            .as_ref()
-            .map(|r| escape_html(&r.release_id))
-            .unwrap_or_else(|| "内蔵テーマ".to_owned());
-        let mut releases_html = String::new();
-        for rel in &self.studio_releases {
-            let rid = escape_html(&rel.release_id);
-            let sha = escape_html(&rel.artifact_sha256);
-            releases_html.push_str(&format!(
-                "<li class=\"v8-studio-release-item v8-runrow\" data-release-id=\"{rid}\" data-release-status=\"{:?}\">\
-                  <b>{rid}</b>\
-                  <small>{:?} · {:?}</small>\
-                  <div class=\"v8-runactions\">\
-                    <button type=\"button\" class=\"v8-smallbtn\" data-studio-action=\"approve\" data-release-id=\"{rid}\" data-artifact-sha=\"{sha}\">承認</button>\
-                    <button type=\"button\" class=\"v8-smallbtn\" data-studio-action=\"install\" data-release-id=\"{rid}\" data-artifact-sha=\"{sha}\">導入</button>\
-                    <button type=\"button\" class=\"v8-smallbtn primary\" data-studio-action=\"activate\" data-release-id=\"{rid}\" data-artifact-sha=\"{sha}\">有効化</button>\
-                    <button type=\"button\" class=\"v8-smallbtn\" data-studio-action=\"revoke\" data-release-id=\"{rid}\" data-artifact-sha=\"{sha}\">失効</button>\
-                  </div>\
-                 </li>",
-                rel.status,
-                rel.package_kind,
-                rel.status,
-            ));
-        }
-        let proposal_html = self
-            .studio_last_proposal
-            .as_deref()
-            .map(|p| {
-                format!(
-                    "<p id=\"v8-studio-proposal-result\" class=\"v8-hint\">{}</p>",
-                    escape_html(p)
-                )
-            })
-            .unwrap_or_default();
-        format!(
-            "<div class=\"v8-studio-header\">\
-               <h2>AI カスタマイズスタジオ</h2>\
-               <p class=\"v8-activity-lead\">テーマや宣言型UIを安全に作成・切り替えできます。</p>\
-             </div>\
-             <div class=\"v8-runrow\">\
-               <b>ステータス</b>\
-               <small>{draft_status}</small>\
-               <small id=\"v8-studio-active-theme\" data-active-release=\"{active_theme_rel}\">有効なテーマ: {active_theme_rel} · 失効エポック: {}</small>\
-             </div>\
-             <form id=\"v8-studio-generate-form\" class=\"v8-studio-generate-form v8-inline-form\">\
-               <select id=\"v8-studio-kind\" aria-label=\"パッケージ種別\">\
-                 <option value=\"client-theme\">Tier 1 · テーマ（client-theme）</option>\
-                 <option value=\"client-ui\">UI拡張（client-ui）</option>\
-                 <option value=\"ephemeral-reply\">一時応答UI（ephemeral-reply）</option>\
-               </select>\
-               <input id=\"v8-studio-prompt\" type=\"text\" placeholder=\"テーマやUIの要望を入力\" required />\
-               <button id=\"btn-studio-generate\" type=\"submit\" class=\"v8-btn-primary\">生成</button>\
-             </form>\
-             <div class=\"v8-studio-actions\">\
-               <button id=\"btn-studio-proposal\" type=\"button\" class=\"v8-smallbtn\">スペース提案を生成</button>\
-               <button type=\"button\" class=\"v8-smallbtn\" data-studio-rollback=\"lkg\">安定版へロールバック</button>\
-             </div>\
-             {proposal_html}\
-             <ul id=\"v8-studio-releases\" class=\"v8-studio-releases\" role=\"list\">{releases_html}</ul>\
-             {}",
-            self.state.studio.revocation_epoch,
-            self.customization_v2.render_full_panel_html(),
-        )
+        let studio_sel = matches!(self.studio_subtab, StudioSubTab::Studio);
+        let themes_sel = matches!(self.studio_subtab, StudioSubTab::Themes);
+        let mkt_sel = matches!(self.studio_subtab, StudioSubTab::Marketplace);
+        let mcp_sel = matches!(self.studio_subtab, StudioSubTab::Mcp);
+        let ws_label = escape_html(&self.active_workspace_label);
+        let theme_label = escape_html(self.theme_preset.label());
+        let light_active = if matches!(self.theme_preset, WebThemePreset::Light) {
+            " is-active"
+        } else {
+            ""
+        };
+        let dark_active = if matches!(self.theme_preset, WebThemePreset::Dark) {
+            " is-active"
+        } else {
+            ""
+        };
+        let warm_active = if matches!(self.theme_preset, WebThemePreset::WarmLight) {
+            " is-active"
+        } else {
+            ""
+        };
+
+        let studio_ti = if studio_sel { "0" } else { "-1" };
+        let themes_ti = if themes_sel { "0" } else { "-1" };
+        let mkt_ti = if mkt_sel { "0" } else { "-1" };
+        let mcp_ti = if mcp_sel { "0" } else { "-1" };
+
+        let tab_header_html = format!(
+            "<div class=\"v8-studio-topbar\">\
+               <div class=\"v8-studio-title-group\">\
+                 <h2 class=\"v8-ws-title\">カスタマイズ</h2>\
+                 <span class=\"v8-studio-ws-badge\">{ws_label}</span>\
+               </div>\
+               <div id=\"v8-studio-tablist\" class=\"v8-tab-bar\" role=\"tablist\" aria-label=\"カスタマイズ切替\">\
+                 <button type=\"button\" role=\"tab\" tabindex=\"{studio_ti}\" class=\"v8-tab-btn\" data-studio-subtab=\"studio\" aria-selected=\"{studio_sel}\">UI 拡張</button>\
+                 <button type=\"button\" role=\"tab\" tabindex=\"{themes_ti}\" class=\"v8-tab-btn\" data-studio-subtab=\"themes\" aria-selected=\"{themes_sel}\">テーマ</button>\
+                 <button type=\"button\" role=\"tab\" tabindex=\"{mkt_ti}\" class=\"v8-tab-btn\" data-studio-subtab=\"marketplace\" aria-selected=\"{mkt_sel}\">マーケットプレイス</button>\
+                 <button type=\"button\" role=\"tab\" tabindex=\"{mcp_ti}\" class=\"v8-tab-btn\" data-studio-subtab=\"mcp\" aria-selected=\"{mcp_sel}\">MCP</button>\
+               </div>\
+             </div>"
+        );
+
+        let safe_mode_urgent_html = if !studio_sel
+            && (self.customization_v2.safe_mode.safe_mode_active
+                || self.customization_v2.safe_mode.bisect_active
+                || self.customization_v2.safe_mode.bisect_culprit.is_some())
+        {
+            customization_v2_ui::render_safe_mode_bisect_html(&self.customization_v2.safe_mode)
+        } else {
+            String::new()
+        };
+
+        let body_html = match self.studio_subtab {
+            StudioSubTab::Studio => self.customization_v2.render_full_panel_html(),
+            StudioSubTab::Themes => format!(
+                "<div class=\"v8-settings-stack\">\
+                   <section class=\"v8-settings-card\" aria-label=\"外観とテーマ\">\
+                     <div class=\"v8-settings-card-head\">\
+                       <div>\
+                         <h3 class=\"v8-settings-card-title\">外観・テーマ</h3>\
+                         <p class=\"v8-settings-card-desc\">現在のテーマ: <strong>{theme_label}</strong>（内蔵プリセットを即座に切り替えできます）</p>\
+                       </div>\
+                     </div>\
+                     <div class=\"v8-theme-grid\" role=\"group\" aria-label=\"テーマ切替\">\
+                       <button type=\"button\" class=\"v8-theme-card{light_active}\" data-set-theme=\"light\">\
+                         <span class=\"v8-theme-swatch v8-theme-swatch-light\" aria-hidden=\"true\"></span>\
+                         <span class=\"v8-theme-card-name\">ライト</span>\
+                         <span class=\"v8-theme-card-sub\">明るいスカイブルー基調</span>\
+                       </button>\
+                       <button type=\"button\" class=\"v8-theme-card{dark_active}\" data-set-theme=\"dark\">\
+                         <span class=\"v8-theme-swatch v8-theme-swatch-dark\" aria-hidden=\"true\"></span>\
+                         <span class=\"v8-theme-card-name\">ダーク</span>\
+                         <span class=\"v8-theme-card-sub\">目に優しいディープスレート</span>\
+                       </button>\
+                       <button type=\"button\" class=\"v8-theme-card{warm_active}\" data-set-theme=\"warm-light\">\
+                         <span class=\"v8-theme-swatch v8-theme-swatch-warm\" aria-hidden=\"true\"></span>\
+                         <span class=\"v8-theme-card-name\">ウォームライト</span>\
+                         <span class=\"v8-theme-card-sub\">落ち着いたアイボリー</span>\
+                       </button>\
+                     </div>\
+                     <p class=\"v2-card-desc v2-theme-tip\">AI でオリジナルテーマを生成したい場合は「UI 拡張」タブのカスタマイズスタジオ 2.0 から作成できます。</p>\
+                   </section>\
+                 </div>"
+            ),
+            StudioSubTab::Marketplace => {
+                workspace::marketplace::render_skills_marketplace_html(&self.state.workspace)
+            }
+            StudioSubTab::Mcp => {
+                workspace::marketplace::render_mcp_providers_tab_html(&self.state.workspace)
+            }
+        };
+
+        format!("{tab_header_html}{safe_mode_urgent_html}{body_html}")
     }
 
     #[must_use]
@@ -2612,7 +2650,7 @@ impl WebAppController {
              <div id=\"v8-space-list\" class=\"v8-space-list\" role=\"group\" aria-label=\"スペース一覧\">{spaces_html}</div>\
              <button id=\"btn-create-space\" type=\"button\" class=\"v8-rail-btn v8-rail-add\" aria-label=\"新しいスペースを作成\" title=\"スペースを作成\">{ico_plus}</button>\
              <div class=\"v8-rail-spacer\"></div>\
-             <button id=\"btn-nav-studio\" type=\"button\" class=\"v8-rail-btn v8-rail-util\" data-section=\"studio\" aria-label=\"カスタマイズスタジオ\" title=\"カスタマイズスタジオ\" aria-current=\"{}\">{ico_studio}<span class=\"v8-rail-label\">スタジオ</span></button>\
+             <button id=\"btn-nav-studio\" type=\"button\" class=\"v8-rail-btn v8-rail-util\" data-section=\"studio\" aria-label=\"カスタマイズ\" title=\"カスタマイズ\" aria-current=\"{}\">{ico_studio}<span class=\"v8-rail-label\">カスタマイズ</span></button>\
              <button id=\"btn-nav-workspace\" type=\"button\" class=\"v8-rail-btn v8-rail-util\" data-section=\"workspace\" aria-label=\"ワークスペースと設定\" title=\"ワークスペース・設定\" aria-current=\"{}\">{ico_settings}<span class=\"v8-rail-label\">設定</span></button>\
              </nav>",
             if is_home { "page" } else { "false" },
@@ -2724,7 +2762,7 @@ impl WebAppController {
                 }
             }
             PrimarySection::Activity => "アクティビティ".to_owned(),
-            PrimarySection::Studio => "カスタマイズスタジオ".to_owned(),
+            PrimarySection::Studio => "カスタマイズ".to_owned(),
             PrimarySection::Console => "ワークスペース · コンソール".to_owned(),
             PrimarySection::Ntlint => "ワークスペース · Ntlint".to_owned(),
             PrimarySection::Marketplace => "ワークスペース · マーケットプレイス".to_owned(),
@@ -2746,7 +2784,7 @@ impl WebAppController {
                 .map(|s| format!("{} · スペースチャンネル", s.name))
                 .unwrap_or_else(|| "スペースチャンネル".to_owned()),
             PrimarySection::Activity => "すべてのスペースの実行状況と承認待ち".to_owned(),
-            PrimarySection::Studio => "テーマ・宣言型UIのカスタマイズ".to_owned(),
+            PrimarySection::Studio => "テーマ・UI拡張・マーケットプレイス・MCP".to_owned(),
             PrimarySection::Console
             | PrimarySection::Ntlint
             | PrimarySection::Marketplace
@@ -2830,7 +2868,14 @@ impl WebAppController {
             DomPatchRegion::ActivityList,
             self.render_activity_list_items_html(),
         );
-        regions.insert(DomPatchRegion::StudioBody, self.render_studio_body_html());
+        regions.insert(
+            DomPatchRegion::StudioBody,
+            if matches!(self.state.navigation.section, PrimarySection::Studio) {
+                self.render_studio_body_html()
+            } else {
+                String::new()
+            },
+        );
         regions.insert(
             DomPatchRegion::WorkspaceBody,
             self.render_workspace_body_html(),
@@ -3804,6 +3849,8 @@ mod wasm_entry {
                         Some(("data-workspace-tab", v))
                     } else if let Some(v) = ae.get_attribute("data-console-subtab") {
                         Some(("data-console-subtab", v))
+                    } else if let Some(v) = ae.get_attribute("data-studio-subtab") {
+                        Some(("data-studio-subtab", v))
                     } else if let Some(v) = ae.get_attribute("data-activity-filter") {
                         Some(("data-activity-filter", v))
                     } else {
@@ -4049,7 +4096,7 @@ mod wasm_entry {
             return;
         };
         let Some(btn) = target
-            .closest("button, [data-space-id], [data-channel-id], [data-chat-id], [data-panel-tab], [data-approval-decision], [data-reconcile-approvals], [data-select-artifact], [data-download-artifact], [data-cancel-task], [data-studio-rollback], [data-studio-action], [data-v2-studio-action], [data-v2-mgr-action], [data-v2-safe-action], [data-v2-bisect-action], [data-v2-confirm-approve], [data-v2-confirm-cancel], [data-v2-reconcile-capability-receipt], [data-v2-watchdog-recover], [data-v2-action], [data-v2-action-id], [data-v2-capability], [data-v2-ext-action], [data-v2-slot-action], [data-action][data-ext-id], [data-workspace-tab], [data-settings-section-tab], [data-ai-category], [data-ai-action], [data-ai-codex-action], [data-ai-cli-action], [data-ai-models-action], [data-ai-model-action], [data-console-subtab], [data-workspace-refresh], [data-workspace-emergency-reset], [data-console-task-action], [data-console-device-estop], [data-workspace-hub-section], [data-workspace-hub-locale], [data-workspace-hub-action], [data-ai-allowlist-delete], [data-schedule-action], [data-hub-collapse-toggle], [data-remove-attachment], [data-system-update-action], [data-embedding-model-action], [data-account-action], [data-account-session-revoke], [data-admin-user-action], [data-admin-user-role], [data-admin-user-toggle-disabled], [data-admin-user-reset-pw]")
+            .closest("button, [data-space-id], [data-channel-id], [data-chat-id], [data-panel-tab], [data-approval-decision], [data-reconcile-approvals], [data-select-artifact], [data-download-artifact], [data-cancel-task], [data-studio-rollback], [data-studio-action], [data-v2-studio-action], [data-v2-mgr-action], [data-v2-safe-action], [data-v2-bisect-action], [data-v2-confirm-approve], [data-v2-confirm-cancel], [data-v2-reconcile-capability-receipt], [data-v2-watchdog-recover], [data-v2-action], [data-v2-action-id], [data-v2-capability], [data-v2-ext-action], [data-v2-slot-action], [data-action][data-ext-id], [data-studio-subtab], [data-workspace-tab], [data-settings-section-tab], [data-ai-category], [data-ai-action], [data-ai-codex-action], [data-ai-cli-action], [data-ai-models-action], [data-ai-model-action], [data-console-subtab], [data-workspace-refresh], [data-workspace-emergency-reset], [data-console-task-action], [data-console-device-estop], [data-workspace-hub-section], [data-workspace-hub-locale], [data-workspace-hub-action], [data-ai-allowlist-delete], [data-schedule-action], [data-hub-collapse-toggle], [data-remove-attachment], [data-system-update-action], [data-embedding-model-action], [data-account-action], [data-account-session-revoke], [data-admin-user-action], [data-admin-user-role], [data-admin-user-toggle-disabled], [data-admin-user-reset-pw]")
             .ok()
             .flatten()
         else {
@@ -5293,6 +5340,18 @@ mod wasm_entry {
                             client_view_model::WorkspaceActionState::Failed { detail: err };
                     });
                     patch_dom();
+                }
+            }
+            return;
+        }
+        if let Some(subtab_str) = btn.get_attribute("data-studio-subtab") {
+            if let Some(subtab) = StudioSubTab::parse(&subtab_str) {
+                CONTROLLER.with(|c| {
+                    c.borrow_mut().studio_subtab = subtab;
+                });
+                patch_dom();
+                if matches!(subtab, StudioSubTab::Marketplace | StudioSubTab::Mcp) {
+                    wasm_net::spawn_refresh_marketplace(with_controller, patch_dom);
                 }
             }
             return;

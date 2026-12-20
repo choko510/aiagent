@@ -606,8 +606,7 @@ def test_pg_chromium_rust_wasm_web_full_ui_e2e_and_perf(
                 await page.locator("#btn-nav-studio").click()
                 await page.locator("#v8-studio:not([hidden])").wait_for(timeout=5000)
                 assert await page.locator("#v8-studio").get_attribute("data-wasm-enabled") == "false"
-                studio_text = await page.locator("#v8-studio-body").inner_text()
-                assert "Tier 1" in studio_text
+                await page.locator("#v8-customization-v2-panel").wait_for(timeout=5000)
 
                 await page.locator("#btn-open-artifacts").click()
                 await page.locator("#v8-side:not([hidden])").wait_for(timeout=5000)
@@ -916,122 +915,84 @@ def test_pg_chromium_rust_wasm_web_full_ui_e2e_and_perf(
                 await page.locator("#v8-studio:not([hidden])").wait_for(timeout=5000)
                 assert await page.locator("#v8-studio").get_attribute("data-wasm-enabled") == "false"
 
-                # Space proposal
-                async with page.expect_response(
-                    lambda r: (
-                        r.request.method == "POST" and "/v1/ui/studio/space-proposal" in r.url and r.status == 200
-                    ),
-                    timeout=15000,
-                ):
-                    await page.locator("#btn-studio-proposal").click()
-                await page.locator("#v8-studio-proposal-result").wait_for(timeout=10000)
+                # Verify Customization v2 panel & 4 tabs are mounted, and exercise /v1/ui/studio/* backend compatibility APIs
+                await page.locator("#v8-customization-v2-panel").wait_for(timeout=10000)
+                for tab_name in ("studio", "themes", "marketplace", "mcp"):
+                    assert await page.locator(f'[data-studio-subtab="{tab_name}"]').count() == 1
 
-                # Generate release 1 (will become LKG)
-                await page.locator("#v8-studio-prompt").fill("R8 editorial dark theme v1")
-                async with page.expect_response(
-                    lambda r: r.request.method == "POST" and "/v1/ui/studio/generate" in r.url and r.status == 201,
-                    timeout=15000,
-                ):
-                    await page.locator("#btn-studio-generate").click()
-                await page.wait_for_function(
-                    """() => document.querySelectorAll('#v8-studio-releases .v8-studio-release-item').length >= 1""",
-                    timeout=15000,
-                )
-                rel1_id = await page.locator("#v8-studio-releases .v8-studio-release-item").first.get_attribute(
-                    "data-release-id"
-                )
-                assert rel1_id
+                # Backend /v1/ui/studio/* compatibility checks via authenticated browser context (with CSRF token)
+                sess_res = await page.request.get(f"{base_url}/v1/auth/session")
+                assert sess_res.status == 200
+                sess_body = await sess_res.json()
+                csrf_token = sess_body.get("csrfToken") or ""
+                assert csrf_token, f"Missing csrfToken in /v1/auth/session: {sess_body}"
+                csrf_headers = {"X-CSRF-Token": csrf_token}
 
-                # Approve -> Install -> Activate release 1
+                prop_res = await page.request.post(
+                    f"{base_url}/v1/ui/studio/space-proposal",
+                    headers=csrf_headers,
+                    data={"prompt": "R8 workspace proposal"},
+                )
+                assert prop_res.status == 200
+
+                gen1_res = await page.request.post(
+                    f"{base_url}/v1/ui/studio/generate",
+                    headers=csrf_headers,
+                    data={"packageKind": "client-theme", "prompt": "R8 editorial dark theme v1"},
+                )
+                assert gen1_res.status == 201
+                rel1_body = await gen1_res.json()
+                rel1_id = (rel1_body.get("release") or {}).get("id")
+                rel1_sha = rel1_body.get("artifactSha256")
+                assert rel1_id, f"Missing release.id in /v1/ui/studio/generate: {rel1_body}"
+                assert rel1_sha, f"Missing artifactSha256 in /v1/ui/studio/generate: {rel1_body}"
                 for step_action in ("approve", "install", "activate"):
-                    async with page.expect_response(
-                        lambda r, act=step_action: (
-                            r.request.method == "POST"
-                            and f"/v1/ui/studio/releases/{rel1_id}/{act}" in r.url
-                            and r.status == 200
-                        ),
-                        timeout=15000,
-                    ):
-                        await page.locator(
-                            f'button[data-studio-action="{step_action}"][data-release-id="{rel1_id}"]'
-                        ).click()
+                    act_res = await page.request.post(
+                        f"{base_url}/v1/ui/studio/releases/{rel1_id}/{step_action}",
+                        headers=csrf_headers,
+                        data={"expectedArtifactSha256": rel1_sha},
+                    )
+                    assert act_res.status == 200
 
-                await page.wait_for_function(
-                    f"""() => {{
-                        const el = document.querySelector('#v8-studio-active-theme');
-                        return el && el.getAttribute('data-active-release') === '{rel1_id}';
-                    }}""",
-                    timeout=15000,
+                gen2_res = await page.request.post(
+                    f"{base_url}/v1/ui/studio/generate",
+                    headers=csrf_headers,
+                    data={"packageKind": "client-theme", "prompt": "R8 editorial light theme v2"},
                 )
-
-                # Generate release 2 -> approve -> install -> activate, then LKG rollback to release 1
-                await page.locator("#v8-studio-prompt").fill("R8 editorial light theme v2")
-                async with page.expect_response(
-                    lambda r: r.request.method == "POST" and "/v1/ui/studio/generate" in r.url and r.status == 201,
-                    timeout=15000,
-                ):
-                    await page.locator("#btn-studio-generate").click()
-                await page.wait_for_function(
-                    """() => document.querySelectorAll('#v8-studio-releases .v8-studio-release-item').length >= 2""",
-                    timeout=15000,
-                )
-                rel_ids = await page.evaluate(
-                    """() => Array.from(document.querySelectorAll('#v8-studio-releases .v8-studio-release-item')).map(el => el.getAttribute('data-release-id'))"""
-                )
-                rel2_candidates = [rid for rid in rel_ids if rid and rid != rel1_id]
-                assert rel2_candidates
-                rel2_id = rel2_candidates[0]
+                assert gen2_res.status == 201
+                rel2_body = await gen2_res.json()
+                rel2_id = (rel2_body.get("release") or {}).get("id")
+                rel2_sha = rel2_body.get("artifactSha256")
+                assert rel2_id and rel2_id != rel1_id, f"Invalid rel2_id: {rel2_body}"
+                assert rel2_sha, f"Missing artifactSha256 in /v1/ui/studio/generate: {rel2_body}"
                 for step_action in ("approve", "install", "activate"):
-                    async with page.expect_response(
-                        lambda r, act=step_action, rid=rel2_id: (
-                            r.request.method == "POST"
-                            and f"/v1/ui/studio/releases/{rid}/{act}" in r.url
-                            and r.status == 200
-                        ),
-                        timeout=15000,
-                    ):
-                        await page.locator(
-                            f'button[data-studio-action="{step_action}"][data-release-id="{rel2_id}"]'
-                        ).click()
-                await page.wait_for_function(
-                    f"""() => {{
-                        const el = document.querySelector('#v8-studio-active-theme');
-                        return el && el.getAttribute('data-active-release') === '{rel2_id}';
-                    }}""",
-                    timeout=15000,
-                )
+                    act_res = await page.request.post(
+                        f"{base_url}/v1/ui/studio/releases/{rel2_id}/{step_action}",
+                        headers=csrf_headers,
+                        data={"expectedArtifactSha256": rel2_sha},
+                    )
+                    assert act_res.status == 200
 
-                # Rollback to LKG (release 1)
-                async with page.expect_response(
-                    lambda r: r.request.method == "POST" and "/v1/ui/studio/rollback" in r.url and r.status == 200,
-                    timeout=15000,
-                ):
-                    await page.locator('button[data-studio-rollback="lkg"]').click()
-                await page.wait_for_function(
-                    f"""() => {{
-                        const el = document.querySelector('#v8-studio-active-theme');
-                        return el && el.getAttribute('data-active-release') === '{rel1_id}';
-                    }}""",
-                    timeout=15000,
+                rb_res = await page.request.post(
+                    f"{base_url}/v1/ui/studio/rollback",
+                    headers=csrf_headers,
+                    data={"packageKind": "client-theme", "confirmReauth": True},
                 )
-
-                # Revoke release 1
-                async with page.expect_response(
-                    lambda r: (
-                        r.request.method == "POST"
-                        and f"/v1/ui/studio/releases/{rel1_id}/revoke" in r.url
-                        and r.status == 200
-                    ),
-                    timeout=15000,
-                ):
-                    await page.locator(f'button[data-studio-action="revoke"][data-release-id="{rel1_id}"]').click()
-                await page.wait_for_function(
-                    f"""() => {{
-                        const el = document.querySelector('.v8-studio-release-item[data-release-id="{rel1_id}"]');
-                        return el && el.getAttribute('data-release-status') === 'Revoked';
-                    }}""",
-                    timeout=15000,
+                assert rb_res.status == 200
+                rb_body = await rb_res.json()
+                assert rb_body.get("restoredTo") == rel1_id, f"Unexpected rollback target: {rb_body}"
+                assert (rb_body.get("activeRelease") or {}).get("id") == rel1_id, f"Unexpected activeRelease: {rb_body}"
+                rev_res = await page.request.post(
+                    f"{base_url}/v1/ui/studio/releases/{rel1_id}/revoke",
+                    headers=csrf_headers,
+                    data={},
                 )
+                assert rev_res.status == 200
+                rev_body = await rev_res.json()
+                assert (rev_body.get("release") or {}).get("status") == "REVOKED", (
+                    f"Unexpected revoke status: {rev_body}"
+                )
+                assert isinstance(rev_body.get("revocationEpoch"), int), f"Missing revocationEpoch: {rev_body}"
                 flows["16_studio_real_state_generate_proposal_lifecycle_and_rollback"] = "PASSED"
 
                 # Return to personal chat for perf sampling & reload recovery

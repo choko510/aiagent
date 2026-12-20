@@ -680,7 +680,9 @@ fn handle_extension_message(state: &SharedHostState, msg: Value) {
                 });
                 drop(s);
                 if let Err(err) = state.persist_lease() {
-                    eprintln!("[aiagent-chrome-host] persist_lease failed on extension_hello: {err}");
+                    eprintln!(
+                        "[aiagent-chrome-host] persist_lease failed on extension_hello: {err}"
+                    );
                 }
                 let _ = state.write_to_extension(&reply);
             }
@@ -692,7 +694,9 @@ fn handle_extension_message(state: &SharedHostState, msg: Value) {
                     s.updated_at_ms = now_ms();
                 }
                 if let Err(err) = state.persist_lease() {
-                    eprintln!("[aiagent-chrome-host] persist_lease failed on profile_label_update: {err}");
+                    eprintln!(
+                        "[aiagent-chrome-host] persist_lease failed on profile_label_update: {err}"
+                    );
                 }
                 let _ = state.write_to_extension(&json!({ "kind": "ack", "ok": true }));
             }

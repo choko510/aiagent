@@ -57,6 +57,38 @@ fn extract_tool_names_from_json(raw: &str) -> Vec<String> {
 }
 
 #[must_use]
+pub fn render_skills_marketplace_html(ws: &ProductWorkspaceState) -> String {
+    let catalog_section = render_catalog_section(ws);
+    let ingest_section = render_skill_ingest_section(ws);
+    let installed_section = render_installed_skills_section(ws);
+
+    format!(
+        "<section id=\"v8-marketplace-view\" class=\"v8-ws-card-stack\" aria-label=\"スキルマーケットプレイス\">\
+           <div class=\"v8-settings-card\">\
+             <div class=\"v8-settings-card-head\">\
+               <div>\
+                 <h3 class=\"v8-settings-card-title\">スキルマーケットプレイス</h3>\
+                 <p class=\"v8-settings-card-desc\">公開スキルの検索・取り込み・インストールを管理します。</p>\
+               </div>\
+               <div class=\"v8-settings-actions\">\
+                 <button type=\"button\" class=\"v8-btn\" data-workspace-refresh=\"marketplace\">カタログを再読込</button>\
+               </div>\
+             </div>\
+           </div>\
+           {catalog_section}\
+           {ingest_section}\
+           {installed_section}\
+         </section>"
+    )
+}
+
+pub fn render_mcp_providers_tab_html(ws: &ProductWorkspaceState) -> String {
+    let mcp_section = render_mcp_providers_section(ws);
+    format!(
+        "<section id=\"v8-mcp-view\" class=\"v8-ws-card-stack\" aria-label=\"MCP プロバイダ\">{mcp_section}</section>"
+    )
+}
+
 pub fn render_marketplace_tab_html(ws: &ProductWorkspaceState) -> String {
     let catalog_section = render_catalog_section(ws);
     let ingest_section = render_skill_ingest_section(ws);
@@ -539,15 +571,17 @@ fn render_mcp_discovery_card(ws: &ProductWorkspaceState) -> String {
 
     for (pid, snap) in &ws.mcp_discovery_by_provider {
         let match_badge = match snap.matches_pinned_schema {
-            Some(true) => " [Pinned Schema Match]",
-            Some(false) => " [Schema Drift]",
+            Some(true) => "<span class=\"v8-status-pill\" data-tone=\"ok\">スキーマ一致</span>",
+            Some(false) => {
+                "<span class=\"v8-status-pill\" data-tone=\"warn\">スキーマ差分あり</span>"
+            }
             None => "",
         };
         let digest_html = if snap.schema_digest.is_empty() {
             String::new()
         } else {
             format!(
-                " | Schema: <code>{}</code>",
+                "<span class=\"v2-meta-pill\">Schema: <code>{}</code></span>",
                 HtmlEscaped(&truncate_digest(&snap.schema_digest)),
             )
         };
@@ -556,15 +590,23 @@ fn render_mcp_discovery_card(ws: &ProductWorkspaceState) -> String {
         } else {
             snap.tool_names
                 .iter()
-                .map(|t| format!("<li><code>{}</code></li>", HtmlEscaped(t)))
+                .map(|t| {
+                    format!(
+                        "<li class=\"v8-mcp-tool-chip\"><code>{}</code></li>",
+                        HtmlEscaped(t)
+                    )
+                })
                 .collect::<Vec<_>>()
                 .join("")
         };
         let _ = write!(
             sections,
             "<div class=\"v8-mcp-discovery-entry\" data-mcp-id=\"{pid}\">\
-               <p><strong>{pid}</strong> ({ep}){digest_html}{match_badge}</p>\
-               <ul class=\"v8-list\">{tools_html}</ul>\
+               <div class=\"v8-mcp-card-head\">\
+                 <div class=\"v8-mcp-title-group\"><strong>{pid}</strong><span class=\"v8-mcp-endpoint\">{ep}</span></div>\
+                 <div class=\"v8-mcp-badges\">{digest_html}{match_badge}</div>\
+               </div>\
+               <ul class=\"v8-mcp-tool-chips\">{tools_html}</ul>\
              </div>",
             pid = HtmlEscaped(pid),
             ep = HtmlEscaped(&snap.endpoint_url),
@@ -576,7 +618,7 @@ fn render_mcp_discovery_card(ws: &ProductWorkspaceState) -> String {
             String::new()
         } else {
             format!(
-                " | Schema: <code>{}</code>",
+                "<span class=\"v2-meta-pill\">Schema: <code>{}</code></span>",
                 HtmlEscaped(&truncate_digest(&adhoc.schema_digest)),
             )
         };
@@ -586,16 +628,25 @@ fn render_mcp_discovery_card(ws: &ProductWorkspaceState) -> String {
             adhoc
                 .tool_names
                 .iter()
-                .map(|t| format!("<li><code>{}</code></li>", HtmlEscaped(t)))
+                .map(|t| {
+                    format!(
+                        "<li class=\"v8-mcp-tool-chip\"><code>{}</code></li>",
+                        HtmlEscaped(t)
+                    )
+                })
                 .collect::<Vec<_>>()
                 .join("")
         };
         let _ = write!(
             sections,
             "<div class=\"v8-mcp-discovery-entry\" data-mcp-adhoc=\"1\">\
-               <p><strong>Ad-hoc Discovery</strong> ({ep}){digest_html}</p>\
-               <ul class=\"v8-list\">{tools_html}</ul>\
+               <div class=\"v8-mcp-card-head\">\
+                 <div class=\"v8-mcp-title-group\"><strong>URL 自動検出</strong><span class=\"v8-mcp-endpoint\">{ep}</span></div>\
+                 <div class=\"v8-mcp-badges\">{digest_html}<span class=\"v8-status-pill\" data-tone=\"ok\">{} 件のツール</span></div>\
+               </div>\
+               <ul class=\"v8-mcp-tool-chips\">{tools_html}</ul>\
              </div>",
+            adhoc.tool_names.len(),
             ep = HtmlEscaped(&adhoc.endpoint_url),
         );
     } else if has_adhoc_tools {
@@ -633,7 +684,7 @@ fn render_mcp_discovery_card(ws: &ProductWorkspaceState) -> String {
 
     format!(
         "<div class=\"v8-detail-card\" id=\"v8-mcp-discovery-card\">\
-           <h4>MCP Discovery Snapshots</h4>\
+           <h4 class=\"v8-mcp-subhead\">自動検出されたツール</h4>\
            {sections}\
          </div>"
     )
@@ -733,13 +784,25 @@ fn render_mcp_providers_section(ws: &ProductWorkspaceState) -> String {
             let ver_html = if p.pinned_version.is_empty() {
                 String::new()
             } else {
-                format!(" v{}", HtmlEscaped(&p.pinned_version))
+                format!(
+                    "<span class=\"v2-meta-pill\">v{}</span>",
+                    HtmlEscaped(&p.pinned_version)
+                )
+            };
+            let (status_tone, status_ja) = match p.status.to_ascii_lowercase().as_str() {
+                "enabled" => ("ok", "有効"),
+                "approved" => ("ok", "承認済み"),
+                "pinned" => ("ok", "ピン留め済み"),
+                "registered" => ("neutral", "登録済み"),
+                "disabled" => ("neutral", "無効"),
+                "revoked" => ("danger", "失効"),
+                _ => ("neutral", status.as_str()),
             };
             let manifest_html = if p.manifest_digest.is_empty() {
                 String::new()
             } else {
                 format!(
-                    " Manifest: <code>{}</code>",
+                    "<span class=\"v8-mcp-digest\">Manifest: <code>{}</code></span>",
                     HtmlEscaped(&truncate_digest(&p.manifest_digest)),
                 )
             };
@@ -747,7 +810,7 @@ fn render_mcp_providers_section(ws: &ProductWorkspaceState) -> String {
                 String::new()
             } else {
                 format!(
-                    " Schema: <code>{}</code>",
+                    "<span class=\"v8-mcp-digest\">Schema: <code>{}</code></span>",
                     HtmlEscaped(&truncate_digest(&p.schema_digest)),
                 )
             };
@@ -757,20 +820,31 @@ fn render_mcp_providers_section(ws: &ProductWorkspaceState) -> String {
                 )
             } else {
                 format!(
-                    "<button type=\"button\" class=\"v8-btn\" data-ws-confirm-kind=\"mcp_enable\" data-target-id=\"{id}\" data-confirm-title=\"MCP有効化\" data-confirm-detail=\"プロバイダ {name} を有効化しますか？\">有効化</button>"
+                    "<button type=\"button\" class=\"v8-btn v8-primary\" data-ws-confirm-kind=\"mcp_enable\" data-target-id=\"{id}\" data-confirm-title=\"MCP有効化\" data-confirm-detail=\"プロバイダ {name} を有効化しますか？\">有効化</button>"
                 )
             };
             let _ = write!(
                 rows,
-                "<li class=\"v8-mcp-row\" data-mcp-id=\"{id}\" data-record-version=\"{rev}\">\
-                   <strong>{name}</strong>{ver_html} ({ep}) [{status}] (rev {rev}){manifest_html}{schema_html}\
-                   <button type=\"button\" class=\"v8-btn\" data-ws-action=\"mcp_verify\" data-target-id=\"{id}\">検証 (Discover)</button>\
-                   <button type=\"button\" class=\"v8-btn\" data-ws-confirm-kind=\"mcp_approve\" data-target-id=\"{id}\" data-confirm-title=\"MCP承認\" data-confirm-detail=\"プロバイダ {name} を承認しますか？\">承認</button>\
-                   <button type=\"button\" class=\"v8-btn\" data-ws-confirm-kind=\"mcp_pin\" data-target-id=\"{id}\" data-confirm-title=\"MCPピン留め\" data-confirm-detail=\"プロバイダ {name} をピン留めしますか？\">ピン留め</button>\
-                   {toggle_btn}\
-                   <button type=\"button\" class=\"v8-btn\" data-ws-action=\"mcp_open_upgrade\" data-target-id=\"{id}\">アップグレード</button>\
-                   <button type=\"button\" class=\"v8-btn\" data-ws-action=\"mcp_select_cred\" data-target-id=\"{id}\">認証情報</button>\
-                   <button type=\"button\" class=\"v8-btn v8-danger\" data-ws-confirm-kind=\"mcp_revoke\" data-target-id=\"{id}\" data-confirm-title=\"MCP失効\" data-confirm-detail=\"プロバイダ {name} を失効しますか？\">失効</button>\
+                "<li class=\"v8-mcp-row v8-mcp-provider-card\" data-mcp-id=\"{id}\" data-record-version=\"{rev}\">\
+                   <div class=\"v8-mcp-card-head\">\
+                     <div class=\"v8-mcp-title-group\">\
+                       <strong>{name}</strong>{ver_html}\
+                       <span class=\"v8-status-pill\" data-tone=\"{status_tone}\">{status_ja}</span>\
+                     </div>\
+                     <span class=\"v2-meta-pill\">rev {rev}</span>\
+                   </div>\
+                   <div class=\"v8-mcp-card-meta\">\
+                     <code class=\"v8-mcp-endpoint\">{ep}</code>{manifest_html}{schema_html}\
+                   </div>\
+                   <div class=\"v8-mcp-card-actions\">\
+                     {toggle_btn}\
+                     <button type=\"button\" class=\"v8-btn\" data-ws-action=\"mcp_verify\" data-target-id=\"{id}\">検証</button>\
+                     <button type=\"button\" class=\"v8-btn\" data-ws-confirm-kind=\"mcp_approve\" data-target-id=\"{id}\" data-confirm-title=\"MCP承認\" data-confirm-detail=\"プロバイダ {name} を承認しますか？\">承認</button>\
+                     <button type=\"button\" class=\"v8-btn\" data-ws-confirm-kind=\"mcp_pin\" data-target-id=\"{id}\" data-confirm-title=\"MCPピン留め\" data-confirm-detail=\"プロバイダ {name} をピン留めしますか？\">ピン留め</button>\
+                     <button type=\"button\" class=\"v8-btn\" data-ws-action=\"mcp_open_upgrade\" data-target-id=\"{id}\">アップグレード</button>\
+                     <button type=\"button\" class=\"v8-btn\" data-ws-action=\"mcp_select_cred\" data-target-id=\"{id}\">認証情報</button>\
+                     <button type=\"button\" class=\"v8-btn v8-danger\" data-ws-confirm-kind=\"mcp_revoke\" data-target-id=\"{id}\" data-confirm-title=\"MCP失効\" data-confirm-detail=\"プロバイダ {name} を失効しますか？\">失効</button>\
+                   </div>\
                  </li>",
                 rev = p.record_version,
             );
@@ -795,9 +869,14 @@ fn render_mcp_providers_section(ws: &ProductWorkspaceState) -> String {
 
     format!(
         "<div class=\"v8-panel\" id=\"v8-mcp-providers-panel\">\
-           <div>\
-             <h3 class=\"v8-settings-card-title\">MCP プロバイダ</h3>\
-             <p class=\"v8-settings-card-desc\">外部ツールを提供する MCP サーバーを URL から自動検出または手動登録します。</p>\
+           <div class=\"v8-settings-card-head\">\
+             <div>\
+               <h3 class=\"v8-settings-card-title\">MCP プロバイダ</h3>\
+               <p class=\"v8-settings-card-desc\">外部ツールを提供する MCP サーバーの自動検出・登録・接続状態を管理します。</p>\
+             </div>\
+             <div class=\"v8-settings-actions\">\
+               <button type=\"button\" class=\"v8-btn\" data-workspace-refresh=\"marketplace\">一覧を再読込</button>\
+             </div>\
            </div>\
            <div class=\"v8-subblock\">\
              <h4 class=\"v8-subblock-title\">1. URL から自動検出</h4>\
