@@ -1803,7 +1803,13 @@ def apply_connectivity_lifecycle(
     # 3. Explicitly stop & remove device-gateway when disabled
     if not cfg.deviceGatewayEnabled:
         dg_overlay = paths.compose_file.parent / "compose.device-gateway.yaml"
-        if _stop_and_remove_sidecar(dg_overlay, "device", "device-gateway"):
+        edge_l7_overlay = paths.compose_file.parent / "compose.edge-l7.yaml"
+        if _stop_and_remove_sidecar(
+            dg_overlay,
+            "device",
+            "device-gateway",
+            prerequisite_overlays=(edge_l7_overlay,),
+        ):
             stopped_services.append("device-gateway")
 
     # 4. Apply live Compose topology with explicit profiles
