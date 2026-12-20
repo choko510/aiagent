@@ -766,7 +766,7 @@ pub fn validate_typed_operation_payload(
                 let op: crate::chrome_driver::ChromeTypedOp =
                     serde_json::from_value(op_val.clone())
                         .map_err(|_| GateError::Invalid("INVALID_CHROME_OP"))?;
-                if !matches!(op, crate::chrome_driver::ChromeTypedOp::Read { .. }) {
+                if !op.is_read_only() {
                     return Err(GateError::Invalid("CHROME_INSPECT_MUST_BE_READONLY"));
                 }
             }

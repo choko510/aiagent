@@ -2,8 +2,9 @@
 ; Aligned with client/windows/packaging/install-user.ps1 and uninstall-user.ps1:
 ;   - Strictly per-user, non-admin install under %LOCALAPPDATA%\aiagent (never HKLM / UAC)
 ;   - Binaries installed into {app}\bin, preserving {app}\data across upgrades
-;   - Gracefully stops running aiagent.exe and headless aiagent-device.exe before upgrade/uninstall
-;   - Cleans up HKCU Run startup entries and optionally purges {app}\data on uninstall
+;   - Auto-registers per-user Native Messaging Host (Chrome / Edge / Brave) for pre-pinned extension ID
+;   - Gracefully stops running aiagent.exe, aiagent-device.exe, and aiagent-chrome-host.exe before upgrade/uninstall
+;   - Cleans up HKCU Run & NativeMessagingHosts entries and optionally purges {app}\data on uninstall
 
 #ifndef AppVersion
   #define AppVersion "0.1.0"
@@ -54,6 +55,8 @@ Name: "japanese"; MessagesFile: "compiler:Languages\Japanese.isl"
 [CustomMessages]
 english.StartupTask=Start AI Agent Device Service automatically on sign-in (per-user)
 japanese.StartupTask=Windows サインイン時に AI Agent Device Service を自動起動する（現在のユーザーのみ）
+english.OpenExtFolder=Open browser extension folder (drag & drop onto chrome://extensions or edge://extensions)
+japanese.OpenExtFolder=ブラウザ拡張フォルダを開く（chrome://extensions 等へドラッグ＆ドロップで追加）
 english.PurgeDataPrompt=Do you also want to delete local user data (journal, enrollment, policy) in:%n%1%n%nSelect "No" to keep your data for future reinstalls.
 japanese.PurgeDataPrompt=ローカルのユーザーデータ（ジャーナル・登録情報・ポリシー）も削除しますか？%n%1%n%n再インストール時にデータを引き継ぐ場合は「いいえ」を選択してください。
 
@@ -64,10 +67,13 @@ Name: "startup"; Description: "{cm:StartupTask}"; GroupDescription: "{cm:Additio
 [Dirs]
 Name: "{app}\bin"
 Name: "{app}\data"
+Name: "{app}\native-messaging"
 
 [Files]
 Source: "{#StageDir}\aiagent.exe"; DestDir: "{app}\bin"; Flags: ignoreversion
 Source: "{#StageDir}\aiagent-device.exe"; DestDir: "{app}\bin"; Flags: ignoreversion
+Source: "{#StageDir}\aiagent-chrome-host.exe"; DestDir: "{app}\bin"; Flags: ignoreversion
+Source: "{#StageDir}\chrome-extension\*"; DestDir: "{app}\chrome-extension"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "{#StageDir}\manifest.json"; DestDir: "{app}"; Flags: ignoreversion skipifsourcedoesntexist
 Source: "{#StageDir}\sbom.cdx.json"; DestDir: "{app}"; Flags: ignoreversion skipifsourcedoesntexist
 Source: "{#StageDir}\SHA256SUMS.txt"; DestDir: "{app}"; Flags: ignoreversion skipifsourcedoesntexist
@@ -77,28 +83,39 @@ Source: "{#StageDir}\README-WINDOWS.txt"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#StageDir}\install-user.ps1"; DestDir: "{app}"; Flags: ignoreversion skipifsourcedoesntexist
 Source: "{#StageDir}\uninstall-user.ps1"; DestDir: "{app}"; Flags: ignoreversion skipifsourcedoesntexist
 
+[UninstallDelete]
+Type: filesandordirs; Name: "{app}\native-messaging"
+Type: filesandordirs; Name: "{app}\chrome-bridges"
+
 [Icons]
 Name: "{autoprograms}\AI Agent"; Filename: "{app}\bin\aiagent.exe"; WorkingDir: "{app}\bin"
 Name: "{autodesktop}\AI Agent"; Filename: "{app}\bin\aiagent.exe"; WorkingDir: "{app}\bin"; Tasks: desktopicon
 
 [Registry]
 Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "AiAgentDeviceService"; ValueData: """{app}\bin\aiagent-device.exe"" --mode headless"; Tasks: startup; Flags: uninsdeletevalue
+Root: HKCU; Subkey: "Software\Google\Chrome\NativeMessagingHosts\dev.choko510.aiagent.chrome_bridge"; ValueType: string; ValueName: ""; ValueData: "{app}\native-messaging\dev.choko510.aiagent.chrome_bridge.json"; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\Microsoft\Edge\NativeMessagingHosts\dev.choko510.aiagent.chrome_bridge"; ValueType: string; ValueName: ""; ValueData: "{app}\native-messaging\dev.choko510.aiagent.chrome_bridge.json"; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\BraveSoftware\Brave-Browser\NativeMessagingHosts\dev.choko510.aiagent.chrome_bridge"; ValueType: string; ValueName: ""; ValueData: "{app}\native-messaging\dev.choko510.aiagent.chrome_bridge.json"; Flags: uninsdeletekey
 
 [Run]
+Filename: "{app}\bin\aiagent-chrome-host.exe"; Parameters: "--write-manifest --host-path ""{app}\bin\aiagent-chrome-host.exe"" --output ""{app}\native-messaging\dev.choko510.aiagent.chrome_bridge.json"""; Flags: runhidden waituntilterminated
 Filename: "{app}\bin\aiagent.exe"; WorkingDir: "{app}\bin"; Description: "{cm:LaunchProgram,AI Agent}"; Flags: nowait postinstall skipifsilent
+Filename: "explorer.exe"; Parameters: """{app}\chrome-extension"""; Description: "{cm:OpenExtFolder}"; Flags: nowait postinstall skipifsilent unchecked
 
 [Code]
 procedure StopRunningProcesses();
 var
   ResultCode: Integer;
 begin
-  { Attempt graceful stop first for GUI and headless device daemon }
+  { Attempt graceful stop first for GUI, headless device daemon, and Chrome native host }
   Exec('taskkill.exe', '/IM aiagent.exe /T', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
   Exec('taskkill.exe', '/IM aiagent-device.exe /T', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  Exec('taskkill.exe', '/IM aiagent-chrome-host.exe /T', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
   Sleep(1000);
   { Force-terminate if still running so upgrade/uninstall will not hit file locks }
   Exec('taskkill.exe', '/F /IM aiagent.exe /T', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
   Exec('taskkill.exe', '/F /IM aiagent-device.exe /T', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  Exec('taskkill.exe', '/F /IM aiagent-chrome-host.exe /T', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
   Sleep(300);
 end;
 
@@ -124,6 +141,9 @@ begin
     { Clean up both current and legacy HKCU Run entries even if created by install-user.ps1 }
     RegDeleteValue(HKCU, 'Software\Microsoft\Windows\CurrentVersion\Run', 'AiAgentDeviceService');
     RegDeleteValue(HKCU, 'Software\Microsoft\Windows\CurrentVersion\Run', 'AiAgentDesktop');
+    RegDeleteKeyIncludingSubkeys(HKCU, 'Software\Google\Chrome\NativeMessagingHosts\dev.choko510.aiagent.chrome_bridge');
+    RegDeleteKeyIncludingSubkeys(HKCU, 'Software\Microsoft\Edge\NativeMessagingHosts\dev.choko510.aiagent.chrome_bridge');
+    RegDeleteKeyIncludingSubkeys(HKCU, 'Software\BraveSoftware\Brave-Browser\NativeMessagingHosts\dev.choko510.aiagent.chrome_bridge');
 
     DataDir := ExpandConstant('{app}\data');
     if DirExists(DataDir) and (not UninstallSilent) then

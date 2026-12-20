@@ -1336,7 +1336,7 @@ fn execute_readonly_or_scoped_snapshot(
             if matches!(
                 intent.operation,
                 DriverOperation::ChromeInspect | DriverOperation::ChromeTabInspect
-            ) && !matches!(op, ChromeTypedOp::Read { .. })
+            ) && !op.is_read_only()
             {
                 return Err(GateError::Invalid("CHROME_INSPECT_MUST_BE_READONLY"));
             }
