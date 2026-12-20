@@ -1783,7 +1783,9 @@ class PlaywrightBrowserWorker:
         try:
             async with restore_lock:
                 async with self._browser_lock:
-                    tenant_id, user_id, task_id = self._session_scopes.get(session_id, ("default", "default", "default"))
+                    tenant_id, user_id, task_id = self._session_scopes.get(
+                        session_id, ("default", "default", "default")
+                    )
                     prev_obj = self._pages.get(session_id)
                     effective_policy = (
                         network_policy
