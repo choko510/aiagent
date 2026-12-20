@@ -3,6 +3,7 @@ from __future__ import annotations
 import errno
 import fcntl
 import hashlib
+import hmac
 import http.client
 import ipaddress
 import os
@@ -491,7 +492,7 @@ class AsrModelManager:
             if actual_size != spec.size_bytes:
                 corrupt.append(spec.filename)
                 continue
-            if check_hashes and compute_sha256(file_path) != spec.sha256:
+            if check_hashes and not hmac.compare_digest(compute_sha256(file_path), spec.sha256.lower()):
                 corrupt.append(spec.filename)
 
         return ModelVerificationResult(
@@ -596,7 +597,9 @@ class AsrModelManager:
         part_path = _safe_join(target_dir, f"{spec.filename}.part")
 
         if final_path.is_file():
-            if final_path.stat().st_size == spec.size_bytes and compute_sha256(final_path) == spec.sha256:
+            if final_path.stat().st_size == spec.size_bytes and hmac.compare_digest(
+                compute_sha256(final_path), spec.sha256.lower()
+            ):
                 return
             final_path.unlink(missing_ok=True)
 
@@ -606,7 +609,7 @@ class AsrModelManager:
             if 0 < part_size < spec.size_bytes:
                 existing_bytes = part_size
             elif part_size == spec.size_bytes:
-                if compute_sha256(part_path) == spec.sha256:
+                if hmac.compare_digest(compute_sha256(part_path), spec.sha256.lower()):
                     os.replace(part_path, final_path)
                     return
                 part_path.unlink(missing_ok=True)
@@ -667,7 +670,7 @@ class AsrModelManager:
             )
 
         actual_hash = compute_sha256(part_path)
-        if actual_hash != spec.sha256:
+        if not hmac.compare_digest(actual_hash, spec.sha256.lower()):
             part_path.unlink(missing_ok=True)
             raise AsrError(
                 AsrErrorCode.MODEL_CORRUPT,
