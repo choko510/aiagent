@@ -5900,6 +5900,8 @@ pub mod wasm_net {
                                         idempotency_key: Some(idempotency_key.clone()),
                                         dispatch_task: Some(true),
                                         reply_to_message_id: None,
+                                        referenced_channel_ids: Vec::new(),
+                                        referenced_message_ids: Vec::new(),
                                     };
                                     match build_post_message_request(
                                         &origin,
@@ -6036,6 +6038,8 @@ pub mod wasm_net {
                             idempotency_key: Some(idempotency_key.clone()),
                             dispatch_task: Some(true),
                             reply_to_message_id: None,
+                            referenced_channel_ids: Vec::new(),
+                            referenced_message_ids: Vec::new(),
                         };
                         let req_res = match thread_id.as_deref() {
                             Some(tid) => validate_segment(tid).and_then(|clean_tid| {
@@ -10488,6 +10492,8 @@ pub mod wasm_net {
                 idempotency_key: Some(idem.key.clone()),
                 dispatch_task: Some(true),
                 reply_to_message_id: None,
+                referenced_channel_ids: Vec::new(),
+                referenced_message_ids: Vec::new(),
             };
             match build_post_thread_message_request(
                 &origin,
@@ -11741,20 +11747,21 @@ pub mod wasm_net {
                 match execute_api_json::<serde_json::Value>(&poll_req).await {
                     Ok((status, Some(val))) if (200..300).contains(&status) => {
                         consecutive_failures = 0;
-                    let mut done = false;
-                    with_ctrl(&mut |c| {
-                        if c.state.session.scope.session_epoch != epoch
-                            || c.state.workspace.local_embedding_models.poll_generation != my_gen
-                        {
-                            done = true;
-                            return;
-                        }
-                        apply_local_embedding_models_value(
-                            &mut c.state.workspace.local_embedding_models,
-                            &val,
-                        );
-                        let any_dl =
-                            c.state
+                        let mut done = false;
+                        with_ctrl(&mut |c| {
+                            if c.state.session.scope.session_epoch != epoch
+                                || c.state.workspace.local_embedding_models.poll_generation
+                                    != my_gen
+                            {
+                                done = true;
+                                return;
+                            }
+                            apply_local_embedding_models_value(
+                                &mut c.state.workspace.local_embedding_models,
+                                &val,
+                            );
+                            let any_dl = c
+                                .state
                                 .workspace
                                 .local_embedding_models
                                 .models
@@ -11763,48 +11770,53 @@ pub mod wasm_net {
                                     m.download_state == "downloading"
                                         || m.download_state == "verifying"
                                 });
-                        if !any_dl {
-                            done = true;
-                            let mut failed_msgs: Vec<String> = Vec::new();
-                            let mut installed_ids: Vec<String> = Vec::new();
-                            for tid in &tracked_ids {
-                                if let Some(target) = c
-                                    .state
-                                    .workspace
-                                    .local_embedding_models
-                                    .models
-                                    .iter()
-                                    .find(|m| &m.model_id == tid)
-                                {
-                                    if !target.error.is_empty() {
-                                        failed_msgs.push(format!("{tid}: {}", target.error));
-                                    } else if target.installed {
-                                        installed_ids.push(tid.clone());
+                            if !any_dl {
+                                done = true;
+                                let mut failed_msgs: Vec<String> = Vec::new();
+                                let mut installed_ids: Vec<String> = Vec::new();
+                                for tid in &tracked_ids {
+                                    if let Some(target) = c
+                                        .state
+                                        .workspace
+                                        .local_embedding_models
+                                        .models
+                                        .iter()
+                                        .find(|m| &m.model_id == tid)
+                                    {
+                                        if !target.error.is_empty() {
+                                            failed_msgs.push(format!("{tid}: {}", target.error));
+                                        } else if target.installed {
+                                            installed_ids.push(tid.clone());
+                                        }
                                     }
                                 }
+                                if !failed_msgs.is_empty() {
+                                    c.state.workspace.local_embedding_models.feedback = Some(
+                                        format!("ダウンロード失敗: {}", failed_msgs.join(" / ")),
+                                    );
+                                    c.state.workspace.local_embedding_models.feedback_is_error =
+                                        true;
+                                } else if !installed_ids.is_empty() {
+                                    c.state.workspace.local_embedding_models.feedback =
+                                        Some(format!(
+                                            "{} の導入が完了しました。",
+                                            installed_ids.join(", ")
+                                        ));
+                                    c.state.workspace.local_embedding_models.feedback_is_error =
+                                        false;
+                                }
                             }
-                            if !failed_msgs.is_empty() {
-                                c.state.workspace.local_embedding_models.feedback =
-                                    Some(format!("ダウンロード失敗: {}", failed_msgs.join(" / ")));
-                                c.state.workspace.local_embedding_models.feedback_is_error = true;
-                            } else if !installed_ids.is_empty() {
-                                c.state.workspace.local_embedding_models.feedback = Some(format!(
-                                    "{} の導入が完了しました。",
-                                    installed_ids.join(", ")
-                                ));
-                                c.state.workspace.local_embedding_models.feedback_is_error = false;
-                            }
+                        });
+                        patch_ui();
+                        if done {
+                            return;
                         }
-                    });
-                    patch_ui();
-                    if done {
-                        return;
-                    }
                     }
                     Ok((status, _)) if status == 401 || status == 403 => {
                         with_ctrl(&mut |c| {
                             if c.state.session.scope.session_epoch == epoch
-                                && c.state.workspace.local_embedding_models.poll_generation == my_gen
+                                && c.state.workspace.local_embedding_models.poll_generation
+                                    == my_gen
                             {
                                 c.state.workspace.local_embedding_models.feedback =
                                     Some("認証エラーのため進捗確認を停止しました。再ログインしてください。".to_string());
@@ -11819,11 +11831,13 @@ pub mod wasm_net {
                         if consecutive_failures >= 5 {
                             with_ctrl(&mut |c| {
                                 if c.state.session.scope.session_epoch == epoch
-                                    && c.state.workspace.local_embedding_models.poll_generation == my_gen
+                                    && c.state.workspace.local_embedding_models.poll_generation
+                                        == my_gen
                                 {
                                     c.state.workspace.local_embedding_models.feedback =
                                         Some("進捗の取得に連続して失敗したため監視を停止しました。「再読み込み」で状態を確認してください。".to_string());
-                                    c.state.workspace.local_embedding_models.feedback_is_error = true;
+                                    c.state.workspace.local_embedding_models.feedback_is_error =
+                                        true;
                                 }
                             });
                             patch_ui();

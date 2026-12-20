@@ -229,6 +229,8 @@ fn main() {
                 idempotency_key: Some("r7-native-msg-attach-1".to_owned()),
                 dispatch_task: Some(false),
                 reply_to_message_id: None,
+                referenced_channel_ids: Vec::new(),
+                referenced_message_ids: Vec::new(),
             },
         )
         .expect("send_channel_message with attachment failed");

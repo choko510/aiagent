@@ -675,6 +675,39 @@ TOOLS: dict[str, ToolSpec] = {
         False,
         "camp_g_evidence",
     ),
+    "chat_history_search": ToolSpec(
+        "chat_history_search",
+        "Search past chat messages across spaces and channels scoped to the current tenant/owner/workspace.",
+        _obj(
+            {
+                "query": {"type": "string", "minLength": 1, "maxLength": 1000},
+                "spaceId": {"type": "string", "format": "uuid"},
+                "channelId": {"type": "string", "format": "uuid"},
+                "excludeChannelId": {"type": "string", "format": "uuid"},
+                "limit": {"type": "integer", "minimum": 1, "maximum": 20},
+            },
+            ["query"],
+        ),
+        "read",
+        False,
+        "chat_history",
+    ),
+    "chat_read": ToolSpec(
+        "chat_read",
+        "Read verbatim messages from a specific past chat channel or thread scoped to tenant/owner/workspace.",
+        _obj(
+            {
+                "channelId": {"type": "string", "format": "uuid"},
+                "threadId": {"type": "string", "format": "uuid"},
+                "aroundMessageId": {"type": "string", "format": "uuid"},
+                "limit": {"type": "integer", "minimum": 1, "maximum": 100},
+            },
+            ["channelId"],
+        ),
+        "read",
+        False,
+        "chat_history",
+    ),
 }
 
 

@@ -78,7 +78,9 @@
         "agent.ui_messages",
         "agent.ui_spaces",
         "agent.ui_channels",
-        "agent.ui_threads"
+        "agent.ui_threads",
+        "agent.ui_channel_compactions",
+        "agent.ui_chat_memory_chunks"
       ],
       "secret_redaction_rule": "scrub_keys_and_tokens",
       "description": "User and assistant chat messages stored in UI spaces, channels, and threads.",
@@ -91,7 +93,9 @@
         "agent.ui_messages",
         "agent.ui_spaces",
         "agent.ui_channels",
-        "agent.ui_threads"
+        "agent.ui_threads",
+        "agent.ui_channel_compactions",
+        "agent.ui_chat_memory_chunks"
       ]
     },
     {

@@ -272,7 +272,14 @@ PRIVACY_DATA_INVENTORY: tuple[PrivacyStoreDescriptor, ...] = (
         retention_supported=True,
         legal_hold_supported=True,
         restore_reappearance_prevention=True,
-        implemented_tables=("agent.ui_messages", "agent.ui_spaces", "agent.ui_channels", "agent.ui_threads"),
+        implemented_tables=(
+            "agent.ui_messages",
+            "agent.ui_spaces",
+            "agent.ui_channels",
+            "agent.ui_threads",
+            "agent.ui_channel_compactions",
+            "agent.ui_chat_memory_chunks",
+        ),
         secret_redaction_rule="scrub_keys_and_tokens",  # noqa: S106
         description="User and assistant chat messages stored in UI spaces, channels, and threads.",
     ),
@@ -4944,6 +4951,14 @@ class PrivacyService:
             msg_scope_sql, msg_scope_args = self._row_scope_filter("pg_ui_messages", cutoff_at, approved_scope)
             for oid in owner_ids:
                 conn.execute("SELECT set_config('aiagent.owner_user_id', %s, true)", (oid,))
+                conn.execute(
+                    f"DELETE FROM agent.ui_chat_memory_chunks WHERE tenant_id = %s AND owner_user_id = %s{ws_filter}{msg_scope_sql}",
+                    (tenant_id, oid, *ws_args, *msg_scope_args),
+                )
+                conn.execute(
+                    f"DELETE FROM agent.ui_channel_compactions WHERE tenant_id = %s AND owner_user_id = %s{ws_filter}",
+                    (tenant_id, oid, *ws_args),
+                )
                 del_rows = conn.execute(
                     f"DELETE FROM agent.ui_messages WHERE tenant_id = %s AND owner_user_id = %s{ws_filter}{msg_scope_sql} RETURNING id",
                     (tenant_id, oid, *ws_args, *msg_scope_args),

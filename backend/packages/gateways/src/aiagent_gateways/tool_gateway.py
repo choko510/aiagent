@@ -117,6 +117,7 @@ class ToolGateway:
         "artifact_gen": "build",
         "camp_g_artifact": "build",
         "camp_g_evidence": "parser",
+        "chat_history": "parser",
         "camp_a_pipeline": "tool",
         "multimodal": "parser",
     }
@@ -1071,6 +1072,12 @@ class ToolGateway:
 
             adapter = CampGCanonicalEvidenceExecutor(self.db)
             self.executors["camp_g_evidence"] = adapter
+            return adapter
+        if spec.executor == "chat_history" and self.db is not None:
+            from .executors import ChatHistoryExecutor
+
+            adapter = ChatHistoryExecutor(self.db)
+            self.executors["chat_history"] = adapter
             return adapter
         if spec.executor == "camp_a_pipeline" and self.db is not None:
             from .executors import CampASandboxPipelineExecutor
@@ -2356,6 +2363,11 @@ class ToolGateway:
                     and tool == "canonical_evidence_query"
                     and ("camp_g_evidence" in self.executors or self.db is not None)
                 )
+                chat_history_main = (
+                    stream == "main"
+                    and tool in ("chat_history_search", "chat_read")
+                    and ("chat_history" in self.executors or self.db is not None)
+                )
                 camp_a_pipeline_main = (
                     stream == "main"
                     and tool == "run_sandbox_pipeline"
@@ -2376,6 +2388,7 @@ class ToolGateway:
                     and not camp_d_browser_main
                     and not camp_g_artifact_main
                     and not camp_g_evidence_main
+                    and not chat_history_main
                     and not camp_a_pipeline_main
                 ):
                     return self._finish_denied(

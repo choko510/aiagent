@@ -1502,6 +1502,50 @@ async def canonical_evidence_query(
     return await gateway_tool(run_ctx(config), tool_call_id, "canonical_evidence_query", args)
 
 
+@tool
+async def chat_history_search(
+    tool_call_id: Annotated[str, InjectedToolCallId],
+    config: RunnableConfig,
+    query: str,
+    spaceId: str | None = None,
+    channelId: str | None = None,
+    excludeChannelId: str | None = None,
+    limit: int | None = None,
+) -> str:
+    """Search past chat messages across spaces and channels scoped to tenant/owner/workspace."""
+    args = _pack_optional_args(
+        (
+            ("query", query),
+            ("spaceId", spaceId),
+            ("channelId", channelId),
+            ("excludeChannelId", excludeChannelId),
+            ("limit", limit),
+        )
+    )
+    return await gateway_tool(run_ctx(config), tool_call_id, "chat_history_search", args)
+
+
+@tool
+async def chat_read(
+    tool_call_id: Annotated[str, InjectedToolCallId],
+    config: RunnableConfig,
+    channelId: str,
+    threadId: str | None = None,
+    aroundMessageId: str | None = None,
+    limit: int | None = None,
+) -> str:
+    """Read verbatim messages from a specific past chat channel or thread scoped to tenant/owner/workspace."""
+    args = _pack_optional_args(
+        (
+            ("channelId", channelId),
+            ("threadId", threadId),
+            ("aroundMessageId", aroundMessageId),
+            ("limit", limit),
+        )
+    )
+    return await gateway_tool(run_ctx(config), tool_call_id, "chat_read", args)
+
+
 STUBS = {
     "search": search,
     "run_sandbox_pipeline": run_sandbox_pipeline,
@@ -1533,6 +1577,8 @@ STUBS = {
     "browser_takeover_resume": browser_takeover_resume,
     "artifact_revision": artifact_revision,
     "canonical_evidence_query": canonical_evidence_query,
+    "chat_history_search": chat_history_search,
+    "chat_read": chat_read,
     "dev_github_pr": dev_github_pr,
     "skill_read": skill_read,
     "ingest_file_readonly": ingest_file_readonly,
