@@ -82,6 +82,7 @@ class AsrChunkedUploadSession:
     chunks: dict[int, tuple[int, str]] = field(default_factory=dict)
     pending_chunks: set[int] = field(default_factory=set)
     reserved_bytes: int = 0
+    spooled_bytes: int = 0
     received_bytes: int = 0
     assembled_path: Path | None = None
 
@@ -137,8 +138,9 @@ class AsrChunkedUploadManager:
         idem_k = (session.tenant_id, session.user_id, session.idempotency_key)
         if self._idem_index.get(idem_k) == session.upload_id:
             self._idem_index.pop(idem_k, None)
-        release_bytes = session.reserved_bytes if session.state != "consumed" else 0
+        release_bytes = session.spooled_bytes if session.state != "consumed" else 0
         session.reserved_bytes = 0
+        session.spooled_bytes = 0
         return session.session_dir, release_bytes
 
     def _finish_cleanup(self, cleanups: list[tuple[Path, int]]) -> None:
@@ -151,7 +153,11 @@ class AsrChunkedUploadManager:
         ts = time.time() if now is None else now
         cleanups: list[tuple[Path, int]] = []
         with self._lock:
-            expired = [s for s in self._sessions.values() if s.expires_at <= ts and s.state != "assembling"]
+            expired = [
+                s
+                for s in self._sessions.values()
+                if s.expires_at <= ts and s.state != "assembling" and not s.pending_chunks
+            ]
             for s in expired:
                 cleanups.append(self._cleanup_session_locked(s))
         self._finish_cleanup(cleanups)
@@ -390,6 +396,8 @@ class AsrChunkedUploadManager:
                 raise AsrChunkedUploadError("UPLOAD_NOT_OPEN", "ASR upload session is no longer open", http_status=409)
             session.pending_chunks.discard(index)
             session.chunks[index] = (len(data), digest)
+            if spool_reserved:
+                session.spooled_bytes += reserved_now
             session.received_bytes += len(data)
             return {
                 "uploadId": upload_id,
@@ -567,6 +575,7 @@ class AsrChunkedUploadManager:
 
                 session.state = "consumed"
                 session.reserved_bytes = 0
+                session.spooled_bytes = 0
                 self._sessions.pop(upload_id, None)
                 idem_k = (session.tenant_id, session.user_id, session.idempotency_key)
                 if self._idem_index.get(idem_k) == upload_id:

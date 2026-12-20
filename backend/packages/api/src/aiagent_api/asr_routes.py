@@ -1925,6 +1925,9 @@ def build_asr_router(
                 await file.close()
             if tmp_path is not None:
                 tmp_path.unlink(missing_ok=True)
+                if tmp_path.parent.name.startswith("asrup-"):
+                    with contextlib.suppress(OSError):
+                        tmp_path.parent.rmdir()
             if spooled_bytes > 0:
                 rt.admission.release_spool_bytes(spooled_bytes)
 
