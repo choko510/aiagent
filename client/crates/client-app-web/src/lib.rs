@@ -2868,7 +2868,14 @@ impl WebAppController {
             DomPatchRegion::ActivityList,
             self.render_activity_list_items_html(),
         );
-        regions.insert(DomPatchRegion::StudioBody, self.render_studio_body_html());
+        regions.insert(
+            DomPatchRegion::StudioBody,
+            if matches!(self.state.navigation.section, PrimarySection::Studio) {
+                self.render_studio_body_html()
+            } else {
+                String::new()
+            },
+        );
         regions.insert(
             DomPatchRegion::WorkspaceBody,
             self.render_workspace_body_html(),

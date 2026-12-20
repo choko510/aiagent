@@ -803,7 +803,9 @@ def test_r11_full_product_parity_real_chromium_and_pg15(
             page.locator("li.v8-mcp-row:has-text('HF05 Local MCP') button[data-ws-confirm-kind='mcp_approve']").click()
             _assert_confirm_modal_has_summary_and_sha256(page)
             page.click("button[data-ws-confirm-execute='1']")
-            page.wait_for_selector("li.v8-mcp-row:has-text('HF05 Local MCP'):has-text('approved')", timeout=15_000)
+            page.wait_for_selector(
+                "li.v8-mcp-row:has-text('HF05 Local MCP') .v8-status-pill:has-text('承認済み')", timeout=15_000
+            )
 
             mcp_row_v1 = page.locator("li.v8-mcp-row:has-text('HF05 Local MCP')").first
             rev_before_pin_v1 = int(mcp_row_v1.get_attribute("data-record-version") or "0")
@@ -832,7 +834,9 @@ def test_r11_full_product_parity_real_chromium_and_pg15(
             ) as en_v1_resp:
                 page.click("button[data-ws-confirm-execute='1']")
             assert en_v1_resp.value.status == 200, f"MCP enable failed: {en_v1_resp.value.text()}"
-            page.wait_for_selector("li.v8-mcp-row:has-text('HF05 Local MCP'):has-text('[enabled]')", timeout=15_000)
+            page.wait_for_selector(
+                "li.v8-mcp-row:has-text('HF05 Local MCP') .v8-status-pill:has-text('有効')", timeout=15_000
+            )
             with page.expect_response(
                 lambda r: "/v1/mcp/providers/" in r.url and r.url.endswith("/discover"), timeout=15_000
             ) as verify_v1_resp:
@@ -880,7 +884,9 @@ def test_r11_full_product_parity_real_chromium_and_pg15(
             page.locator("li.v8-mcp-row:has-text('HF05 Local MCP') button[data-ws-confirm-kind='mcp_approve']").click()
             _assert_confirm_modal_has_summary_and_sha256(page)
             page.click("button[data-ws-confirm-execute='1']")
-            page.wait_for_selector("li.v8-mcp-row:has-text('HF05 Local MCP'):has-text('approved')", timeout=15_000)
+            page.wait_for_selector(
+                "li.v8-mcp-row:has-text('HF05 Local MCP') .v8-status-pill:has-text('承認済み')", timeout=15_000
+            )
 
             page.locator("li.v8-mcp-row:has-text('HF05 Local MCP') button[data-ws-confirm-kind='mcp_enable']").click()
             _assert_confirm_modal_has_summary_and_sha256(page)
@@ -889,7 +895,9 @@ def test_r11_full_product_parity_real_chromium_and_pg15(
             ) as en_v2_resp:
                 page.click("button[data-ws-confirm-execute='1']")
             assert en_v2_resp.value.status == 200, f"MCP re-enable failed: {en_v2_resp.value.text()}"
-            page.wait_for_selector("li.v8-mcp-row:has-text('HF05 Local MCP'):has-text('[enabled]')", timeout=15_000)
+            page.wait_for_selector(
+                "li.v8-mcp-row:has-text('HF05 Local MCP') .v8-status-pill:has-text('有効')", timeout=15_000
+            )
 
             with page.expect_response(
                 lambda r: "/v1/mcp/providers/" in r.url and r.url.endswith("/discover"), timeout=15_000
@@ -897,7 +905,7 @@ def test_r11_full_product_parity_real_chromium_and_pg15(
                 page.locator("li.v8-mcp-row:has-text('HF05 Local MCP') button[data-ws-action='mcp_verify']").click()
             assert verify_resp.value.status == 200, f"MCP verify failed: {verify_resp.value.text()}"
             assert verify_resp.value.json().get("matchesPinnedSchema") is True
-            page.wait_for_selector(".v8-mcp-discovery-entry:has-text('Pinned Schema Match')", timeout=15_000)
+            page.wait_for_selector(".v8-mcp-discovery-entry:has-text('スキーマ一致')", timeout=15_000)
 
             mcp_row_v2 = page.locator("li.v8-mcp-row:has-text('HF05 Local MCP')").first
             rev_before_pin_v2 = int(mcp_row_v2.get_attribute("data-record-version") or "0")
@@ -954,11 +962,15 @@ def test_r11_full_product_parity_real_chromium_and_pg15(
             page.locator("li.v8-mcp-row:has-text('HF05 Local MCP') button[data-ws-confirm-kind='mcp_revoke']").click()
             _assert_confirm_modal_has_summary_and_sha256(page)
             page.click("button[data-ws-confirm-execute='1']")
-            page.wait_for_selector("li.v8-mcp-row:has-text('HF05 Local MCP'):has-text('revoked')", timeout=15_000)
+            page.wait_for_selector(
+                "li.v8-mcp-row:has-text('HF05 Local MCP') .v8-status-pill:has-text('失効')", timeout=15_000
+            )
             page.reload(wait_until="networkidle", timeout=30_000)
             page.wait_for_selector(".v8-workspace-hub", timeout=20_000)
             page.click("button[data-workspace-tab='marketplace']")
-            page.wait_for_selector("li.v8-mcp-row:has-text('HF05 Local MCP'):has-text('revoked')", timeout=15_000)
+            page.wait_for_selector(
+                "li.v8-mcp-row:has-text('HF05 Local MCP') .v8-status-pill:has-text('失効')", timeout=15_000
+            )
             passed_flows.add("R11-MARKETPLACE-MCP-LIFECYCLE-E2E")
             passed_flows.add("HF05-MCP-FULL-DISCOVER-PIN-ENABLE-UPGRADE-CRED-VERIFY-REVOKE-E2E")
 

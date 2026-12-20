@@ -989,7 +989,9 @@ def test_pg_chromium_rust_wasm_web_full_ui_e2e_and_perf(
                 )
                 assert rev_res.status == 200
                 rev_body = await rev_res.json()
-                assert (rev_body.get("release") or {}).get("status") == "REVOKED", f"Unexpected revoke status: {rev_body}"
+                assert (rev_body.get("release") or {}).get("status") == "REVOKED", (
+                    f"Unexpected revoke status: {rev_body}"
+                )
                 assert isinstance(rev_body.get("revocationEpoch"), int), f"Missing revocationEpoch: {rev_body}"
                 flows["16_studio_real_state_generate_proposal_lifecycle_and_rollback"] = "PASSED"
 
