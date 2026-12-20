@@ -607,7 +607,9 @@ async def _run_rust_client_flow(
         restore_incarnation = int(lease_out[-1].strip()) if lease_out else 0
 
         tg_dispatch_script = (
-            "import asyncio, json\n"
+            "import asyncio, json, os\n"
+            "if 'AIAGENT_DEVICE_GATEWAY_RPC_KEY_FILE' not in os.environ and os.environ.get('AIAGENT_TOOL_DEVICE_GATEWAY_RPC_KEY_FILE'):\n"
+            "  os.environ['AIAGENT_DEVICE_GATEWAY_RPC_KEY_FILE'] = os.environ['AIAGENT_TOOL_DEVICE_GATEWAY_RPC_KEY_FILE']\n"
             "from aiagent_core import control\n"
             "from aiagent_core.db import Database\n"
             "from aiagent_domain import uuid7\n"
