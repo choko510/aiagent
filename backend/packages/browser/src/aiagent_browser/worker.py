@@ -422,7 +422,7 @@ class PlaywrightBrowserWorker:
         if not exec_path:
             raise BrowserError("BROWSER_START_BLOCKED")
         try:
-            self._playwright = await async_playwright().start()
+            self._playwright = await asyncio.wait_for(async_playwright().start(), timeout=30.0)
             sanitized_env = {k: v for k, v in os.environ.items() if k not in _SANDBOX_DISABLE_ENV_VARS}
             launch_kwargs: dict[str, Any] = {
                 "headless": True,
@@ -441,7 +441,10 @@ class PlaywrightBrowserWorker:
             }
             if self._proxy:
                 launch_kwargs["proxy"] = {"server": self._proxy}
-            browser = await AsyncNewBrowser(self._playwright, **launch_kwargs)
+            browser = await asyncio.wait_for(
+                AsyncNewBrowser(self._playwright, **launch_kwargs),
+                timeout=30.0,
+            )
             self._browser = cast("Browser", browser)
         except Exception as exc:
             await self._shutdown_browser()
@@ -2010,12 +2013,12 @@ class PlaywrightBrowserWorker:
         self._browser, self._playwright = None, None
         if browser is not None:
             try:
-                await browser.close()
+                await asyncio.wait_for(browser.close(), timeout=10.0)
             except Exception:
                 pass
         if pw is not None:
             try:
-                await pw.stop()
+                await asyncio.wait_for(pw.stop(), timeout=10.0)
             except Exception:
                 pass
 
