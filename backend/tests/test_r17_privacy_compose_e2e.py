@@ -412,38 +412,31 @@ def test_compose_yaml_privacy_shared_volume_and_env_parity() -> None:
     assert "privacy_storage" in volumes
 
     services = doc["services"]
-    api_svc = services["api"]
-    worker_svc = services["runtime"]
+    app_svc = services["app"]
 
-    # Both api and runtime run non-root 10001:10001 with read_only rootfs
-    for name, svc in (("api", api_svc), ("runtime", worker_svc)):
-        assert svc.get("user") == "10001:10001", f"{name} must run as non-root 10001:10001"
-        assert svc.get("read_only") is True, f"{name} must keep read_only: true"
+    # Consolidated app container (api + runtime) runs non-root 10001:10001 with read_only rootfs
+    assert app_svc.get("user") == "10001:10001", "app must run as non-root 10001:10001"
+    assert app_svc.get("read_only") is True, "app must keep read_only: true"
 
-    # Matching env vars on BOTH api and runtime (not /tmp)
-    api_env = api_svc["environment"]
-    worker_env = worker_svc["environment"]
-    assert api_env["AIAGENT_PRIVACY_STORAGE_DIR"] == DEFAULT_COMPOSE_PRIVACY_STORAGE_DIR
-    assert worker_env["AIAGENT_PRIVACY_STORAGE_DIR"] == DEFAULT_COMPOSE_PRIVACY_STORAGE_DIR
-    assert api_env["AIAGENT_BLOB_DIR"] == DEFAULT_COMPOSE_PRIVACY_STORAGE_DIR
-    assert worker_env["AIAGENT_BLOB_DIR"] == DEFAULT_COMPOSE_PRIVACY_STORAGE_DIR
-    assert not is_ephemeral_temp_path(api_env["AIAGENT_PRIVACY_STORAGE_DIR"])
+    # Privacy storage env vars on app (not /tmp)
+    app_env = app_svc["environment"]
+    assert app_env["AIAGENT_PRIVACY_STORAGE_DIR"] == DEFAULT_COMPOSE_PRIVACY_STORAGE_DIR
+    assert app_env["AIAGENT_BLOB_DIR"] == DEFAULT_COMPOSE_PRIVACY_STORAGE_DIR
+    assert not is_ephemeral_temp_path(app_env["AIAGENT_PRIVACY_STORAGE_DIR"])
 
-    # Exact same named volume mounted rw at exact same path on BOTH api and runtime
-    api_mounts = [_parse_volume_entry(v) for v in api_svc["volumes"]]
-    worker_mounts = [_parse_volume_entry(v) for v in worker_svc["volumes"]]
-    api_priv = [m for m in api_mounts if m[0] == "privacy_storage"]
-    worker_priv = [m for m in worker_mounts if m[0] == "privacy_storage"]
-    assert api_priv == [("privacy_storage", DEFAULT_COMPOSE_PRIVACY_STORAGE_DIR, "rw")]
-    assert worker_priv == [("privacy_storage", DEFAULT_COMPOSE_PRIVACY_STORAGE_DIR, "rw")]
+    # Named volume mounted rw at expected path on app
+    app_mounts = [_parse_volume_entry(v) for v in app_svc["volumes"]]
+    app_priv = [m for m in app_mounts if m[0] == "privacy_storage"]
+    assert app_priv == [("privacy_storage", DEFAULT_COMPOSE_PRIVACY_STORAGE_DIR, "rw")]
 
     # Dev overlay also preserves parity
     for overlay_name in ("compose.dev.yaml",):
         ov = _load_compose(COMPOSE_DIR / overlay_name)
-        for svc_name in ("api", "runtime"):
-            ov_mounts = [_parse_volume_entry(v) for v in ov["services"][svc_name]["volumes"]]
+        ov_app = ov["services"]["app"]
+        if "volumes" in ov_app:
+            ov_mounts = [_parse_volume_entry(v) for v in ov_app["volumes"]]
             assert ("privacy_storage", DEFAULT_COMPOSE_PRIVACY_STORAGE_DIR, "rw") in ov_mounts, (
-                f"{overlay_name} {svc_name} missing privacy_storage rw mount"
+                f"{overlay_name} app missing privacy_storage rw mount"
             )
 
     # Dockerfile pre-creates mountpoint owned by 10001:10001 so named volume init is writable non-root

@@ -484,7 +484,7 @@ class ProdComposeE2EHarness:
         os.chmod(key_file, 0o644)
 
         # Detect certifi bundle inside `gateways` image and append ephemeral e2e-world cert.
-        gw_ref = f"{self.image_prefix}/gateways:{self.tag}"
+        gw_ref = f"{self.image_prefix}/all:{self.tag}"
         certifi_proc = self._run(
             [
                 self.docker_bin,

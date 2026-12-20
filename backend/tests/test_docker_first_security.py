@@ -1788,9 +1788,12 @@ def test_hotfix_item1_compose_files_enforce_directory_mount_only() -> None:
     assert "AIAGENT_ATTESTATION_DIR: /run/aiagent/attestation" in prod_compose
     assert "AIAGENT_MIN_ATTESTATION_GENERATION: ${AIAGENT_MIN_ATTESTATION_GENERATION:-1}" in prod_compose
 
+    assert "${AIAGENT_ATTESTATION_HOST_DIR:-./attestation}:/run/aiagent/attestation:ro" in prod_compose
+
     e2e_compose = (compose_dir / "compose.prod-e2e.test.yaml").read_text(encoding="utf-8")
     assert "AIAGENT_ISOLATION_HOST_FILE" not in e2e_compose
-    assert "${AIAGENT_ATTESTATION_HOST_DIR:-./attestation}:/run/aiagent/attestation:ro" in e2e_compose
+    assert "AIAGENT_ISOLATION_ATTESTATION_FILE:" not in e2e_compose
+    assert "!override" not in e2e_compose and "!reset" not in e2e_compose
 
 
 def test_hotfix_item2_all_four_bindings_and_restart_safe_anti_rollback(

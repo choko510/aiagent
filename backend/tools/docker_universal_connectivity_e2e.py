@@ -1233,27 +1233,24 @@ def main() -> int:
             generation=2,
         )
 
-        api_cid = _run([*compose_full, "ps", "-q", "api"], env=env_on).stdout.strip()
-        tg_cid = _run([*compose_full, "ps", "-q", "tool-gateway"], env=env_on).stdout.strip()
+        app_cid = _run([*compose_full, "ps", "-q", "app"], env=env_on).stdout.strip()
+        api_cid = tg_cid = app_cid
         pg_cid = _run([*compose_full, "ps", "-q", "postgres"], env=env_on).stdout.strip()
 
-        api_sec = set(_run(["docker", "exec", api_cid, "ls", "/run/secrets"]).stdout.split())
-        tg_sec = set(_run(["docker", "exec", tg_cid, "ls", "/run/secrets"]).stdout.split())
+        app_sec = set(_run(["docker", "exec", app_cid, "ls", "/run/secrets"]).stdout.split())
         dg_sec = set(_run(["docker", "exec", dg_cid, "ls", "/run/secrets"]).stdout.split())
         _record(
             "step_05b_hf02_live_container_secret_isolation",
             (
-                "api_device_rpc_key" in api_sec
-                and "tool_device_rpc_key" not in api_sec
-                and "device_control_signing_key" not in api_sec
-                and "tool_device_rpc_key" in tg_sec
-                and "device_control_signing_key" in tg_sec
-                and "api_device_rpc_key" not in tg_sec
+                "api_device_rpc_key" in app_sec
+                and "tool_device_rpc_key" in app_sec
+                and "device_control_signing_key" in app_sec
+                and "device_gateway_rpc_keys" not in app_sec
                 and "device_gateway_rpc_keys" in dg_sec
                 and "device_control_signing_key" not in dg_sec
                 and "api_dsn" not in dg_sec
             ),
-            {"apiSecretsCount": len(api_sec), "tgSecretsCount": len(tg_sec), "dgSecretsCount": len(dg_sec)},
+            {"appSecretsCount": len(app_sec), "dgSecretsCount": len(dg_sec)},
         )
 
         # Spawn TLS-terminating Reverse/Cloudflare-compat Nginx proxy on pinned `ingress_proxy` IP 172.30.242.10
@@ -1533,7 +1530,7 @@ def main() -> int:
             "    print(json.dumps({'failedClosed': True, 'error': type(exc).__name__}))\n"
             "asyncio.run(main())\n"
         )
-        tg_cid = _run([*compose_full, "--profile", "device", "ps", "-q", "tool-gateway"], env=env_on).stdout.strip()
+        tg_cid = _run([*compose_full, "--profile", "device", "ps", "-q", "app"], env=env_on).stdout.strip()
         gw_down_res = _run(["docker", "exec", tg_cid, "python", "-c", gw_down_script])
         gw_down_json = json.loads(gw_down_res.stdout.strip().splitlines()[-1])
         _record(
@@ -1651,7 +1648,7 @@ def main() -> int:
         # ------------------------------------------------------------------
         # STEP 19: Restart / Upgrade Config & Secret Key Persistence
         # ------------------------------------------------------------------
-        _run([*compose_base, "restart", "api", "tool-gateway"], env=env_local, timeout=120)
+        _run([*compose_base, "restart", "app"], env=env_local, timeout=120)
         _wait_http(f"http://127.0.0.1:{args.port}/healthz", expected_status=200, timeout_s=60)
         _run(
             ["sudo", "sh", str(REPO_ROOT / "deploy" / "scripts" / "gen-secrets.sh")],
@@ -1693,7 +1690,7 @@ def main() -> int:
                 "[R11-E2E] DIAGNOSTIC logs(cf_compat_proxy):\n" + _redact_secrets((plg.stdout + plg.stderr)[-1200:]),
                 flush=True,
             )
-        for svc in ("model-gateway", "tool-gateway", "api", "device-gateway", "edge", "sentinel"):
+        for svc in ("app", "device-gateway", "sentinel"):
             lg = _run([*compose_full, "--profile", "device", "logs", "--tail", "30", svc], env=base_env, check=False)
             if lg.stdout or lg.stderr:
                 print(

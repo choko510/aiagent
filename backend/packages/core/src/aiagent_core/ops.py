@@ -2304,6 +2304,7 @@ def wait_for_readiness(
     last_body: dict[str, Any] | None = None
     last_err: str | None = None
     timed_out = False
+    last_containers: dict[str, Any] | None = None
 
     while True:
         attempts += 1
@@ -2313,7 +2314,24 @@ def wait_for_readiness(
         is_ready = code == 200 and isinstance(body, dict) and err is None and body.get("ready") is True
         is_setup_req = code == 200 and isinstance(body, dict) and err is None and body.get("setupRequired") is True
         if is_ready or is_setup_req:
-            break
+            if inspect_containers_fn is None:
+                break
+            last_containers = inspect_containers_fn()
+            if bool(last_containers.get("healthy", True)):
+                break
+            services_info = last_containers.get("services") or {}
+            unhealthy_list = last_containers.get("unhealthy") or []
+            only_starting = (
+                not last_containers.get("stopped")
+                and not last_containers.get("missing")
+                and bool(unhealthy_list)
+                and all(
+                    isinstance(services_info.get(svc), dict) and services_info[svc].get("health") == "starting"
+                    for svc in unhealthy_list
+                )
+            )
+            if not only_starting:
+                break
 
         now = monotonic_fn()
         if (max_attempts is not None and attempts >= max_attempts) or now >= deadline:
@@ -2326,7 +2344,11 @@ def wait_for_readiness(
         backoff = min(backoff * 2.0, cap_backoff)
 
     elapsed = max(0.0, monotonic_fn() - start_t)
-    containers = inspect_containers_fn() if inspect_containers_fn is not None else {"checked": False, "healthy": True}
+    containers = (
+        last_containers
+        if last_containers is not None
+        else (inspect_containers_fn() if inspect_containers_fn is not None else {"checked": False, "healthy": True})
+    )
     containers_healthy = bool(containers.get("healthy", True))
 
     http_ready = (
