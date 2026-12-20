@@ -12,6 +12,7 @@ target "backend" {
     PACKAGES = "aiagent-gateways aiagent-sentinel aiagent-api aiagent-runtime"
   }
   tags = ["aiagent/all:dev"]
+  secret = ["type=env,id=github_token,src=GITHUB_TOKEN"]
   output = ["type=docker"]
   cache-from = ["type=gha,scope=ci-backend-image,timeout=2m"]
   cache-to = ["type=gha,scope=ci-backend-image,mode=max,timeout=2m,ignore-error=true"]
