@@ -1428,9 +1428,7 @@ def test_r3_02_ed25519_key_separation_gen_secrets_probe_and_compose(tmp_path: Pa
 
     # probe_secret_non_exposure rejects attestation_signing_key on ANY container (control or untrusted)
     base = _make_healthy_containers()
-    bad_ctrl = [
-        replace(c, secrets=(*c.secrets, "attestation_signing_key")) if c.service == "app" else c for c in base
-    ]
+    bad_ctrl = [replace(c, secrets=(*c.secrets, "attestation_signing_key")) if c.service == "app" else c for c in base]
     sec_ctrl = docker_attestation.probe_secret_non_exposure(bad_ctrl)
     assert sec_ctrl["ok"] is False
     assert any("app:forbidden_secrets=attestation_signing_key" in v for v in sec_ctrl["violations"])
@@ -1790,9 +1788,12 @@ def test_hotfix_item1_compose_files_enforce_directory_mount_only() -> None:
     assert "AIAGENT_ATTESTATION_DIR: /run/aiagent/attestation" in prod_compose
     assert "AIAGENT_MIN_ATTESTATION_GENERATION: ${AIAGENT_MIN_ATTESTATION_GENERATION:-1}" in prod_compose
 
+    assert "${AIAGENT_ATTESTATION_HOST_DIR:-./attestation}:/run/aiagent/attestation:ro" in prod_compose
+
     e2e_compose = (compose_dir / "compose.prod-e2e.test.yaml").read_text(encoding="utf-8")
     assert "AIAGENT_ISOLATION_HOST_FILE" not in e2e_compose
-    assert "${AIAGENT_ATTESTATION_HOST_DIR:-./attestation}:/run/aiagent/attestation:ro" in e2e_compose
+    assert "AIAGENT_ISOLATION_ATTESTATION_FILE:" not in e2e_compose
+    assert "!override" not in e2e_compose and "!reset" not in e2e_compose
 
 
 def test_hotfix_item2_all_four_bindings_and_restart_safe_anti_rollback(

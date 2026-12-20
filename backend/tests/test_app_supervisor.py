@@ -122,14 +122,27 @@ async def test_app_supervisor_staged_startup_aggregate_health_and_graceful_shutd
         "srv.serve_forever()\n"
     )
     specs = (
-        ChildSpec(name="gw", cmd=(sys.executable, "-c", http_child, str(p1)), ready_url=f"http://127.0.0.1:{p1}/readyz", stage=1),
-        ChildSpec(name="api", cmd=(sys.executable, "-c", http_child, str(p2)), ready_url=f"http://127.0.0.1:{p2}/readyz", stage=2),
+        ChildSpec(
+            name="gw",
+            cmd=(sys.executable, "-c", http_child, str(p1)),
+            ready_url=f"http://127.0.0.1:{p1}/readyz",
+            stage=1,
+        ),
+        ChildSpec(
+            name="api",
+            cmd=(sys.executable, "-c", http_child, str(p2)),
+            ready_url=f"http://127.0.0.1:{p2}/readyz",
+            stage=2,
+        ),
     )
 
-    sup = AppSupervisor(specs=specs, health_host="127.0.0.1", health_port=sup_port, gateway_ready_timeout_s=10.0, stop_grace_s=5.0)
+    sup = AppSupervisor(
+        specs=specs, health_host="127.0.0.1", health_port=sup_port, gateway_ready_timeout_s=10.0, stop_grace_s=5.0
+    )
     run_task = asyncio.create_task(sup.run(run_migrations=False))
 
     try:
+
         def _fetch_json(url: str) -> tuple[int, dict[str, Any]]:
             with urllib.request.urlopen(url, timeout=2) as r:
                 return r.status, json.loads(r.read().decode())
@@ -169,9 +182,16 @@ async def test_app_supervisor_staged_startup_aggregate_health_and_graceful_shutd
 async def test_app_supervisor_exits_nonzero_on_stage1_or_stage2_crash() -> None:
     sup_port = _free_port()
     specs_s1 = (
-        ChildSpec(name="gw", cmd=(sys.executable, "-c", "import sys; sys.exit(17)"), ready_url="http://127.0.0.1:1/readyz", stage=1),
+        ChildSpec(
+            name="gw",
+            cmd=(sys.executable, "-c", "import sys; sys.exit(17)"),
+            ready_url="http://127.0.0.1:1/readyz",
+            stage=1,
+        ),
     )
-    sup_s1 = AppSupervisor(specs=specs_s1, health_host="127.0.0.1", health_port=sup_port, gateway_ready_timeout_s=5.0, stop_grace_s=3.0)
+    sup_s1 = AppSupervisor(
+        specs=specs_s1, health_host="127.0.0.1", health_port=sup_port, gateway_ready_timeout_s=5.0, stop_grace_s=3.0
+    )
     rc_s1 = await asyncio.wait_for(sup_s1.run(run_migrations=False), timeout=10.0)
     assert rc_s1 == 1
 
@@ -189,10 +209,19 @@ async def test_app_supervisor_exits_nonzero_on_stage1_or_stage2_crash() -> None:
     )
     crashing_child = "import sys, time; time.sleep(0.15); sys.exit(42)"
     specs_s2 = (
-        ChildSpec(name="gw", cmd=(sys.executable, "-c", http_child, str(p1)), ready_url=f"http://127.0.0.1:{p1}/readyz", stage=1),
-        ChildSpec(name="crasher", cmd=(sys.executable, "-c", crashing_child), ready_url="http://127.0.0.1:1/readyz", stage=2),
+        ChildSpec(
+            name="gw",
+            cmd=(sys.executable, "-c", http_child, str(p1)),
+            ready_url=f"http://127.0.0.1:{p1}/readyz",
+            stage=1,
+        ),
+        ChildSpec(
+            name="crasher", cmd=(sys.executable, "-c", crashing_child), ready_url="http://127.0.0.1:1/readyz", stage=2
+        ),
     )
-    sup_s2 = AppSupervisor(specs=specs_s2, health_host="127.0.0.1", health_port=sup_port2, gateway_ready_timeout_s=10.0, stop_grace_s=5.0)
+    sup_s2 = AppSupervisor(
+        specs=specs_s2, health_host="127.0.0.1", health_port=sup_port2, gateway_ready_timeout_s=10.0, stop_grace_s=5.0
+    )
     rc_s2 = await asyncio.wait_for(sup_s2.run(run_migrations=False), timeout=10.0)
     assert rc_s2 == 42
 

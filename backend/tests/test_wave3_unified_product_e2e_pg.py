@@ -676,7 +676,7 @@ def test_w3_c01_c02_c03_radar_gateway_sentinel_goal_policy_and_tz_budget(monkeyp
             goal_revision="1",
             policy=StopPolicy(
                 max_cycles=5,
-                deadline_utc="2026-12-20T00:00:00+00:00",
+                deadline_utc=(datetime.now(UTC) + timedelta(days=7)).isoformat(),
                 max_cost_micro_usd=50_000,
                 max_tokens=100_000,
                 max_tool_calls=50,

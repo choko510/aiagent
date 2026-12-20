@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import gzip
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Annotated
@@ -201,7 +201,7 @@ def test_camp_c_e2e_runtime_worker_campaign_settlement_and_relay_housekeeping(
         goal_revision="1",
         policy=StopPolicy(
             max_cycles=3,
-            deadline_utc="2026-12-20T00:00:00+00:00",
+            deadline_utc=(datetime.now(UTC) + timedelta(days=7)).isoformat(),
             max_cost_micro_usd=20_000,
             max_tokens=100_000,
             max_tool_calls=50,

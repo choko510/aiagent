@@ -484,7 +484,7 @@ class ProdComposeE2EHarness:
         os.chmod(key_file, 0o644)
 
         # Detect certifi bundle inside `gateways` image and append ephemeral e2e-world cert.
-        gw_ref = f"{self.image_prefix}/gateways:{self.tag}"
+        gw_ref = f"{self.image_prefix}/all:{self.tag}"
         certifi_proc = self._run(
             [
                 self.docker_bin,
@@ -618,7 +618,7 @@ class ProdComposeE2EHarness:
         if up_proc.returncode != 0:
             raise RuntimeError(f"docker compose up --no-start failed: {up_proc.stderr.strip()}")
 
-        expected_internal = ("db", "rpc", "sandbox-rpc", "web", "e2e-egress")
+        expected_internal = ("db", "rpc", "sandbox-rpc", "e2e-egress")
         net_report: dict[str, bool] = {}
         for short in expected_internal:
             net_name = f"{self.project}_{short}"
@@ -700,7 +700,7 @@ class ProdComposeE2EHarness:
             "--no-deps",
             "--entrypoint",
             "python",
-            "api",
+            "app",
             "-c",
             "from aiagent_core import config; config.require_isolation('api')",
             timeout_s=60,
@@ -834,7 +834,7 @@ class ProdComposeE2EHarness:
             "--no-deps",
             "--entrypoint",
             "python",
-            "api",
+            "app",
             "-c",
             "from aiagent_core import config; config.require_isolation('api'); print('ATTESTATION_OK')",
             timeout_s=60,
@@ -876,7 +876,17 @@ class ProdComposeE2EHarness:
         return {"postgresHealthy": True, "serverVersion": pg_version}
 
     def step_07_run_migrations_schema_62(self) -> dict[str, Any]:
-        mig = self._dc("run", "--rm", "--no-deps", "--entrypoint", "sh", "app", "-c", "python -m aiagent_core.migrate up && python -m aiagent_core.admin logins", timeout_s=180)
+        mig = self._dc(
+            "run",
+            "--rm",
+            "--no-deps",
+            "--entrypoint",
+            "sh",
+            "app",
+            "-c",
+            "python -m aiagent_core.migrate up && python -m aiagent_core.admin logins",
+            timeout_s=180,
+        )
         if mig.returncode != 0:
             raise RuntimeError(f"migrate failed: {mig.stderr.strip() or mig.stdout.strip()}")
 
@@ -2048,7 +2058,7 @@ class ProdComposeE2EHarness:
                 "/tmp/e2e-world-requests.jsonl",  # noqa: S108
                 timeout_s=10,
             ).stdout.strip()
-            rt_logs = self._dc("logs", "--tail", "15", "runtime", timeout_s=10).stdout.strip()
+            rt_logs = self._dc("logs", "--tail", "15", "app", timeout_s=10).stdout.strip()
             raise RuntimeError(
                 f"running agent task {cancel_task_id} (run {cancel_run_id}) was NOT safely cancelled on revocation: "
                 f"status={cancelled_run_status!r}, audit={revocation_audit_code!r}, "

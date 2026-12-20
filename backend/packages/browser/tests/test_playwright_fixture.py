@@ -662,3 +662,58 @@ def test_split_storage_state_for_firefox_separates_host_only_and_single_label_co
     assert "domain" not in host_only[0]
     assert host_only[1]["url"] == "http://portal/"
     assert host_only[1]["httpOnly"] is True
+
+
+def test_add_cookies_with_fallback_preserves_single_label_host_cookies() -> None:
+    import asyncio
+
+    from aiagent_browser.worker import (
+        _add_cookies_with_fallback,
+        _matching_fallback_cookies,
+        _split_storage_state_for_firefox,
+    )
+
+    class _FirefoxLikeContext:
+        def __init__(self) -> None:
+            self.added: list[dict] = []
+
+        async def add_cookies(self, cookies: list[dict]) -> None:
+            for c in cookies:
+                url = str(c.get("url") or "")
+                if "://portal/" in url:
+                    raise RuntimeError("Protocol error (Browser.setCookies): NS_ERROR_ILLEGAL_VALUE")
+            self.added.extend(cookies)
+
+    state = {
+        "cookies": [
+            {
+                "name": "ok_cookie",
+                "value": "1",
+                "domain": "example.test",
+                "path": "/",
+                "secure": True,
+                "httpOnly": False,
+            },
+            {
+                "name": "sid",
+                "value": "compose-cookie-42",
+                "domain": "portal",
+                "path": "/",
+                "secure": False,
+                "httpOnly": True,
+            },
+        ],
+        "origins": [],
+    }
+    _, host_only = _split_storage_state_for_firefox(state)
+    ctx = _FirefoxLikeContext()
+    fallback: list[dict] = []
+    asyncio.run(_add_cookies_with_fallback(ctx, host_only, fallback))
+
+    assert [c["name"] for c in ctx.added] == ["ok_cookie"]
+    assert len(fallback) == 1
+    assert fallback[0]["name"] == "sid"
+    assert fallback[0]["domain"] == "portal"
+    matched = _matching_fallback_cookies(fallback, "http://portal:8099/portal/dashboard")
+    assert [(c["name"], c["value"]) for c in matched] == [("sid", "compose-cookie-42")]
+    assert _matching_fallback_cookies(fallback, "http://other:8099/portal/dashboard") == []

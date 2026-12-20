@@ -107,6 +107,7 @@ class _PrivatePage:
     blocked_heavy_counts: dict[str, int] = field(default_factory=dict)
     egress_block_seq: list[int] = field(default_factory=lambda: [0])
     egress_doc_block_seq: list[int] = field(default_factory=lambda: [0])
+    fallback_cookies: list[dict[str, Any]] = field(default_factory=list)
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
 
 
@@ -410,6 +411,108 @@ def _split_storage_state_for_firefox(
     return cleaned_state, host_only_cookies
 
 
+def _is_single_label_cookie_host(host: str) -> bool:
+    h = host.strip().lower().strip("[]")
+    return bool(h) and "." not in h and ":" not in h
+
+
+def _cookie_to_fallback_record(cookie: dict[str, Any]) -> dict[str, Any] | None:
+    name = str(cookie.get("name") or "")
+    if not name:
+        return None
+    if cookie.get("url"):
+        u = urlsplit(str(cookie["url"]))
+        domain = (u.hostname or "").lower()
+        path = u.path or "/"
+        secure = bool(cookie.get("secure", u.scheme.lower() == "https"))
+    else:
+        domain = str(cookie.get("domain") or "").strip().lower()
+        path = str(cookie.get("path") or "/").strip() or "/"
+        secure = bool(cookie.get("secure", False))
+    if not domain or not _is_single_label_cookie_host(domain.lstrip(".")):
+        return None
+    if not path.startswith("/"):
+        path = "/" + path
+    rec: dict[str, Any] = {
+        "name": name,
+        "value": str(cookie.get("value") or ""),
+        "domain": domain,
+        "path": path,
+        "httpOnly": bool(cookie.get("httpOnly", False)),
+        "secure": secure,
+    }
+    expires = cookie.get("expires")
+    if isinstance(expires, (int, float)) and expires > 0:
+        rec["expires"] = float(expires)
+    same_site = cookie.get("sameSite")
+    if same_site in ("Strict", "Lax", "None"):
+        rec["sameSite"] = same_site
+    return rec
+
+
+def _upsert_fallback_cookie(store: list[dict[str, Any]], rec: dict[str, Any]) -> None:
+    key = (rec.get("domain"), rec.get("path"), rec.get("name"))
+    for idx, existing in enumerate(store):
+        if (existing.get("domain"), existing.get("path"), existing.get("name")) == key:
+            store[idx] = rec
+            return
+    store.append(rec)
+
+
+async def _add_cookies_with_fallback(
+    context: Any,
+    cookies: list[dict[str, Any]],
+    fallback_store: list[dict[str, Any]],
+) -> None:
+    if not cookies:
+        return
+    try:
+        await context.add_cookies(cookies)
+        return
+    except Exception:
+        pass
+    for c in cookies:
+        try:
+            await context.add_cookies([c])
+        except Exception:
+            rec = _cookie_to_fallback_record(c)
+            if rec is not None:
+                _upsert_fallback_cookie(fallback_store, rec)
+            else:
+                raise
+
+
+def _matching_fallback_cookies(fallback_store: list[dict[str, Any]], url: str) -> list[dict[str, Any]]:
+    if not fallback_store:
+        return []
+    u = urlsplit(url)
+    target_host = (u.hostname or "").lower()
+    req_path = u.path or "/"
+    is_https = u.scheme.lower() == "https"
+    now_ts = datetime.now(UTC).timestamp()
+    out: list[dict[str, Any]] = []
+    for c in fallback_store:
+        expires = c.get("expires")
+        if isinstance(expires, (int, float)) and expires > 0 and float(expires) <= now_ts:
+            continue
+        if bool(c.get("secure")) and not is_https:
+            continue
+        dom = str(c.get("domain") or "").lower()
+        if not dom:
+            continue
+        if dom.startswith("."):
+            bare = dom[1:]
+            if target_host != bare and not target_host.endswith(dom):
+                continue
+        elif dom != target_host:
+            continue
+        c_path = str(c.get("path") or "/")
+        if req_path != c_path and not req_path.startswith(c_path if c_path.endswith("/") else c_path + "/"):
+            continue
+        out.append(c)
+    return out
+
+
 def _sanitize_download_filename(suggested: str) -> str:
     base = Path(suggested or "download.bin").name
     cleaned = _SAFE_FILENAME_RE.sub("_", base).strip("._")
@@ -678,6 +781,7 @@ class PlaywrightBrowserWorker:
         heavy_counts: dict[str, int] = {}
         block_seq: list[int] = [0]
         doc_seq: list[int] = [0]
+        fallback_cookies: list[dict[str, Any]] = []
         try:
             ctx_kwargs: dict[str, Any] = {
                 "java_script_enabled": effective_js,
@@ -692,7 +796,7 @@ class PlaywrightBrowserWorker:
                 ctx_kwargs["storage_state"] = cleaned_state
             context = await browser.new_context(**ctx_kwargs)
             if host_only_cookies:
-                await context.add_cookies(host_only_cookies)  # type: ignore[arg-type]
+                await _add_cookies_with_fallback(context, host_only_cookies, fallback_cookies)
             await self._install_egress_filter(
                 context,
                 policy,
@@ -744,6 +848,7 @@ class PlaywrightBrowserWorker:
                     blocked_heavy_counts=heavy_counts,
                     egress_block_seq=block_seq,
                     egress_doc_block_seq=doc_seq,
+                    fallback_cookies=fallback_cookies,
                 )
                 self._session_scopes[session_id] = (tenant_id, user_id, task_id)
                 self._sessions_served_since_launch += 1
@@ -1698,8 +1803,26 @@ class PlaywrightBrowserWorker:
             obj = self._pages.get(session_id)
             if obj is None or obj.page.is_closed():
                 raise BrowserError("BROWSER_CRASHED")
-            state = await obj.context.storage_state()
-            return dict(state)
+            state: dict[str, Any] = dict(await obj.context.storage_state())
+            if obj.fallback_cookies:
+                now_ts = datetime.now(UTC).timestamp()
+                raw_existing = state.get("cookies")
+                existing: list[dict[str, Any]] = list(raw_existing) if isinstance(raw_existing, list) else []
+                seen = {
+                    (str(c.get("domain") or "").lower(), str(c.get("path") or "/"), str(c.get("name") or ""))
+                    for c in existing
+                    if isinstance(c, dict)
+                }
+                for fc in obj.fallback_cookies:
+                    exp = fc.get("expires")
+                    if isinstance(exp, (int, float)) and exp > 0 and float(exp) <= now_ts:
+                        continue
+                    fkey = (str(fc.get("domain") or "").lower(), str(fc.get("path") or "/"), str(fc.get("name") or ""))
+                    if fkey not in seen:
+                        existing.append(dict(fc))
+                        seen.add(fkey)
+                state["cookies"] = existing
+            return state
 
     async def cookies_for_url(self, session_id: str, url: str) -> str:
         async with self._session_guard(session_id):
@@ -1708,8 +1831,8 @@ class PlaywrightBrowserWorker:
                 raise BrowserError("BROWSER_CRASHED")
             target_host = (urlsplit(url).hostname or "").lower()
             cookies = await obj.context.cookies([url])
-            matched = [
-                c
+            matched: list[dict[str, Any]] = [
+                dict(c)
                 for c in cookies
                 if c.get("name")
                 and (
@@ -1718,6 +1841,12 @@ class PlaywrightBrowserWorker:
                     or str(c.get("domain") or "").lower() == target_host
                 )
             ]
+            if obj.fallback_cookies:
+                seen_names = {str(c.get("name") or "") for c in matched}
+                for fc in _matching_fallback_cookies(obj.fallback_cookies, url):
+                    if fc["name"] not in seen_names:
+                        matched.append(fc)
+                        seen_names.add(fc["name"])
             return "; ".join(f"{c['name']}={c['value']}" for c in matched)
 
     async def apply_set_cookies(self, session_id: str, origin_url: str, set_cookies: tuple[str, ...]) -> None:
@@ -1769,7 +1898,7 @@ class PlaywrightBrowserWorker:
                             pass
                     to_add.append(cookie)
             if to_add:
-                await obj.context.add_cookies(to_add)  # type: ignore[arg-type]
+                await _add_cookies_with_fallback(obj.context, to_add, obj.fallback_cookies)
 
     async def restore_storage_state(
         self,
@@ -1783,7 +1912,9 @@ class PlaywrightBrowserWorker:
         try:
             async with restore_lock:
                 async with self._browser_lock:
-                    tenant_id, user_id, task_id = self._session_scopes.get(session_id, ("default", "default", "default"))
+                    tenant_id, user_id, task_id = self._session_scopes.get(
+                        session_id, ("default", "default", "default")
+                    )
                     prev_obj = self._pages.get(session_id)
                     effective_policy = (
                         network_policy
