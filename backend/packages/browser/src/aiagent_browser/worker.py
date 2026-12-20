@@ -1780,25 +1780,30 @@ class PlaywrightBrowserWorker:
         network_policy: BrowserNetworkPolicy | None = None,
     ) -> None:
         restore_lock = self._restore_locks.setdefault(session_id, asyncio.Lock())
-        async with restore_lock:
-            async with self._browser_lock:
-                tenant_id, user_id, task_id = self._session_scopes.get(session_id, ("default", "default", "default"))
-                prev_obj = self._pages.get(session_id)
-                effective_policy = (
-                    network_policy
-                    if network_policy is not None
-                    else (prev_obj.network_policy if prev_obj is not None else None)
+        try:
+            async with restore_lock:
+                async with self._browser_lock:
+                    tenant_id, user_id, task_id = self._session_scopes.get(session_id, ("default", "default", "default"))
+                    prev_obj = self._pages.get(session_id)
+                    effective_policy = (
+                        network_policy
+                        if network_policy is not None
+                        else (prev_obj.network_policy if prev_obj is not None else None)
+                    )
+                await self._close_session(session_id, shutdown_if_idle=False)
+                await self.start(
+                    session_id,
+                    storage_state=storage_state,
+                    allow_js=allow_js,
+                    network_policy=effective_policy,
+                    tenant_id=tenant_id,
+                    user_id=user_id,
+                    task_id=task_id,
                 )
-            await self._close_session(session_id, shutdown_if_idle=False)
-            await self.start(
-                session_id,
-                storage_state=storage_state,
-                allow_js=allow_js,
-                network_policy=effective_policy,
-                tenant_id=tenant_id,
-                user_id=user_id,
-                task_id=task_id,
-            )
+        finally:
+            if not restore_lock.locked() and session_id not in self._pages:
+                if self._restore_locks.get(session_id) is restore_lock:
+                    self._restore_locks.pop(session_id, None)
 
     async def observe(self, session_id: str, *, tab_id: str | None = None) -> str:
         async with self._session_guard(session_id):

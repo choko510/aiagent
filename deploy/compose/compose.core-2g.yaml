@@ -82,6 +82,7 @@ services:
       AIAGENT_BROWSER_IDLE_TIMEOUT_S: "90"
       AIAGENT_BROWSER_IDLE_GRACE_S: "0"
       AIAGENT_BROWSER_RECYCLE_AFTER_SESSIONS: "50"
+      AIAGENT_BROWSER_MAX_SESSIONS: "1"
     deploy:
       resources:
         limits: {cpus: "0.5", memory: 224m, pids: 128}
