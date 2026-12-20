@@ -54,15 +54,16 @@ def _make_plan(
     target_count: int | None = 3,
     cost_per_cycle: int = 1_000,
     max_cost_micro_usd: int = 10_000,
-    deadline_utc: str = "2026-12-20T00:00:00+00:00",
+    deadline_utc: str | None = None,
 ) -> CampaignPlan:
+    effective_deadline = deadline_utc or (datetime.now(UTC) + timedelta(days=7)).isoformat()
     return CampaignPlan(
         campaign_id=campaign_id,
         tenant_id=tenant_id,
         goal_revision="1",
         policy=StopPolicy(
             max_cycles=max_cycles,
-            deadline_utc=deadline_utc,
+            deadline_utc=effective_deadline,
             max_cost_micro_usd=max_cost_micro_usd,
             max_tokens=50_000,
             max_tool_calls=50,

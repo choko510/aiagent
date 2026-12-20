@@ -1529,14 +1529,31 @@ def test_r11_legacy_07_ui2b_flyout_chat_crud_drafts_branch_proposal_and_theme_pg
 
             page.click("[data-propose-space-msg-id]")
             page.wait_for_selector("[data-accept-proposal]", timeout=10000)
+            spaces_before = page.locator("#v8-space-list [data-space-id]").count()
             page.click("[data-accept-proposal]")
             page.wait_for_function("() => !document.querySelector('[data-accept-proposal]')", timeout=10000)
+            # Wait for the async space-creation refresh & auto-navigation to settle before switching to Workspace.
+            page.wait_for_function(
+                f"() => document.querySelectorAll('#v8-space-list [data-space-id]').length > {spaces_before}",
+                timeout=10000,
+            )
             page.wait_for_load_state("networkidle", timeout=10000)
 
-            # 5) Settings theme switching
-            page.click("#btn-nav-workspace")
-            page.wait_for_selector('[data-workspace-tab="settings"]', state="visible", timeout=10000)
-            page.click('[data-workspace-tab="settings"]')
+            # 5) Settings theme switching (retry click if an in-flight space effect raced the section switch)
+            for _attempt in range(3):
+                page.click("#btn-nav-workspace")
+                page.wait_for_function(
+                    "() => document.getElementById('btn-nav-workspace')?.getAttribute('aria-current') === 'page'",
+                    timeout=5000,
+                )
+                settings_tab = page.locator('[data-workspace-tab="settings"]')
+                settings_tab.wait_for(state="visible", timeout=5000)
+                try:
+                    settings_tab.click(timeout=5000)
+                    break
+                except pw.TimeoutError:
+                    if _attempt == 2:
+                        raise
             page.wait_for_selector('[data-set-theme="light"]', timeout=10000)
             page.click('[data-set-theme="light"]')
             assert page.get_attribute("html", "data-theme") == "light"

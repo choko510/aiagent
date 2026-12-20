@@ -9,6 +9,7 @@ import os
 import subprocess
 import sys
 from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, Literal
@@ -534,7 +535,7 @@ def test_mem0_adapter_with_local_onnx_provider_indexes_and_searches_without_plai
         text=plaintext,
         source_refs=("source:known",),
         observed_at="2026-12-19T00:00:00Z",
-        expires_at="2026-12-20T00:00:00Z",
+        expires_at=(datetime.now(UTC) + timedelta(days=30)).strftime("%Y-%m-%dT%H:%M:%SZ"),
         status="active",
         revision=1,
     )

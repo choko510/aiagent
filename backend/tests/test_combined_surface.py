@@ -467,7 +467,7 @@ def test_skill_executor_capability_is_advisory_and_dev_pr_receipt_url_strict() -
 def test_wave3_cross_area_wiring_wex_to_automation_marketplace_and_mem0(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    from datetime import UTC, datetime
+    from datetime import UTC, datetime, timedelta
 
     from aiagent_automation.change_adapters import DefaultObservationProjectionAdapter
     from aiagent_connectors.adapters import make_https_json_manifest
@@ -618,7 +618,7 @@ def test_wave3_cross_area_wiring_wex_to_automation_marketplace_and_mem0(
         text="likes scenic walking",
         source_refs=("source:known",),
         observed_at="2026-11-10T00:00:00Z",
-        expires_at="2026-12-31T00:00:00Z",
+        expires_at=(datetime.now(UTC) + timedelta(days=30)).strftime("%Y-%m-%dT%H:%M:%SZ"),
         status="active",
         revision=1,
     )
