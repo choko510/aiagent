@@ -12,6 +12,7 @@ from aiagent_domain import sha256_hex, uuid7
 from psycopg.types.json import Jsonb
 
 from . import config
+from .chat_context import build_token_budgeted_history, resolve_history_token_budget
 from .control import TERMINAL, scope_active
 from .db import Database, Row
 from .events import append_event, enqueue_run_job
@@ -133,32 +134,52 @@ def create_task_tx(
     if not scope_active(c, tenant_id, owner_user_id, workspace_id):
         raise CommandError("SCOPE_REVOKED", 403)
     parsed_deadline = _parse_deadline(deadline_at)
+    resolved_models = (
+        [str(m).strip() for m in allowed_models if str(m).strip()]
+        if allowed_models is not None
+        else DEFAULT_MODELS.get(profile, DEFAULT_MODELS["default"])
+    )
+    if not resolved_models:
+        raise CommandError("INVALID_MODEL", 422)
+
     sanitized_history: list[dict[str, Any]] = []
     if initial_history is not None:
         if not isinstance(initial_history, list):
             raise CommandError("INVALID_HISTORY", 422)
-        kept_reversed: list[dict[str, Any]] = []
-        total_chars = 0
-        for item in reversed(initial_history[-20:]):
+        validated_rows: list[dict[str, Any]] = []
+        prior_summary_text: str | None = None
+        for item in initial_history:
             if not isinstance(item, dict):
                 raise CommandError("INVALID_HISTORY", 422)
             kind = str(item.get("kind") or "").strip().lower()
             raw_content = item.get("content")
-            if kind not in ("user", "assistant") or not isinstance(raw_content, str):
+            if kind not in ("user", "assistant", "summary") or not isinstance(raw_content, str):
                 raise CommandError("INVALID_HISTORY", 422)
             text = raw_content.strip()
             if not text:
                 continue
-            if total_chars + len(text) > 16000:
-                rem = 16000 - total_chars
-                if rem <= 0:
-                    break
-                text = text[-rem:] if not kept_reversed else ""
-                if not text:
-                    break
-            total_chars += len(text)
-            kept_reversed.append({"kind": kind, "content": text, "tool_calls": []})
-        sanitized_history = list(reversed(kept_reversed))
+            if kind == "summary":
+                prior_summary_text = f"{prior_summary_text}\n{text}" if prior_summary_text else text
+                continue
+            validated_rows.append({"kind": kind, "content": text})
+
+        history_budget = resolve_history_token_budget(resolved_models[0])
+        built = build_token_budgeted_history(
+            validated_rows,
+            model_id=resolved_models[0],
+            token_budget=history_budget,
+            existing_compaction={"summary_text": prior_summary_text} if prior_summary_text else None,
+        )
+        # Persist summary entries with entry_kind='user' (retaining the [Earlier Conversation Summary] header)
+        # so control.transcript() -> from_neutral() -> verify_against_head() passes them cleanly to the LLM.
+        sanitized_history = [
+            {
+                "kind": "user" if entry["kind"] == "summary" else entry["kind"],
+                "content": entry["content"],
+                "tool_calls": [],
+            }
+            for entry in built.entries
+        ]
 
     all_entries = [*sanitized_history, {"kind": "user", "content": goal, "tool_calls": []}]
     cp_ids = [uuid7() for _ in all_entries]
@@ -176,13 +197,7 @@ def create_task_tx(
     )
     inc = c.execute("SELECT restore_incarnation FROM agent.schema_control").fetchone()
     assert inc is not None
-    resolved_models = (
-        [str(m).strip() for m in allowed_models if str(m).strip()]
-        if allowed_models is not None
-        else DEFAULT_MODELS.get(profile, DEFAULT_MODELS["default"])
-    )
-    if not resolved_models:
-        raise CommandError("INVALID_MODEL", 422)
+
     cols = (
         "tenant_id, id, task_id, attempt_no, input_goal_revision, status_code,"
         " allowed_models, restore_incarnation, head_revision, current_checkpoint_id"

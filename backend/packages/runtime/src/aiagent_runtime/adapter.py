@@ -528,6 +528,122 @@ class DeepAgentsRuntime:
             return ""
         return "[Canonical Owner Memory — server-authorized]\n" + "\n".join(lines)
 
+    async def _load_cross_chat_indirect_recall_prompt(self, rc: RunCtx) -> str:
+        """Retrieve relevant past chat excerpts from other channels/spaces (indirect recall) within recall scope."""
+        import os
+
+        if os.environ.get("AIAGENT_CROSS_CHAT_RECALL_ENABLED", "1").strip() == "0":
+            return ""
+        from aiagent_core.chat_context import (
+            format_indirect_recall_prompt,
+            normalize_recall_scope,
+            rank_indirect_recall_chunks,
+        )
+
+        claim = rc.claim
+        query_text = ""
+        rows: list[dict[str, Any]] = []
+        try:
+            with self.db.tx(tenant=claim.tenant_id) as c:
+                c.execute("SELECT set_config('aiagent.owner_user_id', %s, true)", (claim.owner_user_id,))
+                origin = c.execute(
+                    "SELECT m.workspace_id::text AS workspace_id, m.space_id::text AS space_id,"
+                    " m.channel_id::text AS channel_id, sp.cross_chat_recall_scope"
+                    " FROM agent.ui_messages m"
+                    " JOIN agent.ui_spaces sp ON sp.id = m.space_id AND sp.tenant_id = m.tenant_id"
+                    " WHERE m.tenant_id = %s::uuid AND m.owner_user_id = %s::uuid"
+                    " AND m.task_id = %s::uuid AND m.role = 'user'"
+                    " ORDER BY m.created_at DESC LIMIT 1",
+                    (claim.tenant_id, claim.owner_user_id, claim.task_id),
+                ).fetchone()
+                if origin is None:
+                    return ""
+                scope = normalize_recall_scope(origin.get("cross_chat_recall_scope"), default="workspace")
+                if scope == "off":
+                    return ""
+                ws_id = str(origin["workspace_id"])
+                space_id = str(origin["space_id"])
+                current_channel_id = str(origin["channel_id"])
+
+                grow = c.execute(
+                    "SELECT goal_text FROM agent.task_goal_revisions"
+                    " WHERE tenant_id = %s::uuid AND task_id = %s::uuid"
+                    " ORDER BY revision DESC LIMIT 1",
+                    (claim.tenant_id, claim.task_id),
+                ).fetchone()
+                if grow is not None and str(grow["goal_text"] or "").strip():
+                    query_text = str(grow["goal_text"]).strip()
+                if not query_text:
+                    return ""
+
+                scope_filter = "AND m.space_id = %s::uuid" if scope == "space" else ""
+                params: list[Any] = [claim.tenant_id, claim.owner_user_id, ws_id, current_channel_id]
+                if scope == "space":
+                    params.append(space_id)
+
+                rows = c.execute(
+                    "SELECT m.channel_id::text AS channel_id, m.space_id::text AS space_id,"
+                    " sp.name AS space_title, ch.name AS channel_title,"
+                    " m.source_message_id::text AS source_message_id, m.role,"
+                    " m.chunk_text, m.content_digest, m.embedding_json, m.created_at"
+                    " FROM agent.ui_chat_memory_chunks m"
+                    " JOIN agent.ui_spaces sp ON sp.id = m.space_id AND sp.tenant_id = m.tenant_id"
+                    " JOIN agent.ui_channels ch ON ch.id = m.channel_id AND ch.tenant_id = m.tenant_id"
+                    " WHERE m.tenant_id = %s::uuid AND m.owner_user_id = %s::uuid"
+                    " AND m.workspace_id = %s::uuid AND m.channel_id <> %s::uuid"
+                    f" {scope_filter} AND sp.deleted_at IS NULL AND ch.deleted_at IS NULL"
+                    " ORDER BY m.created_at DESC LIMIT 300",
+                    tuple(params),
+                ).fetchall()
+                if not rows:
+                    rows = c.execute(
+                        "SELECT m.channel_id::text AS channel_id, m.space_id::text AS space_id,"
+                        " sp.name AS space_title, ch.name AS channel_title,"
+                        " m.id::text AS source_message_id, m.role,"
+                        " m.content AS chunk_text, m.created_at"
+                        " FROM agent.ui_messages m"
+                        " JOIN agent.ui_spaces sp ON sp.id = m.space_id AND sp.tenant_id = m.tenant_id"
+                        " JOIN agent.ui_channels ch ON ch.id = m.channel_id AND ch.tenant_id = m.tenant_id"
+                        " WHERE m.tenant_id = %s::uuid AND m.owner_user_id = %s::uuid"
+                        " AND m.workspace_id = %s::uuid AND m.channel_id <> %s::uuid"
+                        f" {scope_filter} AND sp.deleted_at IS NULL AND ch.deleted_at IS NULL"
+                        " AND m.role IN ('user', 'assistant') AND m.delivery_status = 'final'"
+                        " ORDER BY m.created_at DESC LIMIT 300",
+                        tuple(params),
+                    ).fetchall()
+        except Exception:
+            return ""
+        if not rows or not query_text:
+            return ""
+        recalled = rank_indirect_recall_chunks(query_text, rows, top_k=5, min_score=0.18)
+        return format_indirect_recall_prompt(recalled)
+
+    def _is_ui_chat_task(self, claim: Claim) -> bool:
+        import os
+
+        if os.environ.get("AIAGENT_CROSS_CHAT_TOOLS_ENABLED", "1").strip() == "0":
+            return False
+        from aiagent_core.chat_context import normalize_recall_scope
+
+        try:
+            with self.db.tx(tenant=claim.tenant_id) as c:
+                c.execute("SELECT set_config('aiagent.owner_user_id', %s, true)", (claim.owner_user_id,))
+                row = c.execute(
+                    "SELECT sp.cross_chat_recall_scope"
+                    " FROM agent.ui_messages m"
+                    " JOIN agent.ui_spaces sp ON sp.id = m.space_id AND sp.tenant_id = m.tenant_id"
+                    " WHERE m.tenant_id = %s::uuid AND m.owner_user_id = %s::uuid"
+                    " AND m.task_id = %s::uuid"
+                    " ORDER BY m.created_at DESC LIMIT 1",
+                    (claim.tenant_id, claim.owner_user_id, claim.task_id),
+                ).fetchone()
+                if row is None:
+                    return False
+                scope = normalize_recall_scope(row.get("cross_chat_recall_scope"), default="workspace")
+                return scope != "off"
+        except Exception:
+            return False
+
     def _run_model(self, claim: Claim) -> str:
         try:
             with self.db.conn() as c:
@@ -778,6 +894,7 @@ class DeepAgentsRuntime:
                 refresh_live_state=refresh_live_state,
                 db=self.db,
             )
+        chat_history_active = self._is_ui_chat_task(claim)
         dynamic_tool_names: set[str] = set()
         if skills:
             dynamic_tool_names.add("skill_read")
@@ -785,6 +902,9 @@ class DeepAgentsRuntime:
             dynamic_tool_names.add("ingest_file_readonly")
         if connectors:
             dynamic_tool_names.add("connector_invoke_readonly")
+        if chat_history_active:
+            dynamic_tool_names.add("chat_history_search")
+            dynamic_tool_names.add("chat_read")
         for name in cap_tools:
             if name in STUBS:
                 dynamic_tool_names.add(name)
@@ -816,10 +936,16 @@ class DeepAgentsRuntime:
             *([STUBS["ingest_file_readonly"]] if artifacts else []),
             *([STUBS["connector_invoke_readonly"]] if connectors else []),
             *([STUBS["run_sandbox_pipeline"]] if pipeline_active else []),
+            *(
+                [STUBS[n] for n in ("chat_history_search", "chat_read") if n in allowed_tools]
+                if chat_history_active
+                else []
+            ),
             *(STUBS[name] for name in cap_tools if name in STUBS),
         ]
         feedback_prompt = self._load_feedback_prompt(claim)
         canonical_memory_prompt = await self._load_canonical_memory_prompt(rc)
+        cross_chat_recall_prompt = await self._load_cross_chat_indirect_recall_prompt(rc)
         goal_plan_prompt = self._format_goal_and_plan_prompt(goal_spec, execution_plan)
         learning_prompt = self._format_learning_context_prompt(learning_context)
         prompt_parts = [
@@ -829,6 +955,7 @@ class DeepAgentsRuntime:
                 learning_prompt,
                 feedback_prompt,
                 canonical_memory_prompt,
+                cross_chat_recall_prompt,
                 format_skill_catalog(skills) if skills else "",
                 format_multimodal_catalog(artifacts) if artifacts else "",
                 format_connector_catalog(connectors) if connectors else "",

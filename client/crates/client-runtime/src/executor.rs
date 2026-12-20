@@ -1170,6 +1170,8 @@ impl RuntimeExecutor {
                             idempotency_key: Some(idempotency_key.clone()),
                             dispatch_task: Some(true),
                             reply_to_message_id: None,
+                            referenced_channel_ids: Vec::new(),
+                            referenced_message_ids: Vec::new(),
                         };
                         match client.send_channel_message(&target_channel_id, &msg_req) {
                             Ok(response) => {
@@ -1279,6 +1281,8 @@ impl RuntimeExecutor {
                     idempotency_key: Some(idempotency_key.clone()),
                     dispatch_task: Some(true),
                     reply_to_message_id: None,
+                    referenced_channel_ids: Vec::new(),
+                    referenced_message_ids: Vec::new(),
                 };
                 let res = if let Some(tid) = thread_id.as_deref() {
                     client.send_thread_message(tid, &req)
@@ -3297,6 +3301,8 @@ impl RuntimeExecutor {
                     idempotency_key: Some(idempotency_key.clone()),
                     dispatch_task: Some(true),
                     reply_to_message_id: None,
+                    referenced_channel_ids: Vec::new(),
+                    referenced_message_ids: Vec::new(),
                 };
                 let res = self.require_client().and_then(|c| {
                     if let Some(tid) = thread_id.as_deref() {

@@ -317,6 +317,8 @@ fn spaces_channels_cursor_idempotency_and_3step_upload_work() {
                 idempotency_key: Some("idem-msg-1".into()),
                 dispatch_task: Some(true),
                 reply_to_message_id: None,
+                referenced_channel_ids: vec![],
+                referenced_message_ids: vec![],
             },
         )
         .expect("send message");

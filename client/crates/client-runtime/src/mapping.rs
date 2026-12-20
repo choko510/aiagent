@@ -62,6 +62,8 @@ pub fn core_to_dto_message(msg: &ChatMessage, space_id: &str) -> MessageDto {
         reply_to_message_id: None,
         delivery_status: None,
         artifact_ids: msg.artifact_ids.clone(),
+        referenced_channel_ids: Vec::new(),
+        referenced_message_ids: Vec::new(),
         ui_surface: msg
             .ui_surface
             .as_ref()

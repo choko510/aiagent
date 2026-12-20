@@ -586,6 +586,48 @@ def register_camp_g_artifact_contracts(registry: ToolRegistry) -> list[ToolManif
         ),
         (
             ToolManifest(
+                tool_key="chat_history_search",
+                contract_version=ToolContractVersion(1, 0, 0),
+                provider=CAMP_G_ARTIFACT_PROVIDER,
+                risk_class="read",
+                approval_required=False,
+                executor="chat_history",
+                parameters_schema=TOOLS["chat_history_search"].parameters
+                if "chat_history_search" in TOOLS
+                else {
+                    "type": "object",
+                    "properties": {"query": {"type": "string"}},
+                    "required": ["query"],
+                    "additionalProperties": False,
+                },
+                capabilities=frozenset({"chat_history", "read"}),
+                description="Search past chat messages across spaces and channels scoped to tenant/owner/workspace.",
+            ),
+            ("chat_history",),
+        ),
+        (
+            ToolManifest(
+                tool_key="chat_read",
+                contract_version=ToolContractVersion(1, 0, 0),
+                provider=CAMP_G_ARTIFACT_PROVIDER,
+                risk_class="read",
+                approval_required=False,
+                executor="chat_history",
+                parameters_schema=TOOLS["chat_read"].parameters
+                if "chat_read" in TOOLS
+                else {
+                    "type": "object",
+                    "properties": {"channelId": {"type": "string", "format": "uuid"}},
+                    "required": ["channelId"],
+                    "additionalProperties": False,
+                },
+                capabilities=frozenset({"chat_history", "read"}),
+                description="Read verbatim messages from a specific past chat channel or thread scoped to tenant/owner/workspace.",
+            ),
+            ("chat_history",),
+        ),
+        (
+            ToolManifest(
                 tool_key="run_sandbox_pipeline",
                 contract_version=ToolContractVersion(1, 0, 0),
                 provider=CAMP_A_PIPELINE_PROVIDER,

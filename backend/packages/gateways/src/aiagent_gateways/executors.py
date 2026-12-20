@@ -837,6 +837,331 @@ class CampGCanonicalEvidenceExecutor:
         return None
 
 
+class ChatHistoryExecutor:
+    """Executes read-only `chat_history_search` and `chat_read` tools strictly scoped to tenant/owner/workspace."""
+
+    def __init__(self, db: Any = None) -> None:
+        self.db = db
+        self.context: dict[str, dict[str, Any]] = {}
+
+    def destination(self) -> Destination | None:
+        return None
+
+    def _run_sync(self, ctx: dict[str, Any], args: dict[str, Any]) -> dict[str, Any]:
+        from aiagent_core import control
+        from aiagent_core.chat_context import rank_indirect_recall_chunks
+        from aiagent_core.control import Claim
+        from aiagent_core.logging import redact as redact_secrets
+
+        if self.db is None:
+            raise ExecutorFailed("CHAT_HISTORY_DB_UNAVAILABLE")
+
+        tenant_id = str(ctx["tenant_id"])
+        owner_user_id = str(ctx["owner_user_id"])
+        task_id = str(ctx.get("task_id") or "") or None
+        workspace_id = str(ctx.get("workspace_id") or "") or None
+
+        with self.db.tx(tenant=tenant_id) as c:
+            if task_id and {"run_id", "lease_epoch", "goal_revision", "worker_ref", "restore_incarnation"}.issubset(
+                ctx
+            ):
+                claim = Claim(
+                    tenant_id=tenant_id,
+                    owner_user_id=owner_user_id,
+                    task_id=task_id,
+                    run_id=str(ctx["run_id"]),
+                    lease_epoch=int(ctx["lease_epoch"]),
+                    goal_revision=int(ctx["goal_revision"]),
+                    worker_ref=str(ctx["worker_ref"]),
+                    restore_incarnation=int(ctx["restore_incarnation"]),
+                )
+                try:
+                    control.check_current(c, claim)
+                except control.ControlError as exc:
+                    raise ExecutorFailed(exc.code) from exc
+
+            if task_id:
+                trow = c.execute(
+                    "SELECT workspace_id FROM agent.tasks WHERE tenant_id=%s AND id=%s AND owner_user_id=%s",
+                    (tenant_id, task_id, owner_user_id),
+                ).fetchone()
+                if trow is None:
+                    raise ExecutorFailed("SCOPE_REVOKED")
+                workspace_id = str(trow["workspace_id"])
+
+            if not workspace_id or not control.scope_active(c, tenant_id, owner_user_id, workspace_id):
+                raise ExecutorFailed("SCOPE_REVOKED")
+
+            c.execute("SELECT set_config('aiagent.owner_user_id', %s, true)", (owner_user_id,))
+
+            # Enforce originating chat/space cross_chat_recall_scope ('off' | 'space' | 'workspace')
+            from aiagent_core.chat_context import normalize_recall_scope
+
+            enforced_space_id: str | None = None
+            if not task_id:
+                raise ExecutorFailed("CROSS_CHAT_RECALL_DISABLED")
+            origin_row = c.execute(
+                "SELECT m.space_id::text AS space_id, sp.cross_chat_recall_scope"
+                " FROM agent.ui_messages m"
+                " JOIN agent.ui_spaces sp ON sp.id = m.space_id AND sp.tenant_id = m.tenant_id"
+                " WHERE m.tenant_id = %s AND m.owner_user_id = %s AND m.task_id = %s"
+                " ORDER BY m.created_at DESC LIMIT 1",
+                (tenant_id, owner_user_id, task_id),
+            ).fetchone()
+            if origin_row is None:
+                raise ExecutorFailed("CROSS_CHAT_RECALL_DISABLED")
+            scope = normalize_recall_scope(origin_row.get("cross_chat_recall_scope"), default="workspace")
+            if scope == "off":
+                raise ExecutorFailed("CROSS_CHAT_RECALL_DISABLED")
+            if scope == "space":
+                enforced_space_id = str(origin_row["space_id"])
+
+            tool_name = str(ctx.get("tool") or "").strip()
+            is_search = (
+                tool_name == "chat_history_search"
+                if tool_name in ("chat_history_search", "chat_read")
+                else ("query" in args and isinstance(args.get("query"), str))
+            )
+            if is_search:
+                return self._search_chats(
+                    c,
+                    tenant_id=tenant_id,
+                    owner_user_id=owner_user_id,
+                    workspace_id=workspace_id,
+                    enforced_space_id=enforced_space_id,
+                    args=args,
+                    rank_fn=rank_indirect_recall_chunks,
+                )
+            return self._read_chat(
+                c,
+                tenant_id=tenant_id,
+                owner_user_id=owner_user_id,
+                workspace_id=workspace_id,
+                enforced_space_id=enforced_space_id,
+                args=args,
+                redact_fn=redact_secrets,
+            )
+
+    @staticmethod
+    def _parse_opt_uuid(raw: Any, err_code: str) -> str | None:
+        if raw is None:
+            return None
+        if not isinstance(raw, str) or not raw.strip():
+            raise ExecutorFailed(err_code)
+        import uuid as _uuid
+
+        try:
+            return str(_uuid.UUID(raw.strip()))
+        except ValueError as exc:
+            raise ExecutorFailed(err_code) from exc
+
+    @classmethod
+    def _search_chats(
+        cls,
+        c: Any,
+        *,
+        tenant_id: str,
+        owner_user_id: str,
+        workspace_id: str,
+        enforced_space_id: str | None = None,
+        args: dict[str, Any],
+        rank_fn: Any,
+    ) -> dict[str, Any]:
+        query = str(args.get("query") or "").strip()
+        if not query:
+            raise ExecutorFailed("INVALID_QUERY")
+        limit = max(1, min(20, int(args.get("limit") or 8)))
+        space_id = cls._parse_opt_uuid(args.get("spaceId"), "INVALID_QUERY")
+        channel_id = cls._parse_opt_uuid(args.get("channelId"), "INVALID_QUERY")
+        exclude_channel_id = cls._parse_opt_uuid(args.get("excludeChannelId"), "INVALID_QUERY")
+        if enforced_space_id is not None:
+            if space_id is not None and space_id != enforced_space_id:
+                raise ExecutorFailed("CROSS_CHAT_SCOPE_RESTRICTED")
+            space_id = enforced_space_id
+
+        filters = [
+            "m.tenant_id = %s",
+            "m.owner_user_id = %s",
+            "m.workspace_id = %s",
+            "sp.deleted_at IS NULL",
+            "ch.deleted_at IS NULL",
+        ]
+        params: list[Any] = [tenant_id, owner_user_id, workspace_id]
+        if space_id:
+            filters.append("m.space_id = %s")
+            params.append(space_id)
+        if channel_id:
+            filters.append("m.channel_id = %s")
+            params.append(channel_id)
+        if exclude_channel_id:
+            filters.append("m.channel_id <> %s")
+            params.append(exclude_channel_id)
+        where_sql = " AND ".join(filters)
+
+        rows = c.execute(
+            "SELECT m.channel_id, m.space_id, sp.name AS space_title, ch.name AS channel_title,"
+            " m.source_message_id, m.role, m.chunk_text, m.content_digest, m.embedding_json, m.created_at"
+            " FROM agent.ui_chat_memory_chunks m"
+            " JOIN agent.ui_spaces sp ON sp.id = m.space_id AND sp.tenant_id = m.tenant_id"
+            " JOIN agent.ui_channels ch ON ch.id = m.channel_id AND ch.tenant_id = m.tenant_id"
+            f" WHERE {where_sql}"
+            " ORDER BY m.created_at DESC LIMIT 400",
+            tuple(params),
+        ).fetchall()
+
+        if not rows:
+            # Fallback to raw finalized ui_messages so pre-existing chats remain searchable
+            rows = c.execute(
+                "SELECT m.channel_id, m.space_id, sp.name AS space_title, ch.name AS channel_title,"
+                " m.id AS source_message_id, m.role, m.content AS chunk_text, m.created_at"
+                " FROM agent.ui_messages m"
+                " JOIN agent.ui_spaces sp ON sp.id = m.space_id AND sp.tenant_id = m.tenant_id"
+                " JOIN agent.ui_channels ch ON ch.id = m.channel_id AND ch.tenant_id = m.tenant_id"
+                f" WHERE {where_sql} AND m.role IN ('user', 'assistant') AND m.delivery_status = 'final'"
+                " ORDER BY m.created_at DESC LIMIT 400",
+                tuple(params),
+            ).fetchall()
+
+        ranked = rank_fn(
+            query,
+            rows,
+            top_k=limit,
+            min_score=0.05,
+            max_tokens=8_000,
+        )
+        return {
+            "query": query,
+            "count": len(ranked),
+            "items": [
+                {
+                    "channelId": item.channel_id,
+                    "spaceId": item.space_id,
+                    "spaceTitle": item.space_title,
+                    "channelTitle": item.channel_title,
+                    "messageId": item.source_message_id,
+                    "role": item.role,
+                    "excerpt": item.chunk_text,
+                    "score": item.score,
+                    "createdAt": item.created_at,
+                }
+                for item in ranked
+            ],
+        }
+
+    @classmethod
+    def _read_chat(
+        cls,
+        c: Any,
+        *,
+        tenant_id: str,
+        owner_user_id: str,
+        workspace_id: str,
+        enforced_space_id: str | None = None,
+        args: dict[str, Any],
+        redact_fn: Any,
+    ) -> dict[str, Any]:
+        channel_id = cls._parse_opt_uuid(args.get("channelId"), "INVALID_CHANNEL_ID")
+        if not channel_id:
+            raise ExecutorFailed("INVALID_CHANNEL_ID")
+        thread_id = cls._parse_opt_uuid(args.get("threadId"), "INVALID_CHANNEL_ID")
+        around_id = cls._parse_opt_uuid(args.get("aroundMessageId"), "INVALID_CHANNEL_ID")
+        limit = max(1, min(100, int(args.get("limit") or 40)))
+
+        ch = c.execute(
+            "SELECT ch.id, ch.space_id, ch.name AS channel_title, sp.name AS space_title"
+            " FROM agent.ui_channels ch"
+            " JOIN agent.ui_spaces sp ON sp.id = ch.space_id AND sp.tenant_id = ch.tenant_id"
+            " WHERE ch.id = %s AND ch.tenant_id = %s AND ch.owner_user_id = %s AND ch.workspace_id = %s"
+            " AND ch.deleted_at IS NULL AND sp.deleted_at IS NULL",
+            (channel_id, tenant_id, owner_user_id, workspace_id),
+        ).fetchone()
+        if ch is None:
+            raise ExecutorFailed("CHAT_NOT_FOUND")
+        if enforced_space_id is not None and str(ch["space_id"]) != enforced_space_id:
+            raise ExecutorFailed("CROSS_CHAT_SCOPE_RESTRICTED")
+
+        thread_cond = "AND thread_id = %s" if thread_id else "AND thread_id IS NULL"
+        base_params: list[Any] = [tenant_id, owner_user_id, workspace_id, channel_id]
+        if thread_id:
+            base_params.append(thread_id)
+
+        if around_id:
+            pivot = c.execute(
+                "SELECT created_at FROM agent.ui_messages"
+                " WHERE id = %s AND tenant_id = %s AND owner_user_id = %s AND workspace_id = %s AND channel_id = %s",
+                (around_id, tenant_id, owner_user_id, workspace_id, channel_id),
+            ).fetchone()
+            if pivot is not None:
+                half = max(1, limit // 2)
+                before = list(
+                    reversed(
+                        c.execute(
+                            "SELECT id, role, content, created_at FROM agent.ui_messages"
+                            f" WHERE tenant_id=%s AND owner_user_id=%s AND workspace_id=%s AND channel_id=%s {thread_cond}"
+                            " AND role IN ('user','assistant') AND delivery_status='final' AND created_at <= %s"
+                            " ORDER BY created_at DESC, id DESC LIMIT %s",
+                            (*base_params, pivot["created_at"], half),
+                        ).fetchall()
+                    )
+                )
+                after = c.execute(
+                    "SELECT id, role, content, created_at FROM agent.ui_messages"
+                    f" WHERE tenant_id=%s AND owner_user_id=%s AND workspace_id=%s AND channel_id=%s {thread_cond}"
+                    " AND role IN ('user','assistant') AND delivery_status='final' AND created_at > %s"
+                    " ORDER BY created_at ASC, id ASC LIMIT %s",
+                    (*base_params, pivot["created_at"], max(1, limit - len(before))),
+                ).fetchall()
+                msg_rows = [*before, *after]
+            else:
+                msg_rows = []
+        else:
+            msg_rows = list(
+                reversed(
+                    c.execute(
+                        "SELECT id, role, content, created_at FROM agent.ui_messages"
+                        f" WHERE tenant_id=%s AND owner_user_id=%s AND workspace_id=%s AND channel_id=%s {thread_cond}"
+                        " AND role IN ('user','assistant') AND delivery_status='final'"
+                        " ORDER BY created_at DESC, id DESC LIMIT %s",
+                        (*base_params, limit),
+                    ).fetchall()
+                )
+            )
+
+        items = []
+        for r in msg_rows:
+            created = r.get("created_at")
+            items.append(
+                {
+                    "id": str(r["id"]),
+                    "role": str(r["role"]),
+                    "content": redact_fn(str(r.get("content") or "")),
+                    "createdAt": created.isoformat() if hasattr(created, "isoformat") else str(created or ""),
+                }
+            )
+        return {
+            "channelId": str(ch["id"]),
+            "spaceId": str(ch["space_id"]),
+            "spaceTitle": str(ch.get("space_title") or ""),
+            "channelTitle": str(ch.get("channel_title") or ""),
+            "threadId": thread_id,
+            "count": len(items),
+            "items": items,
+        }
+
+    async def execute(self, effect_key: str, args: dict[str, Any], permit: str | None) -> dict[str, Any]:
+        import asyncio
+
+        del permit
+        ctx = self.context.pop(effect_key, None)
+        if ctx is None:
+            raise ExecutorFailed("no admission context")
+        return await asyncio.to_thread(self._run_sync, ctx, args)
+
+    async def query(self, effect_key: str, permit: str | None = None) -> dict[str, Any] | None:
+        del effect_key, permit
+        return None
+
+
 class CampASandboxPipelineExecutor:
     """Executes `run_sandbox_pipeline` through ToolGateway with durable checkpoints (W2-05)."""
 

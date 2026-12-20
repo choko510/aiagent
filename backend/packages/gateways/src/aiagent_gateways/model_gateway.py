@@ -1459,7 +1459,8 @@ class ModelGateway:
                             continue
                         if (
                             spec.executor == "camp_d_browser"
-                            or req_tool in ("canonical_evidence_query", "run_sandbox_pipeline")
+                            or req_tool
+                            in ("canonical_evidence_query", "run_sandbox_pipeline", "chat_history_search", "chat_read")
                             or (
                                 req_tool == "artifact_revision"
                                 and self._next_wave_tool_allowed(

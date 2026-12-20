@@ -198,7 +198,7 @@ def test_w2_05_and_w2_08_canonical_tool_registry_and_privacy_inventory_parity() 
     reg = build_default_tool_registry()
     reg_keys = {m.tool_key for m in reg.discover()}
     assert reg_keys == set(TOOLS.keys())
-    assert len(reg_keys) == 41
+    assert len(reg_keys) == 43
 
     # CAMP-G 14-arg ingest_file_readonly contract preserved
     ingest_props = TOOLS["ingest_file_readonly"].parameters["properties"]

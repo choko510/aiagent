@@ -83,6 +83,8 @@ pub struct PersonalChatDto {
     pub revision: i64,
     #[serde(default)]
     pub default_channel_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cross_chat_recall_scope: Option<String>,
     #[serde(default)]
     pub created_at: Option<String>,
     #[serde(default)]
@@ -112,6 +114,8 @@ pub struct SpaceDto {
     pub default_channel_id: Option<String>,
     #[serde(default)]
     pub channel_count: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cross_chat_recall_scope: Option<String>,
     #[serde(default)]
     pub created_at: Option<String>,
     #[serde(default)]
@@ -167,6 +171,10 @@ pub struct MessageDto {
     pub delivery_status: Option<String>,
     #[serde(default)]
     pub artifact_ids: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub referenced_channel_ids: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub referenced_message_ids: Vec<String>,
     #[serde(default)]
     pub ui_surface: Option<Value>,
     #[serde(default)]
@@ -503,6 +511,10 @@ pub struct SendMessageRequest {
     pub model: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub artifact_ids: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub referenced_channel_ids: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub referenced_message_ids: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub idempotency_key: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1016,4 +1028,35 @@ mod hf01_dto_tests {
         assert_eq!(limits2.max_file_bytes, Some(15_728_640));
         assert_eq!(limits2.max_task_bytes, Some(62_914_560));
     }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChatSearchHitDto {
+    pub channel_id: String,
+    pub space_id: String,
+    #[serde(default)]
+    pub space_title: String,
+    #[serde(default)]
+    pub channel_title: String,
+    pub message_id: String,
+    pub role: String,
+    pub excerpt: String,
+    #[serde(default)]
+    pub score: f64,
+    #[serde(default)]
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChatSearchResponse {
+    #[serde(default)]
+    pub schema_version: Option<String>,
+    #[serde(default)]
+    pub query: String,
+    #[serde(default)]
+    pub count: usize,
+    #[serde(default)]
+    pub items: Vec<ChatSearchHitDto>,
 }

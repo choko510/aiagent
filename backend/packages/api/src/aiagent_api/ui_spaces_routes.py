@@ -29,6 +29,13 @@ from aiagent_automation.change_adapters import redact_source_url
 from aiagent_automation.change_intelligence import parse_utc_iso
 from aiagent_automation.watch import DailyWatch, next_watch_run
 from aiagent_core import commands
+from aiagent_core.chat_context import (
+    DEFAULT_RECALL_SCOPE,
+    build_token_budgeted_history,
+    format_direct_chat_references,
+    normalize_recall_scope,
+    rank_indirect_recall_chunks,
+)
 from aiagent_core.commands import CommandError, Scope
 from aiagent_core.db import Database
 from aiagent_core.logging import redact as redact_secrets
@@ -175,6 +182,18 @@ def _strict_bool(body: dict[str, Any], key: str, *, default: bool = False) -> bo
     return bool(body[key])
 
 
+def _parse_recall_scope(body: dict[str, Any], *, required_default: str | None) -> str | None:
+    if "crossChatRecallScope" not in body or body["crossChatRecallScope"] is None:
+        return required_default
+    raw = body["crossChatRecallScope"]
+    if not isinstance(raw, str):
+        raise UiSpacesError("INVALID_RECALL_SCOPE", 422)
+    try:
+        return normalize_recall_scope(raw)
+    except ValueError:
+        raise UiSpacesError("INVALID_RECALL_SCOPE", 422) from None
+
+
 def _optional_revision(body: dict[str, Any], key: str = "expectedRevision") -> int | None:
     if key not in body or body[key] is None:
         return None
@@ -230,6 +249,7 @@ def _space_to_chat_dto(row: dict[str, Any], *, default_channel_id: str | None) -
         "archived": bool(row["archived"]),
         "revision": int(row["revision"]),
         "defaultChannelId": default_channel_id,
+        "crossChatRecallScope": str(row.get("cross_chat_recall_scope") or DEFAULT_RECALL_SCOPE),
         "createdAt": _iso(row["created_at"]),
         "updatedAt": _iso(row["updated_at"]),
     }
@@ -248,6 +268,7 @@ def _space_dto(row: dict[str, Any], *, default_channel_id: str | None, channel_c
         "revision": int(row["revision"]),
         "defaultChannelId": default_channel_id,
         "channelCount": int(channel_count),
+        "crossChatRecallScope": str(row.get("cross_chat_recall_scope") or DEFAULT_RECALL_SCOPE),
         "createdAt": _iso(row["created_at"]),
         "updatedAt": _iso(row["updated_at"]),
     }
@@ -286,7 +307,8 @@ def _thread_dto(row: dict[str, Any]) -> dict[str, Any]:
 
 _UI_MSG_COLS = (
     "id, space_id, channel_id, thread_id, role, content, task_id, run_id,"
-    " artifact_ids_json, ui_surface_json, proposal_id, idempotency_key,"
+    " artifact_ids_json, referenced_channel_ids_json, referenced_message_ids_json,"
+    " ui_surface_json, proposal_id, idempotency_key,"
     " reply_to_message_id, delivery_status, created_at, updated_at"
 )
 
@@ -302,6 +324,8 @@ def _message_dto(row: dict[str, Any]) -> dict[str, Any]:
         "taskId": str(row["task_id"]) if row.get("task_id") else None,
         "runId": str(row["run_id"]) if row.get("run_id") else None,
         "artifactIds": [str(x) for x in (row.get("artifact_ids_json") or [])],
+        "referencedChannelIds": [str(x) for x in (row.get("referenced_channel_ids_json") or [])],
+        "referencedMessageIds": [str(x) for x in (row.get("referenced_message_ids_json") or [])],
         "uiSurface": dict(row["ui_surface_json"]) if isinstance(row.get("ui_surface_json"), dict) else None,
         "proposalId": str(row["proposal_id"]) if row.get("proposal_id") else None,
         "idempotencyKey": row.get("idempotency_key"),
@@ -439,8 +463,10 @@ def _canonical_message_request_sha256(
     dispatch_task: bool,
     profile: str,
     selected_model: str | None,
+    referenced_channel_ids: list[str] | None = None,
+    referenced_message_ids: list[str] | None = None,
 ) -> str:
-    payload = {
+    payload: dict[str, Any] = {
         "threadId": thread_id,
         "role": role,
         "content": content,
@@ -450,6 +476,10 @@ def _canonical_message_request_sha256(
         "profile": profile,
         "model": selected_model,
     }
+    if referenced_channel_ids:
+        payload["referencedChannelIds"] = sorted({x.lower() for x in referenced_channel_ids})
+    if referenced_message_ids:
+        payload["referencedMessageIds"] = sorted({x.lower() for x in referenced_message_ids})
     raw = json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
     return hashlib.sha256(raw).hexdigest()
 
@@ -462,8 +492,18 @@ def _message_dto_matches_request(
     content: str,
     artifact_ids: list[str],
     ui_surface: dict[str, Any] | None,
+    referenced_channel_ids: list[str] | None = None,
+    referenced_message_ids: list[str] | None = None,
 ) -> bool:
     if existing["content"] != content or existing["threadId"] != thread_id or existing["role"] != role:
+        return False
+    if sorted({x.lower() for x in (existing.get("referencedChannelIds") or [])}) != sorted(
+        {x.lower() for x in (referenced_channel_ids or [])}
+    ):
+        return False
+    if sorted({x.lower() for x in (existing.get("referencedMessageIds") or [])}) != sorted(
+        {x.lower() for x in (referenced_message_ids or [])}
+    ):
         return False
     ex_arts = [str(x).lower() for x in (existing.get("artifactIds") or [])]
     if ex_arts != [a.lower() for a in artifact_ids]:
@@ -583,7 +623,15 @@ def _validate_dispatch_profile(*, dispatch_task: bool, profile: str) -> None:
 class UiSpacesStore(Protocol):
     def list_chats(self, s: Scope, *, q: str | None = None, include_archived: bool = False) -> list[dict[str, Any]]: ...
     def create_chat(
-        self, s: Scope, *, title: str, icon: str | None, accent: str | None, description: str, pinned: bool
+        self,
+        s: Scope,
+        *,
+        title: str,
+        icon: str | None,
+        accent: str | None,
+        description: str,
+        pinned: bool,
+        cross_chat_recall_scope: str = DEFAULT_RECALL_SCOPE,
     ) -> dict[str, Any]: ...
     def update_chat(
         self,
@@ -596,6 +644,7 @@ class UiSpacesStore(Protocol):
         description: str | None,
         pinned: bool | None,
         archived: bool | None,
+        cross_chat_recall_scope: str | None = None,
         expected_revision: int | None,
     ) -> dict[str, Any]: ...
     def delete_chat(self, s: Scope, chat_id: str) -> None: ...
@@ -604,7 +653,15 @@ class UiSpacesStore(Protocol):
         self, s: Scope, *, q: str | None = None, include_archived: bool = False
     ) -> list[dict[str, Any]]: ...
     def create_space(
-        self, s: Scope, *, name: str, icon: str | None, accent: str | None, description: str, pinned: bool
+        self,
+        s: Scope,
+        *,
+        name: str,
+        icon: str | None,
+        accent: str | None,
+        description: str,
+        pinned: bool,
+        cross_chat_recall_scope: str = DEFAULT_RECALL_SCOPE,
     ) -> tuple[dict[str, Any], dict[str, Any]]: ...
     def update_space(
         self,
@@ -617,6 +674,7 @@ class UiSpacesStore(Protocol):
         description: str | None,
         pinned: bool | None,
         archived: bool | None,
+        cross_chat_recall_scope: str | None = None,
         expected_revision: int | None,
     ) -> dict[str, Any]: ...
     def delete_space(self, s: Scope, space_id: str) -> None: ...
@@ -690,7 +748,21 @@ class UiSpacesStore(Protocol):
         profile: str = "default",
         selected_model: str | None = None,
         request_hash: str | None = None,
+        referenced_channel_ids: list[str] | None = None,
+        referenced_message_ids: list[str] | None = None,
     ) -> tuple[dict[str, Any], bool]: ...
+    def resolve_direct_chat_references(
+        self, s: Scope, *, referenced_channel_ids: list[str], referenced_message_ids: list[str]
+    ) -> list[dict[str, Any]]: ...
+    def search_chats(
+        self,
+        s: Scope,
+        *,
+        query: str,
+        space_id: str | None = None,
+        exclude_channel_id: str | None = None,
+        limit: int = 10,
+    ) -> list[dict[str, Any]]: ...
 
     def list_threads(self, s: Scope, channel_id: str) -> list[dict[str, Any]]: ...
     def create_thread(
@@ -842,7 +914,7 @@ class PostgresUiSpacesStore:
             where.append("(name ILIKE %s ESCAPE '!' OR description ILIKE %s ESCAPE '!')")
             params.extend([pat, pat])
         sql = (
-            "SELECT id, name, icon, accent, description, pinned, archived, revision, created_at, updated_at"
+            "SELECT id, name, icon, accent, description, pinned, archived, cross_chat_recall_scope, revision, created_at, updated_at"
             f" FROM agent.ui_spaces WHERE {' AND '.join(where)}"
             " ORDER BY pinned DESC, updated_at DESC, created_at DESC"
         )
@@ -853,17 +925,36 @@ class PostgresUiSpacesStore:
             return [_space_to_chat_dto(r, default_channel_id=ch_map.get(str(r["id"]))) for r in rows]
 
     def create_chat(
-        self, s: Scope, *, title: str, icon: str | None, accent: str | None, description: str, pinned: bool
+        self,
+        s: Scope,
+        *,
+        title: str,
+        icon: str | None,
+        accent: str | None,
+        description: str,
+        pinned: bool,
+        cross_chat_recall_scope: str = DEFAULT_RECALL_SCOPE,
     ) -> dict[str, Any]:
         chat_id = uuid7()
         ch_id = uuid7()
         with self._begin_owner_tx(s) as c:
             self._set_owner(c, s)
             row = c.execute(
-                "INSERT INTO agent.ui_spaces (id, tenant_id, owner_user_id, workspace_id, kind, name, icon, accent, description, pinned)"
-                " VALUES (%s,%s,%s,%s,'personal',%s,%s,%s,%s,%s)"
-                " RETURNING id, name, icon, accent, description, pinned, archived, revision, created_at, updated_at",
-                (chat_id, s.tenant_id, s.user_id, s.workspace_id, title, icon, accent, description, pinned),
+                "INSERT INTO agent.ui_spaces (id, tenant_id, owner_user_id, workspace_id, kind, name, icon, accent, description, pinned, cross_chat_recall_scope)"
+                " VALUES (%s,%s,%s,%s,'personal',%s,%s,%s,%s,%s,%s)"
+                " RETURNING id, name, icon, accent, description, pinned, archived, cross_chat_recall_scope, revision, created_at, updated_at",
+                (
+                    chat_id,
+                    s.tenant_id,
+                    s.user_id,
+                    s.workspace_id,
+                    title,
+                    icon,
+                    accent,
+                    description,
+                    pinned,
+                    cross_chat_recall_scope,
+                ),
             ).fetchone()
             c.execute(
                 "INSERT INTO agent.ui_channels (id, space_id, tenant_id, owner_user_id, workspace_id, kind, name, is_default)"
@@ -884,12 +975,13 @@ class PostgresUiSpacesStore:
         description: str | None,
         pinned: bool | None,
         archived: bool | None,
+        cross_chat_recall_scope: str | None = None,
         expected_revision: int | None,
     ) -> dict[str, Any]:
         with self._begin_owner_tx(s) as c:
             self._set_owner(c, s)
             cur = c.execute(
-                "SELECT id, name, icon, accent, description, pinned, archived, revision, created_at, updated_at"
+                "SELECT id, name, icon, accent, description, pinned, archived, cross_chat_recall_scope, revision, created_at, updated_at"
                 " FROM agent.ui_spaces"
                 " WHERE id=%s AND tenant_id=%s AND owner_user_id=%s AND workspace_id=%s AND kind='personal' AND deleted_at IS NULL FOR UPDATE",
                 (chat_id, s.tenant_id, s.user_id, s.workspace_id),
@@ -900,9 +992,9 @@ class PostgresUiSpacesStore:
                 raise UiSpacesError("REVISION_CONFLICT", 409)
             row = c.execute(
                 "UPDATE agent.ui_spaces SET name=%s, icon=%s, accent=%s, description=%s, pinned=%s, archived=%s,"
-                " revision=revision+1, updated_at=now()"
+                " cross_chat_recall_scope=%s, revision=revision+1, updated_at=now()"
                 " WHERE id=%s AND tenant_id=%s AND owner_user_id=%s AND workspace_id=%s"
-                " RETURNING id, name, icon, accent, description, pinned, archived, revision, created_at, updated_at",
+                " RETURNING id, name, icon, accent, description, pinned, archived, cross_chat_recall_scope, revision, created_at, updated_at",
                 (
                     title if title is not None else cur["name"],
                     icon if icon is not None else cur["icon"],
@@ -910,6 +1002,9 @@ class PostgresUiSpacesStore:
                     description if description is not None else cur["description"],
                     pinned if pinned is not None else cur["pinned"],
                     archived if archived is not None else cur["archived"],
+                    cross_chat_recall_scope
+                    if cross_chat_recall_scope is not None
+                    else cur.get("cross_chat_recall_scope", DEFAULT_RECALL_SCOPE),
                     chat_id,
                     s.tenant_id,
                     s.user_id,
@@ -955,7 +1050,7 @@ class PostgresUiSpacesStore:
         with self._begin_owner_tx(s) as c:
             self._set_owner(c, s)
             rows = c.execute(
-                "SELECT id, name, icon, accent, description, pinned, archived, revision, created_at, updated_at"
+                "SELECT id, name, icon, accent, description, pinned, archived, cross_chat_recall_scope, revision, created_at, updated_at"
                 f" FROM agent.ui_spaces WHERE {' AND '.join(where)}"
                 " ORDER BY pinned DESC, updated_at DESC, created_at DESC",
                 tuple(params),
@@ -977,17 +1072,36 @@ class PostgresUiSpacesStore:
             ]
 
     def create_space(
-        self, s: Scope, *, name: str, icon: str | None, accent: str | None, description: str, pinned: bool
+        self,
+        s: Scope,
+        *,
+        name: str,
+        icon: str | None,
+        accent: str | None,
+        description: str,
+        pinned: bool,
+        cross_chat_recall_scope: str = DEFAULT_RECALL_SCOPE,
     ) -> tuple[dict[str, Any], dict[str, Any]]:
         space_id = uuid7()
         ch_id = uuid7()
         with self._begin_owner_tx(s) as c:
             self._set_owner(c, s)
             s_row = c.execute(
-                "INSERT INTO agent.ui_spaces (id, tenant_id, owner_user_id, workspace_id, kind, name, icon, accent, description, pinned)"
-                " VALUES (%s,%s,%s,%s,'space',%s,%s,%s,%s,%s)"
-                " RETURNING id, name, icon, accent, description, pinned, archived, revision, created_at, updated_at",
-                (space_id, s.tenant_id, s.user_id, s.workspace_id, name, icon, accent, description, pinned),
+                "INSERT INTO agent.ui_spaces (id, tenant_id, owner_user_id, workspace_id, kind, name, icon, accent, description, pinned, cross_chat_recall_scope)"
+                " VALUES (%s,%s,%s,%s,'space',%s,%s,%s,%s,%s,%s)"
+                " RETURNING id, name, icon, accent, description, pinned, archived, cross_chat_recall_scope, revision, created_at, updated_at",
+                (
+                    space_id,
+                    s.tenant_id,
+                    s.user_id,
+                    s.workspace_id,
+                    name,
+                    icon,
+                    accent,
+                    description,
+                    pinned,
+                    cross_chat_recall_scope,
+                ),
             ).fetchone()
             ch_row = c.execute(
                 "INSERT INTO agent.ui_channels (id, space_id, tenant_id, owner_user_id, workspace_id, kind, name, is_default)"
@@ -1009,12 +1123,13 @@ class PostgresUiSpacesStore:
         description: str | None,
         pinned: bool | None,
         archived: bool | None,
+        cross_chat_recall_scope: str | None = None,
         expected_revision: int | None,
     ) -> dict[str, Any]:
         with self._begin_owner_tx(s) as c:
             self._set_owner(c, s)
             cur = c.execute(
-                "SELECT id, name, icon, accent, description, pinned, archived, revision, created_at, updated_at"
+                "SELECT id, name, icon, accent, description, pinned, archived, cross_chat_recall_scope, revision, created_at, updated_at"
                 " FROM agent.ui_spaces"
                 " WHERE id=%s AND tenant_id=%s AND owner_user_id=%s AND workspace_id=%s AND kind='space' AND deleted_at IS NULL FOR UPDATE",
                 (space_id, s.tenant_id, s.user_id, s.workspace_id),
@@ -1025,9 +1140,9 @@ class PostgresUiSpacesStore:
                 raise UiSpacesError("REVISION_CONFLICT", 409)
             row = c.execute(
                 "UPDATE agent.ui_spaces SET name=%s, icon=%s, accent=%s, description=%s, pinned=%s, archived=%s,"
-                " revision=revision+1, updated_at=now()"
+                " cross_chat_recall_scope=%s, revision=revision+1, updated_at=now()"
                 " WHERE id=%s AND tenant_id=%s AND owner_user_id=%s AND workspace_id=%s"
-                " RETURNING id, name, icon, accent, description, pinned, archived, revision, created_at, updated_at",
+                " RETURNING id, name, icon, accent, description, pinned, archived, cross_chat_recall_scope, revision, created_at, updated_at",
                 (
                     name if name is not None else cur["name"],
                     icon if icon is not None else cur["icon"],
@@ -1035,6 +1150,9 @@ class PostgresUiSpacesStore:
                     description if description is not None else cur["description"],
                     pinned if pinned is not None else cur["pinned"],
                     archived if archived is not None else cur["archived"],
+                    cross_chat_recall_scope
+                    if cross_chat_recall_scope is not None
+                    else cur.get("cross_chat_recall_scope", DEFAULT_RECALL_SCOPE),
                     space_id,
                     s.tenant_id,
                     s.user_id,
@@ -1279,64 +1397,275 @@ class PostgresUiSpacesStore:
         c: Any,
         s: Scope,
         *,
+        space_id: str,
         channel_id: str,
         thread_id: str | None,
         origin_message_id: str | None,
+        selected_model: str | None = None,
     ) -> list[dict[str, Any]]:
         if thread_id is None:
-            hist_rows = list(
-                reversed(
-                    c.execute(
-                        "SELECT id, role, content FROM agent.ui_messages"
-                        " WHERE tenant_id=%s AND owner_user_id=%s AND workspace_id=%s"
-                        " AND channel_id=%s AND thread_id IS NULL"
-                        " AND role IN ('user','assistant') AND delivery_status='final'"
-                        " ORDER BY created_at DESC, id DESC LIMIT 20",
-                        (s.tenant_id, s.user_id, s.workspace_id, channel_id),
-                    ).fetchall()
-                )
-            )
+            hist_rows = c.execute(
+                "SELECT id, role, content, created_at FROM agent.ui_messages"
+                " WHERE tenant_id=%s AND owner_user_id=%s AND workspace_id=%s"
+                " AND channel_id=%s AND thread_id IS NULL"
+                " AND role IN ('user','assistant') AND delivery_status='final'"
+                " ORDER BY created_at ASC, id ASC",
+                (s.tenant_id, s.user_id, s.workspace_id, channel_id),
+            ).fetchall()
+            comp_row = c.execute(
+                "SELECT id, summary_text, covered_message_count, last_covered_message_id, last_covered_created_at"
+                " FROM agent.ui_channel_compactions"
+                " WHERE tenant_id=%s AND owner_user_id=%s AND workspace_id=%s"
+                " AND channel_id=%s AND thread_id IS NULL",
+                (s.tenant_id, s.user_id, s.workspace_id, channel_id),
+            ).fetchone()
         else:
-            hist_rows = list(
-                reversed(
-                    c.execute(
-                        "SELECT id, role, content FROM agent.ui_messages"
-                        " WHERE tenant_id=%s AND owner_user_id=%s AND workspace_id=%s"
-                        " AND channel_id=%s AND thread_id=%s"
-                        " AND role IN ('user','assistant') AND delivery_status='final'"
-                        " ORDER BY created_at DESC, id DESC LIMIT 20",
-                        (s.tenant_id, s.user_id, s.workspace_id, channel_id, thread_id),
-                    ).fetchall()
-                )
-            )
+            hist_rows = c.execute(
+                "SELECT id, role, content, created_at FROM agent.ui_messages"
+                " WHERE tenant_id=%s AND owner_user_id=%s AND workspace_id=%s"
+                " AND channel_id=%s AND thread_id=%s"
+                " AND role IN ('user','assistant') AND delivery_status='final'"
+                " ORDER BY created_at ASC, id ASC",
+                (s.tenant_id, s.user_id, s.workspace_id, channel_id, thread_id),
+            ).fetchall()
             if origin_message_id is not None:
                 origin_row = c.execute(
-                    "SELECT id, role, content FROM agent.ui_messages"
+                    "SELECT id, role, content, created_at FROM agent.ui_messages"
                     " WHERE tenant_id=%s AND owner_user_id=%s AND workspace_id=%s"
                     " AND channel_id=%s AND id=%s AND thread_id IS NULL"
                     " AND role IN ('user','assistant') AND delivery_status='final'",
                     (s.tenant_id, s.user_id, s.workspace_id, channel_id, origin_message_id),
                 ).fetchone()
                 if origin_row is not None and all(str(r["id"]) != str(origin_row["id"]) for r in hist_rows):
-                    hist_rows = [origin_row, *hist_rows[-19:]]
+                    hist_rows = [origin_row, *hist_rows]
+            comp_row = c.execute(
+                "SELECT id, summary_text, covered_message_count, last_covered_message_id, last_covered_created_at"
+                " FROM agent.ui_channel_compactions"
+                " WHERE tenant_id=%s AND owner_user_id=%s AND workspace_id=%s"
+                " AND channel_id=%s AND thread_id=%s",
+                (s.tenant_id, s.user_id, s.workspace_id, channel_id, thread_id),
+            ).fetchone()
 
-        kept_reversed: list[dict[str, Any]] = []
-        total_chars = 0
-        for r in reversed(hist_rows):
-            text = redact_secrets(str(r.get("content") or "")).strip()
-            if not text:
+        built = build_token_budgeted_history(
+            hist_rows,
+            model_id=selected_model,
+            existing_compaction=comp_row,
+        )
+        if built.compacted and built.compaction_snapshot is not None:
+            snap = built.compaction_snapshot
+            c.execute(
+                "INSERT INTO agent.ui_channel_compactions"
+                " (id, tenant_id, owner_user_id, workspace_id, space_id, channel_id, thread_id,"
+                " summary_text, covered_message_count, last_covered_message_id, last_covered_created_at, token_estimate)"
+                " VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)"
+                " ON CONFLICT (tenant_id, owner_user_id, workspace_id, channel_id,"
+                " COALESCE(thread_id, '00000000-0000-0000-0000-000000000000'::uuid))"
+                " DO UPDATE SET"
+                " summary_text = EXCLUDED.summary_text,"
+                " covered_message_count = EXCLUDED.covered_message_count,"
+                " last_covered_message_id = EXCLUDED.last_covered_message_id,"
+                " last_covered_created_at = EXCLUDED.last_covered_created_at,"
+                " token_estimate = EXCLUDED.token_estimate,"
+                " updated_at = now()"
+                " WHERE EXCLUDED.covered_message_count >= agent.ui_channel_compactions.covered_message_count",
+                (
+                    uuid7(),
+                    s.tenant_id,
+                    s.user_id,
+                    s.workspace_id,
+                    space_id,
+                    channel_id,
+                    thread_id,
+                    snap.summary_text,
+                    snap.covered_message_count,
+                    snap.last_covered_message_id,
+                    snap.last_covered_created_at,
+                    snap.token_estimate,
+                ),
+            )
+        return built.entries
+
+    def _index_chat_memory_chunk_tx(
+        self,
+        c: Any,
+        s: Scope,
+        *,
+        space_id: str,
+        channel_id: str,
+        thread_id: str | None,
+        source_message_id: str,
+        role: str,
+        content: str,
+    ) -> None:
+        if role not in ("user", "assistant"):
+            return
+        cleaned = redact_secrets(content).strip()
+        if not cleaned:
+            return
+        digest = hashlib.sha256(cleaned.encode("utf-8")).hexdigest()
+        c.execute(
+            "INSERT INTO agent.ui_chat_memory_chunks"
+            " (id, tenant_id, owner_user_id, workspace_id, space_id, channel_id, thread_id,"
+            " source_message_id, role, chunk_text, content_digest)"
+            " VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)"
+            " ON CONFLICT (tenant_id, source_message_id) DO UPDATE SET"
+            " chunk_text = EXCLUDED.chunk_text,"
+            " content_digest = EXCLUDED.content_digest,"
+            " updated_at = now()",
+            (
+                uuid7(),
+                s.tenant_id,
+                s.user_id,
+                s.workspace_id,
+                space_id,
+                channel_id,
+                thread_id,
+                source_message_id,
+                role,
+                cleaned,
+                digest,
+            ),
+        )
+
+    def _resolve_direct_chat_references_tx(
+        self,
+        c: Any,
+        s: Scope,
+        *,
+        referenced_channel_ids: list[str],
+        referenced_message_ids: list[str],
+    ) -> list[dict[str, Any]]:
+        refs: list[dict[str, Any]] = []
+        seen_channels: set[str] = set()
+        for ch_id in referenced_channel_ids:
+            if ch_id in seen_channels:
                 continue
-            if total_chars + len(text) > 16000:
-                rem = 16000 - total_chars
-                if rem <= 0:
-                    break
-                text = text[-rem:] if not kept_reversed else ""
-                if not text:
-                    break
-            total_chars += len(text)
-            kept_reversed.append({"kind": str(r["role"]), "content": text})
-        kept_reversed.reverse()
-        return kept_reversed
+            seen_channels.add(ch_id)
+            ch = c.execute(
+                "SELECT ch.id, ch.name AS channel_name, sp.name AS space_name"
+                " FROM agent.ui_channels ch JOIN agent.ui_spaces sp ON sp.id=ch.space_id AND sp.tenant_id=ch.tenant_id"
+                " WHERE ch.id=%s AND ch.tenant_id=%s AND ch.owner_user_id=%s AND ch.workspace_id=%s"
+                " AND ch.deleted_at IS NULL AND sp.deleted_at IS NULL",
+                (ch_id, s.tenant_id, s.user_id, s.workspace_id),
+            ).fetchone()
+            if ch is None:
+                raise UiSpacesError("REFERENCED_CHAT_NOT_FOUND", 404)
+            msgs = c.execute(
+                "SELECT id, role, content FROM agent.ui_messages"
+                " WHERE tenant_id=%s AND owner_user_id=%s AND workspace_id=%s AND channel_id=%s"
+                " AND thread_id IS NULL AND role IN ('user','assistant') AND delivery_status='final'"
+                " ORDER BY created_at ASC, id ASC",
+                (s.tenant_id, s.user_id, s.workspace_id, ch_id),
+            ).fetchall()
+            label = f"{ch['space_name']} / {ch['channel_name']}"
+            refs.append({"channelId": str(ch["id"]), "label": label, "messages": msgs})
+
+        if referenced_message_ids:
+            by_channel: dict[str, dict[str, Any]] = {}
+            for mid in referenced_message_ids:
+                m = c.execute(
+                    "SELECT m.id, m.channel_id, m.role, m.content, ch.name AS channel_name, sp.name AS space_name"
+                    " FROM agent.ui_messages m"
+                    " JOIN agent.ui_channels ch ON ch.id=m.channel_id AND ch.tenant_id=m.tenant_id"
+                    " JOIN agent.ui_spaces sp ON sp.id=m.space_id AND sp.tenant_id=m.tenant_id"
+                    " WHERE m.id=%s AND m.tenant_id=%s AND m.owner_user_id=%s AND m.workspace_id=%s"
+                    " AND ch.deleted_at IS NULL AND sp.deleted_at IS NULL",
+                    (mid, s.tenant_id, s.user_id, s.workspace_id),
+                ).fetchone()
+                if m is None:
+                    raise UiSpacesError("REFERENCED_MESSAGE_NOT_FOUND", 404)
+                cid = str(m["channel_id"])
+                if cid not in by_channel:
+                    by_channel[cid] = {
+                        "channelId": cid,
+                        "label": f"{m['space_name']} / {m['channel_name']}",
+                        "messages": [],
+                    }
+                by_channel[cid]["messages"].append({"id": str(m["id"]), "role": m["role"], "content": m["content"]})
+            refs.extend(by_channel.values())
+        return refs
+
+    def resolve_direct_chat_references(
+        self,
+        s: Scope,
+        *,
+        referenced_channel_ids: list[str],
+        referenced_message_ids: list[str],
+    ) -> list[dict[str, Any]]:
+        if not referenced_channel_ids and not referenced_message_ids:
+            return []
+        with self._begin_owner_tx(s) as c:
+            self._set_owner(c, s)
+            return self._resolve_direct_chat_references_tx(
+                c,
+                s,
+                referenced_channel_ids=referenced_channel_ids,
+                referenced_message_ids=referenced_message_ids,
+            )
+
+    def search_chats(
+        self,
+        s: Scope,
+        *,
+        query: str,
+        space_id: str | None = None,
+        exclude_channel_id: str | None = None,
+        limit: int = 10,
+    ) -> list[dict[str, Any]]:
+        with self._begin_owner_tx(s) as c:
+            self._set_owner(c, s)
+            filters = [
+                "m.tenant_id=%s",
+                "m.owner_user_id=%s",
+                "m.workspace_id=%s",
+                "sp.deleted_at IS NULL",
+                "ch.deleted_at IS NULL",
+            ]
+            params: list[Any] = [s.tenant_id, s.user_id, s.workspace_id]
+            if space_id:
+                filters.append("m.space_id=%s")
+                params.append(space_id)
+            if exclude_channel_id:
+                filters.append("m.channel_id<>%s")
+                params.append(exclude_channel_id)
+            where_sql = " AND ".join(filters)
+            rows = c.execute(
+                "SELECT m.channel_id, m.space_id, sp.name AS space_title, ch.name AS channel_title,"
+                " m.source_message_id, m.role, m.chunk_text, m.content_digest, m.embedding_json, m.created_at"
+                " FROM agent.ui_chat_memory_chunks m"
+                " JOIN agent.ui_spaces sp ON sp.id=m.space_id AND sp.tenant_id=m.tenant_id"
+                " JOIN agent.ui_channels ch ON ch.id=m.channel_id AND ch.tenant_id=m.tenant_id"
+                f" WHERE {where_sql} ORDER BY m.created_at DESC LIMIT 400",
+                tuple(params),
+            ).fetchall()
+            if not rows:
+                rows = c.execute(
+                    "SELECT m.channel_id, m.space_id, sp.name AS space_title, ch.name AS channel_title,"
+                    " m.id AS source_message_id, m.role, m.content AS chunk_text, m.created_at"
+                    " FROM agent.ui_messages m"
+                    " JOIN agent.ui_spaces sp ON sp.id=m.space_id AND sp.tenant_id=m.tenant_id"
+                    " JOIN agent.ui_channels ch ON ch.id=m.channel_id AND ch.tenant_id=m.tenant_id"
+                    f" WHERE {where_sql} AND m.role IN ('user','assistant') AND m.delivery_status='final'"
+                    " ORDER BY m.created_at DESC LIMIT 400",
+                    tuple(params),
+                ).fetchall()
+        ranked = rank_indirect_recall_chunks(
+            query, rows, top_k=max(1, min(20, limit)), min_score=0.05, max_tokens=8_000
+        )
+        return [
+            {
+                "channelId": item.channel_id,
+                "spaceId": item.space_id,
+                "spaceTitle": item.space_title,
+                "channelTitle": item.channel_title,
+                "messageId": item.source_message_id,
+                "role": item.role,
+                "excerpt": item.chunk_text,
+                "score": item.score,
+                "createdAt": item.created_at,
+            }
+            for item in ranked
+        ]
 
     def _reconcile_runs_tx(
         self,
@@ -1389,7 +1718,7 @@ class PostgresUiSpacesStore:
                 reply_text, delivery_status = _build_terminal_reply_text(
                     status, str(res_text) if res_text is not None else None, run.get("error_code")
                 )
-                c.execute(
+                upserted_asst = c.execute(
                     "INSERT INTO agent.ui_messages"
                     " (id, space_id, channel_id, thread_id, tenant_id, owner_user_id, workspace_id,"
                     "  role, content, task_id, run_id, reply_to_message_id, delivery_status)"
@@ -1400,7 +1729,8 @@ class PostgresUiSpacesStore:
                     " delivery_status = EXCLUDED.delivery_status,"
                     " reply_to_message_id = EXCLUDED.reply_to_message_id,"
                     " updated_at = now()"
-                    " WHERE agent.ui_messages.delivery_status <> 'final'",
+                    " WHERE agent.ui_messages.delivery_status <> 'final'"
+                    " RETURNING id",
                     (
                         uuid7(),
                         u_row["space_id"],
@@ -1415,7 +1745,18 @@ class PostgresUiSpacesStore:
                         u_row["id"],
                         delivery_status,
                     ),
-                )
+                ).fetchone()
+                if delivery_status == "final" and upserted_asst is not None:
+                    self._index_chat_memory_chunk_tx(
+                        c,
+                        s,
+                        space_id=str(u_row["space_id"]),
+                        channel_id=str(u_row["channel_id"]),
+                        thread_id=str(u_row["thread_id"]) if u_row.get("thread_id") else None,
+                        source_message_id=str(upserted_asst["id"]),
+                        role="assistant",
+                        content=reply_text,
+                    )
                 reconciled = True
             else:
                 chunk_rows = c.execute(
@@ -1611,8 +1952,12 @@ class PostgresUiSpacesStore:
         profile: str = "default",
         selected_model: str | None = None,
         request_hash: str | None = None,
+        referenced_channel_ids: list[str] | None = None,
+        referenced_message_ids: list[str] | None = None,
     ) -> tuple[dict[str, Any], bool]:
         _validate_dispatch_profile(dispatch_task=dispatch_task, profile=profile)
+        ref_ch_ids = list(referenced_channel_ids or [])
+        ref_msg_ids = list(referenced_message_ids or [])
         eff_hash = request_hash or _canonical_message_request_sha256(
             thread_id=thread_id,
             role=role,
@@ -1622,6 +1967,8 @@ class PostgresUiSpacesStore:
             dispatch_task=dispatch_task,
             profile=profile,
             selected_model=selected_model,
+            referenced_channel_ids=ref_ch_ids,
+            referenced_message_ids=ref_msg_ids,
         )
         msg_id = uuid7()
         try:
@@ -1669,6 +2016,8 @@ class PostgresUiSpacesStore:
                             content=content,
                             artifact_ids=artifact_ids,
                             ui_surface=ui_surface,
+                            referenced_channel_ids=ref_ch_ids,
+                            referenced_message_ids=ref_msg_ids,
                         ) or (idem_row is not None and str(idem_row["request_sha256"]) != eff_hash):
                             raise UiSpacesError("IDEMPOTENCY_KEY_REUSED", 409)
                         return existing_dto, True
@@ -1683,14 +2032,26 @@ class PostgresUiSpacesStore:
                     ).fetchone()
                     if ws is None:
                         raise UiSpacesError("FORBIDDEN", 403)
+                    direct_refs = self._resolve_direct_chat_references_tx(
+                        c,
+                        s,
+                        referenced_channel_ids=ref_ch_ids,
+                        referenced_message_ids=ref_msg_ids,
+                    )
                     history = self._fetch_scoped_history_tx(
                         c,
                         s,
+                        space_id=space_id,
                         channel_id=channel_id,
                         thread_id=thread_id,
                         origin_message_id=origin_message_id,
+                        selected_model=selected_model,
                     )
-                    goal_prompt = content + _format_attached_artifacts_note(art_meta)
+                    goal_prompt = (
+                        content
+                        + _format_attached_artifacts_note(art_meta)
+                        + format_direct_chat_references(direct_refs, model_id=selected_model)
+                    )
                     try:
                         dispatched = commands.create_task_tx(
                             c,
@@ -1712,12 +2073,19 @@ class PostgresUiSpacesStore:
                     task_id = dispatched["taskId"]
                     run_id = dispatched["runId"]
 
+                if not dispatch_task and (ref_ch_ids or ref_msg_ids):
+                    self._resolve_direct_chat_references_tx(
+                        c,
+                        s,
+                        referenced_channel_ids=ref_ch_ids,
+                        referenced_message_ids=ref_msg_ids,
+                    )
                 row = c.execute(
                     "INSERT INTO agent.ui_messages"
                     " (id, space_id, channel_id, thread_id, tenant_id, owner_user_id, workspace_id, role, content,"
-                    " task_id, run_id, artifact_ids_json, ui_surface_json, idempotency_key,"
-                    " reply_to_message_id, delivery_status)"
-                    " VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)"
+                    " task_id, run_id, artifact_ids_json, referenced_channel_ids_json, referenced_message_ids_json,"
+                    " ui_surface_json, idempotency_key, reply_to_message_id, delivery_status)"
+                    " VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)"
                     f" RETURNING {_UI_MSG_COLS}",
                     (
                         msg_id,
@@ -1732,12 +2100,25 @@ class PostgresUiSpacesStore:
                         task_id,
                         run_id,
                         Jsonb(artifact_ids),
+                        Jsonb(ref_ch_ids),
+                        Jsonb(ref_msg_ids),
                         Jsonb(ui_surface) if ui_surface is not None else None,
                         idempotency_key,
                         reply_to_message_id,
                         delivery_status,
                     ),
                 ).fetchone()
+                if delivery_status == "final":
+                    self._index_chat_memory_chunk_tx(
+                        c,
+                        s,
+                        space_id=space_id,
+                        channel_id=channel_id,
+                        thread_id=thread_id,
+                        source_message_id=msg_id,
+                        role=role,
+                        content=content,
+                    )
                 c.execute(
                     "UPDATE agent.ui_spaces SET updated_at=now() WHERE id=%s AND tenant_id=%s", (space_id, s.tenant_id)
                 )
@@ -2218,7 +2599,7 @@ class PostgresUiSpacesStore:
             if status == "accepted" and prop.get("created_space_id") is not None:
                 sp_id = str(prop["created_space_id"])
                 sp_row = c.execute(
-                    "SELECT id, name, icon, accent, description, pinned, archived, revision, created_at, updated_at"
+                    "SELECT id, name, icon, accent, description, pinned, archived, cross_chat_recall_scope, revision, created_at, updated_at"
                     " FROM agent.ui_spaces WHERE id=%s AND tenant_id=%s AND owner_user_id=%s AND workspace_id=%s",
                     (sp_id, s.tenant_id, s.user_id, s.workspace_id),
                 ).fetchone()
@@ -2240,7 +2621,7 @@ class PostgresUiSpacesStore:
             s_row = c.execute(
                 "INSERT INTO agent.ui_spaces (id, tenant_id, owner_user_id, workspace_id, kind, name, icon, accent, description)"
                 " VALUES (%s,%s,%s,%s,'space',%s,%s,%s,%s)"
-                " RETURNING id, name, icon, accent, description, pinned, archived, revision, created_at, updated_at",
+                " RETURNING id, name, icon, accent, description, pinned, archived, cross_chat_recall_scope, revision, created_at, updated_at",
                 (
                     sp_id,
                     s.tenant_id,
@@ -2877,7 +3258,15 @@ class InMemoryUiSpacesStore:
         return [_space_to_chat_dto(r, default_channel_id=self._default_channel_for(r["id"])) for r in rows]
 
     def create_chat(
-        self, s: Scope, *, title: str, icon: str | None, accent: str | None, description: str, pinned: bool
+        self,
+        s: Scope,
+        *,
+        title: str,
+        icon: str | None,
+        accent: str | None,
+        description: str,
+        pinned: bool,
+        cross_chat_recall_scope: str = DEFAULT_RECALL_SCOPE,
     ) -> dict[str, Any]:
         now = _now_utc()
         chat_id = uuid7()
@@ -2894,6 +3283,7 @@ class InMemoryUiSpacesStore:
             "description": description,
             "pinned": pinned,
             "archived": False,
+            "cross_chat_recall_scope": cross_chat_recall_scope,
             "revision": 1,
             "deleted_at": None,
             "created_at": now,
@@ -2933,6 +3323,7 @@ class InMemoryUiSpacesStore:
         description: str | None,
         pinned: bool | None,
         archived: bool | None,
+        cross_chat_recall_scope: str | None = None,
         expected_revision: int | None,
     ) -> dict[str, Any]:
         sp = self.spaces.get(chat_id)
@@ -2952,6 +3343,8 @@ class InMemoryUiSpacesStore:
             sp["pinned"] = pinned
         if archived is not None:
             sp["archived"] = archived
+        if cross_chat_recall_scope is not None:
+            sp["cross_chat_recall_scope"] = cross_chat_recall_scope
         sp["revision"] += 1
         sp["updated_at"] = _now_utc()
         return _space_to_chat_dto(sp, default_channel_id=self._default_channel_for(chat_id))
@@ -2994,7 +3387,15 @@ class InMemoryUiSpacesStore:
         ]
 
     def create_space(
-        self, s: Scope, *, name: str, icon: str | None, accent: str | None, description: str, pinned: bool
+        self,
+        s: Scope,
+        *,
+        name: str,
+        icon: str | None,
+        accent: str | None,
+        description: str,
+        pinned: bool,
+        cross_chat_recall_scope: str = DEFAULT_RECALL_SCOPE,
     ) -> tuple[dict[str, Any], dict[str, Any]]:
         now = _now_utc()
         space_id = uuid7()
@@ -3011,6 +3412,7 @@ class InMemoryUiSpacesStore:
             "description": description,
             "pinned": pinned,
             "archived": False,
+            "cross_chat_recall_scope": cross_chat_recall_scope,
             "revision": 1,
             "deleted_at": None,
             "created_at": now,
@@ -3050,6 +3452,7 @@ class InMemoryUiSpacesStore:
         description: str | None,
         pinned: bool | None,
         archived: bool | None,
+        cross_chat_recall_scope: str | None = None,
         expected_revision: int | None,
     ) -> dict[str, Any]:
         sp = self.spaces.get(space_id)
@@ -3069,6 +3472,8 @@ class InMemoryUiSpacesStore:
             sp["pinned"] = pinned
         if archived is not None:
             sp["archived"] = archived
+        if cross_chat_recall_scope is not None:
+            sp["cross_chat_recall_scope"] = cross_chat_recall_scope
         sp["revision"] += 1
         sp["updated_at"] = _now_utc()
         cnt = sum(1 for ch in self.channels.values() if ch["space_id"] == space_id and ch["deleted_at"] is None)
@@ -3439,8 +3844,12 @@ class InMemoryUiSpacesStore:
         profile: str = "default",
         selected_model: str | None = None,
         request_hash: str | None = None,
+        referenced_channel_ids: list[str] | None = None,
+        referenced_message_ids: list[str] | None = None,
     ) -> tuple[dict[str, Any], bool]:
         _validate_dispatch_profile(dispatch_task=dispatch_task, profile=profile)
+        ref_ch_ids = list(referenced_channel_ids or [])
+        ref_msg_ids = list(referenced_message_ids or [])
         eff_hash = request_hash or _canonical_message_request_sha256(
             thread_id=thread_id,
             role=role,
@@ -3450,6 +3859,8 @@ class InMemoryUiSpacesStore:
             dispatch_task=dispatch_task,
             profile=profile,
             selected_model=selected_model,
+            referenced_channel_ids=ref_ch_ids,
+            referenced_message_ids=ref_msg_ids,
         )
         ch = self.ensure_channel_scope(s, channel_id)
         if thread_id is not None:
@@ -3473,6 +3884,8 @@ class InMemoryUiSpacesStore:
                         content=content,
                         artifact_ids=artifact_ids,
                         ui_surface=ui_surface,
+                        referenced_channel_ids=ref_ch_ids,
+                        referenced_message_ids=ref_msg_ids,
                     ) or (stored_hash is not None and stored_hash != eff_hash):
                         raise UiSpacesError("IDEMPOTENCY_KEY_REUSED", 409)
                     return existing_dto, True
@@ -3492,6 +3905,8 @@ class InMemoryUiSpacesStore:
             "task_id": task_id,
             "run_id": run_id,
             "artifact_ids_json": list(artifact_ids),
+            "referenced_channel_ids_json": list(ref_ch_ids),
+            "referenced_message_ids_json": list(ref_msg_ids),
             "ui_surface_json": ui_surface,
             "proposal_id": None,
             "idempotency_key": idempotency_key,
@@ -3500,12 +3915,142 @@ class InMemoryUiSpacesStore:
             "created_at": now,
             "updated_at": now,
         }
+        if ref_ch_ids or ref_msg_ids:
+            self.resolve_direct_chat_references(
+                s, referenced_channel_ids=ref_ch_ids, referenced_message_ids=ref_msg_ids
+            )
         self.messages[msg_id] = row
         if idempotency_key is not None:
             self._idem_msg_hashes[(s.tenant_id, s.user_id, channel_id, idempotency_key)] = eff_hash
         self.spaces[ch["space_id"]]["updated_at"] = now
         self.channels[channel_id]["updated_at"] = now
         return _message_dto(row), False
+
+    def resolve_direct_chat_references(
+        self,
+        s: Scope,
+        *,
+        referenced_channel_ids: list[str],
+        referenced_message_ids: list[str],
+    ) -> list[dict[str, Any]]:
+        refs: list[dict[str, Any]] = []
+        seen_channels: set[str] = set()
+        for ch_id in referenced_channel_ids:
+            if ch_id in seen_channels:
+                continue
+            seen_channels.add(ch_id)
+            ch = self.channels.get(ch_id)
+            sp = self.spaces.get(ch["space_id"]) if ch is not None else None
+            if (
+                ch is None
+                or sp is None
+                or ch["tenant_id"] != s.tenant_id
+                or ch["owner_user_id"] != s.user_id
+                or ch["workspace_id"] != s.workspace_id
+                or ch.get("deleted_at") is not None
+                or sp.get("deleted_at") is not None
+            ):
+                raise UiSpacesError("REFERENCED_CHAT_NOT_FOUND", 404)
+            msgs = sorted(
+                (
+                    m
+                    for m in self.messages.values()
+                    if m["tenant_id"] == s.tenant_id
+                    and m["owner_user_id"] == s.user_id
+                    and m["workspace_id"] == s.workspace_id
+                    and m["channel_id"] == ch_id
+                    and m.get("thread_id") is None
+                    and m["role"] in ("user", "assistant")
+                    and m.get("delivery_status", "final") == "final"
+                ),
+                key=lambda x: (x["created_at"], x["id"]),
+            )
+            refs.append({"channelId": ch_id, "label": f"{sp['name']} / {ch['name']}", "messages": msgs})
+
+        if referenced_message_ids:
+            by_channel: dict[str, dict[str, Any]] = {}
+            for mid in referenced_message_ids:
+                m = self.messages.get(mid)
+                ch = self.channels.get(m["channel_id"]) if m is not None else None
+                sp = self.spaces.get(m["space_id"]) if m is not None else None
+                if (
+                    m is None
+                    or ch is None
+                    or sp is None
+                    or m["tenant_id"] != s.tenant_id
+                    or m["owner_user_id"] != s.user_id
+                    or m["workspace_id"] != s.workspace_id
+                    or ch.get("deleted_at") is not None
+                    or sp.get("deleted_at") is not None
+                ):
+                    raise UiSpacesError("REFERENCED_MESSAGE_NOT_FOUND", 404)
+                cid = str(m["channel_id"])
+                if cid not in by_channel:
+                    by_channel[cid] = {
+                        "channelId": cid,
+                        "label": f"{sp['name']} / {ch['name']}",
+                        "messages": [],
+                    }
+                by_channel[cid]["messages"].append({"id": str(m["id"]), "role": m["role"], "content": m["content"]})
+            refs.extend(by_channel.values())
+        return refs
+
+    def search_chats(
+        self,
+        s: Scope,
+        *,
+        query: str,
+        space_id: str | None = None,
+        exclude_channel_id: str | None = None,
+        limit: int = 10,
+    ) -> list[dict[str, Any]]:
+        rows: list[dict[str, Any]] = []
+        for m in self.messages.values():
+            if (
+                m["tenant_id"] != s.tenant_id
+                or m["owner_user_id"] != s.user_id
+                or m["workspace_id"] != s.workspace_id
+                or m["role"] not in ("user", "assistant")
+                or m.get("delivery_status", "final") != "final"
+            ):
+                continue
+            if space_id and m["space_id"] != space_id:
+                continue
+            if exclude_channel_id and m["channel_id"] == exclude_channel_id:
+                continue
+            ch = self.channels.get(m["channel_id"])
+            sp = self.spaces.get(m["space_id"])
+            if ch is None or sp is None or ch.get("deleted_at") is not None or sp.get("deleted_at") is not None:
+                continue
+            rows.append(
+                {
+                    "channel_id": m["channel_id"],
+                    "space_id": m["space_id"],
+                    "space_title": sp["name"],
+                    "channel_title": ch["name"],
+                    "source_message_id": m["id"],
+                    "role": m["role"],
+                    "chunk_text": m["content"],
+                    "created_at": m["created_at"],
+                }
+            )
+        ranked = rank_indirect_recall_chunks(
+            query, rows, top_k=max(1, min(20, limit)), min_score=0.05, max_tokens=8_000
+        )
+        return [
+            {
+                "channelId": item.channel_id,
+                "spaceId": item.space_id,
+                "spaceTitle": item.space_title,
+                "channelTitle": item.channel_title,
+                "messageId": item.source_message_id,
+                "role": item.role,
+                "excerpt": item.chunk_text,
+                "score": item.score,
+                "createdAt": item.created_at,
+            }
+            for item in ranked
+        ]
 
     def list_threads(self, s: Scope, channel_id: str) -> list[dict[str, Any]]:
         self.ensure_channel_scope(s, channel_id)
@@ -4117,6 +4662,12 @@ def build_ui_spaces_router(
 
         try:
             artifact_ids = _parse_uuid_list(body.get("artifactIds"), field_name="artifactIds")
+            referenced_channel_ids = _parse_uuid_list(
+                body.get("referencedChannelIds"), field_name="referencedChannelIds", max_items=10
+            )
+            referenced_message_ids = _parse_uuid_list(
+                body.get("referencedMessageIds"), field_name="referencedMessageIds", max_items=25
+            )
             dispatch_task = _strict_bool(body, "dispatchTask", default=False)
         except UiSpacesError as exc:
             raise _to_http_exception(exc) from None
@@ -4147,6 +4698,8 @@ def build_ui_spaces_router(
             dispatch_task=dispatch_task,
             profile=profile,
             selected_model=selected_model,
+            referenced_channel_ids=referenced_channel_ids,
+            referenced_message_ids=referenced_message_ids,
         )
 
         if idem_key is not None:
@@ -4162,6 +4715,8 @@ def build_ui_spaces_router(
                     content=content,
                     artifact_ids=artifact_ids,
                     ui_surface=validated_surface,
+                    referenced_channel_ids=referenced_channel_ids,
+                    referenced_message_ids=referenced_message_ids,
                 ) or (stored_hash is not None and stored_hash != req_hash):
                     raise HTTPException(409, detail={"error": "IDEMPOTENCY_KEY_REUSED"})
                 return {"schemaVersion": "1.0", "message": existing, "replayed": True, "taskDispatchError": None}
@@ -4188,6 +4743,8 @@ def build_ui_spaces_router(
                     profile=profile,
                     selected_model=selected_model,
                     request_hash=req_hash,
+                    referenced_channel_ids=referenced_channel_ids,
+                    referenced_message_ids=referenced_message_ids,
                 ),
             )
             return {
@@ -4206,8 +4763,24 @@ def build_ui_spaces_router(
         task_id: str | None = None
         run_id: str | None = None
         dispatch_error: dict[str, str] | None = None
+        direct_refs = (
+            await asyncio.to_thread(
+                _run_store,
+                lambda: st.resolve_direct_chat_references(
+                    s,
+                    referenced_channel_ids=referenced_channel_ids,
+                    referenced_message_ids=referenced_message_ids,
+                ),
+            )
+            if (referenced_channel_ids or referenced_message_ids)
+            else []
+        )
         if dispatch_task:
-            goal_prompt = content + _format_attached_artifacts_note(art_meta)
+            goal_prompt = (
+                content
+                + _format_attached_artifacts_note(art_meta)
+                + format_direct_chat_references(direct_refs, model_id=selected_model)
+            )
             task_id, run_id, dispatch_error = await _dispatch_message_task(
                 s,
                 channel_id=channel_id,
@@ -4231,6 +4804,8 @@ def build_ui_spaces_router(
                 task_id=task_id,
                 run_id=run_id,
                 request_hash=req_hash,
+                referenced_channel_ids=referenced_channel_ids,
+                referenced_message_ids=referenced_message_ids,
             ),
         )
         return {
@@ -4241,6 +4816,35 @@ def build_ui_spaces_router(
         }
 
     # ------------------------------------------------------------------ Personal Chats
+    @router.get("/chats/search")
+    async def search_chats(
+        s: S,
+        q: str,
+        spaceId: str | None = None,
+        excludeChannelId: str | None = None,
+        limit: int = 10,
+    ) -> dict[str, Any]:
+        query = q.strip()
+        if not query or len(query) > 1000:
+            raise HTTPException(422, detail={"error": "INVALID_QUERY"})
+        try:
+            sp_id = _parse_uuid(spaceId, not_found_on_path=False) if spaceId else None
+            ex_ch_id = _parse_uuid(excludeChannelId, not_found_on_path=False) if excludeChannelId else None
+        except UiSpacesError as exc:
+            raise _to_http_exception(exc) from None
+        lim = max(1, min(20, int(limit)))
+        items = await asyncio.to_thread(
+            _run_store,
+            lambda: _store().search_chats(
+                s,
+                query=query,
+                space_id=sp_id,
+                exclude_channel_id=ex_ch_id,
+                limit=lim,
+            ),
+        )
+        return {"schemaVersion": "1.0", "query": query, "count": len(items), "items": items}
+
     @router.get("/chats")
     async def list_chats(s: S, q: str | None = None, includeArchived: bool = False) -> dict[str, Any]:
         search_q = q.strip() if isinstance(q, str) and q.strip() else None
@@ -4261,13 +4865,22 @@ def build_ui_spaces_router(
             accent = _optional_str(body.get("accent"), field_name="accent", max_len=64)
             desc = _optional_str(body.get("description"), field_name="description", max_len=_MAX_DESC_LEN) or ""
             pinned = _strict_bool(body, "pinned", default=False)
+            recall_scope = _parse_recall_scope(body, required_default=DEFAULT_RECALL_SCOPE) or DEFAULT_RECALL_SCOPE
             _assert_safe_user_text(title, field_name="title")
             _assert_safe_user_text(desc, field_name="description")
         except UiSpacesError as exc:
             raise _to_http_exception(exc) from None
         chat = await asyncio.to_thread(
             _run_store,
-            lambda: _store().create_chat(s, title=title, icon=icon, accent=accent, description=desc, pinned=pinned),
+            lambda: _store().create_chat(
+                s,
+                title=title,
+                icon=icon,
+                accent=accent,
+                description=desc,
+                pinned=pinned,
+                cross_chat_recall_scope=recall_scope,
+            ),
         )
         return {"schemaVersion": "1.0", "chat": chat}
 
@@ -4283,6 +4896,7 @@ def build_ui_spaces_router(
             desc = _optional_str(body.get("description"), field_name="description", max_len=_MAX_DESC_LEN)
             pinned = _optional_bool(body, "pinned")
             archived = _optional_bool(body, "archived")
+            recall_scope = _parse_recall_scope(body, required_default=None)
             expected_rev = _optional_revision(body)
             if title is not None:
                 _assert_safe_user_text(title, field_name="title")
@@ -4301,6 +4915,7 @@ def build_ui_spaces_router(
                 description=desc,
                 pinned=pinned,
                 archived=archived,
+                cross_chat_recall_scope=recall_scope,
                 expected_revision=expected_rev,
             ),
         )
@@ -4333,13 +4948,22 @@ def build_ui_spaces_router(
             accent = _optional_str(body.get("accent"), field_name="accent", max_len=64)
             desc = _optional_str(body.get("description"), field_name="description", max_len=_MAX_DESC_LEN) or ""
             pinned = _strict_bool(body, "pinned", default=False)
+            recall_scope = _parse_recall_scope(body, required_default=DEFAULT_RECALL_SCOPE) or DEFAULT_RECALL_SCOPE
             _assert_safe_user_text(name, field_name="name")
             _assert_safe_user_text(desc, field_name="description")
         except UiSpacesError as exc:
             raise _to_http_exception(exc) from None
         space, default_channel = await asyncio.to_thread(
             _run_store,
-            lambda: _store().create_space(s, name=name, icon=icon, accent=accent, description=desc, pinned=pinned),
+            lambda: _store().create_space(
+                s,
+                name=name,
+                icon=icon,
+                accent=accent,
+                description=desc,
+                pinned=pinned,
+                cross_chat_recall_scope=recall_scope,
+            ),
         )
         return {"schemaVersion": "1.0", "space": space, "defaultChannel": default_channel}
 
@@ -4354,6 +4978,7 @@ def build_ui_spaces_router(
             desc = _optional_str(body.get("description"), field_name="description", max_len=_MAX_DESC_LEN)
             pinned = _optional_bool(body, "pinned")
             archived = _optional_bool(body, "archived")
+            recall_scope = _parse_recall_scope(body, required_default=None)
             expected_rev = _optional_revision(body)
             if name is not None:
                 _assert_safe_user_text(name, field_name="name")
@@ -4372,6 +4997,7 @@ def build_ui_spaces_router(
                 description=desc,
                 pinned=pinned,
                 archived=archived,
+                cross_chat_recall_scope=recall_scope,
                 expected_revision=expected_rev,
             ),
         )
