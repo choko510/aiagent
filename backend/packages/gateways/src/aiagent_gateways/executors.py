@@ -898,21 +898,23 @@ class ChatHistoryExecutor:
             from aiagent_core.chat_context import normalize_recall_scope
 
             enforced_space_id: str | None = None
-            if task_id:
-                origin_row = c.execute(
-                    "SELECT m.space_id::text AS space_id, sp.cross_chat_recall_scope"
-                    " FROM agent.ui_messages m"
-                    " JOIN agent.ui_spaces sp ON sp.id = m.space_id AND sp.tenant_id = m.tenant_id"
-                    " WHERE m.tenant_id = %s AND m.owner_user_id = %s AND m.task_id = %s"
-                    " ORDER BY m.created_at DESC LIMIT 1",
-                    (tenant_id, owner_user_id, task_id),
-                ).fetchone()
-                if origin_row is not None:
-                    scope = normalize_recall_scope(origin_row.get("cross_chat_recall_scope"), default="workspace")
-                    if scope == "off":
-                        raise ExecutorFailed("CROSS_CHAT_RECALL_DISABLED")
-                    if scope == "space":
-                        enforced_space_id = str(origin_row["space_id"])
+            if not task_id:
+                raise ExecutorFailed("CROSS_CHAT_RECALL_DISABLED")
+            origin_row = c.execute(
+                "SELECT m.space_id::text AS space_id, sp.cross_chat_recall_scope"
+                " FROM agent.ui_messages m"
+                " JOIN agent.ui_spaces sp ON sp.id = m.space_id AND sp.tenant_id = m.tenant_id"
+                " WHERE m.tenant_id = %s AND m.owner_user_id = %s AND m.task_id = %s"
+                " ORDER BY m.created_at DESC LIMIT 1",
+                (tenant_id, owner_user_id, task_id),
+            ).fetchone()
+            if origin_row is None:
+                raise ExecutorFailed("CROSS_CHAT_RECALL_DISABLED")
+            scope = normalize_recall_scope(origin_row.get("cross_chat_recall_scope"), default="workspace")
+            if scope == "off":
+                raise ExecutorFailed("CROSS_CHAT_RECALL_DISABLED")
+            if scope == "space":
+                enforced_space_id = str(origin_row["space_id"])
 
             tool_name = str(ctx.get("tool") or "").strip()
             is_search = (

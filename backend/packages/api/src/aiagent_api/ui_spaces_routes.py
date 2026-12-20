@@ -2016,6 +2016,8 @@ class PostgresUiSpacesStore:
                             content=content,
                             artifact_ids=artifact_ids,
                             ui_surface=ui_surface,
+                            referenced_channel_ids=ref_ch_ids,
+                            referenced_message_ids=ref_msg_ids,
                         ) or (idem_row is not None and str(idem_row["request_sha256"]) != eff_hash):
                             raise UiSpacesError("IDEMPOTENCY_KEY_REUSED", 409)
                         return existing_dto, True
@@ -3882,6 +3884,8 @@ class InMemoryUiSpacesStore:
                         content=content,
                         artifact_ids=artifact_ids,
                         ui_surface=ui_surface,
+                        referenced_channel_ids=ref_ch_ids,
+                        referenced_message_ids=ref_msg_ids,
                     ) or (stored_hash is not None and stored_hash != eff_hash):
                         raise UiSpacesError("IDEMPOTENCY_KEY_REUSED", 409)
                     return existing_dto, True

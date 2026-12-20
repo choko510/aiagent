@@ -101,10 +101,21 @@ def _truncate_text_to_tokens(text: str, max_tokens: int, *, keep_tail: bool = Fa
     return text[:approx_chars] + "..."
 
 
+def _escape_xml_attr(value: str) -> str:
+    """Escape XML attribute delimiters so untrusted titles/labels cannot break out of attributes."""
+    return (
+        value.replace("&", "&amp;")
+        .replace('"', "&quot;")
+        .replace("<", "&lt;")
+        .replace(">", "&gt;")
+        .replace("\n", " ")
+        .replace("\r", " ")
+    )
+
+
 def _neutralize_untrusted_text(text: str) -> str:
-    """Neutralize delimiter tags and trusted-section header spoofing inside untrusted chat excerpts."""
-    safe = text.replace("</untrusted_chat_excerpt>", "</untrusted_chat_excerpt_escaped>")
-    safe = safe.replace("<untrusted_chat_excerpt", "<untrusted_chat_excerpt_escaped")
+    """Neutralize delimiter tags (case-insensitively) and trusted-section header spoofing inside untrusted chat excerpts."""
+    safe = re.sub(r"(?i)<(\s*/?\s*untrusted_chat_excerpt)\b", r"<\1_escaped", text)
     out_lines: list[str] = []
     for line in safe.splitlines():
         stripped = line.lstrip()
@@ -345,10 +356,12 @@ def format_direct_chat_references(
     ]
     used = estimate_tokens(lines[0])
     for ref in refs:
-        label = _neutralize_untrusted_text(
-            str(ref.get("label") or ref.get("channelTitle") or ref.get("channelId") or "chat").strip()
-        ).replace("\n", " ")
-        channel_id = str(ref.get("channelId") or "").strip()
+        label = _escape_xml_attr(
+            _neutralize_untrusted_text(
+                str(ref.get("label") or ref.get("channelTitle") or ref.get("channelId") or "chat").strip()
+            )
+        )
+        channel_id = _escape_xml_attr(str(ref.get("channelId") or "").strip())
         messages = ref.get("messages") or []
         header = (
             f'<untrusted_chat_excerpt source="{label}"' + (f' channelId="{channel_id}"' if channel_id else "") + ">"
@@ -545,7 +558,7 @@ def rank_indirect_recall_chunks(
         tok = estimate_tokens(item.chunk_text) + meta_overhead
         if used_tokens + tok > token_cap:
             if not selected:
-                trimmed = _truncate_text_to_tokens(item.chunk_text, max(64, token_cap - 32))
+                trimmed = _truncate_text_to_tokens(item.chunk_text, max(64, token_cap - meta_overhead))
                 selected.append(
                     RecalledChunk(
                         channel_id=item.channel_id,
@@ -575,10 +588,13 @@ def format_indirect_recall_prompt(recalled: Sequence[RecalledChunk]) -> str:
         "Use chat_read(channelId=...) if you need full verbatim history.]"
     ]
     for item in recalled:
-        loc = _neutralize_untrusted_text(item.space_title or item.channel_title or item.channel_id).replace("\n", " ")
+        loc = _escape_xml_attr(_neutralize_untrusted_text(item.space_title or item.channel_title or item.channel_id))
         meta = f"channelId={item.channel_id}, messageId={item.source_message_id}, role={item.role}"
         if item.created_at:
             meta += f", at={item.created_at[:19]}"
+        safe_meta = _escape_xml_attr(meta)
         safe_body = _neutralize_untrusted_text(item.chunk_text)
-        lines.append(f'<untrusted_chat_excerpt source="{loc}" meta="{meta}">\n{safe_body}\n</untrusted_chat_excerpt>')
+        lines.append(
+            f'<untrusted_chat_excerpt source="{loc}" meta="{safe_meta}">\n{safe_body}\n</untrusted_chat_excerpt>'
+        )
     return "\n".join(lines)

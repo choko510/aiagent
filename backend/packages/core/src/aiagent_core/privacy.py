@@ -4586,6 +4586,11 @@ class PrivacyService:
         ws_args: tuple[Any, ...] = (subject_id,) if subject_type == "workspace" else ()
 
         msg_scope_sql, msg_scope_args = self._row_scope_filter("pg_ui_messages", cutoff_at, approved_scope)
+        chunk_scope_sql = msg_scope_sql.replace("id = ANY", "source_message_id = ANY")
+        comp_scope_sql = (
+            " AND (last_covered_created_at IS NULL OR last_covered_created_at <= %s)" if cutoff_at is not None else ""
+        )
+        comp_scope_args: tuple[Any, ...] = (cutoff_at,) if cutoff_at is not None else ()
         note_scope_sql, note_scope_args = self._row_scope_filter("pg_ui_notes", cutoff_at, approved_scope)
 
         for oid in owner_ids:
@@ -4594,7 +4599,19 @@ class PrivacyService:
                 f"SELECT count(*) AS cnt FROM agent.ui_messages WHERE tenant_id = %s AND owner_user_id = %s{ws_filter}{msg_scope_sql}",
                 (tenant_id, oid, *ws_args, *msg_scope_args),
             ).fetchone()
-            residual["pg_ui_messages"] += int(vr_m["cnt"]) if vr_m else 0
+            vr_chunks = conn.execute(
+                f"SELECT count(*) AS cnt FROM agent.ui_chat_memory_chunks WHERE tenant_id = %s AND owner_user_id = %s{ws_filter}{chunk_scope_sql}",
+                (tenant_id, oid, *ws_args, *msg_scope_args),
+            ).fetchone()
+            vr_comp = conn.execute(
+                f"SELECT count(*) AS cnt FROM agent.ui_channel_compactions WHERE tenant_id = %s AND owner_user_id = %s{ws_filter}{comp_scope_sql}",
+                (tenant_id, oid, *ws_args, *comp_scope_args),
+            ).fetchone()
+            residual["pg_ui_messages"] += (
+                (int(vr_m["cnt"]) if vr_m else 0)
+                + (int(vr_chunks["cnt"]) if vr_chunks else 0)
+                + (int(vr_comp["cnt"]) if vr_comp else 0)
+            )
 
             vr_n = conn.execute(
                 f"SELECT count(*) AS cnt FROM agent.ui_notes WHERE tenant_id = %s AND owner_user_id = %s{ws_filter}{note_scope_sql}",
@@ -4959,6 +4976,10 @@ class PrivacyService:
             comp_scope_args: tuple[Any, ...] = (cutoff_at,) if cutoff_at is not None else ()
             for oid in owner_ids:
                 conn.execute("SELECT set_config('aiagent.owner_user_id', %s, true)", (oid,))
+                del_rows = conn.execute(
+                    f"DELETE FROM agent.ui_messages WHERE tenant_id = %s AND owner_user_id = %s{ws_filter}{msg_scope_sql} RETURNING id, workspace_id, channel_id, thread_id",
+                    (tenant_id, oid, *ws_args, *msg_scope_args),
+                ).fetchall()
                 conn.execute(
                     f"DELETE FROM agent.ui_chat_memory_chunks WHERE tenant_id = %s AND owner_user_id = %s{ws_filter}{chunk_scope_sql}",
                     (tenant_id, oid, *ws_args, *msg_scope_args),
@@ -4967,10 +4988,21 @@ class PrivacyService:
                     f"DELETE FROM agent.ui_channel_compactions WHERE tenant_id = %s AND owner_user_id = %s{ws_filter}{comp_scope_sql}",
                     (tenant_id, oid, *ws_args, *comp_scope_args),
                 )
-                del_rows = conn.execute(
-                    f"DELETE FROM agent.ui_messages WHERE tenant_id = %s AND owner_user_id = %s{ws_filter}{msg_scope_sql} RETURNING id",
-                    (tenant_id, oid, *ws_args, *msg_scope_args),
-                ).fetchall()
+                affected_scopes = {
+                    (
+                        str(r["workspace_id"]),
+                        str(r["channel_id"]),
+                        str(r["thread_id"]) if r.get("thread_id") is not None else None,
+                    )
+                    for r in del_rows
+                }
+                for aw_id, ach_id, ath_id in affected_scopes:
+                    conn.execute(
+                        "DELETE FROM agent.ui_channel_compactions"
+                        " WHERE tenant_id = %s AND owner_user_id = %s AND workspace_id = %s AND channel_id = %s"
+                        " AND thread_id IS NOT DISTINCT FROM %s",
+                        (tenant_id, oid, aw_id, ach_id, ath_id),
+                    )
                 msg_del += len(del_rows)
                 msg_ids.extend(str(r["id"]) for r in del_rows)
                 vr = conn.execute(
@@ -4985,10 +5017,20 @@ class PrivacyService:
                     f"SELECT count(*) AS cnt FROM agent.ui_channel_compactions WHERE tenant_id = %s AND owner_user_id = %s{ws_filter}{comp_scope_sql}",
                     (tenant_id, oid, *ws_args, *comp_scope_args),
                 ).fetchone()
+                affected_comp_rem = 0
+                for aw_id, ach_id, ath_id in affected_scopes:
+                    vr_ac = conn.execute(
+                        "SELECT count(*) AS cnt FROM agent.ui_channel_compactions"
+                        " WHERE tenant_id = %s AND owner_user_id = %s AND workspace_id = %s AND channel_id = %s"
+                        " AND thread_id IS NOT DISTINCT FROM %s",
+                        (tenant_id, oid, aw_id, ach_id, ath_id),
+                    ).fetchone()
+                    affected_comp_rem += int(vr_ac["cnt"]) if vr_ac else 0
                 msg_rem += (
                     (int(vr["cnt"]) if vr else 0)
                     + (int(vr_chunks["cnt"]) if vr_chunks else 0)
                     + (int(vr_comp["cnt"]) if vr_comp else 0)
+                    + affected_comp_rem
                 )
             _upsert_db_step("pg_ui_messages", msg_del, msg_rem, deleted_ids=msg_ids)
 
@@ -7492,10 +7534,12 @@ class PrivacyService:
                                     ORDER BY created_at ASC
                                     LIMIT %s
                                 )
+                                RETURNING workspace_id, channel_id, thread_id
                                 """,
                                 (tid, oid, cutoff, held_workspace_ids, remaining),
                             )
-                            n_m = max(0, cur_m.rowcount)
+                            del_m_rows = cur_m.fetchall()
+                            n_m = len(del_m_rows)
                             if n_m > 0:
                                 conn.execute(
                                     """
@@ -7507,6 +7551,26 @@ class PrivacyService:
                                     """,
                                     (tid, oid, cutoff, held_workspace_ids),
                                 )
+                                gc_scopes = {
+                                    (
+                                        str(r["workspace_id"]),
+                                        str(r["channel_id"]),
+                                        str(r["thread_id"]) if r.get("thread_id") is not None else None,
+                                    )
+                                    for r in del_m_rows
+                                }
+                                for aw_id, ach_id, ath_id in gc_scopes:
+                                    conn.execute(
+                                        """
+                                        DELETE FROM agent.ui_channel_compactions
+                                        WHERE tenant_id = %s
+                                          AND owner_user_id = %s
+                                          AND workspace_id = %s
+                                          AND channel_id = %s
+                                          AND thread_id IS NOT DISTINCT FROM %s
+                                        """,
+                                        (tid, oid, aw_id, ach_id, ath_id),
+                                    )
                             cat_deleted += n_m
                             remaining -= n_m
 

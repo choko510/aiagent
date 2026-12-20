@@ -109,7 +109,7 @@ SELECT
   m.id,
   m.role,
   left(btrim(m.content), 2400),
-  md5(left(btrim(m.content), 2400)),
+  encode(sha256(convert_to(left(btrim(m.content), 2400), 'UTF8')), 'hex'),
   m.created_at,
   m.created_at
 FROM agent.ui_messages m
